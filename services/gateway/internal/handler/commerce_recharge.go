@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/auditlog"
@@ -27,6 +28,13 @@ type checkoutRechargeInput struct {
 }
 
 type refundRechargeInput struct {
+	commerceStrictRequest
+	RechargeID string `json:"recharge_id"`
+	RequestID  string `json:"request_id"`
+	Reason     string `json:"reason"`
+}
+
+type applyMyRefundInput struct {
 	commerceStrictRequest
 	RechargeID string `json:"recharge_id"`
 	RequestID  string `json:"request_id"`
@@ -111,6 +119,35 @@ func handleRefundRecharge(s *svc.ServiceContext) http.HandlerFunc {
 		return out, err
 	}, paymentOperationView[*v1.RechargeRefund])
 	return withCommerceIdempotencyHeader(refund)
+}
+
+func handleApplyMyRefund(s *svc.ServiceContext) http.HandlerFunc {
+	apply := paymentSettingsWrite(s, func(ctx context.Context, in *applyMyRefundInput) (*v1.ApplyMyRefundRequest, error) {
+		if commerceSafeObject(in.RechargeID) == "" || strings.TrimSpace(in.Reason) == "" {
+			return nil, commerceInvalid()
+		}
+		requestID, err := rechargeRequestID(ctx, in.RequestID)
+		if err != nil {
+			return nil, err
+		}
+		auditlog.SetOperationMetadata(ctx, commerceSafeObject(in.RechargeID), requestID)
+		return &v1.ApplyMyRefundRequest{RechargeId: in.RechargeID, RequestId: requestID, Reason: in.Reason}, nil
+	}, func(client v1.CommercePaymentServiceClient, ctx context.Context, req *v1.ApplyMyRefundRequest, opts ...grpc.CallOption) (*v1.UserRefundTicket, error) {
+		out, err := client.ApplyMyRefund(ctx, req, opts...)
+		rechargeID := commerceSafeObject(req.GetRechargeId())
+		ticketID := commerceSafeObject(out.GetId())
+		objectID := rechargeID
+		if ticketID != "" {
+			if objectID != "" {
+				objectID = objectID + "/" + ticketID
+			} else {
+				objectID = ticketID
+			}
+		}
+		auditlog.SetOperationMetadata(ctx, objectID, rechargeSafeRequestID(req.GetRequestId()))
+		return out, err
+	}, paymentOperationView[*v1.UserRefundTicket])
+	return withCommerceIdempotencyHeader(apply)
 }
 
 func rechargeRequestID(ctx context.Context, body string) (string, error) {

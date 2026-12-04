@@ -619,20 +619,25 @@ func TestCommerceShopListSKUsAndDeliveryFilter(t *testing.T) {
 	require.Contains(t, string(prodRaw), `"available_stock":"12"`)
 }
 
-// TestCommerceSafeErrorBounds 验证 48220 与 48221 商城业务错误码透传且越界错误码收敛至 48201。
+// TestCommerceSafeErrorBounds 验证 48220 至 48226 商城业务错误码透传且越界错误码收敛至 48201。
 func TestCommerceSafeErrorBounds(t *testing.T) {
-	for code, wantMsg := range map[int]string{
-		xerr.CommerceMultipleSKUs:        xerr.MapErrMsg(xerr.CommerceMultipleSKUs),
-		xerr.CommerceRechargeUnavailable: xerr.MapErrMsg(xerr.CommerceRechargeUnavailable),
+	for _, code := range []int{
+		xerr.CommerceMultipleSKUs,
+		xerr.CommerceRechargeUnavailable,
+		xerr.CommerceRefundDisabled,
+		xerr.CommerceUserRefundDisabled,
+		xerr.CommerceRefundWindowExpired,
+		xerr.CommerceRefundLimitReached,
+		xerr.CommerceRefundAlreadyHandled,
 	} {
 		err := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(code, "internal details")))
 		ce, ok := err.(*xerr.CodeError)
 		require.True(t, ok)
 		require.Equal(t, code, ce.GetCode())
-		require.Equal(t, wantMsg, ce.GetMsg())
+		require.Equal(t, xerr.MapErrMsg(code), ce.GetMsg())
 	}
 
-	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceRechargeUnavailable+1, "internal details")))
+	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceRefundAlreadyHandled+1, "internal details")))
 	ce, ok := outOfRange.(*xerr.CodeError)
 	require.True(t, ok)
 	require.Equal(t, xerr.CommerceUnavailable, ce.GetCode())

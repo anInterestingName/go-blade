@@ -59,7 +59,7 @@ func commerceOneStopRPC(ctx context.Context, r *commerceSaveOneStopRequest) (*v1
 	out := &v1.SaveProductOneStopRequest{
 		Id: p.Id, CategoryId: p.CategoryId, Code: p.Code, Name: p.Name, DeliveryType: p.DeliveryType, Description: p.Description,
 		CoverAttachId: p.CoverAttachId, Sort: p.Sort, LockVersion: p.LockVersion, UsageButtonText: p.UsageButtonText,
-		RedeemUrl: p.RedeemUrl, UsageGuide: p.UsageGuide, Highlights: p.Highlights, NoticeMode: p.NoticeMode, ExchangeNotice: p.ExchangeNotice,
+		RedeemUrl: p.RedeemUrl, UsageGuide: p.UsageGuide, Highlights: p.Highlights, NoticeMode: p.NoticeMode, ExchangeNotice: p.ExchangeNotice, Refundable: p.Refundable,
 		PointsPrice: r.PointsPrice, ProviderCode: r.ProviderCode, EntitlementVersionId: r.EntitlementVersionID,
 		AttachId: r.AttachID.raw(), InitialCards: r.InitialCards, Publish: r.Publish, SkuName: r.SKUName,
 	}

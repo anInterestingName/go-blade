@@ -102,6 +102,52 @@ func TestPostgreSQLRechargeHTTPFlow(t *testing.T) {
 	w = commerceDo(gateway, "GET", "/blade-commerce/me/entries?source_type=RECHARGE", "", "buyer", "")
 	require.Contains(t, w.Body.String(), `"source_id":"`+id+`"`)
 
+	// 商户默认关闭退款时，直接发起原路退款应返回 48222；开启商户退款开关后原路退款成功。
+	identity.action = v1.PermissionRechargeView
+	w = commerceDo(gateway, "GET", commercePaymentPath+"/recharge/detail?id="+id, "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"merchant_allow_refund":false`)
+	require.Contains(t, w.Body.String(), `"merchant_allow_user_refund":false`)
+	require.Contains(t, w.Body.String(), `"refund_block_reason":"MERCHANT_DISABLED"`)
+
+	identity.action = v1.PermissionRechargeRefund
+	w = commerceDo(gateway, "POST", commercePaymentPath+"/recharge/refund",
+		`{"recharge_id":"`+id+`","request_id":"http-refund-000001","reason":"隔离环境原路退款"}`, "buyer", "")
+	require.Contains(t, w.Body.String(), `"code":48222`)
+
+	var merchantRow struct {
+		ID          int64  `gorm:"column:id"`
+		Channel     string `gorm:"column:channel"`
+		MerchantRef string `gorm:"column:merchant_ref"`
+		AppRef      string `gorm:"column:app_ref"`
+		Name        string `gorm:"column:name"`
+		Status      int16  `gorm:"column:status"`
+		Revision    int64  `gorm:"column:revision"`
+		GatewayURL  string `gorm:"column:gateway_url"`
+		NotifyURL   string `gorm:"column:notify_url"`
+	}
+	require.NoError(t, db.Table("blade_commerce_payment_merchant").Where("tenant_id = 'shop' AND is_deleted = 0").Take(&merchantRow).Error)
+
+	identity.action = v1.PermissionPaymentSettingsEdit
+	enablePayload, err := json.Marshal(map[string]any{
+		"id":                strconv.FormatInt(merchantRow.ID, 10),
+		"channel":           merchantRow.Channel,
+		"merchant_ref":      merchantRow.MerchantRef,
+		"app_ref":           merchantRow.AppRef,
+		"name":              merchantRow.Name,
+		"enabled":           merchantRow.Status == 1,
+		"revision":          strconv.FormatInt(merchantRow.Revision, 10),
+		"gateway_url":       merchantRow.GatewayURL,
+		"notify_url":        merchantRow.NotifyURL,
+		"allow_refund":      true,
+		"allow_user_refund": true,
+	})
+	require.NoError(t, err)
+	w = commerceDo(gateway, "POST", commercePaymentPath+"/merchant/submit", string(enablePayload), "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"allow_refund":true`)
+	require.Contains(t, w.Body.String(), `"allow_user_refund":true`)
+
 	identity.action = v1.PermissionRechargeRefund
 	w = commerceDo(gateway, "POST", commercePaymentPath+"/recharge/refund",
 		`{"recharge_id":"`+id+`","request_id":"http-refund-000001","reason":"隔离环境原路退款"}`, "buyer", "")

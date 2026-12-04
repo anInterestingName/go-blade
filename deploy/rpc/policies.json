@@ -88,6 +88,18 @@
   {
     "target": "desk",
     "methods": [
+      "/desk.v1.DeskService/ResolveInboxByBiz",
+      "/desk.v1.DeskService/SendTargetedNotification"
+    ],
+    "scope": "blade.rpc.desk.inbox-dispatch",
+    "callers": [
+      "commerce"
+    ],
+    "identity": "machine"
+  },
+  {
+    "target": "desk",
+    "methods": [
       "/desk.v1.DeskService/*"
     ],
     "scope": "blade.rpc.desk.access",
@@ -242,6 +254,18 @@
       "vpn"
     ],
     "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/ResolveNotificationRecipients"
+    ],
+    "scope": "blade.rpc.system.notification-recipients",
+    "callers": [
+      "commerce",
+      "desk"
+    ],
+    "identity": "machine"
   },
   {
     "target": "system",
