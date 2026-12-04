@@ -1,0 +1,11 @@
+# Docker Compose prod 全链路 TLS 回归验证共享引导。
+# 非 dev 环境远程 Nacos 必须使用 HTTPS，凭据通过 NACOS_USERNAME 和 NACOS_PASSWORD 注入。
+Profile: prod
+Nacos:
+  ServerConfigs:
+    - IPAddr: nacos-tls
+      Port: 8848
+      Scheme: https
+  ClientConfig:
+    NamespaceID: prod
+  Group: DEFAULT_GROUP

@@ -1,14 +1,17 @@
-param(
-    [ValidateNotNullOrEmpty()][string]$NamespaceID = 'public',
+﻿param(
+    [ValidateSet('dev', 'test', 'prod')][string]$Profile = 'prod',
+    [ValidateNotNullOrEmpty()][string]$NamespaceID = '',
     [Parameter(Mandatory)][ValidatePattern('^(?!latest$)[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$')][string]$ImageTag,
     [ValidateNotNullOrEmpty()][string]$NacosHost = 'blade-nacos.go-blade.svc.cluster.local',
     [ValidateRange(1, 65535)][int]$NacosPort = 8848,
-    [ValidateSet('http', 'https')][string]$NacosScheme = 'http',
+    [ValidateSet('http', 'https')][string]$NacosScheme = 'https',
     [ValidateNotNullOrEmpty()][string]$Group = 'DEFAULT_GROUP',
-    [switch]$EnableVPN
+    [switch]$EnableVPN,
+    [switch]$ApplyIngress
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($NamespaceID)) { $NamespaceID = $Profile }
 
 function Invoke-Kubectl {
     & kubectl @args
@@ -28,13 +31,13 @@ if ($EnableVPN) {
     $releaseDeployments += "`n---`n" + (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'optional/vpn.yaml'))
 }
 $releaseDeployments = $releaseDeployments.Replace(':latest', ":$ImageTag")
-$releaseDeployments = $releaseDeployments -replace '(?m)^          envFrom:', "${driverEnvironment}          envFrom:"
 foreach ($service in $services) {
     if ($releaseDeployments -notmatch "(?m)^          image: go-blade/service-$([regex]::Escape($service)):") { throw "部署清单缺少服务 $service。" }
 }
 
 $data = [ordered]@{
     'nacos.yaml' = [ordered]@{
+        Profile = $Profile
         Nacos = [ordered]@{
             ServerConfigs = @([ordered]@{ IPAddr = $NacosHost; Port = $NacosPort; Scheme = $NacosScheme })
             ClientConfig = [ordered]@{ NamespaceID = $NamespaceID }
@@ -45,7 +48,13 @@ $data = [ordered]@{
 
 Invoke-Kubectl apply -f (Join-Path $PSScriptRoot '00-namespace-config.yaml')
 Assert-SecretKey blade-migration BLADE_MIGRATION_DSN
+Assert-SecretKey blade-nacos-auth NACOS_USERNAME
+Assert-SecretKey blade-nacos-auth NACOS_PASSWORD
+Assert-SecretKey blade-rpc-bootstrap-secret BLADE_RPC_BOOTSTRAP_SEED
+Invoke-Kubectl -n go-blade get secret blade-hydra-runtime -o name
+Invoke-Kubectl -n go-blade get secret blade-rpc-pki -o name
 Invoke-Kubectl -n go-blade get secret service-commerce-keyring -o name
+Assert-SecretKey service-gateway-runtime BLADE_CSRF_SECRET
 foreach ($service in $services | Where-Object { $_ -ne 'gateway' }) {
     Assert-SecretKey "service-$service-runtime" BLADE_DB_DSN
 }
@@ -69,8 +78,25 @@ if ($LASTEXITCODE -ne 0 -or -not $job) { throw '无法创建统一迁移任务�
 Invoke-Kubectl -n go-blade wait --for=condition=complete --timeout=370s $job
 $bootstrap | kubectl apply -f -
 if ($LASTEXITCODE -ne 0) { throw '应用 Nacos 引导配置失败。' }
+
+# 部署 Hydra 与 hydra-rpc 并执行前置一次性 rpc-bootstrap Job（同步 Hydra 客户端与 Nacos BLADE_RPC 分组）
+$rpcDocs = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '04-hydra-and-rpc-bootstrap.yaml')).Replace(':latest', ":$ImageTag").Replace('name: blade-bootstrap', "name: $bootstrapName")
+$rpcParts = $rpcDocs -split "(?m)^---\r?\n"
+$rpcWorkloads = ($rpcParts | Where-Object { $_ -notmatch '(?m)^kind:\s*Job\s*$' }) -join "`n---`n"
+$rpcJobManifest = ($rpcParts | Where-Object { $_ -match '(?m)^kind:\s*Job\s*$' }) -join "`n---`n"
+$rpcWorkloads | kubectl apply -f -
+if ($LASTEXITCODE -ne 0) { throw '应用 Hydra 与 hydra-rpc 清单失败。' }
+Invoke-Kubectl -n go-blade rollout status deployment/hydra --timeout=180s
+Invoke-Kubectl -n go-blade rollout status deployment/hydra-rpc --timeout=180s
+$rpcJob = $rpcJobManifest | kubectl create -f - -o name
+if ($LASTEXITCODE -ne 0 -or -not $rpcJob) { throw '无法创建 rpc-bootstrap 初始化任务。' }
+Invoke-Kubectl -n go-blade wait --for=condition=complete --timeout=180s $rpcJob
+
 $releaseDeployments.Replace('name: blade-bootstrap', "name: $bootstrapName") | kubectl apply -f - -f (Join-Path $PSScriptRoot '02-hpa.yaml')
 if ($LASTEXITCODE -ne 0) { throw '应用服务或 HPA 清单失败。' }
 foreach ($service in $services) {
     Invoke-Kubectl -n go-blade rollout status "deployment/service-$service" --timeout=180s
+}
+if ($ApplyIngress) {
+    Invoke-Kubectl apply -f (Join-Path $PSScriptRoot '05-ingress.yaml')
 }

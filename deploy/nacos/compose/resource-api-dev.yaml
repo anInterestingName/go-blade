@@ -1,0 +1,14 @@
+# Docker Compose dev 资源与附件服务配置 (DataID: resource-api-dev.yaml)
+Name: resource-api
+Host: 0.0.0.0
+Port: 8891
+
+RpcServer:
+  ListenOn: 0.0.0.0:9004
+  Timeout: 5000
+
+OSS:
+  Driver: local
+  BaseDir: ./data/oss
+  BucketName: blade
+  MaxFileSize: 20971520

@@ -1,0 +1,15 @@
+# Docker Compose dev 协同工作台服务配置 (DataID: desk-api-dev.yaml)
+Name: desk-api
+Host: 0.0.0.0
+Port: 8890
+
+Upstreams:
+  System:
+    Timeout: 5000
+
+Report:
+  Enabled: false
+
+RpcServer:
+  ListenOn: 0.0.0.0:9003
+  Timeout: 5000

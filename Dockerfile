@@ -12,6 +12,8 @@
 FROM golang:1.26-alpine AS builder
 
 ARG SERVICE_NAME=gateway
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 
 WORKDIR /workspace
 
@@ -24,8 +26,10 @@ COPY scripts/publish-nacos.go scripts/rpc-bootstrap.go ./scripts/
 COPY deploy/rpc/policies.json ./deploy/rpc/policies.json
 COPY deploy/sql/postgresql/migrations ./deploy/sql/postgresql/migrations
 
-# 编译指定微服务的静态二进制
-RUN set -eu; mkdir -p /out/etc /out/deploy; if [ "$SERVICE_NAME" = "migrate" ]; then \
+# 编译指定微服务的静态二进制（复用 BuildKit 模块与构建缓存）
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -eu; mkdir -p /out/etc /out/deploy; if [ "$SERVICE_NAME" = "migrate" ]; then \
       CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app ./services/commerce/cmd/migrate; \
       cp -R deploy/sql /out/deploy/; \
     elif [ "$SERVICE_NAME" = "nacos-publish" ]; then \

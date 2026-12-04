@@ -1,4 +1,9 @@
+# Docker Compose dev 环境共享引导。Nacos 凭据通过 NACOS_USERNAME 和 NACOS_PASSWORD 注入。
+Profile: dev
 Nacos:
   ServerConfigs:
     - IPAddr: nacos
       Port: 8848
+  ClientConfig:
+    NamespaceID: dev
+  Group: DEFAULT_GROUP

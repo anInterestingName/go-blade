@@ -1,13 +1,20 @@
-# 使用 Nacos 启动配置和发现 RPC，复用 PostgreSQL 初始化任务。
+# 单次 `up` 单轨默认编排（dev Profile）：
+# 自动编排 PostgreSQL、Ory Hydra、Nacos（开启鉴权）、nacos-publish、前置一次性 rpc-bootstrap 与全部 8 个微服务。
+# dev Profile 下免挂载任何本地 PKI 证书，仍全程启用真实 Hydra 机器 OAuth2 JWT 鉴权与策略校验。
 include:
   - postgresql.yml
 
 x-bootstrap: &bootstrap ${BLADE_NACOS_BOOTSTRAP:-../nacos/bootstrap-compose.yaml}:/app/bootstrap/nacos.yaml:ro
 
+x-nacos-auth: &nacos-auth
+  NACOS_USERNAME: ${NACOS_USERNAME:-nacos}
+  NACOS_PASSWORD: ${NACOS_PASSWORD:-blade-compose-nacos-pass}
+
 x-app: &app
   entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i)"; exec /app/server "$$@"', "--"]
   command: ["-f", "/app/bootstrap/nacos.yaml"]
-  environment:
+  environment: &app-env
+    <<: *nacos-auth
     BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
     JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-compose-local-blade-signing-key-change-for-other-environments}
   volumes:
@@ -15,6 +22,7 @@ x-app: &app
   depends_on: &app-dependencies
     postgres-seed: {condition: service_completed_successfully}
     nacos-publish: {condition: service_completed_successfully}
+    rpc-bootstrap: {condition: service_completed_successfully}
 
 x-probe: &probe
   interval: 2s
@@ -22,43 +30,101 @@ x-probe: &probe
   retries: 60
 
 services:
+  hydra-db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: hydra
+      POSTGRES_DB: hydra
+      POSTGRES_PASSWORD: ${BLADE_HYDRA_DB_PASSWORD:-blade-compose-hydra-db-pass}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "pg_isready", "-U", "hydra", "-d", "hydra"]
+    volumes:
+      - minimal-hydra-db:/var/lib/postgresql
+  hydra-migrate:
+    image: oryd/hydra:v2.2.0
+    command: ["migrate", "sql", "-e", "--yes"]
+    environment:
+      DSN: postgres://hydra:${BLADE_HYDRA_DB_PASSWORD:-blade-compose-hydra-db-pass}@hydra-db:5432/hydra?sslmode=disable
+    depends_on:
+      hydra-db: {condition: service_healthy}
+  hydra:
+    image: oryd/hydra:v2.2.0
+    command: ["serve", "all", "--dev"]
+    environment:
+      DSN: postgres://hydra:${BLADE_HYDRA_DB_PASSWORD:-blade-compose-hydra-db-pass}@hydra-db:5432/hydra?sslmode=disable
+      SECRETS_SYSTEM: ${BLADE_HYDRA_SYSTEM_SECRET:-compose-local-hydra-system-secret-32bytes!}
+      URLS_SELF_ISSUER: http://hydra:4444/
+      STRATEGIES_ACCESS_TOKEN: jwt
+      TTL_ACCESS_TOKEN: 5m
+      OAUTH2_EXPOSE_INTERNAL_ERRORS: "false"
+    depends_on:
+      hydra-migrate: {condition: service_completed_successfully}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4445/health/ready"]
+
   nacos:
     image: nacos/nacos-server:v3.2.2
     environment:
       MODE: standalone
-      NACOS_AUTH_ENABLE: "false"
-      NACOS_AUTH_IDENTITY_KEY: blade-compose
-      NACOS_AUTH_IDENTITY_VALUE: blade-compose-local
-      NACOS_AUTH_TOKEN: YmxhZGUtY29tcG9zZS1sb2NhbC1uYWNvcy1leGFtcGxlLWtleQ==
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_IDENTITY_KEY: ${BLADE_NACOS_IDENTITY_KEY:-blade-compose}
+      NACOS_AUTH_IDENTITY_VALUE: ${BLADE_NACOS_IDENTITY_VALUE:-blade-compose-local}
+      NACOS_AUTH_TOKEN: ${BLADE_NACOS_AUTH_TOKEN:-YmxhZGUtY29tcG9zZS1sb2NhbC1uYWNvcy1leGFtcGxlLWtleQ==}
     healthcheck:
       <<: *probe
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8848/nacos/v3/admin/core/state"]
     volumes:
       - minimal-nacos:/home/nacos/data
+
   nacos-publish:
     build:
       context: ../..
       args: {SERVICE_NAME: nacos-publish}
+    environment:
+      <<: *nacos-auth
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        for config in /configs/compose/blade-common.yaml /configs/compose/auth-api.yaml /configs/dev-go/system-api.yaml /configs/dev-go/desk-api.yaml /configs/dev-go/resource-api.yaml /configs/dev-go/ai-api.yaml /configs/compose/gateway-api.yaml; do
+        wget -qO- --post-data="password=$$NACOS_PASSWORD" "http://nacos:8848/nacos/v3/auth/user/admin" >/dev/null 2>&1 || true
+        for config in \
+          /configs/compose/blade-common-dev.yaml \
+          /configs/compose/system-api-dev.yaml \
+          /configs/compose/resource-api-dev.yaml \
+          /configs/compose/auth-api-dev.yaml \
+          /configs/compose/desk-api-dev.yaml \
+          /configs/compose/ai-api-dev.yaml \
+          /configs/compose/commerce-api-dev.yaml \
+          /configs/compose/vpn-api-dev.yaml \
+          /configs/compose/gateway-api-dev.yaml; do
           /app/server -f /app/bootstrap/nacos.yaml -source "$$config" -preserve-existing
         done
     volumes:
       - *bootstrap
       - ../nacos/compose:/configs/compose:ro
-      - ../nacos/dev-go:/configs/dev-go:ro
     depends_on:
       nacos: {condition: service_healthy}
-  auth:
-    <<: *app
+
+  rpc-bootstrap:
     build:
       context: ../..
-      args: {SERVICE_NAME: auth}
-    healthcheck:
-      <<: *probe
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8888/healthz/ready"]
+      args: {SERVICE_NAME: rpc-bootstrap}
+    environment:
+      <<: *nacos-auth
+      BLADE_RPC_HYDRA_ADMIN_URL: http://hydra:4445
+      BLADE_RPC_ISSUER: http://hydra:4444/
+      BLADE_RPC_TENANTS: ${BLADE_RPC_TENANTS:-000000}
+      BLADE_RPC_TOKEN_TTL: ${BLADE_RPC_TOKEN_TTL:-300s}
+      BLADE_RPC_GROUP: BLADE_RPC
+      BLADE_RPC_BOOTSTRAP_SEED: ${BLADE_RPC_BOOTSTRAP_SEED:-compose-dev-bootstrap-root-seed-0123456789abcdef}
+    command: ["-f", "/app/bootstrap/nacos.yaml", "-policies", "/app/deploy/rpc/policies.json"]
+    volumes:
+      - *bootstrap
+    depends_on:
+      nacos-publish: {condition: service_completed_successfully}
+      hydra: {condition: service_healthy}
+
   system:
     <<: *app
     build:
@@ -67,14 +133,7 @@ services:
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8889/healthz/ready"]
-  desk:
-    <<: *app
-    build:
-      context: ../..
-      args: {SERVICE_NAME: desk}
-    healthcheck:
-      <<: *probe
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8890/healthz/ready"]
+
   resource:
     <<: *app
     build:
@@ -86,27 +145,90 @@ services:
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8891/healthz/ready"]
+
+  auth:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: auth}
+    environment:
+      <<: *app-env
+      BLADE_HYDRA_ADMIN_URL: http://hydra:4445
+      AUTH_CLIENT_SECRET_KEY: ${AUTH_CLIENT_SECRET_KEY:-compose-local-auth-client-secret-key-32bytes!}
+    depends_on:
+      <<: *app-dependencies
+      system: {condition: service_healthy}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8888/healthz/ready"]
+
+  desk:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: desk}
+    depends_on:
+      <<: *app-dependencies
+      system: {condition: service_healthy}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8890/healthz/ready"]
+
   ai:
     <<: *app
     build:
       context: ../..
       args: {SERVICE_NAME: ai}
+    depends_on:
+      <<: *app-dependencies
+      system: {condition: service_healthy}
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8892/healthz/ready"]
+
+  commerce:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: commerce}
+    depends_on:
+      <<: *app-dependencies
+      system: {condition: service_healthy}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8893/healthz/ready"]
+
+  vpn:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: vpn}
+    depends_on:
+      <<: *app-dependencies
+      system: {condition: service_healthy}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8894/healthz/ready"]
+
   gateway:
     <<: *app
     build:
       context: ../..
       args: {SERVICE_NAME: gateway}
+    environment:
+      <<: *app-env
+      BLADE_CSRF_SECRET: ${BLADE_CSRF_SECRET:-compose-dev-browser-session-csrf-secret-32bytes!}
+    # 本地开发调试仅绑定回环地址；生产部署严禁直曝网关端口，须经单域名入口（deploy/ingress/ 或 K8s Ingress）转发。
     ports: ["127.0.0.1:${BLADE_GATEWAY_PORT:-8080}:8080"]
     depends_on:
       <<: *app-dependencies
-      auth: {condition: service_healthy}
       system: {condition: service_healthy}
-      desk: {condition: service_healthy}
       resource: {condition: service_healthy}
+      auth: {condition: service_healthy}
+      desk: {condition: service_healthy}
       ai: {condition: service_healthy}
+      commerce: {condition: service_healthy}
+      vpn: {condition: service_healthy}
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz/ready"]
@@ -114,3 +236,4 @@ services:
 volumes:
   minimal-oss:
   minimal-nacos:
+  minimal-hydra-db:

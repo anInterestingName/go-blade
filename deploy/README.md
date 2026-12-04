@@ -97,9 +97,11 @@ docker compose -p blade-minimal -f deploy/docker-compose/minimal.yml down -v
 
 最小模式默认将 PostgreSQL 绑定在本机 `5432`，使用 `BLADE_POSTGRES_PORT` 可以调整。Compose 需要支持 `include`。
 
-### 3.4 内网 RPC TLS 与 OAuth2
+### 3.4 内网 RPC 单轨默认化、prod TLS 回归与单域名入口
 
-按发布顺序追加 `rpc-tls.override.yml` 和 `rpc-oauth.override.yml`。证书与凭据由部署环境挂载。可选 Commerce 和 VPN 通过 `fulfillment` profile 启用。 [完整部署与回退步骤](../docs/rpc-oauth2.md)
+- **默认 `dev` 单次启动**：`deploy/docker-compose/minimal.yml` 已内置 `hydra`、`nacos`（开启鉴权）、`nacos-publish` 与前置一次性 `rpc-bootstrap`，单次 `up` 即可拉起全部 8 个微服务并启用真实 Hydra 机器 JWT 鉴权（`dev` Profile 下无需挂载任何本地 PKI 证书）。
+- **`prod` 全链路 TLS 回归**：追加 `rpc-tls.override.yml` 并提供外部 PKI 目录与生产 `BLADE_CSRF_SECRET`，由 `rpc-bootstrap` 一次性发布至 HTTPS Nacos `BLADE_RPC` 分组，全部 8 个业务容器从内存加载 TLS 证书私钥与机器凭据。 [完整部署与回退步骤](../docs/rpc-oauth2.md)
+- **单域名同源入口模板**：见 [nginx-single-domain.conf](ingress/nginx-single-domain.conf)、[nginx-single-domain-https.conf](ingress/nginx-single-domain-https.conf) 与 [05-ingress.yaml](k8s/05-ingress.yaml)。后端 `service-gateway` 及 7 个微服务禁止暴露公网端口。
 
 ---
 

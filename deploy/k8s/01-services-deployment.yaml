@@ -1,7 +1,9 @@
 # =============================================================================
 # go-blade 核心微服务 Kubernetes 生产级 Deployment 与 Service 编排清单
 # 对接标准 K8s Liveness (/healthz/live)、Readiness (/healthz/ready) 与 Prometheus (/metrics)
-# 监听地址和端口由目标环境 Nacos 配置提供，须与容器端口和探针一致。
+# 所有业务 Deployment 统一通过 blade-bootstrap (Profile: prod) + blade-nacos-auth (NACOS_USERNAME/NACOS_PASSWORD)
+# 从 Nacos BLADE_RPC 单通道在内存中加载全链路 TLS 与机器凭据，不挂载本地私钥或静态密钥。
+# 所有 Service 均保持 ClusterIP，外部流量仅经 05-ingress.yaml 单域名同源入口进入。
 # =============================================================================
 
 apiVersion: apps/v1
@@ -35,11 +37,15 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef:
+                name: blade-nacos-auth
             - secretRef:
                 name: service-gateway-runtime
                 optional: true
@@ -118,11 +124,15 @@ spec:
             - name: grpc
               containerPort: 9001
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef:
+                name: blade-nacos-auth
             - secretRef:
                 name: service-auth-runtime
                 optional: true
@@ -203,11 +213,15 @@ spec:
             - name: grpc
               containerPort: 9002
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef:
+                name: blade-nacos-auth
             - secretRef:
                 name: service-system-runtime
                 optional: true
@@ -288,11 +302,15 @@ spec:
             - name: grpc
               containerPort: 9003
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef:
+                name: blade-nacos-auth
             - secretRef:
                 name: service-desk-runtime
                 optional: true
@@ -373,11 +391,15 @@ spec:
             - name: grpc
               containerPort: 9004
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef:
+                name: blade-nacos-auth
             - secretRef:
                 name: service-resource-runtime
                 optional: true
@@ -458,11 +480,15 @@ spec:
             - name: grpc
               containerPort: 9005
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef:
+                name: blade-nacos-auth
             - secretRef:
                 name: service-ai-runtime
                 optional: true
@@ -538,11 +564,14 @@ spec:
             - {name: http, containerPort: 8893}
             - {name: grpc, containerPort: 9006}
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef: {name: blade-nacos-auth}
             - secretRef: {name: service-commerce-runtime, optional: true}
           volumeMounts:
             - {name: bootstrap, mountPath: /app/bootstrap, readOnly: true}

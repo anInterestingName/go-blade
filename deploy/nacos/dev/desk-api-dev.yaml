@@ -1,13 +1,14 @@
-# 协同工作台微服务专属配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: desk-api.yaml)
+# 协同工作台微服务专属配置 (DataID: desk-api-dev.yaml)
 Name: desk-api
+Host: 0.0.0.0
+Port: 8890
+
 Upstreams:
   System:
     Timeout: 5000
 
 Report:
   Enabled: false
-Host: 0.0.0.0
-Port: 8890
 
 Prometheus:
   Host: 0.0.0.0

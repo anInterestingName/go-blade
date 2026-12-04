@@ -1,4 +1,4 @@
-# AI 提示词管理与渲染微服务专属配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: ai-api.yaml)
+# 生产环境 AI 微服务配置模板 (DataID: ai-api-prod.yaml)
 Name: ai-api
 Host: 0.0.0.0
 Port: 8892

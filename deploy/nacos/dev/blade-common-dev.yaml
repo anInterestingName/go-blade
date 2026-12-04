@@ -1,5 +1,8 @@
-# go-blade 公共基础配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: blade-common.yaml)
+# go-blade 本机 dev 公共配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: blade-common-dev.yaml)
 Mode: dev
+
+# 统一内网 RPC 安全分组（通过 Nacos BLADE_RPC 单通道加载；dev 模式免本地 PKI 证书，仍强制 Hydra 机器 JWT）
+RPCSecurityGroup: BLADE_RPC
 
 # 全链路追踪配置（公共采集端点，各微服务在专属配置中覆盖 Telemetry.Name）
 Telemetry:
@@ -7,9 +10,8 @@ Telemetry:
   Sampler: 1.0
   Batcher: jaeger
 
-# 认证与 JWT 令牌公共配置（确保 Gateway 验签与 Auth 签发密钥强一致）
+# 认证与 JWT 令牌公共配置（AccessSecret 由环境变量 JWT_ACCESS_SECRET 注入）
 Auth:
-  # AccessSecret 由 JWT_ACCESS_SECRET 注入
   AccessExpire: 86400
   RefreshExpire: 604800
   Issuer: blade
@@ -19,11 +21,10 @@ Redis:
   Enabled: true
   Host: 127.0.0.1:6379
   Type: node
-  # Pass 由 REDIS_PASS 注入
   TLS: false
   PingTimeout: 2s
 
-# PostgreSQL 连接池及租户、审计与 DataScope 设置，DSN 由运行凭据注入
+# PostgreSQL 连接池及租户、审计与 DataScope 设置，DSN 由环境变量 BLADE_DB_DSN 注入
 DB:
   Driver: postgres
   TablePrefix: blade_

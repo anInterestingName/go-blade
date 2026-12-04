@@ -1,0 +1,32 @@
+# Docker Compose dev 积分商城服务配置 (DataID: commerce-api-dev.yaml)
+Name: commerce-api
+Host: 0.0.0.0
+Port: 8893
+OperatingTenantID: "000000"
+
+RpcServer:
+  ListenOn: 0.0.0.0:9006
+  Timeout: 5000
+
+# 仅限本地 Compose dev 单次拉起使用的合成测试密钥；生产环境必须改为 CardKeyringFile 挂载独立 Secret。
+CardActiveKeyVersion: v1
+CardKeys:
+  v1: Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=
+CardHashKey: aGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGg=
+
+System:
+  Timeout: 3000
+
+AccountRoster: {}
+Settings: {}
+FulfillmentProviders:
+  vpn:
+    Name: VPN
+    RPC:
+      Timeout: 2500
+    TenantIDs: ["000000"]
+
+DB:
+  Driver: postgres
+MQ:
+  Enabled: false

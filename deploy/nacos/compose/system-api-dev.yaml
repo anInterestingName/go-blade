@@ -1,11 +1,17 @@
+# Docker Compose dev 系统管理服务配置 (DataID: system-api-dev.yaml)
 Name: system-api
 Host: 0.0.0.0
 Port: 8889
+
 RpcServer:
   ListenOn: 0.0.0.0:9002
+  Timeout: 5000
+
 RuntimeSettings:
   Callers:
     - Caller: service-commerce
       Namespaces: [commerce, commerce-roster]
+      TenantIDs: ["000000"]
     - Caller: service-vpn
       Namespaces: [vpn]
+      TenantIDs: ["000000"]

@@ -1,0 +1,30 @@
+# 生产环境积分商城微服务配置模板 (DataID: commerce-api-prod.yaml)
+Name: commerce-api
+Host: 0.0.0.0
+Port: 8893
+OperatingTenantID: "000000"
+
+RpcServer:
+  ListenOn: 0.0.0.0:9006
+  Timeout: 5000
+
+# 生产卡密密钥环必须由受保护 Secret 卷只读挂载至 /app/keyring/card-keyring.yaml
+CardKeyringFile: /app/keyring/card-keyring.yaml
+
+System:
+  Timeout: 3000
+
+AccountRoster: {}
+Settings: {}
+FulfillmentProviders:
+  vpn:
+    Name: VPN
+    RPC:
+      Timeout: 2500
+    TenantIDs: ["000000"]
+
+DB:
+  Driver: postgres
+  LogLevel: warn
+MQ:
+  Enabled: false

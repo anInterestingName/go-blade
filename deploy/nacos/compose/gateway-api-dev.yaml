@@ -1,0 +1,59 @@
+# Docker Compose dev 网关配置 (DataID: gateway-api-dev.yaml)
+Name: gateway-api
+Host: 0.0.0.0
+Port: 8080
+MaxBytes: 22020096
+CORSAllowedOrigins: [http://localhost:2888, http://127.0.0.1:2888, http://localhost:8080, http://127.0.0.1:8080]
+BrowserSession:
+  Enabled: true
+  Development: true
+  # CSRFSecret 由环境变量 BLADE_CSRF_SECRET（>=32 字节）注入
+
+Auth:
+  Whitelist:
+    - /blade-auth/oauth/token
+    - /blade-auth/oauth/captcha
+    - /blade-auth/oauth/refresh-token
+    - /ping
+    - /health
+    - /healthz/live
+    - /healthz/ready
+
+CommerceTenantID: "000000"
+
+Upstreams:
+  Auth:
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  System:
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Desk:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Resource:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  AI:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Commerce:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+  VPN:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+
+RateLimit:
+  Rate: 200
+  Window: 1s

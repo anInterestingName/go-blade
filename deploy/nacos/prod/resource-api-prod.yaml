@@ -1,4 +1,4 @@
-# 资源与附件管理微服务专属配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: resource-api.yaml)
+# 生产环境资源与附件微服务配置模板 (DataID: resource-api-prod.yaml)
 Name: resource-api
 Host: 0.0.0.0
 Port: 8891

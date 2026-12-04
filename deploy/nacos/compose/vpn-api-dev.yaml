@@ -1,0 +1,26 @@
+# Docker Compose dev VPN 与履约服务配置 (DataID: vpn-api-dev.yaml)
+Name: vpn-api
+Host: 0.0.0.0
+Port: 8894
+Enabled: true
+InventoryEnabled: true
+AccountWritesEnabled: true
+
+RpcServer:
+  ListenOn: 0.0.0.0:9007
+
+Upstreams:
+  System:
+    Timeout: 2500
+
+# 仅限本地 Compose dev 单次拉起使用的合成测试密钥；生产环境必须改为 PanelStore.KeyFile 挂载独立 Secret。
+PanelStore:
+  KeyringJSON: '{"active":1,"keys":{"1":"dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnY="}}'
+  AllowedOrigins: [https://panel.example.invalid]
+
+Settings: {}
+CommerceFulfillment:
+  TenantIDs: ["000000"]
+
+DB:
+  Driver: postgres

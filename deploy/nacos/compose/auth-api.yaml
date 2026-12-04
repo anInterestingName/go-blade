@@ -1,8 +1,0 @@
-Name: auth-api
-Host: 0.0.0.0
-Port: 8888
-RpcServer:
-  ListenOn: 0.0.0.0:9001
-Auth:
-  ClientScopes: [blade.api.read, openid, profile, offline_access, blade.rpc.auth.access, blade.rpc.system.identity, blade.rpc.system.report, blade.rpc.system.business-access, blade.rpc.system.reference-labels, blade.rpc.system.commerce-roster, blade.rpc.system.runtime-settings, blade.rpc.system.manage-settings, blade.rpc.system.access, blade.rpc.desk.access, blade.rpc.desk.reports, blade.rpc.resource.commerce-assets, blade.rpc.resource.access, blade.rpc.ai.access, blade.rpc.commerce.access, blade.rpc.vpn.access, blade.rpc.vpn.fulfillment]
-  ClientAudiences: [service-auth, service-system, service-desk, service-resource, service-ai, service-commerce, service-vpn]

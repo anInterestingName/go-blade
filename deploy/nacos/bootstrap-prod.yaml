@@ -1,0 +1,11 @@
+# 生产环境（Kubernetes）共享引导模板。
+# 非 dev 环境远程 Nacos 必须使用 HTTPS（本机回环除外），凭据通过 NACOS_USERNAME 和 NACOS_PASSWORD 注入。
+Profile: prod
+Nacos:
+  ServerConfigs:
+    - IPAddr: blade-nacos.go-blade.svc.cluster.local
+      Port: 8848
+      Scheme: https
+  ClientConfig:
+    NamespaceID: prod
+  Group: DEFAULT_GROUP

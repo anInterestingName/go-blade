@@ -1,0 +1,26 @@
+# 生产环境协同工作台微服务配置模板 (DataID: desk-api-prod.yaml)
+Name: desk-api
+Host: 0.0.0.0
+Port: 8890
+
+Upstreams:
+  System:
+    Timeout: 5000
+
+Report:
+  Enabled: false
+
+Prometheus:
+  Host: 0.0.0.0
+  Port: 9094
+  Path: /metrics
+
+Telemetry:
+  Name: service-desk
+
+RpcServer:
+  ListenOn: 0.0.0.0:9003
+  Timeout: 5000
+
+MQ:
+  ServiceName: service-desk

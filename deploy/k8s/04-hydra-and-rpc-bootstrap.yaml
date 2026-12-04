@@ -1,0 +1,241 @@
+# =============================================================================
+# Ory Hydra 机器 OAuth2 签发端、HTTPS 前端与前置一次性 rpc-bootstrap Job
+#
+# 前置 Secret（由集群运维安全创建，禁止提交至仓库）：
+# - blade-hydra-runtime: DSN, SECRETS_SYSTEM
+# - blade-nacos-auth: NACOS_USERNAME, NACOS_PASSWORD
+# - blade-rpc-bootstrap-secret: BLADE_RPC_BOOTSTRAP_SEED (>=32 字节)
+# - blade-rpc-pki: ca.pem, hydra-rpc.pem, hydra-rpc-key.pem, service-<svc>.pem, service-<svc>-key.pem
+# =============================================================================
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blade-hydra-nginx
+  namespace: go-blade
+data:
+  default.conf: |
+    server {
+        listen 443 ssl;
+        server_name hydra-rpc;
+        ssl_certificate /run/secrets/hydra-rpc.pem;
+        ssl_certificate_key /run/secrets/hydra-rpc-key.pem;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        access_log off;
+
+        location = /oauth2/token {
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_pass http://hydra:4444;
+        }
+
+        location = /.well-known/jwks.json {
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_pass http://hydra:4444;
+        }
+
+        location / {
+            return 404;
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra
+  namespace: go-blade
+  labels:
+    app: hydra
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hydra
+  template:
+    metadata:
+      labels:
+        app: hydra
+    spec:
+      containers:
+        - name: hydra
+          image: oryd/hydra:v2.2.0
+          args: ["serve", "all"]
+          ports:
+            - name: public
+              containerPort: 4444
+            - name: admin
+              containerPort: 4445
+          env:
+            - name: URLS_SELF_ISSUER
+              value: "https://hydra-rpc/"
+            - name: STRATEGIES_ACCESS_TOKEN
+              value: "jwt"
+            - name: TTL_ACCESS_TOKEN
+              value: "5m"
+            - name: OAUTH2_EXPOSE_INTERNAL_ERRORS
+              value: "false"
+          envFrom:
+            - secretRef:
+                name: blade-hydra-runtime
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 4445
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/alive
+              port: 4445
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra
+  namespace: go-blade
+spec:
+  type: ClusterIP
+  selector:
+    app: hydra
+  ports:
+    - name: public
+      port: 4444
+      targetPort: 4444
+    - name: admin
+      port: 4445
+      targetPort: 4445
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra-rpc
+  namespace: go-blade
+  labels:
+    app: hydra-rpc
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: hydra-rpc
+  template:
+    metadata:
+      labels:
+        app: hydra-rpc
+    spec:
+      containers:
+        - name: hydra-rpc
+          image: nginx:1.27-alpine
+          ports:
+            - name: https
+              containerPort: 443
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+            - name: pki
+              mountPath: /run/secrets
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: 443
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "128Mi"
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: blade-hydra-nginx
+        - name: pki
+          secret:
+            secretName: blade-rpc-pki
+            items:
+              - key: hydra-rpc.pem
+                path: hydra-rpc.pem
+              - key: hydra-rpc-key.pem
+                path: hydra-rpc-key.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra-rpc
+  namespace: go-blade
+spec:
+  type: ClusterIP
+  selector:
+    app: hydra-rpc
+  ports:
+    - name: https
+      port: 443
+      targetPort: 443
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: blade-rpc-bootstrap-
+  namespace: go-blade
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 180
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: rpc-bootstrap
+          image: go-blade/rpc-bootstrap:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-f"
+            - "/app/bootstrap/nacos.yaml"
+            - "-policies"
+            - "/app/deploy/rpc/policies.json"
+            - "-pki-dir"
+            - "/run/pki"
+          env:
+            - name: APP_ENV
+              value: "prod"
+            - name: BLADE_RPC_HYDRA_ADMIN_URL
+              value: "http://hydra:4445"
+            - name: BLADE_RPC_ISSUER
+              value: "https://hydra-rpc/"
+            - name: BLADE_RPC_TENANTS
+              value: "000000"
+            - name: BLADE_RPC_TOKEN_TTL
+              value: "300s"
+            - name: BLADE_RPC_GROUP
+              value: "BLADE_RPC"
+          envFrom:
+            - secretRef:
+                name: blade-nacos-auth
+            - secretRef:
+                name: blade-rpc-bootstrap-secret
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /app/bootstrap
+              readOnly: true
+            - name: pki
+              mountPath: /run/pki
+              readOnly: true
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: blade-bootstrap
+        - name: pki
+          secret:
+            secretName: blade-rpc-pki

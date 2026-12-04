@@ -1,19 +1,26 @@
+# 生产环境 VPN 与履约微服务配置模板 (DataID: vpn-api-prod.yaml)
 Name: vpn-api
 Host: 0.0.0.0
 Port: 8894
-RpcServer:
-  ListenOn: 0.0.0.0:9007
 Enabled: true
 InventoryEnabled: true
 AccountWritesEnabled: true
+
+RpcServer:
+  ListenOn: 0.0.0.0:9007
+
 Upstreams:
   System:
     Timeout: 2500
+
+# 生产面板加密密钥环必须由受保护 Secret 卷只读挂载至 /app/secrets/panel-keyring.json
 PanelStore:
-  KeyFile: /run/vpn/panel-keyring.json
+  KeyFile: /app/secrets/panel-keyring.json
   AllowedOrigins: [https://panel.example.invalid]
+
 Settings: {}
 CommerceFulfillment:
   TenantIDs: ["000000"]
+
 DB:
   Driver: postgres

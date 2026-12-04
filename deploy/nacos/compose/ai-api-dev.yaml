@@ -1,0 +1,12 @@
+# Docker Compose dev AI 服务配置 (DataID: ai-api-dev.yaml)
+Name: ai-api
+Host: 0.0.0.0
+Port: 8892
+
+RpcServer:
+  ListenOn: 0.0.0.0:9005
+  Timeout: 5000
+
+Upstreams:
+  System:
+    Timeout: 5000

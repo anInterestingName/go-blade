@@ -163,14 +163,18 @@ func TestFrontendBatch1_LocalAndMinimalUpstreams(t *testing.T) {
 		} `yaml:"services"`
 	}
 	require.NoError(t, yaml.Unmarshal(manifest, &compose))
-	for _, service := range []string{"auth", "system", "desk", "resource"} {
+	for _, service := range []string{"auth", "system", "desk", "resource", "ai", "commerce", "vpn"} {
 		require.Contains(t, compose.Services, service)
 		require.Contains(t, compose.Services["gateway"].DependsOn, service)
 	}
+	require.Contains(t, compose.Services, "hydra")
+	require.Contains(t, compose.Services, "rpc-bootstrap")
 	require.Equal(t, []string{"-f", "/app/bootstrap/nacos.yaml"}, compose.Services["gateway"].Command)
 	require.Contains(t, compose.Services["gateway"].DependsOn, "nacos-publish")
+	require.Contains(t, compose.Services["gateway"].DependsOn, "rpc-bootstrap")
 	for name := range compose.Services["gateway"].Environment {
 		require.False(t, strings.HasPrefix(name, "UPSTREAM_"), name)
+		require.False(t, strings.HasPrefix(name, "BLADE_RPC_"), name)
 	}
 
 	var remote struct {
@@ -178,16 +182,20 @@ func TestFrontendBatch1_LocalAndMinimalUpstreams(t *testing.T) {
 			Enabled bool   `yaml:"Enabled"`
 			Target  string `yaml:"Target"`
 		} `yaml:"Upstreams"`
+		BrowserSession struct {
+			Enabled     bool `yaml:"Enabled"`
+			Development bool `yaml:"Development"`
+		} `yaml:"BrowserSession"`
 	}
-	data, err := os.ReadFile("../../../deploy/nacos/compose/gateway-api.yaml")
+	data, err := os.ReadFile("../../../deploy/nacos/compose/gateway-api-dev.yaml")
 	require.NoError(t, err)
 	require.NoError(t, yaml.Unmarshal(data, &remote))
-	for _, service := range []string{"Desk", "Resource", "AI"} {
+	for _, service := range []string{"Desk", "Resource", "AI", "Commerce", "VPN"} {
 		require.True(t, remote.Upstreams[service].Enabled, service)
 		require.Empty(t, remote.Upstreams[service].Target, service)
 	}
-	require.False(t, remote.Upstreams["Commerce"].Enabled)
-	require.False(t, remote.Upstreams["VPN"].Enabled)
+	require.True(t, remote.BrowserSession.Enabled)
+	require.True(t, remote.BrowserSession.Development)
 }
 
 // runFrontendParamClosure 在真实 Gateway→gRPC→System 链上验证参数管理角色和租户边界。

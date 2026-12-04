@@ -1,24 +1,29 @@
-# 认证中心微服务专属配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: auth-api.yaml)
+# 认证中心微服务专属配置 (DataID: auth-api-dev.yaml)
 Name: auth-api
+Host: 0.0.0.0
+Port: 8888
+
 Upstreams:
   System:
     Timeout: 5000
 
 Auth:
-  # 本机 dev-go 已启用；生产配置继续独立管理。
   RegisterEnabled: true
   BrowserSessionEnabled: true
   BrowserSessionPolicyVersion: 1
+  BrowserSessionCleanup:
+    Enabled: true
+    IntervalSeconds: 3600
+    BatchSize: 500
+    MaxBatchesPerRun: 20
+    GracePeriodSeconds: 3600
   ClientScopes: [blade.api.read, openid, profile, offline_access]
-  # 启用受保护的内部 RPC 时，按部署权限文件维护机器 scope 和受众白名单。
   ClientAudiences: []
   ClientRedirectURIs: []
-  # ClientSecretKey 由部署凭据注入
+  # ClientSecretKey 由环境变量 AUTH_CLIENT_SECRET_KEY 注入
 
 Email:
   Enabled: true
-Host: 0.0.0.0
-Port: 8888
 
 Prometheus:
   Host: 0.0.0.0

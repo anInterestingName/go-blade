@@ -1,15 +1,15 @@
-# 网关微服务专属配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: gateway-api.yaml)
+# 生产环境网关微服务配置模板 (DataID: gateway-api-prod.yaml)
 Name: gateway-api
-# 允许20MB文件及multipart元数据；业务处理器仍严格限制文件内容大小。
 MaxBytes: 22020096
 Host: 0.0.0.0
 Port: 8080
-CORSAllowedOrigins: [http://localhost:2888, http://127.0.0.1:2888]
+
+# 替换为实际单域名同源入口的精确 HTTPS 来源（禁止通配符或尾部斜杠）
+CORSAllowedOrigins: [https://admin.example.com]
 BrowserSession:
   Enabled: true
-  Development: true
-  # 本机Nacos中已安全生成独立随机密钥；仓库模板不保存密钥，重新发布前须安全注入。
-  # CSRFSecret 由部署凭据注入
+  Development: false
+  # 生产必须通过独立 Secret 向所有网关副本注入一致且 >=32 字节的随机 BLADE_CSRF_SECRET；缺失时网关启动阶段 Fail-Fast。
 
 Prometheus:
   Host: 0.0.0.0
@@ -19,7 +19,6 @@ Prometheus:
 Telemetry:
   Name: service-gateway
 
-# 网关专属鉴权白名单（与 blade-common.yaml 中的 Auth.AccessSecret 深度合并）
 Auth:
   Whitelist:
     - /blade-auth/oauth/token
@@ -30,7 +29,6 @@ Auth:
     - /healthz/live
     - /healthz/ready
 
-# 下游微服务 gRPC 动态寻址配置（通过 Nacos 注册中心自动发现并轮询负载均衡）
 CommerceTenantID: "000000"
 
 Upstreams:
@@ -66,13 +64,11 @@ Upstreams:
     Timeout: 5000
     NonBlock: true
 
-# 网关双模限流配置
 RateLimit:
   Rate: 200
   Window: 1s
   KeyPrefix: "blade:ratelimit:"
 
-# 多租户对象存储配置
 OSS:
   Driver: local
   BaseDir: ./data/oss

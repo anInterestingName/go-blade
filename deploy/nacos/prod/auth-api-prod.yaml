@@ -1,0 +1,35 @@
+# 生产环境认证中心微服务配置模板 (DataID: auth-api-prod.yaml)
+Name: auth-api
+Host: 0.0.0.0
+Port: 8888
+
+Upstreams:
+  System:
+    Timeout: 5000
+
+Auth:
+  RegisterEnabled: false
+  BrowserSessionEnabled: true
+  BrowserSessionPolicyVersion: 1
+  BrowserSessionCleanup:
+    Enabled: true
+    IntervalSeconds: 3600
+    BatchSize: 500
+    MaxBatchesPerRun: 20
+    GracePeriodSeconds: 3600
+  ClientScopes: [blade.api.read, openid, profile, offline_access]
+  ClientAudiences: []
+  ClientRedirectURIs: []
+  # ClientSecretKey 由独立 Secret 注入环境变量 AUTH_CLIENT_SECRET_KEY
+
+Prometheus:
+  Host: 0.0.0.0
+  Port: 9092
+  Path: /metrics
+
+Telemetry:
+  Name: service-auth
+
+RpcServer:
+  ListenOn: 0.0.0.0:9001
+  Timeout: 5000

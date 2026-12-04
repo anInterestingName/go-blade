@@ -1,7 +1,10 @@
-# 本机 dev-go 服务共享此引导。Nacos 凭据通过 NACOS_USERNAME 和 NACOS_PASSWORD 注入。
+# 本机 dev-go 服务共享引导。Nacos 凭据通过 NACOS_USERNAME 和 NACOS_PASSWORD 注入。
+# 加载顺序（可选基础 -> 环境公共 -> 环境服务）：blade-common.yaml -> blade-common-dev.yaml -> <service>-api-dev.yaml
+Profile: dev
 Nacos:
   ServerConfigs:
     - IPAddr: 127.0.0.1
       Port: 18848
   ClientConfig:
     NamespaceID: dev-go
+  Group: DEFAULT_GROUP

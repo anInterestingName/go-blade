@@ -1,0 +1,33 @@
+# 积分商城微服务专属配置 (DataID: commerce-api-dev.yaml)
+Name: commerce-api
+Host: 127.0.0.1
+Port: 8893
+OperatingTenantID: "000000"
+
+RpcServer:
+  ListenOn: 127.0.0.1:9006
+  Timeout: 5000
+
+# 持久卡密密钥仅保存在受保护的本地文件，不提交至仓库（相对路径以 services/commerce 为工作目录）。
+CardKeyringFile: ../../dist/service-secrets/commerce-card-keyring.yaml
+# 支付商户凭据专用密钥环（可选，PaymentKeyringFile 与 PaymentKeyring 二选一）：
+# PaymentKeyringFile: ../../dist/service-secrets/commerce-payment-keyring.yaml
+
+System:
+  Timeout: 3000
+
+# 运行时设置与用户目录统一复用公共 RPC 机器 JWT，无静态服务密钥。
+AccountRoster: {}
+Settings: {}
+FulfillmentProviders:
+  vpn:
+    Name: VPN
+    RPC:
+      Timeout: 2500
+    TenantIDs: ["000000"]
+
+DB:
+  Driver: postgres
+  LogLevel: error
+MQ:
+  Enabled: false

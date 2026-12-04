@@ -1,49 +1,31 @@
-# 与 minimal.yml 一起使用。先启动 TLS 和 Hydra，再配置机器客户端。
-x-tls-environment: &tls-environment
-  BLADE_RPC_CA_FILE: /run/rpc/ca.pem
+# 与 minimal.yml 组合使用，构成 prod 级全链路 TLS + HTTPS Nacos + HTTPS Hydra + Nacos BLADE_RPC 回归编排。
+# 全部 8 个业务容器严禁挂载任何本地服务端私钥或机器客户端密钥，统一通过 Nacos BLADE_RPC 组经 HTTPS 内存加载。
+#
+# 启动示例：
+#   BLADE_RPC_PKI_DIR=/path/to/pki \
+#   BLADE_COMMERCE_KEYRING_DIR=/path/to/commerce \
+#   BLADE_VPN_KEYRING_DIR=/path/to/vpn \
+#   BLADE_CSRF_SECRET=<32+字节独立随机密钥> \
+#   docker compose -p blade-prod-tls -f deploy/docker-compose/minimal.yml -f deploy/docker-compose/rpc-tls.override.yml up --build -d --wait
 
-x-server-environment: &server-environment
-  <<: *tls-environment
-  BLADE_RPC_CERT_FILE: /run/rpc/server.pem
-  BLADE_RPC_KEY_FILE: /run/rpc/server-key.pem
+x-prod-bootstrap: &prod-bootstrap ../nacos/bootstrap-compose-prod.yaml:/app/bootstrap/nacos.yaml:ro
+x-prod-ca: &prod-ca ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/ca.pem:/run/ca/ca.pem:ro
 
-x-ca: &ca ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/ca.pem:/run/rpc/ca.pem:ro
+x-prod-app-env: &prod-app-env
+  APP_ENV: prod
+  SSL_CERT_FILE: /run/ca/ca.pem
+
+x-prod-probe: &prod-probe
+  interval: 2s
+  timeout: 3s
+  retries: 60
 
 services:
-  hydra-db:
-    image: postgres:18-alpine
-    environment:
-      POSTGRES_USER: hydra
-      POSTGRES_DB: hydra
-      POSTGRES_PASSWORD_FILE: /run/secrets/db-password
-    healthcheck:
-      test: [CMD, pg_isready, -U, hydra, -d, hydra]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-    volumes:
-      - rpc-hydra-db:/var/lib/postgresql
-      - ${BLADE_RPC_HYDRA_DB_PASSWORD_FILE:?set Hydra database password file}:/run/secrets/db-password:ro
-    networks: [hydra-control]
-  hydra-migrate:
-    image: oryd/hydra:v2.2.0
-    env_file: ${BLADE_RPC_HYDRA_ENV_FILE:?set Hydra deployment env file}
-    command: ["migrate", "sql", "-e", "--yes"]
-    depends_on:
-      hydra-db: {condition: service_healthy}
-    networks: [hydra-control]
   hydra:
-    image: oryd/hydra:v2.2.0
-    env_file: ${BLADE_RPC_HYDRA_ENV_FILE:?set Hydra deployment env file}
     command: ["serve", "all"]
     environment:
       URLS_SELF_ISSUER: https://hydra-rpc/
-      STRATEGIES_ACCESS_TOKEN: jwt
-      TTL_ACCESS_TOKEN: 5m
-      OAUTH2_EXPOSE_INTERNAL_ERRORS: "false"
-    depends_on:
-      hydra-migrate: {condition: service_completed_successfully}
-    networks: [hydra-control]
+
   hydra-rpc:
     image: nginx:1.27-alpine
     volumes:
@@ -51,120 +33,121 @@ services:
       - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc.pem:/run/secrets/hydra-cert.pem:ro
       - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc-key.pem:/run/secrets/hydra-key.pem:ro
     depends_on:
-      hydra: {condition: service_started}
+      hydra: {condition: service_healthy}
     healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, "http://hydra:4445/health/ready"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-    networks: [default, hydra-control]
-  auth:
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        nic=$$(ip route show default | awk '{print $$5; exit}')
-        export NACOS_INSTANCE_IP="$$(ip -4 addr show dev "$$nic" | awk '$$1 == "inet" {sub(/\/.*/, "", $$2); print $$2; exit}')"
-        exec /app/server "$$@"
-      - --
-    environment:
-      <<: *server-environment
-      BLADE_HYDRA_ADMIN_URL: http://hydra:4445
-      AUTH_CLIENT_SECRET_KEY: ${AUTH_CLIENT_SECRET_KEY:?set Auth client derivation key}
-    networks: [default, hydra-control]
-    depends_on:
-      hydra-rpc: {condition: service_healthy}
+      <<: *prod-probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://hydra:4445/health/ready"]
+
+  nacos-tls:
+    image: nginx:1.27-alpine
     volumes:
-      - *ca
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-auth.pem:/run/rpc/server.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-auth-key.pem:/run/rpc/server-key.pem:ro
+      - ../rpc/nacos-nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/nacos-tls.pem:/run/secrets/nacos-cert.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/nacos-tls-key.pem:/run/secrets/nacos-key.pem:ro
+    depends_on:
+      nacos: {condition: service_healthy}
+    healthcheck:
+      <<: *prod-probe
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8848/nacos/v3/admin/core/state"]
+
+  nacos-publish:
+    environment:
+      <<: *prod-app-env
+    command:
+      - |
+        wget -qO- --post-data="password=$$NACOS_PASSWORD" "http://nacos:8848/nacos/v3/auth/user/admin" >/dev/null 2>&1 || true
+        for config in \
+          /configs/prod/blade-common-prod.yaml \
+          /configs/prod/system-api-prod.yaml \
+          /configs/prod/resource-api-prod.yaml \
+          /configs/prod/auth-api-prod.yaml \
+          /configs/prod/desk-api-prod.yaml \
+          /configs/prod/ai-api-prod.yaml \
+          /configs/prod/commerce-api-prod.yaml \
+          /configs/prod/vpn-api-prod.yaml \
+          /configs/prod/gateway-api-prod.yaml; do
+          /app/server -f /app/bootstrap/nacos.yaml -source "$$config" -preserve-existing
+        done
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+      - ../nacos/prod:/configs/prod:ro
+    depends_on:
+      nacos: {condition: service_healthy}
+      nacos-tls: {condition: service_healthy}
+
+  rpc-bootstrap:
+    environment:
+      <<: *prod-app-env
+      BLADE_RPC_HYDRA_ADMIN_URL: http://hydra:4445
+      BLADE_RPC_ISSUER: https://hydra-rpc/
+      BLADE_RPC_PKI_DIR: /run/pki
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}:/run/pki:ro
+    depends_on:
+      nacos-publish: {condition: service_completed_successfully}
+      hydra: {condition: service_healthy}
+      hydra-rpc: {condition: service_healthy}
+
   system:
     environment:
-      <<: *server-environment
-    volumes:
-      - *ca
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-system.pem:/run/rpc/server.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-system-key.pem:/run/rpc/server-key.pem:ro
-  desk:
-    environment:
-      <<: *server-environment
-    volumes:
-      - *ca
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-desk.pem:/run/rpc/server.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-desk-key.pem:/run/rpc/server-key.pem:ro
+      <<: *prod-app-env
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+
   resource:
     environment:
-      <<: *server-environment
-    volumes:
-      - *ca
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-resource.pem:/run/rpc/server.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-resource-key.pem:/run/rpc/server-key.pem:ro
+      <<: *prod-app-env
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+      - minimal-oss:/app/data/oss
+
+  auth:
+    environment:
+      <<: *prod-app-env
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+
+  desk:
+    environment:
+      <<: *prod-app-env
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+
   ai:
     environment:
-      <<: *server-environment
-    volumes:
-      - *ca
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-ai.pem:/run/rpc/server.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-ai-key.pem:/run/rpc/server-key.pem:ro
+      <<: *prod-app-env
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+
+  commerce:
+    environment:
+      <<: *prod-app-env
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+      - ${BLADE_COMMERCE_KEYRING_DIR:?set BLADE_COMMERCE_KEYRING_DIR}/card-keyring.yaml:/app/keyring/card-keyring.yaml:ro
+
+  vpn:
+    environment:
+      <<: *prod-app-env
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca
+      - ${BLADE_VPN_KEYRING_DIR:?set BLADE_VPN_KEYRING_DIR}/panel-keyring.json:/app/secrets/panel-keyring.json:ro
+
   gateway:
     environment:
-      <<: *tls-environment
-    volumes:
-      - *ca
-  commerce:
-    profiles: [fulfillment]
-    build:
-      context: ../..
-      args: {SERVICE_NAME: commerce}
-    entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i)"; exec /app/server "$$@"', "--"]
-    command: ["-f", "/app/bootstrap/nacos.yaml"]
-    depends_on:
-      postgres-seed: {condition: service_completed_successfully}
-      nacos-publish: {condition: service_completed_successfully}
-      system: {condition: service_healthy}
-    healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8893/healthz/ready"]
-      interval: 2s
-      timeout: 3s
-      retries: 60
-    environment:
-      <<: *server-environment
-      BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
-    volumes:
-      - *ca
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-commerce.pem:/run/rpc/server.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-commerce-key.pem:/run/rpc/server-key.pem:ro
-      - ${BLADE_NACOS_BOOTSTRAP:-../nacos/bootstrap-compose.yaml}:/app/bootstrap/nacos.yaml:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/../commerce:/run/commerce:ro
-  vpn:
-    profiles: [fulfillment]
-    build:
-      context: ../..
-      args: {SERVICE_NAME: vpn}
-    entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i)"; exec /app/server "$$@"', "--"]
-    command: ["-f", "/app/bootstrap/nacos.yaml"]
-    depends_on:
-      postgres-seed: {condition: service_completed_successfully}
-      nacos-publish: {condition: service_completed_successfully}
-      system: {condition: service_healthy}
-    healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8894/healthz/ready"]
-      interval: 2s
-      timeout: 3s
-      retries: 60
-    environment:
-      <<: *server-environment
-      BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
-    volumes:
-      - *ca
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-vpn.pem:/run/rpc/server.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-vpn-key.pem:/run/rpc/server-key.pem:ro
-      - ${BLADE_NACOS_BOOTSTRAP:-../nacos/bootstrap-compose.yaml}:/app/bootstrap/nacos.yaml:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/../vpn:/run/vpn:ro
-
-networks:
-  hydra-control:
-    internal: true
-
-volumes:
-  rpc-hydra-db:
+      <<: *prod-app-env
+      # prod 模式显式要求注入 >=32 字节独立随机 BLADE_CSRF_SECRET（缺少时启动阶段 Fail-Fast）
+      BLADE_CSRF_SECRET: ${BLADE_CSRF_SECRET:?set BLADE_CSRF_SECRET (>=32 bytes) for prod BrowserSession}
+    volumes: !override
+      - *prod-bootstrap
+      - *prod-ca

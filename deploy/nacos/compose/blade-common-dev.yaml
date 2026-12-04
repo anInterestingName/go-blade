@@ -1,0 +1,21 @@
+# Docker Compose dev 公共配置 (DataID: blade-common-dev.yaml)
+Mode: dev
+# 统一通过 Nacos BLADE_RPC 单通道加载机器凭据；dev 环境免本地 PKI 证书，仍强制 Hydra 机器 JWT 鉴权。
+RPCSecurityGroup: BLADE_RPC
+
+Auth:
+  AccessExpire: 86400
+  RefreshExpire: 604800
+  Issuer: blade
+
+Redis:
+  Enabled: false
+
+MQ:
+  Enabled: false
+
+DB:
+  Driver: postgres
+  TablePrefix: blade_
+  EnableTenant: true
+  EnableAudit: true

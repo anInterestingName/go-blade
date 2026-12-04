@@ -20,11 +20,14 @@ spec:
             - {name: http, containerPort: 8894}
             - {name: grpc, containerPort: 9007}
           env:
+            - name: APP_ENV
+              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
           envFrom:
+            - secretRef: {name: blade-nacos-auth}
             - secretRef: {name: service-vpn-runtime, optional: true}
           livenessProbe:
             httpGet: {path: /healthz/live, port: http}

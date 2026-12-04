@@ -1,0 +1,30 @@
+# go-blade 生产环境公共配置模板 (Nacos Namespace: prod, Group: DEFAULT_GROUP, DataID: blade-common-prod.yaml)
+Mode: pro
+
+# 统一通过 Nacos BLADE_RPC 单通道加载全链路 TLS 证书私钥与机器 OAuth2 凭据（prod 强制完整 PKI + HTTPS Issuer）
+RPCSecurityGroup: BLADE_RPC
+
+# 认证与 JWT 令牌公共配置（AccessSecret 由独立 Secret 注入环境变量 JWT_ACCESS_SECRET）
+Auth:
+  AccessExpire: 86400
+  RefreshExpire: 604800
+  Issuer: blade
+
+# 按实际生产中间件调整 Redis / MQ 配置（Redis 密码由环境变量 REDIS_PASS 注入）
+Redis:
+  Enabled: false
+
+MQ:
+  Enabled: false
+
+# PostgreSQL 连接池及租户、审计配置（BLADE_DB_DSN 由各服务独立 Secret 注入）
+DB:
+  Driver: postgres
+  TablePrefix: blade_
+  MaxIdleConns: 10
+  MaxOpenConns: 100
+  ConnMaxLifetime: 1h
+  SlowThreshold: 200ms
+  LogLevel: warn
+  EnableTenant: true
+  EnableAudit: true
