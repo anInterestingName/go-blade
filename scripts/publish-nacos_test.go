@@ -4,6 +4,8 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -127,5 +129,56 @@ func TestPublishConfigWaitsForReadVisibility(t *testing.T) {
 	created, err := publishMissingConfig(context.Background(), client, nc, "Name: ai-api", false, false)
 	if err != nil || !created || len(client.published) != 1 {
 		t.Fatalf("Nacos 发布后的短暂不可见不应误报失败或重复发布：created=%t writes=%d err=%v", created, len(client.published), err)
+	}
+}
+
+func TestResolvePublishConfigWithProfileAndNamespace(t *testing.T) {
+	dir := t.TempDir()
+	bootstrap := filepath.Join(dir, "bootstrap-dev.yaml")
+	if err := os.WriteFile(bootstrap, []byte("Profile: dev\nNacos:\n  ServerConfigs:\n    - IPAddr: 127.0.0.1\n      Port: 8848\n  ClientConfig:\n    NamespaceID: dev-go\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(pkgconfig.EnvAppEnv, "")
+	nc, err := pkgconfig.ReadNacosBootstrap(bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nc.ClientConfig.NamespaceID != "dev-go" || nc.EffectiveProfile() != pkgconfig.ProfileDev {
+		t.Fatalf("引导解析异常: %+v", nc)
+	}
+	// 可选 blade-common.yaml 与必选 blade-common-dev.yaml 无额外共享依赖
+	for _, src := range []string{"blade-common.yaml", "blade-common-dev.yaml"} {
+		resolved, err := resolvePublishConfig(nc, filepath.Join(dir, src))
+		if err != nil || resolved.DataID != src || len(resolved.SharedConfigs) != 0 {
+			t.Fatalf("公共配置 %s 解析异常: resolved=%+v err=%v", src, resolved, err)
+		}
+	}
+	// 服务带后缀配置依赖 blade-common-dev.yaml
+	resolved, err := resolvePublishConfig(nc, filepath.Join(dir, "gateway-api-dev.yaml"))
+	if err != nil || resolved.DataID != "gateway-api-dev.yaml" || len(resolved.SharedConfigs) != 1 || resolved.SharedConfigs[0] != "blade-common-dev.yaml" {
+		t.Fatalf("服务后缀配置解析异常: resolved=%+v err=%v", resolved, err)
+	}
+	// 跨环境文件名应拒绝
+	for _, bad := range []string{"gateway-api-prod.yaml", "blade-common-prod.yaml", "gateway-api.yaml", "-api-dev.yaml"} {
+		if _, err := resolvePublishConfig(nc, filepath.Join(dir, bad)); err == nil {
+			t.Fatalf("不匹配环境后缀的文件 %s 应被拒绝", bad)
+		}
+	}
+	// APP_ENV 覆盖 Profile 且未声明 NamespaceID 时自动补齐为 Profile
+	autoNS := filepath.Join(dir, "bootstrap-auto.yaml")
+	if err := os.WriteFile(autoNS, []byte("Nacos:\n  ServerConfigs:\n    - IPAddr: 127.0.0.1\n      Port: 8848\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(pkgconfig.EnvAppEnv, "test")
+	ncTest, err := pkgconfig.ReadNacosBootstrap(autoNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ncTest.EffectiveProfile() != pkgconfig.ProfileTest || ncTest.ClientConfig.NamespaceID != pkgconfig.ProfileTest {
+		t.Fatalf("APP_ENV=test 应自动补齐 NamespaceID=test，得到 %+v", ncTest)
+	}
+	resolvedTest, err := resolvePublishConfig(ncTest, filepath.Join(dir, "auth-api-test.yaml"))
+	if err != nil || resolvedTest.SharedConfigs[0] != "blade-common-test.yaml" {
+		t.Fatalf("test 环境服务发布解析异常: resolved=%+v err=%v", resolvedTest, err)
 	}
 }

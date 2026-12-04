@@ -28,11 +28,16 @@ func LoadService(ctx context.Context, serviceName string, target any) error {
 
 var logicalServiceName = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 
+// IsValidServiceName 校验逻辑服务名是否合法（小写字母数字连字符且不以 -api 结尾）。
+func IsValidServiceName(serviceName string) bool {
+	return logicalServiceName.MatchString(serviceName) && !strings.HasSuffix(serviceName, "-api")
+}
+
 // ServiceDataID 根据逻辑服务名推导服务专属 YAML 的 DataID。
 func ServiceDataID(serviceName string) string { return serviceName + "-api.yaml" }
 
 func loadService(ctx context.Context, file, mode, serviceName string, target any, opts ...Option) error {
-	if !logicalServiceName.MatchString(serviceName) || strings.HasSuffix(serviceName, "-api") {
+	if !IsValidServiceName(serviceName) {
 		return fmt.Errorf("无效的逻辑服务名 %q", serviceName)
 	}
 	switch mode {
@@ -77,10 +82,11 @@ func readServiceBootstrap(file, serviceName string) (NacosConfig, error) {
 		return NacosConfig{}, fmt.Errorf("引导文件 %q 与服务 %s 不匹配", file, serviceName)
 	}
 	if nc.DataID == "" {
-		nc.DataID = ServiceDataID(serviceName)
+		nc.DataID = ServiceProfileDataID(serviceName, nc.Profile)
 	}
 	if len(nc.SharedConfigs) == 0 {
-		nc.SharedConfigs = []string{SharedServiceDataID}
+		nc.SharedConfigs = []string{SharedServiceDataID, SharedProfileDataID(nc.Profile)}
+		nc.optionalSharedConfigs = []string{SharedServiceDataID}
 	}
 	seen := map[string]bool{nc.DataID: true}
 	for _, id := range nc.SharedConfigs {
@@ -94,8 +100,9 @@ func readServiceBootstrap(file, serviceName string) (NacosConfig, error) {
 }
 
 type nacosBootstrap struct {
-	Name  string      `json:"name,optional"`
-	Nacos NacosConfig `json:"nacos"`
+	Profile string      `json:"profile,optional"`
+	Name    string      `json:"name,optional"`
+	Nacos   NacosConfig `json:"nacos"`
 }
 
 // ReadNacosBootstrap 读取环境连接参数，供发布工具使用。
@@ -118,12 +125,12 @@ func readNacosBootstrap(file string) (nacosBootstrap, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nacosBootstrap{}, errors.New("引导文件只能包含一个 YAML 文档")
 	}
-	if err := checkBootstrapKeys(fields, "Nacos", "Name"); err != nil {
+	if err := checkBootstrapKeys(fields, "Profile", "Nacos", "Name"); err != nil {
 		return nacosBootstrap{}, fmt.Errorf("引导文件 %q: %w", file, err)
 	}
 	nacosKey, _ := findCaseInsensitiveKey(fields, "Nacos")
 	nacosFields, _ := toStringAnyMap(fields[nacosKey])
-	allowed := []string{"ServerConfigs", "ClientConfig", "Group"}
+	allowed := []string{"Profile", "ServerConfigs", "ClientConfig", "Group"}
 	if _, legacy := findCaseInsensitiveKey(fields, "Name"); legacy {
 		allowed = append(allowed, "DataID", "SharedConfigs")
 	}
@@ -163,8 +170,36 @@ func readNacosBootstrap(file string) (nacosBootstrap, error) {
 	if nc.DataID != "" && !explicitDataID(nc.DataID) {
 		return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的 Nacos.DataID 必须是明确的 YAML 名称", file)
 	}
+	topProfileRaw := strings.TrimSpace(bootstrap.Profile)
+	nacosProfileRaw := strings.TrimSpace(nc.Profile)
+	profile := DefaultProfile
+	if topProfileRaw != "" {
+		parsedTop, parseErr := ParseProfile(topProfileRaw)
+		if parseErr != nil {
+			return nacosBootstrap{}, fmt.Errorf("引导文件 %q: %w", file, parseErr)
+		}
+		profile = parsedTop
+	}
+	if nacosProfileRaw != "" {
+		parsedNacos, parseErr := ParseProfile(nacosProfileRaw)
+		if parseErr != nil {
+			return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的 Nacos.Profile: %w", file, parseErr)
+		}
+		if topProfileRaw != "" && parsedNacos != profile {
+			return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的顶层 Profile (%s) 与 Nacos.Profile (%s) 不一致", file, profile, parsedNacos)
+		}
+		profile = parsedNacos
+	}
+	if rawEnv, ok := os.LookupEnv(EnvAppEnv); ok && strings.TrimSpace(rawEnv) != "" {
+		parsedEnv, parseErr := ParseProfile(rawEnv)
+		if parseErr != nil {
+			return nacosBootstrap{}, fmt.Errorf("环境变量 %s 无效: %w", EnvAppEnv, parseErr)
+		}
+		profile = parsedEnv
+	}
+	nc.Profile = profile
 	if nc.ClientConfig.NamespaceID = strings.TrimSpace(nc.ClientConfig.NamespaceID); nc.ClientConfig.NamespaceID == "" {
-		nc.ClientConfig.NamespaceID = DefaultNamespace
+		nc.ClientConfig.NamespaceID = nc.Profile
 	}
 	if nc.Group = strings.TrimSpace(nc.Group); nc.Group == "" {
 		nc.Group = DefaultGroup

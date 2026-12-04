@@ -43,7 +43,7 @@ func TestIntegrationServiceBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.CloseClient)
-	for id, content := range map[string]string{SharedServiceDataID: "Port: 8888\n", "test-api.yaml": "Name: test-api\nPort: 9090\n"} {
+	for id, content := range map[string]string{SharedProfileDataID(nc.EffectiveProfile()): "Port: 8888\n", nc.DataID: "Name: test-api\nPort: 9090\n"} {
 		param := vo.ConfigParam{Group: group, DataId: id, Content: content, Type: "yaml"}
 		if published, err := client.PublishConfig(param); err != nil || !published {
 			t.Fatalf("publish %s: %v", id, err)

@@ -46,17 +46,12 @@ func LoadRPCSecurity(ctx context.Context, nc NacosConfig, service string) (share
 	if timeout == 0 {
 		timeout = 5000
 	}
-	client := &http.Client{
-		Timeout: time.Duration(timeout) * time.Millisecond,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	timeoutDuration := time.Duration(timeout) * time.Millisecond
 	for _, server := range nc.ServerConfigs {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		shared, credential, err = readNacosRPCSecurity(ctx, client, nc, server, service)
+		shared, credential, err = readNacosRPCSecurity(ctx, timeoutDuration, nc, server, service)
 		if err == nil {
 			return shared, credential, nil
 		}
@@ -64,14 +59,32 @@ func LoadRPCSecurity(ctx context.Context, nc NacosConfig, service string) (share
 	return nil, nil, fmt.Errorf("加载 Nacos 内网 RPC 凭据失败 (group=%s, service=%s): %w", nc.rpcSecurityGroup, service, err)
 }
 
-func readNacosRPCSecurity(ctx context.Context, client *http.Client, nc NacosConfig, server ServerConfig, service string) ([]byte, []byte, error) {
+func readNacosRPCSecurity(ctx context.Context, timeout time.Duration, nc NacosConfig, server ServerConfig, service string) ([]byte, []byte, error) {
 	base := url.URL{Scheme: server.Scheme, Host: net.JoinHostPort(server.IPAddr, strconv.FormatUint(server.Port, 10))}
 	if base.Scheme == "" {
 		base.Scheme = "http"
 	}
-	isLoopback := strings.EqualFold(server.IPAddr, "localhost") || net.ParseIP(server.IPAddr).IsLoopback()
-	if base.Scheme != "https" && !(base.Scheme == "http" && isLoopback) {
-		return nil, nil, errors.New("远程 Nacos 的 RPC 凭据必须通过 HTTPS 读取")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	switch base.Scheme {
+	case "https":
+	case "http":
+		if nc.IsDevProfile() {
+			if err := ValidateDevPlaintextHost(ctx, server.IPAddr); err != nil {
+				return nil, nil, fmt.Errorf("dev 环境仅允许通过 HTTP 读取回环或私有内网 Nacos 的 RPC 凭据: %w", err)
+			}
+			transport.DialContext = NewDevPrivateDialContext(&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second})
+		} else if !IsLoopbackHost(server.IPAddr) {
+			return nil, nil, errors.New("远程 Nacos 的 RPC 凭据必须通过 HTTPS 读取")
+		}
+	default:
+		return nil, nil, fmt.Errorf("不支持的 Nacos 协议 %q", base.Scheme)
+	}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	base.Path = strings.TrimRight(server.ContextPath, "/")
 	if base.Path == "" {

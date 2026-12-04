@@ -30,47 +30,197 @@ const sharedBootstrap = `Nacos:
 
 // TestSharedServiceBootstrap 验证连接默认值、专属配置覆盖和共享配置监听。
 func TestSharedServiceBootstrap(t *testing.T) {
-	for _, tc := range []struct{ name, extra, namespace, group string }{
-		{"defaults", "", DefaultNamespace, DefaultGroup},
-		{"namespace", "  ClientConfig:\n    NamespaceID: dev-go\n", "dev-go", DefaultGroup},
-		{"group", "  Group: BACKEND\n", DefaultNamespace, "BACKEND"},
-		{"custom", "  ClientConfig:\n    NamespaceID: release-test\n  Group: BACKEND\n", "release-test", "BACKEND"},
+	t.Setenv(EnvAppEnv, "")
+	for _, tc := range []struct{ name, extra, profile, namespace, group string }{
+		{"defaults", "", ProfileProd, ProfileProd, DefaultGroup},
+		{"dev-explicit-namespace", "Profile: dev\n", ProfileDev, "dev-go", DefaultGroup},
+		{"dev-auto-namespace", "Profile: dev\n", ProfileDev, ProfileDev, DefaultGroup},
+		{"test-group", "Profile: test\n", ProfileTest, ProfileTest, "BACKEND"},
+		{"custom", "", ProfileProd, "release-test", "BACKEND"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := newMockNacosClient()
-			shared := tc.group + ":" + SharedServiceDataID
-			specific := tc.group + ":gateway-api.yaml"
-			remote.configs[shared] = "Port: 8080\n"
+			baseShared := tc.group + ":" + SharedServiceDataID
+			profileShared := tc.group + ":" + SharedProfileDataID(tc.profile)
+			specific := tc.group + ":" + ServiceProfileDataID("gateway", tc.profile)
+			remote.configs[profileShared] = "Port: 8080\n"
 			remote.configs[specific] = "Name: gateway-api\nPort: 9090\n"
 			var cfg TestAppConfig
-			file := writeServiceConfig(t, sharedBootstrap+tc.extra)
+			content := tc.extra + sharedBootstrap
+			if tc.name == "dev-explicit-namespace" {
+				content += "  ClientConfig:\n    NamespaceID: dev-go\n"
+			} else if tc.name == "test-group" {
+				content += "  Group: BACKEND\n"
+			} else if tc.name == "custom" {
+				content += "  ClientConfig:\n    NamespaceID: release-test\n  Group: BACKEND\n"
+			}
+			file := writeServiceConfig(t, content)
 			if err := loadService(t.Context(), file, "nacos", "gateway", &cfg, WithClient(remote)); err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Port != 9090 || cfg.Nacos.ClientConfig.NamespaceID != tc.namespace || cfg.Nacos.Group != tc.group {
-				t.Fatal("配置加载未使用解析后的环境或服务专属值")
+			if cfg.Port != 9090 || cfg.Nacos.ClientConfig.NamespaceID != tc.namespace || cfg.Nacos.Group != tc.group || cfg.Nacos.EffectiveProfile() != tc.profile {
+				t.Fatalf("配置加载未使用解析后的环境或服务专属值: port=%d ns=%s group=%s profile=%s", cfg.Port, cfg.Nacos.ClientConfig.NamespaceID, cfg.Nacos.Group, cfg.Nacos.EffectiveProfile())
 			}
 			loader := NewLoader(WithClient(remote))
 			defer loader.Close()
 			if err := loader.ListenConfig(cfg.Nacos, func(_, _, _, _ string) {}); err != nil {
 				t.Fatal(err)
 			}
-			if len(remote.listeners) != 2 || remote.listeners[shared] == nil || remote.listeners[specific] == nil {
-				t.Fatal("应监听共享配置和网关专属配置")
+			if len(remote.listeners) != 3 || remote.listeners[baseShared] == nil || remote.listeners[profileShared] == nil || remote.listeners[specific] == nil {
+				t.Fatalf("应监听三层配置（基础公共、环境公共、服务专属），实际 listeners=%v", remote.listeners)
 			}
-			delete(remote.configs, shared)
-			if err := loadService(t.Context(), file, "nacos", "gateway", &cfg, WithClient(remote)); err == nil || !strings.Contains(err.Error(), SharedServiceDataID) {
-				t.Fatalf("共享配置缺失后应报告 DataID，得到 %v", err)
+			delete(remote.configs, profileShared)
+			if err := loadService(t.Context(), file, "nacos", "gateway", &cfg, WithClient(remote)); err == nil || !strings.Contains(err.Error(), SharedProfileDataID(tc.profile)) {
+				t.Fatalf("必选环境公共配置缺失后应报告 DataID，得到 %v", err)
 			}
 		})
 	}
 }
 
+// TestProfilePrecedenceAndFailClosed 验证 Profile 优先级（APP_ENV > 引导文件 > 默认 prod）及非法值 Fail-Closed。
+func TestProfilePrecedenceAndFailClosed(t *testing.T) {
+	t.Run("default-fail-closed-prod", func(t *testing.T) {
+		t.Setenv(EnvAppEnv, "")
+		nc, err := ReadNacosBootstrap(writeServiceConfig(t, sharedBootstrap))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nc.EffectiveProfile() != ProfileProd || nc.IsDevProfile() || nc.ClientConfig.NamespaceID != ProfileProd {
+			t.Fatalf("未声明 Profile 时必须 Fail-Closed 回落为 prod，得到 profile=%s ns=%s", nc.EffectiveProfile(), nc.ClientConfig.NamespaceID)
+		}
+	})
+
+	t.Run("bootstrap-profile-and-env-override", func(t *testing.T) {
+		file := writeServiceConfig(t, "Profile: prod\n"+sharedBootstrap)
+		t.Setenv(EnvAppEnv, "dev")
+		nc, err := ReadNacosBootstrap(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nc.EffectiveProfile() != ProfileDev || !nc.IsDevProfile() || nc.ClientConfig.NamespaceID != ProfileDev {
+			t.Fatalf("APP_ENV=dev 应覆盖引导文件 Profile: prod，得到 profile=%s ns=%s", nc.EffectiveProfile(), nc.ClientConfig.NamespaceID)
+		}
+
+		// 显式 NamespaceID（如 dev-go）不得被 Profile 覆盖
+		explicitNS := writeServiceConfig(t, "Profile: dev\n"+sharedBootstrap+"  ClientConfig:\n    NamespaceID: dev-go\n")
+		t.Setenv(EnvAppEnv, "test")
+		nc, err = ReadNacosBootstrap(explicitNS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nc.EffectiveProfile() != ProfileTest || nc.IsDevProfile() || nc.ClientConfig.NamespaceID != "dev-go" {
+			t.Fatalf("显式 NamespaceID=dev-go 不得被覆盖，得到 profile=%s ns=%s", nc.EffectiveProfile(), nc.ClientConfig.NamespaceID)
+		}
+	})
+
+	t.Run("nacos-nested-profile-and-conflict", func(t *testing.T) {
+		t.Setenv(EnvAppEnv, "")
+		nc, err := ReadNacosBootstrap(writeServiceConfig(t, sharedBootstrap+"  Profile: test\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nc.EffectiveProfile() != ProfileTest || nc.ClientConfig.NamespaceID != ProfileTest {
+			t.Fatalf("Nacos.Profile=test 未生效，得到 profile=%s ns=%s", nc.EffectiveProfile(), nc.ClientConfig.NamespaceID)
+		}
+		if _, err := ReadNacosBootstrap(writeServiceConfig(t, "Profile: dev\n"+sharedBootstrap+"  Profile: prod\n")); err == nil {
+			t.Fatal("顶层 Profile 与 Nacos.Profile 冲突时应启动失败")
+		}
+	})
+
+	t.Run("invalid-profile-rejected", func(t *testing.T) {
+		t.Setenv(EnvAppEnv, "")
+		if _, err := ReadNacosBootstrap(writeServiceConfig(t, "Profile: staging\n"+sharedBootstrap)); err == nil {
+			t.Fatal("引导文件未知 Profile 应直接启动失败")
+		}
+		t.Setenv(EnvAppEnv, "local")
+		if _, err := ReadNacosBootstrap(writeServiceConfig(t, "Profile: dev\n"+sharedBootstrap)); err == nil {
+			t.Fatal("非法 APP_ENV 应直接启动失败")
+		}
+	})
+
+	t.Run("zero-and-corrupt-nacos-config-fail-closed", func(t *testing.T) {
+		if (NacosConfig{}).EffectiveProfile() != ProfileProd || (NacosConfig{}).IsDevProfile() {
+			t.Fatal("零值 NacosConfig 必须按 prod 严格态处理")
+		}
+		bad := NacosConfig{Profile: "unknown"}
+		if bad.EffectiveProfile() != ProfileProd || bad.IsDevProfile() {
+			t.Fatal("非法 Profile 值的只读判定必须按 prod 严格态处理")
+		}
+	})
+}
+
+// TestThreeLayerProfileMerge 验证三层后缀配置深度合并顺序及可选/必选边界。
+func TestThreeLayerProfileMerge(t *testing.T) {
+	t.Setenv(EnvAppEnv, "")
+	type layeredConfig struct {
+		TestAppConfig
+		Redis struct {
+			Host string `json:"host,optional"`
+			Pass string `json:"pass,optional"`
+		} `json:"redis,optional"`
+		Auth struct {
+			AccessSecret string `json:"accessSecret,optional"`
+		} `json:"auth,optional"`
+	}
+	file := writeServiceConfig(t, "Profile: dev\n"+sharedBootstrap+"  ClientConfig:\n    NamespaceID: dev-go\n")
+
+	t.Run("all-three-layers-present", func(t *testing.T) {
+		remote := newMockNacosClient()
+		remote.configs[DefaultGroup+":blade-common.yaml"] = "Port: 7000\nRedis:\n  Host: base-redis:6379\n  Pass: base-pass\nAuth:\n  AccessSecret: base-secret\n"
+		remote.configs[DefaultGroup+":blade-common-dev.yaml"] = "Port: 8000\nRedis:\n  Host: dev-redis:6379\n"
+		remote.configs[DefaultGroup+":gateway-api-dev.yaml"] = "Name: gateway-api\nPort: 8080\n"
+		var cfg layeredConfig
+		if err := loadService(t.Context(), file, "nacos", "gateway", &cfg, WithClient(remote)); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Port != 8080 || cfg.Redis.Host != "dev-redis:6379" || cfg.Redis.Pass != "base-pass" || cfg.Auth.AccessSecret != "base-secret" {
+			t.Fatalf("三层合并覆盖顺序异常: %+v", cfg)
+		}
+		if cfg.Nacos.strictServiceName != "gateway-api" || cfg.Nacos.DataID != "gateway-api-dev.yaml" {
+			t.Fatalf("服务名身份校验或 DataID 推导异常: strict=%s dataID=%s", cfg.Nacos.strictServiceName, cfg.Nacos.DataID)
+		}
+	})
+
+	t.Run("optional-base-layer-missing-or-empty", func(t *testing.T) {
+		remote := newMockNacosClient()
+		remote.configs[DefaultGroup+":blade-common-dev.yaml"] = "Port: 8000\nRedis:\n  Host: dev-redis:6379\n"
+		remote.configs[DefaultGroup+":gateway-api-dev.yaml"] = "Name: gateway-api\nPort: 8080\n"
+		var cfg layeredConfig
+		if err := loadService(t.Context(), file, "nacos", "gateway", &cfg, WithClient(remote)); err != nil {
+			t.Fatalf("可选 blade-common.yaml 缺失不应阻断启动: %v", err)
+		}
+		if cfg.Port != 8080 || cfg.Redis.Host != "dev-redis:6379" {
+			t.Fatalf("两层合并结果异常: %+v", cfg)
+		}
+		// 模拟真实 Nacos SDK 对不存在配置返回空字符串与 nil error
+		remote.configs[DefaultGroup+":blade-common.yaml"] = ""
+		cfg = layeredConfig{}
+		if err := loadService(t.Context(), file, "nacos", "gateway", &cfg, WithClient(remote)); err != nil {
+			t.Fatalf("可选 blade-common.yaml 为空不应阻断启动: %v", err)
+		}
+	})
+
+	t.Run("required-layers-missing-fail", func(t *testing.T) {
+		remote := newMockNacosClient()
+		remote.configs[DefaultGroup+":blade-common.yaml"] = "Port: 7000\n"
+		remote.configs[DefaultGroup+":gateway-api-dev.yaml"] = "Name: gateway-api\nPort: 8080\n"
+		if err := loadService(t.Context(), file, "nacos", "gateway", &layeredConfig{}, WithClient(remote)); err == nil || !strings.Contains(err.Error(), "blade-common-dev.yaml") {
+			t.Fatalf("必选环境公共层缺失必须报错，得到 %v", err)
+		}
+		remote.configs[DefaultGroup+":blade-common-dev.yaml"] = "Port: 8000\n"
+		delete(remote.configs, DefaultGroup+":gateway-api-dev.yaml")
+		if err := loadService(t.Context(), file, "nacos", "gateway", &layeredConfig{}, WithClient(remote)); err == nil || !strings.Contains(err.Error(), "gateway-api-dev.yaml") {
+			t.Fatalf("必选服务专属层缺失必须报错，得到 %v", err)
+		}
+	})
+}
+
 // TestServiceRPCSecurityGroup 验证服务读取合并后的凭据分组。
 func TestServiceRPCSecurityGroup(t *testing.T) {
+	t.Setenv(EnvAppEnv, "")
 	remote := newMockNacosClient()
-	remote.configs[DefaultGroup+":"+SharedServiceDataID] = "RPCSecurityGroup: BLADE_RPC\n"
-	dataID := DefaultGroup + ":gateway-api.yaml"
+	remote.configs[DefaultGroup+":blade-common-prod.yaml"] = "RPCSecurityGroup: BLADE_RPC\n"
+	dataID := DefaultGroup + ":gateway-api-prod.yaml"
 	remote.configs[dataID] = "Name: gateway-api\nPort: 8080\n"
 	file := writeServiceConfig(t, sharedBootstrap)
 	var cfg TestAppConfig

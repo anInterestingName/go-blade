@@ -27,8 +27,54 @@ const DefaultGroup = "DEFAULT_GROUP"
 // DefaultNamespace 是 Nacos 公共命名空间的 ID。
 const DefaultNamespace = "public"
 
-// SharedServiceDataID 是同环境各服务共同读取的配置集。
+// ProfileDev 表示本地与开发隔离环境等级。
+const ProfileDev = "dev"
+
+// ProfileTest 表示测试与预发验证环境等级。
+const ProfileTest = "test"
+
+// ProfileProd 表示生产及默认 Fail-Closed 严格环境等级。
+const ProfileProd = "prod"
+
+// DefaultProfile 是未显式声明环境等级时的 Fail-Closed 默认值。
+const DefaultProfile = ProfileProd
+
+// SharedServiceDataID 是同环境各服务共同读取的可选基础公共配置集。
 const SharedServiceDataID = "blade-common.yaml"
+
+// ParseProfile 校验并规范化环境等级字符串（仅允许 dev、test、prod）；空字符串按 Fail-Closed 规则回落为 prod。
+func ParseProfile(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return DefaultProfile, nil
+	case ProfileDev:
+		return ProfileDev, nil
+	case ProfileTest:
+		return ProfileTest, nil
+	case ProfileProd:
+		return ProfileProd, nil
+	default:
+		return "", fmt.Errorf("无效的环境等级 Profile %q（仅允许 dev、test、prod）", raw)
+	}
+}
+
+// SharedProfileDataID 返回指定环境等级的必选环境公共配置集 DataID（blade-common-{profile}.yaml）。
+func SharedProfileDataID(profile string) string {
+	p, err := ParseProfile(profile)
+	if err != nil {
+		p = DefaultProfile
+	}
+	return "blade-common-" + p + ".yaml"
+}
+
+// ServiceProfileDataID 返回指定逻辑服务名与环境等级的服务专属配置集 DataID（{service}-api-{profile}.yaml）。
+func ServiceProfileDataID(serviceName, profile string) string {
+	p, err := ParseProfile(profile)
+	if err != nil {
+		p = DefaultProfile
+	}
+	return serviceName + "-api-" + p + ".yaml"
+}
 
 // 环境变量名称常量，用于零配置/环境变量启动时自动探测 Nacos。
 const (
@@ -101,18 +147,52 @@ type NacosClient interface {
 
 // NacosConfig 包含连接 Nacos 配置中心所需的基础参数。
 type NacosConfig struct {
+	// Profile 运行环境等级 (dev、test、prod)，作为配置分层后缀与安全严格度的唯一事实来源
+	Profile string `json:"profile,optional" yaml:"profile"`
 	// ServerConfigs Nacos 服务端节点配置
 	ServerConfigs []ServerConfig `json:"serverConfigs,optional" yaml:"serverConfigs"`
 	// ClientConfig Nacos 客户端通用配置
 	ClientConfig ClientConfig `json:"clientConfig,optional" yaml:"clientConfig"`
-	// DataID 微服务专属配置集 ID (如 auth-api.yaml)
+	// DataID 微服务专属配置集 ID (如 auth-api-dev.yaml)
 	DataID string `json:"dataId,optional" yaml:"dataId"`
 	// Group 配置分组 (默认为 DEFAULT_GROUP)
 	Group string `json:"group,optional" yaml:"group"`
-	// SharedConfigs 公共共享配置集 DataID 列表 (如 ["blade-common.yaml"])，按声明顺序深度合并并由专属 DataID 覆盖
-	SharedConfigs     []string `json:"sharedConfigs,optional" yaml:"sharedConfigs"`
-	strictServiceName string
-	rpcSecurityGroup  string
+	// SharedConfigs 公共共享配置集 DataID 列表 (如 ["blade-common.yaml", "blade-common-dev.yaml"])，按声明顺序深度合并并由专属 DataID 覆盖
+	SharedConfigs         []string `json:"sharedConfigs,optional" yaml:"sharedConfigs"`
+	optionalSharedConfigs []string
+	strictServiceName     string
+	rpcSecurityGroup      string
+}
+
+// EffectiveProfile 返回解析规范化后的运行环境等级；未配置或非法值按 Fail-Closed 规则回落为 prod。
+func (nc NacosConfig) EffectiveProfile() string {
+	p, err := ParseProfile(nc.Profile)
+	if err != nil {
+		return ProfileProd
+	}
+	return p
+}
+
+// IsDevProfile 报告当前 Nacos 配置是否显式运行在 dev 环境等级。
+func (nc NacosConfig) IsDevProfile() bool {
+	return nc.EffectiveProfile() == ProfileDev
+}
+
+func (nc NacosConfig) isOptionalSharedConfig(id string) bool {
+	for _, opt := range nc.optionalSharedConfigs {
+		if normalizeDataID(opt) == id {
+			return true
+		}
+	}
+	return false
+}
+
+func isConfigNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "not exist")
 }
 
 // ServerConfig 定义 Nacos 单个节点连接地址。
@@ -338,6 +418,12 @@ func DetectNacosConfigFromEnv(fallbackServiceName string) (NacosConfig, bool) {
 		}
 	}
 
+	profile := ""
+	if rawEnv := strings.TrimSpace(os.Getenv(EnvAppEnv)); rawEnv != "" {
+		if parsed, err := ParseProfile(rawEnv); err == nil {
+			profile = parsed
+		}
+	}
 	ns := strings.TrimSpace(os.Getenv(EnvNacosNamespace))
 	if ns == "" {
 		ns = strings.TrimSpace(os.Getenv(EnvAppEnv))
@@ -358,6 +444,7 @@ func DetectNacosConfigFromEnv(fallbackServiceName string) (NacosConfig, bool) {
 	sharedConfigs := parseSharedDataIDs(os.Getenv(EnvNacosSharedDataIDs))
 
 	nc := NacosConfig{
+		Profile: profile,
 		ServerConfigs: []ServerConfig{
 			{
 				IPAddr: ip,
@@ -456,8 +543,14 @@ func backfillNacosConfig(target any, bootstrap NacosConfig) {
 	if current.DataID == "" {
 		current.DataID = bootstrap.DataID
 	}
+	if current.Profile == "" {
+		current.Profile = bootstrap.Profile
+	}
 	if len(current.SharedConfigs) == 0 && len(bootstrap.SharedConfigs) > 0 {
 		current.SharedConfigs = append([]string(nil), bootstrap.SharedConfigs...)
+	}
+	if len(current.optionalSharedConfigs) == 0 && len(bootstrap.optionalSharedConfigs) > 0 {
+		current.optionalSharedConfigs = append([]string(nil), bootstrap.optionalSharedConfigs...)
 	}
 	nacosField.Set(reflect.ValueOf(current))
 }
@@ -960,14 +1053,21 @@ func (l *Loader) LoadFromNacos(ctx context.Context, nc NacosConfig, target any) 
 		}
 		seen[sharedID] = struct{}{}
 
+		optional := nc.isOptionalSharedConfig(sharedID)
 		sharedContent, err := l.client.GetConfig(vo.ConfigParam{
 			DataId: sharedID,
 			Group:  group,
 		})
 		if err != nil {
+			if optional && isConfigNotFoundErr(err) {
+				continue
+			}
 			return fmt.Errorf("get shared config from nacos failed (dataId: %s, group: %s): %w", sharedID, group, err)
 		}
 		if strings.TrimSpace(sharedContent) == "" {
+			if optional {
+				continue
+			}
 			return fmt.Errorf("empty shared config content received from nacos (dataId: %s, group: %s)", sharedID, group)
 		}
 		yamlDocs = append(yamlDocs, sharedContent)

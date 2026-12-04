@@ -44,18 +44,9 @@ func runPublisher(ctx context.Context, bootstrapPath, sourcePath string, checkOn
 	if err != nil {
 		return err
 	}
-	dataID := filepath.Base(sourcePath)
-	switch {
-	case nc.DataID != "" && dataID != nc.DataID:
-		return errors.New("源文件名必须与引导配置中的 Nacos.DataID 一致")
-	case nc.DataID == "":
-		nc.DataID = dataID
-		if dataID != pkgconfig.SharedServiceDataID {
-			if !strings.HasSuffix(dataID, "-api.yaml") || dataID == "-api.yaml" {
-				return errors.New("源文件名必须为 blade-common.yaml 或 <服务名>-api.yaml")
-			}
-			nc.SharedConfigs = []string{pkgconfig.SharedServiceDataID}
-		}
+	nc, err = resolvePublishConfig(nc, sourcePath)
+	if err != nil {
+		return err
 	}
 	content, err := os.ReadFile(sourcePath)
 	if err != nil {
@@ -79,8 +70,37 @@ func runPublisher(ctx context.Context, bootstrapPath, sourcePath string, checkOn
 	} else if preserve {
 		action = "保留已发布配置"
 	}
-	fmt.Printf("%s：namespace=%s group=%s dataId=%s\n", action, nc.ClientConfig.NamespaceID, nc.Group, nc.DataID)
+	fmt.Printf("%s：profile=%s namespace=%s group=%s dataId=%s\n", action, nc.EffectiveProfile(), nc.ClientConfig.NamespaceID, nc.Group, nc.DataID)
 	return nil
+}
+
+func resolvePublishConfig(nc pkgconfig.NacosConfig, sourcePath string) (pkgconfig.NacosConfig, error) {
+	dataID := filepath.Base(sourcePath)
+	if nc.DataID != "" {
+		if dataID != nc.DataID {
+			return pkgconfig.NacosConfig{}, errors.New("源文件名必须与引导配置中的 Nacos.DataID 一致")
+		}
+		return nc, nil
+	}
+	profile := nc.EffectiveProfile()
+	sharedProfileID := pkgconfig.SharedProfileDataID(profile)
+	nc.DataID = dataID
+	switch {
+	case dataID == pkgconfig.SharedServiceDataID, dataID == sharedProfileID:
+		nc.SharedConfigs = nil
+		return nc, nil
+	default:
+		suffix := "-api-" + profile + ".yaml"
+		if !strings.HasSuffix(dataID, suffix) {
+			return pkgconfig.NacosConfig{}, fmt.Errorf("源文件名必须为 %s、%s 或 <服务名>-api-%s.yaml", pkgconfig.SharedServiceDataID, sharedProfileID, profile)
+		}
+		service := strings.TrimSuffix(dataID, suffix)
+		if !pkgconfig.IsValidServiceName(service) {
+			return pkgconfig.NacosConfig{}, fmt.Errorf("源文件名 %q 包含无效的逻辑服务名", dataID)
+		}
+		nc.SharedConfigs = []string{sharedProfileID}
+		return nc, nil
+	}
 }
 
 func publishMissingConfig(ctx context.Context, client configPublisher, nc pkgconfig.NacosConfig, content string, checkOnly, preserve bool) (bool, error) {
