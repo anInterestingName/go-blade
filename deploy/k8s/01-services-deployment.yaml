@@ -37,8 +37,6 @@ spec:
             - name: http
               containerPort: 8080
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
@@ -124,8 +122,6 @@ spec:
             - name: grpc
               containerPort: 9001
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
@@ -213,8 +209,6 @@ spec:
             - name: grpc
               containerPort: 9002
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
@@ -302,8 +296,6 @@ spec:
             - name: grpc
               containerPort: 9003
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
@@ -391,8 +383,6 @@ spec:
             - name: grpc
               containerPort: 9004
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
@@ -480,8 +470,6 @@ spec:
             - name: grpc
               containerPort: 9005
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:
@@ -564,8 +552,6 @@ spec:
             - {name: http, containerPort: 8893}
             - {name: grpc, containerPort: 9006}
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: NACOS_INSTANCE_IP
               valueFrom:
                 fieldRef:

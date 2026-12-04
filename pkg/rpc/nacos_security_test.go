@@ -98,8 +98,12 @@ func TestConfigureNacosSecurity_GradedTLSMatrix(t *testing.T) {
 		require.Error(t, ValidateNacosSecurity(profile, "gateway", false, marshalShared("", "http://127.0.0.1:4444/"), []byte(`{"ClientSecret":"sec"}`)),
 			"profile=%q 调用端无 CA 应失败", profile)
 	}
-	// 非法 Profile 一律失败
+	// 非法 Profile 或非法逻辑服务名一律失败（含 dev 免证书模式）
 	require.Error(t, ValidateNacosSecurity("staging", "system", true, marshalShared(string(ca), "https://hydra.internal/"), systemCertCred))
+	for _, badSvc := range []string{"", "system-api", "../system", "System"} {
+		require.Error(t, ValidateNacosSecurity(config.ProfileDev, badSvc, false, marshalShared("", "http://127.0.0.1:4444/"), []byte("{}")),
+			"非法逻辑服务名 %q 在 dev 明文模式应被拒绝", badSvc)
+	}
 
 	// 2. dev Profile：无证书 + 回环/私有内网 http:// Issuer 可正常装配并启用机器 JWT
 	for _, devIssuer := range []string{

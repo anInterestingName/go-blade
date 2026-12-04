@@ -1,6 +1,6 @@
 ﻿param(
     [ValidateSet('dev', 'test', 'prod')][string]$Profile = 'prod',
-    [ValidateNotNullOrEmpty()][string]$NamespaceID = '',
+    [string]$NamespaceID = '',
     [Parameter(Mandatory)][ValidatePattern('^(?!latest$)[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$')][string]$ImageTag,
     [ValidateNotNullOrEmpty()][string]$NacosHost = 'blade-nacos.go-blade.svc.cluster.local',
     [ValidateRange(1, 65535)][int]$NacosPort = 8848,

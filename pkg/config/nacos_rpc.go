@@ -65,6 +65,7 @@ func readNacosRPCSecurity(ctx context.Context, timeout time.Duration, nc NacosCo
 		base.Scheme = "http"
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	switch base.Scheme {
 	case "https":
 	case "http":

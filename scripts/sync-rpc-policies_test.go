@@ -18,6 +18,7 @@ import (
 	"time"
 
 	bladev1 "github.com/go-blade/api/proto/blade/v1"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -582,5 +583,31 @@ func TestSyncRPCPolicies_PublishNacosPreserveBytesDryRunCASAndReadback(t *testin
 		require.Equal(t, 0, mock.loginCalls)
 		require.Equal(t, 1, mock.publishCalls)
 		mock.mu.Unlock()
+	})
+
+	t.Run("DevProfileAllowsPrivateHTTPAndRejectsPublicHTTP", func(t *testing.T) {
+		// dev Profile 对公网 IP HTTP 依然拒绝
+		devPublicBoot := filepath.Join(t.TempDir(), "dev-public-http.yaml")
+		require.NoError(t, os.WriteFile(devPublicBoot, []byte("Profile: dev\nNacos:\n  ServerConfigs:\n    - IPAddr: 8.8.8.8\n      Port: 8848\n      Scheme: http\n  ClientConfig:\n    NamespaceID: dev\n"), 0o644))
+		var out, errBuf bytes.Buffer
+		err := runSync(context.Background(), cliOptions{
+			publishNacos:  true,
+			bootstrapPath: devPublicBoot,
+			group:         "BLADE_RPC",
+			policiesPath:  policiesPath,
+			legacyPath:    legacyPath,
+		}, allServiceProtoFiles, &out, &errBuf)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "dev 环境仅允许通过 HTTP 访问回环或私有内网")
+
+		// dev Profile 允许私有内网 IP 构造 HTTP 客户端（与 pkg/config 保持一致）
+		_, base, buildErr := buildNacosServerClient(context.Background(), time.Second, true, pkgconfig.ServerConfig{IPAddr: "10.20.30.40", Port: 8848, Scheme: "http"})
+		require.NoError(t, buildErr)
+		require.Equal(t, "http://10.20.30.40:8848/nacos", base.String())
+
+		// 非 dev Profile 拒绝私有内网 IP HTTP
+		_, _, strictErr := buildNacosServerClient(context.Background(), time.Second, false, pkgconfig.ServerConfig{IPAddr: "10.20.30.40", Port: 8848, Scheme: "http"})
+		require.Error(t, strictErr)
+		require.Contains(t, strictErr.Error(), "HTTPS")
 	})
 }

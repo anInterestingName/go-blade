@@ -57,6 +57,13 @@ spec:
       labels:
         app: hydra
     spec:
+      initContainers:
+        - name: hydra-migrate
+          image: oryd/hydra:v2.2.0
+          args: ["migrate", "sql", "-e", "--yes"]
+          envFrom:
+            - secretRef:
+                name: blade-hydra-runtime
       containers:
         - name: hydra
           image: oryd/hydra:v2.2.0
@@ -208,8 +215,6 @@ spec:
             - "-pki-dir"
             - "/run/pki"
           env:
-            - name: APP_ENV
-              value: "prod"
             - name: BLADE_RPC_HYDRA_ADMIN_URL
               value: "http://hydra:4445"
             - name: BLADE_RPC_ISSUER

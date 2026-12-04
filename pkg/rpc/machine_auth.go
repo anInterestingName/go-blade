@@ -62,6 +62,9 @@ var callerID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,100}$`)
 var actionScope = regexp.MustCompile(`^blade\.rpc\.[a-z0-9.-]+$`)
 
 func newMachineSecurity(profile string, transport *internalTransport, service, issuer string, policies []machineRule, clients map[string]string, secret string) (*machineSecurity, error) {
+	if !config.IsValidServiceName(service) {
+		return nil, errors.New("内网 OAuth2 逻辑服务名无效")
+	}
 	effProfile, err := config.ParseProfile(profile)
 	if err != nil {
 		return nil, err

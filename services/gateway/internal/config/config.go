@@ -52,10 +52,14 @@ type BrowserSessionConfig struct {
 	CSRFSecret string `json:",optional"`
 }
 
-// ValidateBrowserSession 校验浏览器会话安全配置；非开发模式启用时要求注入至少 32 字节的 BLADE_CSRF_SECRET，防止静默降级。
+// ValidateBrowserSession 校验浏览器会话安全配置；非 dev Nacos 环境禁止启用 Development 回环模式，
+// 且非开发模式启用时要求注入至少 32 字节的 BLADE_CSRF_SECRET，防止静默降级。
 func (c Config) ValidateBrowserSession() error {
 	if !c.BrowserSession.Enabled {
 		return nil
+	}
+	if len(c.Nacos.ServerConfigs) > 0 && !c.Nacos.IsDevProfile() && c.BrowserSession.Development {
+		return errors.New("非 dev 环境禁止启用 BrowserSession.Development 回环调试模式")
 	}
 	if !c.BrowserSession.Development && len(c.BrowserSession.CSRFSecret) < 32 {
 		return errors.New("生产模式启用 BrowserSession 必须提供至少 32 字节的独立随机 BLADE_CSRF_SECRET")

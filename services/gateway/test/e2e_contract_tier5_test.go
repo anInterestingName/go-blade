@@ -23,6 +23,7 @@ import (
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
+	pkgjwt "github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -413,11 +414,15 @@ func TestE2EContractTier5(t *testing.T) {
 		_, err = vpnv1.NewVPNServiceClient(conn).GrantSubscription(unprivilegedBuyerMD, &vpnv1.GrantSubscriptionRequest{OwnerUserId: 1002, VersionId: 1})
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 
-		// 3. FulfillmentService 机器方法缺少机器调用方身份 -> PermissionDenied
+		// 3. FulfillmentService 机器方法缺少机器令牌 -> Unauthenticated；未授权调用方机器令牌 -> PermissionDenied
 		fulConn, err := grpc.NewClient(s.fulfillmentAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		require.NoError(t, err)
 		defer func() { _ = fulConn.Close() }()
 		_, err = fulfillmentv1.NewFulfillmentServiceClient(fulConn).SubmitFulfillment(missingUserMD, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "f1"})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+		unauthorizedCallerTok := s.machineIssuer.SignToken(t, "gateway", "service-vpn", pkgjwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", pkgjwt.RPCTenantScope("000000"))
+		unauthorizedCallerMD := pkgrpc.WithMachineBearerToken(missingUserMD, unauthorizedCallerTok)
+		_, err = fulfillmentv1.NewFulfillmentServiceClient(fulConn).SubmitFulfillment(unauthorizedCallerMD, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "f1"})
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 		// 4. 任意服务未声明方法在 gRPC 服务端 Fail-Closed 拒绝（Unimplemented 或 PermissionDenied）

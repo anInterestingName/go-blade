@@ -126,12 +126,6 @@ func NewMachineTokenSource(cfg MachineTokenSourceConfig, opts ...MachineTokenSou
 		return nil, errors.New("机器令牌源需要非空的 TokenEndpoint、ClientID 与 ClientSecret")
 	}
 	s := &MachineTokenSource{
-		client: &http.Client{
-			Timeout: defaultMachineTokenFetchTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
 		endpoint:     endpoint,
 		clientID:     clientID,
 		secret:       secret,
@@ -143,6 +137,14 @@ func NewMachineTokenSource(cfg MachineTokenSourceConfig, opts ...MachineTokenSou
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
+		}
+	}
+	if s.client == nil {
+		s.client = &http.Client{
+			Timeout: s.fetchTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		}
 	}
 	if s.validate == nil {

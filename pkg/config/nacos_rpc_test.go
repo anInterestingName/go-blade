@@ -190,4 +190,21 @@ func TestLoadRPCSecurityProfileProtocolMatrix(t *testing.T) {
 			require.ErrorContains(t, err, "HTTPS", "profile=%q host=%q 应强制 HTTPS", profile, host)
 		}
 	}
+
+	// 验证 HTTP_PROXY 环境变量不会劫持 LoadRPCSecurity 请求或绕过私有内网拨号策略
+	var proxyHit atomic.Bool
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHit.Store(true)
+		http.Error(w, "proxy must not be used", http.StatusBadGateway)
+	}))
+	t.Cleanup(proxySrv.Close)
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+
+	shared, cred, err = LoadRPCSecurity(t.Context(), devNC, "gateway")
+	require.NoError(t, err)
+	require.Equal(t, `{"ok":true}`, string(shared))
+	require.Equal(t, `{"ok":true}`, string(cred))
+	require.False(t, proxyHit.Load(), "LoadRPCSecurity 不得经由环境变量代理转发")
 }

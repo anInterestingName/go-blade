@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -40,7 +41,10 @@ const (
 	maxBootstrapBodySize = 4 << 20
 	readbackTimeout      = 5 * time.Second
 	readbackPollInterval = 150 * time.Millisecond
+	nacosCodeNotFound    = 20004
 )
+
+var validRPCGroupPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 type bootstrapOptions struct {
 	BootstrapPath string
@@ -198,8 +202,8 @@ func runBootstrap(ctx context.Context, opts bootstrapOptions, stdout io.Writer) 
 	profile := nc.EffectiveProfile()
 	namespaceID := nc.ClientConfig.NamespaceID
 	group := strings.TrimSpace(opts.Group)
-	if group == "" {
-		return errors.New("Nacos RPC 分组名不能为空")
+	if !validRPCGroupPattern.MatchString(group) {
+		return errors.New("Nacos RPC 分组名无效（仅允许 1-128 位字母、数字、下划线、点或连字符）")
 	}
 
 	issuer, err := normalizeAndValidateIssuer(profile, opts.Issuer)
@@ -655,6 +659,7 @@ func newHydraAdminClient(ctx context.Context, rawURL, hydraCAPath, fallbackCAPEM
 		return nil, errors.New("Hydra Admin 地址格式无效")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	switch u.Scheme {
 	case "http":
 		if err := pkgconfig.ValidateDevPlaintextHost(ctx, u.Hostname()); err != nil {
@@ -839,7 +844,7 @@ func syncHydraCallerClient(ctx context.Context, hydra *hydraAdminHTTPClient, nam
 		patch = append(patch, map[string]any{"op": "add", "path": "/client_name", "value": desiredName})
 	}
 	if needSecret {
-		patch = append(patch, map[string]any{"op": "replace", "path": "/client_secret", "value": secret})
+		patch = append(patch, map[string]any{"op": "add", "path": "/client_secret", "value": secret})
 	}
 
 	changed := false
@@ -920,6 +925,7 @@ func buildNacosHTTPClient(ctx context.Context, timeout time.Duration, isDev bool
 		scheme = "http"
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	switch scheme {
 	case "https":
 		if strings.TrimSpace(fallbackCAPEM) != "" {
@@ -1011,19 +1017,36 @@ func (s *nacosAdminSession) getConfig(ctx context.Context, namespaceID, group, d
 		return nil, "", false, fmt.Errorf("读取 Nacos 配置 %s 失败（HTTP %d）", dataID, res.StatusCode)
 	}
 	var result struct {
-		Code *int `json:"code"`
-		Data struct {
-			Content string `json:"content"`
-			MD5     string `json:"md5"`
-		} `json:"data"`
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxBootstrapBodySize)).Decode(&result); err != nil {
 		return nil, "", false, fmt.Errorf("解析 Nacos 配置 %s 响应失败", dataID)
 	}
-	if result.Code == nil || *result.Code != 0 || strings.TrimSpace(result.Data.Content) == "" {
+	if result.Code == nil {
+		return nil, "", false, fmt.Errorf("Nacos 配置 %s 响应缺少状态码", dataID)
+	}
+	if *result.Code == nacosCodeNotFound {
 		return nil, "", false, nil
 	}
-	return []byte(result.Data.Content), strings.TrimSpace(result.Data.MD5), true, nil
+	if *result.Code != 0 {
+		return nil, "", false, fmt.Errorf("读取 Nacos 配置 %s 失败（code=%d）", dataID, *result.Code)
+	}
+	trimmedData := bytes.TrimSpace(result.Data)
+	if len(trimmedData) == 0 || bytes.Equal(trimmedData, []byte("null")) {
+		return nil, "", false, nil
+	}
+	var payload struct {
+		Content string `json:"content"`
+		MD5     string `json:"md5"`
+	}
+	if err := json.Unmarshal(trimmedData, &payload); err != nil {
+		return nil, "", false, fmt.Errorf("解析 Nacos 配置 %s 数据载荷失败", dataID)
+	}
+	if strings.TrimSpace(payload.Content) == "" {
+		return nil, "", false, nil
+	}
+	return []byte(payload.Content), strings.TrimSpace(payload.MD5), true, nil
 }
 
 func (s *nacosAdminSession) publishConfig(ctx context.Context, namespaceID, group, dataID, content, casMD5 string) error {

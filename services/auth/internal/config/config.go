@@ -90,10 +90,16 @@ func (c BrowserSessionCleanupConfig) Interval() time.Duration {
 	return time.Duration(c.IntervalSeconds) * time.Second
 }
 
+// maxBrowserSessionCleanupBatchSize 限制单批清理条数上限，避免 PostgreSQL 复合主键元组 IN 超过 65535 参数限制或造成长事务锁表。
+const maxBrowserSessionCleanupBatchSize = 5000
+
 // EffectiveBatchSize 返回生效的单批删除条数上限。
 func (c BrowserSessionCleanupConfig) EffectiveBatchSize() int {
 	if c.BatchSize <= 0 {
 		return 500
+	}
+	if c.BatchSize > maxBrowserSessionCleanupBatchSize {
+		return maxBrowserSessionCleanupBatchSize
 	}
 	return c.BatchSize
 }

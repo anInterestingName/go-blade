@@ -225,6 +225,9 @@ func runBatchAndInvariantSuite(t *testing.T, db *gorm.DB) {
 }
 
 func TestBrowserSessionCleaner_BatchLoopTruncationAndSecurityInvariants(t *testing.T) {
+	if got := (config.BrowserSessionCleanupConfig{BatchSize: 50000}).EffectiveBatchSize(); got != 5000 {
+		t.Fatalf("oversized BatchSize should be clamped to 5000, got %d", got)
+	}
 	db := openSessionCleanupSQLiteDB(t)
 	runBatchAndInvariantSuite(t, db)
 }

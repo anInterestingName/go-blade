@@ -3,9 +3,12 @@ package config
 import (
 	"strings"
 	"testing"
+
+	pkgconfig "github.com/go-blade/pkg/config"
 )
 
 func TestValidateBrowserSession_ProdRequires32ByteCSRFSecret(t *testing.T) {
+	nacosServer := []pkgconfig.ServerConfig{{IPAddr: "nacos.internal", Port: 8848, Scheme: "https"}}
 	cases := []struct {
 		name    string
 		cfg     Config
@@ -17,9 +20,33 @@ func TestValidateBrowserSession_ProdRequires32ByteCSRFSecret(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "dev_allows_empty_secret_at_config_layer",
+			name:    "local_mode_dev_allows_empty_secret_at_config_layer",
 			cfg:     Config{BrowserSession: BrowserSessionConfig{Enabled: true, Development: true, CSRFSecret: ""}},
 			wantErr: false,
+		},
+		{
+			name: "nacos_dev_profile_allows_development_mode",
+			cfg: Config{
+				Nacos:          pkgconfig.NacosConfig{Profile: pkgconfig.ProfileDev, ServerConfigs: nacosServer},
+				BrowserSession: BrowserSessionConfig{Enabled: true, Development: true, CSRFSecret: ""},
+			},
+			wantErr: false,
+		},
+		{
+			name: "nacos_prod_profile_rejects_development_mode",
+			cfg: Config{
+				Nacos:          pkgconfig.NacosConfig{Profile: pkgconfig.ProfileProd, ServerConfigs: nacosServer},
+				BrowserSession: BrowserSessionConfig{Enabled: true, Development: true, CSRFSecret: strings.Repeat("k", 32)},
+			},
+			wantErr: true,
+		},
+		{
+			name: "nacos_test_profile_rejects_development_mode",
+			cfg: Config{
+				Nacos:          pkgconfig.NacosConfig{Profile: pkgconfig.ProfileTest, ServerConfigs: nacosServer},
+				BrowserSession: BrowserSessionConfig{Enabled: true, Development: true, CSRFSecret: strings.Repeat("k", 32)},
+			},
+			wantErr: true,
 		},
 		{
 			name:    "prod_missing_csrf_secret_fails_fast",

@@ -149,10 +149,13 @@ func newMockHydraServer(t *testing.T) *mockHydraServer {
 }
 
 type mockNacosServer struct {
-	mu           sync.Mutex
-	configs      map[string]string
-	publishCalls int
-	server       *httptest.Server
+	mu                 sync.Mutex
+	configs            map[string]string
+	publishCalls       int
+	failPublishOnceKey string
+	failGetDataID      string
+	failGetCode        int
+	server             *httptest.Server
 }
 
 func newMockNacosServer(t *testing.T) *mockNacosServer {
@@ -179,8 +182,18 @@ func newMockNacosServer(t *testing.T) *mockNacosServer {
 				q := r.URL.Query()
 				key := q.Get("namespaceId") + "|" + q.Get("groupName") + "|" + q.Get("dataId")
 				m.mu.Lock()
+				failDataID := m.failGetDataID
+				failCode := m.failGetCode
 				val, ok := m.configs[key]
 				m.mu.Unlock()
+				if failDataID != "" && q.Get("dataId") == failDataID {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code":    failCode,
+						"message": "injected nacos api error",
+						"data":    nil,
+					})
+					return
+				}
 				if !ok {
 					http.NotFound(w, r)
 					return
@@ -201,6 +214,12 @@ func newMockNacosServer(t *testing.T) *mockNacosServer {
 				content := r.FormValue("content")
 				casMD5 := r.FormValue("casMd5")
 				m.mu.Lock()
+				if m.failPublishOnceKey != "" && m.failPublishOnceKey == key {
+					m.failPublishOnceKey = ""
+					m.mu.Unlock()
+					http.Error(w, "injected transient publish failure", http.StatusInternalServerError)
+					return
+				}
 				if prev, exists := m.configs[key]; exists && casMD5 != "" {
 					sum := md5.Sum([]byte(prev))
 					if hex.EncodeToString(sum[:]) != casMD5 {
@@ -741,4 +760,139 @@ func TestRunBootstrap_ProdAndTestRequireCompletePKI_FailFastBeforeMutation(t *te
 			}
 		})
 	}
+}
+
+func TestRunBootstrap_PartialFailureRecovery_NacosNonZeroErrorCode_AndNoProxyBypass(t *testing.T) {
+	seed := "recovery-bootstrap-root-seed-0123456789abcdef"
+
+	t.Run("partial_nacos_publish_failure_recovers_with_matching_secrets", func(t *testing.T) {
+		hydra := newMockHydraServer(t)
+		nacos := newMockNacosServer(t)
+		nacos.failPublishOnceKey = "dev|BLADE_RPC|desk-rpc-credential.json"
+		bootstrapFile := writeTestBootstrapYAML(t, pkgconfig.ProfileDev, "dev", nacos.server.URL)
+
+		opts := bootstrapOptions{
+			BootstrapPath: bootstrapFile,
+			PoliciesPath:  filepath.Join("..", "deploy", "rpc", "policies.json"),
+			HydraAdminURL: hydra.server.URL,
+			Issuer:        "http://127.0.0.1:4444/",
+			Tenants:       "000000",
+			TokenTTL:      "300s",
+			Group:         "BLADE_RPC",
+			SecretSeed:    seed,
+		}
+		// 第 1 次执行：Hydra 客户端全部创建成功，Nacos 发布在 desk-rpc-credential.json 中途失败。
+		if err := runBootstrap(context.Background(), opts, &bytes.Buffer{}); err == nil {
+			t.Fatalf("expected injected mid-way Nacos publish failure")
+		}
+		if len(hydra.clients) != 7 {
+			t.Fatalf("expected Hydra clients created before Nacos failure, got %d", len(hydra.clients))
+		}
+		if _, ok := nacos.configs["dev|BLADE_RPC|desk-rpc-credential.json"]; ok {
+			t.Fatalf("desk credential should be absent after injected failure")
+		}
+
+		// 第 2 次重跑（RotateSecrets=false）：补齐缺失的 Nacos 凭据，且全部调用方在 Hydra 与 Nacos 的密钥完全一致。
+		if err := runBootstrap(context.Background(), opts, &bytes.Buffer{}); err != nil {
+			t.Fatalf("recovery rerun failed: %v", err)
+		}
+		for svc, clientID := range map[string]string{
+			"ai": "blade-rpc-ai", "auth": "blade-rpc-auth", "commerce": "blade-rpc-commerce",
+			"desk": "blade-rpc-desk", "gateway": "blade-rpc-gateway", "system": "blade-rpc-system", "vpn": "blade-rpc-vpn",
+		} {
+			raw, ok := nacos.configs["dev|BLADE_RPC|"+svc+"-rpc-credential.json"]
+			if !ok {
+				t.Fatalf("missing recovered Nacos credential for %s", svc)
+			}
+			var cred rpcCredentialPayload
+			if err := json.Unmarshal([]byte(raw), &cred); err != nil {
+				t.Fatalf("unmarshal %s cred: %v", svc, err)
+			}
+			if cred.ClientSecret == "" || cred.ClientSecret != hydra.clients[clientID].ClientSecret {
+				t.Fatalf("secret mismatch for %s between Hydra and Nacos after recovery", svc)
+			}
+		}
+	})
+
+	t.Run("nacos_http200_nonzero_error_code_aborts_without_rotating_hydra_secret", func(t *testing.T) {
+		hydra := newMockHydraServer(t)
+		nacos := newMockNacosServer(t)
+		bootstrapFile := writeTestBootstrapYAML(t, pkgconfig.ProfileDev, "dev", nacos.server.URL)
+
+		opts := bootstrapOptions{
+			BootstrapPath: bootstrapFile,
+			PoliciesPath:  filepath.Join("..", "deploy", "rpc", "policies.json"),
+			HydraAdminURL: hydra.server.URL,
+			Issuer:        "http://127.0.0.1:4444/",
+			Tenants:       "000000",
+			TokenTTL:      "300s",
+			Group:         "BLADE_RPC",
+			SecretSeed:    seed,
+		}
+		if err := runBootstrap(context.Background(), opts, &bytes.Buffer{}); err != nil {
+			t.Fatalf("initial run failed: %v", err)
+		}
+		origGatewaySecret := hydra.clients["blade-rpc-gateway"].ClientSecret
+		prevPatches := hydra.patchCalls
+
+		// 模拟 Nacos 返回 HTTP 200 但业务错误码 code=10001（如访问拒绝），绝不能误判为缺失并触发密钥轮换。
+		nacos.mu.Lock()
+		nacos.failGetDataID = "gateway-rpc-credential.json"
+		nacos.failGetCode = 10001
+		nacos.mu.Unlock()
+
+		optsDifferentSeed := opts
+		optsDifferentSeed.SecretSeed = "another-seed-that-must-not-be-applied-on-error-9999"
+		err := runBootstrap(context.Background(), optsDifferentSeed, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "code=10001") {
+			t.Fatalf("expected non-zero Nacos error code failure, got %v", err)
+		}
+		if hydra.patchCalls != prevPatches || hydra.clients["blade-rpc-gateway"].ClientSecret != origGatewaySecret {
+			t.Fatalf("Nacos API error must not mutate or rotate live Hydra client secret")
+		}
+	})
+
+	t.Run("ignores_http_proxy_and_rejects_invalid_group", func(t *testing.T) {
+		hydra := newMockHydraServer(t)
+		nacos := newMockNacosServer(t)
+		bootstrapFile := writeTestBootstrapYAML(t, pkgconfig.ProfileDev, "dev", nacos.server.URL)
+
+		proxyHit := false
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyHit = true
+			http.Error(w, "proxy forbidden", http.StatusBadGateway)
+		}))
+		t.Cleanup(proxy.Close)
+		t.Setenv("HTTP_PROXY", proxy.URL)
+		t.Setenv("HTTPS_PROXY", proxy.URL)
+		t.Setenv("NO_PROXY", "")
+
+		// 非法分组名直接 Fail-Fast 拒绝
+		badGroupErr := runBootstrap(context.Background(), bootstrapOptions{
+			BootstrapPath: bootstrapFile,
+			PoliciesPath:  filepath.Join("..", "deploy", "rpc", "policies.json"),
+			HydraAdminURL: hydra.server.URL,
+			Issuer:        "http://127.0.0.1:4444/",
+			Group:         "INVALID GROUP!",
+			SecretSeed:    seed,
+		}, &bytes.Buffer{})
+		if badGroupErr == nil {
+			t.Fatalf("expected invalid group name to fail")
+		}
+
+		// 正常执行时完全忽略环境变量代理
+		if err := runBootstrap(context.Background(), bootstrapOptions{
+			BootstrapPath: bootstrapFile,
+			PoliciesPath:  filepath.Join("..", "deploy", "rpc", "policies.json"),
+			HydraAdminURL: hydra.server.URL,
+			Issuer:        "http://127.0.0.1:4444/",
+			Group:         "BLADE_RPC",
+			SecretSeed:    seed,
+		}, &bytes.Buffer{}); err != nil {
+			t.Fatalf("bootstrap should succeed without using HTTP_PROXY: %v", err)
+		}
+		if proxyHit {
+			t.Fatalf("rpc-bootstrap must not route Hydra/Nacos requests through HTTP_PROXY")
+		}
+	})
 }

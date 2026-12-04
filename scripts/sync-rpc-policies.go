@@ -253,19 +253,14 @@ func runPublishNacosMode(ctx context.Context, opts cliOptions, compiled []contra
 	if timeout == 0 {
 		timeout = 5000
 	}
-	httpClient := &http.Client{
-		Timeout: time.Duration(timeout) * time.Millisecond,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	timeoutDuration := time.Duration(timeout) * time.Millisecond
 
 	var lastErr error
 	for _, server := range nc.ServerConfigs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := syncNacosServer(ctx, httpClient, nc, server, opts.group, compiled, opts.dryRun, stdout)
+		err := syncNacosServer(ctx, timeoutDuration, nc, server, opts.group, compiled, opts.dryRun, stdout)
 		if err == nil {
 			return nil
 		}
@@ -280,7 +275,7 @@ func runPublishNacosMode(ctx context.Context, opts cliOptions, compiled []contra
 
 func syncNacosServer(
 	ctx context.Context,
-	httpClient *http.Client,
+	timeout time.Duration,
 	nc pkgconfig.NacosConfig,
 	server pkgconfig.ServerConfig,
 	group string,
@@ -288,7 +283,7 @@ func syncNacosServer(
 	dryRun bool,
 	stdout io.Writer,
 ) error {
-	base, err := buildNacosBaseURL(server)
+	httpClient, base, err := buildNacosServerClient(ctx, timeout, nc.IsDevProfile(), server)
 	if err != nil {
 		return nonFailoverError{err: err}
 	}
@@ -347,27 +342,44 @@ func syncNacosServer(
 	return nil
 }
 
-func buildNacosBaseURL(server pkgconfig.ServerConfig) (url.URL, error) {
+func buildNacosServerClient(ctx context.Context, timeout time.Duration, isDev bool, server pkgconfig.ServerConfig) (*http.Client, url.URL, error) {
 	scheme := server.Scheme
 	if scheme == "" {
 		scheme = "http"
 	}
-	isLoopback := strings.EqualFold(server.IPAddr, "localhost")
-	if ip := net.ParseIP(server.IPAddr); ip != nil && ip.IsLoopback() {
-		isLoopback = true
-	}
-	if scheme != "https" && !(scheme == "http" && isLoopback) {
-		return url.URL{}, errors.New("非回环地址的 Nacos 服务器必须使用 HTTPS")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	switch scheme {
+	case "https":
+	case "http":
+		if isDev {
+			if err := pkgconfig.ValidateDevPlaintextHost(ctx, server.IPAddr); err != nil {
+				return nil, url.URL{}, fmt.Errorf("dev 环境仅允许通过 HTTP 访问回环或私有内网 Nacos: %w", err)
+			}
+			transport.DialContext = pkgconfig.NewDevPrivateDialContext(&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second})
+		} else if !pkgconfig.IsLoopbackHost(server.IPAddr) {
+			return nil, url.URL{}, errors.New("非回环地址的 Nacos 服务器必须使用 HTTPS")
+		}
+	default:
+		return nil, url.URL{}, fmt.Errorf("不支持的 Nacos 协议 %q", scheme)
 	}
 	basePath := strings.TrimRight(server.ContextPath, "/")
 	if basePath == "" {
 		basePath = "/nacos"
 	}
-	return url.URL{
+	base := url.URL{
 		Scheme: scheme,
 		Host:   net.JoinHostPort(server.IPAddr, strconv.FormatUint(server.Port, 10)),
 		Path:   basePath,
-	}, nil
+	}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return client, base, nil
 }
 
 func loginNacosV3(ctx context.Context, client *http.Client, base url.URL, username, password string) (string, error) {

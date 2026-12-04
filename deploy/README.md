@@ -65,7 +65,7 @@
 
 ## 3. 极简容器化一键部署 (Minimal Mode)
 
-本地演示由 Compose 启动 PostgreSQL、Nacos 和六个应用。初始化任务发布缺失的 Nacos 配置，后续启动保留已发布的值。商城和 VPN 使用独立部署入口。
+本地演示由 Compose 单次 `up` 启动 PostgreSQL、Ory Hydra、Nacos（开启鉴权）、`nacos-publish`、`rpc-bootstrap` 及全部 8 个业务微服务（`system`、`resource`、`auth`、`desk`、`ai`、`commerce`、`vpn`、`gateway`）。初始化任务发布缺失的 Profile 后缀 Nacos 配置并幂等同步 Hydra 机器客户端与 `BLADE_RPC` 分组，后续重跑保留已发布配置与在线密钥。
 
 ### 3.1 启动方式
 
@@ -173,9 +173,9 @@ docker build --build-arg SERVICE_NAME=migrate -t go-blade/blade-migrate:latest .
 
 ### 6.1 发布准备
 
-- 发布同一不可变标签的 `go-blade/blade-migrate` 和七个 `go-blade/service-<service>` 镜像。生产镜像不打包开发配置。
-- 在目标 Nacos 命名空间和分组中维护 `blade-common.yaml` 与各已启用服务的 `<service>-api.yaml`。使用该环境的业务配置，确认 Pod 能访问 Nacos 主端口及客户端 gRPC 端口（默认 `8848` 和 `9848`）。业务监听端口要与清单一致。各注册入口监听 Pod IP 或通配地址，由部署清单自动注入 `NACOS_INSTANCE_IP` 并注册实际 Pod IP。内部 RPC Target 使用 `nacos:///service-<name>`。
-- 在 `go-blade` 命名空间准备 `blade-migration` Secret（键 `BLADE_MIGRATION_DSN`）和各服务的 `service-<service>-runtime` Secret。各数据库服务的运行 Secret 必须包含 `BLADE_DB_DSN`，Nacos 合并后的 `DB.Driver` 必须为 `postgres`，两种身份指向同一个业务库及 Schema。运行账号按服务职责授予 DML，建表和迁移历史权限交给迁移账号。 [PostgreSQL 迁移入口](../docs/database/postgresql-baseline.md#初始化与验收入口) · [Nacos 配置](nacos/README.md#postgresql-业务库)
+- 发布同一不可变标签的 `go-blade/blade-migrate`、`go-blade/rpc-bootstrap` 和各 `go-blade/service-<service>` 镜像。生产镜像不打包开发配置。
+- 在目标 Nacos 命名空间和分组中维护 `blade-common-{profile}.yaml`（如 `blade-common-prod.yaml`，含 `RPCSecurityGroup: BLADE_RPC`）与各已启用服务的 `<service>-api-{profile}.yaml`（可选 `blade-common.yaml` 基础层）。确认 Pod 能访问 Nacos 主端口及客户端 gRPC 端口（默认 `8848` 和 `9848`），非 `dev` 环境远程 Nacos 必须使用 HTTPS。各注册入口监听 Pod IP 或通配地址，由部署清单自动注入 `NACOS_INSTANCE_IP` 并注册实际 Pod IP。内部 RPC Target 使用 `nacos:///service-<name>`。
+- 在 `go-blade` 命名空间准备 `blade-migration`（`BLADE_MIGRATION_DSN`）、`blade-nacos-auth`（`NACOS_USERNAME`、`NACOS_PASSWORD`）、`blade-hydra-runtime`、`blade-rpc-bootstrap-secret`（`BLADE_RPC_BOOTSTRAP_SEED`）、`blade-rpc-pki` 以及各服务的 `service-<service>-runtime` Secret（数据库服务含 `BLADE_DB_DSN`，网关含 `BLADE_CSRF_SECRET`）。Nacos 合并后的 `DB.Driver` 必须为 `postgres`，运行账号按服务职责授予 DML，建表和迁移历史权限交给迁移账号。 [PostgreSQL 迁移入口](../docs/database/postgresql-baseline.md#初始化与验收入口) · [Nacos 配置](nacos/README.md) · [内网 RPC OAuth2 与 TLS](../docs/rpc-oauth2.md)
 - 商城使用 `service-commerce-keyring` Secret，挂载 `/app/keyring` 并配置 `CardKeyringFile`，已有环境沿用现有密钥。Gateway 和 Commerce 配置同一经营租户，Gateway 通过 `Upstreams.Commerce` 连接商城。配置和发布顺序见[商城 RPC 说明](../docs/database/commerce-rpc.md)。
 - VPN 通过 `-EnableVPN` 单独开启。凭据、静态和 Nacos 寻址以及可选双向 TLS 见 [VPN 面板状态接入](../docs/vpn-panel.md)。
 
@@ -184,10 +184,10 @@ docker build --build-arg SERVICE_NAME=migrate -t go-blade/blade-migrate:latest .
 在仓库根目录确认 `kubectl` 指向目标集群后执行（替换命名空间 ID、标签和 Nacos 地址）：
 
 ```powershell
-pwsh -File deploy/k8s/apply.ps1 -NamespaceID blade-prod -ImageTag v1.2.3 -NacosHost blade-nacos.go-blade.svc.cluster.local
+pwsh -File deploy/k8s/apply.ps1 -Profile prod -ImageTag v1.2.3 -NacosHost blade-nacos.go-blade.svc.cluster.local -ApplyIngress
 ```
 
-脚本等待迁移 Job 成功后应用版本化引导 ConfigMap、七个 Deployment/Service 和 HPA，并等待各服务就绪。各 Pod 共用 `/app/bootstrap/nacos.yaml`，由服务逻辑名推导专属配置集。
+脚本依次等待迁移 Job 成功、应用版本化引导 ConfigMap（`Profile` 与 `NamespaceID`）、部署 `hydra` 与 `hydra-rpc`、运行前置一次性 `rpc-bootstrap` Job 同步 Hydra 客户端与 Nacos `BLADE_RPC` 分组，再应用业务 Deployment/Service 与 HPA 并等待各服务就绪（可选应用 `05-ingress.yaml` 单域名 HTTPS Ingress）。各 Pod 共用 `/app/bootstrap/nacos.yaml`，由服务逻辑名与 `Profile` 推导专属配置集。
 
 ---
 

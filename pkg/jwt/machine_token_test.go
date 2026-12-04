@@ -302,3 +302,15 @@ func TestMachineTokenSource_ErrorClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestMachineTokenSource_CustomTimeoutAppliedToDefaultClient(t *testing.T) {
+	source, err := NewMachineTokenSource(MachineTokenSourceConfig{
+		TokenEndpoint: "http://127.0.0.1:4444/oauth2/token",
+		Issuer:        "http://127.0.0.1:4444/",
+		ClientID:      "blade-rpc-commerce",
+		ClientSecret:  "secret",
+	}, WithMachineTokenTimeout(15*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, 15*time.Second, source.fetchTimeout)
+	require.Equal(t, 15*time.Second, source.client.Timeout)
+}
