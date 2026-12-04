@@ -32,6 +32,7 @@ const (
 	CommercePaymentService_CheckoutRecharge_FullMethodName           = "/commerce.v1.CommercePaymentService/CheckoutRecharge"
 	CommercePaymentService_ListMyRecharges_FullMethodName            = "/commerce.v1.CommercePaymentService/ListMyRecharges"
 	CommercePaymentService_GetMyRecharge_FullMethodName              = "/commerce.v1.CommercePaymentService/GetMyRecharge"
+	CommercePaymentService_CancelMyRecharge_FullMethodName           = "/commerce.v1.CommercePaymentService/CancelMyRecharge"
 	CommercePaymentService_ListRecharges_FullMethodName              = "/commerce.v1.CommercePaymentService/ListRecharges"
 	CommercePaymentService_GetRecharge_FullMethodName                = "/commerce.v1.CommercePaymentService/GetRecharge"
 	CommercePaymentService_RefundRecharge_FullMethodName             = "/commerce.v1.CommercePaymentService/RefundRecharge"
@@ -59,6 +60,7 @@ type CommercePaymentServiceClient interface {
 	CheckoutRecharge(ctx context.Context, in *CheckoutRechargeRequest, opts ...grpc.CallOption) (*RechargeCheckout, error)
 	ListMyRecharges(ctx context.Context, in *RechargeListRequest, opts ...grpc.CallOption) (*RechargeList, error)
 	GetMyRecharge(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*RechargeCheckout, error)
+	CancelMyRecharge(ctx context.Context, in *CancelMyRechargeRequest, opts ...grpc.CallOption) (*RechargeOrder, error)
 	ListRecharges(ctx context.Context, in *AdminRechargeListRequest, opts ...grpc.CallOption) (*AdminRechargeList, error)
 	GetRecharge(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*AdminRechargeOrder, error)
 	RefundRecharge(ctx context.Context, in *RefundRechargeRequest, opts ...grpc.CallOption) (*RechargeRefund, error)
@@ -205,6 +207,16 @@ func (c *commercePaymentServiceClient) GetMyRecharge(ctx context.Context, in *ID
 	return out, nil
 }
 
+func (c *commercePaymentServiceClient) CancelMyRecharge(ctx context.Context, in *CancelMyRechargeRequest, opts ...grpc.CallOption) (*RechargeOrder, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RechargeOrder)
+	err := c.cc.Invoke(ctx, CommercePaymentService_CancelMyRecharge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *commercePaymentServiceClient) ListRecharges(ctx context.Context, in *AdminRechargeListRequest, opts ...grpc.CallOption) (*AdminRechargeList, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AdminRechargeList)
@@ -284,6 +296,7 @@ type CommercePaymentServiceServer interface {
 	CheckoutRecharge(context.Context, *CheckoutRechargeRequest) (*RechargeCheckout, error)
 	ListMyRecharges(context.Context, *RechargeListRequest) (*RechargeList, error)
 	GetMyRecharge(context.Context, *IDRequest) (*RechargeCheckout, error)
+	CancelMyRecharge(context.Context, *CancelMyRechargeRequest) (*RechargeOrder, error)
 	ListRecharges(context.Context, *AdminRechargeListRequest) (*AdminRechargeList, error)
 	GetRecharge(context.Context, *IDRequest) (*AdminRechargeOrder, error)
 	RefundRecharge(context.Context, *RefundRechargeRequest) (*RechargeRefund, error)
@@ -338,6 +351,9 @@ func (UnimplementedCommercePaymentServiceServer) ListMyRecharges(context.Context
 }
 func (UnimplementedCommercePaymentServiceServer) GetMyRecharge(context.Context, *IDRequest) (*RechargeCheckout, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetMyRecharge not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) CancelMyRecharge(context.Context, *CancelMyRechargeRequest) (*RechargeOrder, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelMyRecharge not implemented")
 }
 func (UnimplementedCommercePaymentServiceServer) ListRecharges(context.Context, *AdminRechargeListRequest) (*AdminRechargeList, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRecharges not implemented")
@@ -613,6 +629,24 @@ func _CommercePaymentService_GetMyRecharge_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommercePaymentService_CancelMyRecharge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelMyRechargeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).CancelMyRecharge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_CancelMyRecharge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).CancelMyRecharge(ctx, req.(*CancelMyRechargeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CommercePaymentService_ListRecharges_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(AdminRechargeListRequest)
 	if err := dec(in); err != nil {
@@ -779,6 +813,10 @@ var CommercePaymentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetMyRecharge",
 			Handler:    _CommercePaymentService_GetMyRecharge_Handler,
+		},
+		{
+			MethodName: "CancelMyRecharge",
+			Handler:    _CommercePaymentService_CancelMyRecharge_Handler,
 		},
 		{
 			MethodName: "ListRecharges",

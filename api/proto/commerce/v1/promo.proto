@@ -1,0 +1,511 @@
+syntax = "proto3";
+
+package commerce.v1;
+
+option go_package = "github.com/go-blade/api/proto/commerce/v1;commercev1";
+
+import "api/proto/blade/v1/contract.proto";
+import "api/proto/commerce/v1/commerce.proto";
+
+// CommercePromoService 承载充值优惠活动规则、批次发码、码作废与导出、使用记录及买家试算预览。
+service CommercePromoService {
+  option (blade.v1.service) = {
+    logical_service: "commerce"
+    default_rpc_scope: "blade.rpc.commerce.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: REALTIME_RESOLVE
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: true
+      omit_audit_payload: true
+      max_body_bytes: 1048576
+      tenant_mode: COMMERCE_FIXED
+      error_profile: PAYMENT
+    }
+  };
+
+  rpc ListPromoCampaigns(ListPromoCampaignsRequest) returns (PromoCampaignList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/promo/campaign/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc GetPromoCampaign(IDRequest) returns (PromoCampaign) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/promo/campaign/detail"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc SavePromoCampaign(SavePromoCampaignRequest) returns (PromoCampaign) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/promo/campaign/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc SetPromoCampaignState(SetPromoCampaignStateRequest) returns (PromoCampaign) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/promo/campaign/state"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc CreatePromoCodes(CreatePromoCodesRequest) returns (PromoBatch) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/promo/code/create"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        omit_audit_payload: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "campaign_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:code:generate"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListPromoBatches(ListPromoBatchesRequest) returns (PromoBatchList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/promo/batch/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc RevokePromoBatch(RevokePromoBatchRequest) returns (RevokePromoBatchReply) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/promo/batch/revoke"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "batch_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:code:generate"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ExportPromoBatchCodes(ExportPromoBatchCodesRequest) returns (ExportPromoBatchCodesReply) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/promo/batch/export"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        no_store: true
+        omit_audit_payload: true
+        audit_object_field: "batch_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:code:export"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListPromoCodes(ListPromoCodesRequest) returns (PromoCodeList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/promo/code/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc RevokePromoCode(RevokePromoCodeRequest) returns (PromoCode) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/promo/code/revoke"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "code_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:code:generate"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListPromoUsages(ListPromoUsagesRequest) returns (PromoUsageList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/promo/usage/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:promo:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc PreviewRechargePromo(PreviewRechargePromoRequest) returns (RechargePromoPreview) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/promo/preview"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        idempotent_mode: BYPASS_REPLAY
+        rate_limit_group: "promo-preview"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
+}
+
+// PromoCampaign 描述充值优惠活动的规则、预算与统计状态。
+message PromoCampaign {
+  string id = 1;
+  // scene 首期固定为 RECHARGE。
+  string scene = 2;
+  string name = 3;
+  // benefit_type 为 CASH_OFF、CASH_DISCOUNT、BONUS_POINTS_FIXED 或 BONUS_POINTS_PCT。
+  string benefit_type = 4;
+  // apply_pricing_mode 为 ALL、PACKAGE 或 CUSTOM。
+  string apply_pricing_mode = 5;
+  // discount_fen 为现金满减金额（分，十进制字符串）。
+  string discount_fen = 6;
+  // discount_bps 为实付折扣万分比（如 85 折为 8500）。
+  int32 discount_bps = 7;
+  // max_discount_fen 为折扣封顶减免（分；"0" 表示不封顶）。
+  string max_discount_fen = 8;
+  // bonus_points 为固定额外加赠积分（十进制字符串）。
+  string bonus_points = 9;
+  // bonus_bps 为比例额外加赠万分比（如 20% 为 2000）。
+  int32 bonus_bps = 10;
+  // max_bonus_points 为比例加赠封顶积分（"0" 表示不封顶）。
+  string max_bonus_points = 11;
+  // min_order_amount_fen 为最低充值原价门槛（分）。
+  string min_order_amount_fen = 12;
+  // min_payable_fen 为最低实付限制（分，>= 1）。
+  string min_payable_fen = 13;
+  bool allow_stack_tier_bonus = 14;
+  bool allow_epay = 15;
+  // total_quota 为活动总名额，0 表示不限。
+  int32 total_quota = 16;
+  int32 reserved_count = 17;
+  int32 used_count = 18;
+  int32 late_committed_count = 19;
+  // per_user_limit 为单用户限用次数，0 表示不限。
+  int32 per_user_limit = 20;
+  // valid_from 与 valid_to 为 UTC RFC3339 时间字符串。
+  string valid_from = 21;
+  string valid_to = 22;
+  // campaign_state 为 DRAFT、ACTIVE、PAUSED 或 ENDED。
+  string campaign_state = 23;
+  string lock_version = 24;
+  // has_codes 表示该活动是否已生成过优惠码（已生码或核销后不可更改核心玩法类型）。
+  bool has_codes = 25;
+  string created_at = 26;
+  string updated_at = 27;
+}
+
+message ListPromoCampaignsRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string keyword = 3;
+  // campaign_state 可选 DRAFT、ACTIVE、PAUSED 或 ENDED。
+  string campaign_state = 4;
+  // benefit_type 可选 CASH_OFF、CASH_DISCOUNT、BONUS_POINTS_FIXED 或 BONUS_POINTS_PCT。
+  string benefit_type = 5;
+}
+
+message PromoCampaignList {
+  repeated PromoCampaign records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// SavePromoCampaignRequest 创建或按乐观锁更新充值优惠活动。
+message SavePromoCampaignRequest {
+  string id = 1 [(blade.v1.field).id_string = true];
+  string name = 2 [(blade.v1.field).required = true];
+  string benefit_type = 3 [(blade.v1.field).required = true];
+  string apply_pricing_mode = 4 [(blade.v1.field).required = true];
+  string discount_fen = 5 [(blade.v1.field).id_string = true];
+  int32 discount_bps = 6;
+  string max_discount_fen = 7 [(blade.v1.field).id_string = true];
+  string bonus_points = 8 [(blade.v1.field).id_string = true];
+  int32 bonus_bps = 9;
+  string max_bonus_points = 10 [(blade.v1.field).id_string = true];
+  string min_order_amount_fen = 11 [(blade.v1.field).id_string = true];
+  string min_payable_fen = 12 [(blade.v1.field) = {required: true, id_string: true}];
+  bool allow_stack_tier_bonus = 13 [(blade.v1.field).required = true];
+  bool allow_epay = 14 [(blade.v1.field).required = true];
+  int32 total_quota = 15;
+  int32 per_user_limit = 16;
+  string valid_from = 17 [(blade.v1.field).required = true];
+  string valid_to = 18 [(blade.v1.field).required = true];
+  string lock_version = 19 [(blade.v1.field).id_string = true];
+}
+
+// SetPromoCampaignStateRequest 按乐观锁流转活动状态（DRAFT -> ACTIVE <-> PAUSED -> ENDED）。
+message SetPromoCampaignStateRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // target_state 为 ACTIVE、PAUSED 或 ENDED。
+  string target_state = 2 [(blade.v1.field).required = true];
+  string lock_version = 3 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// CreatePromoCodesRequest 统一处理自定义指定单个码（CUSTOM）或批量随机生成（GENERATED）。
+message CreatePromoCodesRequest {
+  string campaign_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string source_name = 2 [(blade.v1.field).required = true];
+  // create_mode 为 CUSTOM 或 GENERATED。
+  string create_mode = 3 [(blade.v1.field).required = true];
+  // custom_code 仅 CUSTOM 模式必填，写专用不回显于响应。
+  string custom_code = 4 [(blade.v1.field).write_only = true];
+  // code_prefix 仅 GENERATED 模式可选，1~12 位大写字母或数字，末尾允许 "-"。
+  string code_prefix = 5;
+  // code_count 在 GENERATED 模式必填（1~5000），CUSTOM 模式为 1 或省略。
+  int32 code_count = 6;
+  // max_uses 为单码可用总次数：0 表示不限，1 为一次性唯一码，N 为限次口令码。
+  int32 max_uses = 7 [(blade.v1.field).required = true];
+  // per_user_limit 可选覆盖活动级单用户限次；未传继承活动配置，0 表示不限。
+  optional int32 per_user_limit = 8;
+  // expires_at 可选覆盖单码截止时间（UTC RFC3339）；空串表示继承活动 valid_to。
+  string expires_at = 9;
+  // request_id 为 16~128 位幂等请求号。
+  string request_id = 10 [(blade.v1.field).required = true];
+}
+
+// PromoBatch 描述一次优惠码创建批次摘要。
+message PromoBatch {
+  string id = 1;
+  string campaign_id = 2;
+  string source_name = 3;
+  // create_mode 为 CUSTOM 或 GENERATED。
+  string create_mode = 4;
+  string code_prefix = 5;
+  int32 code_count = 6;
+  string request_id = 7;
+  // batch_state 为 ACTIVE 或 REVOKED。
+  string batch_state = 8;
+  int32 active_code_count = 9;
+  int32 revoked_code_count = 10;
+  string created_at = 11;
+  string updated_at = 12;
+}
+
+message ListPromoBatchesRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string campaign_id = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  // batch_state 可选 ACTIVE 或 REVOKED。
+  string batch_state = 4;
+}
+
+message PromoBatchList {
+  repeated PromoBatch records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+message RevokePromoBatchRequest {
+  string batch_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+message RevokePromoBatchReply {
+  PromoBatch batch = 1;
+  int32 revoked_codes = 2;
+}
+
+message ExportPromoBatchCodesRequest {
+  string batch_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ExportPromoBatchCodesReply 返回带 UTF-8 BOM 与公式注入转义的 CSV 导出字节流。
+message ExportPromoBatchCodesReply {
+  string filename = 1;
+  string content_type = 2;
+  bytes content = 3;
+}
+
+// PromoCode 描述单个优惠码实例及其配额与生效状态。
+message PromoCode {
+  string id = 1;
+  string campaign_id = 2;
+  string batch_id = 3;
+  string source_name = 4;
+  string display_code = 5;
+  string normalized_code = 6;
+  int32 max_uses = 7;
+  // per_user_limit 仅在单码覆盖活动配置时存在；未设置表示继承活动配置。
+  optional int32 per_user_limit = 8;
+  int32 effective_per_user_limit = 9;
+  int32 reserved_count = 10;
+  int32 used_count = 11;
+  int32 late_committed_count = 12;
+  string expires_at = 13;
+  string effective_expires_at = 14;
+  // code_state 为 ACTIVE 或 REVOKED。
+  string code_state = 15;
+  string created_at = 16;
+  string updated_at = 17;
+}
+
+message ListPromoCodesRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string campaign_id = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  string batch_id = 4 [(blade.v1.field).id_string = true];
+  string keyword = 5;
+  // code_state 可选 ACTIVE 或 REVOKED。
+  string code_state = 6;
+}
+
+message PromoCodeList {
+  repeated PromoCode records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+message RevokePromoCodeRequest {
+  string code_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// PromoUsage 描述优惠码预占、核销、释放与迟到实收事实记录。
+message PromoUsage {
+  string id = 1;
+  string scene = 2;
+  string campaign_id = 3;
+  string batch_id = 4;
+  string code_id = 5;
+  string display_code = 6;
+  string user_id = 7;
+  string biz_ref_type = 8;
+  // biz_ref_id 为关联的充值订单 ID。
+  string biz_ref_id = 9;
+  // state 为 RESERVED、COMMITTED、RELEASED 或 LATE_COMMITTED。
+  string state = 10;
+  string original_amount_fen = 11;
+  string discount_amount_fen = 12;
+  string payable_amount_fen = 13;
+  string promo_bonus_points = 14;
+  string benefit_snapshot_json = 15;
+  string release_reason = 16;
+  string reserved_at = 17;
+  string committed_at = 18;
+  string released_at = 19;
+}
+
+message ListPromoUsagesRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string campaign_id = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  string code_id = 4 [(blade.v1.field).id_string = true];
+  string user_id = 5 [(blade.v1.field).id_string = true];
+  // state 可选 RESERVED、COMMITTED、RELEASED 或 LATE_COMMITTED。
+  string state = 6;
+}
+
+message PromoUsageList {
+  repeated PromoUsage records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// PreviewRechargePromoRequest 供买家在收银台实时试算充值优惠码。
+message PreviewRechargePromoRequest {
+  // pricing_mode 为 PACKAGE 或 CUSTOM。
+  string pricing_mode = 1 [(blade.v1.field).required = true];
+  // package_id 仅 PACKAGE 模式必填。
+  string package_id = 2 [(blade.v1.field).id_string = true];
+  // amount_fen 仅 CUSTOM 模式必填（人民币整数分十进制字符串）。
+  string amount_fen = 3 [(blade.v1.field).id_string = true];
+  string promo_code = 4 [(blade.v1.field).required = true];
+  // method 可选 ALIPAY 或 WECHAT，用于辅助校验渠道资格（如 allow_epay）。
+  string method = 5;
+  // client_ip 由 Gateway 根据可信代理边界注入，用于防枚举频控。
+  string client_ip = 6 [(blade.v1.field).server_injected = true];
+}
+
+// RechargePromoPreview 返回纯整数试算后的原价、立减、最低实付托底与总积分构成。
+message RechargePromoPreview {
+  string display_code = 1;
+  string campaign_name = 2;
+  string benefit_type = 3;
+  string original_amount_fen = 4;
+  string discount_amount_fen = 5;
+  string payable_amount_fen = 6;
+  string min_payable_fen = 7;
+  bool capped_by_min_payable = 8;
+  string base_points = 9;
+  string tier_bonus_points = 10;
+  string promo_bonus_points = 11;
+  string final_points = 12;
+  bool tier_bonus_stacked = 13;
+  bool allow_epay = 14;
+}

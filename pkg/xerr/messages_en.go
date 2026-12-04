@@ -85,4 +85,10 @@ var codeMsgMapEN = map[int]string{
 	CommerceVPNPlanConflict:     "You can switch plans after all purchased periods end",
 	CommerceMultipleSKUs:        "This product has multiple SKUs. Edit them individually.",
 	CommerceRechargeUnavailable: "Recharge or the selected payment method is unavailable. Refresh and select again.",
+	CommercePromoUnavailable:    "Promo code campaigns are currently unavailable",
+	CommercePromoInvalid:        "The promo code is invalid or has expired",
+	CommercePromoIneligible:     "This recharge amount or payment method does not meet the promo code requirements",
+	CommercePromoExhausted:      "This promo code has been fully claimed or has reached its usage limit",
+	CommercePromoReserveLimit:   "You have a pending recharge order using a promo code. Complete or cancel it before trying again.",
+	CommercePromoRateLimited:    "Too many promo code attempts. Please try again later.",
 }

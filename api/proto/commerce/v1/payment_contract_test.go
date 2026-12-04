@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// TestPaymentHTTPContract 验证充值 18 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
+// TestPaymentHTTPContract 验证充值 20 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
 func TestPaymentHTTPContract(t *testing.T) {
 	service := cv1.File_api_proto_commerce_v1_payment_proto.Services().ByName("CommercePaymentService")
 	if service == nil {
@@ -36,14 +36,15 @@ func TestPaymentHTTPContract(t *testing.T) {
 	}
 
 	methods := service.Methods()
-	if methods.Len() != 18 {
-		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 18", methods.Len())
+	if methods.Len() != 20 {
+		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 20", methods.Len())
 	}
 
 	expectedPerms := map[string]string{
 		"GetPaymentSettings":         cv1.PermissionPaymentSettingsView,
 		"SavePaymentSettings":        cv1.PermissionPaymentSettingsEdit,
 		"SavePaymentMerchant":        cv1.PermissionPaymentSettingsEdit,
+		"DeletePaymentMerchant":      cv1.PermissionPaymentSettingsEdit,
 		"ReplacePaymentCredential":   cv1.PermissionPaymentSettingsEdit,
 		"SavePaymentBinding":         cv1.PermissionPaymentSettingsEdit,
 		"SaveRechargePackage":        cv1.PermissionPaymentSettingsEdit,
@@ -53,6 +54,7 @@ func TestPaymentHTTPContract(t *testing.T) {
 		"CheckoutRecharge":           cv1.PermissionMyRecharge,
 		"ListMyRecharges":            cv1.PermissionMyRecharge,
 		"GetMyRecharge":              cv1.PermissionMyRecharge,
+		"CancelMyRecharge":           cv1.PermissionMyRecharge,
 		"ListRecharges":              cv1.PermissionRechargeView,
 		"GetRecharge":                cv1.PermissionRechargeView,
 		"RefundRecharge":             cv1.PermissionRechargeRefund,
@@ -118,6 +120,54 @@ func TestPaymentHTTPContract(t *testing.T) {
 	clientIPOpts, _ := proto.GetExtension(clientIPField.Options(), bladev1.E_Field).(*bladev1.FieldOptions)
 	if clientIPOpts == nil || !clientIPOpts.GetServerInjected() {
 		t.Fatal("CheckoutRechargeRequest.client_ip 必须标注 server_injected=true")
+	}
+
+	// 验证 CheckoutRechargeRequest、RechargeOptions、RechargeOrder 的优惠码扩展字段与 CancelMyRecharge 路由。
+	if field := checkoutReq.Fields().ByName("promo_code"); field == nil || field.Number() != 11 {
+		t.Fatalf("CheckoutRechargeRequest.promo_code 字段号异常: %v", field)
+	}
+	expectedAmt := checkoutReq.Fields().ByName("expected_amount_fen")
+	if expectedAmt == nil || expectedAmt.Number() != 12 {
+		t.Fatalf("CheckoutRechargeRequest.expected_amount_fen 字段号异常: %v", expectedAmt)
+	}
+	expectedAmtOpts, _ := proto.GetExtension(expectedAmt.Options(), bladev1.E_Field).(*bladev1.FieldOptions)
+	if expectedAmtOpts == nil || !expectedAmtOpts.GetIdString() {
+		t.Fatal("CheckoutRechargeRequest.expected_amount_fen 必须标注 id_string=true")
+	}
+
+	optionsMsg := msgs.ByName("RechargeOptions")
+	if optionsMsg == nil {
+		t.Fatal("未找到 RechargeOptions")
+	}
+	if field := optionsMsg.Fields().ByName("promo_enabled"); field == nil || field.Number() != 5 || field.Kind() != protoreflect.BoolKind {
+		t.Fatalf("RechargeOptions.promo_enabled 定义异常: %v", field)
+	}
+
+	orderMsg := msgs.ByName("RechargeOrder")
+	if orderMsg == nil {
+		t.Fatal("未找到 RechargeOrder")
+	}
+	for name, num := range map[string]protoreflect.FieldNumber{
+		"original_amount_fen": 16,
+		"discount_amount_fen": 17,
+		"promo_bonus_points":  18,
+		"promo_code":          19,
+	} {
+		fd := orderMsg.Fields().ByName(protoreflect.Name(name))
+		if fd == nil || fd.Number() != num || fd.Kind() != protoreflect.StringKind {
+			t.Fatalf("RechargeOrder.%s 字段定义异常: got %v want string field #%d", name, fd, num)
+		}
+	}
+
+	cancelMethod := service.Methods().ByName("CancelMyRecharge")
+	if cancelMethod == nil {
+		t.Fatal("CommercePaymentService 缺少 CancelMyRecharge")
+	}
+	cancelOpts, _ := proto.GetExtension(cancelMethod.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+	if cancelOpts == nil || cancelOpts.GetHttp().GetMethod() != "POST" ||
+		cancelOpts.GetHttp().GetPath() != "/blade-commerce/me/recharge/cancel" ||
+		cancelOpts.GetHttp().GetRequestMode() != bladev1.RequestMode_JSON_STRICT {
+		t.Fatalf("CancelMyRecharge 契约选项不符合预期: %+v", cancelOpts)
 	}
 
 	for _, msgName := range []string{"SavePaymentMerchantRequest", "ReplacePaymentCredentialRequest"} {

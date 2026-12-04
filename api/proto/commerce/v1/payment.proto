@@ -231,6 +231,22 @@ service CommercePaymentService {
       }
     };
   }
+  rpc CancelMyRecharge(CancelMyRechargeRequest) returns (RechargeOrder) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/recharge/cancel"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "recharge_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
   rpc ListRecharges(AdminRechargeListRequest) returns (AdminRechargeList) {
     option (blade.v1.method) = {
       http: {
@@ -517,6 +533,8 @@ message RechargeOptions {
   repeated RechargePackage packages = 2;
   repeated string methods = 3;
   CustomRechargePolicy custom_policy = 4;
+  // promo_enabled 表示当前租户是否开启充值优惠码活动。
+  bool promo_enabled = 5;
 }
 
 message CheckoutRechargeRequest {
@@ -533,6 +551,15 @@ message CheckoutRechargeRequest {
   string amount_fen = 8 [(blade.v1.field).id_string = true];
   string policy_revision = 9 [(blade.v1.field).id_string = true];
   string expected_points = 10 [(blade.v1.field).id_string = true];
+  // promo_code 为可选充值优惠码（提交时须同时提供 expected_amount_fen 与 expected_points）。
+  string promo_code = 11;
+  // expected_amount_fen 为买家确认的预期实付金额（人民币整数分十进制字符串）。
+  string expected_amount_fen = 12 [(blade.v1.field).id_string = true];
+}
+
+// CancelMyRechargeRequest 取消当前买家本租户下未支付的充值单并释放关联优惠码预占。
+message CancelMyRechargeRequest {
+  string recharge_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 message RechargeCheckout {
@@ -569,6 +596,14 @@ message RechargeOrder {
   string pricing_mode = 14;
   // bonus_points 为自定义充值满额加赠积分，无加赠或固定档位时为 "0"。
   string bonus_points = 15;
+  // original_amount_fen 为优惠前充值原价（人民币整数分十进制字符串）。
+  string original_amount_fen = 16;
+  // discount_amount_fen 为优惠码现金立减金额（分），无现金减免时为 "0"。
+  string discount_amount_fen = 17;
+  // promo_bonus_points 为优惠码额外加赠积分，无加赠时为 "0"。
+  string promo_bonus_points = 18;
+  // promo_code 为下单时锁定的优惠码展示快照，未使用优惠码时为空串。
+  string promo_code = 19;
 }
 
 message RechargeListRequest {
