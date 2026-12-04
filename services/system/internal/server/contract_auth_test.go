@@ -45,7 +45,7 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 
 	sysSvc, ok := reg.Service(systemv1.SystemService_ServiceDesc.ServiceName)
 	require.True(t, ok)
-	require.Len(t, sysSvc.Methods, 71)
+	require.Len(t, sysSvc.Methods, 72)
 	require.Equal(t, "system", sysSvc.LogicalService)
 	require.Equal(t, "blade.rpc.system.access", sysSvc.DefaultRPCScope)
 	require.Equal(t, contract.RpcIdentityUser, sysSvc.DefaultRPCIdentity)
@@ -133,6 +133,12 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 	require.Equal(t, "either", commerceUsersRule.Identity)
 	require.Equal(t, "blade.rpc.system.commerce-roster", commerceUsersRule.Scope)
 	require.Equal(t, []string{"commerce"}, commerceUsersRule.Callers)
+
+	notifRecipientsRule, ok := findExactRule(systemv1.SystemService_ResolveNotificationRecipients_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, "machine", notifRecipientsRule.Identity)
+	require.Equal(t, "blade.rpc.system.notification-recipients", notifRecipientsRule.Scope)
+	require.Equal(t, []string{"commerce", "desk"}, notifRecipientsRule.Callers)
 
 	sysWildcard, ok := findExactRule("/" + systemv1.SystemService_ServiceDesc.ServiceName + "/*")
 	require.True(t, ok)
@@ -234,6 +240,15 @@ func TestNewSystemContractAuthInterceptor(t *testing.T) {
 			return nil, nil
 		})
 		require.Equal(t, codes.PermissionDenied, status.Code(err), fullMethod)
+	}
+
+	// 3.5. MACHINE 方法禁止用户委托且拒绝未认证调用方 (PermissionDenied)
+	for _, ctxCase := range []context.Context{userCtx, noUserCtx} {
+		_, err := ic(ctxCase, nil, &grpc.UnaryServerInfo{FullMethod: systemv1.SystemService_ResolveNotificationRecipients_FullMethodName}, func(context.Context, any) (any, error) {
+			t.Fatalf("ResolveNotificationRecipients should reject user or unauthenticated caller")
+			return nil, nil
+		})
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
 	}
 
 	// 4. 未声明方法与未声明服务 Fail-Closed 拒绝 (PermissionDenied)
@@ -369,8 +384,8 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 	gatewayTok := signMachineToken("client-gateway", jwt.RPCMachineScope, "blade.rpc.system.access", "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.manage-settings", jwt.RPCTenantScope("000000"))
 	authTok := signMachineToken("client-auth", jwt.RPCMachineScope, "blade.rpc.system.access", "blade.rpc.system.identity", jwt.RPCTenantScope("000000"))
 	vpnTok := signMachineToken("client-vpn", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.runtime-settings", jwt.RPCTenantScope("000000"))
-	commerceTok := signMachineToken("client-commerce", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.commerce-roster", "blade.rpc.system.manage-settings", jwt.RPCTenantScope("000000"))
-	deskTok := signMachineToken("client-desk", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.report", jwt.RPCTenantScope("000000"))
+	commerceTok := signMachineToken("client-commerce", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.commerce-roster", "blade.rpc.system.manage-settings", "blade.rpc.system.notification-recipients", jwt.RPCTenantScope("000000"))
+	deskTok := signMachineToken("client-desk", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.report", "blade.rpc.system.notification-recipients", jwt.RPCTenantScope("000000"))
 	aiTok := signMachineToken("client-ai", jwt.RPCMachineScope, "blade.rpc.system.identity", jwt.RPCTenantScope("000000"))
 	unknownTok := signMachineToken("client-unknown", jwt.RPCMachineScope, "blade.rpc.system.access", "blade.rpc.system.identity", jwt.RPCTenantScope("000000"))
 
@@ -439,6 +454,27 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 	_, err = sysClient.ListUsers(withBearer(userCtx, commerceTok), &systemv1.ListUsersRequest{})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
+	// 6.5. ResolveNotificationRecipients (MACHINE): 仅允许 commerce/desk 纯机器调用，拒绝用户态与非白名单服务
+	for _, tok := range []string{commerceTok, deskTok} {
+		_, err = sysClient.ResolveNotificationRecipients(withBearer(tenantCtx, tok), &systemv1.ResolveNotificationRecipientsRequest{
+			TenantId:   "000000",
+			Permission: "commerce:payment:refund",
+		})
+		require.NoError(t, err)
+	}
+	_, err = sysClient.ResolveNotificationRecipients(withBearer(userCtx, commerceTok), &systemv1.ResolveNotificationRecipientsRequest{
+		TenantId:   "000000",
+		Permission: "commerce:payment:refund",
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	for _, tok := range []string{gatewayTok, vpnTok, aiTok} {
+		_, err = sysClient.ResolveNotificationRecipients(withBearer(tenantCtx, tok), &systemv1.ResolveNotificationRecipientsRequest{
+			TenantId:   "000000",
+			Permission: "commerce:payment:refund",
+		})
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+	}
+
 	// 7. SettingsService 一并受控：GetRuntimeSetting 允许 vpn 机器态，GetManagedSetting 仅允许 commerce/gateway 用户态
 	_, err = setClient.GetRuntimeSetting(withBearer(tenantCtx, vpnTok), &settingsv1.GetRuntimeSettingRequest{Key: "vpn.test"})
 	require.NoError(t, err)
@@ -488,6 +524,11 @@ func (s *contractCaptureSystemServer) ListCommerceUsers(ctx context.Context, _ *
 func (s *contractCaptureSystemServer) GetDepartmentMonthlyReport(ctx context.Context, _ *systemv1.DepartmentMonthlyReportRequest) (*systemv1.DepartmentMonthlyReportResponse, error) {
 	s.capture(ctx)
 	return &systemv1.DepartmentMonthlyReportResponse{}, nil
+}
+
+func (s *contractCaptureSystemServer) ResolveNotificationRecipients(ctx context.Context, _ *systemv1.ResolveNotificationRecipientsRequest) (*systemv1.ResolveNotificationRecipientsResponse, error) {
+	s.capture(ctx)
+	return &systemv1.ResolveNotificationRecipientsResponse{}, nil
 }
 
 type contractCaptureSettingsServer struct {
