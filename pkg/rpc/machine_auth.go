@@ -4,11 +4,11 @@ package rpc
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/tenant"
@@ -48,7 +49,7 @@ type machineRule struct {
 type machineSecurity struct {
 	service  string
 	keys     *jwt.MachineValidator
-	token    *machineTokenSource
+	token    *jwt.MachineTokenSource
 	policies []machineRule
 	callers  map[string]string
 }
@@ -60,47 +61,44 @@ var serviceLabel = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 var callerID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,100}$`)
 var actionScope = regexp.MustCompile(`^blade\.rpc\.[a-z0-9.-]+$`)
 
-// ConfigureMachineAuthentication 装配部署指定的 OAuth2 签发方、调用方身份和方法权限。
-func ConfigureMachineAuthentication(service string) error {
-	issuer := os.Getenv("BLADE_RPC_ISSUER")
-	if issuer == "" {
-		for _, name := range []string{"BLADE_RPC_POLICY_FILE", "BLADE_RPC_CLIENTS_FILE", "BLADE_RPC_CLIENT_SECRET_FILE"} {
-			if os.Getenv(name) != "" {
-				return errors.New("内网 OAuth2 签发方未配置")
-			}
-		}
-		return nil
-	}
-	transport := processTransport.Load()
-	var policies []machineRule
-	if err := loadMachineConfig(os.Getenv("BLADE_RPC_POLICY_FILE"), &policies); err != nil {
-		return err
-	}
-	clients := make(map[string]string)
-	if err := loadMachineConfig(os.Getenv("BLADE_RPC_CLIENTS_FILE"), &clients); err != nil {
-		return err
-	}
-	var secret string
-	if file := os.Getenv("BLADE_RPC_CLIENT_SECRET_FILE"); file != "" {
-		raw, err := os.ReadFile(file)
-		secret = strings.TrimSpace(string(raw))
-		if err != nil || secret == "" {
-			return errors.New("内网 OAuth2 客户端密钥不可用")
-		}
-	}
-	security, err := newMachineSecurity(transport, service, issuer, policies, clients, secret)
+func newMachineSecurity(profile string, transport *internalTransport, service, issuer string, policies []machineRule, clients map[string]string, secret string) (*machineSecurity, error) {
+	effProfile, err := config.ParseProfile(profile)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	processMachine.Store(security)
-	return nil
-}
+	isDev := effProfile == config.ProfileDev
 
-func newMachineSecurity(transport *internalTransport, service, issuer string, policies []machineRule, clients map[string]string, secret string) (*machineSecurity, error) {
 	u, err := url.Parse(issuer)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "/" || transport == nil {
-		return nil, errors.New("内网 OAuth2 需要 TLS 和以 / 结尾的 HTTPS 签发方")
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "/" {
+		return nil, errors.New("内网 OAuth2 签发方必须为以 / 结尾且不含查询参数或凭据的根地址")
 	}
+	httpTransport := &http.Transport{
+		MaxIdleConns:    16,
+		IdleConnTimeout: 30 * time.Second,
+	}
+	if !isDev {
+		if u.Scheme != "https" || transport == nil {
+			return nil, errors.New("内网 OAuth2 需要 TLS 和以 / 结尾的 HTTPS 签发方")
+		}
+		httpTransport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: transport.roots}
+	} else {
+		switch u.Scheme {
+		case "https":
+			tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+			if transport != nil {
+				tlsCfg.RootCAs = transport.roots
+			}
+			httpTransport.TLSClientConfig = tlsCfg
+		case "http":
+			if err := config.ValidateDevPlaintextHost(context.Background(), u.Hostname()); err != nil {
+				return nil, fmt.Errorf("dev 环境内网 OAuth2 明文签发方必须为回环或私有内网地址: %w", err)
+			}
+			httpTransport.DialContext = config.NewDevPrivateDialContext(&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second})
+		default:
+			return nil, errors.New("内网 OAuth2 签发方协议仅允许 https（dev 私有内网允许 http）")
+		}
+	}
+
 	p := &machineSecurity{service: service, callers: make(map[string]string), policies: policies}
 	for label, id := range clients {
 		if !serviceLabel.MatchString(label) || !callerID.MatchString(id) || p.callers[id] != "" {
@@ -129,11 +127,8 @@ func newMachineSecurity(transport *internalTransport, service, issuer string, po
 		}
 	}
 	httpClient := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: transport.roots},
-			MaxIdleConns:    16, IdleConnTimeout: 30 * time.Second,
-		},
+		Timeout:       5 * time.Second,
+		Transport:     httpTransport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	p.keys = jwt.NewMachineValidator(issuer+".well-known/jwks.json", issuer, httpClient)
@@ -141,11 +136,21 @@ func newMachineSecurity(transport *internalTransport, service, issuer string, po
 		if clients[service] == "" {
 			return nil, errors.New("内网 OAuth2 客户端身份不可用")
 		}
-		p.token = &machineTokenSource{
-			client: httpClient, validate: p.keys, endpoint: issuer + "oauth2/token",
-			clientID: clients[service], secret: secret,
-			cache: make(map[machineTokenKey]cachedMachineToken),
+		tokenSource, srcErr := jwt.NewMachineTokenSource(
+			jwt.MachineTokenSourceConfig{
+				TokenEndpoint: issuer + "oauth2/token",
+				Issuer:        issuer,
+				JWKSURL:       issuer + ".well-known/jwks.json",
+				ClientID:      clients[service],
+				ClientSecret:  secret,
+			},
+			jwt.WithMachineHTTPClient(httpClient),
+			jwt.WithMachineValidator(p.keys),
+		)
+		if srcErr != nil {
+			return nil, srcErr
 		}
+		p.token = tokenSource
 	} else {
 		for _, rule := range p.policies {
 			if slices.Contains(rule.Callers, service) {
@@ -154,14 +159,6 @@ func newMachineSecurity(transport *internalTransport, service, issuer string, po
 		}
 	}
 	return p, nil
-}
-
-func loadMachineConfig(file string, dst any) error {
-	raw, err := os.ReadFile(file)
-	if err != nil || json.Unmarshal(raw, dst) != nil {
-		return errors.New("内网 OAuth2 权限文件不可用")
-	}
-	return nil
 }
 
 // MachineAuthenticationEnabled 报告进程是否启用了受保护的 RPC 模式。
@@ -323,17 +320,20 @@ func (p *machineSecurity) outgoing(audience string) grpc.UnaryClientInterceptor 
 					logx.Field("reason", "tenant_invalid"))
 				return status.Error(codes.PermissionDenied, "出站内网 RPC 租户无效")
 			}
-			token, err := p.token.token(ctx, machineTokenKey{audience: audience, scope: rule.Scope, tenant: scope})
+			token, err := p.token.Token(ctx, jwt.MachineTokenRequest{
+				Audience: audience,
+				Scopes:   []string{jwt.RPCMachineScope, rule.Scope, scope},
+			})
 			if err != nil {
 				if ctx.Err() != nil {
 					return status.FromContextError(ctx.Err()).Err()
 				}
-				var failure *machineTokenError
+				var failure *jwt.MachineTokenError
 				if errors.As(err, &failure) {
 					logx.WithContext(ctx).Errorw("出站 RPC 机器令牌获取失败",
 						logx.Field("rpc_method", method), logx.Field("audience", audience),
 						logx.Field("scope", rule.Scope), logx.Field("tenant_id", tid),
-						logx.Field("reason", failure.reason), logx.Field("http_status", failure.httpStatus))
+						logx.Field("reason", failure.Reason), logx.Field("http_status", failure.HTTPStatus))
 				}
 				return status.Error(codes.Unavailable, "机器令牌服务不可用")
 			}

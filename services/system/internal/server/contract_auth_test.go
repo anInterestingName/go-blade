@@ -16,15 +16,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/contract"
 	pkghealth "github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
@@ -37,8 +35,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
-
-const systemContractAuthSubprocessEnv = "GO_BLADE_SYSTEM_CONTRACT_AUTH_SUBPROCESS"
 
 func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 	reg, err := contract.Load(
@@ -266,25 +262,12 @@ func TestNewSystemContractAuthInterceptor(t *testing.T) {
 // TestSystemContractAuth_CallerAndIdentityEnforced 在隔离进程中启用真实 TLS 与 OAuth2 机器认证，
 // 验证 SystemService 与 SettingsService 的 USER / EITHER / MACHINE 调用方边界与 Fail-Closed 行为。
 func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
-	if os.Getenv(systemContractAuthSubprocessEnv) == "1" {
-		runSystemContractAuthSubprocess(t)
-		return
-	}
-
-	tmpDir := t.TempDir()
 	caCertPEM, _, srvCertPEM, srvKeyPEM := generateSystemTestTLSBundle(t, "service-system")
-	caFile := filepath.Join(tmpDir, "ca.pem")
-	certFile := filepath.Join(tmpDir, "system.crt")
-	keyFile := filepath.Join(tmpDir, "system.key")
-	require.NoError(t, os.WriteFile(certFile, srvCertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvKeyPEM, 0o600))
-
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
 	jwksCaPEM, _, jwksSrvCertPEM, jwksSrvKeyPEM := generateSystemTestTLSBundle(t, "127.0.0.1")
 	combinedCA := append(append([]byte{}, caCertPEM...), jwksCaPEM...)
-	require.NoError(t, os.WriteFile(caFile, combinedCA, 0o600))
 	jwksPair, err := tls.X509KeyPair(jwksSrvCertPEM, jwksSrvKeyPEM)
 	require.NoError(t, err)
 
@@ -315,47 +298,29 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 	require.NoError(t, err)
 	rules, err := reg.CompileRPCPolicies(nil)
 	require.NoError(t, err)
-	policyBytes, err := json.Marshal(rules)
+
+	issuer := jwksSrv.URL + "/"
+	sharedJSON, err := json.Marshal(map[string]any{
+		"CA":       string(combinedCA),
+		"Issuer":   issuer,
+		"Policies": rules,
+		"Clients": map[string]string{
+			"gateway":  "client-gateway",
+			"auth":     "client-auth",
+			"commerce": "client-commerce",
+			"vpn":      "client-vpn",
+			"desk":     "client-desk",
+			"ai":       "client-ai",
+			"unknown":  "client-unknown",
+		},
+	})
 	require.NoError(t, err)
-	policyFile := filepath.Join(tmpDir, "policies.json")
-	require.NoError(t, os.WriteFile(policyFile, policyBytes, 0o600))
-
-	clientsFile := filepath.Join(tmpDir, "clients.json")
-	require.NoError(t, os.WriteFile(clientsFile, []byte(`{
-		"gateway": "client-gateway",
-		"auth": "client-auth",
-		"commerce": "client-commerce",
-		"vpn": "client-vpn",
-		"desk": "client-desk",
-		"ai": "client-ai",
-		"unknown": "client-unknown"
-	}`), 0o600))
-
-	keyBytes := x509.MarshalPKCS1PrivateKey(rsaKey)
-	keyPEMFile := filepath.Join(tmpDir, "jwks-signing.key")
-	require.NoError(t, os.WriteFile(keyPEMFile, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes}), 0o600))
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSystemContractAuth_CallerAndIdentityEnforced$", "-test.v")
-	cmd.Env = append(os.Environ(),
-		systemContractAuthSubprocessEnv+"=1",
-		"BLADE_RPC_CA_FILE="+caFile,
-		"BLADE_RPC_CERT_FILE="+certFile,
-		"BLADE_RPC_KEY_FILE="+keyFile,
-		"BLADE_RPC_ISSUER="+jwksSrv.URL+"/",
-		"BLADE_RPC_POLICY_FILE="+policyFile,
-		"BLADE_RPC_CLIENTS_FILE="+clientsFile,
-		"TEST_JWKS_KEY_FILE="+keyPEMFile,
-		"TEST_CA_FILE="+caFile,
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "subprocess machine auth test failed:\n%s", string(out))
-}
-
-func runSystemContractAuthSubprocess(t *testing.T) {
-	t.Helper()
-
-	require.NoError(t, pkgrpc.ConfigureInternalTransport("system", true))
-	require.NoError(t, pkgrpc.ConfigureMachineAuthentication("system"))
+	credJSON, err := json.Marshal(map[string]string{
+		"Certificate": string(srvCertPEM),
+		"PrivateKey":  string(srvKeyPEM),
+	})
+	require.NoError(t, err)
+	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "system", true, sharedJSON, credJSON)
 
 	authInterceptor, err := NewSystemContractAuthInterceptor()
 	require.NoError(t, err)
@@ -373,10 +338,8 @@ func runSystemContractAuthSubprocess(t *testing.T) {
 	go func() { _ = grpcServer.Serve(lis) }()
 	defer grpcServer.Stop()
 
-	caPEM, err := os.ReadFile(os.Getenv("TEST_CA_FILE"))
-	require.NoError(t, err)
 	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(caPEM))
+	require.True(t, roots.AppendCertsFromPEM(combinedCA))
 
 	creds := credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -390,14 +353,6 @@ func runSystemContractAuthSubprocess(t *testing.T) {
 	sysClient := systemv1.NewSystemServiceClient(conn)
 	setClient := settingsv1.NewSettingsServiceClient(conn)
 
-	keyPEM, err := os.ReadFile(os.Getenv("TEST_JWKS_KEY_FILE"))
-	require.NoError(t, err)
-	block, _ := pem.Decode(keyPEM)
-	require.NotNil(t, block)
-	rsaKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	require.NoError(t, err)
-
-	issuer := os.Getenv("BLADE_RPC_ISSUER")
 	signMachineToken := func(clientID string, scopes ...string) string {
 		now := time.Now()
 		return signSystemRS256JWT(t, rsaKey, "test-k1", map[string]any{

@@ -98,41 +98,65 @@ func TestMachineAuthentication(t *testing.T) {
 // TestMachineTokenCache 验证并发合并、按权限隔离、续取和 JWKS 轮换。
 func TestMachineTokenCache(t *testing.T) {
 	issuer := newMachineIssuer(t)
-	source := &machineTokenSource{
-		client: issuer.server.Client(), validate: issuer.validator, endpoint: issuer.server.URL + "/oauth2/token",
-		clientID: machineTestIdentity, secret: "isolated-test-credential", cache: make(map[machineTokenKey]cachedMachineToken),
+	const secretValue = "isolated-test-credential"
+	source, err := jwt.NewMachineTokenSource(
+		jwt.MachineTokenSourceConfig{
+			TokenEndpoint: issuer.server.URL + "/oauth2/token",
+			Issuer:        issuer.server.URL + "/",
+			JWKSURL:       issuer.server.URL + "/jwks",
+			ClientID:      machineTestIdentity,
+			ClientSecret:  secretValue,
+		},
+		jwt.WithMachineHTTPClient(issuer.server.Client()),
+		jwt.WithMachineValidator(issuer.validator),
+	)
+	require.NoError(t, err)
+	req := jwt.MachineTokenRequest{
+		Audience: machineTestAudience,
+		Scopes:   []string{jwt.RPCMachineScope, machineTestAction, jwt.RPCTenantScope("shop")},
 	}
-	key := machineTokenKey{audience: machineTestAudience, scope: machineTestAction, tenant: jwt.RPCTenantScope("shop")}
 	var work sync.WaitGroup
 	for range 24 {
 		work.Go(func() {
-			if _, err := source.token(t.Context(), key); err != nil {
+			if _, err := source.Token(t.Context(), req); err != nil {
 				t.Error(err)
 			}
 		})
 	}
 	work.Wait()
 	require.EqualValues(t, 1, issuer.requests.Load())
-	original, err := source.token(t.Context(), key)
+	original, err := source.Token(t.Context(), req)
 	require.NoError(t, err)
-	other := key
-	other.tenant = jwt.RPCTenantScope("other")
-	_, err = source.token(t.Context(), other)
+	other := jwt.MachineTokenRequest{
+		Audience: machineTestAudience,
+		Scopes:   []string{jwt.RPCMachineScope, machineTestAction, jwt.RPCTenantScope("other")},
+	}
+	_, err = source.Token(t.Context(), other)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, issuer.requests.Load())
 	issuer.generation.Store(1)
-	source.cache[key] = cachedMachineToken{value: original, refresh: time.Now().Add(-time.Second)}
-	rotated, err := source.token(t.Context(), key)
+	freshSource, err := jwt.NewMachineTokenSource(
+		jwt.MachineTokenSourceConfig{
+			TokenEndpoint: issuer.server.URL + "/oauth2/token",
+			Issuer:        issuer.server.URL + "/",
+			JWKSURL:       issuer.server.URL + "/jwks",
+			ClientID:      machineTestIdentity,
+			ClientSecret:  secretValue,
+		},
+		jwt.WithMachineHTTPClient(issuer.server.Client()),
+		jwt.WithMachineValidator(issuer.validator),
+	)
+	require.NoError(t, err)
+	rotated, err := freshSource.Token(t.Context(), req)
 	require.NoError(t, err)
 	require.EqualValues(t, 3, issuer.requests.Load())
 	require.True(t, original != rotated, "轮换后必须取得新令牌")
 	_, err = issuer.validator.Validate(t.Context(), original, machineTestAudience)
 	require.Error(t, err)
 	issuer.offline.Store(true)
-	delete(source.cache, other)
-	_, err = source.token(t.Context(), other)
+	_, err = freshSource.Token(t.Context(), other)
 	require.Error(t, err)
-	require.NotContains(t, err.Error(), source.secret)
+	require.NotContains(t, err.Error(), secretValue)
 }
 
 // TestMachineTokenFailureDiagnostics 验证签发链路失败时的服务端诊断和对外错误边界。
@@ -184,17 +208,26 @@ func TestMachineTokenFailureDiagnostics(t *testing.T) {
 				}
 				return transport.RoundTrip(r)
 			})}
+			const testSecret = "isolated-test-credential"
+			tokSrc, srcErr := jwt.NewMachineTokenSource(
+				jwt.MachineTokenSourceConfig{
+					TokenEndpoint: issuer.server.URL + "/oauth2/token",
+					Issuer:        issuer.server.URL + "/",
+					JWKSURL:       issuer.server.URL + "/jwks",
+					ClientID:      machineTestIdentity,
+					ClientSecret:  testSecret,
+				},
+				jwt.WithMachineHTTPClient(client),
+				jwt.WithMachineValidator(jwt.NewMachineValidator(issuer.server.URL+"/jwks", issuer.server.URL+"/", client)),
+			)
+			require.NoError(t, srcErr)
 			auth := machineSecurity{
 				service: "commerce",
 				policies: []machineRule{{
 					Target: "vpn", Methods: []string{machineTestMethod}, Scope: machineTestAction,
 					Callers: []string{"commerce"}, Identity: "machine",
 				}},
-				token: &machineTokenSource{
-					client: client, endpoint: issuer.server.URL + "/oauth2/token",
-					validate: jwt.NewMachineValidator(issuer.server.URL+"/jwks", issuer.server.URL+"/", client),
-					clientID: machineTestIdentity, secret: "isolated-test-credential", cache: make(map[machineTokenKey]cachedMachineToken),
-				},
+				token: tokSrc,
 			}
 			err := auth.outgoing(machineTestAudience)(ctx, machineTestMethod, nil, nil, nil,
 				func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
@@ -211,7 +244,7 @@ func TestMachineTokenFailureDiagnostics(t *testing.T) {
 				require.Contains(t, logged, `"http_status":401`)
 			}
 			require.NotContains(t, logged, privateDetail)
-			require.NotContains(t, logged, auth.token.secret)
+			require.NotContains(t, logged, testSecret)
 		})
 	}
 }
@@ -225,6 +258,18 @@ func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 	t.Cleanup(func() { logx.SetWriter(previous) })
 
 	const secretValue = "do-not-log-rpc-client-secret"
+	tokSrc, err := jwt.NewMachineTokenSource(
+		jwt.MachineTokenSourceConfig{
+			TokenEndpoint: issuer.server.URL + "/oauth2/token",
+			Issuer:        issuer.server.URL + "/",
+			JWKSURL:       issuer.server.URL + "/jwks",
+			ClientID:      machineTestIdentity,
+			ClientSecret:  secretValue,
+		},
+		jwt.WithMachineHTTPClient(issuer.server.Client()),
+		jwt.WithMachineValidator(issuer.validator),
+	)
+	require.NoError(t, err)
 	auth := machineSecurity{
 		service: "gateway",
 		keys:    issuer.validator,
@@ -233,15 +278,11 @@ func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 			{Target: "commerce", Methods: []string{"/commerce.v1.CommercePaymentService/NotifyPayment"}, Scope: "blade.rpc.commerce.access", Callers: []string{"gateway"}, Identity: "machine"},
 			{Target: "commerce", Methods: []string{"/commerce.v1.CommercePaymentService/*"}, Scope: "blade.rpc.commerce.access", Callers: []string{"gateway"}, Identity: "user"},
 		},
-		token: &machineTokenSource{
-			client: issuer.server.Client(), endpoint: issuer.server.URL + "/oauth2/token",
-			validate: issuer.validator, clientID: machineTestIdentity, secret: secretValue,
-			cache: make(map[machineTokenKey]cachedMachineToken),
-		},
+		token: tokSrc,
 	}
 
 	// 1. 出站缺失策略：返回 codes.Unimplemented，不触发熔断或重试，并输出结构化诊断日志。
-	err := auth.outgoing("service-commerce")(t.Context(), "/commerce.v1.UnknownService/Op", nil, nil, nil,
+	err = auth.outgoing("service-commerce")(t.Context(), "/commerce.v1.UnknownService/Op", nil, nil, nil,
 		func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 			t.Error("未授权的出站 RPC 不应发起网络调用")
 			return nil

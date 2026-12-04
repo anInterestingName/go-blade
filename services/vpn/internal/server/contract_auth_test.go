@@ -16,15 +16,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
 	fulfillmentv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/database"
 	pkghealth "github.com/go-blade/pkg/health"
@@ -39,8 +37,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
-
-const vpnContractAuthSubprocessEnv = "GO_BLADE_VPN_CONTRACT_AUTH_SUBPROCESS"
 
 type contractAuthAccessStub struct {
 	fn func(context.Context, *systemv1.ResolveBusinessAccessRequest) (*systemv1.ResolveBusinessAccessResponse, error)
@@ -354,27 +350,14 @@ func TestVPNContractAuthInterceptor(t *testing.T) {
 	})
 }
 
-// TestVPNContractAuth_MachineCallerEnforced 在隔离进程中启用真实 TLS 与 OAuth2 机器认证，验证 VPNService 与 FulfillmentService 调用方隔离。
+// TestVPNContractAuth_MachineCallerEnforced 启用真实 TLS 与 OAuth2 机器认证，验证 VPNService 与 FulfillmentService 调用方隔离。
 func TestVPNContractAuth_MachineCallerEnforced(t *testing.T) {
-	if os.Getenv(vpnContractAuthSubprocessEnv) == "1" {
-		runVPNContractAuthSubprocess(t)
-		return
-	}
-
-	tmpDir := t.TempDir()
 	caCertPEM, _, srvCertPEM, srvKeyPEM, _ := generateTestTLSBundle(t, "service-vpn")
-	caFile := filepath.Join(tmpDir, "ca.pem")
-	certFile := filepath.Join(tmpDir, "vpn.crt")
-	keyFile := filepath.Join(tmpDir, "vpn.key")
-	require.NoError(t, os.WriteFile(certFile, srvCertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvKeyPEM, 0o600))
-
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
 	jwksCaPEM, _, jwksSrvCertPEM, jwksSrvKeyPEM, _ := generateTestTLSBundle(t, "127.0.0.1")
 	combinedCA := append(append([]byte{}, caCertPEM...), jwksCaPEM...)
-	require.NoError(t, os.WriteFile(caFile, combinedCA, 0o600))
 	jwksPair, err := tls.X509KeyPair(jwksSrvCertPEM, jwksSrvKeyPEM)
 	require.NoError(t, err)
 
@@ -405,39 +388,21 @@ func TestVPNContractAuth_MachineCallerEnforced(t *testing.T) {
 	require.NoError(t, err)
 	rules, err := reg.CompileRPCPolicies(nil)
 	require.NoError(t, err)
-	policyBytes, err := json.Marshal(rules)
+
+	issuer := jwksSrv.URL + "/"
+	sharedJSON, err := json.Marshal(map[string]any{
+		"CA":       string(combinedCA),
+		"Issuer":   issuer,
+		"Policies": rules,
+		"Clients":  map[string]string{"gateway": "client-gateway", "commerce": "client-commerce"},
+	})
 	require.NoError(t, err)
-	policyFile := filepath.Join(tmpDir, "policies.json")
-	require.NoError(t, os.WriteFile(policyFile, policyBytes, 0o600))
-
-	clientsFile := filepath.Join(tmpDir, "clients.json")
-	require.NoError(t, os.WriteFile(clientsFile, []byte(`{"gateway":"client-gateway","commerce":"client-commerce"}`), 0o600))
-
-	keyBytes := x509.MarshalPKCS1PrivateKey(rsaKey)
-	keyPEMFile := filepath.Join(tmpDir, "jwks-signing.key")
-	require.NoError(t, os.WriteFile(keyPEMFile, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes}), 0o600))
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestVPNContractAuth_MachineCallerEnforced$", "-test.v")
-	cmd.Env = append(os.Environ(),
-		vpnContractAuthSubprocessEnv+"=1",
-		"BLADE_RPC_CA_FILE="+caFile,
-		"BLADE_RPC_CERT_FILE="+certFile,
-		"BLADE_RPC_KEY_FILE="+keyFile,
-		"BLADE_RPC_ISSUER="+jwksSrv.URL+"/",
-		"BLADE_RPC_POLICY_FILE="+policyFile,
-		"BLADE_RPC_CLIENTS_FILE="+clientsFile,
-		"TEST_JWKS_KEY_FILE="+keyPEMFile,
-		"TEST_CA_FILE="+caFile,
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "subprocess machine auth test failed:\n%s", string(out))
-}
-
-func runVPNContractAuthSubprocess(t *testing.T) {
-	t.Helper()
-
-	require.NoError(t, pkgrpc.ConfigureInternalTransport("vpn", true))
-	require.NoError(t, pkgrpc.ConfigureMachineAuthentication("vpn"))
+	credJSON, err := json.Marshal(map[string]string{
+		"Certificate": string(srvCertPEM),
+		"PrivateKey":  string(srvKeyPEM),
+	})
+	require.NoError(t, err)
+	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "vpn", true, sharedJSON, credJSON)
 
 	srv := New(contractAuthAccessStub{fn: func(_ context.Context, req *systemv1.ResolveBusinessAccessRequest) (*systemv1.ResolveBusinessAccessResponse, error) {
 		return &systemv1.ResolveBusinessAccessResponse{Allowed: true, AllData: true, UserId: 1001, DeptId: 10}, nil
@@ -458,10 +423,8 @@ func runVPNContractAuthSubprocess(t *testing.T) {
 	go func() { _ = grpcServer.Serve(lis) }()
 	defer grpcServer.Stop()
 
-	caPEM, err := os.ReadFile(os.Getenv("TEST_CA_FILE"))
-	require.NoError(t, err)
 	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(caPEM))
+	require.True(t, roots.AppendCertsFromPEM(combinedCA))
 
 	creds := credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -475,14 +438,6 @@ func runVPNContractAuthSubprocess(t *testing.T) {
 	vpnClient := v1.NewVPNServiceClient(conn)
 	fulClient := fulfillmentv1.NewFulfillmentServiceClient(conn)
 
-	keyPEM, err := os.ReadFile(os.Getenv("TEST_JWKS_KEY_FILE"))
-	require.NoError(t, err)
-	block, _ := pem.Decode(keyPEM)
-	require.NotNil(t, block)
-	rsaKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	require.NoError(t, err)
-
-	issuer := os.Getenv("BLADE_RPC_ISSUER")
 	signMachineToken := func(clientID string, scopes ...string) string {
 		now := time.Now()
 		return signRS256JWT(t, rsaKey, "test-k1", map[string]any{

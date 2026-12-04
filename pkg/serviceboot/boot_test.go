@@ -99,3 +99,12 @@ func TestNacosInstanceAddress(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigureRPC_LocalModeSkipsExternalLoad 验证离线本地模式（无 Nacos 节点）安全跳过外部加载，且不再读取任何 BLADE_RPC_* 环境变量。
+func TestConfigureRPC_LocalModeSkipsExternalLoad(t *testing.T) {
+	t.Setenv("BLADE_RPC_CA_FILE", "/nonexistent/ca.pem")
+	t.Setenv("BLADE_RPC_ISSUER", "http://invalid-issuer")
+	if err := ConfigureRPC(t.Context(), config.NacosConfig{}, "gateway", false); err != nil {
+		t.Fatalf("本地离线模式不应触发外部 RPC 安全加载或环境变量读取: %v", err)
+	}
+}

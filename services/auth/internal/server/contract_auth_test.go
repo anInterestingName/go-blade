@@ -17,14 +17,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/contract"
 	pkghealth "github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
@@ -37,8 +35,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
-
-const authContractAuthSubprocessEnv = "GO_BLADE_AUTH_CONTRACT_AUTH_SUBPROCESS"
 
 // TestAuthContractLoad_All29RPCsAndPerBindingOverrides 验证 auth.proto 全部 29 个 RPC 契约、6 路由扇入逐绑定覆写及 resource.proto GetFile 可选鉴权。
 func TestAuthContractLoad_All29RPCsAndPerBindingOverrides(t *testing.T) {
@@ -231,27 +227,14 @@ func TestAuthContractAuthInterceptor(t *testing.T) {
 	})
 }
 
-// TestAuthContractAuth_MachineCallerEnforced 在隔离进程中启用真实 TLS、JWKS 与编译后的 RPC 策略，验证 EITHER 匿名/用户双模与 USER/非网关调用方拦截。
+// TestAuthContractAuth_MachineCallerEnforced 启用真实 TLS、JWKS 与编译后的 RPC 策略，验证 EITHER 匿名/用户双模与 USER/非网关调用方拦截。
 func TestAuthContractAuth_MachineCallerEnforced(t *testing.T) {
-	if os.Getenv(authContractAuthSubprocessEnv) == "1" {
-		runAuthContractAuthSubprocess(t)
-		return
-	}
-
-	tmpDir := t.TempDir()
 	caCertPEM, _, srvCertPEM, srvKeyPEM, _ := generateAuthTestTLSBundle(t, "service-auth")
-	caFile := filepath.Join(tmpDir, "ca.pem")
-	certFile := filepath.Join(tmpDir, "auth.crt")
-	keyFile := filepath.Join(tmpDir, "auth.key")
-	require.NoError(t, os.WriteFile(certFile, srvCertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvKeyPEM, 0o600))
-
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
 	jwksCaPEM, _, jwksSrvCertPEM, jwksSrvKeyPEM, _ := generateAuthTestTLSBundle(t, "127.0.0.1")
 	combinedCA := append(append([]byte{}, caCertPEM...), jwksCaPEM...)
-	require.NoError(t, os.WriteFile(caFile, combinedCA, 0o600))
 	jwksPair, err := tls.X509KeyPair(jwksSrvCertPEM, jwksSrvKeyPEM)
 	require.NoError(t, err)
 
@@ -279,39 +262,21 @@ func TestAuthContractAuth_MachineCallerEnforced(t *testing.T) {
 	require.NoError(t, err)
 	rules, err := reg.CompileRPCPolicies(nil)
 	require.NoError(t, err)
-	policyBytes, err := json.Marshal(rules)
+
+	issuer := jwksSrv.URL + "/"
+	sharedJSON, err := json.Marshal(map[string]any{
+		"CA":       string(combinedCA),
+		"Issuer":   issuer,
+		"Policies": rules,
+		"Clients":  map[string]string{"gateway": "client-gateway", "commerce": "client-commerce"},
+	})
 	require.NoError(t, err)
-	policyFile := filepath.Join(tmpDir, "policies.json")
-	require.NoError(t, os.WriteFile(policyFile, policyBytes, 0o600))
-
-	clientsFile := filepath.Join(tmpDir, "clients.json")
-	require.NoError(t, os.WriteFile(clientsFile, []byte(`{"gateway":"client-gateway","commerce":"client-commerce"}`), 0o600))
-
-	keyBytes := x509.MarshalPKCS1PrivateKey(rsaKey)
-	keyPEMFile := filepath.Join(tmpDir, "jwks-signing.key")
-	require.NoError(t, os.WriteFile(keyPEMFile, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes}), 0o600))
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAuthContractAuth_MachineCallerEnforced$", "-test.v")
-	cmd.Env = append(os.Environ(),
-		authContractAuthSubprocessEnv+"=1",
-		"BLADE_RPC_CA_FILE="+caFile,
-		"BLADE_RPC_CERT_FILE="+certFile,
-		"BLADE_RPC_KEY_FILE="+keyFile,
-		"BLADE_RPC_ISSUER="+jwksSrv.URL+"/",
-		"BLADE_RPC_POLICY_FILE="+policyFile,
-		"BLADE_RPC_CLIENTS_FILE="+clientsFile,
-		"TEST_JWKS_KEY_FILE="+keyPEMFile,
-		"TEST_CA_FILE="+caFile,
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "subprocess auth machine auth test failed:\n%s", string(out))
-}
-
-func runAuthContractAuthSubprocess(t *testing.T) {
-	t.Helper()
-
-	require.NoError(t, pkgrpc.ConfigureInternalTransport("auth", true))
-	require.NoError(t, pkgrpc.ConfigureMachineAuthentication("auth"))
+	credJSON, err := json.Marshal(map[string]string{
+		"Certificate": string(srvCertPEM),
+		"PrivateKey":  string(srvKeyPEM),
+	})
+	require.NoError(t, err)
+	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "auth", true, sharedJSON, credJSON)
 
 	authInterceptor, err := NewAuthContractAuthInterceptor()
 	require.NoError(t, err)
@@ -327,10 +292,8 @@ func runAuthContractAuthSubprocess(t *testing.T) {
 	go func() { _ = grpcServer.Serve(lis) }()
 	defer grpcServer.Stop()
 
-	caPEM, err := os.ReadFile(os.Getenv("TEST_CA_FILE"))
-	require.NoError(t, err)
 	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(caPEM))
+	require.True(t, roots.AppendCertsFromPEM(combinedCA))
 
 	creds := credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -343,14 +306,6 @@ func runAuthContractAuthSubprocess(t *testing.T) {
 
 	client := authv1.NewAuthServiceClient(conn)
 
-	keyPEM, err := os.ReadFile(os.Getenv("TEST_JWKS_KEY_FILE"))
-	require.NoError(t, err)
-	block, _ := pem.Decode(keyPEM)
-	require.NotNil(t, block)
-	rsaKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	require.NoError(t, err)
-
-	issuer := os.Getenv("BLADE_RPC_ISSUER")
 	signMachineToken := func(clientID string, scopes ...string) string {
 		now := time.Now()
 		return signAuthRS256JWT(t, rsaKey, "test-k1", map[string]any{

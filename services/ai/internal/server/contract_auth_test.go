@@ -16,14 +16,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/contract"
 	pkghealth "github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
@@ -117,29 +115,14 @@ func TestNewAIContractAuthInterceptor(t *testing.T) {
 	}
 }
 
-const aiContractAuthSubprocessEnv = "GO_BLADE_AI_CONTRACT_AUTH_SUBPROCESS"
-
-// TestAIContractAuth_MachineCallerEnforced 在隔离进程中启用真实 TLS、JWKS 与编译后的 RPC 策略，验证 RenderPrompt 拒绝 gateway 并放行授权内部服务。
+// TestAIContractAuth_MachineCallerEnforced 启用真实 TLS、JWKS 与编译后的 RPC 策略，验证 RenderPrompt 拒绝 gateway 并放行授权内部服务。
 func TestAIContractAuth_MachineCallerEnforced(t *testing.T) {
-	if os.Getenv(aiContractAuthSubprocessEnv) == "1" {
-		runAIContractAuthSubprocess(t)
-		return
-	}
-
-	tmpDir := t.TempDir()
 	caCertPEM, _, srvCertPEM, srvKeyPEM, _ := generateAITestTLSBundle(t, "service-ai")
-	caFile := filepath.Join(tmpDir, "ca.crt")
-	certFile := filepath.Join(tmpDir, "ai.crt")
-	keyFile := filepath.Join(tmpDir, "ai.key")
-	require.NoError(t, os.WriteFile(certFile, srvCertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvKeyPEM, 0o600))
-
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
 	jwksCaPEM, _, jwksSrvCertPEM, jwksSrvKeyPEM, _ := generateAITestTLSBundle(t, "127.0.0.1")
 	combinedCA := append(append([]byte{}, caCertPEM...), jwksCaPEM...)
-	require.NoError(t, os.WriteFile(caFile, combinedCA, 0o600))
 	jwksPair, err := tls.X509KeyPair(jwksSrvCertPEM, jwksSrvKeyPEM)
 	require.NoError(t, err)
 
@@ -167,39 +150,21 @@ func TestAIContractAuth_MachineCallerEnforced(t *testing.T) {
 	require.NoError(t, err)
 	rules, err := reg.CompileRPCPolicies(nil)
 	require.NoError(t, err)
-	policyBytes, err := json.Marshal(rules)
+
+	issuer := jwksSrv.URL + "/"
+	sharedJSON, err := json.Marshal(map[string]any{
+		"CA":       string(combinedCA),
+		"Issuer":   issuer,
+		"Policies": rules,
+		"Clients":  map[string]string{"gateway": "client-gateway", "desk": "client-desk", "commerce": "client-commerce"},
+	})
 	require.NoError(t, err)
-	policyFile := filepath.Join(tmpDir, "policies.json")
-	require.NoError(t, os.WriteFile(policyFile, policyBytes, 0o600))
-
-	clientsFile := filepath.Join(tmpDir, "clients.json")
-	require.NoError(t, os.WriteFile(clientsFile, []byte(`{"gateway":"client-gateway","desk":"client-desk","commerce":"client-commerce"}`), 0o600))
-
-	keyBytes := x509.MarshalPKCS1PrivateKey(rsaKey)
-	keyPEMFile := filepath.Join(tmpDir, "jwks-signing.key")
-	require.NoError(t, os.WriteFile(keyPEMFile, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes}), 0o600))
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAIContractAuth_MachineCallerEnforced$", "-test.v")
-	cmd.Env = append(os.Environ(),
-		aiContractAuthSubprocessEnv+"=1",
-		"BLADE_RPC_CA_FILE="+caFile,
-		"BLADE_RPC_CERT_FILE="+certFile,
-		"BLADE_RPC_KEY_FILE="+keyFile,
-		"BLADE_RPC_ISSUER="+jwksSrv.URL+"/",
-		"BLADE_RPC_POLICY_FILE="+policyFile,
-		"BLADE_RPC_CLIENTS_FILE="+clientsFile,
-		"TEST_JWKS_KEY_FILE="+keyPEMFile,
-		"TEST_CA_FILE="+caFile,
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "subprocess AI machine auth test failed:\n%s", string(out))
-}
-
-func runAIContractAuthSubprocess(t *testing.T) {
-	t.Helper()
-
-	require.NoError(t, pkgrpc.ConfigureInternalTransport("ai", true))
-	require.NoError(t, pkgrpc.ConfigureMachineAuthentication("ai"))
+	credJSON, err := json.Marshal(map[string]string{
+		"Certificate": string(srvCertPEM),
+		"PrivateKey":  string(srvKeyPEM),
+	})
+	require.NoError(t, err)
+	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "ai", true, sharedJSON, credJSON)
 
 	authInterceptor, err := NewAIContractAuthInterceptor()
 	require.NoError(t, err)
@@ -215,10 +180,8 @@ func runAIContractAuthSubprocess(t *testing.T) {
 	go func() { _ = grpcServer.Serve(lis) }()
 	defer grpcServer.Stop()
 
-	caPEM, err := os.ReadFile(os.Getenv("TEST_CA_FILE"))
-	require.NoError(t, err)
 	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(caPEM))
+	require.True(t, roots.AppendCertsFromPEM(combinedCA))
 
 	creds := credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -231,14 +194,6 @@ func runAIContractAuthSubprocess(t *testing.T) {
 
 	client := aiv1.NewAIServiceClient(conn)
 
-	keyPEM, err := os.ReadFile(os.Getenv("TEST_JWKS_KEY_FILE"))
-	require.NoError(t, err)
-	block, _ := pem.Decode(keyPEM)
-	require.NotNil(t, block)
-	rsaKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	require.NoError(t, err)
-
-	issuer := os.Getenv("BLADE_RPC_ISSUER")
 	signMachineToken := func(clientID string, scopes ...string) string {
 		now := time.Now()
 		return signAIRS256JWT(t, rsaKey, "test-k1", map[string]any{

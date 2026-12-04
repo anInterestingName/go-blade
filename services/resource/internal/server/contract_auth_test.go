@@ -17,13 +17,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/contract"
 	pkghealth "github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
@@ -36,8 +34,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
-
-const resourceContractAuthSubprocessEnv = "GO_BLADE_RESOURCE_CONTRACT_AUTH_SUBPROCESS"
 
 // TestResourceContractAuthInterceptor 验证无全局机器配置下的 Fail-Closed、健康检查放行与 GATEWAY_DELEGATED 用户委托注入。
 func TestResourceContractAuthInterceptor(t *testing.T) {
@@ -140,57 +136,17 @@ func TestResourceContractAuthInterceptor(t *testing.T) {
 	})
 }
 
-// TestResourceContractAuth_MachineCallerEnforced 在隔离进程中启用真实 TLS 与 OAuth2 机器认证，验证调用方白名单与 GetFile 双模身份。
+// TestResourceContractAuth_MachineCallerEnforced 启用真实 TLS 与 OAuth2 机器认证，验证调用方白名单与 GetFile 双模身份。
 func TestResourceContractAuth_MachineCallerEnforced(t *testing.T) {
-	if os.Getenv(resourceContractAuthSubprocessEnv) == "1" {
-		runResourceContractAuthSubprocess(t)
-		return
-	}
-
-	tmpDir := t.TempDir()
-	caCertPEM, caKey, srvCertPEM, srvKeyPEM, caPool := generateTestTLSBundle(t, "service-resource")
-	caFile := filepath.Join(tmpDir, "ca.pem")
-	certFile := filepath.Join(tmpDir, "resource.crt")
-	keyFile := filepath.Join(tmpDir, "resource.key")
-	require.NoError(t, os.WriteFile(caFile, caCertPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, srvCertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, srvKeyPEM, 0o600))
-	_ = caKey
-
-	// 构造实时 RSA 密钥与 HTTPS JWKS 端点。
+	caCertPEM, _, srvCertPEM, srvKeyPEM, _ := generateTestTLSBundle(t, "service-resource")
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	jwksSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/.well-known/jwks.json" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(jwt.JSONWebKeySet{
-			Keys: []jwt.JSONWebKey{{
-				Kid: "test-k1",
-				Kty: "RSA",
-				Use: "sig",
-				Alg: "RS256",
-				N:   base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
-				E:   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
-			}},
-		})
-	}))
-	jwksCert, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
-	require.NoError(t, err)
-	jwksSrv.TLS = &tls.Config{Certificates: []tls.Certificate{jwksCert}}
-	jwksSrv.StartTLS()
-	defer jwksSrv.Close()
-
-	// 在 CA 证书上签发可用于 127.0.0.1 的 HTTPS 证书给 jwksSrv。
-	jwksCaPEM, _, jwksSrvCertPEM, jwksSrvKeyPEM, jwksPool := generateTestTLSBundle(t, "127.0.0.1")
-	jwksSrv.Close()
+	jwksCaPEM, _, jwksSrvCertPEM, jwksSrvKeyPEM, _ := generateTestTLSBundle(t, "127.0.0.1")
 	combinedCA := append(append([]byte{}, caCertPEM...), jwksCaPEM...)
-	require.NoError(t, os.WriteFile(caFile, combinedCA, 0o600))
 	jwksPair, err := tls.X509KeyPair(jwksSrvCertPEM, jwksSrvKeyPEM)
 	require.NoError(t, err)
-	jwksSrv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	jwksSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/jwks.json" {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -209,47 +165,27 @@ func TestResourceContractAuth_MachineCallerEnforced(t *testing.T) {
 	jwksSrv.TLS = &tls.Config{Certificates: []tls.Certificate{jwksPair}}
 	jwksSrv.StartTLS()
 	defer jwksSrv.Close()
-	_ = jwksPool
 
 	// 从 resource.proto 真实编译内网 RPC 策略，禁止硬编码。
 	reg, err := contract.Load(resourcev1.File_api_proto_resource_v1_resource_proto)
 	require.NoError(t, err)
 	rules, err := reg.CompileRPCPolicies(nil)
 	require.NoError(t, err)
-	policyBytes, err := json.Marshal(rules)
+
+	issuer := jwksSrv.URL + "/"
+	sharedJSON, err := json.Marshal(map[string]any{
+		"CA":       string(combinedCA),
+		"Issuer":   issuer,
+		"Policies": rules,
+		"Clients":  map[string]string{"gateway": "client-gateway", "commerce": "client-commerce"},
+	})
 	require.NoError(t, err)
-	policyFile := filepath.Join(tmpDir, "policies.json")
-	require.NoError(t, os.WriteFile(policyFile, policyBytes, 0o600))
-
-	clientsFile := filepath.Join(tmpDir, "clients.json")
-	require.NoError(t, os.WriteFile(clientsFile, []byte(`{"gateway":"client-gateway","commerce":"client-commerce"}`), 0o600))
-
-	keyBytes := x509.MarshalPKCS1PrivateKey(rsaKey)
-	keyPEMFile := filepath.Join(tmpDir, "jwks-signing.key")
-	require.NoError(t, os.WriteFile(keyPEMFile, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes}), 0o600))
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestResourceContractAuth_MachineCallerEnforced$", "-test.v")
-	cmd.Env = append(os.Environ(),
-		resourceContractAuthSubprocessEnv+"=1",
-		"BLADE_RPC_CA_FILE="+caFile,
-		"BLADE_RPC_CERT_FILE="+certFile,
-		"BLADE_RPC_KEY_FILE="+keyFile,
-		"BLADE_RPC_ISSUER="+jwksSrv.URL+"/",
-		"BLADE_RPC_POLICY_FILE="+policyFile,
-		"BLADE_RPC_CLIENTS_FILE="+clientsFile,
-		"TEST_JWKS_KEY_FILE="+keyPEMFile,
-		"TEST_CA_FILE="+caFile,
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "subprocess machine auth test failed:\n%s", string(out))
-	_ = caPool
-}
-
-func runResourceContractAuthSubprocess(t *testing.T) {
-	t.Helper()
-
-	require.NoError(t, pkgrpc.ConfigureInternalTransport("resource", true))
-	require.NoError(t, pkgrpc.ConfigureMachineAuthentication("resource"))
+	credJSON, err := json.Marshal(map[string]string{
+		"Certificate": string(srvCertPEM),
+		"PrivateKey":  string(srvKeyPEM),
+	})
+	require.NoError(t, err)
+	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "resource", true, sharedJSON, credJSON)
 
 	authInterceptor, err := NewResourceContractAuthInterceptor()
 	require.NoError(t, err)
@@ -265,10 +201,8 @@ func runResourceContractAuthSubprocess(t *testing.T) {
 	go func() { _ = grpcServer.Serve(lis) }()
 	defer grpcServer.Stop()
 
-	caPEM, err := os.ReadFile(os.Getenv("TEST_CA_FILE"))
-	require.NoError(t, err)
 	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(caPEM))
+	require.True(t, roots.AppendCertsFromPEM(combinedCA))
 
 	creds := credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -281,14 +215,6 @@ func runResourceContractAuthSubprocess(t *testing.T) {
 
 	client := resourcev1.NewResourceServiceClient(conn)
 
-	keyPEM, err := os.ReadFile(os.Getenv("TEST_JWKS_KEY_FILE"))
-	require.NoError(t, err)
-	block, _ := pem.Decode(keyPEM)
-	require.NotNil(t, block)
-	rsaKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	require.NoError(t, err)
-
-	issuer := os.Getenv("BLADE_RPC_ISSUER")
 	signMachineToken := func(clientID string, scopes ...string) string {
 		now := time.Now()
 		return signRS256JWT(t, rsaKey, "test-k1", map[string]any{

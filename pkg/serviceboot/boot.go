@@ -19,19 +19,20 @@ import (
 	"google.golang.org/grpc"
 )
 
-// ConfigureRPC 按逻辑服务名装配部署提供的内网 RPC 安全配置。
+// ConfigureRPC 按逻辑服务名从 Nacos BLADE_RPC 分组内存装配内网 RPC 安全配置。
+// 处于 -config-mode local 离线模式（未配置 Nacos 节点或未配置 RPCSecurityGroup）时安全跳过外部加载。
 func ConfigureRPC(ctx context.Context, nc config.NacosConfig, service string, servesRPC bool) error {
+	if len(nc.ServerConfigs) == 0 {
+		return nil
+	}
 	shared, credential, err := config.LoadRPCSecurity(ctx, nc, service)
 	if err != nil {
 		return err
 	}
-	if shared != nil {
-		return rpc.ConfigureNacosSecurity(service, servesRPC, shared, credential)
+	if shared == nil {
+		return nil
 	}
-	if err := rpc.ConfigureInternalTransport(service, servesRPC); err != nil {
-		return err
-	}
-	return rpc.ConfigureMachineAuthentication(service)
+	return rpc.ConfigureNacosSecurity(nc.EffectiveProfile(), service, servesRPC, shared, credential)
 }
 
 // OpenDiscovery 创建每个进程唯一的 Nacos Naming 客户端，并安装上游解析器。

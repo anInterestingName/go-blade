@@ -30,19 +30,19 @@ import (
 
 // TestInternalTransport 验证两个调用方共享 CA、实例更换及证书错误拒绝。
 func TestInternalTransport(t *testing.T) {
-	ca, cert, key := transportFixture(t, "service-system", false)
-	wrongCA, _, _ := transportFixture(t, "service-system", false)
-	expiredCA, expiredCert, expiredKey := transportFixture(t, "service-system", true)
-	_, err := loadInternalTransport("service-auth", ca, cert, key, true)
+	ca, cert, key := transportFixtureBytes(t, "service-system", false)
+	wrongCA, _, _ := transportFixtureBytes(t, "service-system", false)
+	expiredCA, expiredCert, expiredKey := transportFixtureBytes(t, "service-system", true)
+	_, err := newInternalTransport("service-auth", ca, cert, key, true)
 	require.Error(t, err)
-	_, err = loadInternalTransport("service-system", expiredCA, expiredCert, expiredKey, true)
+	_, err = newInternalTransport("service-system", expiredCA, expiredCert, expiredKey, true)
 	require.Error(t, err)
-	receiver, err := loadInternalTransport("service-system", ca, cert, key, true)
+	receiver, err := newInternalTransport("service-system", ca, cert, key, true)
 	require.NoError(t, err)
 	first := serveRPCHealth(t, receiver.server)
 	replacement := serveRPCHealth(t, receiver.server)
 	for range 2 {
-		peer, err := loadInternalTransport("", ca, "", "", false)
+		peer, err := newInternalTransport("", ca, nil, nil, false)
 		require.NoError(t, err)
 		resolver := manual.NewBuilderWithScheme("nacos")
 		resolver.InitialState(addressState(first))
@@ -51,17 +51,40 @@ func TestInternalTransport(t *testing.T) {
 		resolver.UpdateState(addressState(replacement))
 		require.Eventually(t, func() bool { return checkRPCHealth(t.Context(), conn) == nil }, 4*time.Second, 50*time.Millisecond)
 	}
-	for _, tc := range []struct{ ca, name, address string }{
+	for _, tc := range []struct {
+		ca            []byte
+		name, address string
+	}{
 		{wrongCA, "system", first},
 		{ca, "auth", first},
-		{expiredCA, "system", serveExpiredRPCHealth(t, expiredCert, expiredKey)},
+		{expiredCA, "system", serveExpiredRPCHealthBytes(t, expiredCert, expiredKey)},
 	} {
-		peer, err := loadInternalTransport("", tc.ca, "", "", false)
+		peer, err := newInternalTransport("", tc.ca, nil, nil, false)
 		require.NoError(t, err)
 		resolver := manual.NewBuilderWithScheme("nacos")
 		resolver.InitialState(addressState(tc.address))
 		require.Equal(t, codes.Unavailable, status.Code(checkRPCHealth(t.Context(), dialHealthFixture(t, peer, tc.name, resolver))))
 	}
+}
+
+func transportFixtureBytes(t *testing.T, dnsName string, expired bool) (ca, cert, key []byte) {
+	t.Helper()
+	caFile, certFile, keyFile := transportFixture(t, dnsName, expired)
+	var err error
+	ca, err = os.ReadFile(caFile)
+	require.NoError(t, err)
+	cert, err = os.ReadFile(certFile)
+	require.NoError(t, err)
+	key, err = os.ReadFile(keyFile)
+	require.NoError(t, err)
+	return ca, cert, key
+}
+
+func serveExpiredRPCHealthBytes(t *testing.T, cert, key []byte) string {
+	t.Helper()
+	pair, err := tls.X509KeyPair(cert, key)
+	require.NoError(t, err)
+	return serveRPCHealth(t, credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{pair}}))
 }
 
 func transportFixture(t *testing.T, dnsName string, expired bool) (ca, cert, key string) {
@@ -102,13 +125,6 @@ func serveRPCHealth(t *testing.T, creds credentials.TransportCredentials) string
 	go server.Serve(listener)
 	t.Cleanup(server.Stop)
 	return listener.Addr().String()
-}
-
-func serveExpiredRPCHealth(t *testing.T, cert, key string) string {
-	t.Helper()
-	pair, err := tls.LoadX509KeyPair(cert, key)
-	require.NoError(t, err)
-	return serveRPCHealth(t, credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{pair}}))
 }
 
 func dialHealthFixture(t *testing.T, peer *internalTransport, service string, r *manual.Resolver) *grpc.ClientConn {

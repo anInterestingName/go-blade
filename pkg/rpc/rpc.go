@@ -3,6 +3,7 @@ package rpc
 
 import (
 	"context"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
@@ -388,6 +390,7 @@ func dialClient(target string, opts []grpc.DialOption) (*grpc.ClientConn, error)
 }
 
 // DialUpstream 建立使用统一治理拦截器的内网 gRPC 客户端连接。
+// 生产/测试态下强制 TLS 1.2+ 与机器 JWT；dev 免 TLS 态下保持机器 JWT 并限制建连目标仅限回环与私有内网地址。
 func DialUpstream(cfg ClientConfig) (*grpc.ClientConn, error) {
 	if transport := processTransport.Load(); transport != nil {
 		creds, err := transport.client(cfg.Target)
@@ -399,6 +402,21 @@ func DialUpstream(cfg ClientConfig) (*grpc.ClientConn, error) {
 			return DialWithConfig(cfg, grpc.WithTransportCredentials(creds), grpc.WithChainUnaryInterceptor(security.outgoing(audience)))
 		}
 		return DialWithConfig(cfg, grpc.WithTransportCredentials(creds))
+	}
+	if security := processMachine.Load(); security != nil {
+		audience, err := parseInternalServiceTarget(cfg.Target)
+		if err != nil {
+			return nil, err
+		}
+		dialCtx := config.NewDevPrivateDialContext(&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second})
+		return DialWithConfig(
+			cfg,
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+				return dialCtx(ctx, "tcp", addr)
+			}),
+			grpc.WithChainUnaryInterceptor(security.outgoing(audience)),
+		)
 	}
 	return DialWithConfig(cfg, grpc.WithTransportCredentials(insecure.NewCredentials()))
 }
