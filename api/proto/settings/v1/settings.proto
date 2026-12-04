@@ -156,6 +156,15 @@ service SettingsService {
           response_mode: RESPONSE_MODE_CUSTOM
           custom_handler: true
         }
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-commerce/promo/settings/list"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["commerce:promo:view"]
+          exact_permission_override: true
+        }
       }
       auth: {
         access: PERMISSION
@@ -193,6 +202,15 @@ service SettingsService {
           request_mode: REQUEST_MODE_CUSTOM
           response_mode: RESPONSE_MODE_CUSTOM
           custom_handler: true
+        }
+        additional_bindings: {
+          method: "POST"
+          path: "/blade-commerce/promo/settings/item"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["commerce:promo:edit"]
+          exact_permission_override: true
         }
       }
       auth: {

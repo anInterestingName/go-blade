@@ -142,7 +142,10 @@ func paymentSafeError(err error) error {
 	if err != nil {
 		if code, _, ok := xerr.ParseGrpcBizError(status.Convert(err).Message()); ok {
 			switch code {
-			case xerr.SettingsConflict, xerr.SettingsUnavailable, xerr.RequestParamError, xerr.Forbidden, xerr.Unauthorized, xerr.CommerceRechargeUnavailable:
+			case xerr.SettingsConflict, xerr.SettingsUnavailable, xerr.RequestParamError, xerr.Forbidden, xerr.Unauthorized,
+				xerr.CommerceRechargeUnavailable, xerr.CommercePromoUnavailable, xerr.CommercePromoInvalid,
+				xerr.CommercePromoIneligible, xerr.CommercePromoExhausted, xerr.CommercePromoReserveLimit,
+				xerr.CommercePromoRateLimited:
 				return xerr.NewCode(code)
 			}
 		}

@@ -62,6 +62,7 @@ func repoProtoFiles() []protoreflect.FileDescriptor {
 		authv1.File_api_proto_auth_v1_auth_proto,
 		commercev1.File_api_proto_commerce_v1_commerce_proto,
 		commercev1.File_api_proto_commerce_v1_payment_proto,
+		commercev1.File_api_proto_commerce_v1_promo_proto,
 		deskv1.File_api_proto_desk_v1_desk_proto,
 		fulfillmentv1.File_api_proto_fulfillment_v1_fulfillment_proto,
 		reportv1.File_api_proto_report_v1_report_proto,

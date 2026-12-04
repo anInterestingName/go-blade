@@ -81,7 +81,8 @@ func commerceAction(action string) bool {
 		return true
 	}
 	return commerceSelfServiceAction(action) || commercev1.IsSettingsPermission(action) ||
-		commercev1.IsPaymentSettingsPermission(action) || commercePaymentOperationAction(action)
+		commercev1.IsPaymentSettingsPermission(action) || commercev1.IsPromoPermission(action) ||
+		commercePaymentOperationAction(action)
 }
 
 func commercePaymentOperationAction(action string) bool {
@@ -171,15 +172,15 @@ func (s *SystemServer) resolveBusinessAccess(ctx context.Context, req *v1.Resolv
 	default:
 		exact := req.Permission == vpnv1.PermissionAccountView || vpnv1.IsAccountManagementPermission(req.Permission) ||
 			vpnv1.IsSubscriptionPermission(req.Permission) || vpnv1.IsSettingsPermission(req.Permission) || commercev1.IsSettingsPermission(req.Permission) ||
-			commercev1.IsPaymentSettingsPermission(req.Permission) || req.Permission == commercev1.PermissionMyRecharge ||
-			commercePaymentOperationAction(req.Permission)
+			commercev1.IsPaymentSettingsPermission(req.Permission) || commercev1.IsPromoPermission(req.Permission) ||
+			req.Permission == commercev1.PermissionMyRecharge || commercePaymentOperationAction(req.Permission)
 		if (exact && !slices.Contains(actor.Permissions, req.Permission)) ||
 			(!exact && !isSuperAdmin(strings.Join(actor.Roles, ",")) && !hasPermission(actor.Permissions, req.Permission)) {
 			return nil, status.Error(codes.PermissionDenied, "无操作权限")
 		}
 	}
-	if commercev1.IsPaymentSettingsPermission(req.Permission) {
-		// 支付配置是整租户共享配置，范围由当前租户的精确动作授权确定。
+	if commercev1.IsPaymentSettingsPermission(req.Permission) || commercev1.IsPromoPermission(req.Permission) {
+		// 支付配置与充值优惠码运营是整租户共享配置，范围由当前租户的精确动作授权确定。
 		out.AllData = true
 		return out, nil
 	}

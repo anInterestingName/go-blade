@@ -120,6 +120,40 @@ func TestCommercePaymentAccess(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, def.DefaultBool)
 	require.Equal(t, commercev1.PermissionPaymentSettingsEdit, def.EditPermission)
+
+	promoDef, ok := DefaultSettingsRegistry().Lookup(commercev1.PromoRechargeEnabled.Key)
+	require.True(t, ok)
+	require.False(t, promoDef.DefaultBool)
+	require.Equal(t, commercev1.PermissionPromoView, promoDef.ViewPermission)
+	require.Equal(t, commercev1.PermissionPromoEdit, promoDef.EditPermission)
+
+	// 6. 验证全部 4 个充值优惠码运营权限的精确动作授权、通配/超管拦截、跨租户隔离及整租户数据范围。
+	allPromoPermissions := []string{
+		commercev1.PermissionPromoView,
+		commercev1.PermissionPromoEdit,
+		commercev1.PermissionPromoCodeGenerate,
+		commercev1.PermissionPromoCodeExport,
+	}
+	for _, action := range allPromoPermissions {
+		req := &systemv1.ResolveBusinessAccessRequest{Permission: action}
+		for _, wildcard := range []string{"*", "*:*:*"} {
+			require.NoError(t, db.Model(&model.Menu{}).Where("id = ?", 901).Update("action", wildcard).Error)
+			_, err := s.ResolveBusinessAccess(staffCtx, req)
+			require.Equal(t, codes.PermissionDenied, status.Code(err), "通配符 %s 不应放行 %s", wildcard, action)
+		}
+		require.NoError(t, db.Model(&model.Menu{}).Where("id = ?", 901).Update("action", action).Error)
+		_, err := s.ResolveBusinessAccess(otherActiveTenantCtx, req)
+		require.Equal(t, codes.Unauthenticated, status.Code(err), "跨租户访问 %s 应被拒", action)
+		_, err = s.ResolveBusinessAccess(unknownTenantCtx, req)
+		require.Equal(t, codes.Unauthenticated, status.Code(err), "未知租户访问 %s 应被拒", action)
+
+		resolved, err := s.ResolveBusinessAccess(staffCtx, req)
+		require.NoError(t, err, "精确授权 %s 应放行", action)
+		require.True(t, resolved.GetAllowed())
+		require.True(t, resolved.GetAllData())
+		require.False(t, resolved.GetIncludeSelf())
+		require.Empty(t, resolved.GetDeptIds())
+	}
 }
 
 // TestCommercePaymentSwitch 验证两份 System 实例共读权威值并拒绝过期配置版本。
