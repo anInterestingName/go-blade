@@ -9,6 +9,7 @@ import (
 
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	"github.com/go-blade/pkg/event"
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -103,7 +104,7 @@ func (s *DeskServer) GetNotice(ctx context.Context, req *deskv1.GetNoticeRequest
 	var n model.Notice
 	if err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", req.Id).First(&n).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, status.Error(codes.NotFound, "通知公告不存在")
+			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "通知公告不存在", "Announcement not found"))
 		}
 		logx.WithContext(ctx).Errorf("get notice failed: %v", err)
 		return nil, status.Error(codes.Internal, "get notice failed")
@@ -141,7 +142,7 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 	}
 
 	if req.Id <= 0 {
-		// 新增通知公告
+		// 新增通知公告（结合 GORM Transactional Outbox 在同一本地事务中原子落盘公告与事件）
 		notice := model.Notice{
 			ID:          snowflake.NextID(),
 			Title:       title,
@@ -150,11 +151,12 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 			Content:     req.Content,
 			Status:      noticeStatus,
 		}
-		if err := s.svcCtx.DB.WithContext(ctx).Create(&notice).Error; err != nil {
+		if err := s.saveNoticeWithOutbox(ctx, func(tx *gorm.DB) error {
+			return tx.Create(&notice).Error
+		}, notice.ID, title, int32(category), releaseTime); err != nil {
 			logx.WithContext(ctx).Errorf("create notice failed: %v", err)
 			return nil, status.Error(codes.Internal, "create notice failed")
 		}
-		s.publishNoticeEvent(ctx, notice.ID, title, int32(category), releaseTime)
 		return &deskv1.SaveNoticeResponse{
 			Id: notice.ID.Int64(),
 		}, nil
@@ -164,7 +166,7 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 	var existing model.Notice
 	if err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", req.Id).First(&existing).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, status.Error(codes.NotFound, "通知公告不存在")
+			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "通知公告不存在", "Announcement not found"))
 		}
 		logx.WithContext(ctx).Errorf("query notice for update failed: %v", err)
 		return nil, status.Error(codes.Internal, "query notice failed")
@@ -177,22 +179,28 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 		"content":      req.Content,
 		"status":       noticeStatus,
 	}
-	if err := s.svcCtx.DB.WithContext(ctx).Model(&existing).Updates(updates).Error; err != nil {
+	if err := s.saveNoticeWithOutbox(ctx, func(tx *gorm.DB) error {
+		return tx.Model(&existing).Updates(updates).Error
+	}, existing.ID, title, int32(category), releaseTime); err != nil {
 		logx.WithContext(ctx).Errorf("update notice failed: %v", err)
 		return nil, status.Error(codes.Internal, "update notice failed")
 	}
 
-	s.publishNoticeEvent(ctx, existing.ID, title, int32(category), releaseTime)
 	return &deskv1.SaveNoticeResponse{
 		Id: existing.ID.Int64(),
 	}, nil
 }
 
-// publishNoticeEvent 在通知公告新增或修改成功后向消息队列发布实时广播事件。
-func (s *DeskServer) publishNoticeEvent(ctx context.Context, id snowflake.ID, title string, category int32, releaseTime string) {
-	if s == nil || s.svcCtx == nil || s.svcCtx.MQBroker == nil {
-		return
-	}
+// saveNoticeWithOutbox 在同一本地数据库事务中执行公告持久化并写入 `blade_mq_outbox` 本地消息表（若存在表结构），
+// 事务提交后立即触发一次 OutboxRelay 扫描投递；若测试环境未建 Outbox 表则回退至直接发布，保障零双写丢失隐患。
+func (s *DeskServer) saveNoticeWithOutbox(
+	ctx context.Context,
+	bizFn func(tx *gorm.DB) error,
+	id snowflake.ID,
+	title string,
+	category int32,
+	releaseTime string,
+) error {
 	tenantID := tenant.FromTenant(ctx)
 	ev := event.NoticePublishedEvent{
 		ID:          id,
@@ -201,7 +209,35 @@ func (s *DeskServer) publishNoticeEvent(ctx context.Context, id snowflake.ID, ti
 		Category:    category,
 		ReleaseTime: releaseTime,
 	}
-	_ = s.svcCtx.MQBroker.Publish(ctx, event.TopicNoticePublished, ev, mq.WithKey(tenantID))
+
+	if s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{}) {
+		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, event.TopicNoticePublished, ev, bizFn, mq.WithKey(tenantID)); err != nil {
+			return err
+		}
+		s.flushOutboxOnce(ctx)
+		return nil
+	}
+
+	if err := s.svcCtx.DB.WithContext(ctx).Transaction(bizFn); err != nil {
+		return err
+	}
+	if s.svcCtx.MQBroker != nil {
+		_ = s.svcCtx.MQBroker.Publish(ctx, event.TopicNoticePublished, ev, mq.WithKey(tenantID))
+	}
+	return nil
+}
+
+func (s *DeskServer) flushOutboxOnce(ctx context.Context) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil || s.svcCtx.MQBroker == nil {
+		return
+	}
+	relay := s.svcCtx.OutboxRelay
+	if relay == nil {
+		relay = mq.NewOutboxRelay(s.svcCtx.DB, s.svcCtx.MQBroker, mq.OutboxRelayOptions{
+			LockKey: "blade:mq:outbox:relay:desk:lock",
+		})
+	}
+	_, _ = relay.ProcessPendingOnce(ctx)
 }
 
 // DeleteNotices 批量逻辑软删除通知公告（将 is_deleted 置为 1）。

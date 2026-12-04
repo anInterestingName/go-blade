@@ -7,11 +7,11 @@
 ## 1. 工程现状与演进基线 (Current vs Target)
 
 ### 1.1 当前就绪基线 (Current Phase)
-- **全局公共底座 (`pkg/`)**：已就绪独立模块 (`github.com/go-blade/pkg`)，包含统一响应 (`pkg/response`)、统一错误码 (`pkg/xerr`)、JWT 鉴权与令牌黑名单吊销 (`pkg/jwt`)、分布式动态雪花 ID (`pkg/snowflake`)、多租户 GORM 隔离插件 (`pkg/tenant`)、数据库连接池与自动审计/DataScope 行级数据权限/OpenTelemetry Tracing 插件 (`pkg/database`)、gRPC 拦截器与负载均衡/熔断/重试治理 (`pkg/rpc`)、出站 HTTP 客户端治理 (`pkg/httpclient`)、Nacos 服务发现与配置中心 (`pkg/discovery`, `pkg/config`)、全链路追踪与防高基数指标监控 (`pkg/trace`, `pkg/metrics`)、标准健康检查探针 (`pkg/health`)、统一生命周期与优雅停机编排 (`pkg/lifecycle`)、泛型防击穿缓存 (`pkg/cache`)、结构化参数校验 (`pkg/validator`)、分布式互斥锁 (`pkg/lock`)、双模限流器 (`pkg/ratelimit`)、多租户对象存储 (`pkg/oss`)、可插拔多驱动分布式消息队列与事务发件箱 (`pkg/mq`)、异步领域事件总线 (`pkg/event`)、支持标准 Cron 表达式的分布式定时任务调度 (`pkg/job`) 及敏感字段脱敏操作审计日志 (`pkg/auditlog`)。
-- **契约中心 (`api/`)**：已就绪独立模块 (`github.com/go-blade/api`)，定义并生成 `api/proto/auth/v1`、`api/proto/system/v1` 与 `api/proto/desk/v1` 等 gRPC/Protobuf 契约代码。
-- **核心微服务 (`services/`)**：已落地 `services/auth`（认证中心）、`services/gateway`（统一 HTTP/gRPC 网关）、`services/system`（系统管理与 RBAC/DataScope 权限服务）、`services/desk`（协同工作台与通知公告服务）。
-- **根目录工作区 (`go.work`)**：当前已统一纳入 `./api`、`./pkg`、`./services/auth`、`./services/desk`、`./services/gateway`、`./services/system` 六大模块。
-- **本地检查脚本**：提供 `scripts/check.ps1` 与 `scripts/check.sh`，统一对全部模块执行 `gofmt`、`go vet` 与 `go test`。
+- **全局公共底座 (`pkg/`)**：已就绪独立模块 (`github.com/go-blade/pkg`)，包含统一响应 (`pkg/response`)、统一错误码 (`pkg/xerr`)、JWT 鉴权与令牌黑名单吊销 (`pkg/jwt`)、分布式动态雪花 ID (`pkg/snowflake`)、多租户 GORM 隔离插件 (`pkg/tenant`)、数据库连接池与自动审计/DataScope 行级数据权限/OpenTelemetry Tracing 插件 (`pkg/database`)、零依赖版本化增量 SQL 迁移器 (`pkg/migration`)、gRPC 拦截器（含基于契约注册表的声明式分级鉴权拦截器 `pkg/rpc/contract_auth.go`）与负载均衡/熔断/重试治理 (`pkg/rpc`)、契约元模型解析与强校验注册表 (`pkg/contract`)、声明式四段式网关运行时内核 (`pkg/gateway`)、出站 HTTP 客户端治理 (`pkg/httpclient`)、Nacos 服务发现与支持云原生环境变量覆盖/热更新监听的配置中心 (`pkg/discovery`, `pkg/config`)、全链路追踪与防高基数指标监控 (`pkg/trace`, `pkg/metrics`)、标准健康检查探针 (`pkg/health`)、统一生命周期与优雅停机编排 (`pkg/lifecycle`)、泛型防击穿缓存 (`pkg/cache`)、结构化参数校验 (`pkg/validator`)、分布式互斥锁 (`pkg/lock`)、支持运行时热更新的双模限流器 (`pkg/ratelimit`)、多租户对象存储 (`pkg/oss`)、可插拔多驱动分布式消息队列与事务发件箱 (`pkg/mq`)、异步领域事件总线 (`pkg/event`)、支持标准 Cron 表达式的分布式定时任务调度 (`pkg/job`)、字段级加解密与标签脱敏 (`pkg/crypto`)、多租户 SSE 实时流推送 (`pkg/sse`)、敏感字段脱敏操作审计日志 (`pkg/auditlog`)、全局系统异常日志采集底座 (`pkg/errorlog`) 及泛型表格导入导出底座 (`pkg/excel`)。
+- **契约中心 (`api/`)**：已就绪独立模块 (`github.com/go-blade/api`)，包含统一契约元模型 `api/proto/blade/v1/contract.proto` 与全部 **11 个业务域 Protobuf Service（243 个 RPC）**（`ai`、`auth`、`commerce`、`commerce_payment`、`desk`、`fulfillment`、`report`、`resource`、`settings`、`system`、`vpn`）生成代码，以及由契约自动生成的 `api/openapi/openapi.yaml` 统一网关 OpenAPI 3.0.3 规范契约。
+- **核心微服务 (`services/`)**：已落地 `services/gateway`（统一 HTTP/gRPC 网关）、`services/auth`（认证中心）、`services/system`（系统管理、RBAC/DataScope 与受管设置服务）、`services/desk`（协同工作台与报表服务）、`services/resource`（资源与附件管理服务）、`services/ai`（AI 能力服务）、`services/commerce`（商城与支付服务）与 `services/vpn`（VPN 与履约服务）。
+- **根目录工作区 (`go.work`)**：当前已统一纳入 `./api`、`./pkg`、`./services/ai`、`./services/auth`、`./services/commerce`、`./services/desk`、`./services/gateway`、`./services/resource`、`./services/system`、`./services/vpn` **10 大模块**。
+- **本地检查与契约生成脚本**：提供 `scripts/check.ps1` 与 `scripts/check.sh`，统一对全部模块执行 `gofmt`、`go vet`、`go test`、Protobuf 桩校验以及三项契约门禁（`sync-rpc-policies.go -check`、`gen-gateway.go -check`、`gen-openapi.go -check`）。
 
 ### 1.2 目标演进架构 (Target Architecture)
 - **契约优先 (API-First)**：在 `api/proto/<domain>/v1` (Protobuf/gRPC) 与 `api/openapi/` 下持续演进接口契约，通过自动化工具生成传输代码。
@@ -20,6 +20,8 @@
 ---
 
 ## 2. 目录规范与职责边界
+
+新增或改造业务微服务、对外路由或服务间调用时，按 [新业务服务接入契约](docs/service-foundation-contract.md) 接入统一微服务底座并验收。
 
 参考社区流行的工程组织范式 (Standard Go Project Layout) 与 go-zero 最佳实践：
 
@@ -51,7 +53,7 @@
 ### 3.3 多租户隔离 (`pkg/tenant`)
 - **请求头规范**：网关及上游 HTTP 请求头传递 `Blade-Tenant-Id`（缺省默认为 `"000000"`）。
 - **上下文字段**：使用 `pkg/tenant.FromTenant(ctx)` 与 `pkg/tenant.WithTenant(ctx, tenantID)` 读写租户。
-- **GORM 插件机制**：凡包含 `tenant_id` 列的业务表，由 `TenantPlugin` 自动注入与过滤（`blade_tenant` 租户元数据表自动豁免，支持跨租户查询）。插件支持单条与批量切片模型插入。
+- **GORM 插件机制**：`TenantPlugin` 根据 GORM 模型 Schema 注入租户条件或补齐插入租户，支持单条与批量切片模型插入；`blade_tenant` 等全局/技术表按显式名单豁免。原生 SQL、无模型操作及自定义 JOIN 必须自行核对隔离条件，写入租户一致性要求见 §3.5。
 
 ### 3.4 登录态、JWKS 双模鉴权与 Token 黑名单吊销 (`pkg/jwt`)
 - **Claims 载荷**：使用 `pkg/jwt.BladeClaims` 对齐 SpringBlade 字段（`tenant_id`, `user_id`, `dept_id`, `role_id`, `role_name`, `account`, `user_name`）。
@@ -59,11 +61,78 @@
 - **双 Token 与类型隔离**：支持 `access_token` 与 `refresh_token`；`ParseToken` 强制校验令牌类型为访问令牌，刷新令牌通过 `RefreshTokenCtx` 基于 Redis Lua 脚本实现单次消费轮换防重放。
 - **Token 黑名单主动吊销**：提供 `jwt.RevokeToken`、`jwt.RevokeTokenWithClaims` 与 `jwt.IsTokenRevoked`（以令牌 SHA-256 摘要作为键，支持 Redis + 进程内内存双模兜底）；`ParseTokenCtx` 与 `CompositeValidator` 自动拦截已吊销令牌并返回 `ErrTokenRevoked`，网关与认证服务在 `/blade-auth/oauth/logout` 登出时实时吊销令牌。
 
-### 3.5 数据库、自动审计与 DataScope 行级数据权限 (`pkg/database`)
-- **连接初始化**：通过 `pkg/database.InitGorm(cfg)` 初始化连接，`Config` 具备零值安全补全机制，并自动挂载 `TenantPlugin`、`AuditPlugin` 与 `DataScopePlugin`。
-- **GORM 自动审计 (`AuditPlugin`)**：在 Create / Update 阶段自动从上下文 `BladeClaims` 提取身份，填充 `create_user`、`create_dept`、`update_user`、`create_time`、`update_time`、`status` 与 `is_deleted` 等标准审计字段（不覆盖显式非零赋值）。
-- **GORM 行级数据权限 (`DataScopePlugin`)**：对标 SpringBlade 五级数据权限（`1:全部数据`、`2:自定义部门`、`3:本级部门`、`4:本级及子部门`、`5:仅本人数据`），通过 `database.WithDataScope(ctx, scope)` 注入上下文，在查询阶段自动追加部门（`dept_id` / `create_dept`）或本人（`create_user`）行级过滤条件，并与多租户条件叠加。
-- **日志适配**：定制 `GormLogger` 接入 `go-zero` 的 `logx` 链路追踪系统。
+### 3.5 数据库与持久化契约 (`pkg/database`)
+
+本节约束新增表及本次修改涉及的持久化逻辑。存量结构逐步迁移；尚未实现的公共能力必须明确记录，不得将目标规范描述为已具备的框架保障。
+
+#### 3.5.1 表分类与基础字段
+
+设计表结构前，必须明确其属于租户业务表、全局业务表、关系表、日志/快照表或技术状态表。普通业务表统一包含以下字段：
+
+| 字段 | PostgreSQL 类型 | 约束 |
+| --- | --- | --- |
+| `id` | `BIGINT` | 主键，应用侧雪花算法生成，不使用自增 |
+| `create_user` | `BIGINT` | `NOT NULL DEFAULT 0`，创建人 |
+| `create_dept` | `BIGINT` | `NOT NULL DEFAULT 0`，创建部门 |
+| `create_time` | `TIMESTAMP(3) WITHOUT TIME ZONE` | `NOT NULL`，创建时间 |
+| `update_user` | `BIGINT` | `NOT NULL DEFAULT 0`，最近修改人 |
+| `update_time` | `TIMESTAMP(3) WITHOUT TIME ZONE` | `NOT NULL`，最近修改时间 |
+| `status` | `SMALLINT` | `NOT NULL`，值域及默认值由业务定义 |
+| `is_deleted` | `SMALLINT` | `NOT NULL DEFAULT 0`，0正常、1已删除 |
+
+租户业务表增加 `tenant_id VARCHAR(12) NOT NULL`；全局业务表明确其全局属性。关系表、追加日志、不可变快照、短效凭证及技术状态表，按实际生命周期定义字段、唯一性和清理规则；采用精简字段集时，在设计中说明依据。行政区划等稳定参考数据可以使用自然主键。存量列的精度和非空约束按兼容迁移方案逐步收敛。
+
+#### 3.5.2 实体复用与字段归属
+
+- 通用基础实体及持久化行为统一收敛到 `pkg/database`；服务业务模型保留在各自 `internal/` 中。
+- `BaseEntity` / `TenantEntity` 及配套行为落地后，业务写模型通过结构体嵌入复用。公共能力落地前，显式保证字段与行为，并记录待收敛项。
+- 同表只读投影可以仅声明所需字段；参与创建或修改的模型必须满足对应写入契约。
+- 雪花主键及需向前端返回的雪花关联 ID 使用 `snowflake.ID`。
+- `create_dept` 表示创建时部门；业务归属部门、所有者及 DataScope 过滤列必须分别明确。
+- `sort`、`remark`、`lock_version`、`delete_user` 等按业务需要增加，不属于所有表的强制基础字段。
+
+#### 3.5.3 创建与更新规则
+
+- 主键、租户归属及创建元数据由服务端确定。普通业务更新不得修改 `id`、`tenant_id`、`create_user`、`create_dept`、`create_time`。
+- 每次实际业务修改必须刷新 `update_user`、`update_time`；加载实体后 `Save` 不得保留旧操作者作为本次修改人。
+- 系统任务、匿名流程和历史导入必须明确主体规则；0 表示已约定的系统或无身份主体，不得伪造管理员归属。
+- `status` 使用业务枚举及明确默认值；公共插件不得将合法零值统一改写为1。
+- 并发控制按业务要求采用事务、唯一约束、CAS 或锁。安全修订号、草稿修订号和并发版本号保持各自语义。
+
+#### 3.5.4 租户与逻辑删除
+
+- 普通租户业务写入以经过身份校验的上下文确定归属，拒绝实体租户与授权上下文不一致的写入。
+- 租户业务读写必须同时满足租户、逻辑删除及适用的 DataScope 条件；全局操作和跨租户管理使用明确授权路径。
+- 使用 `Raw`、`Exec`、无模型 `Table` 操作或自定义 JOIN 时，必须显式核对各表的隔离条件，并提供相应测试。不得仅凭数据库插件已注册就认定这些路径受到保护。
+- 普通业务删除采用逻辑删除；默认详情、列表、统计和更新排除已删除记录。公共软删除能力落地前，由访问路径显式保证。
+- 物理清理、凭证单次消费、不可变快照及外部系统同步删除，按各自生命周期使用专门路径，明确权限与事务边界。
+
+#### 3.5.5 数据库约束与索引
+
+- 新表使用 PostgreSQL、`blade_` 前缀和小写下划线。明确文本排序规则、业务键大小写及时间字段语义。
+- 文档、ER 图和新表 DDL 的字段顺序保持一致：`id → 核心业务字段 → tenant_id → 基础元数据`。
+- 业务唯一性必须有数据库约束兜底；应用层查重用于提供友好提示。
+- 租户内唯一键包含 `tenant_id`；关系表按业务关系建立复合唯一约束。
+- 必须明确逻辑删除后业务键能否复用。永久占用编码与仅有效记录唯一采用各自对应方案，不统一套用包含 `is_deleted` 的唯一键。
+- 索引根据实际过滤、关联和排序设计，不机械为所有基础字段增加单列索引。
+- 关联写入必须校验父对象存在性、租户归属及删除状态；跨服务数据完整性通过服务契约维护。
+
+#### 3.5.6 结构变更与验收
+
+- 数据库变更必须记录字段、NULL、默认值、枚举、约束、索引、历史回填、发布顺序及失败恢复方案。
+- 同步维护实体和 `deploy/sql/postgresql/migrations/` 中的新增迁移。验证空库初始化与存量升级得到一致结构。
+- 已执行迁移保持原文件及校验和，修正通过新增版本完成。
+- 业务请求处理期间不得执行 `AutoMigrate` 或其他 DDL；结构变更通过部署迁移执行。
+- 收紧非空或唯一约束前，必须检查历史 NULL、重复数据和旧版本写入兼容性；不得自动猜测数据归属。
+- 修改持久化行为须覆盖实际使用的创建、更新、隔离、逻辑删除及并发场景。
+- 在真实 PostgreSQL 上验收 DDL、空库初始化和升级路径。
+
+#### 3.5.7 现有底座与迁移边界
+
+- 连接通过 `database.InitGorm(cfg)` 初始化，按配置挂载租户、审计元数据和 DataScope 插件，日志使用接入 `logx` 的 `GormLogger`。
+- `AuditPlugin` 根据模型中已声明的字段执行填充；新增字段须验证实际写入路径。现有非零值保留、状态默认及软删除保障的缺口按 §3.5.3～§3.5.4 逐步修正。
+- DataScope 通过 `database.WithDataScope(ctx, scope)` 显式注入，支持全部、自定义部门、本部门、本部门及子部门、本人和多角色合并范围，并与租户条件叠加；新增基础字段不代表自动启用数据权限。
+- 修改客户端/报表目录元数据或相关升级迁移时，先读 [基础字段首轮实施记录](docs/database/base-fields-completion.md)，遵守历史 NULL 和原状态机的兼容边界。
 
 ### 3.6 统一配置与 Nacos 配置中心 (`pkg/config`, `pkg/discovery`)
 - **双模加载机制**：`pkg/config.LoadConfig(ctx, file, target)` 默认优先加载本地 YAML 文件；若结构体包含 `NacosConfig`，则自动从 Nacos 配置中心拉取并无缝覆盖。
@@ -75,7 +144,7 @@
 - **负载均衡与高可用弹性 (`DialWithConfig`)**：默认启用 `round_robin` 轮询负载均衡策略；内置并发安全的三态自适应熔断器 (`CircuitBreaker`：`Closed` / `Open` / `HalfOpen`，仅统计 `Unavailable`、`DeadlineExceeded`、`Internal`、`ResourceExhausted` 等系统级故障，忽略业务状态码) 与瞬态 `codes.Unavailable` 自动重试。
 
 ### 3.8 标准健康检查探针 (`pkg/health`)
-- **双协议探针**：提供 `health.Checker` / `health.Manager`，同时支持 HTTP 存活与就绪探针（`/healthz/live`、`/healthz/ready`）及标准 gRPC 健康检查协议（`grpc.health.v1.Health`）。支持注册 MySQL、Redis 等依赖的 `PingChecker`，任一依赖故障时就绪探针返回 HTTP `503 ServiceUnavailable` 或 gRPC `NOT_SERVING`。
+- **双协议探针**：提供 `health.Checker` / `health.Manager`，同时支持 HTTP 存活与就绪探针（`/healthz/live`、`/healthz/ready`）及标准 gRPC 健康检查协议（`grpc.health.v1.Health`）。支持注册 PostgreSQL、Redis 等依赖的 `PingChecker`，任一依赖故障时就绪探针返回 HTTP `503 ServiceUnavailable` 或 gRPC `NOT_SERVING`。
 
 ### 3.9 泛型防击穿缓存 (`pkg/cache`)
 - **双模自适应与防击穿**：`cache.Cache[T]` 支持 Redis 与进程内内存 TTL Map 双模自动回退；`GetOrLoad` 内置进程内 Singleflight 并发请求归并机制，防止热点 Key 失效瞬间高并发击穿底层数据库。
@@ -93,6 +162,12 @@
 - **出站 HTTP 客户端与优雅停机编排 (`pkg/httpclient`, `pkg/lifecycle`)**：`httpclient.Client` 自动注入 W3C `traceparent` 与 `Blade-Tenant-Id`、采集 Prometheus 指标并内置三态熔断器与退避重试；`lifecycle.Manager` 按流量摘除、服务停机、后台 Worker 停止、MQ 排空与可观测刷盘五阶段编排 K8s 优雅退出。
 - **字段级透明加密、结构体脱敏与 SSE 实时推送 (`pkg/crypto`, `pkg/sse`)**：`crypto.EncryptedString` 提供 GORM `AES-256-GCM` 透明落盘加密与 `BlindIndex` 盲索引，`crypto.MaskStruct` 支持按 `mask` 标签脱敏响应结构体；`sse.Hub` 提供多租户隔离的 Server-Sent Events 实时推送（对接 `/blade-desk/notice/stream`）。
 - **敏感字段脱敏操作审计日志 (`pkg/auditlog`)**：对标 SpringBlade `blade_log_api`，`MaskJSON` 自动递归脱敏密码、密钥、Token、验证码（替换为 `"******"`）及手机号、身份证号；`AuditMiddleware` 无损采集写请求并通过 `MQRecorder` 异步投递至 `"blade.audit.api"` 主题，由 `services/system` 消费持久化至 `blade_log_api` 并支持 `/blade-system/log/api/list` 分页查询。
+
+### 3.12 泛型表格导入导出与契约驱动声明式网关 (`pkg/excel`, `pkg/contract`, `pkg/gateway`, `services/gateway/internal/handler`)
+- **泛型表格导入导出 (`pkg/excel`)**：`Export[T]` / `Import[T]` 基于 `excel:"column:<表头>;index:<列序>"` 结构体标签自动映射字段，输出带 UTF-8 BOM 的 CSV 流；`Import` 逐行调用 `validator.ValidateStruct` 并汇总返回带行号定位的 `ImportResult.Errors` 与 `ErrorSummary()` 中文提示。
+- **契约优先与声明式网关内核 (`pkg/contract`, `pkg/gateway`, `scripts/gen-gateway.go`)**：新增或调整业务接口必须首先在 `api/proto/<domain>/v1/*.proto` 中声明 `blade.v1` 契约注解，随后执行 `.\scripts\gen_proto.ps1` 及 `go run ./scripts/sync-rpc-policies.go -write`、`go run ./scripts/gen-gateway.go -write`、`go run ./scripts/gen-openapi.go -write`。标准 CRUD/JSON/Query/IDList 接口统一由 `pkg/gateway.Endpoint[Req, Resp]` 与生成的 `<domain>_contract_gen.go` 承接，禁止新增手写 DTO/路由胶水或手改 `*_contract_gen.go`、`deploy/rpc/policies.json`、`api/openapi/openapi.yaml`；禁止引入外部 protoc 插件，禁止在 `pkg/rpc` 新增运行时 `Policies` 热重载监听。
+- **逃生舱与历史兼容边界**：仅非标准协议（SSE、上传下载流、支付回调验签、Cookie 会话、多路由混合鉴权扇入）可标注 `custom_handler: true` 经强类型 `Hooks` 走 `WrapCustomHandler` 逃生舱；历史聚合兼容视图可使用 `VO_ADAPTER`。仅当路由确实无 1:1 RPC（如 `session/csrf`、`oauth/validate-token`、`user/export`、`user/import`）时才保留在网关原生路由与 `gen-openapi` 原生基线中（存量局部桥接工具 `bridge.go` 仅限原生/历史兼容辅助）。
+- **模块化路由与门禁**：`routes.go` 仅保留全局中间件装配、基础设施探针、网关原生端点与各域 `register<Service>ContractRoutes` 调用（禁止按业务路径前缀硬编码治理分支）；`middleware/auth.go` 的 `DefaultBuiltinWhitelist` 仅保留 5 个基础设施路径，业务公开路径与 `optional_auth` 统一由 `ContractRuntime` 自动同步。任何变更必须通过 `check.ps1` / `check.sh` 中的三项 `-check` 门禁及 OpenAPI 路由覆盖测试（详见 [ADR-0005](docs/adr/0005-proto-contract-driven-gateway-and-rpc-policy.md)）。
 
 
 ---
@@ -122,6 +197,7 @@
 1. **查证驱动**：任何假设或对现有架构的引用必须查验实际代码与文件，区分“已实现”和“规划中”。
 2. **测试保障**：对 `pkg/` 底座或核心业务提交修改时，必须配套编写 `*_test.go` 并执行通过。
 3. **渐进式重构**：修改应原子化，优先修复底层安全隐患与核心库并发隐患。
+4. **GoLand 启动项**仅用于启动服务。构建、测试、迁移和诊断通过终端执行，禁止为脚本、工具及其他非服务任务新增 GoLand 启动项。若为当前任务创建临时脚本，用完即删，交付前确认已清理。
 
 ---
 
@@ -130,6 +206,10 @@
 ### Issue tracker
 
 Issues are tracked as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

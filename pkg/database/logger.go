@@ -4,9 +4,11 @@ package database
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/zeromicro/go-zero/core/logx"
+	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
 
@@ -67,7 +69,14 @@ func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (sql 
 	}
 
 	elapsed := time.Since(begin)
-	sql, rows := fc()
+	sql, rows := "[sensitive SQL]", int64(0)
+	if !sensitiveSQL(ctx) {
+		sql, rows = fc()
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = nil
+	}
+	err = observableSQLError(ctx, err)
 
 	logger := logx.WithContext(ctx)
 

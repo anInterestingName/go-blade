@@ -1,16 +1,97 @@
+// Package response 验证统一响应、业务错误与内部异常脱敏行为。
 package response
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/xerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// TestLocalizedResponses 验证成功、业务失败、gRPC 和内部错误的双语输出。
+func TestLocalizedResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		code   int
+		zh, en string
+	}{
+		{"success", nil, xerr.OK, "操作成功", "Operation succeeded"},
+		{"standard", xerr.NewCode(xerr.Forbidden), xerr.Forbidden, "无权访问当前资源", "You do not have permission to access this resource"},
+		{"legacy standard", xerr.NewCodeError(xerr.RequestParamError, "请求参数错误"), xerr.RequestParamError, "请求参数错误", "Invalid request parameters"},
+		{"wrapped business error", fmt.Errorf("business operation failed: %w", xerr.NewCode(xerr.UserNotFound)), xerr.UserNotFound, "用户不存在", "User not found"},
+		{"grpc business error", xerr.ToGrpcError(xerr.NewCode(xerr.CommercePointsInsufficient)), xerr.CommercePointsInsufficient, "可用积分不足", "Insufficient available points"},
+		{"grpc default", xerr.ToGrpcError(xerr.NewCodeError(xerr.NotFound, "")), xerr.NotFound, "请求资源不存在", "The requested resource was not found"},
+		{"custom business error", xerr.ToGrpcError(xerr.NewCodeError(xerr.NotFound, "自定义:详情")), xerr.NotFound, "自定义:详情", "自定义:详情"},
+		{"unknown error", errors.New("private database error"), xerr.ServerCommonError, "服务器内部错误", "Internal server error"},
+		{"internal grpc error", status.Error(codes.Internal, "private database error"), xerr.ServerCommonError, "服务器内部错误", "Internal server error"},
+		{"encoded internal error", status.Error(codes.Internal, "BIZ_ERR:500:private database error"), xerr.ServerCommonError, "服务器内部错误", "Internal server error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for locale, want := range map[string]string{i18n.LocaleZH: tc.zh, i18n.LocaleEN: tc.en} {
+				ctx := i18n.WithLocale(t.Context(), locale)
+				w := httptest.NewRecorder()
+				ResultResponse(ctx, w, "payload", tc.err)
+				var got Response[string]
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if w.Code != http.StatusOK || got.Code != tc.code || got.Success != (tc.err == nil) || got.Msg != want || got.Data != "payload" {
+					t.Errorf("locale %s returned HTTP %d, %+v, expected code %d and message %q", locale, w.Code, got, tc.code, want)
+				}
+			}
+		})
+	}
+}
+
+// TestLocalizedFailJsonWithStatus 验证中间件直接返回失败时保留 HTTP 状态并翻译标准提示。
+func TestLocalizedFailJsonWithStatus(t *testing.T) {
+	w := httptest.NewRecorder()
+	ctx := i18n.WithLocale(t.Context(), i18n.LocaleEN)
+	FailJsonWithStatus(ctx, w, http.StatusUnauthorized, xerr.TokenInvalid, xerr.MapErrMsg(xerr.TokenInvalid))
+	var got Response[any]
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusUnauthorized || got.Code != xerr.TokenInvalid || got.Msg != "Invalid access token" {
+		t.Fatalf("unexpected response: HTTP %d, %+v", w.Code, got)
+	}
+}
+
+// TestResultResponse_EmailCodeRateLimit 验证邮箱发送限频保留可重试提示与业务状态。
+func TestResultResponse_EmailCodeRateLimit(t *testing.T) {
+	w := httptest.NewRecorder()
+	message := "验证码发送过于频繁，请稍后重试"
+	ResultResponse(t.Context(), w, nil, xerr.ToGrpcError(xerr.NewCodeError(http.StatusTooManyRequests, message)))
+	var result Response[any]
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || result.Success || result.Code != http.StatusTooManyRequests || result.Msg != message {
+		t.Fatalf("邮箱发送限频应返回 429 与重试提示，实际响应为 HTTP %d %+v", w.Code, result)
+	}
+}
+
+// TestResultResponse_ResourceExhaustedRedactsInternalDetails 验证底层资源异常的内部详情经过脱敏。
+func TestResultResponse_ResourceExhaustedRedactsInternalDetails(t *testing.T) {
+	w := httptest.NewRecorder()
+	ResultResponse(t.Context(), w, nil, status.Error(codes.ResourceExhausted, "internal resource pool exhausted"))
+	var result Response[any]
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Success || result.Code != xerr.ServerCommonError || result.Msg != xerr.MapErrMsg(xerr.ServerCommonError) {
+		t.Fatalf("底层资源异常应返回安全提示，实际响应为 %+v", result)
+	}
+}
 
 func TestResponse(t *testing.T) {
 	ctx := context.Background()
@@ -93,5 +174,49 @@ func TestIPage(t *testing.T) {
 	page := NewIPage(records, 25, 1, 10)
 	if page.Total != 25 || page.Pages != 3 || page.Size != 10 || page.Current != 1 {
 		t.Fatalf("unexpected page calculation: %+v", page)
+	}
+}
+
+// TestResultResponse_PreservesExplicitFailureData 验证业务失败携带的结构化处理结果不会丢失。
+func TestResultResponse_PreservesExplicitFailureData(t *testing.T) {
+	w := httptest.NewRecorder()
+	ResultResponse(context.Background(), w, map[string]int{"imported": 1}, xerr.NewCodeError(xerr.RequestParamError, "第 3 行导入失败"))
+	var result Response[map[string]int]
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Success || result.Code != xerr.RequestParamError || result.Data["imported"] != 1 {
+		t.Fatalf("必须保留调用方显式提供的业务失败结果：%+v", result)
+	}
+}
+
+// TestResultResponse_OutboundPolicyDeniedReportsAndReturns503 验证出站 RPC 策略缺失返回脱敏 503 并上报异常日志，不误导为 403。
+func TestResultResponse_OutboundPolicyDeniedReportsAndReturns503(t *testing.T) {
+	var reportedType string
+	var reportedErr error
+	SetServerErrorReporter(func(_ context.Context, errType string, rawErr error) {
+		reportedType = errType
+		reportedErr = rawErr
+	})
+	t.Cleanup(func() { SetServerErrorReporter(nil) })
+
+	rawErr := status.Error(codes.Unimplemented, "出站内网 RPC 未获授权")
+	for locale, wantMsg := range map[string]string{
+		i18n.LocaleZH: "当前功能不可用",
+		i18n.LocaleEN: "This feature is currently unavailable",
+	} {
+		reportedType, reportedErr = "", nil
+		w := httptest.NewRecorder()
+		ResultResponse(i18n.WithLocale(t.Context(), locale), w, nil, rawErr)
+		var got Response[any]
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Success || got.Code != xerr.ServiceUnavailable || got.Msg != wantMsg {
+			t.Fatalf("locale %s 应返回 503 安全提示，实际为 %+v", locale, got)
+		}
+		if reportedType != "rpc_outbound_policy_denied" || reportedErr == nil {
+			t.Fatalf("locale %s 应上报 rpc_outbound_policy_denied 异常，实际 type=%q err=%v", locale, reportedType, reportedErr)
+		}
 	}
 }

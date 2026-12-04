@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -172,7 +173,7 @@ func BuildTenantObjectKey(ctx context.Context, originalFilename string) (string,
 
 // buildTenantObjectKeyWithExts 根据指定的扩展名白名单校验文件名并生成多租户安全对象 Key。
 func buildTenantObjectKeyWithExts(ctx context.Context, originalFilename string, allowedExts []string) (string, error) {
-	cleanName, err := sanitizeFilename(originalFilename, allowedExts)
+	cleanName, err := sanitizeFilename(ctx, originalFilename, allowedExts)
 	if err != nil {
 		return "", err
 	}
@@ -188,13 +189,13 @@ func buildTenantObjectKeyWithExts(ctx context.Context, originalFilename string, 
 }
 
 // sanitizeFilename 清理原始文件名以防御路径穿越攻击，并校验扩展名是否在允许的白名单内。
-func sanitizeFilename(originalFilename string, allowedExts []string) (string, error) {
+func sanitizeFilename(ctx context.Context, originalFilename string, allowedExts []string) (string, error) {
 	trimmed := strings.TrimSpace(originalFilename)
 	if trimmed == "" {
-		return "", xerr.NewCodeError(xerr.RequestParamError, "文件名不能为空")
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "文件名不能为空", "File name is required")
 	}
 	if strings.ContainsRune(trimmed, '\x00') {
-		return "", xerr.NewCodeError(xerr.RequestParamError, "文件名包含非法字符")
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "文件名包含非法字符", "The file name contains invalid characters")
 	}
 
 	// 统一将反斜杠替换为正斜杠后提取基础文件名，彻底剥离任何 ../ 或目录前缀
@@ -204,7 +205,7 @@ func sanitizeFilename(originalFilename string, allowedExts []string) (string, er
 	base = strings.TrimSpace(base)
 
 	if base == "" || base == "." || base == ".." || strings.Contains(base, "/") || strings.Contains(base, "\\") {
-		return "", xerr.NewCodeError(xerr.RequestParamError, "非法的文件名")
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "非法的文件名", "Invalid file name")
 	}
 
 	// 清理可能导致路径或 URL 注入的特殊控制字符
@@ -218,13 +219,13 @@ func sanitizeFilename(originalFilename string, allowedExts []string) (string, er
 	}
 	cleanName := strings.TrimSpace(sb.String())
 	if cleanName == "" || cleanName == "." || cleanName == ".." || strings.Contains(cleanName, "..") || strings.HasPrefix(cleanName, ".") {
-		return "", xerr.NewCodeError(xerr.RequestParamError, "非法的文件名")
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "非法的文件名", "Invalid file name")
 	}
 
 	ext := strings.ToLower(path.Ext(cleanName))
 	stem := strings.TrimSpace(strings.TrimSuffix(cleanName, path.Ext(cleanName)))
 	if stem == "" || ext == "" || !isExtAllowed(ext, allowedExts) {
-		return "", xerr.NewCodeError(xerr.RequestParamError, "不支持的文件类型")
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "不支持的文件类型", "Unsupported file type")
 	}
 
 	return cleanName, nil
@@ -266,6 +267,22 @@ func sanitizePathSegment(seg string) string {
 	return sb.String()
 }
 
+// cleanTenantObjectKey 规范化对象 Key 并校验调用者租户，避免跨租户读取、删除或签名。
+func cleanTenantObjectKey(ctx context.Context, objectKey string) (string, error) {
+	key, err := cleanObjectKey(objectKey)
+	if err != nil {
+		return "", err
+	}
+	tenantID := sanitizePathSegment(tenant.FromTenant(ctx))
+	if tenantID == "" {
+		tenantID = tenant.DefaultTenantID
+	}
+	if !strings.HasPrefix(key, tenantID+"/") {
+		return "", xerr.NewCodeError(xerr.Forbidden, "无权访问其他租户的对象")
+	}
+	return key, nil
+}
+
 // cleanObjectKey 校验并规范化对象存储 Key，拒绝空路径或包含 .. 的路径穿越请求。
 func cleanObjectKey(objectKey string) (string, error) {
 	trimmed := strings.TrimSpace(objectKey)
@@ -286,15 +303,15 @@ func cleanObjectKey(objectKey string) (string, error) {
 }
 
 // readBounded 流式读取数据并严格校验文件大小上限（防止客户端伪造 size 绕过限制）。
-func readBounded(reader io.Reader, declaredSize int64, maxFileSize int64) ([]byte, error) {
+func readBounded(ctx context.Context, reader io.Reader, declaredSize int64, maxFileSize int64) ([]byte, error) {
 	if maxFileSize <= 0 {
 		maxFileSize = DefaultMaxFileSize
 	}
 	if declaredSize > maxFileSize {
-		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("文件大小超出限制（最大允许 %d 字节）", maxFileSize))
+		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), maxFileSize))
 	}
 	if reader == nil {
-		return nil, xerr.NewCodeError(xerr.RequestParamError, "文件内容不能为空")
+		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "文件内容不能为空", "The file is empty")
 	}
 
 	limited := io.LimitReader(reader, maxFileSize+1)
@@ -303,7 +320,7 @@ func readBounded(reader io.Reader, declaredSize int64, maxFileSize int64) ([]byt
 		return nil, err
 	}
 	if int64(len(data)) > maxFileSize {
-		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("文件大小超出限制（最大允许 %d 字节）", maxFileSize))
+		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), maxFileSize))
 	}
 	return data, nil
 }

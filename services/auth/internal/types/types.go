@@ -13,6 +13,12 @@ type CaptchaResp struct {
 // TokenReq 登录颁发 Token 请求。
 // 同时兼容 snake_case 与 camelCase 字段格式（适配直连 Auth 与经 Gateway 转发的请求）。
 type TokenReq struct {
+	// Transaction 仅保存在当前交互内存中的短时邮箱认证事务。
+	Transaction string `json:"transaction,optional"`
+	// EmailCode 邮箱联合认证的单次验证码。
+	EmailCode string `json:"emailCode,optional"`
+	// EmailCodeSnake 兼容直连请求的验证码字段。
+	EmailCodeSnake string `json:"email_code,optional"`
 	// TenantID 租户编号（snake_case，前端不传则默认为 "000000"）
 	TenantID string `json:"tenant_id,optional"`
 	// TenantIDCamel 租户编号（camelCase 兼容字段）
@@ -39,6 +45,9 @@ type TokenReq struct {
 func (r *TokenReq) Normalize() {
 	if r == nil {
 		return
+	}
+	if r.EmailCode == "" {
+		r.EmailCode = r.EmailCodeSnake
 	}
 	if r.TenantID == "" {
 		r.TenantID = r.TenantIDCamel
@@ -107,6 +116,12 @@ type GetLoginChallengeResp struct {
 
 // AcceptLoginChallengeReq 提交账号密码完成 Ory Hydra 登录挑战请求参数。
 type AcceptLoginChallengeReq struct {
+	// Transaction 与当前登录挑战绑定的短时认证事务。
+	Transaction string `json:"transaction,optional"`
+	// EmailCode 邮箱联合认证的单次验证码。
+	EmailCode string `json:"emailCode,optional"`
+	// EmailCodeSnake 兼容直连请求的验证码字段。
+	EmailCodeSnake string `json:"email_code,optional"`
 	// LoginChallenge 登录挑战标识（snake_case）
 	LoginChallenge string `form:"login_challenge,optional" json:"login_challenge,optional"`
 	// LoginChallengeCamel 登录挑战标识（camelCase 兼容字段）
@@ -140,6 +155,9 @@ func (r *AcceptLoginChallengeReq) Normalize() {
 	if r == nil {
 		return
 	}
+	if r.EmailCode == "" {
+		r.EmailCode = r.EmailCodeSnake
+	}
 	if r.LoginChallenge == "" {
 		r.LoginChallenge = r.LoginChallengeCamel
 	}
@@ -159,6 +177,8 @@ func (r *AcceptLoginChallengeReq) Normalize() {
 
 // AcceptConsentChallengeReq 确认授权完成 Ory Hydra 授权挑战请求参数。
 type AcceptConsentChallengeReq struct {
+	// Reject 表示用户取消授权。
+	Reject bool `json:"reject,optional"`
 	// ConsentChallenge 授权挑战标识（snake_case）
 	ConsentChallenge string `form:"consent_challenge,optional" json:"consent_challenge,optional"`
 	// ConsentChallengeCamel 授权挑战标识（camelCase 兼容字段）
@@ -229,4 +249,88 @@ type ChallengeRedirectResp struct {
 	RedirectTo string `json:"redirect_to,omitempty"`
 	// Revoked 本地 JWT 令牌是否已完成黑名单吊销
 	Revoked bool `json:"revoked,omitempty"`
+}
+
+// RegisterConfigResp 查询受控自助注册配置响应结果。
+type RegisterConfigResp struct {
+	// Enabled 是否允许自助注册
+	Enabled bool `json:"enabled"`
+	// DefaultTenantID 默认租户编号
+	DefaultTenantID string `json:"defaultTenantId"`
+	// CaptchaEnabled 是否启用图形验证码
+	CaptchaEnabled bool `json:"captchaEnabled"`
+	// AccountMinLength 账号最小长度
+	AccountMinLength int `json:"accountMinLength"`
+	// AccountMaxLength 账号最大长度
+	AccountMaxLength int `json:"accountMaxLength"`
+	// PasswordMinLength 密码最小长度
+	PasswordMinLength int `json:"passwordMinLength"`
+	// PasswordMaxLength 密码最大长度
+	PasswordMaxLength int `json:"passwordMaxLength"`
+}
+
+// RegisterReq 访客受控自助注册请求参数（兼容 snake_case 与 camelCase）。
+type RegisterReq struct {
+	// Email 注册时验证并绑定的邮箱。
+	Email string `json:"email"`
+	// EmailCode 注册专用验证码。
+	EmailCode string `json:"email_code,optional"`
+	// EmailCodeCamel 兼容前端驼峰字段。
+	EmailCodeCamel string `json:"emailCode,optional"`
+	// Transaction 注册验证事务凭证。
+	Transaction string `json:"transaction,optional"`
+	// TenantID 目标租户编号（snake_case）
+	TenantID string `json:"tenant_id,optional"`
+	// TenantIDCamel 目标租户编号（camelCase）
+	TenantIDCamel string `json:"tenantId,optional"`
+	// Account 迁移期间兼容独立账号字段，默认注册策略从邮箱派生账号。
+	Account string `json:"account,optional"`
+	// Name 用户昵称（选填）
+	Name string `json:"name,optional"`
+	// Password 登录密码
+	Password string `json:"password"`
+	// ConfirmPassword 确认密码（snake_case）
+	ConfirmPassword string `json:"confirm_password,optional"`
+	// ConfirmPasswordCamel 确认密码（camelCase）
+	ConfirmPasswordCamel string `json:"confirmPassword,optional"`
+	// CaptchaKey 验证码唯一标识（snake_case）
+	CaptchaKey string `json:"captcha_key,optional"`
+	// CaptchaKeyCamel 验证码唯一标识（camelCase）
+	CaptchaKeyCamel string `json:"captchaKey,optional"`
+	// CaptchaCode 用户输入的验证码（snake_case）
+	CaptchaCode string `json:"captcha_code,optional"`
+	// CaptchaCodeCamel 用户输入的验证码（camelCase）
+	CaptchaCodeCamel string `json:"captchaCode,optional"`
+}
+
+// Normalize 归一化 RegisterReq 中 snake_case 与 camelCase 兼容字段。
+func (r *RegisterReq) Normalize() {
+	if r == nil {
+		return
+	}
+	if r.EmailCode == "" {
+		r.EmailCode = r.EmailCodeCamel
+	}
+	if r.TenantID == "" {
+		r.TenantID = r.TenantIDCamel
+	}
+	if r.ConfirmPassword == "" {
+		r.ConfirmPassword = r.ConfirmPasswordCamel
+	}
+	if r.CaptchaKey == "" {
+		r.CaptchaKey = r.CaptchaKeyCamel
+	}
+	if r.CaptchaCode == "" {
+		r.CaptchaCode = r.CaptchaCodeCamel
+	}
+}
+
+// RegisterResp 访客受控自助注册响应结果。
+type RegisterResp struct {
+	// TenantID 注册成功的租户编号
+	TenantID string `json:"tenantId"`
+	// Account 注册成功的登录账号
+	Account string `json:"account"`
+	// NextAction 下一步引导动作（固定为 "LOGIN"）
+	NextAction string `json:"nextAction"`
 }

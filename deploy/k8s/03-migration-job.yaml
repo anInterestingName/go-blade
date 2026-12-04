@@ -1,0 +1,22 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: blade-migrate-
+  namespace: go-blade
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 360
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: go-blade/blade-migrate:latest
+          imagePullPolicy: Always
+          env:
+            - name: BLADE_MIGRATION_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: blade-migration
+                  key: BLADE_MIGRATION_DSN

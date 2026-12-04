@@ -1,0 +1,263 @@
+// Package svc 装配积分商城的数据库、内部 RPC 和显式可选消息组件。
+package svc
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/health"
+	"github.com/go-blade/pkg/mq"
+	"github.com/go-blade/pkg/redis"
+	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/services/commerce/internal/access"
+	"github.com/go-blade/services/commerce/internal/asset"
+	"github.com/go-blade/services/commerce/internal/config"
+	"github.com/go-blade/services/commerce/internal/entitlement"
+	"github.com/go-blade/services/commerce/internal/inventory"
+	"github.com/go-blade/services/commerce/internal/order"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/go-blade/services/commerce/internal/payment/configuration"
+	"github.com/go-blade/services/commerce/internal/persistence"
+	"github.com/go-blade/services/commerce/internal/schema"
+	"github.com/go-blade/services/commerce/internal/servicefulfillment"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health/grpc_health_v1"
+	"gorm.io/gorm"
+)
+
+// ServiceContext 拥有商城运行依赖；关闭 MQ 时 Broker 和 Relay 均为 nil。
+type ServiceContext struct {
+	// Config 是启动时确定的配置，安全边界变更需要重启。
+	Config config.Config
+	// DB 是同库本地事务的连接池，不在请求中执行 DDL。
+	DB *gorm.DB
+	// Store 是带经营租户与写入约束的内部持久化入口。
+	Store *persistence.Store
+	// CardKeys 是已校验的持久卡密密钥环，缺失时库存不就绪。
+	CardKeys *inventory.Keyring
+	// Resource 是资料内部契约，未配置时FILE发布与下载关闭。
+	Resource entitlement.Resource
+	// Providers 是受信内网履约注册表。
+	Providers servicefulfillment.Providers
+	// Policy 通过 System 查询商城操作权限和数据范围。
+	Policy access.BusinessPolicy
+	// UserDirectory 提供积分用户查询与自动开户身份。
+	UserDirectory asset.UserDirectory
+	// BuyerDirectory 提供订单引用的兑换人名称。
+	BuyerDirectory order.BuyerDirectory
+	// Payment 是支付设置和租户商户凭据入口。
+	Payment configuration.Service
+	// Health 汇总必需依赖与停机状态。
+	Health *health.Checker
+	// Broker 是显式启用的持久消息驱动。
+	Broker mq.Broker
+	// Relay 是仅在 MQ 启用时创建的既有事务发件箱转发器。
+	Relay         *mq.OutboxRelay
+	systemConn    *grpc.ClientConn
+	resourceConn  *grpc.ClientConn
+	providerConns []*grpc.ClientConn
+	brokerOnce    sync.Once
+	brokerErr     error
+}
+
+type dependencies struct {
+	openDB    func(database.Config) (*gorm.DB, error)
+	initRedis func(redis.Config) error
+	newBroker func(mq.Config) (mq.Broker, error)
+}
+
+// NewServiceContext 创建必需依赖；配置缺失、依赖故障均返回安全错误并释放已创建资源。
+func NewServiceContext(ctx context.Context, c config.Config) (*ServiceContext, error) {
+	return newServiceContext(ctx, c, dependencies{
+		openDB:    database.InitGorm,
+		initRedis: func(c redis.Config) error { _, err := redis.InitRedis(c); return err },
+		newBroker: func(c mq.Config) (mq.Broker, error) { return mq.NewOptionalBroker(c) },
+	})
+}
+
+func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ *ServiceContext, err error) {
+	if err = c.Validate(); err != nil {
+		return nil, err
+	}
+	if err = c.LoadCardKeyring(); err != nil {
+		return nil, err
+	}
+	paymentKeys, err := loadPaymentKeyring(c)
+	if err != nil {
+		return nil, err
+	}
+	s := &ServiceContext{Config: c, Health: health.NewChecker()}
+	defer func() {
+		if err != nil {
+			_ = s.Close(context.Background())
+		}
+	}()
+	s.DB, err = d.openDB(c.DB)
+	if err != nil || s.DB == nil {
+		return nil, errors.New("commerce PostgreSQL initialization failed")
+	}
+	sqlDB, err := s.DB.DB()
+	if err != nil {
+		return nil, errors.New("commerce PostgreSQL connection pool unavailable")
+	}
+	s.Health.Register(c.DB.DriverName(), sqlDB.PingContext)
+	s.Store = persistence.New(s.DB, c.OperatingTenantID)
+	s.CardKeys, err = inventory.NewKeyring(c.CardActiveKeyVersion, c.CardKeys, c.CardHashKey)
+	if err != nil && (c.CardActiveKeyVersion != "" || len(c.CardKeys) > 0 || c.CardHashKey != "") {
+		return nil, errors.New("commerce persistent card keyring is invalid")
+	}
+	err = nil
+	s.Health.Register("inventory-keys", func(context.Context) error {
+		if s.CardKeys == nil {
+			return errors.New("commerce persistent card keyring unavailable")
+		}
+		return nil
+	})
+	if s.DB.Dialector.Name() == database.DriverPostgres {
+		s.Health.Register("commerce-schema", func(ctx context.Context) error {
+			return schema.VerifyPostgreSQL(ctx, s.DB)
+		})
+	}
+	if c.Redis.Enabled != nil && *c.Redis.Enabled {
+		if err = d.initRedis(c.Redis); err != nil {
+			return nil, errors.New("commerce Redis initialization failed")
+		}
+		if err = redis.PingContext(ctx); err != nil {
+			return nil, errors.New("commerce Redis is unavailable")
+		}
+		s.Health.Register("redis", redis.PingContext)
+	}
+	if _, err = snowflake.InitAutoNode(ctx, "service-commerce"); err != nil {
+		return nil, err
+	}
+	s.systemConn, err = rpc.DialUpstream(c.System)
+	if err != nil {
+		return nil, errors.New("commerce System connection failed")
+	}
+	system := systemv1.NewSystemServiceClient(s.systemConn)
+	s.Policy = access.BusinessPolicy{System: system}
+	s.UserDirectory.Client = system
+	s.BuyerDirectory = order.BuyerDirectory{Client: system}
+	if c.AccountRoster != nil && rpc.MachineAuthenticationEnabled() {
+		s.UserDirectory.BackgroundSync = true
+	} else if c.AccountRoster != nil {
+		credential, err := rpc.ResolveServiceCredential(c.AccountRoster.Credential, c.AccountRoster.CredentialFile)
+		if err != nil {
+			return nil, err
+		}
+		s.UserDirectory.Caller = c.AccountRoster.ResolveCaller()
+		s.UserDirectory.Credential = credential
+	}
+	s.Providers, s.providerConns, err = servicefulfillment.DialProviders(c.FulfillmentProviders)
+	if err != nil {
+		return nil, err
+	}
+	var clientSettings settings.ClientConfig
+	provider, hasVPN := s.Providers[config.VPNProviderCode]
+	if c.Settings != nil && !rpc.MachineAuthenticationEnabled() &&
+		(hasVPN || c.Settings.Credential != "" || c.Settings.CredentialFile != "") {
+		credential, err := rpc.ResolveServiceCredential(c.Settings.Credential, c.Settings.CredentialFile)
+		if err != nil {
+			return nil, err
+		}
+		clientSettings = settings.ClientConfig{Caller: c.Settings.ResolveCaller(), Credential: credential}
+	}
+	settingsClient := settings.NewClientFromConn(s.systemConn, clientSettings)
+	s.Payment = configuration.Service{DB: s.DB, Tenant: c.OperatingTenantID, Keys: paymentKeys,
+		Settings: settingsClient, Supports: channel.Supports, ValidateCredentials: channel.ValidateCredentials,
+		DefaultNotifyOrigin: c.PaymentNotifyOrigin, DefaultReturnURL: c.PaymentReturnURL}
+	if hasVPN {
+		provider.Settings = settingsClient
+		s.Providers[config.VPNProviderCode] = provider
+	}
+	if c.Resource != nil {
+		s.resourceConn, err = rpc.DialUpstream(*c.Resource)
+		if err != nil {
+			return nil, errors.New("commerce Resource connection failed")
+		}
+		s.Resource = resourcev1.NewResourceServiceClient(s.resourceConn)
+		s.Health.Register("resource", func(ctx context.Context) error {
+			call, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			res, e := grpc_health_v1.NewHealthClient(s.resourceConn).Check(call, &grpc_health_v1.HealthCheckRequest{})
+			if e != nil || res.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+				return errors.New("Resource dependency unavailable")
+			}
+			return nil
+		})
+	}
+	s.Health.Register("system", func(ctx context.Context) error {
+		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		resp, err := grpc_health_v1.NewHealthClient(s.systemConn).Check(callCtx, &grpc_health_v1.HealthCheckRequest{})
+		if err != nil || resp.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+			return errors.New("System dependency unavailable")
+		}
+		return nil
+	})
+	if c.MQ.Enabled != nil && *c.MQ.Enabled {
+		s.Broker, err = d.newBroker(c.MQ)
+		if err != nil || s.Broker == nil {
+			return nil, errors.New("commerce MQ initialization failed")
+		}
+		if !s.DB.Migrator().HasTable(&mq.OutboxRecord{}) {
+			return nil, errors.New("commerce outbox schema is missing; run deployment migrations")
+		}
+		s.Relay = mq.NewOutboxRelay(s.DB, s.Broker)
+	}
+	return s, nil
+}
+
+// Close 关闭发件箱、消息驱动、RPC 和数据库；不修改已有业务数据。
+func (s *ServiceContext) Close(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if s.Relay != nil {
+		s.Relay.Stop()
+	}
+	var err error
+	err = s.CloseBroker(ctx)
+	if s.systemConn != nil {
+		err = errors.Join(err, s.systemConn.Close())
+	}
+	if s.resourceConn != nil {
+		err = errors.Join(err, s.resourceConn.Close())
+	}
+	for _, conn := range s.providerConns {
+		err = errors.Join(err, conn.Close())
+	}
+	if s.DB != nil {
+		if db, e := s.DB.DB(); e == nil {
+			err = errors.Join(err, db.Close())
+		}
+	}
+	return err
+}
+
+// CloseBroker 幂等排空消息驱动，供生命周期的消息队列阶段使用。
+func (s *ServiceContext) CloseBroker(ctx context.Context) error {
+	s.brokerOnce.Do(func() {
+		if s.Broker != nil {
+			s.brokerErr = s.Broker.Close(ctx)
+		}
+	})
+	return s.brokerErr
+}
+
+func loadPaymentKeyring(c config.Config) (*configuration.Keyring, error) {
+	if c.PaymentKeyringFile != "" && c.PaymentKeyring != nil {
+		return nil, errors.New("commerce payment keyring file cannot be combined with inline payment keyring")
+	}
+	if c.PaymentKeyring != nil {
+		return configuration.NewKeyring(c.PaymentKeyring.Active, c.PaymentKeyring.Keys)
+	}
+	return configuration.LoadKeyring(c.PaymentKeyringFile)
+}

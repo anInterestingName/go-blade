@@ -6,25 +6,48 @@ import (
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/ratelimit"
+	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/zeromicro/go-zero/rest"
 )
 
 // Config 定义网关的核心配置项。
 type Config struct {
+	// CommerceTenantID 是商城唯一经营租户；配置商城上游时必填。
+	CommerceTenantID string `json:"commerceTenantID,optional"`
+	// CORSAllowedOrigins 是精确来源白名单，禁止通配符和任意来源凭据回显。
+	CORSAllowedOrigins []string `json:",optional"`
+	// BrowserSession 控制面向浏览器的受保护 Cookie 会话入口。
+	BrowserSession BrowserSessionConfig `json:",optional"`
 	rest.RestConf
+	// TrustedProxyCIDRs 限定可提供X-Forwarded-For的代理网段，缺省只使用连接对端IP。
+	TrustedProxyCIDRs []string `json:"trustedProxyCIDRs,optional"`
 	// Nacos 服务注册与动态发现配置
 	Nacos pkgconfig.NacosConfig `json:"nacos,optional"`
+	// Redis 分布式缓存、限流、Token 黑名单与 Redis Streams 消息队列连接配置（可选）
+	Redis pkgredis.Config `json:"redis,optional"`
 	// Auth JWT 鉴权配置
 	Auth AuthConfig `json:"auth"`
 	// Upstreams 下游服务 gRPC 连接配置列表
-	Upstreams UpstreamConfig `json:"upstreams"`
+	Upstreams UpstreamConfig `json:"upstreams,optional"`
 	// RateLimit 网关限流配置（可选）
 	RateLimit ratelimit.Config `json:"rateLimit,optional"`
 	// OSS 对象存储配置（可选）
 	OSS oss.Config `json:"oss,optional"`
-	// MQ 消息队列配置（可选，默认采用 Redis Streams + Memory 双模自适应驱动）
+	// MQ 消息队列配置；Enabled=false 时关闭跨进程事件、权限缓存和实时通知。
 	MQ mq.Config `json:"mq,optional"`
+	// SSEEnabled 控制实时公告能力；缺省随 MQ 启用，false 时只提供公告列表。
+	SSEEnabled *bool `json:"sseEnabled,optional"`
+}
+
+// BrowserSessionConfig 约束 Cookie 安全策略；生产必须使用 HTTPS 来源。
+type BrowserSessionConfig struct {
+	// Enabled 显式开放浏览器会话，Auth 也必须独立启用。
+	Enabled bool `json:",optional"`
+	// Development 仅允许本机回环 HTTP 调试，不能用于生产来源。
+	Development bool `json:",optional"`
+	// CSRFSecret 是所有网关共享的至少 32 字节随机密钥。
+	CSRFSecret string `json:",optional"`
 }
 
 // GetNacos 返回网关的 Nacos 配置信息，用于实现 NacosConfigProvider 接口以支持远程配置加载。
@@ -38,16 +61,51 @@ type AuthConfig struct {
 	AccessSecret string `json:"accessSecret"`
 	// JWKSURL Ory Hydra 等 OIDC 提供方的 JWKS 公钥集合 URL（如 http://localhost:4444/.well-known/jwks.json，可选）
 	JWKSURL string `json:"jwksUrl,optional"`
+	// JWKSIssuer 是 OIDC 发行者精确地址，启用 JWKS 时必填。
+	JWKSIssuer string `json:"jwksIssuer,optional"`
+	// JWKSAudience 是允许访问本 API 的令牌受众，不能使用 SPA client_id 代替。
+	JWKSAudience string `json:"jwksAudience,optional"`
 	// Whitelist 鉴权白名单路由列表（支持前缀匹配）
 	Whitelist []string `json:"whitelist,optional"`
 }
 
 // UpstreamConfig 记录各下游微服务的 gRPC 寻址目标。
 type UpstreamConfig struct {
-	// Auth auth 认证微服务的 gRPC 目标地址（如 127.0.0.1:9001 或 nacos:///service-auth）
-	Auth pkgrpc.ClientConfig `json:"auth"`
+	// VPN 是 VPN 上游，Nacos 模式通过 Enabled 开启。
+	VPN pkgrpc.ClientConfig `json:"vpn,optional"`
+
+	// Commerce 是积分商城的内部RPC上游。
+	Commerce pkgrpc.ClientConfig `json:"commerce,optional"`
+	// Auth 配置认证服务的 RPC 调用策略。
+	Auth pkgrpc.ClientConfig `json:"auth,optional"`
 	// System system 系统微服务的 gRPC 目标地址
 	System pkgrpc.ClientConfig `json:"system,optional"`
+
 	// Desk desk 协同工作台微服务的 gRPC 目标地址
 	Desk pkgrpc.ClientConfig `json:"desk,optional"`
+	// Resource resource 资源与附件管理微服务的 gRPC 目标地址
+	Resource pkgrpc.ClientConfig `json:"resource,optional"`
+	// AI ai 提示词管理与渲染微服务的 gRPC 目标地址
+	AI pkgrpc.ClientConfig `json:"ai,optional"`
+}
+
+// ConfigureNacosUpstreams 按逻辑名解析必需服务和显式启用的可选服务。
+func (c *Config) ConfigureNacosUpstreams() {
+	c.Upstreams.Auth = c.Upstreams.Auth.ForService("auth")
+	c.Upstreams.System = c.Upstreams.System.ForService("system")
+	for name, upstream := range map[string]*pkgrpc.ClientConfig{
+		"desk": &c.Upstreams.Desk, "resource": &c.Upstreams.Resource, "ai": &c.Upstreams.AI,
+		"commerce": &c.Upstreams.Commerce, "vpn": &c.Upstreams.VPN,
+	} {
+		resolved := upstream.ForService(name)
+		// 旧 dev-go 已发布的约定 Target 仍能开启功能，显式开关优先。
+		enabled := upstream.Target == resolved.Target
+		if upstream.Enabled != nil {
+			enabled = *upstream.Enabled
+		}
+		if !enabled {
+			resolved.Target = ""
+		}
+		*upstream = resolved
+	}
 }

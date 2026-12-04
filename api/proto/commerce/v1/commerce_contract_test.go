@@ -1,0 +1,305 @@
+// Package commercev1_test 验证商城传输契约、HTTP 契约扩展和大整数精度的一致性。
+package commercev1_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	bladev1 "github.com/go-blade/api/proto/blade/v1"
+	commercev1 "github.com/go-blade/api/proto/commerce/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+func TestHTTPContractCoversRPCs(t *testing.T) {
+	svcDesc := commercev1.File_api_proto_commerce_v1_commerce_proto.Services().ByName("CommerceService")
+	if svcDesc == nil {
+		t.Fatal("未找到 CommerceService 服务描述")
+	}
+	svcOpts, ok := proto.GetExtension(svcDesc.Options(), bladev1.E_Service).(*bladev1.ServiceOptions)
+	if !ok || svcOpts == nil {
+		t.Fatal("CommerceService 缺少 blade.v1.service 契约选项")
+	}
+	if svcOpts.GetLogicalService() != "commerce" ||
+		svcOpts.GetDefaultRpcScope() != "blade.rpc.commerce.access" ||
+		svcOpts.GetDefaultRpcIdentity() != bladev1.RpcIdentity_USER ||
+		!svcOpts.GetGatewayExposed() ||
+		svcOpts.GetBackendAuthMode() != bladev1.BackendAuthMode_REALTIME_RESOLVE {
+		t.Fatalf("CommerceService 服务级契约选项不符合预期: %+v", svcOpts)
+	}
+	profile := svcOpts.GetDefaultHttpProfile()
+	if profile == nil || profile.GetTenantMode() != bladev1.TenantMode_COMMERCE_FIXED ||
+		profile.GetErrorProfile() != bladev1.ErrorProfile_COMMERCE ||
+		!profile.GetNoStore() || !profile.GetOmitAuditPayload() {
+		t.Fatalf("CommerceService HTTP 治理默认值不符合预期: %+v", profile)
+	}
+
+	methods := svcDesc.Methods()
+	if methods.Len() != 50 {
+		t.Fatalf("CommerceService RPC 数量异常: got %d want 50", methods.Len())
+	}
+
+	seenHTTP := make(map[string]string, methods.Len())
+	for i := 0; i < methods.Len(); i++ {
+		m := methods.Get(i)
+		mOpts, ok := proto.GetExtension(m.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+		if !ok || mOpts == nil || mOpts.GetHttp() == nil || mOpts.GetAuth() == nil {
+			t.Fatalf("RPC %s 缺少 blade.v1.method.http 或 auth 选项", m.Name())
+		}
+		httpOpts := mOpts.GetHttp()
+		authOpts := mOpts.GetAuth()
+		key := httpOpts.GetMethod() + " " + httpOpts.GetPath()
+		if prev, dup := seenHTTP[key]; dup {
+			t.Fatalf("重复路由契约 %s: %s 与 %s", key, prev, m.Name())
+		}
+		seenHTTP[key] = string(m.Name())
+		if !strings.HasPrefix(httpOpts.GetPath(), "/blade-commerce/") || (httpOpts.GetMethod() != "GET" && httpOpts.GetMethod() != "POST") {
+			t.Fatalf("非法路由设计: %s -> %s", m.Name(), key)
+		}
+		if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION || len(authOpts.GetPermissions()) != 1 {
+			t.Fatalf("RPC %s 必须声明精确的 PERMISSION 授权策略", m.Name())
+		}
+		perm := authOpts.GetPermissions()[0]
+		if !strings.HasPrefix(perm, "commerce:") {
+			t.Fatalf("RPC %s 权限码缺少 commerce: 前缀: %s", m.Name(), perm)
+		}
+		if selfPerm := commercev1.SelfServicePermission("/commerce.v1.CommerceService/" + string(m.Name())); selfPerm != "" {
+			if perm != selfPerm {
+				t.Fatalf("个人商城 RPC %s 权限不一致: got %s want %s", m.Name(), perm, selfPerm)
+			}
+		}
+		if commercev1.IsSettingsPermission(perm) && !authOpts.GetExactPermission() {
+			t.Fatalf("商城设置 RPC %s 必须启用 exact_permission", m.Name())
+		}
+		if string(m.Name()) == "AdjustPoints" && authOpts.GetTargetUserField() != "owner_id" {
+			t.Fatalf("AdjustPoints 必须声明 auth.target_user_field=owner_id")
+		}
+		if !httpOpts.GetCustomHandler() && httpOpts.GetResponseMode() != bladev1.ResponseMode_VO_ADAPTER {
+			t.Fatalf("CommerceService 非自定义处理器 RPC %s 应使用 VO_ADAPTER 响应模式", m.Name())
+		}
+	}
+
+	// 验证敏感 write_only 字段契约。
+	for _, tc := range []struct {
+		msg   string
+		field string
+	}{
+		{"OneStopSKUInput", "initial_cards"},
+		{"SaveProductOneStopRequest", "initial_cards"},
+		{"PreviewCardsRequest", "contents"},
+		{"ImportCardsRequest", "contents"},
+		{"UploadProductCoverRequest", "content"},
+	} {
+		msg := commercev1.File_api_proto_commerce_v1_commerce_proto.Messages().ByName(protoreflect.Name(tc.msg))
+		if msg == nil {
+			t.Fatalf("未找到消息 %s", tc.msg)
+		}
+		fd := msg.Fields().ByName(protoreflect.Name(tc.field))
+		if fd == nil {
+			t.Fatalf("未找到字段 %s.%s", tc.msg, tc.field)
+		}
+		fOpts, _ := proto.GetExtension(fd.Options(), bladev1.E_Field).(*bladev1.FieldOptions)
+		if fOpts == nil || !fOpts.GetWriteOnly() {
+			t.Fatalf("%s.%s 必须标注 write_only=true", tc.msg, tc.field)
+		}
+	}
+}
+
+func TestDecimalValuesRemainStrings(t *testing.T) {
+	original := &commercev1.Entry{
+		Id: "9007199254740993", AccountId: "9007199254740995",
+		Delta: "-9007199254740993", BeforeValue: "9223372036854775807",
+		AfterValue: "9214364837600034814", AccountRevision: "9007199254740997",
+	}
+	raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"id", "account_id", "delta", "before_value", "after_value", "account_revision"} {
+		if _, ok := decoded[name].(string); !ok {
+			t.Fatalf("%s丢失字符串精度契约", name)
+		}
+	}
+	var restored commercev1.Entry
+	if err := protojson.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.GetId() != original.GetId() || restored.GetDelta() != original.GetDelta() || restored.GetBeforeValue() != original.GetBeforeValue() {
+		t.Fatal("大整数往返发生精度损失")
+	}
+
+	marshaler := protojson.MarshalOptions{UseProtoNames: true}
+
+	product := &commercev1.Product{
+		Id:                  "9007199254740993",
+		MinPointsPrice:      "9007199254740995",
+		MaxPointsPrice:      "9223372036854775807",
+		AvailableStockTotal: "9007199254740999",
+	}
+	productRaw, err := marshaler.Marshal(product)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var productDecoded map[string]any
+	if err := json.Unmarshal(productRaw, &productDecoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"id", "min_points_price", "max_points_price", "available_stock_total"} {
+		if _, ok := productDecoded[name].(string); !ok {
+			t.Fatalf("Product.%s丢失字符串精度契约", name)
+		}
+	}
+	var productRestored commercev1.Product
+	if err := protojson.Unmarshal(productRaw, &productRestored); err != nil {
+		t.Fatal(err)
+	}
+	if productRestored.GetAvailableStockTotal() != product.GetAvailableStockTotal() ||
+		productRestored.GetMinPointsPrice() != product.GetMinPointsPrice() ||
+		productRestored.GetMaxPointsPrice() != product.GetMaxPointsPrice() {
+		t.Fatal("Product大整数往返发生精度损失")
+	}
+
+	oneStop := &commercev1.SaveProductOneStopRequest{
+		Skus: []*commercev1.OneStopSKUInput{
+			{
+				Id:                   "9007199254740993",
+				LockVersion:          "9007199254740995",
+				PointsPrice:          "9223372036854775807",
+				EntitlementVersionId: "9007199254740997",
+				AttachId:             "9007199254740999",
+			},
+		},
+	}
+	oneStopRaw, err := marshaler.Marshal(oneStop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oneStopDecoded map[string]any
+	if err := json.Unmarshal(oneStopRaw, &oneStopDecoded); err != nil {
+		t.Fatal(err)
+	}
+	skusRaw, ok := oneStopDecoded["skus"].([]any)
+	if !ok || len(skusRaw) != 1 {
+		t.Fatalf("OneStopSKUInput序列化结构异常: %T", oneStopDecoded["skus"])
+	}
+	skuMap, ok := skusRaw[0].(map[string]any)
+	if !ok {
+		t.Fatalf("OneStopSKUInput元素结构异常: %T", skusRaw[0])
+	}
+	for _, name := range []string{"id", "lock_version", "points_price", "entitlement_version_id", "attach_id"} {
+		if _, ok := skuMap[name].(string); !ok {
+			t.Fatalf("OneStopSKUInput.%s丢失字符串精度契约", name)
+		}
+	}
+	var oneStopRestored commercev1.SaveProductOneStopRequest
+	if err := protojson.Unmarshal(oneStopRaw, &oneStopRestored); err != nil {
+		t.Fatal(err)
+	}
+	if got := oneStopRestored.GetSkus()[0]; got.GetId() != "9007199254740993" ||
+		got.GetLockVersion() != "9007199254740995" ||
+		got.GetPointsPrice() != "9223372036854775807" ||
+		got.GetEntitlementVersionId() != "9007199254740997" ||
+		got.GetAttachId() != "9007199254740999" {
+		t.Fatal("OneStopSKUInput大整数往返发生精度损失")
+	}
+
+	batchMove := &commercev1.BatchMoveProductCategoryRequest{
+		CategoryId: "9007199254740993",
+		Items: []*commercev1.BatchVersionedItem{
+			{Id: "9007199254740995", LockVersion: "9007199254740997"},
+		},
+	}
+	batchRaw, err := marshaler.Marshal(batchMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batchDecoded map[string]any
+	if err := json.Unmarshal(batchRaw, &batchDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := batchDecoded["category_id"].(string); !ok {
+		t.Fatal("BatchMoveProductCategoryRequest.category_id丢失字符串精度契约")
+	}
+	itemsRaw, ok := batchDecoded["items"].([]any)
+	if !ok || len(itemsRaw) != 1 {
+		t.Fatalf("BatchVersionedItem序列化结构异常: %T", batchDecoded["items"])
+	}
+	itemMap, ok := itemsRaw[0].(map[string]any)
+	if !ok {
+		t.Fatalf("BatchVersionedItem元素结构异常: %T", itemsRaw[0])
+	}
+	for _, name := range []string{"id", "lock_version"} {
+		if _, ok := itemMap[name].(string); !ok {
+			t.Fatalf("BatchVersionedItem.%s丢失字符串精度契约", name)
+		}
+	}
+	var batchRestored commercev1.BatchMoveProductCategoryRequest
+	if err := protojson.Unmarshal(batchRaw, &batchRestored); err != nil {
+		t.Fatal(err)
+	}
+	if batchRestored.GetCategoryId() != "9007199254740993" ||
+		batchRestored.GetItems()[0].GetId() != "9007199254740995" ||
+		batchRestored.GetItems()[0].GetLockVersion() != "9007199254740997" {
+		t.Fatal("BatchMoveProductCategoryRequest大整数往返发生精度损失")
+	}
+}
+
+func TestWriteRequestsExcludeServerOwnedIdentity(t *testing.T) {
+	methods := commercev1.File_api_proto_commerce_v1_commerce_proto.Services().ByName("CommerceService").Methods()
+	forbidden := map[string]bool{
+		"tenant_id":   true,
+		"actor_id":    true,
+		"buyer_id":    true,
+		"create_user": true,
+		"create_dept": true,
+		"create_time": true,
+		"update_user": true,
+		"update_time": true,
+	}
+	var checkMessage func(path string, msg protoreflect.MessageDescriptor, visited map[protoreflect.FullName]bool)
+	checkMessage = func(path string, msg protoreflect.MessageDescriptor, visited map[protoreflect.FullName]bool) {
+		if msg == nil || visited[msg.FullName()] {
+			return
+		}
+		visited[msg.FullName()] = true
+		defer delete(visited, msg.FullName())
+
+		fields := msg.Fields()
+		for i := 0; i < fields.Len(); i++ {
+			fd := fields.Get(i)
+			fieldName := string(fd.Name())
+			if forbidden[fieldName] {
+				t.Fatalf("%s不得接收服务端身份字段%s", path, fieldName)
+			}
+			fieldPath := path + "." + fieldName
+			if fd.IsMap() {
+				if fd.MapValue().Kind() == protoreflect.MessageKind {
+					checkMessage(fieldPath, fd.MapValue().Message(), visited)
+				}
+				continue
+			}
+			if fd.Kind() == protoreflect.MessageKind {
+				checkMessage(fieldPath, fd.Message(), visited)
+			}
+		}
+	}
+
+	for _, rpc := range []string{
+		"PreviewShopPurchase", "Redeem", "AdjustPoints", "ReverseEntry", "ImportCards",
+		"SaveCategory", "SaveProduct", "SaveSKU", "BindFile",
+		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "UploadProductCover", "GetShopCover",
+		"BatchSetProductStatus", "BatchMoveProductCategory", "BatchDeleteProducts",
+	} {
+		method := methods.ByName(protoreflect.Name(rpc))
+		if method == nil {
+			t.Fatalf("未找到RPC定义：%s", rpc)
+		}
+		checkMessage(rpc, method.Input(), map[protoreflect.FullName]bool{})
+	}
+}

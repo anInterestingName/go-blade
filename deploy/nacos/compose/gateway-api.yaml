@@ -1,0 +1,24 @@
+Name: gateway-api
+Host: 0.0.0.0
+Port: 8080
+MaxBytes: 22020096
+CORSAllowedOrigins: [http://localhost:2888, http://127.0.0.1:2888]
+Auth:
+  Whitelist:
+    - /blade-auth/oauth/token
+    - /blade-auth/oauth/captcha
+    - /blade-auth/oauth/refresh-token
+    - /ping
+    - /health
+    - /healthz/live
+    - /healthz/ready
+Upstreams:
+  Desk:
+    Enabled: true
+  Resource:
+    Enabled: true
+  AI:
+    Enabled: true
+RateLimit:
+  Rate: 200
+  Window: 1s

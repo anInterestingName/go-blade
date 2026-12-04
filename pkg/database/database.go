@@ -2,30 +2,28 @@
 package database
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-blade/pkg/tenant"
-	"gorm.io/driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 )
 
+// DriverPostgres 标识 PostgreSQL 驱动。
+const DriverPostgres = "postgres"
+
 // Config 数据库数据源配置结构体。
 type Config struct {
-	// DSN 自定义数据源连接串（若配置则优先使用）
+	// Driver 指定数据库驱动，留空使用 PostgreSQL。
+	Driver string `json:",optional"`
+	// DSN 自定义数据源连接串，PostgreSQL 必须显式提供。
 	DSN string `json:",optional"`
-	// Host 数据库主机地址
-	Host string `json:",default=127.0.0.1"`
-	// Port 数据库监听端口
-	Port int `json:",default=3306"`
-	// User 数据库认证用户名
-	User string `json:",default=root"`
-	// Password 数据库认证密码
-	Password string `json:",optional"`
-	// Database 目标数据库名称
-	Database string `json:",optional"`
 	// TablePrefix 统一数据表前缀（默认 "blade_"）
 	TablePrefix string `json:",default=blade_"`
 	// MaxIdleConns 连接池最大空闲连接数
@@ -48,15 +46,6 @@ type Config struct {
 
 // applyDefaults 补全 Config 的默认值，确保无论是通过反序列化还是直接代码实例化均保持行为一致。
 func (c *Config) applyDefaults() {
-	if c.Host == "" {
-		c.Host = "127.0.0.1"
-	}
-	if c.Port == 0 {
-		c.Port = 3306
-	}
-	if c.User == "" {
-		c.User = "root"
-	}
 	if c.TablePrefix == "" {
 		c.TablePrefix = "blade_"
 	}
@@ -85,18 +74,35 @@ func (c *Config) applyDefaults() {
 	}
 }
 
-// GetDSN 解析并生成符合 MySQL 规范的 DSN 数据库连接字符串。
-func (c *Config) GetDSN() string {
-	if c.DSN != "" {
-		return c.DSN
+// DriverName 返回规范化驱动名，未指定时返回 PostgreSQL。
+func (c Config) DriverName() string {
+	if name := strings.ToLower(strings.TrimSpace(c.Driver)); name != "" {
+		return name
 	}
-	c.applyDefaults()
-	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
-		c.User, c.Password, c.Host, c.Port, c.Database)
+	return DriverPostgres
+}
+
+// Validate 验证驱动及 PostgreSQL 连接配置，错误中不包含连接凭据。
+func (c Config) Validate() error {
+	if c.DriverName() != DriverPostgres {
+		return errors.New("unsupported database driver; PostgreSQL is required")
+	}
+	dsn := strings.TrimSpace(c.DSN)
+	if dsn == "" {
+		return errors.New("postgres database DSN is required")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil || cfg.Database == "" {
+		return errors.New("postgres database DSN must identify a valid database")
+	}
+	return nil
 }
 
 // InitGorm 初始化 GORM 数据库连接实例，挂载链路日志适配器并按需挂载租户隔离插件。
-func InitGorm(c Config) (*gorm.DB, error) {
+func InitGorm(c Config) (_ *gorm.DB, err error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
 	c.applyDefaults()
 
 	logLevel := gormlogger.Info
@@ -111,8 +117,8 @@ func InitGorm(c Config) (*gorm.DB, error) {
 
 	customLogger := NewGormLogger(c.SlowThreshold, logLevel)
 
-	db, err := gorm.Open(mysql.Open(c.GetDSN()), &gorm.Config{
-		Logger: customLogger,
+	db, err := gorm.Open(postgres.Open(strings.TrimSpace(c.DSN)), &gorm.Config{
+		Logger: customLogger.LogMode(gormlogger.Silent),
 		NamingStrategy: schema.NamingStrategy{
 			TablePrefix:   c.TablePrefix,
 			SingularTable: true, // 不自动添加复数 s
@@ -120,13 +126,19 @@ func InitGorm(c Config) (*gorm.DB, error) {
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect database: %w", err)
+		return nil, errors.New("failed to initialize PostgreSQL database; check DSN, TLS and connectivity")
 	}
+	db.Logger = customLogger
 
 	sqlDB, err := db.DB()
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			_ = sqlDB.Close()
+		}
+	}()
 
 	sqlDB.SetMaxIdleConns(c.MaxIdleConns)
 	sqlDB.SetMaxOpenConns(c.MaxOpenConns)

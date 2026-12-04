@@ -8,12 +8,12 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +29,7 @@ import (
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/auditlog"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/event"
 	pkgjwt "github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
@@ -37,6 +38,7 @@ import (
 	"github.com/go-blade/services/gateway/internal/config"
 	"github.com/go-blade/services/gateway/internal/handler"
 	"github.com/go-blade/services/gateway/internal/svc"
+	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	"github.com/zeromicro/go-zero/rest"
 )
 
@@ -203,6 +205,13 @@ func (m *mockSystemServer) GetUser(ctx context.Context, req *systemv1.GetUserReq
 	if returnInternal {
 		return nil, status.Error(codes.Internal, "sql: database connection refused")
 	}
+	if req.IdentityOnly && req.UserId != 9007199254740993 {
+		role := "staff"
+		if req.UserId == 9007199254740991 {
+			role = "administrator"
+		}
+		return &systemv1.GetUserResponse{User: &systemv1.UserInfo{Id: req.UserId, TenantId: "100001", Account: "fixture", DeptId: 9007199254740995, RoleId: "200", Status: 1}, Roles: []string{role}}, nil
+	}
 
 	return &systemv1.GetUserResponse{
 		User: &systemv1.UserInfo{
@@ -238,7 +247,7 @@ func (m *mockSystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetU
 	}
 
 	if buttons == nil {
-		buttons = []string{"user:add"}
+		buttons = []string{"user:add", "user:list"}
 	}
 
 	return &systemv1.GetUserRoutesResponse{
@@ -378,6 +387,8 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		Auth: config.AuthConfig{
 			AccessSecret: secretKey,
 			JWKSURL:      jwksServer.URL,
+			JWKSIssuer:   "http://localhost:4444/",
+			JWKSAudience: "https://api.go-blade.dev",
 			Whitelist: []string{
 				"/ping",
 				"/blade-auth/oauth/captcha",
@@ -420,6 +431,34 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, float64(200), respPing["code"])
 		assert.Equal(t, "pong", respPing["data"])
+	})
+
+	t.Run("Readiness_Probe_With_Upstreams_And_Dynamic_Failure", func(t *testing.T) {
+		require.NotNil(t, svcCtx.HealthChecker)
+
+		reqReady := httptest.NewRequest(http.MethodGet, "/healthz/ready", nil)
+		wReady := httptest.NewRecorder()
+		server.ServeHTTP(wReady, reqReady)
+		require.Equal(t, http.StatusOK, wReady.Code)
+
+		// 注册一个模拟故障组件，验证网关 /healthz/ready 真实联动 svcCtx.HealthChecker 切换至 503
+		var customDepOK bool
+		svcCtx.HealthChecker.Register("mock-redis-probe", func(ctx context.Context) error {
+			if !customDepOK {
+				return errors.New("mock redis unreachable")
+			}
+			return nil
+		})
+
+		wReadyDown := httptest.NewRecorder()
+		server.ServeHTTP(wReadyDown, httptest.NewRequest(http.MethodGet, "/healthz/ready", nil))
+		assert.Equal(t, http.StatusServiceUnavailable, wReadyDown.Code)
+
+		// 恢复后重新返回 200 OK
+		customDepOK = true
+		wReadyRecovered := httptest.NewRecorder()
+		server.ServeHTTP(wReadyRecovered, httptest.NewRequest(http.MethodGet, "/healthz/ready", nil))
+		assert.Equal(t, http.StatusOK, wReadyRecovered.Code)
 	})
 
 	// 4. 测试验证码接口与请求格式兼容 (snake_case & camelCase)
@@ -562,6 +601,7 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 	// 6.5 测试 JWKS 非对称 RSA 令牌通过网关验签并向后透传完整 Claims
 	t.Run("JWKS_RSA_Token_Validation_And_Claims_Propagation", func(t *testing.T) {
 		hydraClaims := pkgjwt.BladeClaims{
+			Category: pkgjwt.TokenTypeAccess,
 			TenantID: "100001",
 			UserID:   9007199254740993,
 			DeptID:   9007199254740995,
@@ -571,6 +611,8 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 			UserName: "Hydra测试员",
 			RegisteredClaims: jwt.RegisteredClaims{
 				Issuer:    "http://localhost:4444/",
+				Subject:   "100001:9007199254740993",
+				Audience:  jwt.ClaimStrings{"https://api.go-blade.dev"},
 				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 				IssuedAt:  jwt.NewNumericDate(time.Now()),
 			},
@@ -593,8 +635,8 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		claimsFromJWKS := sysSrv.lastClaims
 		sysSrv.mu.Unlock()
 		require.NotNil(t, claimsFromJWKS)
-		assert.Equal(t, "hydra_user", claimsFromJWKS.Account)
-		assert.Equal(t, "hydra_admin", claimsFromJWKS.RoleName)
+		assert.Equal(t, "tenant_user", claimsFromJWKS.Account, "以当前用户记录覆盖旧令牌身份")
+		assert.Equal(t, "user", claimsFromJWKS.RoleName)
 		assert.Equal(t, int64(9007199254740995), claimsFromJWKS.DeptID)
 	})
 
@@ -673,8 +715,8 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 
 		var respErr map[string]any
 		require.NoError(t, json.Unmarshal(wUser.Body.Bytes(), &respErr))
-		assert.Equal(t, float64(500), respErr["code"])
-		assert.Equal(t, "服务器内部错误", respErr["msg"])
+		assert.Equal(t, float64(503), respErr["code"])
+		assert.Equal(t, "权限服务暂不可用", respErr["msg"])
 	})
 
 	// 9. 测试 Ory Hydra Challenge、System 分页、Desk 通知公告、OSS 上传及 Metrics/Trace 全链路集成
@@ -738,7 +780,7 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		assert.Equal(t, "9007199254740993", firstNotice["create_user"])
 		assert.Equal(t, "9007199254740995", firstNotice["create_dept"])
 
-		// 9.4 OSS 对象存储上传 (/blade-resource/oss/endpoint/put-file)
+		// 9.4 未配置 Resource 上游时明确失败，不能用无元数据的本地上传冒充资源服务成功。
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
 		fw, err := mw.CreateFormFile("file", "avatar.png")
@@ -754,9 +796,8 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		assert.Equal(t, http.StatusOK, wUpload.Code)
 		var respUpload map[string]any
 		require.NoError(t, json.Unmarshal(wUpload.Body.Bytes(), &respUpload))
-		assert.Equal(t, float64(200), respUpload["code"])
-		ossData := respUpload["data"].(map[string]any)
-		assert.True(t, strings.HasPrefix(ossData["name"].(string), "100001/"), "OSS 对象路径必须按租户 100001 隔离")
+		assert.Equal(t, float64(503), respUpload["code"])
+		assert.Nil(t, respUpload["data"])
 
 		// 9.5 Prometheus /metrics 与健康检查探针 (/healthz/live, /healthz/ready) 端点暴露验证
 		reqLive := httptest.NewRequest(http.MethodGet, "/healthz/live", nil)
@@ -856,7 +897,7 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// 11.1 新增用户时为空账号 -> 返回 code: 400 及中文提示 "登录账号不能为空"
+		// 11.1 新增用户时账号与邮箱均缺失，返回邮箱必填提示。
 		emptyAccountBody, _ := json.Marshal(map[string]any{
 			"name": "测试员",
 		})
@@ -869,7 +910,7 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		var respEmptyAcc map[string]any
 		require.NoError(t, json.Unmarshal(wEmptyAcc.Body.Bytes(), &respEmptyAcc))
 		assert.Equal(t, float64(400), respEmptyAcc["code"])
-		assert.Contains(t, respEmptyAcc["msg"], "登录账号不能为空")
+		assert.Contains(t, respEmptyAcc["msg"], "电子邮箱不能为空")
 
 		// 11.2 新增用户时提交非法邮箱 -> 返回 code: 400 及中文提示 "电子邮箱格式不正确"
 		badEmailBody, _ := json.Marshal(map[string]any{
@@ -914,7 +955,7 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		var respEmptyDept map[string]any
 		require.NoError(t, json.Unmarshal(wEmptyDept.Body.Bytes(), &respEmptyDept))
 		assert.Equal(t, float64(400), respEmptyDept["code"])
-		assert.Contains(t, respEmptyDept["msg"], "部门名称不能为空")
+		assert.Contains(t, respEmptyDept["msg"], "dept_name")
 
 		// 11.5 RBAC 权限拦截：非超管角色 "staff" 当前仅拥有 ["user:add"] 权限，调用 /blade-system/role/submit (需 "role:add") 返回 HTTP 403 Forbidden
 		staffTokenRes, err := jwtHandler.GenerateToken(pkgjwt.TokenPayload{
@@ -1068,7 +1109,7 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		assert.Equal(t, "100001", userAudit.TenantID)
 		assert.Equal(t, "service-gateway", userAudit.ServiceName)
 		assert.Equal(t, int64(9007199254740991), userAudit.UserID.Int64())
-		assert.Equal(t, "audit_admin", userAudit.Account)
+		assert.Equal(t, "fixture", userAudit.Account, "审计记录当前用户身份")
 		assert.Equal(t, http.StatusOK, userAudit.StatusCode)
 		assert.Equal(t, wSaveUser.Header().Get(trace.HeaderTraceID), userAudit.TraceID)
 		assert.NotEmpty(t, userAudit.TraceID)
@@ -1127,4 +1168,234 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		_, hitOtherTenant, _ := gwCtx2.PermCache.Get(context.Background(), "000000:1:1")
 		assert.True(t, hitOtherTenant)
 	})
+}
+
+type mockGatewayNacosClient struct {
+	mu        sync.RWMutex
+	configs   map[string]string
+	listeners map[string]func(namespace, group, dataId, data string)
+}
+
+func newMockGatewayNacosClient() *mockGatewayNacosClient {
+	return &mockGatewayNacosClient{
+		configs:   make(map[string]string),
+		listeners: make(map[string]func(namespace, group, dataId, data string)),
+	}
+}
+
+func (m *mockGatewayNacosClient) GetConfig(param vo.ConfigParam) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	val, ok := m.configs[param.Group+":"+param.DataId]
+	if !ok {
+		return "", errors.New("config not found")
+	}
+	return val, nil
+}
+
+func (m *mockGatewayNacosClient) ListenConfig(param vo.ConfigParam) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listeners[param.Group+":"+param.DataId] = param.OnChange
+	return nil
+}
+
+func (m *mockGatewayNacosClient) CancelListenConfig(param vo.ConfigParam) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.listeners, param.Group+":"+param.DataId)
+	return nil
+}
+
+func (m *mockGatewayNacosClient) PushChange(group, dataId, newContent string) {
+	m.mu.Lock()
+	key := group + ":" + dataId
+	m.configs[key] = newContent
+	cb := m.listeners[key]
+	m.mu.Unlock()
+	if cb != nil {
+		cb("dev-go", group, dataId, newContent)
+	}
+}
+
+func TestGateway_NacosHotReload_WhitelistAndRateLimit(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer lis.Close()
+
+	grpcServer := pkgrpc.NewServer()
+	authv1.RegisterAuthServiceServer(grpcServer, &mockAuthServer{})
+	systemv1.RegisterSystemServiceServer(grpcServer, &mockSystemServer{})
+	deskv1.RegisterDeskServiceServer(grpcServer, &mockDeskServer{})
+	go func() {
+		_ = grpcServer.Serve(lis)
+	}()
+	defer grpcServer.Stop()
+
+	nacosMock := newMockGatewayNacosClient()
+	nacosMock.configs["DEFAULT_GROUP:blade-common.yaml"] = `
+Auth:
+  AccessSecret: hot-reload-gateway-secret-32bytes
+`
+	nacosMock.configs["DEFAULT_GROUP:gateway-api.yaml"] = `
+Name: gateway-api
+Host: 127.0.0.1
+Port: 18080
+Auth:
+  Whitelist:
+    - /blade-auth/oauth/captcha
+Upstreams:
+  Auth:
+    Target: ` + lis.Addr().String() + `
+  System:
+    Target: ` + lis.Addr().String() + `
+  Desk:
+    Target: ` + lis.Addr().String() + `
+RateLimit:
+  Rate: 0
+  Window: 2s
+`
+
+	c := config.Config{
+		Nacos: pkgconfig.NacosConfig{
+			Group:         "DEFAULT_GROUP",
+			DataID:        "gateway-api.yaml",
+			SharedConfigs: []string{"blade-common.yaml"},
+		},
+	}
+	loader := pkgconfig.NewLoader(pkgconfig.WithClient(nacosMock))
+	require.NoError(t, loader.LoadFromNacos(context.Background(), c.Nacos, &c))
+
+	svcCtx := svc.NewServiceContext(c)
+	defer svcCtx.Close()
+	require.NoError(t, svcCtx.StartConfigHotReload(context.Background(), pkgconfig.WithClient(nacosMock)))
+
+	server := rest.MustNewServer(c.RestConf)
+	defer server.Stop()
+	handler.RegisterHandlers(server, svcCtx)
+	server.AddRoute(rest.Route{
+		Method: http.MethodGet,
+		Path:   "/blade-system/whitelist-probe",
+		Handler: svcCtx.AuthMiddleware.Handle(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	})
+
+	// 1. 初始状态：/blade-system/tenant/info 与 /blade-system/whitelist-probe 均不在白名单中，无 Token 访问返回 401
+	req1 := httptest.NewRequest(http.MethodGet, "/blade-system/tenant/info?tenant_id=000000", nil)
+	req1.RemoteAddr = "10.10.0.1:12345"
+	w1 := httptest.NewRecorder()
+	server.ServeHTTP(w1, req1)
+	require.Equal(t, http.StatusUnauthorized, w1.Code)
+
+	reqProbe1 := httptest.NewRequest(http.MethodGet, "/blade-system/whitelist-probe", nil)
+	reqProbe1.RemoteAddr = "10.10.0.1:12345"
+	wProbe1 := httptest.NewRecorder()
+	server.ServeHTTP(wProbe1, reqProbe1)
+	require.Equal(t, http.StatusUnauthorized, wProbe1.Code)
+
+	// 2. Nacos 动态推送新配置：将 /blade-system/whitelist-probe 加入白名单，同时开启严格限流 Rate=2
+	nacosMock.PushChange("DEFAULT_GROUP", "gateway-api.yaml", `
+Name: gateway-api
+Host: 127.0.0.1
+Port: 18080
+Auth:
+  Whitelist:
+    - /blade-auth/oauth/captcha
+    - /blade-system/whitelist-probe
+Upstreams:
+  Auth:
+    Target: `+lis.Addr().String()+`
+  System:
+    Target: `+lis.Addr().String()+`
+  Desk:
+    Target: `+lis.Addr().String()+`
+RateLimit:
+  Rate: 2
+  Window: 5s
+`)
+
+	// 验证无需重启网关，Whitelist 与 RateLimit 均已热更新：
+	// - AuthMiddleware.Whitelist() 动态包含热更新路径且保留契约公开路径；
+	// - 非契约白名单探测路径 (/blade-system/whitelist-probe) 无 Token 即可穿透 AuthMiddleware (不再返回 401)；
+	// - 契约受保护路由 (/blade-system/tenant/info) 携带合法令牌请求前 2 次放行、第 3 次触发 Rate=2 限流返回 429。
+	require.Contains(t, svcCtx.AuthMiddleware.Whitelist(), "/blade-system/whitelist-probe")
+	require.Contains(t, svcCtx.AuthMiddleware.Whitelist(), "/blade-auth/oauth/captcha")
+	require.Contains(t, svcCtx.AuthMiddleware.Whitelist(), "/blade-auth/session/csrf")
+
+	reqProbeAllowed := httptest.NewRequest(http.MethodGet, "/blade-system/whitelist-probe", nil)
+	reqProbeAllowed.RemoteAddr = "10.10.0.3:12345"
+	wProbeAllowed := httptest.NewRecorder()
+	server.ServeHTTP(wProbeAllowed, reqProbeAllowed)
+	require.NotEqual(t, http.StatusUnauthorized, wProbeAllowed.Code)
+
+	tokRes, err := svcCtx.JWTHandler.GenerateToken(pkgjwt.TokenPayload{
+		TenantID: "100001",
+		UserID:   9007199254740991,
+		DeptID:   9007199254740995,
+		RoleID:   "100",
+		RoleName: "administrator",
+		Account:  "hotreload_admin",
+		UserName: "热更新管理员",
+	})
+	require.NoError(t, err)
+
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/blade-system/tenant/info?tenant_id=000000", nil)
+	reqUnauth.RemoteAddr = "10.10.0.3:12345"
+	wUnauth := httptest.NewRecorder()
+	server.ServeHTTP(wUnauth, reqUnauth)
+	require.Equal(t, http.StatusUnauthorized, wUnauth.Code)
+
+	for i := 0; i < 2; i++ {
+		reqAllowed := httptest.NewRequest(http.MethodGet, "/blade-system/tenant/info?tenant_id=000000", nil)
+		reqAllowed.RemoteAddr = "10.10.0.2:12345"
+		reqAllowed.Header.Set("Blade-Auth", "bearer "+tokRes.AccessToken)
+		wAllowed := httptest.NewRecorder()
+		server.ServeHTTP(wAllowed, reqAllowed)
+		require.Equal(t, http.StatusOK, wAllowed.Code)
+	}
+
+	// 第 3 次请求触发新热更新的 Rate=2 限流阈值，返回 429 TooManyRequests
+	reqLimited := httptest.NewRequest(http.MethodGet, "/blade-system/tenant/info?tenant_id=000000", nil)
+	reqLimited.RemoteAddr = "10.10.0.2:12345"
+	reqLimited.Header.Set("Blade-Auth", "bearer "+tokRes.AccessToken)
+	wLimited := httptest.NewRecorder()
+	server.ServeHTTP(wLimited, reqLimited)
+	require.Equal(t, http.StatusTooManyRequests, wLimited.Code)
+
+	// 3. 再次通过 Nacos 推送配置：从白名单移除 /blade-system/whitelist-probe 并关闭限流 Rate=0
+	nacosMock.PushChange("DEFAULT_GROUP", "gateway-api.yaml", `
+Name: gateway-api
+Host: 127.0.0.1
+Port: 18080
+Auth:
+  Whitelist:
+    - /blade-auth/oauth/captcha
+Upstreams:
+  Auth:
+    Target: `+lis.Addr().String()+`
+  System:
+    Target: `+lis.Addr().String()+`
+  Desk:
+    Target: `+lis.Addr().String()+`
+RateLimit:
+  Rate: 0
+`)
+
+	// 验证自定义白名单立即回收（保留契约公开路径），无 Token 访问返回 401，带 Token 访问不再被 429 拦截
+	require.NotContains(t, svcCtx.AuthMiddleware.Whitelist(), "/blade-system/whitelist-probe")
+	require.Contains(t, svcCtx.AuthMiddleware.Whitelist(), "/blade-auth/oauth/captcha")
+
+	reqRevoked := httptest.NewRequest(http.MethodGet, "/blade-system/whitelist-probe", nil)
+	reqRevoked.RemoteAddr = "10.10.0.2:12345"
+	wRevoked := httptest.NewRecorder()
+	server.ServeHTTP(wRevoked, reqRevoked)
+	require.Equal(t, http.StatusUnauthorized, wRevoked.Code)
+
+	reqAfterReset := httptest.NewRequest(http.MethodGet, "/blade-system/tenant/info?tenant_id=000000", nil)
+	reqAfterReset.RemoteAddr = "10.10.0.2:12345"
+	reqAfterReset.Header.Set("Blade-Auth", "bearer "+tokRes.AccessToken)
+	wAfterReset := httptest.NewRecorder()
+	server.ServeHTTP(wAfterReset, reqAfterReset)
+	require.Equal(t, http.StatusOK, wAfterReset.Code)
 }

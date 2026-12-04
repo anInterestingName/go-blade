@@ -3,8 +3,10 @@ package test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -17,7 +19,9 @@ import (
 
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/event"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/desk/internal/config"
@@ -35,12 +39,18 @@ func TestDeskService_E2E_Workflow(t *testing.T) {
 	require.NoError(t, db.Use(database.NewAuditPlugin()))
 	require.NoError(t, db.Use(database.NewDataScopePlugin()))
 
-	err = db.AutoMigrate(&model.Notice{})
+	err = db.AutoMigrate(&model.Notice{}, &mq.OutboxRecord{})
 	require.NoError(t, err)
+	exerciseNoticeWorkflow(t, db)
+}
 
-	// 2. 构造 ServiceContext 并拉起真实 gRPC Server
+func exerciseNoticeWorkflow(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	// 2. 构造 ServiceContext 并拉起真实 gRPC Server（启用后台 OutboxRelay）
 	svcCtx := svc.NewServiceContext(config.Config{})
 	svcCtx.DB = db
+	svcCtx.StartOutboxRelay(context.Background())
+	defer svcCtx.StopOutboxRelay()
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -212,4 +222,54 @@ func TestDeskService_E2E_Workflow(t *testing.T) {
 	assert.Equal(t, int64(1), listAfterDel.Total)
 	require.Len(t, listAfterDel.Records, 1)
 	assert.Equal(t, saveResp2.Id, listAfterDel.Records[0].Id)
+
+	// 8. 验证5：Transactional Outbox 原子落盘与回滚防脏消息
+	noticeEventCh := make(chan event.NoticePublishedEvent, 4)
+	require.NoError(t, svcCtx.MQBroker.Subscribe(event.TopicNoticePublished, func(ctx context.Context, msg mq.Message) error {
+		var ev event.NoticePublishedEvent
+		if err := msg.DecodeJSON(&ev); err == nil {
+			noticeEventCh <- ev
+		}
+		return nil
+	}, mq.WithBroadcast()))
+
+	outboxNotice, err := client.SaveNotice(ctx000000, &deskv1.SaveNoticeRequest{
+		Title:    "Outbox 事务一致性公告",
+		Category: 3,
+		Content:  "由 blade_mq_outbox 原子落盘并经 OutboxRelay 投递",
+	})
+	require.NoError(t, err)
+
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	var published event.NoticePublishedEvent
+	for published.ID.Int64() != outboxNotice.Id {
+		select {
+		case published = <-noticeEventCh:
+		case <-timeout.C:
+			t.Fatal("timed out waiting for the new notice via OutboxRelay")
+		}
+	}
+	assert.Equal(t, "000000", published.TenantID)
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var sentOutboxCount int64
+		assert.NoError(c, db.Table(mq.OutboxRecord{}.TableName()).
+			Where("topic = ? AND status = ?", event.TopicNoticePublished, mq.OutboxStatusSent).
+			Count(&sentOutboxCount).Error)
+		assert.GreaterOrEqual(c, sentOutboxCount, int64(3))
+	}, 5*time.Second, 20*time.Millisecond)
+
+	// 验证当业务事务回滚时，blade_mq_outbox 中绝不残留脏消息
+	var beforeTotal int64
+	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Count(&beforeTotal).Error)
+	rollbackErr := mq.ExecuteInTx(ctx000000, db, event.TopicNoticePublished, event.NoticePublishedEvent{
+		Title: "应该被回滚的脏公告",
+	}, func(tx *gorm.DB) error {
+		return errors.New("simulated business db failure")
+	})
+	require.Error(t, rollbackErr)
+	var afterTotal int64
+	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Count(&afterTotal).Error)
+	assert.Equal(t, beforeTotal, afterTotal)
 }

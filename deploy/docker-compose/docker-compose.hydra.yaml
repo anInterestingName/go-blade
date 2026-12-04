@@ -36,7 +36,7 @@ services:
         condition: service_completed_successfully
     ports:
       - "4444:4444" # Public API (Token, Authorization, JWKS)
-      - "4445:4445" # Admin API (Login/Consent Challenge, Client Management)
+      - "127.0.0.1:4445:4445" # Admin API 只允许本机或容器内受控访问
     environment:
       - DSN=postgres://hydra:secret_hydra_password@hydra-postgres:5432/hydra?sslmode=disable
       - SECRETS_SYSTEM=a_very_secret_32_byte_string_for_hydra_system
@@ -44,10 +44,13 @@ services:
       - DEV=true # 开发模式禁用严格 TLS（生产请开启严格 TLS）
       # 对外发行者 URL
       - URLS_SELF_ISSUER=http://localhost:4444/
-      # services/auth 的交互端点（Login & Consent）
-      - URLS_LOGIN=http://localhost:8080/api/v1/auth/login
-      - URLS_CONSENT=http://localhost:8080/api/v1/auth/consent
-      - URLS_LOGOUT=http://localhost:8080/api/v1/auth/logout
+      # 浏览器交互由 Saber 承载，Saber 再经 Gateway 调用 Auth。
+      - URLS_LOGIN=${SABER_PUBLIC_URL:-http://localhost:2888}/oidc/login
+      - URLS_CONSENT=${SABER_PUBLIC_URL:-http://localhost:2888}/oidc/consent
+      - URLS_LOGOUT=${SABER_PUBLIC_URL:-http://localhost:2888}/oidc/logout
+      - SERVE_PUBLIC_CORS_ENABLED=true
+      - SERVE_PUBLIC_CORS_ALLOWED_ORIGINS=${SABER_PUBLIC_URL:-http://localhost:2888}
+      - OAUTH2_PKCE_ENFORCED_FOR_PUBLIC_CLIENTS=true
       # 策略与模式
       - OAUTH2_EXPOSE_INTERNAL_ERRORS=true
       - STRATEGIES_ACCESS_TOKEN=jwt # 签发标准 JWT 格式的 Access Token（方便网关离线 JWKS 验签）

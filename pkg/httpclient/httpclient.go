@@ -203,6 +203,11 @@ func NewClient(cfg Config, rawClient ...*http.Client) *Client {
 
 // Do 执行出站 HTTP 请求，自动注入 W3C traceparent 与 Blade-Tenant-Id，支持瞬态重试与熔断保护。
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	return c.DoWithRoute(req, "")
+}
+
+// DoWithRoute 使用固定路由模板记录观测信号，隐藏实际 URL 和包含它的错误文本。
+func (c *Client) DoWithRoute(req *http.Request, route string) (*http.Response, error) {
 	if req == nil {
 		return nil, errors.New("http request cannot be nil")
 	}
@@ -231,7 +236,12 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	spanName := "http.client/" + req.Method + " " + metrics.NormalizePath(req.URL.Path)
+	metricPath, traceURL := route, route
+	if route == "" {
+		metricPath = metrics.NormalizePath(req.URL.Path)
+		traceURL = req.URL.String()
+	}
+	spanName := "http.client/" + req.Method + " " + metricPath
 	ctx, span := otel.Tracer("go-blade-httpclient").Start(ctx, spanName, oteltrace.WithSpanKind(oteltrace.SpanKindClient))
 	defer span.End()
 
@@ -297,7 +307,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		statusStr = strconv.Itoa(statusCode)
 	}
 
-	metrics.RecordHTTP(c.cfg.ServiceName, req.Method, metrics.NormalizePath(req.URL.Path), statusStr, duration)
+	metrics.RecordHTTP(c.cfg.ServiceName, req.Method, metricPath, statusStr, duration)
 
 	if c.breaker != nil {
 		c.breaker.Record(statusCode, lastErr)
@@ -305,12 +315,16 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 
 	span.SetAttributes(
 		attribute.String("http.method", req.Method),
-		attribute.String("http.url", req.URL.String()),
+		attribute.String("http.url", traceURL),
 		attribute.Int("http.status_code", statusCode),
 	)
 	if lastErr != nil {
-		span.RecordError(lastErr)
-		span.SetStatus(codes.Error, lastErr.Error())
+		traceErr := lastErr
+		if route != "" {
+			traceErr = errors.New("outbound HTTP request failed")
+		}
+		span.RecordError(traceErr)
+		span.SetStatus(codes.Error, traceErr.Error())
 		return nil, lastErr
 	}
 	if statusCode >= http.StatusInternalServerError {

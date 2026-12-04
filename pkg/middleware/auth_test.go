@@ -172,11 +172,11 @@ func TestAuthMiddleware(t *testing.T) {
 }
 
 func TestCorsMiddleware(t *testing.T) {
-	handler := CorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	handler := NewCorsMiddleware([]string{"http://localhost:8080"})(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok"))
 	})
 
-	// 测试带 Origin 的 OPTIONS 预检请求（必须动态回显 Origin 并设置 Allow-Credentials 为 true）
+	// 测试允许来源的 OPTIONS 预检请求。
 	reqOpt := httptest.NewRequest("OPTIONS", "/api/data", nil)
 	reqOpt.Header.Set("Origin", "http://localhost:8080")
 	recOpt := httptest.NewRecorder()
@@ -192,12 +192,12 @@ func TestCorsMiddleware(t *testing.T) {
 		t.Fatalf("expected Allow-Credentials to be true")
 	}
 
-	// 测试普通不带 Origin 的请求（降级为 *）
+	// 无来源请求不生成凭据跨域授权。
 	reqNoOrigin := httptest.NewRequest("GET", "/api/data", nil)
 	recNoOrigin := httptest.NewRecorder()
 	handler(recNoOrigin, reqNoOrigin)
-	if recNoOrigin.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("expected * when Origin header is empty, got %s", recNoOrigin.Header().Get("Access-Control-Allow-Origin"))
+	if recNoOrigin.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("expected no CORS grant without Origin, got %s", recNoOrigin.Header().Get("Access-Control-Allow-Origin"))
 	}
 
 	// 测试普通请求

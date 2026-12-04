@@ -4,7 +4,9 @@ package response
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"sync"
 
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/pkg/xerr"
@@ -13,6 +15,36 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// ServerErrorReporter 定义当 ResultResponse 捕获到未预期的服务端内部系统异常（500 / gRPC Internal）时的上报钩子函数。
+type ServerErrorReporter func(ctx context.Context, errType string, rawErr error)
+
+var (
+	errorReporterMu     sync.RWMutex
+	serverErrorReporter ServerErrorReporter
+)
+
+// SetServerErrorReporter 注册全局服务端内部异常上报器（供 pkg/errorlog 中间件挂载，将内部原始异常写入上下文或消息队列，避免直出前端）。
+func SetServerErrorReporter(reporter ServerErrorReporter) {
+	errorReporterMu.Lock()
+	serverErrorReporter = reporter
+	errorReporterMu.Unlock()
+}
+
+// ReportServerError 将服务端内部故障显式上报至已注册的异常日志采集器（如 pkg/errorlog）。
+// 适用于网关在收敛内部配置或依赖故障为 503/500 对外响应时保留后台可观测记录。
+func ReportServerError(ctx context.Context, errType string, rawErr error) {
+	notifyServerError(ctx, errType, rawErr)
+}
+
+func notifyServerError(ctx context.Context, errType string, rawErr error) {
+	errorReporterMu.RLock()
+	rep := serverErrorReporter
+	errorReporterMu.RUnlock()
+	if rep != nil && rawErr != nil {
+		rep(ctx, errType, rawErr)
+	}
+}
 
 // Response 对标 SpringBlade 的统一响应实体 R<T>。
 // 提供前端规范所需的 code、success、msg、data 四大核心字段。
@@ -64,10 +96,15 @@ func NewIPage[T any](records []T, total, current, size int64) *IPage[T] {
 // Success 构造一个成功状态的 Response 响应体。
 // data: 泛型数据结果。
 func Success[T any](data T) *Response[T] {
+	return SuccessCtx(context.Background(), data)
+}
+
+// SuccessCtx 根据请求语言构造包含标准成功文案的响应体。
+func SuccessCtx[T any](ctx context.Context, data T) *Response[T] {
 	return &Response[T]{
 		Code:    xerr.OK,
 		Success: true,
-		Msg:     xerr.MapErrMsg(xerr.OK),
+		Msg:     xerr.MapErrMsgCtx(ctx, xerr.OK),
 		Data:    data,
 	}
 }
@@ -96,7 +133,7 @@ func Fail(code int, msg string) *Response[any] {
 
 // OkJson 将成功的业务数据序列化为统一 JSON 格式并写入 HTTP 响应流。
 func OkJson[T any](ctx context.Context, w http.ResponseWriter, data T) {
-	httpx.OkJsonCtx(ctx, w, Success(data))
+	httpx.OkJsonCtx(ctx, w, SuccessCtx(ctx, data))
 }
 
 // OkJsonMsg 将携带自定义提示语的成功数据序列化为 JSON 写入 HTTP 响应流。
@@ -106,13 +143,13 @@ func OkJsonMsg[T any](ctx context.Context, w http.ResponseWriter, msg string, da
 
 // FailJson 将业务失败响应序列化为 JSON 写入 HTTP 响应流。
 func FailJson(ctx context.Context, w http.ResponseWriter, code int, msg string) {
-	httpx.OkJsonCtx(ctx, w, Fail(code, msg))
+	httpx.OkJsonCtx(ctx, w, Fail(code, xerr.LocalizeErrMsg(ctx, code, msg)))
 }
 
 // FailJsonWithStatus 将业务失败响应以指定的 HTTP 状态码写入 HTTP 响应流。
 // 例如鉴权拦截输出 HTTP 401 配合业务错误码。
 func FailJsonWithStatus(ctx context.Context, w http.ResponseWriter, httpStatus int, code int, msg string) {
-	httpx.WriteJsonCtx(ctx, w, httpStatus, Fail(code, msg))
+	httpx.WriteJsonCtx(ctx, w, httpStatus, Fail(code, xerr.LocalizeErrMsg(ctx, code, msg)))
 }
 
 // mapGrpcCodeToHTTP 将 gRPC 状态码安全映射为标准业务/HTTP 状态码。
@@ -145,47 +182,39 @@ func ResultResponse(ctx context.Context, w http.ResponseWriter, resp any, err er
 	}
 
 	if err == nil {
-		httpx.OkJsonCtx(ctx, w, Success(resp))
+		OkJson(ctx, w, resp)
 		return
 	}
 
 	errCode := xerr.ServerCommonError
-	errMsg := xerr.MapErrMsg(errCode)
+	var errMsg string
+	var bizErr *xerr.CodeError
 
-	switch e := err.(type) {
-	case *xerr.CodeError:
-		errCode = e.GetCode()
-		errMsg = e.GetMsg()
-	default:
-		// 支持 gRPC 错误解包与标准化映射
-		if gstatus, ok := status.FromError(err); ok {
-			if bizCode, bizMsg, isBiz := xerr.ParseGrpcBizError(gstatus.Message()); isBiz {
-				errCode = bizCode
-				errMsg = bizMsg
-				if errMsg == "" {
-					errMsg = xerr.MapErrMsg(errCode)
-				}
-			} else {
-				errCode = mapGrpcCodeToHTTP(gstatus.Code())
-				if errCode == xerr.ServerCommonError {
-					// 服务端内部 gRPC 异常（如 codes.Internal / codes.Unknown / codes.Unavailable）：
-					// 强制打点记录详细日志，对外脱敏返回统一安全文案，严禁将数据库报错或 panic 原文直出前端！
-					logx.WithContext(ctx).Errorf("[gRPC-API-ERR] internal rpc error (code=%s): %s", gstatus.Code(), gstatus.Message())
-					errMsg = xerr.MapErrMsg(xerr.ServerCommonError)
-				} else {
-					errMsg = gstatus.Message()
-					if errMsg == "" {
-						errMsg = xerr.MapErrMsg(errCode)
-					}
-				}
-			}
+	if errors.As(err, &bizErr) && bizErr != nil {
+		errCode = bizErr.GetCode()
+		errMsg = bizErr.GetMsg()
+	} else if gstatus, ok := status.FromError(err); ok {
+		if bizCode, bizMsg, isBiz := xerr.ParseGrpcBizError(gstatus.Message()); isBiz {
+			errCode, errMsg = bizCode, bizMsg
+		} else if gstatus.Code() == codes.Unimplemented && gstatus.Message() == "出站内网 RPC 未获授权" {
+			logx.WithContext(ctx).Errorf("[gRPC-API-ERR] outbound rpc policy missing (code=%s): %s", gstatus.Code(), gstatus.Message())
+			notifyServerError(ctx, "rpc_outbound_policy_denied", err)
+			errCode, errMsg = xerr.ServiceUnavailable, ""
 		} else {
-			// 未知内部系统异常：打点详细日志，对外统一返回安全文案，防止泄露内部敏感报错
-			logx.WithContext(ctx).Errorf("[API-ERR] internal server error: %+v", err)
-			errCode = xerr.ServerCommonError
-			errMsg = xerr.MapErrMsg(xerr.ServerCommonError)
+			errCode, errMsg = mapGrpcCodeToHTTP(gstatus.Code()), gstatus.Message()
 		}
+		if errCode == xerr.ServerCommonError {
+			logx.WithContext(ctx).Errorf("[gRPC-API-ERR] internal rpc error (code=%s): %s", gstatus.Code(), gstatus.Message())
+			notifyServerError(ctx, "grpc_"+gstatus.Code().String(), err)
+			errMsg = ""
+		}
+	} else {
+		// 未知内部系统异常只在服务端保留详细信息。
+		logx.WithContext(ctx).Errorf("[API-ERR] internal server error: %+v", err)
+		notifyServerError(ctx, "internal_error", err)
 	}
 
-	httpx.OkJsonCtx(ctx, w, Fail(errCode, errMsg))
+	failed := Fail(errCode, xerr.LocalizeErrMsg(ctx, errCode, errMsg))
+	failed.Data = resp
+	httpx.OkJsonCtx(ctx, w, failed)
 }

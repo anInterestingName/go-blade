@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"strings"
 
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients/naming_client"
@@ -83,6 +82,7 @@ func NewNacosRegistry(nc config.NacosConfig) (*NacosRegistry, error) {
 	}
 	clientCustomOpts = append(clientCustomOpts, constant.WithTimeoutMs(timeoutMs))
 	clientCustomOpts = append(clientCustomOpts, constant.WithLogLevel(logLevel))
+	clientCustomOpts = append(clientCustomOpts, constant.WithNotLoadCacheAtStart(true), constant.WithUpdateCacheWhenEmpty(true))
 	if nc.ClientConfig.Username != "" {
 		clientCustomOpts = append(clientCustomOpts, constant.WithUsername(nc.ClientConfig.Username))
 		clientCustomOpts = append(clientCustomOpts, constant.WithPassword(nc.ClientConfig.Password))
@@ -190,39 +190,16 @@ func (r *NacosRegistry) Deregister(ctx context.Context, inst Instance) error {
 	return nil
 }
 
-// ParseAddressAndPort 辅助工具：将形如 "0.0.0.0:9001" 或 ":9001" 或 "192.168.1.10:9001" 解析为 (ip, port)。
-// 当 IP 为空或通配地址 0.0.0.0 时，自动尝试查找本地非环回网络 IP。
+// ParseAddressAndPort 拆分监听地址并校验已分配的端口。
 func ParseAddressAndPort(listenOn string) (string, uint64, error) {
 	host, portStr, err := net.SplitHostPort(listenOn)
 	if err != nil {
 		return "", 0, fmt.Errorf("invalid listen address format %q: %w", listenOn, err)
 	}
 
-	port, err := strconv.ParseUint(portStr, 10, 64)
-	if err != nil {
-		return "", 0, fmt.Errorf("invalid port number %q: %w", portStr, err)
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || port == 0 {
+		return "", 0, fmt.Errorf("invalid port number %q", portStr)
 	}
-
-	if host == "" || host == "0.0.0.0" || strings.HasPrefix(host, "::") {
-		localIP := getOutboundIP()
-		if localIP != "" {
-			host = localIP
-		} else {
-			host = "127.0.0.1"
-		}
-	}
-
 	return host, port, nil
-}
-
-// getOutboundIP 获取本机优先使用的对外 IP
-func getOutboundIP() string {
-	conn, err := net.Dial("udp", "8.8.8.8:80")
-	if err != nil {
-		return ""
-	}
-	defer conn.Close()
-
-	localAddr := conn.LocalAddr().(*net.UDPAddr)
-	return localAddr.IP.String()
 }

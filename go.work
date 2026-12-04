@@ -3,8 +3,12 @@ go 1.26.0
 use (
 	./api
 	./pkg
+	./services/ai
 	./services/auth
+	./services/commerce
 	./services/desk
 	./services/gateway
+	./services/resource
 	./services/system
+	./services/vpn
 )

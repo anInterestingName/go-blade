@@ -29,18 +29,39 @@ const (
 	MaskedPlaceholder = "******"
 	// DefaultMaxMemoryEntries MemoryRecorder 默认保留的最大审计日志条数。
 	DefaultMaxMemoryEntries = 1000
-	// MaxRawBodyFallbackLen 非 JSON 请求体或超长文本截断的安全最大长度（字节）。
+	// MaxRawBodyFallbackLen 通用非 JSON 文本的截断上限；请求正文必须使用 MaskRequestBody。
 	MaxRawBodyFallbackLen = 512
+	// OmittedRequestBody 表示无法安全结构化脱敏的请求正文已省略。
+	OmittedRequestBody = "[request body omitted]"
 )
 
 var secretNormalizedKeys = map[string]struct{}{
-	"password":     {},
-	"oldpassword":  {},
-	"newpassword":  {},
-	"secret":       {},
-	"accesstoken":  {},
-	"refreshtoken": {},
-	"captchacode":  {},
+	"credential":      {},
+	"csrftoken":       {},
+	"cookie":          {},
+	"setcookie":       {},
+	"password":        {},
+	"oldpassword":     {},
+	"newpassword":     {},
+	"confirmpassword": {},
+	"secret":          {},
+	"token":           {},
+	"accesstoken":     {},
+	"refreshtoken":    {},
+	"captchacode":     {},
+	"emailcode":       {},
+	"transaction":     {},
+	"session":         {},
+	"secretkey":       {},
+	"accesskey":       {},
+	"clientsecret":    {},
+	"apikey":          {},
+	"authorization":   {},
+	"contents":        {},
+	"cardcontent":     {},
+	"csv":             {},
+	"previewdigest":   {},
+	"downloadurl":     {},
 }
 
 var phoneNormalizedKeys = map[string]struct{}{
@@ -102,10 +123,10 @@ func MaskString(key, val string) string {
 }
 
 // MaskJSON 解析 JSON 字节流（支持嵌套对象与数组），对敏感字段递归执行掩码脱敏：
-// - 键名（忽略大小写、下划线与连字符）匹配 `password`、`old_password`、`new_password`、`secret`、`access_token`、`refresh_token`、`captcha_code` 的值统一替换为 `"******"`；
+// - 键名（忽略大小写、下划线与连字符）匹配 `password`、`old_password`、`new_password`、`secret`、`token`、`access_token`、`refresh_token`、`captcha_code` 的值统一替换为 `"******"`；
 // - 匹配 `phone`、`mobile` 的字符串字段执行 `MaskPhone` 脱敏；
 // - 匹配 `id_card` 的字符串字段执行 `MaskIDCard` 脱敏；
-// - 若输入不是合法 JSON，则做安全截断并返回字符串。
+// - 若输入不是合法 JSON，则仅截断长度；记录请求正文必须使用 MaskRequestBody。
 func MaskJSON(raw []byte) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -131,6 +152,19 @@ func MaskJSON(raw []byte) string {
 		return truncateSafeString(string(trimmed))
 	}
 	return string(out)
+}
+
+// MaskRequestBody 仅记录可递归脱敏的 JSON 对象或数组，省略 CSV、表单、标量和损坏正文。
+// 原始请求流由调用方保留给业务处理器，省略日志正文不影响文件导入。
+func MaskRequestBody(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	if (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid(trimmed) {
+		return OmittedRequestBody
+	}
+	return MaskJSON(trimmed)
 }
 
 func normalizeKey(key string) string {
@@ -404,6 +438,7 @@ type responseRecorder struct {
 	http.ResponseWriter
 	statusCode int
 	written    bool
+	resultCode int
 }
 
 func (r *responseRecorder) WriteHeader(code int) {
@@ -415,6 +450,13 @@ func (r *responseRecorder) WriteHeader(code int) {
 }
 
 func (r *responseRecorder) Write(b []byte) (int, error) {
+	// 只解析统一结果码，不缓存任何响应材料。
+	var result struct {
+		Code int `json:"code"`
+	}
+	if json.Unmarshal(b, &result) == nil {
+		r.resultCode = result.Code
+	}
 	if !r.written {
 		r.statusCode = http.StatusOK
 		r.written = true
@@ -432,7 +474,7 @@ func AuditMiddleware(serviceName string, recorder Recorder) func(http.HandlerFun
 
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if !isAuditableMethod(r.Method) {
+			if !isAuditableMethod(r.Method) && !PayloadOmitted(r.Context()) {
 				next(w, r)
 				return
 			}
@@ -443,7 +485,7 @@ func AuditMiddleware(serviceName string, recorder Recorder) func(http.HandlerFun
 			contentType := strings.ToLower(r.Header.Get("Content-Type"))
 			isMultipart := strings.HasPrefix(contentType, "multipart/")
 
-			if r.Body != nil && !isMultipart {
+			if r.Body != nil && !isMultipart && !PayloadOmitted(r.Context()) {
 				readBytes, err := io.ReadAll(r.Body)
 				if err == nil {
 					bodyBytes = readBytes
@@ -483,7 +525,7 @@ func AuditMiddleware(serviceName string, recorder Recorder) func(http.HandlerFun
 			if isMultipart {
 				maskedBody = "[multipart/form-data]"
 			} else if len(bodyBytes) > 0 {
-				maskedBody = MaskJSON(bodyBytes)
+				maskedBody = MaskRequestBody(bodyBytes)
 				// 若未登录（例如登录接口 /blade-auth/oauth/token），尝试从 JSON 请求体补充 account 与 tenant_id
 				if account == "" || tenantID == "" || tenantID == tenant.DefaultTenantID {
 					bodyTenant, bodyAcc := extractIdentityFromJSON(bodyBytes)
@@ -496,6 +538,11 @@ func AuditMiddleware(serviceName string, recorder Recorder) func(http.HandlerFun
 				}
 			}
 
+			query := r.URL.RawQuery
+			if PayloadOmitted(ctx) {
+				maskedBody = operationMetadataJSON(ctx, rec.resultCode)
+				query = ""
+			}
 			entry := Entry{
 				ID:          snowflake.NextID(),
 				TenantID:    tenantID,
@@ -504,7 +551,7 @@ func AuditMiddleware(serviceName string, recorder Recorder) func(http.HandlerFun
 				Account:     account,
 				Method:      strings.ToUpper(r.Method),
 				Path:        r.URL.Path,
-				Query:       r.URL.RawQuery,
+				Query:       query,
 				RequestBody: maskedBody,
 				StatusCode:  rec.statusCode,
 				DurationMs:  time.Since(start).Milliseconds(),

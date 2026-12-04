@@ -1,0 +1,62 @@
+// Package server 授权商城默认须知和封面接口。
+package server
+
+import (
+	"context"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/services/commerce/internal/domain"
+)
+
+// GetShopPolicy 返回后台当前租户的默认兑换须知。
+func (s *Server) GetShopPolicy(ctx context.Context, _ *v1.Empty) (*v1.ShopPolicy, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionSettingsView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.catalog.GetShopPolicy(ctx)
+	return result, domain.PublicError(err)
+}
+
+// SaveShopPolicy 执行当前租户须知的并发版本更新。
+func (s *Server) SaveShopPolicy(ctx context.Context, r *v1.SaveShopPolicyRequest) (*v1.ShopPolicy, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.catalog.SaveShopPolicy(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// GetBuyerShopPolicy 读取当前租户的生效默认须知。
+func (s *Server) GetBuyerShopPolicy(ctx context.Context, _ *v1.Empty) (*v1.ShopPolicy, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionShopView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.catalog.GetShopPolicy(ctx)
+	if err != nil {
+		return nil, domain.PublicError(err)
+	}
+	return &v1.ShopPolicy{EffectiveExchangeNotice: result.GetEffectiveExchangeNotice()}, nil
+}
+
+// UploadProductCover 校验目录编辑权限并上传封面。
+func (s *Server) UploadProductCover(ctx context.Context, r *v1.UploadProductCoverRequest) (*v1.ProductCover, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionCatalogEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.files.UploadCover(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// GetShopCover 校验货架查看权限并读取租户封面。
+func (s *Server) GetShopCover(ctx context.Context, r *v1.IDRequest) (*v1.ShopCover, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionShopView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.files.GetCover(ctx, r)
+	return result, domain.PublicError(err)
+}

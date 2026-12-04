@@ -1,0 +1,461 @@
+// Package logic 提供所有认证入口共享的租户隔离邮箱验证规则。
+package logic
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/mail"
+	"strconv"
+	"strings"
+	"time"
+
+	authv1 "github.com/go-blade/api/proto/auth/v1"
+	"github.com/go-blade/pkg/jwt"
+	pkgredis "github.com/go-blade/pkg/redis"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	authmail "github.com/go-blade/services/auth/internal/mail"
+	"github.com/go-blade/services/auth/internal/model"
+	"github.com/go-blade/services/auth/internal/svc"
+	"github.com/zeromicro/go-zero/core/logx"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// EmailLogic 统一邮箱绑定、验证码与联合认证的业务规则。
+type EmailLogic struct{ svcCtx *svc.ServiceContext }
+
+// NewEmailLogic 构造所有认证入口共用的邮箱逻辑。
+func NewEmailLogic(sc *svc.ServiceContext) *EmailLogic { return &EmailLogic{svcCtx: sc} }
+
+func emailKey(key string) clause.Eq {
+	return clause.Eq{Column: clause.Column{Name: "key"}, Value: key}
+}
+
+func emailRateUpsert(now, expiry int64) clause.OnConflict {
+	currentExpiry := clause.Column{Table: clause.CurrentTable, Name: "expires_at"}
+	currentCount := clause.Column{Table: clause.CurrentTable, Name: "count"}
+	updates := clause.Assignments(map[string]any{
+		"count":      gorm.Expr("CASE WHEN ? <= ? THEN 1 ELSE ? + 1 END", currentExpiry, now, currentCount),
+		"expires_at": gorm.Expr("CASE WHEN ? <= ? THEN ? ELSE ? END", currentExpiry, now, expiry, currentExpiry),
+	})
+	return clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: updates}
+}
+
+func (s *EmailLogic) emailReady(ctx context.Context) error {
+	if !s.svcCtx.Config.Email.Enabled {
+		return status.Error(codes.FailedPrecondition, "邮箱验证码服务未启用")
+	}
+	if s.svcCtx.DB == nil || s.svcCtx.MailSender == nil || len(s.svcCtx.Config.Email.HMACSecret) < 32 {
+		return status.Error(codes.Unavailable, "邮箱服务未配置")
+	}
+	if sender, ok := s.svcCtx.MailSender.(*authmail.SMTPSender); ok && sender.Config.Validate() != nil {
+		return status.Error(codes.Unavailable, "邮箱服务未配置")
+	}
+	return nil
+}
+func normalizeEmail(raw string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	parsed, err := mail.ParseAddress(normalized)
+	if err != nil || parsed.Address != normalized || len(normalized) > 254 || strings.ContainsAny(normalized, "\r\n") {
+		return "", status.Error(codes.InvalidArgument, "邮箱格式无效")
+	}
+	return normalized, nil
+}
+func (s *EmailLogic) emailHash(parts ...string) string {
+	mac := hmac.New(sha256.New, []byte(s.svcCtx.Config.Email.HMACSecret))
+	for _, p := range parts {
+		_, _ = fmt.Fprintf(mac, "%d:%s", len(p), p)
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+func (s *EmailLogic) emailActor(ctx context.Context, password string) (*model.User, error) {
+	c := jwt.FromClaims(ctx)
+	if c == nil || c.UserID <= 0 || c.TenantID != tenant.FromTenant(ctx) {
+		return nil, status.Error(codes.Unauthenticated, "缺少有效登录身份")
+	}
+	var user model.User
+	if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND status = 1", c.TenantID, c.UserID).First(&user).Error; err != nil {
+		return nil, status.Error(codes.PermissionDenied, "账号不可用")
+	}
+	protector := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
+	if protector.IsLocked(ctx, c.TenantID, user.Account) {
+		return nil, status.Error(codes.PermissionDenied, "账号暂时锁定")
+	}
+	if !user.CheckPassword(password) {
+		protector.RecordFailure(ctx, c.TenantID, user.Account)
+		return nil, status.Error(codes.PermissionDenied, "重新认证失败")
+	}
+	protector.ClearFailures(ctx, c.TenantID, user.Account)
+	return &user, nil
+}
+
+// GetEmailLoginConfig 返回默认关闭的公开功能开关。
+func (s *EmailLogic) GetEmailLoginConfig(ctx context.Context, req *authv1.EmailConfigRequest) (*authv1.EmailConfigResponse, error) {
+	out := &authv1.EmailConfigResponse{PasswordEmailRequired: s.svcCtx.Config.Auth.PasswordEmailRequired}
+	if s.emailReady(ctx) == nil {
+		if db, err := s.svcCtx.DB.DB(); err == nil {
+			ping, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			out.Enabled = db.PingContext(ping) == nil
+		}
+	}
+	return out, nil
+}
+
+type emailRateScope uint8
+
+const (
+	emailRateAll emailRateScope = iota
+	emailRateAttempts
+	emailRateRecipient
+)
+
+const emailRecipientWindowSeconds = 60
+
+// emailAttemptRate 仅累计IP和租户的请求保护，不占用邮件发送窗口。
+func (s *EmailLogic) emailAttemptRate(ctx context.Context, ip string) error {
+	return s.limitEmailRate(ctx, "", ip, emailRateAttempts, time.Now().Unix())
+}
+
+func (s *EmailLogic) emailRecipientRate(ctx context.Context, email string, now int64) error {
+	return s.limitEmailRate(ctx, email, "", emailRateRecipient, now)
+}
+
+// limitEmailRate 区分请求尝试保护与实际收件邮箱的发送频控。
+func (s *EmailLogic) limitEmailRate(ctx context.Context, email, ip string, scope emailRateScope, now int64) error {
+	if scope != emailRateRecipient && (ip == "" || len(ip) > 100) {
+		return status.Error(codes.InvalidArgument, "缺少可信客户端IP")
+	}
+	t := tenant.FromTenant(ctx)
+	limits := []struct {
+		key    string
+		window int64
+		max    int64
+	}{{s.emailHash(t, "ip", ip), 3600, 20}, {s.emailHash(t, "tenant"), 3600, 500}, {s.emailHash(t, "email", email), emailRecipientWindowSeconds, 1}}
+	if scope == emailRateRecipient {
+		limits = limits[2:]
+	} else if scope == emailRateAttempts {
+		limits = limits[:2]
+	}
+	limited := false
+	// 写入和判定共享一把行锁，避免绑定完成释放窗口时并发请求读到另一轮计数。
+	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, limit := range limits {
+			row := model.EmailRate{Key: limit.key, TenantID: t, Count: 1, ExpiresAt: now + limit.window}
+			if err := tx.Clauses(emailRateUpsert(now, row.ExpiresAt)).Create(&row).Error; err != nil {
+				return err
+			}
+			if err := tx.Where(emailKey(limit.key)).Where("tenant_id = ?", t).First(&row).Error; err != nil {
+				return err
+			}
+			if row.Count > limit.max {
+				limited = true
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return status.Error(codes.Unavailable, "邮箱频控服务不可用")
+	}
+	if limited {
+		return xerr.ToGrpcError(xerr.NewCodeError(xerr.TooManyRequests, "验证码发送过于频繁，请稍后重试"))
+	}
+	return nil
+}
+
+// SendEmailCode 校验图形验证码、租户和共享频控，绑定用途还要求会话与密码。
+func (s *EmailLogic) SendEmailCode(ctx context.Context, req *authv1.SendEmailCodeRequest) (*authv1.EmailCodeResponse, error) {
+	if s.svcCtx.Config.Auth.UsesEmailAccount() {
+		if req == nil || req.Purpose == "login" {
+			return nil, status.Error(codes.FailedPrecondition, "请使用邮箱和密码登录")
+		}
+		return s.sendFlow(ctx, req)
+	}
+	if s.svcCtx.Config.Auth.PasswordEmailRequired {
+		return s.sendFlow(ctx, req)
+	}
+	if err := s.emailReady(ctx); err != nil {
+		return nil, err
+	}
+	if req == nil || (req.Purpose != "login" && req.Purpose != "bind") {
+		return nil, status.Error(codes.InvalidArgument, "验证码用途无效")
+	}
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		return nil, err
+	}
+	pass, err := pkgredis.VerifyCaptcha(ctx, req.CaptchaKey, req.CaptchaCode, true)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "图形验证码服务不可用")
+	}
+	if !pass {
+		return nil, status.Error(codes.InvalidArgument, "图形验证码错误或已使用")
+	}
+	if err = s.limitEmailRate(ctx, email, req.ClientIp, emailRateAll, time.Now().Unix()); err != nil {
+		return nil, err
+	}
+	var user *model.User
+	t := tenant.FromTenant(ctx)
+	if req.Purpose == "bind" {
+		user, err = s.emailActor(ctx, req.Password)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var binding model.EmailBinding
+		e := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND email = ?", t, email).First(&binding).Error
+		if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
+			return nil, status.Error(codes.Unavailable, "邮箱服务不可用")
+		}
+		if e == nil {
+			var u model.User
+			e = s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND status = 1 AND email_revision = ?", t, binding.UserID, binding.ProfileRevision).First(&u).Error
+			if e == nil {
+				user = &u
+			} else if !errors.Is(e, gorm.ErrRecordNotFound) {
+				return nil, status.Error(codes.Unavailable, "邮箱服务不可用")
+			}
+		}
+	}
+	key := s.emailHash(t, email, req.Purpose)
+	if user == nil {
+		if err = s.svcCtx.DB.WithContext(ctx).Where(emailKey(key)).Where("tenant_id = ?", t).Delete(&model.EmailCode{}).Error; err != nil {
+			return nil, status.Error(codes.Unavailable, "邮箱服务不可用")
+		}
+		return &authv1.EmailCodeResponse{Accepted: true}, nil
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return nil, status.Error(codes.Internal, "生成验证码失败")
+	}
+	code := fmt.Sprintf("%06d", n.Int64())
+	nonce := make([]byte, 24)
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, status.Error(codes.Internal, "生成验证码失败")
+	}
+	row := model.EmailCode{Key: key, TenantID: t, UserID: user.ID, ProfileRevision: user.EmailRevision, Nonce: hex.EncodeToString(nonce), ExpiresAt: time.Now().Add(5 * time.Minute).Unix()}
+	row.Digest = s.emailHash(key, row.Nonce, row.UserID.String(), strconv.FormatInt(row.ProfileRevision, 10), code)
+	if err = s.svcCtx.DB.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"user_id", "profile_revision", "digest", "nonce", "expires_at", "attempts"})}).Create(&row).Error; err != nil {
+		return nil, status.Error(codes.Unavailable, "验证码存储不可用")
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, authmail.DeliveryTimeout)
+	defer cancel()
+	if s.svcCtx.MailQueue != nil {
+		delivery := authmail.Delivery{To: email, Code: code, Failed: func(cleanup context.Context) {
+			cleanup = tenant.WithTenant(cleanup, t)
+			_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(key)).Where("tenant_id = ? AND nonce = ?", t, row.Nonce).Delete(&model.EmailCode{}).Error
+			logx.Error("email verification delivery failed")
+		}}
+		if err = s.svcCtx.MailQueue.Submit(ctx, delivery); err != nil {
+			cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			delivery.Failed(cleanup)
+			done()
+		}
+		return &authv1.EmailCodeResponse{Accepted: true}, nil
+	}
+	if err = s.svcCtx.MailSender.Send(sendCtx, email, code); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(key)).Where("tenant_id = ? AND nonce = ?", t, row.Nonce).Delete(&model.EmailCode{}).Error
+		// 统一受理结果不表示已发送；已配置提供方的投递失败不能泄露账号是否存在。
+		logx.WithContext(ctx).Error("email verification delivery failed")
+		return &authv1.EmailCodeResponse{Accepted: true}, nil
+	}
+	return &authv1.EmailCodeResponse{Accepted: true}, nil
+}
+
+// VerifyEmailCode 将失败次数、单次消费及绑定更新放在共享数据库事务中。
+func (s *EmailLogic) VerifyEmailCode(ctx context.Context, req *authv1.VerifyEmailCodeRequest) (*authv1.EmailCodeResponse, error) {
+	if s.svcCtx.Config.Auth.UsesEmailAccount() {
+		if req == nil || req.Purpose == "login" {
+			return nil, status.Error(codes.FailedPrecondition, "请使用邮箱和密码登录")
+		}
+		return s.verifyFlowResponse(ctx, req)
+	}
+	if s.svcCtx.Config.Auth.PasswordEmailRequired {
+		return s.verifyFlowResponse(ctx, req)
+	}
+	if err := s.emailReady(ctx); err != nil {
+		return nil, err
+	}
+	if req == nil || (req.Purpose != "login" && req.Purpose != "bind") {
+		return nil, status.Error(codes.InvalidArgument, "验证码用途无效")
+	}
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		return nil, err
+	}
+	if len(req.Code) != 6 {
+		return nil, status.Error(codes.InvalidArgument, "验证码错误或已失效")
+	}
+	key := s.emailHash(tenant.FromTenant(ctx), email, req.Purpose)
+	valid := false
+	var userID int64
+	err = s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row model.EmailCode
+		e := tx.Where(emailKey(key)).Where("tenant_id = ?", tenant.FromTenant(ctx)).First(&row).Error
+		if errors.Is(e, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if req.Purpose == "bind" {
+			c := jwt.FromClaims(ctx)
+			if c == nil || c.UserID != row.UserID.Int64() || c.TenantID != row.TenantID {
+				return status.Error(codes.PermissionDenied, "绑定会话不匹配")
+			}
+		}
+		digest := s.emailHash(key, row.Nonce, row.UserID.String(), strconv.FormatInt(row.ProfileRevision, 10), req.Code)
+		if !hmac.Equal([]byte(digest), []byte(row.Digest)) {
+			return tx.Model(&model.EmailCode{}).Where(emailKey(key)).Where("tenant_id = ? AND nonce = ?", row.TenantID, row.Nonce).UpdateColumn("attempts", gorm.Expr("attempts + 1")).Error
+		}
+		consumed := tx.Where(emailKey(key)).Where("tenant_id = ? AND nonce = ? AND digest = ? AND expires_at > ? AND attempts < 5", row.TenantID, row.Nonce, digest, time.Now().Unix()).Delete(&model.EmailCode{})
+		if consumed.Error != nil {
+			return consumed.Error
+		}
+		if consumed.RowsAffected != 1 {
+			return nil
+		}
+		var user model.User
+		if e = tx.Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND status = 1 AND email_revision = ?", row.TenantID, row.UserID, row.ProfileRevision).First(&user).Error; e != nil {
+			if errors.Is(e, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return e
+		}
+		if req.Purpose == "login" {
+			var count int64
+			if e = tx.Model(&model.EmailBinding{}).Where("tenant_id = ? AND user_id = ? AND email = ? AND profile_revision = ?", row.TenantID, row.UserID, email, row.ProfileRevision).Count(&count).Error; e != nil {
+				return e
+			}
+			if count != 1 {
+				return nil
+			}
+		} else {
+			var existing model.EmailBinding
+			e = tx.Where("tenant_id = ? AND email = ?", row.TenantID, email).First(&existing).Error
+			if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
+				return e
+			}
+			if e == nil && existing.UserID != row.UserID {
+				var owner model.User
+				lookup := tx.Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND email_revision = ?", row.TenantID, existing.UserID, existing.ProfileRevision).First(&owner).Error
+				if lookup == nil {
+					return status.Error(codes.AlreadyExists, "邮箱已被其他账号绑定")
+				}
+				if !errors.Is(lookup, gorm.ErrRecordNotFound) {
+					return lookup
+				}
+				if e = tx.Delete(&existing).Error; e != nil {
+					return e
+				}
+			}
+			if e = tx.Where("tenant_id = ? AND user_id = ?", row.TenantID, row.UserID).Delete(&model.EmailBinding{}).Error; e != nil {
+				return e
+			}
+			updated := tx.Model(&model.User{}).Where("tenant_id = ? AND id = ? AND email_revision = ?", row.TenantID, row.UserID, row.ProfileRevision).UpdateColumn("email_revision", gorm.Expr("email_revision + 1"))
+			if updated.Error != nil {
+				return updated.Error
+			}
+			if updated.RowsAffected != 1 {
+				return status.Error(codes.Aborted, "账号资料已变化，请重新认证绑定")
+			}
+			if e = tx.Create(&model.EmailBinding{ID: snowflake.NextID(), TenantID: row.TenantID, Email: email, UserID: row.UserID, ProfileRevision: row.ProfileRevision + 1}).Error; e != nil {
+				return e
+			}
+			if e = tx.Where("tenant_id = ? AND user_id = ?", row.TenantID, row.UserID).Delete(&model.EmailCode{}).Error; e != nil {
+				return e
+			}
+		}
+		valid = true
+		userID = row.UserID.Int64()
+		return nil
+	})
+	if err != nil {
+		if status.Code(err) != codes.Unknown {
+			return nil, err
+		}
+		return nil, status.Error(codes.Unavailable, "邮箱验证暂不可用，请重试")
+	}
+	if !valid {
+		return nil, status.Error(codes.InvalidArgument, "验证码错误或已失效")
+	}
+	if req.Purpose == "bind" {
+		return &authv1.EmailCodeResponse{Accepted: true}, nil
+	}
+	result, err := NewTokenLogic(ctx, s.svcCtx).IssueForUser(ctx, userID)
+	if err != nil {
+		return nil, xerr.ToGrpcError(err)
+	}
+	return &authv1.EmailCodeResponse{Accepted: true, TokenResult: &authv1.TokenResult{AccessToken: result.AccessToken, RefreshToken: result.RefreshToken, TokenType: result.TokenType, ExpiresIn: result.ExpiresIn, License: result.License}}, nil
+}
+
+// GetEmailBinding 只回读当前会话有效且未被资料变更撤销的绑定。
+func (s *EmailLogic) GetEmailBinding(ctx context.Context, req *authv1.EmailConfigRequest) (*authv1.EmailBindingResponse, error) {
+	if err := s.emailReady(ctx); err != nil {
+		return nil, err
+	}
+	c := jwt.FromClaims(ctx)
+	if c == nil || c.TenantID != tenant.FromTenant(ctx) {
+		return nil, status.Error(codes.Unauthenticated, "缺少有效身份")
+	}
+	var user model.User
+	if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND status = 1 AND is_deleted = 0", c.TenantID, c.UserID).First(&user).Error; err != nil {
+		return nil, status.Error(codes.PermissionDenied, "账号不可用")
+	}
+	var binding model.EmailBinding
+	err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND profile_revision = ?", c.TenantID, c.UserID, user.EmailRevision).First(&binding).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return &authv1.EmailBindingResponse{}, nil
+	}
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "查询邮箱绑定失败")
+	}
+	return &authv1.EmailBindingResponse{Email: binding.Email}, nil
+}
+
+// RemoveEmailBinding 在密码重新认证后撤销绑定与该用户所有未用验证码。
+func (s *EmailLogic) RemoveEmailBinding(ctx context.Context, req *authv1.RemoveEmailBindingRequest) (*authv1.EmailBindingResponse, error) {
+	if !s.svcCtx.Config.Auth.LegacyUserIdentity || s.svcCtx.Config.Auth.PasswordEmailRequired {
+		return nil, status.Error(codes.FailedPrecondition, "不能解绑最后登录凭据，请验证原邮箱后改绑或联系管理员恢复")
+	}
+	if err := s.emailReady(ctx); err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "请求不能为空")
+	}
+	u, err := s.emailActor(ctx, req.Password)
+	if err != nil {
+		return nil, err
+	}
+	err = s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		updated := tx.Model(&model.User{}).Where("tenant_id = ? AND id = ? AND email_revision = ?", u.TenantID, u.ID, u.EmailRevision).UpdateColumn("email_revision", gorm.Expr("email_revision + 1"))
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return status.Error(codes.Aborted, "资料已变化，请重试")
+		}
+		if e := tx.Where("tenant_id = ? AND user_id = ?", u.TenantID, u.ID).Delete(&model.EmailBinding{}).Error; e != nil {
+			return e
+		}
+		return tx.Where("tenant_id = ? AND user_id = ?", u.TenantID, u.ID).Delete(&model.EmailCode{}).Error
+	})
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "解绑邮箱失败")
+	}
+	return &authv1.EmailBindingResponse{}, nil
+}

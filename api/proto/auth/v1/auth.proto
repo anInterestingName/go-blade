@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package auth.v1;
 
+import "api/proto/blade/v1/contract.proto";
+
 option go_package = "github.com/go-blade/api/proto/auth/v1;authv1";
 
 // TokenResult 包含 AccessToken 与 RefreshToken 的返回实体，对标 SpringBlade OAuth2 认证响应。
@@ -48,11 +50,14 @@ message LoginRequest {
   // 用户登录账号
   string account = 2;
   // 登录密码（前端哈希或明文）
-  string password = 3;
+  string password = 3 [(blade.v1.field).write_only = true];
   // 验证码唯一标识
   string captcha_key = 4;
   // 用户输入的验证码
   string captcha_code = 5;
+  // 邮箱联合认证的短时事务与单次验证码。
+  string transaction = 6;
+  string email_code = 7;
 }
 
 // LoginResponse 用户登录响应结果。
@@ -64,7 +69,7 @@ message LoginResponse {
 // RefreshTokenRequest 刷新令牌请求参数。
 message RefreshTokenRequest {
   // 客户端提交的长效刷新令牌
-  string refresh_token = 1;
+  string refresh_token = 1 [(blade.v1.field).write_only = true];
 }
 
 // RefreshTokenResponse 刷新令牌响应结果。
@@ -125,7 +130,7 @@ message AcceptLoginChallengeRequest {
   // 用户登录账号
   string account = 3;
   // 登录密码
-  string password = 4;
+  string password = 4 [(blade.v1.field).write_only = true];
   // 验证码唯一标识
   string captcha_key = 5;
   // 用户输入的验证码
@@ -134,6 +139,9 @@ message AcceptLoginChallengeRequest {
   bool remember = 7;
   // 记住登录会话的有效时长（秒）
   int64 remember_for = 8;
+  // 绑定当前 Hydra challenge 的邮箱联合认证凭据。
+  string transaction = 9;
+  string email_code = 10;
 }
 
 // AcceptLoginChallengeResponse 接受 Ory Hydra 登录挑战响应结果。
@@ -152,6 +160,24 @@ message AcceptConsentChallengeRequest {
   bool remember = 3;
   // 记住授权决定的有效时长（秒）
   int64 remember_for = 4;
+  // 是否取消授权；为 true 时不签发令牌并返回 access_denied。
+  bool reject = 5;
+}
+
+// GetConsentChallengeRequest 查询待确认的授权范围。
+message GetConsentChallengeRequest {
+  // Hydra 生成的授权挑战标识。
+  string consent_challenge = 1;
+}
+
+// GetConsentChallengeResponse 返回授权页面可公开展示的客户端与请求范围。
+message GetConsentChallengeResponse {
+  // OAuth 客户端唯一标识。
+  string client_id = 1;
+  // OAuth 客户端显示名称。
+  string client_name = 2;
+  // 本次请求的授权范围。
+  repeated string requested_scope = 3;
 }
 
 // AcceptConsentChallengeResponse 接受 Ory Hydra 授权挑战响应结果。
@@ -172,29 +198,882 @@ message AcceptLogoutChallengeResponse {
   string redirect_to = 1;
 }
 
+// GetRegisterConfigRequest 获取受控自助注册配置请求参数。
+message GetRegisterConfigRequest {
+  // 目标租户编号（为空则使用当前上下文租户或默认租户 "000000"）
+  string tenant_id = 1;
+}
+
+// GetRegisterConfigResponse 获取受控自助注册配置响应结果。
+message GetRegisterConfigResponse {
+  // 是否允许自助注册
+  bool enabled = 1;
+  // 默认租户编号
+  string default_tenant_id = 2;
+  // 是否启用图形验证码
+  bool captcha_enabled = 3;
+  // 账号最小长度
+  int32 account_min_length = 4;
+  // 账号最大长度
+  int32 account_max_length = 5;
+  // 密码最小长度
+  int32 password_min_length = 6;
+  // 密码最大长度
+  int32 password_max_length = 7;
+}
+
+// RegisterRequest 访客受控自助注册请求参数。
+message RegisterRequest {
+  // 目标租户编号
+  string tenant_id = 1;
+  // 登录账号
+  string account = 2;
+  // 用户昵称（选填）
+  string name = 3;
+  // 登录密码
+  string password = 4 [(blade.v1.field).write_only = true];
+  // 确认密码
+  string confirm_password = 5 [(blade.v1.field).write_only = true];
+  // 验证码唯一标识
+  string captcha_key = 6;
+  // 用户输入的验证码
+  string captcha_code = 7;
+  // 注册并验证的邮箱。
+  string email = 8;
+  // 注册专用邮件验证码。
+  string email_code = 9;
+  // 获取注册验证码时签发的单次事务凭证。
+  string transaction = 10;
+}
+
+// CheckRegistrationRequest 失焦时检查当前租户账号或邮箱可用性。
+message CheckRegistrationRequest {
+  string tenant_id = 1;
+  string field = 2 [(blade.v1.field).required = true];
+  string value = 3 [(blade.v1.field).required = true];
+  string client_ip = 4 [(blade.v1.field).server_injected = true];
+}
+
+// CheckRegistrationResponse 只返回可用性，不暴露用户资料。
+message CheckRegistrationResponse { bool available = 1; }
+
+// SendRegistrationCodeRequest 注册前发送用途隔离的邮箱验证码。
+message SendRegistrationCodeRequest {
+  string tenant_id = 1;
+  string account = 2;
+  string email = 3 [(blade.v1.field).required = true];
+  string captcha_key = 4 [(blade.v1.field).required = true];
+  string captcha_code = 5 [(blade.v1.field).required = true];
+  string client_ip = 6 [(blade.v1.field).server_injected = true];
+}
+
+// RegisterResponse 访客受控自助注册响应结果。
+message RegisterResponse {
+  // 注册成功的租户编号
+  string tenant_id = 1;
+  // 注册成功的登录账号
+  string account = 2;
+  // 下一步引导动作（固定为 "LOGIN"）
+  string next_action = 3;
+}
+
+// UnlockAccountsRequest 管理员解除认证失败锁定请求参数。
+message UnlockAccountsRequest {
+  // 目标租户编号
+  string tenant_id = 1;
+  // 待解锁的登录账号列表
+  repeated string accounts = 2;
+}
+
+// UnlockAccountsResponse 管理员解除认证失败锁定响应结果。
+message UnlockAccountsResponse {
+  // 实际处于锁定状态并被解除锁定的账号数量
+  int64 unlocked = 1;
+}
+
 // AuthService 统一认证与令牌管理 gRPC 服务契约。
 service AuthService {
+  option (blade.v1.service) = {
+    logical_service: "auth"
+    default_rpc_scope: "blade.rpc.auth.access"
+    default_rpc_identity: EITHER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: true
+      omit_audit_payload: true
+      max_body_bytes: 131072
+      tenant_mode: OPTIONAL
+      error_profile: STANDARD
+    }
+  };
+
+  // GetBrowserSessionConfig 查询本地浏览器会话能力。
+  rpc GetBrowserSessionConfig(BrowserSessionConfigRequest) returns (BrowserSessionConfigResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/session/config"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+  // LoginBrowserSession 完成全部认证因素后建立固定期限会话，仅供可信网关调用。
+  rpc LoginBrowserSession(BrowserSessionLoginRequest) returns (BrowserSessionResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/session/login"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // RefreshBrowserSession 原子轮换不透明凭据，不接受调用方指定期限或身份。
+  rpc RefreshBrowserSession(BrowserSessionCredentialRequest) returns (BrowserSessionResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/session/refresh"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // LogoutBrowserSession 撤销当前会话族，不依赖访问令牌有效期。
+  rpc LogoutBrowserSession(BrowserSessionCredentialRequest) returns (BrowserSessionLogoutResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/session/logout"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // GetEmailLoginConfig 查询邮箱登录开关，不暴露邮件凭据。
+  rpc GetEmailLoginConfig(EmailConfigRequest) returns (EmailConfigResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/email/config"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+  // SendEmailCode 校验图形验证码和共享频控后发送登录或绑定邮件。
+  rpc SendEmailCode(SendEmailCodeRequest) returns (EmailCodeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/email/code/send"
+        additional_bindings: [
+          {
+            method: "POST"
+            path: "/blade-auth/email/enrollment/send"
+            access_override: PUBLIC
+            tenant_mode_override: OPTIONAL
+          },
+          {
+            method: "POST"
+            path: "/blade-auth/email/binding/send"
+            access_override: AUTHENTICATED
+            tenant_mode_override: REQUIRED
+          }
+        ]
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        identity: EITHER
+        retryable: false
+      }
+    };
+  }
+  // VerifyEmailCode 原子消费验证码并绑定邮箱或签发既有双令牌。
+  rpc VerifyEmailCode(VerifyEmailCodeRequest) returns (EmailCodeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/email/code/verify"
+        additional_bindings: [
+          {
+            method: "POST"
+            path: "/blade-auth/email/enrollment/verify"
+            access_override: PUBLIC
+            tenant_mode_override: OPTIONAL
+          },
+          {
+            method: "POST"
+            path: "/blade-auth/email/binding/verify"
+            access_override: AUTHENTICATED
+            tenant_mode_override: REQUIRED
+          }
+        ]
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        identity: EITHER
+        retryable: false
+      }
+    };
+  }
+  // SendPasswordResetCode 受理匿名密码重置验证码发送请求。
+  rpc SendPasswordResetCode(SendPasswordResetCodeRequest) returns (EmailCodeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/password/reset/send"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // ConfirmPasswordReset 单次消费重置凭证并更新密码和会话状态。
+  rpc ConfirmPasswordReset(ConfirmPasswordResetRequest) returns (ConfirmPasswordResetResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/password/reset/confirm"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // GetEmailBinding 查询当前会话的有效登录邮箱。
+  rpc GetEmailBinding(EmailConfigRequest) returns (EmailBindingResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/email/binding"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: AUTHENTICATED
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        identity: USER
+        retryable: true
+      }
+    };
+  }
+  // RemoveEmailBinding 在重新认证后解绑邮箱并使未用验证码失效。
+  rpc RemoveEmailBinding(RemoveEmailBindingRequest) returns (EmailBindingResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/email/binding/remove"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: AUTHENTICATED
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        identity: USER
+        retryable: false
+      }
+    };
+  }
+  // RecoverEmail 在管理员重新认证与人工核验后开放短时重新绑定窗口。
+  rpc RecoverEmail(RecoverEmailRequest) returns (RecoverEmailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/email/recovery"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+        audit_object_field: "user_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["user:reset"]
+        exact_permission: true
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        identity: USER
+        retryable: false
+      }
+    };
+  }
+  // ListClients 查询本租户协议客户端目录，不返回凭据。
+  rpc ListClients(ListClientsRequest) returns (ListClientsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/client/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["client:view"]
+        exact_permission: true
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        identity: USER
+        retryable: true
+      }
+    };
+  }
+  // GetClient 查询客户端及最近操作状态。
+  rpc GetClient(GetClientRequest) returns (ClientInfo) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/client/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["client:view"]
+        exact_permission: true
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        identity: USER
+        retryable: true
+      }
+    };
+  }
+  // MutateClient 执行带幂等键的客户端创建、编辑、轮换、撤销或删除。
+  rpc MutateClient(ClientMutationRequest) returns (ClientMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/client/operation"
+        request_mode: JSON
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["client:create", "client:edit", "client:rotate", "client:delete"]
+        permission_mode: ANY
+        exact_permission: true
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        identity: USER
+        retryable: false
+      }
+    };
+  }
+  // GetConsentChallenge 查询授权页面的客户端与范围，不自动批准授权。
+  rpc GetConsentChallenge(GetConsentChallengeRequest) returns (GetConsentChallengeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/oauth/consent"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
   // GetCaptcha 生成并返回图形验证码凭证与图片。
-  rpc GetCaptcha(GetCaptchaRequest) returns (GetCaptchaResponse);
+  rpc GetCaptcha(GetCaptchaRequest) returns (GetCaptchaResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/oauth/captcha"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
 
   // Login 账号密码与验证码登录，签发双 Token。
-  rpc Login(LoginRequest) returns (LoginResponse);
+  rpc Login(LoginRequest) returns (LoginResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/oauth/token"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: SNAKE_CASE
+        omit_audit_payload: false
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
 
   // RefreshToken 使用长效 Refresh Token 换发新的双 Token。
-  rpc RefreshToken(RefreshTokenRequest) returns (RefreshTokenResponse);
+  rpc RefreshToken(RefreshTokenRequest) returns (RefreshTokenResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/oauth/refresh-token"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
 
   // ValidateToken 校验 Access Token 合法性并返回解析出的用户信息 Claims。
-  rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
+  rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        identity: EITHER
+        callers: ["gateway"]
+        retryable: true
+      }
+    };
+  }
 
   // GetLoginChallenge 查询 Ory Hydra 登录挑战信息（若 skip=true 则自动接受并返回重定向地址）。
-  rpc GetLoginChallenge(GetLoginChallengeRequest) returns (GetLoginChallengeResponse);
+  rpc GetLoginChallenge(GetLoginChallengeRequest) returns (GetLoginChallengeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/oauth/login"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
 
   // AcceptLoginChallenge 校验多租户账号密码与验证码，通过后接受 Ory Hydra 登录挑战。
-  rpc AcceptLoginChallenge(AcceptLoginChallengeRequest) returns (AcceptLoginChallengeResponse);
+  rpc AcceptLoginChallenge(AcceptLoginChallengeRequest) returns (AcceptLoginChallengeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/oauth/login"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
 
   // AcceptConsentChallenge 接受 Ory Hydra 授权挑战并将 BladeClaims 注入 Token 会话载荷。
-  rpc AcceptConsentChallenge(AcceptConsentChallengeRequest) returns (AcceptConsentChallengeResponse);
+  rpc AcceptConsentChallenge(AcceptConsentChallengeRequest) returns (AcceptConsentChallengeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/oauth/consent"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
 
   // AcceptLogoutChallenge 接受 Ory Hydra 登出挑战并返回安全重定向地址。
-  rpc AcceptLogoutChallenge(AcceptLogoutChallengeRequest) returns (AcceptLogoutChallengeResponse);
+  rpc AcceptLogoutChallenge(AcceptLogoutChallengeRequest) returns (AcceptLogoutChallengeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/oauth/logout"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // GetRegisterConfig 查询指定租户的受控自助注册配置。
+  rpc GetRegisterConfig(GetRegisterConfigRequest) returns (GetRegisterConfigResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-auth/register/config"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+
+  // Register 在受控注册开启时完成访客账号注册并分配最低权限角色。
+  rpc Register(RegisterRequest) returns (RegisterResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/register"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // CheckRegistration 检查注册字段可用性。
+  rpc CheckRegistration(CheckRegistrationRequest) returns (CheckRegistrationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/register/check"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: SNAKE_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // SendRegistrationCode 校验图形码后发送注册专用邮件验证码。
+  rpc SendRegistrationCode(SendRegistrationCodeRequest) returns (EmailCodeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-auth/register/email/send"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // UnlockAccounts 解除指定租户下账号的登录失败临时锁定状态。
+  rpc UnlockAccounts(UnlockAccountsRequest) returns (UnlockAccountsResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: PERMISSION
+        permissions: ["user:edit", "user:reset"]
+        permission_mode: ANY
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        identity: USER
+        callers: ["gateway"]
+        retryable: false
+      }
+    };
+  }
 }
+
+// BrowserSessionConfigRequest 查询服务端计算的期限策略。
+message BrowserSessionConfigRequest {}
+// BrowserSessionConfigResponse 不包含认证凭据。
+message BrowserSessionConfigResponse { bool enabled = 1; int64 remembered_seconds = 2; int64 ordinary_seconds = 3; int64 access_seconds = 4; }
+// BrowserSessionLoginRequest 复用既有完整认证材料，不能提交任意有效期。
+message BrowserSessionLoginRequest { LoginRequest login = 1; bool remember_login = 2; }
+// BrowserSessionCredentialRequest 的 credential 只能来自网关读取的 HttpOnly Cookie。
+message BrowserSessionCredentialRequest {
+  string credential = 1 [(blade.v1.field).server_injected = true];
+  string access_token = 2 [(blade.v1.field).server_injected = true];
+}
+// BrowserSessionResponse 的 credential 为内部敏感字段，网关必须剔除后才输出公开 JSON。
+message BrowserSessionResponse {
+  string credential = 1;
+  string access_token = 2;
+  string session_id = 3;
+  string tenant_id = 4;
+  bool remembered = 5;
+  int64 authenticated_at = 6;
+  int64 absolute_expires_at = 7;
+  int64 expires_in = 8;
+  int64 session_version = 9;
+}
+// BrowserSessionLogoutResponse 确认当前会话已撤销或已失效。
+message BrowserSessionLogoutResponse { bool revoked = 1; }
+
+// ClientInfo 保存本地不可变租户映射与协议元数据，不包含密钥。
+message ClientInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string client_id = 2;
+  string name = 3;
+  string kind = 4;
+  repeated string scopes = 5;
+  repeated string redirect_uris = 6;
+  bool refresh_enabled = 7;
+  int64 revision = 8;
+  string state = 9;
+  string operation_key = 10;
+  string operation_action = 11;
+  ClientMutationRequest recovery_request = 12;
+  ClientTokenPolicy token_policy = 13;
+}
+// ClientTokenPolicy 定义协议授权及后续签发适用的有效期，秒数为零时继承 Hydra 默认值。
+message ClientTokenPolicy {
+  repeated string audiences = 1;
+  repeated string tenant_ids = 2;
+  int32 access_token_seconds = 3;
+  int32 refresh_token_seconds = 4;
+}
+// ListClientsRequest 支持受限分页和公开元数据过滤。
+message ListClientsRequest { int64 current = 1; int64 size = 2; string client_id = 3; }
+// ListClientsResponse 返回客户端目录分页。
+message ListClientsResponse { repeated ClientInfo records = 1; int64 total = 2; int64 current = 3; int64 size = 4; }
+// GetClientRequest 通过本地雪花记录标识查询，禁止提交远端标识替换映射。
+message GetClientRequest { int64 id = 1 [(blade.v1.field).id_string = true]; }
+// ClientMutationRequest 定义不可重用的操作键与乐观版本。
+message ClientMutationRequest {
+  string action = 1 [(blade.v1.field).required = true];
+  string operation_key = 2 [(blade.v1.field).required = true];
+  int64 id = 3 [(blade.v1.field).id_string = true];
+  int64 revision = 4;
+  string name = 5;
+  string kind = 6;
+  repeated string scopes = 7;
+  repeated string redirect_uris = 8;
+  bool refresh_enabled = 9;
+  // 缺省时保留现有策略，空对象恢复继承值并移除机器授权。
+  ClientTokenPolicy token_policy = 10;
+}
+// ClientMutationResponse 的 secret 只在首次完成创建或轮换时返回，不允许回查。
+message ClientMutationResponse { ClientInfo client = 1; string secret = 2; bool replayed = 3; }
+
+// EmailConfigRequest 查询邮箱能力或当前绑定。
+message EmailConfigRequest {}
+// EmailConfigResponse 公开功能开关。
+message EmailConfigResponse { bool enabled = 1; bool password_email_required = 2; }
+// SendEmailCodeRequest 不允许浏览器指定目标用户，IP由可信网关提取。
+message SendEmailCodeRequest {
+  string email = 1;
+  string purpose = 2 [(blade.v1.field).server_injected = true];
+  string password = 3 [(blade.v1.field).write_only = true];
+  string captcha_key = 4 [(blade.v1.field).required = true];
+  string captcha_code = 5 [(blade.v1.field).required = true];
+  string client_ip = 6 [(blade.v1.field).server_injected = true];
+  string account = 7;
+  string login_challenge = 8;
+  // Transaction 返回修改后重新校验凭据时携带原事务；留空表示请求重新发信。
+  string transaction = 9;
+}
+// VerifyEmailCodeRequest 校验租户和用途绑定的短时凭证。
+message VerifyEmailCodeRequest {
+  string email = 1;
+  string purpose = 2 [(blade.v1.field).server_injected = true];
+  string code = 3 [(blade.v1.field) = {required: true, json_name_override: "emailCode"}];
+  string account = 4;
+  string password = 5 [(blade.v1.field).write_only = true];
+  string transaction = 6;
+}
+// EmailCodeResponse 返回统一受理结果或认证令牌。
+message EmailCodeResponse {
+  bool accepted = 1;
+  TokenResult token_result = 2;
+  string transaction = 3;
+  string next_action = 4;
+  // RetryAfterSeconds 表示当前实际收件邮箱剩余的发送冷却秒数。
+  int32 retry_after_seconds = 5;
+  // Reused 表示复用原事务与验证码，没有重新发信或延长有效期。
+  bool reused = 6;
+}
+// SendPasswordResetCodeRequest 提供邮箱及一次性图形验证码。
+message SendPasswordResetCodeRequest {
+  string tenant_id = 1;
+  string email = 2 [(blade.v1.field).required = true];
+  string captcha_key = 3 [(blade.v1.field).required = true];
+  string captcha_code = 4 [(blade.v1.field).required = true];
+  string client_ip = 5 [(blade.v1.field).server_injected = true];
+}
+// ConfirmPasswordResetRequest 提供重置事务、邮箱验证码及新密码。
+message ConfirmPasswordResetRequest {
+  string tenant_id = 1;
+  string email = 2 [(blade.v1.field).required = true];
+  string transaction = 3 [(blade.v1.field).required = true];
+  string email_code = 4 [(blade.v1.field).required = true];
+  string new_password = 5 [(blade.v1.field) = {required: true, write_only: true}];
+  string confirm_password = 6 [(blade.v1.field) = {required: true, write_only: true}];
+}
+// ConfirmPasswordResetResponse 仅报告密码是否已重置。
+message ConfirmPasswordResetResponse { bool reset = 1; }
+// EmailBindingResponse 返回当前用户的已验证邮箱。
+message EmailBindingResponse { string email = 1; }
+// RemoveEmailBindingRequest 要求当前会话和密码重新认证。
+message RemoveEmailBindingRequest { string password = 1 [(blade.v1.field) = {required: true, write_only: true}]; }
+// RecoverEmailRequest 必须提供人工核验工单号，不接受浏览器声明管理员角色。
+message RecoverEmailRequest {
+  int64 user_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string password = 2 [(blade.v1.field) = {required: true, write_only: true}];
+  string reference = 3 [(blade.v1.field).required = true];
+}
+// RecoverEmailResponse 仅返回受控恢复窗口的到期时间，不签发登录凭据。
+message RecoverEmailResponse { int64 expires_at = 1; }

@@ -178,48 +178,56 @@ type BladeClaims struct {
 	NickName string `json:"nick_name,omitempty"`
 	// Category 令牌类型区分 ("access_token" | "refresh_token")
 	Category string `json:"category,omitempty"`
+	// SessionID 标识固定期限的浏览器会话；此类令牌不能用于旧刷新入口。
+	SessionID string `json:"sid,omitempty"`
+	// SessionExpiresAt 保存浏览器会话不可顺延的绝对期限。
+	SessionExpiresAt int64 `json:"session_exp,omitempty"`
 	// RegisteredClaims JWT 官方标准注册字段 (exp, iat, iss, jti 等)
 	jwt.RegisteredClaims
 }
 
 type bladeClaimsAlias struct {
-	TenantID  string           `json:"tenant_id"`
-	UserID    snowflake.ID     `json:"user_id"`
-	DeptID    snowflake.ID     `json:"dept_id,omitempty"`
-	RoleID    string           `json:"role_id,omitempty"`
-	RoleName  string           `json:"role_name,omitempty"`
-	Account   string           `json:"account"`
-	UserName  string           `json:"user_name"`
-	NickName  string           `json:"nick_name,omitempty"`
-	Category  string           `json:"category,omitempty"`
-	Issuer    string           `json:"iss,omitempty"`
-	Subject   string           `json:"sub,omitempty"`
-	Audience  jwt.ClaimStrings `json:"aud,omitempty"`
-	ExpiresAt *jwt.NumericDate `json:"exp,omitempty"`
-	NotBefore *jwt.NumericDate `json:"nbf,omitempty"`
-	IssuedAt  *jwt.NumericDate `json:"iat,omitempty"`
-	ID        string           `json:"jti,omitempty"`
+	TenantID         string           `json:"tenant_id"`
+	UserID           snowflake.ID     `json:"user_id"`
+	DeptID           snowflake.ID     `json:"dept_id,omitempty"`
+	RoleID           string           `json:"role_id,omitempty"`
+	RoleName         string           `json:"role_name,omitempty"`
+	Account          string           `json:"account"`
+	UserName         string           `json:"user_name"`
+	NickName         string           `json:"nick_name,omitempty"`
+	Category         string           `json:"category,omitempty"`
+	SessionID        string           `json:"sid,omitempty"`
+	SessionExpiresAt int64            `json:"session_exp,omitempty"`
+	Issuer           string           `json:"iss,omitempty"`
+	Subject          string           `json:"sub,omitempty"`
+	Audience         jwt.ClaimStrings `json:"aud,omitempty"`
+	ExpiresAt        *jwt.NumericDate `json:"exp,omitempty"`
+	NotBefore        *jwt.NumericDate `json:"nbf,omitempty"`
+	IssuedAt         *jwt.NumericDate `json:"iat,omitempty"`
+	ID               string           `json:"jti,omitempty"`
 }
 
 // MarshalJSON 自定义 JSON 序列化，确保 UserID 与 DeptID 在 HTTP 输出或 JWT 载荷中编码为字符串，防止前端 JS 精度丢失。
 func (c BladeClaims) MarshalJSON() ([]byte, error) {
 	alias := bladeClaimsAlias{
-		TenantID:  c.TenantID,
-		UserID:    snowflake.ID(c.UserID),
-		DeptID:    snowflake.ID(c.DeptID),
-		RoleID:    c.RoleID,
-		RoleName:  c.RoleName,
-		Account:   c.Account,
-		UserName:  c.UserName,
-		NickName:  c.NickName,
-		Category:  c.Category,
-		Issuer:    c.Issuer,
-		Subject:   c.Subject,
-		Audience:  c.Audience,
-		ExpiresAt: c.ExpiresAt,
-		NotBefore: c.NotBefore,
-		IssuedAt:  c.IssuedAt,
-		ID:        c.ID,
+		TenantID:         c.TenantID,
+		UserID:           snowflake.ID(c.UserID),
+		DeptID:           snowflake.ID(c.DeptID),
+		RoleID:           c.RoleID,
+		RoleName:         c.RoleName,
+		Account:          c.Account,
+		UserName:         c.UserName,
+		NickName:         c.NickName,
+		Category:         c.Category,
+		SessionID:        c.SessionID,
+		SessionExpiresAt: c.SessionExpiresAt,
+		Issuer:           c.Issuer,
+		Subject:          c.Subject,
+		Audience:         c.Audience,
+		ExpiresAt:        c.ExpiresAt,
+		NotBefore:        c.NotBefore,
+		IssuedAt:         c.IssuedAt,
+		ID:               c.ID,
 	}
 	return json.Marshal(alias)
 }
@@ -239,6 +247,8 @@ func (c *BladeClaims) UnmarshalJSON(b []byte) error {
 	c.UserName = alias.UserName
 	c.NickName = alias.NickName
 	c.Category = alias.Category
+	c.SessionID = alias.SessionID
+	c.SessionExpiresAt = alias.SessionExpiresAt
 	c.RegisteredClaims = jwt.RegisteredClaims{
 		Issuer:    alias.Issuer,
 		Subject:   alias.Subject,
@@ -611,7 +621,7 @@ func (h *JWTHandler) ParseRefreshToken(refreshTokenStr string) (*BladeClaims, er
 	if err != nil {
 		return nil, err
 	}
-	if claims.Category != TokenTypeRefresh {
+	if claims.Category != TokenTypeRefresh || claims.SessionID != "" {
 		return nil, ErrTokenTypeMismatch
 	}
 	return claims, nil
@@ -624,6 +634,12 @@ func (h *JWTHandler) RefreshToken(refreshTokenStr string) (*TokenResult, error) 
 
 // RefreshTokenCtx 携带上下文使用有效的长效刷新令牌换发一套全新的双令牌，并原子作废旧的刷新令牌（单次轮换防重放）。
 func (h *JWTHandler) RefreshTokenCtx(ctx context.Context, refreshTokenStr string) (*TokenResult, error) {
+	return h.RefreshTokenWithPayloadCtx(ctx, refreshTokenStr, nil)
+}
+
+// RefreshTokenWithPayloadCtx 原子消费刷新令牌，并允许调用方重新加载当前身份后签发令牌。
+// resolve 在旧刷新令牌消费成功后执行；返回错误时不会签发新令牌。
+func (h *JWTHandler) RefreshTokenWithPayloadCtx(ctx context.Context, refreshTokenStr string, resolve func(context.Context, *BladeClaims) (TokenPayload, error)) (*TokenResult, error) {
 	if IsTokenRevoked(ctx, refreshTokenStr) {
 		return nil, ErrTokenRevoked
 	}
@@ -645,6 +661,15 @@ func (h *JWTHandler) RefreshTokenCtx(ctx context.Context, refreshTokenStr string
 		Account:  claims.Account,
 		UserName: claims.UserName,
 		NickName: claims.NickName,
+	}
+	if resolve != nil {
+		payload, err = resolve(ctx, claims)
+		if err != nil {
+			return nil, err
+		}
+		if payload.UserID != claims.UserID || payload.TenantID != claims.TenantID {
+			return nil, ErrTokenInvalid
+		}
 	}
 
 	return h.GenerateTokenCtx(ctx, payload)

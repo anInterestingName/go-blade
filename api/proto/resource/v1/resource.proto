@@ -1,0 +1,577 @@
+syntax = "proto3";
+
+package resource.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/resource/v1;resourcev1";
+
+// AttachInfo 附件元数据实体，映射数据库表 blade_attach。
+message AttachInfo {
+  // 雪花主键 ID
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 所属租户编号
+  string tenant_id = 2;
+  // 完整可访问链接 URL
+  string link = 3;
+  // 存储服务域名或端点
+  string domain = 4;
+  // 存储后的多租户隔离对象 Key
+  string name = 5;
+  // 上传时的原始文件名
+  string original_name = 6;
+  // 文件扩展名（不含点号，如 "png"）
+  string extension = 7;
+  // 文件字节大小
+  int64 attach_size = 8;
+  // 文件 MIME 类型
+  string content_type = 9;
+  // 业务状态 (1: 正常, 2: 停用)
+  int32 status = 10;
+  // 上传人/创建人主键 ID
+  int64 create_user = 11 [(blade.v1.field).id_string = true];
+  // 创建部门主键 ID
+  int64 create_dept = 12 [(blade.v1.field).id_string = true];
+  // 创建时间
+  string create_time = 13;
+  // 上传时绑定的配置 ID，0 表示默认存储或待核对的存量记录。
+  int64 storage_config_id = 14 [(blade.v1.field).id_string = true];
+  // 归属类型：config、default、unbound。
+  string storage_state = 15;
+}
+
+// OssConfigInfo 多租户对象存储配置实体，映射数据库表 blade_oss。
+message OssConfigInfo {
+  // 雪花主键 ID
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 所属租户编号
+  string tenant_id = 2;
+  // 存储分类驱动 (1: minio, 2: s3, 3: local, 4: memory 或驱动标识字符串)
+  string category = 3;
+  // 资源配置编码（如 "minio-default"）
+  string oss_code = 4;
+  // 对象存储访问端点（如 "http://127.0.0.1:9000"）
+  string endpoint = 5;
+  // 访问密钥 ID (AccessKey)
+  string access_key = 6;
+  // 秘密访问密钥（查询仅返回空值或******，服务间也不返回明文）
+  string secret_key = 7 [(blade.v1.field).mask = "secret"];
+  // 存储桶名称 (BucketName)
+  string bucket_name = 8;
+  // 存储区域 (Region)
+  string region = 9;
+  // 本地存储根目录（category="local" 时可选）
+  string base_dir = 10;
+  // 备注说明
+  string remark = 11;
+  // 状态 (1: 待启用, 2: 当前启用中)
+  int32 status = 12;
+  // 创建时间
+  string create_time = 13;
+}
+
+// PutFileRequest 上传文件并持久化 blade_attach 元数据请求。
+message PutFileRequest {
+  // 原始文件名
+  string original_filename = 1;
+  // 文件二进制内容
+  bytes content = 2;
+  // 文件字节大小
+  int64 size = 3;
+  // 文件 MIME Content-Type
+  string content_type = 4;
+  // 可选指定 OSS 配置编码（为空时使用当前租户已启用的配置或系统默认 Provider）
+  string oss_code = 5;
+}
+
+// PutFileResponse 上传文件并持久化 blade_attach 元数据响应。
+message PutFileResponse {
+  // 落盘生成的附件记录详情
+  AttachInfo attach = 1;
+}
+
+// GetPresignedURLRequest 获取对象预签名上传或下载 URL 请求。
+message GetPresignedURLRequest {
+  // 操作方法 ("PUT" 或 "GET")
+  string method = 1;
+  // 原始文件名（PUT 直传时必填）
+  string filename = 2;
+  // 对象存储 Key（GET 下载时必填）
+  string object_key = 3;
+  // 过期秒数（默认 900 秒）
+  int64 expires = 4;
+}
+
+// GetPresignedURLResponse 获取对象预签名上传或下载 URL 响应。
+message GetPresignedURLResponse {
+  // 多租户隔离的对象存储 Key
+  string object_key = 1;
+  // 预签名 URL
+  string url = 2;
+  // 对应的 HTTP 方法 ("PUT" 或 "GET")
+  string method = 3;
+  // 有效期秒数
+  int64 expires = 4;
+}
+
+// ListAttachesRequest 分页查询附件列表请求。
+message ListAttachesRequest {
+  // 当前页码
+  int64 current = 1;
+  // 每页条数
+  int64 size = 2;
+  // 原始文件名模糊匹配
+  string original_name = 3;
+  // 扩展名精确过滤
+  string extension = 4;
+}
+
+// ListAttachesResponse 分页查询附件列表响应。
+message ListAttachesResponse {
+  // 当前页附件列表
+  repeated AttachInfo records = 1;
+  // 总记录数
+  int64 total = 2;
+  // 每页大小
+  int64 size = 3;
+  // 当前页码
+  int64 current = 4;
+}
+
+// DeleteAttachesRequest 批量删除附件记录及底层存储对象请求。
+message DeleteAttachesRequest {
+  // 待删除的附件主键 ID 列表
+  repeated int64 ids = 1 [(blade.v1.field).id_string = true];
+}
+
+// DeleteAttachesResponse 批量删除附件响应。
+message DeleteAttachesResponse {
+  // 受影响的记录行数
+  int64 affected = 1;
+  // 每条附件的删除结果；部分失败仍返回全部处理结果。
+  repeated AttachDeleteResult results = 2;
+}
+
+// AttachDeleteResult 区分对象失败、元数据失败及幂等重试结果。
+message AttachDeleteResult {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // deleted、already_deleted、not_found、object_failed、metadata_failed、storage_unavailable。
+  string state = 2;
+  string message = 3;
+}
+
+// ListOssConfigsRequest 分页查询多租户 OSS 配置请求。
+message ListOssConfigsRequest {
+  // 当前页码
+  int64 current = 1;
+  // 每页条数
+  int64 size = 2;
+  // 存储分类驱动过滤
+  string category = 3;
+  // 资源配置编码模糊过滤
+  string oss_code = 4;
+}
+
+// ListOssConfigsResponse 分页查询多租户 OSS 配置响应。
+message ListOssConfigsResponse {
+  // 当前页配置列表
+  repeated OssConfigInfo records = 1;
+  // 总记录数
+  int64 total = 2;
+  // 每页大小
+  int64 size = 3;
+  // 当前页码
+  int64 current = 4;
+}
+
+// SaveOssConfigRequest 新增或修改多租户 OSS 配置请求。
+message SaveOssConfigRequest {
+  // 主键 ID（大于 0 为修改，小于等于 0 为新增）
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 存储驱动类型 ("minio", "s3", "local", "memory")
+  string category = 2 [(blade.v1.field).required = true];
+  // 资源配置编码
+  string oss_code = 3 [(blade.v1.field).required = true];
+  // 对象存储访问端点
+  string endpoint = 4;
+  // 访问密钥 ID
+  string access_key = 5;
+  // 秘密访问密钥
+  string secret_key = 6 [(blade.v1.field).write_only = true];
+  // 存储桶名称
+  string bucket_name = 7;
+  // 区域名称
+  string region = 8;
+  // 本地存储目录（可选）
+  string base_dir = 9;
+  // 备注
+  string remark = 10;
+  // 状态 (1: 待启用, 2: 启用中)
+  int32 status = 11;
+}
+
+// SaveOssConfigResponse 新增或修改多租户 OSS 配置响应。
+message SaveOssConfigResponse {
+  // 保存后的配置主键 ID
+  int64 id = 1 [(blade.v1.field).id_string = true];
+}
+
+// DeleteOssConfigsRequest 批量逻辑删除 OSS 配置请求。
+message DeleteOssConfigsRequest {
+  // 待删除的主键 ID 列表
+  repeated int64 ids = 1 [(blade.v1.field).id_string = true];
+}
+
+// DeleteOssConfigsResponse 批量逻辑删除 OSS 配置响应。
+message DeleteOssConfigsResponse {
+  // 受影响的记录行数
+  int64 affected = 1;
+}
+
+// EnableOssConfigRequest 启用当前租户下指定的 OSS 配置（同一租户排他激活）请求。
+message EnableOssConfigRequest {
+  // 待启用的 OSS 配置主键 ID
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// EnableOssConfigResponse 启用 OSS 配置响应。
+message EnableOssConfigResponse {
+  // 是否启用成功
+  bool success = 1;
+}
+
+// GetFileRequest 读取当前租户的文件，或使用短期对象签名读取本地资源。
+message GetFileRequest {
+  string object_key = 1;
+  int64 expires = 2;
+  string signature = 3;
+}
+
+// GetFileResponse 返回文件内容和可信元数据。
+message GetFileResponse {
+  bytes content = 1;
+  string content_type = 2;
+  string original_name = 3;
+}
+
+// BindAttachmentStorageRequest 由管理员核对后一次性补齐存量附件的原存储归属。
+message BindAttachmentStorageRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 0 表示部署默认存储，大于0表示原 OSS 配置；仅允许未绑定记录。
+  int64 storage_config_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// BindAttachmentStorageResponse 返回已完成归属核对的附件。
+message BindAttachmentStorageResponse {
+  AttachInfo attach = 1;
+}
+
+// ResourceService 资源与附件管理微服务 gRPC 契约。
+message PutCommerceCoverRequest {
+  string filename = 1;
+  bytes content = 2;
+}
+
+message GetCommerceCoverResponse {
+  string content_type = 1;
+  bytes content = 2;
+}
+
+service ResourceService {
+  option (blade.v1.service) = {
+    logical_service: "resource"
+    default_rpc_scope: "blade.rpc.resource.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: false
+      omit_audit_payload: false
+      max_body_bytes: 4194304
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // RegisterCommerceAsset 提供商城内部同租户私有附件冻结，禁止公开HTTP映射。
+  rpc RegisterCommerceAsset(RegisterCommerceAssetRequest) returns (RegisterCommerceAssetResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        callers: ["commerce"]
+        identity: USER
+        scope: "blade.rpc.resource.commerce-assets"
+      }
+    };
+  }
+  // SignCommerceAsset 供商城在校验购买权益后签发60秒链接。
+  rpc SignCommerceAsset(SignCommerceAssetRequest) returns (SignCommerceAssetResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        callers: ["commerce"]
+        identity: USER
+        scope: "blade.rpc.resource.commerce-assets"
+      }
+    };
+  }
+  // ValidateCommerceCover 冻结公开封面用途，禁止随后转为私有资料。
+  rpc ValidateCommerceCover(RegisterCommerceAssetRequest) returns (RegisterCommerceAssetResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        callers: ["commerce"]
+        identity: USER
+        scope: "blade.rpc.resource.commerce-assets"
+      }
+    };
+  }
+  // PutCommerceCover 直接以 public_cover 用途保存合规光栅图片。
+  rpc PutCommerceCover(PutCommerceCoverRequest) returns (RegisterCommerceAssetResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        callers: ["commerce"]
+        identity: USER
+        scope: "blade.rpc.resource.commerce-assets"
+        retryable: false
+      }
+    };
+  }
+  // GetCommerceCover 仅按租户和冻结用途返回图片。
+  rpc GetCommerceCover(RegisterCommerceAssetRequest) returns (GetCommerceCoverResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        callers: ["commerce"]
+        identity: USER
+        scope: "blade.rpc.resource.commerce-assets"
+      }
+    };
+  }
+  // BindAttachmentStorage 校验原对象存在和大小后，一次性绑定管理员指定的原配置。
+  rpc BindAttachmentStorage(BindAttachmentStorageRequest) returns (BindAttachmentStorageResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/attach/bind-storage"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["oss:add", "attach:delete"]
+        permission_mode: ALL
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // PutFile 上传文件并持久化写入 blade_attach 附件元数据表。
+  rpc PutFile(PutFileRequest) returns (PutFileResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/oss/endpoint/put-file"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 21037056
+        omit_audit_payload: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // GetFile 读取受租户身份或短期对象签名保护的文件内容。
+  rpc GetFile(GetFileRequest) returns (GetFileResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-resource/attach/content"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        no_store: true
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+        optional_auth: true
+      }
+      rpc: {
+        identity: EITHER
+      }
+    };
+  }
+
+  // GetPresignedURL 生成多租户隔离对象的预签名上传或下载链接。
+  rpc GetPresignedURL(GetPresignedURLRequest) returns (GetPresignedURLResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-resource/oss/endpoint/presigned-url"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+
+  // ListAttaches 分页查询附件元数据列表。
+  rpc ListAttaches(ListAttachesRequest) returns (ListAttachesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-resource/attach/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["attach:list"]
+      }
+    };
+  }
+
+  // DeleteAttaches 逐项按原配置删除对象，成功后软删元数据并返回可重试结果。
+  rpc DeleteAttaches(DeleteAttachesRequest) returns (DeleteAttachesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/attach/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["attach:delete"]
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // ListOssConfigs 分页查询多租户 OSS 存储配置列表。
+  rpc ListOssConfigs(ListOssConfigsRequest) returns (ListOssConfigsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-resource/oss/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["oss:list"]
+      }
+    };
+  }
+
+  // SaveOssConfig 新增或修改多租户 OSS 存储配置（SecretKey 自动加密落盘）。
+  rpc SaveOssConfig(SaveOssConfigRequest) returns (SaveOssConfigResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/oss/submit"
+        request_mode: JSON
+        response_mode: PROTO_JSON
+        omit_audit_payload: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["oss:add"]
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // DeleteOssConfigs 批量逻辑软删除多租户 OSS 存储配置。
+  rpc DeleteOssConfigs(DeleteOssConfigsRequest) returns (DeleteOssConfigsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/oss/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["oss:delete"]
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // EnableOssConfig 启用指定的多租户 OSS 存储配置（将同租户其他配置置为待启用）。
+  rpc EnableOssConfig(EnableOssConfigRequest) returns (EnableOssConfigResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/oss/enable"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["oss:add"]
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+}
+
+// RegisterCommerceAssetRequest 指定同租户附件引用。
+message RegisterCommerceAssetRequest { int64 attach_id = 1; }
+// RegisterCommerceAssetResponse 返回不可变安全资料快照，不返回对象Key。
+message RegisterCommerceAssetResponse {
+  int64 attach_id = 1;
+  string resource_version = 2;
+  string display_name = 3;
+  string content_sha256 = 4;
+}
+// SignCommerceAssetRequest 仅接受Commerce已验证的本人权益事实。
+message SignCommerceAssetRequest {
+  int64 attach_id = 1;
+  string resource_version = 2;
+  int64 entitlement_id = 3;
+  int64 buyer_id = 4;
+  int32 expires = 5;
+}
+// SignCommerceAssetResponse 返回无登录Token的短期签名链接。
+message SignCommerceAssetResponse { string url = 1; int32 expires_in = 2; }

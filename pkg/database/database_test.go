@@ -20,8 +20,8 @@ func TestConfigDefaults(t *testing.T) {
 	cfg := Config{}
 	cfg.applyDefaults()
 
-	if cfg.Host != "127.0.0.1" || cfg.Port != 3306 || cfg.User != "root" {
-		t.Fatalf("unexpected defaults: %+v", cfg)
+	if cfg.DriverName() != DriverPostgres || cfg.DSN != "" {
+		t.Fatal("数据库应默认使用 PostgreSQL 并要求显式 DSN")
 	}
 	if cfg.TablePrefix != "blade_" {
 		t.Fatalf("expected TablePrefix to be 'blade_', got '%s'", cfg.TablePrefix)
@@ -93,4 +93,14 @@ func TestTracingPlugin_OTelSpanAndMetrics(t *testing.T) {
 	body := rec.Body.String()
 	assert.Contains(t, body, `blade_db_queries_total{operation="create",status="OK",table="blade_traced_entity"} 1`)
 	assert.Contains(t, body, `blade_db_queries_total{operation="query",status="OK",table="blade_traced_entity"} 1`)
+
+	// 验证 WithSkipTracing 跳过 Span 创建但仍正常记录 Prometheus 指标
+	skipCtx := WithSkipTracing(parentCtx)
+	var skippedFound sampleTracedEntity
+	require.NoError(t, db.WithContext(skipCtx).First(&skippedFound, 101).Error)
+	assert.Equal(t, "trace-item", skippedFound.Name)
+
+	rec2 := httptest.NewRecorder()
+	metrics.MetricsHandler()(rec2, req)
+	assert.Contains(t, rec2.Body.String(), `blade_db_queries_total{operation="query",status="OK",table="blade_traced_entity"} 2`)
 }

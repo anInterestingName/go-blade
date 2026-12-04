@@ -76,10 +76,11 @@ type windowCounter struct {
 	expireAt time.Time
 }
 
-// Limiter 支持分布式 Redis Lua 脚本与进程内内存回退的双模限流器。
+// Limiter 支持分布式 Redis Lua 脚本与进程内内存回退的双模限流器，支持运行时并发安全热更新配置。
 type Limiter struct {
-	cfg      Config
 	mu       sync.Mutex
+	cfg      Config
+	disabled bool
 	counters map[string]windowCounter
 }
 
@@ -92,6 +93,53 @@ func NewLimiter(cfg Config) *Limiter {
 	}
 }
 
+// NewDynamicLimiter 构造支持运行时动态启停的双模限流器：
+// 当初始 cfg.Rate <= 0 时默认处于未启用（直接放行）状态，后续可通过 UpdateConfig 动态开启或调整配额。
+func NewDynamicLimiter(cfg Config) *Limiter {
+	disabled := cfg.Rate <= 0
+	normalized := cfg
+	normalized.applyDefaults()
+	if disabled {
+		normalized.Rate = 0
+	}
+	return &Limiter{
+		cfg:      normalized,
+		disabled: disabled,
+		counters: make(map[string]windowCounter),
+	}
+}
+
+// UpdateConfig 在运行时并发安全地热更新限流器的速率、窗口与键前缀。
+// 当传入 newCfg.Rate <= 0 时自动禁用限流（直接放行所有请求）；当 newCfg.Rate > 0 时立即按新配额生效并重置本地过期的计数窗口。
+func (l *Limiter) UpdateConfig(newCfg Config) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if newCfg.Rate <= 0 {
+		l.disabled = true
+		l.cfg.Rate = 0
+		if newCfg.Window > 0 {
+			l.cfg.Window = newCfg.Window
+		}
+		if strings.TrimSpace(newCfg.KeyPrefix) != "" {
+			l.cfg.KeyPrefix = strings.TrimSpace(newCfg.KeyPrefix)
+		}
+		l.counters = make(map[string]windowCounter)
+		return
+	}
+
+	newCfg.applyDefaults()
+	windowChanged := l.cfg.Window != newCfg.Window || l.cfg.KeyPrefix != newCfg.KeyPrefix
+	l.disabled = false
+	l.cfg = newCfg
+	if windowChanged {
+		l.counters = make(map[string]windowCounter)
+	}
+}
+
 // Config 返回当前限流器生效的配置副本。
 func (l *Limiter) Config() Config {
 	if l == nil {
@@ -99,6 +147,8 @@ func (l *Limiter) Config() Config {
 		cfg.applyDefaults()
 		return cfg
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	return l.cfg
 }
 
@@ -113,8 +163,17 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, error) {
 		ctx = context.Background()
 	}
 
-	fullKey := l.buildKey(key)
-	windowMs := l.cfg.Window.Milliseconds()
+	l.mu.Lock()
+	disabled := l.disabled
+	cfg := l.cfg
+	l.mu.Unlock()
+
+	if disabled || cfg.Rate <= 0 {
+		return true, nil
+	}
+
+	fullKey := buildKeyWithPrefix(cfg.KeyPrefix, key)
+	windowMs := cfg.Window.Milliseconds()
 	if windowMs <= 0 {
 		windowMs = 1
 	}
@@ -124,7 +183,7 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, error) {
 			ctx,
 			rateLimitLuaScript,
 			[]string{fullKey},
-			strconv.Itoa(l.cfg.Rate),
+			strconv.Itoa(cfg.Rate),
 			strconv.FormatInt(windowMs, 10),
 		)
 		if err != nil {
@@ -139,21 +198,28 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, error) {
 	return l.allowMemory(fullKey), nil
 }
 
-func (l *Limiter) buildKey(key string) string {
+func buildKeyWithPrefix(prefix, key string) string {
 	clean := strings.TrimSpace(key)
 	if clean == "" {
 		clean = "default"
 	}
-	if strings.HasPrefix(clean, l.cfg.KeyPrefix) {
+	if prefix == "" {
+		prefix = DefaultKeyPrefix
+	}
+	if strings.HasPrefix(clean, prefix) {
 		return clean
 	}
-	return l.cfg.KeyPrefix + clean
+	return prefix + clean
 }
 
 func (l *Limiter) allowMemory(fullKey string) bool {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	if l.disabled || l.cfg.Rate <= 0 {
+		return true
+	}
 
 	if l.counters == nil {
 		l.counters = make(map[string]windowCounter)

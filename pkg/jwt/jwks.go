@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -47,6 +49,43 @@ type JWKSValidator struct {
 	keys       map[string]*rsa.PublicKey
 	updatedAt  time.Time
 	cacheTTL   time.Duration
+	issuer     string
+	audience   string
+	strict     bool
+}
+
+// NewJWKSAccessValidator 创建严格校验发行者、API 受众和 Blade 访问令牌身份的验签器。
+// issuer 或 audience 为空时拒绝所有令牌，避免将 ID Token 当作 API 访问令牌。
+func NewJWKSAccessValidator(jwksURL, issuer, audience string, cacheTTL time.Duration) *JWKSValidator {
+	v := NewJWKSValidator(jwksURL, cacheTTL)
+	v.issuer, v.audience, v.strict = issuer, audience, true
+	return v
+}
+
+type jwksClaims struct {
+	BladeClaims
+}
+
+func (c *jwksClaims) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &c.BladeClaims); err != nil {
+		return err
+	}
+	var envelope struct {
+		Ext json.RawMessage `json:"ext"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return err
+	}
+	// Hydra 默认将 access_token 自定义声明放在 ext，标准声明仍来自已签名的顶层。
+	if len(envelope.Ext) > 0 && string(envelope.Ext) != "null" {
+		var identity BladeClaims
+		if err := json.Unmarshal(envelope.Ext, &identity); err != nil {
+			return err
+		}
+		identity.RegisteredClaims = c.RegisteredClaims
+		c.BladeClaims = identity
+	}
+	return nil
 }
 
 // NewJWKSValidator 创建并初始化一个 JWKS 公钥验签器。
@@ -93,12 +132,15 @@ func (v *JWKSValidator) RefreshKeys(ctx context.Context) error {
 	}
 
 	var jwks JSONWebKeySet
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&jwks); err != nil {
 		return fmt.Errorf("failed to decode jwks json: %w", err)
 	}
 
 	newKeys := make(map[string]*rsa.PublicKey)
 	for _, k := range jwks.Keys {
+		if v.strict && ((k.Use != "" && k.Use != "sig") || (k.Alg != "" && k.Alg != "RS256")) {
+			continue
+		}
 		if k.Kty == "RSA" && k.N != "" && k.E != "" {
 			pub, err := parseRSAPublicKey(k.N, k.E)
 			if err == nil {
@@ -113,6 +155,14 @@ func (v *JWKSValidator) RefreshKeys(ctx context.Context) error {
 	v.mu.Unlock()
 
 	return nil
+}
+
+func (v *JWKSValidator) strictKey(ctx context.Context, token *jwt.Token) (any, error) {
+	kid, ok := token.Header["kid"].(string)
+	if !ok || kid == "" || len(kid) > 256 {
+		return nil, ErrJWKSKeyNotFound
+	}
+	return v.GetKey(ctx, kid)
 }
 
 // GetKey 根据 kid 获取对应的 RSA 公钥，必要时自动拉取刷新。
@@ -154,7 +204,17 @@ func (v *JWKSValidator) ParseAndValidate(ctx context.Context, tokenStr string) (
 		return nil, ErrTokenRevoked
 	}
 
-	token, err := jwt.ParseWithClaims(tokenStr, &BladeClaims{}, func(t *jwt.Token) (interface{}, error) {
+	var options []jwt.ParserOption
+	if v.strict {
+		if v.issuer == "" || v.audience == "" {
+			return nil, ErrTokenInvalid
+		}
+		options = []jwt.ParserOption{jwt.WithIssuer(v.issuer), jwt.WithAudience(v.audience), jwt.WithExpirationRequired(), jwt.WithValidMethods([]string{"RS256"})}
+	}
+	token, err := jwt.ParseWithClaims(tokenStr, &jwksClaims{}, func(t *jwt.Token) (interface{}, error) {
+		if v.strict {
+			return v.strictKey(ctx, t)
+		}
 		if _, ok := t.Method.(*jwt.SigningMethodRSA); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
@@ -173,7 +233,7 @@ func (v *JWKSValidator) ParseAndValidate(ctx context.Context, tokenStr string) (
 		}
 
 		return v.GetKey(ctx, kid)
-	})
+	}, options...)
 
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
@@ -182,7 +242,11 @@ func (v *JWKSValidator) ParseAndValidate(ctx context.Context, tokenStr string) (
 		return nil, ErrTokenInvalid
 	}
 
-	if claims, ok := token.Claims.(*BladeClaims); ok && token.Valid {
+	if parsed, ok := token.Claims.(*jwksClaims); ok && token.Valid {
+		claims := &parsed.BladeClaims
+		if v.strict && (claims.Category != TokenTypeAccess || claims.TenantID == "" || claims.UserID <= 0 || claims.Subject != claims.TenantID+":"+strconv.FormatInt(claims.UserID, 10)) {
+			return nil, ErrTokenInvalid
+		}
 		if claims.Category == TokenTypeRefresh {
 			return nil, ErrTokenTypeMismatch
 		}

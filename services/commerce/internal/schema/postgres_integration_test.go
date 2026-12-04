@@ -1,0 +1,293 @@
+//go:build integration
+
+// Package schema 验证 PostgreSQL 结构与迁移历史。
+package schema
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/health"
+	"github.com/go-blade/pkg/migration"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+var updatePostgresManifest = flag.Bool("update-postgres-commerce-manifest", false, "从隔离 PostgreSQL 重建已审核基线的商城结构清单")
+
+// TestPostgreSQLShopUXUpgrade 验证有存量数据的 000010 升级到经过校验的 000011 结构。
+func TestPostgreSQLShopUXUpgrade(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	ctx := t.Context()
+	fixture := newPostgresFixture(t)
+	db := fixture.admin
+	files, err := migration.NewRunner(db, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000010" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(db, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000010")
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_category (id,name,tenant_id,create_time,update_time)
+		VALUES (91001,'历史类目','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_product (id,category_id,code,name,delivery_type,description,tenant_id,create_time,update_time,usage_guide)
+		VALUES (91002,91001,'legacy-card','历史卡密','CARD','','shop',LOCALTIMESTAMP,LOCALTIMESTAMP,'旧引导'),
+		       (91003,91001,'legacy-file','历史资料','FILE','','shop',LOCALTIMESTAMP,LOCALTIMESTAMP,''),
+		       (91004,91001,'legacy-service','历史服务','SERVICE','','shop',LOCALTIMESTAMP,LOCALTIMESTAMP,'')`)
+	require.Error(t, db.Exec(`UPDATE blade_commerce_product SET usage_guide = '说明' WHERE tenant_id = 'shop' AND id = 91003`).Error)
+	require.NoError(t, ApplyPostgreSQL(ctx, db, dir))
+	var highlights, noticeMode, notice, guide string
+	err = db.Raw(`SELECT highlights, notice_mode, exchange_notice, usage_guide FROM blade_commerce_product
+		WHERE tenant_id = 'shop' AND id = 91002`).Row().Scan(&highlights, &noticeMode, &notice, &guide)
+	require.NoError(t, err)
+	require.Equal(t, []string{"[]", "default", "", "旧引导"}, []string{highlights, noticeMode, notice, guide})
+	postgresMustExec(t, db, `UPDATE blade_commerce_product SET usage_guide = '说明' WHERE tenant_id = 'shop' AND id IN (91003,91004)`)
+	require.Error(t, db.Exec(`UPDATE blade_commerce_product SET redeem_url = 'https://example.com' WHERE tenant_id = 'shop' AND id = 91004`).Error)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_shop_policy (id,tenant_id,create_time,update_time)
+		VALUES (91001,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	require.Error(t, db.Exec(`INSERT INTO blade_commerce_shop_policy (id,tenant_id,create_time,update_time)
+		VALUES (91002,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error)
+	postgresMustExec(t, db, `UPDATE blade_commerce_shop_policy SET is_deleted = 1 WHERE id = 91001 AND tenant_id = 'shop'`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_shop_policy (id,tenant_id,create_time,update_time)
+		VALUES (91002,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	all, err := migration.NewRunner(db, os.DirFS(dir)).Applied(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, len(files))
+	require.NoError(t, ApplyPostgreSQL(ctx, db, dir))
+}
+
+// TestPostgreSQLCommerceMigrationAndReadiness 验证部署、权限分离和真实结构漂移检测。
+func TestPostgreSQLCommerceMigrationAndReadiness(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	migrator, migratorRole := fixture.role(t, "ddl")
+	runtime, runtimeRole := fixture.role(t, "app")
+	postgresMustExec(t, fixture.admin, "GRANT USAGE, CREATE ON SCHEMA public TO "+migratorRole)
+	postgresMustExec(t, fixture.admin, "GRANT USAGE ON SCHEMA public TO "+runtimeRole)
+	runner := migration.NewRunner(migrator, os.DirFS(dir))
+	if *updatePostgresManifest {
+		if _, err := runner.Up(ctx); err != nil {
+			t.Fatal(err)
+		}
+		writePostgresManifest(t, ctx, migrator, runner)
+		return
+	}
+	if err := ApplyPostgreSQL(ctx, migrator, filepath.Join(dir, "..", "..", "migrations")); err == nil || !strings.Contains(err.Error(), "does not match verified manifest") {
+		t.Fatalf("拒绝在 PostgreSQL 执行 MySQL 目录，实际错误 %v", err)
+	}
+	for range 2 {
+		if err := ApplyPostgreSQL(ctx, migrator, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := runner.Discover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := runner.Applied(ctx); err != nil || len(rows) != len(files) {
+		t.Fatalf("独立迁移历史异常，条数 %d，错误 %v", len(rows), err)
+	}
+	verifyPostgresDeploymentRollback(t, ctx, migrator, runner)
+	if err := VerifyPostgreSQL(ctx, runtime); err == nil || !strings.Contains(err.Error(), "table unavailable") {
+		t.Fatalf("缺少读取授权的运行账号通过了就绪结构检查，实际错误 %v", err)
+	}
+	postgresMustExec(t, migrator, "GRANT SELECT, INSERT, UPDATE, DELETE ON "+strings.Join(postgresCommerceTables, ", ")+" TO "+runtimeRole)
+	checker := health.NewChecker()
+	checker.Register("commerce-schema", func(ctx context.Context) error { return VerifyPostgreSQL(ctx, runtime) })
+	if report, err := checker.Check(ctx); err != nil || report.Status != health.StatusUp {
+		t.Fatalf("运行账号无法完成只读就绪检查，状态 %v，错误 %v", report, err)
+	}
+	for _, ddl := range []string{
+		`CREATE TABLE blade_runtime_ddl (id int)`,
+		`CREATE TEMPORARY TABLE blade_runtime_ddl (id int)`,
+		`ALTER TABLE blade_commerce_product DROP CONSTRAINT ck_c_product_1`,
+		`DROP INDEX ix_c_product_shop`,
+	} {
+		if err := runtime.Exec(ddl).Error; err == nil || !strings.Contains(err.Error(), "42501") {
+			t.Fatalf("运行账号应收到权限拒绝，SQL %q，实际错误 %v", ddl, err)
+		}
+	}
+
+	rollback := errors.New("rollback structure probe")
+	for _, ddl := range []string{
+		`ALTER TABLE blade_commerce_product ALTER COLUMN name TYPE varchar(199)`,
+		`ALTER TABLE blade_commerce_product DROP CONSTRAINT ck_c_product_1`,
+		`ALTER TABLE blade_commerce_product DROP CONSTRAINT fk_c_product_1`,
+		`DROP INDEX ix_c_product_shop`,
+		`CREATE INDEX ix_c_product_probe ON blade_commerce_product (name)`,
+	} {
+		err := migrator.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(ddl).Error; err != nil {
+				return err
+			}
+			if err := VerifyPostgreSQL(ctx, tx); err == nil || !strings.Contains(err.Error(), "schema drift: blade_commerce_product") {
+				return fmt.Errorf("structure change %q was not detected: %v", ddl, err)
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatal(err)
+		}
+	}
+	postgresMustExec(t, migrator, `DROP INDEX ix_c_product_shop`)
+	if report, err := checker.Check(ctx); err == nil || report.Status != health.StatusDown {
+		t.Fatalf("索引缺失后仍报告就绪，状态 %v，错误 %v", report, err)
+	}
+}
+
+func verifyPostgresDeploymentRollback(t *testing.T, ctx context.Context, db *gorm.DB, runner *migration.Runner) {
+	t.Helper()
+	files, err := runner.Discover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, file := range files {
+		if err := os.WriteFile(filepath.Join(dir, file.FileName), []byte(file.SQL), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newDDL := `CREATE TABLE blade_release_probe (id int); DROP INDEX ix_c_product_shop;`
+	latest, err := strconv.Atoi(files[len(files)-1].Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%06d_drift.up.sql", latest+1)), []byte(newDDL), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyPostgreSQL(ctx, db, dir); err == nil || !strings.Contains(err.Error(), "schema drift: blade_commerce_product") {
+		t.Fatalf("部署应拒绝不符清单的结构，实际错误 %v", err)
+	}
+	if rows, err := runner.Applied(ctx); err != nil || len(rows) != len(files) || db.Migrator().HasTable("blade_release_probe") {
+		t.Fatalf("结构校验失败后应回滚新 DDL 和历史，条数 %d，错误 %v", len(rows), err)
+	}
+	if err := VerifyPostgreSQL(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writePostgresManifest(t *testing.T, ctx context.Context, db *gorm.DB, runner *migration.Runner) {
+	t.Helper()
+	states, err := inspectPostgreSQL(ctx, db)
+	if err != nil || len(states) != len(postgresCommerceTables) {
+		t.Fatalf("无法核对完整 PostgreSQL 商城表，表数 %d，错误 %v", len(states), err)
+	}
+	files, err := runner.Discover()
+	if err != nil || len(files) < 2 {
+		t.Fatalf("生成结构清单需要包含初始两个版本，文件数 %d，错误 %v", len(files), err)
+	}
+	m := postgresManifest{Baseline: make(map[string]string), Tables: make(map[string]string)}
+	for _, file := range files[:2] {
+		m.Baseline[file.Version] = file.Checksum
+	}
+	for name, state := range states {
+		m.Tables[name] = postgresDefinitionChecksum(state)
+	}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("postgres_manifest.json", append(raw, '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type postgresFixture struct {
+	admin *gorm.DB
+	dsn   url.URL
+	name  string
+	roles []string
+}
+
+func newPostgresFixture(t *testing.T) *postgresFixture {
+	t.Helper()
+	dsn := os.Getenv("BLADE_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("需要具备创建测试库及测试账号权限的 BLADE_TEST_POSTGRES_DSN")
+	}
+	urlDSN, err := url.Parse(dsn)
+	if err != nil || (urlDSN.Scheme != "postgres" && urlDSN.Scheme != "postgresql") {
+		t.Fatal("Commerce PostgreSQL 测试需要 PostgreSQL URI")
+	}
+	root := connectPostgresFixture(t, dsn)
+	name := fmt.Sprintf("blade_commerce_pg_%d", time.Now().UnixNano())
+	postgresMustExec(t, root, "CREATE DATABASE "+name+" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'")
+	fixture := &postgresFixture{dsn: *urlDSN, name: name}
+	t.Cleanup(func() {
+		if err := root.Exec("DROP DATABASE " + name).Error; err != nil {
+			t.Error(err)
+		}
+		for _, role := range fixture.roles {
+			if err := root.Exec("DROP ROLE " + role).Error; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	fixture.dsn.Path, fixture.dsn.RawPath = "/"+name, ""
+	query := fixture.dsn.Query()
+	query.Del("dbname")
+	query.Del("database")
+	fixture.dsn.RawQuery = query.Encode()
+	fixture.admin = connectPostgresFixture(t, fixture.dsn.String())
+	var connected string
+	if err := fixture.admin.Raw(`SELECT current_database()`).Row().Scan(&connected); err != nil || connected != name {
+		t.Fatal("连接未指向本测试创建的数据库")
+	}
+	postgresMustExec(t, fixture.admin, "REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+	postgresMustExec(t, fixture.admin, "REVOKE TEMPORARY ON DATABASE "+name+" FROM PUBLIC")
+	return fixture
+}
+
+func (f *postgresFixture) role(t *testing.T, suffix string) (*gorm.DB, string) {
+	t.Helper()
+	name, password := f.name+"_"+suffix, rand.Text()
+	if err := f.admin.Exec("CREATE ROLE " + name + " LOGIN PASSWORD '" + password + "'").Error; err != nil {
+		t.Fatal("无法创建独立 PostgreSQL 测试账号")
+	}
+	f.roles = append(f.roles, name)
+	dsn := f.dsn
+	dsn.User = url.UserPassword(name, password)
+	return connectPostgresFixture(t, dsn.String()), name
+}
+
+func connectPostgresFixture(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
+	disabled := false
+	db, err := database.InitGorm(database.Config{Driver: database.DriverPostgres, DSN: dsn,
+		EnableTenant: &disabled, EnableAudit: &disabled, LogLevel: "silent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	return db
+}
+
+func postgresMustExec(t *testing.T, db *gorm.DB, statement string) {
+	t.Helper()
+	if err := db.Exec(statement).Error; err != nil {
+		t.Fatal(err)
+	}
+}

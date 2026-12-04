@@ -1,0 +1,207 @@
+// Package server 暴露经实时授权的商城支付与充值设置 RPC。
+package server
+
+import (
+	"context"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/payment/configuration"
+	"github.com/go-blade/services/commerce/internal/payment/recharge"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// PaymentServer 在支付服务方法上复用商城统一授权。
+type PaymentServer struct {
+	v1.UnimplementedCommercePaymentServiceServer
+	commerce      *Server
+	configuration configuration.Service
+	recharge      recharge.Service
+}
+
+// NewPaymentServer 组合统一商城授权及支付设置域。
+func NewPaymentServer(commerce *Server, service recharge.Service) *PaymentServer {
+	return &PaymentServer{commerce: commerce, configuration: service.Configuration, recharge: service}
+}
+
+// GetPaymentSettings 实时校验当前租户的精确查看权限。
+func (s *PaymentServer) GetPaymentSettings(ctx context.Context, _ *v1.Empty) (*v1.PaymentSettings, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.GetPaymentSettings(ctx)
+	return result, domain.PublicError(err)
+}
+
+// SavePaymentSettings 实时校验租户的精确编辑权限并保存总开关。
+func (s *PaymentServer) SavePaymentSettings(ctx context.Context, req *v1.SavePaymentSettingsRequest) (*v1.PaymentSettings, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.SavePaymentSettings(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// SavePaymentMerchant 实时校验精确权限并保存租户商户。
+func (s *PaymentServer) SavePaymentMerchant(ctx context.Context, req *v1.SavePaymentMerchantRequest) (*v1.PaymentMerchant, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.SavePaymentMerchant(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// ReplacePaymentCredential 实时校验精确权限并追加加密凭据。
+func (s *PaymentServer) ReplacePaymentCredential(ctx context.Context, req *v1.ReplacePaymentCredentialRequest) (*v1.PaymentMerchant, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.ReplacePaymentCredential(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// SavePaymentBinding 实时校验精确权限并保存当前租户支付方式绑定。
+func (s *PaymentServer) SavePaymentBinding(ctx context.Context, req *v1.SavePaymentBindingRequest) (*v1.PaymentBinding, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.SavePaymentBinding(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// SaveRechargePackage 实时校验精确权限并保存当前租户充值档位。
+func (s *PaymentServer) SaveRechargePackage(ctx context.Context, req *v1.SaveRechargePackageRequest) (*v1.RechargePackage, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.SaveRechargePackage(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// SaveCustomRechargePolicy 实时校验精确权限并保存当前租户自定义金额充值规则。
+func (s *PaymentServer) SaveCustomRechargePolicy(ctx context.Context, req *v1.SaveCustomRechargePolicyRequest) (*v1.CustomRechargePolicy, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.SaveCustomRechargePolicy(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// TestPaymentMerchant 实时校验精确编辑权限并对指定收款商户执行只读连通性诊断。
+func (s *PaymentServer) TestPaymentMerchant(ctx context.Context, req *v1.IDRequest) (*v1.PaymentMerchantDiagnostic, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.DiagnoseMerchant(ctx, req.GetId())
+	return result, domain.PublicError(err)
+}
+
+// ListRechargeOptions 实时校验买家本人权限并返回可购买的档位。
+func (s *PaymentServer) ListRechargeOptions(ctx context.Context, req *v1.RechargeOptionsRequest) (*v1.RechargeOptions, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.ListRechargeOptions(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// CheckoutRecharge 提交当前买家的充值请求。
+func (s *PaymentServer) CheckoutRecharge(ctx context.Context, req *v1.CheckoutRechargeRequest) (*v1.RechargeCheckout, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.Checkout(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// ListMyRecharges 查询当前买家的充值记录。
+func (s *PaymentServer) ListMyRecharges(ctx context.Context, req *v1.RechargeListRequest) (*v1.RechargeList, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ListMine(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// GetMyRecharge 查询本人订单和未过期的支付指引。
+func (s *PaymentServer) GetMyRecharge(ctx context.Context, req *v1.IDRequest) (*v1.RechargeCheckout, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.GetMine(ctx, req.GetId())
+	return result, domain.PublicError(err)
+}
+
+// ListRecharges 按精确运营权限和可信数据范围查询充值记录。
+func (s *PaymentServer) ListRecharges(ctx context.Context, req *v1.AdminRechargeListRequest) (*v1.AdminRechargeList, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ListAdmin(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// GetRecharge 按运营数据范围查看充值、买家和原商户。
+func (s *PaymentServer) GetRecharge(ctx context.Context, req *v1.IDRequest) (*v1.AdminRechargeOrder, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.GetAdmin(ctx, req.GetId())
+	return result, domain.PublicError(err)
+}
+
+// NotifyPayment 接受经过内网身份校验的网关协议转发。
+func (s *PaymentServer) NotifyPayment(ctx context.Context, req *v1.PaymentNotificationRequest) (*v1.PaymentNotificationReply, error) {
+	if rpc.MachineCaller(ctx) != "gateway" || tenant.FromTenant(ctx) != s.configuration.Tenant {
+		return nil, status.Error(codes.PermissionDenied, "支付通知需要同租户网关机器身份")
+	}
+	result, err := s.recharge.Notify(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// RefundRecharge 校验整笔原路退款的动作和数据范围。
+func (s *PaymentServer) RefundRecharge(ctx context.Context, req *v1.RefundRechargeRequest) (*v1.RechargeRefund, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeRefund, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.Refund(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// ListRechargeDiscrepancies 校验资金差异查询的动作和数据范围。
+func (s *PaymentServer) ListRechargeDiscrepancies(ctx context.Context, req *v1.RechargeDiscrepancyListRequest) (*v1.RechargeDiscrepancyList, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentReconcileView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ListDiscrepancies(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// ResolveRechargeDiscrepancy 校验差异处理的动作和数据范围。
+func (s *PaymentServer) ResolveRechargeDiscrepancy(ctx context.Context, req *v1.ResolveRechargeDiscrepancyRequest) (*v1.RechargeDiscrepancy, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentReconcileResolve, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ResolveDiscrepancy(ctx, req)
+	return result, domain.PublicError(err)
+}

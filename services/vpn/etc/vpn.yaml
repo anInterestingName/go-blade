@@ -1,0 +1,27 @@
+Name: vpn-api
+Host: 127.0.0.1
+Port: 8894
+Enabled: false
+InventoryEnabled: false
+AccountWritesEnabled: false
+
+RpcServer:
+  ListenOn: 127.0.0.1:9007
+Upstreams:
+  System:
+    Target: 127.0.0.1:9002
+    Timeout: 1200
+Panel:
+  Origin: https://panel.example.invalid
+  CredentialsFile: secrets/marzban.json
+# 启用数据库管理时配置 PanelStore 和 DB。
+# PanelStore:
+#   KeyFile: secrets/vpn-panel-keys.json
+#   AllowedOrigins: [https://panel.example.invalid]
+# 启用运行时受管配置检查时配置调用身份与共享密钥引用。
+# Settings:
+#   Caller: service-vpn
+#   CredentialFile: secrets/vpn-settings.secret
+
+DB:
+  Driver: postgres

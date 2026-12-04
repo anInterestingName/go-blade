@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+package report.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/report/v1;reportv1";
+
+// ReportInfo 定义租户报表目录，不包含引擎地址和凭据。
+message ReportInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string name = 2;
+  int64 revision = 3;
+  string state = 4;
+  string operation_key = 5;
+}
+
+// ListReportsRequest 定义有界目录分页。
+message ListReportsRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string name = 3;
+}
+
+// ListReportsResponse 返回真实目录分页。
+message ListReportsResponse {
+  repeated ReportInfo records = 1;
+  int64 total = 2;
+  int64 current = 3;
+  int64 size = 4;
+}
+
+// ReportRequest 只接受本地报表标识。
+message ReportRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// SaveReportRequest 定义新建和可重试保存；现有报表须提供设计会话。
+message SaveReportRequest {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string name = 2 [(blade.v1.field).required = true];
+  string content = 3 [(blade.v1.field).required = true];
+  int64 revision = 4;
+  string operation_key = 5 [(blade.v1.field).required = true];
+  string session = 6 [(blade.v1.field).write_only = true];
+}
+
+// RemoveReportRequest 携带目录版本，重复删除同一版本可安全恢复。
+message RemoveReportRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 revision = 2 [(blade.v1.field).required = true];
+}
+
+// DesignSessionRequest 读取与租户、用户、Token和报表绑定的会话。
+message DesignSessionRequest {
+  string session = 1 [(blade.v1.field) = {required: true, write_only: true}];
+}
+
+// DesignSessionResponse 返回短期会话及服务器批准的设计内容。
+message DesignSessionResponse {
+  string session = 1;
+  string expires_at = 2;
+  ReportInfo report = 3;
+  string content = 4;
+  string pending_content = 5;
+  string pending_name = 6;
+}
+
+// PreviewReportRequest 仅接受注册的数据集参数，不允许传入template、SQL、data或URL。
+message PreviewReportRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string month = 2 [(blade.v1.field).required = true];
+}
+
+// PreviewReportResponse 返回限定HTML，前端必须放入sandbox容器。
+message PreviewReportResponse {
+  string html = 1;
+  int64 revision = 2;
+}
+
+// ReportService 首期由Desk托管的独立报表域契约，默认关闭外部引擎。
+service ReportService {
+  option (blade.v1.service) = {
+    logical_service: "desk"
+    default_rpc_scope: "blade.rpc.desk.reports"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: CAMEL_CASE
+      no_store: true
+      omit_audit_payload: false
+      max_body_bytes: 131072
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // ListReports 按实时权限查询租户目录。
+  rpc ListReports(ListReportsRequest) returns (ListReportsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-report/report/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["report:view"]
+      }
+    };
+  }
+
+  // SaveReport 新建或基于短效设计会话和CAS版本保存模板。
+  rpc SaveReport(SaveReportRequest) returns (ReportInfo) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-report/report/save"
+        request_mode: JSON
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["report:create", "report:design"]
+        permission_mode: ANY
+      }
+    };
+  }
+
+  // RemoveReport 持久化删除意图后清理真实远端模板。
+  rpc RemoveReport(RemoveReportRequest) returns (ReportInfo) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-report/report/remove"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["report:delete"]
+      }
+    };
+  }
+
+  // OpenDesignSession 创建短效受权设计会话。
+  rpc OpenDesignSession(ReportRequest) returns (DesignSessionResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-report/report/design/open"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["report:design"]
+      }
+    };
+  }
+
+  // ReadDesignSession 复核当前权限并回读设计内容。
+  rpc ReadDesignSession(DesignSessionRequest) returns (DesignSessionResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-report/report/design/read"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["report:design"]
+      }
+    };
+  }
+
+  // PreviewReport 按当前权限取业务数据并通过隔离引擎渲染。
+  rpc PreviewReport(PreviewReportRequest) returns (PreviewReportResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-report/report/preview"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["report:preview"]
+      }
+    };
+  }
+}

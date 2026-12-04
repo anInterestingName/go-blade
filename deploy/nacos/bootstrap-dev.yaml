@@ -1,0 +1,7 @@
+# 本机 dev-go 服务共享此引导。Nacos 凭据通过 NACOS_USERNAME 和 NACOS_PASSWORD 注入。
+Nacos:
+  ServerConfigs:
+    - IPAddr: 127.0.0.1
+      Port: 18848
+  ClientConfig:
+    NamespaceID: dev-go

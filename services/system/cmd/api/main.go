@@ -3,20 +3,15 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
-	"net"
-	"net/http"
-	"sync"
 
-	systemv1 "github.com/go-blade/api/proto/system/v1"
 	pkgconfig "github.com/go-blade/pkg/config"
-	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
-	"github.com/go-blade/pkg/metrics"
-	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/redis"
+	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/services/system/internal/config"
 	"github.com/go-blade/services/system/internal/server"
 	"github.com/go-blade/services/system/internal/svc"
@@ -24,17 +19,42 @@ import (
 	"github.com/zeromicro/go-zero/rest"
 )
 
-var configFile = flag.String("f", "etc/system.yaml", "the config file")
+const serviceName = "system"
 
 func main() {
-	flag.Parse()
-
 	var c config.Config
-	if err := pkgconfig.LoadConfig(context.Background(), *configFile, &c); err != nil {
+	if err := pkgconfig.LoadService(context.Background(), serviceName, &c); err != nil {
 		panic(fmt.Sprintf("load system config failed: %v", err))
 	}
+	if err := c.DB.Validate(); err != nil {
+		panic(err)
+	}
 
-	// 1. 初始化 ServiceContext 与动态雪花算法节点
+	// 1. 初始化 OpenTelemetry Tracer、ServiceContext 与动态雪花算法节点
+	traceServiceName := c.Telemetry.Name
+	if traceServiceName == "" {
+		traceServiceName = "service-system"
+	}
+	tpHolder, traceErr := trace.InitTracer(trace.Config{
+		ServiceName: traceServiceName,
+		Endpoint:    c.Telemetry.Endpoint,
+		Sampler:     c.Telemetry.Sampler,
+	})
+	if traceErr != nil {
+		logx.Errorf("init system tracer failed: %v", traceErr)
+	}
+
+	if err := serviceboot.ConfigureRPC(context.Background(), c.Nacos, serviceName, true); err != nil {
+		panic(err)
+	}
+	nacosRegistry, err := serviceboot.OpenDiscovery(c.Nacos)
+	if err != nil {
+		panic(fmt.Errorf("初始化 Nacos Naming 失败: %w", err))
+	}
+	if nacosRegistry != nil {
+		defer nacosRegistry.Client().CloseClient()
+	}
+
 	svcCtx := svc.NewServiceContext(c)
 	if _, err := snowflake.InitAutoNode(context.Background(), "service-system"); err != nil {
 		logx.Errorf("init snowflake auto node failed: %v", err)
@@ -43,7 +63,7 @@ func main() {
 	// 2. 初始化健康检查探针与 HTTP Rest Server
 	healthChecker := health.NewChecker()
 	if svcCtx.DB != nil {
-		healthChecker.Register("mysql", func(ctx context.Context) error {
+		healthChecker.Register(c.DB.DriverName(), func(ctx context.Context) error {
 			sqlDB, err := svcCtx.DB.DB()
 			if err != nil {
 				return err
@@ -51,98 +71,32 @@ func main() {
 			return sqlDB.PingContext(ctx)
 		})
 	}
+	if c.Redis.IsEnabled() {
+		healthChecker.Register("redis", redis.PingContext)
+	}
 
 	httpServer := rest.MustNewServer(c.RestConf)
-	defer httpServer.Stop()
-	httpServer.AddRoutes([]rest.Route{
-		{
-			Method:  http.MethodGet,
-			Path:    "/healthz/live",
-			Handler: healthChecker.LiveHandler(),
-		},
-		{
-			Method:  http.MethodGet,
-			Path:    "/healthz/ready",
-			Handler: healthChecker.ReadyHandler(),
-		},
-		{
-			Method:  http.MethodGet,
-			Path:    "/metrics",
-			Handler: metrics.MetricsHandler(),
-		},
-	})
+	httpServer.AddRoutes(serviceboot.ProbeRoutes(healthChecker))
 
-	// 3. 初始化 gRPC Server 并注册健康检查服务
-	grpcServer := pkgrpc.NewServer()
-	systemGrpcServer := server.NewSystemServer(svcCtx)
-	systemv1.RegisterSystemServiceServer(grpcServer, systemGrpcServer)
-	health.RegisterGRPCHealthServer(grpcServer, healthChecker)
-
-	// 4. 服务注册至 Nacos（若配置）
-	var nacosRegistry *discovery.NacosRegistry
-	var rpcInstance discovery.Instance
-	if len(c.Nacos.ServerConfigs) > 0 {
-		var err error
-		nacosRegistry, err = discovery.NewNacosRegistry(c.Nacos)
-		if err != nil {
-			logx.Errorf("init nacos registry failed: %v", err)
-		}
-	}
-
-	// 5. 并发启动 HTTP 与 gRPC 服务
-	var wg sync.WaitGroup
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		fmt.Printf("Starting system http server at %s:%d...\n", c.Host, c.Port)
-		httpServer.Start()
-	}()
-
-	rpcListenOn := c.RpcServer.ListenOn
-	if rpcListenOn == "" {
-		rpcListenOn = "0.0.0.0:9002"
-	}
-
-	lis, err := net.Listen("tcp", rpcListenOn)
+	// 3. 在标准 System RPC 端口启用配置指定的传输协议。
+	endpoint, err := openSystemRPC(c, server.NewSystemServer(svcCtx), healthChecker)
 	if err != nil {
-		panic(fmt.Sprintf("failed to listen on gRPC address %s: %v", rpcListenOn, err))
+		panic(err)
 	}
+	defer endpoint.listener.Close()
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		fmt.Printf("Starting system gRPC server at %s...\n", rpcListenOn)
-
-		if nacosRegistry != nil {
-			ip, port, parseErr := discovery.ParseAddressAndPort(rpcListenOn)
-			if parseErr == nil {
-				rpcInstance = discovery.Instance{
-					ServiceName: "service-system",
-					IP:          ip,
-					Port:        port,
-					Group:       c.Nacos.Group,
-				}
-				_ = nacosRegistry.Register(context.Background(), rpcInstance)
-			}
+	lc := serviceboot.NewLifecycle(healthChecker)
+	if nacosRegistry != nil {
+		instance, err := endpoint.instance(c.Nacos)
+		if err != nil {
+			panic(err)
 		}
-
-		if serveErr := grpcServer.Serve(lis); serveErr != nil {
-			logx.Errorf("gRPC server serve error: %v", serveErr)
+		if err := serviceboot.Register(context.Background(), lc, nacosRegistry, instance); err != nil {
+			panic(err)
 		}
-	}()
-
-	// 6. 使用统一生命周期编排器按阶段优雅退出
-	lc := lifecycle.NewManager()
-	lc.Register("nacos-deregister", lifecycle.PhaseTrafficDrain, func(ctx context.Context) error {
-		if nacosRegistry != nil && rpcInstance.ServiceName != "" {
-			return nacosRegistry.Deregister(ctx, rpcInstance)
-		}
-		return nil
-	})
-	lc.Register("servers-stop", lifecycle.PhaseServerStop, func(ctx context.Context) error {
-		grpcServer.GracefulStop()
-		httpServer.Stop()
+	}
+	lc.Register("outbox-relay-stop", lifecycle.PhaseBackgroundWorker, func(ctx context.Context) error {
+		svcCtx.StopOutboxRelay()
 		return nil
 	})
 	lc.Register("mq-broker-close", lifecycle.PhaseMessageQueue, func(ctx context.Context) error {
@@ -151,8 +105,14 @@ func main() {
 		}
 		return nil
 	})
+	lc.Register("tracer-shutdown", lifecycle.PhaseObservability, func(ctx context.Context) error {
+		if tpHolder != nil {
+			return tpHolder.Shutdown(ctx)
+		}
+		return nil
+	})
 
-	_ = lc.WaitForSignal(context.Background())
-	wg.Wait()
-	fmt.Println("System servers stopped cleanly.")
+	if err := serviceboot.ServeREST(context.Background(), lc, httpServer, endpoint.server, endpoint.listener); err != nil {
+		logx.Errorf("服务停止: %v", err)
+	}
 }

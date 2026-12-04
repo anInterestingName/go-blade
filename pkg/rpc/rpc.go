@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zeromicro/go-zero/core/logx"
@@ -12,9 +13,12 @@ import (
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/go-blade/pkg/discovery"
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/tenant"
@@ -41,6 +45,8 @@ const (
 	MetadataNickName = "blade-nick-name"
 	// MetadataRequestID 链路追踪请求标识 Key
 	MetadataRequestID = "x-request-id"
+	// MetadataLang 是请求语言的 Metadata Key。
+	MetadataLang = "blade-lang"
 	// DefaultRoundRobinServiceConfig 默认轮询负载均衡 ServiceConfig JSON 字符串
 	DefaultRoundRobinServiceConfig = `{"loadBalancingConfig": [{"round_robin":{}}]}`
 )
@@ -56,7 +62,9 @@ type ServerConfig struct {
 // ClientConfig gRPC 客户端配置结构体
 type ClientConfig struct {
 	// Target 服务目标地址或服务发现 URI，如 127.0.0.1:9001 或 nacos:///service-auth
-	Target string `json:"target"`
+	Target string `json:"target,optional"`
+	// Enabled 声明在 Nacos 模式下是否启用可选服务。
+	Enabled *bool `json:"enabled,optional"`
 	// Timeout 超时时间 (毫秒)，默认 5000ms
 	Timeout int64 `json:"timeout,optional"`
 	// NonBlock 是否非阻塞建立连接
@@ -71,13 +79,27 @@ type ClientConfig struct {
 	Breaker *CircuitBreaker `json:"-"`
 }
 
+// ForService 使用逻辑名推导 Nacos Target，并保留调用治理参数。
+func (c ClientConfig) ForService(logicalName string) ClientConfig {
+	c.Target = discovery.SchemeNacos + ":///" + discovery.ServiceName(logicalName)
+	return c
+}
+
 // ServerUnaryInterceptor 返回统一的服务端一元拦截器链：提取 OpenTelemetry TraceContext、租户与用户身份 Claims、异常捕获、Prometheus 指标采集与耗时日志记录。
 func ServerUnaryInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
 		startTime := time.Now()
+		if security := processMachine.Load(); security != nil {
+			ctx, err = security.authorize(ctx, info.FullMethod)
+			if err != nil {
+				metrics.RecordGRPC("go-blade-grpc", info.FullMethod, status.Code(err).String(), time.Since(startTime))
+				return nil, err
+			}
+		}
 
-		// 1. 从 Incoming Metadata 提取上游 Trace 上下文、租户信息与用户身份 Claims 并写入 context
+		// 1. 从 Incoming Metadata 提取上游 Trace、语言、租户信息与用户身份 Claims 并写入 context
 		md, ok := metadata.FromIncomingContext(ctx)
+		ctx = i18n.WithLocale(ctx, firstMDValue(md, MetadataLang))
 		if ok {
 			ctx = trace.ExtractGRPCMetadata(ctx, md)
 		}
@@ -232,14 +254,32 @@ func ClientUnaryInterceptor() grpc.UnaryClientInterceptor {
 			}
 		}
 
-		ctx = metadata.AppendToOutgoingContext(ctx, kvPairs...)
+		outgoing, ok := metadata.FromOutgoingContext(ctx)
+		if !ok {
+			outgoing = metadata.MD{}
+		}
+		outgoing.Set(MetadataLang, i18n.FromLocale(ctx))
+		ctx = metadata.AppendToOutgoingContext(metadata.NewOutgoingContext(ctx, outgoing), kvPairs...)
 
 		// 3. 调用下游
 		return invoker(ctx, method, req, reply, cc, opts...)
 	}
 }
 
-// ClientResilienceInterceptor 返回客户端高可用弹性一元拦截器：集成熔断器快速失败、单次调用超时控制与 codes.Unavailable 瞬态重试。
+type noRetryCallOption struct{ grpc.EmptyCallOption }
+type noRetryContextKey struct{}
+
+// WithRetryDisabled 禁用经当前上下文发起的 RPC 应用层重试。
+func WithRetryDisabled(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRetryContextKey{}, true)
+}
+
+// WithoutRetry 禁用当前 RPC 调用的应用层自动重试，适用于消费一次性凭据或具有非幂等副作用的请求。
+func WithoutRetry() grpc.CallOption {
+	return noRetryCallOption{}
+}
+
+// ClientResilienceInterceptor 返回客户端高可用弹性一元拦截器，集成熔断、超时及可通过 WithoutRetry 关闭的瞬态重试。
 func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 	breaker := cfg.Breaker
 	timeout := time.Duration(cfg.Timeout) * time.Millisecond
@@ -257,6 +297,15 @@ func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 
 		var lastErr error
 		maxAttempts := maxRetries + 1
+		if ctx.Value(noRetryContextKey{}) == true {
+			maxAttempts = 1
+		}
+		for _, option := range opts {
+			if _, disabled := option.(noRetryCallOption); disabled {
+				maxAttempts = 1
+				break
+			}
+		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			callCtx := ctx
 			var cancel context.CancelFunc
@@ -293,6 +342,12 @@ func NewServer(opt ...grpc.ServerOption) *grpc.Server {
 	defaultOpts := []grpc.ServerOption{
 		grpc.UnaryInterceptor(ServerUnaryInterceptor()),
 	}
+	if transport := processTransport.Load(); transport != nil && transport.server != nil {
+		defaultOpts = append(defaultOpts, grpc.Creds(transport.server))
+	}
+	if MachineAuthenticationEnabled() {
+		defaultOpts = append(defaultOpts, grpc.ChainStreamInterceptor(protectedStream))
+	}
 	defaultOpts = append(defaultOpts, opt...)
 	return grpc.NewServer(defaultOpts...)
 }
@@ -304,7 +359,7 @@ func Dial(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
 		grpc.WithChainUnaryInterceptor(ClientUnaryInterceptor()),
 	}
 	defaultOpts = append(defaultOpts, opts...)
-	return grpc.NewClient(target, defaultOpts...)
+	return dialClient(target, defaultOpts)
 }
 
 // DialWithConfig 根据 ClientConfig 创建具备 Metadata 注入、round_robin 负载均衡、超时控制、瞬态重试与熔断保护的 gRPC ClientConn 客户端连接。
@@ -320,5 +375,30 @@ func DialWithConfig(cfg ClientConfig, opts ...grpc.DialOption) (*grpc.ClientConn
 		),
 	}
 	defaultOpts = append(defaultOpts, opts...)
-	return grpc.NewClient(cfg.Target, defaultOpts...)
+	return dialClient(cfg.Target, defaultOpts)
+}
+
+func dialClient(target string, opts []grpc.DialOption) (*grpc.ClientConn, error) {
+	if strings.HasPrefix(target, discovery.SchemeNacos+":///") {
+		if builder := discovery.NacosResolver(); builder != nil {
+			opts = append(opts, grpc.WithResolvers(builder))
+		}
+	}
+	return grpc.NewClient(target, opts...)
+}
+
+// DialUpstream 建立使用统一治理拦截器的内网 gRPC 客户端连接。
+func DialUpstream(cfg ClientConfig) (*grpc.ClientConn, error) {
+	if transport := processTransport.Load(); transport != nil {
+		creds, err := transport.client(cfg.Target)
+		if err != nil {
+			return nil, err
+		}
+		if security := processMachine.Load(); security != nil {
+			audience, _ := strings.CutPrefix(cfg.Target, discovery.SchemeNacos+":///")
+			return DialWithConfig(cfg, grpc.WithTransportCredentials(creds), grpc.WithChainUnaryInterceptor(security.outgoing(audience)))
+		}
+		return DialWithConfig(cfg, grpc.WithTransportCredentials(creds))
+	}
+	return DialWithConfig(cfg, grpc.WithTransportCredentials(insecure.NewCredentials()))
 }

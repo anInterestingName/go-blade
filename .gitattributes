@@ -1,0 +1,9 @@
+# Keep Go source compatible with gofmt on every platform.
+*.go text eol=lf
+
+# Keep shell scripts LF-only so WSL/Linux bash parses them cleanly.
+*.sh text eol=lf
+
+# Migration runners verify the original byte stream, including line endings.
+deploy/sql/migrations/*.up.sql -text
+deploy/sql/postgresql/migrations/*.up.sql -text

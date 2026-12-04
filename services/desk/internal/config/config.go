@@ -7,6 +7,7 @@ import (
 	"github.com/go-blade/pkg/mq"
 	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/services/desk/internal/report"
 	"github.com/zeromicro/go-zero/rest"
 )
 
@@ -18,9 +19,20 @@ type Config struct {
 	Redis     pkgredis.Config       `json:"redis,optional"`
 	DB        database.Config       `json:"db,optional"`
 	MQ        mq.Config             `json:"mq,optional"`
+	// Report 配置默认关闭的独立报表模块。
+	Report report.Config `json:"report,optional"`
+	// Upstreams 定义System实时身份、权限和受控数据集服务。
+	Upstreams struct {
+		System pkgrpc.ClientConfig `json:"system,optional"`
+	} `json:"upstreams,optional"`
 }
 
 // GetNacos 返回 Nacos 配置中心与服务注册配置，实现 pkgconfig 的 nacosHolder 接口。
 func (c Config) GetNacos() pkgconfig.NacosConfig {
 	return c.Nacos
+}
+
+// ConfigureNacosUpstreams 使用逻辑服务名配置 System 访问。
+func (c *Config) ConfigureNacosUpstreams() {
+	c.Upstreams.System = c.Upstreams.System.ForService("system")
 }

@@ -1,0 +1,24 @@
+Name: vpn-api
+Host: 127.0.0.1
+Port: 8894
+Enabled: false
+InventoryEnabled: false
+AccountWritesEnabled: false
+RpcServer:
+  ListenOn: 127.0.0.1:9007
+Upstreams:
+  System:
+    Timeout: 1200
+Panel:
+  Origin: https://panel.example.invalid
+  CredentialsFile: ../../dist/service-secrets/vpn-marzban.json
+# 启用数据库管理时配置 PanelStore 和 DB。
+# PanelStore:
+#   KeyFile: ../../dist/service-secrets/vpn-panel-keys.json
+#   AllowedOrigins: [https://panel.example.invalid]
+# 开通订阅还需启用 InventoryEnabled 和 AccountWritesEnabled，先应用数据库迁移 000034。
+# 履约配置工具生成 CommerceFulfillment 和 Settings。
+# Settings: {}
+
+DB:
+  Driver: postgres

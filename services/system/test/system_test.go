@@ -50,6 +50,7 @@ func TestSystemService_E2E_Workflow(t *testing.T) {
 		&model.Dict{},
 		&model.AuditLog{},
 		&model.Param{},
+		&mq.OutboxRecord{},
 	)
 	require.NoError(t, err)
 
@@ -183,9 +184,11 @@ func TestSystemService_E2E_Workflow(t *testing.T) {
 		Status:   1,
 	}).Error)
 
-	// 2. 构造 ServiceContext 并拉起 gRPC Server
-	svcCtx := svc.NewServiceContext(config.Config{})
+	// 2. 构造 ServiceContext 并拉起 gRPC Server（启用后台 OutboxRelay）
+	svcCtx := svc.NewServiceContext(config.Config{LegacyUserIdentity: true})
 	svcCtx.DB = db
+	svcCtx.StartOutboxRelay(context.Background())
+	defer svcCtx.StopOutboxRelay()
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -292,10 +295,11 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		&model.Dict{},
 		&model.AuditLog{},
 		&model.Param{},
+		&mq.OutboxRecord{},
 	)
 	require.NoError(t, err)
 
-	svcCtx := svc.NewServiceContext(config.Config{})
+	svcCtx := svc.NewServiceContext(config.Config{LegacyUserIdentity: true})
 	svcCtx.DB = db
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -329,6 +333,11 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 	}
 	ctxAdmin := tenant.WithTenant(context.Background(), "000000")
 	ctxAdmin = jwt.WithClaims(ctxAdmin, adminClaims)
+	require.NoError(t, db.WithContext(ctxAdmin).Create(&model.Role{ID: 1, RoleName: "管理员", RoleAlias: "administrator", DataScopeType: 1}).Error)
+	require.NoError(t, db.WithContext(ctxAdmin).Create(&[]model.User{
+		{ID: 888001, Account: "admin", RoleID: "1", DeptID: 999001, Status: 1},
+		{ID: 888002, Account: "editor", RoleID: "1", DeptID: 999002, Status: 1},
+	}).Error)
 
 	updaterClaims := &jwt.BladeClaims{
 		TenantID: "000000",
@@ -495,8 +504,8 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		Current: 1,
 		Size:    10,
 	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), otherTenantUsers.Total)
+	require.Error(t, err, "缺少当前租户有效身份时应拒绝读取")
+	require.Nil(t, otherTenantUsers)
 
 	// 授权前调用 GetUserRoutes 应为空
 	routesBeforeGrant, err := client.GetUserRoutes(ctxAdmin, &systemv1.GetUserRoutesRequest{
@@ -664,6 +673,15 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 			RoleName: "specialist",
 			Account:  "spec_caller",
 		})
+		require.NoError(t, db.WithContext(ctxAdmin).Create(&[]model.User{
+			{ID: 990005, Account: "ds_caller_self", RoleID: "3003", DeptID: snowflake.ID(deptC.Id), Status: 1},
+			{ID: 990001, Account: "ds_caller_dept", RoleID: "3001", DeptID: snowflake.ID(deptB.Id), Status: 1},
+			{ID: 990002, Account: "ds_caller_child", RoleID: "3002", DeptID: snowflake.ID(deptB.Id), Status: 1},
+		}).Error)
+		require.NoError(t, db.Create(&model.Menu{ID: 990100, Code: "fixture_role_grant", Name: "角色分配", Category: 2, Action: "role:grant"}).Error)
+		require.NoError(t, db.Create(&model.RoleMenu{ID: 990101, RoleID: 3003, MenuID: 990100}).Error)
+		require.NoError(t, db.Create(&model.Menu{ID: 990102, Code: "fixture_user_add", Name: "用户新增", Category: 2, Action: "user:add"}).Error)
+		require.NoError(t, db.Create(&model.RoleMenu{ID: 990103, RoleID: 3003, MenuID: 990102}).Error)
 
 		// 分别在不同部门下创建测试用户（统一前缀 "ds_user_" 便于断言）
 		_, err = client.SaveUser(ctxAdmin, &systemv1.SaveUserRequest{
@@ -730,6 +748,7 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 			DataScopeType: int(database.DataScopeSelf),
 		}
 		require.NoError(t, db.WithContext(ctxAdmin).Create(roleCustom).Error)
+		require.NoError(t, db.WithContext(ctxAdmin).Create(&model.User{ID: 990009, Account: "ds_caller_custom", RoleID: "3004", DeptID: snowflake.ID(deptA.Id), Status: 1}).Error)
 
 		grantDSResp, err := client.GrantRoleDataScope(ctxAdmin, &systemv1.GrantRoleDataScopeRequest{
 			RoleId:        3004,
@@ -820,12 +839,11 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), listTenantsResp.Total)
 
-		// 尝试删除顶级管理租户 (ID=1, TenantID="000000") 应被豁免保护 (Affected=0)
-		delTopResp, err := client.DeleteTenants(ctxAdmin, &systemv1.DeleteTenantsRequest{
+		// 管理租户删除必须明确拒绝，避免前端把零影响行数提示为删除成功。
+		_, err = client.DeleteTenants(ctxAdmin, &systemv1.DeleteTenantsRequest{
 			Ids: []int64{1},
 		})
-		require.NoError(t, err)
-		assert.Equal(t, int64(0), delTopResp.Affected)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
 
 		// 删除普通租户正常生效
 		delNormalResp, err := client.DeleteTenants(ctxAdmin, &systemv1.DeleteTenantsRequest{
@@ -863,6 +881,13 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for RBACChangedEvent broadcast")
 		}
+
+		// 验证 RBAC 变更广播确实通过 blade_mq_outbox 本地事务发件箱表原子持久化并推进为已发送状态
+		var rbacOutboxCount int64
+		require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).
+			Where("topic = ? AND status = ?", event.TopicRBACChanged, mq.OutboxStatusSent).
+			Count(&rbacOutboxCount).Error)
+		assert.GreaterOrEqual(t, rbacOutboxCount, int64(1))
 
 		// 模拟网关通过 MQRecorder 投递两条属于不同租户的脱敏审计日志到 "blade.audit.api"
 		mqRec := auditlog.NewMQRecorder(svcCtx.MQBroker)
@@ -927,5 +952,388 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), crossTenantAudit.Total)
+	})
+}
+
+// TestSystemService_Batch2_TreeCycle_DeleteProtection_MenuKeys_And_DataScope 覆盖第二批工单（07-12）在 SystemService 层的业务边界：
+// 1. 部门树父节点存在性、自引用/祖先循环拒绝、含子部门删除拒绝；
+// 2. 数据字典父节点存在性、自引用/后代循环拒绝、含子字典项删除拒绝；
+// 3. 角色父节点存在性、防环、含下级角色/已绑定用户删除拒绝、普通编辑保留 data_scope_type 与 data_scope_dept_ids；
+// 4. GetRoleMenuIds 与 GrantRoleMenus 读写闭环、已软删菜单过滤、跨租户角色 NotFound、无 role:grant 权限拒绝；
+// 5. GrantRoleDataScope 自定义部门为空/非法/跨租户拒绝、切换非自定义类型自动清空 data_scope_dept_ids。
+func TestSystemService_Batch2_TreeCycle_DeleteProtection_MenuKeys_And_DataScope(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:system_batch2_test?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.Use(database.NewAuditPlugin()))
+	require.NoError(t, db.Use(database.NewDataScopePlugin()))
+
+	require.NoError(t, db.AutoMigrate(
+		&model.Tenant{},
+		&model.Menu{},
+		&model.User{},
+		&model.Role{},
+		&model.RoleMenu{},
+		&model.Dept{},
+		&model.Dict{},
+		&model.Post{},
+		&mq.OutboxRecord{},
+	))
+
+	svcCtx := svc.NewServiceContext(config.Config{LegacyUserIdentity: true})
+	svcCtx.DB = db
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer lis.Close()
+
+	grpcServer := pkgrpc.NewServer()
+	systemv1.RegisterSystemServiceServer(grpcServer, server.NewSystemServer(svcCtx))
+	go func() { _ = grpcServer.Serve(lis) }()
+	defer grpcServer.Stop()
+
+	conn, err := pkgrpc.Dial(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer conn.Close()
+	client := systemv1.NewSystemServiceClient(conn)
+
+	ctxAdmin := jwt.WithClaims(tenant.WithTenant(context.Background(), "000000"), &jwt.BladeClaims{
+		TenantID: "000000",
+		UserID:   10001,
+		DeptID:   20001,
+		RoleID:   "1",
+		RoleName: "administrator",
+		Account:  "admin",
+	})
+	ctxTenantB := jwt.WithClaims(tenant.WithTenant(context.Background(), "100001"), &jwt.BladeClaims{
+		TenantID: "100001",
+		UserID:   20001,
+		DeptID:   30001,
+		RoleID:   "11",
+		RoleName: "administrator",
+		Account:  "tenant_b_admin",
+	})
+
+	require.NoError(t, db.WithContext(ctxAdmin).Create(&model.Role{
+		ID: 1, TenantID: "000000", RoleName: "超管", RoleAlias: "administrator", DataScopeType: 1,
+	}).Error)
+	require.NoError(t, db.WithContext(ctxAdmin).Create(&model.User{
+		ID: 10001, TenantID: "000000", Account: "admin", Name: "超管", RoleID: "1", DeptID: 20001, Status: 1,
+	}).Error)
+
+	require.NoError(t, db.WithContext(ctxTenantB).Create(&model.Role{
+		ID: 11, TenantID: "100001", RoleName: "租户B超管", RoleAlias: "administrator", DataScopeType: 1,
+	}).Error)
+	require.NoError(t, db.WithContext(ctxTenantB).Create(&model.User{
+		ID: 20001, TenantID: "100001", Account: "tenant_b_admin", Name: "租户B超管", RoleID: "11", DeptID: 30001, Status: 1,
+	}).Error)
+
+	// -------------------- 工单 07：部门树防环与含子部门删除拒绝 --------------------
+	t.Run("Dept_CyclePrevention_And_ChildDeleteProtection", func(t *testing.T) {
+		// 父部门不存在应拒绝
+		_, err := client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{
+			ParentId: 99999999,
+			DeptName: "孤儿部门",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		deptRoot, err := client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{DeptName: "集团总部"})
+		require.NoError(t, err)
+		deptMid, err := client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{ParentId: deptRoot.Id, DeptName: "研发中心"})
+		require.NoError(t, err)
+		deptLeaf, err := client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{ParentId: deptMid.Id, DeptName: "平台组"})
+		require.NoError(t, err)
+
+		// 租户 B 的部门不能作为租户 000000 部门的父节点
+		otherTenantDept, err := client.SaveDept(ctxTenantB, &systemv1.SaveDeptRequest{DeptName: "外部租户部门"})
+		require.NoError(t, err)
+		_, err = client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{
+			Id:       deptMid.Id,
+			ParentId: otherTenantDept.Id,
+			DeptName: "研发中心",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// 父节点设为自身 -> 拒绝
+		_, err = client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{
+			Id:       deptRoot.Id,
+			ParentId: deptRoot.Id,
+			DeptName: "集团总部",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// 父节点设为后代节点 -> 拒绝
+		_, err = client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{
+			Id:       deptRoot.Id,
+			ParentId: deptLeaf.Id,
+			DeptName: "集团总部",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// 含未删除子部门时删除拒绝
+		_, err = client.DeleteDepts(ctxAdmin, &systemv1.DeleteDeptsRequest{Ids: []int64{deptMid.Id}})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Contains(t, status.Convert(err).Message(), "存在子部门")
+
+		// 先删叶子，再删父节点成功
+		_, err = client.DeleteDepts(ctxAdmin, &systemv1.DeleteDeptsRequest{Ids: []int64{deptLeaf.Id}})
+		require.NoError(t, err)
+		_, err = client.DeleteDepts(ctxAdmin, &systemv1.DeleteDeptsRequest{Ids: []int64{deptMid.Id}})
+		require.NoError(t, err)
+	})
+
+	// -------------------- 工单 08：字典防环与含子项删除拒绝 --------------------
+	t.Run("Dict_CyclePrevention_And_ChildDeleteProtection", func(t *testing.T) {
+		_, err := client.SaveDict(ctxAdmin, &systemv1.SaveDictRequest{
+			ParentId:  88888888,
+			Code:      "invalid_parent_dict",
+			DictKey:   "1",
+			DictValue: "无效父级",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		dictRoot, err := client.SaveDict(ctxAdmin, &systemv1.SaveDictRequest{
+			Code:      "env_type",
+			DictKey:   "-1",
+			DictValue: "环境类型",
+		})
+		require.NoError(t, err)
+		dictChild, err := client.SaveDict(ctxAdmin, &systemv1.SaveDictRequest{
+			ParentId:  dictRoot.Id,
+			Code:      "env_type",
+			DictKey:   "1",
+			DictValue: "生产环境",
+		})
+		require.NoError(t, err)
+
+		// 自引用拒绝
+		_, err = client.SaveDict(ctxAdmin, &systemv1.SaveDictRequest{
+			Id:        dictRoot.Id,
+			ParentId:  dictRoot.Id,
+			Code:      "env_type",
+			DictKey:   "-1",
+			DictValue: "环境类型",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// 后代循环拒绝
+		_, err = client.SaveDict(ctxAdmin, &systemv1.SaveDictRequest{
+			Id:        dictRoot.Id,
+			ParentId:  dictChild.Id,
+			Code:      "env_type",
+			DictKey:   "-1",
+			DictValue: "环境类型",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// 含未删除子项时删除拒绝
+		_, err = client.DeleteDicts(ctxAdmin, &systemv1.DeleteDictsRequest{Ids: []int64{dictRoot.Id}})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Contains(t, status.Convert(err).Message(), "存在子字典项")
+
+		// 先删子项再删根字典成功
+		_, err = client.DeleteDicts(ctxAdmin, &systemv1.DeleteDictsRequest{Ids: []int64{dictChild.Id}})
+		require.NoError(t, err)
+		_, err = client.DeleteDicts(ctxAdmin, &systemv1.DeleteDictsRequest{Ids: []int64{dictRoot.Id}})
+		require.NoError(t, err)
+	})
+
+	// -------------------- 工单 10：角色防环、关联保护与普通编辑保留 DataScope --------------------
+	t.Run("Role_CyclePrevention_BoundProtection_And_PreserveDataScope", func(t *testing.T) {
+		deptCustom, err := client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{DeptName: "数据范围测试部门"})
+		require.NoError(t, err)
+
+		roleParent, err := client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{
+			RoleName:  "技术总监",
+			RoleAlias: "tech_director",
+			Sort:      1,
+		})
+		require.NoError(t, err)
+		roleChild, err := client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{
+			ParentId:  roleParent.Id,
+			RoleName:  "研发组长",
+			RoleAlias: "team_lead",
+			Sort:      2,
+		})
+		require.NoError(t, err)
+
+		// 配置自定义数据权限
+		_, err = client.GrantRoleDataScope(ctxAdmin, &systemv1.GrantRoleDataScopeRequest{
+			RoleId:        roleChild.Id,
+			DataScopeType: int32(database.DataScopeCustom),
+			DeptIds:       []int64{deptCustom.Id},
+		})
+		require.NoError(t, err)
+
+		// 角色防环：父角色设为自身或子角色均拒绝
+		_, err = client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{
+			Id:        roleParent.Id,
+			ParentId:  roleParent.Id,
+			RoleName:  "技术总监",
+			RoleAlias: "tech_director",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		_, err = client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{
+			Id:        roleParent.Id,
+			ParentId:  roleChild.Id,
+			RoleName:  "技术总监",
+			RoleAlias: "tech_director",
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// 普通角色编辑（未传 DataScopeType，即 0，且清空 ParentId 为 0）不覆盖已有 data_scope_type 与 data_scope_dept_ids
+		_, err = client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{
+			Id:        roleChild.Id,
+			ParentId:  0,
+			RoleName:  "资深研发组长",
+			RoleAlias: "team_lead",
+			Sort:      3,
+		})
+		require.NoError(t, err)
+
+		var persisted model.Role
+		require.NoError(t, db.WithContext(ctxAdmin).First(&persisted, roleChild.Id).Error)
+		assert.Equal(t, snowflake.ID(0), persisted.ParentID)
+		assert.Equal(t, "资深研发组长", persisted.RoleName)
+		assert.Equal(t, int(database.DataScopeCustom), persisted.DataScopeType)
+		assert.Equal(t, snowflake.ID(deptCustom.Id).String(), persisted.DataScopeDeptIDs)
+
+		// 重新挂回父角色以验证下级角色保护
+		_, err = client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{
+			Id:        roleChild.Id,
+			ParentId:  roleParent.Id,
+			RoleName:  "资深研发组长",
+			RoleAlias: "team_lead",
+		})
+		require.NoError(t, err)
+
+		// 删除含下级角色的父角色 -> 拒绝
+		_, err = client.DeleteRoles(ctxAdmin, &systemv1.DeleteRolesRequest{Ids: []int64{roleParent.Id}})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Contains(t, status.Convert(err).Message(), "存在下级角色")
+
+		// 绑定一名用户到 roleChild，验证已分配用户的角色删除被拒绝
+		boundUser, err := client.SaveUser(ctxAdmin, &systemv1.SaveUserRequest{
+			Account: "bound_role_user",
+			Name:    "绑定角色员工",
+			DeptId:  deptCustom.Id,
+			RoleId:  snowflake.ID(roleChild.Id).String(),
+			Status:  1,
+		})
+		require.NoError(t, err)
+
+		_, err = client.DeleteRoles(ctxAdmin, &systemv1.DeleteRolesRequest{Ids: []int64{roleChild.Id}})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Contains(t, status.Convert(err).Message(), "角色已分配给用户")
+
+		// 删除用户后即可删除子角色与父角色
+		_, err = client.DeleteUsers(ctxAdmin, &systemv1.DeleteUsersRequest{Ids: []int64{boundUser.Id}})
+		require.NoError(t, err)
+		_, err = client.DeleteRoles(ctxAdmin, &systemv1.DeleteRolesRequest{Ids: []int64{roleChild.Id}})
+		require.NoError(t, err)
+		_, err = client.DeleteRoles(ctxAdmin, &systemv1.DeleteRolesRequest{Ids: []int64{roleParent.Id}})
+		require.NoError(t, err)
+	})
+
+	// -------------------- 工单 11 & 12：GetRoleMenuIds 与 GrantRoleDataScope 严格校验 --------------------
+	t.Run("RoleMenuIds_And_GrantRoleDataScope_Validation", func(t *testing.T) {
+		dept1, err := client.SaveDept(ctxAdmin, &systemv1.SaveDeptRequest{DeptName: "一部"})
+		require.NoError(t, err)
+		otherDept, err := client.SaveDept(ctxTenantB, &systemv1.SaveDeptRequest{DeptName: "外租户一部"})
+		require.NoError(t, err)
+
+		targetRole, err := client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{
+			RoleName:  "受测角色",
+			RoleAlias: "tested_role",
+		})
+		require.NoError(t, err)
+		otherRole, err := client.SaveRole(ctxTenantB, &systemv1.SaveRoleRequest{
+			RoleName:  "外租户角色",
+			RoleAlias: "other_role",
+		})
+		require.NoError(t, err)
+
+		menuA, err := client.SaveMenu(ctxAdmin, &systemv1.SaveMenuRequest{Code: "m_a", Name: "菜单A", Category: 1, Path: "/test-a", Component: "Layout"})
+		require.NoError(t, err)
+		menuB, err := client.SaveMenu(ctxAdmin, &systemv1.SaveMenuRequest{ParentId: menuA.Id, Code: "b_a", Name: "按钮A", Category: 2, Action: "test:a"})
+		require.NoError(t, err)
+
+		// 初始为空切片
+		initMenuIDs, err := client.GetRoleMenuIds(ctxAdmin, &systemv1.GetRoleMenuIdsRequest{RoleId: targetRole.Id})
+		require.NoError(t, err)
+		assert.Empty(t, initMenuIDs.MenuIds)
+
+		// 授权并回读（去重且升序）
+		_, err = client.GrantRoleMenus(ctxAdmin, &systemv1.GrantRoleMenusRequest{
+			RoleIds: []int64{targetRole.Id},
+			MenuIds: []int64{menuB.Id, menuA.Id, menuB.Id},
+		})
+		require.NoError(t, err)
+
+		readBack, err := client.GetRoleMenuIds(ctxAdmin, &systemv1.GetRoleMenuIdsRequest{RoleId: targetRole.Id})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{menuA.Id, menuB.Id}, readBack.MenuIds)
+
+		// 软删除按钮 menuB 后，GetRoleMenuIds 自动过滤已删除菜单
+		_, err = client.DeleteMenus(ctxAdmin, &systemv1.DeleteMenusRequest{Ids: []int64{menuB.Id}})
+		require.NoError(t, err)
+		afterDelMenu, err := client.GetRoleMenuIds(ctxAdmin, &systemv1.GetRoleMenuIdsRequest{RoleId: targetRole.Id})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{menuA.Id}, afterDelMenu.MenuIds)
+
+		// 跨租户查询角色菜单返回 NotFound
+		_, err = client.GetRoleMenuIds(ctxAdmin, &systemv1.GetRoleMenuIdsRequest{RoleId: otherRole.Id})
+		assert.Equal(t, codes.NotFound, status.Code(err))
+
+		// 无 role:grant 权限的普通用户调用 GetRoleMenuIds 返回 PermissionDenied
+		noPermRole, err := client.SaveRole(ctxAdmin, &systemv1.SaveRoleRequest{RoleName: "无授权权限角色", RoleAlias: "no_grant"})
+		require.NoError(t, err)
+		noPermUser, err := client.SaveUser(ctxAdmin, &systemv1.SaveUserRequest{
+			Account: "no_grant_user", Name: "普通人", DeptId: dept1.Id, RoleId: snowflake.ID(noPermRole.Id).String(), Status: 1,
+		})
+		require.NoError(t, err)
+		ctxNoPerm := jwt.WithClaims(tenant.WithTenant(context.Background(), "000000"), &jwt.BladeClaims{
+			TenantID: "000000", UserID: noPermUser.Id, DeptID: dept1.Id, RoleID: snowflake.ID(noPermRole.Id).String(), RoleName: "no_grant", Account: "no_grant_user",
+		})
+		_, err = client.GetRoleMenuIds(ctxNoPerm, &systemv1.GetRoleMenuIdsRequest{RoleId: targetRole.Id})
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		// GrantRoleDataScope：自定义范围为空部门 -> 拒绝
+		_, err = client.GrantRoleDataScope(ctxAdmin, &systemv1.GrantRoleDataScopeRequest{
+			RoleId:        targetRole.Id,
+			DataScopeType: int32(database.DataScopeCustom),
+			DeptIds:       nil,
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// GrantRoleDataScope：自定义范围含外租户部门 -> 拒绝
+		_, err = client.GrantRoleDataScope(ctxAdmin, &systemv1.GrantRoleDataScopeRequest{
+			RoleId:        targetRole.Id,
+			DataScopeType: int32(database.DataScopeCustom),
+			DeptIds:       []int64{dept1.Id, otherDept.Id},
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// 合法设置自定义部门范围
+		_, err = client.GrantRoleDataScope(ctxAdmin, &systemv1.GrantRoleDataScopeRequest{
+			RoleId:        targetRole.Id,
+			DataScopeType: int32(database.DataScopeCustom),
+			DeptIds:       []int64{dept1.Id},
+		})
+		require.NoError(t, err)
+
+		// 切换为非自定义范围（如 DataScopeDept = 3），即使请求附带旧 DeptIds 也必须强制清空 data_scope_dept_ids
+		_, err = client.GrantRoleDataScope(ctxAdmin, &systemv1.GrantRoleDataScopeRequest{
+			RoleId:        targetRole.Id,
+			DataScopeType: int32(database.DataScopeDept),
+			DeptIds:       []int64{dept1.Id},
+		})
+		require.NoError(t, err)
+
+		var updatedRole model.Role
+		require.NoError(t, db.WithContext(ctxAdmin).First(&updatedRole, targetRole.Id).Error)
+		assert.Equal(t, int(database.DataScopeDept), updatedRole.DataScopeType)
+		assert.Equal(t, "", updatedRole.DataScopeDeptIDs)
 	})
 }

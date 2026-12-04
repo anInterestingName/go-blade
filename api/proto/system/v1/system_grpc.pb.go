@@ -19,33 +19,77 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SystemService_GetTenant_FullMethodName          = "/system.v1.SystemService/GetTenant"
-	SystemService_ListTenants_FullMethodName        = "/system.v1.SystemService/ListTenants"
-	SystemService_SaveTenant_FullMethodName         = "/system.v1.SystemService/SaveTenant"
-	SystemService_DeleteTenants_FullMethodName      = "/system.v1.SystemService/DeleteTenants"
-	SystemService_GetUser_FullMethodName            = "/system.v1.SystemService/GetUser"
-	SystemService_GetUserRoutes_FullMethodName      = "/system.v1.SystemService/GetUserRoutes"
-	SystemService_ListUsers_FullMethodName          = "/system.v1.SystemService/ListUsers"
-	SystemService_SaveUser_FullMethodName           = "/system.v1.SystemService/SaveUser"
-	SystemService_DeleteUsers_FullMethodName        = "/system.v1.SystemService/DeleteUsers"
-	SystemService_GetDeptTree_FullMethodName        = "/system.v1.SystemService/GetDeptTree"
-	SystemService_SaveDept_FullMethodName           = "/system.v1.SystemService/SaveDept"
-	SystemService_DeleteDepts_FullMethodName        = "/system.v1.SystemService/DeleteDepts"
-	SystemService_ListRoles_FullMethodName          = "/system.v1.SystemService/ListRoles"
-	SystemService_SaveRole_FullMethodName           = "/system.v1.SystemService/SaveRole"
-	SystemService_DeleteRoles_FullMethodName        = "/system.v1.SystemService/DeleteRoles"
-	SystemService_GrantRoleMenus_FullMethodName     = "/system.v1.SystemService/GrantRoleMenus"
-	SystemService_GrantRoleDataScope_FullMethodName = "/system.v1.SystemService/GrantRoleDataScope"
-	SystemService_GetMenuTree_FullMethodName        = "/system.v1.SystemService/GetMenuTree"
-	SystemService_SaveMenu_FullMethodName           = "/system.v1.SystemService/SaveMenu"
-	SystemService_DeleteMenus_FullMethodName        = "/system.v1.SystemService/DeleteMenus"
-	SystemService_ListDicts_FullMethodName          = "/system.v1.SystemService/ListDicts"
-	SystemService_SaveDict_FullMethodName           = "/system.v1.SystemService/SaveDict"
-	SystemService_DeleteDicts_FullMethodName        = "/system.v1.SystemService/DeleteDicts"
-	SystemService_ListAuditLogs_FullMethodName      = "/system.v1.SystemService/ListAuditLogs"
-	SystemService_ListParams_FullMethodName         = "/system.v1.SystemService/ListParams"
-	SystemService_SaveParam_FullMethodName          = "/system.v1.SystemService/SaveParam"
-	SystemService_DeleteParams_FullMethodName       = "/system.v1.SystemService/DeleteParams"
+	SystemService_ResolveBusinessAccess_FullMethodName       = "/system.v1.SystemService/ResolveBusinessAccess"
+	SystemService_ListVPNOptions_FullMethodName              = "/system.v1.SystemService/ListVPNOptions"
+	SystemService_GetDepartmentMonthlyReport_FullMethodName  = "/system.v1.SystemService/GetDepartmentMonthlyReport"
+	SystemService_GetTenant_FullMethodName                   = "/system.v1.SystemService/GetTenant"
+	SystemService_ListTenants_FullMethodName                 = "/system.v1.SystemService/ListTenants"
+	SystemService_SaveTenant_FullMethodName                  = "/system.v1.SystemService/SaveTenant"
+	SystemService_DeleteTenants_FullMethodName               = "/system.v1.SystemService/DeleteTenants"
+	SystemService_GetUser_FullMethodName                     = "/system.v1.SystemService/GetUser"
+	SystemService_GetUserDetail_FullMethodName               = "/system.v1.SystemService/GetUserDetail"
+	SystemService_GetUserRoutes_FullMethodName               = "/system.v1.SystemService/GetUserRoutes"
+	SystemService_ListUsers_FullMethodName                   = "/system.v1.SystemService/ListUsers"
+	SystemService_SaveUser_FullMethodName                    = "/system.v1.SystemService/SaveUser"
+	SystemService_DeleteUsers_FullMethodName                 = "/system.v1.SystemService/DeleteUsers"
+	SystemService_GetDeptTree_FullMethodName                 = "/system.v1.SystemService/GetDeptTree"
+	SystemService_SaveDept_FullMethodName                    = "/system.v1.SystemService/SaveDept"
+	SystemService_DeleteDepts_FullMethodName                 = "/system.v1.SystemService/DeleteDepts"
+	SystemService_ListRoles_FullMethodName                   = "/system.v1.SystemService/ListRoles"
+	SystemService_SaveRole_FullMethodName                    = "/system.v1.SystemService/SaveRole"
+	SystemService_DeleteRoles_FullMethodName                 = "/system.v1.SystemService/DeleteRoles"
+	SystemService_GrantRoleMenus_FullMethodName              = "/system.v1.SystemService/GrantRoleMenus"
+	SystemService_GetRoleMenuIds_FullMethodName              = "/system.v1.SystemService/GetRoleMenuIds"
+	SystemService_GrantRoleDataScope_FullMethodName          = "/system.v1.SystemService/GrantRoleDataScope"
+	SystemService_GetMenuTree_FullMethodName                 = "/system.v1.SystemService/GetMenuTree"
+	SystemService_SaveMenu_FullMethodName                    = "/system.v1.SystemService/SaveMenu"
+	SystemService_DeleteMenus_FullMethodName                 = "/system.v1.SystemService/DeleteMenus"
+	SystemService_ListDicts_FullMethodName                   = "/system.v1.SystemService/ListDicts"
+	SystemService_SaveDict_FullMethodName                    = "/system.v1.SystemService/SaveDict"
+	SystemService_DeleteDicts_FullMethodName                 = "/system.v1.SystemService/DeleteDicts"
+	SystemService_ListAuditLogs_FullMethodName               = "/system.v1.SystemService/ListAuditLogs"
+	SystemService_ListParams_FullMethodName                  = "/system.v1.SystemService/ListParams"
+	SystemService_SaveParam_FullMethodName                   = "/system.v1.SystemService/SaveParam"
+	SystemService_DeleteParams_FullMethodName                = "/system.v1.SystemService/DeleteParams"
+	SystemService_UpdatePassword_FullMethodName              = "/system.v1.SystemService/UpdatePassword"
+	SystemService_ResetPassword_FullMethodName               = "/system.v1.SystemService/ResetPassword"
+	SystemService_ListErrorLogs_FullMethodName               = "/system.v1.SystemService/ListErrorLogs"
+	SystemService_ListPosts_FullMethodName                   = "/system.v1.SystemService/ListPosts"
+	SystemService_SavePost_FullMethodName                    = "/system.v1.SystemService/SavePost"
+	SystemService_DeletePosts_FullMethodName                 = "/system.v1.SystemService/DeletePosts"
+	SystemService_GetRegionTree_FullMethodName               = "/system.v1.SystemService/GetRegionTree"
+	SystemService_ListRegions_FullMethodName                 = "/system.v1.SystemService/ListRegions"
+	SystemService_SaveRegion_FullMethodName                  = "/system.v1.SystemService/SaveRegion"
+	SystemService_DeleteRegions_FullMethodName               = "/system.v1.SystemService/DeleteRegions"
+	SystemService_UpdateUserInfo_FullMethodName              = "/system.v1.SystemService/UpdateUserInfo"
+	SystemService_ResolveUnlockUsers_FullMethodName          = "/system.v1.SystemService/ResolveUnlockUsers"
+	SystemService_ListUsualLogs_FullMethodName               = "/system.v1.SystemService/ListUsualLogs"
+	SystemService_GetUsualLog_FullMethodName                 = "/system.v1.SystemService/GetUsualLog"
+	SystemService_ReportUsualLogs_FullMethodName             = "/system.v1.SystemService/ReportUsualLogs"
+	SystemService_ListTopMenus_FullMethodName                = "/system.v1.SystemService/ListTopMenus"
+	SystemService_GetTopMenuDetail_FullMethodName            = "/system.v1.SystemService/GetTopMenuDetail"
+	SystemService_SaveTopMenu_FullMethodName                 = "/system.v1.SystemService/SaveTopMenu"
+	SystemService_DeleteTopMenus_FullMethodName              = "/system.v1.SystemService/DeleteTopMenus"
+	SystemService_GetTopMenuGrantTree_FullMethodName         = "/system.v1.SystemService/GetTopMenuGrantTree"
+	SystemService_GetTopMenuMenuIds_FullMethodName           = "/system.v1.SystemService/GetTopMenuMenuIds"
+	SystemService_GrantTopMenus_FullMethodName               = "/system.v1.SystemService/GrantTopMenus"
+	SystemService_GetUserTopMenus_FullMethodName             = "/system.v1.SystemService/GetUserTopMenus"
+	SystemService_ListCommerceUsers_FullMethodName           = "/system.v1.SystemService/ListCommerceUsers"
+	SystemService_ResolveReferencedUserLabels_FullMethodName = "/system.v1.SystemService/ResolveReferencedUserLabels"
+	SystemService_ListTagCategories_FullMethodName           = "/system.v1.SystemService/ListTagCategories"
+	SystemService_GetTagCategoryDetail_FullMethodName        = "/system.v1.SystemService/GetTagCategoryDetail"
+	SystemService_CreateTagCategory_FullMethodName           = "/system.v1.SystemService/CreateTagCategory"
+	SystemService_UpdateTagCategory_FullMethodName           = "/system.v1.SystemService/UpdateTagCategory"
+	SystemService_ChangeTagCategoryStatus_FullMethodName     = "/system.v1.SystemService/ChangeTagCategoryStatus"
+	SystemService_RemoveTagCategory_FullMethodName           = "/system.v1.SystemService/RemoveTagCategory"
+	SystemService_ListTags_FullMethodName                    = "/system.v1.SystemService/ListTags"
+	SystemService_GetTagDetail_FullMethodName                = "/system.v1.SystemService/GetTagDetail"
+	SystemService_GetTagTree_FullMethodName                  = "/system.v1.SystemService/GetTagTree"
+	SystemService_GetTagOptions_FullMethodName               = "/system.v1.SystemService/GetTagOptions"
+	SystemService_CreateTag_FullMethodName                   = "/system.v1.SystemService/CreateTag"
+	SystemService_UpdateTag_FullMethodName                   = "/system.v1.SystemService/UpdateTag"
+	SystemService_ChangeTagStatus_FullMethodName             = "/system.v1.SystemService/ChangeTagStatus"
+	SystemService_RemoveTag_FullMethodName                   = "/system.v1.SystemService/RemoveTag"
 )
 
 // SystemServiceClient is the client API for SystemService service.
@@ -54,6 +98,12 @@ const (
 //
 // SystemService 核心系统管理 gRPC 服务契约。
 type SystemServiceClient interface {
+	// ResolveBusinessAccess 提供商城与 VPN 内部实时授权，不发布 HTTP 路由。
+	ResolveBusinessAccess(ctx context.Context, in *ResolveBusinessAccessRequest, opts ...grpc.CallOption) (*ResolveBusinessAccessResponse, error)
+	// ListVPNOptions 查询当前操作允许访问的租户或用户候选项。
+	ListVPNOptions(ctx context.Context, in *ListVPNOptionsRequest, opts ...grpc.CallOption) (*ListVPNOptionsResponse, error)
+	// GetDepartmentMonthlyReport 提供按当前身份、租户和 DataScope 过滤的部门月报数据。
+	GetDepartmentMonthlyReport(ctx context.Context, in *DepartmentMonthlyReportRequest, opts ...grpc.CallOption) (*DepartmentMonthlyReportResponse, error)
 	// GetTenant 查询指定租户的配置与元数据。
 	GetTenant(ctx context.Context, in *GetTenantRequest, opts ...grpc.CallOption) (*GetTenantResponse, error)
 	// ListTenants 分页查询系统租户列表。
@@ -64,6 +114,8 @@ type SystemServiceClient interface {
 	DeleteTenants(ctx context.Context, in *DeleteTenantsRequest, opts ...grpc.CallOption) (*DeleteTenantsResponse, error)
 	// GetUser 查询用户详情及关联的权限信息。
 	GetUser(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*GetUserResponse, error)
+	// GetUserDetail 查询管理权限及数据范围内的目标用户（包含冻结用户）。
+	GetUserDetail(ctx context.Context, in *GetUserDetailRequest, opts ...grpc.CallOption) (*GetUserDetailResponse, error)
 	// GetUserRoutes 获取当前用户的菜单树与按钮权限列表。
 	GetUserRoutes(ctx context.Context, in *GetUserRoutesRequest, opts ...grpc.CallOption) (*GetUserRoutesResponse, error)
 	// ListUsers 分页查询系统用户列表。
@@ -86,6 +138,8 @@ type SystemServiceClient interface {
 	DeleteRoles(ctx context.Context, in *DeleteRolesRequest, opts ...grpc.CallOption) (*DeleteRolesResponse, error)
 	// GrantRoleMenus 为角色分配菜单与按钮权限。
 	GrantRoleMenus(ctx context.Context, in *GrantRoleMenusRequest, opts ...grpc.CallOption) (*GrantRoleMenusResponse, error)
+	// GetRoleMenuIds 查询指定角色已分配的菜单与按钮主键 ID 列表。
+	GetRoleMenuIds(ctx context.Context, in *GetRoleMenuIdsRequest, opts ...grpc.CallOption) (*GetRoleMenuIdsResponse, error)
 	// GrantRoleDataScope 为角色分配数据权限类型与自定义部门集合。
 	GrantRoleDataScope(ctx context.Context, in *GrantRoleDataScopeRequest, opts ...grpc.CallOption) (*GrantRoleDataScopeResponse, error)
 	// GetMenuTree 查询菜单与权限按钮列表。
@@ -108,6 +162,84 @@ type SystemServiceClient interface {
 	SaveParam(ctx context.Context, in *SaveParamRequest, opts ...grpc.CallOption) (*SaveParamResponse, error)
 	// DeleteParams 批量逻辑删除系统动态参数。
 	DeleteParams(ctx context.Context, in *DeleteParamsRequest, opts ...grpc.CallOption) (*DeleteParamsResponse, error)
+	// UpdatePassword 校验旧密码并修改当前用户登录密码。
+	UpdatePassword(ctx context.Context, in *UpdatePasswordRequest, opts ...grpc.CallOption) (*UpdatePasswordResponse, error)
+	// ResetPassword 按当前租户初始密码参数批量重置指定用户的登录密码。
+	ResetPassword(ctx context.Context, in *ResetPasswordRequest, opts ...grpc.CallOption) (*ResetPasswordResponse, error)
+	// ListErrorLogs 分页查询系统全局异常日志列表。
+	ListErrorLogs(ctx context.Context, in *ListErrorLogsRequest, opts ...grpc.CallOption) (*ListErrorLogsResponse, error)
+	// ListPosts 分页查询系统岗位列表。
+	ListPosts(ctx context.Context, in *ListPostsRequest, opts ...grpc.CallOption) (*ListPostsResponse, error)
+	// SavePost 新增或修改系统岗位。
+	SavePost(ctx context.Context, in *SavePostRequest, opts ...grpc.CallOption) (*SavePostResponse, error)
+	// DeletePosts 批量逻辑删除系统岗位。
+	DeletePosts(ctx context.Context, in *DeletePostsRequest, opts ...grpc.CallOption) (*DeletePostsResponse, error)
+	// GetRegionTree 获取国家/省/市/区县多级行政区划树。
+	GetRegionTree(ctx context.Context, in *GetRegionTreeRequest, opts ...grpc.CallOption) (*GetRegionTreeResponse, error)
+	// ListRegions 查询行政区划平铺/懒加载列表。
+	ListRegions(ctx context.Context, in *ListRegionsRequest, opts ...grpc.CallOption) (*ListRegionsResponse, error)
+	// SaveRegion 新增或修改行政区划节点。
+	SaveRegion(ctx context.Context, in *SaveRegionRequest, opts ...grpc.CallOption) (*SaveRegionResponse, error)
+	// DeleteRegions 批量逻辑删除行政区划节点。
+	DeleteRegions(ctx context.Context, in *DeleteRegionsRequest, opts ...grpc.CallOption) (*DeleteRegionsResponse, error)
+	// UpdateUserInfo 已登录用户自助更新个人白名单资料与头像。
+	UpdateUserInfo(ctx context.Context, in *UpdateUserInfoRequest, opts ...grpc.CallOption) (*UpdateUserInfoResponse, error)
+	// ResolveUnlockUsers 管理员校验解锁目标用户权限与数据范围并解析登录账号。
+	ResolveUnlockUsers(ctx context.Context, in *ResolveUnlockUsersRequest, opts ...grpc.CallOption) (*ResolveUnlockUsersResponse, error)
+	// ListUsualLogs 分页查询通用业务日志列表。
+	ListUsualLogs(ctx context.Context, in *ListUsualLogsRequest, opts ...grpc.CallOption) (*ListUsualLogsResponse, error)
+	// GetUsualLog 查询单条通用业务日志详情。
+	GetUsualLog(ctx context.Context, in *GetUsualLogRequest, opts ...grpc.CallOption) (*GetUsualLogResponse, error)
+	// ReportUsualLogs 前端批量受控上报通用/错误日志。
+	ReportUsualLogs(ctx context.Context, in *ReportUsualLogsRequest, opts ...grpc.CallOption) (*ReportUsualLogsResponse, error)
+	// ListTopMenus 分页查询顶部导航菜单分组列表。
+	ListTopMenus(ctx context.Context, in *ListTopMenusRequest, opts ...grpc.CallOption) (*ListTopMenusResponse, error)
+	// GetTopMenuDetail 查询顶部导航菜单分组详情。
+	GetTopMenuDetail(ctx context.Context, in *GetTopMenuDetailRequest, opts ...grpc.CallOption) (*GetTopMenuDetailResponse, error)
+	// SaveTopMenu 新增或修改顶部导航菜单分组。
+	SaveTopMenu(ctx context.Context, in *SaveTopMenuRequest, opts ...grpc.CallOption) (*SaveTopMenuResponse, error)
+	// DeleteTopMenus 批量逻辑删除顶部导航菜单分组。
+	DeleteTopMenus(ctx context.Context, in *DeleteTopMenusRequest, opts ...grpc.CallOption) (*DeleteTopMenusResponse, error)
+	// GetTopMenuGrantTree 获取可分配给顶部导航菜单分组的菜单树。
+	GetTopMenuGrantTree(ctx context.Context, in *GetTopMenuGrantTreeRequest, opts ...grpc.CallOption) (*GetTopMenuGrantTreeResponse, error)
+	// GetTopMenuMenuIds 查询顶部导航菜单分组已关联的菜单主键 ID 列表。
+	GetTopMenuMenuIds(ctx context.Context, in *GetTopMenuMenuIdsRequest, opts ...grpc.CallOption) (*GetTopMenuMenuIdsResponse, error)
+	// GrantTopMenus 为顶部导航菜单分组配置关联菜单范围。
+	GrantTopMenus(ctx context.Context, in *GrantTopMenusRequest, opts ...grpc.CallOption) (*GrantTopMenusResponse, error)
+	// GetUserTopMenus 获取当前用户可见的顶部导航菜单分组列表。
+	GetUserTopMenus(ctx context.Context, in *GetUserTopMenusRequest, opts ...grpc.CallOption) (*GetUserTopMenusResponse, error)
+	// ListCommerceUsers 向商城提供经营租户内的用户目录摘要。
+	ListCommerceUsers(ctx context.Context, in *ListCommerceUsersRequest, opts ...grpc.CallOption) (*ListCommerceUsersResponse, error)
+	// ResolveReferencedUserLabels 返回业务服务已授权记录引用的用户名称。
+	ResolveReferencedUserLabels(ctx context.Context, in *ResolveReferencedUserLabelsRequest, opts ...grpc.CallOption) (*ResolveReferencedUserLabelsResponse, error)
+	// ListTagCategories 分页查询当前租户标签分类列表。
+	ListTagCategories(ctx context.Context, in *ListTagCategoriesRequest, opts ...grpc.CallOption) (*ListTagCategoriesResponse, error)
+	// GetTagCategoryDetail 查询当前租户标签分类详情。
+	GetTagCategoryDetail(ctx context.Context, in *GetTagCategoryDetailRequest, opts ...grpc.CallOption) (*GetTagCategoryDetailResponse, error)
+	// CreateTagCategory 新增当前租户标签分类。
+	CreateTagCategory(ctx context.Context, in *CreateTagCategoryRequest, opts ...grpc.CallOption) (*TagMutationResponse, error)
+	// UpdateTagCategory 按乐观锁版本更新当前租户标签分类。
+	UpdateTagCategory(ctx context.Context, in *UpdateTagCategoryRequest, opts ...grpc.CallOption) (*TagMutationResponse, error)
+	// ChangeTagCategoryStatus 按乐观锁版本切换标签分类状态。
+	ChangeTagCategoryStatus(ctx context.Context, in *ChangeTagCategoryStatusRequest, opts ...grpc.CallOption) (*TagMutationResponse, error)
+	// RemoveTagCategory 按乐观锁版本逻辑删除空标签分类。
+	RemoveTagCategory(ctx context.Context, in *RemoveTagCategoryRequest, opts ...grpc.CallOption) (*RemoveTagResultResponse, error)
+	// ListTags 分页查询标签列表。
+	ListTags(ctx context.Context, in *ListTagsRequest, opts ...grpc.CallOption) (*ListTagsResponse, error)
+	// GetTagDetail 查询标签详情。
+	GetTagDetail(ctx context.Context, in *GetTagDetailRequest, opts ...grpc.CallOption) (*GetTagDetailResponse, error)
+	// GetTagTree 查询指定分类的完整标签管理树。
+	GetTagTree(ctx context.Context, in *GetTagTreeRequest, opts ...grpc.CallOption) (*GetTagTreeResponse, error)
+	// GetTagOptions 查询指定分类下分类、祖先与自身均启用的有效标签选项。
+	GetTagOptions(ctx context.Context, in *GetTagOptionsRequest, opts ...grpc.CallOption) (*GetTagOptionsResponse, error)
+	// CreateTag 在分类内新增根标签或子标签。
+	CreateTag(ctx context.Context, in *CreateTagRequest, opts ...grpc.CallOption) (*TagMutationResponse, error)
+	// UpdateTag 在分类锁与资源乐观锁保护下编辑或移动标签。
+	UpdateTag(ctx context.Context, in *UpdateTagRequest, opts ...grpc.CallOption) (*TagMutationResponse, error)
+	// ChangeTagStatus 按乐观锁版本切换标签自身状态（不级联改写子标签）。
+	ChangeTagStatus(ctx context.Context, in *ChangeTagStatusRequest, opts ...grpc.CallOption) (*TagMutationResponse, error)
+	// RemoveTag 按乐观锁版本逻辑删除叶子标签。
+	RemoveTag(ctx context.Context, in *RemoveTagRequest, opts ...grpc.CallOption) (*RemoveTagResultResponse, error)
 }
 
 type systemServiceClient struct {
@@ -116,6 +248,36 @@ type systemServiceClient struct {
 
 func NewSystemServiceClient(cc grpc.ClientConnInterface) SystemServiceClient {
 	return &systemServiceClient{cc}
+}
+
+func (c *systemServiceClient) ResolveBusinessAccess(ctx context.Context, in *ResolveBusinessAccessRequest, opts ...grpc.CallOption) (*ResolveBusinessAccessResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveBusinessAccessResponse)
+	err := c.cc.Invoke(ctx, SystemService_ResolveBusinessAccess_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListVPNOptions(ctx context.Context, in *ListVPNOptionsRequest, opts ...grpc.CallOption) (*ListVPNOptionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListVPNOptionsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListVPNOptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetDepartmentMonthlyReport(ctx context.Context, in *DepartmentMonthlyReportRequest, opts ...grpc.CallOption) (*DepartmentMonthlyReportResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DepartmentMonthlyReportResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetDepartmentMonthlyReport_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *systemServiceClient) GetTenant(ctx context.Context, in *GetTenantRequest, opts ...grpc.CallOption) (*GetTenantResponse, error) {
@@ -162,6 +324,16 @@ func (c *systemServiceClient) GetUser(ctx context.Context, in *GetUserRequest, o
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetUserResponse)
 	err := c.cc.Invoke(ctx, SystemService_GetUser_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetUserDetail(ctx context.Context, in *GetUserDetailRequest, opts ...grpc.CallOption) (*GetUserDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetUserDetailResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetUserDetail_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +450,16 @@ func (c *systemServiceClient) GrantRoleMenus(ctx context.Context, in *GrantRoleM
 	return out, nil
 }
 
+func (c *systemServiceClient) GetRoleMenuIds(ctx context.Context, in *GetRoleMenuIdsRequest, opts ...grpc.CallOption) (*GetRoleMenuIdsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRoleMenuIdsResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetRoleMenuIds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *systemServiceClient) GrantRoleDataScope(ctx context.Context, in *GrantRoleDataScopeRequest, opts ...grpc.CallOption) (*GrantRoleDataScopeResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GrantRoleDataScopeResponse)
@@ -388,12 +570,408 @@ func (c *systemServiceClient) DeleteParams(ctx context.Context, in *DeleteParams
 	return out, nil
 }
 
+func (c *systemServiceClient) UpdatePassword(ctx context.Context, in *UpdatePasswordRequest, opts ...grpc.CallOption) (*UpdatePasswordResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdatePasswordResponse)
+	err := c.cc.Invoke(ctx, SystemService_UpdatePassword_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ResetPassword(ctx context.Context, in *ResetPasswordRequest, opts ...grpc.CallOption) (*ResetPasswordResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResetPasswordResponse)
+	err := c.cc.Invoke(ctx, SystemService_ResetPassword_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListErrorLogs(ctx context.Context, in *ListErrorLogsRequest, opts ...grpc.CallOption) (*ListErrorLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListErrorLogsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListErrorLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListPosts(ctx context.Context, in *ListPostsRequest, opts ...grpc.CallOption) (*ListPostsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPostsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListPosts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) SavePost(ctx context.Context, in *SavePostRequest, opts ...grpc.CallOption) (*SavePostResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SavePostResponse)
+	err := c.cc.Invoke(ctx, SystemService_SavePost_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) DeletePosts(ctx context.Context, in *DeletePostsRequest, opts ...grpc.CallOption) (*DeletePostsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeletePostsResponse)
+	err := c.cc.Invoke(ctx, SystemService_DeletePosts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetRegionTree(ctx context.Context, in *GetRegionTreeRequest, opts ...grpc.CallOption) (*GetRegionTreeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRegionTreeResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetRegionTree_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListRegions(ctx context.Context, in *ListRegionsRequest, opts ...grpc.CallOption) (*ListRegionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRegionsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListRegions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) SaveRegion(ctx context.Context, in *SaveRegionRequest, opts ...grpc.CallOption) (*SaveRegionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveRegionResponse)
+	err := c.cc.Invoke(ctx, SystemService_SaveRegion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) DeleteRegions(ctx context.Context, in *DeleteRegionsRequest, opts ...grpc.CallOption) (*DeleteRegionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteRegionsResponse)
+	err := c.cc.Invoke(ctx, SystemService_DeleteRegions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) UpdateUserInfo(ctx context.Context, in *UpdateUserInfoRequest, opts ...grpc.CallOption) (*UpdateUserInfoResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateUserInfoResponse)
+	err := c.cc.Invoke(ctx, SystemService_UpdateUserInfo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ResolveUnlockUsers(ctx context.Context, in *ResolveUnlockUsersRequest, opts ...grpc.CallOption) (*ResolveUnlockUsersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveUnlockUsersResponse)
+	err := c.cc.Invoke(ctx, SystemService_ResolveUnlockUsers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListUsualLogs(ctx context.Context, in *ListUsualLogsRequest, opts ...grpc.CallOption) (*ListUsualLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUsualLogsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListUsualLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetUsualLog(ctx context.Context, in *GetUsualLogRequest, opts ...grpc.CallOption) (*GetUsualLogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetUsualLogResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetUsualLog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ReportUsualLogs(ctx context.Context, in *ReportUsualLogsRequest, opts ...grpc.CallOption) (*ReportUsualLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportUsualLogsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ReportUsualLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListTopMenus(ctx context.Context, in *ListTopMenusRequest, opts ...grpc.CallOption) (*ListTopMenusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTopMenusResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListTopMenus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetTopMenuDetail(ctx context.Context, in *GetTopMenuDetailRequest, opts ...grpc.CallOption) (*GetTopMenuDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTopMenuDetailResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetTopMenuDetail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) SaveTopMenu(ctx context.Context, in *SaveTopMenuRequest, opts ...grpc.CallOption) (*SaveTopMenuResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveTopMenuResponse)
+	err := c.cc.Invoke(ctx, SystemService_SaveTopMenu_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) DeleteTopMenus(ctx context.Context, in *DeleteTopMenusRequest, opts ...grpc.CallOption) (*DeleteTopMenusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteTopMenusResponse)
+	err := c.cc.Invoke(ctx, SystemService_DeleteTopMenus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetTopMenuGrantTree(ctx context.Context, in *GetTopMenuGrantTreeRequest, opts ...grpc.CallOption) (*GetTopMenuGrantTreeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTopMenuGrantTreeResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetTopMenuGrantTree_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetTopMenuMenuIds(ctx context.Context, in *GetTopMenuMenuIdsRequest, opts ...grpc.CallOption) (*GetTopMenuMenuIdsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTopMenuMenuIdsResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetTopMenuMenuIds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GrantTopMenus(ctx context.Context, in *GrantTopMenusRequest, opts ...grpc.CallOption) (*GrantTopMenusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GrantTopMenusResponse)
+	err := c.cc.Invoke(ctx, SystemService_GrantTopMenus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetUserTopMenus(ctx context.Context, in *GetUserTopMenusRequest, opts ...grpc.CallOption) (*GetUserTopMenusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetUserTopMenusResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetUserTopMenus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListCommerceUsers(ctx context.Context, in *ListCommerceUsersRequest, opts ...grpc.CallOption) (*ListCommerceUsersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListCommerceUsersResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListCommerceUsers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ResolveReferencedUserLabels(ctx context.Context, in *ResolveReferencedUserLabelsRequest, opts ...grpc.CallOption) (*ResolveReferencedUserLabelsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveReferencedUserLabelsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ResolveReferencedUserLabels_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListTagCategories(ctx context.Context, in *ListTagCategoriesRequest, opts ...grpc.CallOption) (*ListTagCategoriesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTagCategoriesResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListTagCategories_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetTagCategoryDetail(ctx context.Context, in *GetTagCategoryDetailRequest, opts ...grpc.CallOption) (*GetTagCategoryDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTagCategoryDetailResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetTagCategoryDetail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) CreateTagCategory(ctx context.Context, in *CreateTagCategoryRequest, opts ...grpc.CallOption) (*TagMutationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TagMutationResponse)
+	err := c.cc.Invoke(ctx, SystemService_CreateTagCategory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) UpdateTagCategory(ctx context.Context, in *UpdateTagCategoryRequest, opts ...grpc.CallOption) (*TagMutationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TagMutationResponse)
+	err := c.cc.Invoke(ctx, SystemService_UpdateTagCategory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ChangeTagCategoryStatus(ctx context.Context, in *ChangeTagCategoryStatusRequest, opts ...grpc.CallOption) (*TagMutationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TagMutationResponse)
+	err := c.cc.Invoke(ctx, SystemService_ChangeTagCategoryStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) RemoveTagCategory(ctx context.Context, in *RemoveTagCategoryRequest, opts ...grpc.CallOption) (*RemoveTagResultResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveTagResultResponse)
+	err := c.cc.Invoke(ctx, SystemService_RemoveTagCategory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ListTags(ctx context.Context, in *ListTagsRequest, opts ...grpc.CallOption) (*ListTagsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTagsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ListTags_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetTagDetail(ctx context.Context, in *GetTagDetailRequest, opts ...grpc.CallOption) (*GetTagDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTagDetailResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetTagDetail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetTagTree(ctx context.Context, in *GetTagTreeRequest, opts ...grpc.CallOption) (*GetTagTreeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTagTreeResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetTagTree_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetTagOptions(ctx context.Context, in *GetTagOptionsRequest, opts ...grpc.CallOption) (*GetTagOptionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTagOptionsResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetTagOptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) CreateTag(ctx context.Context, in *CreateTagRequest, opts ...grpc.CallOption) (*TagMutationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TagMutationResponse)
+	err := c.cc.Invoke(ctx, SystemService_CreateTag_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) UpdateTag(ctx context.Context, in *UpdateTagRequest, opts ...grpc.CallOption) (*TagMutationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TagMutationResponse)
+	err := c.cc.Invoke(ctx, SystemService_UpdateTag_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) ChangeTagStatus(ctx context.Context, in *ChangeTagStatusRequest, opts ...grpc.CallOption) (*TagMutationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TagMutationResponse)
+	err := c.cc.Invoke(ctx, SystemService_ChangeTagStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) RemoveTag(ctx context.Context, in *RemoveTagRequest, opts ...grpc.CallOption) (*RemoveTagResultResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveTagResultResponse)
+	err := c.cc.Invoke(ctx, SystemService_RemoveTag_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SystemServiceServer is the server API for SystemService service.
 // All implementations must embed UnimplementedSystemServiceServer
 // for forward compatibility.
 //
 // SystemService 核心系统管理 gRPC 服务契约。
 type SystemServiceServer interface {
+	// ResolveBusinessAccess 提供商城与 VPN 内部实时授权，不发布 HTTP 路由。
+	ResolveBusinessAccess(context.Context, *ResolveBusinessAccessRequest) (*ResolveBusinessAccessResponse, error)
+	// ListVPNOptions 查询当前操作允许访问的租户或用户候选项。
+	ListVPNOptions(context.Context, *ListVPNOptionsRequest) (*ListVPNOptionsResponse, error)
+	// GetDepartmentMonthlyReport 提供按当前身份、租户和 DataScope 过滤的部门月报数据。
+	GetDepartmentMonthlyReport(context.Context, *DepartmentMonthlyReportRequest) (*DepartmentMonthlyReportResponse, error)
 	// GetTenant 查询指定租户的配置与元数据。
 	GetTenant(context.Context, *GetTenantRequest) (*GetTenantResponse, error)
 	// ListTenants 分页查询系统租户列表。
@@ -404,6 +982,8 @@ type SystemServiceServer interface {
 	DeleteTenants(context.Context, *DeleteTenantsRequest) (*DeleteTenantsResponse, error)
 	// GetUser 查询用户详情及关联的权限信息。
 	GetUser(context.Context, *GetUserRequest) (*GetUserResponse, error)
+	// GetUserDetail 查询管理权限及数据范围内的目标用户（包含冻结用户）。
+	GetUserDetail(context.Context, *GetUserDetailRequest) (*GetUserDetailResponse, error)
 	// GetUserRoutes 获取当前用户的菜单树与按钮权限列表。
 	GetUserRoutes(context.Context, *GetUserRoutesRequest) (*GetUserRoutesResponse, error)
 	// ListUsers 分页查询系统用户列表。
@@ -426,6 +1006,8 @@ type SystemServiceServer interface {
 	DeleteRoles(context.Context, *DeleteRolesRequest) (*DeleteRolesResponse, error)
 	// GrantRoleMenus 为角色分配菜单与按钮权限。
 	GrantRoleMenus(context.Context, *GrantRoleMenusRequest) (*GrantRoleMenusResponse, error)
+	// GetRoleMenuIds 查询指定角色已分配的菜单与按钮主键 ID 列表。
+	GetRoleMenuIds(context.Context, *GetRoleMenuIdsRequest) (*GetRoleMenuIdsResponse, error)
 	// GrantRoleDataScope 为角色分配数据权限类型与自定义部门集合。
 	GrantRoleDataScope(context.Context, *GrantRoleDataScopeRequest) (*GrantRoleDataScopeResponse, error)
 	// GetMenuTree 查询菜单与权限按钮列表。
@@ -448,6 +1030,84 @@ type SystemServiceServer interface {
 	SaveParam(context.Context, *SaveParamRequest) (*SaveParamResponse, error)
 	// DeleteParams 批量逻辑删除系统动态参数。
 	DeleteParams(context.Context, *DeleteParamsRequest) (*DeleteParamsResponse, error)
+	// UpdatePassword 校验旧密码并修改当前用户登录密码。
+	UpdatePassword(context.Context, *UpdatePasswordRequest) (*UpdatePasswordResponse, error)
+	// ResetPassword 按当前租户初始密码参数批量重置指定用户的登录密码。
+	ResetPassword(context.Context, *ResetPasswordRequest) (*ResetPasswordResponse, error)
+	// ListErrorLogs 分页查询系统全局异常日志列表。
+	ListErrorLogs(context.Context, *ListErrorLogsRequest) (*ListErrorLogsResponse, error)
+	// ListPosts 分页查询系统岗位列表。
+	ListPosts(context.Context, *ListPostsRequest) (*ListPostsResponse, error)
+	// SavePost 新增或修改系统岗位。
+	SavePost(context.Context, *SavePostRequest) (*SavePostResponse, error)
+	// DeletePosts 批量逻辑删除系统岗位。
+	DeletePosts(context.Context, *DeletePostsRequest) (*DeletePostsResponse, error)
+	// GetRegionTree 获取国家/省/市/区县多级行政区划树。
+	GetRegionTree(context.Context, *GetRegionTreeRequest) (*GetRegionTreeResponse, error)
+	// ListRegions 查询行政区划平铺/懒加载列表。
+	ListRegions(context.Context, *ListRegionsRequest) (*ListRegionsResponse, error)
+	// SaveRegion 新增或修改行政区划节点。
+	SaveRegion(context.Context, *SaveRegionRequest) (*SaveRegionResponse, error)
+	// DeleteRegions 批量逻辑删除行政区划节点。
+	DeleteRegions(context.Context, *DeleteRegionsRequest) (*DeleteRegionsResponse, error)
+	// UpdateUserInfo 已登录用户自助更新个人白名单资料与头像。
+	UpdateUserInfo(context.Context, *UpdateUserInfoRequest) (*UpdateUserInfoResponse, error)
+	// ResolveUnlockUsers 管理员校验解锁目标用户权限与数据范围并解析登录账号。
+	ResolveUnlockUsers(context.Context, *ResolveUnlockUsersRequest) (*ResolveUnlockUsersResponse, error)
+	// ListUsualLogs 分页查询通用业务日志列表。
+	ListUsualLogs(context.Context, *ListUsualLogsRequest) (*ListUsualLogsResponse, error)
+	// GetUsualLog 查询单条通用业务日志详情。
+	GetUsualLog(context.Context, *GetUsualLogRequest) (*GetUsualLogResponse, error)
+	// ReportUsualLogs 前端批量受控上报通用/错误日志。
+	ReportUsualLogs(context.Context, *ReportUsualLogsRequest) (*ReportUsualLogsResponse, error)
+	// ListTopMenus 分页查询顶部导航菜单分组列表。
+	ListTopMenus(context.Context, *ListTopMenusRequest) (*ListTopMenusResponse, error)
+	// GetTopMenuDetail 查询顶部导航菜单分组详情。
+	GetTopMenuDetail(context.Context, *GetTopMenuDetailRequest) (*GetTopMenuDetailResponse, error)
+	// SaveTopMenu 新增或修改顶部导航菜单分组。
+	SaveTopMenu(context.Context, *SaveTopMenuRequest) (*SaveTopMenuResponse, error)
+	// DeleteTopMenus 批量逻辑删除顶部导航菜单分组。
+	DeleteTopMenus(context.Context, *DeleteTopMenusRequest) (*DeleteTopMenusResponse, error)
+	// GetTopMenuGrantTree 获取可分配给顶部导航菜单分组的菜单树。
+	GetTopMenuGrantTree(context.Context, *GetTopMenuGrantTreeRequest) (*GetTopMenuGrantTreeResponse, error)
+	// GetTopMenuMenuIds 查询顶部导航菜单分组已关联的菜单主键 ID 列表。
+	GetTopMenuMenuIds(context.Context, *GetTopMenuMenuIdsRequest) (*GetTopMenuMenuIdsResponse, error)
+	// GrantTopMenus 为顶部导航菜单分组配置关联菜单范围。
+	GrantTopMenus(context.Context, *GrantTopMenusRequest) (*GrantTopMenusResponse, error)
+	// GetUserTopMenus 获取当前用户可见的顶部导航菜单分组列表。
+	GetUserTopMenus(context.Context, *GetUserTopMenusRequest) (*GetUserTopMenusResponse, error)
+	// ListCommerceUsers 向商城提供经营租户内的用户目录摘要。
+	ListCommerceUsers(context.Context, *ListCommerceUsersRequest) (*ListCommerceUsersResponse, error)
+	// ResolveReferencedUserLabels 返回业务服务已授权记录引用的用户名称。
+	ResolveReferencedUserLabels(context.Context, *ResolveReferencedUserLabelsRequest) (*ResolveReferencedUserLabelsResponse, error)
+	// ListTagCategories 分页查询当前租户标签分类列表。
+	ListTagCategories(context.Context, *ListTagCategoriesRequest) (*ListTagCategoriesResponse, error)
+	// GetTagCategoryDetail 查询当前租户标签分类详情。
+	GetTagCategoryDetail(context.Context, *GetTagCategoryDetailRequest) (*GetTagCategoryDetailResponse, error)
+	// CreateTagCategory 新增当前租户标签分类。
+	CreateTagCategory(context.Context, *CreateTagCategoryRequest) (*TagMutationResponse, error)
+	// UpdateTagCategory 按乐观锁版本更新当前租户标签分类。
+	UpdateTagCategory(context.Context, *UpdateTagCategoryRequest) (*TagMutationResponse, error)
+	// ChangeTagCategoryStatus 按乐观锁版本切换标签分类状态。
+	ChangeTagCategoryStatus(context.Context, *ChangeTagCategoryStatusRequest) (*TagMutationResponse, error)
+	// RemoveTagCategory 按乐观锁版本逻辑删除空标签分类。
+	RemoveTagCategory(context.Context, *RemoveTagCategoryRequest) (*RemoveTagResultResponse, error)
+	// ListTags 分页查询标签列表。
+	ListTags(context.Context, *ListTagsRequest) (*ListTagsResponse, error)
+	// GetTagDetail 查询标签详情。
+	GetTagDetail(context.Context, *GetTagDetailRequest) (*GetTagDetailResponse, error)
+	// GetTagTree 查询指定分类的完整标签管理树。
+	GetTagTree(context.Context, *GetTagTreeRequest) (*GetTagTreeResponse, error)
+	// GetTagOptions 查询指定分类下分类、祖先与自身均启用的有效标签选项。
+	GetTagOptions(context.Context, *GetTagOptionsRequest) (*GetTagOptionsResponse, error)
+	// CreateTag 在分类内新增根标签或子标签。
+	CreateTag(context.Context, *CreateTagRequest) (*TagMutationResponse, error)
+	// UpdateTag 在分类锁与资源乐观锁保护下编辑或移动标签。
+	UpdateTag(context.Context, *UpdateTagRequest) (*TagMutationResponse, error)
+	// ChangeTagStatus 按乐观锁版本切换标签自身状态（不级联改写子标签）。
+	ChangeTagStatus(context.Context, *ChangeTagStatusRequest) (*TagMutationResponse, error)
+	// RemoveTag 按乐观锁版本逻辑删除叶子标签。
+	RemoveTag(context.Context, *RemoveTagRequest) (*RemoveTagResultResponse, error)
 	mustEmbedUnimplementedSystemServiceServer()
 }
 
@@ -458,6 +1118,15 @@ type SystemServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedSystemServiceServer struct{}
 
+func (UnimplementedSystemServiceServer) ResolveBusinessAccess(context.Context, *ResolveBusinessAccessRequest) (*ResolveBusinessAccessResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveBusinessAccess not implemented")
+}
+func (UnimplementedSystemServiceServer) ListVPNOptions(context.Context, *ListVPNOptionsRequest) (*ListVPNOptionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListVPNOptions not implemented")
+}
+func (UnimplementedSystemServiceServer) GetDepartmentMonthlyReport(context.Context, *DepartmentMonthlyReportRequest) (*DepartmentMonthlyReportResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDepartmentMonthlyReport not implemented")
+}
 func (UnimplementedSystemServiceServer) GetTenant(context.Context, *GetTenantRequest) (*GetTenantResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetTenant not implemented")
 }
@@ -472,6 +1141,9 @@ func (UnimplementedSystemServiceServer) DeleteTenants(context.Context, *DeleteTe
 }
 func (UnimplementedSystemServiceServer) GetUser(context.Context, *GetUserRequest) (*GetUserResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetUser not implemented")
+}
+func (UnimplementedSystemServiceServer) GetUserDetail(context.Context, *GetUserDetailRequest) (*GetUserDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetUserDetail not implemented")
 }
 func (UnimplementedSystemServiceServer) GetUserRoutes(context.Context, *GetUserRoutesRequest) (*GetUserRoutesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetUserRoutes not implemented")
@@ -506,6 +1178,9 @@ func (UnimplementedSystemServiceServer) DeleteRoles(context.Context, *DeleteRole
 func (UnimplementedSystemServiceServer) GrantRoleMenus(context.Context, *GrantRoleMenusRequest) (*GrantRoleMenusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GrantRoleMenus not implemented")
 }
+func (UnimplementedSystemServiceServer) GetRoleMenuIds(context.Context, *GetRoleMenuIdsRequest) (*GetRoleMenuIdsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRoleMenuIds not implemented")
+}
 func (UnimplementedSystemServiceServer) GrantRoleDataScope(context.Context, *GrantRoleDataScopeRequest) (*GrantRoleDataScopeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GrantRoleDataScope not implemented")
 }
@@ -539,6 +1214,123 @@ func (UnimplementedSystemServiceServer) SaveParam(context.Context, *SaveParamReq
 func (UnimplementedSystemServiceServer) DeleteParams(context.Context, *DeleteParamsRequest) (*DeleteParamsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteParams not implemented")
 }
+func (UnimplementedSystemServiceServer) UpdatePassword(context.Context, *UpdatePasswordRequest) (*UpdatePasswordResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdatePassword not implemented")
+}
+func (UnimplementedSystemServiceServer) ResetPassword(context.Context, *ResetPasswordRequest) (*ResetPasswordResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResetPassword not implemented")
+}
+func (UnimplementedSystemServiceServer) ListErrorLogs(context.Context, *ListErrorLogsRequest) (*ListErrorLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListErrorLogs not implemented")
+}
+func (UnimplementedSystemServiceServer) ListPosts(context.Context, *ListPostsRequest) (*ListPostsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPosts not implemented")
+}
+func (UnimplementedSystemServiceServer) SavePost(context.Context, *SavePostRequest) (*SavePostResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SavePost not implemented")
+}
+func (UnimplementedSystemServiceServer) DeletePosts(context.Context, *DeletePostsRequest) (*DeletePostsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeletePosts not implemented")
+}
+func (UnimplementedSystemServiceServer) GetRegionTree(context.Context, *GetRegionTreeRequest) (*GetRegionTreeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRegionTree not implemented")
+}
+func (UnimplementedSystemServiceServer) ListRegions(context.Context, *ListRegionsRequest) (*ListRegionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListRegions not implemented")
+}
+func (UnimplementedSystemServiceServer) SaveRegion(context.Context, *SaveRegionRequest) (*SaveRegionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveRegion not implemented")
+}
+func (UnimplementedSystemServiceServer) DeleteRegions(context.Context, *DeleteRegionsRequest) (*DeleteRegionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteRegions not implemented")
+}
+func (UnimplementedSystemServiceServer) UpdateUserInfo(context.Context, *UpdateUserInfoRequest) (*UpdateUserInfoResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateUserInfo not implemented")
+}
+func (UnimplementedSystemServiceServer) ResolveUnlockUsers(context.Context, *ResolveUnlockUsersRequest) (*ResolveUnlockUsersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveUnlockUsers not implemented")
+}
+func (UnimplementedSystemServiceServer) ListUsualLogs(context.Context, *ListUsualLogsRequest) (*ListUsualLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListUsualLogs not implemented")
+}
+func (UnimplementedSystemServiceServer) GetUsualLog(context.Context, *GetUsualLogRequest) (*GetUsualLogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetUsualLog not implemented")
+}
+func (UnimplementedSystemServiceServer) ReportUsualLogs(context.Context, *ReportUsualLogsRequest) (*ReportUsualLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportUsualLogs not implemented")
+}
+func (UnimplementedSystemServiceServer) ListTopMenus(context.Context, *ListTopMenusRequest) (*ListTopMenusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTopMenus not implemented")
+}
+func (UnimplementedSystemServiceServer) GetTopMenuDetail(context.Context, *GetTopMenuDetailRequest) (*GetTopMenuDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTopMenuDetail not implemented")
+}
+func (UnimplementedSystemServiceServer) SaveTopMenu(context.Context, *SaveTopMenuRequest) (*SaveTopMenuResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveTopMenu not implemented")
+}
+func (UnimplementedSystemServiceServer) DeleteTopMenus(context.Context, *DeleteTopMenusRequest) (*DeleteTopMenusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteTopMenus not implemented")
+}
+func (UnimplementedSystemServiceServer) GetTopMenuGrantTree(context.Context, *GetTopMenuGrantTreeRequest) (*GetTopMenuGrantTreeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTopMenuGrantTree not implemented")
+}
+func (UnimplementedSystemServiceServer) GetTopMenuMenuIds(context.Context, *GetTopMenuMenuIdsRequest) (*GetTopMenuMenuIdsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTopMenuMenuIds not implemented")
+}
+func (UnimplementedSystemServiceServer) GrantTopMenus(context.Context, *GrantTopMenusRequest) (*GrantTopMenusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GrantTopMenus not implemented")
+}
+func (UnimplementedSystemServiceServer) GetUserTopMenus(context.Context, *GetUserTopMenusRequest) (*GetUserTopMenusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetUserTopMenus not implemented")
+}
+func (UnimplementedSystemServiceServer) ListCommerceUsers(context.Context, *ListCommerceUsersRequest) (*ListCommerceUsersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListCommerceUsers not implemented")
+}
+func (UnimplementedSystemServiceServer) ResolveReferencedUserLabels(context.Context, *ResolveReferencedUserLabelsRequest) (*ResolveReferencedUserLabelsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveReferencedUserLabels not implemented")
+}
+func (UnimplementedSystemServiceServer) ListTagCategories(context.Context, *ListTagCategoriesRequest) (*ListTagCategoriesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTagCategories not implemented")
+}
+func (UnimplementedSystemServiceServer) GetTagCategoryDetail(context.Context, *GetTagCategoryDetailRequest) (*GetTagCategoryDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTagCategoryDetail not implemented")
+}
+func (UnimplementedSystemServiceServer) CreateTagCategory(context.Context, *CreateTagCategoryRequest) (*TagMutationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateTagCategory not implemented")
+}
+func (UnimplementedSystemServiceServer) UpdateTagCategory(context.Context, *UpdateTagCategoryRequest) (*TagMutationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateTagCategory not implemented")
+}
+func (UnimplementedSystemServiceServer) ChangeTagCategoryStatus(context.Context, *ChangeTagCategoryStatusRequest) (*TagMutationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ChangeTagCategoryStatus not implemented")
+}
+func (UnimplementedSystemServiceServer) RemoveTagCategory(context.Context, *RemoveTagCategoryRequest) (*RemoveTagResultResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveTagCategory not implemented")
+}
+func (UnimplementedSystemServiceServer) ListTags(context.Context, *ListTagsRequest) (*ListTagsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTags not implemented")
+}
+func (UnimplementedSystemServiceServer) GetTagDetail(context.Context, *GetTagDetailRequest) (*GetTagDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTagDetail not implemented")
+}
+func (UnimplementedSystemServiceServer) GetTagTree(context.Context, *GetTagTreeRequest) (*GetTagTreeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTagTree not implemented")
+}
+func (UnimplementedSystemServiceServer) GetTagOptions(context.Context, *GetTagOptionsRequest) (*GetTagOptionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTagOptions not implemented")
+}
+func (UnimplementedSystemServiceServer) CreateTag(context.Context, *CreateTagRequest) (*TagMutationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateTag not implemented")
+}
+func (UnimplementedSystemServiceServer) UpdateTag(context.Context, *UpdateTagRequest) (*TagMutationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateTag not implemented")
+}
+func (UnimplementedSystemServiceServer) ChangeTagStatus(context.Context, *ChangeTagStatusRequest) (*TagMutationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ChangeTagStatus not implemented")
+}
+func (UnimplementedSystemServiceServer) RemoveTag(context.Context, *RemoveTagRequest) (*RemoveTagResultResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveTag not implemented")
+}
 func (UnimplementedSystemServiceServer) mustEmbedUnimplementedSystemServiceServer() {}
 func (UnimplementedSystemServiceServer) testEmbeddedByValue()                       {}
 
@@ -558,6 +1350,60 @@ func RegisterSystemServiceServer(s grpc.ServiceRegistrar, srv SystemServiceServe
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&SystemService_ServiceDesc, srv)
+}
+
+func _SystemService_ResolveBusinessAccess_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveBusinessAccessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ResolveBusinessAccess(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ResolveBusinessAccess_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ResolveBusinessAccess(ctx, req.(*ResolveBusinessAccessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListVPNOptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListVPNOptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListVPNOptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListVPNOptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListVPNOptions(ctx, req.(*ListVPNOptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetDepartmentMonthlyReport_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DepartmentMonthlyReportRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetDepartmentMonthlyReport(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetDepartmentMonthlyReport_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetDepartmentMonthlyReport(ctx, req.(*DepartmentMonthlyReportRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _SystemService_GetTenant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -646,6 +1492,24 @@ func _SystemService_GetUser_Handler(srv interface{}, ctx context.Context, dec fu
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SystemServiceServer).GetUser(ctx, req.(*GetUserRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetUserDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetUserDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetUserDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetUserDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetUserDetail(ctx, req.(*GetUserDetailRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -848,6 +1712,24 @@ func _SystemService_GrantRoleMenus_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SystemService_GetRoleMenuIds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRoleMenuIdsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetRoleMenuIds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetRoleMenuIds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetRoleMenuIds(ctx, req.(*GetRoleMenuIdsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SystemService_GrantRoleDataScope_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GrantRoleDataScopeRequest)
 	if err := dec(in); err != nil {
@@ -1046,6 +1928,708 @@ func _SystemService_DeleteParams_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SystemService_UpdatePassword_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdatePasswordRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).UpdatePassword(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_UpdatePassword_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).UpdatePassword(ctx, req.(*UpdatePasswordRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ResetPassword_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResetPasswordRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ResetPassword(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ResetPassword_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ResetPassword(ctx, req.(*ResetPasswordRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListErrorLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListErrorLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListErrorLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListErrorLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListErrorLogs(ctx, req.(*ListErrorLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListPosts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListPostsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListPosts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListPosts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListPosts(ctx, req.(*ListPostsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_SavePost_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SavePostRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).SavePost(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_SavePost_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).SavePost(ctx, req.(*SavePostRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_DeletePosts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeletePostsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).DeletePosts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_DeletePosts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).DeletePosts(ctx, req.(*DeletePostsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetRegionTree_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRegionTreeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetRegionTree(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetRegionTree_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetRegionTree(ctx, req.(*GetRegionTreeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListRegions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRegionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListRegions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListRegions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListRegions(ctx, req.(*ListRegionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_SaveRegion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveRegionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).SaveRegion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_SaveRegion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).SaveRegion(ctx, req.(*SaveRegionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_DeleteRegions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteRegionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).DeleteRegions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_DeleteRegions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).DeleteRegions(ctx, req.(*DeleteRegionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_UpdateUserInfo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateUserInfoRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).UpdateUserInfo(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_UpdateUserInfo_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).UpdateUserInfo(ctx, req.(*UpdateUserInfoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ResolveUnlockUsers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveUnlockUsersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ResolveUnlockUsers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ResolveUnlockUsers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ResolveUnlockUsers(ctx, req.(*ResolveUnlockUsersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListUsualLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUsualLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListUsualLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListUsualLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListUsualLogs(ctx, req.(*ListUsualLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetUsualLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetUsualLogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetUsualLog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetUsualLog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetUsualLog(ctx, req.(*GetUsualLogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ReportUsualLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportUsualLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ReportUsualLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ReportUsualLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ReportUsualLogs(ctx, req.(*ReportUsualLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListTopMenus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTopMenusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListTopMenus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListTopMenus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListTopMenus(ctx, req.(*ListTopMenusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetTopMenuDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTopMenuDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetTopMenuDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetTopMenuDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetTopMenuDetail(ctx, req.(*GetTopMenuDetailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_SaveTopMenu_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveTopMenuRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).SaveTopMenu(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_SaveTopMenu_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).SaveTopMenu(ctx, req.(*SaveTopMenuRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_DeleteTopMenus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteTopMenusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).DeleteTopMenus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_DeleteTopMenus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).DeleteTopMenus(ctx, req.(*DeleteTopMenusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetTopMenuGrantTree_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTopMenuGrantTreeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetTopMenuGrantTree(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetTopMenuGrantTree_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetTopMenuGrantTree(ctx, req.(*GetTopMenuGrantTreeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetTopMenuMenuIds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTopMenuMenuIdsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetTopMenuMenuIds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetTopMenuMenuIds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetTopMenuMenuIds(ctx, req.(*GetTopMenuMenuIdsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GrantTopMenus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GrantTopMenusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GrantTopMenus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GrantTopMenus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GrantTopMenus(ctx, req.(*GrantTopMenusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetUserTopMenus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetUserTopMenusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetUserTopMenus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetUserTopMenus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetUserTopMenus(ctx, req.(*GetUserTopMenusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListCommerceUsers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListCommerceUsersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListCommerceUsers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListCommerceUsers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListCommerceUsers(ctx, req.(*ListCommerceUsersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ResolveReferencedUserLabels_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveReferencedUserLabelsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ResolveReferencedUserLabels(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ResolveReferencedUserLabels_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ResolveReferencedUserLabels(ctx, req.(*ResolveReferencedUserLabelsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListTagCategories_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTagCategoriesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListTagCategories(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListTagCategories_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListTagCategories(ctx, req.(*ListTagCategoriesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetTagCategoryDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTagCategoryDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetTagCategoryDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetTagCategoryDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetTagCategoryDetail(ctx, req.(*GetTagCategoryDetailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_CreateTagCategory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateTagCategoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).CreateTagCategory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_CreateTagCategory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).CreateTagCategory(ctx, req.(*CreateTagCategoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_UpdateTagCategory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateTagCategoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).UpdateTagCategory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_UpdateTagCategory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).UpdateTagCategory(ctx, req.(*UpdateTagCategoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ChangeTagCategoryStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ChangeTagCategoryStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ChangeTagCategoryStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ChangeTagCategoryStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ChangeTagCategoryStatus(ctx, req.(*ChangeTagCategoryStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_RemoveTagCategory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveTagCategoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).RemoveTagCategory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_RemoveTagCategory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).RemoveTagCategory(ctx, req.(*RemoveTagCategoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ListTags_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTagsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ListTags(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ListTags_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ListTags(ctx, req.(*ListTagsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetTagDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTagDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetTagDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetTagDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetTagDetail(ctx, req.(*GetTagDetailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetTagTree_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTagTreeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetTagTree(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetTagTree_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetTagTree(ctx, req.(*GetTagTreeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetTagOptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTagOptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetTagOptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetTagOptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetTagOptions(ctx, req.(*GetTagOptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_CreateTag_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateTagRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).CreateTag(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_CreateTag_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).CreateTag(ctx, req.(*CreateTagRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_UpdateTag_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateTagRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).UpdateTag(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_UpdateTag_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).UpdateTag(ctx, req.(*UpdateTagRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_ChangeTagStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ChangeTagStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ChangeTagStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ChangeTagStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ChangeTagStatus(ctx, req.(*ChangeTagStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_RemoveTag_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveTagRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).RemoveTag(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_RemoveTag_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).RemoveTag(ctx, req.(*RemoveTagRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SystemService_ServiceDesc is the grpc.ServiceDesc for SystemService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1053,6 +2637,18 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "system.v1.SystemService",
 	HandlerType: (*SystemServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ResolveBusinessAccess",
+			Handler:    _SystemService_ResolveBusinessAccess_Handler,
+		},
+		{
+			MethodName: "ListVPNOptions",
+			Handler:    _SystemService_ListVPNOptions_Handler,
+		},
+		{
+			MethodName: "GetDepartmentMonthlyReport",
+			Handler:    _SystemService_GetDepartmentMonthlyReport_Handler,
+		},
 		{
 			MethodName: "GetTenant",
 			Handler:    _SystemService_GetTenant_Handler,
@@ -1072,6 +2668,10 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetUser",
 			Handler:    _SystemService_GetUser_Handler,
+		},
+		{
+			MethodName: "GetUserDetail",
+			Handler:    _SystemService_GetUserDetail_Handler,
 		},
 		{
 			MethodName: "GetUserRoutes",
@@ -1118,6 +2718,10 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _SystemService_GrantRoleMenus_Handler,
 		},
 		{
+			MethodName: "GetRoleMenuIds",
+			Handler:    _SystemService_GetRoleMenuIds_Handler,
+		},
+		{
 			MethodName: "GrantRoleDataScope",
 			Handler:    _SystemService_GrantRoleDataScope_Handler,
 		},
@@ -1160,6 +2764,162 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteParams",
 			Handler:    _SystemService_DeleteParams_Handler,
+		},
+		{
+			MethodName: "UpdatePassword",
+			Handler:    _SystemService_UpdatePassword_Handler,
+		},
+		{
+			MethodName: "ResetPassword",
+			Handler:    _SystemService_ResetPassword_Handler,
+		},
+		{
+			MethodName: "ListErrorLogs",
+			Handler:    _SystemService_ListErrorLogs_Handler,
+		},
+		{
+			MethodName: "ListPosts",
+			Handler:    _SystemService_ListPosts_Handler,
+		},
+		{
+			MethodName: "SavePost",
+			Handler:    _SystemService_SavePost_Handler,
+		},
+		{
+			MethodName: "DeletePosts",
+			Handler:    _SystemService_DeletePosts_Handler,
+		},
+		{
+			MethodName: "GetRegionTree",
+			Handler:    _SystemService_GetRegionTree_Handler,
+		},
+		{
+			MethodName: "ListRegions",
+			Handler:    _SystemService_ListRegions_Handler,
+		},
+		{
+			MethodName: "SaveRegion",
+			Handler:    _SystemService_SaveRegion_Handler,
+		},
+		{
+			MethodName: "DeleteRegions",
+			Handler:    _SystemService_DeleteRegions_Handler,
+		},
+		{
+			MethodName: "UpdateUserInfo",
+			Handler:    _SystemService_UpdateUserInfo_Handler,
+		},
+		{
+			MethodName: "ResolveUnlockUsers",
+			Handler:    _SystemService_ResolveUnlockUsers_Handler,
+		},
+		{
+			MethodName: "ListUsualLogs",
+			Handler:    _SystemService_ListUsualLogs_Handler,
+		},
+		{
+			MethodName: "GetUsualLog",
+			Handler:    _SystemService_GetUsualLog_Handler,
+		},
+		{
+			MethodName: "ReportUsualLogs",
+			Handler:    _SystemService_ReportUsualLogs_Handler,
+		},
+		{
+			MethodName: "ListTopMenus",
+			Handler:    _SystemService_ListTopMenus_Handler,
+		},
+		{
+			MethodName: "GetTopMenuDetail",
+			Handler:    _SystemService_GetTopMenuDetail_Handler,
+		},
+		{
+			MethodName: "SaveTopMenu",
+			Handler:    _SystemService_SaveTopMenu_Handler,
+		},
+		{
+			MethodName: "DeleteTopMenus",
+			Handler:    _SystemService_DeleteTopMenus_Handler,
+		},
+		{
+			MethodName: "GetTopMenuGrantTree",
+			Handler:    _SystemService_GetTopMenuGrantTree_Handler,
+		},
+		{
+			MethodName: "GetTopMenuMenuIds",
+			Handler:    _SystemService_GetTopMenuMenuIds_Handler,
+		},
+		{
+			MethodName: "GrantTopMenus",
+			Handler:    _SystemService_GrantTopMenus_Handler,
+		},
+		{
+			MethodName: "GetUserTopMenus",
+			Handler:    _SystemService_GetUserTopMenus_Handler,
+		},
+		{
+			MethodName: "ListCommerceUsers",
+			Handler:    _SystemService_ListCommerceUsers_Handler,
+		},
+		{
+			MethodName: "ResolveReferencedUserLabels",
+			Handler:    _SystemService_ResolveReferencedUserLabels_Handler,
+		},
+		{
+			MethodName: "ListTagCategories",
+			Handler:    _SystemService_ListTagCategories_Handler,
+		},
+		{
+			MethodName: "GetTagCategoryDetail",
+			Handler:    _SystemService_GetTagCategoryDetail_Handler,
+		},
+		{
+			MethodName: "CreateTagCategory",
+			Handler:    _SystemService_CreateTagCategory_Handler,
+		},
+		{
+			MethodName: "UpdateTagCategory",
+			Handler:    _SystemService_UpdateTagCategory_Handler,
+		},
+		{
+			MethodName: "ChangeTagCategoryStatus",
+			Handler:    _SystemService_ChangeTagCategoryStatus_Handler,
+		},
+		{
+			MethodName: "RemoveTagCategory",
+			Handler:    _SystemService_RemoveTagCategory_Handler,
+		},
+		{
+			MethodName: "ListTags",
+			Handler:    _SystemService_ListTags_Handler,
+		},
+		{
+			MethodName: "GetTagDetail",
+			Handler:    _SystemService_GetTagDetail_Handler,
+		},
+		{
+			MethodName: "GetTagTree",
+			Handler:    _SystemService_GetTagTree_Handler,
+		},
+		{
+			MethodName: "GetTagOptions",
+			Handler:    _SystemService_GetTagOptions_Handler,
+		},
+		{
+			MethodName: "CreateTag",
+			Handler:    _SystemService_CreateTag_Handler,
+		},
+		{
+			MethodName: "UpdateTag",
+			Handler:    _SystemService_UpdateTag_Handler,
+		},
+		{
+			MethodName: "ChangeTagStatus",
+			Handler:    _SystemService_ChangeTagStatus_Handler,
+		},
+		{
+			MethodName: "RemoveTag",
+			Handler:    _SystemService_RemoveTag_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -10,6 +10,9 @@
 - **Refresh Token**：长期刷新凭证（默认有效 24 小时），类别标记为 `refresh_token`，仅用于在换发接口获取新的一组双 Token。
 - **Token Blacklist (令牌黑名单吊销)**：基于令牌 SHA-256 摘要（`blade:jwt:blacklist:<sha256>`）存储于 Redis 与进程内内存的即时吊销机制，用于支撑主动登出（`/blade-auth/oauth/logout`）或强制下线场景下的令牌实时失效。
 - **Ory Hydra**：独立的无头 (Headless) OAuth 2.1 与 OpenID Connect (OIDC) 授权服务器基础设施，仅负责协议流、客户端与非对称密钥管理。
+- **客户端归属租户** 决定哪个租户可以管理客户端目录记录。
+- **机器客户端获准租户** 是机器主体可执行业务动作的租户集合。平台可对一个机器客户端授予多个租户。
+- **用户委托** 是获授权的调用服务在已确认的用户身份下执行业务动作，接收服务按实际用户复核该动作。
 - **Login / Consent Challenge**：Hydra 登录与授权流程的核心挑战机制。Hydra 生成唯一 challenge 串重定向至业务服务，经业务校验并注入 `BladeClaims` 后回调 Hydra Admin API 完成换票。
 - **JWKS (JSON Web Key Set)**：存储公钥集合的标准 JSON 格式端点（如 `/.well-known/jwks.json`），供网关和资源服务器动态拉取以校验 Access Token 签名。
 
@@ -41,3 +44,66 @@
 - **AuditLog (操作审计日志)**：`pkg/auditlog` 对标 `blade_log_api` 的写操作审计组件，内置 `MaskJSON` 对密码、密钥、Token 及手机号进行自动掩码脱敏，并支持通过 `MQRecorder` 异步投递至 `services/system` 持久化落库。
 - **EncryptedString & MaskStruct (`pkg/crypto`)**：基于 `AES-256-GCM` 的 GORM 透明字段加解密类型、HMAC-SHA256 盲索引（`BlindIndex`）与基于结构体 `mask` 标签的响应脱敏工具。
 - **SSE Hub (`pkg/sse`)**：多租户隔离的 Server-Sent Events 实时消息流中心，支撑通知公告等实时事件跨网关推送到前端。
+
+## 6. 商城与积分兑换 (Commerce & Redemption)
+
+**Commerce（商城）**：租户内经营商品、兑换与交付的业务域；本期经营模式为平台自营单店。
+
+**Commerce Order（商城订单）**：记录买家取得商品时的成交条件及交付结果的业务凭证；积分兑换同样形成商城订单。
+_Avoid_：把兑换记录与商城订单当作两个互不关联的概念。
+
+**Points（积分）**：按整数分值计量、可用于兑换商品的额度，与任何货币金额没有默认换算关系。
+_Avoid_：金币、人民币分、现金余额。
+
+**Balance（余额）**：按明确货币单位计量的可用价值，与积分属于不同计量的资产；本期不启用。
+
+**Asset Account（资产账户）**：某租户内某用户持有某种资产的账户；本期仅使用积分账户。
+
+**Asset Ledger（资产账本）**：记录资产增减及其业务原因、主体和前后结果的不可变历史。
+_Avoid_：把可删除的操作日志视为资产账本。
+
+**Ledger Reversal（账本冲正）**：以反向变动更正原资产变动、同时保留原记录的行为，不等同于商品退款或撤销交付。
+
+**充值档位**：运营预先设定的人民币售价和对应到账积分。
+
+**充值订单**：买家购买积分时形成的凭证，记录成交档位、应收金额、应入积分及到账状态。
+
+**支付单**：记录充值渠道、原收款商户、渠道交易标识和确认收款结果的凭证。
+
+**原路退款**：将一笔充值实收全额经原支付渠道退回，并处理对应积分的业务操作。
+
+**商户实例**：由经营租户持有、具有固定渠道商户身份的一组收款配置。
+
+**Settlement（结算）**：订单消费资产或确认收款的事实，包含明确的方法与计量单位；本期为积分扣减。
+
+**Fulfillment（履约）**：按商城订单约定，向买家提供卡密或资料访问权益的过程。
+
+**Download Entitlement（下载权益）**：买家因成交取得的、针对特定资料版本的访问资格，与短期下载链接不同。
+
+## 7. VPN 接入
+
+**VPN（VPN 接入）**
+为租户用户提供网络接入权益的业务域，涵盖套餐、用户订阅、开通续期、流量配额及资源池。
+
+**VPN 套餐**
+可复用的接入权益模板，定义流量配额和使用期限。发布版本记录某一时点的权益条款。
+
+**VPN 面板**
+承载和管理接入账户的运行实例。一块面板可以绑定多个 VPN 套餐。
+
+**VPN 面板账户**
+实际存在于某一面板的接入账户。同一租户用户最多绑定一个 VPN 面板账户，首次开通可复用已认领的存量账户。
+
+**VPN 基础套餐周期**
+一次发放或购买产生的固定期限接入权益，关联到用户的 VPN 面板账户。同一账户同一时间最多有一个生效的基础套餐周期，可提前购买多个依次接续的周期。
+
+## 8. 契约驱动网关与统一 RPC 治理 (Proto Contract & Gateway)
+
+- **Proto Contract（契约元模型与注解）**：定义在 `api/proto/blade/v1/contract.proto`（扩展号段 `50001–50003`）上的唯一声明式契约，覆盖 `ServiceOptions`（`logical_service`、`default_rpc_scope`、`default_rpc_identity`、`gateway_exposed`、`backend_auth_mode`、`default_http_profile`）、`MethodOptions`（`http`、`auth`、`rpc`，含单绑定 `HttpBinding` 覆写与 `optional_auth`）和 `FieldOptions`（`required`、`mask`、`write_only`、`server_injected`、`id_string`、`json_name_override`），由标准 `protoc` 编译进描述符且不引入任何外部 protoc 插件。
+- **Contract Registry（契约注册表）**：`pkg/contract` 提供的零业务服务依赖、不可变只读契约视图（由 `contract.Load` / `contract.LoadStrict` 从 `protoreflect.FileDescriptor` 解析并执行 Fail-Closed 完整性校验），统一向网关运行时、代码生成器、策略编译器与 OpenAPI 生成器暴露 `Services()`、`Method()`、`HTTPRoutes()`（按 `EffectiveAuth()` 解析）、`PublicPaths()`、`OptionalAuthPaths()`、`CompileRPCPolicies()` 与 `GenerateOpenAPI()`。
+- **Declarative Gateway Kernel（声明式网关内核）**：`pkg/gateway` 提供的深模块四段式 HTTP-to-gRPC 运行时管道（`Endpoint[Req, Resp]`：治理前置 -> 严格描述符解码 -> 强类型 RPC 调用 -> 响应编码与脱敏），配合 `scripts/gen-gateway.go` 生成极薄的强类型 `<domain>_contract_gen.go` 与 `Hooks`，直接调用 `v1.XxxClient` 并在兼容既有强类型 Client mock 单测的前提下消除手写 DTO 与路径前缀硬编码。
+- **VO_ADAPTER（历史视图适配模式）**：`ResponseMode` 的一种受控兼容模式（由 `Endpoint.ToVO` 强类型钩子承载），专用于 `System`/`Auth` 等存量 SpringBlade 聚合接口或历史分页视图转换，在保留前端零破坏字段结构的同时复用统一治理、鉴权、脱敏与信封包装。
+- **Escape Hatch / `custom_handler`（协议逃生舱）**：当接口涉及 SSE 实时流、文件上传/下载流、第三方支付原始报文验签、Cookie 会话或混合鉴权多路扇入等非标准 HTTP 协议时，在 `.proto` 中标注 `custom_handler: true`，通过 `pkg/gateway.WrapCustomHandler` / `CustomRestRoute` 由强类型 `Hooks` 承接协议解析，但仍受统一契约白名单、`no-store`、RBAC 权限、审计与 RPC 策略治理约束。
+- **Backend Auth Mode（服务端分级鉴权模式）**：`pkg/rpc.NewContractAuthInterceptor` 依据 `.proto` 声明的 `backend_auth_mode` 执行的服务端契约复核策略；其中 **`REALTIME_RESOLVE`** 强制注入 `BusinessAuthorizer` 并实时调用 `System.ResolveBusinessAccess` 复核动作权限与注入行级 `DataScope`/`TargetDeptID`（适用于商城、支付、VPN 等高敏域），而 **`GATEWAY_DELEGATED`** 在受控 TLS 内网与允许调用方前提下信任网关实时核验后的委托身份元数据，由服务端继续守卫租户隔离与资源归属（适用于常规与自身托管鉴权的域）。
+- **RPC Policy（内网 RPC 策略与静态加载）**：从 `.proto` 契约编译产出的内网机器鉴权规则（`deploy/rpc/policies.json`），对 `gateway_exposed: true` 服务生成 `/<pkg>.<Service>/*` 通配规则并将精确例外规则确定性前置排序，对非网关内部调用方严格生成逐方法精确白名单；各服务启动时经 `serviceboot.ConfigureRPC` / `config.LoadRPCSecurity` 静态加载（不做运行时策略热重载），变更时通过 `scripts/sync-rpc-policies.go -publish-nacos`（`casMd5` 乐观锁仅替换 `Policies`）同步后按依赖滚动重启；出站策略缺失统一收敛为 `codes.Unimplemented` 并由网关映射为 HTTP `503` 与 `blade_log_error`。
+- **Outbox（事务发件箱）**：依托 `pkg/mq` 的本地事务消息表机制（`ExecuteInTx` / `PublishInTx` 写入 `blade_mq_outbox` 并由 `OutboxRelay` 结合分布式锁异步补偿投递），确保跨服务异步通知与事件发布与本地业务数据库事务保持最终一致性。

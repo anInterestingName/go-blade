@@ -28,6 +28,10 @@ type Collector struct {
 	DBQueriesTotal *prometheus.CounterVec
 	// DBQueryDurationSeconds 数据库 SQL 操作耗时直方图（标签：table, operation）。
 	DBQueryDurationSeconds *prometheus.HistogramVec
+	// SettingsReadsTotal 运行时配置读取计数器（标签：namespace, key, mode, result）。
+	SettingsReadsTotal *prometheus.CounterVec
+	// SettingsInvalidationsTotal 运行时配置缓存失效计数器（标签：namespace, key, result）。
+	SettingsInvalidationsTotal *prometheus.CounterVec
 }
 
 var (
@@ -90,7 +94,23 @@ func NewCollector() *Collector {
 		[]string{"table", "operation"},
 	)
 
-	reg.MustRegister(httpReqs, httpDur, grpcReqs, grpcDur, dbQueries, dbDur)
+	settingsReads := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_settings_reads_total",
+			Help: "Total number of runtime settings reads by namespace, key, mode and result.",
+		},
+		[]string{"namespace", "key", "mode", "result"},
+	)
+
+	settingsInvalidations := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_settings_invalidations_total",
+			Help: "Total number of runtime settings cache invalidation attempts by namespace, key and result.",
+		},
+		[]string{"namespace", "key", "result"},
+	)
+
+	reg.MustRegister(httpReqs, httpDur, grpcReqs, grpcDur, dbQueries, dbDur, settingsReads, settingsInvalidations)
 
 	return &Collector{
 		Registry:                   reg,
@@ -100,6 +120,8 @@ func NewCollector() *Collector {
 		GRPCRequestDurationSeconds: grpcDur,
 		DBQueriesTotal:             dbQueries,
 		DBQueryDurationSeconds:     dbDur,
+		SettingsReadsTotal:         settingsReads,
+		SettingsInvalidationsTotal: settingsInvalidations,
 	}
 }
 
@@ -196,12 +218,71 @@ func RecordDB(table, operation, status string, duration time.Duration) {
 	DefaultCollector().RecordDB(table, operation, status, duration)
 }
 
+// RecordSettingsRead 记录一次运行时配置读取的命名空间、键、模式与结果状态。
+func (c *Collector) RecordSettingsRead(namespace, key, mode, result string) {
+	if c == nil || c.SettingsReadsTotal == nil {
+		return
+	}
+	if strings.TrimSpace(namespace) == "" {
+		namespace = "unknown"
+	}
+	if strings.TrimSpace(key) == "" {
+		key = "unknown"
+	}
+	if strings.TrimSpace(mode) == "" {
+		mode = "unknown"
+	}
+	if strings.TrimSpace(result) == "" {
+		result = "unknown"
+	}
+	c.SettingsReadsTotal.WithLabelValues(namespace, key, mode, result).Inc()
+}
+
+// RecordSettingsRead 向全局默认 Collector 记录一次运行时配置读取指标。
+func RecordSettingsRead(namespace, key, mode, result string) {
+	DefaultCollector().RecordSettingsRead(namespace, key, mode, result)
+}
+
+// RecordSettingsInvalidation 记录一次运行时配置缓存失效尝试的命名空间、键与结果状态。
+func (c *Collector) RecordSettingsInvalidation(namespace, key, result string) {
+	if c == nil || c.SettingsInvalidationsTotal == nil {
+		return
+	}
+	if strings.TrimSpace(namespace) == "" {
+		namespace = "unknown"
+	}
+	if strings.TrimSpace(key) == "" {
+		key = "unknown"
+	}
+	if strings.TrimSpace(result) == "" {
+		result = "unknown"
+	}
+	c.SettingsInvalidationsTotal.WithLabelValues(namespace, key, result).Inc()
+}
+
+// RecordSettingsInvalidation 向全局默认 Collector 记录一次运行时配置缓存失效指标。
+func RecordSettingsInvalidation(namespace, key, result string) {
+	DefaultCollector().RecordSettingsInvalidation(namespace, key, result)
+}
+
 // NormalizePath 对 URL Path 执行防高基数归一化处理：
-// 将纯数字 ID（如雪花 ID）、UUID 或超长哈希段替换为统一的 ":id" 占位符，防止动态路径撑爆 Prometheus 时间序列内存。
+// 将纯数字 ID（如雪花 ID）、UUID 或超长哈希段替换为统一的 ":id" 占位符，并对公开支付通知路径做固定参数归一化，防止动态路径撑爆 Prometheus 时间序列内存。
 func NormalizePath(rawPath string) string {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || trimmed == "/" {
 		return "/"
+	}
+	prefixed := trimmed
+	if !strings.HasPrefix(prefixed, "/") {
+		prefixed = "/" + prefixed
+	}
+	const paymentNotifyPrefix = "/blade-commerce/payment/notify/"
+	if strings.HasPrefix(prefixed, paymentNotifyPrefix) {
+		rest := strings.TrimPrefix(prefixed, paymentNotifyPrefix)
+		segs := strings.Split(rest, "/")
+		if len(segs) >= 2 && segs[0] != "" && segs[1] != "" {
+			return "/blade-commerce/payment/notify/:channel/:merchant_id"
+		}
 	}
 	parts := strings.Split(trimmed, "/")
 	for i, seg := range parts {
@@ -273,6 +354,16 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 		r.written = true
 	}
 	return r.ResponseWriter.Write(b)
+}
+
+// Flush 透传流式响应刷新，避免指标采集包装器缓冲 SSE 首帧和心跳。
+func (r *statusRecorder) Flush() {
+	_ = http.NewResponseController(r.ResponseWriter).Flush()
+}
+
+// Unwrap 返回底层响应写入器，使 ResponseController 能继续查找流式能力。
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 // MetricsMiddleware 构造 HTTP 监控指标采集中间件，自动统计 HTTP 请求次数、响应状态码与耗时直方图。

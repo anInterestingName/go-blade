@@ -16,7 +16,14 @@ import (
 
 // RegisterHandlers 注册认证微服务的所有 HTTP 路由并挂载中间件。
 func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
-	// 全局中间件：跨域 CORS 与 租户上下文注入
+	server.AddRoutes([]rest.Route{
+		{Method: http.MethodPost, Path: "/blade-auth/register/check", Handler: registrationCheckHandler(serverCtx)},
+		{Method: http.MethodPost, Path: "/blade-auth/register/email/send", Handler: registrationCodeHandler(serverCtx)},
+		{Method: http.MethodOptions, Path: "/blade-auth/register/check", Handler: optionsHandler},
+		{Method: http.MethodOptions, Path: "/blade-auth/register/email/send", Handler: optionsHandler},
+	})
+	// 全局中间件：语言协商、跨域 CORS 与租户上下文注入。
+	server.Use(middleware.LocaleMiddleware)
 	server.Use(rest.Middleware(middleware.CorsMiddleware))
 	server.Use(rest.Middleware(tenant.TenantMiddleware))
 
@@ -49,6 +56,11 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 				Handler: AcceptLoginChallengeHandler(serverCtx),
 			},
 			{
+				Method:  http.MethodGet,
+				Path:    "/blade-auth/oauth/consent",
+				Handler: GetConsentChallengeHandler(serverCtx),
+			},
+			{
 				Method:  http.MethodPost,
 				Path:    "/blade-auth/oauth/consent",
 				Handler: AcceptConsentChallengeHandler(serverCtx),
@@ -57,6 +69,16 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodPost,
 				Path:    "/blade-auth/oauth/logout",
 				Handler: AcceptLogoutChallengeHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/blade-auth/register/config",
+				Handler: GetRegisterConfigHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/blade-auth/register",
+				Handler: RegisterHandler(serverCtx),
 			},
 			// 为支持跨域预检，显式注册 OPTIONS 路由
 			{
@@ -87,6 +109,16 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 			{
 				Method:  http.MethodOptions,
 				Path:    "/blade-auth/oauth/logout",
+				Handler: optionsHandler,
+			},
+			{
+				Method:  http.MethodOptions,
+				Path:    "/blade-auth/register/config",
+				Handler: optionsHandler,
+			},
+			{
+				Method:  http.MethodOptions,
+				Path:    "/blade-auth/register",
 				Handler: optionsHandler,
 			},
 		},
@@ -136,7 +168,7 @@ func TokenHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 
-		l := logic.NewTokenLogic(r.Context(), svcCtx)
+		l := logic.NewTokenLogic(logic.WithLoginClientIP(r.Context(), registrationIP(r)), svcCtx)
 		resp, err := l.Token(&req)
 		response.ResultResponse(r.Context(), w, resp, err)
 	}
@@ -187,9 +219,17 @@ func AcceptLoginChallengeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			req.LoginChallenge = r.URL.Query().Get("login_challenge")
 		}
 
-		l := logic.NewHydraLogic(r.Context(), svcCtx)
+		l := logic.NewHydraLogic(logic.WithLoginClientIP(r.Context(), registrationIP(r)), svcCtx)
 		resp, err := l.AcceptLoginChallenge(&req)
 		response.ResultResponse(r.Context(), w, resp, err)
+	}
+}
+
+// GetConsentChallengeHandler 查询授权页面所需的客户端与范围。
+func GetConsentChallengeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		res, err := logic.NewHydraLogic(r.Context(), svcCtx).GetConsentChallenge(r.URL.Query().Get("consent_challenge"))
+		response.ResultResponse(r.Context(), w, res, err)
 	}
 }
 
@@ -233,6 +273,33 @@ func AcceptLogoutChallengeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 
 		l := logic.NewHydraLogic(r.Context(), svcCtx)
 		resp, err := l.AcceptLogoutChallenge(&req)
+		response.ResultResponse(r.Context(), w, resp, err)
+	}
+}
+
+// GetRegisterConfigHandler 查询受控自助注册配置处理函数。
+func GetRegisterConfigHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID := r.URL.Query().Get("tenantId")
+		if tenantID == "" {
+			tenantID = r.URL.Query().Get("tenant_id")
+		}
+		l := logic.NewRegisterLogic(r.Context(), svcCtx)
+		resp, err := l.GetRegisterConfig(tenantID)
+		response.ResultResponse(r.Context(), w, resp, err)
+	}
+}
+
+// RegisterHandler 访客受控自助注册处理函数。
+func RegisterHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.RegisterReq
+		if err := httpx.Parse(r, &req); err != nil {
+			response.ResultResponse(r.Context(), w, nil, err)
+			return
+		}
+		l := logic.NewRegisterLogic(r.Context(), svcCtx)
+		resp, err := l.Register(&req)
 		response.ResultResponse(r.Context(), w, resp, err)
 	}
 }

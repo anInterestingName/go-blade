@@ -1,0 +1,163 @@
+// Package recharge 以原渠道和积分占用管理整笔充值退款。
+package recharge
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/asset"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"gorm.io/gorm"
+)
+
+type refundRow struct {
+	ID, PaymentID, MerchantID             snowflake.ID
+	HoldEntryID, ReleaseEntryID           *snowflake.ID
+	RequestID, Reason, State, FailureCode string
+	MerchantRefundNo, ChannelRefundNo     string
+	RefundedAt, NextCheckAt               *time.Time
+	CreateTime                            time.Time
+}
+
+// Refund 以退款权限限定的数据范围占用积分并持久化原路退款任务。
+func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1.RechargeRefund, error) {
+	session, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	id, err := domain.ID(req.GetRechargeId())
+	reason := strings.TrimSpace(req.GetReason())
+	if err != nil || !requestIDPattern.MatchString(req.GetRequestId()) || !validNote(reason) {
+		return nil, domain.Invalid()
+	}
+	var order orderRow
+	var refund refundRow
+	var reserved bool
+	err = session.Transaction(ctx, func(tx *domain.Session) error {
+		order, refund, reserved = orderRow{}, refundRow{}, false
+		if err := lockRecharge(ctx, tx, id, true); err != nil {
+			return err
+		}
+		if err := orderQuery(tx).Where("r.id = ?", id).Take(&order).Error; err != nil {
+			return err
+		}
+		if order.PaymentState != "PAID" {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		if order.Channel == channel.Epay {
+			return domain.Fail(xerr.CommerceUnavailable)
+		}
+		q := tx.Table("payment_refund").Where("payment_id = ?", order.PaymentID)
+		err := domain.Lock(q.Session(&gorm.Session{}).Where("request_id = ?", req.RequestId)).Take(&refund).Error
+		existing := err == nil
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if existing {
+			if refund.Reason != reason {
+				return domain.Fail(xerr.CommerceRequestConflict)
+			}
+			if refund.State != "NEEDS_REVIEW" {
+				return nil
+			}
+		} else {
+			var count int64
+			if err := q.Where("state <> 'FAILED'").Count(&count).Error; err != nil {
+				return err
+			}
+			if count != 0 {
+				return domain.Fail(xerr.CommerceConflict)
+			}
+			refundID := snowflake.NextID()
+			refund = refundRow{ID: refundID, PaymentID: order.PaymentID, MerchantID: order.MerchantID,
+				MerchantRefundNo: "R" + refundID.String(), Reason: reason, RequestID: req.RequestId}
+		}
+		now := domain.Now()
+		switch order.CreditState {
+		case "CREDITED":
+			entry, err := asset.HoldRechargeRefund(ctx, tx, refund.ID, order.AccountID, order.BuyerID, order.Points)
+			if err != nil {
+				var ce *xerr.CodeError
+				if !errors.As(err, &ce) {
+					return err
+				}
+				switch ce.Code {
+				case xerr.CommercePointsInsufficient:
+					refund.FailureCode = "POINTS_INSUFFICIENT"
+				case xerr.CommerceAccountFrozen:
+					refund.FailureCode = "ACCOUNT_FROZEN"
+				default:
+					return err
+				}
+			} else {
+				refund.HoldEntryID = &entry.ID
+				reserved = true
+			}
+		case "PENDING":
+			if err := tx.Live("recharge_order").Where("id = ?", id).Updates(tx.Updates(map[string]any{
+				"credit_state": "REFUND_HELD", "next_credit_at": nil,
+			})).Error; err != nil {
+				return err
+			}
+			reserved = true
+		default:
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		refund.State = "NEEDS_REVIEW"
+		if reserved {
+			refund.State, refund.FailureCode, refund.NextCheckAt = "PENDING", "", &now
+		}
+		values := tx.Updates(map[string]any{"state": refund.State, "failure_code": refund.FailureCode,
+			"next_check_at": refund.NextCheckAt, "hold_entry_id": refund.HoldEntryID})
+		if existing {
+			return tx.Table("payment_refund").Where("id = ?", refund.ID).Updates(values).Error
+		}
+		values["id"], values["tenant_id"], values["payment_id"], values["merchant_id"] = refund.ID, tx.Tenant, refund.PaymentID, refund.MerchantID
+		values["request_id"], values["merchant_refund_no"], values["reason"] = refund.RequestID, refund.MerchantRefundNo, refund.Reason
+		values["create_user"], values["create_time"] = tx.Actor.UserID, now
+		return tx.DB.Table("blade_commerce_payment_refund").Create(values).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 事务提交后由后台任务消费，用户取消或重试不会丢失退款请求。
+	return refund.view(order), nil
+}
+
+func lockRecharge(ctx context.Context, tx *domain.Session, id snowflake.ID, scoped bool) error {
+	q := tx.Live("recharge_order").Select("id").Where("id = ?", id)
+	if scoped {
+		q = domain.Scope(ctx, q, "buyer_dept_id", "buyer_id")
+	}
+	var row orderRow
+	return domain.Lock(q).Take(&row).Error
+}
+
+func validNote(text string) bool {
+	return text != "" && utf8.ValidString(text) && utf8.RuneCountInString(text) <= 500 && !strings.ContainsRune(text, 0)
+}
+
+func (r refundRow) view(order orderRow) *v1.RechargeRefund {
+	out := &v1.RechargeRefund{Id: r.ID.String(), RechargeId: order.ID.String(), State: r.State,
+		AmountFen: strconv.FormatInt(order.AmountFen, 10), HeldPoints: "0", MerchantRefundNo: r.MerchantRefundNo,
+		ChannelRefundNo: r.ChannelRefundNo, FailureCode: r.FailureCode, RequestId: r.RequestID, Reason: r.Reason}
+	if r.HoldEntryID != nil {
+		out.HoldEntryId = r.HoldEntryID.String()
+		out.HeldPoints = strconv.FormatInt(order.Points, 10)
+	}
+	if r.ReleaseEntryID != nil {
+		out.ReleaseEntryId = r.ReleaseEntryID.String()
+	}
+	if r.RefundedAt != nil {
+		out.RefundedAt = r.RefundedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return out
+}

@@ -1,0 +1,1021 @@
+// Package handler 验证商城 HTTP 路由、严格 DTO、授权和敏感审计边界。
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/go-blade/api/openapi"
+	cv1 "github.com/go-blade/api/proto/commerce/v1"
+	sv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/contract"
+	"github.com/go-blade/pkg/errorlog"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/gateway/internal/svc"
+	"github.com/stretchr/testify/require"
+	"github.com/zeromicro/go-zero/rest"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
+)
+
+type commerceIdentity struct {
+	sv1.SystemServiceClient
+	action string
+	role   string
+	err    error
+}
+
+// GetUser 返回实时身份，角色与权限来自独立测试主体。
+func (s *commerceIdentity) GetUser(ctx context.Context, r *sv1.GetUserRequest, _ ...grpc.CallOption) (*sv1.GetUserResponse, error) {
+	c := jwt.FromClaims(ctx)
+	if s.err != nil {
+		return nil, s.err
+	}
+	role := s.role
+	if role == "" {
+		role = "staff"
+	}
+	return &sv1.GetUserResponse{User: &sv1.UserInfo{Id: r.UserId, TenantId: c.TenantID, DeptId: 81, Status: 1}, Roles: []string{role}, Permissions: []string{s.action}}, nil
+}
+
+// GetUserRoutes 返回统一网关授权链读取的按钮权限。
+func (s *commerceIdentity) GetUserRoutes(context.Context, *sv1.GetUserRoutesRequest, ...grpc.CallOption) (*sv1.GetUserRoutesResponse, error) {
+	return &sv1.GetUserRoutesResponse{Buttons: []string{s.action}}, nil
+}
+
+type commerceValidator struct{}
+
+// ValidateToken 为HTTP矩阵使用不同用户和租户，故意携带伪admin以验证实时覆盖。
+func (commerceValidator) ValidateToken(ctx context.Context, token string) (*jwt.BladeClaims, error) {
+	tid := "shop"
+	if token == "other" {
+		tid = "other"
+	}
+	return &jwt.BladeClaims{TenantID: tid, UserID: 7, DeptID: 999, RoleName: "admin"}, nil
+}
+
+type commerceRoute struct {
+	RPC, Method, Path, Permission, Request string
+	BypassReplay                           bool
+}
+
+func commerceContract(t *testing.T) []commerceRoute {
+	t.Helper()
+	reg, e := contract.Load(cv1.File_api_proto_commerce_v1_commerce_proto)
+	require.NoError(t, e)
+	methods := cv1.File_api_proto_commerce_v1_commerce_proto.Services().ByName("CommerceService").Methods()
+	var routes []commerceRoute
+	for _, r := range reg.HTTPRoutes() {
+		if r.Method == nil || r.Method.ServiceFullName != "commerce.v1.CommerceService" {
+			continue
+		}
+		var perm string
+		if len(r.Method.Auth.Permissions) > 0 {
+			perm = r.Method.Auth.Permissions[0]
+		}
+		routes = append(routes, commerceRoute{
+			RPC:          r.Method.Name,
+			Method:       r.HTTPMethod,
+			Path:         r.Path,
+			Permission:   perm,
+			Request:      string(r.Method.Input.Name()),
+			BypassReplay: r.Binding.IdempotentMode == contract.IdempotentBypassReplay,
+		})
+	}
+	require.Len(t, routes, methods.Len())
+	return routes
+}
+func commerceHTTP(t *testing.T) (*rest.Server, *svc.ServiceContext, *commerceMock, *commerceIdentity) {
+	t.Helper()
+	m := &commerceMock{}
+	i := &commerceIdentity{}
+	s := &svc.ServiceContext{CommerceClient: m, SystemClient: i, TokenValidator: commerceValidator{}, AuditRecorder: auditlog.NewMemoryRecorder(), ErrorRecorder: errorlog.NewMemoryRecorder()}
+	s.Config.CommerceTenantID = "shop"
+	server := rest.MustNewServer(rest.RestConf{Host: "127.0.0.1", Port: 0})
+	t.Cleanup(server.Stop)
+	RegisterHandlers(server, s)
+	return server, s, m, i
+}
+func commerceDo(server *rest.Server, method, path, body, token, key string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		r.Header.Set("Blade-Auth", token)
+	}
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
+	}
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, r)
+	return w
+}
+
+// TestCommerceRedeemPublicErrors 验证兑换业务码和网关注入的安全提示一起返回。
+func TestCommerceRedeemPublicErrors(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionShopRedeem
+	for code, message := range map[int]string{
+		xerr.CommercePointsInsufficient: "可用积分不足",
+		xerr.CommerceAccountFrozen:      "积分账户已冻结",
+		xerr.CommerceStockInsufficient:  "可用库存不足",
+		xerr.CommerceUnavailable:        "商城暂不可用",
+		xerr.CommerceVPNPlanConflict:    "已有套餐，可在已购周期全部结束后更换",
+	} {
+		mock.err = xerr.ToGrpcError(xerr.NewCodeError(code, "内部诊断信息"))
+		w := commerceDo(server, "POST", "/blade-commerce/shop/redeem", `{"sku_id":"23","quantity":1,"sale_revision":"1","settlement_method":"POINTS","request_id":"redeem_request_0001"}`, "buyer", "")
+		var result struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		require.Equal(t, 200, w.Code)
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		require.Equal(t, code, result.Code)
+		require.Equal(t, message, result.Msg)
+	}
+}
+
+// TestCommerceAllRoutes 验证全部商城路由的统一角色授权和经营租户校验。
+func TestCommerceAllRoutes(t *testing.T) {
+	for _, route := range commerceContract(t) {
+		t.Run(route.RPC, func(t *testing.T) {
+			server, _, mock, identity := commerceHTTP(t)
+			path := route.Path
+			if route.Method == "GET" && route.Request == "IDRequest" {
+				path += "?id=9007199254740993"
+			}
+			if route.Request == "FulfillmentVersionsRequest" {
+				path += "?provider_code=example"
+			}
+			if route.Request == "ShopPurchasePreviewRequest" {
+				path += "?sku_id=9007199254740993"
+			}
+			body := `{}`
+			if route.BypassReplay {
+				body = `{"request_id":"matrix_request_0001"}`
+			}
+			switch route.RPC {
+			case "GetMyDownload":
+				body = `{"id":"9007199254740993"}`
+			case "SaveProductOneStop":
+				body = `{"category_id":"1","name":"Sample","delivery_type":"CARD","points_price":"10"}`
+			case "DuplicateProduct":
+				body = `{"id":"9007199254740993"}`
+			case "BatchSetProductStatus":
+				body = `{"status":2,"items":[{"id":"9007199254740993","lock_version":"1"}]}`
+			case "BatchMoveProductCategory":
+				body = `{"category_id":"9007199254740993","items":[{"id":"9007199254740993","lock_version":"1"}]}`
+			case "BatchDeleteProducts":
+				body = `{"items":[{"id":"9007199254740993","lock_version":"1"}]}`
+			}
+			send := func(token string) *httptest.ResponseRecorder {
+				if route.RPC == "UploadProductCover" {
+					return commerceUploadRequest(t, server, token, coverHTTPFixture)
+				}
+				return commerceDo(server, route.Method, path, body, token, "")
+			}
+			assertSuccess := func(w *httptest.ResponseRecorder) {
+				t.Helper()
+				if route.RPC == "GetShopCover" {
+					require.Equal(t, 200, w.Code)
+					require.Equal(t, coverHTTPFixture, w.Body.Bytes())
+					require.Equal(t, "image/png", w.Header().Get("Content-Type"))
+					require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+				} else {
+					require.Contains(t, w.Body.String(), `"success":true`)
+				}
+				require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			}
+			w := send("")
+			require.Equal(t, 401, w.Code)
+			require.Zero(t, mock.calls)
+			w = send("buyer")
+			require.NotEmpty(t, route.Permission)
+			require.Equal(t, 403, w.Code)
+			require.Zero(t, mock.calls)
+			for _, action := range []string{route.Permission, "*", "*:*:*"} {
+				identity.action = action
+				before := mock.calls
+				w = send("buyer")
+				if cv1.IsSettingsPermission(route.Permission) && action != route.Permission {
+					require.Equal(t, 403, w.Code)
+					require.Equal(t, before, mock.calls)
+				} else {
+					assertSuccess(w)
+					require.Equal(t, before+1, mock.calls)
+				}
+			}
+			identity.action, identity.role = "", "administrator"
+			w = send("buyer")
+			if cv1.IsSettingsPermission(route.Permission) {
+				require.Equal(t, 403, w.Code)
+				identity.action = route.Permission
+			} else {
+				assertSuccess(w)
+			}
+			before := mock.calls
+			w = send("other")
+			require.Equal(t, 403, w.Code)
+			require.Equal(t, before, mock.calls)
+			identity.err = status.Error(codes.Unavailable, "raw SQL secret")
+			w = send("buyer")
+			require.Equal(t, 503, w.Code)
+			require.NotContains(t, w.Body.String(), "raw SQL")
+			require.Equal(t, before, mock.calls)
+		})
+	}
+}
+
+var coverHTTPFixture = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+func commerceUploadRequest(t *testing.T, server *rest.Server, token string, image []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var content bytes.Buffer
+	writer := multipart.NewWriter(&content)
+	file, err := writer.CreateFormFile("file", "cover.png")
+	require.NoError(t, err)
+	_, err = file.Write(image)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	r := httptest.NewRequest("POST", "/blade-commerce/product/cover/upload", &content)
+	r.Header.Set("Content-Type", writer.FormDataContentType())
+	if token != "" {
+		r.Header.Set("Blade-Auth", token)
+	}
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, r)
+	return w
+}
+
+// TestCommerceShopUXContracts 验证上货不记录卡密明文，封面限制在网关生效。
+func TestCommerceShopUXContracts(t *testing.T) {
+	server, s, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionCatalogEdit
+	w := commerceDo(server, "POST", "/blade-commerce/product/onestop-submit",
+		`{"category_id":"9007199254740993","name":"商品","delivery_type":"CARD","points_price":"15","initial_cards":["secret-card-synthetic"],"highlights":["卖点"],"notice_mode":"override","exchange_notice":"新须知","publish":true}`, "staff", "")
+	require.Contains(t, w.Body.String(), `"success":true`)
+	request, ok := mock.last.(*cv1.SaveProductOneStopRequest)
+	require.True(t, ok)
+	require.Equal(t, "9007199254740993", request.GetCategoryId())
+	require.Equal(t, []string{"卖点"}, request.GetHighlights())
+	require.Equal(t, []string{"secret-card-synthetic"}, request.GetInitialCards())
+	audit, err := json.Marshal(s.AuditRecorder.Entries())
+	require.NoError(t, err)
+	require.NotEmpty(t, s.AuditRecorder.Entries())
+	require.NotContains(t, string(audit), "secret-card-synthetic")
+	before := mock.calls
+	w = commerceUploadRequest(t, server, "staff", make([]byte, 2*1024*1024+1))
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Equal(t, before, mock.calls)
+	w = commerceUploadRequest(t, server, "staff", coverHTTPFixture)
+	require.Contains(t, w.Body.String(), `"attach_id":"9007199254740993"`)
+}
+
+// TestCommercePurchasePreviewBridge 验证 VPN 预览的确认标识、积分精度及严格的买家字段。
+func TestCommercePurchasePreviewBridge(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionShopRedeem
+	path := "/blade-commerce/shop/preview?sku_id=9007199254740993"
+	for _, invalid := range []string{
+		path + "&buyer_id=4", path + "&sku_id=4", "/blade-commerce/shop/preview?sku_id=0",
+	} {
+		w := commerceDo(server, "GET", invalid, "", "buyer", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.Zero(t, mock.calls)
+	}
+	w := commerceDo(server, "GET", path, "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Equal(t, "9007199254740993", mock.last.(*cv1.ShopPurchasePreviewRequest).GetSkuId())
+	var payload struct {
+		Data commercePurchasePreviewVO `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+	require.Equal(t, "9007199254740993", payload.Data.PointsPrice)
+	require.Equal(t, "9007199254740995", payload.Data.VersionID)
+	require.Equal(t, "月度套餐", payload.Data.VersionTitle)
+	require.Equal(t, int64(1800000000), payload.Data.StartsAt)
+	require.Equal(t, int64(1802592000), payload.Data.ExpiresAt)
+	require.Equal(t, "10737418240", payload.Data.QuotaBytes)
+	body := fmt.Sprintf(`{"sku_id":"9007199254740993","quantity":1,"sale_revision":"7","settlement_method":"POINTS","request_id":"vpn_confirm_000001","confirmation":%q}`, payload.Data.Confirmation)
+	w = commerceDo(server, "POST", "/blade-commerce/shop/redeem", body, "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":true`)
+	require.Equal(t, payload.Data.Confirmation, mock.last.(*cv1.RedeemRequest).GetConfirmation())
+}
+
+// TestCommerceUnknownRoutesUseNotFound 验证商城未注册的路径使用标准 404。
+func TestCommerceUnknownRoutesUseNotFound(t *testing.T) {
+	server, _, mock, _ := commerceHTTP(t)
+	for _, path := range []string{"/blade-commerce", "/blade-commerce/unknown", "/blade-commerce-other"} {
+		w := commerceDo(server, "GET", path, "", "", "")
+		require.Equal(t, 404, w.Code)
+	}
+	require.Zero(t, mock.calls)
+}
+
+// TestCommerceStrictInputsAndReplay 验证身份注入、JSON数字积分、未知/重复/大小写字段、尾随正文和幂等头。
+func TestCommerceStrictInputsAndReplay(t *testing.T) {
+	server, s, m, i := commerceHTTP(t)
+	i.action = "commerce:asset:adjust"
+	for _, body := range []string{
+		`{"request_id":"input_request_0001","buyer_id":"9"}`,
+		`{"request_id":"input_request_0001","delta":9007199254740993}`,
+		`{"request_id":"input_request_0001","delta":"1","delta":"2"}`,
+		`{"request_id":"input_request_0001","DELTA":"1"}`,
+		`{"request_id":"input_request_0001","delta":null}`,
+		`{"request_id":"input_request_0001"} {}`,
+		`null`, `[]`,
+	} {
+		w := commerceDo(server, "POST", "/blade-commerce/asset/adjust", body, "buyer", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.Zero(t, m.calls)
+	}
+	for path, action := range map[string]string{
+		"/blade-commerce/me/orders?buyer_id=9":            cv1.PermissionMyOrders,
+		"/blade-commerce/me/entries?account_id=9":         cv1.PermissionMyAssets,
+		"/blade-commerce/shop/products?status=2":          cv1.PermissionShopView,
+		"/blade-commerce/inventory/batch/list?batch_id=9": "commerce:inventory:view",
+		"/blade-commerce/shop/products?current=bad":       cv1.PermissionShopView,
+		"/blade-commerce/me/orders?size=1&size=2":         cv1.PermissionMyOrders,
+	} {
+		i.action = action
+		w := commerceDo(server, "GET", path, "", "buyer", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.NotEqual(t, 403, w.Code)
+		require.Zero(t, m.calls)
+	}
+	i.action = "commerce:asset:adjust"
+	body := `{"owner_id":"9007199254740993","asset_type":"POINTS","delta":"9007199254740993","reason":"test"}`
+	for range 2 {
+		w := commerceDo(server, "POST", "/blade-commerce/asset/adjust", body, "buyer", "stable_header_0001")
+		require.Contains(t, w.Body.String(), `"success":true`)
+	}
+	require.Equal(t, 2, m.calls)
+	req := m.last.(*cv1.AdjustPointsRequest)
+	require.Equal(t, "stable_header_0001", req.RequestId)
+	require.Equal(t, "9007199254740993", req.OwnerId)
+	w := commerceDo(server, "POST", "/blade-commerce/asset/adjust", `{"request_id":"different_request_0001"}`, "buyer", "stable_header_0001")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Equal(t, 2, m.calls)
+	require.NotEmpty(t, s.AuditRecorder.Entries())
+	audit := s.AuditRecorder.Entries()
+	encoded, _ := json.Marshal(audit)
+	require.Contains(t, string(encoded), "stable_header_0001")
+	require.NotContains(t, string(encoded), "\"delta\"")
+}
+
+// TestCommerceAccountKeyword 验证用户搜索字段透传并且邮箱不进入商城审计。
+func TestCommerceAccountKeyword(t *testing.T) {
+	server, s, m, i := commerceHTTP(t)
+	i.action = cv1.PermissionAssetView
+	const keyword = "roster-search@example.test"
+	path := "/blade-commerce/asset/account/list?keyword=" + keyword
+	w := commerceDo(server, "GET", path, "", "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":true`)
+	require.Equal(t, keyword, m.last.(*cv1.AccountListRequest).Keyword)
+	encoded, err := json.Marshal(s.AuditRecorder.Entries())
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), keyword)
+	w = commerceDo(server, "GET", path+"&keyword=other", "", "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Equal(t, 1, m.calls)
+}
+
+// TestCommerceSensitiveFailures 验证卡密数组、损坏CSV、错误消息和查询串不进入审计或客户端错误。
+func TestCommerceSensitiveFailures(t *testing.T) {
+	server, s, m, i := commerceHTTP(t)
+	i.action = "commerce:inventory:import"
+	secret := "synthetic-card-never-log"
+	m.err = status.Error(codes.Internal, "SQL "+secret)
+	w := commerceDo(server, "POST", "/blade-commerce/inventory/import?contents="+secret, fmt.Sprintf(`{"sku_id":"7","source_name":"sample","contents":[%q],"preview_digest":"hash","request_id":"sensitive_request_01"}`, secret), "buyer", "")
+	require.NotContains(t, w.Body.String(), secret)
+	require.Contains(t, w.Body.String(), `"success":false`)
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/preview", secret+",csv", "buyer", "")
+	require.NotContains(t, w.Body.String(), secret)
+	raw, _ := json.Marshal(s.AuditRecorder.Entries())
+	require.NotContains(t, string(raw), secret)
+	require.Contains(t, string(raw), "sensitive_request_01")
+	m.err = nil
+	i.action = cv1.PermissionMyAssets
+	s.CommerceClient = (*commerceMock)(nil)
+	w = commerceDo(server, "GET", "/blade-commerce/me/assets", "", "buyer", "")
+	require.Equal(t, 503, w.Code)
+}
+
+// TestCommerceViewsAndButtons 验证字符串精度、空数组分页与显式按钮映射。
+func TestCommerceViewsAndButtons(t *testing.T) {
+	page := commerceAccountListView(&cv1.AccountList{Current: 1, Size: 20, Total: 21})
+	require.EqualValues(t, 2, page.Pages)
+	require.NotNil(t, page.Records)
+	raw, e := json.Marshal(commerceAccountView(&cv1.Account{Id: "9007199254740993", OwnerId: "9007199254740995", Available: "9223372036854775807"}))
+	require.NoError(t, e)
+	require.Contains(t, string(raw), `"id":"9007199254740993"`)
+	require.Contains(t, string(raw), `"available":"9223372036854775807"`)
+	for action, button := range commerceButtonMap {
+		require.Contains(t, commerceButtonAliases([]string{action}), button)
+	}
+	require.Equal(t, []string{"user:add"}, commerceButtonAliases([]string{"user:add"}))
+}
+
+// TestCommerceOrderListSummaryAndStatusFilter 验证订单列表商品摘要字段映射、履约状态与买家关键词透传及进阶视图字段。
+func TestCommerceOrderListSummaryAndStatusFilter(t *testing.T) {
+	server, s, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionMyOrders
+	w := commerceDo(server, "GET", "/blade-commerce/me/orders?current=1&size=10&fulfillment_status=PROCESSING", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	req, ok := mock.last.(*cv1.OrderListRequest)
+	require.True(t, ok)
+	require.Equal(t, "PROCESSING", req.FulfillmentStatus)
+
+	// 本人订单入口严禁透传 buyer_keyword
+	beforeCalls := mock.calls
+	w = commerceDo(server, "GET", "/blade-commerce/me/orders?buyer_keyword=alice", "", "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Equal(t, beforeCalls, mock.calls)
+
+	// 管理端订单列表透传 buyer_keyword，且关键词不进入审计日志
+	identity.action = cv1.PermissionOrderView
+	const keyword = "order-buyer@example.test"
+	w = commerceDo(server, "GET", "/blade-commerce/order/list?current=1&size=20&buyer_keyword="+keyword, "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	adminReq, ok := mock.last.(*cv1.OrderListRequest)
+	require.True(t, ok)
+	require.Equal(t, keyword, adminReq.BuyerKeyword)
+	auditRaw, err := json.Marshal(s.AuditRecorder.Entries())
+	require.NoError(t, err)
+	require.NotContains(t, string(auditRaw), keyword)
+
+	page := commerceOrderListView(&cv1.OrderList{
+		Current: 1,
+		Size:    10,
+		Total:   1,
+		StatusCounts: &cv1.OrderStatusCounts{
+			All:             3,
+			Delivered:       1,
+			Processing:      1,
+			DispatchPending: 0,
+			Uncertain:       0,
+			NotDelivered:    1,
+		},
+		Records: []*cv1.Order{
+			{
+				Id:                "9007199254740993",
+				OrderNo:           "CM202611250001",
+				BuyerId:           "8",
+				TotalPoints:       "20",
+				SettlementMethod:  "POINTS",
+				Unit:              "POINT",
+				Status:            1,
+				CompletedTime:     "2026-11-25T00:00:00Z",
+				SettlementStatus:  "REFUNDED",
+				FulfillmentStatus: "NOT_DELIVERED",
+				ProductName:       "测试套餐",
+				SkuName:           "30 天 / 150 GiB",
+				Quantity:          1,
+				DeliveryType:      "SERVICE",
+				BuyerAccount:      "linxm",
+				BuyerName:         "林晓明",
+				FailureCode:       "PANEL_QUOTA_EXCEEDED",
+			},
+		},
+	})
+	raw, err := json.Marshal(page)
+	require.NoError(t, err)
+	body := string(raw)
+	require.Contains(t, body, `"product_name":"测试套餐"`)
+	require.Contains(t, body, `"sku_name":"30 天 / 150 GiB"`)
+	require.Contains(t, body, `"quantity":1`)
+	require.Contains(t, body, `"delivery_type":"SERVICE"`)
+	require.Contains(t, body, `"buyer_account":"linxm"`)
+	require.Contains(t, body, `"buyer_name":"林晓明"`)
+	require.Contains(t, body, `"failure_code":"PANEL_QUOTA_EXCEEDED"`)
+	require.Contains(t, body, `"settlement_status":"REFUNDED"`)
+	require.Contains(t, body, `"status_counts":{"all":3,"delivered":1,"processing":1,"dispatch_pending":0,"uncertain":0,"not_delivered":1}`)
+
+	detailRaw, err := json.Marshal(commerceOrderDetailView(&cv1.OrderDetail{
+		Order:     &cv1.Order{Id: "9007199254740993", OrderNo: "CM202611250001", BuyerId: "8", TotalPoints: "20", SettlementStatus: "REFUND_PENDING"},
+		Item:      &cv1.OrderItem{Id: "9007199254740994", ProductName: "测试套餐", SkuName: "标准", PointsPrice: "20", Quantity: 1, DeliveryType: "SERVICE"},
+		AccountId: "9007199254740999",
+	}))
+	require.NoError(t, err)
+	require.Contains(t, string(detailRaw), `"account_id":"9007199254740999"`)
+	require.Contains(t, string(detailRaw), `"settlement_status":"REFUND_PENDING"`)
+}
+
+// TestCommerceOrderBuyerOptions 验证选项权限、ID 精度、参数白名单与审计脱敏。
+func TestCommerceOrderBuyerOptions(t *testing.T) {
+	server, s, mock, identity := commerceHTTP(t)
+	const url = "/blade-commerce/order/buyer-options"
+	const keyword = "order-buyer@example.test"
+	identity.action = cv1.PermissionAssetView
+	w := commerceDo(server, "GET", url+"?keyword="+keyword, "", "buyer", "")
+	require.Equal(t, 403, w.Code)
+	require.Zero(t, mock.calls)
+
+	identity.action = cv1.PermissionOrderView
+	w = commerceDo(server, "GET", url+"?keyword="+keyword+"&tenant_id=other", "", "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Zero(t, mock.calls)
+
+	w = commerceDo(server, "GET", url+"?keyword="+keyword, "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"value":"9007199254740993","label":"林晓明"`)
+	require.Equal(t, keyword, mock.last.(*cv1.OrderBuyerOptionsRequest).Keyword)
+	raw, err := json.Marshal(s.AuditRecorder.Entries())
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), keyword)
+}
+
+// TestCommerceCatalogListEnhancements 验证商品列表子树筛选、交付类型透传以及类目/商品汇总字段映射。
+func TestCommerceCatalogListEnhancements(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionCatalogView
+
+	w := commerceDo(server, "GET", "/blade-commerce/product/list?current=1&size=20&category_id=101&include_descendants=true&delivery_type=SERVICE", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	req, ok := mock.last.(*cv1.ProductListRequest)
+	require.True(t, ok)
+	require.Equal(t, "101", req.CategoryId)
+	require.True(t, req.IncludeDescendants)
+	require.Equal(t, "SERVICE", req.DeliveryType)
+
+	w = commerceDo(server, "GET", "/blade-commerce/product/list?include_descendants=maybe", "", "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+
+	catRaw, err := json.Marshal(commerceCategoryView(&cv1.Category{Id: "101", Name: "套餐", Status: 1, LockVersion: "1", ProductCount: 4}))
+	require.NoError(t, err)
+	require.Contains(t, string(catRaw), `"product_count":4`)
+
+	prodRaw, err := json.Marshal(commerceProductView(&cv1.Product{Id: "201", CategoryId: "101", Code: "demo", Name: "测试", DeliveryType: "SERVICE", Status: 1, LockVersion: "1", SkuCount: 2, MinPointsPrice: "20", MaxPointsPrice: "9007199254740995"}))
+	require.NoError(t, err)
+	require.Contains(t, string(prodRaw), `"sku_count":2`)
+	require.Contains(t, string(prodRaw), `"min_points_price":"20"`)
+	require.Contains(t, string(prodRaw), `"max_points_price":"9007199254740995"`)
+}
+
+// TestCommerceCardUsageEndpointsAndViews 验证卡密使用引导字段映射及自助使用状态标记接口。
+func TestCommerceCardUsageEndpointsAndViews(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionCatalogEdit
+
+	saveBody := `{"category_id":"101","code":"card_demo","name":"引导卡密","delivery_type":"CARD","usage_button_text":"复制并激活","redeem_url":"https://example.com/redeem?code={code}","usage_guide":"第一步\n第二步"}`
+	w := commerceDo(server, "POST", "/blade-commerce/product/submit", saveBody, "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	saveReq, ok := mock.last.(*cv1.SaveProductRequest)
+	require.True(t, ok)
+	require.Equal(t, "复制并激活", saveReq.UsageButtonText)
+	require.Equal(t, "https://example.com/redeem?code={code}", saveReq.RedeemUrl)
+	require.Equal(t, "第一步\n第二步", saveReq.UsageGuide)
+
+	identity.action = cv1.PermissionMyDelivery
+	w = commerceDo(server, "POST", "/blade-commerce/me/deliveries/usage", `{"order_id":"9007199254740993","unit_no":2,"used":true}`, "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"success":true`)
+	markReq, ok := mock.last.(*cv1.MarkDeliveryUsedRequest)
+	require.True(t, ok)
+	require.Equal(t, "9007199254740993", markReq.OrderId)
+	require.Equal(t, int32(2), markReq.UnitNo)
+	require.True(t, markReq.Used)
+
+	// 拒绝多余未知字段
+	w = commerceDo(server, "POST", "/blade-commerce/me/deliveries/usage", `{"order_id":"9007199254740993","unit_no":1,"used":true,"buyer_id":"9"}`, "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+}
+
+// TestCommerceShopListSKUsAndDeliveryFilter 验证买家商城列表透传交付类型过滤并输出完整 skus 字段。
+func TestCommerceShopListSKUsAndDeliveryFilter(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionShopView
+
+	w := commerceDo(server, "GET", "/blade-commerce/shop/products?current=1&size=20&delivery_type=CARD", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	req, ok := mock.last.(*cv1.ProductListRequest)
+	require.True(t, ok)
+	require.Equal(t, "CARD", req.DeliveryType)
+
+	prodRaw, err := json.Marshal(commerceProductView(&cv1.Product{
+		Id: "201", CategoryId: "101", Code: "card_pack", Name: "会员卡", DeliveryType: "CARD", Status: 2, LockVersion: "1",
+		SkuCount: 1, MinPointsPrice: "100", MaxPointsPrice: "100",
+		Skus: []*cv1.SKU{{Id: "301", ProductId: "201", Code: "m1", Name: "月卡", PointsPrice: "100", SaleRevision: "1", AvailableStock: "12"}},
+	}))
+	require.NoError(t, err)
+	require.Contains(t, string(prodRaw), `"skus":[`)
+	require.Contains(t, string(prodRaw), `"available_stock":"12"`)
+}
+
+// TestCommerceSafeErrorBounds 验证 48220 与 48221 商城业务错误码透传且越界错误码收敛至 48201。
+func TestCommerceSafeErrorBounds(t *testing.T) {
+	for code, wantMsg := range map[int]string{
+		xerr.CommerceMultipleSKUs:        xerr.MapErrMsg(xerr.CommerceMultipleSKUs),
+		xerr.CommerceRechargeUnavailable: xerr.MapErrMsg(xerr.CommerceRechargeUnavailable),
+	} {
+		err := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(code, "internal details")))
+		ce, ok := err.(*xerr.CodeError)
+		require.True(t, ok)
+		require.Equal(t, code, ce.GetCode())
+		require.Equal(t, wantMsg, ce.GetMsg())
+	}
+
+	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceRechargeUnavailable+1, "internal details")))
+	ce, ok := outOfRange.(*xerr.CodeError)
+	require.True(t, ok)
+	require.Equal(t, xerr.CommerceUnavailable, ce.GetCode())
+}
+
+// TestCommerceAdminListHealthAndShopIsolation 验证管理端列表健康度/状态计数/排序与买家端严格隔离。
+func TestCommerceAdminListHealthAndShopIsolation(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+
+	// 1. 管理端透传 alert_only 与 sort_by，拒绝非法 alert_only 布尔值。
+	identity.action = cv1.PermissionCatalogView
+	w := commerceDo(server, "GET", "/blade-commerce/product/list?current=1&size=20&alert_only=true&sort_by=stock_asc", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	req, ok := mock.last.(*cv1.ProductListRequest)
+	require.True(t, ok)
+	require.True(t, req.GetAlertOnly())
+	require.Equal(t, "stock_asc", req.GetSortBy())
+
+	before := mock.calls
+	w = commerceDo(server, "GET", "/blade-commerce/product/list?alert_only=maybe", "", "staff", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Equal(t, before, mock.calls)
+
+	// 2. 管理端列表必须序列化 active_sku_count: 0 等零值健康度字段与 status_counts。
+	mock.productList = &cv1.ProductList{
+		Current: 1,
+		Size:    20,
+		Total:   2,
+		StatusCounts: &cv1.ProductStatusCounts{
+			All:         2,
+			Published:   1,
+			Draft:       1,
+			Unpublished: 0,
+			Alert:       1,
+			TotalSkus:   3,
+		},
+		Records: []*cv1.Product{
+			{
+				Id:           "9007199254740993",
+				CategoryId:   "101",
+				Code:         "zero-active",
+				Name:         "无启用规格服务",
+				DeliveryType: "SERVICE",
+				Status:       1,
+				LockVersion:  "1",
+				HealthLevel:  "ERROR",
+				BoundSummary: "无启用规格",
+			},
+			{
+				Id:                  "9007199254740994",
+				CategoryId:          "101",
+				Code:                "ok-card",
+				Name:                "正常卡密",
+				DeliveryType:        "CARD",
+				Status:              2,
+				LockVersion:         "2",
+				ActiveSkuCount:      2,
+				AvailableStockTotal: "18",
+				ZeroStockSkuCount:   0,
+				LowStockSkuCount:    1,
+				UnboundSkuCount:     0,
+				HealthLevel:         "WARNING",
+				BoundSummary:        "可用 18 · 低库存 1",
+			},
+		},
+	}
+	w = commerceDo(server, "GET", "/blade-commerce/product/list?current=1&size=20", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	var adminResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Records      []map[string]any `json:"records"`
+			StatusCounts map[string]any   `json:"status_counts"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &adminResp))
+	require.True(t, adminResp.Success)
+	require.Len(t, adminResp.Data.Records, 2)
+	require.EqualValues(t, 2, adminResp.Data.StatusCounts["all"])
+	require.EqualValues(t, 1, adminResp.Data.StatusCounts["alert"])
+	require.EqualValues(t, 3, adminResp.Data.StatusCounts["total_skus"])
+
+	first := adminResp.Data.Records[0]
+	val, hasActive := first["active_sku_count"]
+	require.True(t, hasActive, "管理端必须显式序列化 active_sku_count: 0")
+	require.EqualValues(t, 0, val)
+	_, hasZero := first["zero_stock_sku_count"]
+	_, hasLow := first["low_stock_sku_count"]
+	_, hasUnbound := first["unbound_sku_count"]
+	require.True(t, hasZero)
+	require.True(t, hasLow)
+	require.True(t, hasUnbound)
+	require.Equal(t, "ERROR", first["health_level"])
+	require.Equal(t, "无启用规格", first["bound_summary"])
+
+	second := adminResp.Data.Records[1]
+	require.EqualValues(t, 2, second["active_sku_count"])
+	require.Equal(t, "18", second["available_stock_total"])
+
+	// 3. 商品详情返回 product_asset_name 且不注入管理端列表健康度聚合字段。
+	mock.productDetail = &cv1.ProductDetail{
+		Product: &cv1.Product{Id: "201", CategoryId: "101", Code: "file-p", Name: "资料商品", DeliveryType: "FILE", Status: 2, LockVersion: "1"},
+		Skus:    []*cv1.SKU{{Id: "301", ProductId: "201", Code: "f1", Name: "PDF", PointsPrice: "10", SaleRevision: "1", ProductAssetId: "401", ProductAssetName: "手册.pdf"}},
+	}
+	w = commerceDo(server, "GET", "/blade-commerce/product/detail?id=201", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"product_asset_name":"手册.pdf"`)
+	require.NotContains(t, w.Body.String(), `"active_sku_count"`)
+
+	// 4. 买家端禁止传 alert_only 与未知查询参数，放行并透传 sort_by，响应严禁泄露 status_counts 与任何健康度字段。
+	identity.action = cv1.PermissionShopView
+	before = mock.calls
+	for _, forbidden := range []string{
+		"/blade-commerce/shop/products?alert_only=true",
+		"/blade-commerce/shop/products?order=asc",
+	} {
+		w = commerceDo(server, "GET", forbidden, "", "buyer", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.Equal(t, before, mock.calls)
+	}
+
+	mock.shopProductList = mock.productList
+	w = commerceDo(server, "GET", "/blade-commerce/shop/products?current=1&size=20&sort_by=price_asc", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	shopReq, ok := mock.last.(*cv1.ProductListRequest)
+	require.True(t, ok)
+	require.Equal(t, "price_asc", shopReq.GetSortBy())
+	var buyerResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Records      []map[string]any `json:"records"`
+			StatusCounts map[string]any   `json:"status_counts"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &buyerResp))
+	require.True(t, buyerResp.Success)
+	require.Nil(t, buyerResp.Data.StatusCounts)
+	require.Len(t, buyerResp.Data.Records, 2)
+	for _, rec := range buyerResp.Data.Records {
+		for _, adminOnly := range []string{
+			"active_sku_count", "available_stock_total", "zero_stock_sku_count",
+			"low_stock_sku_count", "unbound_sku_count", "health_level", "bound_summary",
+		} {
+			_, exists := rec[adminOnly]
+			require.False(t, exists, "买家端不得输出管理端字段 %s", adminOnly)
+		}
+	}
+
+	// 5. 买家端分类列表稳定序列化正整数与 0 值 product_count。
+	mock.shopCategoryList = &cv1.CategoryList{
+		Records: []*cv1.Category{
+			{Id: "101", Name: "VPN", Sort: 1, Status: 1, LockVersion: "1", ProductCount: 3},
+			{Id: "102", Name: "空分类", Sort: 2, Status: 1, LockVersion: "1", ProductCount: 0},
+		},
+	}
+	w = commerceDo(server, "GET", "/blade-commerce/shop/categories", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"product_count":3`)
+	require.Contains(t, w.Body.String(), `"product_count":0`)
+}
+
+// TestCommerceOneStopMultiSKUStrictDTO 验证统一单/多规格一站式提交的严格 DTO、嵌套字段校验与卡密脱敏。
+func TestCommerceOneStopMultiSKUStrictDTO(t *testing.T) {
+	server, s, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionCatalogEdit
+
+	// 1. 单规格兼容模式：支持 sku_name，缺少或非正整数 points_price 被拒绝。
+	before := mock.calls
+	for _, badSingle := range []string{
+		`{"category_id":"1","name":"单规格","delivery_type":"CARD"}`,
+		`{"category_id":"1","name":"单规格","delivery_type":"CARD","points_price":"0"}`,
+		`{"category_id":"1","name":"单规格","delivery_type":"CARD","points_price":"-5"}`,
+		`{"category_id":"1","name":"单规格","delivery_type":"CARD","points_price":"10.5"}`,
+	} {
+		w := commerceDo(server, "POST", "/blade-commerce/product/onestop-submit", badSingle, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.Equal(t, before, mock.calls)
+	}
+
+	w := commerceDo(server, "POST", "/blade-commerce/product/onestop-submit",
+		`{"category_id":"1","name":"单规格","delivery_type":"CARD","points_price":"15","sku_name":"基础档"}`, "staff", "")
+	require.Contains(t, w.Body.String(), `"success":true`)
+	singleRPC, ok := mock.last.(*cv1.SaveProductOneStopRequest)
+	require.True(t, ok)
+	require.Equal(t, "基础档", singleRPC.GetSkuName())
+	require.Equal(t, "15", singleRPC.GetPointsPrice())
+
+	// 2. 多规格模式：允许省略顶层 points_price，透传 skus[] 与 removed_skus[]，initial_cards 不入审计日志。
+	w = commerceDo(server, "POST", "/blade-commerce/product/onestop-submit", `{
+		"id":"9007199254740993",
+		"lock_version":"2",
+		"category_id":"1",
+		"name":"多规格卡密",
+		"delivery_type":"CARD",
+		"publish":true,
+		"skus":[
+			{"id":"9007199254740994","lock_version":"1","name":"月卡","points_price":"100","status":1,"sort":1},
+			{"name":"季卡","points_price":"260","status":1,"sort":2,"initial_cards":["secret-multi-card-1"]}
+		],
+		"removed_skus":[{"id":"9007199254740995","lock_version":"3"}]
+	}`, "staff", "")
+	require.Contains(t, w.Body.String(), `"success":true`)
+	multiRPC, ok := mock.last.(*cv1.SaveProductOneStopRequest)
+	require.True(t, ok)
+	require.Empty(t, multiRPC.GetPointsPrice())
+	require.Len(t, multiRPC.GetSkus(), 2)
+	require.Equal(t, "月卡", multiRPC.GetSkus()[0].GetName())
+	require.Equal(t, []string{"secret-multi-card-1"}, multiRPC.GetSkus()[1].GetInitialCards())
+	require.Len(t, multiRPC.GetRemovedSkus(), 1)
+	require.Equal(t, "9007199254740995", multiRPC.GetRemovedSkus()[0].GetId())
+
+	auditBytes, err := json.Marshal(s.AuditRecorder.Entries())
+	require.NoError(t, err)
+	require.NotContains(t, string(auditBytes), "secret-multi-card-1")
+
+	// 3. 多规格模式拒绝混传顶层单规格字段、嵌套未知/别名/重复/null 字段、非法价格或超 100 规格。
+	tooMany := make([]string, 0, 101)
+	for i := 0; i < 101; i++ {
+		tooMany = append(tooMany, fmt.Sprintf(`{"name":"S%d","points_price":"10"}`, i))
+	}
+	before = mock.calls
+	invalidMultiBodies := []string{
+		`{"category_id":"1","name":"混传价格","delivery_type":"CARD","points_price":"10","skus":[{"name":"A","points_price":"20"}]}`,
+		`{"category_id":"1","name":"混传sku_name","delivery_type":"CARD","sku_name":"旧名","skus":[{"name":"A","points_price":"20"}]}`,
+		`{"category_id":"1","name":"混传服务","delivery_type":"SERVICE","provider_code":"p","skus":[{"name":"A","points_price":"20"}]}`,
+		`{"category_id":"1","name":"混传附件","delivery_type":"FILE","attach_id":"9","skus":[{"name":"A","points_price":"20"}]}`,
+		`{"category_id":"1","name":"混传卡密","delivery_type":"CARD","initial_cards":["c1"],"skus":[{"name":"A","points_price":"20"}]}`,
+		`{"id":"9","lock_version":"1","category_id":"1","name":"空skus仅删","delivery_type":"CARD","removed_skus":[{"id":"10","lock_version":"1"}]}`,
+		`{"category_id":"1","name":"null元素","delivery_type":"CARD","skus":[null]}`,
+		`{"category_id":"1","name":"嵌套未知字段","delivery_type":"CARD","skus":[{"name":"A","points_price":"10","extra":"x"}]}`,
+		`{"category_id":"1","name":"嵌套大小写别名","delivery_type":"CARD","skus":[{"NAME":"A","points_price":"10"}]}`,
+		`{"category_id":"1","name":"嵌套重复键","delivery_type":"CARD","skus":[{"name":"A","name":"B","points_price":"10"}]}`,
+		`{"category_id":"1","name":"嵌套null字段","delivery_type":"CARD","skus":[{"name":"A","points_price":"10","initial_cards":null}]}`,
+		`{"category_id":"1","name":"空规格名","delivery_type":"CARD","skus":[{"name":"   ","points_price":"10"}]}`,
+		`{"category_id":"1","name":"零价","delivery_type":"CARD","skus":[{"name":"A","points_price":"0"}]}`,
+		`{"category_id":"1","name":"负排序","delivery_type":"CARD","skus":[{"name":"A","points_price":"10","sort":-1}]}`,
+		`{"id":"9","lock_version":"1","category_id":"1","name":"改SKU缺版本","delivery_type":"CARD","skus":[{"id":"10","name":"A","points_price":"10"}]}`,
+		`{"category_id":"1","name":"新SKU带版本","delivery_type":"CARD","skus":[{"lock_version":"1","name":"A","points_price":"10"}]}`,
+		`{"id":"9","lock_version":"1","category_id":"1","name":"删SKU缺版本","delivery_type":"CARD","skus":[{"name":"A","points_price":"10"}],"removed_skus":[{"id":"10","lock_version":""}]}`,
+		`{"id":"9","lock_version":"1","category_id":"1","name":"删SKU含未知字段","delivery_type":"CARD","skus":[{"name":"A","points_price":"10"}],"removed_skus":[{"id":"10","lock_version":"1","extra":1}]}`,
+		`{"id":"9","lock_version":"1","category_id":"1","name":"删SKU含null","delivery_type":"CARD","skus":[{"name":"A","points_price":"10"}],"removed_skus":[null]}`,
+		fmt.Sprintf(`{"category_id":"1","name":"超限101","delivery_type":"CARD","skus":[%s]}`, strings.Join(tooMany, ",")),
+	}
+	for _, body := range invalidMultiBodies {
+		w = commerceDo(server, "POST", "/blade-commerce/product/onestop-submit", body, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "body=%s", body)
+		require.Equal(t, before, mock.calls, "body=%s", body)
+	}
+}
+
+// TestCommerceBatchProductEndpoints 验证 3 条批量商品运营接口的权限、严格嵌套校验与结果视图映射。
+func TestCommerceBatchProductEndpoints(t *testing.T) {
+	server, s, mock, identity := commerceHTTP(t)
+
+	// 1. 权限严格隔离。
+	identity.action = cv1.PermissionCatalogEdit
+	w := commerceDo(server, "POST", "/blade-commerce/product/batch-status", `{"status":2,"items":[{"id":"1","lock_version":"1"}]}`, "staff", "")
+	require.Equal(t, 403, w.Code)
+	w = commerceDo(server, "POST", "/blade-commerce/product/batch-remove", `{"items":[{"id":"1","lock_version":"1"}]}`, "staff", "")
+	require.Equal(t, 403, w.Code)
+
+	identity.action = cv1.PermissionCatalogPublish
+	w = commerceDo(server, "POST", "/blade-commerce/product/batch-category", `{"category_id":"1","items":[{"id":"1","lock_version":"1"}]}`, "staff", "")
+	require.Equal(t, 403, w.Code)
+	require.Zero(t, mock.calls)
+
+	// 2. 边界护栏与严格嵌套 JSON 校验（51 条、0 条、重复 ID、嵌套未知/别名/null/重复键、非法 status/category_id）。
+	items51 := make([]string, 0, 51)
+	for i := 1; i <= 51; i++ {
+		items51 = append(items51, fmt.Sprintf(`{"id":"%d","lock_version":"1"}`, i))
+	}
+	for _, tc := range []struct {
+		perm, path, body string
+	}{
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":1,"items":[{"id":"1","lock_version":"1"}]}`},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":2,"items":[]}`},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", fmt.Sprintf(`{"status":2,"items":[%s]}`, strings.Join(items51, ","))},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":2,"items":[{"id":"1","lock_version":"1"},{"id":"1","lock_version":"2"}]}`},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":2,"items":[null]}`},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":2,"items":[{"id":"1","lock_version":"1","extra":1}]}`},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":2,"items":[{"ID":"1","lock_version":"1"}]}`},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":2,"items":[{"id":"1","id":"2","lock_version":"1"}]}`},
+		{cv1.PermissionCatalogPublish, "/blade-commerce/product/batch-status", `{"status":2,"items":[{"id":"1","lock_version":"0"}]}`},
+		{cv1.PermissionCatalogEdit, "/blade-commerce/product/batch-category", `{"category_id":"0","items":[{"id":"1","lock_version":"1"}]}`},
+		{cv1.PermissionCatalogDelete, "/blade-commerce/product/batch-remove", `{"items":[{"id":"0","lock_version":"1"}]}`},
+	} {
+		identity.action = tc.perm
+		w = commerceDo(server, "POST", tc.path, tc.body, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "path=%s body=%s", tc.path, tc.body)
+		require.Zero(t, mock.calls)
+	}
+
+	// 3. 部分失败返回与空数组映射（不输出 null）+ 安全审计元数据。
+	mock.batchResult = &cv1.BatchProductMutationResult{
+		SucceededCount: 1,
+		FailedCount:    1,
+		SucceededIds:   []string{"9007199254740993"},
+		Failures: []*cv1.BatchProductFailure{
+			{Id: "9007199254740994", Code: xerr.CommerceConflict, Message: xerr.MapErrMsg(xerr.CommerceConflict)},
+		},
+	}
+	identity.action = cv1.PermissionCatalogPublish
+	w = commerceDo(server, "POST", "/blade-commerce/product/batch-status",
+		`{"status":2,"items":[{"id":"9007199254740993","lock_version":"1"},{"id":"9007199254740994","lock_version":"2"}]}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"succeeded_count":1`)
+	require.Contains(t, w.Body.String(), `"failed_count":1`)
+	require.Contains(t, w.Body.String(), `"succeeded_ids":["9007199254740993"]`)
+	require.Contains(t, w.Body.String(), `"id":"9007199254740994"`)
+
+	mock.batchResult = &cv1.BatchProductMutationResult{}
+	identity.action = cv1.PermissionCatalogDelete
+	w = commerceDo(server, "POST", "/blade-commerce/product/batch-remove", `{"items":[{"id":"9007199254740993","lock_version":"1"}]}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"succeeded_ids":[]`)
+	require.Contains(t, w.Body.String(), `"failures":[]`)
+	require.NotEmpty(t, s.AuditRecorder.Entries())
+}
+
+// TestCommerceOpenAPISpecParity 验证 OpenAPI 3.0.3 中 Catalog UX v2 路由、参数与 Schema 契约完整对齐。
+func TestCommerceOpenAPISpecParity(t *testing.T) {
+	var doc struct {
+		Paths map[string]map[string]struct {
+			CustomHandler bool     `yaml:"x-custom-handler"`
+			Permissions   []string `yaml:"x-permissions"`
+			Parameters    []struct {
+				Name string `yaml:"name"`
+			} `yaml:"parameters"`
+		} `yaml:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string       `yaml:"required"`
+				Properties map[string]any `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	require.NoError(t, yaml.Unmarshal(openapi.SpecYAML, &doc))
+
+	adminListParams := map[string]bool{}
+	for _, p := range doc.Paths["/blade-commerce/product/list"]["get"].Parameters {
+		adminListParams[p.Name] = true
+	}
+	require.True(t, adminListParams["alert_only"])
+	require.True(t, adminListParams["sort_by"])
+
+	shopListOp := doc.Paths["/blade-commerce/shop/products"]["get"]
+	shopListParams := map[string]bool{}
+	for _, p := range shopListOp.Parameters {
+		shopListParams[p.Name] = true
+	}
+	require.False(t, shopListParams["alert_only"])
+	require.True(t, shopListOp.CustomHandler)
+
+	require.Equal(t, []string{"commerce:catalog:publish"}, doc.Paths["/blade-commerce/product/batch-status"]["post"].Permissions)
+	require.Equal(t, []string{"commerce:catalog:edit"}, doc.Paths["/blade-commerce/product/batch-category"]["post"].Permissions)
+	require.Equal(t, []string{"commerce:catalog:delete"}, doc.Paths["/blade-commerce/product/batch-remove"]["post"].Permissions)
+
+	productSchema := doc.Components.Schemas["Product"]
+	for _, field := range []string{
+		"active_sku_count", "available_stock_total", "zero_stock_sku_count",
+		"low_stock_sku_count", "unbound_sku_count", "health_level", "bound_summary",
+	} {
+		require.Contains(t, productSchema.Properties, field)
+	}
+	require.Contains(t, doc.Components.Schemas["ProductList"].Properties, "status_counts")
+	require.Contains(t, doc.Components.Schemas, "ProductStatusCounts")
+	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "product_asset_name")
+
+	oneStopSchema := doc.Components.Schemas["SaveProductOneStopRequest"]
+	require.NotContains(t, oneStopSchema.Required, "points_price")
+	require.Contains(t, oneStopSchema.Properties, "skus")
+	require.Contains(t, oneStopSchema.Properties, "sku_name")
+	require.Contains(t, oneStopSchema.Properties, "removed_skus")
+	require.Contains(t, doc.Components.Schemas, "OneStopSKUInput")
+	for _, schemaName := range []string{
+		"BatchVersionedItem",
+		"BatchSetProductStatusRequest",
+		"BatchMoveProductCategoryRequest",
+		"BatchDeleteProductsRequest",
+		"BatchProductFailure",
+		"BatchProductMutationResult",
+	} {
+		require.Contains(t, doc.Components.Schemas, schemaName)
+	}
+}

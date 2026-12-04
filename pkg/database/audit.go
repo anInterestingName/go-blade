@@ -109,9 +109,11 @@ func (p *AuditPlugin) applyCreateAuditToStruct(
 	setTimeFieldIfZero(ctx, s.LookUpField(AuditColumnCreateTime), val, now)
 	setTimeFieldIfZero(ctx, s.LookUpField(AuditColumnUpdateTime), val, now)
 
-	// 初始化逻辑删除标记 is_deleted = 0 与默认状态 status = 1（若为零值）
+	// 初始化逻辑删除标记 is_deleted = 0；对于业务表的默认状态 status = 1（豁免 blade_mq_outbox 与 blade_ai_prompt，后者 0 代表初始草稿态）
 	setIntFieldIfZero(ctx, s.LookUpField(AuditColumnIsDeleted), val, 0)
-	setIntFieldIfZero(ctx, s.LookUpField(AuditColumnStatus), val, 1)
+	if s.Table != "blade_mq_outbox" && s.Table != "mq_outbox" && s.Table != "blade_ai_prompt" && s.Table != "ai_prompt" {
+		setIntFieldIfZero(ctx, s.LookUpField(AuditColumnStatus), val, 1)
+	}
 }
 
 // updateCallback 更新前置钩子：自动注入或刷新 update_user 与 update_time。

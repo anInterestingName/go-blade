@@ -1,0 +1,43 @@
+Name: resource-api
+Host: 0.0.0.0
+Port: 8891
+Mode: dev
+
+Prometheus:
+  Host: 0.0.0.0
+  Port: 9095
+  Path: /metrics
+
+Telemetry:
+  Name: service-resource
+  Endpoint: ""
+  Sampler: 1.0
+  Batcher: jaeger
+
+RpcServer:
+  ListenOn: 0.0.0.0:9004
+  Timeout: 5000
+
+Redis:
+  Enabled: false
+  Host: 127.0.0.1:6379
+  Type: node
+  Pass: ""
+  TLS: false
+
+DB:
+  Driver: postgres
+  TablePrefix: blade_
+  EnableTenant: true
+  EnableAudit: true
+
+OSS:
+  Driver: local
+  BaseDir: ./data/oss
+  BucketName: blade
+  MaxFileSize: 20971520
+
+MQ:
+  Enabled: false
+  Driver: auto
+  ServiceName: service-resource

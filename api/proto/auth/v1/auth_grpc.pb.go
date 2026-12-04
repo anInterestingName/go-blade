@@ -19,14 +19,35 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuthService_GetCaptcha_FullMethodName             = "/auth.v1.AuthService/GetCaptcha"
-	AuthService_Login_FullMethodName                  = "/auth.v1.AuthService/Login"
-	AuthService_RefreshToken_FullMethodName           = "/auth.v1.AuthService/RefreshToken"
-	AuthService_ValidateToken_FullMethodName          = "/auth.v1.AuthService/ValidateToken"
-	AuthService_GetLoginChallenge_FullMethodName      = "/auth.v1.AuthService/GetLoginChallenge"
-	AuthService_AcceptLoginChallenge_FullMethodName   = "/auth.v1.AuthService/AcceptLoginChallenge"
-	AuthService_AcceptConsentChallenge_FullMethodName = "/auth.v1.AuthService/AcceptConsentChallenge"
-	AuthService_AcceptLogoutChallenge_FullMethodName  = "/auth.v1.AuthService/AcceptLogoutChallenge"
+	AuthService_GetBrowserSessionConfig_FullMethodName = "/auth.v1.AuthService/GetBrowserSessionConfig"
+	AuthService_LoginBrowserSession_FullMethodName     = "/auth.v1.AuthService/LoginBrowserSession"
+	AuthService_RefreshBrowserSession_FullMethodName   = "/auth.v1.AuthService/RefreshBrowserSession"
+	AuthService_LogoutBrowserSession_FullMethodName    = "/auth.v1.AuthService/LogoutBrowserSession"
+	AuthService_GetEmailLoginConfig_FullMethodName     = "/auth.v1.AuthService/GetEmailLoginConfig"
+	AuthService_SendEmailCode_FullMethodName           = "/auth.v1.AuthService/SendEmailCode"
+	AuthService_VerifyEmailCode_FullMethodName         = "/auth.v1.AuthService/VerifyEmailCode"
+	AuthService_SendPasswordResetCode_FullMethodName   = "/auth.v1.AuthService/SendPasswordResetCode"
+	AuthService_ConfirmPasswordReset_FullMethodName    = "/auth.v1.AuthService/ConfirmPasswordReset"
+	AuthService_GetEmailBinding_FullMethodName         = "/auth.v1.AuthService/GetEmailBinding"
+	AuthService_RemoveEmailBinding_FullMethodName      = "/auth.v1.AuthService/RemoveEmailBinding"
+	AuthService_RecoverEmail_FullMethodName            = "/auth.v1.AuthService/RecoverEmail"
+	AuthService_ListClients_FullMethodName             = "/auth.v1.AuthService/ListClients"
+	AuthService_GetClient_FullMethodName               = "/auth.v1.AuthService/GetClient"
+	AuthService_MutateClient_FullMethodName            = "/auth.v1.AuthService/MutateClient"
+	AuthService_GetConsentChallenge_FullMethodName     = "/auth.v1.AuthService/GetConsentChallenge"
+	AuthService_GetCaptcha_FullMethodName              = "/auth.v1.AuthService/GetCaptcha"
+	AuthService_Login_FullMethodName                   = "/auth.v1.AuthService/Login"
+	AuthService_RefreshToken_FullMethodName            = "/auth.v1.AuthService/RefreshToken"
+	AuthService_ValidateToken_FullMethodName           = "/auth.v1.AuthService/ValidateToken"
+	AuthService_GetLoginChallenge_FullMethodName       = "/auth.v1.AuthService/GetLoginChallenge"
+	AuthService_AcceptLoginChallenge_FullMethodName    = "/auth.v1.AuthService/AcceptLoginChallenge"
+	AuthService_AcceptConsentChallenge_FullMethodName  = "/auth.v1.AuthService/AcceptConsentChallenge"
+	AuthService_AcceptLogoutChallenge_FullMethodName   = "/auth.v1.AuthService/AcceptLogoutChallenge"
+	AuthService_GetRegisterConfig_FullMethodName       = "/auth.v1.AuthService/GetRegisterConfig"
+	AuthService_Register_FullMethodName                = "/auth.v1.AuthService/Register"
+	AuthService_CheckRegistration_FullMethodName       = "/auth.v1.AuthService/CheckRegistration"
+	AuthService_SendRegistrationCode_FullMethodName    = "/auth.v1.AuthService/SendRegistrationCode"
+	AuthService_UnlockAccounts_FullMethodName          = "/auth.v1.AuthService/UnlockAccounts"
 )
 
 // AuthServiceClient is the client API for AuthService service.
@@ -35,6 +56,38 @@ const (
 //
 // AuthService 统一认证与令牌管理 gRPC 服务契约。
 type AuthServiceClient interface {
+	// GetBrowserSessionConfig 查询本地浏览器会话能力。
+	GetBrowserSessionConfig(ctx context.Context, in *BrowserSessionConfigRequest, opts ...grpc.CallOption) (*BrowserSessionConfigResponse, error)
+	// LoginBrowserSession 完成全部认证因素后建立固定期限会话，仅供可信网关调用。
+	LoginBrowserSession(ctx context.Context, in *BrowserSessionLoginRequest, opts ...grpc.CallOption) (*BrowserSessionResponse, error)
+	// RefreshBrowserSession 原子轮换不透明凭据，不接受调用方指定期限或身份。
+	RefreshBrowserSession(ctx context.Context, in *BrowserSessionCredentialRequest, opts ...grpc.CallOption) (*BrowserSessionResponse, error)
+	// LogoutBrowserSession 撤销当前会话族，不依赖访问令牌有效期。
+	LogoutBrowserSession(ctx context.Context, in *BrowserSessionCredentialRequest, opts ...grpc.CallOption) (*BrowserSessionLogoutResponse, error)
+	// GetEmailLoginConfig 查询邮箱登录开关，不暴露邮件凭据。
+	GetEmailLoginConfig(ctx context.Context, in *EmailConfigRequest, opts ...grpc.CallOption) (*EmailConfigResponse, error)
+	// SendEmailCode 校验图形验证码和共享频控后发送登录或绑定邮件。
+	SendEmailCode(ctx context.Context, in *SendEmailCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error)
+	// VerifyEmailCode 原子消费验证码并绑定邮箱或签发既有双令牌。
+	VerifyEmailCode(ctx context.Context, in *VerifyEmailCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error)
+	// SendPasswordResetCode 受理匿名密码重置验证码发送请求。
+	SendPasswordResetCode(ctx context.Context, in *SendPasswordResetCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error)
+	// ConfirmPasswordReset 单次消费重置凭证并更新密码和会话状态。
+	ConfirmPasswordReset(ctx context.Context, in *ConfirmPasswordResetRequest, opts ...grpc.CallOption) (*ConfirmPasswordResetResponse, error)
+	// GetEmailBinding 查询当前会话的有效登录邮箱。
+	GetEmailBinding(ctx context.Context, in *EmailConfigRequest, opts ...grpc.CallOption) (*EmailBindingResponse, error)
+	// RemoveEmailBinding 在重新认证后解绑邮箱并使未用验证码失效。
+	RemoveEmailBinding(ctx context.Context, in *RemoveEmailBindingRequest, opts ...grpc.CallOption) (*EmailBindingResponse, error)
+	// RecoverEmail 在管理员重新认证与人工核验后开放短时重新绑定窗口。
+	RecoverEmail(ctx context.Context, in *RecoverEmailRequest, opts ...grpc.CallOption) (*RecoverEmailResponse, error)
+	// ListClients 查询本租户协议客户端目录，不返回凭据。
+	ListClients(ctx context.Context, in *ListClientsRequest, opts ...grpc.CallOption) (*ListClientsResponse, error)
+	// GetClient 查询客户端及最近操作状态。
+	GetClient(ctx context.Context, in *GetClientRequest, opts ...grpc.CallOption) (*ClientInfo, error)
+	// MutateClient 执行带幂等键的客户端创建、编辑、轮换、撤销或删除。
+	MutateClient(ctx context.Context, in *ClientMutationRequest, opts ...grpc.CallOption) (*ClientMutationResponse, error)
+	// GetConsentChallenge 查询授权页面的客户端与范围，不自动批准授权。
+	GetConsentChallenge(ctx context.Context, in *GetConsentChallengeRequest, opts ...grpc.CallOption) (*GetConsentChallengeResponse, error)
 	// GetCaptcha 生成并返回图形验证码凭证与图片。
 	GetCaptcha(ctx context.Context, in *GetCaptchaRequest, opts ...grpc.CallOption) (*GetCaptchaResponse, error)
 	// Login 账号密码与验证码登录，签发双 Token。
@@ -51,6 +104,16 @@ type AuthServiceClient interface {
 	AcceptConsentChallenge(ctx context.Context, in *AcceptConsentChallengeRequest, opts ...grpc.CallOption) (*AcceptConsentChallengeResponse, error)
 	// AcceptLogoutChallenge 接受 Ory Hydra 登出挑战并返回安全重定向地址。
 	AcceptLogoutChallenge(ctx context.Context, in *AcceptLogoutChallengeRequest, opts ...grpc.CallOption) (*AcceptLogoutChallengeResponse, error)
+	// GetRegisterConfig 查询指定租户的受控自助注册配置。
+	GetRegisterConfig(ctx context.Context, in *GetRegisterConfigRequest, opts ...grpc.CallOption) (*GetRegisterConfigResponse, error)
+	// Register 在受控注册开启时完成访客账号注册并分配最低权限角色。
+	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
+	// CheckRegistration 检查注册字段可用性。
+	CheckRegistration(ctx context.Context, in *CheckRegistrationRequest, opts ...grpc.CallOption) (*CheckRegistrationResponse, error)
+	// SendRegistrationCode 校验图形码后发送注册专用邮件验证码。
+	SendRegistrationCode(ctx context.Context, in *SendRegistrationCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error)
+	// UnlockAccounts 解除指定租户下账号的登录失败临时锁定状态。
+	UnlockAccounts(ctx context.Context, in *UnlockAccountsRequest, opts ...grpc.CallOption) (*UnlockAccountsResponse, error)
 }
 
 type authServiceClient struct {
@@ -59,6 +122,166 @@ type authServiceClient struct {
 
 func NewAuthServiceClient(cc grpc.ClientConnInterface) AuthServiceClient {
 	return &authServiceClient{cc}
+}
+
+func (c *authServiceClient) GetBrowserSessionConfig(ctx context.Context, in *BrowserSessionConfigRequest, opts ...grpc.CallOption) (*BrowserSessionConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BrowserSessionConfigResponse)
+	err := c.cc.Invoke(ctx, AuthService_GetBrowserSessionConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) LoginBrowserSession(ctx context.Context, in *BrowserSessionLoginRequest, opts ...grpc.CallOption) (*BrowserSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BrowserSessionResponse)
+	err := c.cc.Invoke(ctx, AuthService_LoginBrowserSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) RefreshBrowserSession(ctx context.Context, in *BrowserSessionCredentialRequest, opts ...grpc.CallOption) (*BrowserSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BrowserSessionResponse)
+	err := c.cc.Invoke(ctx, AuthService_RefreshBrowserSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) LogoutBrowserSession(ctx context.Context, in *BrowserSessionCredentialRequest, opts ...grpc.CallOption) (*BrowserSessionLogoutResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BrowserSessionLogoutResponse)
+	err := c.cc.Invoke(ctx, AuthService_LogoutBrowserSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) GetEmailLoginConfig(ctx context.Context, in *EmailConfigRequest, opts ...grpc.CallOption) (*EmailConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmailConfigResponse)
+	err := c.cc.Invoke(ctx, AuthService_GetEmailLoginConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) SendEmailCode(ctx context.Context, in *SendEmailCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmailCodeResponse)
+	err := c.cc.Invoke(ctx, AuthService_SendEmailCode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) VerifyEmailCode(ctx context.Context, in *VerifyEmailCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmailCodeResponse)
+	err := c.cc.Invoke(ctx, AuthService_VerifyEmailCode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) SendPasswordResetCode(ctx context.Context, in *SendPasswordResetCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmailCodeResponse)
+	err := c.cc.Invoke(ctx, AuthService_SendPasswordResetCode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) ConfirmPasswordReset(ctx context.Context, in *ConfirmPasswordResetRequest, opts ...grpc.CallOption) (*ConfirmPasswordResetResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ConfirmPasswordResetResponse)
+	err := c.cc.Invoke(ctx, AuthService_ConfirmPasswordReset_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) GetEmailBinding(ctx context.Context, in *EmailConfigRequest, opts ...grpc.CallOption) (*EmailBindingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmailBindingResponse)
+	err := c.cc.Invoke(ctx, AuthService_GetEmailBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) RemoveEmailBinding(ctx context.Context, in *RemoveEmailBindingRequest, opts ...grpc.CallOption) (*EmailBindingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmailBindingResponse)
+	err := c.cc.Invoke(ctx, AuthService_RemoveEmailBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) RecoverEmail(ctx context.Context, in *RecoverEmailRequest, opts ...grpc.CallOption) (*RecoverEmailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecoverEmailResponse)
+	err := c.cc.Invoke(ctx, AuthService_RecoverEmail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) ListClients(ctx context.Context, in *ListClientsRequest, opts ...grpc.CallOption) (*ListClientsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListClientsResponse)
+	err := c.cc.Invoke(ctx, AuthService_ListClients_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) GetClient(ctx context.Context, in *GetClientRequest, opts ...grpc.CallOption) (*ClientInfo, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClientInfo)
+	err := c.cc.Invoke(ctx, AuthService_GetClient_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) MutateClient(ctx context.Context, in *ClientMutationRequest, opts ...grpc.CallOption) (*ClientMutationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClientMutationResponse)
+	err := c.cc.Invoke(ctx, AuthService_MutateClient_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) GetConsentChallenge(ctx context.Context, in *GetConsentChallengeRequest, opts ...grpc.CallOption) (*GetConsentChallengeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetConsentChallengeResponse)
+	err := c.cc.Invoke(ctx, AuthService_GetConsentChallenge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *authServiceClient) GetCaptcha(ctx context.Context, in *GetCaptchaRequest, opts ...grpc.CallOption) (*GetCaptchaResponse, error) {
@@ -141,12 +364,94 @@ func (c *authServiceClient) AcceptLogoutChallenge(ctx context.Context, in *Accep
 	return out, nil
 }
 
+func (c *authServiceClient) GetRegisterConfig(ctx context.Context, in *GetRegisterConfigRequest, opts ...grpc.CallOption) (*GetRegisterConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRegisterConfigResponse)
+	err := c.cc.Invoke(ctx, AuthService_GetRegisterConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterResponse)
+	err := c.cc.Invoke(ctx, AuthService_Register_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) CheckRegistration(ctx context.Context, in *CheckRegistrationRequest, opts ...grpc.CallOption) (*CheckRegistrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckRegistrationResponse)
+	err := c.cc.Invoke(ctx, AuthService_CheckRegistration_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) SendRegistrationCode(ctx context.Context, in *SendRegistrationCodeRequest, opts ...grpc.CallOption) (*EmailCodeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmailCodeResponse)
+	err := c.cc.Invoke(ctx, AuthService_SendRegistrationCode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) UnlockAccounts(ctx context.Context, in *UnlockAccountsRequest, opts ...grpc.CallOption) (*UnlockAccountsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnlockAccountsResponse)
+	err := c.cc.Invoke(ctx, AuthService_UnlockAccounts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AuthServiceServer is the server API for AuthService service.
 // All implementations must embed UnimplementedAuthServiceServer
 // for forward compatibility.
 //
 // AuthService 统一认证与令牌管理 gRPC 服务契约。
 type AuthServiceServer interface {
+	// GetBrowserSessionConfig 查询本地浏览器会话能力。
+	GetBrowserSessionConfig(context.Context, *BrowserSessionConfigRequest) (*BrowserSessionConfigResponse, error)
+	// LoginBrowserSession 完成全部认证因素后建立固定期限会话，仅供可信网关调用。
+	LoginBrowserSession(context.Context, *BrowserSessionLoginRequest) (*BrowserSessionResponse, error)
+	// RefreshBrowserSession 原子轮换不透明凭据，不接受调用方指定期限或身份。
+	RefreshBrowserSession(context.Context, *BrowserSessionCredentialRequest) (*BrowserSessionResponse, error)
+	// LogoutBrowserSession 撤销当前会话族，不依赖访问令牌有效期。
+	LogoutBrowserSession(context.Context, *BrowserSessionCredentialRequest) (*BrowserSessionLogoutResponse, error)
+	// GetEmailLoginConfig 查询邮箱登录开关，不暴露邮件凭据。
+	GetEmailLoginConfig(context.Context, *EmailConfigRequest) (*EmailConfigResponse, error)
+	// SendEmailCode 校验图形验证码和共享频控后发送登录或绑定邮件。
+	SendEmailCode(context.Context, *SendEmailCodeRequest) (*EmailCodeResponse, error)
+	// VerifyEmailCode 原子消费验证码并绑定邮箱或签发既有双令牌。
+	VerifyEmailCode(context.Context, *VerifyEmailCodeRequest) (*EmailCodeResponse, error)
+	// SendPasswordResetCode 受理匿名密码重置验证码发送请求。
+	SendPasswordResetCode(context.Context, *SendPasswordResetCodeRequest) (*EmailCodeResponse, error)
+	// ConfirmPasswordReset 单次消费重置凭证并更新密码和会话状态。
+	ConfirmPasswordReset(context.Context, *ConfirmPasswordResetRequest) (*ConfirmPasswordResetResponse, error)
+	// GetEmailBinding 查询当前会话的有效登录邮箱。
+	GetEmailBinding(context.Context, *EmailConfigRequest) (*EmailBindingResponse, error)
+	// RemoveEmailBinding 在重新认证后解绑邮箱并使未用验证码失效。
+	RemoveEmailBinding(context.Context, *RemoveEmailBindingRequest) (*EmailBindingResponse, error)
+	// RecoverEmail 在管理员重新认证与人工核验后开放短时重新绑定窗口。
+	RecoverEmail(context.Context, *RecoverEmailRequest) (*RecoverEmailResponse, error)
+	// ListClients 查询本租户协议客户端目录，不返回凭据。
+	ListClients(context.Context, *ListClientsRequest) (*ListClientsResponse, error)
+	// GetClient 查询客户端及最近操作状态。
+	GetClient(context.Context, *GetClientRequest) (*ClientInfo, error)
+	// MutateClient 执行带幂等键的客户端创建、编辑、轮换、撤销或删除。
+	MutateClient(context.Context, *ClientMutationRequest) (*ClientMutationResponse, error)
+	// GetConsentChallenge 查询授权页面的客户端与范围，不自动批准授权。
+	GetConsentChallenge(context.Context, *GetConsentChallengeRequest) (*GetConsentChallengeResponse, error)
 	// GetCaptcha 生成并返回图形验证码凭证与图片。
 	GetCaptcha(context.Context, *GetCaptchaRequest) (*GetCaptchaResponse, error)
 	// Login 账号密码与验证码登录，签发双 Token。
@@ -163,6 +468,16 @@ type AuthServiceServer interface {
 	AcceptConsentChallenge(context.Context, *AcceptConsentChallengeRequest) (*AcceptConsentChallengeResponse, error)
 	// AcceptLogoutChallenge 接受 Ory Hydra 登出挑战并返回安全重定向地址。
 	AcceptLogoutChallenge(context.Context, *AcceptLogoutChallengeRequest) (*AcceptLogoutChallengeResponse, error)
+	// GetRegisterConfig 查询指定租户的受控自助注册配置。
+	GetRegisterConfig(context.Context, *GetRegisterConfigRequest) (*GetRegisterConfigResponse, error)
+	// Register 在受控注册开启时完成访客账号注册并分配最低权限角色。
+	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
+	// CheckRegistration 检查注册字段可用性。
+	CheckRegistration(context.Context, *CheckRegistrationRequest) (*CheckRegistrationResponse, error)
+	// SendRegistrationCode 校验图形码后发送注册专用邮件验证码。
+	SendRegistrationCode(context.Context, *SendRegistrationCodeRequest) (*EmailCodeResponse, error)
+	// UnlockAccounts 解除指定租户下账号的登录失败临时锁定状态。
+	UnlockAccounts(context.Context, *UnlockAccountsRequest) (*UnlockAccountsResponse, error)
 	mustEmbedUnimplementedAuthServiceServer()
 }
 
@@ -173,6 +488,54 @@ type AuthServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedAuthServiceServer struct{}
 
+func (UnimplementedAuthServiceServer) GetBrowserSessionConfig(context.Context, *BrowserSessionConfigRequest) (*BrowserSessionConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetBrowserSessionConfig not implemented")
+}
+func (UnimplementedAuthServiceServer) LoginBrowserSession(context.Context, *BrowserSessionLoginRequest) (*BrowserSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LoginBrowserSession not implemented")
+}
+func (UnimplementedAuthServiceServer) RefreshBrowserSession(context.Context, *BrowserSessionCredentialRequest) (*BrowserSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RefreshBrowserSession not implemented")
+}
+func (UnimplementedAuthServiceServer) LogoutBrowserSession(context.Context, *BrowserSessionCredentialRequest) (*BrowserSessionLogoutResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LogoutBrowserSession not implemented")
+}
+func (UnimplementedAuthServiceServer) GetEmailLoginConfig(context.Context, *EmailConfigRequest) (*EmailConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetEmailLoginConfig not implemented")
+}
+func (UnimplementedAuthServiceServer) SendEmailCode(context.Context, *SendEmailCodeRequest) (*EmailCodeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SendEmailCode not implemented")
+}
+func (UnimplementedAuthServiceServer) VerifyEmailCode(context.Context, *VerifyEmailCodeRequest) (*EmailCodeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VerifyEmailCode not implemented")
+}
+func (UnimplementedAuthServiceServer) SendPasswordResetCode(context.Context, *SendPasswordResetCodeRequest) (*EmailCodeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SendPasswordResetCode not implemented")
+}
+func (UnimplementedAuthServiceServer) ConfirmPasswordReset(context.Context, *ConfirmPasswordResetRequest) (*ConfirmPasswordResetResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ConfirmPasswordReset not implemented")
+}
+func (UnimplementedAuthServiceServer) GetEmailBinding(context.Context, *EmailConfigRequest) (*EmailBindingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetEmailBinding not implemented")
+}
+func (UnimplementedAuthServiceServer) RemoveEmailBinding(context.Context, *RemoveEmailBindingRequest) (*EmailBindingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveEmailBinding not implemented")
+}
+func (UnimplementedAuthServiceServer) RecoverEmail(context.Context, *RecoverEmailRequest) (*RecoverEmailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoverEmail not implemented")
+}
+func (UnimplementedAuthServiceServer) ListClients(context.Context, *ListClientsRequest) (*ListClientsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListClients not implemented")
+}
+func (UnimplementedAuthServiceServer) GetClient(context.Context, *GetClientRequest) (*ClientInfo, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetClient not implemented")
+}
+func (UnimplementedAuthServiceServer) MutateClient(context.Context, *ClientMutationRequest) (*ClientMutationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MutateClient not implemented")
+}
+func (UnimplementedAuthServiceServer) GetConsentChallenge(context.Context, *GetConsentChallengeRequest) (*GetConsentChallengeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetConsentChallenge not implemented")
+}
 func (UnimplementedAuthServiceServer) GetCaptcha(context.Context, *GetCaptchaRequest) (*GetCaptchaResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetCaptcha not implemented")
 }
@@ -197,6 +560,21 @@ func (UnimplementedAuthServiceServer) AcceptConsentChallenge(context.Context, *A
 func (UnimplementedAuthServiceServer) AcceptLogoutChallenge(context.Context, *AcceptLogoutChallengeRequest) (*AcceptLogoutChallengeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AcceptLogoutChallenge not implemented")
 }
+func (UnimplementedAuthServiceServer) GetRegisterConfig(context.Context, *GetRegisterConfigRequest) (*GetRegisterConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRegisterConfig not implemented")
+}
+func (UnimplementedAuthServiceServer) Register(context.Context, *RegisterRequest) (*RegisterResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Register not implemented")
+}
+func (UnimplementedAuthServiceServer) CheckRegistration(context.Context, *CheckRegistrationRequest) (*CheckRegistrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckRegistration not implemented")
+}
+func (UnimplementedAuthServiceServer) SendRegistrationCode(context.Context, *SendRegistrationCodeRequest) (*EmailCodeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SendRegistrationCode not implemented")
+}
+func (UnimplementedAuthServiceServer) UnlockAccounts(context.Context, *UnlockAccountsRequest) (*UnlockAccountsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnlockAccounts not implemented")
+}
 func (UnimplementedAuthServiceServer) mustEmbedUnimplementedAuthServiceServer() {}
 func (UnimplementedAuthServiceServer) testEmbeddedByValue()                     {}
 
@@ -216,6 +594,294 @@ func RegisterAuthServiceServer(s grpc.ServiceRegistrar, srv AuthServiceServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&AuthService_ServiceDesc, srv)
+}
+
+func _AuthService_GetBrowserSessionConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BrowserSessionConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetBrowserSessionConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetBrowserSessionConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetBrowserSessionConfig(ctx, req.(*BrowserSessionConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_LoginBrowserSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BrowserSessionLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).LoginBrowserSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_LoginBrowserSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).LoginBrowserSession(ctx, req.(*BrowserSessionLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_RefreshBrowserSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BrowserSessionCredentialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).RefreshBrowserSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_RefreshBrowserSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).RefreshBrowserSession(ctx, req.(*BrowserSessionCredentialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_LogoutBrowserSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BrowserSessionCredentialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).LogoutBrowserSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_LogoutBrowserSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).LogoutBrowserSession(ctx, req.(*BrowserSessionCredentialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_GetEmailLoginConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EmailConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetEmailLoginConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetEmailLoginConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetEmailLoginConfig(ctx, req.(*EmailConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_SendEmailCode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendEmailCodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).SendEmailCode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_SendEmailCode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).SendEmailCode(ctx, req.(*SendEmailCodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_VerifyEmailCode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VerifyEmailCodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).VerifyEmailCode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_VerifyEmailCode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).VerifyEmailCode(ctx, req.(*VerifyEmailCodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_SendPasswordResetCode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendPasswordResetCodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).SendPasswordResetCode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_SendPasswordResetCode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).SendPasswordResetCode(ctx, req.(*SendPasswordResetCodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_ConfirmPasswordReset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmPasswordResetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).ConfirmPasswordReset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_ConfirmPasswordReset_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).ConfirmPasswordReset(ctx, req.(*ConfirmPasswordResetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_GetEmailBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EmailConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetEmailBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetEmailBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetEmailBinding(ctx, req.(*EmailConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_RemoveEmailBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveEmailBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).RemoveEmailBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_RemoveEmailBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).RemoveEmailBinding(ctx, req.(*RemoveEmailBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_RecoverEmail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecoverEmailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).RecoverEmail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_RecoverEmail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).RecoverEmail(ctx, req.(*RecoverEmailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_ListClients_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListClientsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).ListClients(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_ListClients_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).ListClients(ctx, req.(*ListClientsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_GetClient_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetClientRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetClient(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetClient_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetClient(ctx, req.(*GetClientRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_MutateClient_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClientMutationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).MutateClient(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_MutateClient_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).MutateClient(ctx, req.(*ClientMutationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_GetConsentChallenge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetConsentChallengeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetConsentChallenge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetConsentChallenge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetConsentChallenge(ctx, req.(*GetConsentChallengeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _AuthService_GetCaptcha_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -362,6 +1028,96 @@ func _AuthService_AcceptLogoutChallenge_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_GetRegisterConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRegisterConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetRegisterConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetRegisterConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetRegisterConfig(ctx, req.(*GetRegisterConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_Register_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).Register(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_Register_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).Register(ctx, req.(*RegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_CheckRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).CheckRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_CheckRegistration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).CheckRegistration(ctx, req.(*CheckRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_SendRegistrationCode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendRegistrationCodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).SendRegistrationCode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_SendRegistrationCode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).SendRegistrationCode(ctx, req.(*SendRegistrationCodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_UnlockAccounts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnlockAccountsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).UnlockAccounts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_UnlockAccounts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).UnlockAccounts(ctx, req.(*UnlockAccountsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AuthService_ServiceDesc is the grpc.ServiceDesc for AuthService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -369,6 +1125,70 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "auth.v1.AuthService",
 	HandlerType: (*AuthServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "GetBrowserSessionConfig",
+			Handler:    _AuthService_GetBrowserSessionConfig_Handler,
+		},
+		{
+			MethodName: "LoginBrowserSession",
+			Handler:    _AuthService_LoginBrowserSession_Handler,
+		},
+		{
+			MethodName: "RefreshBrowserSession",
+			Handler:    _AuthService_RefreshBrowserSession_Handler,
+		},
+		{
+			MethodName: "LogoutBrowserSession",
+			Handler:    _AuthService_LogoutBrowserSession_Handler,
+		},
+		{
+			MethodName: "GetEmailLoginConfig",
+			Handler:    _AuthService_GetEmailLoginConfig_Handler,
+		},
+		{
+			MethodName: "SendEmailCode",
+			Handler:    _AuthService_SendEmailCode_Handler,
+		},
+		{
+			MethodName: "VerifyEmailCode",
+			Handler:    _AuthService_VerifyEmailCode_Handler,
+		},
+		{
+			MethodName: "SendPasswordResetCode",
+			Handler:    _AuthService_SendPasswordResetCode_Handler,
+		},
+		{
+			MethodName: "ConfirmPasswordReset",
+			Handler:    _AuthService_ConfirmPasswordReset_Handler,
+		},
+		{
+			MethodName: "GetEmailBinding",
+			Handler:    _AuthService_GetEmailBinding_Handler,
+		},
+		{
+			MethodName: "RemoveEmailBinding",
+			Handler:    _AuthService_RemoveEmailBinding_Handler,
+		},
+		{
+			MethodName: "RecoverEmail",
+			Handler:    _AuthService_RecoverEmail_Handler,
+		},
+		{
+			MethodName: "ListClients",
+			Handler:    _AuthService_ListClients_Handler,
+		},
+		{
+			MethodName: "GetClient",
+			Handler:    _AuthService_GetClient_Handler,
+		},
+		{
+			MethodName: "MutateClient",
+			Handler:    _AuthService_MutateClient_Handler,
+		},
+		{
+			MethodName: "GetConsentChallenge",
+			Handler:    _AuthService_GetConsentChallenge_Handler,
+		},
 		{
 			MethodName: "GetCaptcha",
 			Handler:    _AuthService_GetCaptcha_Handler,
@@ -400,6 +1220,26 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AcceptLogoutChallenge",
 			Handler:    _AuthService_AcceptLogoutChallenge_Handler,
+		},
+		{
+			MethodName: "GetRegisterConfig",
+			Handler:    _AuthService_GetRegisterConfig_Handler,
+		},
+		{
+			MethodName: "Register",
+			Handler:    _AuthService_Register_Handler,
+		},
+		{
+			MethodName: "CheckRegistration",
+			Handler:    _AuthService_CheckRegistration_Handler,
+		},
+		{
+			MethodName: "SendRegistrationCode",
+			Handler:    _AuthService_SendRegistrationCode_Handler,
+		},
+		{
+			MethodName: "UnlockAccounts",
+			Handler:    _AuthService_UnlockAccounts_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

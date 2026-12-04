@@ -6,15 +6,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/xerr"
 )
 
 type sampleProfile struct {
-	City string `json:"city" label:"所在城市" validate:"required,min=2,max=10"`
+	City string `json:"city,omitempty" label:"所在城市" validate:"required,min=2,max=10"`
 }
 
 type sampleUserReq struct {
-	Account  string        `json:"account" label:"用户名" validate:"required,min=3,max=20"`
+	Account  string        `json:"account" label:"用户名" label_en:"Account name" validate:"required,min=3,max=20"`
 	Code     string        `json:"code" label:"验证码" validate:"required,len=6"`
 	Email    string        `json:"email" label:"邮箱" validate:"email"`
 	Phone    string        `json:"phone" label:"手机号" validate:"required,phone"`
@@ -61,6 +62,50 @@ func assertCodeError(t *testing.T, err error, expectedSubstring string) {
 	if !strings.Contains(ce.GetMsg(), expectedSubstring) {
 		t.Errorf("expected msg containing %q, got %q", expectedSubstring, ce.GetMsg())
 	}
+}
+
+// TestValidateStructEnglish 验证英文规则文案及嵌套字段的语言和标签回退。
+func TestValidateStructEnglish(t *testing.T) {
+	ctx := i18n.WithLocale(t.Context(), i18n.LocaleEN)
+	for _, tc := range []struct {
+		name string
+		edit func(*sampleUserReq)
+		want string
+	}{
+		{"required", func(req *sampleUserReq) { req.Account = "" }, "Account name is required"},
+		{"min length", func(req *sampleUserReq) { req.Account = "账号" }, "Account name must be at least 3 characters long"},
+		{"max length", func(req *sampleUserReq) { req.Account = strings.Repeat("a", 21) }, "Account name must be at most 20 characters long"},
+		{"length", func(req *sampleUserReq) { req.Code = "12345" }, "code must be exactly 6 characters long"},
+		{"email", func(req *sampleUserReq) { req.Email = "invalid" }, "email has an invalid format"},
+		{"phone", func(req *sampleUserReq) { req.Phone = "invalid" }, "phone has an invalid format"},
+		{"min value", func(req *sampleUserReq) { req.Age = 16 }, "age must be at least 18"},
+		{"max value", func(req *sampleUserReq) { req.Score = 11 }, "score must be at most 10.0"},
+		{"oneof", func(req *sampleUserReq) { req.Status = 3 }, "status must be one of [1 2]"},
+		{"max items", func(req *sampleUserReq) { req.RoleIDs = []uint64{1, 2, 3, 4} }, "role_ids must contain at most 3 items"},
+		{"nested json label", func(req *sampleUserReq) { req.Profile.City = "" }, "city is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := validSampleUser()
+			tc.edit(&req)
+			assertCodeError(t, ValidateStruct(ctx, &req), tc.want)
+		})
+	}
+	var missing *sampleUserReq
+	assertCodeError(t, ValidateStruct(ctx, nil), "Request parameters are required")
+	assertCodeError(t, ValidateStruct(ctx, missing), "Request parameters are required")
+	assertCodeError(t, ValidateStruct(ctx, "bad input"), "Request parameters must be a struct")
+	assertCodeError(t, ValidateStruct(ctx, struct {
+		Name string `json:"-" label:"姓名" validate:"required"`
+	}{}), "Name is required")
+	assertCodeError(t, ValidateStruct(ctx, struct {
+		Values []int `validate:"len=2"`
+	}{Values: []int{1}}), "Values must contain exactly 2 items")
+	assertCodeError(t, ValidateStruct(ctx, struct {
+		Values []int `validate:"min=2"`
+	}{Values: []int{1}}), "Values must contain at least 2 items")
+	assertCodeError(t, ValidateStruct(ctx, struct {
+		Count uint `validate:"min=invalid"`
+	}{Count: 1}), "The validation rule for Count is misconfigured")
 }
 
 func TestValidate_Success(t *testing.T) {

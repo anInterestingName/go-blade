@@ -1,0 +1,23 @@
+# AI 提示词管理与渲染微服务专属配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: ai-api.yaml)
+Name: ai-api
+Host: 0.0.0.0
+Port: 8892
+
+Prometheus:
+  Host: 0.0.0.0
+  Port: 9096
+  Path: /metrics
+
+Telemetry:
+  Name: service-ai
+
+RpcServer:
+  ListenOn: 0.0.0.0:9005
+  Timeout: 5000
+
+MQ:
+  ServiceName: service-ai
+
+Upstreams:
+  System:
+    Timeout: 5000

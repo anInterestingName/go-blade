@@ -1,6 +1,6 @@
 // Package validator 提供零外部依赖、基于 Go 标准库反射的结构化参数校验器。
 // 支持结构体标签校验（required, min, max, len, email, phone, oneof 等），
-// 并在校验不通过时自动提取字段中文标签（label/json），输出包装为 *xerr.CodeError 的友好中文提示。
+// 校验失败时，使用请求语言与字段标签生成 *xerr.CodeError。
 package validator
 
 import (
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/xerr"
 )
 
@@ -22,8 +23,11 @@ var phoneRegexp = regexp.MustCompile(`^1[3-9]\d{9}$`)
 // ValidateStruct 带上下文首参的结构化参数校验函数（符合工程上下文规范）。
 // 若校验不通过，返回码值为 xerr.RequestParamError (400) 的 *xerr.CodeError。
 func ValidateStruct(ctx context.Context, v any) error {
-	_ = ctx
-	return Validate(v)
+	messages := &messagesZH
+	if i18n.IsEnglish(ctx) {
+		messages = &messagesEN
+	}
+	return messages.validate(v)
 }
 
 // Validate 对传入的结构体或结构体指针执行标签规则校验。
@@ -31,27 +35,31 @@ func ValidateStruct(ctx context.Context, v any) error {
 // 字段显示名称优先读取 `label` 标签，其次读取 `json` 标签，最后回退为结构体字段名。
 // 若校验失败，返回 *xerr.CodeError（错误码为 xerr.RequestParamError）。
 func Validate(v any) error {
+	return ValidateStruct(context.Background(), v)
+}
+
+func (m *validationMessages) validate(v any) error {
 	if v == nil {
-		return xerr.NewCodeError(xerr.RequestParamError, "请求参数不能为空")
+		return xerr.NewCodeError(xerr.RequestParamError, m.emptyInput)
 	}
 
 	val := reflect.ValueOf(v)
 	for val.Kind() == reflect.Ptr {
 		if val.IsNil() {
-			return xerr.NewCodeError(xerr.RequestParamError, "请求参数不能为空")
+			return xerr.NewCodeError(xerr.RequestParamError, m.emptyInput)
 		}
 		val = val.Elem()
 	}
 
 	if val.Kind() != reflect.Struct {
-		return xerr.NewCodeError(xerr.RequestParamError, "请求参数必须为结构体")
+		return xerr.NewCodeError(xerr.RequestParamError, m.nonStructInput)
 	}
 
-	return validateStructValue(val)
+	return m.validateStructValue(val)
 }
 
 // validateStructValue 递归校验结构体各个导出字段。
-func validateStructValue(val reflect.Value) error {
+func (m *validationMessages) validateStructValue(val reflect.Value) error {
 	typ := val.Type()
 	numField := val.NumField()
 
@@ -68,16 +76,16 @@ func validateStructValue(val reflect.Value) error {
 			continue
 		}
 
-		label := extractFieldLabel(fieldType)
+		label := m.extractFieldLabel(fieldType)
 
 		if tag != "" {
-			if err := validateFieldByTag(fieldVal, label, tag); err != nil {
+			if err := m.validateFieldByTag(fieldVal, label, tag); err != nil {
 				return err
 			}
 		}
 
 		// 处理嵌套结构体或结构体指针的递归校验
-		if err := validateNested(fieldVal); err != nil {
+		if err := m.validateNested(fieldVal); err != nil {
 			return err
 		}
 	}
@@ -86,7 +94,7 @@ func validateStructValue(val reflect.Value) error {
 }
 
 // validateNested 对嵌套结构体、结构体指针及结构体切片进行递归校验。
-func validateNested(fieldVal reflect.Value) error {
+func (m *validationMessages) validateNested(fieldVal reflect.Value) error {
 	v := fieldVal
 	for v.Kind() == reflect.Ptr {
 		if v.IsNil() {
@@ -97,7 +105,7 @@ func validateNested(fieldVal reflect.Value) error {
 
 	switch v.Kind() {
 	case reflect.Struct:
-		return validateStructValue(v)
+		return m.validateStructValue(v)
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
 			elem := v.Index(i)
@@ -108,7 +116,7 @@ func validateNested(fieldVal reflect.Value) error {
 				elem = elem.Elem()
 			}
 			if elem.IsValid() && elem.Kind() == reflect.Struct {
-				if err := validateStructValue(elem); err != nil {
+				if err := m.validateStructValue(elem); err != nil {
 					return err
 				}
 			}
@@ -117,14 +125,14 @@ func validateNested(fieldVal reflect.Value) error {
 	return nil
 }
 
-// extractFieldLabel 提取字段的友好显示名称：优先 label 标签，其次 json 标签，最后字段名。
-func extractFieldLabel(field reflect.StructField) string {
-	if label := strings.TrimSpace(field.Tag.Get("label")); label != "" {
+// extractFieldLabel 优先使用当前语种的显示标签，其次使用 JSON 名称或字段名。
+func (m *validationMessages) extractFieldLabel(field reflect.StructField) string {
+	if label := strings.TrimSpace(field.Tag.Get(m.labelTag)); label != "" {
 		return label
 	}
 	if jsonTag := strings.TrimSpace(field.Tag.Get("json")); jsonTag != "" {
-		parts := strings.Split(jsonTag, ",")
-		name := strings.TrimSpace(parts[0])
+		name, _, _ := strings.Cut(jsonTag, ",")
+		name = strings.TrimSpace(name)
 		if name != "" && name != "-" {
 			return name
 		}
@@ -133,7 +141,7 @@ func extractFieldLabel(field reflect.StructField) string {
 }
 
 // validateFieldByTag 按照逗号分隔的规则列表校验单个字段。
-func validateFieldByTag(fieldVal reflect.Value, label, tag string) error {
+func (m *validationMessages) validateFieldByTag(fieldVal reflect.Value, label, tag string) error {
 	rules := strings.Split(tag, ",")
 
 	// 解引用指针查看是否有值
@@ -158,7 +166,7 @@ func validateFieldByTag(fieldVal reflect.Value, label, tag string) error {
 
 	if isNilPtr || isEmptyValue(v) {
 		if hasRequired {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s不能为空", label))
+			return m.fieldError(m.required, label)
 		}
 		// 非必填且为空值时，跳过后续格式与范围校验
 		return nil
@@ -174,7 +182,7 @@ func validateFieldByTag(fieldVal reflect.Value, label, tag string) error {
 		name = strings.TrimSpace(name)
 		param = strings.TrimSpace(param)
 
-		if err := applyRule(v, label, name, param); err != nil {
+		if err := m.applyRule(v, label, name, param); err != nil {
 			return err
 		}
 	}
@@ -205,159 +213,159 @@ func isEmptyValue(v reflect.Value) bool {
 }
 
 // applyRule 对非空字段执行具体的单条校验规则。
-func applyRule(v reflect.Value, label, ruleName, param string) error {
+func (m *validationMessages) applyRule(v reflect.Value, label, ruleName, param string) error {
 	switch ruleName {
 	case "min":
-		return checkMin(v, label, param)
+		return m.checkMin(v, label, param)
 	case "max":
-		return checkMax(v, label, param)
+		return m.checkMax(v, label, param)
 	case "len":
-		return checkLen(v, label, param)
+		return m.checkLen(v, label, param)
 	case "email":
-		return checkEmail(v, label)
+		return m.checkEmail(v, label)
 	case "phone":
-		return checkPhone(v, label)
+		return m.checkPhone(v, label)
 	case "oneof":
-		return checkOneOf(v, label, param)
+		return m.checkOneOf(v, label, param)
 	default:
 		return nil
 	}
 }
 
-func checkMin(v reflect.Value, label, param string) error {
+func (m *validationMessages) checkMin(v reflect.Value, label, param string) error {
 	switch v.Kind() {
 	case reflect.String:
 		minVal, err := strconv.Atoi(param)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if utf8.RuneCountInString(v.String()) < minVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s长度不能少于 %d 个字符", label, minVal))
+			return m.fieldError(m.minLength, label, minVal)
 		}
 	case reflect.Slice, reflect.Array, reflect.Map:
 		minVal, err := strconv.Atoi(param)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Len() < minVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s元素数量不能少于 %d 个", label, minVal))
+			return m.fieldError(m.minItems, label, minVal)
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		minVal, err := strconv.ParseInt(param, 10, 64)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Int() < minVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s不能小于 %d", label, minVal))
+			return m.fieldError(m.minValue, label, minVal)
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		minVal, err := strconv.ParseUint(param, 10, 64)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Uint() < minVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s不能小于 %d", label, minVal))
+			return m.fieldError(m.minValue, label, minVal)
 		}
 	case reflect.Float32, reflect.Float64:
 		minVal, err := strconv.ParseFloat(param, 64)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Float() < minVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s不能小于 %s", label, param))
+			return m.fieldError(m.minValue, label, param)
 		}
 	}
 	return nil
 }
 
-func checkMax(v reflect.Value, label, param string) error {
+func (m *validationMessages) checkMax(v reflect.Value, label, param string) error {
 	switch v.Kind() {
 	case reflect.String:
 		maxVal, err := strconv.Atoi(param)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if utf8.RuneCountInString(v.String()) > maxVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s长度不能超过 %d 个字符", label, maxVal))
+			return m.fieldError(m.maxLength, label, maxVal)
 		}
 	case reflect.Slice, reflect.Array, reflect.Map:
 		maxVal, err := strconv.Atoi(param)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Len() > maxVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s元素数量不能超过 %d 个", label, maxVal))
+			return m.fieldError(m.maxItems, label, maxVal)
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		maxVal, err := strconv.ParseInt(param, 10, 64)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Int() > maxVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s不能大于 %d", label, maxVal))
+			return m.fieldError(m.maxValue, label, maxVal)
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		maxVal, err := strconv.ParseUint(param, 10, 64)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Uint() > maxVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s不能大于 %d", label, maxVal))
+			return m.fieldError(m.maxValue, label, maxVal)
 		}
 	case reflect.Float32, reflect.Float64:
 		maxVal, err := strconv.ParseFloat(param, 64)
 		if err != nil {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+			return m.fieldError(m.invalidRule, label)
 		}
 		if v.Float() > maxVal {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s不能大于 %s", label, param))
+			return m.fieldError(m.maxValue, label, param)
 		}
 	}
 	return nil
 }
 
-func checkLen(v reflect.Value, label, param string) error {
+func (m *validationMessages) checkLen(v reflect.Value, label, param string) error {
 	expectedLen, err := strconv.Atoi(param)
 	if err != nil {
-		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s校验规则配置错误", label))
+		return m.fieldError(m.invalidRule, label)
 	}
 
 	switch v.Kind() {
 	case reflect.String:
 		if utf8.RuneCountInString(v.String()) != expectedLen {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s长度必须为 %d 个字符", label, expectedLen))
+			return m.fieldError(m.exactLength, label, expectedLen)
 		}
 	case reflect.Slice, reflect.Array, reflect.Map:
 		if v.Len() != expectedLen {
-			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s元素数量必须为 %d 个", label, expectedLen))
+			return m.fieldError(m.exactItems, label, expectedLen)
 		}
 	}
 	return nil
 }
 
-func checkEmail(v reflect.Value, label string) error {
+func (m *validationMessages) checkEmail(v reflect.Value, label string) error {
 	if v.Kind() != reflect.String {
 		return nil
 	}
 	str := strings.TrimSpace(v.String())
 	addr, err := mail.ParseAddress(str)
 	if err != nil || addr.Address != str || !strings.Contains(addr.Address, "@") {
-		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s格式不正确", label))
+		return m.fieldError(m.invalidFormat, label)
 	}
 	return nil
 }
 
-func checkPhone(v reflect.Value, label string) error {
+func (m *validationMessages) checkPhone(v reflect.Value, label string) error {
 	if v.Kind() != reflect.String {
 		return nil
 	}
 	if !phoneRegexp.MatchString(strings.TrimSpace(v.String())) {
-		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s格式不正确", label))
+		return m.fieldError(m.invalidFormat, label)
 	}
 	return nil
 }
 
-func checkOneOf(v reflect.Value, label, param string) error {
+func (m *validationMessages) checkOneOf(v reflect.Value, label, param string) error {
 	options := strings.Fields(param)
 	if len(options) == 0 {
 		return nil
@@ -383,5 +391,5 @@ func checkOneOf(v reflect.Value, label, param string) error {
 		}
 	}
 
-	return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s必须是 [%s] 中的一个", label, strings.Join(options, " ")))
+	return m.fieldError(m.allowedValues, label, strings.Join(options, " "))
 }

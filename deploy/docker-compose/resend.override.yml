@@ -1,0 +1,12 @@
+# 与服务编排文件及私有 --env-file 一起使用，只向 Auth 注入邮件凭据。
+services:
+  auth:
+    environment:
+      EMAIL_LOGIN_ENABLED: ${EMAIL_LOGIN_ENABLED:-false}
+      SMTP_HOST: ${SMTP_HOST:-smtp.resend.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-resend}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      EMAIL_HMAC_SECRET: ${EMAIL_HMAC_SECRET:-}
+      AUTH_PASSWORD_EMAIL_REQUIRED: ${AUTH_PASSWORD_EMAIL_REQUIRED:-false}

@@ -1,0 +1,508 @@
+syntax = "proto3";
+
+package ai.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/ai/v1;aiv1";
+
+// PromptActionState 提示词可执行操作状态标识。
+message PromptActionState {
+  bool editable = 1;
+  bool removable = 2;
+  bool publishable = 3;
+  bool disableable = 4;
+  bool rollbackable = 5;
+}
+
+// PromptValidationIssue 提示词模板或变量校验问题。
+message PromptValidationIssue {
+  string field = 1;
+  string variable_name = 2;
+  string message = 3;
+}
+
+// PromptMessage 渲染生成的标准消息条目（SYSTEM / USER）。
+message PromptMessage {
+  string role = 1;
+  string content = 2;
+}
+
+// PromptSummaryInfo 提示词分页列表摘要实体。
+message PromptSummaryInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string prompt_code = 2;
+  string prompt_name = 3;
+  string prompt_type = 4;
+  string prompt_type_name = 5;
+  int32 publish_mode = 6;
+  string publish_mode_name = 7;
+  int32 status = 8;
+  string status_name = 9;
+  int32 current_version_no = 10;
+  bool draft_dirty = 11;
+  int64 lock_version = 12 [(blade.v1.field).id_string = true];
+  int64 create_user = 13 [(blade.v1.field).id_string = true];
+  int64 update_user = 14 [(blade.v1.field).id_string = true];
+  string create_time = 15;
+  string update_time = 16;
+  PromptActionState actions = 17;
+}
+
+// PromptVersionInfo 不可变发布版本快照实体。
+message PromptVersionInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 prompt_id = 2 [(blade.v1.field).id_string = true];
+  int32 version_no = 3;
+  string prompt_code = 4;
+  string prompt_name = 5;
+  string prompt_type = 6;
+  string prompt_type_name = 7;
+  string fixed_instruction = 8;
+  string user_template = 9;
+  // 有序变量定义快照 JSON 数组文本
+  string variables_json = 10;
+  int32 source_type = 11;
+  string source_type_name = 12;
+  int64 source_version_id = 13 [(blade.v1.field).id_string = true];
+  int64 source_draft_revision = 14 [(blade.v1.field).id_string = true];
+  string content_hash = 15;
+  string change_note = 16;
+  int64 publish_user = 17 [(blade.v1.field).id_string = true];
+  string publish_time = 18;
+}
+
+// PromptDetailInfo 提示词完整草稿与当前发布版本详情实体。
+message PromptDetailInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string prompt_code = 2;
+  string prompt_name = 3;
+  string prompt_type = 4;
+  string prompt_type_name = 5;
+  int32 publish_mode = 6;
+  string publish_mode_name = 7;
+  string fixed_instruction = 8;
+  string user_template = 9;
+  // 有序变量定义 JSON 数组文本
+  string variables_json = 10;
+  int64 draft_revision = 11 [(blade.v1.field).id_string = true];
+  bool draft_dirty = 12;
+  int32 status = 13;
+  string status_name = 14;
+  int64 current_version_id = 15 [(blade.v1.field).id_string = true];
+  int32 current_version_no = 16;
+  int64 lock_version = 17 [(blade.v1.field).id_string = true];
+  string create_time = 18;
+  string update_time = 19;
+  PromptVersionInfo current_version = 20;
+  PromptActionState actions = 21;
+  repeated PromptValidationIssue warnings = 22;
+}
+
+// PromptMutationResponse 提示词写操作返回的最新状态、版本与警告。
+message PromptMutationResponse {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string prompt_type = 2;
+  string prompt_type_name = 3;
+  int32 publish_mode = 4;
+  string publish_mode_name = 5;
+  int32 status = 6;
+  int64 lock_version = 7 [(blade.v1.field).id_string = true];
+  int64 draft_revision = 8 [(blade.v1.field).id_string = true];
+  int64 version_id = 9 [(blade.v1.field).id_string = true];
+  int32 version_no = 10;
+  repeated PromptValidationIssue warnings = 11;
+}
+
+// PromptRenderResponse 提示词无状态预览或运行时渲染结果。
+message PromptRenderResponse {
+  bool valid = 1;
+  string prompt_code = 2;
+  string prompt_type = 3;
+  string prompt_type_name = 4;
+  int64 version_id = 5 [(blade.v1.field).id_string = true];
+  int32 version_no = 6;
+  string content_hash = 7;
+  string fixed_instruction = 8;
+  string user_message = 9;
+  repeated PromptMessage messages = 10;
+  repeated string referenced_variables = 11;
+  repeated string unresolved_variables = 12;
+  repeated PromptValidationIssue errors = 13;
+  repeated PromptValidationIssue warnings = 14;
+}
+
+// ListPromptsRequest 分页查询提示词列表请求。
+message ListPromptsRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string name = 3;
+  string code = 4;
+  bool has_status = 5 [(blade.v1.field).server_injected = true];
+  int32 status = 6;
+  string prompt_type = 7;
+  int32 publish_mode = 8;
+}
+
+// ListPromptsResponse 分页查询提示词列表响应。
+message ListPromptsResponse {
+  repeated PromptSummaryInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// GetPromptDetailRequest 查询提示词详情请求。
+message GetPromptDetailRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetPromptDetailResponse 查询提示词详情响应。
+message GetPromptDetailResponse {
+  PromptDetailInfo prompt = 1;
+}
+
+// CreatePromptRequest 新增提示词草稿（或自动发布）请求。
+message CreatePromptRequest {
+  string prompt_name = 1 [(blade.v1.field).required = true];
+  string prompt_code = 2 [(blade.v1.field).required = true];
+  string prompt_type = 3 [(blade.v1.field).required = true];
+  int32 publish_mode = 4 [(blade.v1.field).required = true];
+  string fixed_instruction = 5;
+  string user_template = 6;
+  string variables_json = 7;
+  string change_note = 8;
+}
+
+// UpdatePromptRequest 编辑提示词草稿（或自动发布）请求。
+message UpdatePromptRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string prompt_name = 3 [(blade.v1.field).required = true];
+  string prompt_code = 4 [(blade.v1.field).required = true];
+  string prompt_type = 5 [(blade.v1.field).required = true];
+  int32 publish_mode = 6 [(blade.v1.field).required = true];
+  string fixed_instruction = 7;
+  string user_template = 8;
+  string variables_json = 9;
+  string change_note = 10;
+}
+
+// CopyPromptRequest 复制提示词草稿请求。
+message CopyPromptRequest {
+  int64 source_prompt_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string prompt_name = 2 [(blade.v1.field).required = true];
+  string prompt_code = 3 [(blade.v1.field).required = true];
+}
+
+// RemovePromptRequest 删除从未发布的提示词草稿请求。
+message RemovePromptRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// RemovePromptResponse 删除提示词响应。
+message RemovePromptResponse {
+  bool success = 1;
+}
+
+// PreviewPromptRequest 未保存内容无状态预览请求。
+message PreviewPromptRequest {
+  string prompt_type = 1 [(blade.v1.field).required = true];
+  string fixed_instruction = 2;
+  string user_template = 3;
+  string variables_json = 4;
+  // 测试变量 JSON 对象文本（保留原始 JSON 类型与省略键语义，绝不改写任意变量键名）
+  string test_variables_json = 5;
+}
+
+// PublishPromptRequest 手工发布提示词草稿请求。
+message PublishPromptRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string change_note = 3 [(blade.v1.field).required = true];
+}
+
+// DisablePromptRequest 停用已发布提示词请求。
+message DisablePromptRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string disable_note = 3 [(blade.v1.field).required = true];
+}
+
+// ListPromptVersionsRequest 分页查询提示词版本历史请求。
+message ListPromptVersionsRequest {
+  int64 prompt_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 current = 2;
+  int64 size = 3;
+}
+
+// ListPromptVersionsResponse 分页查询提示词版本历史响应。
+message ListPromptVersionsResponse {
+  repeated PromptVersionInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// GetPromptVersionDetailRequest 查询指定提示词版本详情请求。
+message GetPromptVersionDetailRequest {
+  int64 prompt_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 version_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetPromptVersionDetailResponse 查询指定提示词版本详情响应。
+message GetPromptVersionDetailResponse {
+  PromptVersionInfo version = 1;
+}
+
+// RollbackPromptRequest 从历史快照生成新发布版本回滚请求。
+message RollbackPromptRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 target_version_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  string change_note = 4 [(blade.v1.field).required = true];
+}
+
+// RenderPromptRequest 内部业务服务按稳定编码渲染当前生效发布版本请求。
+message RenderPromptRequest {
+  string code = 1 [(blade.v1.field).required = true];
+  string variables_json = 2;
+}
+
+// AIService AI 提示词管理与渲染 gRPC 服务契约。
+service AIService {
+  option (blade.v1.service) = {
+    logical_service: "ai"
+    default_rpc_scope: "blade.rpc.ai.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: CAMEL_CASE
+      no_store: false
+      omit_audit_payload: false
+      max_body_bytes: 0
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // ListPrompts 分页查询当前租户及可见范围内的提示词列表。
+  rpc ListPrompts(ListPromptsRequest) returns (ListPromptsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-ai/prompt/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:view"]
+      }
+    };
+  }
+
+  // GetPromptDetail 查询当前租户及可见范围内的提示词完整草稿与生效版本详情。
+  rpc GetPromptDetail(GetPromptDetailRequest) returns (GetPromptDetailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-ai/prompt/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:view"]
+      }
+    };
+  }
+
+  // CreatePrompt 新增提示词草稿（或 AUTO 模式原子发布 V1）。
+  rpc CreatePrompt(CreatePromptRequest) returns (PromptMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/create"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:create"]
+      }
+    };
+  }
+
+  // UpdatePrompt 按乐观锁版本编辑提示词草稿（或 AUTO 模式原子发布新版本）。
+  rpc UpdatePrompt(UpdatePromptRequest) returns (PromptMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/update"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:edit"]
+      }
+    };
+  }
+
+  // CopyPrompt 复制已有提示词草稿为新的普通发布草稿。
+  rpc CopyPrompt(CopyPromptRequest) returns (PromptMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/copy"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "source_prompt_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:copy"]
+      }
+    };
+  }
+
+  // RemovePrompt 按乐观锁版本逻辑删除从未发布的提示词草稿。
+  rpc RemovePrompt(RemovePromptRequest) returns (RemovePromptResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/remove"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:delete"]
+      }
+    };
+  }
+
+  // PreviewPrompt 执行无状态模板解析、变量校验与消息渲染预览。
+  rpc PreviewPrompt(PreviewPromptRequest) returns (PromptRenderResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/preview"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:preview"]
+      }
+    };
+  }
+
+  // PublishPrompt 手工发布提示词草稿并生成不可变版本快照。
+  rpc PublishPrompt(PublishPromptRequest) returns (PromptMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/publish"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:publish"]
+      }
+    };
+  }
+
+  // DisablePrompt 停用当前已发布提示词。
+  rpc DisablePrompt(DisablePromptRequest) returns (PromptMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/disable"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:disable"]
+      }
+    };
+  }
+
+  // ListPromptVersions 分页查询提示词不可变版本快照列表。
+  rpc ListPromptVersions(ListPromptVersionsRequest) returns (ListPromptVersionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-ai/prompt/version/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "prompt_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:view"]
+      }
+    };
+  }
+
+  // GetPromptVersionDetail 查询提示词不可变版本快照详情。
+  rpc GetPromptVersionDetail(GetPromptVersionDetailRequest) returns (GetPromptVersionDetailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-ai/prompt/version/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "version_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:view"]
+      }
+    };
+  }
+
+  // RollbackPrompt 基于指定历史版本生成新发布版本并保留当前草稿。
+  rpc RollbackPrompt(RollbackPromptRequest) returns (PromptMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-ai/prompt/rollback"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:rollback"]
+      }
+    };
+  }
+
+  // RenderPrompt 按稳定编码渲染当前租户已发布的提示词版本（供内部业务服务调用）。
+  rpc RenderPrompt(RenderPromptRequest) returns (PromptRenderResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: PERMISSION
+        permissions: ["ai:prompt:runtime"]
+      }
+      rpc: {
+        identity: USER
+        callers: ["commerce", "desk", "system", "vpn"]
+      }
+    };
+  }
+}

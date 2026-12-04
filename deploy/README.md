@@ -1,0 +1,226 @@
+# go-blade 部署与运维指南
+
+本文档全面梳理 `go-blade` 的部署模式、环境准备、配置体系、容器编排、Kubernetes 生产部署与运维巡检方案。
+
+---
+
+## 1. 部署架构概览
+
+`go-blade` 支持三种典型部署形态，可根据业务规模与演进阶段选用：
+
+```
+                    ┌───────────────────────────┐
+                    │  Saber 前端 SPA (端口 2888) │
+                    └─────────────┬─────────────┘
+                                  │ HTTP / JSON
+                                  ▼
+                    ┌───────────────────────────┐
+                    │  Gateway 网关 (端口 8080)   │
+                    └─────────────┬─────────────┘
+                                  │ gRPC (透传 Claims / Tenant / Trace)
+      ┌──────────────┬────────────┼─────────────┬──────────────┬─────────────┐
+      ▼              ▼            ▼             ▼              ▼             ▼
+┌───────────┐  ┌───────────┐ ┌──────────┐ ┌───────────┐ ┌──────────┐ ┌──────────┐
+│   Auth    │  │  System   │ │   Desk   │ │ Resource  │ │    AI    │ │  Hydra   │
+│ 8888/9001 │  │ 8889/9002 │ │8890/9003 │ │ 8891/9004 │ │8892/9005 │ │4444/4445 │
+└─────┬─────┘  └─────┬─────┘ └────┬─────┘ └─────┬─────┘ └────┬─────┘ └────┬─────┘
+      │              │            │             │            │            │
+──────┴──────────────┴────────────┴─────────────┴────────────┴────────────┴──────
+中间件与存储支撑：
+- PostgreSQL 18（业务库）
+- Redis 7.0 (可选，提供跨实例共享缓存、分布式锁、令牌黑名单、限流与 Redis Stream MQ)
+- Nacos（正式部署必需，提供配置中心与服务注册发现）
+- Apache Kafka / KRaft (可选，高吞吐消息总线)
+- MinIO / S3 (可选，对象存储)
+- Jaeger & Prometheus & Grafana (可选，全链路追踪与可观测大盘)
+```
+
+### 1.1 部署形态对比
+
+| 部署形态 | 适用场景 | 依赖中间件 | 启动方式 |
+| --- | --- | --- | --- |
+| **极简全容器模式 (Minimal)** | 本地快速体验、功能验证、资源受限环境 | PostgreSQL 与 Nacos | `docker-compose/minimal.yml` |
+| **全栈中间件联调模式** | 本地或集成环境全量中间件联调、性能压测 | PostgreSQL + Redis + Nacos + Kafka + MinIO + Jaeger + Prometheus + Grafana | `docker-compose/docker-compose.yml` |
+| **Kubernetes 生产集群模式** | 生产高可用、弹性伸缩、灰度发布 | PostgreSQL、Nacos 及明确启用的其他依赖 | `deploy/k8s/apply.ps1` |
+
+---
+
+## 2. 端口与网络映射约定
+
+所有服务的默认端口在代码、配置 (`etc/*.yaml`)、Dockerfile 与 K8s 清单中均严格统一：
+
+| 服务名称 | 进程角色 | HTTP / 探针端口 | gRPC 监听端口 | 关键对外端点 |
+| :--- | :--- | :--- | :--- | :--- |
+| **service-gateway** | 统一 API 网关 | 8080 | - | HTTP 统一接入、`/healthz/*`、`/metrics` |
+| **service-auth** | 认证鉴权中心 | 8888 | 9001 | `/healthz/*`、`/metrics`、AuthServer gRPC |
+| **service-system** | 系统管理与 RBAC | 8889 | 9002 | `/healthz/*`、`/metrics`、SystemServer gRPC |
+| **service-desk** | 工作台与通知公告 | 8890 | 9003 | `/healthz/*`、`/metrics`、DeskServer gRPC |
+| **service-resource** | 资源与对象存储 | 8891 | 9004 | `/healthz/*`、`/metrics`、ResourceServer gRPC |
+| **service-ai** | AI 提示词与智能服务 | 8892 | 9005 | `/healthz/*`、`/metrics`、AIServer gRPC |
+| **service-commerce** | 积分商城 | 8893 | 9006 | `/healthz/*`、`/metrics`、Commerce gRPC |
+| **service-vpn** | 可选的 VPN 面板状态 | 8894 | 9007 | `/healthz/*`、`/metrics`、VPN gRPC |
+| **Ory Hydra** | OAuth 2.1 / OIDC | 4444 (Public) | - | 4445 (Admin, 仅限内网/本机) |
+
+---
+
+## 3. 极简容器化一键部署 (Minimal Mode)
+
+本地演示由 Compose 启动 PostgreSQL、Nacos 和六个应用。初始化任务发布缺失的 Nacos 配置，后续启动保留已发布的值。商城和 VPN 使用独立部署入口。
+
+### 3.1 启动方式
+
+在工程根目录下执行：
+
+```bash
+docker compose -p blade-minimal -f deploy/docker-compose/minimal.yml up --build -d --wait
+```
+
+### 3.2 运行机制
+1. **自动就绪依赖**：PostgreSQL 就绪后，初始化容器应用版本化迁移、开发种子和运行权限，业务服务随后启动。
+2. **健康检查编排**：各业务服务通过 Healthcheck 检测就绪端点 (`/healthz/ready`)，保证网关在所有底层微服务均处于 Healthy 状态后对外提供服务。
+3. **内存回退保障**：在未配置 Redis 与 MQ 的情况下，底座组件 (`pkg/cache`, `pkg/lock`, `pkg/ratelimit`, `pkg/snowflake`) 自动安全降级为进程内并发安全实现。
+4. **服务验证**：
+   ```bash
+   curl -i http://localhost:8080/healthz/ready
+   # 预期返回 HTTP 200 OK
+   ```
+
+### 3.3 停止与清理
+
+```bash
+# 停止容器
+docker compose -p blade-minimal -f deploy/docker-compose/minimal.yml down
+
+# 停止并彻底清理数据卷
+docker compose -p blade-minimal -f deploy/docker-compose/minimal.yml down -v
+```
+
+最小模式默认将 PostgreSQL 绑定在本机 `5432`，使用 `BLADE_POSTGRES_PORT` 可以调整。Compose 需要支持 `include`。
+
+### 3.4 内网 RPC TLS 与 OAuth2
+
+按发布顺序追加 `rpc-tls.override.yml` 和 `rpc-oauth.override.yml`。证书与凭据由部署环境挂载。可选 Commerce 和 VPN 通过 `fulfillment` profile 启用。 [完整部署与回退步骤](../docs/rpc-oauth2.md)
+
+---
+
+## 4. 全栈中间件部署 (Docker Compose)
+
+适合需要联调 Redis 共享状态、Nacos 配置热更新、Kafka 异步事件、MinIO 对象存储及 Grafana 监控大盘的环境。
+
+### 4.1 启动全栈基础中间件
+
+在本机环境注入 `BLADE_NACOS_PG_PASSWORD`、`BLADE_NACOS_AUTH_TOKEN`、`BLADE_NACOS_IDENTITY_KEY` 和 `BLADE_NACOS_IDENTITY_VALUE`。Compose 从空 PostgreSQL 初始化业务库和独立的 `blade_nacos` 配置库。Hydra 可以按 §4.3 单独启动。
+
+```bash
+docker compose -p blade-full-pg -f deploy/docker-compose/docker-compose.yml up --build -d
+docker compose -p blade-full-pg -f deploy/docker-compose/docker-compose.yml wait postgres-seed
+```
+
+### 4.2 中间件控制台与端点列表
+
+| 中间件 | 容器内服务端口 | 宿主机映射端口 | 默认访问入口 / 凭证 |
+| :--- | :--- | :--- | :--- |
+| **PostgreSQL 18** | 5432 | 5432 | 默认业务库 `blade`，Nacos 使用 `blade_nacos` |
+| **Redis 7.0** | 6379 | 6379 | 无密码 (默认)，可根据需要设置 `requirepass` |
+| **Nacos 3.2.2** | 8848, 9848, 8080 | 18848, 19848, 18880 | 控制台 `http://127.0.0.1:18880/` |
+| **MinIO** | 9000, 9001 | 9000, 9001 | API 9000，Console `http://localhost:9001` (`minioadmin/minioadmin`) |
+| **Kafka 3.8 (KRaft)** | 9092 | 9092 | `127.0.0.1:9092` (免 ZooKeeper 架构) |
+| **Jaeger** | 16686, 4318 | 16686, 4318 | UI `http://localhost:16686`，OTLP HTTP `4318` |
+| **Prometheus** | 9090 | 9090 | UI `http://localhost:9090` |
+| **Grafana** | 3000 | 3000 | UI `http://localhost:3000` (`admin/admin`)，已自动预装监控大盘 |
+
+### 4.3 (可选) 启动 Ory Hydra OIDC 服务
+
+若需要使用 OAuth 2.1 / OIDC 授权码与 PKCE 认证流程：
+
+```bash
+docker compose -f deploy/docker-compose/docker-compose.hydra.yaml up -d
+```
+
+---
+
+## 5. 容器镜像构建规范
+
+项目采用统一云原生多阶段构建 Dockerfile (`Dockerfile`)，支持构建所有微服务镜像：
+
+```bash
+# 构建网关镜像
+docker build --build-arg SERVICE_NAME=gateway -t go-blade/service-gateway:latest .
+
+# 构建认证中心镜像
+docker build --build-arg SERVICE_NAME=auth -t go-blade/service-auth:latest .
+
+# 构建系统管理服务镜像
+docker build --build-arg SERVICE_NAME=system -t go-blade/service-system:latest .
+
+# 构建工作台服务镜像
+docker build --build-arg SERVICE_NAME=desk -t go-blade/service-desk:latest .
+
+# 构建资源与附件服务镜像
+docker build --build-arg SERVICE_NAME=resource -t go-blade/service-resource:latest .
+
+# 构建 AI、积分商城与全库迁移镜像
+docker build --build-arg SERVICE_NAME=ai -t go-blade/service-ai:latest .
+docker build --build-arg SERVICE_NAME=commerce -t go-blade/service-commerce:latest .
+docker build --build-arg SERVICE_NAME=migrate -t go-blade/blade-migrate:latest .
+```
+
+---
+
+## 6. Kubernetes 生产集群部署
+
+### 6.1 发布准备
+
+- 发布同一不可变标签的 `go-blade/blade-migrate` 和七个 `go-blade/service-<service>` 镜像。生产镜像不打包开发配置。
+- 在目标 Nacos 命名空间和分组中维护 `blade-common.yaml` 与各已启用服务的 `<service>-api.yaml`。使用该环境的业务配置，确认 Pod 能访问 Nacos 主端口及客户端 gRPC 端口（默认 `8848` 和 `9848`）。业务监听端口要与清单一致。各注册入口监听 Pod IP 或通配地址，由部署清单自动注入 `NACOS_INSTANCE_IP` 并注册实际 Pod IP。内部 RPC Target 使用 `nacos:///service-<name>`。
+- 在 `go-blade` 命名空间准备 `blade-migration` Secret（键 `BLADE_MIGRATION_DSN`）和各服务的 `service-<service>-runtime` Secret。各数据库服务的运行 Secret 必须包含 `BLADE_DB_DSN`，Nacos 合并后的 `DB.Driver` 必须为 `postgres`，两种身份指向同一个业务库及 Schema。运行账号按服务职责授予 DML，建表和迁移历史权限交给迁移账号。 [PostgreSQL 迁移入口](../docs/database/postgresql-baseline.md#初始化与验收入口) · [Nacos 配置](nacos/README.md#postgresql-业务库)
+- 商城使用 `service-commerce-keyring` Secret，挂载 `/app/keyring` 并配置 `CardKeyringFile`，已有环境沿用现有密钥。Gateway 和 Commerce 配置同一经营租户，Gateway 通过 `Upstreams.Commerce` 连接商城。配置和发布顺序见[商城 RPC 说明](../docs/database/commerce-rpc.md)。
+- VPN 通过 `-EnableVPN` 单独开启。凭据、静态和 Nacos 寻址以及可选双向 TLS 见 [VPN 面板状态接入](../docs/vpn-panel.md)。
+
+### 6.2 单次发布
+
+在仓库根目录确认 `kubectl` 指向目标集群后执行（替换命名空间 ID、标签和 Nacos 地址）：
+
+```powershell
+pwsh -File deploy/k8s/apply.ps1 -NamespaceID blade-prod -ImageTag v1.2.3 -NacosHost blade-nacos.go-blade.svc.cluster.local
+```
+
+脚本等待迁移 Job 成功后应用版本化引导 ConfigMap、七个 Deployment/Service 和 HPA，并等待各服务就绪。各 Pod 共用 `/app/bootstrap/nacos.yaml`，由服务逻辑名推导专属配置集。
+
+---
+
+## 7. 数据库初始化与平滑迁移 (Schema Migration)
+
+当前部署从 `deploy/sql/postgresql/migrations/` 应用待执行的 PostgreSQL 迁移，通过事务级锁和 SHA-256 校验保护迁移历史。业务进程使用独立运行账号。
+
+升级前备份。已有业务表但没有有效迁移历史时，迁移器会拒绝执行；先审计结构和历史，不能自动标记版本，也不能重新导入快照。`01_schema.sql` 与 `02_seed_data.sql` 仅作为离线开发、测试和结构比对材料；生产管理员和种子数据按环境单独初始化，不导入演示账户。Job 失败时先检查 `kubectl -n go-blade logs job/<job-name>`，再依据实际结构推进恢复（见[商城部分 DDL 恢复说明](../docs/database/commerce-points-foundation.md)）。
+
+本地需要走同一迁移入口时，从仓库根目录运行 `go run ./services/commerce/cmd/migrate`，用安全环境注入 `BLADE_MIGRATION_DSN`；不要将密码写到命令参数。
+
+运行 `go run ./scripts/integration.go --acceptance` 验证 PostgreSQL 部署。支持 `--minimal` 仅依赖数据库，也支持默认启用 Redis 和 MQ。依赖、迁移、启动、业务和停机日志分别写入 `dist/integration/` 下的独立批次。存量转换与发布停写流程见[迁移演练手册](../docs/database/postgresql-cutover.md)。
+
+---
+
+## 8. 生产运维、高可用与健康监测
+
+### 8.1 存活与就绪探针 (Probes)
+- **Liveness 探针**：`GET /healthz/live`（HTTP 200 表示服务进程处于存活状态）。
+- **Readiness 探针**：`GET /healthz/ready`（深度联动内部核心依赖，例如 PostgreSQL、Redis 等 Ping 检查；任一关键依赖异常时返回 HTTP 503，K8s 将自动切断该 Pod 的路由流量，防止产生请求黑洞）。
+
+### 8.2 优雅停机编排 (Graceful Shutdown)
+在收到 `SIGTERM` 信号时，`pkg/lifecycle` 会按照预定阶段编排平滑退出：
+1. **流量摘除**：就绪探针立即切断，通知负载均衡摘除当前实例。
+2. **连接关闭**：等待存量 HTTP/gRPC 连接在宽限期内完成处理。
+3. **异步消费与任务排空**：停止定时任务调度器，等待事件总线和 MQ 消费者排空正在处理的消息。
+4. **观测刷新**：将暂存在缓冲区的 OpenTelemetry Span 与 Prometheus 指标刷盘上报。
+5. **基础设施断开**：最后关闭 Redis 连接池与数据库连接池。
+
+### 8.3 生产环境安全检查清单
+
+上线前必须核验以下安全防护配置：
+- [ ] 修改数据库默认 `root` 用户与密码；
+- [ ] 启用 Redis 鉴权密码 (`requirepass`)，必要时开启 TLS；
+- [ ] 更改 JWT 签名密钥 (`TokenSecret`) 与 AES-256 数据加密主密钥，切勿使用代码库默认开发密钥；
+- [ ] 关闭 Nacos / Swagger 等管理端点的外网公网暴露；
+- [ ] 将 Ory Hydra 的 Admin API (4445) 限制在内网受信网段访问；
+- [ ] 检查并确保各服务的 CPU / Memory Request 与 Limit 合理配置，防止资源泄露导致节点 OOM。

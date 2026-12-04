@@ -54,6 +54,8 @@ const (
 )
 
 var (
+	// ErrDisabled 表示消息队列已被配置显式关闭。
+	ErrDisabled = errors.New("mq is disabled")
 	// ErrBrokerClosed 表示消息队列 Broker 已关闭，拒绝继续发布或订阅。
 	ErrBrokerClosed = errors.New("mq broker is closed")
 	// ErrEmptyTopic 表示消息主题名称不能为空。
@@ -104,6 +106,9 @@ type PublishOptions struct {
 	Headers map[string]string
 	// Delay 延迟投递时长（大于 0 时通过延迟调度器到期后投递至目标 Topic）
 	Delay time.Duration
+
+	messageID  string
+	occurredAt time.Time
 }
 
 // PublishOption 定义发布消息的函数式配置项。
@@ -212,6 +217,8 @@ type Broker interface {
 
 // Config 定义多驱动消息队列的统一配置结构体（兼容 YAML/JSON 反序列化）。
 type Config struct {
+	// Enabled 是否启用消息队列；未指定时保持旧配置的驱动行为，false 时不创建任何 Broker 或后台任务。
+	Enabled *bool `json:"enabled,optional"`
 	// Driver 驱动类型：可选 "auto"（默认，Redis Streams + Memory 双模）、"memory"、"redis"、"kafka"
 	Driver string `json:"driver,optional"`
 	// ServiceName 当前服务名称，用于生成默认消费组与广播实例标识
@@ -228,6 +235,11 @@ type Config struct {
 	DelayPollInterval time.Duration `json:"delayPollInterval,optional"`
 	// Kafka Kafka 驱动专属配置
 	Kafka KafkaConfig `json:"kafka,optional"`
+}
+
+// IsEnabled 返回是否启用消息队列，未指定开关时兼容已有配置。
+func (c Config) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }
 
 // applyDefaults 补全 Config 的零值默认参数。
@@ -282,6 +294,9 @@ func RegisterDriver(name string, factory DriverFactory) {
 // NewBroker 根据给定的 Config 创建并初始化对应的消息队列 Broker 实例。
 // 默认支持 "auto"（Redis Streams + Memory 双模）、"memory"、"redis" 与 "kafka"。
 func NewBroker(cfg Config) (Broker, error) {
+	if !cfg.IsEnabled() {
+		return nil, ErrDisabled
+	}
 	cfg.applyDefaults()
 
 	driverMu.RLock()
@@ -291,6 +306,18 @@ func NewBroker(cfg Config) (Broker, error) {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedDriver, cfg.Driver)
 	}
 	return factory(cfg)
+}
+
+// NewOptionalBroker 按配置装配可选消息队列；关闭时返回 nil 且不调用驱动工厂，启用时优先使用注入的 Broker。
+// 初始化错误直接返回，由启动入口决定如何处理，不隐式切换驱动。
+func NewOptionalBroker(cfg Config, customBroker ...Broker) (Broker, error) {
+	if !cfg.IsEnabled() {
+		return nil, nil
+	}
+	if len(customBroker) > 0 && customBroker[0] != nil {
+		return customBroker[0], nil
+	}
+	return NewBroker(cfg)
 }
 
 // DefaultBroker 获取全局默认的双模自适应消息队列 Broker 单例。
@@ -374,8 +401,14 @@ func BuildMessage(ctx context.Context, topic string, payload any, opts ...Publis
 
 	tenantID := tenant.FromTenant(ctx)
 	traceID := trace.TraceIDFromContext(ctx)
-	msgID := snowflake.GenIDString()
-	now := time.Now().UTC()
+	msgID := pubOpts.messageID
+	if msgID == "" {
+		msgID = snowflake.GenIDString()
+	}
+	occurredAt := pubOpts.occurredAt
+	if occurredAt.IsZero() {
+		occurredAt = time.Now().UTC()
+	}
 
 	headers[HeaderMessageID] = msgID
 	if tenantID != "" {
@@ -384,7 +417,7 @@ func BuildMessage(ctx context.Context, topic string, payload any, opts ...Publis
 	if traceID != "" {
 		headers[HeaderTraceID] = traceID
 	}
-	headers[HeaderOccurredAt] = now.Format(time.RFC3339Nano)
+	headers[HeaderOccurredAt] = occurredAt.Format(time.RFC3339Nano)
 
 	msg := Message{
 		ID:         msgID,
@@ -394,7 +427,7 @@ func BuildMessage(ctx context.Context, topic string, payload any, opts ...Publis
 		Headers:    headers,
 		TenantID:   tenantID,
 		TraceID:    traceID,
-		OccurredAt: now,
+		OccurredAt: occurredAt,
 	}
 	return msg, pubOpts, nil
 }

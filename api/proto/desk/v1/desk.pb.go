@@ -7,6 +7,7 @@
 package deskv1
 
 import (
+	_ "github.com/go-blade/api/proto/blade/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -619,19 +620,19 @@ var File_api_proto_desk_v1_desk_proto protoreflect.FileDescriptor
 
 const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"\n" +
-	"\x1capi/proto/desk/v1/desk.proto\x12\adesk.v1\"\xa3\x02\n" +
+	"\x1capi/proto/desk/v1/desk.proto\x12\adesk.v1\x1a!api/proto/blade/v1/contract.proto\"\xbb\x02\n" +
 	"\n" +
-	"NoticeInfo\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1b\n" +
+	"NoticeInfo\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x14\n" +
 	"\x05title\x18\x03 \x01(\tR\x05title\x12\x1a\n" +
 	"\bcategory\x18\x04 \x01(\x05R\bcategory\x12!\n" +
 	"\frelease_time\x18\x05 \x01(\tR\vreleaseTime\x12\x18\n" +
 	"\acontent\x18\x06 \x01(\tR\acontent\x12\x16\n" +
-	"\x06status\x18\a \x01(\x05R\x06status\x12\x1f\n" +
-	"\vcreate_user\x18\b \x01(\x03R\n" +
-	"createUser\x12\x1f\n" +
-	"\vcreate_dept\x18\t \x01(\x03R\n" +
+	"\x06status\x18\a \x01(\x05R\x06status\x12'\n" +
+	"\vcreate_user\x18\b \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\n" +
+	"createUser\x12'\n" +
+	"\vcreate_dept\x18\t \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\n" +
 	"createDept\x12\x1f\n" +
 	"\vcreate_time\x18\n" +
 	" \x01(\tR\n" +
@@ -645,30 +646,41 @@ const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"\arecords\x18\x01 \x03(\v2\x13.desk.v1.NoticeInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
 	"\x04size\x18\x03 \x01(\x03R\x04size\x12\x18\n" +
-	"\acurrent\x18\x04 \x01(\x03R\acurrent\"\"\n" +
-	"\x10GetNoticeRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"@\n" +
+	"\acurrent\x18\x04 \x01(\x03R\acurrent\",\n" +
+	"\x10GetNoticeRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\"@\n" +
 	"\x11GetNoticeResponse\x12+\n" +
-	"\x06notice\x18\x01 \x01(\v2\x13.desk.v1.NoticeInfoR\x06notice\"\xaa\x01\n" +
-	"\x11SaveNoticeRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x14\n" +
-	"\x05title\x18\x02 \x01(\tR\x05title\x12\x1a\n" +
+	"\x06notice\x18\x01 \x01(\v2\x13.desk.v1.NoticeInfoR\x06notice\"\xba\x01\n" +
+	"\x11SaveNoticeRequest\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1c\n" +
+	"\x05title\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x05title\x12\x1a\n" +
 	"\bcategory\x18\x03 \x01(\x05R\bcategory\x12!\n" +
 	"\frelease_time\x18\x04 \x01(\tR\vreleaseTime\x12\x18\n" +
 	"\acontent\x18\x05 \x01(\tR\acontent\x12\x16\n" +
-	"\x06status\x18\x06 \x01(\x05R\x06status\"$\n" +
-	"\x12SaveNoticeResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"(\n" +
-	"\x14DeleteNoticesRequest\x12\x10\n" +
-	"\x03ids\x18\x01 \x03(\x03R\x03ids\"3\n" +
+	"\x06status\x18\x06 \x01(\x05R\x06status\",\n" +
+	"\x12SaveNoticeResponse\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\"0\n" +
+	"\x14DeleteNoticesRequest\x12\x18\n" +
+	"\x03ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\x03ids\"3\n" +
 	"\x15DeleteNoticesResponse\x12\x1a\n" +
-	"\baffected\x18\x01 \x01(\x03R\baffected2\xb2\x02\n" +
-	"\vDeskService\x12H\n" +
-	"\vListNotices\x12\x1b.desk.v1.ListNoticesRequest\x1a\x1c.desk.v1.ListNoticesResponse\x12B\n" +
-	"\tGetNotice\x12\x19.desk.v1.GetNoticeRequest\x1a\x1a.desk.v1.GetNoticeResponse\x12E\n" +
+	"\baffected\x18\x01 \x01(\x03R\baffected2\xf7\x04\n" +
+	"\vDeskService\x12\xa4\x01\n" +
+	"\vListNotices\x12\x1b.desk.v1.ListNoticesRequest\x1a\x1c.desk.v1.ListNoticesResponse\"Z\x92\xb5\x18V\n" +
+	"J\n" +
+	"\x03GET\x12\x17/blade-desk/notice/list\x1a&\n" +
+	"\x03GET\x12\x19/blade-desk/notice/stream \x05(\x030\x01 \x03(\x02\x12\x02\b\x02\x1a\x04(\xb8\xd5\x15\x12v\n" +
+	"\tGetNotice\x12\x19.desk.v1.GetNoticeRequest\x1a\x1a.desk.v1.GetNoticeResponse\"2\x92\xb5\x18.\n" +
+	"(\n" +
+	"\x03GET\x12\x19/blade-desk/notice/detail \x03(\x02b\x02id\x12\x02\b\x02\x12\x86\x01\n" +
 	"\n" +
-	"SaveNotice\x12\x1a.desk.v1.SaveNoticeRequest\x1a\x1b.desk.v1.SaveNoticeResponse\x12N\n" +
-	"\rDeleteNotices\x12\x1d.desk.v1.DeleteNoticesRequest\x1a\x1e.desk.v1.DeleteNoticesResponseB.Z,github.com/go-blade/api/proto/desk/v1;deskv1b\x06proto3"
+	"SaveNotice\x12\x1a.desk.v1.SaveNoticeRequest\x1a\x1b.desk.v1.SaveNoticeResponse\"?\x92\xb5\x18;\n" +
+	")\n" +
+	"\x04POST\x12\x19/blade-desk/notice/submit \x02(\x02b\x02id\x12\x0e\b\x03\x12\n" +
+	"notice:add\x12\x8e\x01\n" +
+	"\rDeleteNotices\x12\x1d.desk.v1.DeleteNoticesRequest\x1a\x1e.desk.v1.DeleteNoticesResponse\">\x92\xb5\x18:\n" +
+	"%\n" +
+	"\x04POST\x12\x19/blade-desk/notice/remove \x04(\x02\x12\x11\b\x03\x12\rnotice:delete\x1a/\x8a\xb5\x18+\n" +
+	"\x04desk\x12\x15blade.rpc.desk.access\x18\x02 \x01(\x022\x06\b\x01(\x010\x01B.Z,github.com/go-blade/api/proto/desk/v1;deskv1b\x06proto3"
 
 var (
 	file_api_proto_desk_v1_desk_proto_rawDescOnce sync.Once

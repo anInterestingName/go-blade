@@ -12,13 +12,16 @@
 
 | 模块路径 | 职责说明 |
 | :--- | :--- |
-| `pkg/` | **全局通用技术底座**：包含 23 个纯技术无业务耦合的基础组件，支持 Redis/外部中间件与进程内内存双模自适应降级 |
-| `api/` | **契约中心**：统一管理 `auth/v1`、`system/v1`、`desk/v1` Protobuf 与生成的 gRPC 代码 |
-| `services/gateway/` | **统一 API 网关**：负责 CORS、OpenTelemetry 追踪、防高基数 Metrics、双模限流、防重放幂等、JWT/JWKS 鉴权、RBAC 权限守卫、操作审计脱敏采集、SSE 实时推送及 gRPC 协议转换 |
-| `services/auth/` | **认证授权中心**：支持账号密码 + 图形验证码登录、Refresh Token Lua 原子单次轮换防重放、Token 黑名单吊销及 Ory Hydra OAuth 2.1 / OIDC 登录授权挑战流 |
-| `services/system/` | **系统管理与权限中心**：提供租户 (`blade_tenant`)、用户 (`blade_user`)、部门树 (`blade_dept`)、角色与自定义数据权限 (`blade_role`)、菜单按钮 (`blade_menu`)、字典 (`blade_dict`)、系统动态参数 (`blade_param`) 与审计日志 (`blade_log_api`) 管理 |
-| `services/desk/` | **协同工作台中心**：提供多租户通知公告 (`blade_notice`) 管理及基于 MQ + SSE 的跨网关实时公告推送 |
-| `deploy/` | **生产交付清单**：包含 `sql/`（11 张核心表 Schema 与种子数据）、`docker-compose/`（MySQL/Redis/Nacos/Jaeger/Prometheus/MinIO/Kafka/Hydra）及 `k8s/` 生产编排清单 |
+| `pkg/` | **全局通用技术底座**：包含 30 个纯技术无业务耦合的基础组件，支持 Redis/外部中间件与进程内内存双模自适应降级 |
+| `api/` | **契约中心**：统一管理 `auth/v1`、`system/v1`、`desk/v1`、`resource/v1`、`ai/v1` Protobuf/gRPC 契约与 `api/openapi/openapi.yaml` 网关 OpenAPI 3.0 契约 |
+| `services/gateway/` | **统一 API 网关**：负责 CORS、OpenTelemetry 追踪、防高基数 Metrics、Nacos 动态白名单/限流热更新、防重放幂等、JWT/JWKS 鉴权、RBAC 权限守卫、操作审计与全局异常日志采集、OpenAPI 在线暴露 (`/openapi.yaml`)、SSE 实时推送及按业务域模块化的泛型 HTTP-gRPC 桥接 |
+| `services/ai/` | **AI 提示词服务**：租户草稿、变量预览、普通/自动发布、不可变版本快照、停用和历史回滚；权限经 System RPC 实时校验，业务入口经 Gateway 暴露 |
+| `services/commerce/` | **积分商城（D批次）**：14表、商品/积分/加密库存/原子兑换/交付、35条HTTP、System实时权限与范围、安全审计；默认关闭，Saber页面与部署验收待后续批次，见[D批次交接](docs/database/commerce-points-d.md) |
+| `services/auth/` | **认证授权中心**：支持账号密码 + 图形验证码登录、防暴力破解连续密码错误临时锁定、Refresh Token Lua 原子单次轮换防重放、Token 黑名单吊销及 Ory Hydra OAuth 2.1 / OIDC 登录授权挑战流 |
+| `services/system/` | **系统管理与权限中心**：提供租户 (`blade_tenant`)、用户及改密/按租户参数重置密码/批量导入导出 (`blade_user`)、岗位 (`blade_post`)、部门树 (`blade_dept`)、多级行政区划树 (`blade_region`)、角色与自定义数据权限 (`blade_role`)、菜单按钮 (`blade_menu`)、字典 (`blade_dict`)、系统动态参数 (`blade_param`)、操作审计日志 (`blade_log_api`) 与全局异常日志 (`blade_log_error`) 管理 |
+| `services/desk/` | **协同工作台中心**：提供多租户通知公告 (`blade_notice`) 管理及基于 Transactional Outbox + MQ + SSE 的跨网关实时公告推送 |
+| `services/resource/` | **资源与附件中心**：提供多租户动态对象存储配置 (`blade_oss`，`secret_key` AES-256-GCM 透明加密) 与附件全生命周期元数据 (`blade_attach`) 管理，支持上传、预签名 URL 与运行时切换 MinIO/S3/Local 存储源 |
+| `deploy/` | **生产交付清单**：包含 `sql/`（PostgreSQL 基线、种子数据与版本化迁移）、`docker-compose/`（PostgreSQL/Redis/Nacos/Jaeger/Prometheus/Grafana 黄金指标大盘/MinIO/Kafka/Hydra）及 `k8s/` 生产编排清单 |
 
 ---
 
@@ -36,9 +39,11 @@
 | `pkg/cache` | 泛型双模缓存 `Cache[T]`，内置进程内 `Singleflight` 并发请求归并防止热点 Key 失效击穿 |
 | `pkg/lock` & `pkg/ratelimit` | Redis Lua 原子持有者校验锁/续期 + 内存锁回退；Redis 毫秒级固定窗口 + 内存双模限流器 |
 | `pkg/job` | 分布式定时任务调度器，支持 `RegisterInterval` 与标准 5/6 段 Cron 表达式 (`RegisterCron`)，默认结合分布式锁防多副本重跑 |
-| `pkg/auditlog` & `pkg/crypto` | `MaskJSON` 写请求敏感字段递归脱敏并经 MQ 异步落盘 `blade_log_api`；`AES-256-GCM` GORM `EncryptedString` 透明落盘加密、HMAC 盲索引与 `MaskStruct` 响应标签脱敏 |
+| `pkg/auditlog`, `pkg/errorlog` & `pkg/crypto` | `MaskJSON` 写请求脱敏落盘 `blade_log_api`；`ErrorLogMiddleware` 捕获 5xx/Panic 经 MQ 落盘 `blade_log_error`；`AES-256-GCM` GORM `EncryptedString` 透明加密、盲索引与 `MaskStruct` 脱敏 |
+| `pkg/migration` | 零外部二进制依赖的版本化增量 SQL 迁移引擎（`blade_schema_migrations` + SHA-256 校验和防篡改拦截） |
+| `pkg/excel` | 结构体标签驱动 (`excel:"column:...;index:N"`) 的泛型表格导入导出底座，支持 UTF-8 BOM CSV 流式读写与逐行 `pkg/validator` 校验，返回带行号定位的中文错误明细 |
 | `pkg/sse` | 多租户与用户级路由隔离的 Server-Sent Events 实时流推送中心 |
-| `pkg/health` & `pkg/lifecycle` | HTTP (`/healthz/live`, `/healthz/ready`) + gRPC 标准健康探针；5 阶段有序 K8s 优雅停机编排器 |
+| `pkg/health` & `pkg/lifecycle` | HTTP (`/healthz/live`, `/healthz/ready`) + gRPC 标准全依赖健康探针；5 阶段有序 K8s 优雅停机编排器 |
 
 ---
 
@@ -46,21 +51,54 @@
 
 ### 3.1 运行全量静态检查与单元测试（无需外部容器依赖）
 ```powershell
-# Windows PowerShell
-.\scripts\check.ps1
+# Windows（PowerShell 7）
+pwsh -NoProfile -File .\scripts\check.ps1 -Cover -Fuzz
 
 # Linux / macOS
-./scripts/check.sh
+bash ./scripts/check.sh --race --cover --fuzz
 ```
 
+检查默认禁用测试结果缓存，并为每个测试包设置 3 分钟超时。JSON 测试事件、Fuzz 日志、覆盖率文件和 HTML 报告保存在 `dist/test-results/run-*/`；覆盖率按跨模块实际执行的语句并集合并，包含网关集成测试对下游服务的覆盖。可通过 `-TestTimeout` / `--timeout`、`-ReportDir` / `--report-dir` 调整。显式请求 race 时必须具备 GCC，检查不会静默跳过。
+
+固定版本重新生成并核对 Protobuf：`pwsh -File scripts/check-proto.ps1` 或 `bash scripts/check-proto.sh`。工具版本为 protoc 36.0、protoc-gen-go v1.36.12、protoc-gen-go-grpc v1.6.2。
+
+运行六个独立 Linux 进程与真实 PostgreSQL、Redis 的集成测试。
+
+```powershell
+go run ./scripts/integration.go
+# 无 Redis / MQ 的独立进程验证
+go run ./scripts/integration.go --minimal
+# 真实 MinIO 原归属/删除、核心扩展业务及双 Gateway Redis Streams 验收
+go run ./scripts/integration.go --acceptance
+```
+
+该命令需要 Docker，使用随机端口和独立 Compose 项目，在临时 PostgreSQL 中验证迁移及校验和。它覆盖提示词生命周期、租户权限、认证、审计落库和令牌吊销，并检查各服务收到 SIGTERM 后以 0 退出。`--minimal` 关闭 Redis/MQ。`--acceptance` 增加固定摘要的 MinIO、第二个 Gateway、对象删除与恢复、DataScope、注册与标签等场景。日志保存在 `dist/integration/<run>/`，CI 上传 PostgreSQL 报告。
+
+需要临时浏览器验收时可在默认或 acceptance 命令后加 `--review`，测试通过后保留环境至创建本轮报告目录的 `review.done` 文件，默认两小时；可用 `--review-duration` 调整为1分钟至24小时，入口日志给出UTC截止时间，随后仍执行退出检查和清理。该模式不代替逐用例页面验收。最新证据与剩余项见 [Batch 6 记录](.scratch/frontend-microservices-integration/batch6-execution.md)。
+
+用户 CSV 导入会先校验全部数据；校验失败时不写入。保存阶段逐行处理，成功行保留，失败行不影响后续合法行；响应 `data.imported`、`data.ids`、`data.errors` 分别表示成功数、成功用户 ID 和失败行号。部分成功时 `success=false`，`code` / `msg` 表示首个错误，重试时只提交失败行。
+
 ### 3.2 启动本地中间件栈与容器构建
+
+最小模式使用 PostgreSQL、Nacos、核心服务与 Gateway。
+
 ```bash
-# 启动 MySQL 8.0, Redis 7.0, Nacos, Jaeger, Prometheus, MinIO, Kafka KRaft
-docker compose -f deploy/docker-compose/docker-compose.yml up -d
+docker compose -p blade-minimal-pg -f deploy/docker-compose/minimal.yml up --build -d --wait
+```
+
+受保护的部署使用 TLS 和 OAuth2 覆盖清单，可通过 Compose 启用 Commerce 与 VPN 履约。 [证书、机器客户端与发布步骤](docs/rpc-oauth2.md)
+
+服务按环境共用 Nacos 引导，依次加载公共配置、服务专属配置和部署凭据。最小 Compose 初始化 `public` 命名空间中的配置并通过 Nacos 发现服务。本机直跑使用 `dev-go` 环境引导。 [Nacos 开发配置](deploy/nacos/README.md) · [按需启用基础能力](docs/optional-components.md)
+
+```bash
+# 启动完整联调中间件，业务数据库使用 PostgreSQL
+docker compose -p blade-full-pg -f deploy/docker-compose/docker-compose.yml up --build -d
 
 # 构建微服务镜像
 docker build --build-arg SERVICE_NAME=gateway -t go-blade/service-gateway:latest .
 
-# 部署至 Kubernetes 集群
-kubectl apply -f deploy/k8s/
+# 部署至 Kubernetes：使用同一发布标签，先迁移，再更新七个服务
+pwsh -File deploy/k8s/apply.ps1 -NamespaceID blade-prod -ImageTag v1.2.3
 ```
+
+镜像、Nacos 和 Secret 准备要求见 [部署与运维指南](deploy/README.md)。

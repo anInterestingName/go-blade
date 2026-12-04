@@ -1,0 +1,254 @@
+// Package server 实现系统管理服务的角色授权校验。
+package server
+
+import (
+	"context"
+	"sort"
+	"strconv"
+	"strings"
+
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/system/internal/model"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func (s *SystemServer) currentActor(ctx context.Context) (*systemv1.GetUserResponse, error) {
+	claims := jwt.FromClaims(ctx)
+	if claims == nil || claims.UserID <= 0 || claims.TenantID != tenant.FromTenant(ctx) {
+		return nil, status.Error(codes.Unauthenticated, "缺少有效用户身份")
+	}
+	actor, err := s.GetUser(ctx, &systemv1.GetUserRequest{UserId: claims.UserID})
+	if err != nil {
+		return nil, err
+	}
+	if actor.GetUser().GetTenantId() != claims.TenantID {
+		return nil, status.Error(codes.Unauthenticated, "缺少有效用户身份")
+	}
+	return actor, nil
+}
+
+func normalizeRoleIDs(raw string) (string, []int64, error) {
+	seen := map[int64]bool{}
+	var ids []int64
+	if strings.TrimSpace(raw) != "" {
+		for _, part := range strings.Split(raw, ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if err != nil || id <= 0 {
+				return "", nil, status.Error(codes.InvalidArgument, "角色ID格式错误")
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	normalized := strings.Join(parts, ",")
+	if len(normalized) > 255 {
+		return "", nil, status.Error(codes.InvalidArgument, "角色ID列表过长")
+	}
+	return normalized, ids, nil
+}
+
+func hasPermission(perms []string, required string) bool {
+	for _, perm := range perms {
+		if perm == required || perm == "*" || perm == "*:*:*" {
+			return true
+		}
+	}
+	return false
+}
+
+func actorCanRead(actor *systemv1.GetUserResponse, permission string) bool {
+	return isSuperAdmin(strings.Join(actor.GetRoles(), ",")) || hasPermission(actor.GetPermissions(), permission)
+}
+
+func (s *SystemServer) validateUserRoles(ctx context.Context, targetID int64, raw string) (string, error) {
+	normalized, ids, err := normalizeRoleIDs(raw)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) > 0 {
+		var count int64
+		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Role{}).Where("id IN ? AND is_deleted = 0", ids).Count(&count).Error; err != nil {
+			return "", status.Error(codes.Internal, "查询角色失败")
+		}
+		if count != int64(len(ids)) {
+			return "", status.Error(codes.InvalidArgument, "角色不存在或不属于当前租户")
+		}
+	}
+	actor, err := s.currentActor(ctx)
+	if err != nil {
+		return "", err
+	}
+	if isSuperAdmin(strings.Join(actor.Roles, ",")) {
+		return normalized, nil
+	}
+	previous := ""
+	if targetID > 0 {
+		target, err := s.GetUserDetail(ctx, &systemv1.GetUserDetailRequest{UserId: targetID})
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return "", status.Error(codes.PermissionDenied, "目标用户不在可操作范围内")
+			}
+			return "", err
+		}
+		var targetRoles []model.Role
+		if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", parseRoleIDList(target.User.RoleId)).Find(&targetRoles).Error; err != nil {
+			return "", status.Error(codes.Internal, "查询目标角色失败")
+		}
+		for _, role := range targetRoles {
+			if isSuperAdmin(role.RoleAlias) {
+				return "", status.Error(codes.PermissionDenied, "不能修改管理员账号")
+			}
+		}
+		previous, _, err = normalizeRoleIDs(target.User.RoleId)
+		if err != nil {
+			return "", err
+		}
+	}
+	if previous == normalized {
+		return normalized, nil
+	}
+	if actor.User.Id == targetID || !hasPermission(actor.Permissions, "role:grant") {
+		return "", status.Error(codes.PermissionDenied, "无权修改角色分配")
+	}
+	owned := map[int64]bool{}
+	for _, id := range parseRoleIDList(actor.User.RoleId) {
+		owned[id] = true
+	}
+	for _, id := range parseRoleIDList(previous) {
+		if !owned[id] {
+			return "", status.Error(codes.PermissionDenied, "不能变更拥有更高授权的账号角色")
+		}
+	}
+	for _, id := range ids {
+		if !owned[id] {
+			return "", status.Error(codes.PermissionDenied, "只能分配本人已拥有的普通角色")
+		}
+	}
+	return normalized, nil
+}
+
+func (s *SystemServer) validateRoleChange(ctx context.Context, req *systemv1.SaveRoleRequest) error {
+	actor, err := s.currentActor(ctx)
+	if err != nil {
+		return err
+	}
+	if req.DataScopeType < 0 || req.DataScopeType > 5 {
+		return status.Error(codes.InvalidArgument, "数据权限类型必须为 1 到 5")
+	}
+	if strings.Contains(req.RoleAlias, ",") {
+		return status.Error(codes.InvalidArgument, "角色别名不能包含逗号")
+	}
+	if isSuperAdmin(strings.Join(actor.Roles, ",")) {
+		return nil
+	}
+	if isSuperAdmin(req.RoleAlias) || req.DataScopeType != 0 || req.DataScopeDeptIds != "" {
+		return status.Error(codes.PermissionDenied, "无权配置管理员角色或数据范围")
+	}
+	if req.Id > 0 {
+		var role model.Role
+		if err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", req.Id).First(&role).Error; err != nil {
+			return status.Error(codes.NotFound, "角色不存在")
+		}
+		if isSuperAdmin(role.RoleAlias) {
+			return status.Error(codes.PermissionDenied, "无权修改管理员角色")
+		}
+	}
+	return nil
+}
+
+func (s *SystemServer) protectAdminUsers(ctx context.Context, ids []int64) error {
+	actor, err := s.currentActor(ctx)
+	if err != nil {
+		return err
+	}
+	if isSuperAdmin(strings.Join(actor.Roles, ",")) {
+		return nil
+	}
+	owned := map[int64]bool{}
+	for _, id := range parseRoleIDList(actor.User.RoleId) {
+		owned[id] = true
+	}
+	var users []model.User
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", ids).Find(&users).Error; err != nil {
+		return status.Error(codes.Internal, "查询用户失败")
+	}
+	roleIDs := map[int64]bool{}
+	for _, user := range users {
+		for _, id := range parseRoleIDList(user.RoleID) {
+			roleIDs[id] = true
+		}
+	}
+	idsToCheck := make([]int64, 0, len(roleIDs))
+	for id := range roleIDs {
+		idsToCheck = append(idsToCheck, id)
+	}
+	if len(idsToCheck) == 0 {
+		return nil
+	}
+	var roles []model.Role
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", idsToCheck).Find(&roles).Error; err != nil {
+		return status.Error(codes.Internal, "查询角色失败")
+	}
+	for _, role := range roles {
+		if isSuperAdmin(role.RoleAlias) || !owned[role.ID.Int64()] {
+			return status.Error(codes.PermissionDenied, "不能操作拥有更高授权的账号")
+		}
+	}
+	return nil
+}
+
+func (s *SystemServer) validateMenuGrant(ctx context.Context, roleIDs, menuIDs []int64) error {
+	actor, err := s.currentActor(ctx)
+	if err != nil {
+		return err
+	}
+	var roles []model.Role
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", roleIDs).Find(&roles).Error; err != nil {
+		return status.Error(codes.Internal, "查询角色失败")
+	}
+	validRoles := map[int64]bool{}
+	admin := isSuperAdmin(strings.Join(actor.Roles, ","))
+	for _, role := range roles {
+		validRoles[role.ID.Int64()] = true
+		if !admin && isSuperAdmin(role.RoleAlias) {
+			return status.Error(codes.PermissionDenied, "无权修改管理员授权")
+		}
+	}
+	for _, id := range roleIDs {
+		if !validRoles[id] {
+			return status.Error(codes.InvalidArgument, "角色不存在或不属于当前租户")
+		}
+	}
+	if !admin && !hasPermission(actor.Permissions, "role:grant") {
+		return status.Error(codes.PermissionDenied, "无权分配菜单权限")
+	}
+	var menus []model.Menu
+	if len(menuIDs) > 0 {
+		if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", menuIDs).Find(&menus).Error; err != nil {
+			return status.Error(codes.Internal, "查询菜单失败")
+		}
+	}
+	validMenus := map[int64]bool{}
+	for _, menu := range menus {
+		validMenus[menu.ID.Int64()] = true
+		if !admin && menu.Category == 2 && !hasPermission(actor.Permissions, strings.TrimSpace(menu.Action)) {
+			return status.Error(codes.PermissionDenied, "不能授予本人未拥有的权限")
+		}
+	}
+	for _, id := range menuIDs {
+		if !validMenus[id] {
+			return status.Error(codes.InvalidArgument, "菜单不存在或已删除")
+		}
+	}
+	return nil
+}

@@ -1,0 +1,166 @@
+// Package server 以附件上传时的持久化归属定位对象，禁止回退到其他存储。
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"path/filepath"
+	"strings"
+
+	"github.com/go-blade/pkg/oss"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/resource/internal/model"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+func storageFingerprint(c oss.Config) string {
+	driver := c.Driver
+	if driver == "" {
+		driver = oss.DriverMemory
+	}
+	base := strings.TrimSpace(c.BaseDir)
+	if base != "" {
+		base, _ = filepath.Abs(base)
+	}
+	bucket := strings.TrimSpace(c.BucketName)
+	if bucket == "" {
+		bucket = oss.DefaultBucketName
+	}
+	region := strings.TrimSpace(c.Region)
+	if region == "" {
+		region = oss.DefaultRegion
+	}
+	data, _ := json.Marshal([]string{driver, strings.TrimRight(c.Endpoint, "/"), bucket, region, base})
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
+}
+
+func modelStorageConfig(m model.OssConfig, base oss.Config) oss.Config {
+	c := oss.Config{Driver: normalizeDriver(m.Category), Endpoint: m.Endpoint, AccessKey: m.AccessKey,
+		SecretKey: m.SecretKey.String(), BucketName: m.BucketName, Region: m.Region, BaseDir: m.BaseDir,
+		MaxFileSize: base.MaxFileSize, AllowedExts: base.AllowedExts}
+	return c
+}
+
+func normalizeDriver(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "minio":
+		return oss.DriverMinIO
+	case "2", "s3":
+		return oss.DriverS3
+	case "3", "local":
+		return oss.DriverLocal
+	case "4", "memory":
+		return oss.DriverMemory
+	default:
+		return strings.ToLower(strings.TrimSpace(v))
+	}
+}
+
+func validateStorage(m model.OssConfig, base oss.Config) error {
+	c := modelStorageConfig(m, base)
+	switch c.Driver {
+	case oss.DriverLocal:
+		if strings.TrimSpace(c.BaseDir) == "" || strings.TrimSpace(c.SecretKey) == "" {
+			return status.Error(codes.InvalidArgument, "本地存储需要目录和稳定签名密钥")
+		}
+	case oss.DriverMemory:
+		// 内存仅用于单进程开发和隔离测试。
+	case oss.DriverS3, oss.DriverMinIO:
+		u, err := url.Parse(c.Endpoint)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return status.Error(codes.InvalidArgument, "存储端点须为不含凭据或查询参数的 HTTP(S) 地址")
+		}
+		if c.AccessKey == "" || c.SecretKey == "" || c.SecretKey == "******" || c.BucketName == "" {
+			return status.Error(codes.InvalidArgument, "S3/MinIO 需要访问密钥、秘密密钥和存储桶")
+		}
+	default:
+		return status.Error(codes.InvalidArgument, "不支持的存储驱动")
+	}
+	return nil
+}
+
+func (s *ResourceServer) providerForConfig(ctx context.Context, row model.OssConfig) (oss.Provider, error) {
+	cfg := modelStorageConfig(row, s.svcCtx.Config.OSS)
+	// 摘要包含密钥以使轮换立即生效，但摘要和密钥均不返回客户端。
+	raw, _ := json.Marshal(cfg)
+	h := sha256.Sum256(raw)
+	key := tenant.FromTenant(ctx) + ":" + row.ID.String() + ":" + hex.EncodeToString(h[:])
+	return s.svcCtx.LoadStorageProvider(key, func() (oss.Provider, error) { return oss.NewProvider(cfg) })
+}
+
+func (s *ResourceServer) uploadStorage(ctx context.Context, db *gorm.DB, code string) (oss.Provider, model.Attach, error) {
+	identity := model.Attach{StorageFingerprint: storageFingerprint(s.svcCtx.Config.OSS)}
+	if db != nil {
+		var row model.OssConfig
+		q := db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx))
+		if code = strings.TrimSpace(code); code != "" {
+			q = q.Where("oss_code = ?", code)
+		} else {
+			q = q.Where("status = 2")
+		}
+		err := q.Order("id desc").First(&row).Error
+		if err == nil {
+			p, err := s.providerForConfig(ctx, row)
+			identity.StorageConfigID = row.ID
+			identity.StorageFingerprint = storageFingerprint(modelStorageConfig(row, s.svcCtx.Config.OSS))
+			return p, identity, err
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, identity, status.Error(codes.Unavailable, "存储配置读取失败")
+		}
+		if code != "" {
+			return nil, identity, status.Error(codes.NotFound, "指定存储配置不存在")
+		}
+	}
+	if s.svcCtx.DefaultProvider == nil {
+		return nil, identity, status.Error(codes.Unavailable, "默认存储不可用")
+	}
+	return s.svcCtx.DefaultProvider, identity, nil
+}
+
+func (s *ResourceServer) attachmentProvider(ctx context.Context, a model.Attach) (oss.Provider, error) {
+	return s.attachmentProviderDB(ctx, s.svcCtx.DB, a)
+}
+
+func (s *ResourceServer) attachmentProviderDB(ctx context.Context, db *gorm.DB, a model.Attach) (oss.Provider, error) {
+	if a.StorageFingerprint == "" {
+		return nil, status.Error(codes.FailedPrecondition, "存量附件尚未核对原存储归属")
+	}
+	if a.StorageConfigID == 0 {
+		if a.StorageFingerprint != storageFingerprint(s.svcCtx.Config.OSS) || s.svcCtx.DefaultProvider == nil {
+			return nil, status.Error(codes.FailedPrecondition, "原默认存储已变更，请恢复原存储配置")
+		}
+		return s.svcCtx.DefaultProvider, nil
+	}
+	var row model.OssConfig
+	if err := db.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), a.StorageConfigID).First(&row).Error; err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "原存储配置不可用")
+	}
+	if a.StorageFingerprint != storageFingerprint(modelStorageConfig(row, s.svcCtx.Config.OSS)) {
+		return nil, status.Error(codes.FailedPrecondition, "附件原存储位置已变更")
+	}
+	return s.providerForConfig(ctx, row)
+}
+
+func (s *ResourceServer) findAttachment(ctx context.Context, key string) (model.Attach, error) {
+	var a model.Attach
+	if s.svcCtx.DB == nil {
+		return a, status.Error(codes.Unavailable, "附件元数据不可用")
+	}
+	err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND name = ? AND is_deleted = 0 AND status = 1", tenant.FromTenant(ctx), key).First(&a).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return a, status.Error(codes.NotFound, "文件不存在或不属于当前租户")
+	}
+	if err != nil {
+		return a, status.Error(codes.Unavailable, "附件元数据读取失败")
+	}
+	return a, nil
+}

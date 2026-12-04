@@ -1,0 +1,109 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: blade-test-password
+      POSTGRES_DB: blade_test
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
+    ports: ["127.0.0.1::5432"]
+    tmpfs: ["/var/lib/postgresql"]
+    volumes:
+      - ../sql/postgresql/local/roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "blade_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+  redis:
+    image: redis:7-alpine
+    profiles: ["with-redis"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1::6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  minio:
+    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    profiles: ["acceptance"]
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: blade-test-access
+      MINIO_ROOT_PASSWORD: blade-test-storage-secret
+    tmpfs: ["/data"]
+    ports: ["127.0.0.1::9000"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  minio-init:
+    image: minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    profiles: ["acceptance"]
+    depends_on:
+      minio: {condition: service_healthy}
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mc alias set test http://minio:9000 blade-test-access blade-test-storage-secret && mc mb --ignore-existing test/blade-original test/blade-new"]
+  auth:
+    image: redis:7-alpine
+    entrypoint: ["/test/bin/auth", "-config-mode", "local", "-f", "/test/config/auth.yaml"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck: &app-health
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+  system:
+    image: redis:7-alpine
+    entrypoint: ["/test/bin/system", "-config-mode", "local", "-f", "/test/config/system.yaml"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck: *app-health
+  desk:
+    image: redis:7-alpine
+    entrypoint: ["/test/bin/desk", "-config-mode", "local", "-f", "/test/config/desk.yaml"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck: *app-health
+  resource:
+    image: redis:7-alpine
+    entrypoint: ["/test/bin/resource", "-config-mode", "local", "-f", "/test/config/resource.yaml"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck: *app-health
+  ai:
+    image: redis:7-alpine
+    entrypoint: ["/test/bin/ai", "-config-mode", "local", "-f", "/test/config/ai.yaml"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      system: {condition: service_healthy}
+    healthcheck: *app-health
+  gateway:
+    image: redis:7-alpine
+    entrypoint: ["/test/bin/gateway", "-config-mode", "local", "-f", "/test/config/gateway.yaml"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    ports: ["127.0.0.1::8080"]
+    depends_on:
+      auth: {condition: service_healthy}
+      system: {condition: service_healthy}
+      desk: {condition: service_healthy}
+      resource: {condition: service_healthy}
+      ai: {condition: service_healthy}
+    healthcheck: *app-health
+  gateway-two:
+    image: redis:7-alpine
+    profiles: ["acceptance"]
+    entrypoint: ["/test/bin/gateway", "-config-mode", "local", "-f", "/test/config/gateway.yaml"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    ports: ["127.0.0.1::8080"]
+    depends_on:
+      gateway: {condition: service_healthy}
+      minio-init: {condition: service_completed_successfully}
+    healthcheck: *app-health

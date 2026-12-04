@@ -2,6 +2,7 @@
 package database
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -17,6 +18,24 @@ const (
 	gormSpanKey      = "blade:gorm:otel_span"
 	gormStartTimeKey = "blade:gorm:start_time"
 )
+
+type skipTracingKey struct{}
+
+// WithSkipTracing 标记当前上下文的 GORM 操作跳过 OpenTelemetry Span 创建（适用于 OutboxRelay 等后台高频空闲轮询，仍保留 Prometheus 指标采集）。
+func WithSkipTracing(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, skipTracingKey{}, true)
+}
+
+func shouldSkipTracing(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skip, _ := ctx.Value(skipTracingKey{}).(bool)
+	return skip
+}
 
 // TracingPlugin GORM 全链路可观测插件：
 // 在每次数据库操作（Create / Query / Update / Delete / Row / Raw）前后自动创建 OpenTelemetry Client Span，
@@ -62,6 +81,9 @@ func (p *TracingPlugin) before(operation string) func(*gorm.DB) {
 			return
 		}
 		db.InstanceSet(gormStartTimeKey, time.Now())
+		if shouldSkipTracing(db.Statement.Context) {
+			return
+		}
 
 		spanName := "gorm:" + operation
 		if db.Statement.Table != "" {
@@ -113,8 +135,9 @@ func (p *TracingPlugin) after(operation string) func(*gorm.DB) {
 					attribute.Int64("db.rows_affected", db.RowsAffected),
 				)
 				if db.Error != nil && !errors.Is(db.Error, gorm.ErrRecordNotFound) {
-					span.RecordError(db.Error)
-					span.SetStatus(codes.Error, db.Error.Error())
+					safeError := observableSQLError(db.Statement.Context, db.Error)
+					span.RecordError(safeError)
+					span.SetStatus(codes.Error, safeError.Error())
 				} else {
 					span.SetStatus(codes.Ok, "")
 				}

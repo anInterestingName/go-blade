@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package system.v1;
 
+import "api/proto/blade/v1/contract.proto";
+
 option go_package = "github.com/go-blade/api/proto/system/v1;systemv1";
 
 // TenantInfo 租户基础元数据实体。
@@ -17,7 +19,7 @@ message TenantInfo {
   // 租户状态 (1: 正常, 2: 冻结)
   int32 status = 5;
   // 租户主键 ID
-  int64 id = 6;
+  int64 id = 6 [(blade.v1.field).id_string = true];
   // 联系地址
   string address = 7;
 }
@@ -25,7 +27,7 @@ message TenantInfo {
 // UserInfo 系统用户基础信息实体。
 message UserInfo {
   // 用户主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 租户编号
   string tenant_id = 2;
   // 登录账号
@@ -39,19 +41,36 @@ message UserInfo {
   // 联系手机
   string phone = 7;
   // 所属部门主键
-  int64 dept_id = 8;
+  int64 dept_id = 8 [(blade.v1.field).id_string = true];
   // 拥有角色主键（多个以逗号拼接）
   string role_id = 9;
   // 账号状态 (1: 正常, 2: 冻结)
   int32 status = 10;
+  // 所属岗位主键（多个以逗号拼接）
+  string post_id = 11;
+  // 用户头像资源链接或路径
+  string avatar = 12;
+  // 管理读取按原字段键返回可见的展示名称。
+  map<string, TranslationField> translations = 13;
+}
+
+// TranslationItem 保存原业务值及对应的展示名称。
+message TranslationItem {
+  string value = 1;
+  string label = 2;
+}
+
+// TranslationField 按原字段值顺序返回已解析的名称。
+message TranslationField {
+  repeated TranslationItem items = 1;
 }
 
 // MenuInfo 菜单与权限按钮实体。
 message MenuInfo {
   // 菜单主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 父菜单主键 ID (顶级为 0)
-  int64 parent_id = 2;
+  int64 parent_id = 2 [(blade.v1.field).id_string = true];
   // 路由/菜单编码
   string code = 3;
   // 菜单名称
@@ -73,11 +92,11 @@ message MenuInfo {
 // DeptInfo 系统部门与组织架构实体。
 message DeptInfo {
   // 部门主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 租户编号
   string tenant_id = 2;
   // 父部门主键 ID (顶级为 0)
-  int64 parent_id = 3;
+  int64 parent_id = 3 [(blade.v1.field).id_string = true];
   // 部门简称
   string dept_name = 4;
   // 部门全称
@@ -93,11 +112,11 @@ message DeptInfo {
 // RoleInfo 系统角色实体。
 message RoleInfo {
   // 角色主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 租户编号
   string tenant_id = 2;
   // 父角色主键 ID (顶级为 0)
-  int64 parent_id = 3;
+  int64 parent_id = 3 [(blade.v1.field).id_string = true];
   // 角色名称
   string role_name = 4;
   // 角色别名
@@ -113,9 +132,9 @@ message RoleInfo {
 // DictInfo 系统字典实体。
 message DictInfo {
   // 字典主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 父字典主键 ID (顶级字典分类为 0)
-  int64 parent_id = 2;
+  int64 parent_id = 2 [(blade.v1.field).id_string = true];
   // 字典编码
   string code = 3;
   // 字典键值 (顶级分类一般为 "-1")
@@ -126,6 +145,8 @@ message DictInfo {
   int32 sort = 6;
   // 备注
   string remark = 7;
+  // 英文显示值，缺失时为空。
+  string dict_value_en = 8;
 }
 
 // GetTenantRequest 查询租户详情请求。
@@ -156,9 +177,9 @@ message ListTenantsResponse {
 
 // SaveTenantRequest 新增或修改系统租户请求。
 message SaveTenantRequest {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   string tenant_id = 2;
-  string tenant_name = 3;
+  string tenant_name = 3 [(blade.v1.field).required = true];
   string linkman = 4;
   string contact_number = 5;
   string address = 6;
@@ -167,13 +188,13 @@ message SaveTenantRequest {
 
 // SaveTenantResponse 新增或修改系统租户响应。
 message SaveTenantResponse {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   string tenant_id = 2;
 }
 
 // DeleteTenantsRequest 批量逻辑删除系统租户请求。
 message DeleteTenantsRequest {
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // DeleteTenantsResponse 批量逻辑删除系统租户响应。
@@ -183,7 +204,9 @@ message DeleteTenantsResponse {
 
 // GetUserRequest 查询用户详情请求。
 message GetUserRequest {
-  int64 user_id = 1;
+  int64 user_id = 1 [(blade.v1.field) = {server_injected: true, id_string: true}];
+  // 仅查询当前身份和有效角色，供网关实时校验账号状态，不加载菜单权限。
+  bool identity_only = 2 [(blade.v1.field).server_injected = true];
 }
 
 // GetUserResponse 查询用户详情响应。
@@ -191,12 +214,27 @@ message GetUserResponse {
   UserInfo user = 1;
   repeated string roles = 2;
   repeated string permissions = 3;
+  // 当前有效角色的数据范围类型，供领域服务判定 ALL/OWN；空集合表示未取得有效范围。
+  repeated int32 data_scope_types = 4;
+}
+
+// GetUserDetailRequest 管理员按主键精确查询目标用户，受租户和数据范围约束。
+message GetUserDetailRequest {
+  int64 user_id = 1 [(blade.v1.field) = {json_name_override: "id", required: true, id_string: true}];
+  bool include_translations = 2 [(blade.v1.field).server_injected = true];
+}
+
+// GetUserDetailResponse 返回目标用户资料，允许管理冻结账号，不包含密码。
+message GetUserDetailResponse {
+  UserInfo user = 1;
 }
 
 // GetUserRoutesRequest 获取用户菜单路由请求。
 message GetUserRoutesRequest {
-  int64 user_id = 1;
-  string role_ids = 2;
+  int64 user_id = 1 [(blade.v1.field) = {server_injected: true, id_string: true}];
+  string role_ids = 2 [(blade.v1.field).server_injected = true];
+  // 顶部导航分组主键 ID（可选，大于 0 时仅返回该分组与角色授权的交集菜单树）
+  int64 top_menu_id = 3 [(blade.v1.field).id_string = true];
 }
 
 // GetUserRoutesResponse 获取用户菜单路由响应。
@@ -211,7 +249,8 @@ message ListUsersRequest {
   int64 size = 2;
   string account = 3;
   string real_name = 4;
-  int64 dept_id = 5;
+  int64 dept_id = 5 [(blade.v1.field).id_string = true];
+  bool include_translations = 6 [(blade.v1.field).server_injected = true];
 }
 
 // ListUsersResponse 分页查询用户列表响应。
@@ -224,26 +263,28 @@ message ListUsersResponse {
 
 // SaveUserRequest 新增或修改用户请求。
 message SaveUserRequest {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   string account = 2;
-  string password = 3;
+  string password = 3 [(blade.v1.field).write_only = true];
   string name = 4;
   string real_name = 5;
   string email = 6;
   string phone = 7;
-  int64 dept_id = 8;
+  int64 dept_id = 8 [(blade.v1.field).id_string = true];
   string role_id = 9;
   int32 status = 10;
+  string post_id = 11;
+  string avatar = 12;
 }
 
 // SaveUserResponse 新增或修改用户响应。
 message SaveUserResponse {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteUsersRequest 批量逻辑删除用户请求。
 message DeleteUsersRequest {
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // DeleteUsersResponse 批量逻辑删除用户响应。
@@ -263,9 +304,9 @@ message GetDeptTreeResponse {
 
 // SaveDeptRequest 新增或修改部门请求。
 message SaveDeptRequest {
-  int64 id = 1;
-  int64 parent_id = 2;
-  string dept_name = 3;
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 parent_id = 2 [(blade.v1.field).id_string = true];
+  string dept_name = 3 [(blade.v1.field).required = true];
   string full_name = 4;
   int32 sort = 5;
   string remark = 6;
@@ -273,12 +314,12 @@ message SaveDeptRequest {
 
 // SaveDeptResponse 新增或修改部门响应。
 message SaveDeptResponse {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteDeptsRequest 批量逻辑删除部门请求。
 message DeleteDeptsRequest {
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // DeleteDeptsResponse 批量逻辑删除部门响应。
@@ -304,9 +345,9 @@ message ListRolesResponse {
 
 // SaveRoleRequest 新增或修改角色请求。
 message SaveRoleRequest {
-  int64 id = 1;
-  int64 parent_id = 2;
-  string role_name = 3;
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 parent_id = 2 [(blade.v1.field).id_string = true];
+  string role_name = 3 [(blade.v1.field).required = true];
   string role_alias = 4;
   int32 sort = 5;
   int32 data_scope_type = 6;
@@ -315,9 +356,9 @@ message SaveRoleRequest {
 
 // GrantRoleDataScopeRequest 为角色配置数据权限类型及自定义部门范围请求。
 message GrantRoleDataScopeRequest {
-  int64 role_id = 1;
-  int32 data_scope_type = 2;
-  repeated int64 dept_ids = 3;
+  int64 role_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int32 data_scope_type = 2 [(blade.v1.field).required = true];
+  repeated int64 dept_ids = 3 [(blade.v1.field).id_string = true];
 }
 
 // GrantRoleDataScopeResponse 为角色配置数据权限响应。
@@ -327,12 +368,12 @@ message GrantRoleDataScopeResponse {
 
 // SaveRoleResponse 新增或修改角色响应。
 message SaveRoleResponse {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteRolesRequest 批量逻辑删除角色请求。
 message DeleteRolesRequest {
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // DeleteRolesResponse 批量逻辑删除角色响应。
@@ -342,13 +383,23 @@ message DeleteRolesResponse {
 
 // GrantRoleMenusRequest 角色分配菜单权限请求。
 message GrantRoleMenusRequest {
-  repeated int64 role_ids = 1;
-  repeated int64 menu_ids = 2;
+  repeated int64 role_ids = 1 [(blade.v1.field).id_string = true];
+  repeated int64 menu_ids = 2 [(blade.v1.field).id_string = true];
 }
 
 // GrantRoleMenusResponse 角色分配菜单权限响应。
 message GrantRoleMenusResponse {
   bool success = 1;
+}
+
+// GetRoleMenuIdsRequest 查询指定角色已授权的菜单与按钮 ID 列表请求。
+message GetRoleMenuIdsRequest {
+  int64 role_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetRoleMenuIdsResponse 查询指定角色已授权的菜单与按钮 ID 列表响应。
+message GetRoleMenuIdsResponse {
+  repeated int64 menu_ids = 1 [(blade.v1.field).id_string = true];
 }
 
 // GetMenuTreeRequest 获取菜单列表请求。
@@ -364,10 +415,10 @@ message GetMenuTreeResponse {
 
 // SaveMenuRequest 新增或修改菜单请求。
 message SaveMenuRequest {
-  int64 id = 1;
-  int64 parent_id = 2;
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 parent_id = 2 [(blade.v1.field).id_string = true];
   string code = 3;
-  string name = 4;
+  string name = 4 [(blade.v1.field).required = true];
   string path = 5;
   string component = 6;
   string icon = 7;
@@ -378,12 +429,12 @@ message SaveMenuRequest {
 
 // SaveMenuResponse 新增或修改菜单响应。
 message SaveMenuResponse {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteMenusRequest 批量逻辑删除菜单请求。
 message DeleteMenusRequest {
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // DeleteMenusResponse 批量逻辑删除菜单响应。
@@ -397,7 +448,9 @@ message ListDictsRequest {
   int64 size = 2;
   string code = 3;
   string dict_value = 4;
-  int64 parent_id = 5;
+  int64 parent_id = 5 [(blade.v1.field).id_string = true];
+  // 按原编码精确匹配，区分大小写与重音。
+  bool exact_code = 6;
 }
 
 // ListDictsResponse 分页查询字典列表响应。
@@ -410,23 +463,25 @@ message ListDictsResponse {
 
 // SaveDictRequest 新增或修改字典请求。
 message SaveDictRequest {
-  int64 id = 1;
-  int64 parent_id = 2;
-  string code = 3;
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 parent_id = 2 [(blade.v1.field).id_string = true];
+  string code = 3 [(blade.v1.field).required = true];
   string dict_key = 4;
   string dict_value = 5;
   int32 sort = 6;
   string remark = 7;
+  // 缺省时保留已有英文值，传入空字符串时清空。
+  optional string dict_value_en = 8;
 }
 
 // SaveDictResponse 新增或修改字典响应。
 message SaveDictResponse {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteDictsRequest 批量逻辑删除字典请求。
 message DeleteDictsRequest {
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // DeleteDictsResponse 批量逻辑删除字典响应。
@@ -437,13 +492,13 @@ message DeleteDictsResponse {
 // AuditLogInfo API 操作审计日志实体（对标 blade_log_api）。
 message AuditLogInfo {
   // 审计记录唯一雪花主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 租户编号
   string tenant_id = 2;
   // 产生审计日志的服务名称
   string service_name = 3;
   // 操作用户主键 ID
-  int64 user_id = 4;
+  int64 user_id = 4 [(blade.v1.field).id_string = true];
   // 操作人登录账号
   string account = 5;
   // HTTP 请求方法 (POST/PUT/DELETE/PATCH)
@@ -487,7 +542,7 @@ message ListAuditLogsResponse {
 
 // ParamInfo 系统动态参数实体（对标 blade_param）。
 message ParamInfo {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   string tenant_id = 2;
   string param_name = 3;
   string param_key = 4;
@@ -513,21 +568,21 @@ message ListParamsResponse {
 
 // SaveParamRequest 新增或修改系统动态参数请求。
 message SaveParamRequest {
-  int64 id = 1;
-  string param_name = 2;
-  string param_key = 3;
-  string param_value = 4;
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string param_name = 2 [(blade.v1.field).required = true];
+  string param_key = 3 [(blade.v1.field).required = true];
+  string param_value = 4 [(blade.v1.field).required = true];
   string remark = 5;
 }
 
 // SaveParamResponse 新增或修改系统动态参数响应。
 message SaveParamResponse {
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteParamsRequest 批量逻辑删除系统动态参数请求。
 message DeleteParamsRequest {
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // DeleteParamsResponse 批量逻辑删除系统动态参数响应。
@@ -535,86 +590,1985 @@ message DeleteParamsResponse {
   int64 affected = 1;
 }
 
+// UpdatePasswordRequest 已登录用户自助修改个人密码请求。
+message UpdatePasswordRequest {
+  int64 user_id = 1 [(blade.v1.field) = {server_injected: true, id_string: true}];
+  string old_password = 2 [(blade.v1.field) = {write_only: true, required: true}];
+  string new_password = 3 [(blade.v1.field) = {write_only: true, required: true}];
+}
+
+// UpdatePasswordResponse 已登录用户自助修改个人密码响应。
+message UpdatePasswordResponse {
+  bool success = 1;
+}
+
+// ResetPasswordRequest 管理员批量重置用户初始密码请求。
+message ResetPasswordRequest {
+  repeated int64 user_ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ResetPasswordResponse 管理员批量重置用户初始密码响应。
+message ResetPasswordResponse {
+  int64 affected = 1;
+}
+
+// ErrorLogInfo 系统全局异常日志实体（对标 blade_log_error）。
+message ErrorLogInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tenant_id = 2;
+  string service_name = 3;
+  int64 user_id = 4 [(blade.v1.field).id_string = true];
+  string account = 5;
+  string method = 6;
+  string path = 7;
+  string query_params = 8;
+  string request_body = 9;
+  int32 status_code = 10;
+  string error_type = 11;
+  string error_msg = 12;
+  string stack_trace = 13;
+  string client_ip = 14;
+  string trace_id = 15;
+  string created_at = 16;
+}
+
+// ListErrorLogsRequest 分页查询系统全局异常日志请求。
+message ListErrorLogsRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string service_name = 3;
+  string method = 4;
+  string path = 5;
+  string trace_id = 6;
+}
+
+// ListErrorLogsResponse 分页查询系统全局异常日志响应。
+message ListErrorLogsResponse {
+  repeated ErrorLogInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// PostInfo 系统岗位实体（对标 blade_post）。
+message PostInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tenant_id = 2;
+  int32 category = 3;
+  string post_code = 4;
+  string post_name = 5;
+  int32 sort = 6;
+  string remark = 7;
+  int32 status = 8;
+}
+
+// ListPostsRequest 分页查询系统岗位请求。
+message ListPostsRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string post_code = 3;
+  string post_name = 4;
+  int32 category = 5;
+}
+
+// ListPostsResponse 分页查询系统岗位响应。
+message ListPostsResponse {
+  repeated PostInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// SavePostRequest 新增或修改系统岗位请求。
+message SavePostRequest {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int32 category = 2;
+  string post_code = 3 [(blade.v1.field).required = true];
+  string post_name = 4 [(blade.v1.field).required = true];
+  int32 sort = 5;
+  string remark = 6;
+  int32 status = 7;
+}
+
+// SavePostResponse 新增或修改系统岗位响应。
+message SavePostResponse {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+}
+
+// DeletePostsRequest 批量逻辑删除系统岗位请求。
+message DeletePostsRequest {
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// DeletePostsResponse 批量逻辑删除系统岗位响应。
+message DeletePostsResponse {
+  int64 affected = 1;
+}
+
+// RegionInfo 国家/省/市/区县多级行政区划实体（对标 blade_region）。
+message RegionInfo {
+  string code = 1;
+  string parent_code = 2;
+  string ancestors = 3;
+  string name = 4;
+  string province_code = 5;
+  string province_name = 6;
+  string city_code = 7;
+  string city_name = 8;
+  string district_code = 9;
+  string district_name = 10;
+  int32 region_level = 11;
+  int32 sort = 12;
+  string remark = 13;
+  repeated RegionInfo children = 14;
+}
+
+// GetRegionTreeRequest 查询行政区划树或懒加载子节点请求。
+message GetRegionTreeRequest {
+  string parent_code = 1;
+  string name = 2;
+}
+
+// GetRegionTreeResponse 查询行政区划树响应。
+message GetRegionTreeResponse {
+  repeated RegionInfo tree = 1;
+}
+
+// ListRegionsRequest 查询行政区划列表请求。
+message ListRegionsRequest {
+  string parent_code = 1;
+  string code = 2;
+  string name = 3;
+  int32 region_level = 4;
+}
+
+// ListRegionsResponse 查询行政区划列表响应。
+message ListRegionsResponse {
+  repeated RegionInfo records = 1;
+}
+
+// SaveRegionRequest 新增或修改行政区划请求。
+message SaveRegionRequest {
+  string code = 1 [(blade.v1.field).required = true];
+  string parent_code = 2;
+  string ancestors = 3;
+  string name = 4 [(blade.v1.field).required = true];
+  string province_code = 5;
+  string province_name = 6;
+  string city_code = 7;
+  string city_name = 8;
+  string district_code = 9;
+  string district_name = 10;
+  int32 region_level = 11;
+  int32 sort = 12;
+  string remark = 13;
+}
+
+// SaveRegionResponse 新增或修改行政区划响应。
+message SaveRegionResponse {
+  string code = 1;
+}
+
+// DeleteRegionsRequest 批量逻辑删除行政区划请求。
+message DeleteRegionsRequest {
+  repeated string codes = 1 [(blade.v1.field).required = true];
+}
+
+// DeleteRegionsResponse 批量逻辑删除行政区划响应。
+message DeleteRegionsResponse {
+  int64 affected = 1;
+}
+
+// UpdateUserInfoRequest 已登录用户自助更新白名单个人资料请求（严禁包含角色、部门、岗位、状态等管理字段）。
+message UpdateUserInfoRequest {
+  int64 user_id = 1 [(blade.v1.field) = {server_injected: true, id_string: true}];
+  string name = 2 [(blade.v1.field).required = true];
+  string real_name = 3;
+  string avatar = 4;
+  string email = 5;
+  string phone = 6;
+}
+
+// UpdateUserInfoResponse 已登录用户自助更新个人资料响应。
+message UpdateUserInfoResponse {
+  UserInfo user = 1;
+}
+
+// ResolveUnlockUsersRequest 管理员校验解锁目标用户并解析账号请求。
+message ResolveUnlockUsersRequest {
+  repeated int64 user_ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ResolveUnlockUsersResponse 管理员校验解锁目标用户并解析账号响应。
+message ResolveUnlockUsersResponse {
+  string tenant_id = 1;
+  repeated string accounts = 2;
+  repeated int64 frozen_user_ids = 3 [(blade.v1.field).id_string = true];
+}
+
+// UsualLogInfo 通用业务与前端运行日志实体（对标 blade_log_usual）。
+message UsualLogInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tenant_id = 2;
+  string service_id = 3;
+  string server_host = 4;
+  string server_ip = 5;
+  string env = 6;
+  string log_level = 7;
+  string log_id = 8;
+  string log_data = 9;
+  string method = 10;
+  string request_uri = 11;
+  string user_agent = 12;
+  string params = 13;
+  int64 create_user = 14 [(blade.v1.field).id_string = true];
+  string account = 15;
+  string create_time = 16;
+}
+
+// ListUsualLogsRequest 分页查询通用业务日志请求。
+message ListUsualLogsRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string service_id = 3;
+  string server_host = 4;
+  string log_level = 5;
+  string log_id = 6;
+  string request_uri = 7;
+}
+
+// ListUsualLogsResponse 分页查询通用业务日志响应。
+message ListUsualLogsResponse {
+  repeated UsualLogInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// GetUsualLogRequest 查询单条通用业务日志详情请求。
+message GetUsualLogRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetUsualLogResponse 查询单条通用业务日志详情响应。
+message GetUsualLogResponse {
+  UsualLogInfo log = 1;
+}
+
+// ClientLogEntry 前端上报的单条日志记录。
+message ClientLogEntry {
+  string type = 1;
+  string message = 2;
+  string stack = 3;
+  string info = 4;
+  string url = 5;
+  string time = 6;
+}
+
+// ReportUsualLogsRequest 前端批量受控上报通用/错误日志请求。
+message ReportUsualLogsRequest {
+  repeated ClientLogEntry logs = 1 [(blade.v1.field).required = true];
+  string client_ip = 2 [(blade.v1.field).server_injected = true];
+  string user_agent = 3 [(blade.v1.field).server_injected = true];
+}
+
+// ReportUsualLogsResponse 前端批量受控上报通用/错误日志响应。
+message ReportUsualLogsResponse {
+  int64 accepted = 1;
+}
+
+// TopMenuInfo 顶部导航菜单分组实体（对标 blade_top_menu）。
+message TopMenuInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tenant_id = 2;
+  string code = 3;
+  string name = 4;
+  string source = 5;
+  string path = 6;
+  int32 sort = 7;
+}
+
+// ListTopMenusRequest 分页查询顶部菜单分组请求。
+message ListTopMenusRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string name = 3;
+  string code = 4;
+}
+
+// ListTopMenusResponse 分页查询顶部菜单分组响应。
+message ListTopMenusResponse {
+  repeated TopMenuInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// GetTopMenuDetailRequest 查询顶部菜单分组详情请求。
+message GetTopMenuDetailRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetTopMenuDetailResponse 查询顶部菜单分组详情响应。
+message GetTopMenuDetailResponse {
+  TopMenuInfo top_menu = 1;
+}
+
+// SaveTopMenuRequest 新增或修改顶部菜单分组请求。
+message SaveTopMenuRequest {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string code = 2 [(blade.v1.field).required = true];
+  string name = 3 [(blade.v1.field).required = true];
+  string source = 4 [(blade.v1.field).required = true];
+  string path = 5;
+  int32 sort = 6;
+}
+
+// SaveTopMenuResponse 新增或修改顶部菜单分组响应。
+message SaveTopMenuResponse {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+}
+
+// DeleteTopMenusRequest 批量逻辑删除顶部菜单分组请求。
+message DeleteTopMenusRequest {
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// DeleteTopMenusResponse 批量逻辑删除顶部菜单分组响应。
+message DeleteTopMenusResponse {
+  int64 affected = 1;
+}
+
+// GetTopMenuGrantTreeRequest 获取可分配给顶部菜单分组的菜单树请求。
+message GetTopMenuGrantTreeRequest {}
+
+// GetTopMenuGrantTreeResponse 获取可分配给顶部菜单分组的菜单树响应。
+message GetTopMenuGrantTreeResponse {
+  repeated MenuInfo menu = 1;
+}
+
+// GetTopMenuMenuIdsRequest 查询顶部菜单分组已关联的菜单主键 ID 列表请求。
+message GetTopMenuMenuIdsRequest {
+  repeated int64 top_menu_ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetTopMenuMenuIdsResponse 查询顶部菜单分组已关联的菜单主键 ID 列表响应。
+message GetTopMenuMenuIdsResponse {
+  repeated int64 menu_ids = 1 [(blade.v1.field).id_string = true];
+}
+
+// GrantTopMenusRequest 为顶部菜单分组配置关联菜单范围请求。
+message GrantTopMenusRequest {
+  repeated int64 top_menu_ids = 1 [(blade.v1.field).id_string = true];
+  repeated int64 menu_ids = 2 [(blade.v1.field).id_string = true];
+}
+
+// GrantTopMenusResponse 为顶部菜单分组配置关联菜单范围响应。
+message GrantTopMenusResponse {
+  bool success = 1;
+}
+
+// GetUserTopMenusRequest 获取当前用户可见的顶部导航分组列表请求。
+message GetUserTopMenusRequest {
+  int64 user_id = 1 [(blade.v1.field) = {server_injected: true, id_string: true}];
+  string role_ids = 2 [(blade.v1.field).server_injected = true];
+}
+
+// GetUserTopMenusResponse 获取当前用户可见的顶部导航分组列表响应。
+message GetUserTopMenusResponse {
+  repeated TopMenuInfo list = 1;
+}
+
+// TagCategoryInfo 标签分类元数据实体（对标 blade_tag_category）。
+message TagCategoryInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tenant_id = 2;
+  string category_code = 3;
+  string category_name = 4;
+  int32 selection_mode = 5;
+  string selection_mode_name = 6;
+  int32 max_select_count = 7;
+  int32 sort = 8;
+  string remark = 9;
+  int32 status = 10;
+  string status_name = 11;
+  int64 tag_count = 12;
+  int64 lock_version = 13;
+  string create_time = 14;
+  string update_time = 15;
+}
+
+// ListTagCategoriesRequest 分页查询标签分类列表请求。
+message ListTagCategoriesRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string name = 3;
+  string code = 4;
+  bool has_status = 5;
+  int32 status = 6;
+}
+
+// ListTagCategoriesResponse 分页查询标签分类列表响应。
+message ListTagCategoriesResponse {
+  repeated TagCategoryInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// GetTagCategoryDetailRequest 查询标签分类详情请求。
+message GetTagCategoryDetailRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetTagCategoryDetailResponse 查询标签分类详情响应。
+message GetTagCategoryDetailResponse {
+  TagCategoryInfo category = 1;
+}
+
+// CreateTagCategoryRequest 新增标签分类请求。
+message CreateTagCategoryRequest {
+  string category_code = 1 [(blade.v1.field).required = true];
+  string category_name = 2 [(blade.v1.field).required = true];
+  int32 selection_mode = 3 [(blade.v1.field).required = true];
+  int32 max_select_count = 4 [(blade.v1.field).required = true];
+  int32 sort = 5;
+  string remark = 6;
+}
+
+// UpdateTagCategoryRequest 更新标签分类请求。
+message UpdateTagCategoryRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string category_name = 2 [(blade.v1.field).required = true];
+  int32 selection_mode = 3 [(blade.v1.field).required = true];
+  int32 max_select_count = 4 [(blade.v1.field).required = true];
+  int32 sort = 5;
+  string remark = 6;
+  int64 lock_version = 7 [(blade.v1.field).required = true];
+}
+
+// ChangeTagCategoryStatusRequest 启用或停用标签分类请求。
+message ChangeTagCategoryStatusRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int32 status = 2;
+  int64 lock_version = 3 [(blade.v1.field).required = true];
+}
+
+// RemoveTagCategoryRequest 删除空标签分类请求。
+message RemoveTagCategoryRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 2 [(blade.v1.field).required = true];
+}
+
+// TagMutationResponse 标签分类或标签写操作返回的最新标识、状态与并发版本。
+message TagMutationResponse {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int32 status = 2;
+  int64 lock_version = 3;
+}
+
+// RemoveTagResultResponse 删除标签分类或标签响应。
+message RemoveTagResultResponse {
+  bool success = 1;
+}
+
+// TagInfo 层级标签实体（对标 blade_tag）。
+message TagInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tenant_id = 2;
+  int64 category_id = 3 [(blade.v1.field).id_string = true];
+  int64 parent_id = 4 [(blade.v1.field).id_string = true];
+  string ancestors = 5;
+  int32 depth = 6;
+  string tag_code = 7;
+  string tag_name = 8;
+  int32 sort = 9;
+  string remark = 10;
+  int32 status = 11;
+  string status_name = 12;
+  int64 lock_version = 13;
+  string create_time = 14;
+  string update_time = 15;
+  repeated TagInfo children = 16;
+}
+
+// TagOptionInfo 有效标签选项实体。
+message TagOptionInfo {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tag_code = 2;
+  string tag_name = 3;
+  int64 parent_id = 4 [(blade.v1.field).id_string = true];
+  int32 depth = 5;
+  int32 sort = 6;
+}
+
+// ListTagsRequest 分页查询标签平铺列表请求。
+message ListTagsRequest {
+  int64 current = 1;
+  int64 size = 2;
+  int64 category_id = 3 [(blade.v1.field).id_string = true];
+  bool has_parent_id = 4;
+  int64 parent_id = 5 [(blade.v1.field).id_string = true];
+  string name = 6;
+  string code = 7;
+  bool has_status = 8;
+  int32 status = 9;
+}
+
+// ListTagsResponse 分页查询标签平铺列表响应。
+message ListTagsResponse {
+  repeated TagInfo records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+}
+
+// GetTagDetailRequest 查询标签详情请求。
+message GetTagDetailRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetTagDetailResponse 查询标签详情响应。
+message GetTagDetailResponse {
+  TagInfo tag = 1;
+}
+
+// GetTagTreeRequest 查询指定分类完整标签管理树请求。
+message GetTagTreeRequest {
+  int64 category_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetTagTreeResponse 查询指定分类完整标签管理树响应。
+message GetTagTreeResponse {
+  repeated TagInfo tree = 1;
+}
+
+// GetTagOptionsRequest 查询指定分类路径有效标签选项请求。
+message GetTagOptionsRequest {
+  int64 category_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetTagOptionsResponse 查询指定分类路径有效标签选项响应。
+message GetTagOptionsResponse {
+  repeated TagOptionInfo options = 1;
+}
+
+// CreateTagRequest 新增标签请求。
+message CreateTagRequest {
+  int64 category_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 parent_id = 2 [(blade.v1.field).id_string = true];
+  string tag_code = 3 [(blade.v1.field).required = true];
+  string tag_name = 4 [(blade.v1.field).required = true];
+  int32 sort = 5;
+  string remark = 6;
+}
+
+// UpdateTagRequest 编辑或移动标签请求。
+message UpdateTagRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 parent_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string tag_name = 3 [(blade.v1.field).required = true];
+  int32 sort = 4;
+  string remark = 5;
+  int64 lock_version = 6 [(blade.v1.field).required = true];
+}
+
+// ChangeTagStatusRequest 启用或停用标签请求。
+message ChangeTagStatusRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int32 status = 2;
+  int64 lock_version = 3 [(blade.v1.field).required = true];
+}
+
+// RemoveTagRequest 删除叶子标签请求。
+message RemoveTagRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 2 [(blade.v1.field).required = true];
+}
+
+// ListVPNOptionsRequest 查询指定 VPN 操作的租户或用户候选项。
+message ListVPNOptionsRequest {
+  string permission = 1;
+  string target_tenant_id = 2;
+  string keyword = 3;
+}
+
+// VPNUserOption 提供选择关联用户所需的最小信息。
+message VPNUserOption {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string account = 2;
+  string name = 3;
+}
+
+// VPNTenantOption 提供选择目标租户所需的最小信息。
+message VPNTenantOption {
+  string tenant_id = 1;
+  string tenant_name = 2;
+}
+
+// ListVPNOptionsResponse 返回租户或用户候选列表。
+message ListVPNOptionsResponse {
+  repeated VPNTenantOption tenants = 1;
+  repeated VPNUserOption users = 2;
+}
+
+// ResolveBusinessAccessRequest 供业务服务查询当前主体权限与目标用户有效性。
+message ResolveBusinessAccessRequest {
+  // Permission 精确后台action，不接受通配符。
+  string permission = 1;
+  // TargetUserId 供积分调账或 VPN 存量认领校验关联用户。
+  int64 target_user_id = 2 [(blade.v1.field).id_string = true];
+  // TargetTenantId 仅供已获准的 VPN 平台存量认领校验目标租户。
+  string target_tenant_id = 3;
+  // CheckPermissionOnly 仅供 VPN 查询可认领账户时核对平台动作权限。
+  bool check_permission_only = 4;
+}
+
+// ResolveBusinessAccessResponse 返回实时合并范围；不接受调用方提交范围。
+message ResolveBusinessAccessResponse {
+  // Allowed 当前账号具有指定action。
+  bool allowed = 1;
+  // UserId 当前有效账号。
+  int64 user_id = 2 [(blade.v1.field).id_string = true];
+  // DeptId 当前有效账号部门。
+  int64 dept_id = 3 [(blade.v1.field).id_string = true];
+  // AllData 全部数据范围，仅由System实时确认。
+  bool all_data = 4;
+  // DeptIds 多角色合并后的部门集合。
+  repeated int64 dept_ids = 5 [(blade.v1.field).id_string = true];
+  // IncludeSelf 合并范围是否包含本人对象。
+  bool include_self = 6;
+  // TargetUserValid 目标为当前租户有效用户。
+  bool target_user_valid = 7;
+  // TargetDeptId 目标当前部门，供新账户归属使用。
+  int64 target_dept_id = 8 [(blade.v1.field).id_string = true];
+}
+
 // SystemService 核心系统管理 gRPC 服务契约。
 service SystemService {
+  option (blade.v1.service) = {
+    logical_service: "system"
+    default_rpc_scope: "blade.rpc.system.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: false
+      omit_audit_payload: false
+      max_body_bytes: 0
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // ResolveBusinessAccess 提供商城与 VPN 内部实时授权，不发布 HTTP 路由。
+  rpc ResolveBusinessAccess(ResolveBusinessAccessRequest) returns (ResolveBusinessAccessResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: USER
+        callers: ["commerce", "vpn", "gateway"]
+        scope: "blade.rpc.system.business-access"
+      }
+    };
+  }
+
+  // ListVPNOptions 查询当前操作允许访问的租户或用户候选项。
+  rpc ListVPNOptions(ListVPNOptionsRequest) returns (ListVPNOptionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/accounts/bind/tenants"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        no_store: true
+        omit_audit_payload: true
+        max_body_bytes: 4096
+        permissions_override: ["vpn:account:bind"]
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-vpn/accounts/bind/users"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["vpn:account:bind"]
+        }
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-vpn/accounts/manage/create/users"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["vpn:account:create"]
+        }
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-vpn/panel/tenant-options"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["vpn:panel:plan-view"]
+        }
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-vpn/subscriptions/grant/users"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["vpn:subscription:grant"]
+        }
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:bind", "vpn:account:create", "vpn:panel:plan-view", "vpn:subscription:grant"]
+        permission_mode: ANY
+        exact_permission: true
+      }
+    };
+  }
+
+  // GetDepartmentMonthlyReport 提供按当前身份、租户和 DataScope 过滤的部门月报数据。
+  rpc GetDepartmentMonthlyReport(DepartmentMonthlyReportRequest) returns (DepartmentMonthlyReportResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: USER
+        callers: ["desk"]
+        scope: "blade.rpc.system.report"
+      }
+    };
+  }
+
   // GetTenant 查询指定租户的配置与元数据。
-  rpc GetTenant(GetTenantRequest) returns (GetTenantResponse);
+  rpc GetTenant(GetTenantRequest) returns (GetTenantResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tenant/info"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        identity: EITHER
+        callers: ["auth"]
+        scope: "blade.rpc.system.access"
+      }
+    };
+  }
 
   // ListTenants 分页查询系统租户列表。
-  rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse);
+  rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tenant/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["tenant:list"]
+      }
+    };
+  }
 
   // SaveTenant 新增或更新系统租户。
-  rpc SaveTenant(SaveTenantRequest) returns (SaveTenantResponse);
+  rpc SaveTenant(SaveTenantRequest) returns (SaveTenantResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tenant/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+        audit_target_field: "tenant_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["tenant:add"]
+      }
+    };
+  }
 
   // DeleteTenants 批量逻辑删除系统租户。
-  rpc DeleteTenants(DeleteTenantsRequest) returns (DeleteTenantsResponse);
+  rpc DeleteTenants(DeleteTenantsRequest) returns (DeleteTenantsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tenant/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["tenant:delete"]
+      }
+    };
+  }
 
   // GetUser 查询用户详情及关联的权限信息。
-  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+  rpc GetUser(GetUserRequest) returns (GetUserResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/user/info"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        identity: EITHER
+        callers: ["ai", "auth", "commerce", "desk", "vpn"]
+        scope: "blade.rpc.system.identity"
+      }
+    };
+  }
+
+  // GetUserDetail 查询管理权限及数据范围内的目标用户（包含冻结用户）。
+  rpc GetUserDetail(GetUserDetailRequest) returns (GetUserDetailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/user/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["user:list", "user:edit"]
+        permission_mode: ANY
+      }
+    };
+  }
 
   // GetUserRoutes 获取当前用户的菜单树与按钮权限列表。
-  rpc GetUserRoutes(GetUserRoutesRequest) returns (GetUserRoutesResponse);
+  rpc GetUserRoutes(GetUserRoutesRequest) returns (GetUserRoutesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/menu/routes"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
 
   // ListUsers 分页查询系统用户列表。
-  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/user/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["user:list"]
+      }
+    };
+  }
 
   // SaveUser 新增或更新系统用户。
-  rpc SaveUser(SaveUserRequest) returns (SaveUserResponse);
+  rpc SaveUser(SaveUserRequest) returns (SaveUserResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/user/submit"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "id"
+        audit_target_field: "account"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["user:add", "user:edit"]
+        permission_mode: ANY
+      }
+    };
+  }
 
   // DeleteUsers 批量逻辑删除系统用户。
-  rpc DeleteUsers(DeleteUsersRequest) returns (DeleteUsersResponse);
+  rpc DeleteUsers(DeleteUsersRequest) returns (DeleteUsersResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/user/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["user:delete"]
+      }
+    };
+  }
 
   // GetDeptTree 获取系统部门树形结构。
-  rpc GetDeptTree(GetDeptTreeRequest) returns (GetDeptTreeResponse);
+  rpc GetDeptTree(GetDeptTreeRequest) returns (GetDeptTreeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/dept/tree"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
 
   // SaveDept 新增或更新部门信息。
-  rpc SaveDept(SaveDeptRequest) returns (SaveDeptResponse);
+  rpc SaveDept(SaveDeptRequest) returns (SaveDeptResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/dept/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+        audit_target_field: "dept_name"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["dept:add"]
+      }
+    };
+  }
 
   // DeleteDepts 批量逻辑删除部门。
-  rpc DeleteDepts(DeleteDeptsRequest) returns (DeleteDeptsResponse);
+  rpc DeleteDepts(DeleteDeptsRequest) returns (DeleteDeptsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/dept/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["dept:delete"]
+      }
+    };
+  }
 
   // ListRoles 分页查询角色列表。
-  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
+  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/role/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["role:list"]
+      }
+    };
+  }
 
   // SaveRole 新增或更新角色。
-  rpc SaveRole(SaveRoleRequest) returns (SaveRoleResponse);
+  rpc SaveRole(SaveRoleRequest) returns (SaveRoleResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/role/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+        audit_target_field: "role_name"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["role:add"]
+      }
+    };
+  }
 
   // DeleteRoles 批量逻辑删除角色。
-  rpc DeleteRoles(DeleteRolesRequest) returns (DeleteRolesResponse);
+  rpc DeleteRoles(DeleteRolesRequest) returns (DeleteRolesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/role/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["role:delete"]
+      }
+    };
+  }
 
   // GrantRoleMenus 为角色分配菜单与按钮权限。
-  rpc GrantRoleMenus(GrantRoleMenusRequest) returns (GrantRoleMenusResponse);
+  rpc GrantRoleMenus(GrantRoleMenusRequest) returns (GrantRoleMenusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/role/grant"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["role:grant"]
+      }
+    };
+  }
+
+  // GetRoleMenuIds 查询指定角色已分配的菜单与按钮主键 ID 列表。
+  rpc GetRoleMenuIds(GetRoleMenuIdsRequest) returns (GetRoleMenuIdsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/role/menu-keys"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["role:grant"]
+      }
+    };
+  }
 
   // GrantRoleDataScope 为角色分配数据权限类型与自定义部门集合。
-  rpc GrantRoleDataScope(GrantRoleDataScopeRequest) returns (GrantRoleDataScopeResponse);
+  rpc GrantRoleDataScope(GrantRoleDataScopeRequest) returns (GrantRoleDataScopeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/role/grant-datascope"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "role_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["role:grant"]
+      }
+    };
+  }
 
   // GetMenuTree 查询菜单与权限按钮列表。
-  rpc GetMenuTree(GetMenuTreeRequest) returns (GetMenuTreeResponse);
+  rpc GetMenuTree(GetMenuTreeRequest) returns (GetMenuTreeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/menu/tree"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["menu:list"]
+      }
+    };
+  }
 
   // SaveMenu 新增或更新菜单/按钮。
-  rpc SaveMenu(SaveMenuRequest) returns (SaveMenuResponse);
+  rpc SaveMenu(SaveMenuRequest) returns (SaveMenuResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/menu/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+        audit_target_field: "name"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["menu:add"]
+      }
+    };
+  }
 
   // DeleteMenus 批量逻辑删除菜单/按钮。
-  rpc DeleteMenus(DeleteMenusRequest) returns (DeleteMenusResponse);
+  rpc DeleteMenus(DeleteMenusRequest) returns (DeleteMenusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/menu/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["menu:delete"]
+      }
+    };
+  }
 
   // ListDicts 分页查询字典列表。
-  rpc ListDicts(ListDictsRequest) returns (ListDictsResponse);
+  rpc ListDicts(ListDictsRequest) returns (ListDictsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/dict/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
 
   // SaveDict 新增或更新字典项。
-  rpc SaveDict(SaveDictRequest) returns (SaveDictResponse);
+  rpc SaveDict(SaveDictRequest) returns (SaveDictResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/dict/submit"
+        request_mode: JSON
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+        audit_target_field: "code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["dict:add"]
+      }
+    };
+  }
 
   // DeleteDicts 批量逻辑删除字典项。
-  rpc DeleteDicts(DeleteDictsRequest) returns (DeleteDictsResponse);
+  rpc DeleteDicts(DeleteDictsRequest) returns (DeleteDictsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/dict/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["dict:delete"]
+      }
+    };
+  }
 
   // ListAuditLogs 分页查询 API 操作审计日志列表。
-  rpc ListAuditLogs(ListAuditLogsRequest) returns (ListAuditLogsResponse);
+  rpc ListAuditLogs(ListAuditLogsRequest) returns (ListAuditLogsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/log/api/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["log:api:list"]
+      }
+    };
+  }
 
   // ListParams 分页查询系统动态参数列表。
-  rpc ListParams(ListParamsRequest) returns (ListParamsResponse);
+  rpc ListParams(ListParamsRequest) returns (ListParamsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/param/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["param:list"]
+      }
+    };
+  }
 
   // SaveParam 新增或修改系统动态参数。
-  rpc SaveParam(SaveParamRequest) returns (SaveParamResponse);
+  rpc SaveParam(SaveParamRequest) returns (SaveParamResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/param/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+        audit_target_field: "param_key"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["param:add"]
+      }
+    };
+  }
 
   // DeleteParams 批量逻辑删除系统动态参数。
-  rpc DeleteParams(DeleteParamsRequest) returns (DeleteParamsResponse);
+  rpc DeleteParams(DeleteParamsRequest) returns (DeleteParamsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/param/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["param:delete"]
+      }
+    };
+  }
+
+  // UpdatePassword 校验旧密码并修改当前用户登录密码。
+  rpc UpdatePassword(UpdatePasswordRequest) returns (UpdatePasswordResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/user/update-password"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        no_store: true
+        omit_audit_payload: true
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // ResetPassword 按当前租户初始密码参数批量重置指定用户的登录密码。
+  rpc ResetPassword(ResetPasswordRequest) returns (ResetPasswordResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/user/reset-password"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        no_store: true
+        omit_audit_payload: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["user:reset"]
+      }
+    };
+  }
+
+  // ListErrorLogs 分页查询系统全局异常日志列表。
+  rpc ListErrorLogs(ListErrorLogsRequest) returns (ListErrorLogsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/log/error/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["log:error:list"]
+      }
+    };
+  }
+
+  // ListPosts 分页查询系统岗位列表。
+  rpc ListPosts(ListPostsRequest) returns (ListPostsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/post/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // SavePost 新增或修改系统岗位。
+  rpc SavePost(SavePostRequest) returns (SavePostResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/post/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+        audit_target_field: "post_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["post:add"]
+      }
+    };
+  }
+
+  // DeletePosts 批量逻辑删除系统岗位。
+  rpc DeletePosts(DeletePostsRequest) returns (DeletePostsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/post/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["post:delete"]
+      }
+    };
+  }
+
+  // GetRegionTree 获取国家/省/市/区县多级行政区划树。
+  rpc GetRegionTree(GetRegionTreeRequest) returns (GetRegionTreeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/region/tree"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // ListRegions 查询行政区划平铺/懒加载列表。
+  rpc ListRegions(ListRegionsRequest) returns (ListRegionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/region/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // SaveRegion 新增或修改行政区划节点。
+  rpc SaveRegion(SaveRegionRequest) returns (SaveRegionResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/region/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "code"
+        audit_target_field: "name"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["region:add"]
+      }
+    };
+  }
+
+  // DeleteRegions 批量逻辑删除行政区划节点。
+  rpc DeleteRegions(DeleteRegionsRequest) returns (DeleteRegionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/region/remove"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["region:delete"]
+      }
+    };
+  }
+
+  // UpdateUserInfo 已登录用户自助更新个人白名单资料与头像。
+  rpc UpdateUserInfo(UpdateUserInfoRequest) returns (UpdateUserInfoResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/user/update-info"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "user_id"
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // ResolveUnlockUsers 管理员校验解锁目标用户权限与数据范围并解析登录账号。
+  rpc ResolveUnlockUsers(ResolveUnlockUsersRequest) returns (ResolveUnlockUsersResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/user/unlock"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["user:edit", "user:reset"]
+        permission_mode: ANY
+      }
+    };
+  }
+
+  // ListUsualLogs 分页查询通用业务日志列表。
+  rpc ListUsualLogs(ListUsualLogsRequest) returns (ListUsualLogsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/log/usual/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["log:usual:list"]
+      }
+    };
+  }
+
+  // GetUsualLog 查询单条通用业务日志详情。
+  rpc GetUsualLog(GetUsualLogRequest) returns (GetUsualLogResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/log/usual/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["log:usual:list"]
+      }
+    };
+  }
+
+  // ReportUsualLogs 前端批量受控上报通用/错误日志。
+  rpc ReportUsualLogs(ReportUsualLogsRequest) returns (ReportUsualLogsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/log/usual/report"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 65536
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // ListTopMenus 分页查询顶部导航菜单分组列表。
+  rpc ListTopMenus(ListTopMenusRequest) returns (ListTopMenusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/topmenu/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["topmenu:list"]
+      }
+    };
+  }
+
+  // GetTopMenuDetail 查询顶部导航菜单分组详情。
+  rpc GetTopMenuDetail(GetTopMenuDetailRequest) returns (GetTopMenuDetailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/topmenu/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["topmenu:list", "topmenu:edit"]
+        permission_mode: ANY
+      }
+    };
+  }
+
+  // SaveTopMenu 新增或修改顶部导航菜单分组。
+  rpc SaveTopMenu(SaveTopMenuRequest) returns (SaveTopMenuResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/topmenu/submit"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "id"
+        audit_target_field: "code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["topmenu:add", "topmenu:edit"]
+        permission_mode: ANY
+      }
+    };
+  }
+
+  // DeleteTopMenus 批量逻辑删除顶部导航菜单分组。
+  rpc DeleteTopMenus(DeleteTopMenusRequest) returns (DeleteTopMenusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/topmenu/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["topmenu:delete"]
+      }
+    };
+  }
+
+  // GetTopMenuGrantTree 获取可分配给顶部导航菜单分组的菜单树。
+  rpc GetTopMenuGrantTree(GetTopMenuGrantTreeRequest) returns (GetTopMenuGrantTreeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/menu/grant-top-tree"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["topmenu:setting", "role:grant", "menu:list"]
+        permission_mode: ANY
+      }
+    };
+  }
+
+  // GetTopMenuMenuIds 查询顶部导航菜单分组已关联的菜单主键 ID 列表。
+  rpc GetTopMenuMenuIds(GetTopMenuMenuIdsRequest) returns (GetTopMenuMenuIdsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/menu/top-tree-keys"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["topmenu:setting", "role:grant", "topmenu:list"]
+        permission_mode: ANY
+      }
+    };
+  }
+
+  // GrantTopMenus 为顶部导航菜单分组配置关联菜单范围。
+  rpc GrantTopMenus(GrantTopMenusRequest) returns (GrantTopMenusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/topmenu/grant"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["topmenu:setting"]
+      }
+    };
+  }
+
+  // GetUserTopMenus 获取当前用户可见的顶部导航菜单分组列表。
+  rpc GetUserTopMenus(GetUserTopMenusRequest) returns (GetUserTopMenusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/menu/top-menu"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // ListCommerceUsers 向商城提供经营租户内的用户目录摘要。
+  rpc ListCommerceUsers(ListCommerceUsersRequest) returns (ListCommerceUsersResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: EITHER
+        callers: ["commerce"]
+        scope: "blade.rpc.system.commerce-roster"
+      }
+    };
+  }
+
+  // ResolveReferencedUserLabels 返回业务服务已授权记录引用的用户名称。
+  rpc ResolveReferencedUserLabels(ResolveReferencedUserLabelsRequest) returns (ResolveReferencedUserLabelsResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: USER
+        callers: ["commerce", "vpn", "gateway"]
+        scope: "blade.rpc.system.reference-labels"
+      }
+    };
+  }
+
+  // ListTagCategories 分页查询当前租户标签分类列表。
+  rpc ListTagCategories(ListTagCategoriesRequest) returns (ListTagCategoriesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tag-category/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag-category:view"]
+      }
+    };
+  }
+
+  // GetTagCategoryDetail 查询当前租户标签分类详情。
+  rpc GetTagCategoryDetail(GetTagCategoryDetailRequest) returns (GetTagCategoryDetailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tag-category/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag-category:view"]
+      }
+    };
+  }
+
+  // CreateTagCategory 新增当前租户标签分类。
+  rpc CreateTagCategory(CreateTagCategoryRequest) returns (TagMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag-category/create"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        audit_target_field: "category_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag-category:create"]
+      }
+    };
+  }
+
+  // UpdateTagCategory 按乐观锁版本更新当前租户标签分类。
+  rpc UpdateTagCategory(UpdateTagCategoryRequest) returns (TagMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag-category/update"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag-category:edit"]
+      }
+    };
+  }
+
+  // ChangeTagCategoryStatus 按乐观锁版本切换标签分类状态。
+  rpc ChangeTagCategoryStatus(ChangeTagCategoryStatusRequest) returns (TagMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag-category/status"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag-category:status"]
+      }
+    };
+  }
+
+  // RemoveTagCategory 按乐观锁版本逻辑删除空标签分类。
+  rpc RemoveTagCategory(RemoveTagCategoryRequest) returns (RemoveTagResultResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag-category/remove"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag-category:delete"]
+      }
+    };
+  }
+
+  // ListTags 分页查询标签列表。
+  rpc ListTags(ListTagsRequest) returns (ListTagsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tag/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:view"]
+      }
+    };
+  }
+
+  // GetTagDetail 查询标签详情。
+  rpc GetTagDetail(GetTagDetailRequest) returns (GetTagDetailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tag/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:view"]
+      }
+    };
+  }
+
+  // GetTagTree 查询指定分类的完整标签管理树。
+  rpc GetTagTree(GetTagTreeRequest) returns (GetTagTreeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tag/tree"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:view"]
+      }
+    };
+  }
+
+  // GetTagOptions 查询指定分类下分类、祖先与自身均启用的有效标签选项。
+  rpc GetTagOptions(GetTagOptionsRequest) returns (GetTagOptionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/tag/options"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:view"]
+      }
+    };
+  }
+
+  // CreateTag 在分类内新增根标签或子标签。
+  rpc CreateTag(CreateTagRequest) returns (TagMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag/create"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        audit_object_field: "category_id"
+        audit_target_field: "tag_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:create"]
+      }
+    };
+  }
+
+  // UpdateTag 在分类锁与资源乐观锁保护下编辑或移动标签。
+  rpc UpdateTag(UpdateTagRequest) returns (TagMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag/update"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:edit"]
+      }
+    };
+  }
+
+  // ChangeTagStatus 按乐观锁版本切换标签自身状态（不级联改写子标签）。
+  rpc ChangeTagStatus(ChangeTagStatusRequest) returns (TagMutationResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag/status"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        json_naming: CAMEL_CASE
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:status"]
+      }
+    };
+  }
+
+  // RemoveTag 按乐观锁版本逻辑删除叶子标签。
+  rpc RemoveTag(RemoveTagRequest) returns (RemoveTagResultResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/tag/remove"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        json_naming: CAMEL_CASE
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:tag:delete"]
+      }
+    };
+  }
+}
+
+// DepartmentMonthlyReportRequest 限定一个月度参数，不接收任意数据源或SQL。
+message DepartmentMonthlyReportRequest { string month = 1; }
+// DepartmentMonthlyReportRow 返回可见部门在月末前创建的用户统计及其中当前启用数。
+message DepartmentMonthlyReportRow {
+  int64 dept_id = 1 [(blade.v1.field).id_string = true];
+  string dept_name = 2;
+  int64 total_users = 3;
+  int64 new_users = 4;
+  int64 active_users = 5;
+}
+// DepartmentMonthlyReportResponse 返回有界授权聚合结果。
+message DepartmentMonthlyReportResponse { repeated DepartmentMonthlyReportRow rows = 1; }
+
+// ListCommerceUsersRequest 按用户ID递增读取商城用户目录，每批最多100条。
+message ListCommerceUsersRequest {
+  int64 after_id = 1 [(blade.v1.field).id_string = true];
+  int64 owner_id = 2 [(blade.v1.field).id_string = true];
+  string keyword = 3;
+  // 按精确用户ID集合批量查询（最多100条）
+  repeated int64 owner_ids = 4 [(blade.v1.field).id_string = true];
+}
+
+// CommerceUser 返回积分管理所需的用户摘要。
+message CommerceUser {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 dept_id = 2 [(blade.v1.field).id_string = true];
+  string account = 3;
+  string name = 4;
+  int32 status = 5;
+}
+
+// ListCommerceUsersResponse 返回用户摘要及下一批游标。
+message ListCommerceUsersResponse {
+  repeated CommerceUser users = 1;
+  int64 next_after_id = 2 [(blade.v1.field).id_string = true];
+}
+
+// ReferencedUserPurpose 声明业务服务装配用户名称的具体用途。
+enum ReferencedUserPurpose {
+  REFERENCED_USER_PURPOSE_UNSPECIFIED = 0;
+  REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER = 1;
+}
+
+// ResolveReferencedUserLabelsRequest 限定查询到已授权记录所引用的最多 100 个用户。
+message ResolveReferencedUserLabelsRequest {
+  ReferencedUserPurpose purpose = 1;
+  repeated string user_ids = 2;
+  // keyword 可选，只对指定用户执行姓名与获准账号匹配。
+  string keyword = 3;
+}
+
+// ReferencedUserLabel 返回显示所需名称及脱敏账号，不包含联系人资料。
+message ReferencedUserLabel {
+  string id = 1;
+  string name = 2;
+  string account = 3;
+}
+
+// ResolveReferencedUserLabelsResponse 只包含匹配且未删除的同租户用户。
+message ResolveReferencedUserLabelsResponse {
+  repeated ReferencedUserLabel users = 1;
 }

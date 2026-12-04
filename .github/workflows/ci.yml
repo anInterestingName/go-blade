@@ -1,0 +1,112 @@
+name: go-blade CI
+
+on:
+  push:
+    branches: ["main", "master", "develop", "release", "feat/**", "fix/**", "codex/**"]
+  pull_request:
+    branches: ["main", "master", "develop", "release"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-test:
+    name: Format, Vet, Race Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: |
+            api/go.sum
+            pkg/go.sum
+            services/auth/go.sum
+            services/gateway/go.sum
+            services/system/go.sum
+            services/desk/go.sum
+            services/resource/go.sum
+            services/ai/go.sum
+            services/commerce/go.sum
+            services/vpn/go.sum
+
+      - name: Setup pinned Protobuf compiler
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "36.0"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Regenerate and verify Protobuf contracts
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          bash ./scripts/check-proto.sh
+
+      - name: Run full workspace check suite (gofmt + go vet + go test -race + fuzz)
+        run: |
+          chmod +x ./scripts/check.sh
+          ./scripts/check.sh --race --cover --fuzz --fuzz-time 2s
+
+      - name: Upload test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-results
+          path: dist/test-results/
+          if-no-files-found: warn
+
+      - name: Build all workspace service binaries and the deploy migrator
+        run: |
+          mkdir -p dist
+          for service in services/*/cmd/api; do
+            svc=$(basename "$(dirname "$(dirname "$service")")")
+            echo "Building service-${svc}..."
+            CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o "dist/service-${svc}" "./$service"
+          done
+          CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o dist/blade-migrate ./services/commerce/cmd/migrate
+          ls -lh dist/
+
+  real-runtime:
+    name: Six services with PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: "**/go.sum"
+      - name: Run isolated runtime integration and graceful shutdown
+        run: go run ./scripts/integration.go
+      - name: Verify released Go binaries use PostgreSQL
+        run: |
+          go list -deps ./services/*/cmd/api ./services/commerce/cmd/migrate > release-dependencies.txt
+          if grep -E '(^|/)(mysql|mariadb)(/|$)' release-dependencies.txt; then
+            echo "A release package still depends on a retired database driver"
+            exit 1
+          fi
+      - name: Run without optional infrastructure
+        if: always()
+        run: go run ./scripts/integration.go --minimal
+      - name: Verify MinIO and two Gateway replicas
+        if: always()
+        run: go run ./scripts/integration.go --acceptance
+      - name: Upload runtime test and container logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-integration-postgres
+          path: |
+            dist/integration/**/integration.jsonl
+            dist/integration/**/migration.jsonl
+            dist/integration/**/containers.log
+            dist/integration/**/runner.log
+            dist/integration/**/dependencies.log
+            dist/integration/**/startup.log
+            dist/integration/**/shutdown.log
+          if-no-files-found: warn

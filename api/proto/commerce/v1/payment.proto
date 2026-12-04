@@ -1,0 +1,654 @@
+syntax = "proto3";
+
+package commerce.v1;
+
+option go_package = "github.com/go-blade/api/proto/commerce/v1;commercev1";
+
+import "api/proto/blade/v1/contract.proto";
+import "api/proto/commerce/v1/commerce.proto";
+
+// CommercePaymentService 承载租户支付配置、本人充值、运营处置及网关渠道通知。
+service CommercePaymentService {
+  option (blade.v1.service) = {
+    logical_service: "commerce"
+    default_rpc_scope: "blade.rpc.commerce.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: REALTIME_RESOLVE
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: true
+      omit_audit_payload: true
+      max_body_bytes: 4194304
+      tenant_mode: COMMERCE_FIXED
+      error_profile: PAYMENT
+    }
+  };
+
+  rpc GetPaymentSettings(Empty) returns (PaymentSettings) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/payment/settings"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc SavePaymentSettings(SavePaymentSettingsRequest) returns (PaymentSettings) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/settings"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc SavePaymentMerchant(SavePaymentMerchantRequest) returns (PaymentMerchant) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/merchant/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ReplacePaymentCredential(ReplacePaymentCredentialRequest) returns (PaymentMerchant) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/merchant/credential"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc SavePaymentBinding(SavePaymentBindingRequest) returns (PaymentBinding) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/binding/submit"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "merchant_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc SaveRechargePackage(SaveRechargePackageRequest) returns (RechargePackage) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/package/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc SaveCustomRechargePolicy(SaveCustomRechargePolicyRequest) returns (CustomRechargePolicy) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/custom-policy/submit"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc TestPaymentMerchant(IDRequest) returns (PaymentMerchantDiagnostic) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/merchant/test"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListRechargeOptions(RechargeOptionsRequest) returns (RechargeOptions) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/recharge/options"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc CheckoutRecharge(CheckoutRechargeRequest) returns (RechargeCheckout) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/recharge/checkout"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListMyRecharges(RechargeListRequest) returns (RechargeList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/recharge/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc GetMyRecharge(IDRequest) returns (RechargeCheckout) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/recharge/detail"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListRecharges(AdminRechargeListRequest) returns (AdminRechargeList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/payment/recharge/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:recharge:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc GetRecharge(IDRequest) returns (AdminRechargeOrder) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/payment/recharge/detail"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:recharge:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc RefundRecharge(RefundRechargeRequest) returns (RechargeRefund) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/recharge/refund"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "recharge_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:refund"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListRechargeDiscrepancies(RechargeDiscrepancyListRequest) returns (RechargeDiscrepancyList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/payment/reconciliation/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:reconcile:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ResolveRechargeDiscrepancy(ResolveRechargeDiscrepancyRequest) returns (RechargeDiscrepancy) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/reconciliation/resolve"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:reconcile:resolve"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc NotifyPayment(PaymentNotificationRequest) returns (PaymentNotificationReply) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/notify/{channel}/{merchant_id}"
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-commerce/payment/notify/{channel}/{merchant_id}"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+        }
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 1048576
+        rate_limit_group: "payment-notify"
+      }
+      auth: {
+        access: PUBLIC
+        backend_auth_mode: GATEWAY_DELEGATED
+      }
+      rpc: {
+        identity: MACHINE
+        callers: ["gateway"]
+      }
+    };
+  }
+}
+
+// PaymentSettings 是支付总开关、商户、绑定和档位的当前租户视图。
+message PaymentSettings {
+  bool enabled = 1;
+  // revision 为十进制版本号，尚未保存过时为 0。
+  string revision = 2;
+  repeated PaymentMerchant merchants = 3;
+  repeated PaymentBinding bindings = 4;
+  repeated RechargePackage packages = 5;
+  PaymentAddresses addresses = 6;
+  bool encryption_ready = 7;
+  repeated string readiness_issues = 8;
+  CustomRechargePolicy custom_policy = 9;
+}
+
+message SavePaymentSettingsRequest {
+  bool enabled = 1;
+  string revision = 2;
+  // 设置地址时仅修改地址，并使用 addresses.revision。
+  PaymentAddresses addresses = 3;
+}
+
+// PaymentAddresses 保存公网通知源站和用户支付结果地址。
+message PaymentAddresses {
+  string notify_origin = 1;
+  string return_url = 2;
+  string revision = 3;
+}
+
+// PaymentMerchant 仅返回可公开的标识及凭据状态。
+message PaymentMerchant {
+  string id = 1 [(blade.v1.field).id_string = true];
+  // channel 为 ALIPAY、WECHAT、ALLINPAY 或 EPAY。
+  string channel = 2;
+  string merchant_ref = 3;
+  string app_ref = 4;
+  string name = 5;
+  bool enabled = 6;
+  string revision = 7;
+  bool credential_configured = 8;
+  string gateway_url = 9;
+  // credential_version 为当前最新凭据版本号，未配置时为 "0"。
+  string credential_version = 10;
+  // wap_enabled 为只读能力位（仅支付宝渠道根据凭据配置推导是否开启手机网站支付）。
+  bool wap_enabled = 11;
+}
+
+// SavePaymentMerchantRequest 创建商户或更新名称和启停，更新时保持原商户身份。
+message SavePaymentMerchantRequest {
+  string id = 1 [(blade.v1.field).id_string = true];
+  string channel = 2 [(blade.v1.field).required = true];
+  string merchant_ref = 3 [(blade.v1.field).required = true];
+  string app_ref = 4;
+  string name = 5 [(blade.v1.field).required = true];
+  bool enabled = 6 [(blade.v1.field).required = true];
+  string revision = 7 [(blade.v1.field).id_string = true];
+  // credential_fields 可随商户表单原子保存。响应始终仅返回配置状态。
+  map<string, string> credential_fields = 8 [(blade.v1.field).write_only = true];
+  // gateway_url 是易支付商户的不可变上游 API 基地址。
+  string gateway_url = 9;
+}
+
+// ReplacePaymentCredentialRequest 写入新版本的完整凭据，字段由所选渠道规定。
+message ReplacePaymentCredentialRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  map<string, string> credential_fields = 3 [(blade.v1.field).write_only = true];
+}
+
+message PaymentBinding {
+  // method 为 ALIPAY 或 WECHAT。
+  string method = 1;
+  string merchant_id = 2;
+  bool enabled = 3;
+  string revision = 4;
+  int32 sort = 5;
+}
+
+message SavePaymentBindingRequest {
+  string method = 1 [(blade.v1.field).required = true];
+  string merchant_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  bool enabled = 3 [(blade.v1.field).required = true];
+  string revision = 4 [(blade.v1.field).id_string = true];
+  int32 sort = 5;
+}
+
+message RechargePackage {
+  string id = 1;
+  string name = 2;
+  // amount_fen 为人民币整数分的十进制字符串。
+  string amount_fen = 3;
+  string points = 4;
+  int32 sort = 5;
+  bool enabled = 6;
+  string revision = 7;
+  // badge 为运营展示角标，最多 12 字（32 字节内）。
+  string badge = 8;
+}
+
+message SaveRechargePackageRequest {
+  string id = 1 [(blade.v1.field).id_string = true];
+  string name = 2 [(blade.v1.field).required = true];
+  string amount_fen = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  string points = 4 [(blade.v1.field) = {required: true, id_string: true}];
+  int32 sort = 5 [(blade.v1.field).required = true];
+  bool enabled = 6 [(blade.v1.field).required = true];
+  string revision = 7 [(blade.v1.field).id_string = true];
+  string badge = 8;
+}
+
+// CustomRechargePolicy 描述当前租户的自定义金额充值规则。
+message CustomRechargePolicy {
+  bool enabled = 1;
+  string points_per_yuan = 2;
+  string min_amount_fen = 3;
+  string max_amount_fen = 4;
+  bool integer_yuan_only = 5;
+  bool apply_tier_bonus = 6;
+  repeated string quick_amounts_fen = 7;
+  string revision = 8;
+}
+
+// SaveCustomRechargePolicyRequest 更新当前租户的自定义金额充值规则。
+message SaveCustomRechargePolicyRequest {
+  bool enabled = 1 [(blade.v1.field).required = true];
+  string points_per_yuan = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string min_amount_fen = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  string max_amount_fen = 4 [(blade.v1.field) = {required: true, id_string: true}];
+  bool integer_yuan_only = 5 [(blade.v1.field).required = true];
+  bool apply_tier_bonus = 6 [(blade.v1.field).required = true];
+  repeated string quick_amounts_fen = 7;
+  string revision = 8 [(blade.v1.field).id_string = true];
+}
+
+// PaymentMerchantDiagnostic 返回收款商户只读连通性四段诊断结果。
+message PaymentMerchantDiagnostic {
+  string merchant_id = 1;
+  string channel = 2;
+  bool healthy = 3;
+  int64 latency_ms = 4;
+  repeated DiagnosticCheck checks = 5;
+}
+
+// DiagnosticCheck 描述连通性诊断的单项检查结论。
+message DiagnosticCheck {
+  string code = 1;
+  bool ok = 2;
+  string detail = 3;
+}
+
+message RechargeOptionsRequest {
+  // terminal 为 DESKTOP 或 MOBILE。
+  string terminal = 1;
+}
+
+message RechargeOptions {
+  bool enabled = 1;
+  repeated RechargePackage packages = 2;
+  repeated string methods = 3;
+  CustomRechargePolicy custom_policy = 4;
+}
+
+message CheckoutRechargeRequest {
+  string package_id = 1 [(blade.v1.field).id_string = true];
+  string package_revision = 2 [(blade.v1.field).id_string = true];
+  string method = 3 [(blade.v1.field).required = true];
+  string terminal = 4 [(blade.v1.field).required = true];
+  // request_id 在当前租户和买家范围内标识同一次提交。
+  string request_id = 5;
+  // client_ip 由 Gateway 根据可信代理边界填写。
+  string client_ip = 6 [(blade.v1.field).server_injected = true];
+  // pricing_mode 为 PACKAGE 或 CUSTOM；空值默认按 PACKAGE 处理以兼容旧客户端。
+  string pricing_mode = 7;
+  string amount_fen = 8 [(blade.v1.field).id_string = true];
+  string policy_revision = 9 [(blade.v1.field).id_string = true];
+  string expected_points = 10 [(blade.v1.field).id_string = true];
+}
+
+message RechargeCheckout {
+  RechargeOrder order = 1;
+  // instruction 仅在本人的原支付动作仍可用时返回。
+  PaymentInstruction instruction = 2;
+}
+
+message PaymentInstruction {
+  // kind 为 QR 或 REDIRECT。
+  string kind = 1;
+  // value 为渠道二维码内容或经过校验的跳转 URL。
+  string value = 2;
+}
+
+message RechargeOrder {
+  string id = 1;
+  string package_name = 2;
+  string amount_fen = 3;
+  string currency = 4;
+  string points = 5;
+  string method = 6;
+  // payment_state 为 CREATED、UNKNOWN、PENDING、PAID 或 CLOSED。
+  string payment_state = 7;
+  // credit_state 为 UNPAID、PENDING、CREDITED、REFUND_HELD 或 CANCELLED。
+  string credit_state = 8;
+  // refund_state 为空或取 RechargeRefund.state 的值。
+  string refund_state = 9;
+  string credit_entry_id = 10;
+  string created_at = 11;
+  string expires_at = 12;
+  string paid_at = 13;
+  // pricing_mode 为 PACKAGE 或 CUSTOM。
+  string pricing_mode = 14;
+  // bonus_points 为自定义充值满额加赠积分，无加赠或固定档位时为 "0"。
+  string bonus_points = 15;
+}
+
+message RechargeListRequest {
+  int32 current = 1;
+  int32 size = 2;
+}
+
+message RechargeList {
+  repeated RechargeOrder records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+message AdminRechargeListRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string buyer_id = 3 [(blade.v1.field).id_string = true];
+  string payment_state = 4;
+  string merchant_order_no = 5;
+}
+
+message AdminRechargeOrder {
+  RechargeOrder order = 1;
+  string buyer_id = 2;
+  string merchant_id = 3;
+  string channel = 4;
+  string merchant_order_no = 5;
+  string channel_trade_no = 6;
+  string credit_failure_code = 7;
+  repeated RechargeRefund refunds = 8;
+}
+
+message AdminRechargeList {
+  repeated AdminRechargeOrder records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+message RefundRechargeRequest {
+  string recharge_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string request_id = 2;
+  string reason = 3 [(blade.v1.field).required = true];
+}
+
+message RechargeRefund {
+  string id = 1;
+  string recharge_id = 2;
+  // state 为 NEEDS_REVIEW、PENDING、UNKNOWN、SUCCEEDED、RESTORE_PENDING 或 FAILED。
+  string state = 3;
+  string amount_fen = 4;
+  string held_points = 5;
+  string hold_entry_id = 6;
+  string release_entry_id = 7;
+  string merchant_refund_no = 8;
+  string channel_refund_no = 9;
+  string failure_code = 10;
+  string refunded_at = 11;
+  // request_id 与 reason 供获授权的运营重试同一笔待核实退款。
+  string request_id = 12;
+  string reason = 13;
+}
+
+message RechargeDiscrepancyListRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string state = 3;
+  string merchant_id = 4 [(blade.v1.field).id_string = true];
+}
+
+message RechargeDiscrepancyList {
+  repeated RechargeDiscrepancy records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+message RechargeDiscrepancy {
+  string id = 1;
+  string merchant_id = 2;
+  string recharge_id = 3;
+  string kind = 4;
+  string reference = 5;
+  string state = 6;
+  string resolution = 7;
+  string updated_at = 8;
+}
+
+message ResolveRechargeDiscrepancyRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string resolution = 2 [(blade.v1.field).required = true];
+}
+
+// PaymentNotificationRequest 仅由 Gateway 透传协议原文供 Commerce 验签。
+message PaymentNotificationRequest {
+  string channel = 1 [(blade.v1.field).required = true];
+  // merchant_id 仅用作定位验签凭据的提示。
+  string merchant_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string content_type = 3;
+  // headers 只允许适配器声明的签名相关请求头并保留各原值。
+  repeated PaymentNotificationHeader headers = 4;
+  bytes body = 5;
+}
+
+message PaymentNotificationHeader {
+  string name = 1;
+  repeated string values = 2;
+}
+
+// PaymentNotificationReply 由适配器生成对应协议的应答。
+message PaymentNotificationReply {
+  int32 status = 1;
+  string content_type = 2;
+  bytes body = 3;
+}

@@ -1,13 +1,37 @@
 # Domain Docs
 
-This project uses a **single-context** domain layout.
+How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
-## Locations
+## Before exploring, read these
 
-- Terms and concepts: `GLOSSARY.md` at the repo root.
-- Architecture Decision Records: `docs/adr/NNNN-title.md`.
+- **`GLOSSARY.md`** at the repo root (`go-blade` uses a **single-context** domain layout).
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in (`0001-adopt-ory-hydra-for-oauth2-oidc.md`, `0002-multi-driver-message-queue-architecture.md`, etc.).
 
-## Consumer Rules
+If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates them lazily when terms or decisions actually get resolved.
 
-- Before implementing features with domain entities (e.g. Tenant, Claims, IPage, NodeID), consult `GLOSSARY.md` for definitions.
-- When introducing a new architectural pattern, record an ADR in `docs/adr/`.
+## File structure
+
+Single-context repo:
+
+```
+/
+├── GLOSSARY.md
+├── docs/adr/
+│   ├── 0001-adopt-ory-hydra-for-oauth2-oidc.md
+│   └── 0002-multi-driver-message-queue-architecture.md
+├── pkg/
+├── api/
+└── services/
+```
+
+## Use the glossary's vocabulary
+
+When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md` (e.g. `BladeClaims`, `TenantPlugin`, `DataScope`, `snowflake.ID`, `Response[T]`, `IPage[T]`, `CircuitBreaker`, `MQ Broker`, `Transactional Outbox`, `Lifecycle Manager`). Don't drift to synonyms the glossary explicitly avoids.
+
+If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+
+## Flag ADR conflicts
+
+If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+
+> _Contradicts ADR-0002 (multi-driver message queue architecture), but worth reopening because…_

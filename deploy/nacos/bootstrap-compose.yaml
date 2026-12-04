@@ -1,0 +1,4 @@
+Nacos:
+  ServerConfigs:
+    - IPAddr: nacos
+      Port: 8848

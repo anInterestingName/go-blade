@@ -101,3 +101,26 @@ func TestStreamHandler_HTTPStreaming(t *testing.T) {
 	assert.Contains(t, collected.String(), "event: notice.published")
 	assert.Contains(t, collected.String(), "实时公告推送")
 }
+
+// TestSlowConsumerDisconnect 验证积压满后显式断开慢消费者，禁止静默丢失后仍声称在线。
+func TestSlowConsumerDisconnect(t *testing.T) {
+	hub := NewHub()
+	client, unregister := hub.Register("100001", 1)
+	defer unregister()
+	other, cleanup := hub.Register("100002", 2)
+	defer cleanup()
+	for i := 0; i < 33; i++ {
+		hub.BroadcastToTenant("100001", Event{Event: "notice.published", Data: "fixture"})
+	}
+	select {
+	case <-client.Done:
+	default:
+		t.Fatal("慢消费者必须收到断开信号")
+	}
+	require.Empty(t, other.Events)
+	select {
+	case <-other.Done:
+		t.Fatal("其他租户不能被断开")
+	default:
+	}
+}

@@ -1,0 +1,1882 @@
+// Package commerce.v1 定义积分兑换商城的契约；A批次仅冻结传输定义，业务实现见后续工单。
+syntax = "proto3";
+
+package commerce.v1;
+
+import "api/proto/blade/v1/contract.proto";
+import "api/proto/fulfillment/v1/fulfillment.proto";
+import "api/proto/system/v1/system.proto";
+
+option go_package = "github.com/go-blade/api/proto/commerce/v1;commercev1";
+
+// Empty 表示无业务参数请求。
+message Empty {
+}
+
+// IDRequest 以标识查询当前租户对象。
+message IDRequest {
+  // 正整数雪花ID
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// MutationResult 返回写入结果。
+message MutationResult {
+  // 结果ID
+  string id = 1;
+  // 编辑并发版本
+  string lock_version = 2;
+  // 成交条件修订
+  string sale_revision = 3;
+  // 账户状态并发版本；其他操作为空
+  string state_revision = 4;
+}
+
+// DeleteRequest 逻辑删除一个无引用对象。
+message DeleteRequest {
+  // 对象ID
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 预期编辑版本
+  string lock_version = 2 [(blade.v1.field).id_string = true];
+}
+
+// Category 返回类目安全字段。
+message Category {
+  // 类目ID
+  string id = 1;
+  // 根返回空串
+  string parent_id = 2;
+  // 名称
+  string name = 3;
+  // 排序
+  int32 sort = 4;
+  // 1启用2停用
+  int32 status = 5;
+  // 编辑版本
+  string lock_version = 6;
+  // 当前类目关联的商品数（管理端为权限内直接关联的有效商品数，买家端为实际可售商品数）
+  int32 product_count = 7;
+}
+
+// CategoryList 返回按sort和id升序的类目。
+message CategoryList {
+  // 有效类目
+  repeated Category records = 1;
+}
+
+// SaveCategoryRequest 创建或修改类目。
+message SaveCategoryRequest {
+  // 创建为空
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 根为空
+  string parent_id = 2 [(blade.v1.field).id_string = true];
+  // 1至100字符
+  string name = 3;
+  // 排序
+  int32 sort = 4;
+  // 1启用2停用
+  int32 status = 5;
+  // 创建为空；修改必填
+  string lock_version = 6 [(blade.v1.field).id_string = true];
+}
+
+// Product 返回商品安全字段。
+message Product {
+  // 商品ID
+  string id = 1;
+  // 类目ID
+  string category_id = 2;
+  // 不可变编码
+  string code = 3;
+  // 名称
+  string name = 4;
+  // CARD、FILE 或 SERVICE
+  string delivery_type = 5;
+  // 纯文本详情
+  string description = 6;
+  // 公开封面引用或空
+  string cover_attach_id = 7;
+  // 排序
+  int32 sort = 8;
+  // 1草稿2上架3下架
+  int32 status = 9;
+  // 编辑版本
+  string lock_version = 10;
+  // 买家列表中的业务服务规格卡片。
+  repeated SKU service_skus = 11;
+  // 商品下有效规格数量（仅管理端列表返回）
+  int32 sku_count = 12;
+  // 最低积分单价；无规格为空串
+  string min_points_price = 13;
+  // 最高积分单价；无规格为空串
+  string max_points_price = 14;
+  // 卡密使用按钮文案（仅CARD有效）
+  string usage_button_text = 15;
+  // 卡密外部兑换链接模板（仅CARD有效，支持{code}占位符）
+  string redeem_url = 16;
+  // 全品类使用指引说明
+  string usage_guide = 17;
+  // 买家列表中的可售规格列表（覆盖 CARD、FILE、SERVICE，按 sort 和 id 升序）
+  repeated SKU skus = 18;
+  repeated string highlights = 19;
+  string notice_mode = 20;
+  string exchange_notice = 21;
+  string cover_url = 22;
+  string effective_exchange_notice = 23;
+  // 启用规格数量（仅管理端列表返回）
+  int32 active_sku_count = 24;
+  // 可用卡密总库存（大整数字符串，仅CARD且管理端列表返回）
+  string available_stock_total = 25;
+  // 缺货启用规格数量（仅CARD且管理端列表返回）
+  int32 zero_stock_sku_count = 26;
+  // 低库存启用规格数量（仅CARD且管理端列表返回）
+  int32 low_stock_sku_count = 27;
+  // 未绑定资源或服务商停售的启用规格数量（仅SERVICE/FILE且管理端列表返回）
+  int32 unbound_sku_count = 28;
+  // 履约健康度级别：OK、WARNING 或 ERROR（仅管理端列表返回）
+  string health_level = 29;
+  // 简短只读履约摘要（仅管理端列表返回）
+  string bound_summary = 30;
+}
+
+// ProductListRequest 查询商品分页。
+message ProductListRequest {
+  // 默认1
+  int32 current = 1;
+  // 默认20；1至100
+  int32 size = 2;
+  // 可选类目ID
+  string category_id = 3 [(blade.v1.field).id_string = true];
+  // 名称或编码；至多100字符
+  string keyword = 4;
+  // 后台可选状态；0不筛选
+  int32 status = 5;
+  // 按类目筛选时是否包含所有后代子类目
+  bool include_descendants = 6;
+  // 可选交付类型筛选（CARD/FILE/SERVICE）
+  string delivery_type = 7;
+  // 仅管理端允许：只查询 health_level 为 WARNING 或 ERROR 的待处理商品
+  bool alert_only = 8;
+  // 排序方式：管理端允许 ""、"sort_asc"、"price_asc"、"price_desc" 或 "stock_asc"；买家端允许 ""、"default"（可兑优先）、"price_asc" 或 "price_desc"
+  string sort_by = 9;
+}
+
+// ProductStatusCounts 返回当前筛选范围下管理端商品各状态及预警分布计数。
+message ProductStatusCounts {
+  // 全部有效商品数
+  int64 all = 1;
+  // 出售中商品数（status=2）
+  int64 published = 2;
+  // 草稿商品数（status=1）
+  int64 draft = 3;
+  // 已下架商品数（status=3）
+  int64 unpublished = 4;
+  // 待处理预警商品数（health_level 为 WARNING 或 ERROR）
+  int64 alert = 5;
+  // 筛选范围内未删除规格总数
+  int64 total_skus = 6;
+}
+
+// ProductList 返回商品分页。
+message ProductList {
+  // 商品
+  repeated Product records = 1;
+  // 总数
+  int64 total = 2;
+  // 当前页
+  int32 current = 3;
+  // 页容量
+  int32 size = 4;
+  // 管理端状态与预警分布计数（忽略 status 与 alert_only 过滤；买家端不返回）
+  ProductStatusCounts status_counts = 5;
+}
+
+// SaveProductRequest 编辑商品资料；状态通过专用操作修改。
+message SaveProductRequest {
+  // 创建为空
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 类目ID
+  string category_id = 2 [(blade.v1.field).id_string = true];
+  // 创建必填；修改只能原值
+  string code = 3;
+  // 1至200字符
+  string name = 4;
+  // 创建必填且不可修改
+  string delivery_type = 5;
+  // 纯文本至多20000字符
+  string description = 6;
+  // 公开封面或空
+  string cover_attach_id = 7 [(blade.v1.field).id_string = true];
+  // 排序
+  int32 sort = 8;
+  // 修改必填
+  string lock_version = 9 [(blade.v1.field).id_string = true];
+  // 卡密使用按钮文案（仅CARD允许非空，至多40字符）
+  string usage_button_text = 10;
+  // 卡密外部兑换链接模板（仅CARD允许非空，支持{code}占位符）
+  string redeem_url = 11;
+  // 全品类使用指引说明
+  string usage_guide = 12;
+  repeated string highlights = 13;
+  string notice_mode = 14;
+  string exchange_notice = 15;
+}
+
+// OneStopSKUInput 描述统一单/多规格一站式保存中的单条规格输入。
+message OneStopSKUInput {
+  // 规格ID；新增为空
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 预期编辑并发版本；新增为空，修改必填
+  string lock_version = 2 [(blade.v1.field).id_string = true];
+  // 不可变规格编码；新增留空自动生成
+  string code = 3;
+  // 规格名称；1至200字符
+  string name = 4;
+  // 正整数积分单价
+  string points_price = 5 [(blade.v1.field).id_string = true];
+  // 1启用2停用
+  int32 status = 6;
+  // 排序
+  int32 sort = 7;
+  // SERVICE 必填交付方标识
+  string provider_code = 8;
+  // SERVICE 必填权益版本ID
+  string entitlement_version_id = 9;
+  // FILE 私有附件ID
+  string attach_id = 10 [(blade.v1.field).id_string = true];
+  // CARD 可选首批卡密内容（敏感）
+  repeated string initial_cards = 11 [(blade.v1.field).write_only = true];
+}
+
+// SaveProductOneStopRequest 同时维护商品、默认规格和可选首批库存。
+message SaveProductOneStopRequest {
+  string id = 1 [(blade.v1.field).id_string = true];
+  string category_id = 2 [(blade.v1.field).id_string = true];
+  string code = 3;
+  string name = 4;
+  string delivery_type = 5;
+  string description = 6;
+  string cover_attach_id = 7 [(blade.v1.field).id_string = true];
+  int32 sort = 8;
+  string lock_version = 9 [(blade.v1.field).id_string = true];
+  string usage_button_text = 10;
+  string redeem_url = 11;
+  string usage_guide = 12;
+  repeated string highlights = 13;
+  string notice_mode = 14;
+  string exchange_notice = 15;
+  string points_price = 16 [(blade.v1.field).id_string = true];
+  string provider_code = 17;
+  string entitlement_version_id = 18;
+  string attach_id = 19 [(blade.v1.field).id_string = true];
+  repeated string initial_cards = 20 [(blade.v1.field).write_only = true];
+  bool publish = 21;
+  // 非空时启用统一多规格事务保存（1至100条）
+  repeated OneStopSKUInput skus = 22;
+  // 单规格兼容模式下可选指定默认规格名
+  string sku_name = 23;
+  // 待 CAS 逻辑删除的无引用规格列表
+  repeated DeleteRequest removed_skus = 24;
+}
+
+// DuplicateProductRequest 将源商品和首个有效规格复制为新草稿。
+message DuplicateProductRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string lock_version = 2 [(blade.v1.field).id_string = true];
+  string new_name = 3;
+}
+
+// ShopPolicy 返回当前租户的生效须知。缺少自定义正文时使用系统条款。
+message ShopPolicy {
+  string default_exchange_notice = 1;
+  string lock_version = 2;
+  string effective_exchange_notice = 3;
+}
+
+// SaveShopPolicyRequest 保存租户须知。空正文恢复系统条款。
+message SaveShopPolicyRequest {
+  string default_exchange_notice = 1;
+  string lock_version = 2 [(blade.v1.field).id_string = true];
+}
+
+// UploadProductCoverRequest 接收有界的光栅图片内容。
+message UploadProductCoverRequest {
+  string filename = 1;
+  bytes content = 2 [(blade.v1.field).write_only = true];
+}
+
+// ProductCover 返回已冻结的封面 ID 和网关读取路径。
+message ProductCover {
+  string attach_id = 1;
+  string cover_url = 2;
+}
+
+// ShopCover 返回验证后的光栅图片内容。
+message ShopCover {
+  string content_type = 1;
+  bytes content = 2;
+}
+
+// SetProductStatusRequest 明确上下架并检查版本。
+message SetProductStatusRequest {
+  // 商品ID
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 2上架或3下架
+  int32 status = 2;
+  // 预期版本
+  string lock_version = 3 [(blade.v1.field).id_string = true];
+}
+
+// BatchVersionedItem 表示批量商品操作中的单条版本化目标。
+message BatchVersionedItem {
+  // 商品ID
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 预期编辑并发版本
+  string lock_version = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// BatchSetProductStatusRequest 批量上下架商品。
+message BatchSetProductStatusRequest {
+  // 目标状态：2上架或3下架
+  int32 status = 1 [(blade.v1.field).required = true];
+  // 目标商品列表（1至50条，不可重复）
+  repeated BatchVersionedItem items = 2 [(blade.v1.field).required = true];
+}
+
+// BatchMoveProductCategoryRequest 批量迁移商品所属类目。
+message BatchMoveProductCategoryRequest {
+  // 目标类目ID
+  string category_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 目标商品列表（1至50条，不可重复）
+  repeated BatchVersionedItem items = 2 [(blade.v1.field).required = true];
+}
+
+// BatchDeleteProductsRequest 批量逻辑删除非上架无引用商品。
+message BatchDeleteProductsRequest {
+  // 目标商品列表（1至50条，不可重复）
+  repeated BatchVersionedItem items = 1 [(blade.v1.field).required = true];
+}
+
+// BatchProductFailure 描述批量商品操作中单条失败的安全业务原因。
+message BatchProductFailure {
+  // 商品ID
+  string id = 1;
+  // 安全业务错误码
+  int32 code = 2;
+  // 安全脱敏失败说明
+  string message = 3;
+}
+
+// BatchProductMutationResult 返回批量商品操作的部分成功汇总与逐条失败明细。
+message BatchProductMutationResult {
+  // 成功条数
+  int32 succeeded_count = 1;
+  // 失败条数
+  int32 failed_count = 2;
+  // 成功商品ID列表
+  repeated string succeeded_ids = 3;
+  // 失败明细列表
+  repeated BatchProductFailure failures = 4;
+}
+
+// SKU 返回规格与成交条件。
+message SKU {
+  // 规格ID
+  string id = 1;
+  // 商品ID
+  string product_id = 2;
+  // 不可变编码
+  string code = 3;
+  // 规格名
+  string name = 4;
+  // 正整数积分
+  string points_price = 5;
+  // 确认成交条件修订
+  string sale_revision = 6;
+  // 编辑版本
+  string lock_version = 7;
+  // 1启用2停用
+  int32 status = 8;
+  // 排序
+  int32 sort = 9;
+  // 当前FILE绑定版本或空
+  string product_asset_id = 10;
+  // CARD可售数量；FILE为空
+  string available_stock = 11;
+  // SERVICE 的交付方标识，仅管理端返回。
+  string provider_code = 12;
+  // SERVICE 当前绑定的权益展示。
+  fulfillment.v1.EntitlementVersion entitlement_version = 13;
+  // SERVICE 当前销售开关和本地目录状态允许兑换。
+  bool redeemable = 14;
+  // VPN 商品可查询当前买家的购买预览，由商城列表和详情返回。
+  bool vpn_purchase_preview = 15;
+  // FILE 规格绑定资料显示名（仅管理端返回）
+  string product_asset_name = 16;
+}
+
+// SKUList 返回商品下有效规格。
+message SKUList {
+  // 规格
+  repeated SKU records = 1;
+}
+
+// SaveSKURequest 编辑规格并推进成交条件修订。
+message SaveSKURequest {
+  // 创建为空
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 不可变商品引用
+  string product_id = 2 [(blade.v1.field).id_string = true];
+  // 不可变编码
+  string code = 3;
+  // 1至200字符
+  string name = 4;
+  // 正整数积分
+  string points_price = 5 [(blade.v1.field).id_string = true];
+  // 1启用2停用
+  int32 status = 6;
+  // 排序
+  int32 sort = 7;
+  // 修改必填
+  string lock_version = 8 [(blade.v1.field).id_string = true];
+  // SERVICE 必填的受信交付方标识。
+  string provider_code = 9;
+  // SERVICE 必填的交付方版本引用。
+  string entitlement_version_id = 10;
+}
+
+// FulfillmentProviders 返回当前租户可以选择的交付方。
+message FulfillmentProviders {
+  repeated FulfillmentProvider records = 1;
+}
+
+// FulfillmentProvider 返回运营可以选择的安全注册字段。
+message FulfillmentProvider {
+  string code = 1;
+  string name = 2;
+  bool sales_enabled = 3;
+}
+
+// FulfillmentVersionsRequest 查询可绑定的指定交付方权益版本。
+message FulfillmentVersionsRequest {
+  string provider_code = 1 [(blade.v1.field).required = true];
+  int32 current = 2;
+  int32 size = 3;
+}
+
+// ProductDetail 返回商品及规格。
+message ProductDetail {
+  // 商品
+  Product product = 1;
+  // 有效规格
+  repeated SKU skus = 2;
+}
+
+// BindFileRequest 新建不可变资料绑定；请求前完成Resource托管验证。
+message BindFileRequest {
+  // FILE规格
+  string sku_id = 1 [(blade.v1.field).id_string = true];
+  // 同租户私有托管附件
+  string attach_id = 2 [(blade.v1.field).id_string = true];
+  // 预期规格版本
+  string lock_version = 3 [(blade.v1.field).id_string = true];
+}
+
+// FileBinding 返回安全资料版本，不含对象Key或URL。
+message FileBinding {
+  // 绑定ID
+  string id = 1;
+  // 规格ID
+  string sku_id = 2;
+  // 资料版本
+  string version = 3;
+  // 资料名称
+  string display_name = 4;
+  // 更新后成交修订
+  string sale_revision = 5;
+  // 更新后规格版本
+  string lock_version = 6;
+}
+
+// InventoryListRequest 查询掩码库存或批次。
+message InventoryListRequest {
+  // 默认1
+  int32 current = 1;
+  // 1至100
+  int32 size = 2;
+  // 可选规格
+  string sku_id = 3 [(blade.v1.field).id_string = true];
+  // 可选批次
+  string batch_id = 4 [(blade.v1.field).id_string = true];
+  // 0不筛选；1可售2已售3停用
+  int32 status = 5;
+}
+
+// CardSummary 不返回可逆卡密材料。
+message CardSummary {
+  // 库存ID
+  string id = 1;
+  // 规格ID
+  string sku_id = 2;
+  // 批次ID
+  string batch_id = 3;
+  // 固定******
+  string masked_content = 4;
+  // 1可售2已售3停用
+  int32 status = 5;
+  // 已售项或空
+  string order_item_id = 6;
+}
+
+// CardList 返回掩码库存分页。
+message CardList {
+  // 掩码库存
+  repeated CardSummary records = 1;
+  // 总数
+  int64 total = 2;
+  // 页码
+  int32 current = 3;
+  // 页容量
+  int32 size = 4;
+}
+
+// BatchSummary 返回导入批次统计。
+message BatchSummary {
+  // 批次ID
+  string id = 1;
+  // 规格ID
+  string sku_id = 2;
+  // 来源标签
+  string source_name = 3;
+  // 成功条数
+  int32 card_count = 4;
+  // UTC RFC3339毫秒
+  string create_time = 5;
+}
+
+// BatchList 返回导入批次分页。
+message BatchList {
+  // 批次
+  repeated BatchSummary records = 1;
+  // 总数
+  int64 total = 2;
+  // 页码
+  int32 current = 3;
+  // 页容量
+  int32 size = 4;
+}
+
+// PreviewCardsRequest 仅内存完整校验卡密。
+message PreviewCardsRequest {
+  // CARD规格
+  string sku_id = 1 [(blade.v1.field).id_string = true];
+  // 1至5000行；规范化后每行1至512字节；敏感
+  repeated string contents = 2 [(blade.v1.field).write_only = true];
+  // 1至100字符标签
+  string source_name = 3;
+}
+
+// ImportIssue 返回行号与固定原因，不回显内容。
+message ImportIssue {
+  // 从1开始
+  int32 row = 1;
+  // EMPTY/INVALID/DUPLICATE/EXISTS
+  string code = 2;
+  // 安全固定提示
+  string message = 3;
+}
+
+// CardPreview 返回全批校验结果。
+message CardPreview {
+  // 整批可确认
+  bool valid = 1;
+  // 有效总条数
+  int32 count = 2;
+  // 有效时返回租户SKU绑定HMAC
+  string preview_digest = 3;
+  // 最多100条错误及总计
+  repeated ImportIssue errors = 4;
+  // 完整错误总数
+  int32 error_count = 5;
+}
+
+// ImportCardsRequest 重新验证整批并原子导入。
+message ImportCardsRequest {
+  // 规格ID
+  string sku_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 与预览同样的敏感内容
+  repeated string contents = 2 [(blade.v1.field) = {required: true, write_only: true}];
+  // 来源标签
+  string source_name = 3;
+  // 预览摘要
+  string preview_digest = 4 [(blade.v1.field).required = true];
+  // 确认请求号
+  string request_id = 5;
+}
+
+// SetCardStatusRequest 仅在可售和停用间切换。
+message SetCardStatusRequest {
+  // 卡密ID
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 1可售或3停用
+  int32 status = 2;
+}
+
+// Account 返回安全积分账户。
+message Account {
+  // 不存在时空串
+  string id = 1;
+  // 所有者ID
+  string owner_id = 2;
+  // POINTS
+  string asset_type = 3;
+  // 不存在时0
+  string available = 4;
+  // 记账修订
+  string lock_version = 5;
+  // 1启用2冻结；未开户为1
+  int32 status = 6;
+  // 冻结状态并发版本；未开户为1
+  string state_revision = 7;
+  // 运营列表用户账号摘要，邮箱形式脱敏。
+  string owner_account = 8;
+  // 运营列表用户显示名称。
+  string owner_name = 9;
+  // 运营列表用户状态。
+  int32 owner_status = 10;
+}
+
+// AccountListRequest 查询后台账户。
+message AccountListRequest {
+  // 默认1
+  int32 current = 1;
+  // 1至100
+  int32 size = 2;
+  // 可选所有者
+  string owner_id = 3 [(blade.v1.field).id_string = true];
+  // 0不筛选1启用2冻结
+  int32 status = 4;
+  // 可选用户名词首匹配或邮箱完全匹配。
+  string keyword = 5;
+}
+
+// AccountList 返回账户分页。
+message AccountList {
+  // 账户
+  repeated Account records = 1;
+  // 总数
+  int64 total = 2;
+  // 页码
+  int32 current = 3;
+  // 页容量
+  int32 size = 4;
+}
+
+// AdjustPointsRequest 发放或扣减积分而非设置余额。
+message AdjustPointsRequest {
+  // 经System验证目标用户
+  string owner_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 必填POINTS
+  string asset_type = 2;
+  // 非零带符号整数
+  string delta = 3 [(blade.v1.field).required = true];
+  // 1至500字符
+  string reason = 4 [(blade.v1.field).required = true];
+  // 业务确认号
+  string request_id = 5;
+}
+
+// ReverseEntryRequest 整笔冲正原手工条目。
+message ReverseEntryRequest {
+  // 原MANUAL条目
+  string entry_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 1至500字符
+  string reason = 2 [(blade.v1.field).required = true];
+  // 确认号
+  string request_id = 3;
+}
+
+// SetAccountStatusRequest 冻结或解除冻结已有账户。
+message SetAccountStatusRequest {
+  // 账户ID
+  string id = 1 [(blade.v1.field).id_string = true];
+  // 1启用2冻结
+  int32 status = 2;
+  // 预期状态并发版本
+  string state_revision = 3 [(blade.v1.field).id_string = true];
+}
+
+// Entry 返回不可变积分账本。
+message Entry {
+  // 条目ID
+  string id = 1;
+  // 账户ID
+  string account_id = 2;
+  // 记账修订
+  string account_revision = 3;
+  // 带符号变动
+  string delta = 4;
+  // 变动前
+  string before_value = 5;
+  // 变动后
+  string after_value = 6;
+  // MANUAL/REVERSAL/REDEMPTION
+  string source_type = 7;
+  // 来源引用
+  string source_id = 8;
+  // 原因
+  string reason = 9;
+  // 原条目或空
+  string reversal_of_id = 10;
+  // 操作者
+  string create_user = 11;
+  // UTC RFC3339毫秒
+  string create_time = 12;
+}
+
+// EntryListRequest 查询账本分页；本人查询禁止传账户或所有者。
+message EntryListRequest {
+  // 默认1
+  int32 current = 1;
+  // 1至100
+  int32 size = 2;
+  // 仅后台可选账户
+  string account_id = 3 [(blade.v1.field).id_string = true];
+  // 可选来源
+  string source_type = 4;
+}
+
+// EntryList 返回账本分页。
+message EntryList {
+  // 条目
+  repeated Entry records = 1;
+  // 总数
+  int64 total = 2;
+  // 页码
+  int32 current = 3;
+  // 页容量
+  int32 size = 4;
+}
+
+// RedeemRequest 由服务端计算成交并原子兑换。
+message RedeemRequest {
+  // 规格ID
+  string sku_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // CARD1至100；FILE1
+  int32 quantity = 2;
+  // 展示时修订
+  string sale_revision = 3 [(blade.v1.field).id_string = true];
+  // 必填POINTS
+  string settlement_method = 4 [(blade.v1.field).required = true];
+  // 一次确认的稳定请求号
+  string request_id = 5;
+  // VPN 结算预览的可选确认标识。缺省时按服务端本次预检条件成交。
+  string confirmation = 6;
+}
+
+// ShopPurchasePreviewRequest 按商城 SKU 查询当前登录买家的 VPN 结算条件。
+message ShopPurchasePreviewRequest {
+  string sku_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ShopPurchasePreview 描述一个 VPN 周期的积分、期限、流量与可预约时间。
+message ShopPurchasePreview {
+  string points_price = 1;
+  string sale_revision = 2;
+  string version_id = 3;
+  string action = 4;
+  string reason = 5;
+  int64 starts_at = 6;
+  int64 expires_at = 7;
+  int64 committed_until = 8;
+  int32 duration_days = 9;
+  string quota_bytes = 10;
+  string confirmation = 11;
+  string version_title = 12;
+  // 直接续期前的已确认服务到期 Unix 秒。
+  int64 previous_expires_at = 13;
+  // 直接续期后的目标服务到期 Unix 秒。
+  int64 renewed_expires_at = 14;
+}
+
+// Order 返回已完成订单安全信息。
+message Order {
+  // 订单ID
+  string id = 1;
+  // 订单号
+  string order_no = 2;
+  // 买家ID
+  string buyer_id = 3;
+  // 成交积分
+  string total_points = 4;
+  // POINTS
+  string settlement_method = 5;
+  // POINT
+  string unit = 6;
+  // 1完成
+  int32 status = 7;
+  // UTC RFC3339毫秒
+  string completed_time = 8;
+  // 积分结算状态：SETTLED、REFUND_PENDING 或 REFUNDED，与异步履约状态独立。
+  string settlement_status = 9;
+  // 履约状态。同步交付的历史订单为 DELIVERED。
+  string fulfillment_status = 10;
+  // 成交商品名摘要
+  string product_name = 11;
+  // 成交规格名摘要
+  string sku_name = 12;
+  // 成交份数摘要
+  int32 quantity = 13;
+  // 交付方式摘要（CARD/FILE/SERVICE）
+  string delivery_type = 14;
+  // 买家账号摘要，邮箱形式脱敏（仅管理端返回）
+  string buyer_account = 15;
+  // 买家显示名称（仅管理端返回）
+  string buyer_name = 16;
+  // 异常履约故障码摘要（仅管理端返回）
+  string failure_code = 17;
+  // 管理读接口可选的按原字段键组织的名称。
+  map<string, system.v1.TranslationField> translations = 18;
+  // 本人订单的续期进度，独立于履约和退款状态。
+  string renewal_status = 19;
+  // VPN 曾确认的预约时段。生效和失败状态仍以 fulfillment_status 为准。
+  fulfillment.v1.Reservation reservation = 20;
+  // 本人续期订单经面板确认后的服务到期 Unix 秒。
+  int64 renewed_expires_at = 21;
+  // CARD 订单中买家已标记使用的卡密份数。
+  int32 card_used_count = 22;
+}
+
+// OrderItem 返回不可变成交快照。
+message OrderItem {
+  // 条目ID
+  string id = 1;
+  // 成交商品名
+  string product_name = 2;
+  // 成交规格名
+  string sku_name = 3;
+  // 成交编码
+  string sku_code = 4;
+  // 成交单价
+  string points_price = 5;
+  // 成交份数
+  int32 quantity = 6;
+  // CARD或FILE
+  string delivery_type = 7;
+  // FILE版本绑定或空
+  string product_asset_id = 8;
+  // FILE资料名或空
+  string asset_display_name = 9;
+  // 成交快照：卡密使用按钮文案
+  string usage_button_text = 10;
+  // 成交快照：卡密外部兑换链接模板
+  string redeem_url = 11;
+  // 成交快照：全品类使用指引说明
+  string usage_guide = 12;
+  string exchange_notice = 13;
+}
+
+// OrderDetail 不含明文卡密和下载URL。
+message OrderDetail {
+  // 订单
+  Order order = 1;
+  // 本期唯一成交项
+  OrderItem item = 2;
+  // 结算事实ID
+  string settlement_id = 3;
+  // 扣分条目ID
+  string asset_entry_id = 4;
+  // SERVICE 的持久任务与成交权益快照。
+  ServiceFulfillment fulfillment = 5;
+  // 买家积分账户ID，用于只读核对跳转（仅管理端返回）
+  string account_id = 6;
+}
+
+// ServiceFulfillment 返回订单的安全履约状态和成交权益快照。
+message ServiceFulfillment {
+  string id = 1;
+  string status = 2;
+  fulfillment.v1.EntitlementVersion entitlement_version = 3;
+  string failure_code = 4;
+}
+
+// OrderListRequest 查询完成订单分页。
+message OrderListRequest {
+  // 默认1
+  int32 current = 1;
+  // 1至100
+  int32 size = 2;
+  // 仅后台可选买家
+  string buyer_id = 3 [(blade.v1.field).id_string = true];
+  // 精确订单号
+  string order_no = 4;
+  // 可选UTC起始包含
+  string from_time = 5;
+  // 可选UTC结束不包含
+  string to_time = 6;
+  // 可选履约状态筛选（DISPATCH_PENDING/PROCESSING/UNCERTAIN/DELIVERED/NOT_DELIVERED）
+  string fulfillment_status = 7;
+  // 仅后台可选买家关键词（账号前缀、昵称前缀、完整邮箱或精确ID）
+  string buyer_keyword = 8;
+}
+
+// OrderStatusCounts 返回当前筛选范围下各履约状态的订单分布计数。
+message OrderStatusCounts {
+  int64 all = 1;
+  int64 delivered = 2;
+  int64 processing = 3;
+  int64 dispatch_pending = 4;
+  int64 uncertain = 5;
+  int64 not_delivered = 6;
+}
+
+// OrderBuyerOptionsRequest 查找已授权订单对应的兑换人。
+message OrderBuyerOptionsRequest {
+  string keyword = 1;
+}
+
+// OrderBuyerOptions 返回最多 20 个可见订单兑换人选项。
+message OrderBuyerOptions {
+  repeated system.v1.TranslationItem records = 1;
+}
+
+// OrderList 返回完成订单分页。
+message OrderList {
+  // 订单
+  repeated Order records = 1;
+  // 总数
+  int64 total = 2;
+  // 页码
+  int32 current = 3;
+  // 页容量
+  int32 size = 4;
+  // 各履约状态分布计数（不含状态自身过滤）
+  OrderStatusCounts status_counts = 5;
+}
+
+// DeliveryUnit 仅本人主动取货返回已分配卡密或权益ID。
+message DeliveryUnit {
+  // 份序号
+  int32 unit_no = 1;
+  // CARD或FILE
+  string delivery_type = 2;
+  // CARD明文；敏感
+  string card_content = 3;
+  // FILE权益ID
+  string entitlement_id = 4;
+  // 买家自助标记卡密已使用时间（UTC RFC3339Nano）；未使用为空串
+  string buyer_used_time = 5;
+}
+
+// MarkDeliveryUsedRequest 标记或撤销本人卡密交付份的使用状态。
+message MarkDeliveryUsedRequest {
+  // 本人订单ID
+  string order_id = 1 [(blade.v1.field).id_string = true];
+  // 份序号（1起）
+  int32 unit_no = 2;
+  // true 标记已使用；false 撤销标记
+  bool used = 3;
+}
+
+// DeliveryUsageResult 返回单份卡密使用状态变更后的最新进度。
+message DeliveryUsageResult {
+  // 本人订单ID
+  string order_id = 1;
+  // 份序号
+  int32 unit_no = 2;
+  // 买家自助标记已使用时间（UTC RFC3339Nano）；未标记为空串
+  string buyer_used_time = 3;
+  // 该订单当前已标记使用的卡密总份数
+  int32 card_used_count = 4;
+}
+
+// MyDelivery 返回本人订单取货结果。
+message MyDelivery {
+  // 订单ID
+  string order_id = 1;
+  // 按份序号升序
+  repeated DeliveryUnit records = 2;
+}
+
+// DownloadResult 仅本人取得60秒链接。
+message DownloadResult {
+  // 短期签名URL；敏感
+  string url = 1;
+  // 固定60秒
+  int32 expires_in = 2;
+  // 安全文件名
+  string display_name = 3;
+}
+
+// ReconcileRequest 对有限范围只读核对。
+message ReconcileRequest {
+  // UTC起始包含
+  string from_time = 1;
+  // UTC结束不包含；跨度至多31天
+  string to_time = 2;
+  // 可选账户
+  string account_id = 3 [(blade.v1.field).id_string = true];
+  // 可选根对象游标；每页独立只读快照，必须沿用同一窗口和账户过滤
+  string cursor = 4;
+  // 默认10000；1至10000个账户/订单根对象
+  int32 page_size = 5;
+}
+
+// ReconcileFinding 返回异常引用且不修改业务表。
+message ReconcileFinding {
+  // ACCOUNT_CHAIN/ORDER_SETTLEMENT/CARD_DELIVERY
+  string kind = 1;
+  // 异常主体ID
+  string subject_id = 2;
+  // 安全固定差异描述
+  string message = 3;
+}
+
+// ReconcileResult 返回有限核对结果。
+message ReconcileResult {
+  // 最多1000异常
+  repeated ReconcileFinding records = 1;
+  // 超过上限需缩小窗口
+  bool truncated = 2;
+  // 核对时刻；并发写入时仅供定位
+  string checked_at = 3;
+  // 还有根对象时返回下一页游标；空串表示根对象已扫描结束
+  string next_cursor = 4;
+  // 本页已核对根对象数；不含额外查看的下一行
+  int32 scanned_roots = 5;
+}
+
+// CommerceService 提供经营租户内的商品、积分兑换和本人交付；所有方法必须验证受信身份。
+service CommerceService {
+  option (blade.v1.service) = {
+    logical_service: "commerce"
+    default_rpc_scope: "blade.rpc.commerce.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: REALTIME_RESOLVE
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: true
+      omit_audit_payload: true
+      max_body_bytes: 4194304
+      tenant_mode: COMMERCE_FIXED
+      error_profile: COMMERCE
+    }
+  };
+
+  // ListCategories 对应GET /blade-commerce/category/list，commerce:catalog:view。
+  rpc ListCategories(Empty) returns (CategoryList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/category/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:view"]
+      }
+    };
+  }
+  // SaveCategory 对应POST /blade-commerce/category/submit，commerce:catalog:edit。
+  rpc SaveCategory(SaveCategoryRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/category/submit"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // DeleteCategory 对应POST /blade-commerce/category/remove，commerce:catalog:delete。
+  rpc DeleteCategory(DeleteRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/category/remove"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:delete"]
+      }
+    };
+  }
+  // ListProducts 对应GET /blade-commerce/product/list，commerce:catalog:view。
+  rpc ListProducts(ProductListRequest) returns (ProductList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/product/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "category_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:view"]
+      }
+    };
+  }
+  // GetProduct 对应GET /blade-commerce/product/detail，commerce:catalog:view。
+  rpc GetProduct(IDRequest) returns (ProductDetail) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/product/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:view"]
+      }
+    };
+  }
+  // SaveProduct 对应POST /blade-commerce/product/submit，commerce:catalog:edit。
+  rpc SaveProduct(SaveProductRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/submit"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // SetProductStatus 对应POST /blade-commerce/product/status，commerce:catalog:publish。
+  rpc SetProductStatus(SetProductStatusRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/status"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:publish"]
+      }
+    };
+  }
+  // DeleteProduct 对应POST /blade-commerce/product/remove，commerce:catalog:delete。
+  rpc DeleteProduct(DeleteRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/remove"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:delete"]
+      }
+    };
+  }
+  // ListSKUs 对应GET /blade-commerce/product/sku/list，commerce:catalog:view。
+  rpc ListSKUs(IDRequest) returns (SKUList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/product/sku/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:view"]
+      }
+    };
+  }
+  // SaveSKU 对应POST /blade-commerce/product/sku/submit，commerce:catalog:edit。
+  rpc SaveSKU(SaveSKURequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/sku/submit"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // DeleteSKU 对应POST /blade-commerce/product/sku/remove，commerce:catalog:delete。
+  rpc DeleteSKU(DeleteRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/sku/remove"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:delete"]
+      }
+    };
+  }
+  // ListFulfillmentProviders 对应GET /blade-commerce/product/fulfillment/providers，commerce:catalog:edit。
+  rpc ListFulfillmentProviders(Empty) returns (FulfillmentProviders) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/product/fulfillment/providers"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // ListFulfillmentVersions 对应GET /blade-commerce/product/fulfillment/versions，commerce:catalog:edit。
+  rpc ListFulfillmentVersions(FulfillmentVersionsRequest) returns (fulfillment.v1.ListEntitlementVersionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/product/fulfillment/versions"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "provider_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // BindFile 对应POST /blade-commerce/product/file/bind，commerce:catalog:file。
+  rpc BindFile(BindFileRequest) returns (FileBinding) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/file/bind"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:file"]
+      }
+    };
+  }
+  // ListCards 对应GET /blade-commerce/inventory/card/list，commerce:inventory:view。
+  rpc ListCards(InventoryListRequest) returns (CardList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/inventory/card/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:view"]
+      }
+    };
+  }
+  // ListCardBatches 对应GET /blade-commerce/inventory/batch/list，commerce:inventory:view。
+  rpc ListCardBatches(InventoryListRequest) returns (BatchList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/inventory/batch/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:view"]
+      }
+    };
+  }
+  // PreviewCards 对应POST /blade-commerce/inventory/preview，commerce:inventory:import。
+  rpc PreviewCards(PreviewCardsRequest) returns (CardPreview) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/preview"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:import"]
+      }
+    };
+  }
+  // ImportCards 对应POST /blade-commerce/inventory/import，commerce:inventory:import。
+  rpc ImportCards(ImportCardsRequest) returns (BatchSummary) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/import"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:import"]
+      }
+    };
+  }
+  // SetCardStatus 对应POST /blade-commerce/inventory/card/status，commerce:inventory:edit。
+  rpc SetCardStatus(SetCardStatusRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/card/status"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:edit"]
+      }
+    };
+  }
+  // ListAccounts 对应GET /blade-commerce/asset/account/list，commerce:asset:view。
+  rpc ListAccounts(AccountListRequest) returns (AccountList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/asset/account/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "owner_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:asset:view"]
+      }
+    };
+  }
+  // AdjustPoints 对应POST /blade-commerce/asset/adjust，commerce:asset:adjust。
+  rpc AdjustPoints(AdjustPointsRequest) returns (Entry) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/asset/adjust"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "owner_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:asset:adjust"]
+        target_user_field: "owner_id"
+      }
+    };
+  }
+  // ReverseEntry 对应POST /blade-commerce/asset/reverse，commerce:asset:reverse。
+  rpc ReverseEntry(ReverseEntryRequest) returns (Entry) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/asset/reverse"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "entry_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:asset:reverse"]
+      }
+    };
+  }
+  // SetAccountStatus 对应POST /blade-commerce/asset/account/status，commerce:asset:freeze。
+  rpc SetAccountStatus(SetAccountStatusRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/asset/account/status"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:asset:freeze"]
+      }
+    };
+  }
+  // ListEntries 对应GET /blade-commerce/asset/entry/list，commerce:asset:view。
+  rpc ListEntries(EntryListRequest) returns (EntryList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/asset/entry/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "account_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:asset:view"]
+      }
+    };
+  }
+  // ListOrders 对应GET /blade-commerce/order/list，commerce:order:view。
+  rpc ListOrders(OrderListRequest) returns (OrderList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/order/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "buyer_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:order:view"]
+      }
+    };
+  }
+  // ListOrderBuyerOptions 查找已授权订单引用的兑换人。
+  rpc ListOrderBuyerOptions(OrderBuyerOptionsRequest) returns (OrderBuyerOptions) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/order/buyer-options"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:order:view"]
+      }
+    };
+  }
+  // GetOrder 对应GET /blade-commerce/order/detail，commerce:order:view。
+  rpc GetOrder(IDRequest) returns (OrderDetail) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/order/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:order:view"]
+      }
+    };
+  }
+  // Reconcile 对应POST /blade-commerce/reconciliation/check，commerce:reconcile:view。
+  rpc Reconcile(ReconcileRequest) returns (ReconcileResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/reconciliation/check"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "account_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:reconcile:view"]
+      }
+    };
+  }
+  // ListShopCategories 对应GET /blade-commerce/shop/categories，commerce:shop:view；本人数据仅限本人。
+  rpc ListShopCategories(Empty) returns (CategoryList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/shop/categories"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:view"]
+      }
+    };
+  }
+  // ListShopProducts 对应GET /blade-commerce/shop/products，commerce:shop:view；本人数据仅限本人。
+  rpc ListShopProducts(ProductListRequest) returns (ProductList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/shop/products"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "category_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:view"]
+      }
+    };
+  }
+  // GetShopProduct 对应GET /blade-commerce/shop/product，commerce:shop:view；本人数据仅限本人。
+  rpc GetShopProduct(IDRequest) returns (ProductDetail) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/shop/product"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:view"]
+      }
+    };
+  }
+  // GetMyAsset 对应GET /blade-commerce/me/assets，commerce:me:assets；本人数据仅限本人。
+  rpc GetMyAsset(Empty) returns (Account) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/assets"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:assets"]
+      }
+    };
+  }
+  // ListMyEntries 对应GET /blade-commerce/me/entries，commerce:me:assets；本人数据仅限本人。
+  rpc ListMyEntries(EntryListRequest) returns (EntryList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/entries"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:assets"]
+      }
+    };
+  }
+  // Redeem 对应POST /blade-commerce/shop/redeem，commerce:shop:redeem；本人数据仅限本人。
+  rpc Redeem(RedeemRequest) returns (OrderDetail) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/shop/redeem"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:redeem"]
+      }
+    };
+  }
+  // PreviewShopPurchase 对应GET /blade-commerce/shop/preview，commerce:shop:redeem；只读校验本人购买条件。
+  rpc PreviewShopPurchase(ShopPurchasePreviewRequest) returns (ShopPurchasePreview) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/shop/preview"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:redeem"]
+      }
+    };
+  }
+  // ListMyOrders 对应GET /blade-commerce/me/orders，commerce:me:orders；本人数据仅限本人。
+  rpc ListMyOrders(OrderListRequest) returns (OrderList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/orders"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:orders"]
+      }
+    };
+  }
+  // GetMyOrder 对应GET /blade-commerce/me/order，commerce:me:orders；本人数据仅限本人。
+  rpc GetMyOrder(IDRequest) returns (OrderDetail) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/order"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:orders"]
+      }
+    };
+  }
+  // GetMyDelivery 对应GET /blade-commerce/me/deliveries，commerce:me:delivery；本人数据仅限本人。
+  rpc GetMyDelivery(IDRequest) returns (MyDelivery) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/deliveries"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:delivery"]
+      }
+    };
+  }
+  // MarkMyDeliveryUsed 对应POST /blade-commerce/me/deliveries/usage，commerce:me:delivery；本人数据仅限本人。
+  rpc MarkMyDeliveryUsed(MarkDeliveryUsedRequest) returns (DeliveryUsageResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/deliveries/usage"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "order_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:delivery"]
+      }
+    };
+  }
+  // GetMyDownload 对应POST /blade-commerce/me/downloads，commerce:me:delivery；本人数据仅限本人。
+  rpc GetMyDownload(IDRequest) returns (DownloadResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/downloads"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:delivery"]
+      }
+    };
+  }
+  // SaveProductOneStop 一站式维护商品、默认规格及首批库存。
+  rpc SaveProductOneStop(SaveProductOneStopRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/onestop-submit"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 16384
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // DuplicateProduct 复制源商品为新草稿。
+  rpc DuplicateProduct(DuplicateProductRequest) returns (MutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/duplicate"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        max_body_bytes: 16384
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // GetShopPolicy 读取后台租户级默认须知。
+  rpc GetShopPolicy(Empty) returns (ShopPolicy) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/settings/policy"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:settings:view"]
+        exact_permission: true
+      }
+    };
+  }
+  // SaveShopPolicy 按版本保存租户级默认须知。
+  rpc SaveShopPolicy(SaveShopPolicyRequest) returns (ShopPolicy) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/settings/policy"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  // GetBuyerShopPolicy 读取买家可见的生效默认须知。
+  rpc GetBuyerShopPolicy(Empty) returns (ShopPolicy) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/shop/policy"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:view"]
+      }
+    };
+  }
+  // UploadProductCover 上传并冻结封面用途。
+  rpc UploadProductCover(UploadProductCoverRequest) returns (ProductCover) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/cover/upload"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 2113536
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // GetShopCover 读取当前租户的冻结封面。
+  rpc GetShopCover(IDRequest) returns (ShopCover) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/shop/cover"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:view"]
+      }
+    };
+  }
+  // BatchSetProductStatus 对应POST /blade-commerce/product/batch-status，commerce:catalog:publish。
+  rpc BatchSetProductStatus(BatchSetProductStatusRequest) returns (BatchProductMutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/batch-status"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:publish"]
+      }
+    };
+  }
+  // BatchMoveProductCategory 对应POST /blade-commerce/product/batch-category，commerce:catalog:edit。
+  rpc BatchMoveProductCategory(BatchMoveProductCategoryRequest) returns (BatchProductMutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/batch-category"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 16384
+        audit_object_field: "category_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:edit"]
+      }
+    };
+  }
+  // BatchDeleteProducts 对应POST /blade-commerce/product/batch-remove，commerce:catalog:delete。
+  rpc BatchDeleteProducts(BatchDeleteProductsRequest) returns (BatchProductMutationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/product/batch-remove"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:catalog:delete"]
+      }
+    };
+  }
+}

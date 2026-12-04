@@ -134,3 +134,29 @@ func TestHealth_GRPCHealthServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, grpc_health_v1.HealthCheckResponse_NOT_SERVING, resp2.GetStatus())
 }
+
+func TestHealth_GRPCConnChecker(t *testing.T) {
+	// 1. nil 连接应返回故障
+	nilChecker := GRPCConnChecker("upstream-nil", nil)
+	assert.Error(t, nilChecker.Check(context.Background()))
+
+	// 2. 正常连接在活跃时应返回 nil，关闭 (Shutdown) 后应返回故障
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer lis.Close()
+
+	srv := grpc.NewServer()
+	go func() {
+		_ = srv.Serve(lis)
+	}()
+	defer srv.Stop()
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+
+	connChecker := GRPCConnChecker("upstream-auth", conn)
+	require.NoError(t, connChecker.Check(context.Background()))
+
+	require.NoError(t, conn.Close())
+	require.Error(t, connChecker.Check(context.Background()))
+}

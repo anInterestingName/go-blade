@@ -1,0 +1,7 @@
+# VPN 履约声明。调用方身份与证书由部署环境管理。
+provider: vpn
+name: VPN
+tenant_ids: ["000000"]
+# 仅供旧版回退。新版启售通过商城受管设置执行。
+sales_enabled: false
+timeout_ms: 2500

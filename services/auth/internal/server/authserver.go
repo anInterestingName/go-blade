@@ -55,6 +55,7 @@ func (s *AuthServer) Login(ctx context.Context, req *authv1.LoginRequest) (*auth
 		Password:    req.Password,
 		CaptchaKey:  req.CaptchaKey,
 		CaptchaCode: req.CaptchaCode,
+		Transaction: req.Transaction, EmailCode: req.EmailCode,
 	})
 	if err != nil {
 		return nil, xerr.ToGrpcError(err)
@@ -171,6 +172,7 @@ func (s *AuthServer) AcceptLoginChallenge(ctx context.Context, req *authv1.Accep
 		CaptchaCode:    req.CaptchaCode,
 		Remember:       req.Remember,
 		RememberFor:    req.RememberFor,
+		Transaction:    req.Transaction, EmailCode: req.EmailCode,
 	})
 	if err != nil {
 		return nil, xerr.ToGrpcError(err)
@@ -180,12 +182,22 @@ func (s *AuthServer) AcceptLoginChallenge(ctx context.Context, req *authv1.Accep
 	}, nil
 }
 
-// AcceptConsentChallenge 处理 gRPC 确认授权并注入 BladeClaims 的 Ory Hydra 授权挑战请求。
+// GetConsentChallenge 处理 gRPC 查询待确认授权的客户端与范围。
+func (s *AuthServer) GetConsentChallenge(ctx context.Context, req *authv1.GetConsentChallengeRequest) (*authv1.GetConsentChallengeResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "请求不能为空")
+	}
+	res, err := logic.NewHydraLogic(ctx, s.svcCtx).GetConsentChallenge(req.ConsentChallenge)
+	return res, xerr.ToGrpcError(err)
+}
+
+// AcceptConsentChallenge 处理 gRPC 确认或取消授权的 Ory Hydra 授权挑战请求。
 func (s *AuthServer) AcceptConsentChallenge(ctx context.Context, req *authv1.AcceptConsentChallengeRequest) (*authv1.AcceptConsentChallengeResponse, error) {
 	if req == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "request cannot be nil")
 	}
 	res, err := logic.NewHydraLogic(ctx, s.svcCtx).AcceptConsentChallenge(&types.AcceptConsentChallengeReq{
+		Reject:           req.Reject,
 		ConsentChallenge: req.ConsentChallenge,
 		GrantScope:       req.GrantScope,
 		Remember:         req.Remember,
@@ -212,5 +224,75 @@ func (s *AuthServer) AcceptLogoutChallenge(ctx context.Context, req *authv1.Acce
 	}
 	return &authv1.AcceptLogoutChallengeResponse{
 		RedirectTo: res.RedirectTo,
+	}, nil
+}
+
+// GetRegisterConfig 处理 gRPC 查询受控自助注册配置请求。
+func (s *AuthServer) GetRegisterConfig(ctx context.Context, req *authv1.GetRegisterConfigRequest) (*authv1.GetRegisterConfigResponse, error) {
+	tenantID := ""
+	if req != nil {
+		tenantID = req.GetTenantId()
+	}
+	res, err := logic.NewRegisterLogic(ctx, s.svcCtx).GetRegisterConfig(tenantID)
+	if err != nil {
+		return nil, xerr.ToGrpcError(err)
+	}
+	return &authv1.GetRegisterConfigResponse{
+		Enabled:           res.Enabled,
+		DefaultTenantId:   res.DefaultTenantID,
+		CaptchaEnabled:    res.CaptchaEnabled,
+		AccountMinLength:  int32(res.AccountMinLength),
+		AccountMaxLength:  int32(res.AccountMaxLength),
+		PasswordMinLength: int32(res.PasswordMinLength),
+		PasswordMaxLength: int32(res.PasswordMaxLength),
+	}, nil
+}
+
+// Register 处理 gRPC 访客受控自助注册请求。
+func (s *AuthServer) Register(ctx context.Context, req *authv1.RegisterRequest) (*authv1.RegisterResponse, error) {
+	if req == nil {
+		return nil, status.Errorf(codes.InvalidArgument, "request cannot be nil")
+	}
+	res, err := logic.NewRegisterLogic(ctx, s.svcCtx).Register(&types.RegisterReq{
+		Email: req.GetEmail(), EmailCode: req.GetEmailCode(), Transaction: req.GetTransaction(),
+		TenantID:        req.GetTenantId(),
+		Account:         req.GetAccount(),
+		Name:            req.GetName(),
+		Password:        req.GetPassword(),
+		ConfirmPassword: req.GetConfirmPassword(),
+		CaptchaKey:      req.GetCaptchaKey(),
+		CaptchaCode:     req.GetCaptchaCode(),
+	})
+	if err != nil {
+		return nil, xerr.ToGrpcError(err)
+	}
+	return &authv1.RegisterResponse{
+		TenantId:   res.TenantID,
+		Account:    res.Account,
+		NextAction: res.NextAction,
+	}, nil
+}
+
+// CheckRegistration 提供不暴露用户资料的注册字段查重。
+func (s *AuthServer) CheckRegistration(ctx context.Context, req *authv1.CheckRegistrationRequest) (*authv1.CheckRegistrationResponse, error) {
+	out, err := logic.NewRegisterLogic(ctx, s.svcCtx).CheckRegistration(ctx, req)
+	return out, xerr.ToGrpcError(err)
+}
+
+// SendRegistrationCode 发送注册专用邮箱验证码。
+func (s *AuthServer) SendRegistrationCode(ctx context.Context, req *authv1.SendRegistrationCodeRequest) (*authv1.EmailCodeResponse, error) {
+	out, err := logic.NewRegisterLogic(ctx, s.svcCtx).SendRegistrationCode(ctx, req)
+	return out, xerr.ToGrpcError(err)
+}
+
+// UnlockAccounts 处理 gRPC 管理员解除账号登录失败临时锁定请求。
+func (s *AuthServer) UnlockAccounts(ctx context.Context, req *authv1.UnlockAccountsRequest) (*authv1.UnlockAccountsResponse, error) {
+	if req == nil || len(req.GetAccounts()) == 0 {
+		return &authv1.UnlockAccountsResponse{Unlocked: 0}, nil
+	}
+	protector := logic.NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
+	unlocked := protector.UnlockAccounts(ctx, req.GetTenantId(), req.GetAccounts())
+	return &authv1.UnlockAccountsResponse{
+		Unlocked: unlocked,
 	}, nil
 }

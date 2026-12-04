@@ -3,12 +3,15 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
+	"net"
+	"strconv"
 
 	pkgconfig "github.com/go-blade/pkg/config"
-	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/serviceboot"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/services/gateway/internal/config"
 	"github.com/go-blade/services/gateway/internal/handler"
 	"github.com/go-blade/services/gateway/internal/svc"
@@ -16,70 +19,79 @@ import (
 	"github.com/zeromicro/go-zero/rest"
 )
 
-var configFile = flag.String("f", "etc/gateway.yaml", "the config file")
+const serviceName = "gateway"
 
 func main() {
-	flag.Parse()
-
 	var c config.Config
-	if err := pkgconfig.LoadConfig(context.Background(), *configFile, &c); err != nil {
+	if err := pkgconfig.LoadService(context.Background(), serviceName, &c); err != nil {
 		panic(fmt.Sprintf("load gateway config failed: %v", err))
 	}
 
-	// 1. 初始化服务上下文
+	// 1. 初始化 OpenTelemetry Tracer、服务上下文与动态雪花算法节点
+	traceServiceName := c.Telemetry.Name
+	if traceServiceName == "" {
+		traceServiceName = "service-gateway"
+	}
+	tpHolder, traceErr := trace.InitTracer(trace.Config{
+		ServiceName: traceServiceName,
+		Endpoint:    c.Telemetry.Endpoint,
+		Sampler:     c.Telemetry.Sampler,
+	})
+	if traceErr != nil {
+		logx.Errorf("init gateway tracer failed: %v", traceErr)
+	}
+
+	if err := serviceboot.ConfigureRPC(context.Background(), c.Nacos, serviceName, false); err != nil {
+		panic(err)
+	}
+	nacosRegistry, err := serviceboot.OpenDiscovery(c.Nacos)
+	if err != nil {
+		panic(fmt.Errorf("初始化 Nacos Naming 失败: %w", err))
+	}
+	if nacosRegistry != nil {
+		defer nacosRegistry.Client().CloseClient()
+	}
+
 	svcCtx := svc.NewServiceContext(c)
 	defer svcCtx.Close()
+	if _, err := snowflake.InitAutoNode(context.Background(), "service-gateway"); err != nil {
+		logx.Errorf("init snowflake auto node failed: %v", err)
+	}
+	if len(c.Nacos.ServerConfigs) > 0 {
+		if err := svcCtx.StartConfigHotReload(context.Background()); err != nil {
+			logx.Errorf("start gateway nacos config hot reload failed: %v", err)
+		}
+	}
 
 	// 2. 初始化网关 HTTP Server
+	// go-zero原生日志会在慢请求/错误时复制正文，详细模式还会复制响应；仅保留本工程安全审计和指标。
+	c.Middlewares.Log = false
 	server := rest.MustNewServer(c.RestConf)
-	defer server.Stop()
 
 	// 3. 注册统一路由
 	handler.RegisterHandlers(server, svcCtx)
 
-	// 4. 服务注册与实例注销（若配置了 Nacos）
-	var nacosRegistry *discovery.NacosRegistry
-	var gwInstance discovery.Instance
-	if len(c.Nacos.ServerConfigs) > 0 {
-		var err error
-		nacosRegistry, err = discovery.NewNacosRegistry(c.Nacos)
-		if err != nil {
-			logx.Errorf("init nacos registry failed: %v", err)
-		} else {
-			ip, port, _ := discovery.ParseAddressAndPort(fmt.Sprintf("%s:%d", c.Host, c.Port))
-			gwInstance = discovery.Instance{
-				ServiceName: "service-gateway",
-				IP:          ip,
-				Port:        port,
-				Group:       c.Nacos.Group,
-			}
-			if regErr := nacosRegistry.Register(context.Background(), gwInstance); regErr != nil {
-				logx.Errorf("register gateway to nacos failed: %v", regErr)
-			}
-		}
+	lc := serviceboot.NewLifecycle(svcCtx.HealthChecker)
+	address := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	if err := serviceboot.RegisterAddress(context.Background(), lc, nacosRegistry, serviceName, address, c.Nacos, nil); err != nil {
+		panic(err)
 	}
-
-	// 5. 注册多阶段优雅停机编排器并监听退出信号
-	lc := lifecycle.NewManager()
-	lc.Register("nacos-deregister", lifecycle.PhaseTrafficDrain, func(ctx context.Context) error {
-		if nacosRegistry != nil && gwInstance.ServiceName != "" {
-			return nacosRegistry.Deregister(ctx, gwInstance)
-		}
+	lc.Register("config-listener-stop", lifecycle.PhaseBackgroundWorker, func(ctx context.Context) error {
+		svcCtx.StopConfigHotReload()
 		return nil
 	})
-	lc.Register("http-server-stop", lifecycle.PhaseServerStop, func(ctx context.Context) error {
-		server.Stop()
-		return nil
-	})
-	lc.Register("gateway-svc-close", lifecycle.PhaseObservability, func(ctx context.Context) error {
+	lc.Register("gateway-mq-close", lifecycle.PhaseMessageQueue, func(ctx context.Context) error {
 		svcCtx.Close()
 		return nil
 	})
+	lc.Register("tracer-shutdown", lifecycle.PhaseObservability, func(ctx context.Context) error {
+		if tpHolder != nil {
+			return tpHolder.Shutdown(ctx)
+		}
+		return nil
+	})
 
-	go func() {
-		_ = lc.WaitForSignal(context.Background())
-	}()
-
-	fmt.Printf("Starting gateway server at %s:%d...\n", c.Host, c.Port)
-	server.Start()
+	if err := serviceboot.ServeREST(context.Background(), lc, server, nil, nil); err != nil {
+		logx.Errorf("服务停止: %v", err)
+	}
 }

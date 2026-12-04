@@ -1,0 +1,211 @@
+// Package settings.v1 定义运行时受管配置的跨服务读写契约。
+syntax = "proto3";
+
+package settings.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/settings/v1;settingsv1";
+
+// ValueType 定义受管设置支持的类型枚举。
+enum ValueType {
+  // VALUE_TYPE_UNSPECIFIED 未指定配置值类型。
+  VALUE_TYPE_UNSPECIFIED = 0;
+  // VALUE_TYPE_BOOL 布尔开关类型。
+  VALUE_TYPE_BOOL = 1;
+}
+
+// ReadMode 定义运行时与管理端读取设置的语义模式。
+enum ReadMode {
+  // READ_MODE_UNSPECIFIED 未显式指定读模式，由服务端按设置定义采用默认读模式。
+  READ_MODE_UNSPECIFIED = 0;
+  // READ_MODE_CACHED 常规读取模式：允许使用共享缓存（受限短 TTL）。
+  READ_MODE_CACHED = 1;
+  // READ_MODE_AUTHORITATIVE 权威读取模式：绕过所有缓存直读权威数据源。
+  READ_MODE_AUTHORITATIVE = 2;
+}
+
+// ValueSource 描述当前生效配置值的来源。
+enum ValueSource {
+  // VALUE_SOURCE_UNSPECIFIED 未指定生效来源。
+  VALUE_SOURCE_UNSPECIFIED = 0;
+  // VALUE_SOURCE_DEFAULT 权威数据源确认无显式记录，按定义应用默认值。
+  VALUE_SOURCE_DEFAULT = 1;
+  // VALUE_SOURCE_EXPLICIT 来自租户显式提交并持久化的配置记录。
+  VALUE_SOURCE_EXPLICIT = 2;
+}
+
+// SettingRecord 描述一项受管设置的当前生效值、来源与版本元数据。
+message SettingRecord {
+  // key 业务配置键（不含存储保留前缀，如 vpn.subscription.operator_grant_enabled）。
+  string key = 1;
+  // value_type 配置值类型。
+  ValueType value_type = 2;
+  // source 当前值来源（缺省默认或租户显式配置）。
+  ValueSource source = 3;
+  // version 当前乐观并发版本号（缺省值为 0，首次保存后从 1 开始递增）。
+  int64 version = 4;
+  // value 类型化配置载荷。
+  oneof value {
+    bool bool_value = 5;
+  }
+  // updated_at 最近修改时间（RFC3339Nano，缺省为空）。
+  string updated_at = 6;
+  // updated_by 最近修改人 ID（缺省为 0）。
+  int64 updated_by = 7 [(blade.v1.field).id_string = true];
+}
+
+// GetRuntimeSettingRequest 定义业务微服务运行期读取受管设置的请求。
+message GetRuntimeSettingRequest {
+  // key 已声明的业务配置键。
+  string key = 1 [(blade.v1.field).required = true];
+  // read_mode 期望读模式；未指定时按设置声明的默认读模式执行。
+  ReadMode read_mode = 2;
+}
+
+// GetRuntimeSettingResponse 返回运行期读取到的类型化设置记录。
+message GetRuntimeSettingResponse {
+  // record 当前租户生效的设置记录。
+  SettingRecord record = 1;
+}
+
+// GetManagedSettingRequest 定义管理端读取受管设置的请求。
+message GetManagedSettingRequest {
+  // key 已声明的业务配置键。
+  string key = 1 [(blade.v1.field).required = true];
+  // read_mode 期望读模式；管理查看默认使用常规缓存读取，冲突回读可传权威读取。
+  ReadMode read_mode = 2;
+}
+
+// GetManagedSettingResponse 返回管理端读取到的设置记录。
+message GetManagedSettingResponse {
+  // record 当前租户生效的设置记录。
+  SettingRecord record = 1;
+}
+
+// UpdateManagedSettingRequest 定义管理端带乐观版本锁提交配置更新的请求。
+message UpdateManagedSettingRequest {
+  // key 已声明的业务配置键。
+  string key = 1 [(blade.v1.field).required = true];
+  // expected_version 期望的当前版本号（缺省值首次保存传入 0）。
+  int64 expected_version = 2 [(blade.v1.field).required = true];
+  // value 待提交的类型化配置值。
+  oneof value {
+    bool bool_value = 3;
+  }
+}
+
+// UpdateManagedSettingResponse 返回持久化提交成功后的最新设置记录。
+message UpdateManagedSettingResponse {
+  // record 已提交的配置值与最新版本号。
+  SettingRecord record = 1;
+}
+
+// SettingsService 提供多租户受管配置的运行期读取与管理端版本化读写服务。
+service SettingsService {
+  option (blade.v1.service) = {
+    logical_service: "system"
+    default_rpc_scope: "blade.rpc.system.manage-settings"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: CAMEL_CASE
+      no_store: true
+      omit_audit_payload: true
+      max_body_bytes: 4194304
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // GetRuntimeSetting 校验调用方命名空间凭证及当前租户身份后读取运行期生效配置。
+  rpc GetRuntimeSetting(GetRuntimeSettingRequest) returns (GetRuntimeSettingResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        identity: EITHER
+        callers: ["commerce", "vpn"]
+        scope: "blade.rpc.system.runtime-settings"
+      }
+    };
+  }
+
+  // GetManagedSetting 校验管理员账号及查看动作权限后读取受管配置。
+  rpc GetManagedSetting(GetManagedSettingRequest) returns (GetManagedSettingResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/settings/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-vpn/settings/operator-grant"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+        }
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-commerce/settings/list"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+        }
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:settings:view", "commerce:settings:view"]
+        permission_mode: ANY
+        exact_permission: true
+      }
+      rpc: {
+        identity: USER
+        callers: ["commerce"]
+        scope: "blade.rpc.system.manage-settings"
+      }
+    };
+  }
+
+  // UpdateManagedSetting 校验管理员账号、编辑权限与期望版本号后原子提交配置并写入审计。
+  rpc UpdateManagedSetting(UpdateManagedSettingRequest) returns (UpdateManagedSettingResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/settings/item"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        additional_bindings: {
+          method: "POST"
+          path: "/blade-vpn/settings/operator-grant"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+        }
+        additional_bindings: {
+          method: "POST"
+          path: "/blade-commerce/settings/item"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+        }
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:settings:edit", "commerce:settings:edit"]
+        permission_mode: ANY
+        exact_permission: true
+      }
+      rpc: {
+        identity: USER
+        callers: ["commerce"]
+        scope: "blade.rpc.system.manage-settings"
+      }
+    };
+  }
+}

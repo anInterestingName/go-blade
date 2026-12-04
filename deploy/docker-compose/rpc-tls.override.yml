@@ -1,0 +1,170 @@
+# 与 minimal.yml 一起使用。先启动 TLS 和 Hydra，再配置机器客户端。
+x-tls-environment: &tls-environment
+  BLADE_RPC_CA_FILE: /run/rpc/ca.pem
+
+x-server-environment: &server-environment
+  <<: *tls-environment
+  BLADE_RPC_CERT_FILE: /run/rpc/server.pem
+  BLADE_RPC_KEY_FILE: /run/rpc/server-key.pem
+
+x-ca: &ca ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/ca.pem:/run/rpc/ca.pem:ro
+
+services:
+  hydra-db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: hydra
+      POSTGRES_DB: hydra
+      POSTGRES_PASSWORD_FILE: /run/secrets/db-password
+    healthcheck:
+      test: [CMD, pg_isready, -U, hydra, -d, hydra]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - rpc-hydra-db:/var/lib/postgresql
+      - ${BLADE_RPC_HYDRA_DB_PASSWORD_FILE:?set Hydra database password file}:/run/secrets/db-password:ro
+    networks: [hydra-control]
+  hydra-migrate:
+    image: oryd/hydra:v2.2.0
+    env_file: ${BLADE_RPC_HYDRA_ENV_FILE:?set Hydra deployment env file}
+    command: ["migrate", "sql", "-e", "--yes"]
+    depends_on:
+      hydra-db: {condition: service_healthy}
+    networks: [hydra-control]
+  hydra:
+    image: oryd/hydra:v2.2.0
+    env_file: ${BLADE_RPC_HYDRA_ENV_FILE:?set Hydra deployment env file}
+    command: ["serve", "all"]
+    environment:
+      URLS_SELF_ISSUER: https://hydra-rpc/
+      STRATEGIES_ACCESS_TOKEN: jwt
+      TTL_ACCESS_TOKEN: 5m
+      OAUTH2_EXPOSE_INTERNAL_ERRORS: "false"
+    depends_on:
+      hydra-migrate: {condition: service_completed_successfully}
+    networks: [hydra-control]
+  hydra-rpc:
+    image: nginx:1.27-alpine
+    volumes:
+      - ../rpc/hydra-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc.pem:/run/secrets/hydra-cert.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc-key.pem:/run/secrets/hydra-key.pem:ro
+    depends_on:
+      hydra: {condition: service_started}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://hydra:4445/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [default, hydra-control]
+  auth:
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        nic=$$(ip route show default | awk '{print $$5; exit}')
+        export NACOS_INSTANCE_IP="$$(ip -4 addr show dev "$$nic" | awk '$$1 == "inet" {sub(/\/.*/, "", $$2); print $$2; exit}')"
+        exec /app/server "$$@"
+      - --
+    environment:
+      <<: *server-environment
+      BLADE_HYDRA_ADMIN_URL: http://hydra:4445
+      AUTH_CLIENT_SECRET_KEY: ${AUTH_CLIENT_SECRET_KEY:?set Auth client derivation key}
+    networks: [default, hydra-control]
+    depends_on:
+      hydra-rpc: {condition: service_healthy}
+    volumes:
+      - *ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-auth.pem:/run/rpc/server.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-auth-key.pem:/run/rpc/server-key.pem:ro
+  system:
+    environment:
+      <<: *server-environment
+    volumes:
+      - *ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-system.pem:/run/rpc/server.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-system-key.pem:/run/rpc/server-key.pem:ro
+  desk:
+    environment:
+      <<: *server-environment
+    volumes:
+      - *ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-desk.pem:/run/rpc/server.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-desk-key.pem:/run/rpc/server-key.pem:ro
+  resource:
+    environment:
+      <<: *server-environment
+    volumes:
+      - *ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-resource.pem:/run/rpc/server.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-resource-key.pem:/run/rpc/server-key.pem:ro
+  ai:
+    environment:
+      <<: *server-environment
+    volumes:
+      - *ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-ai.pem:/run/rpc/server.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-ai-key.pem:/run/rpc/server-key.pem:ro
+  gateway:
+    environment:
+      <<: *tls-environment
+    volumes:
+      - *ca
+  commerce:
+    profiles: [fulfillment]
+    build:
+      context: ../..
+      args: {SERVICE_NAME: commerce}
+    entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i)"; exec /app/server "$$@"', "--"]
+    command: ["-f", "/app/bootstrap/nacos.yaml"]
+    depends_on:
+      postgres-seed: {condition: service_completed_successfully}
+      nacos-publish: {condition: service_completed_successfully}
+      system: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8893/healthz/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    environment:
+      <<: *server-environment
+      BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
+    volumes:
+      - *ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-commerce.pem:/run/rpc/server.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-commerce-key.pem:/run/rpc/server-key.pem:ro
+      - ${BLADE_NACOS_BOOTSTRAP:-../nacos/bootstrap-compose.yaml}:/app/bootstrap/nacos.yaml:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/../commerce:/run/commerce:ro
+  vpn:
+    profiles: [fulfillment]
+    build:
+      context: ../..
+      args: {SERVICE_NAME: vpn}
+    entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i)"; exec /app/server "$$@"', "--"]
+    command: ["-f", "/app/bootstrap/nacos.yaml"]
+    depends_on:
+      postgres-seed: {condition: service_completed_successfully}
+      nacos-publish: {condition: service_completed_successfully}
+      system: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8894/healthz/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    environment:
+      <<: *server-environment
+      BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
+    volumes:
+      - *ca
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-vpn.pem:/run/rpc/server.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/service-vpn-key.pem:/run/rpc/server-key.pem:ro
+      - ${BLADE_NACOS_BOOTSTRAP:-../nacos/bootstrap-compose.yaml}:/app/bootstrap/nacos.yaml:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/../vpn:/run/vpn:ro
+
+networks:
+  hydra-control:
+    internal: true
+
+volumes:
+  rpc-hydra-db:
