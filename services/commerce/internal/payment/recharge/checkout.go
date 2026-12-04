@@ -30,12 +30,22 @@ const maxActiveUnpaidPerBuyer = 10
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 
+// RefundNotifier 定义退款审核状态变更后的跨服务定向通知与消红点回调契约。
+type RefundNotifier interface {
+	// NotifyRefundPending 在买家提交充值退款申请进入待审核后通知租户运营。
+	NotifyRefundPending(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund)
+	// NotifyRefundResolved 在运营审批闭环或买家撤销后归档运营待办，并在审批结果时通知买家本人。
+	NotifyRefundResolved(ctx context.Context, refundID, buyerID snowflake.ID, handleResult string, handledBy int64, handledByName, reviewNote string)
+}
+
 // Service 使用已授权的商城会话和原商户处理充值。
 type Service struct {
 	// Configuration 提供经营租户、数据库和支付路由。
 	Configuration configuration.Service
 	// NewAdapter 为模拟渠道测试提供替换入口，运行时默认使用实际适配器。
 	NewAdapter func(channel.Merchant) (channel.Adapter, error)
+	// RefundNotifier 为可选的跨服务定向通知回调（由 Wave 3 接入 System/Desk）。
+	RefundNotifier RefundNotifier
 }
 
 // ValidateURLs 检查部署端配置的回调源站和可选回跳地址。

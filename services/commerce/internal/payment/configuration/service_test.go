@@ -104,6 +104,8 @@ func openTestSQLite(t *testing.T) *gorm.DB {
 			name TEXT NOT NULL,
 			gateway_url TEXT NOT NULL DEFAULT '',
 			notify_url TEXT NOT NULL DEFAULT '',
+			allow_refund BOOLEAN NOT NULL DEFAULT 0,
+			allow_user_refund BOOLEAN NOT NULL DEFAULT 0,
 			revision INTEGER NOT NULL,
 			tenant_id TEXT NOT NULL,
 			create_user INTEGER NOT NULL,
@@ -932,4 +934,72 @@ func TestMerchantNotifyURLAndReadiness(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, options.Enabled)
 	require.Empty(t, options.Methods)
+}
+
+// TestSavePaymentMerchantRefundPolicy 验证商户双开关默认值、EPAY 禁开、联动约束与启停透传保护。
+func TestSavePaymentMerchantRefundPolicy(t *testing.T) {
+	db := openTestSQLite(t)
+	keys, err := newKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)),
+	})
+	require.NoError(t, err)
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		Keys:                keys,
+		Settings:            stubSettings{val: settings.BoolResult{Value: true, Version: 1}},
+		Supports:            channel.Supports,
+		ValidateCredentials: func(_, _, _ string, _ map[string]string) error { return nil },
+	}
+
+	// 1. 新建未传值默认落盘 false/false。
+	wx, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.WeChat, MerchantRef: "wx100", AppRef: "app100", Name: "微信默认关", Revision: "0",
+		Enabled: true, CredentialFields: map[string]string{"private_key": "k"},
+	})
+	require.NoError(t, err)
+	require.False(t, wx.AllowRefund)
+	require.False(t, wx.AllowUserRefund)
+
+	// 2. EPAY 传 true 或 allow_refund=false && allow_user_refund=true 均返回参数错误。
+	_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "epay100", GatewayUrl: "https://pay.example.com",
+		Name: "易支付开退款", Revision: "0", AllowRefund: true,
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+	_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "epay101", GatewayUrl: "https://pay.example.com",
+		Name: "易支付开用户退款", Revision: "0", AllowUserRefund: true,
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+	_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.WeChat, MerchantRef: "wx101", AppRef: "app101", Name: "联动违规", Revision: "0",
+		AllowRefund: false, AllowUserRefund: true,
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+
+	// 3. 开启双开关后在 GetPaymentSettings 完整投影，且切换 enabled=false 透传时保持双开关。
+	wx, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: wx.Id, Channel: wx.Channel, MerchantRef: wx.MerchantRef, AppRef: wx.AppRef, Name: wx.Name,
+		Revision: wx.Revision, Enabled: true, AllowRefund: true, AllowUserRefund: true,
+	})
+	require.NoError(t, err)
+	require.True(t, wx.AllowRefund)
+	require.True(t, wx.AllowUserRefund)
+
+	wx, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: wx.Id, Channel: wx.Channel, MerchantRef: wx.MerchantRef, AppRef: wx.AppRef, Name: wx.Name,
+		Revision: wx.Revision, Enabled: false, AllowRefund: wx.AllowRefund, AllowUserRefund: wx.AllowUserRefund,
+	})
+	require.NoError(t, err)
+	require.False(t, wx.Enabled)
+	require.True(t, wx.AllowRefund)
+	require.True(t, wx.AllowUserRefund)
+
+	settingsView, err := svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Len(t, settingsView.Merchants, 1)
+	require.True(t, settingsView.Merchants[0].AllowRefund)
+	require.True(t, settingsView.Merchants[0].AllowUserRefund)
 }

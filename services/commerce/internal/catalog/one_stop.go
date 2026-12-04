@@ -71,6 +71,7 @@ func (c Service) saveProductOneStopSingle(ctx context.Context, r *v1.SaveProduct
 		CategoryId: r.CategoryId, Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType,
 		Description: r.Description, CoverAttachId: r.CoverAttachId, Sort: r.Sort, UsageButtonText: r.UsageButtonText,
 		RedeemUrl: r.RedeemUrl, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice,
+		Refundable: r.Refundable,
 	})
 	if err != nil {
 		return nil, err
@@ -166,6 +167,7 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 		CategoryId: r.CategoryId, Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType,
 		Description: r.Description, CoverAttachId: r.CoverAttachId, Sort: r.Sort, UsageButtonText: r.UsageButtonText,
 		RedeemUrl: r.RedeemUrl, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice,
+		Refundable: r.Refundable,
 	})
 	if err != nil {
 		return nil, err
@@ -994,7 +996,7 @@ func (c Service) DuplicateProduct(ctx context.Context, r *v1.DuplicateProductReq
 		draft := model.Product{CategoryID: original.CategoryID, Code: generated.Code, Name: generated.Name,
 			DeliveryType: original.DeliveryType, Description: original.Description, CoverAttachID: original.CoverAttachID,
 			Sort: original.Sort, UsageGuide: original.UsageGuide, UsageButtonText: original.UsageButtonText, RedeemURL: original.RedeemURL,
-			Highlights: original.Highlights, NoticeMode: original.NoticeMode, ExchangeNotice: original.ExchangeNotice}
+			Highlights: original.Highlights, NoticeMode: original.NoticeMode, ExchangeNotice: original.ExchangeNotice, Refundable: original.Refundable}
 		if err := tx.Insert(ctx, &draft); err != nil {
 			return err
 		}

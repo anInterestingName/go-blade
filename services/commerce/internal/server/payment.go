@@ -196,6 +196,66 @@ func (s *PaymentServer) RefundRecharge(ctx context.Context, req *v1.RefundRechar
 	return result, domain.PublicError(err)
 }
 
+// ApplyMyRefund 校验本人充值权限后提交买家充值退款审核申请。
+func (s *PaymentServer) ApplyMyRefund(ctx context.Context, req *v1.ApplyMyRefundRequest) (*v1.UserRefundTicket, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ApplyMyRefund(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// CancelMyRefund 校验本人充值权限后撤销待审核的充值退款申请。
+func (s *PaymentServer) CancelMyRefund(ctx context.Context, req *v1.CancelMyRefundRequest) (*v1.UserRefundTicket, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.CancelMyRefund(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// ListRefundReviews 校验充值查看权限与数据范围后分页查询退款审核队列。
+func (s *PaymentServer) ListRefundReviews(ctx context.Context, req *v1.RefundReviewListRequest) (*v1.RefundReviewList, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ListRefundReviews(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// GetRefundReviewContext 校验充值查看权限与数据范围后返回一屏审核上下文。
+func (s *PaymentServer) GetRefundReviewContext(ctx context.Context, req *v1.IDRequest) (*v1.RefundReviewContext, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.GetRefundReviewContext(ctx, req.GetId())
+	return result, domain.PublicError(err)
+}
+
+// ApproveRefundReview 校验退款审批权限与数据范围后审批通过待审退款单。
+func (s *PaymentServer) ApproveRefundReview(ctx context.Context, req *v1.ApproveRefundReviewRequest) (*v1.RechargeRefund, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeRefund, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ApproveRefundReview(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// RejectRefundReview 校验退款审批权限与数据范围后驳回待审退款单。
+func (s *PaymentServer) RejectRefundReview(ctx context.Context, req *v1.RejectRefundReviewRequest) (*v1.RechargeRefund, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeRefund, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.RejectRefundReview(ctx, req)
+	return result, domain.PublicError(err)
+}
+
 // ListRechargeDiscrepancies 校验资金差异查询的动作和数据范围。
 func (s *PaymentServer) ListRechargeDiscrepancies(ctx context.Context, req *v1.RechargeDiscrepancyListRequest) (*v1.RechargeDiscrepancyList, error) {
 	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentReconcileView, "")

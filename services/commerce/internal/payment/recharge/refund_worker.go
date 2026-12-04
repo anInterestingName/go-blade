@@ -187,7 +187,8 @@ func restoreRefund(ctx context.Context, session *domain.Session, order orderRow,
 		} else {
 			q = q.Where("state = 'RESTORE_PENDING'")
 		}
-		if err := domain.Lock(q.Session(&gorm.Session{})).Take(&pending).Error; err != nil {
+		// 先在充值锁保护下无锁检查状态，再严格按 recharge_order -> asset_account -> payment_refund 加锁。
+		if err := q.Session(&gorm.Session{}).Take(&pending).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
@@ -209,6 +210,12 @@ func restoreRefund(ctx context.Context, session *domain.Session, order orderRow,
 			if credit.RowsAffected != 1 {
 				return errors.New("充值退款待到账状态已变化")
 			}
+		}
+		if err := domain.Lock(q.Session(&gorm.Session{})).Take(&pending).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
 		}
 		return q.Updates(tx.Updates(map[string]any{"state": "FAILED", "failure_code": "CHANNEL_DECLINED", "release_entry_id": release, "next_check_at": nil})).Error
 	})

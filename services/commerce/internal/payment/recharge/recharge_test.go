@@ -409,6 +409,8 @@ func unitSQLiteService(t *testing.T) (Service, *gorm.DB) {
 			app_ref TEXT NOT NULL DEFAULT '',
 			gateway_url TEXT NOT NULL DEFAULT '',
 			notify_url TEXT NOT NULL DEFAULT '',
+			allow_refund BOOLEAN NOT NULL DEFAULT 0,
+			allow_user_refund BOOLEAN NOT NULL DEFAULT 0,
 			name TEXT NOT NULL,
 			revision INTEGER NOT NULL DEFAULT 1,
 			tenant_id TEXT NOT NULL,
@@ -494,6 +496,13 @@ func unitSQLiteService(t *testing.T) (Service, *gorm.DB) {
 			hold_entry_id INTEGER,
 			release_entry_id INTEGER,
 			failure_code TEXT NOT NULL DEFAULT '',
+			initiator_type TEXT NOT NULL DEFAULT 'ADMIN',
+			hold_mode TEXT NOT NULL DEFAULT 'NONE',
+			revision INTEGER NOT NULL DEFAULT 1,
+			reviewed_by INTEGER,
+			reviewed_at DATETIME,
+			review_note TEXT NOT NULL DEFAULT '',
+			cancelled_at DATETIME,
 			refunded_at DATETIME,
 			next_check_at DATETIME,
 			tenant_id TEXT NOT NULL,
@@ -1077,4 +1086,63 @@ func TestCalculateCustomQuote(t *testing.T) {
 		{Id: "22", AmountFen: "100", Points: "10000000000000000", Enabled: true},
 	})
 	assertBizCode(err, xerr.RequestParamError)
+}
+
+// TestFlagStalledExcludesReviewAndTerminalStates 验证对账滞留扫描显式仅扫描执行态，排除 PENDING_REVIEW/REJECTED/CANCELLED。
+func TestFlagStalledExcludesReviewAndTerminalStates(t *testing.T) {
+	svc, db := unitSQLiteService(t)
+	now := domain.Now()
+	old := now.Add(-3 * time.Hour)
+	ctx := t.Context()
+	_, session := svc.systemSession(ctx)
+
+	require.NoError(t, db.Table("blade_commerce_payment_merchant").Create(map[string]any{
+		"id": 9101, "channel": channel.WeChat, "merchant_ref": "mch-stalled", "name": "对账商户",
+		"tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_recharge_order").Create(map[string]any{
+		"id": 9102, "buyer_id": 1001, "account_id": 2001, "request_id": "stalled-req-0001", "request_hash": []byte{1},
+		"package_name": "包", "amount_fen": 100, "points": 100, "credit_state": "CREDITED",
+		"tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_order").Create(map[string]any{
+		"id": 9103, "recharge_id": 9102, "merchant_id": 9101, "channel": channel.WeChat,
+		"method": channel.WeChat, "terminal": channel.Desktop, "merchant_order_no": "ORD9103",
+		"state": "PAID", "paid_at": old, "expires_at": now, "tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+
+	// 1. 插入超时 3h 的 PENDING_REVIEW / REJECTED / CANCELLED / SUCCEEDED / FAILED 记录，不应产生 REFUND_STALLED。
+	for i, st := range []string{"PENDING_REVIEW", "REJECTED", "CANCELLED", "SUCCEEDED", "FAILED"} {
+		id := int64(9200 + i)
+		row := map[string]any{
+			"id": id, "payment_id": 9103, "merchant_id": 9101,
+			"request_id": fmt.Sprintf("req-excl-%d", i), "reason": "test",
+			"merchant_refund_no": fmt.Sprintf("REXCL%d", i), "state": st,
+			"initiator_type": "USER", "hold_mode": "NONE", "revision": 1,
+			"tenant_id": "shop", "create_time": old, "update_time": old,
+		}
+		if st == "SUCCEEDED" {
+			row["refunded_at"] = old
+		}
+		if st == "CANCELLED" {
+			row["cancelled_at"] = old
+		}
+		require.NoError(t, db.Table("blade_commerce_payment_refund").Create(row).Error)
+	}
+	require.NoError(t, flagStalled(session, now.Add(-time.Hour)))
+	var cnt int64
+	require.NoError(t, db.Table("blade_commerce_payment_discrepancy").Where("kind = 'REFUND_STALLED'").Count(&cnt).Error)
+	require.EqualValues(t, 0, cnt, "PENDING_REVIEW/REJECTED/CANCELLED 不得被 flagStalled 误报")
+
+	// 2. 插入超时 3h 的 PENDING 记录，必须被 flagStalled 捕获为 REFUND_STALLED。
+	require.NoError(t, db.Table("blade_commerce_payment_refund").Create(map[string]any{
+		"id": 9301, "payment_id": 9103, "merchant_id": 9101,
+		"request_id": "req-stalled-pending", "reason": "test",
+		"merchant_refund_no": "RSTALL1", "state": "PENDING",
+		"initiator_type": "ADMIN", "hold_mode": "NONE", "revision": 1,
+		"tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+	require.NoError(t, flagStalled(session, now.Add(-time.Hour)))
+	require.NoError(t, db.Table("blade_commerce_payment_discrepancy").Where("kind = 'REFUND_STALLED'").Count(&cnt).Error)
+	require.EqualValues(t, 1, cnt)
 }

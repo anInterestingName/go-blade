@@ -165,7 +165,7 @@ func flagStalled(session *domain.Session, cutoff time.Time) error {
 	}
 	if err := session.DB.Table("blade_commerce_payment_refund AS f").
 		Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id AND p.merchant_id = f.merchant_id").
-		Where("f.tenant_id = ? AND f.create_time <= ? AND f.state NOT IN ('FAILED','SUCCEEDED')", session.Tenant, cutoff).
+		Where("f.tenant_id = ? AND f.create_time <= ? AND f.state IN ('NEEDS_REVIEW','PENDING','UNKNOWN','RESTORE_PENDING')", session.Tenant, cutoff).
 		Select("f.merchant_id, f.payment_id, f.merchant_refund_no, p.channel").Find(&refunds).Error; err != nil {
 		return err
 	}
