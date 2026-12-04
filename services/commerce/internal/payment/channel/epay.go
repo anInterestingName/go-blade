@@ -108,6 +108,10 @@ func (a *epayAdapter) Checkout(ctx context.Context, r CheckoutRequest) (Checkout
 type epayValue string
 
 func (v *epayValue) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*v = ""
+		return nil
+	}
 	if len(raw) > 0 && raw[0] == '"' {
 		return json.Unmarshal(raw, (*string)(v))
 	}
@@ -121,6 +125,22 @@ func (a *epayAdapter) call(ctx context.Context, path string, fields url.Values, 
 		return ErrRequest
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return a.doJSON(req, result)
+}
+
+func (a *epayAdapter) callGet(ctx context.Context, path string, query url.Values, result any) error {
+	endpoint := a.gateway + path
+	if encoded := query.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ErrRequest
+	}
+	return a.doJSON(req, result)
+}
+
+func (a *epayAdapter) doJSON(req *http.Request, result any) error {
 	resp, err := a.client.DoWithRoute(req, "/payment-channel")
 	if err != nil {
 		return ErrUnknown
@@ -148,11 +168,14 @@ func (a *epayAdapter) QueryPayment(ctx context.Context, order string) (Payment, 
 		Money        epayValue `json:"money"`
 		EndTime      string    `json:"endtime"`
 	}
-	fields := url.Values{"act": {"order"}, "pid": {a.pid}, "key": {a.key}, "out_trade_no": {order}}
-	if err := a.call(ctx, "/api.php?act=order", fields, &result); err != nil {
+	query := url.Values{"act": {"order"}, "pid": {a.pid}, "key": {a.key}, "out_trade_no": {order}}
+	if err := a.callGet(ctx, "/api.php", query, &result); err != nil {
 		return Payment{}, ErrUnknown
 	}
 	if result.Code != "1" {
+		if isEpayCredentialError(result.Code, result.Msg) {
+			return Payment{}, ErrCredentials
+		}
 		if isEpayOrderNotFound(result.Code, result.Msg) {
 			return Payment{State: PaymentNotFound, OrderNo: order}, nil
 		}
@@ -239,13 +262,38 @@ func (a *epayAdapter) TradeBill(context.Context, time.Time) ([]byte, error) {
 	return nil, ErrUnsupported
 }
 
+func normalizeEpayMsg(msg string) string {
+	return strings.Trim(strings.ToLower(strings.TrimSpace(msg)), "！!。.,，:：;；")
+}
+
+func isEpayCredentialError(code epayValue, msg string) bool {
+	if code == "1" {
+		return false
+	}
+	normalized := normalizeEpayMsg(msg)
+	if normalized == "" {
+		return false
+	}
+	for _, token := range []string{
+		"key校验失败", "key错误", "密钥错误",
+		"商户不存在", "商户pid不存在", "pid不存在", "商户id不存在",
+		"invalid key", "invalid pid",
+	} {
+		if strings.Contains(normalized, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func isEpayOrderNotFound(code epayValue, msg string) bool {
 	if code == "1" {
 		return false
 	}
-	normalized := strings.ToLower(strings.TrimSpace(msg))
-	switch normalized {
-	case "订单不存在", "订单号不存在", "order not found", "order does not exist":
+	switch normalizeEpayMsg(msg) {
+	case "订单不存在", "订单号不存在", "订单编号不存在", "该订单不存在", "该订单号不存在",
+		"未找到该订单", "查无此订单", "查无此单", "没有找到该订单", "订单未找到",
+		"order not found", "order does not exist", "order not exist", "trade not exist":
 		return true
 	default:
 		return false

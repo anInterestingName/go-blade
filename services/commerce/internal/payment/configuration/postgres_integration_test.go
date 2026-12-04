@@ -91,8 +91,8 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	mobile, err = second.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: "MOBILE"})
 	require.NoError(t, err)
 	require.Empty(t, mobile.GetMethods())
-	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{Id: initial.Id, Channel: initial.Channel, MerchantRef: "different", AppRef: initial.AppRef,
-		Name: "身份变更", Revision: initial.Revision})
+	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{Id: initial.Id, Channel: channel.WeChat, MerchantRef: initial.MerchantRef, AppRef: initial.AppRef,
+		Name: "渠道变更", Revision: initial.Revision})
 	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
 	updated, err := first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{Id: initial.Id, Channel: initial.Channel, MerchantRef: initial.MerchantRef, AppRef: initial.AppRef,
 		Name: "历史商户", Revision: initial.Revision})
@@ -135,8 +135,11 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	require.NoError(t, bind(epay, channel.Alipay, epayMerchant.Id, "2"))
 	require.Equal(t, epayMerchant.GatewayUrl, resolveFixtureRoute(t, ctx, epay, channel.Alipay).GatewayURL)
 	epayInput.Id, epayInput.Revision, epayInput.GatewayUrl = epayMerchant.Id, epayMerchant.Revision, "https://changed.example.test"
-	_, err = epay.SavePaymentMerchant(ctx, epayInput)
-	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
+	epayMerchant, err = epay.SavePaymentMerchant(ctx, epayInput)
+	require.NoError(t, err)
+	require.False(t, epayMerchant.IdentityLocked)
+	require.Equal(t, "https://changed.example.test", epayMerchant.GatewayUrl)
+	require.Equal(t, "https://changed.example.test", resolveFixtureRoute(t, ctx, epay, channel.Alipay).GatewayURL)
 
 	foreignService := second
 	foreignService.Tenant = "other"
@@ -236,6 +239,66 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, "0", settingsView.Merchants[0].CredentialVersion)
 	require.False(t, settingsView.Merchants[0].WapEnabled) // 轮换后的凭据未带 wap_enabled=true
+
+	// 验证分阶段身份锁定与删除：启用中绑定拒绝删除，停用绑定清理后可删除；存在支付单/差异后永久锁定。
+	_, err = first.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: epayMerchant.Id, Revision: epayMerchant.Revision})
+	require.Equal(t, xerr.CommerceDeleteForbidden, paymentCode(t, err))
+
+	_, err = first.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{Method: channel.Alipay, MerchantId: epayMerchant.Id, Enabled: false, Revision: "4"})
+	require.NoError(t, err)
+	_, err = first.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: epayMerchant.Id, Revision: epayMerchant.Revision})
+	require.NoError(t, err)
+
+	// 为 initial 插入一笔支付单，验证 PostgreSQL 触发器与服务层共同锁定身份与禁止删除。
+	require.NoError(t, firstDB.Exec(`INSERT INTO blade_commerce_recharge_package
+		(id,name,amount_fen,points,tenant_id,create_time,update_time)
+		VALUES (7101,'锁定测试档位',100,100,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error)
+	require.NoError(t, firstDB.Exec(`INSERT INTO blade_commerce_asset_account
+		(id,owner_id,asset_type,available,lock_version,tenant_id,create_time,update_time)
+		VALUES (7102,7,'POINTS',0,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error)
+	require.NoError(t, firstDB.Exec(`INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,points,tenant_id,create_time,update_time)
+		VALUES (7103,7,7102,'lock_test_req_00001',decode(repeat('03',32),'hex'),7101,1,'锁定测试档位',100,100,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error)
+	require.NoError(t, firstDB.Exec(`INSERT INTO blade_commerce_payment_order
+		(id,recharge_id,merchant_id,channel,merchant_revision,credential_version,method,terminal,merchant_order_no,state,expires_at,tenant_id,create_time,update_time)
+		VALUES (7104,7103,?,'ALIPAY',?,?,'ALIPAY','DESKTOP','LOCK7104','PENDING',LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`, initial.Id, original.MerchantRevision, original.CredentialVersion).Error)
+
+	settingsView, err = second.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	var lockedView *v1.PaymentMerchant
+	for _, m := range settingsView.Merchants {
+		if m.Id == initial.Id {
+			lockedView = m
+			break
+		}
+	}
+	require.NotNil(t, lockedView)
+	require.True(t, lockedView.IdentityLocked)
+
+	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: lockedView.Id, Channel: lockedView.Channel, MerchantRef: "changed-after-order", AppRef: lockedView.AppRef,
+		Name: lockedView.Name, Revision: lockedView.Revision, Enabled: lockedView.Enabled,
+	})
+	require.Equal(t, xerr.CommerceConflict, paymentCode(t, err))
+	_, err = first.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: lockedView.Id, Revision: lockedView.Revision})
+	require.Equal(t, xerr.CommerceDeleteForbidden, paymentCode(t, err))
+
+	// 即使商户已因支付单进入 identity_locked，依然允许修改与清空 notify_url。
+	updatedNotify, err := first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: lockedView.Id, Channel: lockedView.Channel, MerchantRef: lockedView.MerchantRef, AppRef: lockedView.AppRef,
+		GatewayUrl: lockedView.GatewayUrl, Name: lockedView.Name, Revision: lockedView.Revision, Enabled: lockedView.Enabled,
+		NotifyUrl: "https://hook.example.com/pay/notify",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "https://hook.example.com/pay/notify", updatedNotify.NotifyUrl)
+
+	clearedNotify, err := second.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: updatedNotify.Id, Channel: updatedNotify.Channel, MerchantRef: updatedNotify.MerchantRef, AppRef: updatedNotify.AppRef,
+		GatewayUrl: updatedNotify.GatewayUrl, Name: updatedNotify.Name, Revision: updatedNotify.Revision, Enabled: updatedNotify.Enabled,
+		NotifyUrl: "",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "", clearedNotify.NotifyUrl)
 }
 
 func paymentConfigurationDB(t *testing.T) (*gorm.DB, *gorm.DB) {

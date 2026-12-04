@@ -17,6 +17,8 @@ import (
 const (
 	// maxNotifyOriginLen 限制回调源站长度，确保拼接通知路径和商户雪花 ID 后不超过 256 字节。
 	maxNotifyOriginLen = 192
+	// maxMerchantNotifyURLLen 限制商户可选自定义异步通知地址的最大长度，对齐下游渠道（如通联）256 字节上限。
+	maxMerchantNotifyURLLen = 256
 	// maxReturnURLLen 限制支付结果页回跳地址长度。
 	maxReturnURLLen = 1024
 )
@@ -41,6 +43,31 @@ func ValidateAddresses(notifyOrigin, returnURL string) error {
 		}
 	}
 	return nil
+}
+
+// ValidateMerchantNotifyURL 校验并规范化商户可选的 HTTPS 支付异步通知地址（空值表示沿用全局回调域名）。
+func ValidateMerchantNotifyURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := parseAddress(trimmed, maxMerchantNotifyURLLen)
+	if err != nil || u.RawQuery != "" || u.ForceQuery {
+		return "", errors.New("invalid merchant payment notify URL")
+	}
+	return trimmed, nil
+}
+
+// ResolveMerchantNotifyURL 解析商户实际生效的异步通知地址；优先使用商户自定义地址，否则使用全局回调域名拼接默认路径。
+func ResolveMerchantNotifyURL(notifyOrigin, customNotifyURL, channelName, merchantID string) string {
+	if custom := strings.TrimSpace(customNotifyURL); custom != "" {
+		return custom
+	}
+	origin := strings.TrimRight(strings.TrimSpace(notifyOrigin), "/")
+	if origin == "" || channelName == "" || merchantID == "" {
+		return ""
+	}
+	return origin + "/blade-commerce/payment/notify/" + channelName + "/" + merchantID
 }
 
 func parseAddress(raw string, max int) (*url.URL, error) {
@@ -127,19 +154,25 @@ func (s Service) populateReadiness(ctx context.Context, session *domain.Session,
 	if !view.EncryptionReady {
 		view.ReadinessIssues = append(view.ReadinessIssues, "ENCRYPTION")
 	}
-	if addresses.NotifyOrigin == "" {
-		view.ReadinessIssues = append(view.ReadinessIssues, "NOTIFY_ORIGIN")
-	}
 	activeMerchant := make(map[string]bool, len(view.Merchants))
+	hasCustomNotify := make(map[string]bool, len(view.Merchants))
 	for _, merchant := range view.Merchants {
 		activeMerchant[merchant.Id] = merchant.Enabled && merchant.CredentialConfigured
+		hasCustomNotify[merchant.Id] = strings.TrimSpace(merchant.NotifyUrl) != ""
 	}
+	hasGlobalOrigin := strings.TrimSpace(addresses.NotifyOrigin) != ""
 	activeBinding := false
+	missingBoundNotify := false
 	for _, binding := range view.Bindings {
 		if binding.Enabled && activeMerchant[binding.MerchantId] {
 			activeBinding = true
-			break
+			if !hasGlobalOrigin && !hasCustomNotify[binding.MerchantId] {
+				missingBoundNotify = true
+			}
 		}
+	}
+	if !hasGlobalOrigin && (!activeBinding || missingBoundNotify) {
+		view.ReadinessIssues = append(view.ReadinessIssues, "NOTIFY_ORIGIN")
 	}
 	if !activeBinding {
 		view.ReadinessIssues = append(view.ReadinessIssues, "PAYMENT_METHOD")

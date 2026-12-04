@@ -72,6 +72,22 @@ service CommercePaymentService {
       }
     };
   }
+  rpc DeletePaymentMerchant(DeletePaymentMerchantRequest) returns (DeletePaymentMerchantReply) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/merchant/remove"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
   rpc ReplacePaymentCredential(ReplacePaymentCredentialRequest) returns (PaymentMerchant) {
     option (blade.v1.method) = {
       http: {
@@ -369,9 +385,13 @@ message PaymentMerchant {
   string credential_version = 10;
   // wap_enabled 为只读能力位（仅支付宝渠道根据凭据配置推导是否开启手机网站支付）。
   bool wap_enabled = 11;
+  // identity_locked 为 true 表示商户已产生支付单或对账差异，商户号、应用标识与网关地址不可修改且不可删除。
+  bool identity_locked = 12;
+  // notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
+  string notify_url = 13;
 }
 
-// SavePaymentMerchantRequest 创建商户或更新名称和启停，更新时保持原商户身份。
+// SavePaymentMerchantRequest 创建商户或更新配置；渠道不可变，未产生交易前允许修改商户标识、应用标识与网关地址，notify_url 随时可修改。
 message SavePaymentMerchantRequest {
   string id = 1 [(blade.v1.field).id_string = true];
   string channel = 2 [(blade.v1.field).required = true];
@@ -382,8 +402,21 @@ message SavePaymentMerchantRequest {
   string revision = 7 [(blade.v1.field).id_string = true];
   // credential_fields 可随商户表单原子保存。响应始终仅返回配置状态。
   map<string, string> credential_fields = 8 [(blade.v1.field).write_only = true];
-  // gateway_url 是易支付商户的不可变上游 API 基地址。
+  // gateway_url 是易支付商户的上游 API 基地址，产生首笔交易后不可修改。
   string gateway_url = 9;
+  // notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
+  string notify_url = 10;
+}
+
+// DeletePaymentMerchantRequest 按乐观锁版本删除尚未产生交易且未启用绑定的收款商户。
+message DeletePaymentMerchantRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// DeletePaymentMerchantReply 返回已删除的收款商户标识。
+message DeletePaymentMerchantReply {
+  string id = 1;
 }
 
 // ReplacePaymentCredentialRequest 写入新版本的完整凭据，字段由所选渠道规定。

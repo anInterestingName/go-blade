@@ -21,13 +21,13 @@ func TestEpayV1(t *testing.T) {
 	const key = "payment-fixture-key"
 	factory := newFactory(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "pay.example.com", r.URL.Host)
-		require.Equal(t, http.MethodPost, r.Method)
-		require.NoError(t, r.ParseForm())
-		require.Equal(t, "1234", r.PostForm.Get("pid"))
-		require.Equal(t, "100", r.PostForm.Get("out_trade_no"))
 		var body string
 		switch r.URL.Path {
 		case "/epay/mapi.php":
+			require.Equal(t, http.MethodPost, r.Method)
+			require.NoError(t, r.ParseForm())
+			require.Equal(t, "1234", r.PostForm.Get("pid"))
+			require.Equal(t, "100", r.PostForm.Get("out_trade_no"))
 			require.Equal(t, "1.28", r.PostForm.Get("money"))
 			require.Equal(t, "wxpay", r.PostForm.Get("type"))
 			require.Equal(t, "203.0.113.20", r.PostForm.Get("clientip"))
@@ -35,9 +35,12 @@ func TestEpayV1(t *testing.T) {
 			require.Empty(t, r.PostForm.Get("key"))
 			body = "{\"code\":1,\"qrcode\":\"weixin://wxpay/fixture\"}"
 		case "/epay/api.php":
+			require.Equal(t, http.MethodGet, r.Method)
+			require.True(t, r.Body == nil || r.Body == http.NoBody)
 			require.Equal(t, "order", r.URL.Query().Get("act"))
-			require.Empty(t, r.URL.Query().Get("key"))
-			require.Equal(t, key, r.PostForm.Get("key"))
+			require.Equal(t, "1234", r.URL.Query().Get("pid"))
+			require.Equal(t, key, r.URL.Query().Get("key"))
+			require.Equal(t, "100", r.URL.Query().Get("out_trade_no"))
 			body = "{\"code\":\"1\",\"status\":1,\"pid\":1234,\"out_trade_no\":\"100\",\"trade_no\":\"upstream-1\",\"type\":\"wxpay\",\"money\":1.28,\"endtime\":\"2026-12-01 11:00:00\"}"
 		default:
 			t.Fatalf("非预期渠道路径 %q", r.URL.Path)
@@ -173,17 +176,49 @@ func TestEpayEdgeCases(t *testing.T) {
 	require.Equal(t, "REDIRECT", out.Kind)
 	require.Equal(t, "https://pay.example.com/cashier", out.Value)
 
-	// 查单明确返回订单不存在映射为 PaymentNotFound，其他错误保持 ErrUnknown。
-	for _, msg := range []string{"订单不存在", "订单号不存在", "Order Not Found"} {
-		respBody = fmt.Sprintf(`{"code":-1,"msg":%q}`, msg)
+	// 查单明确返回订单不存在映射为 PaymentNotFound，凭据错误映射为 ErrCredentials，其他错误保持 ErrUnknown。
+	for _, tc := range []struct {
+		code string
+		msg  string
+	}{
+		{code: "-1", msg: "订单不存在"},
+		{code: "0", msg: "订单不存在！"},
+		{code: "0", msg: "订单编号不存在！"},
+		{code: "-1", msg: "订单号不存在"},
+		{code: "0", msg: "该订单不存在"},
+		{code: "0", msg: "查无此订单"},
+		{code: "-1", msg: "Order Not Found"},
+		{code: "0", msg: "order does not exist!"},
+	} {
+		respBody = fmt.Sprintf(`{"code":%s,"msg":%q}`, tc.code, tc.msg)
 		got, err := adapter.QueryPayment(t.Context(), "100")
-		require.NoError(t, err, msg)
-		require.Equal(t, PaymentNotFound, got.State)
-		require.Equal(t, "100", got.OrderNo)
+		require.NoError(t, err, tc.msg)
+		require.Equal(t, PaymentNotFound, got.State, tc.msg)
+		require.Equal(t, "100", got.OrderNo, tc.msg)
 	}
-	respBody = `{"code":-1,"msg":"KEY校验失败"}`
-	_, err = adapter.QueryPayment(t.Context(), "100")
-	require.ErrorIs(t, err, ErrUnknown)
+	for _, tc := range []struct {
+		code string
+		msg  string
+	}{
+		{code: "-1", msg: "KEY校验失败"},
+		{code: "0", msg: "商户pid不存在或key错误，请检查"},
+		{code: "-1", msg: "商户不存在"},
+	} {
+		respBody = fmt.Sprintf(`{"code":%s,"msg":%q}`, tc.code, tc.msg)
+		_, err = adapter.QueryPayment(t.Context(), "100")
+		require.ErrorIs(t, err, ErrCredentials, tc.msg)
+	}
+	for _, tc := range []struct {
+		code string
+		msg  string
+	}{
+		{code: "0", msg: "pid及key为必选参数，不可留空"},
+		{code: "-1", msg: "系统繁忙"},
+	} {
+		respBody = fmt.Sprintf(`{"code":%s,"msg":%q}`, tc.code, tc.msg)
+		_, err = adapter.QueryPayment(t.Context(), "100")
+		require.ErrorIs(t, err, ErrUnknown, tc.msg)
+	}
 }
 
 // TestEpayCircuitBreakerIsolation 验证易支付按规范化网关主机隔离熔断器并限制容量上限。

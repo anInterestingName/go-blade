@@ -224,6 +224,44 @@ func TestPostgreSQLSettingsMenuMerge(t *testing.T) {
 	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681327))
 }
 
+// TestPostgreSQLPaymentMerchantCRUDUpgrade 验证从 000016 升级至 000017 与空库初始化一致且触发器分阶段锁定生效。
+func TestPostgreSQLPaymentMerchantCRUDUpgrade(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	upgrade := newPostgresFixture(t).admin
+	fresh := newPostgresFixture(t).admin
+	files, err := migration.NewRunner(upgrade, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000016" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(upgrade, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000016")
+
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_merchant
+		(id,channel,merchant_ref,app_ref,gateway_url,name,tenant_id,create_time,update_time)
+		VALUES (801,'EPAY','1001','digest-1','https://old.example.test','未用易支付','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET gateway_url = 'https://new.example.test' WHERE id = 801 AND tenant_id = 'shop'`).Error, "23514")
+
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
+
+	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	require.NoError(t, err)
+	initialized, err := inspectPostgreSQL(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, initialized, upgraded)
+
+	// 升级后 0 交易商户允许修正 merchant_ref 与 gateway_url，但 channel 仍禁止变更。
+	postgresMustExec(t, upgrade, `UPDATE blade_commerce_payment_merchant SET merchant_ref = '2002', gateway_url = 'https://new.example.test' WHERE id = 801 AND tenant_id = 'shop'`)
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET channel = 'ALIPAY' WHERE id = 801 AND tenant_id = 'shop'`).Error, "23514")
+	postgresMustExec(t, upgrade, `DELETE FROM blade_commerce_payment_merchant WHERE id = 801 AND tenant_id = 'shop'`)
+}
+
 func testPostgreSQLPaymentConstraints(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	postgresMustExec(t, db, `INSERT INTO blade_commerce_payment_merchant
@@ -261,8 +299,19 @@ func testPostgreSQLPaymentConstraints(t *testing.T, db *gorm.DB) {
 
 	postgresMustExec(t, db, `UPDATE blade_commerce_payment_binding SET merchant_id = 12,channel = 'ALLINPAY' WHERE id = 15 AND tenant_id = 'shop'`)
 	postgresMustExec(t, db, `UPDATE blade_commerce_payment_merchant SET status = 2, name = '已停用商户' WHERE id = 11 AND tenant_id = 'shop'`)
+	// 商户 11 已有支付单：修改身份或渠道均被触发器拒绝，删除被外键拒绝。
 	verifyPostgresSQLState(t, db.Exec(`UPDATE blade_commerce_payment_merchant SET merchant_ref = 'changed' WHERE id = 11 AND tenant_id = 'shop'`).Error, "23514")
+	verifyPostgresSQLState(t, db.Exec(`UPDATE blade_commerce_payment_merchant SET channel = 'WECHAT' WHERE id = 11 AND tenant_id = 'shop'`).Error, "23514")
 	verifyPostgresSQLState(t, db.Exec(`DELETE FROM blade_commerce_payment_merchant WHERE id = 11 AND tenant_id = 'shop'`).Error, "23503")
+	// 商户 12 尚无支付单与差异记录：允许修改 merchant_ref / app_ref，但 channel 仍不可变。
+	verifyPostgresSQLState(t, db.Exec(`UPDATE blade_commerce_payment_merchant SET channel = 'WECHAT' WHERE id = 12 AND tenant_id = 'shop'`).Error, "23514")
+	postgresMustExec(t, db, `UPDATE blade_commerce_payment_merchant SET merchant_ref = 'replacement-v2', app_ref = 'app-v2' WHERE id = 12 AND tenant_id = 'shop'`)
+	// 为商户 12 写入一条对账差异后，身份立即锁定且禁止删除。
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_payment_discrepancy
+		(id,merchant_id,channel,kind,reference,tenant_id,create_time,update_time)
+		VALUES (61,12,'ALLINPAY','UNMATCHED_PAYMENT','ref-61','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, db.Exec(`UPDATE blade_commerce_payment_merchant SET merchant_ref = 'replacement-v3' WHERE id = 12 AND tenant_id = 'shop'`).Error, "23514")
+	verifyPostgresSQLState(t, db.Exec(`DELETE FROM blade_commerce_payment_merchant WHERE id = 12 AND tenant_id = 'shop'`).Error, "23503")
 
 	const insertRefund = `INSERT INTO blade_commerce_payment_refund
 		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,tenant_id,create_time,update_time)
@@ -355,6 +404,46 @@ func TestPostgreSQLPaymentUXV2Upgrade(t *testing.T) {
 	require.Equal(t, "PACKAGE", pricingMode)
 	require.Zero(t, customPolicyRev)
 	require.Zero(t, bonusPoints)
+}
+
+// TestPostgreSQLMerchantNotifyURLCheck 验证 000018 迁移中 notify_url 约束及从 000017 升级后与空库初始化一致性。
+func TestPostgreSQLMerchantNotifyURLCheck(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	upgrade := newPostgresFixture(t).admin
+	fresh := newPostgresFixture(t).admin
+	files, err := migration.NewRunner(upgrade, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000017" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(upgrade, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000017")
+
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_merchant
+		(id,channel,merchant_ref,app_ref,name,gateway_url,revision,tenant_id,create_time,update_time)
+		VALUES (801,'ALIPAY','20880001','20260001','存量商户','',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
+
+	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	require.NoError(t, err)
+	initialized, err := inspectPostgreSQL(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, initialized, upgraded)
+
+	var legacyNotify string
+	require.NoError(t, upgrade.Raw(`SELECT notify_url FROM blade_commerce_payment_merchant WHERE id = 801`).Row().Scan(&legacyNotify))
+	require.Equal(t, "", legacyNotify)
+
+	postgresMustExec(t, upgrade, `UPDATE blade_commerce_payment_merchant SET notify_url = 'https://hook.example.com/notify' WHERE id = 801`)
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET notify_url = 'http://insecure.example.com/notify' WHERE id = 801`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET notify_url = ' https://spaced.example.com/notify' WHERE id = 801`).Error, "23514")
 }
 
 func assertOneInsert(t *testing.T, db *gorm.DB, statement string, first, second []any) {

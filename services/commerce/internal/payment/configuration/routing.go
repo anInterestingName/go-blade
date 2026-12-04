@@ -4,6 +4,7 @@ package configuration
 import (
 	"context"
 	"errors"
+	"strings"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/snowflake"
@@ -47,6 +48,8 @@ type Route struct {
 	AppRef string
 	// GatewayURL 是原易支付商户的 API 地址。
 	GatewayURL string
+	// NotifyURL 是商户可选覆盖的 HTTPS 支付异步通知地址。
+	NotifyURL string
 	// MerchantRevision 是解析时的商户配置版本。
 	MerchantRevision int64
 	// CredentialVersion 是已解析的加密凭据版本。
@@ -146,10 +149,6 @@ func (s Service) ListRechargeOptions(ctx context.Context, r *v1.RechargeOptionsR
 	if err != nil {
 		return nil, err
 	}
-	if addresses.NotifyOrigin == "" {
-		out.Enabled = false
-		return out, nil
-	}
 	packages, err := listPackages(session, true)
 	if err != nil {
 		return nil, err
@@ -176,6 +175,9 @@ func (s Service) ListRechargeOptions(ctx context.Context, r *v1.RechargeOptionsR
 		if err != nil {
 			return nil, err
 		}
+		if ResolveMerchantNotifyURL(addresses.NotifyOrigin, merchant.NotifyURL, merchant.Channel, merchant.ID.String()) == "" {
+			continue
+		}
 		fields, err := s.merchantFeatures(session, merchant)
 		switch {
 		case err == nil:
@@ -187,6 +189,14 @@ func (s Service) ListRechargeOptions(ctx context.Context, r *v1.RechargeOptionsR
 		default:
 			return nil, err
 		}
+	}
+	if strings.TrimSpace(addresses.NotifyOrigin) == "" && len(out.Methods) == 0 {
+		return &v1.RechargeOptions{
+			Enabled:      false,
+			Packages:     []*v1.RechargePackage{},
+			Methods:      []string{},
+			CustomPolicy: defaultCustomPolicyView(),
+		}, nil
 	}
 	return out, nil
 }
@@ -318,7 +328,7 @@ func (s Service) routeFor(session *domain.Session, merchant MerchantRecord, vers
 	}
 	return Route{
 		MerchantID: merchant.ID, Channel: merchant.Channel, MerchantRef: merchant.MerchantRef, AppRef: merchant.AppRef,
-		GatewayURL:       merchant.GatewayURL,
+		GatewayURL: merchant.GatewayURL, NotifyURL: merchant.NotifyURL,
 		MerchantRevision: merchant.Revision, CredentialVersion: row.Version, Fields: fields,
 	}, nil
 }

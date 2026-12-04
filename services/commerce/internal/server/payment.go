@@ -57,6 +57,16 @@ func (s *PaymentServer) SavePaymentMerchant(ctx context.Context, req *v1.SavePay
 	return result, domain.PublicError(err)
 }
 
+// DeletePaymentMerchant 实时校验精确权限并删除尚未产生交易且未启用绑定的租户商户。
+func (s *PaymentServer) DeletePaymentMerchant(ctx context.Context, req *v1.DeletePaymentMerchantRequest) (*v1.DeletePaymentMerchantReply, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.DeletePaymentMerchant(ctx, req)
+	return result, domain.PublicError(err)
+}
+
 // ReplacePaymentCredential 实时校验精确权限并追加加密凭据。
 func (s *PaymentServer) ReplacePaymentCredential(ctx context.Context, req *v1.ReplacePaymentCredentialRequest) (*v1.PaymentMerchant, error) {
 	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")

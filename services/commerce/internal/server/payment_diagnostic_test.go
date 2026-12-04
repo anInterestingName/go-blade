@@ -30,25 +30,68 @@ func (p *recordingPaymentPolicy) Authorize(ctx context.Context, action string, _
 // TestPaymentServerTestPaymentMerchantAuthorization 验证通道连通性诊断仅允许具备支付设置编辑权限的调用方执行。
 func TestPaymentServerTestPaymentMerchantAuthorization(t *testing.T) {
 	db := sqliteDB(t)
-	require.NoError(t, db.Exec(`CREATE TABLE blade_commerce_payment_merchant (
-		id INTEGER PRIMARY KEY,
-		channel TEXT NOT NULL,
-		merchant_ref TEXT NOT NULL,
-		app_ref TEXT NOT NULL DEFAULT '',
-		gateway_url TEXT NOT NULL DEFAULT '',
-		name TEXT NOT NULL,
-		revision INTEGER NOT NULL DEFAULT 1,
-		tenant_id TEXT NOT NULL,
-		create_user INTEGER NOT NULL DEFAULT 0,
-		create_dept INTEGER NOT NULL DEFAULT 0,
-		create_time DATETIME NOT NULL,
-		update_user INTEGER NOT NULL DEFAULT 0,
-		update_time DATETIME NOT NULL,
-		status INTEGER NOT NULL DEFAULT 1,
-		is_deleted INTEGER NOT NULL DEFAULT 0
-	)`).Error)
+	ddls := []string{
+		`CREATE TABLE blade_commerce_payment_merchant (
+			id INTEGER PRIMARY KEY,
+			channel TEXT NOT NULL,
+			merchant_ref TEXT NOT NULL,
+			app_ref TEXT NOT NULL DEFAULT '',
+			gateway_url TEXT NOT NULL DEFAULT '',
+			notify_url TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			revision INTEGER NOT NULL DEFAULT 1,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL DEFAULT 1,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_binding (
+			id INTEGER PRIMARY KEY,
+			method TEXT NOT NULL,
+			merchant_id INTEGER NOT NULL,
+			channel TEXT NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			revision INTEGER NOT NULL DEFAULT 1,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL DEFAULT 2,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_credential (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL,
+			channel TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			key_id TEXT NOT NULL,
+			ciphertext BLOB NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_payment_order (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL DEFAULT 0,
+			tenant_id TEXT NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_payment_discrepancy (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL DEFAULT 0,
+			tenant_id TEXT NOT NULL
+		)`,
+	}
+	for _, ddl := range ddls {
+		require.NoError(t, db.Exec(ddl).Error)
+	}
 
-	// 1. 仅有查看权限时必须拒绝，不得执行诊断。
+	// 1. 仅有查看权限时必须拒绝，不得执行诊断或删除。
 	viewOnly := &recordingPaymentPolicy{allowAction: v1.PermissionPaymentSettingsView}
 	commerceView := New(db, "shop", nil, &testResource{version: "v1"}, viewOnly)
 	paymentView := NewPaymentServer(commerceView, recharge.Service{
@@ -58,7 +101,12 @@ func TestPaymentServerTestPaymentMerchantAuthorization(t *testing.T) {
 	require.Equal(t, v1.PermissionPaymentSettingsEdit, viewOnly.seenAction)
 	wantCode(t, err, xerr.Forbidden)
 
-	// 2. 具备编辑权限时放行至只读诊断服务，不存在的商户按安全未找到错误收敛，非法 ID 返回参数错误。
+	viewOnly.seenAction = ""
+	_, err = paymentView.DeletePaymentMerchant(actor(1), &v1.DeletePaymentMerchantRequest{Id: "1001", Revision: "1"})
+	require.Equal(t, v1.PermissionPaymentSettingsEdit, viewOnly.seenAction)
+	wantCode(t, err, xerr.Forbidden)
+
+	// 2. 具备编辑权限时放行至只读诊断与删除服务，不存在的商户按安全未找到错误收敛，非法 ID 返回参数错误。
 	editPolicy := &recordingPaymentPolicy{allowAction: v1.PermissionPaymentSettingsEdit}
 	commerceEdit := New(db, "shop", nil, &testResource{version: "v1"}, editPolicy)
 	paymentEdit := NewPaymentServer(commerceEdit, recharge.Service{
@@ -69,5 +117,13 @@ func TestPaymentServerTestPaymentMerchantAuthorization(t *testing.T) {
 	wantCode(t, err, xerr.CommerceNotFound)
 
 	_, err = paymentEdit.TestPaymentMerchant(actor(1), &v1.IDRequest{Id: "invalid-id"})
+	wantCode(t, err, xerr.RequestParamError)
+
+	editPolicy.seenAction = ""
+	_, err = paymentEdit.DeletePaymentMerchant(actor(1), &v1.DeletePaymentMerchantRequest{Id: "1001", Revision: "1"})
+	require.Equal(t, v1.PermissionPaymentSettingsEdit, editPolicy.seenAction)
+	wantCode(t, err, xerr.CommerceNotFound)
+
+	_, err = paymentEdit.DeletePaymentMerchant(actor(1), &v1.DeletePaymentMerchantRequest{Id: "invalid-id", Revision: "1"})
 	wantCode(t, err, xerr.RequestParamError)
 }

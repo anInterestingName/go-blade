@@ -109,19 +109,22 @@ func (s Service) diagnoseMerchant(
 		}
 	}
 
-	// 3. WEBHOOK：检查公网回调域名是否配置并输出商户专属异步通知地址预览。
+	// 3. WEBHOOK：检查商户自定义异步通知地址或租户公网回调域名是否就绪，并输出实际通知地址。
 	addresses, err := s.Configuration.Addresses(ctx, session)
 	if err != nil {
 		return nil, err
 	}
 	webhookCheck := &v1.DiagnosticCheck{Code: diagnosticCheckWebhook}
-	notifyOrigin := strings.TrimRight(strings.TrimSpace(addresses.GetNotifyOrigin()), "/")
-	if notifyOrigin == "" {
-		webhookCheck.Detail = "尚未配置公网回调域名（notify_origin），渠道将无法送达支付异步通知"
-	} else {
+	notifyURL := configuration.ResolveMerchantNotifyURL(addresses.GetNotifyOrigin(), merchant.NotifyURL, merchant.Channel, merchant.ID.String())
+	switch {
+	case notifyURL == "":
+		webhookCheck.Detail = "尚未配置商户异步通知地址，也未配置公网回调域名（notify_origin），渠道将无法送达支付异步通知"
+	case strings.TrimSpace(merchant.NotifyURL) != "":
 		webhookCheck.Ok = true
-		webhookCheck.Detail = fmt.Sprintf("公网回调域名已就绪，专属通知地址：%s/blade-commerce/payment/notify/%s/%s",
-			notifyOrigin, merchant.Channel, merchant.ID.String())
+		webhookCheck.Detail = fmt.Sprintf("已配置商户专属异步通知地址：%s", notifyURL)
+	default:
+		webhookCheck.Ok = true
+		webhookCheck.Detail = fmt.Sprintf("公网回调域名已就绪，专属通知地址：%s", notifyURL)
 	}
 
 	// 4. PROTOCOL：当凭据与网关连通均通过时，执行只读查单探针验证加签、传输与响应验签全链路。

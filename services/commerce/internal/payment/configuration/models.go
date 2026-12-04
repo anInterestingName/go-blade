@@ -50,6 +50,8 @@ type MerchantRecord struct {
 	Name string
 	// GatewayURL 是易支付商户创建时固定的 API 基地址。
 	GatewayURL string
+	// NotifyURL 是商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
+	NotifyURL string
 }
 
 type bindingRecord struct {

@@ -94,7 +94,7 @@ func e2eContractExpectedServices() []e2eContractProtoInventory {
 	return []e2eContractProtoInventory{
 		{
 			RelPath: "api/proto/commerce/v1/payment.proto", Package: "commerce.v1",
-			Service: "CommercePaymentService", ExpectedRPCs: 18, LogicalService: "commerce",
+			Service: "CommercePaymentService", ExpectedRPCs: 19, LogicalService: "commerce",
 			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "SNAKE_CASE",
 			Descriptor: commercev1.File_api_proto_commerce_v1_payment_proto,
 		},
@@ -1143,10 +1143,18 @@ func (p *e2eContractPaymentServer) SavePaymentMerchant(_ context.Context, req *c
 	m := &commercev1.PaymentMerchant{
 		Id: id, Channel: req.GetChannel(), MerchantRef: req.GetMerchantRef(), AppRef: req.GetAppRef(),
 		Name: req.GetName(), Enabled: req.GetEnabled(), Revision: "1",
-		CredentialConfigured: configured, GatewayUrl: req.GetGatewayUrl(), CredentialVersion: "1",
+		CredentialConfigured: configured, GatewayUrl: req.GetGatewayUrl(), NotifyUrl: req.GetNotifyUrl(), CredentialVersion: "1",
 	}
 	p.merchants[id] = m
 	return m, nil
+}
+
+func (p *e2eContractPaymentServer) DeletePaymentMerchant(_ context.Context, req *commercev1.DeletePaymentMerchantRequest) (*commercev1.DeletePaymentMerchantReply, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.merchants, req.GetId())
+	delete(p.merchantSecrets, req.GetId())
+	return &commercev1.DeletePaymentMerchantReply{Id: req.GetId()}, nil
 }
 
 func (p *e2eContractPaymentServer) SavePaymentBinding(_ context.Context, req *commercev1.SavePaymentBindingRequest) (*commercev1.PaymentBinding, error) {

@@ -161,9 +161,6 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		if err != nil {
 			return err
 		}
-		if addresses.NotifyOrigin == "" {
-			return domain.Fail(xerr.CommerceRechargeUnavailable)
-		}
 
 		var (
 			amount          int64
@@ -234,6 +231,11 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			}
 			return err
 		}
+		notifyURL := configuration.ResolveMerchantNotifyURL(addresses.NotifyOrigin, route.NotifyURL, route.Channel, route.MerchantID.String())
+		if notifyURL == "" {
+			clear(route.Fields)
+			return domain.Fail(xerr.CommerceRechargeUnavailable)
+		}
 		adapter, err = s.adapter(route)
 		if err != nil {
 			return domain.Fail(xerr.CommerceUnavailable)
@@ -243,7 +245,7 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		request = channel.CheckoutRequest{
 			OrderNo: paymentID.String(), Method: method, Terminal: terminal,
 			Subject: "积分充值", AmountFen: amount, ExpiresAt: now.Add(checkoutTTL),
-			NotifyURL: strings.TrimRight(addresses.NotifyOrigin, "/") + "/blade-commerce/payment/notify/" + route.Channel + "/" + route.MerchantID.String(),
+			NotifyURL: notifyURL,
 			ReturnURL: returnTo(addresses.ReturnUrl, rechargeID),
 			ClientIP:  req.GetClientIp(),
 		}

@@ -1841,6 +1841,40 @@ components:
           allOf:
             - $ref: '#/components/schemas/DeleteParamsResponse'
           nullable: true
+    DeletePaymentMerchantReply:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+    DeletePaymentMerchantReplyResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DeletePaymentMerchantReply'
+          nullable: true
+    DeletePaymentMerchantRequest:
+      type: object
+      additionalProperties: false
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     DeletePostsRequest:
       type: object
       additionalProperties: false
@@ -5103,6 +5137,10 @@ components:
           type: string
         wap_enabled:
           type: boolean
+        identity_locked:
+          type: boolean
+        notify_url:
+          type: string
     PaymentMerchantDiagnostic:
       type: object
       additionalProperties: false
@@ -7380,6 +7418,8 @@ components:
             type: string
           writeOnly: true
         gateway_url:
+          type: string
+        notify_url:
           type: string
     SavePaymentSettingsRequest:
       type: object
@@ -11649,6 +11689,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentMerchantResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/payment/merchant/remove:
+    post:
+      operationId: CommercePaymentService_DeletePaymentMerchant
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.DeletePaymentMerchant
+      x-rpc: /commerce.v1.CommercePaymentService/DeletePaymentMerchant
+      x-access: permission
+      x-permissions: ['commerce:payment:settings:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeletePaymentMerchantRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletePaymentMerchantReplyResponse'
         "401":
           description: 未认证或令牌失效
         "403":

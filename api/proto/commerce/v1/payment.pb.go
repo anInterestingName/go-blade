@@ -270,7 +270,11 @@ type PaymentMerchant struct {
 	// credential_version 为当前最新凭据版本号，未配置时为 "0"。
 	CredentialVersion string `protobuf:"bytes,10,opt,name=credential_version,json=credentialVersion,proto3" json:"credential_version,omitempty"`
 	// wap_enabled 为只读能力位（仅支付宝渠道根据凭据配置推导是否开启手机网站支付）。
-	WapEnabled    bool `protobuf:"varint,11,opt,name=wap_enabled,json=wapEnabled,proto3" json:"wap_enabled,omitempty"`
+	WapEnabled bool `protobuf:"varint,11,opt,name=wap_enabled,json=wapEnabled,proto3" json:"wap_enabled,omitempty"`
+	// identity_locked 为 true 表示商户已产生支付单或对账差异，商户号、应用标识与网关地址不可修改且不可删除。
+	IdentityLocked bool `protobuf:"varint,12,opt,name=identity_locked,json=identityLocked,proto3" json:"identity_locked,omitempty"`
+	// notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
+	NotifyUrl     string `protobuf:"bytes,13,opt,name=notify_url,json=notifyUrl,proto3" json:"notify_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -382,7 +386,21 @@ func (x *PaymentMerchant) GetWapEnabled() bool {
 	return false
 }
 
-// SavePaymentMerchantRequest 创建商户或更新名称和启停，更新时保持原商户身份。
+func (x *PaymentMerchant) GetIdentityLocked() bool {
+	if x != nil {
+		return x.IdentityLocked
+	}
+	return false
+}
+
+func (x *PaymentMerchant) GetNotifyUrl() string {
+	if x != nil {
+		return x.NotifyUrl
+	}
+	return ""
+}
+
+// SavePaymentMerchantRequest 创建商户或更新配置；渠道不可变，未产生交易前允许修改商户标识、应用标识与网关地址，notify_url 随时可修改。
 type SavePaymentMerchantRequest struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	Id          string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -394,8 +412,10 @@ type SavePaymentMerchantRequest struct {
 	Revision    string                 `protobuf:"bytes,7,opt,name=revision,proto3" json:"revision,omitempty"`
 	// credential_fields 可随商户表单原子保存。响应始终仅返回配置状态。
 	CredentialFields map[string]string `protobuf:"bytes,8,rep,name=credential_fields,json=credentialFields,proto3" json:"credential_fields,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// gateway_url 是易支付商户的不可变上游 API 基地址。
-	GatewayUrl    string `protobuf:"bytes,9,opt,name=gateway_url,json=gatewayUrl,proto3" json:"gateway_url,omitempty"`
+	// gateway_url 是易支付商户的上游 API 基地址，产生首笔交易后不可修改。
+	GatewayUrl string `protobuf:"bytes,9,opt,name=gateway_url,json=gatewayUrl,proto3" json:"gateway_url,omitempty"`
+	// notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
+	NotifyUrl     string `protobuf:"bytes,10,opt,name=notify_url,json=notifyUrl,proto3" json:"notify_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -493,6 +513,111 @@ func (x *SavePaymentMerchantRequest) GetGatewayUrl() string {
 	return ""
 }
 
+func (x *SavePaymentMerchantRequest) GetNotifyUrl() string {
+	if x != nil {
+		return x.NotifyUrl
+	}
+	return ""
+}
+
+// DeletePaymentMerchantRequest 按乐观锁版本删除尚未产生交易且未启用绑定的收款商户。
+type DeletePaymentMerchantRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision      string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletePaymentMerchantRequest) Reset() {
+	*x = DeletePaymentMerchantRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePaymentMerchantRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePaymentMerchantRequest) ProtoMessage() {}
+
+func (x *DeletePaymentMerchantRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePaymentMerchantRequest.ProtoReflect.Descriptor instead.
+func (*DeletePaymentMerchantRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *DeletePaymentMerchantRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *DeletePaymentMerchantRequest) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+// DeletePaymentMerchantReply 返回已删除的收款商户标识。
+type DeletePaymentMerchantReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletePaymentMerchantReply) Reset() {
+	*x = DeletePaymentMerchantReply{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePaymentMerchantReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePaymentMerchantReply) ProtoMessage() {}
+
+func (x *DeletePaymentMerchantReply) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePaymentMerchantReply.ProtoReflect.Descriptor instead.
+func (*DeletePaymentMerchantReply) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *DeletePaymentMerchantReply) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
 // ReplacePaymentCredentialRequest 写入新版本的完整凭据，字段由所选渠道规定。
 type ReplacePaymentCredentialRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -505,7 +630,7 @@ type ReplacePaymentCredentialRequest struct {
 
 func (x *ReplacePaymentCredentialRequest) Reset() {
 	*x = ReplacePaymentCredentialRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[5]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -517,7 +642,7 @@ func (x *ReplacePaymentCredentialRequest) String() string {
 func (*ReplacePaymentCredentialRequest) ProtoMessage() {}
 
 func (x *ReplacePaymentCredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[5]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -530,7 +655,7 @@ func (x *ReplacePaymentCredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplacePaymentCredentialRequest.ProtoReflect.Descriptor instead.
 func (*ReplacePaymentCredentialRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ReplacePaymentCredentialRequest) GetId() string {
@@ -568,7 +693,7 @@ type PaymentBinding struct {
 
 func (x *PaymentBinding) Reset() {
 	*x = PaymentBinding{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[6]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -580,7 +705,7 @@ func (x *PaymentBinding) String() string {
 func (*PaymentBinding) ProtoMessage() {}
 
 func (x *PaymentBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[6]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -593,7 +718,7 @@ func (x *PaymentBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentBinding.ProtoReflect.Descriptor instead.
 func (*PaymentBinding) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PaymentBinding) GetMethod() string {
@@ -644,7 +769,7 @@ type SavePaymentBindingRequest struct {
 
 func (x *SavePaymentBindingRequest) Reset() {
 	*x = SavePaymentBindingRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[7]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -656,7 +781,7 @@ func (x *SavePaymentBindingRequest) String() string {
 func (*SavePaymentBindingRequest) ProtoMessage() {}
 
 func (x *SavePaymentBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[7]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -669,7 +794,7 @@ func (x *SavePaymentBindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SavePaymentBindingRequest.ProtoReflect.Descriptor instead.
 func (*SavePaymentBindingRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SavePaymentBindingRequest) GetMethod() string {
@@ -725,7 +850,7 @@ type RechargePackage struct {
 
 func (x *RechargePackage) Reset() {
 	*x = RechargePackage{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[8]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -737,7 +862,7 @@ func (x *RechargePackage) String() string {
 func (*RechargePackage) ProtoMessage() {}
 
 func (x *RechargePackage) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[8]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -750,7 +875,7 @@ func (x *RechargePackage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargePackage.ProtoReflect.Descriptor instead.
 func (*RechargePackage) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RechargePackage) GetId() string {
@@ -825,7 +950,7 @@ type SaveRechargePackageRequest struct {
 
 func (x *SaveRechargePackageRequest) Reset() {
 	*x = SaveRechargePackageRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[9]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -837,7 +962,7 @@ func (x *SaveRechargePackageRequest) String() string {
 func (*SaveRechargePackageRequest) ProtoMessage() {}
 
 func (x *SaveRechargePackageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[9]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -850,7 +975,7 @@ func (x *SaveRechargePackageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRechargePackageRequest.ProtoReflect.Descriptor instead.
 func (*SaveRechargePackageRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SaveRechargePackageRequest) GetId() string {
@@ -926,7 +1051,7 @@ type CustomRechargePolicy struct {
 
 func (x *CustomRechargePolicy) Reset() {
 	*x = CustomRechargePolicy{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[10]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -938,7 +1063,7 @@ func (x *CustomRechargePolicy) String() string {
 func (*CustomRechargePolicy) ProtoMessage() {}
 
 func (x *CustomRechargePolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[10]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -951,7 +1076,7 @@ func (x *CustomRechargePolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CustomRechargePolicy.ProtoReflect.Descriptor instead.
 func (*CustomRechargePolicy) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CustomRechargePolicy) GetEnabled() bool {
@@ -1027,7 +1152,7 @@ type SaveCustomRechargePolicyRequest struct {
 
 func (x *SaveCustomRechargePolicyRequest) Reset() {
 	*x = SaveCustomRechargePolicyRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[11]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1039,7 +1164,7 @@ func (x *SaveCustomRechargePolicyRequest) String() string {
 func (*SaveCustomRechargePolicyRequest) ProtoMessage() {}
 
 func (x *SaveCustomRechargePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[11]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1052,7 +1177,7 @@ func (x *SaveCustomRechargePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveCustomRechargePolicyRequest.ProtoReflect.Descriptor instead.
 func (*SaveCustomRechargePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SaveCustomRechargePolicyRequest) GetEnabled() bool {
@@ -1125,7 +1250,7 @@ type PaymentMerchantDiagnostic struct {
 
 func (x *PaymentMerchantDiagnostic) Reset() {
 	*x = PaymentMerchantDiagnostic{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[12]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1137,7 +1262,7 @@ func (x *PaymentMerchantDiagnostic) String() string {
 func (*PaymentMerchantDiagnostic) ProtoMessage() {}
 
 func (x *PaymentMerchantDiagnostic) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[12]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1150,7 +1275,7 @@ func (x *PaymentMerchantDiagnostic) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentMerchantDiagnostic.ProtoReflect.Descriptor instead.
 func (*PaymentMerchantDiagnostic) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PaymentMerchantDiagnostic) GetMerchantId() string {
@@ -1200,7 +1325,7 @@ type DiagnosticCheck struct {
 
 func (x *DiagnosticCheck) Reset() {
 	*x = DiagnosticCheck{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[13]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1212,7 +1337,7 @@ func (x *DiagnosticCheck) String() string {
 func (*DiagnosticCheck) ProtoMessage() {}
 
 func (x *DiagnosticCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[13]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1225,7 +1350,7 @@ func (x *DiagnosticCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiagnosticCheck.ProtoReflect.Descriptor instead.
 func (*DiagnosticCheck) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *DiagnosticCheck) GetCode() string {
@@ -1259,7 +1384,7 @@ type RechargeOptionsRequest struct {
 
 func (x *RechargeOptionsRequest) Reset() {
 	*x = RechargeOptionsRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[14]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1271,7 +1396,7 @@ func (x *RechargeOptionsRequest) String() string {
 func (*RechargeOptionsRequest) ProtoMessage() {}
 
 func (x *RechargeOptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[14]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1284,7 +1409,7 @@ func (x *RechargeOptionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeOptionsRequest.ProtoReflect.Descriptor instead.
 func (*RechargeOptionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RechargeOptionsRequest) GetTerminal() string {
@@ -1306,7 +1431,7 @@ type RechargeOptions struct {
 
 func (x *RechargeOptions) Reset() {
 	*x = RechargeOptions{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[15]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1318,7 +1443,7 @@ func (x *RechargeOptions) String() string {
 func (*RechargeOptions) ProtoMessage() {}
 
 func (x *RechargeOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[15]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1331,7 +1456,7 @@ func (x *RechargeOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeOptions.ProtoReflect.Descriptor instead.
 func (*RechargeOptions) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RechargeOptions) GetEnabled() bool {
@@ -1383,7 +1508,7 @@ type CheckoutRechargeRequest struct {
 
 func (x *CheckoutRechargeRequest) Reset() {
 	*x = CheckoutRechargeRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[16]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1395,7 +1520,7 @@ func (x *CheckoutRechargeRequest) String() string {
 func (*CheckoutRechargeRequest) ProtoMessage() {}
 
 func (x *CheckoutRechargeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[16]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1408,7 +1533,7 @@ func (x *CheckoutRechargeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckoutRechargeRequest.ProtoReflect.Descriptor instead.
 func (*CheckoutRechargeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CheckoutRechargeRequest) GetPackageId() string {
@@ -1492,7 +1617,7 @@ type RechargeCheckout struct {
 
 func (x *RechargeCheckout) Reset() {
 	*x = RechargeCheckout{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[17]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1504,7 +1629,7 @@ func (x *RechargeCheckout) String() string {
 func (*RechargeCheckout) ProtoMessage() {}
 
 func (x *RechargeCheckout) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[17]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1517,7 +1642,7 @@ func (x *RechargeCheckout) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeCheckout.ProtoReflect.Descriptor instead.
 func (*RechargeCheckout) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RechargeCheckout) GetOrder() *RechargeOrder {
@@ -1546,7 +1671,7 @@ type PaymentInstruction struct {
 
 func (x *PaymentInstruction) Reset() {
 	*x = PaymentInstruction{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[18]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1558,7 +1683,7 @@ func (x *PaymentInstruction) String() string {
 func (*PaymentInstruction) ProtoMessage() {}
 
 func (x *PaymentInstruction) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[18]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1571,7 +1696,7 @@ func (x *PaymentInstruction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentInstruction.ProtoReflect.Descriptor instead.
 func (*PaymentInstruction) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *PaymentInstruction) GetKind() string {
@@ -1616,7 +1741,7 @@ type RechargeOrder struct {
 
 func (x *RechargeOrder) Reset() {
 	*x = RechargeOrder{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1628,7 +1753,7 @@ func (x *RechargeOrder) String() string {
 func (*RechargeOrder) ProtoMessage() {}
 
 func (x *RechargeOrder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1641,7 +1766,7 @@ func (x *RechargeOrder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeOrder.ProtoReflect.Descriptor instead.
 func (*RechargeOrder) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *RechargeOrder) GetId() string {
@@ -1759,7 +1884,7 @@ type RechargeListRequest struct {
 
 func (x *RechargeListRequest) Reset() {
 	*x = RechargeListRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1771,7 +1896,7 @@ func (x *RechargeListRequest) String() string {
 func (*RechargeListRequest) ProtoMessage() {}
 
 func (x *RechargeListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1784,7 +1909,7 @@ func (x *RechargeListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeListRequest.ProtoReflect.Descriptor instead.
 func (*RechargeListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RechargeListRequest) GetCurrent() int32 {
@@ -1813,7 +1938,7 @@ type RechargeList struct {
 
 func (x *RechargeList) Reset() {
 	*x = RechargeList{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1825,7 +1950,7 @@ func (x *RechargeList) String() string {
 func (*RechargeList) ProtoMessage() {}
 
 func (x *RechargeList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1838,7 +1963,7 @@ func (x *RechargeList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeList.ProtoReflect.Descriptor instead.
 func (*RechargeList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RechargeList) GetRecords() []*RechargeOrder {
@@ -1882,7 +2007,7 @@ type AdminRechargeListRequest struct {
 
 func (x *AdminRechargeListRequest) Reset() {
 	*x = AdminRechargeListRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1894,7 +2019,7 @@ func (x *AdminRechargeListRequest) String() string {
 func (*AdminRechargeListRequest) ProtoMessage() {}
 
 func (x *AdminRechargeListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1907,7 +2032,7 @@ func (x *AdminRechargeListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminRechargeListRequest.ProtoReflect.Descriptor instead.
 func (*AdminRechargeListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *AdminRechargeListRequest) GetCurrent() int32 {
@@ -1961,7 +2086,7 @@ type AdminRechargeOrder struct {
 
 func (x *AdminRechargeOrder) Reset() {
 	*x = AdminRechargeOrder{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1973,7 +2098,7 @@ func (x *AdminRechargeOrder) String() string {
 func (*AdminRechargeOrder) ProtoMessage() {}
 
 func (x *AdminRechargeOrder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1986,7 +2111,7 @@ func (x *AdminRechargeOrder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminRechargeOrder.ProtoReflect.Descriptor instead.
 func (*AdminRechargeOrder) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{23}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *AdminRechargeOrder) GetOrder() *RechargeOrder {
@@ -2057,7 +2182,7 @@ type AdminRechargeList struct {
 
 func (x *AdminRechargeList) Reset() {
 	*x = AdminRechargeList{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2069,7 +2194,7 @@ func (x *AdminRechargeList) String() string {
 func (*AdminRechargeList) ProtoMessage() {}
 
 func (x *AdminRechargeList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2082,7 +2207,7 @@ func (x *AdminRechargeList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminRechargeList.ProtoReflect.Descriptor instead.
 func (*AdminRechargeList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *AdminRechargeList) GetRecords() []*AdminRechargeOrder {
@@ -2124,7 +2249,7 @@ type RefundRechargeRequest struct {
 
 func (x *RefundRechargeRequest) Reset() {
 	*x = RefundRechargeRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2136,7 +2261,7 @@ func (x *RefundRechargeRequest) String() string {
 func (*RefundRechargeRequest) ProtoMessage() {}
 
 func (x *RefundRechargeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2149,7 +2274,7 @@ func (x *RefundRechargeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefundRechargeRequest.ProtoReflect.Descriptor instead.
 func (*RefundRechargeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *RefundRechargeRequest) GetRechargeId() string {
@@ -2196,7 +2321,7 @@ type RechargeRefund struct {
 
 func (x *RechargeRefund) Reset() {
 	*x = RechargeRefund{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2208,7 +2333,7 @@ func (x *RechargeRefund) String() string {
 func (*RechargeRefund) ProtoMessage() {}
 
 func (x *RechargeRefund) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2221,7 +2346,7 @@ func (x *RechargeRefund) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeRefund.ProtoReflect.Descriptor instead.
 func (*RechargeRefund) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RechargeRefund) GetId() string {
@@ -2327,7 +2452,7 @@ type RechargeDiscrepancyListRequest struct {
 
 func (x *RechargeDiscrepancyListRequest) Reset() {
 	*x = RechargeDiscrepancyListRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2339,7 +2464,7 @@ func (x *RechargeDiscrepancyListRequest) String() string {
 func (*RechargeDiscrepancyListRequest) ProtoMessage() {}
 
 func (x *RechargeDiscrepancyListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2352,7 +2477,7 @@ func (x *RechargeDiscrepancyListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeDiscrepancyListRequest.ProtoReflect.Descriptor instead.
 func (*RechargeDiscrepancyListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *RechargeDiscrepancyListRequest) GetCurrent() int32 {
@@ -2395,7 +2520,7 @@ type RechargeDiscrepancyList struct {
 
 func (x *RechargeDiscrepancyList) Reset() {
 	*x = RechargeDiscrepancyList{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2407,7 +2532,7 @@ func (x *RechargeDiscrepancyList) String() string {
 func (*RechargeDiscrepancyList) ProtoMessage() {}
 
 func (x *RechargeDiscrepancyList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2420,7 +2545,7 @@ func (x *RechargeDiscrepancyList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeDiscrepancyList.ProtoReflect.Descriptor instead.
 func (*RechargeDiscrepancyList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *RechargeDiscrepancyList) GetRecords() []*RechargeDiscrepancy {
@@ -2467,7 +2592,7 @@ type RechargeDiscrepancy struct {
 
 func (x *RechargeDiscrepancy) Reset() {
 	*x = RechargeDiscrepancy{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2479,7 +2604,7 @@ func (x *RechargeDiscrepancy) String() string {
 func (*RechargeDiscrepancy) ProtoMessage() {}
 
 func (x *RechargeDiscrepancy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2492,7 +2617,7 @@ func (x *RechargeDiscrepancy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeDiscrepancy.ProtoReflect.Descriptor instead.
 func (*RechargeDiscrepancy) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{29}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *RechargeDiscrepancy) GetId() string {
@@ -2561,7 +2686,7 @@ type ResolveRechargeDiscrepancyRequest struct {
 
 func (x *ResolveRechargeDiscrepancyRequest) Reset() {
 	*x = ResolveRechargeDiscrepancyRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2573,7 +2698,7 @@ func (x *ResolveRechargeDiscrepancyRequest) String() string {
 func (*ResolveRechargeDiscrepancyRequest) ProtoMessage() {}
 
 func (x *ResolveRechargeDiscrepancyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2586,7 +2711,7 @@ func (x *ResolveRechargeDiscrepancyRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ResolveRechargeDiscrepancyRequest.ProtoReflect.Descriptor instead.
 func (*ResolveRechargeDiscrepancyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{30}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ResolveRechargeDiscrepancyRequest) GetId() string {
@@ -2619,7 +2744,7 @@ type PaymentNotificationRequest struct {
 
 func (x *PaymentNotificationRequest) Reset() {
 	*x = PaymentNotificationRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2631,7 +2756,7 @@ func (x *PaymentNotificationRequest) String() string {
 func (*PaymentNotificationRequest) ProtoMessage() {}
 
 func (x *PaymentNotificationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2644,7 +2769,7 @@ func (x *PaymentNotificationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentNotificationRequest.ProtoReflect.Descriptor instead.
 func (*PaymentNotificationRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{31}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *PaymentNotificationRequest) GetChannel() string {
@@ -2692,7 +2817,7 @@ type PaymentNotificationHeader struct {
 
 func (x *PaymentNotificationHeader) Reset() {
 	*x = PaymentNotificationHeader{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2704,7 +2829,7 @@ func (x *PaymentNotificationHeader) String() string {
 func (*PaymentNotificationHeader) ProtoMessage() {}
 
 func (x *PaymentNotificationHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2717,7 +2842,7 @@ func (x *PaymentNotificationHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentNotificationHeader.ProtoReflect.Descriptor instead.
 func (*PaymentNotificationHeader) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{32}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *PaymentNotificationHeader) GetName() string {
@@ -2746,7 +2871,7 @@ type PaymentNotificationReply struct {
 
 func (x *PaymentNotificationReply) Reset() {
 	*x = PaymentNotificationReply{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2758,7 +2883,7 @@ func (x *PaymentNotificationReply) String() string {
 func (*PaymentNotificationReply) ProtoMessage() {}
 
 func (x *PaymentNotificationReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2771,7 +2896,7 @@ func (x *PaymentNotificationReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentNotificationReply.ProtoReflect.Descriptor instead.
 func (*PaymentNotificationReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{33}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *PaymentNotificationReply) GetStatus() int32 {
@@ -2818,7 +2943,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\rnotify_origin\x18\x01 \x01(\tR\fnotifyOrigin\x12\x1d\n" +
 	"\n" +
 	"return_url\x18\x02 \x01(\tR\treturnUrl\x12\x1a\n" +
-	"\brevision\x18\x03 \x01(\tR\brevision\"\xef\x02\n" +
+	"\brevision\x18\x03 \x01(\tR\brevision\"\xb7\x03\n" +
 	"\x0fPaymentMerchant\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x18\n" +
 	"\achannel\x18\x02 \x01(\tR\achannel\x12!\n" +
@@ -2833,7 +2958,10 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x12credential_version\x18\n" +
 	" \x01(\tR\x11credentialVersion\x12\x1f\n" +
 	"\vwap_enabled\x18\v \x01(\bR\n" +
-	"wapEnabled\"\xd6\x03\n" +
+	"wapEnabled\x12'\n" +
+	"\x0fidentity_locked\x18\f \x01(\bR\x0eidentityLocked\x12\x1d\n" +
+	"\n" +
+	"notify_url\x18\r \x01(\tR\tnotifyUrl\"\xf5\x03\n" +
 	"\x1aSavePaymentMerchantRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12 \n" +
 	"\achannel\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\achannel\x12)\n" +
@@ -2844,10 +2972,18 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\brevision\x18\a \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\brevision\x12r\n" +
 	"\x11credential_fields\x18\b \x03(\v2=.commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntryB\x06\x9a\xb5\x18\x02\x18\x01R\x10credentialFields\x12\x1f\n" +
 	"\vgateway_url\x18\t \x01(\tR\n" +
-	"gatewayUrl\x1aC\n" +
+	"gatewayUrl\x12\x1d\n" +
+	"\n" +
+	"notify_url\x18\n" +
+	" \x01(\tR\tnotifyUrl\x1aC\n" +
 	"\x15CredentialFieldsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9f\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"^\n" +
+	"\x1cDeletePaymentMerchantRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12$\n" +
+	"\brevision\x18\x02 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\brevision\",\n" +
+	"\x1aDeletePaymentMerchantReply\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\x9f\x02\n" +
 	"\x1fReplacePaymentCredentialRequest\x12\x18\n" +
 	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12$\n" +
 	"\brevision\x18\x02 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\brevision\x12w\n" +
@@ -3065,7 +3201,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x18PaymentNotificationReply\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12!\n" +
 	"\fcontent_type\x18\x02 \x01(\tR\vcontentType\x12\x12\n" +
-	"\x04body\x18\x03 \x01(\fR\x04body2\xfe\x1b\n" +
+	"\x04body\x18\x03 \x01(\fR\x04body2\xd1\x1d\n" +
 	"\x16CommercePaymentService\x12\x9f\x01\n" +
 	"\x12GetPaymentSettings\x12\x12.commerce.v1.Empty\x1a\x1c.commerce.v1.PaymentSettings\"W\x92\xb5\x18S\n" +
 	"+\n" +
@@ -3075,7 +3211,10 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x04POST\x12 /blade-commerce/payment/settings \x05(\x030\x01\x12$\b\x03\x12\x1ecommerce:payment:settings:edit \x01\x12\xc1\x01\n" +
 	"\x13SavePaymentMerchant\x12'.commerce.v1.SavePaymentMerchantRequest\x1a\x1c.commerce.v1.PaymentMerchant\"c\x92\xb5\x18_\n" +
 	"7\n" +
-	"\x04POST\x12'/blade-commerce/payment/merchant/submit \x01(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:settings:edit \x01\x12\xcf\x01\n" +
+	"\x04POST\x12'/blade-commerce/payment/merchant/submit \x01(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:settings:edit \x01\x12\xd0\x01\n" +
+	"\x15DeletePaymentMerchant\x12).commerce.v1.DeletePaymentMerchantRequest\x1a'.commerce.v1.DeletePaymentMerchantReply\"c\x92\xb5\x18_\n" +
+	"7\n" +
+	"\x04POST\x12'/blade-commerce/payment/merchant/remove \x01(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:settings:edit \x01\x12\xcf\x01\n" +
 	"\x18ReplacePaymentCredential\x12,.commerce.v1.ReplacePaymentCredentialRequest\x1a\x1c.commerce.v1.PaymentMerchant\"g\x92\xb5\x18c\n" +
 	";\n" +
 	"\x04POST\x12+/blade-commerce/payment/merchant/credential \x01(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:settings:edit \x01\x12\xc8\x01\n" +
@@ -3136,105 +3275,109 @@ func file_api_proto_commerce_v1_payment_proto_rawDescGZIP() []byte {
 	return file_api_proto_commerce_v1_payment_proto_rawDescData
 }
 
-var file_api_proto_commerce_v1_payment_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_api_proto_commerce_v1_payment_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_api_proto_commerce_v1_payment_proto_goTypes = []any{
 	(*PaymentSettings)(nil),                   // 0: commerce.v1.PaymentSettings
 	(*SavePaymentSettingsRequest)(nil),        // 1: commerce.v1.SavePaymentSettingsRequest
 	(*PaymentAddresses)(nil),                  // 2: commerce.v1.PaymentAddresses
 	(*PaymentMerchant)(nil),                   // 3: commerce.v1.PaymentMerchant
 	(*SavePaymentMerchantRequest)(nil),        // 4: commerce.v1.SavePaymentMerchantRequest
-	(*ReplacePaymentCredentialRequest)(nil),   // 5: commerce.v1.ReplacePaymentCredentialRequest
-	(*PaymentBinding)(nil),                    // 6: commerce.v1.PaymentBinding
-	(*SavePaymentBindingRequest)(nil),         // 7: commerce.v1.SavePaymentBindingRequest
-	(*RechargePackage)(nil),                   // 8: commerce.v1.RechargePackage
-	(*SaveRechargePackageRequest)(nil),        // 9: commerce.v1.SaveRechargePackageRequest
-	(*CustomRechargePolicy)(nil),              // 10: commerce.v1.CustomRechargePolicy
-	(*SaveCustomRechargePolicyRequest)(nil),   // 11: commerce.v1.SaveCustomRechargePolicyRequest
-	(*PaymentMerchantDiagnostic)(nil),         // 12: commerce.v1.PaymentMerchantDiagnostic
-	(*DiagnosticCheck)(nil),                   // 13: commerce.v1.DiagnosticCheck
-	(*RechargeOptionsRequest)(nil),            // 14: commerce.v1.RechargeOptionsRequest
-	(*RechargeOptions)(nil),                   // 15: commerce.v1.RechargeOptions
-	(*CheckoutRechargeRequest)(nil),           // 16: commerce.v1.CheckoutRechargeRequest
-	(*RechargeCheckout)(nil),                  // 17: commerce.v1.RechargeCheckout
-	(*PaymentInstruction)(nil),                // 18: commerce.v1.PaymentInstruction
-	(*RechargeOrder)(nil),                     // 19: commerce.v1.RechargeOrder
-	(*RechargeListRequest)(nil),               // 20: commerce.v1.RechargeListRequest
-	(*RechargeList)(nil),                      // 21: commerce.v1.RechargeList
-	(*AdminRechargeListRequest)(nil),          // 22: commerce.v1.AdminRechargeListRequest
-	(*AdminRechargeOrder)(nil),                // 23: commerce.v1.AdminRechargeOrder
-	(*AdminRechargeList)(nil),                 // 24: commerce.v1.AdminRechargeList
-	(*RefundRechargeRequest)(nil),             // 25: commerce.v1.RefundRechargeRequest
-	(*RechargeRefund)(nil),                    // 26: commerce.v1.RechargeRefund
-	(*RechargeDiscrepancyListRequest)(nil),    // 27: commerce.v1.RechargeDiscrepancyListRequest
-	(*RechargeDiscrepancyList)(nil),           // 28: commerce.v1.RechargeDiscrepancyList
-	(*RechargeDiscrepancy)(nil),               // 29: commerce.v1.RechargeDiscrepancy
-	(*ResolveRechargeDiscrepancyRequest)(nil), // 30: commerce.v1.ResolveRechargeDiscrepancyRequest
-	(*PaymentNotificationRequest)(nil),        // 31: commerce.v1.PaymentNotificationRequest
-	(*PaymentNotificationHeader)(nil),         // 32: commerce.v1.PaymentNotificationHeader
-	(*PaymentNotificationReply)(nil),          // 33: commerce.v1.PaymentNotificationReply
-	nil,                                       // 34: commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
-	nil,                                       // 35: commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
-	(*Empty)(nil),                             // 36: commerce.v1.Empty
-	(*IDRequest)(nil),                         // 37: commerce.v1.IDRequest
+	(*DeletePaymentMerchantRequest)(nil),      // 5: commerce.v1.DeletePaymentMerchantRequest
+	(*DeletePaymentMerchantReply)(nil),        // 6: commerce.v1.DeletePaymentMerchantReply
+	(*ReplacePaymentCredentialRequest)(nil),   // 7: commerce.v1.ReplacePaymentCredentialRequest
+	(*PaymentBinding)(nil),                    // 8: commerce.v1.PaymentBinding
+	(*SavePaymentBindingRequest)(nil),         // 9: commerce.v1.SavePaymentBindingRequest
+	(*RechargePackage)(nil),                   // 10: commerce.v1.RechargePackage
+	(*SaveRechargePackageRequest)(nil),        // 11: commerce.v1.SaveRechargePackageRequest
+	(*CustomRechargePolicy)(nil),              // 12: commerce.v1.CustomRechargePolicy
+	(*SaveCustomRechargePolicyRequest)(nil),   // 13: commerce.v1.SaveCustomRechargePolicyRequest
+	(*PaymentMerchantDiagnostic)(nil),         // 14: commerce.v1.PaymentMerchantDiagnostic
+	(*DiagnosticCheck)(nil),                   // 15: commerce.v1.DiagnosticCheck
+	(*RechargeOptionsRequest)(nil),            // 16: commerce.v1.RechargeOptionsRequest
+	(*RechargeOptions)(nil),                   // 17: commerce.v1.RechargeOptions
+	(*CheckoutRechargeRequest)(nil),           // 18: commerce.v1.CheckoutRechargeRequest
+	(*RechargeCheckout)(nil),                  // 19: commerce.v1.RechargeCheckout
+	(*PaymentInstruction)(nil),                // 20: commerce.v1.PaymentInstruction
+	(*RechargeOrder)(nil),                     // 21: commerce.v1.RechargeOrder
+	(*RechargeListRequest)(nil),               // 22: commerce.v1.RechargeListRequest
+	(*RechargeList)(nil),                      // 23: commerce.v1.RechargeList
+	(*AdminRechargeListRequest)(nil),          // 24: commerce.v1.AdminRechargeListRequest
+	(*AdminRechargeOrder)(nil),                // 25: commerce.v1.AdminRechargeOrder
+	(*AdminRechargeList)(nil),                 // 26: commerce.v1.AdminRechargeList
+	(*RefundRechargeRequest)(nil),             // 27: commerce.v1.RefundRechargeRequest
+	(*RechargeRefund)(nil),                    // 28: commerce.v1.RechargeRefund
+	(*RechargeDiscrepancyListRequest)(nil),    // 29: commerce.v1.RechargeDiscrepancyListRequest
+	(*RechargeDiscrepancyList)(nil),           // 30: commerce.v1.RechargeDiscrepancyList
+	(*RechargeDiscrepancy)(nil),               // 31: commerce.v1.RechargeDiscrepancy
+	(*ResolveRechargeDiscrepancyRequest)(nil), // 32: commerce.v1.ResolveRechargeDiscrepancyRequest
+	(*PaymentNotificationRequest)(nil),        // 33: commerce.v1.PaymentNotificationRequest
+	(*PaymentNotificationHeader)(nil),         // 34: commerce.v1.PaymentNotificationHeader
+	(*PaymentNotificationReply)(nil),          // 35: commerce.v1.PaymentNotificationReply
+	nil,                                       // 36: commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
+	nil,                                       // 37: commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
+	(*Empty)(nil),                             // 38: commerce.v1.Empty
+	(*IDRequest)(nil),                         // 39: commerce.v1.IDRequest
 }
 var file_api_proto_commerce_v1_payment_proto_depIdxs = []int32{
 	3,  // 0: commerce.v1.PaymentSettings.merchants:type_name -> commerce.v1.PaymentMerchant
-	6,  // 1: commerce.v1.PaymentSettings.bindings:type_name -> commerce.v1.PaymentBinding
-	8,  // 2: commerce.v1.PaymentSettings.packages:type_name -> commerce.v1.RechargePackage
+	8,  // 1: commerce.v1.PaymentSettings.bindings:type_name -> commerce.v1.PaymentBinding
+	10, // 2: commerce.v1.PaymentSettings.packages:type_name -> commerce.v1.RechargePackage
 	2,  // 3: commerce.v1.PaymentSettings.addresses:type_name -> commerce.v1.PaymentAddresses
-	10, // 4: commerce.v1.PaymentSettings.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
+	12, // 4: commerce.v1.PaymentSettings.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
 	2,  // 5: commerce.v1.SavePaymentSettingsRequest.addresses:type_name -> commerce.v1.PaymentAddresses
-	34, // 6: commerce.v1.SavePaymentMerchantRequest.credential_fields:type_name -> commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
-	35, // 7: commerce.v1.ReplacePaymentCredentialRequest.credential_fields:type_name -> commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
-	13, // 8: commerce.v1.PaymentMerchantDiagnostic.checks:type_name -> commerce.v1.DiagnosticCheck
-	8,  // 9: commerce.v1.RechargeOptions.packages:type_name -> commerce.v1.RechargePackage
-	10, // 10: commerce.v1.RechargeOptions.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
-	19, // 11: commerce.v1.RechargeCheckout.order:type_name -> commerce.v1.RechargeOrder
-	18, // 12: commerce.v1.RechargeCheckout.instruction:type_name -> commerce.v1.PaymentInstruction
-	19, // 13: commerce.v1.RechargeList.records:type_name -> commerce.v1.RechargeOrder
-	19, // 14: commerce.v1.AdminRechargeOrder.order:type_name -> commerce.v1.RechargeOrder
-	26, // 15: commerce.v1.AdminRechargeOrder.refunds:type_name -> commerce.v1.RechargeRefund
-	23, // 16: commerce.v1.AdminRechargeList.records:type_name -> commerce.v1.AdminRechargeOrder
-	29, // 17: commerce.v1.RechargeDiscrepancyList.records:type_name -> commerce.v1.RechargeDiscrepancy
-	32, // 18: commerce.v1.PaymentNotificationRequest.headers:type_name -> commerce.v1.PaymentNotificationHeader
-	36, // 19: commerce.v1.CommercePaymentService.GetPaymentSettings:input_type -> commerce.v1.Empty
+	36, // 6: commerce.v1.SavePaymentMerchantRequest.credential_fields:type_name -> commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
+	37, // 7: commerce.v1.ReplacePaymentCredentialRequest.credential_fields:type_name -> commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
+	15, // 8: commerce.v1.PaymentMerchantDiagnostic.checks:type_name -> commerce.v1.DiagnosticCheck
+	10, // 9: commerce.v1.RechargeOptions.packages:type_name -> commerce.v1.RechargePackage
+	12, // 10: commerce.v1.RechargeOptions.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
+	21, // 11: commerce.v1.RechargeCheckout.order:type_name -> commerce.v1.RechargeOrder
+	20, // 12: commerce.v1.RechargeCheckout.instruction:type_name -> commerce.v1.PaymentInstruction
+	21, // 13: commerce.v1.RechargeList.records:type_name -> commerce.v1.RechargeOrder
+	21, // 14: commerce.v1.AdminRechargeOrder.order:type_name -> commerce.v1.RechargeOrder
+	28, // 15: commerce.v1.AdminRechargeOrder.refunds:type_name -> commerce.v1.RechargeRefund
+	25, // 16: commerce.v1.AdminRechargeList.records:type_name -> commerce.v1.AdminRechargeOrder
+	31, // 17: commerce.v1.RechargeDiscrepancyList.records:type_name -> commerce.v1.RechargeDiscrepancy
+	34, // 18: commerce.v1.PaymentNotificationRequest.headers:type_name -> commerce.v1.PaymentNotificationHeader
+	38, // 19: commerce.v1.CommercePaymentService.GetPaymentSettings:input_type -> commerce.v1.Empty
 	1,  // 20: commerce.v1.CommercePaymentService.SavePaymentSettings:input_type -> commerce.v1.SavePaymentSettingsRequest
 	4,  // 21: commerce.v1.CommercePaymentService.SavePaymentMerchant:input_type -> commerce.v1.SavePaymentMerchantRequest
-	5,  // 22: commerce.v1.CommercePaymentService.ReplacePaymentCredential:input_type -> commerce.v1.ReplacePaymentCredentialRequest
-	7,  // 23: commerce.v1.CommercePaymentService.SavePaymentBinding:input_type -> commerce.v1.SavePaymentBindingRequest
-	9,  // 24: commerce.v1.CommercePaymentService.SaveRechargePackage:input_type -> commerce.v1.SaveRechargePackageRequest
-	11, // 25: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:input_type -> commerce.v1.SaveCustomRechargePolicyRequest
-	37, // 26: commerce.v1.CommercePaymentService.TestPaymentMerchant:input_type -> commerce.v1.IDRequest
-	14, // 27: commerce.v1.CommercePaymentService.ListRechargeOptions:input_type -> commerce.v1.RechargeOptionsRequest
-	16, // 28: commerce.v1.CommercePaymentService.CheckoutRecharge:input_type -> commerce.v1.CheckoutRechargeRequest
-	20, // 29: commerce.v1.CommercePaymentService.ListMyRecharges:input_type -> commerce.v1.RechargeListRequest
-	37, // 30: commerce.v1.CommercePaymentService.GetMyRecharge:input_type -> commerce.v1.IDRequest
-	22, // 31: commerce.v1.CommercePaymentService.ListRecharges:input_type -> commerce.v1.AdminRechargeListRequest
-	37, // 32: commerce.v1.CommercePaymentService.GetRecharge:input_type -> commerce.v1.IDRequest
-	25, // 33: commerce.v1.CommercePaymentService.RefundRecharge:input_type -> commerce.v1.RefundRechargeRequest
-	27, // 34: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:input_type -> commerce.v1.RechargeDiscrepancyListRequest
-	30, // 35: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:input_type -> commerce.v1.ResolveRechargeDiscrepancyRequest
-	31, // 36: commerce.v1.CommercePaymentService.NotifyPayment:input_type -> commerce.v1.PaymentNotificationRequest
-	0,  // 37: commerce.v1.CommercePaymentService.GetPaymentSettings:output_type -> commerce.v1.PaymentSettings
-	0,  // 38: commerce.v1.CommercePaymentService.SavePaymentSettings:output_type -> commerce.v1.PaymentSettings
-	3,  // 39: commerce.v1.CommercePaymentService.SavePaymentMerchant:output_type -> commerce.v1.PaymentMerchant
-	3,  // 40: commerce.v1.CommercePaymentService.ReplacePaymentCredential:output_type -> commerce.v1.PaymentMerchant
-	6,  // 41: commerce.v1.CommercePaymentService.SavePaymentBinding:output_type -> commerce.v1.PaymentBinding
-	8,  // 42: commerce.v1.CommercePaymentService.SaveRechargePackage:output_type -> commerce.v1.RechargePackage
-	10, // 43: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:output_type -> commerce.v1.CustomRechargePolicy
-	12, // 44: commerce.v1.CommercePaymentService.TestPaymentMerchant:output_type -> commerce.v1.PaymentMerchantDiagnostic
-	15, // 45: commerce.v1.CommercePaymentService.ListRechargeOptions:output_type -> commerce.v1.RechargeOptions
-	17, // 46: commerce.v1.CommercePaymentService.CheckoutRecharge:output_type -> commerce.v1.RechargeCheckout
-	21, // 47: commerce.v1.CommercePaymentService.ListMyRecharges:output_type -> commerce.v1.RechargeList
-	17, // 48: commerce.v1.CommercePaymentService.GetMyRecharge:output_type -> commerce.v1.RechargeCheckout
-	24, // 49: commerce.v1.CommercePaymentService.ListRecharges:output_type -> commerce.v1.AdminRechargeList
-	23, // 50: commerce.v1.CommercePaymentService.GetRecharge:output_type -> commerce.v1.AdminRechargeOrder
-	26, // 51: commerce.v1.CommercePaymentService.RefundRecharge:output_type -> commerce.v1.RechargeRefund
-	28, // 52: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:output_type -> commerce.v1.RechargeDiscrepancyList
-	29, // 53: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:output_type -> commerce.v1.RechargeDiscrepancy
-	33, // 54: commerce.v1.CommercePaymentService.NotifyPayment:output_type -> commerce.v1.PaymentNotificationReply
-	37, // [37:55] is the sub-list for method output_type
-	19, // [19:37] is the sub-list for method input_type
+	5,  // 22: commerce.v1.CommercePaymentService.DeletePaymentMerchant:input_type -> commerce.v1.DeletePaymentMerchantRequest
+	7,  // 23: commerce.v1.CommercePaymentService.ReplacePaymentCredential:input_type -> commerce.v1.ReplacePaymentCredentialRequest
+	9,  // 24: commerce.v1.CommercePaymentService.SavePaymentBinding:input_type -> commerce.v1.SavePaymentBindingRequest
+	11, // 25: commerce.v1.CommercePaymentService.SaveRechargePackage:input_type -> commerce.v1.SaveRechargePackageRequest
+	13, // 26: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:input_type -> commerce.v1.SaveCustomRechargePolicyRequest
+	39, // 27: commerce.v1.CommercePaymentService.TestPaymentMerchant:input_type -> commerce.v1.IDRequest
+	16, // 28: commerce.v1.CommercePaymentService.ListRechargeOptions:input_type -> commerce.v1.RechargeOptionsRequest
+	18, // 29: commerce.v1.CommercePaymentService.CheckoutRecharge:input_type -> commerce.v1.CheckoutRechargeRequest
+	22, // 30: commerce.v1.CommercePaymentService.ListMyRecharges:input_type -> commerce.v1.RechargeListRequest
+	39, // 31: commerce.v1.CommercePaymentService.GetMyRecharge:input_type -> commerce.v1.IDRequest
+	24, // 32: commerce.v1.CommercePaymentService.ListRecharges:input_type -> commerce.v1.AdminRechargeListRequest
+	39, // 33: commerce.v1.CommercePaymentService.GetRecharge:input_type -> commerce.v1.IDRequest
+	27, // 34: commerce.v1.CommercePaymentService.RefundRecharge:input_type -> commerce.v1.RefundRechargeRequest
+	29, // 35: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:input_type -> commerce.v1.RechargeDiscrepancyListRequest
+	32, // 36: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:input_type -> commerce.v1.ResolveRechargeDiscrepancyRequest
+	33, // 37: commerce.v1.CommercePaymentService.NotifyPayment:input_type -> commerce.v1.PaymentNotificationRequest
+	0,  // 38: commerce.v1.CommercePaymentService.GetPaymentSettings:output_type -> commerce.v1.PaymentSettings
+	0,  // 39: commerce.v1.CommercePaymentService.SavePaymentSettings:output_type -> commerce.v1.PaymentSettings
+	3,  // 40: commerce.v1.CommercePaymentService.SavePaymentMerchant:output_type -> commerce.v1.PaymentMerchant
+	6,  // 41: commerce.v1.CommercePaymentService.DeletePaymentMerchant:output_type -> commerce.v1.DeletePaymentMerchantReply
+	3,  // 42: commerce.v1.CommercePaymentService.ReplacePaymentCredential:output_type -> commerce.v1.PaymentMerchant
+	8,  // 43: commerce.v1.CommercePaymentService.SavePaymentBinding:output_type -> commerce.v1.PaymentBinding
+	10, // 44: commerce.v1.CommercePaymentService.SaveRechargePackage:output_type -> commerce.v1.RechargePackage
+	12, // 45: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:output_type -> commerce.v1.CustomRechargePolicy
+	14, // 46: commerce.v1.CommercePaymentService.TestPaymentMerchant:output_type -> commerce.v1.PaymentMerchantDiagnostic
+	17, // 47: commerce.v1.CommercePaymentService.ListRechargeOptions:output_type -> commerce.v1.RechargeOptions
+	19, // 48: commerce.v1.CommercePaymentService.CheckoutRecharge:output_type -> commerce.v1.RechargeCheckout
+	23, // 49: commerce.v1.CommercePaymentService.ListMyRecharges:output_type -> commerce.v1.RechargeList
+	19, // 50: commerce.v1.CommercePaymentService.GetMyRecharge:output_type -> commerce.v1.RechargeCheckout
+	26, // 51: commerce.v1.CommercePaymentService.ListRecharges:output_type -> commerce.v1.AdminRechargeList
+	25, // 52: commerce.v1.CommercePaymentService.GetRecharge:output_type -> commerce.v1.AdminRechargeOrder
+	28, // 53: commerce.v1.CommercePaymentService.RefundRecharge:output_type -> commerce.v1.RechargeRefund
+	30, // 54: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:output_type -> commerce.v1.RechargeDiscrepancyList
+	31, // 55: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:output_type -> commerce.v1.RechargeDiscrepancy
+	35, // 56: commerce.v1.CommercePaymentService.NotifyPayment:output_type -> commerce.v1.PaymentNotificationReply
+	38, // [38:57] is the sub-list for method output_type
+	19, // [19:38] is the sub-list for method input_type
 	19, // [19:19] is the sub-list for extension type_name
 	19, // [19:19] is the sub-list for extension extendee
 	0,  // [0:19] is the sub-list for field type_name
@@ -3252,7 +3395,7 @@ func file_api_proto_commerce_v1_payment_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_commerce_v1_payment_proto_rawDesc), len(file_api_proto_commerce_v1_payment_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   36,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

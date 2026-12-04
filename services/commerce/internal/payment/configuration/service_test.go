@@ -43,7 +43,7 @@ func (s stubSettings) UpdateManagedBool(context.Context, settings.Definition, bo
 
 func openTestSQLite(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard, TranslateError: true})
 	require.NoError(t, err)
 	require.NoError(t, db.Use(database.NewDataScopePlugin()))
 	ddl := []string{
@@ -103,6 +103,7 @@ func openTestSQLite(t *testing.T) *gorm.DB {
 			app_ref TEXT NOT NULL,
 			name TEXT NOT NULL,
 			gateway_url TEXT NOT NULL DEFAULT '',
+			notify_url TEXT NOT NULL DEFAULT '',
 			revision INTEGER NOT NULL,
 			tenant_id TEXT NOT NULL,
 			create_user INTEGER NOT NULL,
@@ -111,7 +112,8 @@ func openTestSQLite(t *testing.T) *gorm.DB {
 			update_user INTEGER NOT NULL,
 			update_time DATETIME NOT NULL,
 			status INTEGER NOT NULL,
-			is_deleted INTEGER NOT NULL DEFAULT 0
+			is_deleted INTEGER NOT NULL DEFAULT 0,
+			UNIQUE (tenant_id, channel, merchant_ref, app_ref)
 		)`,
 		`CREATE TABLE blade_commerce_payment_binding (
 			id INTEGER PRIMARY KEY,
@@ -139,6 +141,16 @@ func openTestSQLite(t *testing.T) *gorm.DB {
 			tenant_id TEXT NOT NULL,
 			create_user INTEGER NOT NULL,
 			create_time DATETIME NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_payment_order (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_payment_discrepancy (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL
 		)`,
 	}
 	for _, stmt := range ddl {
@@ -667,4 +679,257 @@ func TestCustomRechargePolicyValidationAndReadiness(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, lockedPkgs, 1)
 	require.Equal(t, "热门", lockedPkgs[0].Badge)
+}
+
+// TestPaymentMerchantIdentityUpdateAndDelete 验证无交易前允许修正身份与网关、有交易或差异后自动锁定以及安全删除。
+func TestPaymentMerchantIdentityUpdateAndDelete(t *testing.T) {
+	db := openTestSQLite(t)
+	keys, err := newKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)),
+	})
+	require.NoError(t, err)
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		Keys:                keys,
+		Settings:            stubSettings{val: settings.BoolResult{Value: false, Version: 0}},
+		Supports:            channel.Supports,
+		ValidateCredentials: channel.ValidateCredentials,
+	}
+
+	// 1. 未产生交易的 EPAY 与 ALIPAY 商户可修改 merchant_ref / app_ref / gateway_url，且已有凭据仍可正常解密。
+	epay, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "1001", GatewayUrl: "https://old.example.com/api/",
+		Name: "易支付商户", Revision: "0", Enabled: true,
+		CredentialFields: map[string]string{"merchant_key": "epay-secret"},
+	})
+	require.NoError(t, err)
+	require.False(t, epay.IdentityLocked)
+	oldDigest := epay.AppRef
+
+	epay, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: epay.Id, Channel: channel.Epay, MerchantRef: "2002", GatewayUrl: "https://new.example.com/v2/",
+		Name: "易支付商户已修正", Revision: epay.Revision, Enabled: true,
+	})
+	require.NoError(t, err)
+	require.False(t, epay.IdentityLocked)
+	require.Equal(t, "2002", epay.MerchantRef)
+	require.Equal(t, "https://new.example.com/v2", epay.GatewayUrl)
+	require.NotEqual(t, oldDigest, epay.AppRef)
+
+	session, err := domain.Open(ctx, db, "shop")
+	require.NoError(t, err)
+	epayID, err := domain.ID(epay.Id)
+	require.NoError(t, err)
+	route, err := svc.ReadMerchantCredential(ctx, session, epayID, 0)
+	require.NoError(t, err)
+	require.Equal(t, "2002", route.MerchantRef)
+	require.Equal(t, "https://new.example.com/v2", route.GatewayURL)
+	require.Equal(t, "epay-secret", route.Fields["merchant_key"])
+
+	// 2. 渠道变更始终拒绝，同一租户重复身份返回 CommerceConflict。
+	_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: epay.Id, Channel: channel.Alipay, MerchantRef: "2002", AppRef: "app-x",
+		Name: "切换渠道", Revision: epay.Revision, Enabled: true,
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+
+	secondEpay, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "3003", GatewayUrl: "https://other.example.com",
+		Name: "另一易支付", Revision: "0", Enabled: false,
+	})
+	require.NoError(t, err)
+	_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: secondEpay.Id, Channel: channel.Epay, MerchantRef: "2002", GatewayUrl: "https://new.example.com/v2",
+		Name: "撞车商户", Revision: secondEpay.Revision, Enabled: false,
+	})
+	assertCodeError(t, err, xerr.CommerceConflict)
+
+	// 3. 启用中绑定引用禁止删除；切为停用绑定后允许删除并清理停用绑定与凭据。
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: epay.Id, Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+	_, err = svc.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: epay.Id, Revision: epay.Revision})
+	assertCodeError(t, err, xerr.CommerceDeleteForbidden)
+
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: epay.Id, Enabled: false, Revision: "1",
+	})
+	require.NoError(t, err)
+	_, err = svc.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: epay.Id, Revision: "99"})
+	assertCodeError(t, err, xerr.CommerceConflict)
+
+	deleted, err := svc.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: epay.Id, Revision: epay.Revision})
+	require.NoError(t, err)
+	require.Equal(t, epay.Id, deleted.Id)
+
+	var remainingMerchants, remainingCreds, remainingBindings int64
+	require.NoError(t, db.Table("blade_commerce_payment_merchant").Where("id = ?", epay.Id).Count(&remainingMerchants).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_credential").Where("merchant_id = ?", epay.Id).Count(&remainingCreds).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_binding").Where("merchant_id = ?", epay.Id).Count(&remainingBindings).Error)
+	require.Zero(t, remainingMerchants)
+	require.Zero(t, remainingCreds)
+	require.Zero(t, remainingBindings)
+
+	_, err = svc.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: epay.Id, Revision: epay.Revision})
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	// 4. 产生支付单后自动锁定身份：不可改身份、不可删除，但允许改名称与启停并持续返回 identity_locked=true。
+	require.NoError(t, db.Exec("INSERT INTO blade_commerce_payment_order (id, merchant_id, tenant_id) VALUES (9001, ?, 'shop')", secondEpay.Id).Error)
+	settingsView, err := svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Len(t, settingsView.Merchants, 1)
+	require.True(t, settingsView.Merchants[0].IdentityLocked)
+
+	_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: secondEpay.Id, Channel: channel.Epay, MerchantRef: "3004", GatewayUrl: "https://other.example.com",
+		Name: "尝试改PID", Revision: secondEpay.Revision, Enabled: false,
+	})
+	assertCodeError(t, err, xerr.CommerceConflict)
+
+	secondEpay, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: secondEpay.Id, Channel: channel.Epay, MerchantRef: "3003", GatewayUrl: "https://other.example.com",
+		Name: "仅改名称", Revision: secondEpay.Revision, Enabled: false,
+	})
+	require.NoError(t, err)
+	require.True(t, secondEpay.IdentityLocked)
+	require.Equal(t, "仅改名称", secondEpay.Name)
+
+	_, err = svc.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: secondEpay.Id, Revision: secondEpay.Revision})
+	assertCodeError(t, err, xerr.CommerceDeleteForbidden)
+
+	// 5. 仅存在对账差异记录同样锁定身份并禁止删除，且跨租户调用被拒绝。
+	thirdEpay, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "4004", GatewayUrl: "https://disc.example.com",
+		Name: "差异锁定商户", Revision: "0", Enabled: false,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("INSERT INTO blade_commerce_payment_discrepancy (id, merchant_id, tenant_id) VALUES (9002, ?, 'shop')", thirdEpay.Id).Error)
+
+	_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: thirdEpay.Id, Channel: channel.Epay, MerchantRef: "4005", GatewayUrl: "https://disc.example.com",
+		Name: "尝试改PID", Revision: thirdEpay.Revision, Enabled: false,
+	})
+	assertCodeError(t, err, xerr.CommerceConflict)
+	_, err = svc.DeletePaymentMerchant(ctx, &v1.DeletePaymentMerchantRequest{Id: thirdEpay.Id, Revision: thirdEpay.Revision})
+	assertCodeError(t, err, xerr.CommerceDeleteForbidden)
+
+	otherCtx := unitAuthContext(t.Context(), "other", 2, 1)
+	_, err = svc.DeletePaymentMerchant(otherCtx, &v1.DeletePaymentMerchantRequest{Id: thirdEpay.Id, Revision: thirdEpay.Revision})
+	assertCodeError(t, err, xerr.Unauthorized)
+}
+
+// TestMerchantNotifyURLAndReadiness 验证商户自定义异步通知地址的校验、锁定后可修改性、就绪度与收银选项放行规则。
+func TestMerchantNotifyURLAndReadiness(t *testing.T) {
+	db := openTestSQLite(t)
+	keys, err := newKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)),
+	})
+	require.NoError(t, err)
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		Keys:                keys,
+		Settings:            stubSettings{val: settings.BoolResult{Value: true, Version: 1}},
+		Supports:            channel.Supports,
+		ValidateCredentials: channel.ValidateCredentials,
+	}
+
+	// 非法通知地址（HTTP、IP、带端口、带查询参数、超长）全部拒绝。
+	tooLong := "https://hook.example.com/" + strings.Repeat("a", 240)
+	for _, bad := range []string{
+		"http://hook.example.com/notify",
+		"https://127.0.0.1/notify",
+		"https://hook.example.com:8443/notify",
+		"https://hook.example.com/notify?token=1",
+		tooLong,
+	} {
+		_, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+			Channel: channel.Epay, MerchantRef: "5001", GatewayUrl: "https://epay.example.com",
+			Name: "非法回调", Revision: "0", Enabled: false, NotifyUrl: bad,
+		})
+		assertCodeError(t, err, xerr.RequestParamError)
+	}
+
+	// 创建携带自定义 HTTPS notify_url 且启用凭据的商户。
+	merchant, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "5001", GatewayUrl: "https://epay.example.com",
+		Name: "自定义回调商户", Revision: "0", Enabled: true,
+		NotifyUrl:        "  https://custom.example.com/pay/notify  ",
+		CredentialFields: map[string]string{"merchant_key": "epay-secret-key"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "https://custom.example.com/pay/notify", merchant.NotifyUrl)
+
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: merchant.Id, Enabled: true, Revision: "0", Sort: 1,
+	})
+	require.NoError(t, err)
+	_, err = svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "基础档位", AmountFen: "1000", Points: "1000", Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+
+	// 全局 notify_origin 为空但所有已启用绑定商户均已配置自定义 notify_url：就绪检查通过且买家端选项可用。
+	settingsView, err := svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Empty(t, settingsView.ReadinessIssues)
+
+	options, err := svc.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, options.Enabled)
+	require.Equal(t, []string{channel.Alipay}, options.Methods)
+
+	// 若再绑定第二个未配置自定义 notify_url 的已启用商户，则缺少全局 notify_origin 应触发 NOTIFY_ORIGIN 就绪告警，且买家仅见前者。
+	second, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "5002", GatewayUrl: "https://epay2.example.com",
+		Name: "无自定义回调商户", Revision: "0", Enabled: true,
+		CredentialFields: map[string]string{"merchant_key": "epay-secret-key-2"},
+	})
+	require.NoError(t, err)
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.WeChat, MerchantId: second.Id, Enabled: true, Revision: "0", Sort: 2,
+	})
+	require.NoError(t, err)
+
+	settingsView, err = svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Contains(t, settingsView.ReadinessIssues, "NOTIFY_ORIGIN")
+
+	options, err = svc.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, options.Enabled)
+	require.Equal(t, []string{channel.Alipay}, options.Methods)
+
+	// 即使商户已产生支付单进入 identity_locked，依然允许修改或清空 notify_url。
+	require.NoError(t, db.Exec("INSERT INTO blade_commerce_payment_order (id, merchant_id, tenant_id) VALUES (9101, ?, 'shop')", merchant.Id).Error)
+	merchant, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: merchant.Id, Channel: channel.Epay, MerchantRef: "5001", GatewayUrl: "https://epay.example.com",
+		Name: "自定义回调商户", Revision: merchant.Revision, Enabled: true,
+		NotifyUrl: "https://updated.example.com/hook",
+	})
+	require.NoError(t, err)
+	require.True(t, merchant.IdentityLocked)
+	require.Equal(t, "https://updated.example.com/hook", merchant.NotifyUrl)
+
+	merchant, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: merchant.Id, Channel: channel.Epay, MerchantRef: "5001", GatewayUrl: "https://epay.example.com",
+		Name: "自定义回调商户", Revision: merchant.Revision, Enabled: true,
+		NotifyUrl: "",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "", merchant.NotifyUrl)
+
+	// 当全球回调域名与自定义回调均为空时，买家选项不可用。
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.WeChat, MerchantId: second.Id, Enabled: false, Revision: "1", Sort: 2,
+	})
+	require.NoError(t, err)
+	options, err = svc.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.False(t, options.Enabled)
+	require.Empty(t, options.Methods)
 }

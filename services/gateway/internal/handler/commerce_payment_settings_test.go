@@ -35,6 +35,7 @@ type paymentClientFixture struct {
 	refund        *v1.RefundRechargeRequest
 	discrepancy   *v1.ResolveRechargeDiscrepancyRequest
 	merchant      *v1.SavePaymentMerchantRequest
+	deleted       *v1.DeletePaymentMerchantRequest
 	binding       *v1.SavePaymentBindingRequest
 	pkg           *v1.SaveRechargePackageRequest
 	customPolicy  *v1.SaveCustomRechargePolicyRequest
@@ -75,7 +76,18 @@ func TestEpayNotificationQuery(t *testing.T) {
 // SavePaymentMerchant 捕获原子提交的商户资料，返回脱敏后的状态。
 func (f *paymentClientFixture) SavePaymentMerchant(_ context.Context, req *v1.SavePaymentMerchantRequest, _ ...grpc.CallOption) (*v1.PaymentMerchant, error) {
 	f.merchant = req
-	return &v1.PaymentMerchant{Id: "1", GatewayUrl: req.GatewayUrl, CredentialConfigured: len(req.CredentialFields) != 0}, nil
+	return &v1.PaymentMerchant{
+		Id: "1", GatewayUrl: req.GatewayUrl, NotifyUrl: req.NotifyUrl, CredentialConfigured: len(req.CredentialFields) != 0,
+	}, nil
+}
+
+// DeletePaymentMerchant 捕获收款商户删除请求。
+func (f *paymentClientFixture) DeletePaymentMerchant(_ context.Context, req *v1.DeletePaymentMerchantRequest, _ ...grpc.CallOption) (*v1.DeletePaymentMerchantReply, error) {
+	f.deleted = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &v1.DeletePaymentMerchantReply{Id: req.GetId()}, nil
 }
 
 // SavePaymentSettings 捕获在线地址写入。
@@ -636,4 +648,36 @@ func TestRechargeIdempotencyKeyFallbackAndValidation(t *testing.T) {
 		require.Contains(t, w.Body.String(), `"success":false`, "RefundRecharge 应拒绝非法 request_id/Idempotency-Key: %q", invalidKey)
 		require.Equal(t, 1, client.refundCalls)
 	}
+}
+
+// TestDeletePaymentMerchantGateway 验证删除收款商户接口的权限校验、严格 JSON 解码、成功返回与引用拒绝映射。
+func TestDeletePaymentMerchantGateway(t *testing.T) {
+	server, svc, _, identity := commerceHTTP(t)
+	client := &paymentClientFixture{}
+	svc.CommercePaymentClient = client
+
+	// 1. 仅查看权限被拒绝。
+	identity.action = v1.PermissionPaymentSettingsView
+	w := commerceDo(server, http.MethodPost, commercePaymentPath+"/merchant/remove", `{"id":"1001","revision":"1"}`, "buyer", "")
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Nil(t, client.deleted)
+
+	// 2. 非法 JSON 与缺少必填字段被严格解码拒绝。
+	identity.action = v1.PermissionPaymentSettingsEdit
+	w = commerceDo(server, http.MethodPost, commercePaymentPath+"/merchant/remove", `{"id":"1001","revision":"1","extra":true}`, "buyer", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Nil(t, client.deleted)
+
+	// 3. 合法请求成功透传并返回删除 ID。
+	w = commerceDo(server, http.MethodPost, commercePaymentPath+"/merchant/remove", `{"id":"1001","revision":"2"}`, "buyer", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"id":"1001"`)
+	require.NotNil(t, client.deleted)
+	require.Equal(t, "1001", client.deleted.GetId())
+	require.Equal(t, "2", client.deleted.GetRevision())
+
+	// 4. 存在业务引用时映射为 48216。
+	client.err = xerr.ToGrpcError(xerr.NewCode(xerr.CommerceDeleteForbidden))
+	w = commerceDo(server, http.MethodPost, commercePaymentPath+"/merchant/remove", `{"id":"1001","revision":"2"}`, "buyer", "")
+	require.Contains(t, w.Body.String(), `"code":48216`)
 }

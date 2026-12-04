@@ -49,6 +49,7 @@ func newDiagnosticTestEnv(t *testing.T, notifyOrigin string) (Service, *gorm.DB,
 			merchant_ref TEXT NOT NULL,
 			app_ref TEXT NOT NULL DEFAULT '',
 			gateway_url TEXT NOT NULL DEFAULT '',
+			notify_url TEXT NOT NULL DEFAULT '',
 			name TEXT NOT NULL,
 			revision INTEGER NOT NULL DEFAULT 1,
 			tenant_id TEXT NOT NULL,
@@ -92,6 +93,12 @@ func newDiagnosticTestEnv(t *testing.T, notifyOrigin string) (Service, *gorm.DB,
 		)`,
 		`CREATE TABLE blade_commerce_payment_order (
 			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL DEFAULT 0,
+			tenant_id TEXT NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_payment_discrepancy (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL DEFAULT 0,
 			tenant_id TEXT NOT NULL
 		)`,
 	}
@@ -626,4 +633,35 @@ func TestDiagnoseMerchantTenantAndInputBoundaries(t *testing.T) {
 	_, err = svc.DiagnoseMerchant(canceledCtx, "88001")
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, strings.Contains(err.Error(), "secret"))
+}
+
+// TestDiagnoseMerchantCustomNotifyURLWithoutOrigin 验证未配置全局 notify_origin 时，配置了自定义 notify_url 的商户诊断仍可通过 WEBHOOK 检查。
+func TestDiagnoseMerchantCustomNotifyURLWithoutOrigin(t *testing.T) {
+	svc, _, ctx := newDiagnosticTestEnv(t, "")
+	saved, err := svc.Configuration.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel:          channel.Epay,
+		MerchantRef:      "10089",
+		GatewayUrl:       "https://pay.example.com",
+		NotifyUrl:        "https://callback.example.com/pay/epay",
+		Name:             "自定义回调诊断商户",
+		Enabled:          true,
+		Revision:         "0",
+		CredentialFields: map[string]string{"merchant_key": "epay-diag-secret"},
+	})
+	require.NoError(t, err)
+
+	svc.NewAdapter = func(channel.Merchant) (channel.Adapter, error) {
+		return diagnosticStubAdapter{
+			queryFn: func(_ context.Context, orderNo string) (channel.Payment, error) {
+				return channel.Payment{State: channel.PaymentNotFound, OrderNo: orderNo}, nil
+			},
+		}, nil
+	}
+
+	diag, err := svc.diagnoseMerchant(ctx, saved.Id, func(context.Context, string) error { return nil })
+	require.NoError(t, err)
+	require.True(t, diag.Healthy)
+	checks := assertDiagnosticChecksOrder(t, diag)
+	require.True(t, checks["WEBHOOK"].Ok)
+	require.Contains(t, checks["WEBHOOK"].Detail, "https://callback.example.com/pay/epay")
 }

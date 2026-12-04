@@ -22,6 +22,7 @@ const (
 	CommercePaymentService_GetPaymentSettings_FullMethodName         = "/commerce.v1.CommercePaymentService/GetPaymentSettings"
 	CommercePaymentService_SavePaymentSettings_FullMethodName        = "/commerce.v1.CommercePaymentService/SavePaymentSettings"
 	CommercePaymentService_SavePaymentMerchant_FullMethodName        = "/commerce.v1.CommercePaymentService/SavePaymentMerchant"
+	CommercePaymentService_DeletePaymentMerchant_FullMethodName      = "/commerce.v1.CommercePaymentService/DeletePaymentMerchant"
 	CommercePaymentService_ReplacePaymentCredential_FullMethodName   = "/commerce.v1.CommercePaymentService/ReplacePaymentCredential"
 	CommercePaymentService_SavePaymentBinding_FullMethodName         = "/commerce.v1.CommercePaymentService/SavePaymentBinding"
 	CommercePaymentService_SaveRechargePackage_FullMethodName        = "/commerce.v1.CommercePaymentService/SaveRechargePackage"
@@ -48,6 +49,7 @@ type CommercePaymentServiceClient interface {
 	GetPaymentSettings(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*PaymentSettings, error)
 	SavePaymentSettings(ctx context.Context, in *SavePaymentSettingsRequest, opts ...grpc.CallOption) (*PaymentSettings, error)
 	SavePaymentMerchant(ctx context.Context, in *SavePaymentMerchantRequest, opts ...grpc.CallOption) (*PaymentMerchant, error)
+	DeletePaymentMerchant(ctx context.Context, in *DeletePaymentMerchantRequest, opts ...grpc.CallOption) (*DeletePaymentMerchantReply, error)
 	ReplacePaymentCredential(ctx context.Context, in *ReplacePaymentCredentialRequest, opts ...grpc.CallOption) (*PaymentMerchant, error)
 	SavePaymentBinding(ctx context.Context, in *SavePaymentBindingRequest, opts ...grpc.CallOption) (*PaymentBinding, error)
 	SaveRechargePackage(ctx context.Context, in *SaveRechargePackageRequest, opts ...grpc.CallOption) (*RechargePackage, error)
@@ -97,6 +99,16 @@ func (c *commercePaymentServiceClient) SavePaymentMerchant(ctx context.Context, 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PaymentMerchant)
 	err := c.cc.Invoke(ctx, CommercePaymentService_SavePaymentMerchant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commercePaymentServiceClient) DeletePaymentMerchant(ctx context.Context, in *DeletePaymentMerchantRequest, opts ...grpc.CallOption) (*DeletePaymentMerchantReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeletePaymentMerchantReply)
+	err := c.cc.Invoke(ctx, CommercePaymentService_DeletePaymentMerchant_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +274,7 @@ type CommercePaymentServiceServer interface {
 	GetPaymentSettings(context.Context, *Empty) (*PaymentSettings, error)
 	SavePaymentSettings(context.Context, *SavePaymentSettingsRequest) (*PaymentSettings, error)
 	SavePaymentMerchant(context.Context, *SavePaymentMerchantRequest) (*PaymentMerchant, error)
+	DeletePaymentMerchant(context.Context, *DeletePaymentMerchantRequest) (*DeletePaymentMerchantReply, error)
 	ReplacePaymentCredential(context.Context, *ReplacePaymentCredentialRequest) (*PaymentMerchant, error)
 	SavePaymentBinding(context.Context, *SavePaymentBindingRequest) (*PaymentBinding, error)
 	SaveRechargePackage(context.Context, *SaveRechargePackageRequest) (*RechargePackage, error)
@@ -295,6 +308,9 @@ func (UnimplementedCommercePaymentServiceServer) SavePaymentSettings(context.Con
 }
 func (UnimplementedCommercePaymentServiceServer) SavePaymentMerchant(context.Context, *SavePaymentMerchantRequest) (*PaymentMerchant, error) {
 	return nil, status.Error(codes.Unimplemented, "method SavePaymentMerchant not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) DeletePaymentMerchant(context.Context, *DeletePaymentMerchantRequest) (*DeletePaymentMerchantReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeletePaymentMerchant not implemented")
 }
 func (UnimplementedCommercePaymentServiceServer) ReplacePaymentCredential(context.Context, *ReplacePaymentCredentialRequest) (*PaymentMerchant, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReplacePaymentCredential not implemented")
@@ -413,6 +429,24 @@ func _CommercePaymentService_SavePaymentMerchant_Handler(srv interface{}, ctx co
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(CommercePaymentServiceServer).SavePaymentMerchant(ctx, req.(*SavePaymentMerchantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommercePaymentService_DeletePaymentMerchant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeletePaymentMerchantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).DeletePaymentMerchant(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_DeletePaymentMerchant_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).DeletePaymentMerchant(ctx, req.(*DeletePaymentMerchantRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -705,6 +739,10 @@ var CommercePaymentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SavePaymentMerchant",
 			Handler:    _CommercePaymentService_SavePaymentMerchant_Handler,
+		},
+		{
+			MethodName: "DeletePaymentMerchant",
+			Handler:    _CommercePaymentService_DeletePaymentMerchant_Handler,
 		},
 		{
 			MethodName: "ReplacePaymentCredential",

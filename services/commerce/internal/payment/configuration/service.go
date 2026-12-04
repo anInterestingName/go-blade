@@ -145,15 +145,17 @@ func settingError(err error) error {
 }
 
 func (s Service) readConfiguration(session *domain.Session) (*v1.PaymentSettings, error) {
-	// 只投影最新凭据版本号，避免管理端查询直接暴露密文。
+	// 只投影最新凭据版本号与身份锁定标记，避免管理端查询直接暴露密文。
 	type merchantSummary struct {
 		MerchantRecord
 		// CredentialVersion 是商户最新凭据版本号，未配置时为 0。
 		CredentialVersion int64
+		// IdentityLocked 表示商户已产生支付单或对账差异。
+		IdentityLocked bool
 	}
 	var merchants []merchantSummary
 	err := session.DB.Table("blade_commerce_payment_merchant AS merchant").
-		Select("merchant.*, COALESCE((SELECT MAX(credential.version) FROM blade_commerce_payment_credential AS credential WHERE credential.tenant_id = merchant.tenant_id AND credential.merchant_id = merchant.id), 0) AS credential_version").
+		Select("merchant.*, COALESCE((SELECT MAX(credential.version) FROM blade_commerce_payment_credential AS credential WHERE credential.tenant_id = merchant.tenant_id AND credential.merchant_id = merchant.id), 0) AS credential_version, (EXISTS (SELECT 1 FROM blade_commerce_payment_order AS ord WHERE ord.tenant_id = merchant.tenant_id AND ord.merchant_id = merchant.id) OR EXISTS (SELECT 1 FROM blade_commerce_payment_discrepancy AS disc WHERE disc.tenant_id = merchant.tenant_id AND disc.merchant_id = merchant.id)) AS identity_locked").
 		Where("merchant.tenant_id = ? AND merchant.is_deleted = 0", session.Tenant).
 		Order("merchant.id").Find(&merchants).Error
 	if err != nil {
@@ -173,7 +175,7 @@ func (s Service) readConfiguration(session *domain.Session) (*v1.PaymentSettings
 		if item.CredentialVersion > 0 {
 			wapEnabled = s.readAlipayWapEnabled(session, item.MerchantRecord)
 		}
-		view.Merchants = append(view.Merchants, merchantView(item.MerchantRecord, item.CredentialVersion, wapEnabled))
+		view.Merchants = append(view.Merchants, merchantView(item.MerchantRecord, item.CredentialVersion, wapEnabled, item.IdentityLocked))
 	}
 	for _, item := range bindings {
 		view.Bindings = append(view.Bindings, bindingView(item))

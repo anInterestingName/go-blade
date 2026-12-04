@@ -228,7 +228,7 @@ func TestE2EContractTier1_FeatureCoverage(t *testing.T) {
 		assert.Contains(t, out, "--- PASS:")
 	})
 
-	t.Run("F03_All11ServicesAnd243RPCsAnnotated", func(t *testing.T) {
+	t.Run("F03_All11ServicesAnd244RPCsAnnotated", func(t *testing.T) {
 		items := e2eContractExpectedServices()
 		require.Len(t, items, 11)
 		totalRPCs := 0
@@ -267,7 +267,7 @@ func TestE2EContractTier1_FeatureCoverage(t *testing.T) {
 			rpcNames := e2eContractParseProtoMethodNames(protoText)
 			require.Len(t, rpcNames, item.ExpectedRPCs)
 		}
-		require.Equal(t, 243, totalRPCs)
+		require.Equal(t, 244, totalRPCs)
 	})
 
 	t.Run("F03_HTTPRoutesAndPublicPathsConsistent", func(t *testing.T) {
@@ -407,10 +407,10 @@ func TestE2EContractTier1_FeatureCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("F04_PoliciesJSONCoversAll243RPCs", func(t *testing.T) {
+	t.Run("F04_PoliciesJSONCoversAll244RPCs", func(t *testing.T) {
 		rules := e2eContractReadPolicies(t, repoRoot)
 		methods := e2eContractAllProtoMethods()
-		require.Len(t, methods, 243)
+		require.Len(t, methods, 244)
 		for m := range methods {
 			var covered bool
 			for _, r := range rules {

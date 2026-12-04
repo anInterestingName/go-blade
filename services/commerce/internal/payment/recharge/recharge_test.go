@@ -408,6 +408,7 @@ func unitSQLiteService(t *testing.T) (Service, *gorm.DB) {
 			merchant_ref TEXT NOT NULL,
 			app_ref TEXT NOT NULL DEFAULT '',
 			gateway_url TEXT NOT NULL DEFAULT '',
+			notify_url TEXT NOT NULL DEFAULT '',
 			name TEXT NOT NULL,
 			revision INTEGER NOT NULL DEFAULT 1,
 			tenant_id TEXT NOT NULL,

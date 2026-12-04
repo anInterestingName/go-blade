@@ -13,11 +13,12 @@ import (
 	"gorm.io/gorm"
 )
 
-func merchantView(row MerchantRecord, credentialVersion int64, wapEnabled bool) *v1.PaymentMerchant {
+func merchantView(row MerchantRecord, credentialVersion int64, wapEnabled, identityLocked bool) *v1.PaymentMerchant {
 	return &v1.PaymentMerchant{
 		Id: row.ID.String(), Channel: row.Channel, MerchantRef: row.MerchantRef, AppRef: row.AppRef, Name: row.Name,
 		Enabled: row.Status == statusEnabled, Revision: decimal(row.Revision), CredentialConfigured: credentialVersion > 0,
 		GatewayUrl: row.GatewayURL, CredentialVersion: decimal(credentialVersion), WapEnabled: wapEnabled,
+		IdentityLocked: identityLocked, NotifyUrl: row.NotifyURL,
 	}
 }
 
@@ -37,7 +38,7 @@ func (s Service) readAlipayWapEnabled(session *domain.Session, merchant Merchant
 	return alipayWapFromFields(merchant.Channel, fields)
 }
 
-// SavePaymentMerchant 创建商户，或按版本更新名称和启停。
+// SavePaymentMerchant 创建商户，或按版本更新商户配置；渠道不可变，未产生交易前允许修正商户身份与网关。
 func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerchantRequest) (*v1.PaymentMerchant, error) {
 	session, err := domain.Open(ctx, s.DB, s.Tenant)
 	if err != nil {
@@ -61,6 +62,10 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 	if !channel.ValidMerchantIdentity(r.MerchantRef, appRef) {
 		return nil, domain.Invalid()
 	}
+	notifyURL, err := ValidateMerchantNotifyURL(r.GetNotifyUrl())
+	if err != nil {
+		return nil, domain.Invalid()
+	}
 	replacing := len(r.CredentialFields) > 0
 	if replacing {
 		if s.Keys == nil || s.ValidateCredentials == nil {
@@ -81,7 +86,10 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 		if r.Enabled && (!replacing || !s.merchantSupported(r.Channel)) {
 			return nil, domain.Invalid()
 		}
-		row := MerchantRecord{ConfigRecord: newConfigRecord(session, statusFor(r.Enabled)), Channel: r.Channel, MerchantRef: r.MerchantRef, AppRef: appRef, Name: r.Name, GatewayURL: gateway}
+		row := MerchantRecord{
+			ConfigRecord: newConfigRecord(session, statusFor(r.Enabled)), Channel: r.Channel, MerchantRef: r.MerchantRef,
+			AppRef: appRef, Name: r.Name, GatewayURL: gateway, NotifyURL: notifyURL,
+		}
 		err := session.Transaction(ctx, func(tx *domain.Session) error {
 			if err := tx.DB.Table("blade_commerce_payment_merchant").Create(&row).Error; err != nil {
 				return err
@@ -100,7 +108,7 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 			credVersion = row.Revision
 			wapEnabled = alipayWapFromFields(row.Channel, r.CredentialFields)
 		}
-		return merchantView(row, credVersion, wapEnabled), nil
+		return merchantView(row, credVersion, wapEnabled, false), nil
 	}
 
 	var view *v1.PaymentMerchant
@@ -113,8 +121,22 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 		if err != nil {
 			return err
 		}
-		if row.Channel != r.Channel || row.MerchantRef != r.MerchantRef || row.AppRef != appRef || row.GatewayURL != gateway {
+		if row.Channel != r.Channel {
 			return domain.Invalid()
+		}
+		identityChanged := row.MerchantRef != r.MerchantRef || row.AppRef != appRef || row.GatewayURL != gateway
+		locked, err := merchantIdentityLocked(tx, row.ID)
+		if err != nil {
+			return err
+		}
+		if identityChanged && locked {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		candidate := row
+		if identityChanged {
+			candidate.MerchantRef = r.MerchantRef
+			candidate.AppRef = appRef
+			candidate.GatewayURL = gateway
 		}
 		credentials, err := loadCredential(tx, row.ID, 0)
 		configured := err == nil
@@ -128,31 +150,108 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 		}
 		wapEnabled := false
 		if r.Enabled && !replacing {
-			fields, err := s.decryptValidated(row, credentials)
+			fields, err := s.decryptValidated(candidate, credentials)
 			if err != nil {
 				return err
 			}
 			wapEnabled = alipayWapFromFields(row.Channel, fields)
 			clear(fields)
 		} else if !replacing && configured {
-			wapEnabled = s.readAlipayWapEnabled(tx, row)
+			wapEnabled = s.readAlipayWapEnabled(tx, candidate)
 		}
 		credVersion := credentials.Version
 		if replacing {
-			if err := s.appendCredential(tx, row, next, r.CredentialFields); err != nil {
+			if err := s.appendCredential(tx, candidate, next, r.CredentialFields); err != nil {
 				return err
 			}
 			credVersion = next
 			wapEnabled = alipayWapFromFields(row.Channel, r.CredentialFields)
 		}
-		if err := updateConfig(tx, "payment_merchant", row.ID, expected, map[string]any{"name": r.Name, "status": statusFor(r.Enabled), "revision": next}); err != nil {
+		updates := map[string]any{"name": r.Name, "status": statusFor(r.Enabled), "notify_url": notifyURL, "revision": next}
+		if identityChanged {
+			updates["merchant_ref"] = r.MerchantRef
+			updates["app_ref"] = appRef
+			updates["gateway_url"] = gateway
+		}
+		if err := updateConfig(tx, "payment_merchant", row.ID, expected, updates); err != nil {
 			return err
 		}
-		row.Name, row.Status, row.Revision = r.Name, statusFor(r.Enabled), next
-		view = merchantView(row, credVersion, wapEnabled)
+		row.MerchantRef, row.AppRef, row.GatewayURL = candidate.MerchantRef, candidate.AppRef, candidate.GatewayURL
+		row.Name, row.Status, row.NotifyURL, row.Revision = r.Name, statusFor(r.Enabled), notifyURL, next
+		view = merchantView(row, credVersion, wapEnabled, locked)
 		return nil
 	})
 	return view, configError(err)
+}
+
+// DeletePaymentMerchant 按乐观锁版本删除尚未产生交易与对账差异且未被启用绑定的收款商户。
+func (s Service) DeletePaymentMerchant(ctx context.Context, r *v1.DeletePaymentMerchantRequest) (*v1.DeletePaymentMerchantReply, error) {
+	session, err := domain.Open(ctx, s.DB, s.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	id, idErr := domain.ID(r.GetId())
+	expected, revErr := domain.ParsePositive(r.GetRevision())
+	if r == nil || idErr != nil || revErr != nil {
+		return nil, domain.Invalid()
+	}
+	err = session.Transaction(ctx, func(tx *domain.Session) error {
+		// 严格遵循 payment_binding -> payment_merchant 加锁顺序，与路由变更和下单路径一致以防死锁。
+		var bindings []bindingRecord
+		if err := applyLock(tx.Live("payment_binding").Order("method ASC"), lockUpdate).Find(&bindings).Error; err != nil {
+			return err
+		}
+		row, err := loadMerchant(tx, id, lockUpdate)
+		if err != nil {
+			return err
+		}
+		if row.Revision != expected {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		var hasDisabledBinding bool
+		for _, binding := range bindings {
+			if binding.MerchantID != row.ID {
+				continue
+			}
+			if binding.Status == statusEnabled {
+				return domain.Fail(xerr.CommerceDeleteForbidden)
+			}
+			hasDisabledBinding = true
+		}
+		locked, err := merchantIdentityLocked(tx, row.ID)
+		if err != nil {
+			return err
+		}
+		if locked {
+			return domain.Fail(xerr.CommerceDeleteForbidden)
+		}
+		if hasDisabledBinding {
+			if err := tx.DB.Table("blade_commerce_payment_binding").
+				Where("tenant_id = ? AND merchant_id = ? AND status = ?", tx.Tenant, row.ID, statusDisabled).
+				Delete(&bindingRecord{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.DB.Table("blade_commerce_payment_credential").
+			Where("tenant_id = ? AND merchant_id = ?", tx.Tenant, row.ID).
+			Delete(&credentialRecord{}).Error; err != nil {
+			return err
+		}
+		deleted := tx.DB.Table("blade_commerce_payment_merchant").
+			Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND revision = ?", tx.Tenant, row.ID, expected).
+			Delete(&MerchantRecord{})
+		if deleted.Error != nil {
+			return deleted.Error
+		}
+		if deleted.RowsAffected != 1 {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, merchantDeleteError(err)
+	}
+	return &v1.DeletePaymentMerchantReply{Id: id.String()}, nil
 }
 
 // ReplacePaymentCredential 追加新凭据版本并递增其商户配置版本。
@@ -182,6 +281,10 @@ func (s Service) ReplacePaymentCredential(ctx context.Context, r *v1.ReplacePaym
 		if err != nil {
 			return err
 		}
+		locked, err := merchantIdentityLocked(tx, row.ID)
+		if err != nil {
+			return err
+		}
 		if err := s.ValidateCredentials(row.Channel, row.MerchantRef, row.AppRef, r.CredentialFields); err != nil {
 			return domain.Invalid()
 		}
@@ -192,10 +295,32 @@ func (s Service) ReplacePaymentCredential(ctx context.Context, r *v1.ReplacePaym
 			return err
 		}
 		row.Revision = next
-		view = merchantView(row, next, alipayWapFromFields(row.Channel, r.CredentialFields))
+		view = merchantView(row, next, alipayWapFromFields(row.Channel, r.CredentialFields), locked)
 		return nil
 	})
 	return view, configError(err)
+}
+
+func merchantIdentityLocked(session *domain.Session, merchantID snowflake.ID) (bool, error) {
+	var found int
+	if err := session.Table("payment_order").Select("1").Where("merchant_id = ?", merchantID).Limit(1).Scan(&found).Error; err != nil {
+		return false, err
+	}
+	if found == 1 {
+		return true, nil
+	}
+	if err := session.Table("payment_discrepancy").Select("1").Where("merchant_id = ?", merchantID).Limit(1).Scan(&found).Error; err != nil {
+		return false, err
+	}
+	return found == 1, nil
+}
+
+func merchantDeleteError(err error) error {
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) && state.SQLState() == "23503" {
+		return domain.Fail(xerr.CommerceDeleteForbidden)
+	}
+	return configError(err)
 }
 
 func (s Service) appendCredential(tx *domain.Session, merchant MerchantRecord, version int64, fields map[string]string) error {
