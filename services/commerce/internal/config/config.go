@@ -71,14 +71,10 @@ type PaymentKeyringConfig struct {
 	Keys map[string]string `json:"keys,optional"`
 }
 
-// RuntimeSettingsConfig 定义读取商城运行时设置的服务身份。
+// RuntimeSettingsConfig 定义读取商城运行时设置的开关配置（调用方身份统一由公共 RPC 机器 JWT 透传）。
 type RuntimeSettingsConfig struct {
-	// Caller 是 System 已授权的调用方名称，默认为 service-commerce。
+	// Caller 保留调用方逻辑名称（可选），不再承载静态服务凭证。
 	Caller string `json:"caller,optional"`
-	// Credential 是配置中心提供的 System 设置读取专用凭证。
-	Credential string `json:"credential,optional"`
-	// CredentialFile 保存 System 设置读取专用凭证。
-	CredentialFile string `json:"credentialFile,optional"`
 }
 
 // ResolveCaller 返回实际用于向 System 认证的服务名称。
@@ -97,10 +93,6 @@ type FulfillmentProvider struct {
 	RPC rpc.ClientConfig
 	// TenantIDs 是允许访问该交付方的租户。
 	TenantIDs []string
-	// Credential 是配置中心提供的履约调用凭证。
-	Credential string `json:"credential,optional"`
-	// CredentialFile 保存内网调用凭证，由部署环境安全注入。
-	CredentialFile string `json:"credentialFile,optional"`
 	// SalesEnabled 控制其他交付方的新销售，对 VPN 保留旧版本 YAML 回退兼容。
 	SalesEnabled bool `json:"salesEnabled,optional"`
 }
@@ -161,19 +153,8 @@ func (c Config) Validate() error {
 	if _, registered := c.FulfillmentProviders[VPNProviderCode]; registered && c.Settings == nil {
 		return errors.New("commerce VPN provider requires runtime settings")
 	}
-	if c.Settings != nil && (c.Settings.Credential != "" || c.Settings.CredentialFile != "") {
-		if _, err := rpc.ResolveServiceCredential(c.Settings.Credential, c.Settings.CredentialFile); err != nil {
-			return errors.New("commerce runtime settings credential is unavailable or invalid")
-		}
-	}
-	if c.AccountRoster != nil && (c.AccountRoster.Credential != "" || c.AccountRoster.CredentialFile != "") {
-		if _, err := rpc.ResolveServiceCredential(c.AccountRoster.Credential, c.AccountRoster.CredentialFile); err != nil {
-			return err
-		}
-	}
 	for code, provider := range c.FulfillmentProviders {
-		oauthVPN := code == VPNProviderCode && provider.RPC.Target == "nacos:///service-vpn" && provider.Credential == "" && provider.CredentialFile == ""
-		if !providerPattern.MatchString(code) || provider.Name == "" || provider.RPC.Target == "" || len(provider.TenantIDs) == 0 || (!oauthVPN && (provider.Credential == "") == (provider.CredentialFile == "")) || (code == VPNProviderCode && len(c.Nacos.ServerConfigs) != 0 && !oauthVPN) {
+		if !providerPattern.MatchString(code) || provider.Name == "" || provider.RPC.Target == "" || len(provider.TenantIDs) == 0 {
 			return errors.New("commerce fulfillment provider configuration is incomplete")
 		}
 		for _, tenant := range provider.TenantIDs {

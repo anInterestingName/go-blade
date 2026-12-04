@@ -26,6 +26,7 @@ import (
 	fulfillmentv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -786,8 +787,9 @@ extend google.protobuf.ServiceOptions {
 		require.NoError(t, err)
 		defer func() { _ = conn.Close() }()
 		client := fulfillmentv1.NewFulfillmentServiceClient(conn)
-		md := metadata.Pairs(pkgrpc.MetadataServiceCaller, "gateway", pkgrpc.MetadataTenantID, "000000")
-		_, callErr := client.SubmitFulfillment(metadata.NewOutgoingContext(ctx, md), &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "f1"})
+		gwTok := s.machineIssuer.SignToken(t, "gateway", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("000000"))
+		gwCtx := pkgrpc.WithMachineBearerToken(tenant.WithTenant(ctx, "000000"), gwTok)
+		_, callErr := client.SubmitFulfillment(gwCtx, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "f1"})
 		require.Error(t, callErr)
 		require.Equal(t, codes.PermissionDenied, status.Code(callErr))
 	})

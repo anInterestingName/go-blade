@@ -3,7 +3,6 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -19,17 +18,13 @@ import (
 // MaxRuntimeSettingCacheTTL 限定受管设置常规读取缓存的硬性上限（30 秒）。
 const MaxRuntimeSettingCacheTTL = 30 * time.Second
 
-// RuntimeSettingCallerConfig 定义允许读取特定命名空间运行期配置的服务调用方与凭证。
+// RuntimeSettingCallerConfig 定义允许读取特定命名空间运行期配置的服务调用方声明策略（调用方身份统一由机器 JWT 认证）。
 type RuntimeSettingCallerConfig struct {
 	// Caller 调用方服务名称（如 "service-vpn"）。
 	Caller string `json:"caller"`
-	// Credential 是配置中心提供的 32 字节 Base64URL 服务凭证。
-	Credential string `json:"credential,optional"`
-	// CredentialFile 32 字节 Base64URL 服务凭证文件路径。
-	CredentialFile string `json:"credentialFile,optional"`
 	// Namespaces 允许该调用方读取的配置命名空间列表。
 	Namespaces []string `json:"namespaces"`
-	// TenantIDs 限制调用方读取的租户。机器主体必须命中非空名单。
+	// TenantIDs 限制调用方读取的租户。为空时由机器令牌签名租户 scope 决定。
 	TenantIDs []string `json:"tenantIds,optional"`
 }
 
@@ -71,25 +66,13 @@ func (c Config) ResolveRuntimeSettings() (time.Duration, map[string]pkgrpc.Servi
 	}
 
 	policies := make(map[string]pkgrpc.ServiceCallerPolicy, len(c.RuntimeSettings.Callers))
-	for i, entry := range c.RuntimeSettings.Callers {
+	for _, entry := range c.RuntimeSettings.Callers {
 		caller := strings.TrimSpace(entry.Caller)
 		if caller == "" {
 			return 0, nil, errors.New("runtimeSettings.callers caller cannot be empty")
 		}
 		if _, dup := policies[caller]; dup {
 			return 0, nil, errors.New("runtimeSettings.callers contains duplicate caller: " + caller)
-		}
-		var cred string
-		if !pkgrpc.MachineAuthenticationEnabled() {
-			credentialFile := strings.TrimSpace(entry.CredentialFile)
-			if entry.Credential == "" && credentialFile == "" {
-				return 0, nil, fmt.Errorf("runtimeSettings.callers[%d] (%q): configure Credential or CredentialFile for shared credentials, or enable OAuth2 RPC with BLADE_RPC_ISSUER and its deployment configuration", i, caller)
-			}
-			var err error
-			cred, err = pkgrpc.ResolveServiceCredential(entry.Credential, credentialFile)
-			if err != nil {
-				return 0, nil, fmt.Errorf("runtimeSettings.callers[%d] (%q): %w", i, caller, err)
-			}
 		}
 		if len(entry.Namespaces) == 0 {
 			return 0, nil, errors.New("runtimeSettings.callers namespaces cannot be empty for " + caller)
@@ -115,7 +98,6 @@ func (c Config) ResolveRuntimeSettings() (time.Duration, map[string]pkgrpc.Servi
 		}
 		policies[caller] = pkgrpc.ServiceCallerPolicy{
 			Caller:            caller,
-			Credential:        cred,
 			AllowedNamespaces: nsSet,
 			AllowedTenants:    tenantSet,
 		}

@@ -51,9 +51,9 @@ func (f *fulfillmentBackend) commerceFulfillmentEnabled(ctx context.Context) (bo
 	return res.Value, nil
 }
 
-// NewFulfillment 装配使用通用服务身份校验的 VPN 商城履约模块。
-func NewFulfillment(vpn *Server, buyers BuyerLookup, credential string, tenants []string) *fulfillment.ProviderServer {
-	return fulfillment.NewProviderServer(&fulfillmentBackend{vpn: vpn, buyers: buyers}, credential, tenants)
+// NewFulfillment 装配使用统一机器 JWT 身份校验的 VPN 商城履约模块。
+func NewFulfillment(vpn *Server, buyers BuyerLookup, tenants []string) *fulfillment.ProviderServer {
+	return fulfillment.NewProviderServer(&fulfillmentBackend{vpn: vpn, buyers: buyers}, tenants)
 }
 
 func (f *fulfillmentBackend) checkAvailable() error {

@@ -7,10 +7,12 @@ import (
 
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	v1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -46,19 +48,42 @@ func TestCommerceUserDirectory(t *testing.T) {
 	require.Empty(t, result.Users)
 
 	s.settingsCallers = map[string]rpc.ServiceCallerPolicy{
-		"roster": {Credential: "synthetic-roster", AllowedNamespaces: map[string]struct{}{"commerce-roster": {}}, AllowedTenants: map[string]struct{}{shop: {}}},
+		"service-commerce": {Caller: "service-commerce", AllowedNamespaces: map[string]struct{}{"commerce-roster": {}}, AllowedTenants: map[string]struct{}{shop: {}}},
 	}
-	machineCtx := func(tenantID, credential string) context.Context {
-		outgoing := rpc.WithServiceCaller(tenant.WithTenant(t.Context(), tenantID), "roster", credential)
-		md, _ := metadata.FromOutgoingContext(outgoing)
-		md.Set(rpc.MetadataTenantID, tenantID)
-		return metadata.NewIncomingContext(outgoing, md)
+	rosterRules := []rpc.TestMachineRule{{
+		Target:   "system",
+		Methods:  []string{v1.SystemService_ListCommerceUsers_FullMethodName},
+		Scope:    "blade.rpc.system.commerce-roster",
+		Callers:  []string{"commerce", "other"},
+		Identity: "either",
+	}}
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "other", "system")
+	srvInt := issuer.ServerInterceptor(t, "system", rosterRules)
+	callAsMachine := func(service, tenantID string, req *v1.ListCommerceUsersRequest) (*v1.ListCommerceUsersResponse, error) {
+		tok := ""
+		if service != "" {
+			tok = issuer.SignToken(t, service, "service-system", jwt.RPCMachineScope, "blade.rpc.system.commerce-roster", jwt.RPCTenantScope(tenantID))
+		}
+		md := metadata.Pairs(rpc.MetadataTenantID, tenantID)
+		if tok != "" {
+			md.Set("authorization", "Bearer "+tok)
+		}
+		inCtx := tenant.WithTenant(metadata.NewIncomingContext(t.Context(), md), tenantID)
+		resp, callErr := srvInt(inCtx, req, &grpc.UnaryServerInfo{FullMethod: v1.SystemService_ListCommerceUsers_FullMethodName}, func(authCtx context.Context, r any) (any, error) {
+			return s.ListCommerceUsers(authCtx, r.(*v1.ListCommerceUsersRequest))
+		})
+		if callErr != nil {
+			return nil, callErr
+		}
+		return resp.(*v1.ListCommerceUsersResponse), nil
 	}
-	_, err = s.ListCommerceUsers(machineCtx(shop, "wrong"), &v1.ListCommerceUsersRequest{})
+	_, err = callAsMachine("", shop, &v1.ListCommerceUsersRequest{})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
-	_, err = s.ListCommerceUsers(machineCtx("other", "synthetic-roster"), &v1.ListCommerceUsersRequest{})
+	_, err = callAsMachine("other", shop, &v1.ListCommerceUsersRequest{})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
-	result, err = s.ListCommerceUsers(machineCtx(shop, "synthetic-roster"), &v1.ListCommerceUsersRequest{Keyword: "bob@example.test"})
+	_, err = callAsMachine("commerce", "other", &v1.ListCommerceUsersRequest{})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	result, err = callAsMachine("commerce", shop, &v1.ListCommerceUsersRequest{Keyword: "bob@example.test"})
 	require.NoError(t, err)
 	require.Len(t, result.Users, 1)
 	require.EqualValues(t, 32, result.Users[0].Id)

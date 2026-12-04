@@ -90,10 +90,6 @@ func exerciseCommerceBridge(t *testing.T, systemDB, commerceDB *gorm.DB) {
 		}
 		if info.FullMethod == sv1.SystemService_ResolveReferencedUserLabels_FullMethodName {
 			buyerLabelCalls.Add(1)
-			md, _ := metadata.FromIncomingContext(ctx)
-			if len(md.Get(rpc.MetadataServiceCaller)) != 0 || len(md.Get("blade-service-credential")) != 0 {
-				return nil, status.Error(codes.Internal, "unexpected credential on order label request")
-			}
 		}
 		return next(ctx, request)
 	}))
@@ -107,7 +103,8 @@ func exerciseCommerceBridge(t *testing.T, systemDB, commerceDB *gorm.DB) {
 	t.Cleanup(func() { sysConn.Close() })
 	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
 	hash := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("h", 32)))
-	service, auth, dispatch, e := ct.NewEmbeddedCommerceWithFulfillment(t, commerceDB, "shop", sv1.NewSystemServiceClient(sysConn), key, hash, memberRegistration(t))
+	registrations, machineIssuer, memberRules := memberRegistration(t)
+	service, auth, dispatch, e := ct.NewEmbeddedCommerceWithFulfillment(t, commerceDB, "shop", sv1.NewSystemServiceClient(sysConn), key, hash, registrations, machineIssuer, memberRules)
 	require.NoError(t, e)
 	var drop atomic.Bool
 	commerceServer := rpc.NewServer(grpc.ChainUnaryInterceptor(auth, func(ctx context.Context, r any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {

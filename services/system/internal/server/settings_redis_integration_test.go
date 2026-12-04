@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"net"
 	"testing"
 	"time"
@@ -19,6 +18,8 @@ import (
 	"github.com/go-blade/services/system/internal/svc"
 	"github.com/stretchr/testify/require"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"gorm.io/gorm"
 )
 
@@ -57,13 +58,9 @@ func runSettingsRedisAndTwoSystemReplicas(t *testing.T, db *gorm.DB, redisAddr s
 	_, _ = rds1.DelCtx(t.Context(), dataKey1, fenceKey1, dataKey2, fenceKey2)
 	t.Cleanup(func() { _, _ = rds1.DelCtx(context.Background(), dataKey1, fenceKey1, dataKey2, fenceKey2) })
 
-	credBytes := make([]byte, 32)
-	credBytes[5] = 77
-	vpnCred := base64.RawURLEncoding.EncodeToString(credBytes)
 	callers := map[string]rpc.ServiceCallerPolicy{
 		"service-vpn": {
 			Caller:            "service-vpn",
-			Credential:        vpnCred,
 			AllowedNamespaces: map[string]struct{}{"vpn": {}},
 		},
 	}
@@ -74,18 +71,23 @@ func runSettingsRedisAndTwoSystemReplicas(t *testing.T, db *gorm.DB, redisAddr s
 	redisFault := &faultyRedisProxy{inner: rds1}
 	srv1 := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds1}, WithSettingsCallers(callers), WithSettingsStore(store1), WithSettingsRedisStore(redisFault), WithSettingsCacheTTL(10*time.Second))
 	srv2 := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds2}, WithSettingsCallers(callers), WithSettingsStore(store2), WithSettingsCacheTTL(10*time.Second))
+	issuer := rpc.NewTestMachineIssuer(t, "vpn", "system")
 
 	serve := func(srv *SystemServer) *settings.Client {
 		lis, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		gs := rpc.NewServer()
+		gs := rpc.NewServer(grpc.ChainUnaryInterceptor(issuer.ServerInterceptor(t, "system", settingsTestRules)))
 		settingsv1.RegisterSettingsServiceServer(gs, srv)
 		go func() { _ = gs.Serve(lis) }()
 		t.Cleanup(gs.Stop)
-		conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 3000})
+		conn, err := rpc.DialWithConfig(
+			rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 3000, DisableBreaker: true},
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithChainUnaryInterceptor(issuer.ClientInterceptor(t, "vpn", "system", settingsTestRules)),
+		)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = conn.Close() })
-		return settings.NewClientFromConn(conn, settings.ClientConfig{Caller: "service-vpn", Credential: vpnCred})
+		return settings.NewClientFromConn(conn, settings.ClientConfig{})
 	}
 
 	c1, c2 := serve(srv1), serve(srv2)

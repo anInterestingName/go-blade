@@ -115,18 +115,30 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 		})
 		checkErr(t, err)
 	}
-	credential := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("v", 32)))
+	fulfillmentRules := []rpc.TestMachineRule{{
+		Target:   "vpn",
+		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
+		Scope:    "blade.rpc.vpn.fulfillment",
+		Callers:  []string{"commerce"},
+		Identity: "machine",
+	}}
+	machineIssuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
 	vpnTarget := renewalTestRPC(t, func(server *grpc.Server) {
 		v1.RegisterVPNServiceServer(server, vpn)
-		fv1.RegisterFulfillmentServiceServer(server, NewFulfillment(vpn, system, credential, []string{"shop"}))
-	})
+		fv1.RegisterFulfillmentServiceServer(server, NewFulfillment(vpn, system, []string{"shop"}))
+	}, grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if strings.HasPrefix(info.FullMethod, "/fulfillment.v1.FulfillmentService/") {
+			return machineIssuer.ServerInterceptor(t, "vpn", fulfillmentRules)(ctx, req, info, handler)
+		}
+		return handler(ctx, req)
+	}))
 	sales := &renewalSales{}
 	sales.on.Store(true)
 	providers := map[string]ct.FulfillmentProvider{"vpn": {
-		Name: "VPN", RPC: rpc.ClientConfig{Target: vpnTarget}, Credential: credential, TenantIDs: []string{"shop"},
+		Name: "VPN", RPC: rpc.ClientConfig{Target: vpnTarget}, TenantIDs: []string{"shop"},
 	}}
 	hash := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("h", 32)))
-	commerce, authorize, dispatch, err := ct.NewEmbeddedCommerceWithFulfillment(t, db, "shop", system, key, hash, providers, sales)
+	commerce, authorize, dispatch, err := ct.NewEmbeddedCommerceWithFulfillment(t, db, "shop", system, key, hash, providers, machineIssuer, fulfillmentRules, sales)
 	checkErr(t, err)
 	commerceTarget := renewalTestRPC(t, func(server *grpc.Server) {
 		cv1.RegisterCommerceServiceServer(server, commerce)

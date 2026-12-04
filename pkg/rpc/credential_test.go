@@ -1,134 +1,99 @@
-// Package rpc 验证内网服务凭证与租户授权。
+// Package rpc 验证基于机器 JWT 身份的设置命名空间与租户白名单授权。
 package rpc
 
 import (
 	"context"
-	"encoding/base64"
-	"os"
-	"path/filepath"
 	"testing"
 
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/tenant"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
-// TestServiceCredential 核验合法凭证、被篡改租户和重复身份头。
-func TestServiceCredential(t *testing.T) {
-	value := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	path := filepath.Join(t.TempDir(), "credential")
-	if err := os.WriteFile(path, []byte(value+"\n"), 0600); err != nil {
-		t.Fatal(err)
+// TestHasUserIdentityMetadata 验证任意用户身份 Metadata 键识别（含空值键）。
+func TestHasUserIdentityMetadata(t *testing.T) {
+	if HasUserIdentityMetadata(metadata.Pairs(MetadataTenantID, "000000")) {
+		t.Fatal("仅包含租户头不应被识别为用户身份")
 	}
-	credential, err := LoadServiceCredential(path)
-	if err != nil || credential != value {
-		t.Fatal("service credential was not loaded")
-	}
-	outgoing := WithServiceCredential(context.Background(), credential)
-	md, _ := metadata.FromOutgoingContext(outgoing)
-	md.Set(MetadataTenantID, "shop")
-	ctx := tenant.WithTenant(metadata.NewIncomingContext(t.Context(), md), "shop")
-	allowed := map[string]struct{}{"shop": {}}
-	if tenantID, err := AuthorizeServiceCredential(ctx, credential, allowed); err != nil || tenantID != "shop" {
-		t.Fatalf("expected authorized tenant: %v", err)
-	}
-	if _, err := AuthorizeServiceCredential(tenant.WithTenant(ctx, "other"), credential, allowed); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected tenant rejection: %v", err)
-	}
-	if _, err := AuthorizeServiceCredential(ctx, "wrong", allowed); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected identity rejection: %v", err)
-	}
-	md.Append(serviceCredentialKey, credential)
-	if _, err := AuthorizeServiceCredential(ctx, credential, allowed); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected ambiguous identity rejection: %v", err)
-	}
-}
-
-// TestResolveServiceCredential 验证内联凭证与文件凭证使用同样的格式校验。
-func TestResolveServiceCredential(t *testing.T) {
-	value := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	if got, err := ResolveServiceCredential(value, ""); err != nil || got != value {
-		t.Fatal("valid inline credential was rejected")
-	}
-	for _, candidate := range []struct{ value, path string }{{value, "duplicate"}, {"invalid", ""}, {value + "=", ""}} {
-		if _, err := ResolveServiceCredential(candidate.value, candidate.path); err == nil {
-			t.Fatal("invalid or ambiguous inline credential was accepted")
+	for _, key := range []string{MetadataUserID, MetadataDeptID, MetadataRoleID, MetadataRoleName, MetadataAccount, MetadataUserName, MetadataNickName} {
+		if !HasUserIdentityMetadata(metadata.MD{key: {""}}) {
+			t.Fatalf("键 %q 应被识别为用户身份头", key)
 		}
 	}
 }
 
-// TestAuthorizeServiceNamespace 验证多调用方服务凭证、命名空间隔离、租户白名单及多值头拒绝。
+// TestAuthorizeServiceNamespace 验证基于机器 JWT 的调用方、命名空间隔离与租户白名单授权。
 func TestAuthorizeServiceNamespace(t *testing.T) {
-	credVPN := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	credDemoBytes := make([]byte, 32)
-	credDemoBytes[0] = 9
-	credDemo := base64.RawURLEncoding.EncodeToString(credDemoBytes)
+	rules := []TestMachineRule{{
+		Target:   "system",
+		Methods:  []string{"/settings.v1.SettingsService/GetRuntimeSetting"},
+		Scope:    "blade.rpc.system.runtime-settings",
+		Callers:  []string{"vpn", "demo", "unknown"},
+		Identity: "either",
+	}}
+	issuer := NewTestMachineIssuer(t, "vpn", "demo", "unknown")
+	sec := issuer.buildScopedSecurity(t, "system", rules, false)
 
 	policies := map[string]ServiceCallerPolicy{
 		"service-vpn": {
 			Caller:            "service-vpn",
-			Credential:        credVPN,
 			AllowedNamespaces: map[string]struct{}{"vpn": {}},
 			AllowedTenants:    map[string]struct{}{"100001": {}},
 		},
 		"service-demo": {
 			Caller:            "service-demo",
-			Credential:        credDemo,
 			AllowedNamespaces: map[string]struct{}{"demo": {}},
 		},
 	}
 
-	makeCtx := func(caller, cred, mdTenant, ctxTenant string) context.Context {
-		out := WithServiceCaller(context.Background(), caller, cred)
-		md, _ := metadata.FromOutgoingContext(out)
-		if mdTenant != "" {
-			md.Set(MetadataTenantID, mdTenant)
+	makeMachineCtx := func(service, tid string) context.Context {
+		tok := issuer.SignToken(t, service, "service-system", jwt.RPCMachineScope, "blade.rpc.system.runtime-settings", jwt.RPCTenantScope(tid))
+		md := metadata.Pairs(authorizationMD, "Bearer "+tok, MetadataTenantID, tid)
+		ctx, err := sec.authorize(metadata.NewIncomingContext(t.Context(), md), "/settings.v1.SettingsService/GetRuntimeSetting")
+		if err != nil {
+			t.Fatalf("签发合法测试机器 JWT 校验失败: %v", err)
 		}
-		return tenant.WithTenant(metadata.NewIncomingContext(t.Context(), md), ctxTenant)
+		return tenant.WithTenant(ctx, tid)
 	}
 
-	// 1. 合法 VPN 调用方读取 vpn 命名空间与允许租户
-	caller, tid, err := AuthorizeServiceNamespace(makeCtx("service-vpn", credVPN, "100001", "100001"), "vpn", policies)
+	// 1. 无机器身份上下文直接返回 Unauthenticated
+	if _, _, err := AuthorizeServiceNamespace(tenant.WithTenant(t.Context(), "100001"), "vpn", policies); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("无机器身份时必须返回 Unauthenticated，实际 %v", err)
+	}
+
+	// 2. 合法 VPN 调用方读取 vpn 命名空间与允许租户
+	caller, tid, err := AuthorizeServiceNamespace(makeMachineCtx("vpn", "100001"), "vpn", policies)
 	if err != nil || caller != "service-vpn" || tid != "100001" {
-		t.Fatalf("expected authorized service-vpn, got caller=%q tid=%q err=%v", caller, tid, err)
+		t.Fatalf("期望授权 service-vpn，实际 caller=%q tid=%q err=%v", caller, tid, err)
 	}
 
-	// 2. 跨命名空间拒绝
-	if _, _, err := AuthorizeServiceNamespace(makeCtx("service-vpn", credVPN, "100001", "100001"), "demo", policies); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected namespace PermissionDenied, got %v", err)
+	// 3. 跨命名空间拒绝
+	if _, _, err := AuthorizeServiceNamespace(makeMachineCtx("vpn", "100001"), "demo", policies); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("跨命名空间应返回 PermissionDenied，实际 %v", err)
 	}
 
-	// 3. 非白名单租户拒绝
-	if _, _, err := AuthorizeServiceNamespace(makeCtx("service-vpn", credVPN, "100002", "100002"), "vpn", policies); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected tenant whitelist PermissionDenied, got %v", err)
+	// 4. 空命名空间拒绝
+	if _, _, err := AuthorizeServiceNamespace(makeMachineCtx("vpn", "100001"), "", policies); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("空命名空间应返回 PermissionDenied，实际 %v", err)
 	}
 
-	// 4. 空租户白名单的 service-demo 允许已核验的任意租户，但仍受命名空间约束
-	if caller, tid, err = AuthorizeServiceNamespace(makeCtx("service-demo", credDemo, "100002", "100002"), "demo", policies); err != nil || caller != "service-demo" || tid != "100002" {
-		t.Fatalf("expected authorized service-demo, got caller=%q tid=%q err=%v", caller, tid, err)
-	}
-	if _, _, err := AuthorizeServiceNamespace(makeCtx("service-demo", credDemo, "100002", "100002"), "vpn", policies); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected service-demo cross-namespace PermissionDenied, got %v", err)
+	// 5. 非白名单租户拒绝
+	if _, _, err := AuthorizeServiceNamespace(makeMachineCtx("vpn", "100002"), "vpn", policies); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("非白名单租户应返回 PermissionDenied，实际 %v", err)
 	}
 
-	// 5. 错误凭证、未知调用方、缺失租户头、租户声明不一致及多值头拒绝
-	if _, _, err := AuthorizeServiceNamespace(makeCtx("service-vpn", credDemo, "100001", "100001"), "vpn", policies); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected wrong credential Unauthenticated, got %v", err)
+	// 6. 空租户白名单的 service-demo 允许已签名的任意租户，但仍受命名空间约束
+	if caller, tid, err = AuthorizeServiceNamespace(makeMachineCtx("demo", "100002"), "demo", policies); err != nil || caller != "service-demo" || tid != "100002" {
+		t.Fatalf("期望授权 service-demo，实际 caller=%q tid=%q err=%v", caller, tid, err)
 	}
-	if _, _, err := AuthorizeServiceNamespace(makeCtx("unknown", credVPN, "100001", "100001"), "vpn", policies); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected unknown caller Unauthenticated, got %v", err)
-	}
-	if _, _, err := AuthorizeServiceNamespace(makeCtx("service-vpn", credVPN, "", "100001"), "vpn", policies); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected missing tenant header Unauthenticated, got %v", err)
-	}
-	if _, _, err := AuthorizeServiceNamespace(makeCtx("service-vpn", credVPN, "100001", "000000"), "vpn", policies); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected tenant mismatch Unauthenticated, got %v", err)
+	if _, _, err := AuthorizeServiceNamespace(makeMachineCtx("demo", "100002"), "vpn", policies); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("service-demo 跨命名空间应返回 PermissionDenied，实际 %v", err)
 	}
 
-	dupMD := metadata.Pairs(MetadataServiceCaller, "service-vpn", serviceCredentialKey, credVPN, serviceCredentialKey, credVPN, MetadataTenantID, "100001")
-	dupCtx := tenant.WithTenant(metadata.NewIncomingContext(t.Context(), dupMD), "100001")
-	if _, _, err := AuthorizeServiceNamespace(dupCtx, "vpn", policies); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected duplicate credential header Unauthenticated, got %v", err)
+	// 7. 未登记调用方拒绝
+	if _, _, err := AuthorizeServiceNamespace(makeMachineCtx("unknown", "100001"), "vpn", policies); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("未登记调用方应返回 PermissionDenied，实际 %v", err)
 	}
 }

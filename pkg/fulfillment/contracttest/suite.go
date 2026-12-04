@@ -8,11 +8,13 @@ import (
 	"testing"
 
 	v1 "github.com/go-blade/api/proto/fulfillment/v1"
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -21,8 +23,6 @@ import (
 type Fixture struct {
 	// Start 每次创建新的服务实例，复用同一份持久业务数据。
 	Start func(t *testing.T) v1.FulfillmentServiceServer
-	// Credential 授权调用全部履约方法。
-	Credential string
 	// Tenant 和 OtherTenant 都已授权，但后者没有本次测试的数据。
 	Tenant, OtherTenant string
 	// Purchase 使用第一个可开通版本，Rejected 使用不同的履约 ID 且确定不能交付。
@@ -39,39 +39,57 @@ type Fixture struct {
 	Effects func() int
 }
 
-// Run 使用真实 gRPC 连接验证目录、鉴权和持久履约语义。
+// Run 使用真实 gRPC 连接与内存 RSA JWK 机器令牌验证目录、鉴权和持久履约语义。
 func Run(t *testing.T, f Fixture) {
 	t.Helper()
+	rules := []rpc.TestMachineRule{{
+		Target:   "vpn",
+		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
+		Scope:    "blade.rpc.vpn.fulfillment",
+		Callers:  []string{"commerce"},
+		Identity: "machine",
+	}}
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "other-service", "vpn")
 	var loseResponse atomic.Bool
 	start := func() (v1.FulfillmentServiceClient, func()) {
 		t.Helper()
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		srv := rpc.NewServer(grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-			out, err := handler(ctx, req)
-			if info.FullMethod == v1.FulfillmentService_SubmitFulfillment_FullMethodName && err == nil && loseResponse.Swap(false) {
-				return nil, status.Error(codes.DeadlineExceeded, "测试注入：已受理但响应超时")
-			}
-			return out, err
-		}))
+		srv := rpc.NewServer(grpc.ChainUnaryInterceptor(
+			issuer.ServerInterceptor(t, "vpn", rules),
+			func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+				out, err := handler(ctx, req)
+				if info.FullMethod == v1.FulfillmentService_SubmitFulfillment_FullMethodName && err == nil && loseResponse.Swap(false) {
+					return nil, status.Error(codes.DeadlineExceeded, "测试注入：已受理但响应超时")
+				}
+				return out, err
+			},
+		))
 		v1.RegisterFulfillmentServiceServer(srv, f.Start(t))
 		t.Cleanup(srv.Stop)
 		go func() { _ = srv.Serve(listener) }()
-		conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: listener.Addr().String(), Timeout: 3000, DisableBreaker: true})
+		conn, err := rpc.DialWithConfig(
+			rpc.ClientConfig{Target: listener.Addr().String(), Timeout: 3000, DisableBreaker: true},
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = conn.Close() })
 		return v1.NewFulfillmentServiceClient(conn), srv.Stop
 	}
-	call := func(tid, credential string) context.Context {
+	callWithToken := func(tid, tok string) context.Context {
 		ctx := tenant.WithTenant(t.Context(), tid)
-		if credential != "" {
-			return rpc.WithServiceCredential(ctx, credential)
+		if tok != "" {
+			return rpc.WithMachineBearerToken(ctx, tok)
 		}
 		return ctx
 	}
 	client, stop := start()
-	ctx := call(f.Tenant, f.Credential)
-	other := call(f.OtherTenant, f.Credential)
+	tenantTok := issuer.SignToken(t, "commerce", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope(f.Tenant))
+	otherTenantTok := issuer.SignToken(t, "commerce", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope(f.OtherTenant))
+	deniedTenantTok := issuer.SignToken(t, "commerce", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("denied"))
+	unauthorizedCallerTok := issuer.SignToken(t, "other-service", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope(f.Tenant))
+	ctx := callWithToken(f.Tenant, tenantTok)
+	other := callWithToken(f.OtherTenant, otherTenantTok)
 	query := &v1.GetFulfillmentRequest{FulfillmentId: f.Purchase.GetFulfillmentId(), BuyerId: f.Purchase.GetBuyerId()}
 	version := &v1.GetEntitlementVersionRequest{VersionId: f.Purchase.GetVersionId()}
 	page := &v1.ListEntitlementVersionsRequest{Current: 1, Size: 1}
@@ -82,9 +100,9 @@ func Run(t *testing.T, f Fixture) {
 		func(ctx context.Context) error { _, err := client.GetFulfillment(ctx, query); return err },
 	}
 	for _, method := range methods {
-		require.Equal(t, codes.Unauthenticated, status.Code(method(call(f.Tenant, ""))))
-		require.Equal(t, codes.Unauthenticated, status.Code(method(call(f.Tenant, f.Credential+"-other-service"))))
-		require.Equal(t, codes.PermissionDenied, status.Code(method(call("denied", f.Credential))))
+		require.Equal(t, codes.Unauthenticated, status.Code(method(callWithToken(f.Tenant, ""))))
+		require.Equal(t, codes.PermissionDenied, status.Code(method(callWithToken(f.Tenant, unauthorizedCallerTok))))
+		require.Equal(t, codes.PermissionDenied, status.Code(method(callWithToken("denied", deniedTenantTok))))
 	}
 	_, err := client.GetFulfillment(ctx, query)
 	require.Equal(t, codes.NotFound, status.Code(err))

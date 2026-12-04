@@ -65,7 +65,7 @@ func exerciseVPNOrderRenewalProjection(t *testing.T, base *Server) {
 	client := &reservedVPNClient{period: &fv1.Reservation{StartsAt: now.Add(time.Hour).Unix(), ExpiresAt: now.Add(time.Hour).Unix() + 30*86400}}
 	providers := servicefulfillment.Providers{config.VPNProviderCode: {
 		Config:   config.FulfillmentProvider{Name: "VPN", TenantIDs: []string{"shop"}},
-		Client:   fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+		Client:   fulfillment.NewClient(client, []string{"shop"}),
 		Settings: salesSettingReader(func(context.Context, settings.ReadMode) (bool, error) { return true, nil }),
 	}}
 	s := NewWithProviders(base.db, "shop", base.inventory.Keys, nil, base.policy, providers)

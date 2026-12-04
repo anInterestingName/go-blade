@@ -256,8 +256,6 @@ func (p *machineSecurity) authorize(ctx context.Context, method string) (context
 		return ctx, status.Error(codes.PermissionDenied, "调用方无此用户委托权限或身份无效")
 	}
 	md.Delete(authorizationMD)
-	md.Delete(serviceCredentialKey)
-	md.Delete(MetadataServiceCaller)
 	return metadata.NewIncomingContext(context.WithValue(ctx, machineCallerKey{}, caller), md), nil
 }
 
@@ -280,8 +278,6 @@ func (p *machineSecurity) outgoing(audience string) grpc.UnaryClientInterceptor 
 			md = metadata.MD{}
 		}
 		md.Delete(authorizationMD)
-		md.Delete(serviceCredentialKey)
-		md.Delete(MetadataServiceCaller)
 		if method != healthv1.Health_Check_FullMethodName {
 			rule, ok := p.rule(target, method, p.service)
 			if !ok || p.token == nil {

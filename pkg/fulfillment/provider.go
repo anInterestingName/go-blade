@@ -9,40 +9,38 @@ import (
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
 // ProviderServer 保护交付方的履约方法并校验契约边界。
 type ProviderServer struct {
 	v1.UnimplementedFulfillmentServiceServer
-	backend    v1.FulfillmentServiceServer
-	credential string
-	tenants    map[string]struct{}
+	backend v1.FulfillmentServiceServer
+	tenants map[string]struct{}
 }
 
-// NewProviderServer 为提交、回查及目录绑定专用服务身份和受信租户授权。
-func NewProviderServer(backend v1.FulfillmentServiceServer, credential string, tenants []string) *ProviderServer {
+// NewProviderServer 为提交、回查及目录绑定机器 JWT 身份和受信租户授权。
+func NewProviderServer(backend v1.FulfillmentServiceServer, tenants []string) *ProviderServer {
 	allowed := make(map[string]struct{}, len(tenants))
 	for _, tid := range tenants {
 		allowed[tid] = struct{}{}
 	}
-	return &ProviderServer{backend: backend, credential: credential, tenants: allowed}
+	return &ProviderServer{backend: backend, tenants: allowed}
 }
 
 func (s *ProviderServer) authorize(ctx context.Context) (context.Context, error) {
-	if s.credential == "" {
-		if rpc.MachineCaller(ctx) == "" || jwt.FromClaims(ctx) != nil {
-			return nil, status.Error(codes.Unauthenticated, "缺少已授权的机器身份")
-		}
-		if _, allowed := s.tenants[tenant.FromTenant(ctx)]; !allowed {
-			return nil, status.Error(codes.PermissionDenied, "租户无履约授权")
-		}
-		return ctx, nil
+	if rpc.MachineCaller(ctx) == "" {
+		return nil, status.Error(codes.Unauthenticated, "缺少已授权的机器身份")
 	}
-	if _, err := rpc.AuthorizeServiceCredential(ctx, s.credential, s.tenants); err != nil {
-		return nil, err
+	md, _ := metadata.FromIncomingContext(ctx)
+	if jwt.FromClaims(ctx) != nil || rpc.HasUserIdentityMetadata(md) {
+		return nil, status.Error(codes.PermissionDenied, "机器专用接口禁止携带用户身份")
 	}
-	return jwt.WithClaims(ctx, nil), nil
+	if _, allowed := s.tenants[tenant.FromTenant(ctx)]; !allowed {
+		return nil, status.Error(codes.PermissionDenied, "租户无履约授权")
+	}
+	return ctx, nil
 }
 
 // SubmitFulfillment 核验服务身份和标识，再交由业务处理回放、数量及受理。

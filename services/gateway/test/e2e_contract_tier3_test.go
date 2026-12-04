@@ -28,7 +28,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
@@ -142,7 +141,9 @@ func TestE2EContractTier3_CrossFeatureCombinations(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = conn.Close() }()
 		client := fulfillmentv1.NewFulfillmentServiceClient(conn)
-		_, gwErr := client.SubmitFulfillment(metadata.NewOutgoingContext(ctx, metadata.Pairs(pkgrpc.MetadataServiceCaller, "gateway", pkgrpc.MetadataTenantID, "000000")), &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "gw-illegal"})
+		gwTok := s.machineIssuer.SignToken(t, "gateway", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("000000"))
+		gwCtx := pkgrpc.WithMachineBearerToken(tenant.WithTenant(ctx, "000000"), gwTok)
+		_, gwErr := client.SubmitFulfillment(gwCtx, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "gw-illegal"})
 		require.Equal(t, codes.PermissionDenied, status.Code(gwErr))
 
 		// 2. Commerce 经授权查询可用履约交付方。

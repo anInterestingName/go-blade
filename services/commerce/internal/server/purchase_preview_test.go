@@ -32,7 +32,7 @@ func exerciseVPNPurchasePreview(t *testing.T, base *Server) {
 	providers := servicefulfillment.Providers{
 		config.VPNProviderCode: {
 			Config: config.FulfillmentProvider{TenantIDs: []string{"shop"}},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 			Settings: salesSettingReader(func(context.Context, settings.ReadMode) (bool, error) {
 				return true, nil
 			}),

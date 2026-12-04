@@ -132,7 +132,7 @@ func exerciseVPNOperatorGrantSwitch(t *testing.T, db *gorm.DB) {
 	checkErr(t, err)
 
 	// 启动商城履约服务端
-	const cred = "vpn-switch-fulfillment-credential"
+	// 注册系统受管设置调用策略（VPN 履约统一使用机器 JWT，不再配置静态凭证）
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	checkErr(t, err)
 	defer lis.Close()
@@ -196,11 +196,11 @@ func exerciseVPNOperatorGrantSwitch(t *testing.T, db *gorm.DB) {
 	}
 
 	// 2e. 商城首次开通（给 user 24 开通，验证名额未被拒绝的新运营发放占用）与账户动作照常通过
-	fulfillmentSrv := NewFulfillment(srv, subscriptionBuyerLookup{}, cred, []string{"shop"})
+	fulfillmentSrv := NewFulfillment(srv, subscriptionBuyerLookup{}, []string{"shop"})
 	fRes, err := fulfillmentSrv.SubmitFulfillment(fixtureIdentity(t, "shop", 0), &fulfillmentv1.SubmitFulfillmentRequest{
 		FulfillmentId: "701", OrderId: "7001", BuyerId: "24", VersionId: fmt.Sprint(shopVer), Quantity: 1,
 	})
-	// note: fulfillmentSrv checks service credential on incoming metadata; direct backend test below:
+	// note: fulfillmentSrv requires machine JWT identity; direct backend test below:
 	_ = fRes
 	_ = err
 	backend := &fulfillmentBackend{vpn: srv, buyers: subscriptionBuyerLookup{}}

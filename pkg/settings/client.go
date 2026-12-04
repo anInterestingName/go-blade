@@ -13,12 +13,10 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// ClientConfig 定义内网运行期调用 SettingsService 所需的调用方身份标识与凭证。
+// ClientConfig 保留受管设置客户端的可选扩展配置；运行期服务身份统一由公共 RPC 拦截器透传机器 JWT。
 type ClientConfig struct {
-	// Caller 调用方服务名称（如 "service-vpn"）。
+	// Caller 调用方逻辑服务名称（可选，用于日志诊断，不再承载静态凭证）。
 	Caller string
-	// Credential 对应调用方的 32 字节 Base64URL 服务凭证。
-	Credential string
 }
 
 // Client 封装基于 pkg/rpc 复用已有 gRPC 连接的类型化配置读取与管理更新客户端。
@@ -41,24 +39,10 @@ func NewClient(upstream settingsv1.SettingsServiceClient, cfg ClientConfig) *Cli
 		return nil
 	}
 	cfg.Caller = strings.TrimSpace(cfg.Caller)
-	cfg.Credential = strings.TrimSpace(cfg.Credential)
 	return &Client{
 		upstream: upstream,
 		cfg:      cfg,
 	}
-}
-
-// Dial 从配置与密钥文件初始化独立的内网 gRPC 连接与配置客户端，关闭连接由调用方负责。
-func Dial(rpcCfg rpc.ClientConfig, caller, credentialFile string) (*Client, *grpc.ClientConn, error) {
-	credential, err := rpc.LoadServiceCredential(credentialFile)
-	if err != nil {
-		return nil, nil, newError("dial", "", ErrUnauthenticated, "加载设置服务调用凭证失败", err)
-	}
-	conn, err := rpc.DialUpstream(rpcCfg)
-	if err != nil {
-		return nil, nil, newError("dial", "", ErrUnavailable, "建立设置服务连接失败", err)
-	}
-	return NewClientFromConn(conn, ClientConfig{Caller: caller, Credential: credential}), conn, nil
 }
 
 // GetBool 在运行期按声明与读模式读取当前租户的布尔受管设置。
@@ -96,15 +80,8 @@ func (c *Client) getRuntimeBool(ctx context.Context, def Definition, mode ReadMo
 	if c == nil || c.upstream == nil {
 		return BoolResult{}, newError(op, def.Key, ErrUnavailable, "设置客户端未初始化", nil)
 	}
-	if !rpc.MachineAuthenticationEnabled() && (c.cfg.Caller == "" || c.cfg.Credential == "") {
-		return BoolResult{}, newError(op, def.Key, ErrUnauthenticated, "缺少内网服务调用方身份凭证", nil)
-	}
 
-	callCtx := ctx
-	if c.cfg.Credential != "" && !rpc.MachineAuthenticationEnabled() {
-		callCtx = rpc.WithServiceCaller(ctx, c.cfg.Caller, c.cfg.Credential)
-	}
-	resp, rpcErr := c.upstream.GetRuntimeSetting(callCtx, &settingsv1.GetRuntimeSettingRequest{
+	resp, rpcErr := c.upstream.GetRuntimeSetting(ctx, &settingsv1.GetRuntimeSettingRequest{
 		Key:      def.Key,
 		ReadMode: resolvedMode,
 	})
@@ -128,11 +105,7 @@ func (c *Client) GetManagedBool(ctx context.Context, def Definition, mode ReadMo
 		return BoolResult{}, newError(op, def.Key, ErrUnavailable, "设置客户端未初始化", nil)
 	}
 
-	callCtx := ctx
-	if c.cfg.Caller != "" && c.cfg.Credential != "" {
-		callCtx = rpc.WithServiceCaller(ctx, c.cfg.Caller, c.cfg.Credential)
-	}
-	resp, rpcErr := c.upstream.GetManagedSetting(callCtx, &settingsv1.GetManagedSettingRequest{
+	resp, rpcErr := c.upstream.GetManagedSetting(ctx, &settingsv1.GetManagedSettingRequest{
 		Key:      def.Key,
 		ReadMode: resolvedMode,
 	})
@@ -159,11 +132,7 @@ func (c *Client) UpdateManagedBool(ctx context.Context, def Definition, value bo
 		return BoolResult{}, newError(op, def.Key, ErrUnavailable, "设置客户端未初始化", nil)
 	}
 
-	callCtx := ctx
-	if c.cfg.Caller != "" && c.cfg.Credential != "" {
-		callCtx = rpc.WithServiceCaller(ctx, c.cfg.Caller, c.cfg.Credential)
-	}
-	resp, rpcErr := c.upstream.UpdateManagedSetting(callCtx, &settingsv1.UpdateManagedSettingRequest{
+	resp, rpcErr := c.upstream.UpdateManagedSetting(ctx, &settingsv1.UpdateManagedSettingRequest{
 		Key:             def.Key,
 		ExpectedVersion: expectedVersion,
 		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: value},

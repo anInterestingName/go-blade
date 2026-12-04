@@ -103,11 +103,18 @@ func exerciseVPNSubscriptions(t *testing.T, db *gorm.DB, plan *v1.PlanView) {
 		}
 	}
 
-	const testCredential = "subscription-fixture-service-credential"
+	fulfillmentRules := []rpc.TestMachineRule{{
+		Target:   "vpn",
+		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
+		Scope:    "blade.rpc.vpn.fulfillment",
+		Callers:  []string{"commerce"},
+		Identity: "machine",
+	}}
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	checkErr(t, err)
-	grpcServer := rpc.NewServer()
-	fulfillmentv1.RegisterFulfillmentServiceServer(grpcServer, NewFulfillment(first, subscriptionBuyerLookup{}, testCredential, []string{"shop", "other", "SHOP"}))
+	grpcServer := rpc.NewServer(grpc.ChainUnaryInterceptor(issuer.ServerInterceptor(t, "vpn", fulfillmentRules)))
+	fulfillmentv1.RegisterFulfillmentServiceServer(grpcServer, NewFulfillment(first, subscriptionBuyerLookup{}, []string{"shop", "other", "SHOP"}))
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
 	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: listener.Addr().String(), Timeout: 2000})
@@ -115,7 +122,8 @@ func exerciseVPNSubscriptions(t *testing.T, db *gorm.DB, plan *v1.PlanView) {
 	t.Cleanup(func() { _ = conn.Close() })
 	client := fulfillmentv1.NewFulfillmentServiceClient(conn)
 	call := func(tid string) context.Context {
-		return rpc.WithServiceCredential(tenant.WithTenant(t.Context(), tid), testCredential)
+		tok := issuer.SignToken(t, "commerce", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope(tid))
+		return rpc.WithMachineBearerToken(tenant.WithTenant(t.Context(), tid), tok)
 	}
 	shop := call("shop")
 	list := &fulfillmentv1.ListEntitlementVersionsRequest{}
@@ -735,14 +743,13 @@ func exerciseVPNFulfillmentContract(t *testing.T, db *gorm.DB) {
 	bind(t, originalID, true, true)
 	bind(t, replacementID, true, false)
 
-	const credential = "vpn-contract-fixture-credential"
 	var worker *Server
 	contracttest.Run(t, contracttest.Fixture{
 		Start: func(t *testing.T) fulfillmentv1.FulfillmentServiceServer {
 			worker = newVPN(t)
-			return NewFulfillment(worker, subscriptionBuyerLookup{}, credential, []string{"shop", "other"})
+			return NewFulfillment(worker, subscriptionBuyerLookup{}, []string{"shop", "other"})
 		},
-		Credential: credential, Tenant: "shop", OtherTenant: "other", OtherBuyer: "22",
+		Tenant: "shop", OtherTenant: "other", OtherBuyer: "22",
 		Purchase: &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "41", OrderId: "42", BuyerId: "23", VersionId: version, Quantity: 1},
 		Rejected: &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "51", OrderId: "52", BuyerId: "99", VersionId: version, Quantity: 1},
 		MakeUncertain: func(t *testing.T) {

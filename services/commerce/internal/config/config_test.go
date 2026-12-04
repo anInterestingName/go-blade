@@ -33,7 +33,7 @@ func TestValidatePlainRPC(t *testing.T) {
 // TestFulfillmentProviderConfig 验证注册配置使用显式租户授权，销售默认关闭。
 func TestFulfillmentProviderConfig(t *testing.T) {
 	var c Config
-	raw := []byte("Name: commerce\nPort: 8086\nOperatingTenantID: shop\nDB: {DSN: postgres://fixture@localhost/isolated}\nRpcServer: {ListenOn: '127.0.0.1:9006'}\nSystem: {Target: '127.0.0.1:9002'}\nFulfillmentProviders:\n  membership:\n    Name: 会员\n    RPC: {Target: '127.0.0.1:9018'}\n    TenantIDs: [shop]\n    CredentialFile: /run/secrets/membership\n")
+	raw := []byte("Name: commerce\nPort: 8086\nOperatingTenantID: shop\nDB: {DSN: postgres://fixture@localhost/isolated}\nRpcServer: {ListenOn: '127.0.0.1:9006'}\nSystem: {Target: '127.0.0.1:9002'}\nFulfillmentProviders:\n  membership:\n    Name: 会员\n    RPC: {Target: '127.0.0.1:9018'}\n    TenantIDs: [shop]\n")
 	if err := conf.LoadFromYamlBytes(raw, &c); err != nil {
 		t.Fatal(err)
 	}

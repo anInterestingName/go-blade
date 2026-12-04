@@ -37,15 +37,13 @@ MQ:
   ServiceName: service-system
 
 
-# 给已部署运行时设置消费者配对挂载凭证后启用。租户名单按实际授权调整。
+# 给已部署运行时设置消费者声明命名空间与租户授权后启用（调用方身份统一由机器 JWT 认证）。
 # VPN 的 TenantIDs 须覆盖 CommerceFulfillment.TenantIDs。
 # RuntimeSettings:
 #   Callers:
 #     - Caller: service-commerce
-#       Namespaces: [commerce]
+#       Namespaces: [commerce, commerce-roster]
 #       TenantIDs: ["000000"]
-#       CredentialFile: ../../dist/service-secrets/commerce-settings
 #     - Caller: service-vpn
 #       Namespaces: [vpn]
 #       TenantIDs: ["000000"]
-#       CredentialFile: ../../dist/service-secrets/vpn-settings

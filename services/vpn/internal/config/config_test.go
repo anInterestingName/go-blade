@@ -114,7 +114,7 @@ func TestVPNCommerceFulfillmentConfig(t *testing.T) {
 	}
 }
 
-// TestVPNRuntimeSettingsConfig 验证启用运行时设置校验时凭证文件约束及默认调用方标识。
+// TestVPNRuntimeSettingsConfig 验证启用运行时设置校验及默认调用方标识。
 func TestVPNRuntimeSettingsConfig(t *testing.T) {
 	var cfg Config
 	cfg.Enabled, cfg.Host, cfg.Port = true, "127.0.0.1", 8894
@@ -122,10 +122,6 @@ func TestVPNRuntimeSettingsConfig(t *testing.T) {
 	cfg.Upstreams.System.Target = "127.0.0.1:9002"
 	cfg.Panel = PanelConfig{Origin: "https://panel.example", CredentialsFile: "secret.json"}
 	cfg.Settings = &RuntimeSettingsConfig{}
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	cfg.Settings.CredentialFile = "secrets/vpn-settings.secret"
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}

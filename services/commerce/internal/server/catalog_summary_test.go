@@ -224,11 +224,11 @@ func TestCatalogAdminHealthAggregationAndAlertConsistency(t *testing.T) {
 	s := NewWithProviders(base.db, "shop", base.inventory.Keys, base.files.Resource, base.policy, servicefulfillment.Providers{
 		"membership": {
 			Config: config.FulfillmentProvider{Name: "会员中心", TenantIDs: []string{"shop"}, SalesEnabled: true},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 		"paused": {
 			Config: config.FulfillmentProvider{Name: "停售服务", TenantIDs: []string{"shop"}, SalesEnabled: false},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 	})
 	ctx := actor(7)

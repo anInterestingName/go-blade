@@ -17,35 +17,16 @@ import (
 
 // Client 调用受信配置指定的交付方，并校验返回的履约事实。
 type Client struct {
-	upstream   v1.FulfillmentServiceClient
-	credential string
-	tenants    []string
+	upstream v1.FulfillmentServiceClient
+	tenants  []string
 }
 
-// NewClient 使用已有的受信连接、服务凭证和允许租户装配履约客户端。
-func NewClient(upstream v1.FulfillmentServiceClient, credential string, tenants []string) *Client {
-	return &Client{upstream: upstream, credential: credential, tenants: slices.Clone(tenants)}
+// NewClient 使用已有的受信连接和允许租户装配履约客户端。
+func NewClient(upstream v1.FulfillmentServiceClient, tenants []string) *Client {
+	return &Client{upstream: upstream, tenants: slices.Clone(tenants)}
 }
 
-// Dial 从受信配置加载凭证并复用内网 RPC 的发现、超时和治理。连接由调用方关闭。
-func Dial(config rpc.ClientConfig, credentialFile string, tenants []string) (*Client, *grpc.ClientConn, error) {
-	return DialWithCredential(config, "", credentialFile, tenants)
-}
-
-// DialWithCredential 从配置中心或部署文件加载履约凭证并建立连接。
-func DialWithCredential(config rpc.ClientConfig, credential, credentialFile string, tenants []string) (*Client, *grpc.ClientConn, error) {
-	credential, err := rpc.ResolveServiceCredential(credential, credentialFile)
-	if err != nil {
-		return nil, nil, err
-	}
-	conn, err := rpc.DialUpstream(config)
-	if err != nil {
-		return nil, nil, status.Error(codes.Unavailable, "交付方连接配置无效")
-	}
-	return NewClient(v1.NewFulfillmentServiceClient(conn), credential, tenants), conn, nil
-}
-
-// DialOAuth 建立由公共 RPC 机器令牌保护的交付方连接。
+// DialOAuth 建立由公共 RPC 机器令牌保护的交付方连接。连接由调用方关闭。
 func DialOAuth(config rpc.ClientConfig, tenants []string) (*Client, *grpc.ClientConn, error) {
 	if !rpc.MachineAuthenticationEnabled() {
 		return nil, nil, status.Error(codes.FailedPrecondition, "履约需要内网 OAuth2")
@@ -54,21 +35,17 @@ func DialOAuth(config rpc.ClientConfig, tenants []string) (*Client, *grpc.Client
 	if err != nil {
 		return nil, nil, status.Error(codes.Unavailable, "交付方连接配置无效")
 	}
-	return NewClient(v1.NewFulfillmentServiceClient(conn), "", tenants), conn, nil
+	return NewClient(v1.NewFulfillmentServiceClient(conn), tenants), conn, nil
 }
 
 func (c *Client) call(ctx context.Context) (context.Context, error) {
-	if c == nil || c.upstream == nil || (c.credential == "" && !rpc.MachineAuthenticationEnabled()) {
+	if c == nil || c.upstream == nil {
 		return nil, status.Error(codes.Unavailable, "交付方客户端不可用")
 	}
 	if !slices.Contains(c.tenants, tenant.FromTenant(ctx)) {
 		return nil, status.Error(codes.PermissionDenied, "租户无履约授权")
 	}
-	ctx = metadata.NewOutgoingContext(jwt.WithClaims(ctx, nil), nil)
-	if c.credential == "" {
-		return ctx, nil
-	}
-	return rpc.WithServiceCredential(ctx, c.credential), nil
+	return metadata.NewOutgoingContext(jwt.WithClaims(ctx, nil), nil), nil
 }
 
 // SubmitFulfillment 提交固定的履约请求。传输失败时调用方可按同一标识回查。

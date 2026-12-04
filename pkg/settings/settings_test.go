@@ -3,7 +3,6 @@ package settings_test
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"net"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -150,8 +150,7 @@ func TestClientBoolSemanticsAndErrorMapping(t *testing.T) {
 	ctx := testActorCtx(t, "100001", 7)
 	stub := &stubSettingsRPC{}
 	client := settings.NewClient(stub, settings.ClientConfig{
-		Caller:     "service-vpn",
-		Credential: "fixture-credential",
+		Caller: "service-vpn",
 	})
 
 	// 1. 缺省值 vs 显式 false 区分
@@ -211,10 +210,6 @@ func TestClientBoolSemanticsAndErrorMapping(t *testing.T) {
 	}
 
 	// 3. 本地校验与错误映射
-	noCredClient := settings.NewClient(stub, settings.ClientConfig{})
-	_, err = noCredClient.GetBool(ctx, vpnv1.OperatorGrantEnabled, settings.ReadAuthoritative)
-	require.ErrorIs(t, err, settings.ErrUnauthenticated)
-
 	_, err = client.GetBool(tenant.WithTenant(t.Context(), "100001"), vpnv1.OperatorGrantEnabled, settings.ReadAuthoritative)
 	require.ErrorIs(t, err, settings.ErrUnauthenticated)
 
@@ -267,7 +262,8 @@ func TestClientBoolSemanticsAndErrorMapping(t *testing.T) {
 			},
 		}, nil
 	}
-	_, err = noCredClient.GetManagedBool(ctx, vpnv1.OperatorGrantEnabled, settings.ReadCached)
+	managedClient := settings.NewClient(stub, settings.ClientConfig{})
+	_, err = managedClient.GetManagedBool(ctx, vpnv1.OperatorGrantEnabled, settings.ReadCached)
 	require.NoError(t, err)
 
 	stub.updateFn = func(_ context.Context, req *settingsv1.UpdateManagedSettingRequest) (*settingsv1.UpdateManagedSettingResponse, error) {
@@ -283,7 +279,7 @@ func TestClientBoolSemanticsAndErrorMapping(t *testing.T) {
 			},
 		}, nil
 	}
-	updated, err := noCredClient.UpdateManagedBool(ctx, vpnv1.OperatorGrantEnabled, false, 0)
+	updated, err := managedClient.UpdateManagedBool(ctx, vpnv1.OperatorGrantEnabled, false, 0)
 	require.NoError(t, err)
 	require.False(t, updated.Value)
 	require.Equal(t, int64(1), updated.Version)
@@ -319,39 +315,58 @@ func TestLoopbackRPCNamespaceIsolation(t *testing.T) {
 	reg, err := settings.NewRegistry(vpnv1.OperatorGrantEnabled, vpnv1.CommerceFulfillmentEnabled, testDemoSetting)
 	require.NoError(t, err)
 
-	credBytes := make([]byte, 32)
-	credBytes[1] = 42
-	vpnCred := base64.RawURLEncoding.EncodeToString(credBytes)
-	credBytes[1] = 99
-	demoCred := base64.RawURLEncoding.EncodeToString(credBytes)
+	rules := []rpc.TestMachineRule{{
+		Target:   "system",
+		Methods:  []string{"/settings.v1.SettingsService/GetRuntimeSetting"},
+		Scope:    "blade.rpc.system.runtime-settings",
+		Callers:  []string{"vpn", "demo"},
+		Identity: "either",
+	}}
+	issuer := rpc.NewTestMachineIssuer(t, "vpn", "demo", "system")
 
 	policies := map[string]rpc.ServiceCallerPolicy{
 		"service-vpn": {
 			Caller:            "service-vpn",
-			Credential:        vpnCred,
 			AllowedNamespaces: map[string]struct{}{"vpn": {}},
 		},
 		"service-demo": {
 			Caller:            "service-demo",
-			Credential:        demoCred,
 			AllowedNamespaces: map[string]struct{}{"demo": {}},
 		},
 	}
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	srv := rpc.NewServer()
+	srv := rpc.NewServer(grpc.ChainUnaryInterceptor(issuer.ServerInterceptor(t, "system", rules)))
 	settingsv1.RegisterSettingsServiceServer(srv, &loopbackNamespaceServer{reg: reg, policies: policies})
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 
-	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 2000})
+	dialCaller := func(caller string) *settings.Client {
+		conn, dialErr := rpc.DialWithConfig(
+			rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 2000, DisableBreaker: true},
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithChainUnaryInterceptor(issuer.ClientInterceptor(t, caller, "system", rules)),
+		)
+		require.NoError(t, dialErr)
+		t.Cleanup(func() { _ = conn.Close() })
+		return settings.NewClientFromConn(conn, settings.ClientConfig{})
+	}
+	vpnClient := dialCaller("vpn")
+	demoClient := dialCaller("demo")
+	rawConn, err := rpc.DialWithConfig(
+		rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 2000, DisableBreaker: true},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() { _ = rawConn.Close() })
+	unauthClient := settings.NewClientFromConn(rawConn, settings.ClientConfig{})
 
-	vpnClient := settings.NewClientFromConn(conn, settings.ClientConfig{Caller: "service-vpn", Credential: vpnCred})
-	demoClient := settings.NewClientFromConn(conn, settings.ClientConfig{Caller: "service-demo", Credential: demoCred})
 	ctx := testActorCtx(t, "100001", 11)
+
+	// 无机器令牌拒绝
+	_, err = unauthClient.GetBool(ctx, vpnv1.OperatorGrantEnabled, settings.ReadAuthoritative)
+	require.ErrorIs(t, err, settings.ErrUnauthenticated)
 
 	resVPN, err := vpnClient.GetBool(ctx, vpnv1.OperatorGrantEnabled, settings.ReadAuthoritative)
 	require.NoError(t, err)
@@ -380,23 +395,36 @@ func TestMachineBoolExplicitTenant(t *testing.T) {
 	def := vpnv1.CommerceFulfillmentEnabled
 	reg, err := settings.NewRegistry(def)
 	require.NoError(t, err)
-	credential := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	rules := []rpc.TestMachineRule{{
+		Target:   "system",
+		Methods:  []string{"/settings.v1.SettingsService/GetRuntimeSetting"},
+		Scope:    "blade.rpc.system.runtime-settings",
+		Callers:  []string{"vpn"},
+		Identity: "either",
+	}}
+	issuer := rpc.NewTestMachineIssuer(t, "vpn", "system")
+
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	rpcServer := rpc.NewServer()
+	rpcServer := rpc.NewServer(grpc.ChainUnaryInterceptor(issuer.ServerInterceptor(t, "system", rules)))
 	settingsv1.RegisterSettingsServiceServer(rpcServer, &loopbackNamespaceServer{
 		reg: reg,
 		policies: map[string]rpc.ServiceCallerPolicy{"service-vpn": {
-			Credential: credential, AllowedNamespaces: map[string]struct{}{"vpn": {}},
-			AllowedTenants: map[string]struct{}{tenant.DefaultTenantID: {}},
+			Caller:            "service-vpn",
+			AllowedNamespaces: map[string]struct{}{"vpn": {}},
+			AllowedTenants:    map[string]struct{}{tenant.DefaultTenantID: {}},
 		}},
 	})
 	go func() { _ = rpcServer.Serve(lis) }()
 	t.Cleanup(rpcServer.Stop)
-	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 1000})
+	conn, err := rpc.DialWithConfig(
+		rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 1000, DisableBreaker: true},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(issuer.ClientInterceptor(t, "vpn", "system", rules)),
+	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
-	client := settings.NewClientFromConn(conn, settings.ClientConfig{Caller: "service-vpn", Credential: credential})
+	client := settings.NewClientFromConn(conn, settings.ClientConfig{})
 	ctx := tenant.WithTenant(t.Context(), tenant.DefaultTenantID)
 	res, err := client.GetServiceBool(ctx, def, settings.ReadUnspecified)
 	require.NoError(t, err)

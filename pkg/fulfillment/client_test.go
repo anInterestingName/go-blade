@@ -1,12 +1,9 @@
-// Package fulfillment_test 验证共享客户端和服务端的 gRPC 契约边界。
+// Package fulfillment_test 验证共享客户端和服务端的 gRPC 契约与机器 JWT 鉴权边界。
 package fulfillment_test
 
 import (
 	"context"
-	"encoding/base64"
 	"net"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -18,9 +15,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+var fulfillmentTestRules = []rpc.TestMachineRule{{
+	Target:   "vpn",
+	Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
+	Scope:    "blade.rpc.vpn.fulfillment",
+	Callers:  []string{"commerce"},
+	Identity: "machine",
+}}
 
 type testProvider struct {
 	v1.UnimplementedFulfillmentServiceServer
@@ -99,26 +105,30 @@ func serve(t *testing.T, server v1.FulfillmentServiceServer, interceptors ...grp
 	return listener.Addr().String()
 }
 
-// TestClient 验证受信凭证派发、不自动重试写入及无效响应降级。
-func TestClient(t *testing.T) {
-	credential := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	provider := &testProvider{}
-	target := serve(t, provider, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if _, err := rpc.AuthorizeServiceCredential(ctx, credential, map[string]struct{}{"shop": {}}); err != nil {
-			return nil, err
-		}
-		return handler(ctx, req)
-	})
-	secretFile := filepath.Join(t.TempDir(), "credential")
-	require.NoError(t, os.WriteFile(secretFile, []byte(credential), 0600))
-	client, conn, err := fulfillment.Dial(rpc.ClientConfig{Target: target, Timeout: 2000, MaxRetries: 2, DisableBreaker: true},
-		secretFile, []string{"shop"})
+func dialAuthenticated(t *testing.T, issuer *rpc.TestMachineIssuer, target string, maxRetries int) *grpc.ClientConn {
+	t.Helper()
+	conn, err := rpc.DialWithConfig(
+		rpc.ClientConfig{Target: target, Timeout: 2000, MaxRetries: maxRetries, DisableBreaker: true},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(issuer.ClientInterceptor(t, "commerce", "vpn", fulfillmentTestRules)),
+	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// TestClient 验证机器 JWT 派发、不自动重试写入及无效响应降级。
+func TestClient(t *testing.T) {
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	provider := &testProvider{}
+	target := serve(t, fulfillment.NewProviderServer(provider, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
+	conn := dialAuthenticated(t, issuer, target, 2)
+	client := fulfillment.NewClient(v1.NewFulfillmentServiceClient(conn), []string{"shop"})
+
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{UserID: 17, TenantID: "other"})
 	ctx = metadata.AppendToOutgoingContext(ctx, rpc.MetadataTenantID, "other", rpc.MetadataUserID, "17")
 	req := &v1.SubmitFulfillmentRequest{FulfillmentId: "11", OrderId: "21", BuyerId: "31", VersionId: "v1", Quantity: 1}
-	_, err = client.SubmitFulfillment(ctx, req)
+	_, err := client.SubmitFulfillment(ctx, req)
 	require.Equal(t, codes.Unavailable, status.Code(err))
 	require.EqualValues(t, 1, provider.calls.Load())
 	_, err = client.SubmitFulfillment(tenant.WithTenant(ctx, "other"), req)
@@ -143,44 +153,73 @@ func TestClient(t *testing.T) {
 	}
 	_, err = client.ListEntitlementVersions(ctx, 0, 0)
 	require.Equal(t, codes.Unavailable, status.Code(err))
+
+	// DialOAuth 未启用进程级机器认证时必须返回 FailedPrecondition
+	_, _, err = fulfillment.DialOAuth(rpc.ClientConfig{Target: "nacos:///service-vpn"}, []string{"shop"})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 }
 
-// TestProviderServer 验证鉴权优先、业务层无调用者用户身份及结果校验。
+// TestProviderServer 验证鉴权优先、无机器令牌拒绝、伪造用户 Claims 拒绝及结果校验。
 func TestProviderServer(t *testing.T) {
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "gateway", "vpn")
 	provider := &testProvider{}
-	target := serve(t, fulfillment.NewProviderServer(provider, "test-credential", []string{"shop"}))
-	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: target, Timeout: 2000, DisableBreaker: true})
+	target := serve(t, fulfillment.NewProviderServer(provider, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
+	conn, err := rpc.DialWithConfig(
+		rpc.ClientConfig{Target: target, Timeout: 2000, DisableBreaker: true},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	client := v1.NewFulfillmentServiceClient(conn)
-	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{UserID: 17, TenantID: "shop"})
+
+	// 1. 无机器令牌调用返回 Unauthenticated
 	req := &v1.SubmitFulfillmentRequest{FulfillmentId: "01", OrderId: "21", BuyerId: "31", VersionId: "v1", Quantity: 1}
-	_, err = client.SubmitFulfillment(ctx, req)
+	_, err = client.SubmitFulfillment(tenant.WithTenant(t.Context(), "shop"), req)
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
-	ctx = rpc.WithServiceCredential(ctx, "test-credential")
-	_, err = client.SubmitFulfillment(ctx, req)
+
+	// 2. 携带伪造用户 Claims 调用机器专用履约接口返回 PermissionDenied
+	goodTok := issuer.SignToken(t, "commerce", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("shop"))
+	userCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{UserID: 17, TenantID: "shop"})
+	_, err = client.SubmitFulfillment(rpc.WithMachineBearerToken(userCtx, goodTok), req)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 3. 未授权调用方（gateway）拒绝
+	gwTok := issuer.SignToken(t, "gateway", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("shop"))
+	_, err = client.SubmitFulfillment(rpc.WithMachineBearerToken(tenant.WithTenant(t.Context(), "shop"), gwTok), req)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 4. 合法机器令牌下先校验参数（非法 FulfillmentId 返回 InvalidArgument，不进入业务层）
+	machineCtx := rpc.WithMachineBearerToken(tenant.WithTenant(t.Context(), "shop"), goodTok)
+	_, err = client.SubmitFulfillment(machineCtx, req)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	require.Zero(t, provider.calls.Load())
+
+	// 5. 合法请求成功
 	req.FulfillmentId = "15"
-	out, err := client.SubmitFulfillment(ctx, req)
+	out, err := client.SubmitFulfillment(machineCtx, req)
 	require.NoError(t, err)
 	require.Equal(t, fulfillment.Processing, out.GetStatus())
-	_, err = client.GetFulfillment(ctx, &v1.GetFulfillmentRequest{FulfillmentId: "13", BuyerId: "31"})
+	_, err = client.GetFulfillment(machineCtx, &v1.GetFulfillmentRequest{FulfillmentId: "13", BuyerId: "31"})
 	require.Equal(t, codes.Unavailable, status.Code(err))
 }
 
-// TestPurchasePreviewContract 验证购买预览的服务凭证、租户和响应事实。
+// TestPurchasePreviewContract 验证购买预览的机器 JWT、租户和响应事实。
 func TestPurchasePreviewContract(t *testing.T) {
-	const credential = "test-credential"
-	target := serve(t, fulfillment.NewProviderServer(&testProvider{}, credential, []string{"shop"}))
-	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: target, Timeout: 2000, DisableBreaker: true})
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	target := serve(t, fulfillment.NewProviderServer(&testProvider{}, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
+	rawConn, err := rpc.DialWithConfig(
+		rpc.ClientConfig{Target: target, Timeout: 2000, DisableBreaker: true},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	stub := v1.NewFulfillmentServiceClient(conn)
-	client := fulfillment.NewClient(stub, credential, []string{"shop"})
+	t.Cleanup(func() { _ = rawConn.Close() })
+	rawStub := v1.NewFulfillmentServiceClient(rawConn)
+
+	authConn := dialAuthenticated(t, issuer, target, 0)
+	client := fulfillment.NewClient(v1.NewFulfillmentServiceClient(authConn), []string{"shop"})
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{UserID: 17, TenantID: "shop"})
 	req := &v1.PreviewPurchaseRequest{BuyerId: "31", VersionId: "v1", Quantity: 1}
-	_, err = stub.PreviewPurchase(ctx, req)
+	_, err = rawStub.PreviewPurchase(ctx, req)
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 	_, err = client.PreviewPurchase(tenant.WithTenant(ctx, "other"), req)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -207,22 +246,20 @@ func (p purposeProvider) GetEntitlementVersion(_ context.Context, req *v1.GetEnt
 
 // TestEntitlementVersionPurpose 验证旧调用用途和草稿用途以及未知枚举不会派发。
 func TestEntitlementVersionPurpose(t *testing.T) {
-	const credential = "test-credential"
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
 	recorder := purposeProvider{purposes: make(chan v1.EntitlementVersionPurpose, 4)}
-	target := serve(t, fulfillment.NewProviderServer(recorder, credential, []string{"shop"}))
-	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: target, Timeout: 1000})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
+	target := serve(t, fulfillment.NewProviderServer(recorder, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
+	conn := dialAuthenticated(t, issuer, target, 0)
 	stub := v1.NewFulfillmentServiceClient(conn)
-	client := fulfillment.NewClient(stub, credential, []string{"shop"})
+	client := fulfillment.NewClient(stub, []string{"shop"})
 	ctx := tenant.WithTenant(t.Context(), "shop")
-	_, err = client.GetEntitlementVersion(ctx, "v1")
+	_, err := client.GetEntitlementVersion(ctx, "v1")
 	require.NoError(t, err)
 	require.Equal(t, v1.EntitlementVersionPurpose_ENTITLEMENT_VERSION_PURPOSE_UNSPECIFIED, <-recorder.purposes)
 	_, err = client.GetDraftEntitlementVersion(ctx, "v1")
 	require.NoError(t, err)
 	require.Equal(t, v1.EntitlementVersionPurpose_ENTITLEMENT_VERSION_PURPOSE_DRAFT_BINDING, <-recorder.purposes)
-	_, err = stub.GetEntitlementVersion(rpc.WithServiceCredential(ctx, credential),
+	_, err = stub.GetEntitlementVersion(ctx,
 		&v1.GetEntitlementVersionRequest{VersionId: "v1", Purpose: v1.EntitlementVersionPurpose(99)})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	require.Empty(t, recorder.purposes)
@@ -230,12 +267,10 @@ func TestEntitlementVersionPurpose(t *testing.T) {
 
 // TestDirectRenewalContract 验证直接续期跨 RPC 往返及请求与结果的一致性。
 func TestDirectRenewalContract(t *testing.T) {
-	const credential = "test-credential"
-	target := serve(t, fulfillment.NewProviderServer(&testProvider{}, credential, []string{"shop"}))
-	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: target, Timeout: 2000, DisableBreaker: true})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	client := fulfillment.NewClient(v1.NewFulfillmentServiceClient(conn), credential, []string{"shop"})
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	target := serve(t, fulfillment.NewProviderServer(&testProvider{}, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
+	conn := dialAuthenticated(t, issuer, target, 0)
+	client := fulfillment.NewClient(v1.NewFulfillmentServiceClient(conn), []string{"shop"})
 	ctx := tenant.WithTenant(t.Context(), "shop")
 	preview, err := client.PreviewPurchase(ctx, &v1.PreviewPurchaseRequest{
 		BuyerId: "31", VersionId: "v1", Quantity: 1, ProductId: "51",

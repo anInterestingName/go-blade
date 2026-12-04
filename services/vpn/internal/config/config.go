@@ -46,14 +46,10 @@ type Config struct {
 	DB database.Config `json:",optional"`
 }
 
-// RuntimeSettingsConfig 定义 VPN 服务调用 System 运行时设置契约的凭据配置。
+// RuntimeSettingsConfig 定义 VPN 服务调用 System 运行时设置契约的可选标识配置（身份统一由公共 RPC 机器 JWT 透传）。
 type RuntimeSettingsConfig struct {
 	// Caller 调用方唯一服务标识，未配置时默认使用 "service-vpn"。
 	Caller string `json:",optional"`
-	// Credential 是配置中心提供的 32 字节 Base64URL 服务凭证。
-	Credential string `json:",optional"`
-	// CredentialFile 32 字节 Base64URL 服务凭证文件路径。
-	CredentialFile string `json:",optional"`
 }
 
 // ResolveCaller 返回规范化后的调用方服务标识。
@@ -157,9 +153,6 @@ func (c Config) Validate() error {
 				return errors.New("VPN 商城履约租户无效")
 			}
 		}
-	}
-	if s := c.Settings; s != nil && s.Credential != "" && strings.TrimSpace(s.CredentialFile) != "" {
-		return errors.New("VPN 运行时设置需要单一服务凭证来源")
 	}
 	if c.PanelStore != nil {
 		store := c.PanelStore

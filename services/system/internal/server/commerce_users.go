@@ -17,7 +17,6 @@ import (
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/go-blade/services/system/internal/svc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
@@ -37,16 +36,13 @@ func (s *SystemServer) ListCommerceUsers(ctx context.Context, req *v1.ListCommer
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Unavailable, "用户目录暂不可用")
 	}
-	md, _ := metadata.FromIncomingContext(ctx)
-	oauthMachine := rpc.MachineCaller(ctx) != "" && jwt.FromClaims(ctx) == nil
-	caller := oauthMachine || len(md.Get(rpc.MetadataServiceCaller)) != 0
+	caller := rpc.MachineCaller(ctx) != "" && jwt.FromClaims(ctx) == nil
 	if caller {
-		name, tenantID, err := rpc.AuthorizeServiceNamespace(ctx, "commerce-roster", s.settingsCallers)
+		_, tenantID, err := rpc.AuthorizeServiceNamespace(ctx, "commerce-roster", s.settingsCallers)
 		if err != nil {
 			return nil, err
 		}
-		policy := s.settingsCallers[name]
-		if (!oauthMachine && len(policy.AllowedTenants) == 0) || tenantID == "" {
+		if tenantID == "" {
 			return nil, status.Error(codes.PermissionDenied, "商城用户目录租户未授权")
 		}
 	} else if err := validateBusinessIdentity(ctx); err != nil {

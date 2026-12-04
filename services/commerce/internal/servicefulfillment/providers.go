@@ -10,7 +10,6 @@ import (
 	cv1 "github.com/go-blade/api/proto/commerce/v1"
 	v1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/fulfillment"
-	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -42,18 +41,12 @@ type Provider struct {
 type Providers map[string]Provider
 
 // DialProviders 启动时创建交付方连接，关闭时由商城统一释放资源。
+// 所有履约交付方统一使用 Hydra OAuth2 机器 JWT 鉴权，不再区分交付方代码或回退静态凭证。
 func DialProviders(configs map[string]config.FulfillmentProvider) (Providers, []*grpc.ClientConn, error) {
 	providers := make(Providers, len(configs))
 	connections := make([]*grpc.ClientConn, 0, len(configs))
 	for code, provider := range configs {
-		var client *fulfillment.Client
-		var conn *grpc.ClientConn
-		var err error
-		if code == config.VPNProviderCode && rpc.MachineAuthenticationEnabled() {
-			client, conn, err = fulfillment.DialOAuth(provider.RPC, provider.TenantIDs)
-		} else {
-			client, conn, err = fulfillment.DialWithCredential(provider.RPC, provider.Credential, provider.CredentialFile, provider.TenantIDs)
-		}
+		client, conn, err := fulfillment.DialOAuth(provider.RPC, provider.TenantIDs)
 		if err != nil {
 			return nil, connections, fmt.Errorf("commerce fulfillment: %w", err)
 		}

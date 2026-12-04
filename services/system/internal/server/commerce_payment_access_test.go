@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"strconv"
 	"testing"
 
@@ -132,13 +131,13 @@ func TestCommercePaymentSwitch(t *testing.T) {
 	require.NoError(t, db.Create(&[]model.Menu{view, edit}).Error)
 	require.NoError(t, db.Create(&[]model.RoleMenu{{ID: 921, RoleID: 501, MenuID: 911}, {ID: 922, RoleID: 501, MenuID: 912}}).Error)
 	const caller = "service-commerce"
-	cred := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 	callers := map[string]rpc.ServiceCallerPolicy{
-		caller: {Caller: caller, Credential: cred, AllowedNamespaces: map[string]struct{}{"commerce": {}}},
+		caller: {Caller: caller, AllowedNamespaces: map[string]struct{}{"commerce": {}}},
 	}
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "system")
 	first := NewSystemServer(fixture.svcCtx, WithSettingsCallers(callers))
 	second := NewSystemServer(fixture.svcCtx, WithSettingsCallers(callers))
-	ctx := incomingIdentityCtx(t.Context(), "100001", 100, caller, cred)
+	ctx := incomingMachineUserCtx(t, issuer, "commerce", "100001", 100)
 	key := commercev1.PaymentRechargeEnabled.Key
 	read := &settingsv1.GetRuntimeSettingRequest{Key: key, ReadMode: settings.ReadAuthoritative}
 	defaults, err := first.GetRuntimeSetting(ctx, read)
@@ -156,7 +155,7 @@ func TestCommercePaymentSwitch(t *testing.T) {
 	_, err = second.UpdateManagedSetting(ctx, change)
 	mapped := settings.MapGRPCError("update", key, err)
 	require.ErrorIs(t, mapped, settings.ErrVersionConflict)
-	_, err = second.GetManagedSetting(incomingIdentityCtx(t.Context(), "100001", 102, caller, cred),
+	_, err = second.GetManagedSetting(incomingMachineUserCtx(t, issuer, "commerce", "100001", 102),
 		&settingsv1.GetManagedSettingRequest{Key: key, ReadMode: settings.ReadAuthoritative})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	code, _, valid := xerr.ParseGrpcBizError(status.Convert(err).Message())

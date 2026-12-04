@@ -147,29 +147,13 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 	s.BuyerDirectory = order.BuyerDirectory{Client: system}
 	if c.AccountRoster != nil && rpc.MachineAuthenticationEnabled() {
 		s.UserDirectory.BackgroundSync = true
-	} else if c.AccountRoster != nil {
-		credential, err := rpc.ResolveServiceCredential(c.AccountRoster.Credential, c.AccountRoster.CredentialFile)
-		if err != nil {
-			return nil, err
-		}
-		s.UserDirectory.Caller = c.AccountRoster.ResolveCaller()
-		s.UserDirectory.Credential = credential
 	}
 	s.Providers, s.providerConns, err = servicefulfillment.DialProviders(c.FulfillmentProviders)
 	if err != nil {
 		return nil, err
 	}
-	var clientSettings settings.ClientConfig
 	provider, hasVPN := s.Providers[config.VPNProviderCode]
-	if c.Settings != nil && !rpc.MachineAuthenticationEnabled() &&
-		(hasVPN || c.Settings.Credential != "" || c.Settings.CredentialFile != "") {
-		credential, err := rpc.ResolveServiceCredential(c.Settings.Credential, c.Settings.CredentialFile)
-		if err != nil {
-			return nil, err
-		}
-		clientSettings = settings.ClientConfig{Caller: c.Settings.ResolveCaller(), Credential: credential}
-	}
-	settingsClient := settings.NewClientFromConn(s.systemConn, clientSettings)
+	settingsClient := settings.NewClientFromConn(s.systemConn, settings.ClientConfig{})
 	s.Payment = configuration.Service{DB: s.DB, Tenant: c.OperatingTenantID, Keys: paymentKeys,
 		Settings: settingsClient, Supports: channel.Supports, ValidateCredentials: channel.ValidateCredentials,
 		DefaultNotifyOrigin: c.PaymentNotifyOrigin, DefaultReturnURL: c.PaymentReturnURL}

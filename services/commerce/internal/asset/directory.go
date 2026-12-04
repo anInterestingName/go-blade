@@ -9,7 +9,6 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
-	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
@@ -27,22 +26,15 @@ type UserDirectoryClient interface {
 	ListCommerceUsers(context.Context, *systemv1.ListCommerceUsersRequest, ...grpc.CallOption) (*systemv1.ListCommerceUsersResponse, error)
 }
 
-// UserDirectory 按经营租户读取最小用户资料，有服务凭证时还可后台同步。
+// UserDirectory 按经营租户读取最小用户资料，启用机器认证时还可后台同步。
 type UserDirectory struct {
 	// Client 读取 System 用户目录。
 	Client UserDirectoryClient
-	// Caller 是获授权的机器调用方标识。
-	Caller string
-	// Credential 是后台同步专用凭证。
-	Credential string
 	// BackgroundSync 显式启用使用机器身份的周期性目录同步。
 	BackgroundSync bool
 }
 
 func (d UserDirectory) list(ctx context.Context, req *systemv1.ListCommerceUsersRequest) (*systemv1.ListCommerceUsersResponse, error) {
-	if d.Credential != "" {
-		ctx = rpc.WithServiceCaller(ctx, d.Caller, d.Credential)
-	}
 	call, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	result, err := d.Client.ListCommerceUsers(call, req)
@@ -253,7 +245,7 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 
 // RunUserAccountSync 周期性补齐积分记录，依赖恢复后自动重试。
 func (a Service) RunUserAccountSync(ctx context.Context) {
-	if a.Directory.Client == nil || (!a.Directory.BackgroundSync && a.Directory.Credential == "") {
+	if a.Directory.Client == nil || !a.Directory.BackgroundSync {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)

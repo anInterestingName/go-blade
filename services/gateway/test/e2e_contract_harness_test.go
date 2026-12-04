@@ -593,7 +593,7 @@ type e2eContractStack struct {
 	fulfillmentSrv      *e2eContractFulfillmentServer
 	reportSrv           *e2eContractReportServer
 	fulfillmentAddr     string
-	fulfillmentCred     string
+	machineIssuer       *pkgrpc.TestMachineIssuer
 	businessAccessCalls atomic.Int64
 	outboundPolicyDeny  atomic.Bool
 	jwtSecret           string
@@ -702,28 +702,21 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 	}
 
 	// 启动独立履约服务监听端口，校验机器调用方白名单（仅允许 commerce，拒绝 gateway）。
-	fulfillCred := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("f", 32)))
-	credFile := filepath.Join(t.TempDir(), "fulfillment.cred")
-	require.NoError(t, os.WriteFile(credFile, []byte(fulfillCred), 0o600))
+	fulfillRules := []pkgrpc.TestMachineRule{{
+		Target:   "vpn",
+		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
+		Scope:    "blade.rpc.vpn.fulfillment",
+		Callers:  []string{"commerce"},
+		Identity: "machine",
+	}}
+	machineIssuer := pkgrpc.NewTestMachineIssuer(t, "commerce", "gateway", "vpn")
 	fulfillLis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	stack.fulfillmentAddr = fulfillLis.Addr().String()
-	stack.fulfillmentCred = fulfillCred
+	stack.machineIssuer = machineIssuer
 	stack.fulfillmentSrv = e2eContractNewFulfillmentServer()
 
-	fulfillGRPC := pkgrpc.NewServer(grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-		caller := pkgrpc.MachineCaller(ctx)
-		md, _ := metadata.FromIncomingContext(ctx)
-		if caller == "gateway" {
-			return nil, status.Error(codes.PermissionDenied, "gateway 不允许直接调用 FulfillmentService")
-		}
-		if _, authErr := pkgrpc.AuthorizeServiceCredential(ctx, fulfillCred, map[string]struct{}{"000000": {}, "shop": {}}); authErr != nil {
-			if caller != "commerce" || pkgrpc.HasUserIdentityMetadata(md) {
-				return nil, status.Error(codes.PermissionDenied, "履约服务仅限 commerce 机器身份调用")
-			}
-		}
-		return next(ctx, req)
-	}))
+	fulfillGRPC := pkgrpc.NewServer(grpc.ChainUnaryInterceptor(machineIssuer.ServerInterceptor(t, "vpn", fulfillRules)))
 	fulfillmentv1.RegisterFulfillmentServiceServer(fulfillGRPC, stack.fulfillmentSrv)
 	go func() { _ = fulfillGRPC.Serve(fulfillLis) }()
 	t.Cleanup(func() { fulfillGRPC.Stop(); _ = fulfillLis.Close() })
@@ -746,14 +739,13 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 	hash := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("h", 32)))
 	registrations := map[string]commercetestkit.FulfillmentProvider{
 		"vpn": {
-			Name:           "VPN 履约交付方",
-			RPC:            pkgrpc.ClientConfig{Target: stack.fulfillmentAddr},
-			TenantIDs:      []string{"000000", "shop"},
-			CredentialFile: credFile,
-			SalesEnabled:   true,
+			Name:         "VPN 履约交付方",
+			RPC:          pkgrpc.ClientConfig{Target: stack.fulfillmentAddr},
+			TenantIDs:    []string{"000000", "shop"},
+			SalesEnabled: true,
 		},
 	}
-	commerceServer, commerceAuth, commerceDispatch, err := commercetestkit.NewEmbeddedCommerceWithFulfillment(t, commerceDB, "000000", sysClient, key, hash, registrations, e2eContractVPNSalesReader{})
+	commerceServer, commerceAuth, commerceDispatch, err := commercetestkit.NewEmbeddedCommerceWithFulfillment(t, commerceDB, "000000", sysClient, key, hash, registrations, machineIssuer, fulfillRules, e2eContractVPNSalesReader{})
 	require.NoError(t, err)
 	stack.commerceDispatch = commerceDispatch
 

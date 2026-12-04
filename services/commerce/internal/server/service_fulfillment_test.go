@@ -52,10 +52,23 @@ type membershipRecord struct {
 	result  *fv1.FulfillmentResult
 }
 
-const membershipCredential = "test-membership-credential"
+var membershipTestRules = []rpc.TestMachineRule{{
+	Target:   "vpn",
+	Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
+	Scope:    "blade.rpc.vpn.fulfillment",
+	Callers:  []string{"commerce"},
+	Identity: "machine",
+}}
 
 func membershipAuth(ctx context.Context) (string, error) {
-	return rpc.AuthorizeServiceCredential(ctx, membershipCredential, map[string]struct{}{"shop": {}, "other": {}})
+	if rpc.MachineCaller(ctx) == "" {
+		return "", status.Error(codes.Unauthenticated, "缺少已授权的机器身份")
+	}
+	tid := tenant.FromTenant(ctx)
+	if tid != "shop" && tid != "other" {
+		return "", status.Error(codes.PermissionDenied, "租户无履约授权")
+	}
+	return tid, nil
 }
 
 func memberVersion(id string) *fv1.EntitlementVersion {
@@ -180,8 +193,8 @@ func TestMembershipFulfillmentContract(t *testing.T) {
 	purchase := &fv1.SubmitFulfillmentRequest{FulfillmentId: "41", OrderId: "42", BuyerId: "8", VersionId: "member-v1", Quantity: 1}
 	rejected := &fv1.SubmitFulfillmentRequest{FulfillmentId: "51", OrderId: "52", BuyerId: "99", VersionId: "member-v1", Quantity: 1}
 	contracttest.Run(t, contracttest.Fixture{
-		Start:      func(*testing.T) fv1.FulfillmentServiceServer { return &membershipProvider{store: store} },
-		Credential: membershipCredential, Tenant: "shop", OtherTenant: "other", OtherBuyer: "9",
+		Start:  func(*testing.T) fv1.FulfillmentServiceServer { return &membershipProvider{store: store} },
+		Tenant: "shop", OtherTenant: "other", OtherBuyer: "9",
 		Purchase: purchase, Rejected: rejected,
 		MakeUncertain: func(*testing.T) {
 			store.mu.Lock()
@@ -210,21 +223,26 @@ func TestMembershipFulfillmentContract(t *testing.T) {
 
 func membershipRPC(t *testing.T) (*membershipProvider, fv1.FulfillmentServiceClient) {
 	t.Helper()
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
 	listener := bufconn.Listen(64 << 10)
 	provider := &membershipProvider{store: &membershipStore{records: make(map[string]membershipRecord), autoDeliver: true}}
-	server := rpc.NewServer(grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		out, err := handler(ctx, req)
-		if info.FullMethod == fv1.FulfillmentService_SubmitFulfillment_FullMethodName && err == nil {
-			return nil, status.Error(codes.DeadlineExceeded, "模拟响应超时")
-		}
-		return out, err
-	}))
+	server := rpc.NewServer(grpc.ChainUnaryInterceptor(
+		issuer.ServerInterceptor(t, "vpn", membershipTestRules),
+		func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			out, err := handler(ctx, req)
+			if info.FullMethod == fv1.FulfillmentService_SubmitFulfillment_FullMethodName && err == nil {
+				return nil, status.Error(codes.DeadlineExceeded, "模拟响应超时")
+			}
+			return out, err
+		},
+	))
 	t.Cleanup(server.Stop)
 	fv1.RegisterFulfillmentServiceServer(server, provider)
 	go func() { _ = server.Serve(listener) }()
 	conn, err := rpc.DialWithConfig(rpc.ClientConfig{Target: "passthrough:///membership"},
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+		grpc.WithChainUnaryInterceptor(issuer.ClientInterceptor(t, "commerce", "vpn", membershipTestRules)),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
@@ -240,15 +258,15 @@ func exerciseServiceFulfillment(t *testing.T, base *Server, concurrent int) {
 	t.Helper()
 	provider, client := membershipRPC(t)
 	_, err := client.GetEntitlementVersion(actor(7), &fv1.GetEntitlementVersionRequest{VersionId: "member-v1"})
-	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	providers := servicefulfillment.Providers{
 		"membership": {
 			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}, SalesEnabled: true},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 		"other": {
 			Config: config.FulfillmentProvider{Name: "其他租户", TenantIDs: []string{"other"}, SalesEnabled: true},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 	}
 	s := NewWithProviders(base.db, "shop", base.inventory.Keys, nil, base.policy, providers)
@@ -538,7 +556,7 @@ func exerciseVPNSalesSettings(t *testing.T, base *Server) {
 	providers := servicefulfillment.Providers{
 		"vpn": {
 			Config:   config.FulfillmentProvider{Name: "VPN", TenantIDs: []string{"shop"}, SalesEnabled: false},
-			Client:   fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client:   fulfillment.NewClient(client, []string{"shop"}),
 			Settings: reader,
 		},
 	}

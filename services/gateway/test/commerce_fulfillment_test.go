@@ -1,16 +1,13 @@
-// Package test 提供同一兑换入口可直接注册的模拟会员交付方。
+// Package test 提供同一兑换入口可直接注册的模拟会员交付方（使用内存 RSA JWK 机器 JWT 鉴权）。
 package test
 
 import (
 	"context"
-	"encoding/base64"
 	"net"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
+	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/rpc"
 	ct "github.com/go-blade/services/commerce/testkit"
 	"github.com/stretchr/testify/require"
@@ -40,24 +37,24 @@ func (memberDelivery) SubmitFulfillment(_ context.Context, r *fv1.SubmitFulfillm
 	return &fv1.FulfillmentResult{FulfillmentId: r.GetFulfillmentId(), Status: fv1.FulfillmentStatus_FULFILLMENT_STATUS_DELIVERED}, nil
 }
 
-func memberRegistration(t *testing.T) map[string]ct.FulfillmentProvider {
+func memberRegistration(t *testing.T) (map[string]ct.FulfillmentProvider, *rpc.TestMachineIssuer, []rpc.TestMachineRule) {
 	t.Helper()
-	credential := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("t", 32)))
-	file := filepath.Join(t.TempDir(), "credential")
-	require.NoError(t, os.WriteFile(file, []byte(credential), 0600))
+	rules := []rpc.TestMachineRule{{
+		Target:   "member",
+		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
+		Scope:    "blade.rpc.member.fulfillment",
+		Callers:  []string{"commerce"},
+		Identity: "machine",
+	}}
+	issuer := rpc.NewTestMachineIssuer(t, "commerce", "member")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	server := rpc.NewServer(grpc.ChainUnaryInterceptor(func(ctx context.Context, r any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-		if _, err := rpc.AuthorizeServiceCredential(ctx, credential, map[string]struct{}{"shop": {}}); err != nil {
-			return nil, err
-		}
-		return next(ctx, r)
-	}))
-	fv1.RegisterFulfillmentServiceServer(server, memberDelivery{})
+	server := rpc.NewServer(grpc.ChainUnaryInterceptor(issuer.ServerInterceptor(t, "member", rules)))
+	fv1.RegisterFulfillmentServiceServer(server, fulfillment.NewProviderServer(memberDelivery{}, []string{"shop"}))
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	return map[string]ct.FulfillmentProvider{"member": {
 		Name: "模拟会员", RPC: rpc.ClientConfig{Target: listener.Addr().String()}, TenantIDs: []string{"shop"},
-		CredentialFile: file, SalesEnabled: true,
-	}}
+		SalesEnabled: true,
+	}}, issuer, rules
 }

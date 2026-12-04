@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	cv1 "github.com/go-blade/api/proto/commerce/v1"
+	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	sv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/fulfillment"
@@ -19,6 +20,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/server"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"gorm.io/gorm"
 )
 
@@ -77,13 +79,62 @@ type FulfillmentProvider = config.FulfillmentProvider
 type FulfillmentSettingsReader = servicefulfillment.SettingsReader
 
 // NewEmbeddedCommerceWithFulfillment 装配真实注册客户端与可单步运行的持久任务派发。
-func NewEmbeddedCommerceWithFulfillment(t testing.TB, db *gorm.DB, operating string, system sv1.SystemServiceClient, key, hash string, registrations map[string]FulfillmentProvider, readers ...FulfillmentSettingsReader) (cv1.CommerceServiceServer, grpc.UnaryServerInterceptor, func(context.Context) (bool, error), error) {
+// 当提供 issuer 时，通过内存 RSA JWK 出站拦截器为全部交付方自动签发机器 JWT；否则沿用进程级 DialOAuth。
+func NewEmbeddedCommerceWithFulfillment(
+	t testing.TB,
+	db *gorm.DB,
+	operating string,
+	system sv1.SystemServiceClient,
+	key, hash string,
+	registrations map[string]FulfillmentProvider,
+	issuer *rpc.TestMachineIssuer,
+	rules []rpc.TestMachineRule,
+	readers ...FulfillmentSettingsReader,
+) (cv1.CommerceServiceServer, grpc.UnaryServerInterceptor, func(context.Context) (bool, error), error) {
 	t.Helper()
 	keys, err := inventory.NewKeyring("test", map[string]string{"test": key}, hash)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	providers, connections, err := servicefulfillment.DialProviders(registrations)
+	var providers servicefulfillment.Providers
+	var connections []*grpc.ClientConn
+	if issuer != nil {
+		providers = make(servicefulfillment.Providers, len(registrations))
+		connections = make([]*grpc.ClientConn, 0, len(registrations))
+		for code, reg := range registrations {
+			targetSvc := code
+			if len(rules) > 0 {
+				matched := false
+				for _, r := range rules {
+					if r.Target == code {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					targetSvc = rules[0].Target
+				}
+			}
+			conn, dialErr := rpc.DialWithConfig(
+				reg.RPC,
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithChainUnaryInterceptor(issuer.ClientInterceptor(t, "commerce", targetSvc, rules)),
+			)
+			if dialErr != nil {
+				for _, opened := range connections {
+					_ = opened.Close()
+				}
+				return nil, nil, nil, dialErr
+			}
+			connections = append(connections, conn)
+			providers[code] = servicefulfillment.Provider{
+				Config: reg,
+				Client: fulfillment.NewClient(fv1.NewFulfillmentServiceClient(conn), reg.TenantIDs),
+			}
+		}
+	} else {
+		providers, connections, err = servicefulfillment.DialProviders(registrations)
+	}
 	t.Cleanup(func() {
 		for _, conn := range connections {
 			_ = conn.Close()

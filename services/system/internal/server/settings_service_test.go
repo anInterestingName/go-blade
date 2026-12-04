@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"net"
 	"strconv"
@@ -29,6 +28,7 @@ import (
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -167,21 +167,13 @@ func setupSettingsFixtureDB(t *testing.T) (*SystemServer, *countingSettingStore,
 	reg, err := settings.NewRegistry(vpnv1.OperatorGrantEnabled, testDemoSettingDef)
 	require.NoError(t, err)
 
-	credRaw := make([]byte, 32)
-	credRaw[0] = 11
-	vpnCred := base64.RawURLEncoding.EncodeToString(credRaw)
-	credRaw[0] = 22
-	demoCred := base64.RawURLEncoding.EncodeToString(credRaw)
-
 	callers := map[string]rpc.ServiceCallerPolicy{
 		"service-vpn": {
 			Caller:            "service-vpn",
-			Credential:        vpnCred,
 			AllowedNamespaces: map[string]struct{}{"vpn": {}},
 		},
 		"service-demo": {
 			Caller:            "service-demo",
-			Credential:        demoCred,
 			AllowedNamespaces: map[string]struct{}{"demo": {}},
 		},
 	}
@@ -199,67 +191,89 @@ func setupSettingsFixtureDB(t *testing.T) (*SystemServer, *countingSettingStore,
 	return srv, store, proxy, mr, callers
 }
 
-func incomingIdentityCtx(ctx context.Context, tid string, uid int64, caller, cred string) context.Context {
+var settingsTestRules = []rpc.TestMachineRule{
+	{
+		Target:   "system",
+		Methods:  []string{settingsv1.SettingsService_GetRuntimeSetting_FullMethodName},
+		Scope:    "blade.rpc.system.runtime-settings",
+		Callers:  []string{"vpn", "demo", "commerce"},
+		Identity: "either",
+	},
+	{
+		Target:   "system",
+		Methods:  []string{settingsv1.SettingsService_GetManagedSetting_FullMethodName, settingsv1.SettingsService_UpdateManagedSetting_FullMethodName},
+		Scope:    "blade.rpc.system.manage-settings",
+		Callers:  []string{"vpn", "demo", "commerce", "gateway"},
+		Identity: "user",
+	},
+}
+
+func incomingIdentityCtx(ctx context.Context, tid string, uid int64) context.Context {
 	ctx = jwt.WithClaims(tenant.WithTenant(ctx, tid), &jwt.BladeClaims{TenantID: tid, UserID: uid})
-	pairs := []string{rpc.MetadataTenantID, tid, rpc.MetadataUserID, strconv.FormatInt(uid, 10)}
-	if caller != "" || cred != "" {
-		pairs = append(pairs, rpc.MetadataServiceCaller, caller, "blade-service-credential", cred)
-	}
-	return metadata.NewIncomingContext(ctx, metadata.Pairs(pairs...))
+	return metadata.NewIncomingContext(ctx, metadata.Pairs(rpc.MetadataTenantID, tid, rpc.MetadataUserID, strconv.FormatInt(uid, 10)))
+}
+
+func incomingMachineUserCtx(t *testing.T, issuer *rpc.TestMachineIssuer, callerService, tid string, uid int64) context.Context {
+	t.Helper()
+	srvInt := issuer.ServerInterceptor(t, "system", settingsTestRules)
+	tok := issuer.SignToken(t, callerService, "service-system", jwt.RPCMachineScope, "blade.rpc.system.runtime-settings", jwt.RPCTenantScope(tid))
+	md := metadata.Pairs("authorization", "Bearer "+tok, rpc.MetadataTenantID, tid, rpc.MetadataUserID, strconv.FormatInt(uid, 10))
+	inCtx := jwt.WithClaims(tenant.WithTenant(metadata.NewIncomingContext(t.Context(), md), tid), &jwt.BladeClaims{TenantID: tid, UserID: uid})
+	var authed context.Context
+	_, err := srvInt(inCtx, nil, &grpc.UnaryServerInfo{FullMethod: settingsv1.SettingsService_GetRuntimeSetting_FullMethodName}, func(c context.Context, _ any) (any, error) {
+		authed = c
+		return nil, nil
+	})
+	require.NoError(t, err)
+	return authed
 }
 
 func TestSettingsService_AuthorizationAndMenuFiltering(t *testing.T) {
-	srv, _, _, _, callers := setupSettingsFixtureDB(t)
-	vpnCred := callers["service-vpn"].Credential
-	demoCred := callers["service-demo"].Credential
+	srv, _, _, _, _ := setupSettingsFixtureDB(t)
+	issuer := rpc.NewTestMachineIssuer(t, "vpn", "demo", "gateway", "system")
 
-	// 1. 直接 gRPC 运行期鉴权校验
+	// 1. 直接 gRPC 运行期鉴权校验（无机器身份拒绝）
 	_, err := srv.GetRuntimeSetting(t.Context(), &settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 
-	_, err = srv.GetRuntimeSetting(incomingIdentityCtx(t.Context(), "100001", 100, "service-vpn", "bad-secret"),
+	_, err = srv.GetRuntimeSetting(incomingIdentityCtx(t.Context(), "100001", 100),
 		&settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 
 	// 跨命名空间拒绝
-	_, err = srv.GetRuntimeSetting(incomingIdentityCtx(t.Context(), "100001", 100, "service-vpn", vpnCred),
-		&settingsv1.GetRuntimeSettingRequest{Key: testDemoSettingDef.Key})
+	vpnCtx := incomingMachineUserCtx(t, issuer, "vpn", "100001", 100)
+	demoCtx := incomingMachineUserCtx(t, issuer, "demo", "100001", 100)
+	_, err = srv.GetRuntimeSetting(vpnCtx, &settingsv1.GetRuntimeSettingRequest{Key: testDemoSettingDef.Key})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 未登记键（同命名空间）拒绝
-	_, err = srv.GetRuntimeSetting(incomingIdentityCtx(t.Context(), "100001", 100, "service-vpn", vpnCred),
-		&settingsv1.GetRuntimeSettingRequest{Key: "vpn.unregistered.flag"})
+	_, err = srv.GetRuntimeSetting(vpnCtx, &settingsv1.GetRuntimeSettingRequest{Key: "vpn.unregistered.flag"})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 显式租户与业务声明不一致拒绝
-	mismatchCtx := metadata.NewIncomingContext(
-		jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100002", UserID: 100}),
-		metadata.Pairs(rpc.MetadataTenantID, "100001", rpc.MetadataUserID, "100", rpc.MetadataServiceCaller, "service-vpn", "blade-service-credential", vpnCred),
-	)
+	mismatchCtx := jwt.WithClaims(vpnCtx, &jwt.BladeClaims{TenantID: "100002", UserID: 100})
 	_, err = srv.GetRuntimeSetting(mismatchCtx, &settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 
 	// 合法读取 VPN 与 Demo 两个命名空间
-	vpnRes, err := srv.GetRuntimeSetting(incomingIdentityCtx(t.Context(), "100001", 100, "service-vpn", vpnCred),
-		&settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
+	vpnRes, err := srv.GetRuntimeSetting(vpnCtx, &settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.NoError(t, err)
 	require.True(t, vpnRes.GetRecord().GetBoolValue())
 	require.Equal(t, settings.SourceDefault, vpnRes.GetRecord().GetSource())
 
-	demoRes, err := srv.GetRuntimeSetting(incomingIdentityCtx(t.Context(), "100001", 100, "service-demo", demoCred),
-		&settingsv1.GetRuntimeSettingRequest{Key: testDemoSettingDef.Key})
+	demoRes, err := srv.GetRuntimeSetting(demoCtx, &settingsv1.GetRuntimeSettingRequest{Key: testDemoSettingDef.Key})
 	require.NoError(t, err)
 	require.False(t, demoRes.GetRecord().GetBoolValue())
 	require.Equal(t, settings.SourceDefault, demoRes.GetRecord().GetSource())
 
 	// 2. 管理端权限与状态校验
 	// 无权限 / 通配符角色不能查看或修改
-	_, err = srv.GetManagedSetting(incomingIdentityCtx(t.Context(), "100001", 102, "", ""),
+	_, err = srv.GetManagedSetting(incomingIdentityCtx(t.Context(), "100001", 102),
 		&settingsv1.GetManagedSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 只读用户能查不能改
-	roCtx := incomingIdentityCtx(t.Context(), "100001", 101, "", "")
+	roCtx := incomingIdentityCtx(t.Context(), "100001", 101)
 	roGet, err := srv.GetManagedSetting(roCtx, &settingsv1.GetManagedSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.NoError(t, err)
 	require.True(t, roGet.GetRecord().GetBoolValue())
@@ -272,28 +286,28 @@ func TestSettingsService_AuthorizationAndMenuFiltering(t *testing.T) {
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 冻结用户与冻结租户拒绝
-	_, err = srv.GetManagedSetting(incomingIdentityCtx(t.Context(), "100001", 103, "", ""),
+	_, err = srv.GetManagedSetting(incomingIdentityCtx(t.Context(), "100001", 103),
 		&settingsv1.GetManagedSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 
-	_, err = srv.GetManagedSetting(incomingIdentityCtx(t.Context(), "100003", 100, "", ""),
+	_, err = srv.GetManagedSetting(incomingIdentityCtx(t.Context(), "100003", 100),
 		&settingsv1.GetManagedSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 
 	// 3. 动态导航仅对拥有 vpn:settings:view 的用户返回 /vpn/settings
-	routesMgr, err := srv.GetUserRoutes(incomingIdentityCtx(t.Context(), "100001", 100, "", ""), &systemv1.GetUserRoutesRequest{UserId: 100})
+	routesMgr, err := srv.GetUserRoutes(incomingIdentityCtx(t.Context(), "100001", 100), &systemv1.GetUserRoutesRequest{UserId: 100})
 	require.NoError(t, err)
 	require.Len(t, routesMgr.GetRoutes(), 1)
 	require.Equal(t, vpnv1.SettingsMenuPath, routesMgr.GetRoutes()[0].GetPath())
 
-	routesWild, err := srv.GetUserRoutes(incomingIdentityCtx(t.Context(), "100001", 102, "", ""), &systemv1.GetUserRoutesRequest{UserId: 102})
+	routesWild, err := srv.GetUserRoutes(incomingIdentityCtx(t.Context(), "100001", 102), &systemv1.GetUserRoutesRequest{UserId: 102})
 	require.NoError(t, err)
 	require.Empty(t, routesWild.GetRoutes())
 }
 
 func TestSettingsService_TwoReplicasCacheInvalidationRacesAndFallback(t *testing.T) {
 	srv1, store1, proxy, mr, callers := setupSettingsFixtureDB(t)
-	vpnCred := callers["service-vpn"].Credential
+	issuer := rpc.NewTestMachineIssuer(t, "vpn", "demo", "gateway", "system")
 	db := srv1.svcCtx.DB
 
 	// 构造第二套 System 副本，共享同一个数据库与同一个 Redis
@@ -307,8 +321,8 @@ func TestSettingsService_TwoReplicasCacheInvalidationRacesAndFallback(t *testing
 		WithSettingsInvalidationRetry(3, 5*time.Millisecond),
 	)
 
-	mgr1 := incomingIdentityCtx(t.Context(), "100001", 100, "service-vpn", vpnCred)
-	mgr2 := incomingIdentityCtx(t.Context(), "100002", 200, "service-vpn", vpnCred)
+	mgr1 := incomingMachineUserCtx(t, issuer, "vpn", "100001", 100)
+	mgr2 := incomingMachineUserCtx(t, issuer, "vpn", "100002", 200)
 
 	// 1. 副本 1 常规读取回源并回填 Redis -> 副本 2 命中共享 Redis（0 DB 查询）
 	r1, err := srv1.GetManagedSetting(mgr1, &settingsv1.GetManagedSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled, ReadMode: settings.ReadCached})
@@ -477,21 +491,25 @@ func TestSettingsService_TwoReplicasCacheInvalidationRacesAndFallback(t *testing
 }
 
 func TestSettingsService_LoopbackClientTimeoutAndSecondNamespace(t *testing.T) {
-	srv, store, _, _, callers := setupSettingsFixtureDB(t)
-	demoCred := callers["service-demo"].Credential
+	srv, store, _, _, _ := setupSettingsFixtureDB(t)
+	issuer := rpc.NewTestMachineIssuer(t, "demo", "system")
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	grpcSrv := rpc.NewServer()
+	grpcSrv := rpc.NewServer(grpc.ChainUnaryInterceptor(issuer.ServerInterceptor(t, "system", settingsTestRules)))
 	settingsv1.RegisterSettingsServiceServer(grpcSrv, srv)
 	go func() { _ = grpcSrv.Serve(lis) }()
 	t.Cleanup(grpcSrv.Stop)
 
-	conn, err := rpc.DialUpstream(rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 2000})
+	conn, err := rpc.DialWithConfig(
+		rpc.ClientConfig{Target: lis.Addr().String(), Timeout: 2000, DisableBreaker: true},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(issuer.ClientInterceptor(t, "demo", "system", settingsTestRules)),
+	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	demoClient := settings.NewClientFromConn(conn, settings.ClientConfig{Caller: "service-demo", Credential: demoCred})
+	demoClient := settings.NewClientFromConn(conn, settings.ClientConfig{})
 	actorCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 100})
 
 	// 1. 第二命名空间完整路径验证
@@ -529,54 +547,60 @@ func TestRuntimeSettingsMachineAuthorization(t *testing.T) {
 	policy.AllowedTenants = map[string]struct{}{tenant.DefaultTenantID: {}, "100001": {}}
 	callers["service-vpn"] = policy
 	srv := NewSystemServer(&svc.ServiceContext{}, WithSettingsCallers(callers), WithSettingsStore(store))
+	issuer := rpc.NewTestMachineIssuer(t, "vpn", "system")
+	srvInt := issuer.ServerInterceptor(t, "system", settingsTestRules)
 	method := &grpc.UnaryServerInfo{FullMethod: settingsv1.SettingsService_GetRuntimeSetting_FullMethodName}
-	base := metadata.Pairs(rpc.MetadataServiceCaller, "service-vpn", "blade-service-credential", policy.Credential, rpc.MetadataTenantID, tenant.DefaultTenantID)
+
+	makeMD := func(tid string) metadata.MD {
+		tok := issuer.SignToken(t, "vpn", "service-system", jwt.RPCMachineScope, "blade.rpc.system.runtime-settings", jwt.RPCTenantScope(tid))
+		return metadata.Pairs("authorization", "Bearer "+tok, rpc.MetadataTenantID, tid)
+	}
 	call := func(t *testing.T, md metadata.MD, key string) (*settingsv1.GetRuntimeSettingResponse, error) {
 		t.Helper()
 		ctx := metadata.NewIncomingContext(t.Context(), md)
 		out, err := rpc.ServerUnaryInterceptor()(ctx, &settingsv1.GetRuntimeSettingRequest{Key: key}, method,
 			func(ctx context.Context, req any) (any, error) {
-				return srv.GetRuntimeSetting(ctx, req.(*settingsv1.GetRuntimeSettingRequest))
+				return srvInt(ctx, req, method, func(authCtx context.Context, r any) (any, error) {
+					return srv.GetRuntimeSetting(authCtx, r.(*settingsv1.GetRuntimeSettingRequest))
+				})
 			})
 		if err != nil {
 			return nil, err
 		}
 		return out.(*settingsv1.GetRuntimeSettingResponse), nil
 	}
+
+	base := makeMD(tenant.DefaultTenantID)
 	allowed, err := call(t, base, vpnv1.KeyCommerceFulfillmentEnabled)
 	require.NoError(t, err)
 	require.True(t, allowed.GetRecord().GetBoolValue())
+
+	// 伪造不完整/多值用户头被机器鉴权拒绝
 	for _, key := range []string{rpc.MetadataUserID, rpc.MetadataDeptID, rpc.MetadataRoleID, rpc.MetadataRoleName, rpc.MetadataAccount, rpc.MetadataUserName, rpc.MetadataNickName} {
 		for _, values := range [][]string{{""}, {"1", "1"}} {
 			md := base.Copy()
 			md.Set(key, values...)
 			_, err := call(t, md, vpnv1.KeyCommerceFulfillmentEnabled)
-			require.Equal(t, codes.Unauthenticated, status.Code(err), "%s: %v", key, values)
+			require.Equal(t, codes.PermissionDenied, status.Code(err), "%s: %v", key, values)
 		}
 	}
 	for _, values := range [][]string{nil, {""}, {tenant.DefaultTenantID, tenant.DefaultTenantID}} {
 		md := base.Copy()
 		md[rpc.MetadataTenantID] = values
 		_, err := call(t, md, vpnv1.KeyCommerceFulfillmentEnabled)
-		require.Equal(t, codes.Unauthenticated, status.Code(err))
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
 	}
-	other := base.Copy()
-	other.Set(rpc.MetadataTenantID, "100002")
-	_, err = call(t, other, vpnv1.KeyCommerceFulfillmentEnabled)
+	_, err = call(t, makeMD("100002"), vpnv1.KeyCommerceFulfillmentEnabled)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	_, err = call(t, base, vpnv1.KeyOperatorGrantEnabled)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	_, err = call(t, base, "commerce.fulfillment.vpn.sales_enabled")
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
-	_, err = srv.GetRuntimeSetting(incomingIdentityCtx(t.Context(), "100001", 101, "service-vpn", policy.Credential), &settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
+	_, err = srv.GetRuntimeSetting(incomingMachineUserCtx(t, issuer, "vpn", "100001", 101), &settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
 	require.NoError(t, err)
-	emptyPolicy := policy
-	emptyPolicy.AllowedTenants = nil
-	srv.settingsCallers["service-vpn"] = emptyPolicy
-	_, err = call(t, base, vpnv1.KeyCommerceFulfillmentEnabled)
-	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
-	ctx := metadata.NewIncomingContext(tenant.WithTenant(t.Context(), tenant.DefaultTenantID), base)
+	// 无机器令牌调用管理端设置接口必须拒绝
+	ctx := metadata.NewIncomingContext(tenant.WithTenant(t.Context(), tenant.DefaultTenantID), metadata.Pairs(rpc.MetadataTenantID, tenant.DefaultTenantID))
 	_, err = srv.GetManagedSetting(ctx, &settingsv1.GetManagedSettingRequest{Key: vpnv1.KeyCommerceFulfillmentEnabled})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 	_, err = srv.UpdateManagedSetting(ctx, &settingsv1.UpdateManagedSettingRequest{Key: vpnv1.KeyCommerceFulfillmentEnabled,

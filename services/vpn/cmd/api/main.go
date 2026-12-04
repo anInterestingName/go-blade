@@ -124,15 +124,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		vpnServer.EnableSubscriptions()
 	}
 	if cfg.Settings != nil {
-		var clientSettings settings.ClientConfig
-		if !rpc.MachineAuthenticationEnabled() {
-			settingsCred, err := rpc.ResolveServiceCredential(cfg.Settings.Credential, cfg.Settings.CredentialFile)
-			if err != nil {
-				return err
-			}
-			clientSettings = settings.ClientConfig{Caller: cfg.Settings.ResolveCaller(), Credential: settingsCred}
-		}
-		vpnServer.SetRuntimeSettings(settings.NewClientFromConn(system, clientSettings))
+		vpnServer.SetRuntimeSettings(settings.NewClientFromConn(system, settings.ClientConfig{}))
 	}
 	contractAuth, err := server.NewVPNContractAuthInterceptor(vpnServer.ContractAuthorizer())
 	if err != nil {
@@ -145,7 +137,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		if !rpc.MachineAuthenticationEnabled() {
 			return errors.New("VPN 商城履约需要内网 OAuth2")
 		}
-		fulfillmentv1.RegisterFulfillmentServiceServer(grpcServer, server.NewFulfillment(vpnServer, systemClient, "", fulfillment.TenantIDs))
+		fulfillmentv1.RegisterFulfillmentServiceServer(grpcServer, server.NewFulfillment(vpnServer, systemClient, fulfillment.TenantIDs))
 	}
 
 	web := rest.MustNewServer(cfg.RestConf)

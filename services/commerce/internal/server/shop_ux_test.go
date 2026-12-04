@@ -32,7 +32,7 @@ func exerciseShopUX(t *testing.T, base *Server) {
 	s := NewWithProviders(base.db, "shop", base.inventory.Keys, base.files.Resource, base.policy, servicefulfillment.Providers{
 		"membership": {
 			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}, SalesEnabled: true},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 	})
 	admin, buyer := actor(7), actor(8)
@@ -197,11 +197,11 @@ func shopUXServerWithProviders(t *testing.T) *Server {
 	return NewWithProviders(base.db, "shop", base.inventory.Keys, base.files.Resource, base.policy, servicefulfillment.Providers{
 		"membership": {
 			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}, SalesEnabled: true},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 		"paused": {
 			Config: config.FulfillmentProvider{Name: "停售", TenantIDs: []string{"shop"}, SalesEnabled: false},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 	})
 }
@@ -1023,11 +1023,11 @@ func TestOneStopMultiSKUTOCTOURacePublishRejected(t *testing.T) {
 	s := NewWithProviders(base.db, "shop", base.inventory.Keys, hookRes, base.policy, servicefulfillment.Providers{
 		"membership": {
 			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}, SalesEnabled: true},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 		"paused": {
 			Config: config.FulfillmentProvider{Name: "停售", TenantIDs: []string{"shop"}, SalesEnabled: false},
-			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+			Client: fulfillment.NewClient(client, []string{"shop"}),
 		},
 	})
 	admin := actor(7)

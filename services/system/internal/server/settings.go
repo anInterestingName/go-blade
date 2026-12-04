@@ -131,7 +131,7 @@ func (s *SystemServer) GetRuntimeSetting(ctx context.Context, req *settingsv1.Ge
 	}
 
 	namespace := settings.NamespaceOf(req.GetKey())
-	caller, tenantID, err := rpc.AuthorizeServiceNamespace(ctx, namespace, s.settingsCallers)
+	_, tenantID, err := rpc.AuthorizeServiceNamespace(ctx, namespace, s.settingsCallers)
 	if err != nil {
 		return nil, err
 	}
@@ -142,8 +142,7 @@ func (s *SystemServer) GetRuntimeSetting(ctx context.Context, req *settingsv1.Ge
 		if rpc.HasUserIdentityMetadata(md) {
 			return nil, status.Error(codes.Unauthenticated, "机器主体请求包含用户身份")
 		}
-		_, legacyTenantAllowed := s.settingsCallers[caller].AllowedTenants[tenantID]
-		if (rpc.MachineCaller(ctx) == "" && !legacyTenantAllowed) || !def.AllowServicePrincipal {
+		if !def.AllowServicePrincipal {
 			return nil, status.Error(codes.PermissionDenied, "机器主体无权读取该租户设置")
 		}
 	} else if err := validateBusinessIdentity(ctx); err != nil {
