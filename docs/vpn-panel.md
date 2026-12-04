@@ -31,7 +31,7 @@ Saber 侧边栏在「VPN」下展示面板、账户、套餐、我的订阅和�
 
 1. 执行正常版本化迁移应用 `000024`。它增加菜单和 `vpn:panel:view` 权限，初始授权给活动的种子管理角色。现有平台运维角色通过 System 菜单授权添加页面及按钮权限。只有顶级管理租户内有精确权限的活跃账号能采样。
 2. 本地在 `services/vpn` 复制并填好 `etc/vpn.yaml` 后，运行 `go run ./cmd/api -config-mode local -f <本地配置>`。Gateway 目标填 VPN 的静态监听地址。
-3. Nacos 模式以 [VPN 开发模板](../deploy/nacos/dev-go/vpn-api.yaml) 为参考，发布所在命名空间及分组的 `vpn-api.yaml`，再运行 `go run ./cmd/api -f etc/vpn-nacos.yaml`。VPN 和 Gateway 可分别用 `nacos:///service-system`、`nacos:///service-vpn`。开发模板使用回环监听，适用于 VPN 和 Gateway 在同一台主机运行。面板凭据路径相对于 `services/vpn`，受认证的 Nacos 通过 `NACOS_USERNAME`、`NACOS_PASSWORD` 注入凭据。
+3. Nacos 模式以 [VPN 开发模板](../deploy/nacos/dev/vpn-api-dev.yaml) 为参考，发布所在命名空间及分组的 `vpn-api-dev.yaml`，再运行 `go run ./cmd/api -f ../../deploy/nacos/bootstrap-dev.yaml`。VPN 和 Gateway 可分别用 `nacos:///service-system`、`nacos:///service-vpn`。开发模板使用回环监听，适用于 VPN 和 Gateway 在同一台主机运行。面板凭据路径相对于 `services/vpn`，受认证的 Nacos 通过 `NACOS_USERNAME`、`NACOS_PASSWORD` 注入凭据。
 4. Kubernetes 可用 `docker build --build-arg SERVICE_NAME=vpn -t go-blade/service-vpn:<tag> .` 构建镜像。准备 VPN Nacos 配置和 `service-vpn-secrets`，配置可供探针和 Gateway 访问的监听地址，将 `Panel.CredentialsFile` 指向 `/app/secrets` 中挂载的文件，再使用 [发布脚本](../deploy/k8s/apply.ps1) 的 `-EnableVPN` 开关。
 
 本机 GoLand 的 `services/vpn` 运行配置使用受保护的 `dist/service-secrets/vpn-nacos.local.yaml`。该文件仅保存 VPN 的 Nacos 引导和本机 Nacos 登录凭据，面板凭据仍由 `Panel.CredentialsFile` 提供。命令行也可从 `services/vpn` 运行 `go run ./cmd/api -f ../../dist/service-secrets/vpn-nacos.local.yaml`。启动环境中已设置的 `NACOS_USERNAME` 和 `NACOS_PASSWORD` 优先于引导文件，空值也会覆盖。

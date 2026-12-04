@@ -4,7 +4,7 @@
 
 ## 配置与部署
 
-新增 `services/ai` 工作区模块，HTTP 默认8892、gRPC默认9005。使用本地配置可运行 `go run ./services/ai/cmd/api -config-mode local -f services/ai/etc/ai.yaml`；Nacos薄配置和服务配置分别位于 `services/ai/etc/ai-nacos.yaml` 与 `deploy/nacos/dev-go/ai-api.yaml`。
+新增 `services/ai` 工作区模块，HTTP 默认8892、gRPC默认9005。使用本地配置可运行 `go run ./services/ai/cmd/api -config-mode local -f services/ai/etc/ai.yaml`；Nacos薄配置和服务配置分别位于 `deploy/nacos/bootstrap-dev.yaml` 与 `deploy/nacos/dev/ai-api-dev.yaml`。
 
 Nacos 配置文件需要先发布到引导文件对应的命名空间与分组，本地存在模板不代表远端已配置。AI 的缺失检查、补发命令和网关上游配置要求见 [Nacos 配置发布说明](../deploy/nacos/README.md)。
 

@@ -19,7 +19,7 @@
 
 ## 2. 启动配置与发现
 
-- 服务入口向 `pkg/config.LoadService` 声明逻辑服务名。同环境使用一份引导，`NamespaceID` 和 `Group` 缺省时分别为 `public` 和 `DEFAULT_GROUP`。先加载 `blade-common.yaml`，再合并 `<服务名>-api.yaml`，最后注入部署凭据。离线开发和测试可显式使用 `-config-mode local -f <文件>`。
+- 服务入口向 `pkg/config.LoadService` 声明逻辑服务名。引导文件声明 `Profile`（`dev` / `test` / `prod`，优先级为 `APP_ENV` > 文件 `Profile` > 缺省 `prod` Fail-Closed），`NamespaceID` 显式配置优先（未配置时默认取 `Profile`），`Group` 缺省为 `DEFAULT_GROUP`。远端按 `[可选 blade-common.yaml]` → `blade-common-{profile}.yaml`（必选） → `<服务名>-api-{profile}.yaml`（必选）顺序深度合并，最后注入部署凭据（服务 YAML 内 `Name` 保持 `<服务名>-api` 不变）。离线开发和测试可显式使用 `-config-mode local -f <文件>`。
 - 在启动时校验监听地址、上游配置、必需依赖和启用的功能。Nacos 模式下用逻辑服务名推导 `service-<name>` 和 `nacos:///service-<name>`。按可选功能开关决定是否连接上游。离线配置可使用静态地址。Gateway 监听公共和服务专属配置集，热更新鉴权白名单和限流阈值。
 - 注册使用实际监听端口和实例所在服务网络的地址。最小 Compose 从容器网络读取本实例 IP。Kubernetes 通过 Downward API 将 Pod IP 注入 `NACOS_INSTANCE_IP`。单机开发中，Nacos 节点均为回环地址时，通配监听注册到本机回环地址。其他环境使用通配监听时，由部署环境提供 `NACOS_INSTANCE_IP`。
 - 凭据通过部署 Secret 或受保护文件注入。配置模板使用示例值或引用。日志、Trace、测试证据、启动错误和返回体按敏感字段脱敏。
@@ -29,7 +29,7 @@
 ## 3. gRPC 治理与访问边界
 
 - 用 `pkg/rpc.NewServer` 装配服务端，使用 `rpc.ClientConfig` 与 `DialWithConfig` 或 `DialUpstream` 创建客户端。在统一拦截器上透传 `BladeClaims`、租户、请求 ID 和 Trace，配置调用超时及所需熔断策略。业务函数显式接收 `context.Context`。
-- 受保护服务通过 `serviceboot.ConfigureRPC` 在启动期静态加载服务端 TLS、OAuth2 Client Credentials 与 `blade-rpc-security.json` 方法权限（不做运行时策略热重载），并挂载 `pkg/rpc.NewContractAuthInterceptor` 实施 Fail-Closed 契约校验。`.proto` 服务级或方法级声明 `backend_auth_mode`：**`REALTIME_RESOLVE`** 强制注入 `BusinessAuthorizer` 调用 `System.ResolveBusinessAccess` 实时复核动作权限并注入 `DataScope`/`TargetDeptID`；**`GATEWAY_DELEGATED`** 在受控 TLS 内网与允许调用方前提下信任网关实时核验后的委托用户态，业务层继续守卫租户与资源归属。`deploy/rpc/policies.json` 由 `go run ./scripts/sync-rpc-policies.go -write` 从 `.proto` 确定性编译，修改 Nacos 策略后需按受影响清单滚动重启相关服务。 [内网 RPC 部署](rpc-oauth2.md) · [策略同步工具](../scripts/sync-rpc-policies.go)
+- 所有 Nacos 启动模式服务统一通过 `serviceboot.ConfigureRPC` → `config.LoadRPCSecurity` → `rpc.ConfigureNacosSecurity` 从 Nacos `BLADE_RPC` 分组单通道内存加载服务端 TLS、OAuth2 Client Credentials 与 `blade-rpc-security.json` 方法权限（不做运行时策略热重载，禁止使用旧 `BLADE_RPC_*` 文件挂载或 `blade-service-credential` 静态共享密钥），并挂载 `pkg/rpc.NewContractAuthInterceptor` 实施 Fail-Closed 契约校验。前置一次性工具 `scripts/rpc-bootstrap.go` 负责从 `deploy/rpc/policies.json` 幂等同步 Hydra 客户端与 Nacos `BLADE_RPC`；`dev` 仅对回环与私有内网豁免 TLS，`test`/`prod`/缺省态强制全链路 TLS 与 HTTPS。`.proto` 服务级或方法级声明 `backend_auth_mode`：**`REALTIME_RESOLVE`** 强制注入 `BusinessAuthorizer` 调用 `System.ResolveBusinessAccess` 实时复核动作权限并注入 `DataScope`/`TargetDeptID`；**`GATEWAY_DELEGATED`** 在受控内网与允许调用方前提下信任网关实时核验后的委托用户态，业务层继续守卫租户与资源归属。`deploy/rpc/policies.json` 由 `go run ./scripts/sync-rpc-policies.go -write` 从 `.proto` 确定性编译，修改 Nacos 策略后需按受影响清单滚动重启相关服务。 [内网 RPC 部署](rpc-oauth2.md) · [初始化工具](../scripts/rpc-bootstrap.go) · [策略同步工具](../scripts/sync-rpc-policies.go)
 - 对非幂等 gRPC 操作（或 `.proto` 中 `rpc.retryable` 显式/默认 `false` 的写操作）使用 `rpc.WithoutRetry()` 关闭应用层自动重试。网关出站策略或凭据缺失返回 `codes.Unimplemented`，统一映射为对外 HTTP `503` 并记录 `blade_log_error`。需要重投的写入依赖稳定的幂等标识、持久结果和回读核实。第三方出站 HTTP 复用 `pkg/httpclient` 的超时及熔断，按读写配置重试。动态路径和可能带有凭据的 URL 在进入 Trace、指标或日志前脱敏。
 
 [RPC 治理](../pkg/rpc/rpc.go) · [契约鉴权拦截器](../pkg/rpc/contract_auth.go) · [出站 HTTP](../pkg/httpclient/httpclient.go)

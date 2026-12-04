@@ -100,6 +100,6 @@ if !res.Value {
 - 管理前端通过 `GET /blade-commerce/settings/list` 与 `GET /blade-vpn/settings/list` 获取有序数组。缺省读共享缓存。使用 `mode=authoritative` 查询 MySQL 权威值。共享缓存上限为 30 秒，更新提交后使缓存失效。失效重试耗尽时更新成功，缓存值至 TTL 到期收敛，业务判定继续使用权威值。
 - 使用 `POST /blade-commerce/settings/item` 或 `POST /blade-vpn/settings/item` 提交 `{key, enabled, expectedVersion}`。首次显式写入使用缺省记录的版本 0。遇到 48302 后重新加载权威版本并确认，保持逐项保存。网关在鉴权前设置 `Cache-Control: no-store`。
 - 运行时用户读取使用 `GetBool`，要求获准的用户委托及一致租户。VPN 履约通过 `GetServiceBool` 读取允许机器主体访问的配置。调用方必须提交显式租户并使用包含该租户授权的机器 JWT。机器路径拒绝携带用户 Metadata。
-- 受保护部署在 System 的 `RuntimeSettings.Callers` 中为 `service-commerce` 授权 `commerce`、`commerce-roster`，为 `service-vpn` 授权 `vpn`。Commerce 和 VPN 的 `Settings: {}` 启用公共 OAuth2 运行时客户端。通过部署权限声明方法 scope，由客户端目录授予租户。按需用 `TenantIDs` 进一步限制接收方的租户范围。 [部署配置](../deploy/nacos/compose/fulfillment/system-api.yaml) · [内网 RPC](rpc-oauth2.md)
+- 受保护部署在 System 的 `RuntimeSettings.Callers` 中为 `service-commerce` 授权 `commerce`、`commerce-roster`，为 `service-vpn` 授权 `vpn`。Commerce 和 VPN 的 `Settings: {}` 启用公共 OAuth2 运行时客户端。通过部署权限声明方法 scope，由客户端目录授予租户。按需用 `TenantIDs` 进一步限制接收方的租户范围。 [部署配置](../deploy/nacos/compose/system-api-dev.yaml) · [内网 RPC](rpc-oauth2.md)
 
-[System 配置示例](../deploy/nacos/dev-go/system-api.yaml) · [OpenAPI](../api/openapi/openapi.yaml)
+[System 配置示例](../deploy/nacos/dev/system-api-dev.yaml) · [OpenAPI](../api/openapi/openapi.yaml)

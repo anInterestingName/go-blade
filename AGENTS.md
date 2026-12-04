@@ -7,15 +7,15 @@
 ## 1. 工程现状与演进基线 (Current vs Target)
 
 ### 1.1 当前就绪基线 (Current Phase)
-- **全局公共底座 (`pkg/`)**：已就绪独立模块 (`github.com/go-blade/pkg`)，包含统一响应 (`pkg/response`)、统一错误码 (`pkg/xerr`)、JWT 鉴权与令牌黑名单吊销 (`pkg/jwt`)、分布式动态雪花 ID (`pkg/snowflake`)、多租户 GORM 隔离插件 (`pkg/tenant`)、数据库连接池与自动审计/DataScope 行级数据权限/OpenTelemetry Tracing 插件 (`pkg/database`)、零依赖版本化增量 SQL 迁移器 (`pkg/migration`)、gRPC 拦截器（含基于契约注册表的声明式分级鉴权拦截器 `pkg/rpc/contract_auth.go`）与负载均衡/熔断/重试治理 (`pkg/rpc`)、契约元模型解析与强校验注册表 (`pkg/contract`)、声明式四段式网关运行时内核 (`pkg/gateway`)、出站 HTTP 客户端治理 (`pkg/httpclient`)、Nacos 服务发现与支持云原生环境变量覆盖/热更新监听的配置中心 (`pkg/discovery`, `pkg/config`)、全链路追踪与防高基数指标监控 (`pkg/trace`, `pkg/metrics`)、标准健康检查探针 (`pkg/health`)、统一生命周期与优雅停机编排 (`pkg/lifecycle`)、泛型防击穿缓存 (`pkg/cache`)、结构化参数校验 (`pkg/validator`)、分布式互斥锁 (`pkg/lock`)、支持运行时热更新的双模限流器 (`pkg/ratelimit`)、多租户对象存储 (`pkg/oss`)、可插拔多驱动分布式消息队列与事务发件箱 (`pkg/mq`)、异步领域事件总线 (`pkg/event`)、支持标准 Cron 表达式的分布式定时任务调度 (`pkg/job`)、字段级加解密与标签脱敏 (`pkg/crypto`)、多租户 SSE 实时流推送 (`pkg/sse`)、敏感字段脱敏操作审计日志 (`pkg/auditlog`)、全局系统异常日志采集底座 (`pkg/errorlog`) 及泛型表格导入导出底座 (`pkg/excel`)。
+- **全局公共底座 (`pkg/`)**：已就绪独立模块 (`github.com/go-blade/pkg`)，包含统一响应 (`pkg/response`)、统一错误码 (`pkg/xerr`)、JWT 鉴权、公共 OAuth2 机器令牌源 (`pkg/jwt.MachineTokenSource`) 与令牌黑名单吊销 (`pkg/jwt`)、分布式动态雪花 ID (`pkg/snowflake`)、多租户 GORM 隔离插件 (`pkg/tenant`)、数据库连接池与自动审计/DataScope 行级数据权限/OpenTelemetry Tracing 插件 (`pkg/database`)、零依赖版本化增量 SQL 迁移器 (`pkg/migration`)、gRPC 拦截器（含基于契约注册表的声明式分级鉴权拦截器 `pkg/rpc/contract_auth.go` 与 Nacos `BLADE_RPC` 单通道分级 TLS/机器鉴权装配）与负载均衡/熔断/重试治理 (`pkg/rpc`)、统一服务启动装配 (`pkg/serviceboot`)、跨服务履约契约底座 (`pkg/fulfillment`)、运行时受管设置客户端 (`pkg/settings`)、契约元模型解析与强校验注册表 (`pkg/contract`)、声明式四段式网关运行时内核 (`pkg/gateway`)、出站 HTTP 客户端治理 (`pkg/httpclient`)、Nacos 服务发现与支持 Profile 三层分层合并/云原生环境变量覆盖/热更新监听的配置中心 (`pkg/discovery`, `pkg/config`)、全链路追踪与防高基数指标监控 (`pkg/trace`, `pkg/metrics`)、标准健康检查探针 (`pkg/health`)、统一生命周期与优雅停机编排 (`pkg/lifecycle`)、泛型防击穿缓存 (`pkg/cache`)、结构化参数校验 (`pkg/validator`)、分布式互斥锁 (`pkg/lock`)、支持运行时热更新的双模限流器 (`pkg/ratelimit`)、多租户对象存储 (`pkg/oss`)、可插拔多驱动分布式消息队列与事务发件箱 (`pkg/mq`)、异步领域事件总线 (`pkg/event`)、支持标准 Cron 表达式的分布式定时任务调度 (`pkg/job`)、字段级加解密与标签脱敏 (`pkg/crypto`)、多租户 SSE 实时流推送 (`pkg/sse`)、敏感字段脱敏操作审计日志 (`pkg/auditlog`)、全局系统异常日志采集底座 (`pkg/errorlog`) 及泛型表格导入导出底座 (`pkg/excel`)。
 - **契约中心 (`api/`)**：已就绪独立模块 (`github.com/go-blade/api`)，包含统一契约元模型 `api/proto/blade/v1/contract.proto` 与全部 **11 个业务域 Protobuf Service（243 个 RPC）**（`ai`、`auth`、`commerce`、`commerce_payment`、`desk`、`fulfillment`、`report`、`resource`、`settings`、`system`、`vpn`）生成代码，以及由契约自动生成的 `api/openapi/openapi.yaml` 统一网关 OpenAPI 3.0.3 规范契约。
 - **核心微服务 (`services/`)**：已落地 `services/gateway`（统一 HTTP/gRPC 网关）、`services/auth`（认证中心）、`services/system`（系统管理、RBAC/DataScope 与受管设置服务）、`services/desk`（协同工作台与报表服务）、`services/resource`（资源与附件管理服务）、`services/ai`（AI 能力服务）、`services/commerce`（商城与支付服务）与 `services/vpn`（VPN 与履约服务）。
 - **根目录工作区 (`go.work`)**：当前已统一纳入 `./api`、`./pkg`、`./services/ai`、`./services/auth`、`./services/commerce`、`./services/desk`、`./services/gateway`、`./services/resource`、`./services/system`、`./services/vpn` **10 大模块**。
-- **本地检查与契约生成脚本**：提供 `scripts/check.ps1` 与 `scripts/check.sh`，统一对全部模块执行 `gofmt`、`go vet`、`go test`、Protobuf 桩校验以及三项契约门禁（`sync-rpc-policies.go -check`、`gen-gateway.go -check`、`gen-openapi.go -check`）。
+- **本地检查与契约生成脚本**：提供 `scripts/check.ps1` 与 `scripts/check.sh`，统一对全部模块及工具脚本（含 `scripts/rpc-bootstrap.go`、`scripts/publish-nacos.go` 等）执行 `gofmt`、`go vet`、`go test`、Protobuf 桩校验以及三项契约门禁（`sync-rpc-policies.go -check`、`gen-gateway.go -check`、`gen-openapi.go -check`）。
 
 ### 1.2 目标演进架构 (Target Architecture)
 - **契约优先 (API-First)**：在 `api/proto/<domain>/v1` (Protobuf/gRPC) 与 `api/openapi/` 下持续演进接口契约，通过自动化工具生成传输代码。
-- **微服务集合 (`services/`)**：在已落地的 `auth`、`system`、`desk`、`gateway` 基础上，持续演进更多业务域服务。服务间交互严格通过契约 RPC，服务内部模型与持久化强制收敛于 `internal/`。
+- **微服务集合 (`services/`)**：在已落地的 8 个业务微服务（`gateway`、`auth`、`system`、`desk`、`resource`、`ai`、`commerce`、`vpn`）基础上，持续演进业务域能力。服务间交互严格通过契约 RPC 与单轨 Hydra 机器 JWT，服务内部模型与持久化强制收敛于 `internal/`。
 
 ---
 
@@ -60,6 +60,7 @@
 - **命名规范**：遵循 Go 惯用规范，缩写保持全大写（`TenantID`、`UserID`、`DeptID`、`RoleID`）。
 - **双 Token 与类型隔离**：支持 `access_token` 与 `refresh_token`；`ParseToken` 强制校验令牌类型为访问令牌，刷新令牌通过 `RefreshTokenCtx` 基于 Redis Lua 脚本实现单次消费轮换防重放。
 - **Token 黑名单主动吊销**：提供 `jwt.RevokeToken`、`jwt.RevokeTokenWithClaims` 与 `jwt.IsTokenRevoked`（以令牌 SHA-256 摘要作为键，支持 Redis + 进程内内存双模兜底）；`ParseTokenCtx` 与 `CompositeValidator` 自动拦截已吊销令牌并返回 `ErrTokenRevoked`，网关与认证服务在 `/blade-auth/oauth/logout` 登出时实时吊销令牌。
+- **公共机器令牌源 (`pkg/jwt.MachineTokenSource`)**：导出解耦于 gRPC 与内网私有 CA 的 OAuth2 `client_credentials` 令牌源，内置按 `audience + scopes` 组合缓存、Singleflight 并发归并、本地 JWKS 验签与提前续期，供 `pkg/rpc` 及未来通用出站 HTTP 客户端统一复用。
 
 ### 3.5 数据库与持久化契约 (`pkg/database`)
 
@@ -134,10 +135,13 @@
 - DataScope 通过 `database.WithDataScope(ctx, scope)` 显式注入，支持全部、自定义部门、本部门、本部门及子部门、本人和多角色合并范围，并与租户条件叠加；新增基础字段不代表自动启用数据权限。
 - 修改客户端/报表目录元数据或相关升级迁移时，先读 [基础字段首轮实施记录](docs/database/base-fields-completion.md)，遵守历史 NULL 和原状态机的兼容边界。
 
-### 3.6 统一配置与 Nacos 配置中心 (`pkg/config`, `pkg/discovery`)
-- **双模加载机制**：`pkg/config.LoadConfig(ctx, file, target)` 默认优先加载本地 YAML 文件；若结构体包含 `NacosConfig`，则自动从 Nacos 配置中心拉取并无缝覆盖。
-- **动态监听与热更新**：通过 `pkg/config.NewLoader().ListenConfig(nc, onChange)` 监听动态配置推送。
-- **隔离规范**：遵循 Nacos Namespace（多环境隔离）与 Group（业务域/服务分组隔离）。
+### 3.6 统一配置、Nacos Profile 分层与单通道内网 RPC 安全 (`pkg/config`, `pkg/discovery`, `pkg/serviceboot`, `pkg/rpc`)
+- **环境等级与 Fail-Closed 推导**：引导配置支持 `Profile`（仅允许 `dev` / `test` / `prod`），优先级为 `APP_ENV` 环境变量 > 引导文件 `Profile` > 默认 `prod`（未声明或非法值一律按严格模式阻断或归入 `prod`）。`-config-mode local` 仅用于离线单测与本地隔离调试。
+- **三层后缀分层合并与命名空间绑定**：远端 Nacos 按 `[可选 blade-common.yaml]` → `blade-common-{profile}.yaml`（必填） → `{service}-api-{profile}.yaml`（必填）顺序深度合并，服务内部 `Name` 保持 `{service}-api` 不变。`NamespaceID` 显式配置优先（如本机 `dev-go`），缺省自动取 `Profile` 值，保证配置中心、服务发现与 `BLADE_RPC` 处于同一命名空间。
+- **单通道 `BLADE_RPC` 与 `dev`/`prod` 分级 TLS 策略**：所有 Nacos 启动模式统一经 `serviceboot.ConfigureRPC` → `config.LoadRPCSecurity` → `rpc.ConfigureNacosSecurity` 从 Nacos `BLADE_RPC` 分组内存读取 `blade-rpc-security.json` 与 `{service}-rpc-credential.json`（不落本地快照），由前置一次性工具 `scripts/rpc-bootstrap.go` 幂等同步 Hydra Admin API 与 Nacos `BLADE_RPC`（不写入 `blade_auth_client` 业务表）。严禁重新引入 `BLADE_RPC_*` 文件挂载通道或 `blade-service-credential` 静态共享密钥：
+  - `dev` Profile 保持东西向 Hydra 机器 OAuth2 JWT 默认开启，仅对回环（`127.0.0.1` / `localhost` / `::1`）与 RFC1918/ULA 私有内网豁免 gRPC TLS 及 Hydra/Nacos 的 `https://` 限制（底层 `DialContext` 防 DNS 重绑定，严禁对公网地址放行明文）；
+  - `test`、`prod` 及缺省态强制全链路 gRPC TLS（内网 CA + `service-<name>` SAN）、`https://<host>/` Hydra Issuer 与远程 HTTPS Nacos 校验。
+- **动态监听与热更新**：通过 `pkg/config.NewLoader().ListenConfig(nc, onChange)` 监听网关白名单与限流等业务动态配置推送（`pkg/rpc/` 保持启动期静态加载策略，不新增运行时策略热重载）。
 
 ### 3.7 gRPC 全链路追踪、负载均衡与熔断重试治理 (`pkg/rpc`, `pkg/trace`, `pkg/metrics`)
 - **上下文与可观测透传**：`ClientUnaryInterceptor` 与 `ServerUnaryInterceptor` 自动透传 W3C `traceparent`、租户标识与 `BladeClaims` 用户身份 Metadata，自动创建 OpenTelemetry Client/Server Span 并调用 `metrics.RecordGRPC` 采集指标。
