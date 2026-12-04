@@ -136,6 +136,8 @@ message Product {
   string health_level = 29;
   // 简短只读履约摘要（仅管理端列表返回）
   string bound_summary = 30;
+  // 是否支持退换（新建与存量默认 false）
+  bool refundable = 31;
 }
 
 // ProductListRequest 查询商品分页。
@@ -219,6 +221,8 @@ message SaveProductRequest {
   repeated string highlights = 13;
   string notice_mode = 14;
   string exchange_notice = 15;
+  // 是否支持退换（默认 false）
+  bool refundable = 16;
 }
 
 // OneStopSKUInput 描述统一单/多规格一站式保存中的单条规格输入。
@@ -276,6 +280,8 @@ message SaveProductOneStopRequest {
   string sku_name = 23;
   // 待 CAS 逻辑删除的无引用规格列表
   repeated DeleteRequest removed_skus = 24;
+  // 是否支持退换（默认 false）
+  bool refundable = 25;
 }
 
 // DuplicateProductRequest 将源商品和首个有效规格复制为新草稿。
@@ -844,6 +850,8 @@ message Order {
   int64 renewed_expires_at = 21;
   // CARD 订单中买家已标记使用的卡密份数。
   int32 card_used_count = 22;
+  // 成交快照：商品是否支持退换
+  bool refundable = 23;
 }
 
 // OrderItem 返回不可变成交快照。
@@ -873,6 +881,8 @@ message OrderItem {
   // 成交快照：全品类使用指引说明
   string usage_guide = 12;
   string exchange_notice = 13;
+  // 成交快照：商品是否支持退换
+  bool refundable = 14;
 }
 
 // OrderDetail 不含明文卡密和下载URL。
@@ -889,6 +899,12 @@ message OrderDetail {
   ServiceFulfillment fulfillment = 5;
   // 买家积分账户ID，用于只读核对跳转（仅管理端返回）
   string account_id = 6;
+  // 卡密首次查看时间摘要（UTC RFC3339Nano）；未查看为空串
+  string first_viewed_at = 7;
+  // 资料首次下载时间（UTC RFC3339Nano）；未下载为空串
+  string first_downloaded_at = 8;
+  // 资料累计下载次数
+  int32 download_count = 9;
 }
 
 // ServiceFulfillment 返回订单的安全履约状态和成交权益快照。
@@ -965,6 +981,8 @@ message DeliveryUnit {
   string entitlement_id = 4;
   // 买家自助标记卡密已使用时间（UTC RFC3339Nano）；未使用为空串
   string buyer_used_time = 5;
+  // 首次查看/解密卡密时间（UTC RFC3339Nano）；未查看为空串
+  string first_viewed_at = 6;
 }
 
 // MarkDeliveryUsedRequest 标记或撤销本人卡密交付份的使用状态。

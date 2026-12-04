@@ -446,6 +446,224 @@ func TestPostgreSQLMerchantNotifyURLCheck(t *testing.T) {
 	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET notify_url = ' https://spaced.example.com/notify' WHERE id = 801`).Error, "23514")
 }
 
+// TestPostgreSQLRefundReviewAndInboxUpgrade 验证从 000018 升级至 000019 的存量回填、新表/约束/索引、空库一致性与 Phase 2 隔离边界。
+func TestPostgreSQLRefundReviewAndInboxUpgrade(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	upgrade := newPostgresFixture(t).admin
+	fresh := newPostgresFixture(t).admin
+	files, err := migration.NewRunner(upgrade, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000018" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(upgrade, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000018")
+
+	// 准备 000018 存量数据：商户（ALIPAY 与 EPAY）、积分账户、档位、3 笔充值/支付/退款单（覆盖 POINTS / CREDIT_PAUSE / NONE 三种 hold_mode）以及商品/订单/交付/权益。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_merchant
+		(id,channel,merchant_ref,app_ref,name,gateway_url,revision,tenant_id,create_time,update_time) VALUES
+		(811,'ALIPAY','m-alipay','app-1','存量支付宝','',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(812,'EPAY','m-epay','key-1','存量易支付','https://epay.example.test',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_credential
+		(id,merchant_id,channel,version,key_id,ciphertext,tenant_id,create_time)
+		VALUES (813,811,'ALIPAY',1,'k1',decode('01','hex'),'shop',LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_asset_account
+		(id,owner_id,asset_type,available,lock_version,tenant_id,create_time,update_time)
+		VALUES (821,1001,'POINTS',100,10,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_asset_entry
+		(id,account_id,account_revision,delta,before_value,after_value,source_type,source_id,reason,reversal_of_id,tenant_id,create_time) VALUES
+		(831,821,1,100,0,100,'RECHARGE',841,'充值1',NULL,'shop',LOCALTIMESTAMP),
+		(832,821,2,-100,100,0,'REFUND_HOLD',861,'退款占分',NULL,'shop',LOCALTIMESTAMP),
+		(833,821,3,100,0,100,'RECHARGE',843,'充值3',NULL,'shop',LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_recharge_package
+		(id,name,amount_fen,points,tenant_id,create_time,update_time)
+		VALUES (825,'标准包',1000,100,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,points,credit_state,credit_entry_id,tenant_id,create_time,update_time) VALUES
+		(841,1001,821,'req_legacy_points_001',decode(repeat('01',32),'hex'),825,1,'标准包',1000,100,'CREDITED',831,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(842,1001,821,'req_legacy_pause_0002',decode(repeat('02',32),'hex'),825,1,'标准包',1000,100,'REFUND_HELD',NULL,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(843,1001,821,'req_legacy_none_00003',decode(repeat('03',32),'hex'),825,1,'标准包',1000,100,'CREDITED',833,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_order
+		(id,recharge_id,merchant_id,channel,merchant_revision,credential_version,method,terminal,merchant_order_no,channel_trade_no,state,paid_at,expires_at,tenant_id,create_time,update_time) VALUES
+		(851,841,811,'ALIPAY',1,1,'ALIPAY','DESKTOP','P851','T851','PAID',LOCALTIMESTAMP,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(852,842,811,'ALIPAY',1,1,'ALIPAY','DESKTOP','P852','T852','PAID',LOCALTIMESTAMP,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(853,843,811,'ALIPAY',1,1,'ALIPAY','DESKTOP','P853','T853','PAID',LOCALTIMESTAMP,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,hold_entry_id,tenant_id,create_time,update_time) VALUES
+		(861,851,811,'ref_legacy_points_001','占分退款','R861','PENDING',832,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(862,852,811,'ref_legacy_pause_0002','暂停入账退款','R862','PENDING',NULL,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(863,853,811,'ref_legacy_none_00003','不足挂起','R863','NEEDS_REVIEW',NULL,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
+
+	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	require.NoError(t, err)
+	initialized, err := inspectPostgreSQL(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, initialized, upgraded)
+
+	// 1. 验证存量 hold_mode 精确回填与默认列值。
+	for id, wantMode := range map[int64]string{861: "POINTS", 862: "CREDIT_PAUSE", 863: "NONE"} {
+		var initiator, holdMode string
+		var rev int64
+		require.NoError(t, upgrade.Raw(`SELECT initiator_type, hold_mode, revision FROM blade_commerce_payment_refund WHERE id = ?`, id).
+			Row().Scan(&initiator, &holdMode, &rev))
+		require.Equal(t, "ADMIN", initiator)
+		require.Equal(t, wantMode, holdMode)
+		require.EqualValues(t, 1, rev)
+	}
+
+	// 2. 验证商户退款开关默认 false、EPAY 禁止开启、allow_user_refund => allow_refund。
+	var allowRefund, allowUserRefund bool
+	require.NoError(t, upgrade.Raw(`SELECT allow_refund, allow_user_refund FROM blade_commerce_payment_merchant WHERE id = 811`).
+		Row().Scan(&allowRefund, &allowUserRefund))
+	require.False(t, allowRefund)
+	require.False(t, allowUserRefund)
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET allow_refund = true WHERE id = 812`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET allow_user_refund = true WHERE id = 812`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET allow_user_refund = true WHERE id = 811`).Error, "23514")
+	postgresMustExec(t, upgrade, `UPDATE blade_commerce_payment_merchant SET allow_refund = true, allow_user_refund = true WHERE id = 811`)
+
+	// 3. 验证退款表 11 条显式命名约束、部分唯一索引 uq_c_payment_refund_active 与 ix_c_payment_refund_review。
+	var constraintCount int
+	require.NoError(t, upgrade.Raw(`SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'blade_commerce_payment_refund'::regclass AND contype = 'c' AND conname LIKE 'ck_c_payment_refund_%'`).
+		Row().Scan(&constraintCount))
+	require.Equal(t, 11, constraintCount)
+
+	// 拒绝 REJECTED 缺少审批元数据；拒绝 CANCELLED 缺少 cancelled_at；拒绝 NEEDS_REVIEW 为 USER。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,initiator_type,hold_mode,tenant_id,create_time,update_time)
+		VALUES (864,851,811,'ref_reject_bad_000001','理由','R864','REJECTED','USER','NONE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,initiator_type,hold_mode,tenant_id,create_time,update_time)
+		VALUES (865,851,811,'ref_cancel_bad_000001','理由','R865','CANCELLED','USER','NONE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,initiator_type,hold_mode,tenant_id,create_time,update_time)
+		VALUES (866,851,811,'ref_needs_user_000001','理由','R866','NEEDS_REVIEW','USER','NONE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+
+	// 同一支付单已有 1 条 REJECTED + 1 条 CANCELLED 时允许再建 1 条 PENDING_REVIEW，但禁止再并发建第 2 条 PENDING_REVIEW。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,points,credit_state,tenant_id,create_time,update_time)
+		VALUES (844,1001,821,'req_review_flow_00004',decode(repeat('04',32),'hex'),825,1,'标准包',1000,100,'PENDING','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_order
+		(id,recharge_id,merchant_id,channel,merchant_revision,credential_version,method,terminal,merchant_order_no,channel_trade_no,state,paid_at,expires_at,tenant_id,create_time,update_time)
+		VALUES (854,844,811,'ALIPAY',1,1,'ALIPAY','DESKTOP','P854','T854','PAID',LOCALTIMESTAMP,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,initiator_type,hold_mode,reviewed_by,reviewed_at,review_note,tenant_id,create_time,update_time)
+		VALUES (871,854,811,'ref_flow_rejected_001','理由','R871','REJECTED','USER','NONE',9001,LOCALTIMESTAMP,'已核实不可退','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,initiator_type,hold_mode,cancelled_at,tenant_id,create_time,update_time)
+		VALUES (872,854,811,'ref_flow_cancel_00002','理由','R872','CANCELLED','USER','NONE',LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,initiator_type,hold_mode,tenant_id,create_time,update_time)
+		VALUES (873,854,811,'ref_flow_pending_0003','理由','R873','PENDING_REVIEW','USER','CREDIT_PAUSE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_payment_refund
+		(id,payment_id,merchant_id,request_id,reason,merchant_refund_no,state,initiator_type,hold_mode,tenant_id,create_time,update_time)
+		VALUES (874,854,811,'ref_flow_dup_00000004','理由','R874','PENDING_REVIEW','USER','NONE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23505")
+
+	// 4. 验证商品/订单项/交付/权益扩展列及约束，同时确认 Phase 2 状态仍被严禁。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_category (id,name,tenant_id,create_time,update_time)
+		VALUES (881,'测试类目','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_product
+		(id,category_id,code,name,delivery_type,description,tenant_id,create_time,update_time)
+		VALUES (882,881,'p-card','卡密商品','CARD','','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	var prodRefundable bool
+	require.NoError(t, upgrade.Raw(`SELECT refundable FROM blade_commerce_product WHERE id = 882`).Row().Scan(&prodRefundable))
+	require.False(t, prodRefundable)
+
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_sku
+		(id,product_id,code,name,points_price,sale_revision,lock_version,tenant_id,create_time,update_time)
+		VALUES (883,882,'s-card','规格1',10,1,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_card_batch
+		(id,sku_id,request_id,source_name,content_digest,card_count,tenant_id,create_user,create_dept,create_time,update_user,update_time)
+		VALUES (884,883,'batch_req_884','batch',repeat('01',32),1,'shop',1,0,LOCALTIMESTAMP,1,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_product_asset
+		(id,sku_id,version,attach_id,resource_version,display_name,content_sha256,tenant_id,create_user,create_dept,create_time)
+		VALUES (886,883,1,886,'v1','guide.pdf',repeat('02',32),'shop',1,0,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_order
+		(id,order_no,buyer_id,total_points,settlement_method,unit,status,completed_time,tenant_id,create_user,create_dept,create_time,update_user,update_time)
+		VALUES (887,'ORD887',1001,10,'POINTS','POINT',1,LOCALTIMESTAMP,'shop',1001,0,LOCALTIMESTAMP,1001,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_order_item
+		(id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,tenant_id,create_user,create_dept,create_time)
+		VALUES (888,887,882,883,'卡密商品','规格1','s-card',1,'FILE',10,1,10,886,'guide.pdf','shop',1001,0,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_card
+		(id,sku_id,batch_id,ciphertext,key_version,content_hash,order_item_id,sold_time,status,tenant_id,create_user,create_dept,create_time,update_user,update_time)
+		VALUES (885,883,884,decode('01','hex'),'k1',repeat('01',32),888,LOCALTIMESTAMP,2,'shop',1,0,LOCALTIMESTAMP,1,LOCALTIMESTAMP)`)
+	// Phase 2 boundary: card status=4 尚未放开。
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_card SET status = 4 WHERE id = 885`).Error, "23514")
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_entitlement
+		(id,buyer_id,order_item_id,product_asset_id,tenant_id,create_user,create_dept,create_time,update_user,update_time)
+		VALUES (889,1001,888,886,'shop',1001,0,LOCALTIMESTAMP,1001,LOCALTIMESTAMP)`)
+	// Phase 2 boundary: entitlement status=2 尚未放开。
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_entitlement SET status = 2 WHERE id = 889`).Error, "23514")
+	// 下载一致性 CHECK：count > 0 必须配对 first_downloaded_at 非空，反之亦然。
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_entitlement SET download_count = 1 WHERE id = 889`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_entitlement SET first_downloaded_at = LOCALTIMESTAMP WHERE id = 889`).Error, "23514")
+	postgresMustExec(t, upgrade, `UPDATE blade_commerce_entitlement SET download_count = 1, first_downloaded_at = LOCALTIMESTAMP WHERE id = 889`)
+
+	// FILE 交付不允许写入 first_viewed_at。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_delivery
+		(id,order_item_id,unit_no,delivery_type,entitlement_id,tenant_id,create_user,create_dept,create_time)
+		VALUES (890,888,1,'FILE',889,'shop',1001,0,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_delivery SET first_viewed_at = LOCALTIMESTAMP WHERE id = 890`).Error, "23514")
+
+	// 5. 验证 blade_desk_inbox 与 blade_desk_notification_preference 物理列序、约束及索引（且 Phase 2 撤回表不存在）。
+	var inboxCols []string
+	require.NoError(t, upgrade.Raw(`
+		SELECT a.attname FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relname = 'blade_desk_inbox' AND a.attnum > 0 AND NOT a.attisdropped
+		ORDER BY a.attnum`).Scan(&inboxCols).Error)
+	require.Equal(t, []string{
+		"id", "recipient_user_id", "event_type", "biz_type", "biz_id", "title", "summary",
+		"action_url", "action_status", "handled_by", "handled_by_name", "handled_at", "handle_result",
+		"is_read", "read_time", "channel_mask", "tenant_id",
+		"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+	}, inboxCols)
+
+	var prefCols []string
+	require.NoError(t, upgrade.Raw(`
+		SELECT a.attname FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relname = 'blade_desk_notification_preference' AND a.attnum > 0 AND NOT a.attisdropped
+		ORDER BY a.attnum`).Scan(&prefCols).Error)
+	require.Equal(t, []string{
+		"id", "user_id", "event_type", "inbox_enabled", "email_enabled", "tenant_id",
+		"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+	}, prefCols)
+
+	postgresMustExec(t, upgrade, `INSERT INTO blade_desk_inbox
+		(id,recipient_user_id,event_type,biz_type,biz_id,title,tenant_id,create_time,update_time)
+		VALUES (901,2001,'PAYMENT_REFUND_PENDING','PAYMENT_REFUND',873,'新退款待审核','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_desk_inbox
+		(id,recipient_user_id,event_type,biz_type,biz_id,title,tenant_id,create_time,update_time)
+		VALUES (902,2001,'PAYMENT_REFUND_PENDING','PAYMENT_REFUND',873,'重复通知','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23505")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_desk_inbox SET is_read = true WHERE id = 901`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_desk_inbox SET action_status = 'HANDLED' WHERE id = 901`).Error, "23514")
+	postgresMustExec(t, upgrade, `UPDATE blade_desk_inbox SET action_status = 'HANDLED', handled_by = 2001, handled_by_name = '运营A', handled_at = LOCALTIMESTAMP, handle_result = 'APPROVED', is_read = true, read_time = LOCALTIMESTAMP WHERE id = 901`)
+
+	postgresMustExec(t, upgrade, `INSERT INTO blade_desk_notification_preference
+		(id,user_id,event_type,inbox_enabled,email_enabled,tenant_id,create_time,update_time)
+		VALUES (911,2001,'PAYMENT_REFUND_PENDING',false,false,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_desk_notification_preference
+		(id,user_id,event_type,inbox_enabled,email_enabled,tenant_id,create_time,update_time)
+		VALUES (912,2001,'PAYMENT_REFUND_PENDING',true,false,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23505")
+
+	var phase2Count int
+	require.NoError(t, upgrade.Raw(`
+		SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relname IN ('blade_commerce_order_revocation', 'blade_vpn_revocation')`).Row().Scan(&phase2Count))
+	require.Zero(t, phase2Count)
+}
+
 func assertOneInsert(t *testing.T, db *gorm.DB, statement string, first, second []any) {
 	t.Helper()
 	start := make(chan struct{})

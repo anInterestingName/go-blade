@@ -36,14 +36,15 @@ func TestPaymentHTTPContract(t *testing.T) {
 	}
 
 	methods := service.Methods()
-	if methods.Len() != 18 {
-		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 18", methods.Len())
+	if methods.Len() != 25 {
+		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 25", methods.Len())
 	}
 
 	expectedPerms := map[string]string{
 		"GetPaymentSettings":         cv1.PermissionPaymentSettingsView,
 		"SavePaymentSettings":        cv1.PermissionPaymentSettingsEdit,
 		"SavePaymentMerchant":        cv1.PermissionPaymentSettingsEdit,
+		"DeletePaymentMerchant":      cv1.PermissionPaymentSettingsEdit,
 		"ReplacePaymentCredential":   cv1.PermissionPaymentSettingsEdit,
 		"SavePaymentBinding":         cv1.PermissionPaymentSettingsEdit,
 		"SaveRechargePackage":        cv1.PermissionPaymentSettingsEdit,
@@ -53,9 +54,15 @@ func TestPaymentHTTPContract(t *testing.T) {
 		"CheckoutRecharge":           cv1.PermissionMyRecharge,
 		"ListMyRecharges":            cv1.PermissionMyRecharge,
 		"GetMyRecharge":              cv1.PermissionMyRecharge,
+		"ApplyMyRefund":              cv1.PermissionMyRecharge,
+		"CancelMyRefund":             cv1.PermissionMyRecharge,
 		"ListRecharges":              cv1.PermissionRechargeView,
 		"GetRecharge":                cv1.PermissionRechargeView,
+		"ListRefundReviews":          cv1.PermissionRechargeView,
+		"GetRefundReviewContext":     cv1.PermissionRechargeView,
 		"RefundRecharge":             cv1.PermissionRechargeRefund,
+		"ApproveRefundReview":        cv1.PermissionRechargeRefund,
+		"RejectRefundReview":         cv1.PermissionRechargeRefund,
 		"ListRechargeDiscrepancies":  cv1.PermissionPaymentReconcileView,
 		"ResolveRechargeDiscrepancy": cv1.PermissionPaymentReconcileResolve,
 	}
@@ -102,6 +109,13 @@ func TestPaymentHTTPContract(t *testing.T) {
 			authOpts.GetPermissions()[0] != wantPerm ||
 			!authOpts.GetExactPermission() {
 			t.Fatalf("RPC %s 权限契约不符合预期: got %+v want %s (exact=true)", name, authOpts, wantPerm)
+		}
+		if name == "ApplyMyRefund" {
+			if !httpOpts.GetCustomHandler() ||
+				httpOpts.GetIdempotentMode() != bladev1.IdempotentMode_BYPASS_REPLAY ||
+				httpOpts.GetRateLimitGroup() != "payment-user-refund" {
+				t.Fatalf("ApplyMyRefund 限流与幂等契约不符合预期: %+v", httpOpts)
+			}
 		}
 	}
 

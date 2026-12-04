@@ -19,10 +19,17 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	DeskService_ListNotices_FullMethodName   = "/desk.v1.DeskService/ListNotices"
-	DeskService_GetNotice_FullMethodName     = "/desk.v1.DeskService/GetNotice"
-	DeskService_SaveNotice_FullMethodName    = "/desk.v1.DeskService/SaveNotice"
-	DeskService_DeleteNotices_FullMethodName = "/desk.v1.DeskService/DeleteNotices"
+	DeskService_ListNotices_FullMethodName                = "/desk.v1.DeskService/ListNotices"
+	DeskService_GetNotice_FullMethodName                  = "/desk.v1.DeskService/GetNotice"
+	DeskService_SaveNotice_FullMethodName                 = "/desk.v1.DeskService/SaveNotice"
+	DeskService_DeleteNotices_FullMethodName              = "/desk.v1.DeskService/DeleteNotices"
+	DeskService_SendTargetedNotification_FullMethodName   = "/desk.v1.DeskService/SendTargetedNotification"
+	DeskService_ResolveInboxByBiz_FullMethodName          = "/desk.v1.DeskService/ResolveInboxByBiz"
+	DeskService_ListMyInbox_FullMethodName                = "/desk.v1.DeskService/ListMyInbox"
+	DeskService_GetMyInboxSummary_FullMethodName          = "/desk.v1.DeskService/GetMyInboxSummary"
+	DeskService_MarkInboxRead_FullMethodName              = "/desk.v1.DeskService/MarkInboxRead"
+	DeskService_GetNotificationPreferences_FullMethodName = "/desk.v1.DeskService/GetNotificationPreferences"
+	DeskService_SaveNotificationPreference_FullMethodName = "/desk.v1.DeskService/SaveNotificationPreference"
 )
 
 // DeskServiceClient is the client API for DeskService service.
@@ -39,6 +46,20 @@ type DeskServiceClient interface {
 	SaveNotice(ctx context.Context, in *SaveNoticeRequest, opts ...grpc.CallOption) (*SaveNoticeResponse, error)
 	// DeleteNotices 批量逻辑软删除通知公告。
 	DeleteNotices(ctx context.Context, in *DeleteNoticesRequest, opts ...grpc.CallOption) (*DeleteNoticesResponse, error)
+	// SendTargetedNotification 内部机器接口：按接收人订阅偏好幂等写入个人定向收件箱并写 Outbox 事件。
+	SendTargetedNotification(ctx context.Context, in *SendTargetedNotificationRequest, opts ...grpc.CallOption) (*SendTargetedNotificationResponse, error)
+	// ResolveInboxByBiz 内部机器接口：按业务单据批量归档 OPEN 待办通知并广播消红点事件。
+	ResolveInboxByBiz(ctx context.Context, in *ResolveInboxByBizRequest, opts ...grpc.CallOption) (*ResolveInboxByBizResponse, error)
+	// ListMyInbox 分页查询当前登录用户的个人定向收件箱。
+	ListMyInbox(ctx context.Context, in *ListMyInboxRequest, opts ...grpc.CallOption) (*ListMyInboxResponse, error)
+	// GetMyInboxSummary 获取当前登录用户的收件箱未读与待办计数。
+	GetMyInboxSummary(ctx context.Context, in *GetMyInboxSummaryRequest, opts ...grpc.CallOption) (*GetMyInboxSummaryResponse, error)
+	// MarkInboxRead 将个人收件箱单条或全部通知标记为已读。
+	MarkInboxRead(ctx context.Context, in *MarkInboxReadRequest, opts ...grpc.CallOption) (*MarkInboxReadResponse, error)
+	// GetNotificationPreferences 读取当前登录用户的通知订阅偏好。
+	GetNotificationPreferences(ctx context.Context, in *GetNotificationPreferencesRequest, opts ...grpc.CallOption) (*GetNotificationPreferencesResponse, error)
+	// SaveNotificationPreference 保存当前登录用户的单类事件订阅偏好。
+	SaveNotificationPreference(ctx context.Context, in *SaveNotificationPreferenceRequest, opts ...grpc.CallOption) (*SaveNotificationPreferenceResponse, error)
 }
 
 type deskServiceClient struct {
@@ -89,6 +110,76 @@ func (c *deskServiceClient) DeleteNotices(ctx context.Context, in *DeleteNotices
 	return out, nil
 }
 
+func (c *deskServiceClient) SendTargetedNotification(ctx context.Context, in *SendTargetedNotificationRequest, opts ...grpc.CallOption) (*SendTargetedNotificationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SendTargetedNotificationResponse)
+	err := c.cc.Invoke(ctx, DeskService_SendTargetedNotification_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) ResolveInboxByBiz(ctx context.Context, in *ResolveInboxByBizRequest, opts ...grpc.CallOption) (*ResolveInboxByBizResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveInboxByBizResponse)
+	err := c.cc.Invoke(ctx, DeskService_ResolveInboxByBiz_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) ListMyInbox(ctx context.Context, in *ListMyInboxRequest, opts ...grpc.CallOption) (*ListMyInboxResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListMyInboxResponse)
+	err := c.cc.Invoke(ctx, DeskService_ListMyInbox_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) GetMyInboxSummary(ctx context.Context, in *GetMyInboxSummaryRequest, opts ...grpc.CallOption) (*GetMyInboxSummaryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetMyInboxSummaryResponse)
+	err := c.cc.Invoke(ctx, DeskService_GetMyInboxSummary_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) MarkInboxRead(ctx context.Context, in *MarkInboxReadRequest, opts ...grpc.CallOption) (*MarkInboxReadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MarkInboxReadResponse)
+	err := c.cc.Invoke(ctx, DeskService_MarkInboxRead_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) GetNotificationPreferences(ctx context.Context, in *GetNotificationPreferencesRequest, opts ...grpc.CallOption) (*GetNotificationPreferencesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetNotificationPreferencesResponse)
+	err := c.cc.Invoke(ctx, DeskService_GetNotificationPreferences_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) SaveNotificationPreference(ctx context.Context, in *SaveNotificationPreferenceRequest, opts ...grpc.CallOption) (*SaveNotificationPreferenceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveNotificationPreferenceResponse)
+	err := c.cc.Invoke(ctx, DeskService_SaveNotificationPreference_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DeskServiceServer is the server API for DeskService service.
 // All implementations must embed UnimplementedDeskServiceServer
 // for forward compatibility.
@@ -103,6 +194,20 @@ type DeskServiceServer interface {
 	SaveNotice(context.Context, *SaveNoticeRequest) (*SaveNoticeResponse, error)
 	// DeleteNotices 批量逻辑软删除通知公告。
 	DeleteNotices(context.Context, *DeleteNoticesRequest) (*DeleteNoticesResponse, error)
+	// SendTargetedNotification 内部机器接口：按接收人订阅偏好幂等写入个人定向收件箱并写 Outbox 事件。
+	SendTargetedNotification(context.Context, *SendTargetedNotificationRequest) (*SendTargetedNotificationResponse, error)
+	// ResolveInboxByBiz 内部机器接口：按业务单据批量归档 OPEN 待办通知并广播消红点事件。
+	ResolveInboxByBiz(context.Context, *ResolveInboxByBizRequest) (*ResolveInboxByBizResponse, error)
+	// ListMyInbox 分页查询当前登录用户的个人定向收件箱。
+	ListMyInbox(context.Context, *ListMyInboxRequest) (*ListMyInboxResponse, error)
+	// GetMyInboxSummary 获取当前登录用户的收件箱未读与待办计数。
+	GetMyInboxSummary(context.Context, *GetMyInboxSummaryRequest) (*GetMyInboxSummaryResponse, error)
+	// MarkInboxRead 将个人收件箱单条或全部通知标记为已读。
+	MarkInboxRead(context.Context, *MarkInboxReadRequest) (*MarkInboxReadResponse, error)
+	// GetNotificationPreferences 读取当前登录用户的通知订阅偏好。
+	GetNotificationPreferences(context.Context, *GetNotificationPreferencesRequest) (*GetNotificationPreferencesResponse, error)
+	// SaveNotificationPreference 保存当前登录用户的单类事件订阅偏好。
+	SaveNotificationPreference(context.Context, *SaveNotificationPreferenceRequest) (*SaveNotificationPreferenceResponse, error)
 	mustEmbedUnimplementedDeskServiceServer()
 }
 
@@ -124,6 +229,27 @@ func (UnimplementedDeskServiceServer) SaveNotice(context.Context, *SaveNoticeReq
 }
 func (UnimplementedDeskServiceServer) DeleteNotices(context.Context, *DeleteNoticesRequest) (*DeleteNoticesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteNotices not implemented")
+}
+func (UnimplementedDeskServiceServer) SendTargetedNotification(context.Context, *SendTargetedNotificationRequest) (*SendTargetedNotificationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SendTargetedNotification not implemented")
+}
+func (UnimplementedDeskServiceServer) ResolveInboxByBiz(context.Context, *ResolveInboxByBizRequest) (*ResolveInboxByBizResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveInboxByBiz not implemented")
+}
+func (UnimplementedDeskServiceServer) ListMyInbox(context.Context, *ListMyInboxRequest) (*ListMyInboxResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListMyInbox not implemented")
+}
+func (UnimplementedDeskServiceServer) GetMyInboxSummary(context.Context, *GetMyInboxSummaryRequest) (*GetMyInboxSummaryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetMyInboxSummary not implemented")
+}
+func (UnimplementedDeskServiceServer) MarkInboxRead(context.Context, *MarkInboxReadRequest) (*MarkInboxReadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MarkInboxRead not implemented")
+}
+func (UnimplementedDeskServiceServer) GetNotificationPreferences(context.Context, *GetNotificationPreferencesRequest) (*GetNotificationPreferencesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetNotificationPreferences not implemented")
+}
+func (UnimplementedDeskServiceServer) SaveNotificationPreference(context.Context, *SaveNotificationPreferenceRequest) (*SaveNotificationPreferenceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveNotificationPreference not implemented")
 }
 func (UnimplementedDeskServiceServer) mustEmbedUnimplementedDeskServiceServer() {}
 func (UnimplementedDeskServiceServer) testEmbeddedByValue()                     {}
@@ -218,6 +344,132 @@ func _DeskService_DeleteNotices_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DeskService_SendTargetedNotification_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendTargetedNotificationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).SendTargetedNotification(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_SendTargetedNotification_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).SendTargetedNotification(ctx, req.(*SendTargetedNotificationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_ResolveInboxByBiz_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveInboxByBizRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).ResolveInboxByBiz(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_ResolveInboxByBiz_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).ResolveInboxByBiz(ctx, req.(*ResolveInboxByBizRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_ListMyInbox_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMyInboxRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).ListMyInbox(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_ListMyInbox_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).ListMyInbox(ctx, req.(*ListMyInboxRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_GetMyInboxSummary_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetMyInboxSummaryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).GetMyInboxSummary(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_GetMyInboxSummary_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).GetMyInboxSummary(ctx, req.(*GetMyInboxSummaryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_MarkInboxRead_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MarkInboxReadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).MarkInboxRead(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_MarkInboxRead_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).MarkInboxRead(ctx, req.(*MarkInboxReadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_GetNotificationPreferences_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetNotificationPreferencesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).GetNotificationPreferences(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_GetNotificationPreferences_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).GetNotificationPreferences(ctx, req.(*GetNotificationPreferencesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_SaveNotificationPreference_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveNotificationPreferenceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).SaveNotificationPreference(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_SaveNotificationPreference_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).SaveNotificationPreference(ctx, req.(*SaveNotificationPreferenceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DeskService_ServiceDesc is the grpc.ServiceDesc for DeskService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -240,6 +492,34 @@ var DeskService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteNotices",
 			Handler:    _DeskService_DeleteNotices_Handler,
+		},
+		{
+			MethodName: "SendTargetedNotification",
+			Handler:    _DeskService_SendTargetedNotification_Handler,
+		},
+		{
+			MethodName: "ResolveInboxByBiz",
+			Handler:    _DeskService_ResolveInboxByBiz_Handler,
+		},
+		{
+			MethodName: "ListMyInbox",
+			Handler:    _DeskService_ListMyInbox_Handler,
+		},
+		{
+			MethodName: "GetMyInboxSummary",
+			Handler:    _DeskService_GetMyInboxSummary_Handler,
+		},
+		{
+			MethodName: "MarkInboxRead",
+			Handler:    _DeskService_MarkInboxRead_Handler,
+		},
+		{
+			MethodName: "GetNotificationPreferences",
+			Handler:    _DeskService_GetNotificationPreferences_Handler,
+		},
+		{
+			MethodName: "SaveNotificationPreference",
+			Handler:    _DeskService_SaveNotificationPreference_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

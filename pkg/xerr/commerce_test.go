@@ -9,7 +9,7 @@ import (
 
 // TestCommerceGRPCMapping 验证商城业务码不会误落Internal。
 func TestCommerceGRPCMapping(t *testing.T) {
-	for code := CommerceUnavailable; code <= CommerceRechargeUnavailable; code++ {
+	for code := CommerceUnavailable; code <= CommerceRefundAlreadyHandled; code++ {
 		message := MapErrMsg(code)
 		if message == "" || message == MapErrMsg(-1) {
 			t.Fatalf("业务码 %d 缺少安全文案", code)

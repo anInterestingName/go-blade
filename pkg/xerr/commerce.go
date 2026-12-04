@@ -44,4 +44,14 @@ const (
 	CommerceMultipleSKUs = 48220
 	// CommerceRechargeUnavailable 表示当前充值或支付方式已停止接收新单。
 	CommerceRechargeUnavailable = 48221
+	// CommerceRefundDisabled 表示当前支付服务商未开启退款功能。
+	CommerceRefundDisabled = 48222
+	// CommerceUserRefundDisabled 表示当前支付渠道暂不支持用户自助申请退款。
+	CommerceUserRefundDisabled = 48223
+	// CommerceRefundWindowExpired 表示已超过 30 天可申请退款期限。
+	CommerceRefundWindowExpired = 48224
+	// CommerceRefundLimitReached 表示该订单退款申请已达次数上限。
+	CommerceRefundLimitReached = 48225
+	// CommerceRefundAlreadyHandled 表示该退款申请已被处理或买家已撤销。
+	CommerceRefundAlreadyHandled = 48226
 )

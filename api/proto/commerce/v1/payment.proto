@@ -280,6 +280,104 @@ service CommercePaymentService {
       }
     };
   }
+  rpc ApplyMyRefund(ApplyMyRefundRequest) returns (UserRefundTicket) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/recharge/refund"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        rate_limit_group: "payment-user-refund"
+        audit_object_field: "recharge_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc CancelMyRefund(CancelMyRefundRequest) returns (UserRefundTicket) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/recharge/refund/cancel"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:recharge"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListRefundReviews(RefundReviewListRequest) returns (RefundReviewList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/payment/refund/review/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:recharge:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc GetRefundReviewContext(IDRequest) returns (RefundReviewContext) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/payment/refund/review/detail"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:recharge:view"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ApproveRefundReview(ApproveRefundReviewRequest) returns (RechargeRefund) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/refund/review/approve"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:refund"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc RejectRefundReview(RejectRefundReviewRequest) returns (RechargeRefund) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/refund/review/reject"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:refund"]
+        exact_permission: true
+      }
+    };
+  }
   rpc ListRechargeDiscrepancies(RechargeDiscrepancyListRequest) returns (RechargeDiscrepancyList) {
     option (blade.v1.method) = {
       http: {
@@ -389,6 +487,10 @@ message PaymentMerchant {
   bool identity_locked = 12;
   // notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
   string notify_url = 13;
+  // allow_refund 为 true 表示允许对该商户已支付订单发起原路退款（EPAY 恒为 false）。
+  bool allow_refund = 14;
+  // allow_user_refund 为 true 表示允许买家自助申请充值退款（需同时开启 allow_refund）。
+  bool allow_user_refund = 15;
 }
 
 // SavePaymentMerchantRequest 创建商户或更新配置；渠道不可变，未产生交易前允许修改商户标识、应用标识与网关地址，notify_url 随时可修改。
@@ -406,6 +508,10 @@ message SavePaymentMerchantRequest {
   string gateway_url = 9;
   // notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
   string notify_url = 10;
+  // allow_refund 为 true 表示允许对该商户已支付订单退款；新建缺省或 EPAY 渠道必须为 false。
+  bool allow_refund = 11;
+  // allow_user_refund 为 true 表示允许买家自助提交充值退款申请；仅当 allow_refund=true 时可开启。
+  bool allow_user_refund = 12;
 }
 
 // DeletePaymentMerchantRequest 按乐观锁版本删除尚未产生交易且未启用绑定的收款商户。
@@ -569,6 +675,25 @@ message RechargeOrder {
   string pricing_mode = 14;
   // bonus_points 为自定义充值满额加赠积分，无加赠或固定档位时为 "0"。
   string bonus_points = 15;
+  // user_refundable 为 true 表示买家当前可对该充值单自助发起退款申请。
+  bool user_refundable = 16;
+  // user_refund_disabled_reason 为空或返回不可自助退款的通用原因码。
+  string user_refund_disabled_reason = 17;
+  // user_refund_ticket 为最近一笔面向买家展示的脱敏退款工单进度。
+  UserRefundTicket user_refund_ticket = 18;
+}
+
+// UserRefundTicket 向买家返回脱敏后的充值退款工单进度，不含商户号、渠道及内部缺口明细。
+message UserRefundTicket {
+  string id = 1;
+  string state = 2;
+  string reason = 3;
+  string review_note = 4;
+  string revision = 5;
+  string created_at = 6;
+  string reviewed_at = 7;
+  string refunded_at = 8;
+  string cancelled_at = 9;
 }
 
 message RechargeListRequest {
@@ -600,6 +725,12 @@ message AdminRechargeOrder {
   string channel_trade_no = 6;
   string credit_failure_code = 7;
   repeated RechargeRefund refunds = 8;
+  // merchant_allow_refund 表示对应服务商当前是否允许退款。
+  bool merchant_allow_refund = 9;
+  // merchant_allow_user_refund 表示对应服务商当前是否允许买家自助申请退款。
+  bool merchant_allow_user_refund = 10;
+  // refund_block_reason 为空或返回运营直接发起退款被阻断的原因码（EPAY_UNSUPPORTED / MERCHANT_DISABLED）。
+  string refund_block_reason = 11;
 }
 
 message AdminRechargeList {
@@ -618,7 +749,7 @@ message RefundRechargeRequest {
 message RechargeRefund {
   string id = 1;
   string recharge_id = 2;
-  // state 为 NEEDS_REVIEW、PENDING、UNKNOWN、SUCCEEDED、RESTORE_PENDING 或 FAILED。
+  // state 为 PENDING_REVIEW、REJECTED、CANCELLED、NEEDS_REVIEW、PENDING、UNKNOWN、SUCCEEDED、RESTORE_PENDING 或 FAILED。
   string state = 3;
   string amount_fen = 4;
   string held_points = 5;
@@ -631,6 +762,111 @@ message RechargeRefund {
   // request_id 与 reason 供获授权的运营重试同一笔待核实退款。
   string request_id = 12;
   string reason = 13;
+  // initiator_type 为 ADMIN 或 USER，标识退款发起方。
+  string initiator_type = 14;
+  // hold_mode 为 NONE、POINTS 或 CREDIT_PAUSE，标识待审/处理期间的积分锁定方式。
+  string hold_mode = 15;
+  // revision 为乐观锁修订版本号（十进制字符串）。
+  string revision = 16;
+  // reviewed_by 为审批运营用户 ID（未审批为空）。
+  string reviewed_by = 17;
+  // reviewed_at 为审批完成 UTC 时间（RFC3339Nano）。
+  string reviewed_at = 18;
+  // review_note 为审批备注或驳回理由。
+  string review_note = 19;
+  // cancelled_at 为买家主动撤销 UTC 时间（RFC3339Nano）。
+  string cancelled_at = 20;
+  // created_at 为退款工单创建 UTC 时间（RFC3339Nano）。
+  string created_at = 21;
+}
+
+// ApplyMyRefundRequest 买家提交充值退款申请请求。
+message ApplyMyRefundRequest {
+  string recharge_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string request_id = 2;
+  string reason = 3 [(blade.v1.field).required = true];
+}
+
+// CancelMyRefundRequest 买家主动撤销待审退款申请请求。
+message CancelMyRefundRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// RefundReviewListRequest 运营分页查询充值退款审核队列请求。
+message RefundReviewListRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string state = 3;
+  string initiator_type = 4;
+  string buyer_id = 5 [(blade.v1.field).id_string = true];
+  string merchant_order_no = 6;
+}
+
+// RefundReviewRecord 描述审核队列单条退款工单与充值订单摘要。
+message RefundReviewRecord {
+  RechargeRefund refund = 1;
+  AdminRechargeOrder recharge = 2;
+}
+
+// RefundReviewList 返回分页退款审核队列及当前可见待审核数量。
+message RefundReviewList {
+  repeated RefundReviewRecord records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+  int64 pending_count = 5;
+}
+
+// RefundReviewAccountSnapshot 描述审核抽屉中的买家积分账户余额与缺口快照。
+message RefundReviewAccountSnapshot {
+  int32 account_status = 1;
+  string available_points = 2;
+  string required_points = 3;
+  string held_points = 4;
+  string shortfall_points = 5;
+}
+
+// RefundReviewPostPaidOrder 描述充值支付后买家发起的兑换订单及消费留痕摘要（不含卡密明文）。
+message RefundReviewPostPaidOrder {
+  string order_id = 1;
+  string order_no = 2;
+  string product_name = 3;
+  string sku_name = 4;
+  string delivery_type = 5;
+  int32 quantity = 6;
+  string total_points = 7;
+  string completed_time = 8;
+  string settlement_status = 9;
+  string fulfillment_status = 10;
+  bool refundable = 11;
+  string first_viewed_at = 12;
+  int32 viewed_card_count = 13;
+  string first_downloaded_at = 14;
+  int32 download_count = 15;
+  int32 entitlement_status = 16;
+}
+
+// RefundReviewContext 聚合运营审核抽屉一屏所需充值、积分缺口与充值后消费留痕。
+message RefundReviewContext {
+  RechargeRefund refund = 1;
+  AdminRechargeOrder recharge = 2;
+  RefundReviewAccountSnapshot account = 3;
+  repeated RefundReviewPostPaidOrder post_paid_orders = 4;
+}
+
+// ApproveRefundReviewRequest 运营审核通过充值退款申请请求。
+message ApproveRefundReviewRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string note = 3;
+}
+
+// RejectRefundReviewRequest 运营驳回充值退款申请请求。
+message RejectRefundReviewRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  string reason = 3 [(blade.v1.field).required = true];
 }
 
 message RechargeDiscrepancyListRequest {

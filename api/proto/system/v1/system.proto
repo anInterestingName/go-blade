@@ -2254,6 +2254,17 @@ service SystemService {
     };
   }
 
+  // ResolveNotificationRecipients 按租户与精确动作权限解析活跃通知接收人用户 ID 列表。
+  rpc ResolveNotificationRecipients(ResolveNotificationRecipientsRequest) returns (ResolveNotificationRecipientsResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce", "desk"]
+        scope: "blade.rpc.system.notification-recipients"
+      }
+    };
+  }
+
   // ListTagCategories 分页查询当前租户标签分类列表。
   rpc ListTagCategories(ListTagCategoriesRequest) returns (ListTagCategoriesResponse) {
     option (blade.v1.method) = {
@@ -2571,4 +2582,17 @@ message ReferencedUserLabel {
 // ResolveReferencedUserLabelsResponse 只包含匹配且未删除的同租户用户。
 message ResolveReferencedUserLabelsResponse {
   repeated ReferencedUserLabel users = 1;
+}
+
+// ResolveNotificationRecipientsRequest 按租户与精确动作权限查询活跃通知接收人请求。
+message ResolveNotificationRecipientsRequest {
+  string tenant_id = 1;
+  string permission = 2;
+  int64 target_dept_id = 3 [(blade.v1.field).id_string = true];
+  int64 target_user_id = 4 [(blade.v1.field).id_string = true];
+}
+
+// ResolveNotificationRecipientsResponse 返回去重且有序的活跃接收人用户 ID 列表。
+message ResolveNotificationRecipientsResponse {
+  repeated int64 user_ids = 1 [(blade.v1.field).id_string = true];
 }
