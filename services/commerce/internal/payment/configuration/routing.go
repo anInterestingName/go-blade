@@ -196,8 +196,10 @@ func (s Service) ListRechargeOptions(ctx context.Context, r *v1.RechargeOptionsR
 			Packages:     []*v1.RechargePackage{},
 			Methods:      []string{},
 			CustomPolicy: defaultCustomPolicyView(),
+			PromoEnabled: false,
 		}, nil
 	}
+	out.PromoEnabled = s.PromoOptionsEnabled(ctx)
 	return out, nil
 }
 

@@ -129,3 +129,13 @@ func (s *PromoServer) ListPromoUsages(ctx context.Context, req *v1.ListPromoUsag
 	result, err := s.promo.ListPromoUsages(ctx, req)
 	return result, domain.PublicError(err)
 }
+
+// PreviewRechargePromo 实时校验买家本人充值权限并执行防枚举优惠试算。
+func (s *PromoServer) PreviewRechargePromo(ctx context.Context, req *v1.PreviewRechargePromoRequest) (*v1.RechargePromoPreview, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.promo.PreviewRechargePromo(ctx, req)
+	return result, domain.PublicError(err)
+}

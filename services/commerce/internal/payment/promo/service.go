@@ -103,6 +103,8 @@ type Service struct {
 	Settings SettingsClient
 	// Config 用于试算阶段读取充值档位、自定义策略与支付渠道绑定。
 	Config configuration.Service
+	// PreviewGuard 控制买家试算接口的短周期限流与连续无效试错冷却；为空时使用包级默认防护器。
+	PreviewGuard *PreviewGuard
 	// Now 允许单测注入稳定 UTC 时钟，为空时使用 domain.Now。
 	Now func() time.Time
 }

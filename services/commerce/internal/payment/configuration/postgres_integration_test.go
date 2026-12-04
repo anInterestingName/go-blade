@@ -234,6 +234,7 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{channel.WeChat, channel.Alipay}, desktopOpts.Methods)
 	require.True(t, desktopOpts.CustomPolicy.Enabled)
+	require.True(t, desktopOpts.PromoEnabled)
 
 	settingsView, err = second.GetPaymentSettings(ctx)
 	require.NoError(t, err)
@@ -257,8 +258,8 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 		(id,owner_id,asset_type,available,lock_version,tenant_id,create_time,update_time)
 		VALUES (7102,7,'POINTS',0,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error)
 	require.NoError(t, firstDB.Exec(`INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,points,tenant_id,create_time,update_time)
-		VALUES (7103,7,7102,'lock_test_req_00001',decode(repeat('03',32),'hex'),7101,1,'锁定测试档位',100,100,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error)
+		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,original_amount_fen,points,tenant_id,create_time,update_time)
+		VALUES (7103,7,7102,'lock_test_req_00001',decode(repeat('03',32),'hex'),7101,1,'锁定测试档位',100,100,100,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error)
 	require.NoError(t, firstDB.Exec(`INSERT INTO blade_commerce_payment_order
 		(id,recharge_id,merchant_id,channel,merchant_revision,credential_version,method,terminal,merchant_order_no,state,expires_at,tenant_id,create_time,update_time)
 		VALUES (7104,7103,?,'ALIPAY',?,?,'ALIPAY','DESKTOP','LOCK7104','PENDING',LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`, initial.Id, original.MerchantRevision, original.CredentialVersion).Error)

@@ -20,6 +20,8 @@ import (
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -320,6 +322,143 @@ func TestPostgreSQLPromoAdminCRUDAndExport(t *testing.T) {
 	otherCtx := promoContext(t.Context(), "other", 12)
 	_, err = svc.GetPromoCampaign(otherCtx, &v1.IDRequest{Id: camp.Id})
 	require.Equal(t, xerr.Unauthorized, promoErrCode(t, err))
+}
+
+// TestPostgreSQLPromoPreviewAndRateLimit 验证 PACKAGE/CUSTOM 三步试算、阶梯加赠叠加、易支付限制、活跃预占 48226 与连错冷却 48227。
+func TestPostgreSQLPromoPreviewAndRateLimit(t *testing.T) {
+	db, _ := promoTestDB(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	switchClient := &stubSettingsClient{val: true}
+	cfgSvc := configuration.Service{DB: db, Tenant: "shop", Supports: channel.Supports}
+	guard := NewPreviewGuard(20, 40, time.Minute, 2, 5*time.Minute)
+	guard.nowFn = func() time.Time { return now }
+	svc := Service{
+		DB:           db,
+		Tenant:       "shop",
+		Settings:     switchClient,
+		Config:       cfgSvc,
+		PreviewGuard: guard,
+		Now:          func() time.Time { return now },
+	}
+	adminCtx := promoContext(t.Context(), "shop", 11)
+	buyerCtx := promoContext(t.Context(), "shop", 201)
+
+	// 准备充值档位（10元=1000分->1000积分；50元=5000分->5500积分即10%满额阶梯加赠）、自定义策略及易支付绑定。
+	require.NoError(t, db.Exec(`INSERT INTO blade_commerce_recharge_package
+		(id,name,amount_fen,points,sort,revision,tenant_id,create_time,update_time,status,is_deleted)
+		VALUES
+		(601,'10元体验档',1000,1000,1,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0),
+		(602,'50元热销档',5000,5500,2,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0),
+		(603,'1元超小档',100,100,3,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
+	_, err := cfgSvc.SaveCustomRechargePolicy(adminCtx, &v1.SaveCustomRechargePolicyRequest{
+		Enabled: true, PointsPerYuan: "100", MinAmountFen: "100", MaxAmountFen: "500000",
+		IntegerYuanOnly: true, ApplyTierBonus: true, QuickAmountsFen: []string{"5000"}, Revision: "0",
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`INSERT INTO blade_commerce_payment_merchant
+		(id,channel,merchant_ref,app_ref,gateway_url,name,revision,tenant_id,create_time,update_time,status,is_deleted)
+		VALUES (701,'EPAY','epay-1','','https://epay.example.test','易支付商户',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO blade_commerce_payment_binding
+		(id,method,merchant_id,channel,sort,revision,tenant_id,create_time,update_time,status,is_deleted)
+		VALUES (702,'ALIPAY',701,'EPAY',1,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
+
+	// 创建活动 1：满 0 减 1000 分，最低实付 100 分，允许阶梯加赠，禁止易支付。
+	camp, err := svc.SavePromoCampaign(adminCtx, &v1.SavePromoCampaignRequest{
+		Name:                "十元立减券",
+		BenefitType:         BenefitCashOff,
+		ApplyPricingMode:    PricingScopeAll,
+		DiscountFen:         "1000",
+		MinOrderAmountFen:   "0",
+		MinPayableFen:       "100",
+		AllowStackTierBonus: true,
+		AllowEpay:           false,
+		TotalQuota:          10,
+		PerUserLimit:        1,
+		ValidFrom:           "2026-01-01T00:00:00Z",
+		ValidTo:             "2026-12-31T23:59:59Z",
+	})
+	require.NoError(t, err)
+	camp, err = svc.SetPromoCampaignState(adminCtx, &v1.SetPromoCampaignStateRequest{
+		Id: camp.Id, TargetState: CampaignActive, LockVersion: camp.LockVersion,
+	})
+	require.NoError(t, err)
+	batch, err := svc.CreatePromoCodes(adminCtx, &v1.CreatePromoCodesRequest{
+		CampaignId: camp.Id, SourceName: "试算口令", CreateMode: CreateModeCustom,
+		CustomCode: "SAVE-10", MaxUses: 10, RequestId: "preview_batch_req_0001",
+	})
+	require.NoError(t, err)
+
+	// 1. PACKAGE 1000 分档位：自动托底实付 100 分、实减 900 分、capped_by_min_payable=true、忽略大小写与横杠。
+	preview, err := svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopePackage, PackageId: "601", PromoCode: " save10 ", ClientIp: "198.51.100.10",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "SAVE-10", preview.DisplayCode)
+	require.Equal(t, "1000", preview.OriginalAmountFen)
+	require.Equal(t, "900", preview.DiscountAmountFen)
+	require.Equal(t, "100", preview.PayableAmountFen)
+	require.True(t, preview.CappedByMinPayable)
+	require.Equal(t, "1000", preview.FinalPoints)
+	require.False(t, preview.AllowEpay)
+
+	// 2. PACKAGE 100 分档位：原价 <= min_payable_fen 触发零优惠防呆 48224。
+	_, err = svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopePackage, PackageId: "603", PromoCode: "SAVE-10", ClientIp: "198.51.100.10",
+	})
+	require.Equal(t, xerr.CommercePromoIneligible, promoErrCode(t, err))
+
+	// 3. CUSTOM 5000 分：复用 CalculateCustomQuote 命中 50 元档 10% 阶梯加赠（5000 基础 + 500 阶梯）自然叠加立减 1000 -> 实付 4000 分、总积分 5500。
+	customPreview, err := svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopeCustom, AmountFen: "5000", PromoCode: "SAVE-10", ClientIp: "198.51.100.10",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "4000", customPreview.PayableAmountFen)
+	require.Equal(t, "1000", customPreview.DiscountAmountFen)
+	require.Equal(t, "5000", customPreview.BasePoints)
+	require.Equal(t, "500", customPreview.TierBonusPoints)
+	require.Equal(t, "5500", customPreview.FinalPoints)
+	require.True(t, customPreview.TierBonusStacked)
+
+	// 4. allow_epay=false 且 method=ALIPAY 绑定易支付 -> 预判拦截 48224。
+	_, err = svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopeCustom, AmountFen: "5000", PromoCode: "SAVE-10", Method: channel.Alipay, ClientIp: "198.51.100.10",
+	})
+	require.Equal(t, xerr.CommercePromoIneligible, promoErrCode(t, err))
+
+	// 5. 总开关关闭 -> 48222。
+	switchClient.val = false
+	_, err = svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopePackage, PackageId: "601", PromoCode: "SAVE-10", ClientIp: "198.51.100.10",
+	})
+	require.Equal(t, xerr.CommercePromoUnavailable, promoErrCode(t, err))
+	switchClient.val = true
+
+	// 6. 活跃 RESERVED 预占冲突 -> 48226。
+	codes, err := svc.ListPromoCodes(adminCtx, &v1.ListPromoCodesRequest{CampaignId: camp.Id, BatchId: batch.Id})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`INSERT INTO blade_commerce_promo_usage
+		(id,scene,campaign_id,batch_id,code_id,user_id,biz_ref_type,biz_ref_id,state,original_amount_fen,discount_amount_fen,payable_amount_fen,promo_bonus_points,reserved_at,tenant_id,create_time,update_time)
+		VALUES (9101,'RECHARGE',?,?,?,201,'RECHARGE_ORDER',9201,'RESERVED',1000,900,100,0,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`,
+		camp.Id, batch.Id, codes.Records[0].Id).Error)
+	_, err = svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopePackage, PackageId: "601", PromoCode: "SAVE-10", ClientIp: "198.51.100.10",
+	})
+	require.Equal(t, xerr.CommercePromoReserveLimit, promoErrCode(t, err))
+
+	// 7. 连续无效试错触发防枚举冷却 -> 前两次 48223，第三次 48227。
+	buyer2Ctx := promoContext(t.Context(), "shop", 202)
+	_, err = svc.PreviewRechargePromo(buyer2Ctx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopePackage, PackageId: "601", PromoCode: "NO-SUCH-CODE", ClientIp: "198.51.100.22",
+	})
+	require.Equal(t, xerr.CommercePromoInvalid, promoErrCode(t, err))
+	_, err = svc.PreviewRechargePromo(buyer2Ctx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopePackage, PackageId: "601", PromoCode: "BAD!", ClientIp: "198.51.100.22",
+	})
+	require.Equal(t, xerr.CommercePromoInvalid, promoErrCode(t, err))
+	_, err = svc.PreviewRechargePromo(buyer2Ctx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopePackage, PackageId: "601", PromoCode: "SAVE-10", ClientIp: "198.51.100.22",
+	})
+	require.Equal(t, xerr.CommercePromoRateLimited, promoErrCode(t, err))
 }
 
 func promoTestDB(t *testing.T) (*gorm.DB, *gorm.DB) {
