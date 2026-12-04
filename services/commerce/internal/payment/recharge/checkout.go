@@ -35,7 +35,7 @@ type RefundNotifier interface {
 	// NotifyRefundPending 在买家提交充值退款申请进入待审核后通知租户运营。
 	NotifyRefundPending(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund)
 	// NotifyRefundResolved 在运营审批闭环或买家撤销后归档运营待办，并在审批结果时通知买家本人。
-	NotifyRefundResolved(ctx context.Context, refundID, buyerID snowflake.ID, handleResult string, handledBy int64, handledByName, reviewNote string)
+	NotifyRefundResolved(ctx context.Context, refundID, rechargeID, buyerID snowflake.ID, amountFen, points int64, handleResult string, handledBy int64, handledByName, reviewNote string)
 }
 
 // Service 使用已授权的商城会话和原商户处理充值。

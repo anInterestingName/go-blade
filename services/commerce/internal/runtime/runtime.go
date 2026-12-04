@@ -82,7 +82,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 	commerce := server.NewWithProviders(s.DB, s.Config.OperatingTenantID, s.CardKeys, s.Resource, s.Policy, s.Providers).
 		WithUserDirectory(s.UserDirectory).WithBuyerDirectory(s.BuyerDirectory)
 	commercev1.RegisterCommerceServiceServer(grpcServer, commerce)
-	payments := recharge.Service{Configuration: s.Payment}
+	payments := recharge.Service{Configuration: s.Payment, RefundNotifier: s.RefundNotifier}
 	commercev1.RegisterCommercePaymentServiceServer(grpcServer, server.NewPaymentServer(commerce, payments))
 	health.RegisterGRPCHealthServer(grpcServer, s.Health)
 	rpcListener, err := net.Listen("tcp", s.Config.RpcServer.ListenOn)

@@ -5,6 +5,7 @@ package recharge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -33,7 +34,7 @@ func (n *spyRefundNotifier) NotifyRefundPending(_ context.Context, refundID snow
 	n.pending = append(n.pending, refundID)
 }
 
-func (n *spyRefundNotifier) NotifyRefundResolved(_ context.Context, refundID, _ snowflake.ID, handleResult string, _ int64, _, _ string) {
+func (n *spyRefundNotifier) NotifyRefundResolved(_ context.Context, refundID, _, _ snowflake.ID, _, _ int64, handleResult string, _ int64, _, _ string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.resolved = append(n.resolved, fmt.Sprintf("%s:%s", refundID.String(), handleResult))
@@ -390,4 +391,54 @@ func TestPostgreSQLRefundReviewWorkflowAndConcurrency(t *testing.T) {
 	require.NotEmpty(t, notifier.pending)
 	require.NotEmpty(t, notifier.resolved)
 	notifier.mu.Unlock()
+}
+
+// TestPostgreSQLRefundNotifierAndCompensation 验证真实 PostgreSQL 上 DeskRefundNotifier 失败不回滚与 24h 补偿扫描。
+func TestPostgreSQLRefundNotifierAndCompensation(t *testing.T) {
+	first, _, _ := rechargeFixture(t)
+	recipients := &stubRecipientResolver{userIDs: []int64{901, 902}}
+	desk := &stubDeskInbox{sendErr: errors.New("desk offline")}
+	first.RefundNotifier = NewDeskRefundNotifier("shop", recipients, desk)
+
+	buyer := userContext(t.Context(), "shop", 811, 8)
+	opsAll := database.WithDataScope(userContext(t.Context(), "shop", 901, 8), database.DataScope{Type: database.DataScopeAll})
+	m := enableMerchantWithPolicy(t, opsAll, first, "notify-pg-wx", true, true)
+	_, err := first.Configuration.SavePaymentBinding(opsAll, &v1.SavePaymentBindingRequest{
+		MerchantId: m.Id, Method: channel.WeChat, Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+	pkg, err := first.Configuration.SaveRechargePackage(opsAll, &v1.SaveRechargePackageRequest{
+		Name: "通知补偿档位", AmountFen: "1000", Points: "1000", Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+
+	rowFresh := seedPaidRechargeAt(t, first, m, pkg, buyer, "pg_notify_fresh_01", true, domain.Now().Add(-3*time.Minute))
+	ticketFresh, err := first.ApplyMyRefund(buyer, &v1.ApplyMyRefundRequest{
+		RechargeId: rowFresh.ID.String(), RequestId: "pg_notify_req_0001", Reason: "通知失败不回滚",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "PENDING_REVIEW", ticketFresh.State)
+
+	// 另插入一条超过 24 小时的 PENDING_REVIEW 工单，应被 24h 补偿扫描过滤。
+	rowOld := seedPaidRechargeAt(t, first, m, pkg, buyer, "pg_notify_old_0001", true, domain.Now().Add(-48*time.Hour))
+	ticketOld, err := first.ApplyMyRefund(buyer, &v1.ApplyMyRefundRequest{
+		RechargeId: rowOld.ID.String(), RequestId: "pg_notify_req_old01", Reason: "超期测试",
+	})
+	require.NoError(t, err)
+	_, session := first.systemSession(t.Context())
+	require.NoError(t, session.Table("payment_refund").Where("id = ?", ticketOld.Id).
+		UpdateColumn("create_time", domain.Now().Add(-25*time.Hour)).Error)
+
+	desk.mu.Lock()
+	desk.sendErr = nil
+	before := len(desk.sent)
+	desk.mu.Unlock()
+
+	require.NoError(t, first.CompensatePendingRefundNotifications(t.Context()))
+
+	desk.mu.Lock()
+	defer desk.mu.Unlock()
+	require.Len(t, desk.sent, before+1)
+	require.Equal(t, ticketFresh.Id, snowflake.ID(desk.sent[before].GetBizId()).String())
+	require.Equal(t, "/commerce/orders?tab=refund-review&refund_id="+ticketFresh.Id, desk.sent[before].GetActionUrl())
 }

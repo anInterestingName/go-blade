@@ -275,7 +275,7 @@ func (s Service) CancelMyRefund(ctx context.Context, req *v1.CancelMyRefundReque
 	}
 
 	if s.RefundNotifier != nil {
-		s.RefundNotifier.NotifyRefundResolved(ctx, refund.ID, order.BuyerID, "BUYER_CANCELLED", session.Actor.UserID, session.Actor.UserName, "")
+		s.RefundNotifier.NotifyRefundResolved(ctx, refund.ID, order.ID, order.BuyerID, order.AmountFen, order.Points, "BUYER_CANCELLED", session.Actor.UserID, session.Actor.UserName, "")
 	}
 	return refund.userTicket(), nil
 }
@@ -547,7 +547,7 @@ func (s Service) ApproveRefundReview(ctx context.Context, req *v1.ApproveRefundR
 	}
 
 	if s.RefundNotifier != nil {
-		s.RefundNotifier.NotifyRefundResolved(ctx, refund.ID, order.BuyerID, "APPROVED", session.Actor.UserID, session.Actor.UserName, note)
+		s.RefundNotifier.NotifyRefundResolved(ctx, refund.ID, order.ID, order.BuyerID, order.AmountFen, order.Points, "APPROVED", session.Actor.UserID, session.Actor.UserName, note)
 	}
 	return refund.view(order), nil
 }
@@ -653,7 +653,7 @@ func (s Service) RejectRefundReview(ctx context.Context, req *v1.RejectRefundRev
 	}
 
 	if s.RefundNotifier != nil {
-		s.RefundNotifier.NotifyRefundResolved(ctx, refund.ID, order.BuyerID, "REJECTED", session.Actor.UserID, session.Actor.UserName, reason)
+		s.RefundNotifier.NotifyRefundResolved(ctx, refund.ID, order.ID, order.BuyerID, order.AmountFen, order.Points, "REJECTED", session.Actor.UserID, session.Actor.UserName, reason)
 	}
 	return refund.view(order), nil
 }
@@ -700,13 +700,16 @@ func validRefundState(state string) bool {
 	}
 }
 
-func reviewBaseQuery(ctx context.Context, session *domain.Session) *gorm.DB {
-	q := session.DB.Table("blade_commerce_payment_refund AS f").
+func reviewJoinedBaseQuery(session *domain.Session) *gorm.DB {
+	return session.DB.Table("blade_commerce_payment_refund AS f").
 		Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id AND p.merchant_id = f.merchant_id").
 		Joins("JOIN blade_commerce_recharge_order AS r ON r.tenant_id = p.tenant_id AND r.id = p.recharge_id AND r.is_deleted = 0").
 		Joins("LEFT JOIN blade_commerce_payment_merchant AS m ON m.tenant_id = p.tenant_id AND m.id = p.merchant_id AND m.is_deleted = 0").
 		Where("f.tenant_id = ?", session.Tenant)
-	return domain.Scope(ctx, q, "r.buyer_dept_id", "r.buyer_id")
+}
+
+func reviewBaseQuery(ctx context.Context, session *domain.Session) *gorm.DB {
+	return domain.Scope(ctx, reviewJoinedBaseQuery(session), "r.buyer_dept_id", "r.buyer_id")
 }
 
 func reviewSelectColumns() string {

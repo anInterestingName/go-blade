@@ -30,7 +30,7 @@ func openPayments(s *domain.Session) *gorm.DB {
 	return s.Table("payment_order").Where("state IN ('CREATED','UNKNOWN','PENDING')")
 }
 
-// Run 并发运行积分入账、在途支付查单和原路退款三条独立轮询通道，避免外部渠道超时阻塞积分入账。
+// Run 并发运行积分入账、在途支付查单、原路退款及待审核退款通知补偿四条独立轮询通道，避免外部渠道超时阻塞积分入账。
 func (s Service) Run(ctx context.Context) {
 	if s.Configuration.DB == nil || s.Configuration.Tenant == "" || s.Configuration.Keys == nil {
 		return
@@ -39,6 +39,9 @@ func (s Service) Run(ctx context.Context) {
 	wg.Go(func() { s.runCreditLoop(ctx) })
 	wg.Go(func() { s.runPaymentLoop(ctx) })
 	wg.Go(func() { s.runRefundLoop(ctx) })
+	if s.RefundNotifier != nil {
+		wg.Go(func() { s.runRefundNotifyCompensateLoop(ctx) })
+	}
 	wg.Wait()
 }
 
