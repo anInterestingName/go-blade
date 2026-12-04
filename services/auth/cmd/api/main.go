@@ -17,6 +17,7 @@ import (
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/services/auth/internal/config"
 	"github.com/go-blade/services/auth/internal/handler"
+	"github.com/go-blade/services/auth/internal/logic"
 	"github.com/go-blade/services/auth/internal/server"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -117,6 +118,9 @@ func main() {
 	lc := serviceboot.NewLifecycle(healthChecker)
 	if err := serviceboot.RegisterAddress(context.Background(), lc, nacosRegistry, serviceName, listener.Addr().String(), c.Nacos, nil); err != nil {
 		panic(err)
+	}
+	if _, err := logic.StartBrowserSessionCleanupScheduler(context.Background(), svcCtx, lc); err != nil {
+		panic(fmt.Errorf("初始化浏览器会话过期清理调度器失败: %w", err))
 	}
 	lc.Register("email-delivery-drain", lifecycle.PhaseBackgroundWorker, func(ctx context.Context) error {
 		if svcCtx.MailQueue != nil {

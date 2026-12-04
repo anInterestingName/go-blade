@@ -2,6 +2,8 @@
 package config
 
 import (
+	"errors"
+
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/oss"
@@ -48,6 +50,17 @@ type BrowserSessionConfig struct {
 	Development bool `json:",optional"`
 	// CSRFSecret 是所有网关共享的至少 32 字节随机密钥。
 	CSRFSecret string `json:",optional"`
+}
+
+// ValidateBrowserSession 校验浏览器会话安全配置；非开发模式启用时要求注入至少 32 字节的 BLADE_CSRF_SECRET，防止静默降级。
+func (c Config) ValidateBrowserSession() error {
+	if !c.BrowserSession.Enabled {
+		return nil
+	}
+	if !c.BrowserSession.Development && len(c.BrowserSession.CSRFSecret) < 32 {
+		return errors.New("生产模式启用 BrowserSession 必须提供至少 32 字节的独立随机 BLADE_CSRF_SECRET")
+	}
+	return nil
 }
 
 // GetNacos 返回网关的 Nacos 配置信息，用于实现 NacosConfigProvider 接口以支持远程配置加载。

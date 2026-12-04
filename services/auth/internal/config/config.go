@@ -2,6 +2,8 @@
 package config
 
 import (
+	"time"
+
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/database"
 	pkgredis "github.com/go-blade/pkg/redis"
@@ -34,6 +36,8 @@ type AuthConfig struct {
 	BrowserSessionEnabled bool `json:",optional"`
 	// BrowserSessionPolicyVersion 单调递增的认证策略修订；提升后旧会话不能刷新。
 	BrowserSessionPolicyVersion int64 `json:",optional"`
+	// BrowserSessionCleanup 控制过期浏览器会话与已消费摘要的分布式小批量定时清理。
+	BrowserSessionCleanup BrowserSessionCleanupConfig `json:",optional"`
 	// PasswordEmailRequired 启用密码与邮箱码联合认证，配置失效时拒绝降级。
 	PasswordEmailRequired bool `json:",optional"`
 	AccessSecret          string
@@ -57,6 +61,60 @@ type AuthConfig struct {
 // UsesEmailAccount 返回是否启用邮箱账号与密码登录。
 func (c AuthConfig) UsesEmailAccount() bool {
 	return !c.LegacyUserIdentity && !c.PasswordEmailRequired
+}
+
+// BrowserSessionCleanupConfig 定义过期浏览器会话与已消费凭据摘要的定时清理参数。
+type BrowserSessionCleanupConfig struct {
+	// Enabled 是否开启定时清理；省略时默认启用。
+	Enabled *bool `json:",optional"`
+	// IntervalSeconds 清理周期（秒）；未配置或非正值时默认 3600 秒（1 小时）。
+	IntervalSeconds int64 `json:",optional"`
+	// BatchSize 单批最大物理删除条数；未配置或非正值时默认 500。
+	BatchSize int `json:",optional"`
+	// MaxBatchesPerRun 单轮清理每张表的最大批次数上限；未配置或非正值时默认 20。
+	MaxBatchesPerRun int `json:",optional"`
+	// GracePeriodSeconds 到期后的额外安全缓冲保留时长（秒）；省略时默认 3600 秒（1 小时），负值按 0 处理。
+	GracePeriodSeconds *int64 `json:",optional"`
+}
+
+// IsEnabled 返回是否启用过期浏览器会话定时清理（缺省为 true）。
+func (c BrowserSessionCleanupConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// Interval 返回生效的定时清理周期。
+func (c BrowserSessionCleanupConfig) Interval() time.Duration {
+	if c.IntervalSeconds <= 0 {
+		return time.Hour
+	}
+	return time.Duration(c.IntervalSeconds) * time.Second
+}
+
+// EffectiveBatchSize 返回生效的单批删除条数上限。
+func (c BrowserSessionCleanupConfig) EffectiveBatchSize() int {
+	if c.BatchSize <= 0 {
+		return 500
+	}
+	return c.BatchSize
+}
+
+// EffectiveMaxBatches 返回生效的单轮最大批次数上限。
+func (c BrowserSessionCleanupConfig) EffectiveMaxBatches() int {
+	if c.MaxBatchesPerRun <= 0 {
+		return 20
+	}
+	return c.MaxBatchesPerRun
+}
+
+// GracePeriod 返回到期后的安全缓冲保留时长，永不为负。
+func (c BrowserSessionCleanupConfig) GracePeriod() time.Duration {
+	if c.GracePeriodSeconds == nil {
+		return time.Hour
+	}
+	if *c.GracePeriodSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(*c.GracePeriodSeconds) * time.Second
 }
 
 // GetNacos 返回 Nacos 配置中心与服务注册配置，实现 pkgconfig 的 nacosHolder 接口。

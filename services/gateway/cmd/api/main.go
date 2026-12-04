@@ -26,6 +26,9 @@ func main() {
 	if err := pkgconfig.LoadService(context.Background(), serviceName, &c); err != nil {
 		panic(fmt.Sprintf("load gateway config failed: %v", err))
 	}
+	if err := c.ValidateBrowserSession(); err != nil {
+		panic(fmt.Sprintf("invalid gateway browser session config: %v", err))
+	}
 
 	// 1. 初始化 OpenTelemetry Tracer、服务上下文与动态雪花算法节点
 	traceServiceName := c.Telemetry.Name
