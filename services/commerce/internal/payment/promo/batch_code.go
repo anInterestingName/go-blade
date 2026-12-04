@@ -510,11 +510,20 @@ func (s Service) ListPromoCodes(ctx context.Context, req *v1.ListPromoCodesReque
 	if keyword != "" {
 		upper := strings.ToUpper(keyword)
 		compact := strings.NewReplacer(" ", "", "-", "").Replace(upper)
-		base = base.Where(
-			"(c.normalized_code LIKE ? ESCAPE '\\' OR c.display_code LIKE ? ESCAPE '\\')",
-			"%"+escapeLike(compact)+"%",
-			"%"+escapeLike(upper)+"%",
-		)
+		if compact != "" {
+			base = base.Where(
+				"(c.normalized_code LIKE ? ESCAPE '\\' OR c.display_code LIKE ? ESCAPE '\\' OR LOWER(b.source_name) LIKE LOWER(?) ESCAPE '\\')",
+				"%"+escapeLike(compact)+"%",
+				"%"+escapeLike(upper)+"%",
+				"%"+escapeLike(keyword)+"%",
+			)
+		} else {
+			base = base.Where(
+				"(c.display_code LIKE ? ESCAPE '\\' OR LOWER(b.source_name) LIKE LOWER(?) ESCAPE '\\')",
+				"%"+escapeLike(upper)+"%",
+				"%"+escapeLike(keyword)+"%",
+			)
+		}
 	}
 
 	var total int64

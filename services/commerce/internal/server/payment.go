@@ -157,6 +157,16 @@ func (s *PaymentServer) GetMyRecharge(ctx context.Context, req *v1.IDRequest) (*
 	return result, domain.PublicError(err)
 }
 
+// CancelMyRecharge 取消当前买家未支付充值单并释放关联优惠码预占。
+func (s *PaymentServer) CancelMyRecharge(ctx context.Context, req *v1.CancelMyRechargeRequest) (*v1.RechargeOrder, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.CancelMine(ctx, req.GetRechargeId())
+	return result, domain.PublicError(err)
+}
+
 // ListRecharges 按精确运营权限和可信数据范围查询充值记录。
 func (s *PaymentServer) ListRecharges(ctx context.Context, req *v1.AdminRechargeListRequest) (*v1.AdminRechargeList, error) {
 	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeView, "")
