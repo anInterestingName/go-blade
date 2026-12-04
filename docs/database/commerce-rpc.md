@@ -36,7 +36,7 @@ FulfillmentProviders:
     SalesEnabled: false
 ```
 
-所有履约交付方统一通过 `fulfillment.DialOAuth` 与公共 `pkg/rpc` 拦截器携带 Hydra 机器 OAuth2 JWT 调用，不再配置或挂载静态 `CredentialFile`。接入新交付方时需在 [RPC 权限清单](../../deploy/rpc/policies.json) 声明 `commerce` 对交付方履约方法的受众与动作 scope，并经 `rpc-bootstrap` 幂等同步至 Hydra 与 Nacos `BLADE_RPC` 分组；交付方在履约 RPC 入站严格校验机器调用方身份（拒绝携带用户 Claims）、方法 scope 及允许访问的租户。销售开关默认关闭（VPN 交付方由运行时受管设置 `commerce.fulfillment.vpn.sales_enabled` 控制），可以独立暂停新兑换。已成交任务继续沿用原路由和机器身份回查，待存量结束后再撤下交付方注册。
+所有履约交付方统一通过 `fulfillment.DialOAuth` 与公共 `pkg/rpc` 拦截器携带 Hydra 机器 OAuth2 JWT 调用，不再配置或挂载静态 `CredentialFile`。接入新交付方时需先在对应 `.proto` 契约（参考 [fulfillment.proto](../../api/proto/fulfillment/v1/fulfillment.proto)）声明 `commerce` 对交付方履约方法的目标服务、调用方与动作 scope，重新生成 Protobuf 桩并运行 `go run ./scripts/sync-rpc-policies.go -write` 编译 [RPC 权限清单](../../deploy/rpc/policies.json)，再经 `rpc-bootstrap` 幂等同步至 Hydra 与 Nacos `BLADE_RPC` 分组；交付方在履约 RPC 入站严格校验机器调用方身份（拒绝携带用户 Claims）、方法 scope 及允许访问的租户。销售开关默认关闭（VPN 交付方由运行时受管设置 `commerce.fulfillment.vpn.sales_enabled` 控制），可以独立暂停新兑换。已成交任务继续沿用原路由和机器身份回查，待存量结束后再撤下交付方注册。
 
 ## 部署切换
 
@@ -44,7 +44,7 @@ FulfillmentProviders:
 
 本次授权升级按 System → Commerce → Gateway 的顺序发布。配置中心保留两个服务一致的经营租户和现有上游地址，并清理旧商城开关字段。仍使用早期商城强制 mTLS 版本的环境需先成套完成内部 RPC 配置切换。
 
-`pkg/rpc`、System、Resource 以及其他调用方原有可选 TLS 工具保留，默认模板不启用；后续需要内部服务验证时再统一设计。回退旧代码时，须将服务端和客户端证书配置成套恢复。
+当前分级传输与鉴权策略已统一由 Nacos `BLADE_RPC` 分组装配：`dev` Profile 仅在回环与私有内网豁免 gRPC TLS（仍默认启用真实 Hydra 机器 JWT 鉴权），`test`/`prod` 强制全链路 gRPC TLS 与 `https://` 签发者校验，完整部署与回退步骤见 [内网 RPC OAuth2 与 TLS 部署](../rpc-oauth2.md)。
 
 ## 验证
 

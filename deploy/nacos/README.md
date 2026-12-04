@@ -38,9 +38,11 @@ go run ./scripts/publish-nacos.go -f deploy/nacos/bootstrap-dev.yaml -source dep
 go run ./scripts/publish-nacos.go -f deploy/nacos/bootstrap-dev.yaml -source deploy/nacos/dev/system-api-dev.yaml -check
 ```
 
-配置发布完成后，确保已注入 `NACOS_USERNAME`、`NACOS_PASSWORD` 以及至少 32 字节的确定性派生根密钥 `BLADE_RPC_BOOTSTRAP_SEED`，执行一次性幂等初始化工具同步 Hydra 机器客户端与 `BLADE_RPC` 分组（`-hydra-admin` / `-issuer` 亦可分别通过环境变量 `BLADE_RPC_HYDRA_ADMIN_URL` 与 `BLADE_RPC_ISSUER` 注入；非 `dev` 环境另须通过 `-pki-dir` 或 `BLADE_RPC_PKI_DIR` 提供 PKI 证书目录，且 `-issuer` 必须使用 `https://`）：
+配置发布完成后，注入 `NACOS_USERNAME`、`NACOS_PASSWORD` 以及至少 32 字节的确定性派生根密钥 `BLADE_RPC_BOOTSTRAP_SEED`，执行一次性幂等初始化工具同步 Hydra 机器客户端与 `BLADE_RPC` 分组（`-hydra-admin` / `-issuer` 亦可分别通过环境变量 `BLADE_RPC_HYDRA_ADMIN_URL` 与 `BLADE_RPC_ISSUER` 注入，且 `-issuer` 必须与 Hydra 实际的 `URLS_SELF_ISSUER` 完全一致，例如使用 `docker-compose.hydra.yaml` 启动时为 `http://localhost:4444/`；非 `dev` 环境另须通过 `-pki-dir` 或 `BLADE_RPC_PKI_DIR` 提供 PKI 证书目录、`-issuer` 必须使用 `https://`，访问独立 CA 的 HTTPS Hydra Admin 时可附加 `-hydra-ca` / `BLADE_RPC_HYDRA_CA_FILE`）：
 
 ```powershell
+$env:NACOS_USERNAME = "<nacos-username>"
+$env:NACOS_PASSWORD = "<nacos-password>"
 $env:BLADE_RPC_BOOTSTRAP_SEED = "<32+字节独立随机根密钥>"
 go run ./scripts/rpc-bootstrap.go `
   -f deploy/nacos/bootstrap-dev.yaml `

@@ -2,6 +2,7 @@ package logic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -324,13 +326,11 @@ func TestBrowserSessionCleaner_LimitOneTruncationProbeNoCountAndExactBoundary(t 
 			if strings.Contains(lower, "count(") {
 				t.Fatalf("cleanup must not execute aggregate COUNT(*) query, got SQL: %s", q)
 			}
-			if strings.HasSuffix(lower, " limit 1") {
-				if strings.Contains(lower, "blade_auth_browser_session") && strings.Contains(lower, "absolute_expires_at") {
-					sessionProbeSQL = q
-				}
-				if strings.Contains(lower, "blade_auth_session_consumed") && strings.Contains(lower, "expires_at") {
-					consumedProbeSQL = q
-				}
+			if strings.Contains(lower, "order by absolute_expires_at asc limit 1") && strings.Contains(lower, "blade_auth_browser_session") {
+				sessionProbeSQL = q
+			}
+			if strings.Contains(lower, "order by expires_at asc limit 1") && strings.Contains(lower, "blade_auth_session_consumed") {
+				consumedProbeSQL = q
 			}
 		}
 		if (sessionProbeSQL != "") != wantSessionProbe {
@@ -424,10 +424,130 @@ func TestBrowserSessionCleaner_LimitOneTruncationProbeNoCountAndExactBoundary(t 
 			details = append(details, r.Detail)
 		}
 		joined := strings.ToUpper(strings.Join(details, " | "))
-		if !strings.Contains(joined, "COVERING INDEX") {
-			t.Fatalf("%s expected covering index scan for %q, got plan: %s", tc.name, tc.sql, joined)
+		if !strings.Contains(joined, "COVERING INDEX") || strings.Contains(joined, "USE TEMP B-TREE") {
+			t.Fatalf("%s expected covering index scan without temp B-tree for %q, got plan: %s", tc.name, tc.sql, joined)
 		}
 	}
+}
+
+func TestBrowserSessionCleaner_ProbeErrorPreservesPartialProgress(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	nowUnix := now.Unix()
+
+	seedOverflow := func(t *testing.T, db *gorm.DB, prefix string) {
+		t.Helper()
+		var sessions []model.BrowserSession
+		var consumed []model.ConsumedSessionCredential
+		for i := 0; i < 7; i++ {
+			id := fmt.Sprintf("%s-sess-%02d", prefix, i)
+			sessions = append(sessions, model.BrowserSession{
+				ID:                   id,
+				OwnerTenant:          "000000",
+				UserID:               snowflake.ID(1001),
+				FamilyID:             "fam-" + id,
+				AuthenticationMethod: "password",
+				AuthenticatedAt:      nowUnix - 86400,
+				AbsoluteExpiresAt:    nowUnix - 7200 - int64(i*60),
+				LastUsedAt:           nowUnix - 3600,
+				Remembered:           true,
+				PolicyVersion:        1,
+				PasswordDigest:       strings.Repeat("a", 64),
+				CredentialDigest:     strings.Repeat("b", 64),
+				Version:              1,
+			})
+			consumed = append(consumed, model.ConsumedSessionCredential{
+				SessionID: id,
+				Digest:    fmt.Sprintf("%s-digest-%02d", prefix, i),
+				ExpiresAt: nowUnix - 7200 - int64(i*60),
+			})
+		}
+		if err := db.Create(&sessions).Error; err != nil {
+			t.Fatalf("seed sessions: %v", err)
+		}
+		if err := db.Create(&consumed).Error; err != nil {
+			t.Fatalf("seed consumed: %v", err)
+		}
+	}
+
+	// 1. 已消费摘要表 LIMIT 1 探测失败时，应返回错误并保留已提交的 6 条/2 批删除进度。
+	t.Run("consumed probe error", func(t *testing.T) {
+		db := openSessionCleanupSQLiteDB(t)
+		seedOverflow(t, db, "cons-err")
+		probeErr := errors.New("injected consumed probe failure")
+		if err := db.Callback().Query().Before("gorm:query").Register("test:fail_consumed_probe", func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Table != (model.ConsumedSessionCredential{}).TableName() {
+				return
+			}
+			if limitClause, ok := tx.Statement.Clauses["LIMIT"]; ok {
+				if lim, ok := limitClause.Expression.(clause.Limit); ok && lim.Limit != nil && *lim.Limit == 1 {
+					_ = tx.AddError(probeErr)
+				}
+			}
+		}); err != nil {
+			t.Fatalf("register query callback: %v", err)
+		}
+
+		cleaner := NewBrowserSessionCleaner(&svc.ServiceContext{
+			DB:           db,
+			SessionClock: func() time.Time { return now },
+			Config: config.Config{
+				Auth: config.AuthConfig{
+					BrowserSessionEnabled: true,
+					BrowserSessionCleanup: config.BrowserSessionCleanupConfig{
+						BatchSize:        3,
+						MaxBatchesPerRun: 2,
+					},
+				},
+			},
+		})
+		res, err := cleaner.RunOnce(context.Background())
+		if !errors.Is(err, probeErr) {
+			t.Fatalf("expected injected probe error, got err=%v", err)
+		}
+		if res.DeletedConsumed != 6 || res.ConsumedBatches != 2 || res.DeletedSessions != 0 || res.SessionBatches != 0 {
+			t.Fatalf("partial result not preserved on consumed probe error: %+v", res)
+		}
+	})
+
+	// 2. 会话表 LIMIT 1 探测失败时，应返回错误并保留两张表已提交的删除计数与已消费表的 Truncated 状态。
+	t.Run("sessions probe error", func(t *testing.T) {
+		db := openSessionCleanupSQLiteDB(t)
+		seedOverflow(t, db, "sess-err")
+		probeErr := errors.New("injected session probe failure")
+		if err := db.Callback().Query().Before("gorm:query").Register("test:fail_session_probe", func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Table != (model.BrowserSession{}).TableName() {
+				return
+			}
+			if limitClause, ok := tx.Statement.Clauses["LIMIT"]; ok {
+				if lim, ok := limitClause.Expression.(clause.Limit); ok && lim.Limit != nil && *lim.Limit == 1 {
+					_ = tx.AddError(probeErr)
+				}
+			}
+		}); err != nil {
+			t.Fatalf("register query callback: %v", err)
+		}
+
+		cleaner := NewBrowserSessionCleaner(&svc.ServiceContext{
+			DB:           db,
+			SessionClock: func() time.Time { return now },
+			Config: config.Config{
+				Auth: config.AuthConfig{
+					BrowserSessionEnabled: true,
+					BrowserSessionCleanup: config.BrowserSessionCleanupConfig{
+						BatchSize:        3,
+						MaxBatchesPerRun: 2,
+					},
+				},
+			},
+		})
+		res, err := cleaner.RunOnce(context.Background())
+		if !errors.Is(err, probeErr) {
+			t.Fatalf("expected injected probe error, got err=%v", err)
+		}
+		if res.DeletedConsumed != 6 || res.ConsumedBatches != 2 || res.DeletedSessions != 6 || res.SessionBatches != 2 || !res.Truncated {
+			t.Fatalf("partial result not preserved on session probe error: %+v", res)
+		}
+	})
 }
 
 func TestBrowserSessionCleaner_SkipWhenNilDBOrDisabled(t *testing.T) {
@@ -615,5 +735,86 @@ func TestBrowserSessionCleaner_PostgreSQLIntegration(t *testing.T) {
 		}
 	})
 
-	runBatchAndInvariantSuite(t, scopedDB)
+	recorder := &sqlRecorderLogger{}
+	recordedDB := scopedDB.Session(&gorm.Session{Logger: recorder})
+	runBatchAndInvariantSuite(t, recordedDB)
+
+	queries := recorder.reset()
+	var sessionProbeSQL, consumedProbeSQL string
+	for _, q := range queries {
+		lower := strings.ToLower(strings.TrimSpace(q))
+		if strings.Contains(lower, "count(") {
+			t.Fatalf("PostgreSQL cleanup must not execute aggregate COUNT(*) query, got SQL: %s", q)
+		}
+		if strings.Contains(lower, "order by absolute_expires_at asc limit 1") && strings.Contains(lower, "blade_auth_browser_session") {
+			sessionProbeSQL = q
+		}
+		if strings.Contains(lower, "order by expires_at asc limit 1") && strings.Contains(lower, "blade_auth_session_consumed") {
+			consumedProbeSQL = q
+		}
+	}
+	if sessionProbeSQL == "" || consumedProbeSQL == "" {
+		t.Fatalf("expected both PostgreSQL ORDER BY ... ASC LIMIT 1 probes, got session=%q consumed=%q", sessionProbeSQL, consumedProbeSQL)
+	}
+
+	// 构造堆分布倾斜的大表（前 10,000 行活跃 + 尾部 2,500 行过期）并 VACUUM ANALYZE，
+	// 验证真实 PostgreSQL 优化器对 GORM 实际探测 SQL 必须选择 Index Only Scan / Index Scan（严禁退化为 Seq Scan 或 Aggregate）。
+	if err := scopedDB.Exec(`TRUNCATE TABLE blade_auth_browser_session, blade_auth_session_consumed`).Error; err != nil {
+		t.Fatalf("truncate temp postgres tables: %v", err)
+	}
+	seedSkewSQL := `
+		INSERT INTO blade_auth_browser_session (
+			id, owner_tenant, user_id, family_id, authentication_method, authenticated_at,
+			absolute_expires_at, last_used_at, remembered, policy_version, security_revision,
+			tenant_revision, email_revision, password_digest, credential_digest, version, revoked_at
+		)
+		SELECT 'act-' || g, '000000', g, 'fam-act-' || g, 'password', 1799000000,
+			1800100000 + g, 1799900000, true, 1, 1, 1, 1, repeat('a', 64), repeat('b', 64), 1, 0
+		FROM generate_series(1, 10000) g;
+
+		INSERT INTO blade_auth_browser_session (
+			id, owner_tenant, user_id, family_id, authentication_method, authenticated_at,
+			absolute_expires_at, last_used_at, remembered, policy_version, security_revision,
+			tenant_revision, email_revision, password_digest, credential_digest, version, revoked_at
+		)
+		SELECT 'exp-' || g, '000000', g, 'fam-exp-' || g, 'password', 1799000000,
+			1799900000 - g, 1799800000, true, 1, 1, 1, 1, repeat('a', 64), repeat('b', 64), 1, 0
+		FROM generate_series(1, 2500) g;
+
+		INSERT INTO blade_auth_session_consumed (session_id, digest, expires_at)
+		SELECT 'act-' || g, 'dig-act-' || g, 1800100000 + g FROM generate_series(1, 10000) g;
+
+		INSERT INTO blade_auth_session_consumed (session_id, digest, expires_at)
+		SELECT 'exp-' || g, 'dig-exp-' || g, 1799900000 - g FROM generate_series(1, 2500) g;
+	`
+	if err := scopedDB.Exec(seedSkewSQL).Error; err != nil {
+		t.Fatalf("seed skewed postgres backlog: %v", err)
+	}
+	if err := scopedDB.Exec("VACUUM ANALYZE blade_auth_browser_session").Error; err != nil {
+		t.Fatalf("vacuum analyze sessions: %v", err)
+	}
+	if err := scopedDB.Exec("VACUUM ANALYZE blade_auth_session_consumed").Error; err != nil {
+		t.Fatalf("vacuum analyze consumed: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		sql       string
+		wantIndex string
+	}{
+		{name: "postgres sessions probe", sql: sessionProbeSQL, wantIndex: strings.ToUpper("idx_session_expiry_" + schema)},
+		{name: "postgres consumed probe", sql: consumedProbeSQL, wantIndex: strings.ToUpper("idx_consumed_expiry_" + schema)},
+	} {
+		var planLines []string
+		if err := scopedDB.Raw("EXPLAIN (ANALYZE, BUFFERS) "+tc.sql).Pluck("QUERY PLAN", &planLines).Error; err != nil {
+			t.Fatalf("%s explain failed (%s): %v", tc.name, tc.sql, err)
+		}
+		joined := strings.ToUpper(strings.Join(planLines, "\n"))
+		if strings.Contains(joined, "SEQ SCAN") || strings.Contains(joined, "AGGREGATE") {
+			t.Fatalf("%s must not fall back to Seq Scan or Aggregate for %q, got plan:\n%s", tc.name, tc.sql, joined)
+		}
+		if !strings.Contains(joined, "INDEX ONLY SCAN") || !strings.Contains(joined, tc.wantIndex) {
+			t.Fatalf("%s expected Index Only Scan on %s for %q, got plan:\n%s", tc.name, tc.wantIndex, tc.sql, joined)
+		}
+	}
 }

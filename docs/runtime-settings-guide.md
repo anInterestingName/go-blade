@@ -50,7 +50,7 @@ var DemoFeatureEnabled = settings.Definition{
 
 1. 将 `demov1.SettingsDefinitions()...` 纳入 `services/system/internal/server/settings.go` 的 `DefaultSettingsRegistry()`。
 2. 在 `services/system/internal/server/business_access.go` 允许精确查询上述 `PermissionDemoSettings*`（并新增迁移登记菜单与动作按钮，同步 `deploy/sql/02_seed_data.sql`）。
-3. 在 `System` 配置文件 `RuntimeSettings.Callers` 中登记调用方逻辑服务名、允许命名空间及可选租户白名单（服务间身份统一由 Nacos `BLADE_RPC` 装配的 Hydra 机器 JWT 承载，不再使用静态 `CredentialFile`），并同步更新 [RPC 权限清单](../deploy/rpc/policies.json) 后运行 `rpc-bootstrap` 授予机器客户端对应的受众与 scope：
+3. 在 `System` 配置文件 `RuntimeSettings.Callers` 中登记调用方逻辑服务名、允许命名空间及可选租户白名单（服务间身份统一由 Nacos `BLADE_RPC` 装配的 Hydra 机器 JWT 承载，不再使用静态 `CredentialFile`）；同时在 [settings.proto](../api/proto/settings/v1/settings.proto) 的 `GetRuntimeSetting` `rpc.callers` 中登记新调用方、重新生成 Protobuf 桩并执行 `go run ./scripts/sync-rpc-policies.go -write` 更新 [RPC 权限清单](../deploy/rpc/policies.json)，再运行 `rpc-bootstrap` 同步 Hydra 机器客户端的受众、方法 scope 与租户授权：
 
 ```yaml
 RuntimeSettings:
@@ -100,6 +100,6 @@ if !res.Value {
 - 管理前端通过 `GET /blade-commerce/settings/list` 与 `GET /blade-vpn/settings/list` 获取有序数组。缺省读共享缓存。使用 `mode=authoritative` 查询 MySQL 权威值。共享缓存上限为 30 秒，更新提交后使缓存失效。失效重试耗尽时更新成功，缓存值至 TTL 到期收敛，业务判定继续使用权威值。
 - 使用 `POST /blade-commerce/settings/item` 或 `POST /blade-vpn/settings/item` 提交 `{key, enabled, expectedVersion}`。首次显式写入使用缺省记录的版本 0。遇到 48302 后重新加载权威版本并确认，保持逐项保存。网关在鉴权前设置 `Cache-Control: no-store`。
 - 运行时用户读取使用 `GetBool`，要求获准的用户委托及一致租户。VPN 履约通过 `GetServiceBool` 读取允许机器主体访问的配置。调用方必须提交显式租户并使用包含该租户授权的机器 JWT。机器路径拒绝携带用户 Metadata。
-- 受保护部署在 System 的 `RuntimeSettings.Callers` 中为 `service-commerce` 授权 `commerce`、`commerce-roster`，为 `service-vpn` 授权 `vpn`。Commerce 和 VPN 的 `Settings: {}` 启用公共 OAuth2 运行时客户端。通过部署权限声明方法 scope，由客户端目录授予租户。按需用 `TenantIDs` 进一步限制接收方的租户范围。 [部署配置](../deploy/nacos/compose/system-api-dev.yaml) · [内网 RPC](rpc-oauth2.md)
+- 受保护部署在 System 的 `RuntimeSettings.Callers` 中为 `service-commerce` 授权 `commerce`、`commerce-roster`，为 `service-vpn` 授权 `vpn`。Commerce 和 VPN 的 `Settings: {}` 启用公共 OAuth2 运行时客户端。方法 scope 由 `.proto` 编译至 [RPC 权限清单](../deploy/rpc/policies.json)，内置机器客户端的获准租户由 `rpc-bootstrap` 按环境 `-tenants` / `BLADE_RPC_TENANTS` 直接同步至 Hydra 与 Nacos `BLADE_RPC`（不写入业务客户端目录 `blade_auth_client`）。按需用 `TenantIDs` 进一步限制接收方的租户范围。 [部署配置](../deploy/nacos/compose/system-api-dev.yaml) · [内网 RPC](rpc-oauth2.md)
 
 [System 配置示例](../deploy/nacos/dev/system-api-dev.yaml) · [OpenAPI](../api/openapi/openapi.yaml)

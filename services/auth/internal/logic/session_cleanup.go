@@ -75,19 +75,32 @@ func (c *BrowserSessionCleaner) RunOnce(ctx context.Context) (BrowserSessionClea
 	maxBatches := cfg.EffectiveMaxBatches()
 
 	consumedDeleted, consumedBatches, consumedTruncated, err := c.cleanupConsumed(ctx, cutoff, batchSize, maxBatches)
-	if err != nil {
-		return result, err
-	}
 	result.DeletedConsumed = consumedDeleted
 	result.ConsumedBatches = consumedBatches
-
-	sessionsDeleted, sessionBatches, sessionsTruncated, err := c.cleanupSessions(ctx, cutoff, batchSize, maxBatches)
+	result.Truncated = consumedTruncated
 	if err != nil {
+		if result.DeletedConsumed > 0 {
+			logx.WithContext(ctx).Errorf(
+				"[browser-session-cleanup] partial cleanup before error: cutoff=%d deleted_sessions=%d(%d batches) deleted_consumed=%d(%d batches) truncated=%t err=%v",
+				cutoff, result.DeletedSessions, result.SessionBatches, result.DeletedConsumed, result.ConsumedBatches, result.Truncated, err,
+			)
+		}
 		return result, err
 	}
+
+	sessionsDeleted, sessionBatches, sessionsTruncated, err := c.cleanupSessions(ctx, cutoff, batchSize, maxBatches)
 	result.DeletedSessions = sessionsDeleted
 	result.SessionBatches = sessionBatches
-	result.Truncated = consumedTruncated || sessionsTruncated
+	result.Truncated = result.Truncated || sessionsTruncated
+	if err != nil {
+		if result.DeletedSessions > 0 || result.DeletedConsumed > 0 {
+			logx.WithContext(ctx).Errorf(
+				"[browser-session-cleanup] partial cleanup before error: cutoff=%d deleted_sessions=%d(%d batches) deleted_consumed=%d(%d batches) truncated=%t err=%v",
+				cutoff, result.DeletedSessions, result.SessionBatches, result.DeletedConsumed, result.ConsumedBatches, result.Truncated, err,
+			)
+		}
+		return result, err
+	}
 
 	if result.DeletedSessions > 0 || result.DeletedConsumed > 0 {
 		logx.WithContext(ctx).Infof(
@@ -135,6 +148,7 @@ func (c *BrowserSessionCleaner) cleanupSessions(ctx context.Context, cutoff int6
 			if err := c.svcCtx.DB.WithContext(ctx).
 				Model(&model.BrowserSession{}).
 				Where("absolute_expires_at <= ?", cutoff).
+				Order("absolute_expires_at ASC").
 				Limit(1).
 				Pluck("absolute_expires_at", &probe).Error; err != nil {
 				return totalDeleted, batches, truncated, fmt.Errorf("探测剩余过期浏览器会话失败: %w", err)
@@ -198,6 +212,7 @@ func (c *BrowserSessionCleaner) cleanupConsumed(ctx context.Context, cutoff int6
 			if err := c.svcCtx.DB.WithContext(ctx).
 				Model(&model.ConsumedSessionCredential{}).
 				Where("expires_at <= ?", cutoff).
+				Order("expires_at ASC").
 				Limit(1).
 				Pluck("expires_at", &probe).Error; err != nil {
 				return totalDeleted, batches, truncated, fmt.Errorf("探测剩余过期已消费会话摘要失败: %w", err)
