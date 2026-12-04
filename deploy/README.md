@@ -143,7 +143,7 @@ docker compose -f deploy/docker-compose/docker-compose.hydra.yaml up -d
 
 ## 5. 容器镜像构建规范
 
-项目采用统一云原生多阶段构建 Dockerfile (`Dockerfile`)，支持构建所有微服务镜像：
+项目采用统一云原生多阶段构建 Dockerfile (`Dockerfile`)，支持构建全部 8 个微服务、全库迁移与内网 RPC 前置初始化镜像：
 
 ```bash
 # 构建网关镜像
@@ -161,10 +161,14 @@ docker build --build-arg SERVICE_NAME=desk -t go-blade/service-desk:latest .
 # 构建资源与附件服务镜像
 docker build --build-arg SERVICE_NAME=resource -t go-blade/service-resource:latest .
 
-# 构建 AI、积分商城与全库迁移镜像
+# 构建 AI、积分商城与 VPN 服务镜像
 docker build --build-arg SERVICE_NAME=ai -t go-blade/service-ai:latest .
 docker build --build-arg SERVICE_NAME=commerce -t go-blade/service-commerce:latest .
+docker build --build-arg SERVICE_NAME=vpn -t go-blade/service-vpn:latest .
+
+# 构建全库迁移与内网 RPC 幂等初始化镜像
 docker build --build-arg SERVICE_NAME=migrate -t go-blade/blade-migrate:latest .
+docker build --build-arg SERVICE_NAME=rpc-bootstrap -t go-blade/rpc-bootstrap:latest .
 ```
 
 ---

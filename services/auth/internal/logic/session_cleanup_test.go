@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,6 +231,203 @@ func TestBrowserSessionCleaner_BatchLoopTruncationAndSecurityInvariants(t *testi
 	}
 	db := openSessionCleanupSQLiteDB(t)
 	runBatchAndInvariantSuite(t, db)
+}
+
+type sqlRecorderLogger struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (l *sqlRecorderLogger) LogMode(logger.LogLevel) logger.Interface { return l }
+func (l *sqlRecorderLogger) Info(context.Context, string, ...any)     {}
+func (l *sqlRecorderLogger) Warn(context.Context, string, ...any)     {}
+func (l *sqlRecorderLogger) Error(context.Context, string, ...any)    {}
+func (l *sqlRecorderLogger) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	sqlStmt, _ := fc()
+	l.mu.Lock()
+	l.queries = append(l.queries, sqlStmt)
+	l.mu.Unlock()
+}
+
+func (l *sqlRecorderLogger) reset() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := append([]string(nil), l.queries...)
+	l.queries = nil
+	return out
+}
+
+func TestBrowserSessionCleaner_LimitOneTruncationProbeNoCountAndExactBoundary(t *testing.T) {
+	recorder := &sqlRecorderLogger{}
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "session_cleanup_probe.db")), &gorm.Config{
+		Logger: recorder,
+	})
+	if err != nil {
+		t.Fatalf("open sqlite db: %v", err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, dbErr := db.DB(); dbErr == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	if err := db.AutoMigrate(&model.BrowserSession{}, &model.ConsumedSessionCredential{}); err != nil {
+		t.Fatalf("migrate browser session tables: %v", err)
+	}
+
+	now := time.Unix(1_800_000_000, 0).UTC()
+	nowUnix := now.Unix()
+	seedExact := func(prefix string, sessionCount, consumedCount int) {
+		var sessions []model.BrowserSession
+		for i := 0; i < sessionCount; i++ {
+			id := fmt.Sprintf("%s-sess-%02d", prefix, i)
+			sessions = append(sessions, model.BrowserSession{
+				ID:                   id,
+				OwnerTenant:          "000000",
+				UserID:               snowflake.ID(1001),
+				FamilyID:             "fam-" + id,
+				AuthenticationMethod: "password",
+				AuthenticatedAt:      nowUnix - 86400,
+				AbsoluteExpiresAt:    nowUnix - 7200 - int64(i*60),
+				LastUsedAt:           nowUnix - 3600,
+				Remembered:           true,
+				PolicyVersion:        1,
+				PasswordDigest:       strings.Repeat("a", 64),
+				CredentialDigest:     strings.Repeat("b", 64),
+				Version:              1,
+			})
+		}
+		if len(sessions) > 0 {
+			if err := db.Create(&sessions).Error; err != nil {
+				t.Fatalf("seed sessions (%s): %v", prefix, err)
+			}
+		}
+		var consumed []model.ConsumedSessionCredential
+		for i := 0; i < consumedCount; i++ {
+			consumed = append(consumed, model.ConsumedSessionCredential{
+				SessionID: fmt.Sprintf("%s-sess-%02d", prefix, i),
+				Digest:    fmt.Sprintf("%s-digest-%02d", prefix, i),
+				ExpiresAt: nowUnix - 7200 - int64(i*60),
+			})
+		}
+		if len(consumed) > 0 {
+			if err := db.Create(&consumed).Error; err != nil {
+				t.Fatalf("seed consumed (%s): %v", prefix, err)
+			}
+		}
+	}
+
+	assertLimitOneProbeNoCount := func(t *testing.T, queries []string, wantSessionProbe, wantConsumedProbe bool) (string, string) {
+		t.Helper()
+		var sessionProbeSQL, consumedProbeSQL string
+		for _, q := range queries {
+			lower := strings.ToLower(strings.TrimSpace(q))
+			if strings.Contains(lower, "count(") {
+				t.Fatalf("cleanup must not execute aggregate COUNT(*) query, got SQL: %s", q)
+			}
+			if strings.HasSuffix(lower, " limit 1") {
+				if strings.Contains(lower, "blade_auth_browser_session") && strings.Contains(lower, "absolute_expires_at") {
+					sessionProbeSQL = q
+				}
+				if strings.Contains(lower, "blade_auth_session_consumed") && strings.Contains(lower, "expires_at") {
+					consumedProbeSQL = q
+				}
+			}
+		}
+		if (sessionProbeSQL != "") != wantSessionProbe {
+			t.Fatalf("session LIMIT 1 probe = %q, want present=%t; queries=%v", sessionProbeSQL, wantSessionProbe, queries)
+		}
+		if (consumedProbeSQL != "") != wantConsumedProbe {
+			t.Fatalf("consumed LIMIT 1 probe = %q, want present=%t; queries=%v", consumedProbeSQL, wantConsumedProbe, queries)
+		}
+		return sessionProbeSQL, consumedProbeSQL
+	}
+
+	svcCtx := &svc.ServiceContext{
+		DB:           db,
+		SessionClock: func() time.Time { return now },
+		Config: config.Config{
+			Auth: config.AuthConfig{
+				BrowserSessionEnabled: true,
+				BrowserSessionCleanup: config.BrowserSessionCleanupConfig{
+					BatchSize:        3,
+					MaxBatchesPerRun: 2, // 每轮最多删除 6 条
+				},
+			},
+		},
+	}
+	cleaner := NewBrowserSessionCleaner(svcCtx)
+
+	// 1. 刚好等于 batchSize * maxBatches（各 6 条）：会执行 LIMIT 1 探测，且返回 Truncated=false，严禁出现 COUNT(*)。
+	seedExact("exact", 6, 6)
+	recorder.reset()
+	resExact, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("exact boundary RunOnce failed: %v", err)
+	}
+	if resExact.DeletedSessions != 6 || resExact.SessionBatches != 2 || resExact.DeletedConsumed != 6 || resExact.ConsumedBatches != 2 || resExact.Truncated {
+		t.Fatalf("exact boundary result = %+v, want 6/2, 6/2, Truncated=false", resExact)
+	}
+	sessionProbeSQL, consumedProbeSQL := assertLimitOneProbeNoCount(t, recorder.reset(), true, true)
+
+	// 2. 仅会话表超限（7 条会话、2 条已消费）：仅会话表触发 LIMIT 1 探测且 Truncated=true。
+	seedExact("sess-over", 7, 2)
+	recorder.reset()
+	resSessOver, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("session overflow RunOnce failed: %v", err)
+	}
+	if resSessOver.DeletedSessions != 6 || resSessOver.DeletedConsumed != 2 || !resSessOver.Truncated {
+		t.Fatalf("session overflow result = %+v, want 6/2, Truncated=true", resSessOver)
+	}
+	assertLimitOneProbeNoCount(t, recorder.reset(), true, false)
+
+	// 清理残留的 1 条过期会话，确认下一轮无探测且 Truncated=false。
+	recorder.reset()
+	resDrain, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("drain RunOnce failed: %v", err)
+	}
+	if resDrain.DeletedSessions != 1 || resDrain.DeletedConsumed != 0 || resDrain.Truncated {
+		t.Fatalf("drain result = %+v, want 1/0, Truncated=false", resDrain)
+	}
+	assertLimitOneProbeNoCount(t, recorder.reset(), false, false)
+
+	// 3. 仅已消费摘要表超限（2 条会话、7 条已消费）：仅已消费摘要表触发 LIMIT 1 探测且 Truncated=true。
+	seedExact("cons-over", 2, 7)
+	recorder.reset()
+	resConsOver, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("consumed overflow RunOnce failed: %v", err)
+	}
+	if resConsOver.DeletedSessions != 2 || resConsOver.DeletedConsumed != 6 || !resConsOver.Truncated {
+		t.Fatalf("consumed overflow result = %+v, want 2/6, Truncated=true", resConsOver)
+	}
+	assertLimitOneProbeNoCount(t, recorder.reset(), false, true)
+
+	// 4. 对 GORM 实际生成的两张表 LIMIT 1 探测 SQL 执行 EXPLAIN QUERY PLAN，确认命中过期时间覆盖索引。
+	type planRow struct {
+		Detail string
+	}
+	for _, tc := range []struct {
+		name string
+		sql  string
+	}{
+		{name: "sessions probe", sql: sessionProbeSQL},
+		{name: "consumed probe", sql: consumedProbeSQL},
+	} {
+		var rows []planRow
+		if err := db.Raw("EXPLAIN QUERY PLAN " + tc.sql).Scan(&rows).Error; err != nil {
+			t.Fatalf("%s explain failed (%s): %v", tc.name, tc.sql, err)
+		}
+		var details []string
+		for _, r := range rows {
+			details = append(details, r.Detail)
+		}
+		joined := strings.ToUpper(strings.Join(details, " | "))
+		if !strings.Contains(joined, "COVERING INDEX") {
+			t.Fatalf("%s expected covering index scan for %q, got plan: %s", tc.name, tc.sql, joined)
+		}
+	}
 }
 
 func TestBrowserSessionCleaner_SkipWhenNilDBOrDisabled(t *testing.T) {

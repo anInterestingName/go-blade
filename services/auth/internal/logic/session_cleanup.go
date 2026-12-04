@@ -131,12 +131,15 @@ func (c *BrowserSessionCleaner) cleanupSessions(ctx context.Context, cutoff int6
 			break
 		}
 		if batches == maxBatches {
-			var remaining int64
+			var probe []int64
 			if err := c.svcCtx.DB.WithContext(ctx).
 				Model(&model.BrowserSession{}).
 				Where("absolute_expires_at <= ?", cutoff).
 				Limit(1).
-				Count(&remaining).Error; err == nil && remaining > 0 {
+				Pluck("absolute_expires_at", &probe).Error; err != nil {
+				return totalDeleted, batches, truncated, fmt.Errorf("探测剩余过期浏览器会话失败: %w", err)
+			}
+			if len(probe) > 0 {
 				truncated = true
 			}
 		}
@@ -191,12 +194,15 @@ func (c *BrowserSessionCleaner) cleanupConsumed(ctx context.Context, cutoff int6
 			break
 		}
 		if batches == maxBatches {
-			var remaining int64
+			var probe []int64
 			if err := c.svcCtx.DB.WithContext(ctx).
 				Model(&model.ConsumedSessionCredential{}).
 				Where("expires_at <= ?", cutoff).
 				Limit(1).
-				Count(&remaining).Error; err == nil && remaining > 0 {
+				Pluck("expires_at", &probe).Error; err != nil {
+				return totalDeleted, batches, truncated, fmt.Errorf("探测剩余过期已消费会话摘要失败: %w", err)
+			}
+			if len(probe) > 0 {
 				truncated = true
 			}
 		}

@@ -50,20 +50,20 @@ var DemoFeatureEnabled = settings.Definition{
 
 1. 将 `demov1.SettingsDefinitions()...` 纳入 `services/system/internal/server/settings.go` 的 `DefaultSettingsRegistry()`。
 2. 在 `services/system/internal/server/business_access.go` 允许精确查询上述 `PermissionDemoSettings*`（并新增迁移登记菜单与动作按钮，同步 `deploy/sql/02_seed_data.sql`）。
-3. 在 `System` 配置文件 `RuntimeSettings.Callers` 中登记调用方身份、32 字节 Base64URL 密钥文件与允许命名空间：
+3. 在 `System` 配置文件 `RuntimeSettings.Callers` 中登记调用方逻辑服务名、允许命名空间及可选租户白名单（服务间身份统一由 Nacos `BLADE_RPC` 装配的 Hydra 机器 JWT 承载，不再使用静态 `CredentialFile`），并同步更新 [RPC 权限清单](../deploy/rpc/policies.json) 后运行 `rpc-bootstrap` 授予机器客户端对应的受众与 scope：
 
 ```yaml
 RuntimeSettings:
   CacheTTL: 30s
   Callers:
     - Caller: service-demo
-      CredentialFile: secrets/demo-settings.secret
       Namespaces: [demo]
+      TenantIDs: ["000000"]
 ```
 
 ### 2.3 在业务微服务使用类型化读取客户端
 
-复用已有的 `System` gRPC 连接（或通过 `settings.Dial` 建立连接）构造 `settings.Client`，并在关键入口传入经过身份校验的 `context.Context`：
+复用已有的 `System` gRPC 连接通过 `settings.NewClientFromConn(conn, settings.ClientConfig{})`（或基于 `settingsv1.SettingsServiceClient` 存根通过 `settings.NewClient(stub, settings.ClientConfig{})`；若尚未建立连接则先通过 `rpc.DialWithConfig` 拨号）构造 `settings.Client`，并在关键入口传入经过身份校验的 `context.Context`：
 
 ```go
 res, err := demoSettingsClient.GetBool(ctx, demov1.DemoFeatureEnabled, settings.ReadAuthoritative)
@@ -89,11 +89,11 @@ if !res.Value {
 ## 3. 验收清单
 
 - 新键声明在 `NewRegistry` 下通过重复键与命名空间格式校验。
-- 跨命名空间凭证（例如用 `service-vpn` 读取 `demo.feature.enabled` 或反之）返回 `PermissionDenied`。
+- 跨命名空间调用方（例如用 `service-vpn` 机器身份读取 `demo.feature.enabled` 或反之）返回 `PermissionDenied`。
 - 传统参数接口 `ListParams`/`SaveParam`/`DeleteParams` 对 `settings.*` 保持隔离。
 - 至少覆盖多副本共享 Redis 失效、版本冲突 `48302`、以及配置依赖异常时关键业务 path fail-closed 的自动化集成测试。
 
-[数据库与发布回退说明](database/runtime-settings.md) · [VPN 集成参考测试](../services/gateway/test/runtime_settings_mysql_test.go)
+[数据库与发布回退说明](database/runtime-settings.md) · [VPN 受管设置集成测试](../services/vpn/internal/server/operator_grant_settings_integration_test.go) · [System 多副本 Redis 集成测试](../services/system/internal/server/settings_redis_integration_test.go)
 
 ## 4. 商城与 VPN 的多项设置
 

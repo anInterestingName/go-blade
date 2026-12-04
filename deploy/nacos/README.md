@@ -38,10 +38,16 @@ go run ./scripts/publish-nacos.go -f deploy/nacos/bootstrap-dev.yaml -source dep
 go run ./scripts/publish-nacos.go -f deploy/nacos/bootstrap-dev.yaml -source deploy/nacos/dev/system-api-dev.yaml -check
 ```
 
-配置发布完成后，执行一次性幂等初始化工具同步 Hydra 机器客户端与 `BLADE_RPC` 分组：
+配置发布完成后，确保已注入 `NACOS_USERNAME`、`NACOS_PASSWORD` 以及至少 32 字节的确定性派生根密钥 `BLADE_RPC_BOOTSTRAP_SEED`，执行一次性幂等初始化工具同步 Hydra 机器客户端与 `BLADE_RPC` 分组（`-hydra-admin` / `-issuer` 亦可分别通过环境变量 `BLADE_RPC_HYDRA_ADMIN_URL` 与 `BLADE_RPC_ISSUER` 注入；非 `dev` 环境另须通过 `-pki-dir` 或 `BLADE_RPC_PKI_DIR` 提供 PKI 证书目录，且 `-issuer` 必须使用 `https://`）：
 
 ```powershell
-go run ./scripts/rpc-bootstrap.go -f deploy/nacos/bootstrap-dev.yaml -policies deploy/rpc/policies.json
+$env:BLADE_RPC_BOOTSTRAP_SEED = "<32+字节独立随机根密钥>"
+go run ./scripts/rpc-bootstrap.go `
+  -f deploy/nacos/bootstrap-dev.yaml `
+  -policies deploy/rpc/policies.json `
+  -hydra-admin http://127.0.0.1:4445 `
+  -issuer http://127.0.0.1:4444/ `
+  -tenants 000000
 ```
 
 完整单轨部署与 `prod` 全链路 TLS 切换指引见 [内网 RPC OAuth2 与 TLS 运维指南](../../docs/rpc-oauth2.md)。

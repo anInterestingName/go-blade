@@ -33,11 +33,10 @@ FulfillmentProviders:
     RPC:
       Target: nacos:///service-membership
     TenantIDs: ["000000"]
-    CredentialFile: /run/secrets/commerce-membership
     SalesEnabled: false
 ```
 
-凭证文件保存 32 字节随机值的无填充 Base64URL 表示，由商城和对应交付方分别挂载。交付方只在履约 RPC 中验证该凭证及允许访问的租户。保持原有受控内网访问限制。销售开关默认关闭，可以独立暂停新兑换。已成交任务继续沿用原路由和凭证回查，待存量结束后再撤下交付方注册。
+所有履约交付方统一通过 `fulfillment.DialOAuth` 与公共 `pkg/rpc` 拦截器携带 Hydra 机器 OAuth2 JWT 调用，不再配置或挂载静态 `CredentialFile`。接入新交付方时需在 [RPC 权限清单](../../deploy/rpc/policies.json) 声明 `commerce` 对交付方履约方法的受众与动作 scope，并经 `rpc-bootstrap` 幂等同步至 Hydra 与 Nacos `BLADE_RPC` 分组；交付方在履约 RPC 入站严格校验机器调用方身份（拒绝携带用户 Claims）、方法 scope 及允许访问的租户。销售开关默认关闭（VPN 交付方由运行时受管设置 `commerce.fulfillment.vpn.sales_enabled` 控制），可以独立暂停新兑换。已成交任务继续沿用原路由和机器身份回查，待存量结束后再撤下交付方注册。
 
 ## 部署切换
 
@@ -59,6 +58,6 @@ FulfillmentProviders:
 
 上线按 System → Commerce → Gateway → Saber 的顺序。自动建账在 Commerce 配置 `AccountRoster` 并在 System 的 `RuntimeSettings.Callers` 中为 `service-commerce` 声明 `Namespaces: [commerce, commerce-roster]` 和经营租户 `TenantIDs`（服务调用身份统一由 Hydra 机器 JWT 承载，不再使用静态 `CredentialFile`）。配对示例见 `deploy/nacos/dev/` 与 `deploy/nacos/prod/` 的服务配置模板。同步启动后立即执行首轮，随后每隔 15 秒执行，故障恢复后补齐。此路径可在关闭 MQ 的环境中运行。
 
-未配置同步凭证时，运营列表按当前授权范围读取用户资料，并将暂缺积分记录的用户显示为 0 分待开户。手工发放仍可完成首次建账。同步启用后，列表可同时按已记账账户的归属快照与未记账用户的当前部门授权。
+未启用 `AccountRoster` 同步时，运营列表按当前授权范围读取用户资料，并将暂缺积分记录的用户显示为 0 分待开户。手工发放仍可完成首次建账。同步启用后，列表可同时按已记账账户的归属快照与未记账用户的当前部门授权。
 
 回退时先回退 Commerce 或关闭同步配置，再回退 System 的目录契约。已初始化的零积分账户与既有流水可由旧商城代码读取，数据库无需回退。
