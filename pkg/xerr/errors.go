@@ -3,10 +3,12 @@
 package xerr
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/go-blade/pkg/i18n"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -41,6 +43,16 @@ func (e *CodeError) GetMsg() string {
 // code: 业务错误码；msg: 错误描述文本。
 func NewCodeError(code int, msg string) *CodeError {
 	return &CodeError{Code: code, Msg: msg}
+}
+
+// NewLocalizedCodeError 按请求语言选择自定义业务文案。
+func NewLocalizedCodeError(ctx context.Context, code int, chinese, english string) *CodeError {
+	return NewCodeError(code, i18n.Text(ctx, chinese, english))
+}
+
+// NewCode 构造使用标准文案的业务错误，响应层可按请求语言翻译文案。
+func NewCode(code int) *CodeError {
+	return NewCodeError(code, MapErrMsg(code))
 }
 
 // NewErrMsg 构造并返回一个默认 500 服务器错误码的 CodeError 实例。
@@ -88,18 +100,49 @@ func ParseGrpcBizError(msg string) (int, string, bool) {
 
 func mapBizCodeToGrpc(code int) codes.Code {
 	switch code {
+	case CommerceMethodUnsupported, CommerceImportInvalid, CommerceArithmeticInvalid:
+		return codes.InvalidArgument
+	case CommerceNotFound:
+		return codes.NotFound
+	case CommerceCodeDuplicate, CommerceRequestConflict:
+		return codes.AlreadyExists
+	case CommerceConflict, CommerceSaleChanged, CommerceMultipleSKUs:
+		return codes.Aborted
+	case CommerceNotSaleable, CommercePointsInsufficient, CommerceAccountFrozen, CommerceStockInsufficient,
+		CommerceReversalForbidden, CommerceKeyUnavailable, CommerceFileUnavailable, CommerceDeleteForbidden, CommerceVPNPlanConflict, CommerceRechargeUnavailable:
+		return codes.FailedPrecondition
+	case CommerceScopeUnavailable:
+		return codes.PermissionDenied
+	case CommerceUnavailable:
+		return codes.Unavailable
 	case OK:
 		return codes.OK
-	case RequestParamError, CaptchaError:
+	case RequestParamError, CaptchaError,
+		PromptCodeImmutable, PromptTemplateInvalid, PromptVariableInvalid,
+		PromptNotPublished, PromptDisabled, PromptDeleteForbidden, PromptRollbackTargetInvalid,
+		PromptTypeInvalid, PromptPublishModeInvalid, PromptPublishModeConflict, PromptAutoPublishNoteRequired,
+		PromptSystemPolicyInvalid,
+		TagSelectionRuleInvalid, TagImmutableField, TagParentInvalid, TagCycleDetected,
+		TagDepthExceeded, TagCategoryNotEmpty, TagHasChildren, TagStatusInvalid, TagCodeInvalid:
 		return codes.InvalidArgument
 	case Unauthorized, TokenExpired, TokenInvalid, PasswordError:
 		return codes.Unauthenticated
-	case Forbidden, TenantNotFound:
+	case Forbidden, TenantNotFound, AccountLocked, PromptDataScopeUnavailable, PromptSystemPolicyForbidden:
 		return codes.PermissionDenied
-	case NotFound, UserNotFound, DataNotExist:
+	case NotFound, UserNotFound, DataNotExist, PromptNotFound, TagCategoryNotFound, TagNotFound:
 		return codes.NotFound
-	case DataAlreadyExist:
+	case DataAlreadyExist, PromptCodeDuplicate, TagCategoryCodeDuplicate, TagCodeDuplicate:
 		return codes.AlreadyExists
+	case PromptConflict, TagConflict, SettingsConflict:
+		return codes.Aborted
+	case SettingsInvalidData:
+		return codes.DataLoss
+	case VPNOperatorGrantDisabled, VPNSubscriptionLinkDisabled, VPNAccountManualWriteDisabled:
+		return codes.FailedPrecondition
+	case ServiceUnavailable, PromptServiceUnavailable, TagRuntimeUnavailable, SettingsUnavailable:
+		return codes.Unavailable
+	case TooManyRequests:
+		return codes.ResourceExhausted
 	default:
 		return codes.Internal
 	}
@@ -119,8 +162,12 @@ const (
 	NotFound = 404
 	// MethodNotAllowed 代表 HTTP 请求方法不支持 (405)
 	MethodNotAllowed = 405
+	// TooManyRequests 代表请求触发业务限频，需要稍后重试 (429)。
+	TooManyRequests = 429
 	// ServerCommonError 代表服务端发生未捕获的内部异常 (500)
 	ServerCommonError = 500
+	// ServiceUnavailable 代表当前能力未启用或暂时不可用 (503)。
+	ServiceUnavailable = 503
 
 	// TokenExpired 代表用户访问凭证已过期 (40001)
 	TokenExpired = 40001
@@ -138,17 +185,89 @@ const (
 	DataNotExist = 40007
 	// DataAlreadyExist 代表唯一索引冲突或业务数据重复操作 (40008)
 	DataAlreadyExist = 40008
+	// AccountLocked 代表账号因连续密码错误触发防暴力破解临时锁定 (40009)
+	AccountLocked = 40009
+
+	// PromptNotFound 代表提示词不存在或超出可访问范围 (48001)
+	PromptNotFound = 48001
+	// PromptCodeDuplicate 代表提示词编码已存在或已被逻辑删除记录占用 (48002)
+	PromptCodeDuplicate = 48002
+	// PromptCodeImmutable 代表提示词编码创建后不可修改 (48003)
+	PromptCodeImmutable = 48003
+	// PromptConflict 代表提示词已被其他操作并发修改，lockVersion 陈旧 (48004)
+	PromptConflict = 48004
+	// PromptTemplateInvalid 代表提示词模板不合法 (48005)
+	PromptTemplateInvalid = 48005
+	// PromptVariableInvalid 代表提示词变量定义或运行时输入不合法 (48006)
+	PromptVariableInvalid = 48006
+	// PromptNotPublished 代表提示词尚未发布 (48007)
+	PromptNotPublished = 48007
+	// PromptDisabled 代表提示词已停用 (48008)
+	PromptDisabled = 48008
+	// PromptDeleteForbidden 代表存在发布历史的提示词不允许删除 (48009)
+	PromptDeleteForbidden = 48009
+	// PromptRollbackTargetInvalid 代表回滚目标版本不合法 (48010)
+	PromptRollbackTargetInvalid = 48010
+	// PromptServiceUnavailable 代表提示词服务暂不可用 (48011)
+	PromptServiceUnavailable = 48011
+	// PromptTypeInvalid 代表提示词类型无效 (48012)
+	PromptTypeInvalid = 48012
+	// PromptPublishModeInvalid 代表提示词发布方式无效 (48013)
+	PromptPublishModeInvalid = 48013
+	// PromptPublishModeConflict 代表当前发布方式不允许执行该操作 (48014)
+	PromptPublishModeConflict = 48014
+	// PromptAutoPublishNoteRequired 代表自动发布必须填写变更说明 (48015)
+	PromptAutoPublishNoteRequired = 48015
+	// PromptDataScopeUnavailable 代表提示词数据权限未配置或暂不可用 (48016)
+	PromptDataScopeUnavailable = 48016
+	// PromptSystemPolicyForbidden 代表无权维护系统提示词策略 (48017)
+	PromptSystemPolicyForbidden = 48017
+	// PromptSystemPolicyInvalid 代表系统提示词策略配置不合法 (48018)
+	PromptSystemPolicyInvalid = 48018
+
+	// TagCategoryNotFound 代表标签分类不存在 (48101)
+	TagCategoryNotFound = 48101
+	// TagNotFound 代表标签不存在 (48102)
+	TagNotFound = 48102
+	// TagCategoryCodeDuplicate 代表标签分类编码已存在或被删除记录占用 (48103)
+	TagCategoryCodeDuplicate = 48103
+	// TagCodeDuplicate 代表分类内标签编码已存在或被删除记录占用 (48104)
+	TagCodeDuplicate = 48104
+	// TagSelectionRuleInvalid 代表标签分类选择规则不合法 (48105)
+	TagSelectionRuleInvalid = 48105
+	// TagImmutableField 代表不可变字段不允许修改 (48106)
+	TagImmutableField = 48106
+	// TagParentInvalid 代表父标签不合法 (48107)
+	TagParentInvalid = 48107
+	// TagCycleDetected 代表标签层级存在循环 (48108)
+	TagCycleDetected = 48108
+	// TagDepthExceeded 代表标签层级超过最大深度 (48109)
+	TagDepthExceeded = 48109
+	// TagCategoryNotEmpty 代表标签分类下仍存在未删除标签 (48110)
+	TagCategoryNotEmpty = 48110
+	// TagHasChildren 代表标签下仍存在未删除子标签 (48111)
+	TagHasChildren = 48111
+	// TagConflict 代表标签分类或标签已被其他操作并发修改，lockVersion 陈旧 (48112)
+	TagConflict = 48112
+	// TagStatusInvalid 代表标签状态不合法 (48113)
+	TagStatusInvalid = 48113
+	// TagCodeInvalid 代表标签分类或标签编码格式不合法 (48114)
+	TagCodeInvalid = 48114
+	// TagRuntimeUnavailable 代表标签运行时服务暂不可用 (48115)
+	TagRuntimeUnavailable = 48115
 )
 
 // codeMsgMap 维护错误码与默认标准中文提示语的映射关系字典
 var codeMsgMap = map[int]string{
-	OK:                "操作成功",
-	RequestParamError: "请求参数错误",
-	Unauthorized:      "请求未授权",
-	Forbidden:         "无权访问当前资源",
-	NotFound:          "请求资源不存在",
-	MethodNotAllowed:  "请求方法不允许",
-	ServerCommonError: "服务器内部错误",
+	OK:                 "操作成功",
+	RequestParamError:  "请求参数错误",
+	Unauthorized:       "请求未授权",
+	Forbidden:          "无权访问当前资源",
+	NotFound:           "请求资源不存在",
+	MethodNotAllowed:   "请求方法不允许",
+	TooManyRequests:    "请求过于频繁，请稍后重试",
+	ServerCommonError:  "服务器内部错误",
+	ServiceUnavailable: "当前功能不可用",
 
 	TokenExpired:     "Token已过期，请重新登录",
 	TokenInvalid:     "无效的访问令牌",
@@ -158,6 +277,71 @@ var codeMsgMap = map[int]string{
 	CaptchaError:     "验证码错误或已失效",
 	DataNotExist:     "查询数据不存在",
 	DataAlreadyExist: "数据已存在，请勿重复操作",
+	AccountLocked:    "密码连续错误次数过多，账号已临时锁定，请稍后再试",
+
+	PromptNotFound:                "提示词不存在",
+	PromptCodeDuplicate:           "提示词编码已存在",
+	PromptCodeImmutable:           "提示词编码创建后不可修改",
+	PromptConflict:                "提示词已被其他操作修改，请刷新后重试",
+	PromptTemplateInvalid:         "提示词模板不合法",
+	PromptVariableInvalid:         "提示词变量不合法",
+	PromptNotPublished:            "提示词尚未发布",
+	PromptDisabled:                "提示词已停用",
+	PromptDeleteForbidden:         "存在发布历史的提示词不允许删除",
+	PromptRollbackTargetInvalid:   "回滚目标版本不合法",
+	PromptServiceUnavailable:      "提示词服务暂不可用",
+	PromptTypeInvalid:             "提示词类型无效",
+	PromptPublishModeInvalid:      "提示词发布方式无效",
+	PromptPublishModeConflict:     "当前发布方式不允许执行该操作",
+	PromptAutoPublishNoteRequired: "自动发布必须填写变更说明",
+	PromptDataScopeUnavailable:    "提示词数据权限未配置或暂不可用",
+	PromptSystemPolicyForbidden:   "无权维护系统提示词策略",
+	PromptSystemPolicyInvalid:     "系统提示词策略配置不合法",
+
+	TagCategoryNotFound:      "标签分类不存在",
+	TagNotFound:              "标签不存在",
+	TagCategoryCodeDuplicate: "标签分类编码已存在",
+	TagCodeDuplicate:         "标签编码已存在",
+	TagSelectionRuleInvalid:  "标签分类选择规则不合法",
+	TagImmutableField:        "不可变字段不允许修改",
+	TagParentInvalid:         "父标签不合法",
+	TagCycleDetected:         "标签层级存在循环",
+	TagDepthExceeded:         "标签层级超过最大深度",
+	TagCategoryNotEmpty:      "标签分类下仍存在标签",
+	TagHasChildren:           "标签下仍存在子标签",
+	TagConflict:              "数据已被其他操作修改，请刷新后重试",
+	TagStatusInvalid:         "标签状态不合法",
+	TagCodeInvalid:           "标签编码格式不合法",
+	TagRuntimeUnavailable:    "标签运行时服务暂不可用",
+
+	SettingsInvalidData:           "运行时配置数据无效",
+	SettingsConflict:              "设置已被其他操作修改，请刷新最新值后重试",
+	SettingsUnavailable:           "设置服务暂不可用，请稍后重试",
+	VPNOperatorGrantDisabled:      "当前租户已暂停运营发放新的 VPN 订阅",
+	VPNSubscriptionLinkDisabled:   "当前租户已暂停获取原生订阅链接",
+	VPNAccountManualWriteDisabled: "当前租户已暂停提交新的 VPN 人工账户操作",
+
+	CommerceUnavailable:         "商城暂不可用",
+	CommerceMethodUnsupported:   "当前仅支持积分兑换",
+	CommerceNotFound:            "记录不存在或无权访问",
+	CommerceCodeDuplicate:       "编码已被占用",
+	CommerceConflict:            "记录已变更，请刷新",
+	CommerceSaleChanged:         "成交条件已变化，请重新确认",
+	CommerceNotSaleable:         "商品或规格当前不可兑换",
+	CommercePointsInsufficient:  "可用积分不足",
+	CommerceAccountFrozen:       "积分账户已冻结",
+	CommerceStockInsufficient:   "可用库存不足",
+	CommerceRequestConflict:     "请求号与原操作参数不一致",
+	CommerceReversalForbidden:   "此记录不可撤销或已撤销",
+	CommerceImportInvalid:       "整批导入校验失败",
+	CommerceKeyUnavailable:      "库存交付暂不可用",
+	CommerceFileUnavailable:     "资料暂不可下载，请稍后重试",
+	CommerceDeleteForbidden:     "存在业务引用，不能删除",
+	CommerceScopeUnavailable:    "无法确认当前数据权限",
+	CommerceArithmeticInvalid:   "积分数值超出允许范围",
+	CommerceVPNPlanConflict:     "已有套餐，可在已购周期全部结束后更换",
+	CommerceMultipleSKUs:        "此商品包含多个规格，请在规格管理中逐个编辑",
+	CommerceRechargeUnavailable: "当前充值或所选支付方式不可用，请刷新后重新选择",
 }
 
 // MapErrMsg 根据错误码获取标准错误提示。
@@ -167,4 +351,28 @@ func MapErrMsg(errCode int) string {
 		return msg
 	}
 	return "服务器开小差了，请稍后再试"
+}
+
+// MapErrMsgLocale 根据语言和错误码返回标准文案，未知错误码使用对应语种的兜底文案。
+func MapErrMsgLocale(locale string, errCode int) string {
+	if i18n.NormalizeLocale(locale) == i18n.LocaleEN {
+		if msg, ok := codeMsgMapEN[errCode]; ok {
+			return msg
+		}
+		return "Something went wrong. Please try again later."
+	}
+	return MapErrMsg(errCode)
+}
+
+// MapErrMsgCtx 根据请求上下文的语言返回标准错误码文案。
+func MapErrMsgCtx(ctx context.Context, errCode int) string {
+	return MapErrMsgLocale(i18n.FromLocale(ctx), errCode)
+}
+
+// LocalizeErrMsg 翻译空文案或标准中文文案，并保留调用方提供的自定义文案。
+func LocalizeErrMsg(ctx context.Context, errCode int, msg string) string {
+	if msg == "" || msg == MapErrMsg(errCode) {
+		return MapErrMsgCtx(ctx, errCode)
+	}
+	return msg
 }

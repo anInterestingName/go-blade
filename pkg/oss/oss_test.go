@@ -13,12 +13,23 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/go-blade/pkg/i18n"
 	"time"
 
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 )
+
+// TestObjectKeyReturnsLocalizedFileTypeError 验证上传拒绝文案使用请求语言。
+func TestObjectKeyReturnsLocalizedFileTypeError(t *testing.T) {
+	ctx := i18n.WithLocale(t.Context(), i18n.LocaleEN)
+	_, err := BuildTenantObjectKey(ctx, "fixture.exe")
+	if err == nil || !strings.Contains(err.Error(), "Unsupported file type") {
+		t.Fatalf("unexpected file type error: %v", err)
+	}
+}
 
 func TestBuildTenantObjectKey_TenantIsolationAndSecurity(t *testing.T) {
 	// 1. 默认租户 (000000)
@@ -427,6 +438,7 @@ func TestUploadAndPresignedHTTPHandlers(t *testing.T) {
 	}
 
 	getPresignReq := httptest.NewRequest(http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=GET&objectKey="+url.QueryEscape(uploadResp.Data.Name), nil)
+	getPresignReq.Header.Set(tenant.HeaderTenantID, "999999")
 	getPresignRec := httptest.NewRecorder()
 	presignHandler.ServeHTTP(getPresignRec, getPresignReq)
 

@@ -138,6 +138,19 @@ type HTTPAdminClient struct {
 	client  *httpclient.Client
 }
 
+// RejectConsentRequest 拒绝授权挑战，由 Hydra 安全返回原客户端的 access_denied 回调。
+func (c *HTTPAdminClient) RejectConsentRequest(ctx context.Context, challenge string) (*RedirectResponse, error) {
+	if strings.TrimSpace(challenge) == "" {
+		return nil, errors.New("consent_challenge cannot be empty")
+	}
+	endpoint := fmt.Sprintf("%s/admin/oauth2/auth/requests/consent/reject?consent_challenge=%s", c.baseURL, url.QueryEscape(challenge))
+	var res RedirectResponse
+	if err := c.doJSON(ctx, http.MethodPut, endpoint, map[string]string{"error": "access_denied", "error_description": "用户取消授权"}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // NewHTTPAdminClient 构造并初始化 HTTPAdminClient 实例。
 // baseURL 为 Hydra Admin 服务地址（例如 "http://localhost:4445"）。
 func NewHTTPAdminClient(baseURL string, rawClient ...*http.Client) *HTTPAdminClient {

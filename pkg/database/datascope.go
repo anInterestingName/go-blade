@@ -3,6 +3,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/go-blade/pkg/jwt"
@@ -14,6 +15,8 @@ import (
 type DataScopeType int
 
 const (
+	// DataScopeNone 拒绝访问任何记录，用于身份或范围解析失败后的显式拒绝。
+	DataScopeNone DataScopeType = -1
 	// DataScopeAll 全部数据权限（不附加任何行级过滤条件）
 	DataScopeAll DataScopeType = 1
 	// DataScopeCustom 自定义部门数据权限（过滤条件：dept_id IN (?)）
@@ -24,6 +27,8 @@ const (
 	DataScopeDeptAndChild DataScopeType = 4
 	// DataScopeSelf 仅本人数据权限（过滤条件：create_user = ?）
 	DataScopeSelf DataScopeType = 5
+	// DataScopeUnion 合并多个角色的部门范围与本人范围。
+	DataScopeUnion DataScopeType = 6
 )
 
 const (
@@ -47,6 +52,8 @@ type DataScope struct {
 	DeptColumn string
 	// UserColumn 自定义本人数据过滤列名（为空时默认使用 "create_user"）
 	UserColumn string
+	// IncludeSelf 指定合并范围是否包含本人记录，仅用于 DataScopeUnion。
+	IncludeSelf bool
 }
 
 type dataScopeCtxKeyType struct{}
@@ -87,6 +94,8 @@ func (p *DataScopePlugin) Name() string {
 // Initialize 向 GORM 注册 Query 生命周期的前置行级数据权限过滤钩子。
 func (p *DataScopePlugin) Initialize(db *gorm.DB) error {
 	_ = db.Callback().Query().Before("gorm:query").Register("blade:datascope_query", p.queryCallback)
+	_ = db.Callback().Update().Before("gorm:update").Register("blade:datascope_update", p.queryCallback)
+	_ = db.Callback().Delete().Before("gorm:delete").Register("blade:datascope_delete", p.queryCallback)
 	return nil
 }
 
@@ -111,9 +120,47 @@ func (p *DataScopePlugin) queryCallback(db *gorm.DB) {
 	}
 
 	switch scope.Type {
+	case DataScopeNone:
+		stmt.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "1 = 0"}}})
+	case DataScopeUnion:
+		var alternatives []clause.Expression
+		if len(scope.DeptIDs) > 0 {
+			col, exists := resolveDeptColumn(stmt, scope.DeptColumn)
+			if !exists {
+				_ = db.AddError(errors.New("数据权限缺少部门字段"))
+				return
+			}
+			values := make([]any, 0, len(scope.DeptIDs))
+			for _, id := range scope.DeptIDs {
+				if id > 0 {
+					values = append(values, id)
+				}
+			}
+			if len(values) > 0 {
+				alternatives = append(alternatives, clause.IN{Column: clause.Column{Table: stmt.Table, Name: col}, Values: values})
+			}
+		}
+		if scope.IncludeSelf && scope.UserID > 0 {
+			col, exists := resolveUserColumn(stmt, scope.UserColumn)
+			if !exists {
+				_ = db.AddError(errors.New("数据权限缺少本人字段"))
+				return
+			}
+			alternatives = append(alternatives, clause.Eq{Column: clause.Column{Table: stmt.Table, Name: col}, Value: scope.UserID})
+		}
+		if len(alternatives) == 0 {
+			stmt.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "1 = 0"}}})
+		} else {
+			stmt.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "(?)", Vars: []any{clause.Or(alternatives...)}}}})
+		}
 	case DataScopeDept:
 		col, exists := resolveDeptColumn(stmt, scope.DeptColumn)
 		if !exists {
+			_ = db.AddError(errors.New("数据权限缺少部门字段"))
+			return
+		}
+		if scope.DeptID <= 0 {
+			stmt.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "1 = 0"}}})
 			return
 		}
 		stmt.AddClause(clause.Where{
@@ -128,6 +175,7 @@ func (p *DataScopePlugin) queryCallback(db *gorm.DB) {
 	case DataScopeCustom, DataScopeDeptAndChild:
 		col, exists := resolveDeptColumn(stmt, scope.DeptColumn)
 		if !exists {
+			_ = db.AddError(errors.New("数据权限缺少部门字段"))
 			return
 		}
 		deptIDs := scope.DeptIDs
@@ -148,6 +196,10 @@ func (p *DataScopePlugin) queryCallback(db *gorm.DB) {
 		}
 		values := make([]any, len(deptIDs))
 		for i, id := range deptIDs {
+			if id <= 0 {
+				_ = db.AddError(errors.New("数据权限部门ID必须为正数"))
+				return
+			}
 			values[i] = id
 		}
 		stmt.AddClause(clause.Where{
@@ -162,6 +214,11 @@ func (p *DataScopePlugin) queryCallback(db *gorm.DB) {
 	case DataScopeSelf:
 		col, exists := resolveUserColumn(stmt, scope.UserColumn)
 		if !exists {
+			_ = db.AddError(errors.New("数据权限缺少本人字段"))
+			return
+		}
+		if scope.UserID <= 0 {
+			stmt.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "1 = 0"}}})
 			return
 		}
 		stmt.AddClause(clause.Where{
@@ -172,6 +229,8 @@ func (p *DataScopePlugin) queryCallback(db *gorm.DB) {
 				},
 			},
 		})
+	default:
+		_ = db.AddError(errors.New("无效的数据权限类型"))
 	}
 }
 

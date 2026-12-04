@@ -1,0 +1,402 @@
+// Package server 实现 ResourceService gRPC 服务契约。
+package server
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/oss"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/resource/internal/model"
+	"github.com/go-blade/services/resource/internal/svc"
+	"github.com/zeromicro/go-zero/core/logx"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+)
+
+// ResourceServer 实现 resourcev1.ResourceServiceServer 接口契约。
+type ResourceServer struct {
+	resourcev1.UnimplementedResourceServiceServer
+	svcCtx *svc.ServiceContext
+}
+
+// NewResourceServer 构造 ResourceServer 实例。
+func NewResourceServer(svcCtx *svc.ServiceContext) *ResourceServer {
+	return &ResourceServer{
+		svcCtx: svcCtx,
+	}
+}
+
+// resolveProvider 仅为新上传选择当前配置，读取历史附件须使用 attachmentProvider。
+func (s *ResourceServer) resolveProvider(ctx context.Context, ossCode string) (oss.Provider, error) {
+	p, _, err := s.uploadStorage(ctx, s.svcCtx.DB, ossCode)
+	return p, err
+}
+
+func mapOssErrorToGRPC(err error) error {
+	if err == nil {
+		return nil
+	}
+	var codeErr *xerr.CodeError
+	if errors.As(err, &codeErr) {
+		switch codeErr.GetCode() {
+		case xerr.RequestParamError:
+			return status.Error(codes.InvalidArgument, codeErr.GetMsg())
+		case xerr.Unauthorized:
+			return status.Error(codes.Unauthenticated, codeErr.GetMsg())
+		case xerr.Forbidden:
+			return status.Error(codes.PermissionDenied, codeErr.GetMsg())
+		case xerr.NotFound:
+			return status.Error(codes.NotFound, codeErr.GetMsg())
+		default:
+			return status.Error(codes.InvalidArgument, codeErr.GetMsg())
+		}
+	}
+	return status.Error(codes.Internal, err.Error())
+}
+
+// PutFile 上传文件至多租户对象存储，并将附件元数据持久化至 blade_attach 表。
+func (s *ResourceServer) PutFile(ctx context.Context, req *resourcev1.PutFileRequest) (*resourcev1.PutFileResponse, error) {
+	return s.putFile(ctx, req, "")
+}
+
+func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileRequest, purpose string) (*resourcev1.PutFileResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "请求参数不能为空", "Request parameters are required"))
+	}
+	originalFilename := strings.TrimSpace(req.GetOriginalFilename())
+	if originalFilename == "" {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "文件名不能为空", "File name is required"))
+	}
+
+	var result *resourcev1.PutFileResponse
+	upload := func(db *gorm.DB) error {
+		provider, identity, err := s.uploadStorage(ctx, db, req.GetOssCode())
+		if err != nil {
+			return err
+		}
+
+		size := req.GetSize()
+		if size <= 0 {
+			size = int64(len(req.GetContent()))
+		}
+
+		ossFile, err := provider.PutObject(
+			ctx,
+			originalFilename,
+			bytes.NewReader(req.GetContent()),
+			size,
+			req.GetContentType(),
+		)
+		if err != nil {
+			return mapOssErrorToGRPC(err)
+		}
+
+		if _, local := provider.(*oss.LocalProvider); local {
+			ossFile.Link = fileContentLink(ossFile.Name)
+		}
+		ext := strings.TrimPrefix(strings.ToLower(path.Ext(ossFile.OriginalName)), ".")
+		attach := model.Attach{
+			ID:                 snowflake.NextID(),
+			StorageConfigID:    identity.StorageConfigID,
+			StorageFingerprint: identity.StorageFingerprint,
+			TenantID:           tenant.FromTenant(ctx),
+			Link:               ossFile.Link,
+			Domain:             ossFile.Domain,
+			Name:               ossFile.Name,
+			OriginalName:       ossFile.OriginalName,
+			Extension:          ext,
+			AttachSize:         ossFile.Size,
+			ContentType:        ossFile.ContentType,
+			Status:             1,
+		}
+		if purpose == publicCover {
+			actor := jwt.FromClaims(ctx)
+			attach.Purpose = purpose
+			attach.ContentType = req.GetContentType()
+			attach.Link, attach.Domain = "", ""
+			attach.CreateUser, attach.UpdateUser = snowflake.ID(actor.UserID), snowflake.ID(actor.UserID)
+			attach.CreateDept = snowflake.ID(actor.DeptID)
+			attach.CreateTime = time.Now().UTC().Truncate(time.Millisecond)
+			attach.UpdateTime = attach.CreateTime
+		}
+
+		if db != nil {
+			if err := db.WithContext(ctx).Create(&attach).Error; err != nil {
+				logx.WithContext(ctx).Errorf("save attach metadata failed: %v", err)
+				if cleanupErr := provider.DeleteObject(ctx, ossFile.Name); cleanupErr != nil {
+					logx.WithContext(ctx).Errorf("upload compensation failed for object %s: %v", ossFile.Name, cleanupErr)
+					return status.Error(codes.Internal, "附件登记失败且对象清理失败，请联系管理员核对孤立对象")
+				}
+				return status.Error(codes.Internal, "附件登记失败，上传对象已清理，请重试")
+			}
+		} else {
+			attach.CreateTime = time.Now()
+		}
+		result = &resourcev1.PutFileResponse{Attach: toProtoAttach(attach)}
+		return nil
+	}
+	var err error
+	if s.svcCtx.DB != nil {
+		err = s.svcCtx.DB.WithContext(ctx).Transaction(upload)
+	} else {
+		err = upload(nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+
+}
+
+// GetPresignedURL 生成当前租户隔离对象的预签名上传（PUT）或下载（GET）链接。
+func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.GetPresignedURLRequest) (*resourcev1.GetPresignedURLResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "请求参数不能为空", "Request parameters are required"))
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(req.GetMethod()))
+	if method == "" {
+		if strings.TrimSpace(req.GetObjectKey()) != "" {
+			method = http.MethodGet
+		} else {
+			method = http.MethodPut
+		}
+	}
+
+	expires := oss.DefaultPresignExpires
+	if req.GetExpires() > 0 {
+		expires = time.Duration(req.GetExpires()) * time.Second
+	}
+
+	switch method {
+	case http.MethodPut:
+		if req.GetObjectKey() != "" {
+			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "直传不允许覆盖既有对象", "Direct upload cannot overwrite an existing object"))
+		}
+		filename := strings.TrimSpace(req.GetFilename())
+		if filename == "" {
+			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "缺少 filename 参数", "The filename parameter is required"))
+		}
+		provider, err := s.resolveProvider(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		objectKey, uploadURL, pErr := provider.PresignedPutURL(ctx, filename, expires)
+		if pErr != nil {
+			return nil, mapOssErrorToGRPC(pErr)
+		}
+		return &resourcev1.GetPresignedURLResponse{
+			ObjectKey: objectKey,
+			Url:       uploadURL,
+			Method:    http.MethodPut,
+			Expires:   int64(expires.Seconds()),
+		}, nil
+
+	case http.MethodGet:
+		objectKey := strings.TrimSpace(req.GetObjectKey())
+		if objectKey == "" {
+			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "缺少 objectKey 参数", "The objectKey parameter is required"))
+		}
+		attach, aErr := s.findAttachment(ctx, objectKey)
+		if aErr != nil {
+			return nil, aErr
+		}
+		if attach.Purpose == commercePrivate {
+			return nil, status.Error(codes.PermissionDenied, i18n.Text(ctx, "私有资料须通过购买权益下载", "A purchase entitlement is required to download this private file"))
+		}
+		provider, aErr := s.attachmentProvider(ctx, attach)
+		if aErr != nil {
+			return nil, aErr
+		}
+		downloadURL, pErr := provider.PresignedGetURL(ctx, objectKey, expires)
+		if pErr != nil {
+			return nil, mapOssErrorToGRPC(pErr)
+		}
+		if _, local := provider.(*oss.LocalProvider); local {
+			downloadURL = localSignedLink(objectKey, downloadURL)
+		}
+		return &resourcev1.GetPresignedURLResponse{
+			ObjectKey: objectKey,
+			Url:       downloadURL,
+			Method:    http.MethodGet,
+			Expires:   int64(expires.Seconds()),
+		}, nil
+
+	default:
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "method 仅支持 PUT 或 GET", "The method must be PUT or GET"))
+	}
+}
+
+// ListAttaches 分页查询当前租户下的附件元数据列表。
+func (s *ResourceServer) ListAttaches(ctx context.Context, req *resourcev1.ListAttachesRequest) (*resourcev1.ListAttachesResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "resource database not initialized")
+	}
+
+	current := int64(1)
+	size := int64(10)
+	if req != nil {
+		if req.Current > 0 {
+			current = req.Current
+		}
+		if req.Size > 0 {
+			size = req.Size
+		}
+		if size > 100 {
+			size = 100
+		}
+	}
+
+	db := s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).Where("is_deleted = 0 AND purpose <> ?", commercePrivate)
+	if req != nil {
+		if orig := strings.TrimSpace(req.GetOriginalName()); orig != "" {
+			db = db.Where("original_name LIKE ?", "%"+orig+"%")
+		}
+		if ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.GetExtension())), "."); ext != "" {
+			db = db.Where("extension = ?", ext)
+		}
+	}
+
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		logx.WithContext(ctx).Errorf("count attaches failed: %v", err)
+		return nil, status.Error(codes.Internal, "count attaches failed")
+	}
+
+	var attaches []model.Attach
+	offset := int((current - 1) * size)
+	if total > 0 {
+		if err := db.Order("id desc").Offset(offset).Limit(int(size)).Find(&attaches).Error; err != nil {
+			logx.WithContext(ctx).Errorf("query attaches failed: %v", err)
+			return nil, status.Error(codes.Internal, "query attaches failed")
+		}
+	}
+
+	records := make([]*resourcev1.AttachInfo, 0, len(attaches))
+	for _, a := range attaches {
+		records = append(records, toProtoAttach(a))
+	}
+
+	return &resourcev1.ListAttachesResponse{
+		Records: records,
+		Total:   total,
+		Size:    size,
+		Current: current,
+	}, nil
+}
+
+// ListOssConfigs 分页查询多租户 OSS 存储配置列表。
+func (s *ResourceServer) ListOssConfigs(ctx context.Context, req *resourcev1.ListOssConfigsRequest) (*resourcev1.ListOssConfigsResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "resource database not initialized")
+	}
+
+	current := int64(1)
+	size := int64(10)
+	if req != nil {
+		if req.Current > 0 {
+			current = req.Current
+		}
+		if req.Size > 0 {
+			size = req.Size
+		}
+		if size > 100 {
+			size = 100
+		}
+	}
+
+	db := s.svcCtx.DB.WithContext(ctx).Model(&model.OssConfig{}).Where("is_deleted = 0")
+	if req != nil {
+		if cat := strings.TrimSpace(req.GetCategory()); cat != "" {
+			db = db.Where("category = ?", cat)
+		}
+		if code := strings.TrimSpace(req.GetOssCode()); code != "" {
+			db = db.Where("oss_code LIKE ?", "%"+code+"%")
+		}
+	}
+
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		logx.WithContext(ctx).Errorf("count oss configs failed: %v", err)
+		return nil, status.Error(codes.Internal, "count oss configs failed")
+	}
+
+	var list []model.OssConfig
+	offset := int((current - 1) * size)
+	if total > 0 {
+		if err := db.Order("id desc").Offset(offset).Limit(int(size)).Find(&list).Error; err != nil {
+			logx.WithContext(ctx).Errorf("query oss configs failed: %v", err)
+			return nil, status.Error(codes.Internal, "query oss configs failed")
+		}
+	}
+
+	records := make([]*resourcev1.OssConfigInfo, 0, len(list))
+	for _, item := range list {
+		records = append(records, toProtoOssConfig(item))
+	}
+
+	return &resourcev1.ListOssConfigsResponse{
+		Records: records,
+		Total:   total,
+		Size:    size,
+		Current: current,
+	}, nil
+}
+
+func toProtoAttach(a model.Attach) *resourcev1.AttachInfo {
+	createTime := ""
+	if !a.CreateTime.IsZero() {
+		createTime = a.CreateTime.Format("2006-01-02 15:04:05")
+	}
+	return &resourcev1.AttachInfo{
+		Id:              a.ID.Int64(),
+		TenantId:        a.TenantID,
+		Link:            a.Link,
+		Domain:          a.Domain,
+		Name:            a.Name,
+		OriginalName:    a.OriginalName,
+		Extension:       a.Extension,
+		AttachSize:      a.AttachSize,
+		ContentType:     a.ContentType,
+		Status:          int32(a.Status),
+		CreateUser:      a.CreateUser.Int64(),
+		CreateDept:      a.CreateDept.Int64(),
+		CreateTime:      createTime,
+		StorageConfigId: a.StorageConfigID.Int64(),
+		StorageState:    attachmentStorageState(a),
+	}
+}
+
+func toProtoOssConfig(c model.OssConfig) *resourcev1.OssConfigInfo {
+	createTime := ""
+	if !c.CreateTime.IsZero() {
+		createTime = c.CreateTime.Format("2006-01-02 15:04:05")
+	}
+	return &resourcev1.OssConfigInfo{
+		Id:         c.ID.Int64(),
+		TenantId:   c.TenantID,
+		Category:   c.Category,
+		OssCode:    c.OssCode,
+		Endpoint:   c.Endpoint,
+		AccessKey:  c.AccessKey,
+		SecretKey:  maskedSecret(c.SecretKey.String()),
+		BucketName: c.BucketName,
+		Region:     c.Region,
+		BaseDir:    c.BaseDir,
+		Remark:     c.Remark,
+		Status:     int32(c.Status),
+		CreateTime: createTime,
+	}
+}

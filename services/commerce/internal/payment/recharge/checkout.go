@@ -1,0 +1,325 @@
+// Package recharge 管理充值成交快照、收银台和支付订单查询。
+package recharge
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/asset"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/go-blade/services/commerce/internal/payment/configuration"
+	"gorm.io/gorm"
+)
+
+const checkoutTTL = 15 * time.Minute
+const firstCheckDelay = 30 * time.Second
+const maxActiveUnpaidPerBuyer = 10
+
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+
+// Service 使用已授权的商城会话和原商户处理充值。
+type Service struct {
+	// Configuration 提供经营租户、数据库和支付路由。
+	Configuration configuration.Service
+	// NewAdapter 为模拟渠道测试提供替换入口，运行时默认使用实际适配器。
+	NewAdapter func(channel.Merchant) (channel.Adapter, error)
+}
+
+// ValidateURLs 检查部署端配置的回调源站和可选回跳地址。
+func ValidateURLs(notifyOrigin, returnURL string) error {
+	return configuration.ValidateAddresses(notifyOrigin, returnURL)
+}
+
+func parseHTTPS(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || strings.Contains(raw, "#") {
+		return nil, errors.New("invalid HTTPS URL")
+	}
+	if _, err := url.ParseQuery(u.RawQuery); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (s Service) open(ctx context.Context) (*domain.Session, error) {
+	return domain.Open(ctx, s.Configuration.DB, s.Configuration.Tenant)
+}
+
+// Checkout 先保存成交快照，再以稳定商户单号提交原渠道。
+func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) (*v1.RechargeCheckout, error) {
+	session, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	method, terminal, requestID := req.GetMethod(), req.GetTerminal(), req.GetRequestId()
+	if !requestIDPattern.MatchString(requestID) ||
+		(method != channel.Alipay && method != channel.WeChat) || (terminal != channel.Desktop && terminal != channel.Mobile) {
+		return nil, domain.Invalid()
+	}
+
+	pricingMode := req.GetPricingMode()
+	if pricingMode == "" {
+		pricingMode = PricingModePackage
+	}
+	var (
+		packageID       snowflake.ID
+		packageRevision int64
+		customAmountFen int64
+		policyRevision  int64
+		expectedPoints  int64
+		hash            []byte
+	)
+	switch pricingMode {
+	case PricingModePackage:
+		if req.GetAmountFen() != "" || req.GetPolicyRevision() != "" || req.GetExpectedPoints() != "" {
+			return nil, domain.Invalid()
+		}
+		var idErr, revErr error
+		packageID, idErr = domain.ID(req.GetPackageId())
+		packageRevision, revErr = domain.ParsePositive(req.GetPackageRevision())
+		if idErr != nil || revErr != nil {
+			return nil, domain.Invalid()
+		}
+		hash, _ = hex.DecodeString(domain.Digest(packageID.String(), strconv.FormatInt(packageRevision, 10), method, terminal))
+	case PricingModeCustom:
+		if req.GetPackageId() != "" || req.GetPackageRevision() != "" {
+			return nil, domain.Invalid()
+		}
+		var amtErr, revErr, ptsErr error
+		customAmountFen, amtErr = domain.ParsePositive(req.GetAmountFen())
+		policyRevision, revErr = domain.ParsePositive(req.GetPolicyRevision())
+		expectedPoints, ptsErr = domain.ParsePositive(req.GetExpectedPoints())
+		if amtErr != nil || revErr != nil || ptsErr != nil {
+			return nil, domain.Invalid()
+		}
+		hash, _ = hex.DecodeString(domain.Digest(PricingModeCustom, strconv.FormatInt(customAmountFen, 10),
+			strconv.FormatInt(policyRevision, 10), strconv.FormatInt(expectedPoints, 10), method, terminal))
+	default:
+		return nil, domain.Invalid()
+	}
+	if row, err := replay(session, requestID, hash); row != nil || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		return row.checkout(domain.Now()), nil
+	}
+
+	enabled, err := s.Configuration.CheckoutEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, domain.Fail(xerr.CommerceRechargeUnavailable)
+	}
+
+	var rechargeID snowflake.ID
+	var paymentID snowflake.ID
+	var request channel.CheckoutRequest
+	var adapter channel.Adapter
+	err = session.Transaction(ctx, func(tx *domain.Session) error {
+		adapter = nil
+		owner, dept := snowflake.ID(tx.Actor.UserID), snowflake.ID(tx.Actor.DeptID)
+		account, err := asset.LockAccount(ctx, tx, owner, dept, true)
+		if err != nil {
+			return err
+		}
+		// 在账户锁内重读，覆盖并发请求在首次查询时尚未提交的窗口。
+		if row, err := replay(tx, requestID, hash); row != nil || err != nil {
+			if row != nil {
+				rechargeID = row.ID
+			}
+			return err
+		}
+		if account.Status != model.AccountActive {
+			return domain.Fail(xerr.CommerceAccountFrozen)
+		}
+		var activeUnpaid int64
+		if err := tx.DB.Table("blade_commerce_recharge_order AS r").
+			Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = r.tenant_id AND p.recharge_id = r.id").
+			Where("r.tenant_id = ? AND r.is_deleted = 0 AND r.buyer_id = ? AND p.state IN ('CREATED','UNKNOWN','PENDING') AND p.expires_at > ?",
+				tx.Tenant, owner, domain.Now()).
+			Count(&activeUnpaid).Error; err != nil {
+			return err
+		}
+		if activeUnpaid >= maxActiveUnpaidPerBuyer {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		addresses, err := s.Configuration.Addresses(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if addresses.NotifyOrigin == "" {
+			return domain.Fail(xerr.CommerceRechargeUnavailable)
+		}
+
+		var (
+			amount          int64
+			points          int64
+			bonusPoints     int64
+			packageName     string
+			orderPackageID  any
+			orderPackageRev int64
+			orderPolicyRev  int64
+		)
+		if pricingMode == PricingModePackage {
+			pkg, err := s.Configuration.LockPackage(ctx, tx, packageID, packageRevision)
+			if err != nil {
+				var code *xerr.CodeError
+				if errors.As(err, &code) && code.Code == xerr.CommerceConflict {
+					return domain.Fail(xerr.CommerceSaleChanged)
+				}
+				return err
+			}
+			amount, err = domain.ParsePositive(pkg.AmountFen)
+			if err != nil {
+				return err
+			}
+			points, err = domain.ParsePositive(pkg.Points)
+			if err != nil {
+				return err
+			}
+			packageName = pkg.Name
+			orderPackageID = packageID
+			orderPackageRev = packageRevision
+		} else {
+			policy, err := s.Configuration.LockCustomPolicy(ctx, tx, policyRevision)
+			if err != nil {
+				var code *xerr.CodeError
+				if errors.As(err, &code) && code.Code == xerr.CommerceConflict {
+					return domain.Fail(xerr.CommerceSaleChanged)
+				}
+				return err
+			}
+			var enabledPackages []*v1.RechargePackage
+			if policy.ApplyTierBonus {
+				enabledPackages, err = s.Configuration.LockEnabledPackages(ctx, tx)
+				if err != nil {
+					return err
+				}
+			}
+			quote, err := CalculateCustomQuote(customAmountFen, policy, enabledPackages)
+			if err != nil {
+				return err
+			}
+			if quote.TotalPoints != expectedPoints {
+				return domain.Fail(xerr.CommerceSaleChanged)
+			}
+			amount = customAmountFen
+			points = quote.TotalPoints
+			bonusPoints = quote.BonusPoints
+			packageName = customPackageDisplayName
+			orderPackageID = nil
+			orderPackageRev = 0
+			orderPolicyRev = policyRevision
+		}
+
+		route, err := s.Configuration.ResolveRoute(ctx, tx, method, terminal)
+		if err != nil {
+			var code *xerr.CodeError
+			if errors.As(err, &code) && code.Code == xerr.CommerceUnavailable {
+				return domain.Fail(xerr.CommerceRechargeUnavailable)
+			}
+			return err
+		}
+		adapter, err = s.adapter(route)
+		if err != nil {
+			return domain.Fail(xerr.CommerceUnavailable)
+		}
+		now := domain.Now()
+		rechargeID, paymentID = snowflake.NextID(), snowflake.NextID()
+		request = channel.CheckoutRequest{
+			OrderNo: paymentID.String(), Method: method, Terminal: terminal,
+			Subject: "积分充值", AmountFen: amount, ExpiresAt: now.Add(checkoutTTL),
+			NotifyURL: strings.TrimRight(addresses.NotifyOrigin, "/") + "/blade-commerce/payment/notify/" + route.Channel + "/" + route.MerchantID.String(),
+			ReturnURL: returnTo(addresses.ReturnUrl, rechargeID),
+			ClientIP:  req.GetClientIp(),
+		}
+		order := map[string]any{
+			"id": rechargeID, "buyer_id": owner, "buyer_dept_id": dept, "account_id": account.ID,
+			"request_id": requestID, "request_hash": hash, "pricing_mode": pricingMode,
+			"package_id": orderPackageID, "package_revision": orderPackageRev,
+			"custom_policy_revision": orderPolicyRev, "package_name": packageName,
+			"amount_fen": amount, "currency": channel.CNY, "points": points, "bonus_points": bonusPoints,
+			"credit_state": "UNPAID", "tenant_id": tx.Tenant,
+			"create_user": owner, "create_dept": dept, "create_time": now, "update_user": owner, "update_time": now,
+		}
+		if err := tx.DB.Table("blade_commerce_recharge_order").Create(order).Error; err != nil {
+			return err
+		}
+		return tx.DB.Table("blade_commerce_payment_order").Create(map[string]any{
+			"id": paymentID, "recharge_id": rechargeID, "merchant_id": route.MerchantID, "channel": route.Channel,
+			"merchant_revision": route.MerchantRevision, "credential_version": route.CredentialVersion,
+			"method": method, "terminal": terminal, "merchant_order_no": request.OrderNo, "state": "CREATED",
+			"tenant_id": tx.Tenant, "expires_at": request.ExpiresAt, "next_check_at": now.Add(firstCheckDelay),
+			"create_time": now, "update_time": now,
+		}).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	if adapter != nil {
+		if err := submit(ctx, session, adapter, paymentID, request); err != nil {
+			return nil, err
+		}
+	}
+	return s.GetMine(ctx, rechargeID.String())
+}
+
+func submit(ctx context.Context, session *domain.Session, adapter channel.Adapter, paymentID snowflake.ID, request channel.CheckoutRequest) error {
+	result, err := adapter.Checkout(ctx, request)
+	now := domain.Now()
+	values := map[string]any{"state": "UNKNOWN", "next_check_at": now, "update_time": now}
+	if err == nil && result.State == channel.PaymentPending && (result.Kind == "QR" || result.Kind == "REDIRECT") &&
+		len(result.Value) > 0 && len(result.Value) <= 4096 {
+		values["state"], values["next_check_at"] = "PENDING", now.Add(firstCheckDelay)
+		values["checkout_kind"], values["checkout_value"] = result.Kind, result.Value
+	}
+	// 断开买家请求后仍给状态落库一个有限窗口。已确认收款时保持收款事实。
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	writeCtx = database.WithSensitiveSQL(writeCtx)
+	return session.Table("payment_order").WithContext(writeCtx).
+		Where("id = ? AND state = 'CREATED'", paymentID).Updates(values).Error
+}
+
+func returnTo(target string, id snowflake.ID) string {
+	if target == "" {
+		return ""
+	}
+	u, err := parseHTTPS(target)
+	if err != nil {
+		return ""
+	}
+	values := u.Query()
+	values.Set("recharge_id", id.String())
+	u.RawQuery = values.Encode()
+	return u.String()
+}
+
+func replay(s *domain.Session, requestID string, hash []byte) (*orderRow, error) {
+	var row orderRow
+	err := orderQuery(s).Where("r.buyer_id = ? AND r.request_id = ?", s.Actor.UserID, requestID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(row.RequestHash, hash) {
+		return nil, domain.Fail(xerr.CommerceRequestConflict)
+	}
+	return &row, nil
+}

@@ -75,7 +75,7 @@ func (p *S3Provider) PutObject(ctx context.Context, originalFilename string, rea
 		return nil, err
 	}
 
-	data, err := readBounded(reader, size, p.cfg.MaxFileSize)
+	data, err := readBounded(ctx, reader, size, p.cfg.MaxFileSize)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func (p *S3Provider) GetObject(ctx context.Context, objectKey string) (io.ReadCl
 		ctx = context.Background()
 	}
 
-	cleanedKey, err := cleanObjectKey(objectKey)
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func (p *S3Provider) DeleteObject(ctx context.Context, objectKey string) error {
 		ctx = context.Background()
 	}
 
-	cleanedKey, err := cleanObjectKey(objectKey)
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
 	if err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ func (p *S3Provider) PresignedGetURL(ctx context.Context, objectKey string, expi
 		return "", ctx.Err()
 	}
 
-	cleanedKey, err := cleanObjectKey(objectKey)
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
 	if err != nil {
 		return "", err
 	}

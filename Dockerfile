@@ -3,8 +3,10 @@
 # 用法示例：
 #   docker build --build-arg SERVICE_NAME=gateway -t go-blade/service-gateway:latest .
 #   docker build --build-arg SERVICE_NAME=auth    -t go-blade/service-auth:latest .
-#   docker build --build-arg SERVICE_NAME=system  -t go-blade/service-system:latest .
-#   docker build --build-arg SERVICE_NAME=desk    -t go-blade/service-desk:latest .
+#   docker build --build-arg SERVICE_NAME=system   -t go-blade/service-system:latest .
+#   docker build --build-arg SERVICE_NAME=desk     -t go-blade/service-desk:latest .
+#   docker build --build-arg SERVICE_NAME=resource -t go-blade/service-resource:latest .
+#   docker build --build-arg SERVICE_NAME=ai       -t go-blade/service-ai:latest .
 # =============================================================================
 
 FROM golang:1.26-alpine AS builder
@@ -18,17 +20,23 @@ COPY go.work ./
 COPY api ./api
 COPY pkg ./pkg
 COPY services ./services
+COPY scripts/publish-nacos.go ./scripts/
+COPY deploy/sql/postgresql/migrations ./deploy/sql/postgresql/migrations
 
 # 编译指定微服务的静态二进制
-WORKDIR /workspace/services/${SERVICE_NAME}
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app ./cmd/api/main.go
+RUN set -eu; mkdir -p /out/etc /out/deploy; if [ "$SERVICE_NAME" = "migrate" ]; then \
+      CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app ./services/commerce/cmd/migrate; \
+      cp -R deploy/sql /out/deploy/; \
+    elif [ "$SERVICE_NAME" = "nacos-publish" ]; then \
+      CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app ./scripts/publish-nacos.go; \
+    else \
+      CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app "./services/${SERVICE_NAME}/cmd/api"; \
+    fi
 
 # =============================================================================
 # 阶段 2：极简安全运行镜像
 # =============================================================================
 FROM alpine:3.20
-
-ARG SERVICE_NAME=gateway
 
 RUN apk --no-cache add ca-certificates tzdata && \
     cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
@@ -37,9 +45,9 @@ RUN apk --no-cache add ca-certificates tzdata && \
 WORKDIR /app
 
 COPY --from=builder /out/app /app/server
-COPY --from=builder /workspace/services/${SERVICE_NAME}/etc /app/etc
+COPY --from=builder /out/etc /app/etc
+COPY --from=builder /out/deploy /app/deploy
 
-EXPOSE 8000 8081 8082 8083 9001 9002 9003
+EXPOSE 8080 8888 8889 8890 8891 8892 8893 8894 9001 9002 9003 9004 9005 9006 9007
 
 ENTRYPOINT ["/app/server"]
-CMD ["-f", "/app/etc/gateway.yaml"]

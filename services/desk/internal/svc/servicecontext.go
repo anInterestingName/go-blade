@@ -2,27 +2,36 @@
 package svc
 
 import (
+	"context"
 	"fmt"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/services/desk/internal/report"
+	"google.golang.org/grpc"
+	"time"
 
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/redis"
 	"github.com/go-blade/services/desk/internal/config"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
-// ServiceContext 存放协同工作台微服务的 GORM 数据库、Redis 与消息队列 Broker 依赖。
+// ServiceContext 存放协同工作台微服务的 GORM 数据库、Redis、事务发件箱转发器与消息队列 Broker 依赖。
 type ServiceContext struct {
-	Config   config.Config
-	DB       *gorm.DB
-	MQBroker mq.Broker
+	Config      config.Config
+	DB          *gorm.DB
+	MQBroker    mq.Broker
+	OutboxRelay *mq.OutboxRelay
+	// Reports 托管独立契约的报表域，复用Desk生命周期。
+	Reports    *report.Server
+	systemConn *grpc.ClientConn
 }
 
 // NewServiceContext 初始化 ServiceContext 实例。
 func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceContext {
 	var db *gorm.DB
-	if c.DB.Host != "" || c.DB.DSN != "" {
+	if c.DB.Driver != "" || c.DB.DSN != "" {
 		var err error
 		db, err = database.InitGorm(c.DB)
 		if err != nil {
@@ -30,29 +39,67 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		}
 	}
 
-	if c.Redis.Host != "" {
-		_, _ = redis.InitRedis(c.Redis)
-	}
-
-	var broker mq.Broker
-	if len(customBroker) > 0 && customBroker[0] != nil {
-		broker = customBroker[0]
-	} else {
-		mqCfg := c.MQ
-		if mqCfg.ServiceName == "" {
-			mqCfg.ServiceName = "service-desk"
-		}
-		var err error
-		broker, err = mq.NewBroker(mqCfg)
-		if err != nil {
-			logx.Errorf("[desk] init mq broker failed, fallback to default broker: %v", err)
-			broker = mq.DefaultBroker()
+	if c.Redis.IsEnabled() {
+		if _, err := redis.InitRedis(c.Redis); err != nil {
+			panic(fmt.Sprintf("init desk redis failed: %v", err))
 		}
 	}
 
-	return &ServiceContext{
+	mqCfg := c.MQ
+	if mqCfg.ServiceName == "" {
+		mqCfg.ServiceName = "service-desk"
+	}
+	broker, mqErr := mq.NewOptionalBroker(mqCfg, customBroker...)
+	if mqErr != nil {
+		panic(fmt.Sprintf("init desk mq broker failed: %v", mqErr))
+	}
+
+	svcCtx := &ServiceContext{
 		Config:   c,
 		DB:       db,
 		MQBroker: broker,
+	}
+	svcCtx.StartOutboxRelay(context.Background())
+	reports := &report.Server{DB: db, Enabled: c.Report.Enabled, Engine: report.NewEngine(c.Report)}
+	if c.Upstreams.System.Target != "" {
+		conn, err := pkgrpc.DialUpstream(c.Upstreams.System)
+		if err != nil {
+			panic(fmt.Sprintf("dial system: %v", err))
+		}
+		svcCtx.systemConn = conn
+		reports.System = systemv1.NewSystemServiceClient(conn)
+	}
+	svcCtx.Reports = reports
+	return svcCtx
+}
+
+// CloseReportDependencies 关闭报表依赖的System连接。
+func (s *ServiceContext) CloseReportDependencies() {
+	if s.systemConn != nil {
+		_ = s.systemConn.Close()
+	}
+}
+
+// StartOutboxRelay 当 DB 与 MQBroker 均就绪时，初始化并启动 Desk 服务的本地事务发件箱后台投递协程。
+func (s *ServiceContext) StartOutboxRelay(ctx context.Context) {
+	if s == nil || s.DB == nil || s.MQBroker == nil {
+		return
+	}
+	if s.OutboxRelay != nil {
+		s.OutboxRelay.Stop()
+	}
+	s.OutboxRelay = mq.NewOutboxRelay(s.DB, s.MQBroker, mq.OutboxRelayOptions{
+		PollInterval: 500 * time.Millisecond,
+		BatchSize:    50,
+		LockTTL:      3 * time.Second,
+		LockKey:      "blade:mq:outbox:relay:desk:lock",
+	})
+	s.OutboxRelay.Start(ctx)
+}
+
+// StopOutboxRelay 优雅停止 Desk 服务的后台 OutboxRelay 轮询协程。
+func (s *ServiceContext) StopOutboxRelay() {
+	if s != nil && s.OutboxRelay != nil {
+		s.OutboxRelay.Stop()
 	}
 }

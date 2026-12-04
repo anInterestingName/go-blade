@@ -1,0 +1,296 @@
+[
+  {
+    "target": "ai",
+    "methods": [
+      "/ai.v1.AIService/RenderPrompt"
+    ],
+    "scope": "blade.rpc.ai.access",
+    "callers": [
+      "commerce",
+      "desk",
+      "system",
+      "vpn"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "ai",
+    "methods": [
+      "/ai.v1.AIService/*"
+    ],
+    "scope": "blade.rpc.ai.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "auth",
+    "methods": [
+      "/auth.v1.AuthService/GetClient",
+      "/auth.v1.AuthService/GetEmailBinding",
+      "/auth.v1.AuthService/ListClients",
+      "/auth.v1.AuthService/MutateClient",
+      "/auth.v1.AuthService/RecoverEmail",
+      "/auth.v1.AuthService/RemoveEmailBinding",
+      "/auth.v1.AuthService/UnlockAccounts"
+    ],
+    "scope": "blade.rpc.auth.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "auth",
+    "methods": [
+      "/auth.v1.AuthService/*"
+    ],
+    "scope": "blade.rpc.auth.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "commerce",
+    "methods": [
+      "/commerce.v1.CommercePaymentService/NotifyPayment"
+    ],
+    "scope": "blade.rpc.commerce.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "machine"
+  },
+  {
+    "target": "commerce",
+    "methods": [
+      "/commerce.v1.CommercePaymentService/*"
+    ],
+    "scope": "blade.rpc.commerce.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "commerce",
+    "methods": [
+      "/commerce.v1.CommerceService/*"
+    ],
+    "scope": "blade.rpc.commerce.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "desk",
+    "methods": [
+      "/desk.v1.DeskService/*"
+    ],
+    "scope": "blade.rpc.desk.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "desk",
+    "methods": [
+      "/report.v1.ReportService/*"
+    ],
+    "scope": "blade.rpc.desk.reports",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "resource",
+    "methods": [
+      "/resource.v1.ResourceService/GetCommerceCover",
+      "/resource.v1.ResourceService/PutCommerceCover",
+      "/resource.v1.ResourceService/RegisterCommerceAsset",
+      "/resource.v1.ResourceService/SignCommerceAsset",
+      "/resource.v1.ResourceService/ValidateCommerceCover"
+    ],
+    "scope": "blade.rpc.resource.commerce-assets",
+    "callers": [
+      "commerce"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "resource",
+    "methods": [
+      "/resource.v1.ResourceService/GetFile"
+    ],
+    "scope": "blade.rpc.resource.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "resource",
+    "methods": [
+      "/resource.v1.ResourceService/*"
+    ],
+    "scope": "blade.rpc.resource.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/settings.v1.SettingsService/GetManagedSetting",
+      "/settings.v1.SettingsService/UpdateManagedSetting"
+    ],
+    "scope": "blade.rpc.system.manage-settings",
+    "callers": [
+      "commerce",
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/settings.v1.SettingsService/GetRuntimeSetting"
+    ],
+    "scope": "blade.rpc.system.runtime-settings",
+    "callers": [
+      "commerce",
+      "vpn"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/settings.v1.SettingsService/*"
+    ],
+    "scope": "blade.rpc.system.manage-settings",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/GetDepartmentMonthlyReport"
+    ],
+    "scope": "blade.rpc.system.report",
+    "callers": [
+      "desk"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/GetTenant"
+    ],
+    "scope": "blade.rpc.system.access",
+    "callers": [
+      "auth",
+      "gateway"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/GetUser"
+    ],
+    "scope": "blade.rpc.system.identity",
+    "callers": [
+      "ai",
+      "auth",
+      "commerce",
+      "desk",
+      "gateway",
+      "vpn"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/ListCommerceUsers"
+    ],
+    "scope": "blade.rpc.system.commerce-roster",
+    "callers": [
+      "commerce"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/ResolveBusinessAccess"
+    ],
+    "scope": "blade.rpc.system.business-access",
+    "callers": [
+      "commerce",
+      "gateway",
+      "vpn"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/ResolveReferencedUserLabels"
+    ],
+    "scope": "blade.rpc.system.reference-labels",
+    "callers": [
+      "commerce",
+      "gateway",
+      "vpn"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/*"
+    ],
+    "scope": "blade.rpc.system.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "vpn",
+    "methods": [
+      "/fulfillment.v1.FulfillmentService/GetEntitlementVersion",
+      "/fulfillment.v1.FulfillmentService/GetFulfillment",
+      "/fulfillment.v1.FulfillmentService/ListEntitlementVersions",
+      "/fulfillment.v1.FulfillmentService/PreviewPurchase",
+      "/fulfillment.v1.FulfillmentService/SubmitFulfillment"
+    ],
+    "scope": "blade.rpc.vpn.fulfillment",
+    "callers": [
+      "commerce"
+    ],
+    "identity": "machine"
+  },
+  {
+    "target": "vpn",
+    "methods": [
+      "/vpn.v1.VPNService/*"
+    ],
+    "scope": "blade.rpc.vpn.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  }
+]

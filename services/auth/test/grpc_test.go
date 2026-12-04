@@ -86,10 +86,11 @@ func TestAuthGRPCWorkflow_Integration(t *testing.T) {
 	// 3. 构建 ServiceContext
 	c := config.Config{
 		Auth: config.AuthConfig{
-			AccessSecret:  "test-secret-key-32bytes-auth-grpc",
-			AccessExpire:  3600,
-			RefreshExpire: 7200,
-			Issuer:        "blade",
+			LegacyUserIdentity: true,
+			AccessSecret:       "test-secret-key-32bytes-auth-grpc",
+			AccessExpire:       3600,
+			RefreshExpire:      7200,
+			Issuer:             "blade",
 		},
 	}
 	svcCtx := svc.NewServiceContext(c)

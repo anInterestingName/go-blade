@@ -1,7 +1,16 @@
 Name: gateway-api
+# 允许20MB文件及multipart元数据；业务处理器仍严格限制文件内容大小。
+MaxBytes: 22020096
 Host: 0.0.0.0
 Port: 8080
 Mode: dev
+CommerceTenantID: "000000"
+CORSAllowedOrigins: []
+BrowserSession:
+  Enabled: false
+  Development: false
+  # 所有副本共享，由安全环境注入至少32字节随机值。
+  CSRFSecret: ""
 
 Prometheus:
   Host: 0.0.0.0
@@ -10,20 +19,70 @@ Prometheus:
 
 Telemetry:
   Name: service-gateway
-  Endpoint: http://127.0.0.1:14268/api/traces
+  Endpoint: ""
   Sampler: 1.0
   Batcher: jaeger
 
 Auth:
   AccessSecret: blade-secret-key-for-test-32bytes
+  # 可选 OIDC：启用时三个配置必须成组设置；Issuer 精确匹配末尾斜杠。
+  # JWKSURL: http://localhost:4444/.well-known/jwks.json
+  # JWKSIssuer: http://localhost:4444/
+  # JWKSAudience: https://api.go-blade.dev
   Whitelist:
-    - /blade-auth/oauth/token
-    - /blade-auth/oauth/captcha
-    - /blade-auth/oauth/refresh-token
     - /ping
     - /health
+    - /healthz/live
+    - /healthz/ready
+    - /metrics
 
 Upstreams:
+  Commerce:
+    Target: 127.0.0.1:9006
+    Timeout: 15000
+    NonBlock: true
+    MaxRetries: 0
   Auth:
     Target: 127.0.0.1:9001
     Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  System:
+    Target: 127.0.0.1:9002
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Desk:
+    Target: 127.0.0.1:9003
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Resource:
+    Target: 127.0.0.1:9004
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  AI:
+    Target: 127.0.0.1:9005
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+
+RateLimit:
+  Rate: 200
+  Window: 1s
+  KeyPrefix: "blade:ratelimit:"
+
+OSS:
+  Driver: local
+  BaseDir: ./data/oss
+  BucketName: blade
+  MaxFileSize: 20971520
+
+MQ:
+  Enabled: false
+  Driver: auto
+  ServiceName: service-gateway
+
+Redis:
+  Enabled: false

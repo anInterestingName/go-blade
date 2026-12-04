@@ -1,0 +1,176 @@
+// Package server 实现 VPN 业务和内网履约服务。
+package server
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/go-blade/services/vpn/internal/marzban"
+	"gorm.io/gorm"
+)
+
+func renewalRoot(ctx context.Context, db *gorm.DB, row subscription) (subscription, error) {
+	var root subscription
+	err := subscriptionRows(ctx, db).Where(`id = ? AND owner_user_id = ? AND vpn_account_id = ?
+		AND panel_id = ? AND panel_key = ? AND product_id = ? AND plan_id = ?
+		AND status = ? AND renewal_subscription_id IS NULL`, row.RenewalSubscriptionID,
+		row.OwnerUserID, row.VPNAccountID, row.PanelID, row.PanelKey, row.ProductID, row.PlanID,
+		subscriptionDelivered).Take(&root).Error
+	return root, err
+}
+
+func (s *Server) processDirectRenewal(ctx context.Context, row subscription, panel Panel, writer AccountWriter) {
+	fresh := row.Status == subscriptionQueued
+	if fresh {
+		version, err := panel.Version(ctx)
+		if err != nil {
+			return
+		}
+		if version != "0.8.4" && version != "v0.8.4" {
+			s.rejectDirectRenewal(ctx, row, "unsupported_panel_version")
+			return
+		}
+	}
+	account, err := s.subscriptionAccount(ctx, row)
+	if err != nil {
+		if fresh && errors.Is(err, gorm.ErrRecordNotFound) {
+			s.rejectDirectRenewal(ctx, row, "account_unavailable")
+		}
+		return
+	}
+	if row.RemoteCreatedAt == "" || row.RemoteCreatedAt != account.RemoteCreatedAt {
+		if fresh {
+			s.rejectDirectRenewal(ctx, row, "account_unavailable")
+		}
+		return
+	}
+	snapshot, err := panel.Account(ctx, account.Username)
+	if err != nil || snapshot.CreatedAt != account.RemoteCreatedAt || snapshot.Username != account.Username ||
+		snapshot.Status == "on_hold" || snapshot.ExpiresAt == nil {
+		if fresh && (err == nil || errors.Is(err, marzban.ErrNotFound)) {
+			s.rejectDirectRenewal(ctx, row, "account_unavailable")
+		}
+		return
+	}
+	change := marzban.AccountChange{ExpiresAt: &row.ExpiresAt, PreviousExpiry: &row.StartsAt}
+	if fresh {
+		if *snapshot.ExpiresAt != row.StartsAt || row.StartsAt <= time.Now().Unix() {
+			s.rejectDirectRenewal(ctx, row, "purchase_terms_changed")
+			return
+		}
+		if !s.beginDirectRenewal(ctx, row) {
+			return
+		}
+		row.Status = subscriptionSending
+	}
+	if !change.Matches(snapshot) {
+		if *snapshot.ExpiresAt != row.StartsAt || row.ExpiresAt <= time.Now().Unix() {
+			return
+		}
+		snapshot, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+	}
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer stop()
+	switch {
+	case err == nil && change.Matches(snapshot) && snapshot.CreatedAt == account.RemoteCreatedAt &&
+		snapshot.Username == account.Username:
+		s.confirmDirectRenewal(save, row)
+	case fresh && errors.Is(err, marzban.ErrWriteNotSent):
+		s.transitionSubscription(save, s.db, row, subscriptionQueued, nil)
+	case fresh && (errors.Is(err, marzban.ErrWriteRejected) || err == marzban.ErrUnsafeChange):
+		s.rejectDirectRenewal(save, row, "panel_rejected")
+	case row.Status == subscriptionSending:
+		s.transitionSubscription(save, s.db, row, subscriptionUncertain, nil)
+	}
+}
+
+func (s *Server) beginDirectRenewal(ctx context.Context, row subscription) bool {
+	var started bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
+			return err
+		}
+		root, err := renewalRoot(ctx, tx, row)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if root.serviceExpiry() != row.StartsAt || row.StartsAt <= time.Now().Unix() {
+			return s.rejectDirectRenewalIn(ctx, tx, row, "purchase_terms_changed")
+		}
+		target, err := s.lockPanelTarget(ctx, tx, row.PanelKey, false)
+		if err != nil {
+			return err
+		}
+		if target.ID != row.PanelID || target.Status != 1 {
+			return s.rejectDirectRenewalIn(ctx, tx, row, "panel_unavailable")
+		}
+		ready, err := renewalAccountIdle(ctx, tx, row)
+		if err != nil || !ready {
+			return err
+		}
+		var writing int64
+		err = subscriptionRows(ctx, tx).Where("vpn_account_id = ? AND id <> ? AND traffic_state = ?",
+			row.VPNAccountID, row.ID, trafficPrepared).Count(&writing).Error
+		if err != nil || writing != 0 {
+			return err
+		}
+		res := s.transitionSubscription(ctx, tx, row, subscriptionSending, nil)
+		started = res.RowsAffected == 1
+		return res.Error
+	})
+	return err == nil && started
+}
+
+func renewalAccountIdle(ctx context.Context, tx *gorm.DB, row subscription) (bool, error) {
+	var writing int64
+	err := exactVPNTenant(tx.WithContext(ctx).Model(&accountOperation{}), "tenant_id", row.TenantID).
+		Where("active_account_id = ? AND is_deleted = 0", row.VPNAccountID).Count(&writing).Error
+	if err != nil || writing != 0 {
+		return false, err
+	}
+	err = subscriptionRows(ctx, tx).Where("vpn_account_id = ? AND id <> ? AND status BETWEEN ? AND ?",
+		row.VPNAccountID, row.ID, subscriptionSending, subscriptionConfirming).Count(&writing).Error
+	return writing == 0, err
+}
+
+func (s *Server) confirmDirectRenewal(ctx context.Context, row subscription) {
+	_ = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
+			return err
+		}
+		root, err := renewalRoot(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		if root.serviceExpiry() != row.StartsAt {
+			return gorm.ErrRecordNotFound
+		}
+		res := s.transitionSubscription(ctx, tx, row, subscriptionDelivered, map[string]any{
+			"next_attempt": nil, "lease_token": 0, "traffic_next_attempt": time.Unix(row.StartsAt, 0).UTC(),
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return subscriptionRows(ctx, tx).Where("id = ?", root.ID).Updates(map[string]any{
+			"service_expires_at": row.ExpiresAt, "update_time": time.Now().UTC(), "update_user": 0,
+		}).Error
+	})
+}
+
+func (s *Server) rejectDirectRenewal(ctx context.Context, row subscription, reason string) {
+	_ = s.rejectDirectRenewalIn(ctx, s.db, row, reason)
+}
+
+func (s *Server) rejectDirectRenewalIn(ctx context.Context, db *gorm.DB, row subscription, reason string) error {
+	if row.RenewalConversion {
+		return s.transitionSubscription(ctx, db, row, subscriptionQueued, map[string]any{
+			"renewal_subscription_id": nil, "renewal_conversion": false, "lease_token": 0,
+			"next_attempt": time.Unix(row.StartsAt, 0).UTC(),
+		}).Error
+	}
+	return s.transitionSubscription(ctx, db, row, subscriptionRejected, rejectionFields(reason)).Error
+}

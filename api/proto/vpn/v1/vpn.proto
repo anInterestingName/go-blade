@@ -1,0 +1,963 @@
+syntax = "proto3";
+
+package vpn.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/vpn/v1;v1";
+
+// VPNService 提供 VPN 运维和订阅能力。
+service VPNService {
+  option (blade.v1.service) = {
+    logical_service: "vpn"
+    default_rpc_scope: "blade.rpc.vpn.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: REALTIME_RESOLVE
+    default_http_profile: {
+      json_naming: CAMEL_CASE
+      no_store: true
+      omit_audit_payload: true
+      max_body_bytes: 4096
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // GetPanelStatus 采样兼容入口使用的 HK 面板。
+  rpc GetPanelStatus(GetPanelStatusRequest) returns (GetPanelStatusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/panel/status"
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:view"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ListPanels 查询平台面板及最近一次采样。
+  rpc ListPanels(ListPanelsRequest) returns (ListPanelsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/panel/list"
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:view"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // GetPanel 查询脱敏面板配置。
+  rpc GetPanel(PanelIDRequest) returns (PanelView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/panel/detail"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:view"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // SavePanel 新建或按修订更新面板配置。
+  rpc SavePanel(SavePanelRequest) returns (PanelView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/panel/save"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:edit"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // DeletePanel 逻辑删除没有引用的面板。
+  rpc DeletePanel(PanelRevisionRequest) returns (PanelView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/panel/delete"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:edit"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ProbePanel 使用新令牌测试面板并保存采样。
+  rpc ProbePanel(PanelIDRequest) returns (PanelView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/panel/probe"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:probe"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ListClaimableAccounts 查询指定面板尚未纳管的远端用户名。
+  rpc ListClaimableAccounts(ListClaimableAccountsRequest) returns (ListClaimableAccountsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/accounts/bind/panel-users"
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:bind"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // PreviewAccount 预览固定面板的现有账户及拟绑定归属。
+  rpc PreviewAccount(BindAccountRequest) returns (AccountPreview) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/accounts/preview"
+        custom_handler: true
+        audit_object_field: "owner_user_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:bind"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // BindAccount 确认存量账户的本地归属。
+  rpc BindAccount(BindAccountRequest) returns (AccountView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/accounts/bind"
+        custom_handler: true
+        audit_object_field: "owner_user_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:bind"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ListAccounts 先按本地授权数据分页，再补齐该页远端状态。
+  rpc ListAccounts(ListAccountsRequest) returns (ListAccountsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/accounts/list"
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:view"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // GetAccount 按本地 ID 读取有权访问的账户。
+  rpc GetAccount(AccountIDRequest) returns (AccountView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/accounts/detail"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:view"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // GetAccountUsage 按本地 ID 查询近期用量汇总。
+  rpc GetAccountUsage(AccountIDRequest) returns (AccountUsage) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/accounts/usage"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:view"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // SubmitAccountChange 接受经过授权的幂等账户管理请求。
+  rpc SubmitAccountChange(AccountChangeRequest) returns (AccountOperation) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/accounts/manage/create"
+        additional_bindings: [
+          {
+            method: "POST"
+            path: "/blade-vpn/accounts/manage/state"
+          },
+          {
+            method: "POST"
+            path: "/blade-vpn/accounts/manage/quota"
+          },
+          {
+            method: "POST"
+            path: "/blade-vpn/accounts/manage/expiry"
+          }
+        ]
+        custom_handler: true
+        audit_object_field: "account_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:create", "vpn:account:state", "vpn:account:quota", "vpn:account:expiry"]
+        permission_mode: ANY
+        exact_permission: true
+        target_user_field: "owner_user_id"
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ListAccountOperations 列出操作人当前数据范围内的近期操作。
+  rpc ListAccountOperations(ListAccountOperationsRequest) returns (ListAccountOperationsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/accounts/operations"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:operations"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ReconcileAccountOperation 继续未领取的操作，或只读回查已发送的结果。
+  rpc ReconcileAccountOperation(AccountOperationRequest) returns (AccountOperation) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/accounts/operations/reconcile"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:operations"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ListPlans 按当前租户分页读取套餐摘要。
+  rpc ListPlans(ListPlansRequest) returns (ListPlansResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/plans/list"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:view"]
+        exact_permission: true
+      }
+    };
+  }
+  // GetPlan 读取套餐当前版本和待发布草稿。
+  rpc GetPlan(PlanIDRequest) returns (PlanView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/plans/detail"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:view"]
+        exact_permission: true
+      }
+    };
+  }
+  // ListPlanVersions 分页读取套餐已发布的不可变版本。
+  rpc ListPlanVersions(ListPlanVersionsRequest) returns (ListPlanVersionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/plans/versions"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:view"]
+        exact_permission: true
+      }
+    };
+  }
+  // CreatePlan 创建套餐及首个草稿。
+  rpc CreatePlan(CreatePlanRequest) returns (PlanView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/plans/create"
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:create"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // SavePlanDraft 更新草稿，或为已发布套餐建立新草稿。
+  rpc SavePlanDraft(SavePlanDraftRequest) returns (PlanView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/plans/draft"
+        custom_handler: true
+        audit_object_field: "plan.id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:edit"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // PublishPlan 发布指定修订的草稿。
+  rpc PublishPlan(PlanRevisionRequest) returns (PlanView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/plans/publish"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:publish"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // RetirePlan 停售套餐并保留其历史。
+  rpc RetirePlan(PlanRevisionRequest) returns (PlanView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/plans/retire"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:retire"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // ListPanelPlanBindings 查询面板在目标租户的套餐绑定。
+  rpc ListPanelPlanBindings(PanelTenantPageRequest) returns (ListPanelPlanBindingsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/panel/plan-bindings"
+        custom_handler: true
+        audit_object_field: "panel_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:plan-view"]
+        exact_permission: true
+      }
+    };
+  }
+  // ListPanelBindablePlans 查询目标租户可配置绑定的套餐。
+  rpc ListPanelBindablePlans(PanelTenantPageRequest) returns (ListPlansResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/panel/plan-options"
+        custom_handler: true
+        audit_object_field: "panel_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:plan-view"]
+        exact_permission: true
+      }
+    };
+  }
+  // SetPanelPlanBinding 为套餐启用或停用面板绑定。
+  rpc SetPanelPlanBinding(SetPanelPlanBindingRequest) returns (PanelPlanBinding) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/panel/plan-binding"
+        custom_handler: true
+        audit_object_field: "panel_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:plan-edit"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // ListProvisioningPanels 查询当前租户指定已发布版本的可开通面板。
+  rpc ListProvisioningPanels(ProvisioningPanelsRequest) returns (ProvisioningPanelsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/plans/provisioning-panels"
+        custom_handler: true
+        audit_object_field: "plan_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:view"]
+        exact_permission: true
+      }
+    };
+  }
+  // GrantSubscription 为授权范围内的同租户用户受理固定版本订阅。
+  rpc GrantSubscription(GrantSubscriptionRequest) returns (SubscriptionView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/subscriptions/grant"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "owner_user_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:subscription:grant"]
+        exact_permission: true
+        target_user_field: "owner_user_id"
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+  // ListMySubscriptions 返回当前用户的订阅和开通进度。
+  rpc ListMySubscriptions(ListMySubscriptionsRequest) returns (ListMySubscriptionsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/subscriptions/mine"
+        request_mode: REQUEST_MODE_CUSTOM
+        response_mode: RESPONSE_MODE_CUSTOM
+        custom_handler: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:subscription:self"]
+        exact_permission: true
+      }
+    };
+  }
+  // GetMySubscriptionLink 单独向订阅所有者返回原生客户端链接。
+  rpc GetMySubscriptionLink(SubscriptionIDRequest) returns (SubscriptionLink) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/subscriptions/mine/link"
+        custom_handler: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:subscription:link"]
+        exact_permission: true
+      }
+    };
+  }
+}
+
+// GrantSubscriptionRequest 指定发放目标、不可变版本与实际面板。
+message GrantSubscriptionRequest {
+  string request_id = 1 [(blade.v1.field).required = true];
+  int64 owner_user_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 version_id = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 panel_id = 4 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ListMySubscriptionsRequest 指定本人订阅的分页。
+message ListMySubscriptionsRequest {
+  int32 current = 1;
+  int32 size = 2;
+}
+
+// ListMySubscriptionsResponse 返回本人历史和当前开通进度。
+message ListMySubscriptionsResponse {
+  repeated SubscriptionView records = 1;
+  int64 total = 2;
+  int32 current = 3;
+  int32 size = 4;
+  SubscriptionSummary summary = 5;
+}
+
+// SubscriptionSummary 独立于分页，描述当前账户的服务期限和流量周期。
+message SubscriptionSummary {
+  SubscriptionView current_period = 1;
+  int64 current_period_ends_at = 2;
+  int64 purchased_until = 3;
+  int64 next_traffic_reset_at = 4;
+  bool traffic_reset_pending = 5;
+  // 当前订阅已确认的服务到期 Unix 秒。
+  int64 service_expires_at = 6;
+}
+
+// SubscriptionView 保留原套餐快照及脱敏的实时用量。
+message SubscriptionView {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 plan_id = 2 [(blade.v1.field).id_string = true];
+  int64 version_id = 3 [(blade.v1.field).id_string = true];
+  int32 version_no = 4;
+  string plan_name = 5;
+  int32 duration_days = 6;
+  int64 quota_bytes = 7;
+  string state = 8;
+  string failure_code = 9;
+  int64 starts_at = 10;
+  int64 expires_at = 11;
+  optional int64 used_bytes = 12;
+  string usage_state = 13;
+  // 已确认的服务到期。expires_at 保留订阅起始流量周期的结束时间。
+  int64 service_expires_at = 14;
+}
+
+// SubscriptionIDRequest 指定本人订阅。
+message SubscriptionIDRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// SubscriptionLink 仅供获授权的本人单独读取。
+message SubscriptionLink {
+  string url = 1;
+}
+
+// GetPanelStatusRequest 不接受外部指定的面板地址和标识。
+message GetPanelStatusRequest {}
+
+// GetPanelStatusResponse 只暴露面板连通性、版本和采样时间。
+message GetPanelStatusResponse {
+  // PanelStatus 描述一次面板探测结果。
+  enum PanelStatus {
+    PANEL_STATUS_UNSPECIFIED = 0;
+    PANEL_STATUS_CONNECTED = 1;
+    PANEL_STATUS_UNREACHABLE = 2;
+    PANEL_STATUS_AUTH_FAILED = 3;
+    PANEL_STATUS_INVALID_RESPONSE = 4;
+  }
+  PanelStatus status = 1;
+  string version = 2;
+  // sampled_at 是服务端完成采样的 UTC RFC 3339 时间。
+  string sampled_at = 3;
+}
+
+// ListPanelsRequest 指定面板列表分页。
+message ListPanelsRequest {
+  int32 current = 1;
+  int32 size = 2;
+}
+
+// ListPanelsResponse 返回脱敏面板记录。
+message ListPanelsResponse {
+  repeated PanelView records = 1;
+  int64 total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// PanelIDRequest 指定一块面板。
+message PanelIDRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// PanelRevisionRequest 携带并发修改检查所需的修订。
+message PanelRevisionRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// SavePanelRequest 提交面板配置。编辑时空凭据保留原值。
+message SavePanelRequest {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 revision = 2 [(blade.v1.field).id_string = true];
+  string key = 3 [(blade.v1.field).required = true];
+  string name = 4 [(blade.v1.field).required = true];
+  string origin = 5 [(blade.v1.field).required = true];
+  string username = 6 [(blade.v1.field).write_only = true];
+  string password = 7 [(blade.v1.field).write_only = true];
+  bool enabled = 8 [(blade.v1.field).required = true];
+  string create_protocol = 9;
+}
+
+// PanelView 返回可展示的配置与采样，凭据字段只返回掩码和设置状态。
+message PanelView {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 revision = 2 [(blade.v1.field).id_string = true];
+  string key = 3;
+  string name = 4;
+  string origin = 5;
+  string masked_username = 6;
+  bool credentials_set = 7;
+  bool enabled = 8;
+  GetPanelStatusResponse probe = 9;
+  string create_protocol = 10;
+}
+
+// ListClaimableAccountsRequest 支持按关键词及远端偏移量查询，未指定面板时使用 HK。
+message ListClaimableAccountsRequest {
+  string keyword = 1;
+  int32 offset = 2;
+  optional int64 panel_id = 3 [(blade.v1.field).id_string = true];
+}
+
+// ListClaimableAccountsResponse 仅提供可认领用户名和下一批偏移量。
+message ListClaimableAccountsResponse {
+  repeated string usernames = 1;
+  optional int32 next_offset = 2;
+}
+
+// BindAccountRequest 指定待认领的账户和已存在的本地用户，缺省使用 HK。
+message BindAccountRequest {
+  string username = 1 [(blade.v1.field).required = true];
+  string tenant_id = 2 [(blade.v1.field).required = true];
+  int64 owner_user_id = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  // PreviewVersion 仅确认绑定时提交，用于识别预览后被重建的账户。
+  string preview_version = 4;
+  optional int64 panel_id = 5 [(blade.v1.field).id_string = true];
+}
+
+// AccountPreview 提供脱敏预览和确认所需的远端版本。
+message AccountPreview {
+  AccountSnapshot snapshot = 1;
+  string version = 2;
+}
+
+// AccountIDRequest 只接受本地雪花 ID。
+message AccountIDRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ListAccountsRequest 定义本地账户的分页窗口。
+message ListAccountsRequest {
+  int32 current = 1;
+  int32 size = 2;
+  // panel_id 为可选筛选条件，仍受租户及账户数据权限约束。
+  optional int64 panel_id = 3 [(blade.v1.field).id_string = true];
+}
+
+// AccountSnapshot 是面板账户允许展示的字段。
+message AccountSnapshot {
+  string status = 1;
+  int64 used_bytes = 2;
+  optional int64 quota_bytes = 3;
+  optional int64 expires_at = 4;
+}
+
+// AccountView 表示本地绑定和当前远端数据的可用状态。
+message AccountView {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string username = 2;
+  int64 owner_user_id = 3 [(blade.v1.field).id_string = true];
+  string remote_state = 4;
+  AccountSnapshot snapshot = 5;
+  string panel_key = 6;
+  int64 panel_id = 7 [(blade.v1.field).id_string = true];
+  SubscriptionView subscription = 8;
+}
+
+// ListAccountsResponse 的总数仅来自本地授权范围。
+message ListAccountsResponse {
+  repeated AccountView records = 1;
+  int64 total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// AccountUsage 汇总面板默认的近期窗口，剔除节点拓扑。
+message AccountUsage {
+  int64 used_bytes = 1;
+}
+
+// AccountChangeRequest 描述固定的单项账户管理动作。
+message AccountChangeRequest {
+  string request_id = 1 [(blade.v1.field).required = true];
+  string action = 2;
+  int64 account_id = 3 [(blade.v1.field).id_string = true];
+  int64 owner_user_id = 4 [(blade.v1.field).id_string = true];
+  optional bool enabled = 5;
+  optional int64 quota_bytes = 6;
+  optional int64 expires_at = 7;
+  // panel_id 仅创建时可用，缺省兼容 HK。
+  optional int64 panel_id = 8 [(blade.v1.field).id_string = true];
+}
+
+// AccountOperationRequest 引用本地操作记录。
+message AccountOperationRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ListAccountOperationsRequest 请求当前操作者的近期操作。
+message ListAccountOperationsRequest {}
+
+// ListAccountOperationsResponse 返回脱敏的操作记录。
+message ListAccountOperationsResponse {
+  repeated AccountOperation records = 1;
+}
+
+// AccountOperation 表示已持久化的管理动作及其核实状态。
+message AccountOperation {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 account_id = 2 [(blade.v1.field).id_string = true];
+  string action = 3;
+  string state = 4;
+  string reason = 5;
+  string xray_state = 6;
+  string updated_at = 7;
+  string panel_key = 8;
+}
+
+// ListPlansRequest 定义套餐分页窗口。
+message ListPlansRequest {
+  int32 current = 1;
+  int32 size = 2;
+}
+
+// ListPlansResponse 返回租户套餐及分页总数。
+message ListPlansResponse {
+  repeated PlanView records = 1;
+  int64 total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// PlanIDRequest 引用本地套餐。
+message PlanIDRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ListPlanVersionsRequest 指定套餐及历史版本页。
+message ListPlanVersionsRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int32 current = 2;
+  int32 size = 3;
+}
+
+// ListPlanVersionsResponse 返回可供核对的已发布快照。
+message ListPlanVersionsResponse {
+  repeated PlanVersion records = 1;
+  int64 total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// PlanTerms 是一个套餐版本的完整权益。
+message PlanTerms {
+  string name = 1;
+  int32 duration_days = 2;
+  int64 quota_bytes = 3;
+  string pool_key = 4;
+}
+
+// CreatePlanRequest 指定租户内永久保留的编码及首个草稿。
+message CreatePlanRequest {
+  string code = 1 [(blade.v1.field).required = true];
+  PlanTerms terms = 2;
+}
+
+// PlanRevisionRequest 引用操作者最近读取的目录修订。
+message PlanRevisionRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// SavePlanDraftRequest 包含修订和替换草稿的完整权益。
+message SavePlanDraftRequest {
+  PlanRevisionRequest plan = 1;
+  PlanTerms terms = 2;
+}
+
+// PlanView 表示租户内的套餐及两个当前版本指针。
+message PlanView {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string code = 2;
+  string state = 3;
+  int64 revision = 4 [(blade.v1.field).id_string = true];
+  PlanVersion published = 5;
+  PlanVersion draft = 6;
+}
+
+// PlanVersion 提供可持久引用的权益版本及 UTC 发布时间。
+message PlanVersion {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int32 number = 2;
+  PlanTerms terms = 3;
+  string published_at = 4;
+}
+
+// PanelTenantPageRequest 指定面板管理所需的目标租户和分页窗口。
+message PanelTenantPageRequest {
+  int64 panel_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string tenant_id = 2 [(blade.v1.field).required = true];
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// SetPanelPlanBindingRequest 修改一个租户套餐在指定面板上的绑定。
+message SetPanelPlanBindingRequest {
+  int64 panel_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string tenant_id = 2 [(blade.v1.field).required = true];
+  int64 plan_id = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  bool enabled = 4 [(blade.v1.field).required = true];
+  optional bool default_for_new = 5;
+}
+
+// PanelPlanBinding 提供配置状态和关联套餐的当前目录信息。
+message PanelPlanBinding {
+  int64 panel_id = 1 [(blade.v1.field).id_string = true];
+  string tenant_id = 2;
+  int64 plan_id = 3 [(blade.v1.field).id_string = true];
+  string plan_code = 4;
+  string plan_name = 5;
+  string plan_state = 6;
+  bool enabled = 7;
+  bool default_for_new = 8;
+}
+
+// ListPanelPlanBindingsResponse 返回目标租户的绑定记录及分页信息。
+message ListPanelPlanBindingsResponse {
+  repeated PanelPlanBinding records = 1;
+  int64 total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// ProvisioningPanelsRequest 指定当前租户的已发布套餐版本。
+message ProvisioningPanelsRequest {
+  int64 plan_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 version_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ProvisioningPanel 是可由租户操作者选择的脱敏面板。
+message ProvisioningPanel {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string key = 2;
+  string name = 3;
+}
+
+// ProvisioningPanelsResponse 列出指定版本当前可接受开通的候选面板。
+message ProvisioningPanelsResponse {
+  repeated ProvisioningPanel panels = 1;
+}

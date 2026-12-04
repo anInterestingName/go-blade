@@ -1,0 +1,355 @@
+// Package logic 实现认证微服务的业务逻辑。
+package logic
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	authv1 "github.com/go-blade/api/proto/auth/v1"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/auth/internal/model"
+	"github.com/go-blade/services/auth/internal/svc"
+	"github.com/go-blade/services/auth/internal/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// BrowserSessionLogic 使用共享数据库完成浏览器会话的建立、轮换与族撤销。
+type BrowserSessionLogic struct{ svcCtx *svc.ServiceContext }
+
+// NewBrowserSessionLogic 创建浏览器会话业务入口。
+func NewBrowserSessionLogic(s *svc.ServiceContext) *BrowserSessionLogic {
+	return &BrowserSessionLogic{svcCtx: s}
+}
+
+func (s *BrowserSessionLogic) now() time.Time {
+	if s.svcCtx.SessionClock != nil {
+		return s.svcCtx.SessionClock().Truncate(time.Second)
+	}
+	return time.Now().Truncate(time.Second)
+}
+
+func (s *BrowserSessionLogic) policy() int64 {
+	if v := s.svcCtx.Config.Auth.BrowserSessionPolicyVersion; v > 0 {
+		return v
+	}
+	return 1
+}
+
+func (s *BrowserSessionLogic) ready() error {
+	if !s.svcCtx.Config.Auth.BrowserSessionEnabled {
+		return status.Error(codes.FailedPrecondition, "浏览器会话未启用")
+	}
+	if s.svcCtx.DB == nil || s.svcCtx.JWTHandler == nil {
+		return sessionUnavailable()
+	}
+	return nil
+}
+
+func sessionInvalid() error {
+	return status.Error(codes.Unauthenticated, "会话已失效，请重新登录")
+}
+
+func sessionExpired() error {
+	return xerr.ToGrpcError(xerr.NewCodeError(xerr.TokenExpired, "浏览器会话已到期，请重新登录"))
+}
+func sessionUnavailable() error {
+	return status.Error(codes.Unavailable, "会话服务暂不可用，请稍后重试")
+}
+
+func randomSessionValue() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func sessionDigest(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func parseSessionCredential(raw string) (string, string, bool) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 2 || len(parts[0]) != 64 || len(parts[1]) != 64 {
+		return "", "", false
+	}
+	for _, part := range parts {
+		if _, err := hex.DecodeString(part); err != nil {
+			return "", "", false
+		}
+	}
+	return parts[0], sessionDigest(parts[1]), true
+}
+
+// Config 返回服务端固定期限，配置关闭时不创建任何授权。
+func (s *BrowserSessionLogic) Config(ctx context.Context) *authv1.BrowserSessionConfigResponse {
+	return &authv1.BrowserSessionConfigResponse{Enabled: s.svcCtx.Config.Auth.BrowserSessionEnabled, RememberedSeconds: 30 * 24 * 3600, OrdinarySeconds: 24 * 3600, AccessSeconds: 15 * 60}
+}
+
+// Login 复用完整认证，在用户行锁内校验快照并创建不可顺延的会话。
+func (s *BrowserSessionLogic) Login(ctx context.Context, req *authv1.BrowserSessionLoginRequest) (*authv1.BrowserSessionResponse, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if req == nil || req.Login == nil {
+		return nil, status.Error(codes.InvalidArgument, "登录材料不能为空")
+	}
+	r := req.Login
+	// 认证使用同一策略快照；认证期间升级策略时，事务内复核拒绝旧因素。
+	verifiedConfig := s.svcCtx.Config.Auth
+	verificationContext := *s.svcCtx
+	verificationContext.Config.Auth = verifiedConfig
+	if r.TenantId != "" {
+		ctx = tenant.WithTenant(ctx, r.TenantId)
+	}
+	_, verified, err := NewTokenLogic(ctx, &verificationContext).VerifyCredentials(&types.TokenReq{TenantID: tenant.FromTenant(ctx), Account: r.Account, Password: r.Password, CaptchaKey: r.CaptchaKey, CaptchaCode: r.CaptchaCode, Transaction: r.Transaction, EmailCode: r.EmailCode})
+	if err != nil {
+		return nil, err
+	}
+	ctx = tenant.WithTenant(ctx, verified.TenantID)
+	id, err := randomSessionValue()
+	if err != nil {
+		return nil, sessionUnavailable()
+	}
+	family, err := randomSessionValue()
+	if err != nil {
+		return nil, sessionUnavailable()
+	}
+	verifier, err := randomSessionValue()
+	if err != nil {
+		return nil, sessionUnavailable()
+	}
+	var out *authv1.BrowserSessionResponse
+	err = s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		u, t, err := lockSessionOwner(ctx, tx, verified.TenantID, verified.ID.Int64())
+		if err != nil {
+			return err
+		}
+		if u.SecurityRevision != verified.SecurityRevision || u.EmailRevision != verified.EmailRevision || u.Password != verified.Password {
+			return sessionInvalid()
+		}
+		now := s.now().Unix()
+		ttl := int64(24 * 3600)
+		if req.RememberLogin {
+			ttl = 30 * 24 * 3600
+		}
+		method := "password"
+		if verifiedConfig.PasswordEmailRequired {
+			method = "password_email"
+		}
+		row := &model.BrowserSession{ID: id, FamilyID: family, OwnerTenant: u.TenantID, UserID: u.ID, AuthenticationMethod: method, AuthenticatedAt: now, AbsoluteExpiresAt: now + ttl, LastUsedAt: now, Remembered: req.RememberLogin, PolicyVersion: max(int64(1), verifiedConfig.BrowserSessionPolicyVersion), SecurityRevision: u.SecurityRevision, TenantRevision: t.SecurityRevision, EmailRevision: u.EmailRevision, PasswordDigest: sessionDigest(u.Password), CredentialDigest: sessionDigest(verifier), Version: 1}
+		if err := s.checkOwner(ctx, tx, row, u, t); err != nil {
+			return err
+		}
+		out, err = s.issue(ctx, tx, row, u, id+"."+verifier)
+		if err != nil {
+			return err
+		}
+		return tx.Create(row).Error
+	})
+	if err != nil {
+		return nil, mapSessionError(err)
+	}
+	return out, nil
+}
+
+// lockSessionOwner 按租户、用户固定顺序加锁；安全写入的同一行 UPDATE 与刷新串行。
+func lockSessionOwner(ctx context.Context, tx *gorm.DB, tenantID string, userID int64) (*model.User, *model.Tenant, error) {
+	var t model.Tenant
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenantID).First(&t).Error; err != nil {
+		return nil, nil, err
+	}
+	var u model.User
+	if err := tx.WithContext(tenant.WithTenant(ctx, tenantID)).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", tenantID, userID).First(&u).Error; err != nil {
+		return nil, nil, err
+	}
+	return &u, &t, nil
+}
+
+func (s *BrowserSessionLogic) checkOwner(ctx context.Context, tx *gorm.DB, row *model.BrowserSession, u *model.User, t *model.Tenant) error {
+	if u.Status != 1 || u.IsDeleted != 0 || t.Status != 1 || t.IsDeleted != 0 || row.SecurityRevision != u.SecurityRevision || row.TenantRevision != t.SecurityRevision || row.EmailRevision != u.EmailRevision || row.PasswordDigest != sessionDigest(u.Password) || row.PolicyVersion != s.policy() {
+		return sessionInvalid()
+	}
+	if NewTokenLogic(ctx, s.svcCtx).GetLoginProtector().IsLocked(ctx, u.TenantID, u.Account) {
+		return sessionInvalid()
+	}
+	if s.svcCtx.Config.Auth.PasswordEmailRequired {
+		if row.AuthenticationMethod != "password_email" {
+			return sessionInvalid()
+		}
+		binding, err := NewEmailLogic(s.svcCtx).activeBinding(ctx, tx, u)
+		if err != nil {
+			return err
+		}
+		if binding == nil {
+			return sessionInvalid()
+		}
+	}
+	return nil
+}
+
+func (s *BrowserSessionLogic) issue(ctx context.Context, tx *gorm.DB, row *model.BrowserSession, u *model.User, credential string) (*authv1.BrowserSessionResponse, error) {
+	local := *s.svcCtx
+	local.DB = tx
+	roles, err := NewTokenLogic(ctx, &local).resolveRoleName(ctx, *u)
+	if err != nil {
+		return nil, err
+	}
+	token, err := s.svcCtx.JWTHandler.GenerateSessionAccessCtx(ctx, jwt.TokenPayload{TenantID: u.TenantID, UserID: u.ID.Int64(), DeptID: u.DeptID.Int64(), RoleID: u.RoleID, RoleName: roles, Account: u.Account, UserName: u.Name, NickName: u.RealName}, jwt.SessionAccessOptions{SessionID: row.ID, Now: s.now(), AbsoluteExpiresAt: time.Unix(row.AbsoluteExpiresAt, 0)})
+	if err != nil {
+		return nil, err
+	}
+	return &authv1.BrowserSessionResponse{Credential: credential, AccessToken: token.AccessToken, SessionId: row.ID, TenantId: row.OwnerTenant, Remembered: row.Remembered, AuthenticatedAt: row.AuthenticatedAt, AbsoluteExpiresAt: row.AbsoluteExpiresAt, ExpiresIn: token.ExpiresIn, SessionVersion: row.Version}, nil
+}
+
+func mapSessionError(err error) error {
+	if errors.Is(err, jwt.ErrTokenExpired) {
+		return sessionExpired()
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return sessionInvalid()
+	}
+	if status.Code(err) != codes.Unknown {
+		return err
+	}
+	return sessionUnavailable()
+}
+
+// Refresh 单次轮换当前凭据；重放已消费凭据时提交族撤销，未知 verifier 仅拒绝请求。
+func (s *BrowserSessionLogic) Refresh(ctx context.Context, req *authv1.BrowserSessionCredentialRequest) (*authv1.BrowserSessionResponse, error) {
+	return s.useCredential(ctx, req, false)
+}
+
+func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.BrowserSessionCredentialRequest, logout bool) (*authv1.BrowserSessionResponse, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, sessionInvalid()
+	}
+	id, digest, ok := parseSessionCredential(req.Credential)
+	if !ok {
+		return nil, sessionInvalid()
+	}
+	// 选择器只用于定位锁顺序；身份和摘要必须在事务内重新读取。
+	var snapshot model.BrowserSession
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id = ?", id).First(&snapshot).Error; err != nil {
+		return nil, mapSessionError(err)
+	}
+	ctx = tenant.WithTenant(ctx, snapshot.OwnerTenant)
+	var out *authv1.BrowserSessionResponse
+	accepted := false
+	denial := sessionInvalid()
+	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		u, t, err := lockSessionOwner(ctx, tx, snapshot.OwnerTenant, snapshot.UserID.Int64())
+		if err != nil {
+			return err
+		}
+		var row model.BrowserSession
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&row).Error; err != nil {
+			return err
+		}
+		if row.OwnerTenant != snapshot.OwnerTenant || row.UserID != snapshot.UserID {
+			return sessionInvalid()
+		}
+		now := s.now().Unix()
+		current := subtle.ConstantTimeCompare([]byte(row.CredentialDigest), []byte(digest)) == 1
+		if !current {
+			var count int64
+			if err := tx.Model(&model.ConsumedSessionCredential{}).Where("session_id = ? AND digest = ?", id, digest).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				return nil
+			}
+			// 此写入必须提交，不能通过返回认证错误使其回滚。
+			if err := tx.Model(&row).UpdateColumn("revoked_at", now).Error; err != nil {
+				return err
+			}
+			accepted = logout
+			return nil
+		}
+		if logout {
+			if err := tx.Model(&row).UpdateColumn("revoked_at", now).Error; err != nil {
+				return err
+			}
+			accepted = true
+			return nil
+		}
+		if row.AbsoluteExpiresAt <= now {
+			denial = sessionExpired()
+			return nil
+		}
+		if row.RevokedAt != 0 {
+			return nil
+		}
+		if err := s.checkOwner(ctx, tx, &row, u, t); err != nil {
+			if status.Code(err) != codes.Unauthenticated {
+				return err
+			}
+			return tx.Model(&row).UpdateColumn("revoked_at", now).Error
+		}
+		verifier, err := randomSessionValue()
+		if err != nil {
+			return err
+		}
+		oldDigest, oldVersion := row.CredentialDigest, row.Version
+		row.CredentialDigest, row.LastUsedAt, row.Version = sessionDigest(verifier), now, row.Version+1
+		out, err = s.issue(ctx, tx, &row, u, id+"."+verifier)
+		if err != nil {
+			return err
+		}
+		if err := tx.Create(&model.ConsumedSessionCredential{SessionID: id, Digest: oldDigest, ExpiresAt: row.AbsoluteExpiresAt}).Error; err != nil {
+			return err
+		}
+		updated := tx.Model(&model.BrowserSession{}).Where("id = ? AND version = ? AND credential_digest = ? AND revoked_at = 0 AND absolute_expires_at > ?", id, oldVersion, oldDigest, s.now().Unix()).Updates(map[string]any{"credential_digest": row.CredentialDigest, "version": row.Version, "last_used_at": now})
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return sessionInvalid()
+		}
+		accepted = true
+		return nil
+	})
+	if err != nil {
+		return nil, mapSessionError(err)
+	}
+	if !accepted {
+		return nil, denial
+	}
+	return out, nil
+}
+
+// Logout 凭当前或已消费凭据撤销会话，访问令牌过期不影响退出。
+func (s *BrowserSessionLogic) Logout(ctx context.Context, req *authv1.BrowserSessionCredentialRequest) (*authv1.BrowserSessionLogoutResponse, error) {
+	_, err := s.useCredential(ctx, req, true)
+	if status.Code(err) == codes.Unauthenticated {
+		return &authv1.BrowserSessionLogoutResponse{Revoked: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if req.AccessToken != "" {
+		claims, err := s.svcCtx.JWTHandler.ParseTokenCtx(ctx, req.AccessToken)
+		id, _, _ := parseSessionCredential(req.Credential)
+		if err == nil && claims.SessionID == id {
+			if err := jwt.RevokeTokenWithClaims(ctx, req.AccessToken, claims); err != nil {
+				return nil, sessionUnavailable()
+			}
+		}
+	}
+	return &authv1.BrowserSessionLogoutResponse{Revoked: true}, nil
+}

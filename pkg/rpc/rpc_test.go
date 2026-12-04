@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/tenant"
@@ -51,6 +52,46 @@ func (customCodec) Name() string {
 
 func init() {
 	encoding.RegisterCodec(customCodec{})
+}
+
+// TestUnaryInterceptorsLocalePropagation 验证客户端语言元数据经服务端还原，并保留其他元数据。
+func TestUnaryInterceptorsLocalePropagation(t *testing.T) {
+	const method = "/test.TestService/Ping"
+	client := ClientUnaryInterceptor()
+	server := ServerUnaryInterceptor()
+	for _, locale := range []string{i18n.LocaleEN, i18n.LocaleZH, ""} {
+		t.Run(locale, func(t *testing.T) {
+			ctx := metadata.AppendToOutgoingContext(t.Context(), MetadataLang, "fr", "other-key", "preserved")
+			if locale != "" {
+				ctx = i18n.WithLocale(ctx, locale)
+			}
+			want := i18n.NormalizeLocale(locale)
+			err := client(ctx, method, nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+				md, ok := metadata.FromOutgoingContext(ctx)
+				require.True(t, ok)
+				require.Equal(t, []string{want}, md.Get(MetadataLang))
+				require.Equal(t, []string{"preserved"}, md.Get("other-key"))
+				incoming := metadata.NewIncomingContext(t.Context(), md)
+				_, err := server(incoming, nil, &grpc.UnaryServerInfo{FullMethod: method}, func(ctx context.Context, _ any) (any, error) {
+					require.Equal(t, want, i18n.FromLocale(ctx))
+					return nil, nil
+				})
+				return err
+			})
+			require.NoError(t, err)
+		})
+	}
+	for _, raw := range []string{"en_GB", "fr-FR", ""} {
+		ctx := t.Context()
+		if raw != "" {
+			ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(MetadataLang, raw))
+		}
+		_, err := server(ctx, nil, &grpc.UnaryServerInfo{FullMethod: method}, func(ctx context.Context, _ any) (any, error) {
+			require.Equal(t, i18n.NormalizeLocale(raw), i18n.FromLocale(ctx))
+			return nil, nil
+		})
+		require.NoError(t, err)
+	}
 }
 
 func TestUnaryInterceptors_TenantPropagation(t *testing.T) {

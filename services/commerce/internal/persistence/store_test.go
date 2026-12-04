@@ -1,0 +1,314 @@
+// Package persistence 验证实际创建、白名单更新、逻辑删除、Raw/JOIN 隔离和不可变写入边界。
+package persistence
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/commerce/internal/model"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+func actorContext(tenantID string, user, dept int64) context.Context {
+	ctx := tenant.WithTenant(context.Background(), tenantID)
+	ctx = jwt.WithClaims(ctx, &jwt.BladeClaims{TenantID: tenantID, UserID: user, DeptID: dept, Category: jwt.TokenTypeAccess})
+	return database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
+}
+
+func sqliteStore(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, _ := db.DB()
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { pool.Close() })
+	for _, p := range []gorm.Plugin{tenant.NewTenantPlugin(), database.NewAuditPlugin(), database.NewDataScopePlugin()} {
+		if err := db.Use(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// SQLite 驱动只识别 datetime 声明；DATETIME(3) 的真实精度和约束由 MySQL 测试验收。
+	for _, entity := range []any{&model.Category{}, &model.Product{}, &model.SKU{}, &model.ProductAsset{}, &model.CardBatch{}, &model.AssetAccount{}, &model.Order{}, &model.OrderItem{}, &model.Card{}, &model.AssetEntry{}, &model.Settlement{}, &model.Entitlement{}, &model.Delivery{}, &model.Request{}} {
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(entity); err != nil {
+			t.Fatal(err)
+		}
+		columns := []string{}
+		for _, field := range stmt.Schema.Fields {
+			typ := db.Dialector.DataTypeOf(field)
+			typ = strings.ReplaceAll(typ, "datetime(3)", "datetime")
+			decl := field.DBName + " " + typ
+			if field.PrimaryKey {
+				decl += " PRIMARY KEY"
+			}
+			if field.NotNull {
+				decl += " NOT NULL"
+			}
+			columns = append(columns, decl)
+		}
+		if err := db.Exec("CREATE TABLE " + stmt.Schema.Table + " (" + strings.Join(columns, ",") + ")").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
+// TestStoreWriteContract 验证对应边界的成功、拒绝或恢复行为。
+func TestStoreWriteContract(t *testing.T) { exerciseWriteContract(t, sqliteStore(t)) }
+
+func exerciseWriteContract(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+	category := model.Category{Name: "首个类目", Sort: 8, TenantID: "shop", CreateUser: 999, UpdateUser: 999, CreateTime: time.Unix(0, 0), UpdateTime: time.Unix(0, 0)}
+	if err := s.Create(ctx, &category); err != nil {
+		t.Fatal(err)
+	}
+	if category.ID <= 0 || category.CreateUser != 7 || category.CreateDept != 81 || category.UpdateUser != 7 || category.CreateTime.Before(time.Now().Add(-time.Minute)) || category.CreateTime.Nanosecond()%int(time.Millisecond) != 0 {
+		t.Fatalf("server metadata missing: %+v", category)
+	}
+	createdAt := category.CreateTime
+	var loaded model.Category
+	if err := s.GetCatalog(ctx, category.ID, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	attempt := loaded
+	attempt.Name = "unsafe Save"
+	attempt.UpdateUser = 999
+	if err := db.WithContext(ctx).Save(&attempt).Error; !errors.Is(err, model.ErrManagedWrite) {
+		t.Fatal("generic Save was accepted", err)
+	}
+	if err := db.WithContext(ctx).Delete(&loaded).Error; !errors.Is(err, model.ErrManagedWrite) {
+		t.Fatal("physical deletion was accepted", err)
+	}
+	loaded.Name = "修改后"
+	loaded.Sort = 0
+	loaded.CreateUser = 999
+	loaded.CreateDept = 999
+	loaded.CreateTime = time.Unix(0, 0)
+	if err := s.UpdateCatalog(actorContext("shop", 8, 82), &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GetCatalog(ctx, category.ID, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CreateUser != 7 || loaded.CreateDept != 81 || !loaded.CreateTime.Equal(createdAt) || loaded.UpdateUser != 8 || loaded.UpdateTime.Before(createdAt) || loaded.Sort != 0 || loaded.LockVersion != 2 {
+		t.Fatalf("immutable metadata or update actor violated: %+v", loaded)
+	}
+	stale := loaded
+	stale.LockVersion = 1
+	if err := s.UpdateCatalog(ctx, &stale); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	wrong := model.Category{Name: "越界", TenantID: "other"}
+	if err := s.Create(ctx, &wrong); !errors.Is(err, ErrTenant) {
+		t.Fatal(err)
+	}
+	if err := s.Create(actorContext("other", 7, 81), &wrong); !errors.Is(err, ErrIdentity) {
+		t.Fatal(err)
+	}
+	if err := s.GetCatalog(actorContext("other", 7, 81), category.ID, &model.Category{}); !errors.Is(err, ErrIdentity) {
+		t.Fatal(err)
+	}
+	if err := s.Create(context.Background(), &model.Category{Name: "anonymous"}); !errors.Is(err, ErrIdentity) {
+		t.Fatal(err)
+	}
+	selfCtx := database.WithDataScope(actorContext("shop", 88, 88), database.DataScope{Type: database.DataScopeSelf})
+	if err := s.GetCatalog(selfCtx, category.ID, &model.Category{}); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+	unionCtx := database.WithDataScope(actorContext("shop", 88, 88), database.DataScope{Type: database.DataScopeUnion, DeptIDs: []int64{81}})
+	if err := s.GetCatalog(unionCtx, category.ID, &model.Category{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCatalog(actorContext("shop", 9, 83), &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GetCatalog(ctx, loaded.ID, &model.Category{}); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+	if err := s.UpdateCatalog(ctx, &loaded); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	// Raw 访问必须自行指定租户与删除条件，不能假定插件拦截。
+	var row model.Category
+	if err := db.Raw("SELECT * FROM blade_commerce_category WHERE tenant_id = ? AND id = ?", "shop", loaded.ID).Scan(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.IsDeleted != 1 || row.UpdateUser != 9 {
+		t.Fatalf("logical delete not persisted: %+v", row)
+	}
+	p := model.Product{CategoryID: loaded.ID, Code: "deleted-parent", Name: "不可创建", DeliveryType: model.DeliveryCard}
+	if err := s.Create(ctx, &p); !errors.Is(err, ErrReference) {
+		t.Fatal(err)
+	}
+	other := New(db, "other")
+	foreign := model.Category{Name: "其他租户"}
+	if err := other.Create(actorContext("other", 17, 18), &foreign); err != nil {
+		t.Fatal(err)
+	}
+	p.CategoryID = foreign.ID
+	if err := s.Create(ctx, &p); !errors.Is(err, ErrReference) {
+		t.Fatal(err)
+	}
+	// 账户/订单/卡密以及精简事实表不进入通用改删路径。
+	for _, entity := range []any{&model.ProductAsset{}, &model.CardBatch{}, &model.AssetAccount{}, &model.Order{}, &model.OrderItem{}, &model.Card{}, &model.AssetEntry{}, &model.Settlement{}, &model.Entitlement{}, &model.Delivery{}, &model.Request{}} {
+		if err := s.UpdateCatalog(ctx, entity); !errors.Is(err, ErrImmutable) {
+			t.Fatalf("%T: %v", entity, err)
+		}
+		if err := s.DeleteCatalog(ctx, entity); !errors.Is(err, ErrImmutable) {
+			t.Fatalf("%T: %v", entity, err)
+		}
+	}
+	rollback := errors.New("injected transaction failure")
+	var rolled model.Category
+	if err := s.InTx(ctx, func(tx *Store) error {
+		rolled.Name = "rollback"
+		if err := tx.Create(ctx, &rolled); err != nil {
+			return err
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	if err := s.GetCatalog(ctx, rolled.ID, &model.Category{}); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+}
+
+type facts struct {
+	category   model.Category
+	product    model.Product
+	sku        model.SKU
+	account    model.AssetAccount
+	order      model.Order
+	item       model.OrderItem
+	batch      model.CardBatch
+	card       model.Card
+	entry      model.AssetEntry
+	settlement model.Settlement
+	delivery   model.Delivery
+	request    model.Request
+}
+
+func createCardFacts(t *testing.T, db *gorm.DB) facts {
+	t.Helper()
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+	var f facts
+	create := func(v any) {
+		t.Helper()
+		if err := s.Create(ctx, v); err != nil {
+			t.Fatalf("%T: %v", v, err)
+		}
+	}
+	f.category.Name = "卡密类目"
+	create(&f.category)
+	f.product = model.Product{CategoryID: f.category.ID, Code: snowflake.NextID().String(), Name: "卡密商品", DeliveryType: model.DeliveryCard, Description: "test"}
+	create(&f.product)
+	f.sku = model.SKU{ProductID: f.product.ID, Code: snowflake.NextID().String(), Name: "规格", PointsPrice: 10}
+	create(&f.sku)
+	f.account = model.AssetAccount{OwnerID: 17, OwnerDeptID: 81, AssetType: model.AssetPoints}
+	create(&f.account)
+	f.order = model.Order{OrderNo: snowflake.NextID().String(), BuyerID: 17, BuyerDeptID: 81, SettlementMethod: model.AssetPoints, Unit: model.UnitPoint, TotalPoints: 10, CompletedTime: time.Now().UTC().Truncate(time.Millisecond)}
+	create(&f.order)
+	f.item = model.OrderItem{OrderID: f.order.ID, ProductID: f.product.ID, SKUID: f.sku.ID, ProductName: f.product.Name, SKUName: f.sku.Name, SKUCode: f.sku.Code, SaleRevision: 1, DeliveryType: model.DeliveryCard, PointsPrice: 10, Quantity: 1, TotalPoints: 10}
+	create(&f.item)
+	f.batch = model.CardBatch{SKUID: f.sku.ID, RequestID: strings.Repeat("a", 16), SourceName: "test", ContentDigest: strings.Repeat("a", 64), CardCount: 1}
+	create(&f.batch)
+	f.card = model.Card{SKUID: f.sku.ID, BatchID: f.batch.ID, Ciphertext: []byte("synthetic-ciphertext"), KeyVersion: "test-key", ContentHash: strings.Repeat("b", 64)}
+	create(&f.card)
+	// 专用兑换写入将在07实现；这里只用显式带租户/状态的测试 SQL 构造已售关系，不声称完成兑换。
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	r := db.WithContext(ctx).Exec("UPDATE blade_commerce_card SET status = 2, order_item_id = ?, sold_time = ?, update_user = ?, update_time = ? WHERE tenant_id = ? AND id = ? AND is_deleted = 0 AND status = 1", f.item.ID, now, 7, now, "shop", f.card.ID)
+	if r.Error != nil || r.RowsAffected != 1 {
+		t.Fatal(r.Error, r.RowsAffected)
+	}
+	f.entry = model.AssetEntry{AccountID: f.account.ID, AccountRevision: 1, Delta: -10, BeforeValue: 10, AfterValue: 0, SourceType: "REDEMPTION", SourceID: f.order.ID, Reason: "test"}
+	create(&f.entry)
+	f.settlement = model.Settlement{OrderID: f.order.ID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: 10, AssetEntryID: f.entry.ID}
+	create(&f.settlement)
+	f.delivery = model.Delivery{OrderItemID: f.item.ID, UnitNo: 1, DeliveryType: model.DeliveryCard, CardID: &f.card.ID}
+	create(&f.delivery)
+	f.request = model.Request{ActorID: 7, Operation: "REDEEM", RequestID: strings.Repeat("b", 16), ParamsDigest: strings.Repeat("c", 64), ResultType: "ORDER", ResultID: f.order.ID}
+	create(&f.request)
+	return f
+}
+
+// TestAllModelFactsAndJoinIsolation 验证对应边界的成功、拒绝或恢复行为。
+func TestAllModelFactsAndJoinIsolation(t *testing.T) { exerciseFacts(t, sqliteStore(t)) }
+
+func exerciseFacts(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	f := createCardFacts(t, db)
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+	if err := db.WithContext(ctx).Model(&f.entry).Update("reason", "overwrite").Error; !errors.Is(err, model.ErrManagedWrite) {
+		t.Fatal("immutable fact overwrite accepted", err)
+	}
+	foreign := New(db, "other")
+	foreignAccount := model.AssetAccount{OwnerID: 17, AssetType: model.AssetPoints}
+	if err := foreign.Create(actorContext("other", 7, 81), &foreignAccount); err != nil {
+		t.Fatal(err)
+	}
+	wrong := model.AssetEntry{AccountID: foreignAccount.ID, AccountRevision: 1, Delta: 10, BeforeValue: 0, AfterValue: 10, SourceType: "MANUAL", SourceID: 1, Reason: "synthetic"}
+	if err := s.Create(ctx, &wrong); !errors.Is(err, ErrReference) {
+		t.Fatal(err)
+	}
+	wrongSettlement := model.Settlement{OrderID: f.order.ID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: 10, AssetEntryID: snowflake.NextID()}
+	if err := s.Create(ctx, &wrongSettlement); !errors.Is(err, ErrReference) {
+		t.Fatal(err)
+	}
+	// 两个额外不可变资料模型与FILE交付，同样通过真实创建入口。
+	p := model.Product{CategoryID: f.category.ID, Code: snowflake.NextID().String(), Name: "资料商品", DeliveryType: model.DeliveryFile, Description: "test"}
+	if err := s.Create(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+	sku := model.SKU{ProductID: p.ID, Code: snowflake.NextID().String(), Name: "资料规格", PointsPrice: 10}
+	if err := s.Create(ctx, &sku); err != nil {
+		t.Fatal(err)
+	}
+	asset := model.ProductAsset{SKUID: sku.ID, Version: 1, AttachID: snowflake.NextID(), ResourceVersion: "test-version", DisplayName: "test.pdf", ContentSHA256: strings.Repeat("d", 64)}
+	if err := s.Create(ctx, &asset); err != nil {
+		t.Fatal(err)
+	}
+	order := f.order
+	order.ID = 0
+	order.OrderNo = snowflake.NextID().String()
+	if err := s.Create(ctx, &order); err != nil {
+		t.Fatal(err)
+	}
+	name := "test.pdf"
+	item := model.OrderItem{OrderID: order.ID, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: 1, DeliveryType: model.DeliveryFile, PointsPrice: 10, Quantity: 1, TotalPoints: 10, ProductAssetID: &asset.ID, AssetDisplayName: &name}
+	if err := s.Create(ctx, &item); err != nil {
+		t.Fatal(err)
+	}
+	entitlement := model.Entitlement{BuyerID: order.BuyerID, BuyerDeptID: order.BuyerDeptID, OrderItemID: item.ID, ProductAssetID: asset.ID}
+	if err := s.Create(ctx, &entitlement); err != nil {
+		t.Fatal(err)
+	}
+	delivery := model.Delivery{OrderItemID: item.ID, UnitNo: 1, DeliveryType: model.DeliveryFile, EntitlementID: &entitlement.ID}
+	if err := s.Create(ctx, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCatalog(ctx, &f.category); !errors.Is(err, ErrReference) {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCatalog(ctx, &f.product); !errors.Is(err, ErrReference) {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCatalog(ctx, &f.sku); !errors.Is(err, ErrReference) {
+		t.Fatal(err)
+	}
+}

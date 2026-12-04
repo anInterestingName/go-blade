@@ -1,0 +1,392 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	v1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	planDraft int16 = iota + 1
+	planPublished
+	planRetired
+)
+
+var planCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
+
+type catalogPlan struct {
+	ID                 snowflake.ID `gorm:"primaryKey;autoIncrement:false"`
+	Code               string
+	PublishedVersionID *snowflake.ID
+	DraftVersionID     *snowflake.ID
+	DefaultPanelID     *snowflake.ID `gorm:"->"`
+	Revision           int64
+	TenantID           string
+	CreateUser         snowflake.ID
+	CreateDept         snowflake.ID
+	CreateTime         time.Time
+	UpdateUser         snowflake.ID
+	UpdateTime         time.Time
+	Status             int16
+	IsDeleted          int16
+	Published          *catalogVersion `gorm:"foreignKey:PublishedVersionID;references:ID"`
+	Draft              *catalogVersion `gorm:"foreignKey:DraftVersionID;references:ID"`
+}
+
+// TableName 返回套餐目录表名。
+func (catalogPlan) TableName() string { return "blade_vpn_plan" }
+
+type catalogVersion struct {
+	ID           snowflake.ID `gorm:"primaryKey;autoIncrement:false"`
+	PlanID       snowflake.ID
+	VersionNo    int32
+	Name         string
+	DurationDays int32
+	QuotaBytes   int64
+	PoolKey      string
+	PublishedAt  *time.Time
+	TenantID     string
+	CreateUser   snowflake.ID
+	CreateDept   snowflake.ID
+	CreateTime   time.Time
+	UpdateUser   snowflake.ID
+	UpdateTime   time.Time
+}
+
+// TableName 返回套餐草稿及已发布快照表名。
+func (catalogVersion) TableName() string { return "blade_vpn_plan_version" }
+
+func (s *Server) planAccess(ctx context.Context, permission string) (*gorm.DB, *systemv1.ResolveBusinessAccessResponse, error) {
+	claims, err := requestClaims(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.db == nil || s.inventoryOff {
+		return nil, nil, status.Error(codes.Unavailable, "VPN 套餐目录未启用")
+	}
+	policy, err := s.access.ResolveBusinessAccess(ctx, &systemv1.ResolveBusinessAccessRequest{Permission: permission})
+	switch status.Code(err) {
+	case codes.OK:
+	case codes.PermissionDenied, codes.Unauthenticated:
+		return nil, nil, err
+	default:
+		return nil, nil, status.Error(codes.Unavailable, "权限服务暂不可用")
+	}
+	if !policy.GetAllowed() || !policy.GetAllData() || policy.GetUserId() != claims.UserID {
+		return nil, nil, status.Error(codes.PermissionDenied, "无套餐操作权限")
+	}
+	ctx = database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
+	return s.db.WithContext(ctx), policy, nil
+}
+
+func planRows(db *gorm.DB, tid string) *gorm.DB {
+	return db.Model(&catalogPlan{}).Where("tenant_id = ? AND is_deleted = 0", tid)
+}
+
+func planWithVersions(db *gorm.DB, tid string) *gorm.DB {
+	return planRows(db, tid).Preload("Published", "tenant_id = ?", tid).Preload("Draft", "tenant_id = ?", tid)
+}
+
+func catalogPage(current, size int32) (int, int, error) {
+	if current == 0 {
+		current = 1
+	}
+	if size == 0 {
+		size = 10
+	}
+	if current < 1 || current > 100000 || size < 1 || size > 50 {
+		return 0, 0, status.Error(codes.InvalidArgument, "分页参数无效")
+	}
+	return int(current), int(size), nil
+}
+
+// ListPlans 返回当前租户的套餐目录。
+func (s *Server) ListPlans(ctx context.Context, req *v1.ListPlansRequest) (*v1.ListPlansResponse, error) {
+	db, _, err := s.planAccess(ctx, v1.PermissionPlanView)
+	if err != nil {
+		return nil, err
+	}
+	current, size, err := catalogPage(req.GetCurrent(), req.GetSize())
+	if err != nil {
+		return nil, err
+	}
+	tid := tenant.FromTenant(ctx)
+	out := &v1.ListPlansResponse{Current: int32(current), Size: int32(size)}
+	var plans []catalogPlan
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := planRows(tx, tid).Count(&out.Total).Error; err != nil {
+			return err
+		}
+		return planWithVersions(tx, tid).Order("id DESC").Limit(size).Offset((current - 1) * size).Find(&plans).Error
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, planDBError(err)
+	}
+	for _, plan := range plans {
+		out.Records = append(out.Records, plan.view())
+	}
+	return out, nil
+}
+
+// GetPlan 返回指定套餐的发布版本和待发布草稿。
+func (s *Server) GetPlan(ctx context.Context, req *v1.PlanIDRequest) (*v1.PlanView, error) {
+	db, _, err := s.planAccess(ctx, v1.PermissionPlanView)
+	if err != nil {
+		return nil, err
+	}
+	if req.GetId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "套餐 ID 无效")
+	}
+	var plan catalogPlan
+	err = db.Transaction(func(tx *gorm.DB) error {
+		return planWithVersions(tx, tenant.FromTenant(ctx)).Where("id = ?", req.GetId()).Take(&plan).Error
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, planDBError(err)
+	}
+	return plan.view(), nil
+}
+
+// ListPlanVersions 返回指定套餐已发布的历史快照。
+func (s *Server) ListPlanVersions(ctx context.Context, req *v1.ListPlanVersionsRequest) (*v1.ListPlanVersionsResponse, error) {
+	db, _, err := s.planAccess(ctx, v1.PermissionPlanView)
+	if err != nil {
+		return nil, err
+	}
+	current, size, err := catalogPage(req.GetCurrent(), req.GetSize())
+	if err != nil {
+		return nil, err
+	}
+	if req.GetId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "套餐 ID 无效")
+	}
+	tid := tenant.FromTenant(ctx)
+	out := &v1.ListPlanVersionsResponse{Current: int32(current), Size: int32(size)}
+	var versions []catalogVersion
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var plan catalogPlan
+		if err := planRows(tx, tid).Select("id").Where("id = ?", req.GetId()).Take(&plan).Error; err != nil {
+			return err
+		}
+		history := tx.Model(&catalogVersion{}).Where("tenant_id = ? AND plan_id = ? AND published_at IS NOT NULL", tid, plan.ID)
+		if err := history.Count(&out.Total).Error; err != nil {
+			return err
+		}
+		return history.Order("version_no DESC").Limit(size).Offset((current - 1) * size).Find(&versions).Error
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, planDBError(err)
+	}
+	for i := range versions {
+		out.Records = append(out.Records, versions[i].view())
+	}
+	return out, nil
+}
+
+// CreatePlan 建立租户内永久编码及首个草稿。
+func (s *Server) CreatePlan(ctx context.Context, req *v1.CreatePlanRequest) (*v1.PlanView, error) {
+	db, actor, err := s.planAccess(ctx, v1.PermissionPlanCreate)
+	if err != nil {
+		return nil, err
+	}
+	if !planCodePattern.MatchString(req.GetCode()) {
+		return nil, status.Error(codes.InvalidArgument, "套餐编码以小写字母开头，可含小写字母、数字、下划线及连字符")
+	}
+	terms, err := validatePlanTerms(req.GetTerms())
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	plan := catalogPlan{
+		ID: snowflake.NextID(), Code: req.GetCode(), Status: planDraft, Revision: 1, TenantID: tenant.FromTenant(ctx),
+		CreateUser: snowflake.ID(actor.GetUserId()), CreateDept: snowflake.ID(actor.GetDeptId()), CreateTime: now,
+		UpdateUser: snowflake.ID(actor.GetUserId()), UpdateTime: now,
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&plan).Error; err != nil {
+			return err
+		}
+		if err := plan.saveDraft(tx, terms, actor, now); err != nil {
+			return err
+		}
+		return tx.Model(&catalogPlan{}).Where("id = ? AND tenant_id = ? AND is_deleted = 0", plan.ID, plan.TenantID).
+			UpdateColumn("draft_version_id", plan.DraftVersionID).Error
+	})
+	if err != nil {
+		if isDuplicate(err) {
+			return nil, status.Error(codes.AlreadyExists, "该租户已使用此套餐编码")
+		}
+		return nil, planDBError(err)
+	}
+	return plan.view(), nil
+}
+
+// SavePlanDraft 更新草稿权益，已发布版本保留原值。
+func (s *Server) SavePlanDraft(ctx context.Context, req *v1.SavePlanDraftRequest) (*v1.PlanView, error) {
+	terms, err := validatePlanTerms(req.GetTerms())
+	if err != nil {
+		return nil, err
+	}
+	return s.mutatePlan(ctx, v1.PermissionPlanEdit, req.GetPlan(), func(tx *gorm.DB, plan *catalogPlan, actor *systemv1.ResolveBusinessAccessResponse, now time.Time) error {
+		return plan.saveDraft(tx, terms, actor, now)
+	})
+}
+
+// PublishPlan 将请求指向的草稿固化为新的可引用版本。
+func (s *Server) PublishPlan(ctx context.Context, req *v1.PlanRevisionRequest) (*v1.PlanView, error) {
+	return s.mutatePlan(ctx, v1.PermissionPlanPublish, req, func(tx *gorm.DB, plan *catalogPlan, actor *systemv1.ResolveBusinessAccessResponse, now time.Time) error {
+		if plan.Draft == nil {
+			return status.Error(codes.FailedPrecondition, "没有可发布的草稿")
+		}
+		if err := plan.updateDraft(tx, map[string]any{"published_at": now, "update_user": actor.GetUserId(), "update_time": now}); err != nil {
+			return err
+		}
+		plan.Draft.PublishedAt = &now
+		plan.Status, plan.PublishedVersionID, plan.Published = planPublished, plan.DraftVersionID, plan.Draft
+		plan.DraftVersionID, plan.Draft = nil, nil
+		return nil
+	})
+}
+
+// RetirePlan 停售已发布套餐并保留所有版本。
+func (s *Server) RetirePlan(ctx context.Context, req *v1.PlanRevisionRequest) (*v1.PlanView, error) {
+	return s.mutatePlan(ctx, v1.PermissionPlanRetire, req, func(_ *gorm.DB, plan *catalogPlan, _ *systemv1.ResolveBusinessAccessResponse, _ time.Time) error {
+		if plan.Status != planPublished {
+			return status.Error(codes.FailedPrecondition, "仅已发布套餐可以停售")
+		}
+		plan.Status = planRetired
+		return nil
+	})
+}
+
+func (s *Server) mutatePlan(ctx context.Context, permission string, req *v1.PlanRevisionRequest, apply func(*gorm.DB, *catalogPlan, *systemv1.ResolveBusinessAccessResponse, time.Time) error) (*v1.PlanView, error) {
+	db, actor, err := s.planAccess(ctx, permission)
+	if err != nil {
+		return nil, err
+	}
+	if req.GetId() <= 0 || req.GetRevision() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "套餐 ID 或修订无效")
+	}
+	tid := tenant.FromTenant(ctx)
+	var plan catalogPlan
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := planWithVersions(tx, tid).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", req.GetId()).Take(&plan).Error; err != nil {
+			return err
+		}
+		if plan.Revision != req.GetRevision() {
+			return status.Error(codes.Aborted, "套餐已变化，请刷新后重试")
+		}
+		if plan.Status == planRetired {
+			return status.Error(codes.FailedPrecondition, "套餐已停售")
+		}
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		if err := apply(tx, &plan, actor, now); err != nil {
+			return err
+		}
+		plan.Revision++
+		return planRows(tx, tid).Where("id = ?", plan.ID).Updates(map[string]any{
+			"revision": plan.Revision, "status": plan.Status, "published_version_id": plan.PublishedVersionID,
+			"draft_version_id": plan.DraftVersionID, "update_user": actor.GetUserId(), "update_time": now,
+		}).Error
+	})
+	if err != nil {
+		return nil, planDBError(err)
+	}
+	return plan.view(), nil
+}
+
+func validatePlanTerms(in *v1.PlanTerms) (catalogVersion, error) {
+	name := strings.TrimSpace(in.GetName())
+	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 || strings.ContainsFunc(name, unicode.IsControl) ||
+		in.GetDurationDays() < 1 || in.GetDurationDays() > 3650 || in.GetQuotaBytes() <= 0 ||
+		(in.GetPoolKey() != "" && in.GetPoolKey() != panelKey) {
+		return catalogVersion{}, status.Error(codes.InvalidArgument, "套餐名称、期限、流量或资源池无效")
+	}
+	return catalogVersion{Name: name, DurationDays: in.GetDurationDays(), QuotaBytes: in.GetQuotaBytes(), PoolKey: in.GetPoolKey()}, nil
+}
+
+func (plan *catalogPlan) saveDraft(tx *gorm.DB, terms catalogVersion, actor *systemv1.ResolveBusinessAccessResponse, now time.Time) error {
+	if plan.Draft != nil {
+		if err := plan.updateDraft(tx, map[string]any{
+			"name": terms.Name, "duration_days": terms.DurationDays, "quota_bytes": terms.QuotaBytes,
+			"pool_key": terms.PoolKey, "update_user": actor.GetUserId(), "update_time": now,
+		}); err != nil {
+			return err
+		}
+		plan.Draft.Name, plan.Draft.DurationDays, plan.Draft.QuotaBytes, plan.Draft.PoolKey =
+			terms.Name, terms.DurationDays, terms.QuotaBytes, terms.PoolKey
+		return nil
+	}
+	terms.ID, terms.PlanID, terms.TenantID = snowflake.NextID(), plan.ID, plan.TenantID
+	terms.VersionNo = 1
+	if plan.Published != nil {
+		terms.VersionNo = plan.Published.VersionNo + 1
+	}
+	terms.CreateUser, terms.CreateDept, terms.CreateTime = snowflake.ID(actor.GetUserId()), snowflake.ID(actor.GetDeptId()), now
+	terms.UpdateUser, terms.UpdateTime = terms.CreateUser, now
+	if err := tx.Create(&terms).Error; err != nil {
+		return err
+	}
+	plan.DraftVersionID, plan.Draft = &terms.ID, &terms
+	return nil
+}
+
+func (plan *catalogPlan) updateDraft(tx *gorm.DB, values map[string]any) error {
+	result := tx.Model(&catalogVersion{}).Where("id = ? AND plan_id = ? AND tenant_id = ? AND published_at IS NULL",
+		plan.Draft.ID, plan.ID, plan.TenantID).Updates(values)
+	return result.Error
+}
+
+func (plan catalogPlan) view() *v1.PlanView {
+	return &v1.PlanView{Id: plan.ID.Int64(), Code: plan.Code, State: planState(plan.Status), Revision: plan.Revision,
+		Draft: plan.Draft.view(), Published: plan.Published.view()}
+}
+
+func planState(value int16) string {
+	switch value {
+	case planPublished:
+		return "published"
+	case planRetired:
+		return "retired"
+	default:
+		return "draft"
+	}
+}
+
+func (version *catalogVersion) view() *v1.PlanVersion {
+	if version == nil {
+		return nil
+	}
+	out := &v1.PlanVersion{Id: version.ID.Int64(), Number: version.VersionNo, Terms: &v1.PlanTerms{
+		Name: version.Name, DurationDays: version.DurationDays, QuotaBytes: version.QuotaBytes, PoolKey: version.PoolKey,
+	}}
+	if version.PublishedAt != nil {
+		out.PublishedAt = version.PublishedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return out
+}
+
+func planDBError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return status.Error(codes.NotFound, "套餐不存在")
+	}
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	return status.Error(codes.Unavailable, "VPN 套餐目录暂不可用")
+}

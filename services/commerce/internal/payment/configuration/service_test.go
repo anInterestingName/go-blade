@@ -1,0 +1,670 @@
+// Package configuration 验证支付地址校验、数据权限穿透、档位上下限、缺省保护与共享锁策略。
+package configuration
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
+)
+
+type stubSettings struct {
+	val settings.BoolResult
+	err error
+}
+
+func (s stubSettings) GetBool(context.Context, settings.Definition, settings.ReadMode) (settings.BoolResult, error) {
+	return s.val, s.err
+}
+
+func (s stubSettings) GetManagedBool(context.Context, settings.Definition, settings.ReadMode) (settings.BoolResult, error) {
+	return s.val, s.err
+}
+
+func (s stubSettings) UpdateManagedBool(context.Context, settings.Definition, bool, int64) (settings.BoolResult, error) {
+	return s.val, s.err
+}
+
+func openTestSQLite(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	require.NoError(t, db.Use(database.NewDataScopePlugin()))
+	ddl := []string{
+		`CREATE TABLE blade_commerce_payment_address (
+			id INTEGER PRIMARY KEY,
+			notify_origin TEXT NOT NULL,
+			return_url TEXT NOT NULL,
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL,
+			create_dept INTEGER NOT NULL,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_recharge_package (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			amount_fen INTEGER NOT NULL,
+			points INTEGER NOT NULL,
+			sort INTEGER NOT NULL,
+			badge TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL,
+			create_dept INTEGER NOT NULL,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_custom_recharge_policy (
+			id INTEGER PRIMARY KEY,
+			points_per_yuan INTEGER NOT NULL,
+			min_amount_fen INTEGER NOT NULL,
+			max_amount_fen INTEGER NOT NULL,
+			integer_yuan_only BOOLEAN NOT NULL DEFAULT 1,
+			apply_tier_bonus BOOLEAN NOT NULL DEFAULT 1,
+			quick_amounts_fen TEXT NOT NULL DEFAULT '[2000,5000,20000]',
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL UNIQUE,
+			create_user INTEGER NOT NULL,
+			create_dept INTEGER NOT NULL,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_merchant (
+			id INTEGER PRIMARY KEY,
+			channel TEXT NOT NULL,
+			merchant_ref TEXT NOT NULL,
+			app_ref TEXT NOT NULL,
+			name TEXT NOT NULL,
+			gateway_url TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL,
+			create_dept INTEGER NOT NULL,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_binding (
+			id INTEGER PRIMARY KEY,
+			method TEXT NOT NULL,
+			merchant_id INTEGER NOT NULL,
+			channel TEXT NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL,
+			create_dept INTEGER NOT NULL,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_credential (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL,
+			channel TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			key_id TEXT NOT NULL,
+			ciphertext BLOB NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL,
+			create_time DATETIME NOT NULL
+		)`,
+	}
+	for _, stmt := range ddl {
+		require.NoError(t, db.Exec(stmt).Error)
+	}
+	return db
+}
+
+func unitAuthContext(ctx context.Context, tid string, user, dept int64) context.Context {
+	return jwt.WithClaims(tenant.WithTenant(ctx, tid), &jwt.BladeClaims{TenantID: tid, UserID: user, DeptID: dept})
+}
+
+func assertCodeError(t *testing.T, err error, expected int) {
+	t.Helper()
+	var ce *xerr.CodeError
+	require.ErrorAs(t, err, &ce)
+	require.Equal(t, expected, ce.Code)
+}
+
+// TestValidateAddresses 验证回调源站与结果页地址的端口、裸 IP、单标签主机及长度限制。
+func TestValidateAddresses(t *testing.T) {
+	exact192 := "https://" + strings.Repeat("a", 192-len("https://.example.com")) + ".example.com"
+	require.Len(t, exact192, 192)
+	over192 := "https://" + strings.Repeat("a", 193-len("https://.example.com")) + ".example.com"
+	require.Len(t, over192, 193)
+
+	require.NoError(t, ValidateAddresses("", ""))
+	require.NoError(t, ValidateAddresses("https://pay.example.com", "https://shop.example.com/commerce/result?tab=1"))
+	require.NoError(t, ValidateAddresses("https://gateway.example.test/", ""))
+	require.NoError(t, ValidateAddresses(exact192, ""))
+
+	invalidOrigins := []string{
+		"http://pay.example.com",
+		"https://pay.example.com:443",
+		"https://pay.example.com:8443",
+		"https://pay.example.com:",
+		"https://127.0.0.1",
+		"https://1.1.1.1",
+		"https://[::1]",
+		"https://localhost",
+		"https://gateway",
+		"https://pay.example.com.",
+		"https://.example.com",
+		"https://pay..example.com",
+		"https://user:pass@pay.example.com",
+		"https://pay.example.com/path",
+		"https://pay.example.com?a=1",
+		"https://pay.example.com#frag",
+		"https://pay.example.com\\evil",
+		over192,
+	}
+	for _, origin := range invalidOrigins {
+		require.Error(t, ValidateAddresses(origin, ""), "origin=%s", origin)
+	}
+
+	invalidReturns := []string{
+		"http://shop.example.com/paid",
+		"https://shop.example.com:443/paid",
+		"https://shop.example.com:8443/paid",
+		"https://shop.example.com:/paid",
+		"https://127.0.0.1/paid",
+		"https://192.168.1.10/paid",
+		"https://[::1]/paid",
+		"https://localhost/paid",
+		"https://saber/paid",
+		"https://shop.example.com./paid",
+		"https://shop.example.com/paid#frag",
+		"https://shop.example.com/paid\\evil",
+		"https://shop.example.com/" + strings.Repeat("x", 1020),
+	}
+	for _, target := range invalidReturns {
+		require.Error(t, ValidateAddresses("", target), "returnURL=%s", target)
+	}
+}
+
+// TestAddressesPreservesDataScopeAllAndSensitiveSQL 验证普通买家携带受限 DataScope 时仍能读取管理员保存的地址，并保留敏感 SQL 上下文。
+func TestAddressesPreservesDataScopeAllAndSensitiveSQL(t *testing.T) {
+	db := openTestSQLite(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	adminRow := addressRecord{
+		ConfigRecord: ConfigRecord{
+			ID: 1001, Revision: 3, TenantID: "shop",
+			CreateUser: 1, CreateDept: 1, CreateTime: now,
+			UpdateUser: 1, UpdateTime: now, Status: statusEnabled,
+		},
+		NotifyOrigin: "https://gateway.example.com",
+		ReturnURL:    "https://shop.example.com/commerce/result",
+	}
+	require.NoError(t, db.Table("blade_commerce_payment_address").Create(&adminRow).Error)
+
+	var capturedCtx context.Context
+	require.NoError(t, db.Callback().Query().Before("blade:datascope_query").Register("test:capture_address_ctx", func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "blade_commerce_payment_address" {
+			capturedCtx = tx.Statement.Context
+		}
+	}))
+
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		DefaultNotifyOrigin: "https://fallback.example.com/",
+		DefaultReturnURL:    "https://fallback.example.com/return",
+	}
+
+	scopes := []struct {
+		name  string
+		scope database.DataScope
+	}{
+		{name: "DataScopeSelf", scope: database.DataScope{Type: database.DataScopeSelf, UserID: 202}},
+		{name: "DataScopeUnion", scope: database.DataScope{Type: database.DataScopeUnion, DeptIDs: []int64{99}, IncludeSelf: true, UserID: 202}},
+	}
+	for _, tc := range scopes {
+		t.Run(tc.name, func(t *testing.T) {
+			capturedCtx = nil
+			buyerCtx := database.WithDataScope(unitAuthContext(t.Context(), "shop", 202, 99), tc.scope)
+			session, err := domain.Open(buyerCtx, db, "shop")
+			require.NoError(t, err)
+
+			got, err := svc.Addresses(buyerCtx, session)
+			require.NoError(t, err)
+			require.Equal(t, "https://gateway.example.com", got.NotifyOrigin)
+			require.Equal(t, "https://shop.example.com/commerce/result", got.ReturnUrl)
+			require.Equal(t, "3", got.Revision)
+
+			require.NotNil(t, capturedCtx)
+			require.Equal(t, session.DB.Statement.Context, capturedCtx, "必须沿用 session.DB 的敏感 SQL 与数据权限上下文")
+			scope, ok := database.FromDataScope(capturedCtx)
+			require.True(t, ok)
+			require.Equal(t, database.DataScopeAll, scope.Type)
+		})
+	}
+
+	// 验证取消的上下文仍被及时感知。
+	canceled, cancel := context.WithCancel(unitAuthContext(t.Context(), "shop", 202, 99))
+	session, err := domain.Open(canceled, db, "shop")
+	require.NoError(t, err)
+	cancel()
+	_, err = svc.Addresses(canceled, session)
+	require.ErrorIs(t, err, context.Canceled)
+
+	// 验证无记录时回退部署初始地址。
+	require.NoError(t, db.Exec("DELETE FROM blade_commerce_payment_address").Error)
+	buyerCtx := database.WithDataScope(unitAuthContext(t.Context(), "shop", 202, 99), database.DataScope{Type: database.DataScopeSelf, UserID: 202})
+	session, err = domain.Open(buyerCtx, db, "shop")
+	require.NoError(t, err)
+	fallback, err := svc.Addresses(buyerCtx, session)
+	require.NoError(t, err)
+	require.Equal(t, "https://fallback.example.com", fallback.NotifyOrigin)
+	require.Equal(t, "https://fallback.example.com/return", fallback.ReturnUrl)
+	require.Equal(t, "0", fallback.Revision)
+}
+
+// TestSaveRechargePackageBounds 验证充值档位金额、积分、排序、名称和版本边界。
+func TestSaveRechargePackageBounds(t *testing.T) {
+	db := openTestSQLite(t)
+	svc := Service{DB: db, Tenant: "shop"}
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+
+	// 允许大于 2^53 的精确积分及业务上限边界。
+	prec, err := svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "精确积分", AmountFen: "100", Points: "9007199254740993", Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "9007199254740993", prec.Points)
+
+	maxOK, err := svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "上限档位", AmountFen: "100000000", Points: "10000000000000000", Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "100000000", maxOK.AmountFen)
+	require.Equal(t, "10000000000000000", maxOK.Points)
+
+	invalidReqs := []*v1.SaveRechargePackageRequest{
+		{Name: "零金额", AmountFen: "0", Points: "100", Revision: "0"},
+		{Name: "负金额", AmountFen: "-10", Points: "100", Revision: "0"},
+		{Name: "金额超上限", AmountFen: "100000001", Points: "100", Revision: "0"},
+		{Name: "金额超大", AmountFen: "1000000000000000", Points: "100", Revision: "0"},
+		{Name: "零积分", AmountFen: "100", Points: "0", Revision: "0"},
+		{Name: "积分超上限", AmountFen: "100", Points: "10000000000000001", Revision: "0"},
+		{Name: "积分近溢出", AmountFen: "100", Points: "9223372036854775807", Revision: "0"},
+		{Name: "负排序", AmountFen: "100", Points: "100", Sort: -1, Revision: "0"},
+		{Name: "", AmountFen: "100", Points: "100", Revision: "0"},
+		{Name: " 带空格 ", AmountFen: "100", Points: "100", Revision: "0"},
+		{Name: "含控制字符\n名", AmountFen: "100", Points: "100", Revision: "0"},
+	}
+	for _, req := range invalidReqs {
+		_, err := svc.SaveRechargePackage(ctx, req)
+		assertCodeError(t, err, xerr.RequestParamError)
+	}
+
+	_, err = svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "版本冲突", AmountFen: "100", Points: "100", Revision: "1",
+	})
+	assertCodeError(t, err, xerr.CommerceConflict)
+}
+
+// TestKeysNilAndSettingsNilFailClosed 验证缺少密钥环或设置客户端时的 fail-closed 行为。
+func TestKeysNilAndSettingsNilFailClosed(t *testing.T) {
+	db := openTestSQLite(t)
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+	keys, err := newKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)),
+	})
+	require.NoError(t, err)
+
+	// Keys == nil 时 fail-closed。
+	noKeys := Service{
+		DB: db, Tenant: "shop", Settings: stubSettings{val: settings.BoolResult{Value: true, Version: 1}},
+		Supports: channel.Supports, ValidateCredentials: channel.ValidateCredentials,
+	}
+	enabled, err := noKeys.CheckoutEnabled(ctx)
+	require.NoError(t, err)
+	require.False(t, enabled)
+
+	view, err := noKeys.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, view.EncryptionReady)
+	require.Contains(t, view.ReadinessIssues, "ENCRYPTION")
+
+	_, err = noKeys.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{Enabled: true, Revision: "1"})
+	assertCodeError(t, err, xerr.SettingsUnavailable)
+
+	_, err = noKeys.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "1001", GatewayUrl: "https://pay.example.com",
+		Name: "商户", Revision: "0", CredentialFields: map[string]string{"merchant_key": "secret"},
+	})
+	assertCodeError(t, err, xerr.SettingsUnavailable)
+
+	_, err = noKeys.ReplacePaymentCredential(ctx, &v1.ReplacePaymentCredentialRequest{
+		Id: "1", Revision: "1", CredentialFields: map[string]string{"merchant_key": "secret"},
+	})
+	assertCodeError(t, err, xerr.SettingsUnavailable)
+
+	// Settings == nil 时保存地址和总开关均返回 SettingsUnavailable，非法组合字段仍返回 RequestParamError。
+	noSettings := Service{DB: db, Tenant: "shop", Keys: keys}
+	_, err = noSettings.CheckoutEnabled(ctx)
+	assertCodeError(t, err, xerr.SettingsUnavailable)
+
+	_, err = noSettings.GetPaymentSettings(ctx)
+	assertCodeError(t, err, xerr.SettingsUnavailable)
+
+	_, err = noSettings.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Addresses: &v1.PaymentAddresses{NotifyOrigin: "https://pay.example.com", Revision: "0"},
+	})
+	assertCodeError(t, err, xerr.SettingsUnavailable)
+
+	_, err = noSettings.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Addresses: &v1.PaymentAddresses{NotifyOrigin: "https://pay.example.com", Revision: "0"},
+		Enabled:   true,
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+
+	_, err = noSettings.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Addresses: &v1.PaymentAddresses{NotifyOrigin: "https://pay.example.com", Revision: "0"},
+		Revision:  "1",
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+}
+
+// TestCheckoutReadLocksUseForShare 验证买家下单路径使用 FOR SHARE，管理端修改路径保持 FOR UPDATE。
+func TestCheckoutReadLocksUseForShare(t *testing.T) {
+	db := openTestSQLite(t)
+	type lockEvent struct {
+		table    string
+		strength string
+	}
+	var events []lockEvent
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:record_lock", func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if locking, ok := c.Expression.(clause.Locking); ok {
+				events = append(events, lockEvent{table: tx.Statement.Table, strength: locking.Strength})
+			}
+		}
+	}))
+
+	keys, err := newKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)),
+	})
+	require.NoError(t, err)
+
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		Keys:                keys,
+		Supports:            channel.Supports,
+		ValidateCredentials: channel.ValidateCredentials,
+	}
+
+	merchant, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "1001", GatewayUrl: "https://pay.example.com",
+		Name: "易支付商户", Revision: "0", Enabled: true,
+		CredentialFields: map[string]string{"merchant_key": "secret-key"},
+	})
+	require.NoError(t, err)
+
+	events = nil
+	binding, err := svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: merchant.Id, Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []lockEvent{
+		{table: "blade_commerce_payment_binding", strength: "UPDATE"},
+		{table: "blade_commerce_payment_merchant", strength: "UPDATE"},
+	}, events)
+
+	pkg, err := svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "基础档位", AmountFen: "500", Points: "500", Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+
+	// 验证管理端更新档位、商户与轮换凭据均使用 FOR UPDATE。
+	events = nil
+	pkg, err = svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Id: pkg.Id, Name: "基础档位", AmountFen: "600", Points: "600", Enabled: true, Revision: pkg.Revision,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []lockEvent{{table: "blade_commerce_recharge_package", strength: "UPDATE"}}, events)
+
+	events = nil
+	merchant, err = svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: merchant.Id, Channel: channel.Epay, MerchantRef: "1001", GatewayUrl: "https://pay.example.com",
+		Name: "易支付商户更新", Revision: merchant.Revision, Enabled: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []lockEvent{{table: "blade_commerce_payment_merchant", strength: "UPDATE"}}, events)
+
+	events = nil
+	merchant, err = svc.ReplacePaymentCredential(ctx, &v1.ReplacePaymentCredentialRequest{
+		Id: merchant.Id, Revision: merchant.Revision, CredentialFields: map[string]string{"merchant_key": "rotated-key"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []lockEvent{{table: "blade_commerce_payment_merchant", strength: "UPDATE"}}, events)
+	require.Equal(t, "1", binding.Revision)
+
+	// 验证买家下单路径 LockPackage 和 ResolveRoute 均使用 FOR SHARE 共享行锁。
+	session, err := domain.Open(ctx, db, "shop")
+	require.NoError(t, err)
+	pkgID, err := domain.ID(pkg.Id)
+	require.NoError(t, err)
+
+	events = nil
+	lockedPkg, err := svc.LockPackage(ctx, session, pkgID, 2)
+	require.NoError(t, err)
+	require.Equal(t, pkg.Id, lockedPkg.Id)
+	require.Equal(t, []lockEvent{{table: "blade_commerce_recharge_package", strength: "SHARE"}}, events)
+
+	events = nil
+	route, err := svc.ResolveRoute(ctx, session, channel.Alipay, channel.Desktop)
+	require.NoError(t, err)
+	require.Equal(t, merchant.Id, route.MerchantID.String())
+	require.Equal(t, "rotated-key", route.Fields["merchant_key"])
+	require.Equal(t, []lockEvent{
+		{table: "blade_commerce_payment_binding", strength: "SHARE"},
+		{table: "blade_commerce_payment_merchant", strength: "SHARE"},
+	}, events)
+}
+
+// TestCustomRechargePolicyValidationAndReadiness 验证自定义充值规则默认视图、边界校验、乐观锁、就绪度与排序角标。
+func TestCustomRechargePolicyValidationAndReadiness(t *testing.T) {
+	db := openTestSQLite(t)
+	keys, err := newKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
+	})
+	require.NoError(t, err)
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		Keys:                keys,
+		Settings:            stubSettings{val: settings.BoolResult{Value: true, Version: 1}},
+		DefaultNotifyOrigin: "https://pay.example.com",
+		Supports:            channel.Supports,
+		ValidateCredentials: func(_, _, _ string, fields map[string]string) error {
+			if len(fields) == 0 {
+				return domain.Invalid()
+			}
+			return nil
+		},
+	}
+
+	// 1. 默认视图。
+	session, err := domain.Open(ctx, db, "shop")
+	require.NoError(t, err)
+	def, err := svc.CustomPolicy(ctx, session)
+	require.NoError(t, err)
+	require.False(t, def.Enabled)
+	require.Equal(t, "100", def.PointsPerYuan)
+	require.Equal(t, "500", def.MinAmountFen)
+	require.Equal(t, "500000", def.MaxAmountFen)
+	require.True(t, def.IntegerYuanOnly)
+	require.True(t, def.ApplyTierBonus)
+	require.Equal(t, []string{"2000", "5000", "20000"}, def.QuickAmountsFen)
+	require.Equal(t, "0", def.Revision)
+
+	// 2. 边界值校验。
+	invalidPolicies := []*v1.SaveCustomRechargePolicyRequest{
+		{Enabled: true, PointsPerYuan: "0", MinAmountFen: "500", MaxAmountFen: "5000", IntegerYuanOnly: true, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "10000001", MinAmountFen: "500", MaxAmountFen: "5000", IntegerYuanOnly: true, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "50", MaxAmountFen: "5000", IntegerYuanOnly: false, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "5000", MaxAmountFen: "1000", IntegerYuanOnly: true, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "100000001", IntegerYuanOnly: true, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "550", MaxAmountFen: "5000", IntegerYuanOnly: true, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "5050", IntegerYuanOnly: true, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "5000", IntegerYuanOnly: true, QuickAmountsFen: []string{"1050"}, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "5000", IntegerYuanOnly: true, QuickAmountsFen: []string{"400"}, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "5000", IntegerYuanOnly: true, QuickAmountsFen: []string{"6000"}, Revision: "0"},
+		{Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "50000", IntegerYuanOnly: true, QuickAmountsFen: []string{"1000", "2000", "3000", "4000", "5000", "6000", "7000"}, Revision: "0"},
+	}
+	for _, req := range invalidPolicies {
+		_, err := svc.SaveCustomRechargePolicy(ctx, req)
+		assertCodeError(t, err, xerr.RequestParamError)
+	}
+	// 首次保存携带非零 revision 触发冲突。
+	_, err = svc.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
+		Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "50000", IntegerYuanOnly: true, Revision: "1",
+	})
+	assertCodeError(t, err, xerr.CommerceConflict)
+
+	// 3. 首次保存成功（去重升序 quick_amounts_fen）+ 乐观锁冲突。
+	saved, err := svc.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
+		Enabled: true, PointsPerYuan: "120", MinAmountFen: "500", MaxAmountFen: "50000",
+		IntegerYuanOnly: true, ApplyTierBonus: true, QuickAmountsFen: []string{"20000", "2000", "5000", "2000"}, Revision: "0",
+	})
+	require.NoError(t, err)
+	require.True(t, saved.Enabled)
+	require.Equal(t, "1", saved.Revision)
+	require.Equal(t, []string{"2000", "5000", "20000"}, saved.QuickAmountsFen)
+
+	_, err = svc.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
+		Enabled: false, PointsPerYuan: "120", MinAmountFen: "500", MaxAmountFen: "50000", IntegerYuanOnly: true, Revision: "0",
+	})
+	assertCodeError(t, err, xerr.CommerceConflict)
+
+	// 4. 商户 credential_version/wap_enabled + 支付方式排序 + 档位角标 + 就绪度三态。
+	alipayMerchant, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Alipay, MerchantRef: "208811", AppRef: "2021001", Name: "支付宝", Revision: "0", Enabled: true,
+		CredentialFields: map[string]string{"private_key": "k", "wap_enabled": "true"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", alipayMerchant.CredentialVersion)
+	require.True(t, alipayMerchant.WapEnabled)
+
+	epayMerchant, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "1001", GatewayUrl: "https://pay.example.com", Name: "易支付", Revision: "0", Enabled: true,
+		CredentialFields: map[string]string{"merchant_key": "secret"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", epayMerchant.CredentialVersion)
+	require.False(t, epayMerchant.WapEnabled)
+
+	// 负排序拒绝。
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: alipayMerchant.Id, Enabled: true, Revision: "0", Sort: -1,
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+
+	// WECHAT sort=1 排在 ALIPAY sort=10 前面。
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: alipayMerchant.Id, Enabled: true, Revision: "0", Sort: 10,
+	})
+	require.NoError(t, err)
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.WeChat, MerchantId: epayMerchant.Id, Enabled: true, Revision: "0", Sort: 1,
+	})
+	require.NoError(t, err)
+
+	// 仅开启自定义充值、无档位时就绪！
+	view, err := svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Empty(t, view.ReadinessIssues)
+	require.True(t, view.CustomPolicy.Enabled)
+	require.Equal(t, []string{channel.WeChat, channel.Alipay}, []string{view.Bindings[0].Method, view.Bindings[1].Method})
+	require.Equal(t, "1", view.Merchants[0].CredentialVersion)
+	require.True(t, view.Merchants[0].WapEnabled)
+
+	opts, err := svc.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, opts.Enabled)
+	require.Equal(t, []string{channel.WeChat, channel.Alipay}, opts.Methods)
+	require.True(t, opts.CustomPolicy.Enabled)
+
+	// 关闭自定义且无启用档位 -> 出现 RECHARGE_PACKAGE。
+	saved, err = svc.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
+		Enabled: false, PointsPerYuan: "120", MinAmountFen: "500", MaxAmountFen: "50000", IntegerYuanOnly: true, Revision: saved.Revision,
+	})
+	require.NoError(t, err)
+	view, err = svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Contains(t, view.ReadinessIssues, "RECHARGE_PACKAGE")
+
+	// 开启一个带角标档位 -> 再次就绪，并校验角标边界。
+	_, err = svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "角标过长", AmountFen: "1000", Points: "1000", Enabled: true, Revision: "0", Badge: "这是一个超过十二个汉字的超长角标",
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+	_, err = svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "角标含控制字符", AmountFen: "1000", Points: "1000", Enabled: true, Revision: "0", Badge: "热门\n推荐",
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+
+	pkg, err := svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "推荐档位", AmountFen: "5000", Points: "5500", Enabled: true, Revision: "0", Badge: " 热门 ",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "热门", pkg.Badge)
+
+	view, err = svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Empty(t, view.ReadinessIssues)
+
+	// LockCustomPolicy 在停用时返回 CommerceConflict，启用且版本匹配时成功并读取已启用档位。
+	_, err = svc.LockCustomPolicy(ctx, session, 2)
+	assertCodeError(t, err, xerr.CommerceConflict)
+	saved, err = svc.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
+		Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "50000", IntegerYuanOnly: true, ApplyTierBonus: true, Revision: saved.Revision,
+	})
+	require.NoError(t, err)
+	lockedPolicy, err := svc.LockCustomPolicy(ctx, session, 3)
+	require.NoError(t, err)
+	require.Equal(t, "3", lockedPolicy.Revision)
+	lockedPkgs, err := svc.LockEnabledPackages(ctx, session)
+	require.NoError(t, err)
+	require.Len(t, lockedPkgs, 1)
+	require.Equal(t, "热门", lockedPkgs[0].Badge)
+}

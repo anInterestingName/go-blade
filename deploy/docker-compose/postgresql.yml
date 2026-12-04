@@ -1,0 +1,40 @@
+# 本地 PostgreSQL 与数据库初始化任务。
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: blade
+      POSTGRES_PASSWORD: blade-local-admin
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
+    volumes:
+      - blade-postgres:/var/lib/postgresql
+      - ../sql/postgresql/local/roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    ports: ["127.0.0.1:${BLADE_POSTGRES_PORT:-5432}:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "blade"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+  postgres-migrate:
+    build:
+      context: ../..
+      args: {SERVICE_NAME: migrate}
+    environment:
+      BLADE_MIGRATION_DSN: postgres://blade_migration:blade-local-migration@postgres/blade?sslmode=disable&TimeZone=UTC
+    depends_on:
+      postgres: {condition: service_healthy}
+  postgres-seed:
+    image: postgres:18-alpine
+    environment:
+      PGPASSWORD: blade-local-migration
+      PGTZ: UTC
+    entrypoint: ["psql", "-X", "-h", "postgres", "-U", "blade_migration", "-d", "blade", "-v", "ON_ERROR_STOP=1", "-1"]
+    command: ["-f", "/seed/development.sql", "-f", "/seed/runtime-grants.sql"]
+    volumes:
+      - ../sql/postgresql/seed/development.sql:/seed/development.sql:ro
+      - ../sql/postgresql/local/runtime-grants.sql:/seed/runtime-grants.sql:ro
+    depends_on:
+      postgres-migrate: {condition: service_completed_successfully}
+
+volumes:
+  blade-postgres:

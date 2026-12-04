@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
+	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/middleware"
@@ -38,6 +40,7 @@ import (
 	gwcfg "github.com/go-blade/services/gateway/internal/config"
 	gwhandler "github.com/go-blade/services/gateway/internal/handler"
 	gwsvc "github.com/go-blade/services/gateway/internal/svc"
+	resourcetestkit "github.com/go-blade/services/resource/testkit"
 	systestkit "github.com/go-blade/services/system/testkit"
 )
 
@@ -91,8 +94,12 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 	realDeskServer, err := desktestkit.NewEmbeddedDeskServer(db, sharedBroker)
 	require.NoError(t, err)
 
+	realResourceServer, err := resourcetestkit.NewEmbeddedResourceServer(db, sharedBroker)
+	require.NoError(t, err)
+
 	// 6. 写入与 deploy/sql/02_seed_data.sql 一致的初始种子数据
 	seedFullStackDatabase(t, db)
+	applyFrontendParamNavigation(t, db)
 
 	grpcLis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -102,17 +109,22 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 	authv1.RegisterAuthServiceServer(grpcServer, realAuthServer)
 	systemv1.RegisterSystemServiceServer(grpcServer, realSystemServer)
 	deskv1.RegisterDeskServiceServer(grpcServer, realDeskServer)
+	resourcev1.RegisterResourceServiceServer(grpcServer, realResourceServer)
 
 	go func() {
 		_ = grpcServer.Serve(grpcLis)
 	}()
 	defer grpcServer.Stop()
 
-	// 7. 启动真实的 Gateway HTTP 服务，通过 gRPC 连接上述真实微服务
+	// 7. 启动真实的 Gateway HTTP 服务，通过 gRPC 连接上述真实微服务（验证网关 Redis 配置项自动初始化）
 	gwConfig := gwcfg.Config{
 		RestConf: rest.RestConf{
 			Host: "127.0.0.1",
 			Port: 0,
+		},
+		Redis: pkgredis.Config{
+			Host: mr.Addr(),
+			Type: zeroredis.NodeType,
 		},
 		Auth: gwcfg.AuthConfig{
 			AccessSecret: jwtSecret,
@@ -124,9 +136,10 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 			},
 		},
 		Upstreams: gwcfg.UpstreamConfig{
-			Auth:   pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
-			System: pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
-			Desk:   pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
+			Auth:     pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
+			System:   pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
+			Desk:     pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
+			Resource: pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
 		},
 	}
 
@@ -338,6 +351,11 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		}, 2*time.Second, 20*time.Millisecond, "回收角色权限后网关应实时拦截返回 403")
 	})
 
+	// 参数管理验证普通只读/写入角色的实际 action、字符串 ID 与租户隔离。
+	t.Run("2b_ParamManagement_ExactActions_And_TenantIsolation", func(t *testing.T) {
+		runFrontendParamClosure(t, db, gwServer.ServeHTTP, loginViaGateway)
+	})
+
 	// =========================================================================
 	// 场景 3：敏感字段脱敏 + MQ 异步审计日志落盘至 System 数据库查询闭环
 	// =========================================================================
@@ -459,6 +477,361 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(wCross.Body.Bytes(), &crossResp))
 		assert.Equal(t, xerr.Forbidden, crossResp.Code, "伪造跨租户 Header 必须被网关拒绝")
+	})
+
+	// =========================================================================
+	// 场景 4b：用户自助改密、管理员按租户动态参数 account.initPassword 重置密码 & 登录防暴力破解锁定
+	// =========================================================================
+	t.Run("4b_PasswordLifecycle_TenantInitPasswordReset_And_BruteForceLockout", func(t *testing.T) {
+		staffTok, _ := loginViaGateway(t, "000000", "staff_user", "staff123")
+
+		// 1. 普通员工自助改密：旧密码错误 -> 返回 40005 PasswordError
+		wrongOldBody, _ := json.Marshal(map[string]string{
+			"old_password": "wrong_old_pwd",
+			"new_password": "NewStaffPass!2026",
+		})
+		reqWrongOld := httptest.NewRequest(http.MethodPost, "/blade-system/user/update-password", bytes.NewReader(wrongOldBody))
+		reqWrongOld.Header.Set("Content-Type", "application/json")
+		reqWrongOld.Header.Set(middleware.HeaderBladeAuth, "bearer "+staffTok)
+		wWrongOld := httptest.NewRecorder()
+		gwServer.ServeHTTP(wWrongOld, reqWrongOld)
+		var wrongOldResp struct {
+			Code int `json:"code"`
+		}
+		require.NoError(t, json.Unmarshal(wWrongOld.Body.Bytes(), &wrongOldResp))
+		assert.Equal(t, xerr.PasswordError, wrongOldResp.Code)
+
+		// 2. 普通员工提交正确旧密码修改密码成功，随后使用新密码登录通过
+		validChangeBody, _ := json.Marshal(map[string]string{
+			"old_password": "staff123",
+			"new_password": "NewStaffPass!2026",
+		})
+		reqChange := httptest.NewRequest(http.MethodPost, "/blade-system/user/update-password", bytes.NewReader(validChangeBody))
+		reqChange.Header.Set("Content-Type", "application/json")
+		reqChange.Header.Set(middleware.HeaderBladeAuth, "bearer "+staffTok)
+		wChange := httptest.NewRecorder()
+		gwServer.ServeHTTP(wChange, reqChange)
+		require.Equal(t, http.StatusOK, wChange.Code)
+		assert.Contains(t, wChange.Body.String(), `"success":true`)
+
+		changedTok, _ := loginViaGateway(t, "000000", "staff_user", "NewStaffPass!2026")
+		assert.NotEmpty(t, changedTok)
+
+		// 3. 管理员在当前租户下配置 account.initPassword = "ResetInit#888"，然后批量重置 staff_user 密码
+		paramBody, _ := json.Marshal(map[string]any{
+			"param_name":  "账号初始密码",
+			"param_key":   "account.initPassword",
+			"param_value": "ResetInit#888",
+		})
+		reqParam := httptest.NewRequest(http.MethodPost, "/blade-system/param/submit", bytes.NewReader(paramBody))
+		reqParam.Header.Set("Content-Type", "application/json")
+		reqParam.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wParam := httptest.NewRecorder()
+		gwServer.ServeHTTP(wParam, reqParam)
+		require.Equal(t, http.StatusOK, wParam.Code)
+
+		resetBody, _ := json.Marshal(map[string]any{
+			"ids": []string{"1123598821738675202"},
+		})
+		reqReset := httptest.NewRequest(http.MethodPost, "/blade-system/user/reset-password", bytes.NewReader(resetBody))
+		reqReset.Header.Set("Content-Type", "application/json")
+		reqReset.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wReset := httptest.NewRecorder()
+		gwServer.ServeHTTP(wReset, reqReset)
+		require.Equal(t, http.StatusOK, wReset.Code)
+		assert.Contains(t, wReset.Body.String(), `"affected":1`)
+
+		// 验证重置后使用租户初始密码 "ResetInit#888" 可直接登录
+		resetTok, _ := loginViaGateway(t, "000000", "staff_user", "ResetInit#888")
+		assert.NotEmpty(t, resetTok)
+
+		// 4. 验证连续 5 次密码错误触发防暴力破解临时锁定（第 5 次及后续正确密码尝试均返回 40009 AccountLocked）
+		attemptLoginWithCode := func(pwd string) int {
+			reqCap := httptest.NewRequest(http.MethodGet, "/blade-auth/oauth/captcha", nil)
+			wCap := httptest.NewRecorder()
+			gwServer.ServeHTTP(wCap, reqCap)
+			var capResp struct {
+				Data map[string]string `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(wCap.Body.Bytes(), &capResp))
+			captchaKey := capResp.Data["captcha_key"]
+			ans, err := mr.Get(pkgredis.CaptchaKeyPrefix + captchaKey)
+			require.NoError(t, err)
+
+			lb, _ := json.Marshal(map[string]string{
+				"tenant_id":    "000000",
+				"account":      "staff_user",
+				"password":     pwd,
+				"captcha_key":  captchaKey,
+				"captcha_code": ans,
+			})
+			reqL := httptest.NewRequest(http.MethodPost, "/blade-auth/oauth/token", bytes.NewReader(lb))
+			reqL.Header.Set("Content-Type", "application/json")
+			wL := httptest.NewRecorder()
+			gwServer.ServeHTTP(wL, reqL)
+			var lr struct {
+				Code int `json:"code"`
+			}
+			require.NoError(t, json.Unmarshal(wL.Body.Bytes(), &lr))
+			return lr.Code
+		}
+
+		for i := 1; i <= 4; i++ {
+			assert.Equal(t, xerr.PasswordError, attemptLoginWithCode("bad_pwd"))
+		}
+		assert.Equal(t, xerr.AccountLocked, attemptLoginWithCode("bad_pwd"), "第 5 次连续错误应触发账号锁定 40009")
+		assert.Equal(t, xerr.AccountLocked, attemptLoginWithCode("ResetInit#888"), "锁定期间即使输入正确密码也必须拒绝登录")
+	})
+
+	// =========================================================================
+	// 场景 4c：全局异常日志 (blade_log_error) 异步采集、敏感字段脱敏落盘与多租户隔离分页检索
+	// =========================================================================
+	t.Run("4c_GlobalErrorLog_AsyncPersistence_And_TenantIsolation", func(t *testing.T) {
+		// 构建一台独立的测试网关实例挂载模拟内部故障路由，验证对外脱敏、对内经共享 MQ 落盘至 blade_log_error
+		crashServer := rest.MustNewServer(gwConfig.RestConf)
+		defer crashServer.Stop()
+		gwhandler.RegisterHandlers(crashServer, gwSvcCtx)
+		crashServer.AddRoute(rest.Route{
+			Method: http.MethodPost,
+			Path:   "/blade-desk/internal-crash-probe",
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				panic("simulated downstream storage engine corruption")
+			},
+		})
+
+		crashBody, _ := json.Marshal(map[string]string{
+			"title":    "crash-test",
+			"password": "NeverPersistPlainPassword!",
+			"phone":    "13987654321",
+		})
+		reqCrash := httptest.NewRequest(http.MethodPost, "/blade-desk/internal-crash-probe", bytes.NewReader(crashBody))
+		reqCrash.Header.Set("Content-Type", "application/json")
+		reqCrash.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wCrash := httptest.NewRecorder()
+		crashServer.ServeHTTP(wCrash, reqCrash)
+
+		assert.Equal(t, http.StatusInternalServerError, wCrash.Code)
+		assert.NotContains(t, wCrash.Body.String(), "storage engine corruption", "客户端绝不能看到内部 Panic 详情")
+
+		// 验证：1. 租户 000000 通过 GET /blade-system/log/error/list 可查到异步落盘的异常记录，且密码/手机号已脱敏
+		require.Eventually(t, func() bool {
+			reqErrList := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/list?path=/blade-desk/internal-crash-probe&current=1&size=10", nil)
+			reqErrList.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+			wErrList := httptest.NewRecorder()
+			gwServer.ServeHTTP(wErrList, reqErrList)
+			if wErrList.Code != http.StatusOK {
+				return false
+			}
+			body := wErrList.Body.String()
+			return strings.Contains(body, "storage engine corruption") &&
+				strings.Contains(body, `"error_type":"panic"`) &&
+				!strings.Contains(body, "NeverPersistPlainPassword!") &&
+				strings.Contains(body, "******") &&
+				strings.Contains(body, "139****4321")
+		}, 2*time.Second, 20*time.Millisecond, "System 服务应消费 blade.log.error 并持久化至 blade_log_error")
+
+		// 验证：2. 租户 100001 查询 /blade-system/log/error/list 看不到租户 000000 的异常日志
+		tenantATok, _ := loginViaGateway(t, "100001", "tenant_a_admin", "admin123")
+		reqOtherErr := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/list?path=/blade-desk/internal-crash-probe", nil)
+		reqOtherErr.Header.Set(middleware.HeaderBladeAuth, "bearer "+tenantATok)
+		wOtherErr := httptest.NewRecorder()
+		gwServer.ServeHTTP(wOtherErr, reqOtherErr)
+		require.Equal(t, http.StatusOK, wOtherErr.Code)
+		assert.NotContains(t, wOtherErr.Body.String(), "storage engine corruption")
+	})
+
+	// =========================================================================
+	// 场景 4d：Resource 微服务全链路（附件上传落库、OSS 配置加密落盘与 SecretKey 响应脱敏、多租户隔离）
+	// =========================================================================
+	t.Run("4d_Resource_AttachAndOssConfig_Closure", func(t *testing.T) {
+		var bodyBuf bytes.Buffer
+		mw := multipart.NewWriter(&bodyBuf)
+		fw, err := mw.CreateFormFile("file", "architecture.png")
+		require.NoError(t, err)
+		_, err = fw.Write([]byte("fake-png-binary-content"))
+		require.NoError(t, err)
+		require.NoError(t, mw.Close())
+
+		reqPut := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", &bodyBuf)
+		reqPut.Header.Set("Content-Type", mw.FormDataContentType())
+		reqPut.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wPut := httptest.NewRecorder()
+		gwServer.ServeHTTP(wPut, reqPut)
+		require.Equal(t, http.StatusOK, wPut.Code)
+		assert.Contains(t, wPut.Body.String(), `"original_name":"architecture.png"`)
+		assert.Contains(t, wPut.Body.String(), `"extension":"png"`)
+
+		// 分页查询附件列表
+		reqListAttach := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/list?current=1&size=10", nil)
+		reqListAttach.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wListAttach := httptest.NewRecorder()
+		gwServer.ServeHTTP(wListAttach, reqListAttach)
+		require.Equal(t, http.StatusOK, wListAttach.Code)
+		assert.Contains(t, wListAttach.Body.String(), "architecture.png")
+
+		// 租户 100001 查询附件列表应为空（多租户隔离）
+		tenantATok, _ := loginViaGateway(t, "100001", "tenant_a_admin", "admin123")
+		reqTenantAAttach := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/list?current=1&size=10", nil)
+		reqTenantAAttach.Header.Set(middleware.HeaderBladeAuth, "bearer "+tenantATok)
+		wTenantAAttach := httptest.NewRecorder()
+		gwServer.ServeHTTP(wTenantAAttach, reqTenantAAttach)
+		require.Equal(t, http.StatusOK, wTenantAAttach.Code)
+		assert.NotContains(t, wTenantAAttach.Body.String(), "architecture.png")
+
+		// 新增 OSS 配置并验证网关列表输出自动脱敏 SecretKey
+		ossSubmitBody, _ := json.Marshal(map[string]any{
+			"category":    "memory",
+			"oss_code":    "e2e-mem-oss",
+			"endpoint":    "http://oss.internal",
+			"access_key":  "ak-e2e",
+			"secret_key":  "PlainSecretKeyShouldBeMasked123!",
+			"bucket_name": "blade",
+		})
+		reqOssSub := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/submit", bytes.NewReader(ossSubmitBody))
+		reqOssSub.Header.Set("Content-Type", "application/json")
+		reqOssSub.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wOssSub := httptest.NewRecorder()
+		gwServer.ServeHTTP(wOssSub, reqOssSub)
+		require.Equal(t, http.StatusOK, wOssSub.Code)
+
+		reqOssList := httptest.NewRequest(http.MethodGet, "/blade-resource/oss/list?current=1&size=10", nil)
+		reqOssList.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wOssList := httptest.NewRecorder()
+		gwServer.ServeHTTP(wOssList, reqOssList)
+		require.Equal(t, http.StatusOK, wOssList.Code)
+		assert.Contains(t, wOssList.Body.String(), "e2e-mem-oss")
+		assert.NotContains(t, wOssList.Body.String(), "PlainSecretKeyShouldBeMasked123!")
+		assert.Contains(t, wOssList.Body.String(), `"secret_key":"******"`)
+	})
+
+	// =========================================================================
+	// 场景 4e：系统岗位管理 (blade_post 多租户隔离与唯一编码校验) 与行政区划树 (blade_region 全局树形层级) 闭环
+	// =========================================================================
+	t.Run("4e_System_Post_And_RegionTree_Closure", func(t *testing.T) {
+		// 1. 新增岗位 CTO
+		postBody, _ := json.Marshal(map[string]any{
+			"category":  1,
+			"post_code": "CTO",
+			"post_name": "首席技术官",
+			"sort":      1,
+			"remark":    "技术架构负责人",
+		})
+		reqPost := httptest.NewRequest(http.MethodPost, "/blade-system/post/submit", bytes.NewReader(postBody))
+		reqPost.Header.Set("Content-Type", "application/json")
+		reqPost.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wPost := httptest.NewRecorder()
+		gwServer.ServeHTTP(wPost, reqPost)
+		require.Equal(t, http.StatusOK, wPost.Code)
+		assert.Contains(t, wPost.Body.String(), `"code":200`)
+
+		// 同租户重复 post_code 应返回 40008 DataAlreadyExist
+		reqDupPost := httptest.NewRequest(http.MethodPost, "/blade-system/post/submit", bytes.NewReader(postBody))
+		reqDupPost.Header.Set("Content-Type", "application/json")
+		reqDupPost.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wDupPost := httptest.NewRecorder()
+		gwServer.ServeHTTP(wDupPost, reqDupPost)
+		require.Equal(t, http.StatusOK, wDupPost.Code)
+		assert.Contains(t, wDupPost.Body.String(), `"code":40008`)
+
+		// 租户 100001 下查询岗位应为空，且允许创建自己的同名 CTO 岗位（验证多租户隔离）
+		tenantATok, _ := loginViaGateway(t, "100001", "tenant_a_admin", "admin123")
+		reqTenantAPostList := httptest.NewRequest(http.MethodGet, "/blade-system/post/list?current=1&size=10", nil)
+		reqTenantAPostList.Header.Set(middleware.HeaderBladeAuth, "bearer "+tenantATok)
+		wTenantAPostList := httptest.NewRecorder()
+		gwServer.ServeHTTP(wTenantAPostList, reqTenantAPostList)
+		require.Equal(t, http.StatusOK, wTenantAPostList.Code)
+		assert.NotContains(t, wTenantAPostList.Body.String(), "首席技术官")
+
+		reqTenantAPostSub := httptest.NewRequest(http.MethodPost, "/blade-system/post/submit", bytes.NewReader(postBody))
+		reqTenantAPostSub.Header.Set("Content-Type", "application/json")
+		reqTenantAPostSub.Header.Set(middleware.HeaderBladeAuth, "bearer "+tenantATok)
+		wTenantAPostSub := httptest.NewRecorder()
+		gwServer.ServeHTTP(wTenantAPostSub, reqTenantAPostSub)
+		require.Equal(t, http.StatusOK, wTenantAPostSub.Code)
+		assert.Contains(t, wTenantAPostSub.Body.String(), `"code":200`)
+
+		// 2. 构建多级行政区划树（中国 00 -> 上海市 310000 -> 浦东新区 310115）并验证跨租户全局共享
+		regions := []map[string]any{
+			{"code": "00", "parent_code": "0", "name": "中国", "region_level": 0, "sort": 1},
+			{"code": "310000", "parent_code": "00", "name": "上海市", "province_code": "310000", "province_name": "上海市", "region_level": 1, "sort": 1},
+			{"code": "310115", "parent_code": "310000", "name": "浦东新区", "province_code": "310000", "province_name": "上海市", "district_code": "310115", "district_name": "浦东新区", "region_level": 3, "sort": 1},
+		}
+		for _, reg := range regions {
+			rb, _ := json.Marshal(reg)
+			reqReg := httptest.NewRequest(http.MethodPost, "/blade-system/region/submit", bytes.NewReader(rb))
+			reqReg.Header.Set("Content-Type", "application/json")
+			reqReg.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+			wReg := httptest.NewRecorder()
+			gwServer.ServeHTTP(wReg, reqReg)
+			require.Equal(t, http.StatusOK, wReg.Code)
+		}
+
+		// 租户 A 查询行政区划树，验证 blade_region 免除租户过滤且自动推导 ancestors ("0,00,310000")
+		reqTree := httptest.NewRequest(http.MethodGet, "/blade-system/region/tree", nil)
+		reqTree.Header.Set(middleware.HeaderBladeAuth, "bearer "+tenantATok)
+		wTree := httptest.NewRecorder()
+		gwServer.ServeHTTP(wTree, reqTree)
+		require.Equal(t, http.StatusOK, wTree.Code)
+		assert.Contains(t, wTree.Body.String(), "浦东新区")
+		assert.Contains(t, wTree.Body.String(), "0,00,310000")
+	})
+
+	// =========================================================================
+	// 场景 4f：系统用户表格导出与批量导入闭环（含行号级错误拦截与初始密码自动生效登录）
+	// =========================================================================
+	t.Run("4f_User_ExcelExport_And_BatchImport_Closure", func(t *testing.T) {
+		// 1. 导出当前租户用户列表，验证列头与雪花 ID 精度完整保留
+		reqExp := httptest.NewRequest(http.MethodGet, "/blade-system/user/export", nil)
+		reqExp.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wExp := httptest.NewRecorder()
+		gwServer.ServeHTTP(wExp, reqExp)
+		require.Equal(t, http.StatusOK, wExp.Code)
+		assert.Contains(t, wExp.Header().Get("Content-Type"), "text/csv")
+		expContent := wExp.Body.String()
+		assert.Contains(t, expContent, "用户ID,租户编号,登录账号,用户姓名")
+		assert.Contains(t, expContent, "1123598821738675201")
+		assert.Contains(t, expContent, "admin")
+
+		// 2. 上传包含非法手机号与空邮箱的表格，验证精准返回行号错误提示
+		badCSV := strings.Join([]string{
+			"登录账号,用户姓名,真实姓名,电子邮箱,手机号码",
+			",空邮箱用户,张三,,13800001111",
+			"bad_phone_user,李四,李四,ls@goblade.io,invalid-phone",
+		}, "\n")
+		reqBadImp := httptest.NewRequest(http.MethodPost, "/blade-system/user/import", strings.NewReader(badCSV))
+		reqBadImp.Header.Set("Content-Type", "text/csv")
+		reqBadImp.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wBadImp := httptest.NewRecorder()
+		gwServer.ServeHTTP(wBadImp, reqBadImp)
+		require.Equal(t, http.StatusOK, wBadImp.Code)
+		assert.Contains(t, wBadImp.Body.String(), "第 2 行: 电子邮箱不能为空")
+		assert.Contains(t, wBadImp.Body.String(), "第 3 行: 手机号码格式不正确")
+
+		// 3. 上传合法表格批量导入用户（未指定密码时自动应用当前租户 account.initPassword = "ResetInit#888"）
+		goodCSV := strings.Join([]string{
+			"登录账号,用户姓名,真实姓名,电子邮箱,手机号码",
+			"excel_user_01,导入员工一,陈一,chen1@goblade.io,13812340001",
+			"excel_user_02,导入员工二,林二,lin2@goblade.io,13812340002",
+		}, "\n")
+		var impBuf bytes.Buffer
+		mw := multipart.NewWriter(&impBuf)
+		fw, err := mw.CreateFormFile("file", "users.csv")
+		require.NoError(t, err)
+		_, err = fw.Write([]byte(goodCSV))
+		require.NoError(t, err)
+		require.NoError(t, mw.Close())
+
+		reqGoodImp := httptest.NewRequest(http.MethodPost, "/blade-system/user/import", &impBuf)
+		reqGoodImp.Header.Set("Content-Type", mw.FormDataContentType())
+		reqGoodImp.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wGoodImp := httptest.NewRecorder()
+		gwServer.ServeHTTP(wGoodImp, reqGoodImp)
+		require.Equal(t, http.StatusOK, wGoodImp.Code)
+		assert.Contains(t, wGoodImp.Body.String(), `"imported":2`)
+
+		// 验证导入的账号可立即使用租户初始密码 ResetInit#888 登录成功
+		impAccessToken, _ := loginViaGateway(t, "000000", "excel_user_01", "ResetInit#888")
+		assert.NotEmpty(t, impAccessToken)
 	})
 
 	// =========================================================================

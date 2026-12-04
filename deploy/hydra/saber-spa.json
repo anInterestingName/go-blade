@@ -1,0 +1,12 @@
+{
+  "client_id": "saber-spa",
+  "client_name": "Saber",
+  "grant_types": ["authorization_code"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "redirect_uris": ["http://localhost:2888/oidc/callback"],
+  "post_logout_redirect_uris": ["http://localhost:2888/oidc/signed-out"],
+  "scope": "openid profile",
+  "audience": ["https://api.go-blade.dev"],
+  "subject_type": "public"
+}

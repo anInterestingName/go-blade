@@ -1,0 +1,26 @@
+Name: commerce-api
+Host: 0.0.0.0
+Port: 8893
+OperatingTenantID: "000000"
+RpcServer:
+  ListenOn: 0.0.0.0:9006
+CardKeyringFile: /run/commerce/card-keyring.yaml
+# 支付商户凭据专用密钥环支持受保护只读卷文件（PaymentKeyringFile）或 Nacos 内联配置（PaymentKeyring），二者互斥；未配置时缺省关闭买家充值。
+# PaymentKeyringFile: /run/commerce/payment-keyring.yaml
+# PaymentKeyring:
+#   Active: k1
+#   Keys:
+#     k1: <32-byte-standard-base64-key>
+System:
+  Timeout: 3000
+AccountRoster: {}
+Settings: {}
+FulfillmentProviders:
+  vpn:
+    Name: VPN
+    RPC: {Timeout: 2500}
+    TenantIDs: ["000000"]
+DB:
+  Driver: postgres
+MQ:
+  Enabled: false

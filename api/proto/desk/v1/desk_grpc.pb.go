@@ -31,7 +31,7 @@ const (
 //
 // DeskService 协同工作台 gRPC 服务契约。
 type DeskServiceClient interface {
-	// ListNotices 分页查询通知公告列表。
+	// ListNotices 分页查询通知公告列表（额外绑定公告 SSE 实时推送流）。
 	ListNotices(ctx context.Context, in *ListNoticesRequest, opts ...grpc.CallOption) (*ListNoticesResponse, error)
 	// GetNotice 查询单条通知公告详情。
 	GetNotice(ctx context.Context, in *GetNoticeRequest, opts ...grpc.CallOption) (*GetNoticeResponse, error)
@@ -95,7 +95,7 @@ func (c *deskServiceClient) DeleteNotices(ctx context.Context, in *DeleteNotices
 //
 // DeskService 协同工作台 gRPC 服务契约。
 type DeskServiceServer interface {
-	// ListNotices 分页查询通知公告列表。
+	// ListNotices 分页查询通知公告列表（额外绑定公告 SSE 实时推送流）。
 	ListNotices(context.Context, *ListNoticesRequest) (*ListNoticesResponse, error)
 	// GetNotice 查询单条通知公告详情。
 	GetNotice(context.Context, *GetNoticeRequest) (*GetNoticeResponse, error)

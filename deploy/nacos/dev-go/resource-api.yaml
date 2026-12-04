@@ -1,0 +1,25 @@
+# 资源与附件管理微服务专属配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: resource-api.yaml)
+Name: resource-api
+Host: 0.0.0.0
+Port: 8891
+
+Prometheus:
+  Host: 0.0.0.0
+  Port: 9095
+  Path: /metrics
+
+Telemetry:
+  Name: service-resource
+
+RpcServer:
+  ListenOn: 0.0.0.0:9004
+  Timeout: 5000
+
+OSS:
+  Driver: local
+  BaseDir: ./data/oss
+  BucketName: blade
+  MaxFileSize: 20971520
+
+MQ:
+  ServiceName: service-resource

@@ -1,0 +1,335 @@
+//go:build integration
+
+// Package configuration 在 PostgreSQL 中验证多副本支付配置和历史密钥恢复。
+package configuration
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/go-blade/services/commerce/internal/schema"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+// TestPostgreSQLPaymentConfiguration 验证并发、改绑、租户、终端和历史凭据。
+func TestPostgreSQLPaymentConfiguration(t *testing.T) {
+	firstDB, secondDB := paymentConfigurationDB(t)
+	keys, err := newKeyring("k1", map[string]string{"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))})
+	require.NoError(t, err)
+	shared := &settingsFixture{}
+	first := Service{DB: firstDB, Tenant: "shop", Keys: keys, Settings: shared, Supports: channel.Supports, ValidateCredentials: func(_, _, _ string, fields map[string]string) error {
+		if fields["private_key"] == "" {
+			return errors.New("missing secret")
+		}
+		return nil
+	}}
+	second := first
+	second.DB = secondDB
+	ctx := paymentContext(t.Context(), "shop", 7)
+	options, err := first.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: "DESKTOP"})
+	require.NoError(t, err)
+	require.False(t, options.Enabled)
+	settingsView, err := first.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "0", settingsView.Revision)
+	_, err = first.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{Enabled: true, Revision: "0"})
+	require.Equal(t, xerr.CommerceRechargeUnavailable, paymentCode(t, err))
+	initial := createEnabledMerchant(t, ctx, first, "ALIPAY", "old")
+	newMerchant := createEnabledMerchant(t, ctx, first, "ALLINPAY", "new")
+	wechat := createEnabledMerchant(t, ctx, first, "WECHAT", "wx")
+	bind := func(s Service, method, merchant, revision string) error {
+		_, err := s.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{Method: method, MerchantId: merchant, Enabled: true, Revision: revision})
+		return err
+	}
+	require.NoError(t, bind(first, "ALIPAY", initial.Id, "0"))
+	_, err = first.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{Method: "WECHAT", MerchantId: initial.Id, Enabled: true, Revision: "0"})
+	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
+	require.NoError(t, bind(first, "WECHAT", wechat.Id, "0"))
+	pkg, err := first.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{Name: "精确积分", AmountFen: "100", Points: "9007199254740993", Enabled: true, Revision: "0"})
+	require.NoError(t, err)
+	address := &v1.PaymentAddresses{NotifyOrigin: "https://gateway.example.test/", ReturnUrl: "https://shop.example.test/commerce/my-assets", Revision: "0"}
+	view, err := first.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{Addresses: address})
+	require.NoError(t, err)
+	require.Equal(t, "1", view.Addresses.Revision)
+	require.Equal(t, "https://gateway.example.test", view.Addresses.NotifyOrigin)
+	require.Empty(t, view.ReadinessIssues)
+	_, err = second.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{Addresses: address})
+	require.Equal(t, xerr.CommerceConflict, paymentCode(t, err))
+	_, err = first.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{Enabled: true, Revision: "0"})
+	require.NoError(t, err)
+	_, err = second.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{Revision: "0"})
+	require.Equal(t, xerr.SettingsConflict, paymentCode(t, err))
+	mobile, err := second.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: "MOBILE"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"ALIPAY"}, mobile.GetMethods())
+	require.Len(t, mobile.GetPackages(), 1)
+	require.Equal(t, "9007199254740993", mobile.Packages[0].Points)
+	original := resolveFixtureRoute(t, ctx, first, "ALIPAY")
+	require.Equal(t, initial.Id, original.MerchantID.String())
+	require.NoError(t, bind(second, "ALIPAY", newMerchant.Id, "1"))
+	rebound := resolveFixtureRoute(t, ctx, first, "ALIPAY")
+	require.Equal(t, newMerchant.Id, rebound.MerchantID.String())
+	require.Equal(t, wechat.Id, resolveFixtureRoute(t, ctx, first, "WECHAT").MerchantID.String())
+	mobile, err = second.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: "MOBILE"})
+	require.NoError(t, err)
+	require.Empty(t, mobile.GetMethods())
+	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{Id: initial.Id, Channel: initial.Channel, MerchantRef: "different", AppRef: initial.AppRef,
+		Name: "身份变更", Revision: initial.Revision})
+	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
+	updated, err := first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{Id: initial.Id, Channel: initial.Channel, MerchantRef: initial.MerchantRef, AppRef: initial.AppRef,
+		Name: "历史商户", Revision: initial.Revision})
+	require.NoError(t, err)
+	_, err = first.ReplacePaymentCredential(ctx, &v1.ReplacePaymentCredentialRequest{Id: initial.Id, Revision: updated.Revision,
+		CredentialFields: map[string]string{"private_key": "rotated-fixture"}})
+	require.NoError(t, err)
+	session, err := domain.Open(ctx, second.DB, second.Tenant)
+	require.NoError(t, err)
+	old, err := second.ReadMerchantCredential(ctx, session, original.MerchantID, original.CredentialVersion)
+	require.NoError(t, err)
+	require.Equal(t, original.Fields, old.Fields)
+	latest, err := second.ReadMerchantCredential(ctx, session, original.MerchantID, 0)
+	require.NoError(t, err)
+	require.Equal(t, "rotated-fixture", latest.Fields["private_key"])
+	require.NotEqual(t, original.CredentialVersion, latest.CredentialVersion)
+	var raw []credentialRecord
+	require.NoError(t, session.Table("payment_credential").Where("merchant_id = ?", original.MerchantID).Find(&raw).Error)
+	require.Len(t, raw, 2)
+	for _, row := range raw {
+		require.NotContains(t, string(row.Ciphertext), "fixture")
+		require.Equal(t, "k1", row.KeyID)
+	}
+	settingsView, err = second.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Len(t, settingsView.GetMerchants(), 3)
+	require.True(t, settingsView.Merchants[0].CredentialConfigured)
+	require.NotContains(t, settingsView.String(), "rotated-fixture")
+	require.Equal(t, view.Addresses.NotifyOrigin, settingsView.Addresses.NotifyOrigin)
+
+	epay := second
+	epay.ValidateCredentials = channel.ValidateCredentials
+	epayInput := &v1.SavePaymentMerchantRequest{Channel: channel.Epay, MerchantRef: "12345", GatewayUrl: "https://pay.example.test/api/",
+		Name: "聚合商户", Revision: "0", Enabled: true, CredentialFields: map[string]string{"merchant_key": "fixture-merchant-key"}}
+	epayMerchant, err := epay.SavePaymentMerchant(ctx, epayInput)
+	require.NoError(t, err)
+	require.True(t, epayMerchant.Enabled && epayMerchant.CredentialConfigured)
+	require.Equal(t, "https://pay.example.test/api", epayMerchant.GatewayUrl)
+	require.NotContains(t, epayMerchant.String(), "fixture-merchant-key")
+	require.NoError(t, bind(epay, channel.Alipay, epayMerchant.Id, "2"))
+	require.Equal(t, epayMerchant.GatewayUrl, resolveFixtureRoute(t, ctx, epay, channel.Alipay).GatewayURL)
+	epayInput.Id, epayInput.Revision, epayInput.GatewayUrl = epayMerchant.Id, epayMerchant.Revision, "https://changed.example.test"
+	_, err = epay.SavePaymentMerchant(ctx, epayInput)
+	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
+
+	foreignService := second
+	foreignService.Tenant = "other"
+	foreignCtx := paymentContext(t.Context(), "other", 8)
+	foreign := createEnabledMerchant(t, foreignCtx, foreignService, "ALIPAY", "outside")
+	require.ErrorIs(t, bind(first, "ALIPAY", foreign.Id, "3"), gorm.ErrRecordNotFound)
+	_, err = first.GetPaymentSettings(foreignCtx)
+	require.Equal(t, xerr.Unauthorized, paymentCode(t, err))
+
+	type attempt struct {
+		view *v1.RechargePackage
+		err  error
+	}
+	start := make(chan struct{})
+	results := make(chan attempt, 2)
+	for i, svc := range []Service{first, second} {
+		go func() {
+			<-start
+			view, err := svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+				Id: pkg.Id, Name: "精确积分", AmountFen: strconv.Itoa(200 + i), Points: pkg.Points, Enabled: true, Revision: pkg.Revision,
+			})
+			results <- attempt{view, err}
+		}()
+	}
+	close(start)
+	var successes int
+	for range 2 {
+		result := <-results
+		if result.err == nil {
+			successes++
+			require.Equal(t, "2", result.view.Revision)
+		} else {
+			require.Equal(t, xerr.CommerceConflict, paymentCode(t, result.err))
+		}
+	}
+	require.Equal(t, 1, successes)
+
+	// Payment UX v2：自定义规则并发乐观锁、角标、排序及只读能力位验证。
+	policy, err := first.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
+		Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "500000",
+		IntegerYuanOnly: true, ApplyTierBonus: true, QuickAmountsFen: []string{"20000", "2000", "5000"}, Revision: "0",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", policy.Revision)
+	require.Equal(t, []string{"2000", "5000", "20000"}, policy.QuickAmountsFen)
+
+	type policyAttempt struct {
+		view *v1.CustomRechargePolicy
+		err  error
+	}
+	policyStart := make(chan struct{})
+	policyResults := make(chan policyAttempt, 2)
+	for i, svc := range []Service{first, second} {
+		go func() {
+			<-policyStart
+			v, e := svc.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
+				Enabled: true, PointsPerYuan: strconv.Itoa(100 + i*10), MinAmountFen: "500", MaxAmountFen: "500000",
+				IntegerYuanOnly: true, ApplyTierBonus: true, QuickAmountsFen: []string{"5000"}, Revision: policy.Revision,
+			})
+			policyResults <- policyAttempt{v, e}
+		}()
+	}
+	close(policyStart)
+	policySuccesses := 0
+	for range 2 {
+		res := <-policyResults
+		if res.err == nil {
+			policySuccesses++
+			require.Equal(t, "2", res.view.Revision)
+		} else {
+			require.Equal(t, xerr.CommerceConflict, paymentCode(t, res.err))
+		}
+	}
+	require.Equal(t, 1, policySuccesses)
+
+	// 验证微信排前（sort=1 < 支付宝 sort=5）与商户 credential_version/wap_enabled 投影。
+	settingsView, err = second.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	var alipayRev, wechatRev string
+	for _, b := range settingsView.Bindings {
+		if b.Method == channel.Alipay {
+			alipayRev = b.Revision
+		} else if b.Method == channel.WeChat {
+			wechatRev = b.Revision
+		}
+	}
+	_, err = first.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{Method: channel.Alipay, MerchantId: epayMerchant.Id, Enabled: true, Revision: alipayRev, Sort: 5})
+	require.NoError(t, err)
+	_, err = first.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{Method: channel.WeChat, MerchantId: wechat.Id, Enabled: true, Revision: wechatRev, Sort: 1})
+	require.NoError(t, err)
+	desktopOpts, err := second.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.Equal(t, []string{channel.WeChat, channel.Alipay}, desktopOpts.Methods)
+	require.True(t, desktopOpts.CustomPolicy.Enabled)
+
+	settingsView, err = second.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, "0", settingsView.Merchants[0].CredentialVersion)
+	require.False(t, settingsView.Merchants[0].WapEnabled) // 轮换后的凭据未带 wap_enabled=true
+}
+
+func paymentConfigurationDB(t *testing.T) (*gorm.DB, *gorm.DB) {
+	t.Helper()
+	raw := os.Getenv("BLADE_TEST_POSTGRES_DSN")
+	if raw == "" {
+		t.Skip("需要可创建隔离数据库的 BLADE_TEST_POSTGRES_DSN")
+	}
+	dsn, err := url.Parse(raw)
+	require.NoError(t, err)
+	dbName := "blade_payment_config_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	root := openPaymentDB(t, dsn.String())
+	require.NoError(t, root.Exec("CREATE DATABASE "+dbName+" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'").Error)
+	t.Cleanup(func() { require.NoError(t, root.Exec("DROP DATABASE "+dbName).Error) })
+	dsn.Path, dsn.RawPath = "/"+dbName, ""
+	first := openPaymentDB(t, dsn.String())
+	require.NoError(t, schema.ApplyPostgreSQL(t.Context(), first, filepath.Join("..", "..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")))
+	return first, openPaymentDB(t, dsn.String())
+}
+
+func openPaymentDB(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
+	db, err := database.InitGorm(database.Config{Driver: database.DriverPostgres, DSN: dsn, LogLevel: "silent"})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	return db
+}
+
+func paymentContext(ctx context.Context, tid string, user int64) context.Context {
+	return jwt.WithClaims(tenant.WithTenant(ctx, tid), &jwt.BladeClaims{TenantID: tid, UserID: user, DeptID: 8})
+}
+
+func paymentCode(t *testing.T, err error) int {
+	t.Helper()
+	var ce *xerr.CodeError
+	require.ErrorAs(t, err, &ce)
+	return ce.Code
+}
+
+func createEnabledMerchant(t *testing.T, ctx context.Context, svc Service, channel, ref string) *v1.PaymentMerchant {
+	t.Helper()
+	req := &v1.SavePaymentMerchantRequest{Channel: channel, MerchantRef: ref, AppRef: "app", Name: ref, Revision: "0"}
+	merchant, err := svc.SavePaymentMerchant(ctx, req)
+	require.NoError(t, err)
+	fields := map[string]string{"private_key": ref + "-fixture"}
+	if channel == "ALIPAY" {
+		fields["wap_enabled"] = "true"
+	}
+	merchant, err = svc.ReplacePaymentCredential(ctx, &v1.ReplacePaymentCredentialRequest{Id: merchant.Id, Revision: merchant.Revision, CredentialFields: fields})
+	require.NoError(t, err)
+	req.Id, req.Revision, req.Enabled = merchant.Id, merchant.Revision, true
+	merchant, err = svc.SavePaymentMerchant(ctx, req)
+	require.NoError(t, err)
+	return merchant
+}
+
+func resolveFixtureRoute(t *testing.T, ctx context.Context, svc Service, method string) Route {
+	t.Helper()
+	session, err := domain.Open(ctx, svc.DB, svc.Tenant)
+	require.NoError(t, err)
+	var route Route
+	require.NoError(t, session.Transaction(ctx, func(tx *domain.Session) error {
+		route, err = svc.ResolveRoute(ctx, tx, method, "DESKTOP")
+		return err
+	}))
+	return route
+}
+
+type settingsFixture struct {
+	mu     sync.Mutex
+	result settings.BoolResult
+}
+
+// GetBool 返回共享的权威配置值。
+func (f *settingsFixture) GetBool(_ context.Context, _ settings.Definition, _ settings.ReadMode) (settings.BoolResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.result, nil
+}
+
+// GetManagedBool 返回当前共享配置值及版本。
+func (f *settingsFixture) GetManagedBool(ctx context.Context, def settings.Definition, mode settings.ReadMode) (settings.BoolResult, error) {
+	return f.GetBool(ctx, def, mode)
+}
+
+// UpdateManagedBool 以当前共享配置版本执行 CAS。
+func (f *settingsFixture) UpdateManagedBool(_ context.Context, _ settings.Definition, value bool, version int64) (settings.BoolResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if version != f.result.Version {
+		return settings.BoolResult{}, settings.ErrVersionConflict
+	}
+	f.result = settings.BoolResult{Value: value, Version: version + 1}
+	return f.result, nil
+}

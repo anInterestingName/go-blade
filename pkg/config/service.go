@@ -1,0 +1,219 @@
+// Package config 提供各应用的统一启动参数与配置加载。
+package config
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/zeromicro/go-zero/core/conf"
+	"gopkg.in/yaml.v3"
+)
+
+// LoadService 按逻辑服务名加载环境共享引导和 Nacos 配置。
+// 仅显式传入 -config-mode local 时允许读取完整本地配置，供离线开发与测试使用。
+func LoadService(ctx context.Context, serviceName string, target any) error {
+	file := flag.String("f", "../../deploy/nacos/bootstrap-dev.yaml", "引导配置文件路径")
+	mode := flag.String("config-mode", "nacos", "配置来源：nacos 或 local")
+	flag.Parse()
+	return loadService(ctx, *file, *mode, serviceName, target)
+}
+
+var logicalServiceName = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
+
+// ServiceDataID 根据逻辑服务名推导服务专属 YAML 的 DataID。
+func ServiceDataID(serviceName string) string { return serviceName + "-api.yaml" }
+
+func loadService(ctx context.Context, file, mode, serviceName string, target any, opts ...Option) error {
+	if !logicalServiceName.MatchString(serviceName) || strings.HasSuffix(serviceName, "-api") {
+		return fmt.Errorf("无效的逻辑服务名 %q", serviceName)
+	}
+	switch mode {
+	case "local":
+		if err := conf.Load(file, target); err != nil {
+			return fmt.Errorf("无法读取本地配置 %q", file)
+		}
+		if holder, ok := target.(interface{ GetNacos() NacosConfig }); ok && len(holder.GetNacos().ServerConfigs) != 0 {
+			return errors.New("本地模式不接受 Nacos 引导文件")
+		}
+		ApplyEnvOverrides(target)
+	case "nacos":
+		bootstrap, err := readServiceBootstrap(file, serviceName)
+		if err != nil {
+			return err
+		}
+		loader := NewLoader(opts...)
+		defer loader.Close()
+		if err := loader.LoadFromNacos(ctx, bootstrap, target); err != nil {
+			return fmt.Errorf("加载服务 %s 的 Nacos 配置 (namespace=%s, group=%s): %w", serviceName, bootstrap.ClientConfig.NamespaceID, bootstrap.Group, err)
+		}
+		if upstreams, ok := target.(interface{ ConfigureNacosUpstreams() }); ok {
+			upstreams.ConfigureNacosUpstreams()
+		}
+	default:
+		return fmt.Errorf("未知的配置来源 %q", mode)
+	}
+	if validator, ok := target.(interface{ Validate() error }); ok {
+		return validator.Validate()
+	}
+	return nil
+}
+
+func readServiceBootstrap(file, serviceName string) (NacosConfig, error) {
+	bootstrap, err := readNacosBootstrap(file)
+	if err != nil {
+		return NacosConfig{}, err
+	}
+	name := strings.TrimSuffix(ServiceDataID(serviceName), ".yaml")
+	nc := bootstrap.Nacos
+	if bootstrap.Name != "" && bootstrap.Name != name {
+		return NacosConfig{}, fmt.Errorf("引导文件 %q 与服务 %s 不匹配", file, serviceName)
+	}
+	if nc.DataID == "" {
+		nc.DataID = ServiceDataID(serviceName)
+	}
+	if len(nc.SharedConfigs) == 0 {
+		nc.SharedConfigs = []string{SharedServiceDataID}
+	}
+	seen := map[string]bool{nc.DataID: true}
+	for _, id := range nc.SharedConfigs {
+		if !explicitDataID(id) || seen[id] {
+			return NacosConfig{}, errors.New("Nacos 公共 DataID 必须是明确且不重复的 YAML 名称")
+		}
+		seen[id] = true
+	}
+	nc.strictServiceName = name
+	return nc, nil
+}
+
+type nacosBootstrap struct {
+	Name  string      `json:"name,optional"`
+	Nacos NacosConfig `json:"nacos"`
+}
+
+// ReadNacosBootstrap 读取环境连接参数，供发布工具使用。
+func ReadNacosBootstrap(file string) (NacosConfig, error) {
+	bootstrap, err := readNacosBootstrap(file)
+	return bootstrap.Nacos, err
+}
+
+func readNacosBootstrap(file string) (nacosBootstrap, error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nacosBootstrap{}, fmt.Errorf("读取引导文件 %q 失败: %w", file, err)
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(raw))
+	var fields map[string]any
+	if err := decoder.Decode(&fields); err != nil {
+		return nacosBootstrap{}, fmt.Errorf("引导文件 %q 不是有效的 YAML", file)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nacosBootstrap{}, errors.New("引导文件只能包含一个 YAML 文档")
+	}
+	if err := checkBootstrapKeys(fields, "Nacos", "Name"); err != nil {
+		return nacosBootstrap{}, fmt.Errorf("引导文件 %q: %w", file, err)
+	}
+	nacosKey, _ := findCaseInsensitiveKey(fields, "Nacos")
+	nacosFields, _ := toStringAnyMap(fields[nacosKey])
+	allowed := []string{"ServerConfigs", "ClientConfig", "Group"}
+	if _, legacy := findCaseInsensitiveKey(fields, "Name"); legacy {
+		allowed = append(allowed, "DataID", "SharedConfigs")
+	}
+	if err := checkBootstrapKeys(nacosFields, allowed...); err != nil {
+		return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的 Nacos 配置: %w", file, err)
+	}
+	clientKey, _ := findCaseInsensitiveKey(nacosFields, "ClientConfig")
+	clientFields, _ := toStringAnyMap(nacosFields[clientKey])
+	if err := checkBootstrapKeys(clientFields, "NamespaceID", "TimeoutMs", "Username", "Password", "LogDir", "CacheDir", "LogLevel"); err != nil {
+		return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的 Nacos.ClientConfig: %w", file, err)
+	}
+	serverKey, _ := findCaseInsensitiveKey(nacosFields, "ServerConfigs")
+	servers, _ := nacosFields[serverKey].([]any)
+	for i, entry := range servers {
+		serverFields, _ := toStringAnyMap(entry)
+		if err := checkBootstrapKeys(serverFields, "IPAddr", "Port", "Scheme", "ContextPath"); err != nil {
+			return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的 Nacos.ServerConfigs[%d]: %w", file, i, err)
+		}
+	}
+	var bootstrap nacosBootstrap
+	if err := conf.LoadConfigFromYamlBytes(raw, &bootstrap); err != nil {
+		return nacosBootstrap{}, fmt.Errorf("无法解析引导文件 %q 的 Nacos 配置", file)
+	}
+	if _, legacy := findCaseInsensitiveKey(fields, "Name"); legacy && strings.TrimSpace(bootstrap.Name) == "" {
+		return nacosBootstrap{}, fmt.Errorf("引导文件 %q 声明的 Name 不能为空", file)
+	}
+	nc := &bootstrap.Nacos
+	if len(nc.ServerConfigs) == 0 {
+		return nacosBootstrap{}, fmt.Errorf("引导文件 %q 必须配置 Nacos.ServerConfigs", file)
+	}
+	for i, server := range nc.ServerConfigs {
+		if strings.TrimSpace(server.IPAddr) == "" || server.Port == 0 || server.Port > 65535 ||
+			(server.Scheme != "" && server.Scheme != "http" && server.Scheme != "https") {
+			return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的 Nacos.ServerConfigs[%d] 地址、端口或协议无效", file, i)
+		}
+	}
+	if nc.DataID != "" && !explicitDataID(nc.DataID) {
+		return nacosBootstrap{}, fmt.Errorf("引导文件 %q 的 Nacos.DataID 必须是明确的 YAML 名称", file)
+	}
+	if nc.ClientConfig.NamespaceID = strings.TrimSpace(nc.ClientConfig.NamespaceID); nc.ClientConfig.NamespaceID == "" {
+		nc.ClientConfig.NamespaceID = DefaultNamespace
+	}
+	if nc.Group = strings.TrimSpace(nc.Group); nc.Group == "" {
+		nc.Group = DefaultGroup
+	}
+	if value, ok := os.LookupEnv(EnvNacosUsername); ok {
+		nc.ClientConfig.Username = value
+	}
+	if value, ok := os.LookupEnv(EnvNacosPassword); ok {
+		nc.ClientConfig.Password = value
+	}
+	return bootstrap, nil
+}
+
+func checkBootstrapKeys(fields map[string]any, allowed ...string) error {
+	for key := range fields {
+		i := slices.IndexFunc(allowed, func(name string) bool { return strings.EqualFold(key, name) })
+		if i < 0 {
+			return fmt.Errorf("未知或重复的字段 %q", key)
+		}
+		allowed[i] = ""
+	}
+	return nil
+}
+
+func explicitDataID(id string) bool {
+	return id == strings.TrimSpace(id) && (strings.HasSuffix(id, ".yaml") && len(id) > 5 || strings.HasSuffix(id, ".yml") && len(id) > 4)
+}
+
+func applySecretEnv(target map[string]any) {
+	paths := map[string]string{
+		EnvDatabaseDSN: "DB.DSN", EnvRedisPass: "Redis.Pass",
+		EnvJWTAccessSecret: "Auth.AccessSecret", "AUTH_CLIENT_SECRET_KEY": "Auth.ClientSecretKey",
+		"BLADE_HYDRA_ADMIN_URL": "Auth.HydraAdminURL",
+		"BLADE_CSRF_SECRET":     "BrowserSession.CSRFSecret",
+		"EMAIL_HMAC_SECRET":     "Email.HMACSecret", "SMTP_USERNAME": "Email.Username", "SMTP_PASSWORD": "Email.Password",
+		"REPORT_USERNAME": "Report.Username", "REPORT_PASSWORD": "Report.Password",
+	}
+	for name, path := range paths {
+		secret, supplied := os.LookupEnv(name)
+		if !supplied || (name == EnvDatabaseDSN && strings.TrimSpace(secret) == "") {
+			continue
+		}
+		section, field, _ := strings.Cut(path, ".")
+		sectionKey, _ := findCaseInsensitiveKey(target, section)
+		if group, ok := toStringAnyMap(target[sectionKey]); ok {
+			if fieldKey, found := findCaseInsensitiveKey(group, field); found {
+				field = fieldKey
+			}
+			group[field] = secret
+		}
+	}
+}

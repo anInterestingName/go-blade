@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -41,7 +42,11 @@ func NewLocalProvider(cfg Config) (*LocalProvider, error) {
 		normalized.Endpoint = "http://127.0.0.1:8000"
 	}
 	if normalized.SecretKey == "" {
-		normalized.SecretKey = "blade-local-oss-secret-key"
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, fmt.Errorf("生成本地资源签名密钥失败: %w", err)
+		}
+		normalized.SecretKey = hex.EncodeToString(key)
 	}
 	if normalized.AccessKey == "" {
 		normalized.AccessKey = "blade-local"
@@ -96,7 +101,7 @@ func (p *LocalProvider) PutObject(ctx context.Context, originalFilename string, 
 		return nil, err
 	}
 
-	data, err := readBounded(reader, size, p.cfg.MaxFileSize)
+	data, err := readBounded(ctx, reader, size, p.cfg.MaxFileSize)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +146,7 @@ func (p *LocalProvider) GetObject(ctx context.Context, objectKey string) (io.Rea
 		return nil, ctx.Err()
 	}
 
-	cleanedKey, err := cleanObjectKey(objectKey)
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +183,7 @@ func (p *LocalProvider) DeleteObject(ctx context.Context, objectKey string) erro
 		return ctx.Err()
 	}
 
-	cleanedKey, err := cleanObjectKey(objectKey)
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
 	if err != nil {
 		return err
 	}
@@ -223,7 +228,7 @@ func (p *LocalProvider) PresignedGetURL(ctx context.Context, objectKey string, e
 		return "", ctx.Err()
 	}
 
-	cleanedKey, err := cleanObjectKey(objectKey)
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
 	if err != nil {
 		return "", err
 	}
@@ -249,4 +254,26 @@ func (p *LocalProvider) buildSignedURL(method string, objectKey string, expires 
 	q.Set("X-Blade-Signature", sig)
 
 	return fmt.Sprintf("%s/%s/%s?%s", p.cfg.Endpoint, p.cfg.BucketName, escapeObjectKeyPath(objectKey), q.Encode()), nil
+}
+
+// VerifyGetSignature 校验本地对象的短期读取签名，签名绑定方法、桶、完整租户路径和过期时间。
+func (p *LocalProvider) VerifyGetSignature(ctx context.Context, objectKey string, expires int64, signature string) error {
+	key, err := cleanTenantObjectKey(ctx, objectKey)
+	if err != nil {
+		return err
+	}
+	if expires <= time.Now().UTC().Unix() {
+		return xerr.NewCodeError(xerr.Forbidden, "资源链接已过期")
+	}
+	provided, err := hex.DecodeString(signature)
+	if err != nil {
+		return xerr.NewCodeError(xerr.Forbidden, "资源签名无效")
+	}
+	payload := fmt.Sprintf("GET\n%s\n%s\n%d", p.cfg.BucketName, key, expires)
+	mac := hmac.New(sha256.New, []byte(p.cfg.SecretKey))
+	_, _ = mac.Write([]byte(payload))
+	if !hmac.Equal(provided, mac.Sum(nil)) {
+		return xerr.NewCodeError(xerr.Forbidden, "资源签名无效")
+	}
+	return nil
 }

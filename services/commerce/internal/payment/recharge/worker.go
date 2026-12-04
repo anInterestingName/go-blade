@@ -1,0 +1,355 @@
+// Package recharge 补查在途支付并处理持久的积分到账任务。
+package recharge
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/asset"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/zeromicro/go-zero/core/logx"
+	"gorm.io/gorm"
+)
+
+const workerInterval = 3 * time.Second
+const checkLeaseDuration = 45 * time.Second
+const creditRetryDelay = 30 * time.Second
+const workBatch = 8
+const epayExpiredCheckInterval = 15 * time.Minute
+const epayCheckPeriod = 7 * 24 * time.Hour
+
+func openPayments(s *domain.Session) *gorm.DB {
+	return s.Table("payment_order").Where("state IN ('CREATED','UNKNOWN','PENDING')")
+}
+
+// Run 并发运行积分入账、在途支付查单和原路退款三条独立轮询通道，避免外部渠道超时阻塞积分入账。
+func (s Service) Run(ctx context.Context) {
+	if s.Configuration.DB == nil || s.Configuration.Tenant == "" || s.Configuration.Keys == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { s.runCreditLoop(ctx) })
+	wg.Go(func() { s.runPaymentLoop(ctx) })
+	wg.Go(func() { s.runRefundLoop(ctx) })
+	wg.Wait()
+}
+
+func (s Service) runCreditLoop(ctx context.Context) {
+	ticker := time.NewTicker(workerInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		callCtx, session := s.systemSession(ctx)
+		s.runCreditBatch(callCtx, session)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s Service) runPaymentLoop(ctx context.Context) {
+	ticker := time.NewTicker(workerInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		callCtx, session := s.systemSession(ctx)
+		s.runPaymentBatch(callCtx, session)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s Service) runRefundLoop(ctx context.Context) {
+	ticker := time.NewTicker(workerInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		callCtx, session := s.systemSession(ctx)
+		s.runRefundBatch(callCtx, session)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s Service) runBatch(ctx context.Context) {
+	ctx, session := s.systemSession(ctx)
+	s.runCreditBatch(ctx, session)
+	if ctx.Err() != nil {
+		return
+	}
+	s.runPaymentBatch(ctx, session)
+	if ctx.Err() != nil {
+		return
+	}
+	s.runRefundBatch(ctx, session)
+}
+
+func (s Service) runCreditBatch(ctx context.Context, session *domain.Session) {
+	now := domain.Now()
+	var credits []snowflake.ID
+	if err := session.Live("recharge_order").Where("credit_state = 'PENDING' AND next_credit_at <= ?", now).
+		Order("next_credit_at, id").Limit(workBatch).Pluck("id", &credits).Error; err != nil {
+		if ctx.Err() == nil {
+			logx.WithContext(ctx).Errorw("充值到账待办读取失败", logx.Field("reason", errorCategory(err)))
+		}
+		return
+	}
+	for _, id := range credits {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := postCredit(ctx, session, id); err != nil && ctx.Err() == nil {
+			logx.WithContext(ctx).Errorw("充值到账待重试", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
+			recordCreditRetry(ctx, session, id, err)
+		}
+	}
+}
+
+func (s Service) runPaymentBatch(ctx context.Context, session *domain.Session) {
+	now := domain.Now()
+	var payments []snowflake.ID
+	if err := openPayments(session).Where("next_check_at <= ?", now).
+		Order("next_check_at, id").Limit(workBatch).Pluck("id", &payments).Error; err != nil {
+		if ctx.Err() == nil {
+			logx.WithContext(ctx).Errorw("充值待查支付读取失败", logx.Field("reason", errorCategory(err)))
+		}
+		return
+	}
+	for _, id := range payments {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.checkPayment(ctx, session, id); err != nil && ctx.Err() == nil {
+			logx.WithContext(ctx).Errorw("充值支付查单待重试", logx.Field("payment_id", id.String()), logx.Field("reason", errorCategory(err)))
+		}
+	}
+}
+
+func postCredit(ctx context.Context, session *domain.Session, id snowflake.ID) error {
+	return session.Transaction(ctx, func(tx *domain.Session) error {
+		now := domain.Now()
+		var row orderRow
+		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", id)).
+			Select("id", "buyer_id", "account_id", "points", "credit_state", "next_credit_at").Take(&row).Error; err != nil {
+			return err
+		}
+		if row.CreditState != "PENDING" || row.NextCreditAt == nil || row.NextCreditAt.After(now) {
+			return nil
+		}
+		entry, err := asset.CreditRecharge(ctx, tx, row.ID, row.AccountID, row.BuyerID, row.Points)
+		if err != nil {
+			return err
+		}
+		return tx.Live("recharge_order").Where("id = ?", id).Updates(tx.Updates(map[string]any{
+			"credit_state": "CREDITED", "credit_entry_id": entry.ID, "next_credit_at": nil, "credit_failure_code": "",
+		})).Error
+	})
+}
+
+func creditRetryBackoff(elapsed time.Duration) time.Duration {
+	switch {
+	case elapsed < 5*time.Minute:
+		return creditRetryDelay
+	case elapsed < 30*time.Minute:
+		return 2 * time.Minute
+	case elapsed < 2*time.Hour:
+		return 10 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
+
+func recordCreditRetry(ctx context.Context, session *domain.Session, id snowflake.ID, cause error) {
+	code := "RETRY"
+	var ce *xerr.CodeError
+	if errors.As(cause, &ce) {
+		switch ce.Code {
+		case xerr.CommerceAccountFrozen:
+			code = "ACCOUNT_FROZEN"
+		case xerr.CommerceArithmeticInvalid:
+			code = "POINTS_OVERFLOW"
+		}
+	}
+	now := domain.Now()
+	delay := creditRetryDelay
+	var anchor struct {
+		PaidAt            *time.Time
+		CreatedAt         time.Time
+		CreditFailureCode string
+	}
+	if qErr := session.DB.Table("blade_commerce_recharge_order AS r").
+		Joins("LEFT JOIN blade_commerce_payment_order AS p ON p.tenant_id = r.tenant_id AND p.recharge_id = r.id").
+		Where("r.tenant_id = ? AND r.is_deleted = 0 AND r.id = ?", session.Tenant, id).
+		Select("p.paid_at, r.create_time AS created_at, r.credit_failure_code").Take(&anchor).Error; qErr == nil {
+		// 首次遇到冻结、溢出或瞬时失败时保留短期 30s 重试窗口，便于解冻后迅速入账；后续按耗时渐进退避。
+		if anchor.CreditFailureCode != "" {
+			since := anchor.CreatedAt
+			if anchor.PaidAt != nil && !anchor.PaidAt.IsZero() {
+				since = *anchor.PaidAt
+			}
+			if !since.IsZero() {
+				delay = creditRetryBackoff(now.Sub(since))
+			}
+		}
+	}
+	err := session.Live("recharge_order").Where("id = ? AND credit_state = 'PENDING' AND next_credit_at <= ?", id, now).
+		Updates(session.Updates(map[string]any{"next_credit_at": now.Add(delay), "credit_failure_code": code})).Error
+	if err != nil {
+		logx.WithContext(ctx).Errorw("充值到账补偿状态写入失败", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
+	}
+}
+
+func epayExpiredUpdates(now, expiresAt time.Time) map[string]any {
+	if now.Sub(expiresAt) < epayCheckPeriod {
+		checkAt := now.Add(epayExpiredCheckInterval)
+		return map[string]any{"next_check_at": &checkAt}
+	}
+	return map[string]any{"next_check_at": nil, "checkout_kind": nil, "checkout_value": nil}
+}
+
+func errorCategory(err error) string {
+	if err == nil {
+		return "none"
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "context_deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	case errors.Is(err, channel.ErrCredentials):
+		return "channel_credentials"
+	case errors.Is(err, channel.ErrUnsupported):
+		return "channel_unsupported"
+	case errors.Is(err, channel.ErrRequest):
+		return "channel_request"
+	case errors.Is(err, channel.ErrUnknown):
+		return "channel_unknown"
+	case errors.Is(err, channel.ErrSignature):
+		return "channel_signature"
+	case errors.Is(err, channel.ErrMismatch):
+		return "channel_mismatch"
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return "db_not_found"
+	}
+	var ce *xerr.CodeError
+	if errors.As(err, &ce) {
+		return "biz_code_" + strconv.Itoa(ce.Code)
+	}
+	switch database.ClassifyError(err) {
+	case database.ErrorDuplicateKey:
+		return "db_duplicate_key"
+	case database.ErrorDeadlock:
+		return "db_deadlock"
+	case database.ErrorSerialization:
+		return "db_serialization"
+	case database.ErrorLockUnavailable:
+		return "db_lock_unavailable"
+	}
+	var sqlState interface{ SQLState() string }
+	if errors.As(err, &sqlState) {
+		if code := sqlState.SQLState(); isSafeSQLState(code) {
+			return "db_sqlstate_" + code
+		}
+		return "db_error"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return "network_timeout"
+		}
+		return "network_error"
+	}
+	return "internal_error"
+}
+
+func isSafeSQLState(code string) bool {
+	if len(code) != 5 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s Service) checkPayment(ctx context.Context, session *domain.Session, id snowflake.ID) error {
+	now := domain.Now()
+	lease := now.Add(checkLeaseDuration)
+	claimed := openPayments(session).Where("id = ? AND next_check_at <= ?", id, now).
+		UpdateColumn("next_check_at", lease)
+	if claimed.Error != nil || claimed.RowsAffected != 1 {
+		return claimed.Error
+	}
+	var row orderRow
+	if err := orderQuery(session).Where("p.id = ? AND p.next_check_at = ?", id, lease).Take(&row).Error; err != nil {
+		// 这期间的通知可能已提交收款并移除查单计划。
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if row.Channel == channel.Epay && !row.ExpiresAt.After(now) {
+		// 通用 V1 无关单接口。到期后低频查询，超出核对窗口清理过期支付载荷并停止主动查单，仍接收有效通知。
+		updates := epayExpiredUpdates(now, row.ExpiresAt)
+		defer func() {
+			updates["update_time"] = domain.Now()
+			if err := openPayments(session).Where("id = ? AND next_check_at = ?", id, lease).
+				Updates(updates).Error; err != nil && ctx.Err() == nil {
+				logx.WithContext(ctx).Errorw("易支付补查计划写入失败", logx.Field("payment_id", id.String()), logx.Field("reason", errorCategory(err)))
+			}
+		}()
+	}
+	route, err := s.Configuration.ReadMerchantCredential(ctx, session, row.MerchantID, 0)
+	if err != nil {
+		return err
+	}
+	adapter, err := s.adapter(route)
+	if err != nil {
+		return err
+	}
+	fact, err := adapter.QueryPayment(ctx, row.MerchantOrderNo)
+	if err != nil {
+		return err
+	}
+	if fact.OrderNo != row.MerchantOrderNo {
+		return channel.ErrMismatch
+	}
+	if fact.State == channel.PaymentPaid {
+		return confirmPaid(ctx, session, row, route, fact)
+	}
+	expired := !row.ExpiresAt.After(domain.Now())
+	state := fact.State
+	if expired && state == channel.PaymentPending {
+		state, err = adapter.ClosePayment(ctx, row.MerchantOrderNo)
+		if err != nil {
+			return err
+		}
+	}
+	values := map[string]any{"update_time": domain.Now()}
+	switch {
+	case state == channel.PaymentClosed || (expired && state == channel.PaymentNotFound):
+		values["state"], values["next_check_at"] = "CLOSED", nil
+		values["checkout_kind"], values["checkout_value"] = nil, nil
+	case state == channel.PaymentPending:
+		values["state"] = "PENDING"
+	default:
+		return nil
+	}
+	return openPayments(session).Where("id = ? AND next_check_at = ?", id, lease).Updates(values).Error
+}

@@ -10,7 +10,7 @@ Prometheus:
 
 Telemetry:
   Name: service-auth
-  Endpoint: http://127.0.0.1:14268/api/traces
+  Endpoint: ""
   Sampler: 1.0
   Batcher: jaeger
 
@@ -19,13 +19,44 @@ RpcServer:
   Timeout: 5000
 
 Auth:
+  BrowserSessionEnabled: false
+  BrowserSessionPolicyVersion: 1
+  # 补齐邮箱绑定与迁移后显式开启；邮箱不可用时拒绝降级。
+  PasswordEmailRequired: false
   AccessSecret: blade-secret-key-for-test-32bytes
   AccessExpire: 86400
   RefreshExpire: 604800
   Issuer: blade
+  ClientScopes: [blade.api.read, openid, profile, offline_access]
+  ClientRedirectURIs: []
+  # ClientSecretKey 由部署安全注入独立随机密钥；至少32字节，所有副本一致。
+  ClientSecretKey: ""
+  # 可选 OIDC：Auth 通过内网/本机地址访问 Hydra Admin，浏览器不可访问此地址。
+  # HydraAdminURL: http://localhost:4445
+
+Upstreams:
+  System:
+    Target: 127.0.0.1:9002
+    Timeout: 5000
+
+Email:
+  Enabled: true
+  HMACSecret: ""
+  Host: ""
+  Port: 587
+  Username: ""
+  Password: ""
+  From: ""
 
 Redis:
+  Enabled: false
   Host: 127.0.0.1:6379
   Type: node
   Pass: ""
-  Tls: false
+  TLS: false
+
+DB:
+  Driver: postgres
+  TablePrefix: blade_
+  EnableTenant: true
+  EnableAudit: true

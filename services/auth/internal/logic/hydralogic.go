@@ -73,15 +73,19 @@ func (l *HydraLogic) GetLoginChallenge(req *types.GetLoginChallengeReq) (*types.
 		resp.Challenge = challenge
 	}
 
-	if loginReq.Skip {
+	if l.svcCtx.Config.Auth.PasswordEmailRequired {
+		// 新策略下记住的旧会话仍须完成本次联合认证。
+		resp.Skip = false
+		resp.Subject = ""
+	}
+	if loginReq.Skip && !l.svcCtx.Config.Auth.PasswordEmailRequired {
+		current := l.loadClaimsMapBySubject(loginReq.Subject)
+		if len(current) == 0 {
+			return nil, xerr.NewCodeError(xerr.Unauthorized, "登录会话已失效，请重新认证")
+		}
 		acceptBody := hydra.AcceptLoginBody{
 			Subject: loginReq.Subject,
-			Context: loginReq.Context,
-		}
-		if len(acceptBody.Context) == 0 && loginReq.Subject != "" {
-			if claimsCtx := l.loadClaimsMapBySubject(loginReq.Subject); len(claimsCtx) > 0 {
-				acceptBody.Context = claimsCtx
-			}
+			Context: current,
 		}
 		redirectResp, err := cli.AcceptLoginRequest(l.ctx, challenge, acceptBody)
 		if err != nil {
@@ -110,14 +114,28 @@ func (l *HydraLogic) AcceptLoginChallenge(req *types.AcceptLoginChallengeReq) (*
 		return nil, err
 	}
 
-	// 复用 TokenLogic 的验证码、多租户账号与密码校验逻辑
+	// 各登录入口共用租户、账号与密码校验规则。
 	tokenLogic := NewTokenLogic(l.ctx, l.svcCtx)
-	payload, user, err := tokenLogic.VerifyCredentials(&types.TokenReq{
+	verify := tokenLogic.VerifyCredentials
+	if l.svcCtx.Config.Auth.PasswordEmailRequired {
+		if _, err := cli.GetLoginRequest(l.ctx, challenge); err != nil {
+			return nil, xerr.NewCodeError(xerr.Unauthorized, "登录挑战已失效")
+		}
+		verify = func(in *types.TokenReq) (*jwt.TokenPayload, *model.User, error) {
+			ctx := l.ctx
+			if in.TenantID != "" {
+				ctx = tenant.WithTenant(ctx, in.TenantID)
+			}
+			return NewEmailLogic(l.svcCtx).verifyLogin(ctx, in, challenge)
+		}
+	}
+	payload, user, err := verify(&types.TokenReq{
 		TenantID:    req.TenantID,
 		Account:     req.Account,
 		Password:    req.Password,
 		CaptchaKey:  req.CaptchaKey,
 		CaptchaCode: req.CaptchaCode,
+		Transaction: req.Transaction, EmailCode: req.EmailCode,
 	})
 	if err != nil {
 		return nil, err
@@ -128,7 +146,7 @@ func (l *HydraLogic) AcceptLoginChallenge(req *types.AcceptLoginChallengeReq) (*
 
 	redirectResp, err := cli.AcceptLoginRequest(l.ctx, challenge, hydra.AcceptLoginBody{
 		Subject:     subject,
-		Remember:    req.Remember,
+		Remember:    req.Remember && !l.svcCtx.Config.Auth.PasswordEmailRequired,
 		RememberFor: req.RememberFor,
 		Context:     claimsContext,
 	})
@@ -163,12 +181,41 @@ func (l *HydraLogic) AcceptConsentChallenge(req *types.AcceptConsentChallengeReq
 		l.Errorf("GetConsentRequest failed: %v", err)
 		return nil, xerr.NewErrMsg("查询 Hydra 授权挑战失败")
 	}
+	if req.Reject {
+		rejector, ok := cli.(interface {
+			RejectConsentRequest(context.Context, string) (*hydra.RedirectResponse, error)
+		})
+		if !ok {
+			return nil, xerr.NewErrMsg("授权取消能力未就绪")
+		}
+		redirect, err := rejector.RejectConsentRequest(l.ctx, challenge)
+		if err != nil {
+			return nil, xerr.NewErrMsg("取消授权失败")
+		}
+		return &types.ChallengeRedirectResp{RedirectTo: redirect.RedirectTo}, nil
+	}
 
-	claimsMap := l.resolveConsentClaims(consentReq)
+	// 授权时重读账号与角色，禁止冻结账号或旧 Context 恢复权限。
+	claimsMap := l.loadClaimsMapBySubject(consentReq.Subject)
+	if len(claimsMap) == 0 {
+		return nil, xerr.NewCodeError(xerr.Unauthorized, "授权会话已失效，请重新登录")
+	}
 
 	grantScope := req.GrantScope
 	if len(grantScope) == 0 {
 		grantScope = consentReq.RequestedScope
+	}
+	allowed := make(map[string]bool, len(consentReq.RequestedScope))
+	for _, scope := range consentReq.RequestedScope {
+		allowed[scope] = true
+	}
+	for _, scope := range grantScope {
+		if !allowed[scope] {
+			return nil, xerr.NewCodeError(xerr.RequestParamError, "授权范围超出原始请求")
+		}
+	}
+	if req.RememberFor < 0 || req.RememberFor > 86400 {
+		return nil, xerr.NewCodeError(xerr.RequestParamError, "记住授权时长必须在一天以内")
 	}
 
 	accessTokenClaims := make(map[string]any, len(claimsMap)+1)
@@ -267,69 +314,6 @@ func buildClaimsMap(payload *jwt.TokenPayload) map[string]any {
 	}
 }
 
-func (l *HydraLogic) resolveConsentClaims(consentReq *hydra.ConsentRequest) map[string]any {
-	if consentReq == nil {
-		return map[string]any{}
-	}
-	// 若 Context 中已包含完整的 BladeClaims 核心字段，则优先提取并标准化；若缺失则根据 Subject 回查数据库补齐
-	if len(consentReq.Context) > 0 {
-		if hasCoreClaims(consentReq.Context) {
-			return normalizeClaimsMap(consentReq.Context)
-		}
-	}
-	if consentReq.Subject != "" {
-		if dbClaims := l.loadClaimsMapBySubject(consentReq.Subject); len(dbClaims) > 0 {
-			// 合并 Context 中可能附带的自定义扩展字段
-			for k, v := range consentReq.Context {
-				if _, exists := dbClaims[k]; !exists {
-					dbClaims[k] = v
-				}
-			}
-			return dbClaims
-		}
-	}
-	if len(consentReq.Context) > 0 {
-		return normalizeClaimsMap(consentReq.Context)
-	}
-	return map[string]any{}
-}
-
-func hasCoreClaims(ctxMap map[string]any) bool {
-	_, hasTenant := ctxMap["tenant_id"]
-	_, hasUser := ctxMap["user_id"]
-	_, hasAccount := ctxMap["account"]
-	return hasTenant && hasUser && hasAccount
-}
-
-func normalizeClaimsMap(raw map[string]any) map[string]any {
-	out := make(map[string]any, len(raw))
-	for k, v := range raw {
-		out[k] = v
-	}
-	if uid, ok := out["user_id"]; ok {
-		out["user_id"] = toStringID(uid)
-	}
-	if did, ok := out["dept_id"]; ok {
-		out["dept_id"] = toStringID(did)
-	}
-	return out
-}
-
-func toStringID(v any) string {
-	switch val := v.(type) {
-	case string:
-		return val
-	case int64:
-		return strconv.FormatInt(val, 10)
-	case int:
-		return strconv.Itoa(val)
-	case float64:
-		return strconv.FormatInt(int64(val), 10)
-	default:
-		return fmt.Sprintf("%v", val)
-	}
-}
-
 func (l *HydraLogic) loadClaimsMapBySubject(subject string) map[string]any {
 	if l.svcCtx == nil || l.svcCtx.DB == nil {
 		return nil
@@ -345,7 +329,13 @@ func (l *HydraLogic) loadClaimsMapBySubject(subject string) map[string]any {
 		return nil
 	}
 	tokenLogic := NewTokenLogic(l.ctx, l.svcCtx)
-	roleName := tokenLogic.resolveRoleName(dbCtx, user)
+	if user.Status != 1 {
+		return nil
+	}
+	roleName, err := tokenLogic.resolveRoleName(dbCtx, user)
+	if err != nil {
+		return nil
+	}
 
 	return buildClaimsMap(&jwt.TokenPayload{
 		TenantID: user.TenantID,

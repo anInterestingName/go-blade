@@ -1,0 +1,1121 @@
+// Package server 验证商城上货、须知和成交快照。
+package server
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	rv1 "github.com/go-blade/api/proto/resource/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/config"
+	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/go-blade/services/commerce/internal/servicefulfillment"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+)
+
+// TestShopUX 验证全品类的一站式写入、成交和复制。
+func TestShopUX(t *testing.T) {
+	exerciseShopUX(t, service(t, sqliteDB(t)))
+}
+
+func exerciseShopUX(t *testing.T, base *Server) {
+	t.Helper()
+	_, client := membershipRPC(t)
+	s := NewWithProviders(base.db, "shop", base.inventory.Keys, base.files.Resource, base.policy, servicefulfillment.Providers{
+		"membership": {
+			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}, SalesEnabled: true},
+			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+		},
+	})
+	admin, buyer := actor(7), actor(8)
+	policy, err := s.GetShopPolicy(admin, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, "0", policy.LockVersion)
+	require.NotEmpty(t, policy.EffectiveExchangeNotice)
+	createdPolicy, err := s.SaveShopPolicy(admin, &v1.SaveShopPolicyRequest{DefaultExchangeNotice: "租户须知", LockVersion: policy.LockVersion})
+	require.NoError(t, err)
+	category, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "商品", Status: 1})
+	require.NoError(t, err)
+	fund(t, s, 8, "500", "shop_ux_fund_00001")
+	checkoutIDs := make([]string, 0, 3)
+	for _, kind := range []string{model.DeliveryCard, model.DeliveryFile, model.DeliveryService} {
+		t.Run(kind, func(t *testing.T) {
+			input := &v1.SaveProductOneStopRequest{CategoryId: category.Id, Name: "Sample Product", DeliveryType: kind, Publish: true,
+				CoverAttachId: "1234", PointsPrice: "10", Highlights: []string{" 快速 ", "快速", "正品"}, UsageGuide: "第一步\r\n第二步",
+				NoticeMode: "prepend", ExchangeNotice: "单品提示"}
+			switch kind {
+			case model.DeliveryCard:
+				input.InitialCards = []string{"stock-ux-1", "stock-ux-1 ", "", "stock-ux-2"}
+			case model.DeliveryFile:
+				input.AttachId = "345"
+			case model.DeliveryService:
+				input.ProviderCode, input.EntitlementVersionId = "membership", "member-v1"
+			}
+			product, err := s.SaveProductOneStop(admin, input)
+			require.NoError(t, err)
+			detail, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: product.Id})
+			require.NoError(t, err)
+			require.EqualValues(t, model.ProductPublished, detail.Product.Status)
+			require.Equal(t, []string{"快速", "正品"}, detail.Product.Highlights)
+			require.Equal(t, "/blade-commerce/shop/cover?id=1234", detail.Product.CoverUrl)
+			require.Equal(t, "单品提示\n\n租户须知", detail.Product.EffectiveExchangeNotice)
+			require.Len(t, detail.Skus, 1)
+			sku := detail.Skus[0]
+			if kind == model.DeliveryCard {
+				require.Equal(t, "2", sku.AvailableStock)
+				edit := proto.Clone(input).(*v1.SaveProductOneStopRequest)
+				edit.Id, edit.LockVersion, edit.PointsPrice = product.Id, product.LockVersion, "99"
+				edit.Name, edit.InitialCards = "Rollback", []string{"stock-ux-1", "new-ux-card"}
+				_, err = s.SaveProductOneStop(admin, edit)
+				wantCode(t, err, xerr.CommerceImportInvalid)
+				after, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: product.Id})
+				require.NoError(t, err)
+				require.Equal(t, input.Name, after.Product.Name)
+				require.Equal(t, product.LockVersion, after.Product.LockVersion)
+				require.Equal(t, sku.SaleRevision, after.Skus[0].SaleRevision)
+				require.Equal(t, "10", after.Skus[0].PointsPrice)
+				require.Equal(t, "2", after.Skus[0].AvailableStock)
+
+				invalid := proto.Clone(input).(*v1.SaveProductOneStopRequest)
+				invalid.Code, invalid.InitialCards = "bad-stock", []string{strings.Repeat("x", 513)}
+				_, err = s.SaveProductOneStop(admin, invalid)
+				wantCode(t, err, xerr.CommerceImportInvalid)
+				var count int64
+				require.NoError(t, base.db.Model(&model.Product{}).Where("tenant_id = ? AND code = ?", "shop", invalid.Code).Count(&count).Error)
+				require.Zero(t, count)
+			}
+			ord, err := s.Redeem(buyer, &v1.RedeemRequest{SkuId: sku.Id, Quantity: 1, SaleRevision: sku.SaleRevision,
+				SettlementMethod: "POINTS", RequestId: "shop_ux_order_" + kind})
+			require.NoError(t, err)
+			require.Equal(t, "第一步\n第二步", ord.Item.UsageGuide)
+			require.Equal(t, "单品提示\n\n租户须知", ord.Item.ExchangeNotice)
+			checkoutIDs = append(checkoutIDs, ord.Order.Id)
+
+			copyResult, err := s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: product.Id, LockVersion: product.LockVersion})
+			require.NoError(t, err)
+			copyDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: copyResult.Id})
+			require.NoError(t, err)
+			require.Equal(t, input.Name+"（副本）", copyDetail.Product.Name)
+			require.EqualValues(t, model.ProductDraft, copyDetail.Product.Status)
+			require.NotEqual(t, detail.Product.Code, copyDetail.Product.Code)
+			require.Equal(t, detail.Product.Highlights, copyDetail.Product.Highlights)
+			require.Equal(t, detail.Product.CoverUrl, copyDetail.Product.CoverUrl)
+			require.Len(t, copyDetail.Skus, 1)
+			require.Equal(t, "10", copyDetail.Skus[0].PointsPrice)
+			switch kind {
+			case model.DeliveryCard:
+				require.Equal(t, "0", copyDetail.Skus[0].AvailableStock)
+			case model.DeliveryFile:
+				require.NotEmpty(t, copyDetail.Skus[0].ProductAssetId)
+				require.NotEqual(t, sku.ProductAssetId, copyDetail.Skus[0].ProductAssetId)
+			case model.DeliveryService:
+				require.Equal(t, "member-v1", copyDetail.Skus[0].GetEntitlementVersion().GetVersionId())
+			}
+
+			input.Id, input.LockVersion, input.InitialCards = product.Id, product.LockVersion, nil
+			input.PointsPrice, input.UsageGuide, input.NoticeMode, input.ExchangeNotice = "12", "新说明", "override", "单品新须知"
+			updated, err := s.SaveProductOneStop(admin, input)
+			require.NoError(t, err)
+			require.NotEqual(t, product.LockVersion, updated.LockVersion)
+			require.NotEqual(t, sku.SaleRevision, updated.SaleRevision)
+			_, err = s.SaveProductOneStop(admin, input)
+			wantCode(t, err, xerr.CommerceConflict)
+			_, err = s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: product.Id, LockVersion: product.LockVersion})
+			wantCode(t, err, xerr.CommerceConflict)
+
+			if kind == model.DeliveryCard {
+				_, err = s.SaveSKU(admin, &v1.SaveSKURequest{ProductId: product.Id, Code: "legacy-sku", Name: "历史规格", PointsPrice: "8", Status: 1})
+				require.NoError(t, err)
+				input.LockVersion = updated.LockVersion
+				_, err = s.SaveProductOneStop(admin, input)
+				wantCode(t, err, xerr.CommerceMultipleSKUs)
+			}
+		})
+	}
+	second, err := s.SaveShopPolicy(admin, &v1.SaveShopPolicyRequest{DefaultExchangeNotice: "新租户须知", LockVersion: createdPolicy.LockVersion})
+	require.NoError(t, err)
+	_, err = s.SaveShopPolicy(admin, &v1.SaveShopPolicyRequest{DefaultExchangeNotice: "过期写入", LockVersion: createdPolicy.LockVersion})
+	wantCode(t, err, xerr.CommerceConflict)
+	require.NotEqual(t, createdPolicy.LockVersion, second.LockVersion)
+	for _, id := range checkoutIDs {
+		order, err := s.GetMyOrder(buyer, &v1.IDRequest{Id: id})
+		require.NoError(t, err)
+		require.Equal(t, "单品提示\n\n租户须知", order.Item.ExchangeNotice)
+		require.Equal(t, "第一步\n第二步", order.Item.UsageGuide)
+	}
+}
+
+// TestShopProductCustomFieldValidation 验证卖点上限、格式和须知的合并方式。
+func TestShopProductCustomFieldValidation(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	ctx := actor(7)
+	category, err := s.SaveCategory(ctx, &v1.SaveCategoryRequest{Name: "Files", Status: 1})
+	require.NoError(t, err)
+	for i, labels := range [][]string{
+		{"1", "2", "3", "4", "5", "6", "7"}, {strings.Repeat("标", 17)}, {"a\tb"}, {"   "},
+	} {
+		_, err := s.SaveProduct(ctx, &v1.SaveProductRequest{CategoryId: category.Id, Code: fmt.Sprint(i), Name: "File", DeliveryType: "FILE", Highlights: labels})
+		wantCode(t, err, xerr.RequestParamError)
+	}
+	_, err = s.SaveProduct(ctx, &v1.SaveProductRequest{CategoryId: category.Id, Code: "bad-file", Name: "File", DeliveryType: "FILE", RedeemUrl: "https://example.com"})
+	wantCode(t, err, xerr.RequestParamError)
+	_, err = s.SaveProduct(ctx, &v1.SaveProductRequest{CategoryId: category.Id, Code: "bad-mode", Name: "File", DeliveryType: "FILE", NoticeMode: "invalid"})
+	wantCode(t, err, xerr.RequestParamError)
+	p, err := s.SaveProductOneStop(ctx, &v1.SaveProductOneStopRequest{CategoryId: category.Id, Name: "Card", DeliveryType: "CARD",
+		NoticeMode: "default", ExchangeNotice: "忽略正文", PointsPrice: "10", Publish: true})
+	require.NoError(t, err)
+	detail, err := s.GetShopProduct(actor(8), &v1.IDRequest{Id: p.Id})
+	require.NoError(t, err)
+	require.Empty(t, detail.Product.ExchangeNotice)
+	require.NotEmpty(t, detail.Product.EffectiveExchangeNotice)
+}
+
+type selectivePolicy struct {
+	scope  database.DataScope
+	denied map[string]bool
+}
+
+func (p selectivePolicy) Authorize(ctx context.Context, action string, _ snowflake.ID) (context.Context, snowflake.ID, error) {
+	if !strings.HasPrefix(action, "commerce:") || p.denied[action] {
+		return ctx, 0, xerr.NewCodeError(xerr.Forbidden, "无操作权限")
+	}
+	return database.WithDataScope(ctx, p.scope), 81, nil
+}
+
+func shopUXServerWithProviders(t *testing.T) *Server {
+	t.Helper()
+	base := service(t, sqliteDB(t))
+	_, client := membershipRPC(t)
+	return NewWithProviders(base.db, "shop", base.inventory.Keys, base.files.Resource, base.policy, servicefulfillment.Providers{
+		"membership": {
+			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}, SalesEnabled: true},
+			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+		},
+		"paused": {
+			Config: config.FulfillmentProvider{Name: "停售", TenantIDs: []string{"shop"}, SalesEnabled: false},
+			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+		},
+	})
+}
+
+// TestOneStopCompatSkuName 验证单规格兼容路径对可选 sku_name 的默认值、更新与合法性校验。
+func TestOneStopCompatSkuName(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin := actor(7)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "单规格", Status: 1})
+	require.NoError(t, err)
+
+	// 1. 省略 sku_name 时默认使用 "默认规格"。
+	p1, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "兼容默认", DeliveryType: model.DeliveryCard, PointsPrice: "10",
+	})
+	require.NoError(t, err)
+	d1, err := s.GetProduct(admin, &v1.IDRequest{Id: p1.Id})
+	require.NoError(t, err)
+	require.Len(t, d1.Skus, 1)
+	require.Equal(t, "默认规格", d1.Skus[0].Name)
+
+	// 2. 传入 sku_name 时裁剪空白并更新；再次编辑不传 sku_name 时保留原规格名。
+	p2, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "自定义名称", DeliveryType: model.DeliveryCard, PointsPrice: "20", SkuName: " 标准版 ",
+	})
+	require.NoError(t, err)
+	d2, err := s.GetProduct(admin, &v1.IDRequest{Id: p2.Id})
+	require.NoError(t, err)
+	require.Equal(t, "标准版", d2.Skus[0].Name)
+
+	p2u, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p2.Id, LockVersion: p2.LockVersion, CategoryId: cat.Id, Name: "自定义名称", DeliveryType: model.DeliveryCard,
+		PointsPrice: "25", SkuName: " 升级版 ",
+	})
+	require.NoError(t, err)
+	d2u, err := s.GetProduct(admin, &v1.IDRequest{Id: p2.Id})
+	require.NoError(t, err)
+	require.Equal(t, "升级版", d2u.Skus[0].Name)
+	require.Equal(t, "25", d2u.Skus[0].PointsPrice)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p2.Id, LockVersion: p2u.LockVersion, CategoryId: cat.Id, Name: "自定义名称", DeliveryType: model.DeliveryCard,
+		PointsPrice: "30",
+	})
+	require.NoError(t, err)
+	d2k, err := s.GetProduct(admin, &v1.IDRequest{Id: p2.Id})
+	require.NoError(t, err)
+	require.Equal(t, "升级版", d2k.Skus[0].Name)
+
+	// 3. 空白或超长 sku_name 拒绝。
+	for _, bad := range []string{"   ", strings.Repeat("规", 201)} {
+		_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+			CategoryId: cat.Id, Name: "坏规格名", DeliveryType: model.DeliveryCard, PointsPrice: "10", SkuName: bad,
+		})
+		wantCode(t, err, xerr.RequestParamError)
+	}
+}
+
+// TestOneStopMultiSKUCreateCard 验证多规格 CARD 草稿与直接上架、停用规格持久化及买家可见性隔离。
+func TestOneStopMultiSKUCreateCard(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin, buyer := actor(7), actor(8)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "多规格卡密", Status: 1})
+	require.NoError(t, err)
+	fund(t, s, 8, "500", "multi_card_fund_01")
+
+	// 1. 新建多规格草稿，包含启用规格与 Status=2 停用规格。
+	draftRes, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "月季卡草稿", DeliveryType: model.DeliveryCard, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "月卡", PointsPrice: "30", Status: 1, Sort: 1, InitialCards: []string{"d-card-1", " d-card-1 ", "", "d-card-2"}},
+			{Code: "custom_dis_sku", Name: "年卡停用", PointsPrice: "200", Status: 2, Sort: 2},
+		},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, draftRes.SaleRevision)
+	draftDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: draftRes.Id})
+	require.NoError(t, err)
+	require.EqualValues(t, model.ProductDraft, draftDetail.Product.Status)
+	require.Len(t, draftDetail.Skus, 2)
+	require.EqualValues(t, model.SKUEnabled, draftDetail.Skus[0].Status)
+	require.Equal(t, "2", draftDetail.Skus[0].AvailableStock)
+	require.EqualValues(t, model.SKUDisabled, draftDetail.Skus[1].Status)
+	require.Equal(t, "custom_dis_sku", draftDetail.Skus[1].Code)
+
+	// 2. 新建并直接上架多规格 CARD 商品：sort=20 的启用规格排后，sort=10 的停用规格对买家不可见。
+	pubRes, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "多规格上架卡密", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "标准月卡", PointsPrice: "50", Status: 1, Sort: 20, InitialCards: []string{"pub-1", "pub-2"}},
+			{Name: "停用季卡", PointsPrice: "120", Status: 2, Sort: 10, InitialCards: []string{"pub-off-1"}},
+		},
+	})
+	require.NoError(t, err)
+	adminView, err := s.GetProduct(admin, &v1.IDRequest{Id: pubRes.Id})
+	require.NoError(t, err)
+	require.EqualValues(t, model.ProductPublished, adminView.Product.Status)
+	require.Len(t, adminView.Skus, 2)
+	require.Equal(t, "停用季卡", adminView.Skus[0].Name)
+	require.EqualValues(t, model.SKUDisabled, adminView.Skus[0].Status)
+	require.Equal(t, "标准月卡", adminView.Skus[1].Name)
+	require.EqualValues(t, model.SKUEnabled, adminView.Skus[1].Status)
+
+	shopView, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: pubRes.Id})
+	require.NoError(t, err)
+	require.Len(t, shopView.Skus, 1)
+	require.Equal(t, "标准月卡", shopView.Skus[0].Name)
+	require.Equal(t, "2", shopView.Skus[0].AvailableStock)
+
+	// 启用规格可兑换，停用规格拒绝兑换。
+	ord, err := s.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: shopView.Skus[0].Id, Quantity: 1, SaleRevision: shopView.Skus[0].SaleRevision,
+		SettlementMethod: "POINTS", RequestId: "multi_card_redeem_01",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "标准月卡", ord.Item.SkuName)
+
+	_, err = s.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: adminView.Skus[0].Id, Quantity: 1, SaleRevision: adminView.Skus[0].SaleRevision,
+		SettlementMethod: "POINTS", RequestId: "multi_card_redeem_dis",
+	})
+	wantCode(t, err, xerr.CommerceNotSaleable)
+}
+
+// TestOneStopMultiSKUCreateFileAndService 验证 FILE 与 SERVICE 多规格草稿放宽与上架严格绑定校验。
+func TestOneStopMultiSKUCreateFileAndService(t *testing.T) {
+	s := shopUXServerWithProviders(t)
+	admin, buyer := actor(7), actor(8)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "多规格数字", Status: 1})
+	require.NoError(t, err)
+
+	// FILE：草稿允许未绑定规格，直接上架时启用规格必须已绑定，停用规格可未绑定。
+	fileDraft, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "多文件草稿", DeliveryType: model.DeliveryFile, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "基础包", PointsPrice: "20", Status: 1, Sort: 1},
+			{Name: "扩展包", PointsPrice: "40", Status: 2, Sort: 2, AttachId: "201"},
+		},
+	})
+	require.NoError(t, err)
+	fileDraftDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: fileDraft.Id})
+	require.NoError(t, err)
+	require.Empty(t, fileDraftDetail.Skus[0].ProductAssetId)
+	require.NotEmpty(t, fileDraftDetail.Skus[1].ProductAssetId)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "未绑文件上架", DeliveryType: model.DeliveryFile, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "缺文件启用", PointsPrice: "20", Status: 1, Sort: 1},
+		},
+	})
+	wantCode(t, err, xerr.CommerceFileUnavailable)
+
+	filePub, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "多文件上架", DeliveryType: model.DeliveryFile, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "标准包", PointsPrice: "30", Status: 1, Sort: 1, AttachId: "301"},
+			{Name: "豪华包", PointsPrice: "60", Status: 1, Sort: 2, AttachId: "302"},
+			{Name: "停用未绑包", PointsPrice: "90", Status: 2, Sort: 3},
+		},
+	})
+	require.NoError(t, err)
+	fileShop, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: filePub.Id})
+	require.NoError(t, err)
+	require.Len(t, fileShop.Skus, 2)
+
+	// SERVICE：草稿允许未绑定或绑定 paused 服务商；上架要求启用规格绑定 SalesEnabled 服务商。
+	svcDraft, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "服务草稿", DeliveryType: model.DeliveryService, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "待配置档", PointsPrice: "50", Status: 1, Sort: 1},
+			{Name: "停售商档", PointsPrice: "80", Status: 2, Sort: 2, ProviderCode: "paused", EntitlementVersionId: "member-v1"},
+		},
+	})
+	require.NoError(t, err)
+	svcDraftDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: svcDraft.Id})
+	require.NoError(t, err)
+	require.Equal(t, "paused", svcDraftDetail.Skus[1].ProviderCode)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "停售服务上架", DeliveryType: model.DeliveryService, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "停售商启用", PointsPrice: "50", Status: 1, Sort: 1, ProviderCode: "paused", EntitlementVersionId: "member-v1"},
+		},
+	})
+	wantCode(t, err, xerr.CommerceNotSaleable)
+
+	svcPub, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "会员多档上架", DeliveryType: model.DeliveryService, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "普通版", PointsPrice: "40", Status: 1, Sort: 1, ProviderCode: "membership", EntitlementVersionId: "member-v1"},
+			{Name: "尊享版", PointsPrice: "80", Status: 1, Sort: 2, ProviderCode: "membership", EntitlementVersionId: "member-v2"},
+			{Name: "停用未绑", PointsPrice: "120", Status: 2, Sort: 3},
+		},
+	})
+	require.NoError(t, err)
+	svcShop, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: svcPub.Id})
+	require.NoError(t, err)
+	require.Len(t, svcShop.Skus, 2)
+	require.Equal(t, "member-v1", svcShop.Skus[0].GetEntitlementVersion().GetVersionId())
+	require.Equal(t, "member-v2", svcShop.Skus[1].GetEntitlementVersion().GetVersionId())
+}
+
+// TestOneStopUpgradeSingleToMultiSKU 验证单规格商品通过工作台一次升级为多规格并直接上架。
+func TestOneStopUpgradeSingleToMultiSKU(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin, buyer := actor(7), actor(8)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "升级", Status: 1})
+	require.NoError(t, err)
+
+	created, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "会员卡", DeliveryType: model.DeliveryCard, PointsPrice: "15", Publish: false,
+	})
+	require.NoError(t, err)
+	before, err := s.GetProduct(admin, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	require.Len(t, before.Skus, 1)
+	origSKU := before.Skus[0]
+
+	upgraded, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: created.Id, LockVersion: created.LockVersion, CategoryId: cat.Id,
+		Name: "会员卡多规格", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: origSKU.Id, LockVersion: origSKU.LockVersion, Name: "月卡", PointsPrice: "20", Status: 1, Sort: 1},
+			{Name: "季卡", PointsPrice: "55", Status: 1, Sort: 2, InitialCards: []string{"up-q-1"}},
+			{Name: "年卡", PointsPrice: "180", Status: 1, Sort: 3, InitialCards: []string{"up-y-1", "up-y-2"}},
+		},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, created.LockVersion, upgraded.LockVersion)
+
+	after, err := s.GetProduct(admin, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	require.EqualValues(t, model.ProductPublished, after.Product.Status)
+	require.Len(t, after.Skus, 3)
+	require.Equal(t, origSKU.Id, after.Skus[0].Id)
+	require.Equal(t, "月卡", after.Skus[0].Name)
+	require.Equal(t, "20", after.Skus[0].PointsPrice)
+	require.NotEqual(t, origSKU.LockVersion, after.Skus[0].LockVersion)
+	require.NotEqual(t, origSKU.SaleRevision, after.Skus[0].SaleRevision)
+
+	shop, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	require.Len(t, shop.Skus, 3)
+}
+
+// TestOneStopMultiSKUEditRetainAndDeleteUnreferenced 验证多规格编辑、保留既有绑定（含未入参保留SKU）与删除无引用规格。
+func TestOneStopMultiSKUEditRetainAndDeleteUnreferenced(t *testing.T) {
+	s := shopUXServerWithProviders(t)
+	admin := actor(7)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "保留与删减", Status: 1})
+	require.NoError(t, err)
+
+	// 1. SERVICE 多规格：保留编辑项隐式绑定 + 保留未列出的既有 SKU + 新增 + 删除无引用 SKU。
+	svcInit, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "服务多档", DeliveryType: model.DeliveryService, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "档1", PointsPrice: "10", Status: 1, Sort: 1, ProviderCode: "membership", EntitlementVersionId: "member-v1"},
+			{Name: "档2未动", PointsPrice: "20", Status: 1, Sort: 2, ProviderCode: "membership", EntitlementVersionId: "member-v2"},
+			{Name: "档3待删", PointsPrice: "30", Status: 1, Sort: 3, ProviderCode: "membership", EntitlementVersionId: "member-v1"},
+		},
+	})
+	require.NoError(t, err)
+	svcDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: svcInit.Id})
+	require.NoError(t, err)
+	require.Len(t, svcDetail.Skus, 3)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: svcInit.Id, LockVersion: svcInit.LockVersion, CategoryId: cat.Id,
+		Name: "服务多档v2", DeliveryType: model.DeliveryService, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			// 省略 ProviderCode/EntitlementVersionId，验证保留既有绑定。
+			{Id: svcDetail.Skus[0].Id, LockVersion: svcDetail.Skus[0].LockVersion, Name: "档1改价", PointsPrice: "15", Status: 1, Sort: 1},
+			{Name: "档4新增", PointsPrice: "40", Status: 1, Sort: 4, ProviderCode: "membership", EntitlementVersionId: "member-v2"},
+		},
+		RemovedSkus: []*v1.DeleteRequest{
+			{Id: svcDetail.Skus[2].Id, LockVersion: svcDetail.Skus[2].LockVersion},
+		},
+	})
+	require.NoError(t, err)
+
+	svcAfter, err := s.GetProduct(admin, &v1.IDRequest{Id: svcInit.Id})
+	require.NoError(t, err)
+	require.Len(t, svcAfter.Skus, 3)
+	require.Equal(t, "档1改价", svcAfter.Skus[0].Name)
+	require.Equal(t, "member-v1", svcAfter.Skus[0].GetEntitlementVersion().GetVersionId())
+	require.Equal(t, "档2未动", svcAfter.Skus[1].Name)
+	require.NotEqual(t, svcDetail.Skus[1].SaleRevision, svcAfter.Skus[1].SaleRevision)
+	require.Equal(t, "档4新增", svcAfter.Skus[2].Name)
+
+	// 2. FILE 多规格：省略 AttachId 保留既有绑定，且可删除尚未绑定资产的 SKU。
+	fileInit, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "文件多档", DeliveryType: model.DeliveryFile, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "文件1", PointsPrice: "50", Status: 1, Sort: 1, AttachId: "401"},
+			{Name: "文件2未动", PointsPrice: "60", Status: 1, Sort: 2, AttachId: "402"},
+			{Name: "文件3未绑待删", PointsPrice: "70", Status: 2, Sort: 3},
+		},
+	})
+	require.NoError(t, err)
+	fileDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: fileInit.Id})
+	require.NoError(t, err)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: fileInit.Id, LockVersion: fileInit.LockVersion, CategoryId: cat.Id,
+		Name: "文件多档上架", DeliveryType: model.DeliveryFile, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: fileDetail.Skus[0].Id, LockVersion: fileDetail.Skus[0].LockVersion, Name: "文件1改价", PointsPrice: "55", Status: 1, Sort: 1},
+		},
+		RemovedSkus: []*v1.DeleteRequest{
+			{Id: fileDetail.Skus[2].Id, LockVersion: fileDetail.Skus[2].LockVersion},
+		},
+	})
+	require.NoError(t, err)
+	fileAfter, err := s.GetProduct(admin, &v1.IDRequest{Id: fileInit.Id})
+	require.NoError(t, err)
+	require.Len(t, fileAfter.Skus, 2)
+	require.Equal(t, fileDetail.Skus[0].ProductAssetId, fileAfter.Skus[0].ProductAssetId)
+	require.Equal(t, fileDetail.Skus[1].ProductAssetId, fileAfter.Skus[1].ProductAssetId)
+
+	// 3. CARD 无库存 SKU 删除成功。
+	cardInit, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "卡密删无引用", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "保留卡", PointsPrice: "10", Status: 1, Sort: 1},
+			{Name: "无引用卡", PointsPrice: "20", Status: 1, Sort: 2},
+		},
+	})
+	require.NoError(t, err)
+	cardDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: cardInit.Id})
+	require.NoError(t, err)
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: cardInit.Id, LockVersion: cardInit.LockVersion, CategoryId: cat.Id,
+		Name: "卡密删无引用", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: cardDetail.Skus[0].Id, LockVersion: cardDetail.Skus[0].LockVersion, Name: "保留卡", PointsPrice: "12", Status: 1, Sort: 1},
+		},
+		RemovedSkus: []*v1.DeleteRequest{
+			{Id: cardDetail.Skus[1].Id, LockVersion: cardDetail.Skus[1].LockVersion},
+		},
+	})
+	require.NoError(t, err)
+	cardAfter, err := s.GetProduct(admin, &v1.IDRequest{Id: cardInit.Id})
+	require.NoError(t, err)
+	require.Len(t, cardAfter.Skus, 1)
+}
+
+// TestOneStopMultiSKUDeleteReferencedRollback 验证删除已被卡密/订单/资料引用的 SKU 返回 CommerceDeleteForbidden 并整事务回滚。
+func TestOneStopMultiSKUDeleteReferencedRollback(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin, buyer := actor(7), actor(8)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "引用回滚", Status: 1})
+	require.NoError(t, err)
+	fund(t, s, 8, "500", "ref_rollback_fund_01")
+
+	// 1. CARD：SKU1 有卡密库存（被 card 引用），SKU2 无卡密；尝试同批改名+改价+新增+删 SKU1 须整体回滚。
+	cardProd, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "卡密回滚原名", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "有卡规格", PointsPrice: "10", Status: 1, Sort: 1, InitialCards: []string{"ref-card-1"}},
+			{Name: "空卡规格", PointsPrice: "20", Status: 1, Sort: 2},
+		},
+	})
+	require.NoError(t, err)
+	cardDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: cardProd.Id})
+	require.NoError(t, err)
+	_, err = s.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: cardDetail.Skus[0].Id, Quantity: 1, SaleRevision: cardDetail.Skus[0].SaleRevision,
+		SettlementMethod: "POINTS", RequestId: "ref_rollback_order_01",
+	})
+	require.NoError(t, err)
+
+	cardBeforeSnap := snapshot(t, s.db)
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: cardProd.Id, LockVersion: cardProd.LockVersion, CategoryId: cat.Id,
+		Name: "不应落盘的名称", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: cardDetail.Skus[1].Id, LockVersion: cardDetail.Skus[1].LockVersion, Name: "改价也不落盘", PointsPrice: "99", Status: 1, Sort: 2},
+			{Name: "新增也不落盘", PointsPrice: "50", Status: 1, Sort: 3},
+		},
+		RemovedSkus: []*v1.DeleteRequest{
+			{Id: cardDetail.Skus[0].Id, LockVersion: cardDetail.Skus[0].LockVersion},
+		},
+	})
+	wantCode(t, err, xerr.CommerceDeleteForbidden)
+	require.Equal(t, cardBeforeSnap, snapshot(t, s.db))
+
+	// 2. FILE：SKU1 已绑定 product_asset；删除触发 CommerceDeleteForbidden 并整事务回滚。
+	fileProd, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "文件回滚原名", DeliveryType: model.DeliveryFile, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "已绑规格", PointsPrice: "30", Status: 1, Sort: 1, AttachId: "501"},
+			{Name: "未绑规格", PointsPrice: "40", Status: 1, Sort: 2},
+		},
+	})
+	require.NoError(t, err)
+	fileDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: fileProd.Id})
+	require.NoError(t, err)
+
+	fileBeforeSnap := snapshot(t, s.db)
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: fileProd.Id, LockVersion: fileProd.LockVersion, CategoryId: cat.Id,
+		Name: "文件不应改名", DeliveryType: model.DeliveryFile, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: fileDetail.Skus[1].Id, LockVersion: fileDetail.Skus[1].LockVersion, Name: "未绑改名", PointsPrice: "88", Status: 1, Sort: 2},
+		},
+		RemovedSkus: []*v1.DeleteRequest{
+			{Id: fileDetail.Skus[0].Id, LockVersion: fileDetail.Skus[0].LockVersion},
+		},
+	})
+	wantCode(t, err, xerr.CommerceDeleteForbidden)
+	require.Equal(t, fileBeforeSnap, snapshot(t, s.db))
+}
+
+// TestOneStopMultiSKUValidationAndConflicts 验证多规格入参校验、编码查重、卡密重复回滚与乐观锁冲突。
+func TestOneStopMultiSKUValidationAndConflicts(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin := actor(7)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "校验冲突", Status: 1})
+	require.NoError(t, err)
+
+	// 准备两个已存在商品以验证 CAS 与跨商品 SKU ID 越权/冲突。
+	p1, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Code: "valid_prod_1", Name: "商品1", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Code: "valid_sku_1", Name: "规格1", PointsPrice: "10", Status: 1, Sort: 1, InitialCards: []string{"exist-card-1"}},
+			{Code: "valid_sku_2", Name: "规格2", PointsPrice: "20", Status: 1, Sort: 2},
+		},
+	})
+	require.NoError(t, err)
+	d1, err := s.GetProduct(admin, &v1.IDRequest{Id: p1.Id})
+	require.NoError(t, err)
+
+	p2, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Code: "valid_prod_2", Name: "商品2", DeliveryType: model.DeliveryCard, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Code: "other_prod_sku", Name: "他品规格", PointsPrice: "15", Status: 1, Sort: 1},
+		},
+	})
+	require.NoError(t, err)
+	d2, err := s.GetProduct(admin, &v1.IDRequest{Id: p2.Id})
+	require.NoError(t, err)
+
+	baseValid := func() *v1.SaveProductOneStopRequest {
+		return &v1.SaveProductOneStopRequest{
+			CategoryId: cat.Id, Name: "合法多规格", DeliveryType: model.DeliveryCard,
+			Skus: []*v1.OneStopSKUInput{{Name: "A", PointsPrice: "10", Status: 1}},
+		}
+	}
+
+	// 1. 混传顶层遗留字段。
+	for _, mutate := range []func(*v1.SaveProductOneStopRequest){
+		func(r *v1.SaveProductOneStopRequest) { r.PointsPrice = "10" },
+		func(r *v1.SaveProductOneStopRequest) { r.ProviderCode = "membership" },
+		func(r *v1.SaveProductOneStopRequest) { r.EntitlementVersionId = "member-v1" },
+		func(r *v1.SaveProductOneStopRequest) { r.AttachId = "123" },
+		func(r *v1.SaveProductOneStopRequest) { r.InitialCards = []string{"c1"} },
+		func(r *v1.SaveProductOneStopRequest) { r.SkuName = "单规格名" },
+	} {
+		req := baseValid()
+		mutate(req)
+		_, err := s.SaveProductOneStop(admin, req)
+		wantCode(t, err, xerr.RequestParamError)
+	}
+
+	// 2. removed_skus 仅删除无 skus 或新建传 removed_skus、超 100 规格。
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p1.Id, LockVersion: p1.LockVersion, CategoryId: cat.Id, Name: "仅删", DeliveryType: model.DeliveryCard,
+		RemovedSkus: []*v1.DeleteRequest{{Id: d1.Skus[1].Id, LockVersion: d1.Skus[1].LockVersion}},
+	})
+	wantCode(t, err, xerr.RequestParamError)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "新建传删除", DeliveryType: model.DeliveryCard,
+		Skus:        []*v1.OneStopSKUInput{{Name: "A", PointsPrice: "10", Status: 1}},
+		RemovedSkus: []*v1.DeleteRequest{{Id: d1.Skus[1].Id, LockVersion: "1"}},
+	})
+	wantCode(t, err, xerr.RequestParamError)
+
+	tooMany := make([]*v1.OneStopSKUInput, 101)
+	for i := range tooMany {
+		tooMany[i] = &v1.OneStopSKUInput{Name: fmt.Sprintf("S%d", i), PointsPrice: "10", Status: 1}
+	}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "超上限", DeliveryType: model.DeliveryCard, Skus: tooMany,
+	})
+	wantCode(t, err, xerr.RequestParamError)
+
+	// 3. SKU 字段边界、交集与重复。
+	for _, mutate := range []func(*v1.SaveProductOneStopRequest){
+		func(r *v1.SaveProductOneStopRequest) { r.Skus[0].Name = "   " },
+		func(r *v1.SaveProductOneStopRequest) { r.Skus[0].Sort = -1 },
+		func(r *v1.SaveProductOneStopRequest) { r.Skus[0].Status = 3 },
+		func(r *v1.SaveProductOneStopRequest) { r.Skus[0].AttachId = "99" },
+		func(r *v1.SaveProductOneStopRequest) { r.Skus[0].ProviderCode = "membership" },
+		func(r *v1.SaveProductOneStopRequest) {
+			r.DeliveryType = model.DeliveryFile
+			r.Skus[0].InitialCards = []string{"c1"}
+		},
+		func(r *v1.SaveProductOneStopRequest) {
+			r.DeliveryType = model.DeliveryService
+			r.Skus[0].ProviderCode = "membership"
+		},
+		func(r *v1.SaveProductOneStopRequest) {
+			r.Skus = append(r.Skus, &v1.OneStopSKUInput{Code: "dup_c", Name: "B", PointsPrice: "10", Status: 1})
+			r.Skus[0].Code = "dup_c"
+		},
+		func(r *v1.SaveProductOneStopRequest) {
+			r.Id, r.LockVersion = p1.Id, p1.LockVersion
+			r.Skus = []*v1.OneStopSKUInput{
+				{Id: d1.Skus[0].Id, LockVersion: d1.Skus[0].LockVersion, Name: "A", PointsPrice: "10", Status: 1},
+				{Id: d1.Skus[0].Id, LockVersion: d1.Skus[0].LockVersion, Name: "B", PointsPrice: "10", Status: 1},
+			}
+		},
+		func(r *v1.SaveProductOneStopRequest) {
+			r.Id, r.LockVersion = p1.Id, p1.LockVersion
+			r.Skus = []*v1.OneStopSKUInput{
+				{Id: d1.Skus[0].Id, LockVersion: d1.Skus[0].LockVersion, Name: "A", PointsPrice: "10", Status: 1},
+			}
+			r.RemovedSkus = []*v1.DeleteRequest{{Id: d1.Skus[0].Id, LockVersion: d1.Skus[0].LockVersion}}
+		},
+		func(r *v1.SaveProductOneStopRequest) { r.Publish = true; r.Skus[0].Status = 2 },
+	} {
+		req := baseValid()
+		mutate(req)
+		_, err := s.SaveProductOneStop(admin, req)
+		if req.Publish && req.Skus[0].Status == 2 {
+			wantCode(t, err, xerr.CommerceNotSaleable)
+		} else {
+			wantCode(t, err, xerr.RequestParamError)
+		}
+	}
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "无效价格", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Name: "A", PointsPrice: "0", Status: 1}},
+	})
+	wantCode(t, err, xerr.CommerceArithmeticInvalid)
+
+	// 4. 显式重复 SKU 编码与商品编码。
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Code: "valid_prod_1", Name: "重复商品码", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Name: "A", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.CommerceCodeDuplicate)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "重复SKU码", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Code: "valid_sku_1", Name: "A", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.CommerceCodeDuplicate)
+
+	// 5. 重复卡密导致整批多规格回滚。
+	snapBeforeDupCard := snapshot(t, s.db)
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p1.Id, LockVersion: p1.LockVersion, CategoryId: cat.Id, Name: "卡密重复回滚", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: d1.Skus[0].Id, LockVersion: d1.Skus[0].LockVersion, Name: "规格1改名", PointsPrice: "10", Status: 1, InitialCards: []string{"exist-card-1"}},
+			{Name: "新规格不落盘", PointsPrice: "30", Status: 1, InitialCards: []string{"brand-new-card"}},
+		},
+	})
+	wantCode(t, err, xerr.CommerceImportInvalid)
+	require.Equal(t, snapBeforeDupCard, snapshot(t, s.db))
+
+	// 6. CAS 乐观锁冲突与跨商品 SKU ID。
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p1.Id, LockVersion: "99", CategoryId: cat.Id, Name: "旧商品版本", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Id: d1.Skus[0].Id, LockVersion: d1.Skus[0].LockVersion, Name: "规格1", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p1.Id, LockVersion: p1.LockVersion, CategoryId: cat.Id, Name: "旧SKU版本", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Id: d1.Skus[0].Id, LockVersion: "99", Name: "规格1", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p1.Id, LockVersion: p1.LockVersion, CategoryId: cat.Id, Name: "旧删除SKU版本", DeliveryType: model.DeliveryCard,
+		Skus:        []*v1.OneStopSKUInput{{Id: d1.Skus[0].Id, LockVersion: d1.Skus[0].LockVersion, Name: "规格1", PointsPrice: "10", Status: 1}},
+		RemovedSkus: []*v1.DeleteRequest{{Id: d1.Skus[1].Id, LockVersion: "99"}},
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: p1.Id, LockVersion: p1.LockVersion, CategoryId: cat.Id, Name: "他品SKU", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Id: d2.Skus[0].Id, LockVersion: d2.Skus[0].LockVersion, Name: "他品", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+	require.Equal(t, snapBeforeDupCard, snapshot(t, s.db))
+}
+
+// TestOneStopOverlayAuthorization 验证多规格保存中的细粒度叠加权限校验。
+func TestOneStopOverlayAuthorization(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin := actor(7)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "权限", Status: 1})
+	require.NoError(t, err)
+
+	// 先创建待测试的已上架多规格商品（后续测试编辑非草稿需要 publish 权限、删除需要 delete 权限）。
+	pub, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "权限基线商品", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "S1", PointsPrice: "10", Status: 1, Sort: 1},
+			{Name: "S2", PointsPrice: "20", Status: 1, Sort: 2},
+		},
+	})
+	require.NoError(t, err)
+	pubDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: pub.Id})
+	require.NoError(t, err)
+
+	// 1. 缺少 catalog:edit。
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionCatalogEdit: true}}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "无编辑权", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Name: "A", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.Forbidden)
+
+	// 2. 任一 SKU 含 initial_cards 时缺少 inventory:import。
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionInventoryImport: true}}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "缺卡密权", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "A", PointsPrice: "10", Status: 1},
+			{Name: "B", PointsPrice: "20", Status: 1, InitialCards: []string{"perm-card-1"}},
+		},
+	})
+	wantCode(t, err, xerr.Forbidden)
+
+	// 3. 任一 SKU 含 attach_id 时缺少 catalog:file。
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionCatalogFile: true}}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "缺文件权", DeliveryType: model.DeliveryFile,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "A", PointsPrice: "10", Status: 1},
+			{Name: "B", PointsPrice: "20", Status: 1, AttachId: "888"},
+		},
+	})
+	wantCode(t, err, xerr.Forbidden)
+
+	// 4. 含 removed_skus 时缺少 catalog:delete。
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionCatalogDelete: true}}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: pub.Id, LockVersion: pub.LockVersion, CategoryId: cat.Id, Name: "缺删权", DeliveryType: model.DeliveryCard,
+		Skus:        []*v1.OneStopSKUInput{{Id: pubDetail.Skus[0].Id, LockVersion: pubDetail.Skus[0].LockVersion, Name: "S1", PointsPrice: "10", Status: 1}},
+		RemovedSkus: []*v1.DeleteRequest{{Id: pubDetail.Skus[1].Id, LockVersion: pubDetail.Skus[1].LockVersion}},
+	})
+	wantCode(t, err, xerr.Forbidden)
+
+	// 5. publish=true 时缺少 catalog:publish。
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionCatalogPublish: true}}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "缺发布权", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{{Name: "A", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.Forbidden)
+
+	// 6. 编辑已上架商品（即便 publish=false 退回草稿）也要求 catalog:publish。
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: pub.Id, LockVersion: pub.LockVersion, CategoryId: cat.Id, Name: "改已上架无发布权", DeliveryType: model.DeliveryCard, Publish: false,
+		Skus: []*v1.OneStopSKUInput{{Id: pubDetail.Skus[0].Id, LockVersion: pubDetail.Skus[0].LockVersion, Name: "S1", PointsPrice: "10", Status: 1}},
+	})
+	wantCode(t, err, xerr.Forbidden)
+
+	// 7. 仅保存不含卡密/文件/删除的新建草稿时，不需要这四项叠加权限。
+	s.policy = selectivePolicy{
+		scope: database.DataScope{Type: database.DataScopeAll},
+		denied: map[string]bool{
+			v1.PermissionInventoryImport: true,
+			v1.PermissionCatalogFile:     true,
+			v1.PermissionCatalogDelete:   true,
+			v1.PermissionCatalogPublish:  true,
+		},
+	}
+	draftOnly, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "纯草稿允许", DeliveryType: model.DeliveryCard, Publish: false,
+		Skus: []*v1.OneStopSKUInput{{Name: "A", PointsPrice: "10", Status: 1}},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, draftOnly.Id)
+}
+
+// TestDuplicateProductMultiSKU 验证多规格 CARD/FILE/SERVICE 与零规格商品复制、排序/状态保留与零卡密复制。
+func TestDuplicateProductMultiSKU(t *testing.T) {
+	s := shopUXServerWithProviders(t)
+	admin := actor(7)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "多规格复制", Status: 1})
+	require.NoError(t, err)
+
+	// 1. CARD：包含 sort=20 启用（带卡密）、sort=10 停用（带卡密）、以及已删 SKU（应跳过）。
+	cardRes, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "卡密母商品", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "高价启用", PointsPrice: "100", Status: 1, Sort: 20, InitialCards: []string{"dup-c-1", "dup-c-2"}},
+			{Name: "低价停用", PointsPrice: "50", Status: 2, Sort: 10, InitialCards: []string{"dup-c-3"}},
+			{Name: "待删规格", PointsPrice: "30", Status: 1, Sort: 30},
+		},
+	})
+	require.NoError(t, err)
+	cardOrig, err := s.GetProduct(admin, &v1.IDRequest{Id: cardRes.Id})
+	require.NoError(t, err)
+	_, err = s.DeleteSKU(admin, &v1.DeleteRequest{Id: cardOrig.Skus[2].Id, LockVersion: cardOrig.Skus[2].LockVersion})
+	require.NoError(t, err)
+	cardOrig, err = s.GetProduct(admin, &v1.IDRequest{Id: cardRes.Id})
+	require.NoError(t, err)
+	require.Len(t, cardOrig.Skus, 2)
+
+	// 校验 stale lock_version 冲突。
+	_, err = s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: cardRes.Id, LockVersion: "99"})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	copy1, err := s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: cardRes.Id, LockVersion: cardOrig.Product.LockVersion})
+	require.NoError(t, err)
+	require.Equal(t, "1", copy1.SaleRevision)
+	copy1Detail, err := s.GetProduct(admin, &v1.IDRequest{Id: copy1.Id})
+	require.NoError(t, err)
+	require.Equal(t, "卡密母商品（副本）", copy1Detail.Product.Name)
+	require.EqualValues(t, model.ProductDraft, copy1Detail.Product.Status)
+	require.NotEqual(t, cardOrig.Product.Code, copy1Detail.Product.Code)
+	require.Len(t, copy1Detail.Skus, 2)
+	// 按 (sort, id) 升序：低价停用(sort=10, status=2) 在前，高价启用(sort=20, status=1) 在后，且零卡密。
+	require.Equal(t, "低价停用", copy1Detail.Skus[0].Name)
+	require.Equal(t, "50", copy1Detail.Skus[0].PointsPrice)
+	require.EqualValues(t, model.SKUDisabled, copy1Detail.Skus[0].Status)
+	require.EqualValues(t, 10, copy1Detail.Skus[0].Sort)
+	require.Equal(t, "0", copy1Detail.Skus[0].AvailableStock)
+	require.NotEqual(t, cardOrig.Skus[0].Code, copy1Detail.Skus[0].Code)
+
+	require.Equal(t, "高价启用", copy1Detail.Skus[1].Name)
+	require.Equal(t, "100", copy1Detail.Skus[1].PointsPrice)
+	require.EqualValues(t, model.SKUEnabled, copy1Detail.Skus[1].Status)
+	require.EqualValues(t, 20, copy1Detail.Skus[1].Sort)
+	require.Equal(t, "0", copy1Detail.Skus[1].AvailableStock)
+	require.NotEqual(t, cardOrig.Skus[1].Code, copy1Detail.Skus[1].Code)
+
+	// 再次复制同一个商品（编码不冲突）且指定自定义名称。
+	copy2, err := s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: cardRes.Id, NewName: "二次副本"})
+	require.NoError(t, err)
+	copy2Detail, err := s.GetProduct(admin, &v1.IDRequest{Id: copy2.Id})
+	require.NoError(t, err)
+	require.Equal(t, "二次副本", copy2Detail.Product.Name)
+	require.NotEqual(t, copy1Detail.Product.Code, copy2Detail.Product.Code)
+	require.Len(t, copy2Detail.Skus, 2)
+
+	// 2. FILE 多规格复制：保留两个 SKU 各自的独立资产绑定。
+	fileRes, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "文件母商品", DeliveryType: model.DeliveryFile, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "文件A", PointsPrice: "10", Status: 1, Sort: 1, AttachId: "601"},
+			{Name: "文件B", PointsPrice: "20", Status: 2, Sort: 2, AttachId: "602"},
+		},
+	})
+	require.NoError(t, err)
+	fileOrig, err := s.GetProduct(admin, &v1.IDRequest{Id: fileRes.Id})
+	require.NoError(t, err)
+	fileCopy, err := s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: fileRes.Id})
+	require.NoError(t, err)
+	fileCopyDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: fileCopy.Id})
+	require.NoError(t, err)
+	require.Len(t, fileCopyDetail.Skus, 2)
+	require.NotEmpty(t, fileCopyDetail.Skus[0].ProductAssetId)
+	require.NotEqual(t, fileOrig.Skus[0].ProductAssetId, fileCopyDetail.Skus[0].ProductAssetId)
+	require.Equal(t, "synthetic.txt", fileCopyDetail.Skus[0].ProductAssetName)
+	require.NotEmpty(t, fileCopyDetail.Skus[1].ProductAssetId)
+	require.NotEqual(t, fileOrig.Skus[1].ProductAssetId, fileCopyDetail.Skus[1].ProductAssetId)
+	require.EqualValues(t, model.SKUDisabled, fileCopyDetail.Skus[1].Status)
+
+	// 3. SERVICE 多规格复制：保留两个 SKU 各自的服务绑定。
+	svcRes, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "服务母商品", DeliveryType: model.DeliveryService, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "档位1", PointsPrice: "30", Status: 1, Sort: 1, ProviderCode: "membership", EntitlementVersionId: "member-v1"},
+			{Name: "档位2", PointsPrice: "60", Status: 1, Sort: 2, ProviderCode: "membership", EntitlementVersionId: "member-v2"},
+		},
+	})
+	require.NoError(t, err)
+	svcCopy, err := s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: svcRes.Id})
+	require.NoError(t, err)
+	svcCopyDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: svcCopy.Id})
+	require.NoError(t, err)
+	require.Len(t, svcCopyDetail.Skus, 2)
+	require.Equal(t, "member-v1", svcCopyDetail.Skus[0].GetEntitlementVersion().GetVersionId())
+	require.Equal(t, "member-v2", svcCopyDetail.Skus[1].GetEntitlementVersion().GetVersionId())
+
+	// 4. 0-SKU 兼容复制。
+	emptyProd, err := s.SaveProduct(admin, &v1.SaveProductRequest{
+		CategoryId: cat.Id, Code: "empty_dup_src", Name: "空规格商品", DeliveryType: model.DeliveryCard,
+	})
+	require.NoError(t, err)
+	emptyCopy, err := s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: emptyProd.Id})
+	require.NoError(t, err)
+	require.Empty(t, emptyCopy.SaleRevision)
+	emptyCopyDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: emptyCopy.Id})
+	require.NoError(t, err)
+	require.Empty(t, emptyCopyDetail.Skus)
+}
+
+type hookCoverResource struct {
+	*testResource
+	onValidateCover func(context.Context) error
+}
+
+// ValidateCommerceCover 在验证封面前触发并发注入钩子。
+func (r *hookCoverResource) ValidateCommerceCover(ctx context.Context, req *rv1.RegisterCommerceAssetRequest, o ...grpc.CallOption) (*rv1.RegisterCommerceAssetResponse, error) {
+	if r.onValidateCover != nil {
+		if err := r.onValidateCover(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return r.testResource.ValidateCommerceCover(ctx, req, o...)
+}
+
+// TestOneStopMultiSKUTOCTOURacePublishRejected 验证草稿服务商品在锁外预检与事务加锁之间遭遇并发 SaveSKU 注入停售规格或启用停用规格时，直接上架会被拒绝并保持草稿态。
+func TestOneStopMultiSKUTOCTOURacePublishRejected(t *testing.T) {
+	base := service(t, sqliteDB(t))
+	_, client := membershipRPC(t)
+	hookRes := &hookCoverResource{testResource: &testResource{version: "resource-v1"}}
+	s := NewWithProviders(base.db, "shop", base.inventory.Keys, hookRes, base.policy, servicefulfillment.Providers{
+		"membership": {
+			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}, SalesEnabled: true},
+			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+		},
+		"paused": {
+			Config: config.FulfillmentProvider{Name: "停售", TenantIDs: []string{"shop"}, SalesEnabled: false},
+			Client: fulfillment.NewClient(client, membershipCredential, []string{"shop"}),
+		},
+	})
+	admin := actor(7)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "并发防线", Status: 1})
+	require.NoError(t, err)
+
+	// 1. 并发 SaveSKU 在锁外预检封面阶段插入启用但绑定 paused 服务商的新规格：必须被锁内快照集合校验拒绝。
+	draft1, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "草稿服务商品1", DeliveryType: model.DeliveryService, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "正常档", PointsPrice: "10", Status: 1, Sort: 1, ProviderCode: "membership", EntitlementVersionId: "member-v1"},
+		},
+	})
+	require.NoError(t, err)
+	detail1, err := s.GetProduct(admin, &v1.IDRequest{Id: draft1.Id})
+	require.NoError(t, err)
+
+	injectedAdd := false
+	hookRes.onValidateCover = func(context.Context) error {
+		if injectedAdd {
+			return nil
+		}
+		injectedAdd = true
+		_, saveErr := s.SaveSKU(admin, &v1.SaveSKURequest{
+			ProductId:            draft1.Id,
+			Code:                 "sneaky_paused_sku",
+			Name:                 "并发停售规格",
+			PointsPrice:          "99",
+			Status:               1,
+			ProviderCode:         "paused",
+			EntitlementVersionId: "member-v1",
+		})
+		return saveErr
+	}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: draft1.Id, LockVersion: detail1.Product.LockVersion, CategoryId: cat.Id,
+		Name: "并发上架1", DeliveryType: model.DeliveryService, CoverAttachId: "1234", Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: detail1.Skus[0].Id, LockVersion: detail1.Skus[0].LockVersion, Name: "正常档", PointsPrice: "10", Status: 1, Sort: 1},
+		},
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+	require.True(t, injectedAdd)
+	after1, err := s.GetProduct(admin, &v1.IDRequest{Id: draft1.Id})
+	require.NoError(t, err)
+	require.EqualValues(t, model.ProductDraft, after1.Product.Status)
+
+	// 2. 并发 SaveSKU 在锁外预检封面阶段将未传入的既有停用 paused 规格改为启用，同时本次仅新增规格并请求上架：必须被未处理活跃规格校验拒绝。
+	hookRes.onValidateCover = nil
+	draft2, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "草稿服务商品2", DeliveryType: model.DeliveryService, Publish: false,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "停售原停用档", PointsPrice: "20", Status: 2, Sort: 1, ProviderCode: "paused", EntitlementVersionId: "member-v1"},
+		},
+	})
+	require.NoError(t, err)
+	detail2, err := s.GetProduct(admin, &v1.IDRequest{Id: draft2.Id})
+	require.NoError(t, err)
+
+	injectedEnable := false
+	hookRes.onValidateCover = func(context.Context) error {
+		if injectedEnable {
+			return nil
+		}
+		injectedEnable = true
+		_, saveErr := s.SaveSKU(admin, &v1.SaveSKURequest{
+			Id:                   detail2.Skus[0].Id,
+			LockVersion:          detail2.Skus[0].LockVersion,
+			ProductId:            draft2.Id,
+			Code:                 detail2.Skus[0].Code,
+			Name:                 detail2.Skus[0].Name,
+			PointsPrice:          detail2.Skus[0].PointsPrice,
+			Status:               1,
+			ProviderCode:         "paused",
+			EntitlementVersionId: "member-v1",
+		})
+		return saveErr
+	}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: draft2.Id, LockVersion: detail2.Product.LockVersion, CategoryId: cat.Id,
+		Name: "并发上架2", DeliveryType: model.DeliveryService, CoverAttachId: "1234", Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "新增正常档", PointsPrice: "30", Status: 1, Sort: 2, ProviderCode: "membership", EntitlementVersionId: "member-v1"},
+		},
+	})
+	wantCode(t, err, xerr.CommerceSaleChanged)
+	require.True(t, injectedEnable)
+	after2, err := s.GetProduct(admin, &v1.IDRequest{Id: draft2.Id})
+	require.NoError(t, err)
+	require.EqualValues(t, model.ProductDraft, after2.Product.Status)
+}

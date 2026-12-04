@@ -35,6 +35,7 @@ type delayedEnvelope struct {
 type delayScheduler struct {
 	broker       Broker
 	pollInterval time.Duration
+	useRedis     bool
 
 	mu      sync.Mutex
 	items   []delayedEnvelope
@@ -43,13 +44,14 @@ type delayScheduler struct {
 	wg      sync.WaitGroup
 }
 
-func newDelayScheduler(broker Broker, pollInterval time.Duration) *delayScheduler {
+func newDelayScheduler(broker Broker, pollInterval time.Duration, useRedis bool) *delayScheduler {
 	if pollInterval <= 0 {
 		pollInterval = 25 * time.Millisecond
 	}
 	ds := &delayScheduler{
 		broker:       broker,
 		pollInterval: pollInterval,
+		useRedis:     useRedis,
 		stopCh:       make(chan struct{}),
 	}
 	ds.wg.Add(1)
@@ -57,7 +59,7 @@ func newDelayScheduler(broker Broker, pollInterval time.Duration) *delaySchedule
 	return ds
 }
 
-// Schedule 将一条消息加入延迟队列（优先写入 Redis ZSet，若 Redis 不可用则写入进程内内存队列）。
+// Schedule 将一条消息加入延迟队列，启用 Redis 时优先写入 ZSet，否则写入进程内队列。
 func (ds *delayScheduler) Schedule(ctx context.Context, msg Message, delay time.Duration) error {
 	deliverAt := time.Now().UTC().Add(delay)
 	env := delayedEnvelope{
@@ -65,7 +67,7 @@ func (ds *delayScheduler) Schedule(ctx context.Context, msg Message, delay time.
 		DeliverAt: deliverAt,
 	}
 
-	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
+	if rds, err := pkgredis.GetRedis(); ds.useRedis && err == nil && rds != nil {
 		raw, mErr := json.Marshal(env)
 		if mErr == nil {
 			score := deliverAt.UnixMilli()
@@ -139,6 +141,9 @@ func (ds *delayScheduler) drainMemoryDue(now time.Time) {
 }
 
 func (ds *delayScheduler) drainRedisDue(now time.Time) {
+	if !ds.useRedis {
+		return
+	}
 	rds, err := pkgredis.GetRedis()
 	if err != nil || rds == nil {
 		return
@@ -147,7 +152,12 @@ func (ds *delayScheduler) drainRedisDue(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// 使用短效分布式锁确保多副本同时扫描 ZSet 时不会重复投递同一条延迟消息
+	members, err := rds.ZrangebyscoreWithScoresAndLimitCtx(ctx, RedisDelayedZSetKey, 0, now.UnixMilli(), 0, 100)
+	if err != nil || len(members) == 0 {
+		return
+	}
+
+	// 只在有到期消息时竞争分布式锁，ZREM 确认消息仍待投递。
 	acquired, lockErr := lock.Acquire(ctx, RedisDelayedLockKey, 2*time.Second)
 	if lockErr != nil {
 		return
@@ -155,12 +165,6 @@ func (ds *delayScheduler) drainRedisDue(now time.Time) {
 	defer func() {
 		_ = acquired.Unlock(context.Background())
 	}()
-
-	maxScore := now.UnixMilli()
-	members, err := rds.ZrangebyscoreWithScoresAndLimitCtx(ctx, RedisDelayedZSetKey, 0, maxScore, 0, 100)
-	if err != nil || len(members) == 0 {
-		return
-	}
 
 	for _, pair := range members {
 		removed, remErr := rds.ZremCtx(ctx, RedisDelayedZSetKey, pair.Key)
@@ -210,12 +214,16 @@ type memoryGroupConsumer struct {
 
 // NewMemoryBroker 创建并启动一个进程内内存消息队列 Broker 实例。
 func NewMemoryBroker(cfg Config) *MemoryBroker {
+	return newMemoryBroker(cfg, true)
+}
+
+func newMemoryBroker(cfg Config, useRedisDelay bool) *MemoryBroker {
 	cfg.applyDefaults()
 	b := &MemoryBroker{
 		cfg:    cfg,
 		groups: make(map[string]map[string]*memoryGroupConsumer),
 	}
-	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval)
+	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval, useRedisDelay)
 	return b
 }
 
@@ -385,13 +393,19 @@ type RedisStreamBroker struct {
 // NewRedisStreamBroker 创建基于 Redis Streams（并在无 Redis 时自动回退 Memory）的双模消息队列 Broker。
 func NewRedisStreamBroker(cfg Config) (*RedisStreamBroker, error) {
 	cfg.applyDefaults()
-	fb := NewMemoryBroker(cfg)
+	if cfg.Driver == DriverRedis {
+		if _, err := pkgredis.GetRedis(); err != nil {
+			return nil, fmt.Errorf("redis mq requires an enabled Redis connection: %w", err)
+		}
+	}
+	// Redis 延迟队列由外层 Broker 扫描和投递，回退队列只处理进程内消息。
+	fb := newMemoryBroker(cfg, false)
 	b := &RedisStreamBroker{
 		cfg:      cfg,
 		fallback: fb,
 		stopCh:   make(chan struct{}),
 	}
-	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval)
+	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval, true)
 	return b, nil
 }
 

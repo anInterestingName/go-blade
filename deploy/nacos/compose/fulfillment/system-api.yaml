@@ -1,0 +1,11 @@
+Name: system-api
+Host: 0.0.0.0
+Port: 8889
+RpcServer:
+  ListenOn: 0.0.0.0:9002
+RuntimeSettings:
+  Callers:
+    - Caller: service-commerce
+      Namespaces: [commerce, commerce-roster]
+    - Caller: service-vpn
+      Namespaces: [vpn]

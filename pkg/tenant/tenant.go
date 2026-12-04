@@ -33,13 +33,20 @@ func WithTenant(ctx context.Context, tenantID string) context.Context {
 // FromTenant 从 context.Context 中提取租户编号。
 // 如果上下文未设置租户信息，则兜底返回 DefaultTenantID ("000000")。
 func FromTenant(ctx context.Context) string {
-	if ctx == nil {
-		return DefaultTenantID
-	}
-	if v, ok := ctx.Value(tenantCtxKey).(string); ok && strings.TrimSpace(v) != "" {
-		return strings.TrimSpace(v)
+	if id, ok := ExplicitFromTenant(ctx); ok {
+		return id
 	}
 	return DefaultTenantID
+}
+
+// ExplicitFromTenant 返回上下文显式声明的非空租户，包括显式设置的默认租户编号。
+func ExplicitFromTenant(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	id, _ := ctx.Value(tenantCtxKey).(string)
+	id = strings.TrimSpace(id)
+	return id, id != ""
 }
 
 // TenantMiddleware HTTP 中间件：从请求头 Blade-Tenant-Id 读取租户并写入当前请求的上下文。
@@ -76,6 +83,8 @@ func NewTenantPlugin(ignoreTables ...string) *TenantPlugin {
 		"tenant":          {},
 		"blade_mq_outbox": {},
 		"mq_outbox":       {},
+		"blade_region":    {},
+		"region":          {},
 	}
 	for _, table := range ignoreTables {
 		ignores[strings.ToLower(table)] = struct{}{}

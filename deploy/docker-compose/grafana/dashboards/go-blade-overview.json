@@ -1,0 +1,105 @@
+{
+  "uid": "go-blade-golden-signals",
+  "title": "go-blade 微服务全栈黄金指标监控大盘",
+  "tags": ["go-blade", "prometheus", "microservices"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "网关与各服务 HTTP QPS (按状态码分布)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blade-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(blade_http_requests_total[1m])) by (service, status)",
+          "legendFormat": "{{service}} [{{status}}]"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP 接口 P95 / P99 响应延迟 (秒)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blade-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum(rate(blade_http_request_duration_seconds_bucket[1m])) by (le, service))",
+          "legendFormat": "{{service}} P95"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.99, sum(rate(blade_http_request_duration_seconds_bucket[1m])) by (le, service))",
+          "legendFormat": "{{service}} P99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "HTTP 5xx 服务端异常率 (%)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "blade-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * sum(rate(blade_http_requests_total{status=~\"5..\"}[1m])) by (service) / clamp_min(sum(rate(blade_http_requests_total[1m])) by (service), 0.001)",
+          "legendFormat": "{{service}} 5xx %"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "gRPC 内部微服务调用 QPS (按 gRPC Code 分布)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "blade-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(blade_grpc_requests_total[1m])) by (method, code)",
+          "legendFormat": "{{method}} [{{code}}]"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "gRPC 方法 P95 调用耗时 (秒)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "blade-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum(rate(blade_grpc_request_duration_seconds_bucket[1m])) by (le, method))",
+          "legendFormat": "{{method}} P95"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "GORM 数据库 SQL QPS 与 P95 查询延迟",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "blade-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(blade_db_queries_total[1m])) by (table, operation, status)",
+          "legendFormat": "QPS {{table}}.{{operation}} [{{status}}]"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum(rate(blade_db_query_duration_seconds_bucket[1m])) by (le, table, operation))",
+          "legendFormat": "P95 {{table}}.{{operation}}"
+        }
+      ]
+    }
+  ]
+}

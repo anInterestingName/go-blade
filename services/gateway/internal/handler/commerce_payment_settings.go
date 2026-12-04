@@ -1,0 +1,176 @@
+// Package handler 提供支付配置和买家充值选项的严格 HTTP 到 gRPC 桥接。
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"time"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/response"
+	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/gateway/internal/svc"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+const commercePaymentPath = "/blade-commerce/payment"
+const commerceMyRechargePath = "/blade-commerce/me/recharge"
+
+type paymentToggleInput struct {
+	commerceStrictRequest
+	Enabled   *bool                `json:"enabled"`  // Enabled 是必填的充值总开关。
+	Revision  string               `json:"revision"` // Revision 是读取时的版本。
+	Addresses *paymentAddressInput `json:"addresses"`
+}
+
+type paymentAddressInput struct {
+	NotifyOrigin string `json:"notify_origin"`
+	ReturnURL    string `json:"return_url"`
+	Revision     string `json:"revision"`
+}
+
+// UnmarshalJSON 对支付地址嵌套对象执行严格 JSON 校验，拒绝未知字段、大小写别名、重复键与 null 值。
+func (a *paymentAddressInput) UnmarshalJSON(raw []byte) error {
+	type plainAddressInput paymentAddressInput
+	if !strictJSONObject(raw, reflect.TypeOf(plainAddressInput{})) {
+		return commerceInvalid()
+	}
+	var decoded plainAddressInput
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return commerceInvalid()
+	}
+	*a = paymentAddressInput(decoded)
+	return nil
+}
+
+type paymentBindingInput struct {
+	commerceStrictRequest
+	Method     string `json:"method"`      // Method 是绑定的支付方式。
+	MerchantID string `json:"merchant_id"` // MerchantID 是商户标识。
+	Enabled    *bool  `json:"enabled"`     // Enabled 是必填的启停状态。
+	Revision   string `json:"revision"`    // Revision 是读取时的版本。
+	Sort       *int32 `json:"sort"`        // Sort 是可选的展示排序，缺省按 0 处理。
+}
+
+type diagnosticCheckView struct {
+	Code   string `json:"code"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+type paymentMerchantDiagnosticView struct {
+	MerchantID string                `json:"merchant_id"`
+	Channel    string                `json:"channel"`
+	Healthy    bool                  `json:"healthy"`
+	LatencyMS  int64                 `json:"latency_ms"`
+	Checks     []diagnosticCheckView `json:"checks"`
+}
+
+func handleSavePaymentSettings(s *svc.ServiceContext) http.HandlerFunc {
+	return paymentSettingsWrite(s, func(_ context.Context, in *paymentToggleInput) (*v1.SavePaymentSettingsRequest, error) {
+		if addr := in.Addresses; addr != nil {
+			if in.Enabled != nil || in.Revision != "" {
+				return nil, commerceInvalid()
+			}
+			return &v1.SavePaymentSettingsRequest{Addresses: &v1.PaymentAddresses{NotifyOrigin: addr.NotifyOrigin, ReturnUrl: addr.ReturnURL, Revision: addr.Revision}}, nil
+		}
+		if in.Enabled == nil {
+			return nil, commerceInvalid()
+		}
+		return &v1.SavePaymentSettingsRequest{Enabled: *in.Enabled, Revision: in.Revision}, nil
+	}, v1.CommercePaymentServiceClient.SavePaymentSettings, paymentView[*v1.PaymentSettings])
+}
+
+func handleSavePaymentBinding(s *svc.ServiceContext) http.HandlerFunc {
+	return paymentSettingsWrite(s, func(ctx context.Context, in *paymentBindingInput) (*v1.SavePaymentBindingRequest, error) {
+		if in.Enabled == nil {
+			return nil, commerceInvalid()
+		}
+		var sortOrder int32
+		if in.Sort != nil {
+			if *in.Sort < 0 {
+				return nil, commerceInvalid()
+			}
+			sortOrder = *in.Sort
+		}
+		auditlog.SetOperationMetadata(ctx, commerceSafeObject(in.MerchantID), "")
+		return &v1.SavePaymentBindingRequest{Method: in.Method, MerchantId: in.MerchantID, Enabled: *in.Enabled, Revision: in.Revision, Sort: sortOrder}, nil
+	}, v1.CommercePaymentServiceClient.SavePaymentBinding, paymentView[*v1.PaymentBinding])
+}
+
+func paymentSettingsCall[Req, Resp any](s *svc.ServiceContext,
+	call func(v1.CommercePaymentServiceClient, context.Context, *Req, ...grpc.CallOption) (*Resp, error),
+) func(context.Context, *Req, ...grpc.CallOption) (*Resp, error) {
+	return func(ctx context.Context, req *Req, opts ...grpc.CallOption) (*Resp, error) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		out, err := call(s.CommercePaymentClient, ctx, req, opts...)
+		if err == nil && out == nil {
+			return nil, xerr.NewCode(xerr.CommerceUnavailable)
+		}
+		if rpc.IsOutboundPolicyError(err) {
+			response.ReportServerError(ctx, "rpc_outbound_policy_denied", err)
+			return nil, xerr.NewCode(xerr.ServiceUnavailable)
+		}
+		return out, paymentSafeError(err)
+	}
+}
+
+func paymentSettingsWrite[HTTPReq, RPCReq, RPCResp any](s *svc.ServiceContext,
+	convert func(context.Context, *HTTPReq) (*RPCReq, error),
+	call func(v1.CommercePaymentServiceClient, context.Context, *RPCReq, ...grpc.CallOption) (*RPCResp, error),
+	view func(*RPCResp) json.RawMessage,
+) http.HandlerFunc {
+	invoke := paymentSettingsCall(s, call)
+	return HandleJSONToGRPC(func() any { return s.CommercePaymentClient }, "", convert,
+		func(ctx context.Context, req *RPCReq, _ ...grpc.CallOption) (*RPCResp, error) {
+			return invoke(ctx, req, rpc.WithoutRetry())
+		}, view)
+}
+
+func paymentSafeError(err error) error {
+	if err != nil {
+		if code, _, ok := xerr.ParseGrpcBizError(status.Convert(err).Message()); ok {
+			switch code {
+			case xerr.SettingsConflict, xerr.SettingsUnavailable, xerr.RequestParamError, xerr.Forbidden, xerr.Unauthorized, xerr.CommerceRechargeUnavailable:
+				return xerr.NewCode(code)
+			}
+		}
+	}
+	return commerceSafeError(err)
+}
+
+func paymentView[T proto.Message](r T) json.RawMessage {
+	// 响应消息只有可公开字段，保留 false、0 及空列表。
+	raw, _ := (protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}).Marshal(r)
+	return raw
+}
+
+func paymentDiagnosticView(r *v1.PaymentMerchantDiagnostic) json.RawMessage {
+	checks := make([]diagnosticCheckView, 0, len(r.GetChecks()))
+	for _, c := range r.GetChecks() {
+		checks = append(checks, diagnosticCheckView{
+			Code:   c.GetCode(),
+			OK:     c.GetOk(),
+			Detail: c.GetDetail(),
+		})
+	}
+	raw, _ := json.Marshal(paymentMerchantDiagnosticView{
+		MerchantID: r.GetMerchantId(),
+		Channel:    r.GetChannel(),
+		Healthy:    r.GetHealthy(),
+		LatencyMS:  r.GetLatencyMs(),
+		Checks:     checks,
+	})
+	return raw
+}

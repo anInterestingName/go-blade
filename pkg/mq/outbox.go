@@ -8,12 +8,19 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/lock"
 	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/trace"
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 const (
@@ -141,6 +148,8 @@ type OutboxRelayOptions struct {
 	BatchSize int
 	// LockTTL 分布式扫描锁持有时长（默认 3s）
 	LockTTL time.Duration
+	// LockKey 可选自定义分布式扫描锁键名（默认使用 OutboxRelayLockKey，建议多服务独立库时按服务区分）
+	LockKey string
 }
 
 // OutboxRelay 负责从 `blade_mq_outbox` 表扫描到期未发送的事务消息并可靠投递至目标 mq.Broker。
@@ -149,10 +158,12 @@ type OutboxRelay struct {
 	broker Broker
 	opts   OutboxRelayOptions
 
-	mu      sync.Mutex
-	running bool
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	mu         sync.Mutex
+	running    bool
+	stopCh     chan struct{}
+	wg         sync.WaitGroup
+	tableReady atomic.Bool
+	warnedOnce atomic.Bool
 }
 
 // NewOutboxRelay 创建并初始化一个 GORM 本地事务发件箱转发器实例。
@@ -161,6 +172,7 @@ func NewOutboxRelay(db *gorm.DB, broker Broker, opts ...OutboxRelayOptions) *Out
 		PollInterval: 100 * time.Millisecond,
 		BatchSize:    50,
 		LockTTL:      3 * time.Second,
+		LockKey:      OutboxRelayLockKey,
 	}
 	if len(opts) > 0 {
 		if opts[0].PollInterval > 0 {
@@ -171,6 +183,9 @@ func NewOutboxRelay(db *gorm.DB, broker Broker, opts ...OutboxRelayOptions) *Out
 		}
 		if opts[0].LockTTL > 0 {
 			cfg.LockTTL = opts[0].LockTTL
+		}
+		if k := strings.TrimSpace(opts[0].LockKey); k != "" {
+			cfg.LockKey = k
 		}
 	}
 	if broker == nil {
@@ -192,7 +207,41 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 		ctx = context.Background()
 	}
 
-	acquired, lockErr := lock.Acquire(ctx, OutboxRelayLockKey, r.opts.LockTTL)
+	// 后台高频轮询使用 Warn 级别日志会话并跳过空扫描 OTel Span，避免空闲期 [GORM-SQL] INFO 与空 Span 刷屏，同时保留慢 SQL 与异常告警。
+	pollCtx := database.WithSkipTracing(ctx)
+	pollDB := r.db.Session(&gorm.Session{
+		Context: pollCtx,
+		Logger:  r.db.Logger.LogMode(gormlogger.Warn),
+	})
+
+	if !r.tableReady.Load() {
+		if !pollDB.Migrator().HasTable(&OutboxRecord{}) {
+			if r.warnedOnce.CompareAndSwap(false, true) {
+				logx.WithContext(ctx).Infof("[WARN] [mq-outbox] table %s does not exist yet; skipping outbox relay scan until schema migration completes", OutboxRecord{}.TableName())
+			}
+			return 0, nil
+		}
+		r.tableReady.Store(true)
+	}
+
+	now := time.Now().UTC()
+	// 发件箱是技术表，通过 Table 显式扫描所有租户的待发送记录。
+	due := pollDB.Table(OutboxRecord{}.TableName()).
+		Where("status = ? AND next_retry_at <= ?", OutboxStatusPending, now).
+		Session(&gorm.Session{})
+	var pendingIDs []snowflake.ID
+	if err := due.Limit(1).Pluck("id", &pendingIDs).Error; err != nil {
+		return 0, err
+	}
+	if len(pendingIDs) == 0 {
+		return 0, nil
+	}
+
+	lockKey := r.opts.LockKey
+	if lockKey == "" {
+		lockKey = OutboxRelayLockKey
+	}
+	acquired, lockErr := lock.Acquire(ctx, lockKey, r.opts.LockTTL)
 	if lockErr != nil {
 		if errors.Is(lockErr, lock.ErrLockNotAcquired) {
 			return 0, nil
@@ -203,12 +252,9 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 		_ = acquired.Unlock(context.Background())
 	}()
 
-	now := time.Now().UTC()
+	// 取得锁后重新扫描，跳过其他实例在加锁前已处理的记录。
 	var records []OutboxRecord
-	// 使用 Unscoped 并在查询时忽略单租户过滤（通过 Table 显式扫描全租户待发送发件箱）
-	err := r.db.WithContext(ctx).
-		Table(OutboxRecord{}.TableName()).
-		Where("status = ? AND next_retry_at <= ?", OutboxStatusPending, now).
+	err := due.
 		Order("id asc").
 		Limit(r.opts.BatchSize).
 		Find(&records).Error
@@ -222,13 +268,28 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 		if rec.Headers != "" {
 			_ = json.Unmarshal([]byte(rec.Headers), &headers)
 		}
+		messageID := headers[HeaderMessageID]
+		if messageID == "" {
+			messageID = rec.ID.String()
+		}
+		occurredAt, err := time.Parse(time.RFC3339Nano, headers[HeaderOccurredAt])
+		if err != nil {
+			occurredAt = rec.CreatedAt.UTC()
+		}
 
+		publishCtx := otel.GetTextMapPropagator().Extract(ctx, propagation.MapCarrier(headers))
+		publishCtx = tenant.WithTenant(publishCtx, rec.TenantID)
+		publishCtx = trace.WithTraceID(publishCtx, rec.TraceID)
 		pubErr := r.broker.Publish(
-			ctx,
+			publishCtx,
 			rec.Topic,
 			[]byte(rec.Payload),
 			WithKey(rec.MessageKey),
 			WithHeaders(headers),
+			func(opts *PublishOptions) {
+				opts.messageID = messageID
+				opts.occurredAt = occurredAt
+			},
 		)
 
 		if pubErr == nil {

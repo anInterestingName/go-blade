@@ -1,0 +1,37 @@
+# 仅用于本机 dev-go；DB 与 Redis 连接由 blade-common.yaml 提供。
+Name: commerce-api
+Host: 127.0.0.1
+Port: 8893
+OperatingTenantID: "000000"
+
+RpcServer:
+  ListenOn: 127.0.0.1:9006
+  Timeout: 5000
+
+# 持久卡密密钥仅保存在受保护的本地文件，不发布到 Nacos。
+# 相对路径以 services/commerce 为工作目录。
+CardKeyringFile: ../../dist/service-secrets/commerce-card-keyring.yaml
+# 支付商户凭据专用密钥环支持 Nacos 内联配置（PaymentKeyring）或本地受保护文件（PaymentKeyringFile），二者互斥；未配置时缺省关闭买家充值。
+# 真实密钥仅在 Nacos 控制台或本地受保护文件中维护，不提交至仓库。
+# PaymentKeyring:
+#   Active: k1
+#   Keys:
+#     k1: <32-byte-standard-base64-key>
+# 相对路径以 services/commerce 为工作目录。
+# PaymentKeyringFile: ../../dist/service-secrets/commerce-payment-keyring.yaml
+
+System:
+  Timeout: 3000
+
+# 启用受保护 RPC 和 System 的 commerce-roster 授权后，可打开账户同步。
+# AccountRoster: {}
+
+# 履约配置工具从 deploy/fulfillment/vpn.dev-go.example.yaml 生成 FulfillmentProviders.vpn 和 Settings。
+# Settings: {}
+# 销售由受管配置决定。旧版回退前按获准的运营状态同步 SalesEnabled。
+
+DB:
+  Driver: postgres
+  LogLevel: error
+MQ:
+  Enabled: false

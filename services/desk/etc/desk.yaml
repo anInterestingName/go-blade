@@ -3,6 +3,17 @@ Host: 0.0.0.0
 Port: 8890
 Mode: dev
 
+Upstreams:
+  System:
+    Target: 127.0.0.1:9002
+    Timeout: 5000
+
+Report:
+  Enabled: false
+  URL: ""
+  Username: ""
+  Password: ""
+
 Prometheus:
   Host: 0.0.0.0
   Port: 9094
@@ -10,10 +21,28 @@ Prometheus:
 
 Telemetry:
   Name: service-desk
-  Endpoint: http://127.0.0.1:14268/api/traces
+  Endpoint: ""
   Sampler: 1.0
   Batcher: jaeger
 
 RpcServer:
   ListenOn: 0.0.0.0:9003
   Timeout: 5000
+
+Redis:
+  Enabled: false
+  Host: 127.0.0.1:6379
+  Type: node
+  Pass: ""
+  TLS: false
+
+DB:
+  Driver: postgres
+  TablePrefix: blade_
+  EnableTenant: true
+  EnableAudit: true
+
+MQ:
+  Enabled: false
+  Driver: auto
+  ServiceName: service-desk

@@ -1,0 +1,46 @@
+# go-blade 公共基础配置 (Nacos Namespace: dev-go, Group: DEFAULT_GROUP, DataID: blade-common.yaml)
+Mode: dev
+
+# 全链路追踪配置（公共采集端点，各微服务在专属配置中覆盖 Telemetry.Name）
+Telemetry:
+  Endpoint: http://127.0.0.1:14268/api/traces
+  Sampler: 1.0
+  Batcher: jaeger
+
+# 认证与 JWT 令牌公共配置（确保 Gateway 验签与 Auth 签发密钥强一致）
+Auth:
+  # AccessSecret 由 JWT_ACCESS_SECRET 注入
+  AccessExpire: 86400
+  RefreshExpire: 604800
+  Issuer: blade
+
+# Redis 缓存、分布式锁、限流器、Token 黑名单与 Redis Streams 消息队列公共配置
+Redis:
+  Enabled: true
+  Host: 127.0.0.1:6379
+  Type: node
+  # Pass 由 REDIS_PASS 注入
+  TLS: false
+  PingTimeout: 2s
+
+# PostgreSQL 连接池及租户、审计与 DataScope 设置，DSN 由运行凭据注入
+DB:
+  Driver: postgres
+  TablePrefix: blade_
+  MaxIdleConns: 10
+  MaxOpenConns: 100
+  ConnMaxLifetime: 1h
+  SlowThreshold: 200ms
+  LogLevel: info
+  EnableTenant: true
+  EnableAudit: true
+
+# 分布式消息队列公共配置（auto 模式优先采用 Redis Streams，无 Redis 时自适应回退内存驱动）
+MQ:
+  Enabled: true
+  Driver: auto
+  Workers: 4
+  BufferSize: 1024
+  StreamMaxLen: 10000
+  BlockTimeout: 200ms
+  DelayPollInterval: 50ms

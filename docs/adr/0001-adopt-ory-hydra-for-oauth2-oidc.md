@@ -4,6 +4,8 @@
 - **日期**: 2026-10-23
 - **决策人**: 架构团队、go-blade 核心维护者
 
+> 2026-11-10 工单52实施边界：用户已明确确认“Saber public SPA + PKCE”，本期据此交付可显式启用的授权码 + S256 PKCE 流程；默认仍关闭 OIDC。实现选择不代表全系统强制切换，本 ADR 的整体状态保持 Proposed。生产发行者、精确回调地址、其他客户端及最终推广仍需环境确认。浏览器不保存 client_secret；首期不申请 offline_access，到期重新登录。详见[配置与安全边界](../oidc-pkce.md)。
+
 ---
 
 ## 1. 背景与上下文 (Context)
@@ -49,4 +51,10 @@
 
 1. **部署配置**：在 `deploy/docker-compose/hydra.yaml` 中固化本地调试编排，配置统一的 Public（4444）与 Admin（4445）端口。
 2. **底座增强 (`pkg/jwt`)**：在保持现有轻量对称加解密向后兼容的基础上，新增基于 JWKS 的公钥轮转验签支持。
-3. **服务实现 (`services/auth`)**：遵循 go-zero 项目结构，基于 Hydra 官方 Go SDK (`github.com/ory/hydra-client-go/v2`) 实现 Challenge 闭环。
+3. **服务实现 (`services/auth`)**：遵循 go-zero 项目结构。当前通过 `internal/hydra` REST 适配复用 `pkg/httpclient` 的治理能力，不额外引入官方 SDK；仅 Auth 访问 Admin API，Gateway 经契约 RPC 桥接。
+
+## 5. 服务间授权
+
+受保护的业务 RPC 使用普通服务端 TLS 和 Hydra Client Credentials。共享 CA 验证 Nacos 逻辑服务名对应的证书，机器身份通过独立的签名访问令牌确认。Auth 将受众、scope、获准租户及有效期纳入客户端目录。接收方可本地验签并结合部署许可核对调用方和方法，后台任务依自己的获准租户运行。用户委托还要求已获授权的调用方和接收端业务权限复核。
+
+客户端授权调整从后续签发生效。离线验签减少请求对 Hydra 的同步依赖，已签发令牌的撤权窗口由有效期和接收方部署许可控制。启用与回退按调用链协调，浏览器会话使用既有的独立策略。 [部署方案](../rpc-oauth2.md)

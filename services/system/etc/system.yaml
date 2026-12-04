@@ -10,10 +10,42 @@ Prometheus:
 
 Telemetry:
   Name: service-system
-  Endpoint: http://127.0.0.1:14268/api/traces
+  Endpoint: ""
   Sampler: 1.0
   Batcher: jaeger
 
 RpcServer:
   ListenOn: 0.0.0.0:9002
   Timeout: 5000
+
+Redis:
+  Enabled: false
+  Host: 127.0.0.1:6379
+  Type: node
+  Pass: ""
+  TLS: false
+
+DB:
+  Driver: postgres
+  TablePrefix: blade_
+  EnableTenant: true
+  EnableAudit: true
+
+MQ:
+  Enabled: false
+  Driver: auto
+  ServiceName: service-system
+
+
+# 给已部署运行时设置消费者配对挂载凭证后启用。租户名单按实际授权调整。
+# VPN 的 TenantIDs 须覆盖 CommerceFulfillment.TenantIDs。
+# RuntimeSettings:
+#   Callers:
+#     - Caller: service-commerce
+#       Namespaces: [commerce]
+#       TenantIDs: ["000000"]
+#       CredentialFile: ../../dist/service-secrets/commerce-settings
+#     - Caller: service-vpn
+#       Namespaces: [vpn]
+#       TenantIDs: ["000000"]
+#       CredentialFile: ../../dist/service-secrets/vpn-settings

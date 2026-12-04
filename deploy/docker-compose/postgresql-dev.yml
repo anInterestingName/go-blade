@@ -1,0 +1,32 @@
+name: blade-postgres-dev
+
+services:
+  postgres:
+    image: blade-postgres:18-alpine-pgvector
+    build:
+      context: .
+      dockerfile: postgres-pgvector.Dockerfile
+    container_name: blade-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: blade_go
+      POSTGRES_USER: blade
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    secrets:
+      - postgres_password
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "blade", "-d", "blade_go"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  postgres-data:
+
+secrets:
+  postgres_password:
+    file: ${BLADE_POSTGRES_PASSWORD_FILE:-../../.scratch/postgresql-dev/postgres-password}

@@ -1,0 +1,140 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"math"
+	"time"
+
+	"github.com/go-blade/services/vpn/internal/marzban"
+	"gorm.io/gorm"
+)
+
+func (s *Server) subscriptionAccount(ctx context.Context, row subscription) (accountBinding, error) {
+	var account accountBinding
+	if row.VPNAccountID == nil {
+		return account, gorm.ErrRecordNotFound
+	}
+	err := ownerAccounts(ctx, s.db, row.OwnerUserID).Where("id = ? AND panel_key = ? AND status = 1",
+		*row.VPNAccountID, row.PanelKey).Take(&account).Error
+	return account, err
+}
+
+func (s *Server) dispatchSubscriptionToAccount(ctx context.Context, row subscription, panel Panel, writer AccountWriter) {
+	now := time.Now().UTC()
+	if row.ExpiresAt != 0 && row.ExpiresAt <= now.Unix() {
+		s.rejectSubscription(ctx, row, "cycle_elapsed")
+		return
+	}
+	account, err := s.subscriptionAccount(ctx, row)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		s.rejectSubscription(ctx, row, "account_unavailable")
+	}
+	if err != nil {
+		return
+	}
+	snapshot, err := panel.Account(ctx, account.Username)
+	if errors.Is(err, marzban.ErrNotFound) || (err == nil &&
+		(snapshot.CreatedAt != account.RemoteCreatedAt || snapshot.Status == "on_hold")) {
+		s.rejectSubscription(ctx, row, "account_unavailable")
+		return
+	}
+	if err != nil {
+		return
+	}
+	if snapshot.UsedBytes == nil || *snapshot.UsedBytes > math.MaxInt64-row.QuotaBytes {
+		s.rejectSubscription(ctx, row, "account_unavailable")
+		return
+	}
+	row.UsageBaseline = *snapshot.UsedBytes
+	if row.StartsAt == 0 {
+		row.StartsAt = time.Now().Unix()
+		row.ExpiresAt = row.StartsAt + int64(row.DurationDays)*86400
+	}
+	var started bool
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
+			return err
+		}
+		ready, err := canDispatchSubscriptionToAccount(ctx, tx, row, now)
+		if err != nil || !ready {
+			return err
+		}
+		target, err := s.lockPanelTarget(ctx, tx, row.PanelKey, false)
+		if err != nil {
+			return err
+		}
+		if target.ID != row.PanelID || target.Status != 1 {
+			return s.transitionSubscription(ctx, tx, row, subscriptionRejected, rejectionFields("panel_unavailable")).Error
+		}
+		res := s.transitionSubscription(ctx, tx, row, subscriptionSending, map[string]any{
+			"usage_baseline": row.UsageBaseline, "starts_at": row.StartsAt, "expires_at": row.ExpiresAt, "holds_slot": subscriptionSlotHeld,
+		})
+		started = res.RowsAffected == 1
+		return res.Error
+	})
+	if err != nil || !started {
+		return
+	}
+	row.Status = subscriptionSending
+	s.applySubscriptionToAccount(ctx, row, panel, writer, true)
+}
+
+func canDispatchSubscriptionToAccount(ctx context.Context, tx *gorm.DB, row subscription, now time.Time) (bool, error) {
+	pending, err := accountRenewalPending(ctx, tx, row)
+	if err != nil || pending {
+		return false, err
+	}
+	var count int64
+	if err := tx.WithContext(ctx).Model(&accountOperation{}).
+		Where("tenant_id = ? AND active_account_id = ?", row.TenantID, *row.VPNAccountID).Count(&count).Error; err != nil || count > 0 {
+		return false, err
+	}
+	if row.HoldsSlot == subscriptionSlotHeld {
+		return true, nil
+	}
+	if err := releaseExpiredSubscription(ctx, tx, row.OwnerUserID, now); err != nil {
+		return false, err
+	}
+	err = subscriptionRows(ctx, tx).Where(`(active_owner = ? OR
+		(vpn_account_id = ? AND id <> ? AND starts_at < ? AND status BETWEEN ? AND ?))`,
+		row.OwnerUserID, *row.VPNAccountID, row.ID, row.StartsAt, subscriptionQueued, subscriptionConfirming).Count(&count).Error
+	return count == 0, err
+}
+
+func (s *Server) applySubscriptionToAccount(ctx context.Context, row subscription, panel Panel, writer AccountWriter, fresh bool) {
+	account, err := s.subscriptionAccount(ctx, row)
+	if err != nil {
+		return
+	}
+	quota := row.QuotaBytes
+	if quota != 0 {
+		quota += row.UsageBaseline
+	}
+	// 绝对目标在发送前已落库。重试先由适配器读回核对，已生效的变更无需再发。
+	change := marzban.AccountChange{QuotaBytes: &quota, ExpiresAt: &row.ExpiresAt, DisableAutomaticReset: true}
+	if row.ExpiresAt > time.Now().Unix() {
+		_, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+	} else {
+		snapshot, readErr := panel.Account(ctx, account.Username)
+		if readErr != nil || snapshot.CreatedAt != account.RemoteCreatedAt || !change.Matches(snapshot) {
+			return
+		}
+	}
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer stop()
+	if err == nil {
+		s.transitionSubscription(save, s.db, row, subscriptionDelivered, map[string]any{
+			"remote_created_at": account.RemoteCreatedAt, "next_attempt": nil, "lease_token": 0,
+		})
+		return
+	}
+	if fresh && !errors.Is(err, marzban.ErrWriteNotSent) && (errors.Is(err, marzban.ErrWriteRejected) ||
+		err == marzban.ErrUnsafeChange || errors.Is(err, marzban.ErrNotFound)) {
+		s.rejectSubscription(save, row, "panel_rejected")
+		return
+	}
+	if row.Status == subscriptionSending {
+		s.transitionSubscription(save, s.db, row, subscriptionUncertain, nil)
+	}
+}

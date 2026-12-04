@@ -4,30 +4,47 @@ package svc
 import (
 	"context"
 	"fmt"
+	reportv1 "github.com/go-blade/api/proto/report/v1"
 	"strings"
 	"time"
 
+	aiv1 "github.com/go-blade/api/proto/ai/v1"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
+	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/cache"
-	"github.com/go-blade/pkg/discovery"
+	pkgconfig "github.com/go-blade/pkg/config"
+	"github.com/go-blade/pkg/errorlog"
 	"github.com/go-blade/pkg/event"
+	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/ratelimit"
+	"github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/sse"
 	"github.com/go-blade/services/gateway/internal/config"
+	gwmiddleware "github.com/go-blade/services/gateway/internal/middleware"
 	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 // ServiceContext 维护网关运行时所需的 gRPC Client、JWT 校验器、限流器、MQ Broker 及 OSS 客户端。
 type ServiceContext struct {
+	// VPNClient 是可选的 VPN 面板及账户服务客户端。
+	VPNClient vpnv1.VPNServiceClient
+	vpnConn   *grpc.ClientConn
+	// CommerceClient 是商城服务的 gRPC 客户端。
+	CommerceClient commercev1.CommerceServiceClient
+	// CommercePaymentClient 复用商城连接提供支付充值 RPC。
+	CommercePaymentClient commercev1.CommercePaymentServiceClient
+	commerceConn          *grpc.ClientConn
 	// Config 网关核心配置
 	Config config.Config
 	// JWTHandler JWT 令牌签发与解析处理器（对称 HMAC）
@@ -36,33 +53,69 @@ type ServiceContext struct {
 	JWKSValidator *jwt.JWKSValidator
 	// TokenValidator 统一双模令牌验签器（组合 JWKS 与 HMAC）
 	TokenValidator jwt.TokenValidator
-	// RateLimiter 网关限流器（可选，当 RateLimit.Rate > 0 时启用）
+	// AuthMiddleware 网关统一鉴权中间件实例（支持运行时白名单热更新）
+	AuthMiddleware *gwmiddleware.GatewayAuthMiddleware
+	// ContractPublicPaths 返回契约驱动路由登记的公开白名单路径模式（供热更新合并）。
+	ContractPublicPaths func() []string
+	// ContractOptionalAuthPaths 返回契约驱动路由登记的可选鉴权公开路径模式（供热更新同步）。
+	ContractOptionalAuthPaths func() []string
+	// RateLimiter 网关动态限流器（支持运行时启停与配额热更新）
 	RateLimiter *ratelimit.Limiter
-	// PermCache 用户按钮权限码泛型缓存（支持 Redis 与内存双模 + Singleflight 防击穿）
+	// ConfigLoader Nacos 动态配置加载与监听器（当启用 Nacos 时保存以便优雅关闭）
+	ConfigLoader *pkgconfig.Loader
+	// PermCache 用户按钮权限码缓存；MQ 关闭时为 nil，每次请求直接查询 System。
 	PermCache *cache.Cache[[]string]
 	// OSSProvider 对象存储驱动实例
 	OSSProvider oss.Provider
-	// MQBroker 消息队列 Broker 实例
+	// MQBroker 可选消息队列 Broker，MQ 关闭时为 nil。
 	MQBroker mq.Broker
-	// SSEHub 网关多租户 Server-Sent Events 实时消息推送中心
+	// SSEHub 网关多租户实时推送中心，MQ 关闭时为 nil。
 	SSEHub *sse.Hub
+	// HealthChecker 网关专属存活与就绪探针管理器（监控 Redis 与下游 gRPC 连接状态）
+	HealthChecker *health.Checker
 	// AuditRecorder 网关内存审计日志记录器（便于进程内快速诊断与测试断言）
 	AuditRecorder *auditlog.MemoryRecorder
-	// AuditPipeline 网关组合审计记录器（同时写入内存 AuditRecorder 与 MQ "blade.audit.api" 主题）
+	// AuditPipeline 网关组合审计记录器，写入近期内存缓存与 MQ 或本地 logx。
 	AuditPipeline auditlog.Recorder
+	// ErrorRecorder 网关内存系统异常日志记录器
+	ErrorRecorder *errorlog.MemoryRecorder
+	// ErrorPipeline 网关组合异常日志记录器，写入近期内存缓存与 MQ 或本地 logx。
+	ErrorPipeline errorlog.Recorder
 	// AuthClient 下游 Auth 认证微服务 gRPC 客户端
 	AuthClient authv1.AuthServiceClient
 	authConn   *grpc.ClientConn
 	// SystemClient 下游 System 系统微服务 gRPC 客户端
 	SystemClient systemv1.SystemServiceClient
-	systemConn   *grpc.ClientConn
+	// SettingsClient 复用 System 连接调用运行期与管理期受管配置 gRPC 接口。
+	SettingsClient settingsv1.SettingsServiceClient
+	systemConn     *grpc.ClientConn
 	// DeskClient 下游 Desk 协同工作台微服务 gRPC 客户端
 	DeskClient deskv1.DeskServiceClient
-	deskConn   *grpc.ClientConn
+	// ReportClient 首期通过Desk连接调用独立的报表域契约。
+	ReportClient reportv1.ReportServiceClient
+	deskConn     *grpc.ClientConn
+	// ResourceClient 下游 Resource 资源与附件管理微服务 gRPC 客户端
+	ResourceClient resourcev1.ResourceServiceClient
+	resourceConn   *grpc.ClientConn
+	// AIClient 下游 AI 提示词管理与渲染微服务 gRPC 客户端
+	AIClient aiv1.AIServiceClient
+	aiConn   *grpc.ClientConn
 }
 
 // NewServiceContext 根据网关配置初始化各服务依赖（支持可选注入自定义 mq.Broker）。
 func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceContext {
+	if c.Upstreams.Commerce.Target != "" && c.CommerceTenantID == "" {
+		panic("commerce upstream requires operating tenant")
+	}
+	var redisEnabled bool
+	if c.Redis.IsEnabled() {
+		if _, rErr := redis.InitRedis(c.Redis); rErr != nil {
+			panic(fmt.Sprintf("init gateway redis failed: %v", rErr))
+		} else {
+			redisEnabled = true
+		}
+	}
+
 	jwtHandler, err := jwt.NewJWTHandler(c.Auth.AccessSecret, 2*time.Hour, 24*time.Hour, "blade")
 	if err != nil {
 		panic(fmt.Sprintf("init jwt handler failed: %v", err))
@@ -71,26 +124,17 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	var jwksValidator *jwt.JWKSValidator
 	var validators []jwt.TokenValidator
 	if c.Auth.JWKSURL != "" {
-		jwksValidator = jwt.NewJWKSValidator(c.Auth.JWKSURL, time.Hour)
+		jwksValidator = jwt.NewJWKSAccessValidator(c.Auth.JWKSURL, c.Auth.JWKSIssuer, c.Auth.JWKSAudience, time.Hour)
 		validators = append(validators, jwksValidator)
 	}
 	validators = append(validators, jwtHandler)
 	tokenValidator := jwt.NewCompositeValidator(validators...)
 
-	// 若配置了 Nacos 注册中心，初始化 Nacos naming client 并注册 gRPC nacos:/// 解析器
-	if len(c.Nacos.ServerConfigs) > 0 {
-		nacosReg, err := discovery.NewNacosRegistry(c.Nacos)
-		if err != nil {
-			logx.Errorf("init nacos naming client for resolver failed: %v", err)
-		} else if nacosReg.Client() != nil {
-			discovery.RegisterNacosResolver(nacosReg.Client(), c.Nacos.Group)
-		}
-	}
-
-	var limiter *ratelimit.Limiter
-	if c.RateLimit.Rate > 0 {
-		limiter = ratelimit.NewLimiter(c.RateLimit)
-	}
+	limiter := ratelimit.NewDynamicLimiter(c.RateLimit)
+	authMiddleware := gwmiddleware.NewGatewayAuthMiddleware(
+		tokenValidator,
+		gwmiddleware.BuildGatewayWhitelist(c.Auth.Whitelist),
+	)
 
 	ossCfg := c.OSS
 	if ossCfg.Driver == "" && ossCfg.BaseDir == "" {
@@ -102,45 +146,61 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		ossProvider, _ = oss.NewProvider(oss.Config{Driver: oss.DriverMemory})
 	}
 
-	var broker mq.Broker
-	if len(customBroker) > 0 && customBroker[0] != nil {
-		broker = customBroker[0]
-	} else {
-		mqCfg := c.MQ
-		if mqCfg.ServiceName == "" {
-			mqCfg.ServiceName = "service-gateway"
-		}
-		b, bErr := mq.NewBroker(mqCfg)
-		if bErr != nil {
-			logx.Errorf("init gateway mq broker failed, fallback to default broker: %v", bErr)
-			broker = mq.DefaultBroker()
-		} else {
-			broker = b
-		}
+	mqCfg := c.MQ
+	if mqCfg.ServiceName == "" {
+		mqCfg.ServiceName = "service-gateway"
+	}
+	broker, mqErr := mq.NewOptionalBroker(mqCfg, customBroker...)
+	if mqErr != nil {
+		panic(fmt.Sprintf("init gateway mq broker failed: %v", mqErr))
 	}
 
-	permCache := cache.NewCache[[]string](cache.Options{
-		Prefix:     "blade:gateway:perms:",
-		DefaultTTL: 5 * time.Minute,
-	})
+	// 无跨进程失效通知时直接查询权限，保证权限撤销在下一次请求生效。
+	var permCache *cache.Cache[[]string]
+	if broker != nil {
+		permCache = cache.NewCache[[]string](cache.Options{
+			Prefix:     "blade:gateway:perms:",
+			DefaultTTL: 5 * time.Minute,
+		})
+	}
 
 	memRecorder := auditlog.NewMemoryRecorder()
-	mqRecorder := auditlog.NewMQRecorder(broker, auditlog.AuditEventTopic)
-	auditPipeline := auditlog.NewMultiRecorder(memRecorder, mqRecorder)
-	sseHub := sse.NewHub()
+	var auditSink auditlog.Recorder = auditlog.NewLogRecorder()
+	if broker != nil {
+		auditSink = auditlog.NewMQRecorder(broker, auditlog.AuditEventTopic)
+	}
+	auditPipeline := auditlog.NewMultiRecorder(memRecorder, auditSink)
+	memErrRecorder := errorlog.NewMemoryRecorder()
+	var errorSink errorlog.Recorder = errorlog.NewLogRecorder()
+	if broker != nil {
+		errorSink = errorlog.NewMQRecorder(broker, errorlog.ErrorLogEventTopic)
+	}
+	errPipeline := errorlog.NewMultiRecorder(memErrRecorder, errorSink)
+	var sseHub *sse.Hub
+	if broker != nil && (c.SSEEnabled == nil || *c.SSEEnabled) {
+		sseHub = sse.NewHub()
+	}
+	healthChecker := health.NewChecker()
+	if redisEnabled {
+		healthChecker.Register("redis", redis.PingContext)
+	}
 
 	svcCtx := &ServiceContext{
 		Config:         c,
 		JWTHandler:     jwtHandler,
 		JWKSValidator:  jwksValidator,
 		TokenValidator: tokenValidator,
+		AuthMiddleware: authMiddleware,
 		RateLimiter:    limiter,
 		PermCache:      permCache,
 		OSSProvider:    ossProvider,
 		MQBroker:       broker,
 		SSEHub:         sseHub,
+		HealthChecker:  healthChecker,
 		AuditRecorder:  memRecorder,
 		AuditPipeline:  auditPipeline,
+		ErrorRecorder:  memErrRecorder,
+		ErrorPipeline:  errPipeline,
 	}
 
 	svcCtx.RegisterRBACCacheInvalidationSubscriber()
@@ -148,43 +208,79 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 
 	// 初始化 Auth 微服务的 gRPC 客户端连接
 	if c.Upstreams.Auth.Target != "" {
-		conn, err := pkgrpc.DialWithConfig(
-			c.Upstreams.Auth,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+		conn, err := pkgrpc.DialUpstream(c.Upstreams.Auth)
 		if err != nil {
 			panic(fmt.Sprintf("dial auth service upstream %s failed: %v", c.Upstreams.Auth.Target, err))
 		}
 		svcCtx.authConn = conn
 		svcCtx.AuthClient = authv1.NewAuthServiceClient(conn)
+		healthChecker.AddChecker(health.GRPCConnChecker("upstream-auth", conn))
 	}
 
 	// 初始化 System 微服务的 gRPC 客户端连接
 	if c.Upstreams.System.Target != "" {
-		conn, err := pkgrpc.DialWithConfig(
-			c.Upstreams.System,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+		conn, err := pkgrpc.DialUpstream(c.Upstreams.System)
 		if err != nil {
 			panic(fmt.Sprintf("dial system service upstream %s failed: %v", c.Upstreams.System.Target, err))
 		}
 		svcCtx.systemConn = conn
 		svcCtx.SystemClient = systemv1.NewSystemServiceClient(conn)
+		svcCtx.SettingsClient = settingsv1.NewSettingsServiceClient(conn)
+		healthChecker.AddChecker(health.GRPCConnChecker("upstream-system", conn))
 	}
 
 	// 初始化 Desk 微服务的 gRPC 客户端连接
 	if c.Upstreams.Desk.Target != "" {
-		conn, err := pkgrpc.DialWithConfig(
-			c.Upstreams.Desk,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+		conn, err := pkgrpc.DialUpstream(c.Upstreams.Desk)
 		if err != nil {
 			panic(fmt.Sprintf("dial desk service upstream %s failed: %v", c.Upstreams.Desk.Target, err))
 		}
 		svcCtx.deskConn = conn
 		svcCtx.DeskClient = deskv1.NewDeskServiceClient(conn)
+		svcCtx.ReportClient = reportv1.NewReportServiceClient(conn)
+		healthChecker.AddChecker(health.GRPCConnChecker("upstream-desk", conn))
 	}
 
+	// 初始化 Resource 微服务的 gRPC 客户端连接
+	if c.Upstreams.Resource.Target != "" {
+		conn, err := pkgrpc.DialUpstream(c.Upstreams.Resource)
+		if err != nil {
+			panic(fmt.Sprintf("dial resource service upstream %s failed: %v", c.Upstreams.Resource.Target, err))
+		}
+		svcCtx.resourceConn = conn
+		svcCtx.ResourceClient = resourcev1.NewResourceServiceClient(conn)
+		healthChecker.AddChecker(health.GRPCConnChecker("upstream-resource", conn))
+	}
+
+	// 初始化 AI 微服务的 gRPC 客户端连接
+	if c.Upstreams.AI.Target != "" {
+		conn, err := pkgrpc.DialUpstream(c.Upstreams.AI)
+		if err != nil {
+			panic(fmt.Sprintf("dial ai service upstream %s failed: %v", c.Upstreams.AI.Target, err))
+		}
+		svcCtx.aiConn = conn
+		svcCtx.AIClient = aiv1.NewAIServiceClient(conn)
+		healthChecker.AddChecker(health.GRPCConnChecker("upstream-ai", conn))
+	}
+
+	if c.Upstreams.Commerce.Target != "" {
+		conn, err := pkgrpc.DialUpstream(c.Upstreams.Commerce)
+		if err != nil {
+			panic(fmt.Sprintf("commerce upstream connection failed: %v", err))
+		}
+		svcCtx.commerceConn = conn
+		svcCtx.CommerceClient = commercev1.NewCommerceServiceClient(conn)
+		svcCtx.CommercePaymentClient = commercev1.NewCommercePaymentServiceClient(conn)
+		healthChecker.AddChecker(health.GRPCConnChecker("upstream-commerce", conn))
+	}
+	if c.Upstreams.VPN.Target != "" {
+		if conn, err := pkgrpc.DialUpstream(c.Upstreams.VPN); err != nil {
+			logx.Error("VPN 上游连接配置无效")
+		} else {
+			svcCtx.vpnConn = conn
+			svcCtx.VPNClient = vpnv1.NewVPNServiceClient(conn)
+		}
+	}
 	return svcCtx
 }
 
@@ -216,8 +312,11 @@ func (s *ServiceContext) RegisterNoticeRealtimePushSubscriber() {
 		if err := msg.DecodeJSON(&ev); err != nil {
 			return nil
 		}
+		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
+			return nil
+		}
 		s.SSEHub.BroadcastToTenant(ev.TenantID, sse.Event{
-			ID:    ev.ID.String(),
+			ID:    msg.ID,
 			Event: "notice.published",
 			Data:  ev,
 		})
@@ -225,8 +324,80 @@ func (s *ServiceContext) RegisterNoticeRealtimePushSubscriber() {
 	}, mq.WithGroup("service-gateway-notice"), mq.WithBroadcast())
 }
 
-// Close 优雅释放网关持有的外部连接与消息队列资源。
+// ApplyDynamicConfig 在运行时无重启地将新配置热更新至网关的鉴权白名单与双模限流器。
+func (s *ServiceContext) ApplyDynamicConfig(newCfg config.Config) {
+	if s == nil {
+		return
+	}
+	s.Config.Auth.Whitelist = append([]string(nil), newCfg.Auth.Whitelist...)
+	s.Config.RateLimit = newCfg.RateLimit
+
+	if s.AuthMiddleware != nil {
+		whitelist := append([]string(nil), newCfg.Auth.Whitelist...)
+		if s.ContractPublicPaths != nil {
+			whitelist = append(whitelist, s.ContractPublicPaths()...)
+		}
+		s.AuthMiddleware.UpdateWhitelist(gwmiddleware.BuildGatewayWhitelist(whitelist))
+		if s.ContractOptionalAuthPaths != nil {
+			s.AuthMiddleware.UpdateOptionalAuthPaths(s.ContractOptionalAuthPaths())
+		}
+	}
+	if s.RateLimiter != nil {
+		s.RateLimiter.UpdateConfig(newCfg.RateLimit)
+	}
+}
+
+// StartConfigHotReload 当网关配置了有效的 Nacos 连接或传入了自定义 Loader 时，启动对公共配置与网关专属配置的动态监听。
+// 每次 Nacos 推送配置变更后，自动重新合并全量配置并调用 ApplyDynamicConfig 无损热更新白名单与限流阈值。
+func (s *ServiceContext) StartConfigHotReload(ctx context.Context, opts ...pkgconfig.Option) error {
+	if s == nil {
+		return nil
+	}
+	nc := s.Config.Nacos
+	if strings.TrimSpace(nc.DataID) == "" && len(nc.ServerConfigs) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(nc.DataID) == "" {
+		return fmt.Errorf("配置热更新需要由引导文件指定 Nacos DataID")
+	}
+
+	loader := pkgconfig.NewLoader(opts...)
+	err := loader.ListenConfig(nc, func(namespace, group, dataId, data string) {
+		var reloaded config.Config
+		if loadErr := loader.LoadFromNacos(ctx, nc, &reloaded); loadErr != nil {
+			logx.Errorf("[gateway-hot-reload] reload config from nacos failed (dataId=%s): %v", dataId, loadErr)
+			return
+		}
+		s.ApplyDynamicConfig(reloaded)
+		logx.Infof("[gateway-hot-reload] applied dynamic gateway config update from dataId=%s (rate=%d, whitelist=%d)",
+			dataId, reloaded.RateLimit.Rate, len(reloaded.Auth.Whitelist))
+	})
+	if err != nil {
+		loader.Close()
+		return err
+	}
+	s.ConfigLoader = loader
+	return nil
+}
+
+// StopConfigHotReload 取消网关在 Nacos 上注册的动态配置变更监听器。
+func (s *ServiceContext) StopConfigHotReload() {
+	if s != nil && s.ConfigLoader != nil {
+		_ = s.ConfigLoader.CancelListenConfig(s.Config.Nacos)
+		s.ConfigLoader.Close()
+		s.ConfigLoader = nil
+	}
+}
+
+// Close 优雅释放网关持有的外部连接、配置监听器与消息队列资源。
 func (s *ServiceContext) Close() {
+	if s.vpnConn != nil {
+		_ = s.vpnConn.Close()
+	}
+	if s.commerceConn != nil {
+		_ = s.commerceConn.Close()
+	}
+	s.StopConfigHotReload()
 	if s.MQBroker != nil {
 		_ = s.MQBroker.Close(context.Background())
 	}
@@ -238,5 +409,11 @@ func (s *ServiceContext) Close() {
 	}
 	if s.deskConn != nil {
 		_ = s.deskConn.Close()
+	}
+	if s.resourceConn != nil {
+		_ = s.resourceConn.Close()
+	}
+	if s.aiConn != nil {
+		_ = s.aiConn.Close()
 	}
 }

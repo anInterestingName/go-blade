@@ -1,0 +1,31 @@
+name: blade-nacos-dev
+
+services:
+  nacos:
+    image: nacos/nacos-server:v3.2.2
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: hostname
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_TOKEN: ${BLADE_NACOS_AUTH_TOKEN:?}
+      NACOS_AUTH_IDENTITY_KEY: ${BLADE_NACOS_IDENTITY_KEY:?}
+      NACOS_AUTH_IDENTITY_VALUE: ${BLADE_NACOS_IDENTITY_VALUE:?}
+      BLADE_NACOS_PG_PASSWORD: ${BLADE_NACOS_PG_PASSWORD:?}
+    ports:
+      - "127.0.0.1:18848:8848"
+      - "127.0.0.1:19848:9848"
+      - "127.0.0.1:18880:8080"
+    volumes:
+      - ../nacos/postgresql-dev.properties:/home/nacos/conf/application.properties:ro
+      - nacos-data:/home/nacos/data
+    networks:
+      - postgres-dev
+
+volumes:
+  nacos-data:
+
+networks:
+  postgres-dev:
+    name: blade-postgres-dev_default
+    external: true

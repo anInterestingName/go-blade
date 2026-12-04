@@ -68,8 +68,62 @@ func TestDeploySQL_SchemaAndSeedValidation(t *testing.T) {
 			"status", "retry_count", "max_retries", "next_retry_at", "error_msg", "created_at", "updated_at",
 		},
 		"blade_param": {
-			"id", "tenant_id", "param_name", "param_key", "param_value", "remark",
+			"id", "tenant_id", "param_name", "param_key", "param_value", "remark", "lock_version", "managed_key",
 			"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_setting_audit": {
+			"id", "setting_key", "storage_key", "param_id", "before_source", "before_value",
+			"after_source", "after_value", "before_version", "after_version",
+			"operator_user_id", "operator_dept_id", "operator_account", "trace_id", "tenant_id", "create_time",
+		},
+		"blade_log_error": {
+			"id", "tenant_id", "service_name", "user_id", "account", "method", "path",
+			"query_params", "request_body", "status_code", "error_type", "error_msg", "stack_trace", "client_ip", "trace_id", "created_at",
+		},
+		"blade_attach": {
+			"id", "tenant_id", "link", "domain", "name", "original_name", "extension", "attach_size", "content_type",
+			"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_oss": {
+			"id", "tenant_id", "category", "oss_code", "endpoint", "access_key", "secret_key", "bucket_name", "region",
+			"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_post": {
+			"id", "tenant_id", "category", "post_code", "post_name", "sort", "remark",
+			"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_region": {
+			"code", "parent_code", "ancestors", "name", "province_code", "province_name",
+			"city_code", "city_name", "district_code", "district_name", "region_level", "sort", "remark", "is_deleted",
+		},
+		"blade_log_usual": {
+			"id", "tenant_id", "service_id", "server_host", "server_ip", "env", "log_level",
+			"log_id", "log_data", "method", "request_uri", "user_agent", "params", "create_user", "account", "create_time",
+		},
+		"blade_top_menu": {
+			"id", "tenant_id", "code", "name", "source", "path", "sort",
+			"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_top_menu_setting": {
+			"id", "tenant_id", "top_menu_id", "menu_id",
+		},
+		"blade_tag_category": {
+			"id", "tenant_id", "category_code", "category_name", "selection_mode", "max_select_count",
+			"sort", "remark", "lock_version", "create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_tag": {
+			"id", "tenant_id", "category_id", "parent_id", "ancestors", "depth", "tag_code", "tag_name",
+			"sort", "remark", "lock_version", "create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_ai_prompt": {
+			"id", "tenant_id", "prompt_code", "prompt_name", "prompt_type", "publish_mode",
+			"fixed_instruction", "user_template", "variable_schema", "draft_revision", "draft_dirty",
+			"current_version_id", "current_version_no", "lock_version", "create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
+		},
+		"blade_ai_prompt_version": {
+			"id", "tenant_id", "prompt_id", "version_no", "prompt_code", "prompt_name", "prompt_type",
+			"fixed_instruction", "user_template", "variable_schema", "source_type", "source_version_id", "source_draft_revision",
+			"content_hash", "change_note", "publish_user", "publish_time", "create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
 		},
 	}
 
@@ -92,6 +146,8 @@ func TestDeploySQL_SchemaAndSeedValidation(t *testing.T) {
 		"blade_dict",
 		"blade_notice",
 		"blade_param",
+		"blade_post",
+		"blade_region",
 	}
 	for _, table := range seedTables {
 		assert.Contains(t, seedSQL, "INSERT IGNORE INTO `"+table+"`", "02_seed_data.sql 缺少表 %s 的种子数据 INSERT 语句", table)
@@ -99,16 +155,26 @@ func TestDeploySQL_SchemaAndSeedValidation(t *testing.T) {
 
 	// 3. 校验网关 requireWritePerm 所需的权限码及规范权限码在 02_seed_data.sql 中均已覆盖
 	requiredActions := []string{
-		"user:add", "user:delete",
+		"user:add", "user:delete", "user:reset",
 		"dept:add", "dept:delete",
 		"role:add", "role:delete", "role:grant",
 		"menu:add", "menu:delete",
 		"dict:add", "dict:delete",
 		"tenant:add", "tenant:delete",
 		"param:add", "param:delete",
+		"post:add", "post:delete",
+		"region:add", "region:delete",
+		"attach:delete", "oss:add", "oss:delete",
 		"notice:add", "notice:delete",
+		"log:usual:list",
+		"topmenu:list", "topmenu:add", "topmenu:edit", "topmenu:delete", "topmenu:setting",
+		"system:tag-category:view", "system:tag-category:create", "system:tag-category:edit", "system:tag-category:status", "system:tag-category:delete",
+		"system:tag:view", "system:tag:create", "system:tag:edit", "system:tag:status", "system:tag:delete",
+		"ai:prompt:view", "ai:prompt:create", "ai:prompt:edit", "ai:prompt:copy", "ai:prompt:delete",
+		"ai:prompt:preview", "ai:prompt:publish", "ai:prompt:disable", "ai:prompt:rollback", "ai:prompt:system-manage",
 		"system:user:add", "system:user:edit", "system:user:remove", "system:role:grant",
 		"desk:notice:view",
+		"vpn:settings:view", "vpn:settings:edit",
 	}
 	for _, act := range requiredActions {
 		assert.Contains(t, seedSQL, "'"+act+"'", "02_seed_data.sql 缺少按钮权限码: %s", act)

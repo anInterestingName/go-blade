@@ -2,6 +2,7 @@
 package redis
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -10,6 +11,8 @@ import (
 )
 
 var (
+	// ErrRedisDisabled 表示 Redis 已被配置显式关闭。
+	ErrRedisDisabled = errors.New("redis is disabled")
 	// ErrRedisNotInitialized 表示 Redis 客户端未被初始化。
 	ErrRedisNotInitialized = errors.New("redis client is not initialized")
 )
@@ -21,6 +24,8 @@ var (
 
 // Config Redis 连接配置结构体。
 type Config struct {
+	// Enabled 是否启用 Redis；未指定时由 Host 是否配置决定，false 时忽略连接配置。
+	Enabled *bool `json:",optional"`
 	// Host Redis 节点或集群连接地址，默认 "127.0.0.1:6379"。
 	Host string `json:",default=127.0.0.1:6379"`
 	// Type 部署架构类型，可选 "node" 或 "cluster"，默认 "node"。
@@ -31,6 +36,14 @@ type Config struct {
 	TLS bool `json:",optional"`
 	// PingTimeout Redis Ping 心跳超时时间，默认 1s。
 	PingTimeout time.Duration `json:",default=1s"`
+}
+
+// IsEnabled 返回是否启用 Redis，显式开关优先于连接地址。
+func (c Config) IsEnabled() bool {
+	if c.Enabled != nil {
+		return *c.Enabled
+	}
+	return c.Host != ""
 }
 
 // applyDefaults 补全 Config 的零值，提供默认配置项。
@@ -49,6 +62,9 @@ func (c *Config) applyDefaults() {
 // InitRedis 初始化 Redis 全局单例实例。
 // 支持在初始化失败后重试，避免死锁；线程安全。
 func InitRedis(cfg Config) (*zeroredis.Redis, error) {
+	if cfg.Enabled != nil && !*cfg.Enabled {
+		return nil, ErrRedisDisabled
+	}
 	cfg.applyDefaults()
 
 	mu.Lock()
@@ -88,4 +104,17 @@ func SetRedis(r *zeroredis.Redis) {
 	mu.Lock()
 	defer mu.Unlock()
 	defaultRedis = r
+}
+
+// PingContext 对全局已初始化的 Redis 客户端执行存活/就绪 Ping 探测。
+// 若 Redis 尚未初始化则返回 ErrRedisNotInitialized；若 Ping 返回 false 则返回连接不可用错误。
+func PingContext(ctx context.Context) error {
+	client, err := GetRedis()
+	if err != nil {
+		return err
+	}
+	if !client.PingCtx(ctx) {
+		return errors.New("redis ping failed")
+	}
+	return nil
 }

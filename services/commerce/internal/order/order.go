@@ -1,0 +1,638 @@
+// Package order 隐藏兑换原子事务、持久幂等、历史快照和本人取货。
+package order
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
+	pkgfulfillment "github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/asset"
+	"github.com/go-blade/services/commerce/internal/catalog"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/fulfillment"
+	"github.com/go-blade/services/commerce/internal/inventory"
+	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/go-blade/services/commerce/internal/servicefulfillment"
+	"github.com/go-blade/services/commerce/internal/settlement"
+	"gorm.io/gorm"
+)
+
+// Service 编排一个同库兑换事务，无Redis或MQ结算依赖。
+type Service struct {
+	// DB 是商城数据库。
+	DB *gorm.DB
+	// Tenant 是唯一经营租户。
+	Tenant string
+	// Inventory 提供同事务库存锁定和密文认证。
+	Inventory inventory.Service
+	// Catalog 核对业务服务权益和销售状态。
+	Catalog catalog.Service
+	// Directory 提供已授权订单关联的兑换人名称。
+	Directory BuyerDirectory
+}
+
+// Redeem 先回放永久成功请求，再按商品、SKU、账户、卡密锁序原子兑换。
+func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDetail, error) {
+	if r == nil {
+		return nil, domain.Invalid()
+	}
+	if r.SettlementMethod != model.AssetPoints {
+		return nil, domain.Fail(xerr.CommerceMethodUnsupported)
+	}
+	skuID, err := domain.ID(r.SkuId)
+	if err != nil {
+		return nil, err
+	}
+	rev, err := domain.ParsePositive(r.SaleRevision)
+	if err != nil {
+		return nil, err
+	}
+	if r.Quantity < 1 || r.Quantity > 100 || (r.Confirmation != "" && !purchaseConfirmationPattern.MatchString(r.Confirmation)) {
+		return nil, domain.Invalid()
+	}
+	s, err := domain.Open(ctx, o.DB, o.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	if err := domain.RequestID(r.RequestId); err != nil {
+		return nil, err
+	}
+	digest := domain.Digest(r.SkuId, r.Quantity, r.SaleRevision, r.SettlementMethod)
+	if r.Confirmation != "" {
+		digest = domain.Digest(r.SkuId, r.Quantity, r.SaleRevision, r.SettlementMethod, r.Confirmation)
+	}
+	if replay, err := s.Replay(ctx, "REDEEM", r.RequestId, digest); replay != nil || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		return o.Get(ctx, replay.ResultID.String(), true)
+	}
+	checked, err := o.Catalog.VerifyPurchase(ctx, s, skuID, rev, r.Quantity)
+	if err == nil {
+		err = checkVPNConfirmation(s, checked, r.Confirmation)
+	}
+	if err == nil && checked != nil && checked.VPN != nil {
+		// 预检期间销售开关可能改变，在积分写事务外再次读取。
+		readCtx, cancel := context.WithTimeout(rpc.WithRetryDisabled(ctx), 500*time.Millisecond)
+		err = o.Catalog.Providers.RequireSales(readCtx, checked.Binding.ProviderCode)
+		cancel()
+	}
+	if err != nil {
+		replay, replayErr := s.Replay(ctx, "REDEEM", r.RequestId, digest)
+		if replayErr != nil {
+			return nil, replayErr
+		}
+		if replay != nil {
+			return o.Get(ctx, replay.ResultID.String(), true)
+		}
+		return nil, err
+	}
+	// 买家仅能写本单；目录关联存在性允许检查本租户可售目录。
+	writeCtx := database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
+	id, err := s.Command(writeCtx, "REDEEM", r.RequestId, digest, "ORDER", func(tx *domain.Session, id snowflake.ID) error {
+		p, sku, err := catalog.Parent(ctx, tx, skuID, false)
+		if err != nil {
+			return err
+		}
+		if err := catalog.Saleable(ctx, tx, p, sku); err != nil {
+			return err
+		}
+		if sku.SaleRevision != rev {
+			return domain.Fail(xerr.CommerceSaleChanged)
+		}
+		if p.DeliveryType == model.DeliveryFile && r.Quantity != 1 {
+			return domain.Invalid()
+		}
+		if p.DeliveryType == model.DeliveryService {
+			if err := catalog.CheckPurchase(writeCtx, tx, sku, checked); err != nil {
+				return err
+			}
+		}
+		if sku.PointsPrice > math.MaxInt64/int64(r.Quantity) {
+			return domain.Fail(xerr.CommerceArithmeticInvalid)
+		}
+		total := sku.PointsPrice * int64(r.Quantity)
+		account, err := asset.LockAccount(writeCtx, tx, snowflake.ID(s.Actor.UserID), snowflake.ID(s.Actor.DeptID), false)
+		if err != nil {
+			return err
+		}
+		if account.Status != model.AccountActive {
+			return domain.Fail(xerr.CommerceAccountFrozen)
+		}
+		if account.Available < total {
+			return domain.Fail(xerr.CommercePointsInsufficient)
+		}
+		var cards []model.Card
+		var binding model.ProductAsset
+		if p.DeliveryType == model.DeliveryCard {
+			cards, err = o.Inventory.Select(ctx, tx, p, sku, r.Quantity)
+			if err != nil {
+				return err
+			}
+		} else if p.DeliveryType == model.DeliveryFile {
+			if err := tx.Table("product_asset").Where("sku_id = ?", sku.ID).Order("version DESC").Take(&binding).Error; err != nil {
+				return domain.Fail(xerr.CommerceFileUnavailable)
+			}
+		}
+		ord := model.Order{ID: id, OrderNo: "P" + id.String(), BuyerID: snowflake.ID(s.Actor.UserID), BuyerDeptID: snowflake.ID(s.Actor.DeptID), SettlementMethod: model.AssetPoints, Unit: model.UnitPoint, TotalPoints: total, CompletedTime: domain.Now()}
+		if err := tx.Insert(writeCtx, &ord); err != nil {
+			return err
+		}
+		notice, err := catalog.EffectiveExchangeNotice(writeCtx, tx, *p)
+		if err != nil {
+			return err
+		}
+		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: p.UsageGuide, ExchangeNotice: notice}
+		if p.DeliveryType == model.DeliveryCard {
+			item.UsageButtonText = p.UsageButtonText
+			item.RedeemURL = p.RedeemURL
+		} else if p.DeliveryType == model.DeliveryFile {
+			item.ProductAssetID = &binding.ID
+			item.AssetDisplayName = &binding.DisplayName
+		}
+		if err := tx.Insert(writeCtx, &item); err != nil {
+			return err
+		}
+		entry, err := asset.Change(writeCtx, tx, account, snowflake.NextID(), -total, "REDEMPTION", id, "积分兑换", nil)
+		if err != nil {
+			return err
+		}
+		if _, err := settlement.Record(writeCtx, tx, ord, *entry); err != nil {
+			return err
+		}
+		if p.DeliveryType == model.DeliveryService {
+			return servicefulfillment.Enqueue(writeCtx, tx, ord, checked.Binding, item, checked.VPN.GetTerms())
+		}
+		return fulfillment.Complete(writeCtx, tx, ord, item, cards)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return o.Get(ctx, id.String(), true)
+}
+
+func orderVO(r model.Order) *v1.Order {
+	return &v1.Order{Id: r.ID.String(), OrderNo: r.OrderNo, BuyerId: r.BuyerID.String(), TotalPoints: strconv.FormatInt(r.TotalPoints, 10), SettlementMethod: r.SettlementMethod, Unit: r.Unit, Status: int32(r.Status), CompletedTime: r.CompletedTime.UTC().Format(time.RFC3339Nano), SettlementStatus: "SETTLED", FulfillmentStatus: "DELIVERED"}
+}
+
+func applyOrderItemSummary(dst *v1.Order, item model.OrderItem) {
+	if dst == nil {
+		return
+	}
+	dst.ProductName = item.ProductName
+	dst.SkuName = item.SKUName
+	dst.Quantity = item.Quantity
+	dst.DeliveryType = item.DeliveryType
+}
+
+// VisibleOrders 只允许本人或同一授权买家范围读取完成订单。
+func VisibleOrders(ctx context.Context, s *domain.Session, buyer bool) *gorm.DB {
+	q := s.Live("order").Where("status = 1")
+	if buyer {
+		return q.Where("buyer_id = ?", s.Actor.UserID)
+	}
+	return domain.Scope(ctx, q, "buyer_dept_id", "buyer_id")
+}
+
+// Get 仅按不可变成交快照组装详情，不回读现商品名称或价格。
+func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDetail, error) {
+	id, err := domain.ID(rawID)
+	if err != nil {
+		return nil, err
+	}
+	s, err := domain.Open(ctx, o.DB, o.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	var ord model.Order
+	if err := VisibleOrders(ctx, s, buyer).Where("id = ?", id).Take(&ord).Error; err != nil {
+		return nil, err
+	}
+	var item model.OrderItem
+	if err := s.Table("order_item").
+		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,usage_button_text,redeem_url,usage_guide,exchange_notice").
+		Where("order_id = ?", id).Take(&item).Error; err != nil {
+		return nil, err
+	}
+	var settled model.Settlement
+	if err := s.Table("settlement").Where("order_id = ?", id).Take(&settled).Error; err != nil {
+		return nil, err
+	}
+	v := &v1.OrderItem{Id: item.ID.String(), ProductName: item.ProductName, SkuName: item.SKUName, SkuCode: item.SKUCode, PointsPrice: strconv.FormatInt(item.PointsPrice, 10), Quantity: item.Quantity, DeliveryType: item.DeliveryType, UsageButtonText: item.UsageButtonText, RedeemUrl: item.RedeemURL, UsageGuide: item.UsageGuide, ExchangeNotice: item.ExchangeNotice}
+	if item.ProductAssetID != nil {
+		v.ProductAssetId = item.ProductAssetID.String()
+	}
+	if item.AssetDisplayName != nil {
+		v.AssetDisplayName = *item.AssetDisplayName
+	}
+	out := &v1.OrderDetail{Order: orderVO(ord), Item: v, SettlementId: settled.ID.String(), AssetEntryId: settled.AssetEntryID.String()}
+	applyOrderItemSummary(out.Order, item)
+	if item.DeliveryType == model.DeliveryCard {
+		var usedCount int64
+		if err := s.Table("delivery").Where("order_item_id = ? AND delivery_type = ? AND buyer_used_time IS NOT NULL", item.ID, model.DeliveryCard).Count(&usedCount).Error; err != nil {
+			return nil, err
+		}
+		out.Order.CardUsedCount = int32(usedCount)
+	}
+	if item.DeliveryType == model.DeliveryService {
+		var task model.FulfillmentTask
+		if err := s.Table("fulfillment_task").Where("order_id = ? AND buyer_id = ?", id, ord.BuyerID).Take(&task).Error; err != nil {
+			return nil, err
+		}
+		var version fv1.EntitlementVersion
+		if err := json.Unmarshal([]byte(task.DisplayJSON), &version); err != nil {
+			return nil, err
+		}
+		out.Order.FulfillmentStatus = servicefulfillment.TaskStatus(task.State)
+		if buyer {
+			out.Order.RenewalStatus, out.Order.Reservation, out.Order.RenewedExpiresAt = servicefulfillment.RenewalProgress(task)
+		}
+		if task.State == int32(pkgfulfillment.NotDelivered) {
+			refunded, err := refundedOrders(s, []snowflake.ID{id})
+			if err != nil {
+				return nil, err
+			}
+			out.Order.SettlementStatus = refundStatus(refunded[id])
+		}
+		if !buyer {
+			out.Order.FailureCode = task.FailureCode
+		}
+		out.Fulfillment = &v1.ServiceFulfillment{Id: task.ID.String(), Status: out.Order.FulfillmentStatus, EntitlementVersion: &version, FailureCode: task.FailureCode}
+	}
+	if !buyer {
+		var entry model.AssetEntry
+		if err := s.Table("asset_entry").Select("account_id").Where("id = ?", settled.AssetEntryID).Take(&entry).Error; err == nil && entry.AccountID != 0 {
+			out.AccountId = entry.AccountID.String()
+		}
+		o.Directory.attach(ctx, []*v1.Order{out.Order}, nil)
+	}
+	return out, nil
+}
+
+// Times 校验UTC半开区间，可选字段为空时不加对应条件。
+func Times(from, to string) (time.Time, time.Time, error) {
+	var f, t time.Time
+	var err error
+	if from != "" {
+		f, err = time.Parse(time.RFC3339Nano, from)
+		_, offset := f.Zone()
+		if err != nil || offset != 0 {
+			return f, t, domain.Invalid()
+		}
+		f = f.UTC()
+	}
+	if to != "" {
+		t, err = time.Parse(time.RFC3339Nano, to)
+		_, offset := t.Zone()
+		if err != nil || offset != 0 {
+			return f, t, domain.Invalid()
+		}
+		t = t.UTC()
+	}
+	if !f.IsZero() && !t.IsZero() && !t.After(f) {
+		return f, t, domain.Invalid()
+	}
+	return f, t, nil
+}
+
+// List 返回稳定完成时间与ID降序分页，本人入口拒绝指定其他买家。
+func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (*v1.OrderList, error) {
+	if r == nil || (buyer && (r.BuyerId != "" || r.BuyerKeyword != "")) || len(r.OrderNo) > 32 || utf8.RuneCountInString(r.BuyerKeyword) > 254 {
+		return nil, domain.Invalid()
+	}
+	if r.FulfillmentStatus != "" && !servicefulfillment.IsValidTaskStatus(r.FulfillmentStatus) {
+		return nil, domain.Invalid()
+	}
+	page, size, err := domain.Page(r.Current, r.Size)
+	if err != nil {
+		return nil, err
+	}
+	from, to, err := Times(r.FromTime, r.ToTime)
+	if err != nil {
+		return nil, err
+	}
+	s, err := domain.Open(ctx, o.DB, o.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	q := VisibleOrders(ctx, s, buyer)
+	if r.BuyerId != "" {
+		id, e := domain.ID(r.BuyerId)
+		if e != nil {
+			return nil, e
+		}
+		q = q.Where("buyer_id = ?", id)
+	}
+	if r.OrderNo != "" {
+		q = q.Where("order_no = ?", r.OrderNo)
+	}
+	if !from.IsZero() {
+		q = q.Where("completed_time >= ?", from)
+	}
+	if !to.IsZero() {
+		q = q.Where("completed_time < ?", to)
+	}
+	var prefetched []*systemv1.ReferencedUserLabel
+	if kw := strings.TrimSpace(r.BuyerKeyword); kw != "" {
+		if id, idErr := domain.ID(kw); idErr == nil {
+			q = q.Where("buyer_id = ?", id)
+		} else {
+			prefetched, err = o.findBuyers(ctx, q, kw, 500)
+			if err != nil {
+				return nil, err
+			}
+			buyerIDs := make([]int64, 0, len(prefetched))
+			for _, user := range prefetched {
+				if id, idErr := domain.ID(user.GetId()); idErr == nil {
+					buyerIDs = append(buyerIDs, id.Int64())
+				}
+			}
+			q = q.Where("buyer_id IN ?", buyerIDs)
+		}
+	}
+	type statusCountRow struct {
+		Total           int64 `gorm:"column:total"`
+		DispatchPending int64 `gorm:"column:dispatch_pending"`
+		Processing      int64 `gorm:"column:processing"`
+		Uncertain       int64 `gorm:"column:uncertain"`
+		NotDelivered    int64 `gorm:"column:not_delivered"`
+	}
+	var counts statusCountRow
+	countExpr := "COUNT(*) AS total, " +
+		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = 0) THEN 1 ELSE 0 END), 0) AS dispatch_pending, " +
+		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?) THEN 1 ELSE 0 END), 0) AS processing, " +
+		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state NOT IN ?) THEN 1 ELSE 0 END), 0) AS uncertain, " +
+		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?) THEN 1 ELSE 0 END), 0) AS not_delivered"
+	if err := q.Session(&gorm.Session{}).Select(
+		countExpr,
+		s.Tenant,
+		s.Tenant, int32(pkgfulfillment.Processing),
+		s.Tenant, servicefulfillment.KnownTaskStates(),
+		s.Tenant, int32(pkgfulfillment.NotDelivered),
+	).Scan(&counts).Error; err != nil {
+		return nil, err
+	}
+	deliveredCount := counts.Total - counts.DispatchPending - counts.Processing - counts.Uncertain - counts.NotDelivered
+	if deliveredCount < 0 {
+		deliveredCount = 0
+	}
+	statusCounts := &v1.OrderStatusCounts{
+		All:             counts.Total,
+		Delivered:       deliveredCount,
+		Processing:      counts.Processing,
+		DispatchPending: counts.DispatchPending,
+		Uncertain:       counts.Uncertain,
+		NotDelivered:    counts.NotDelivered,
+	}
+	if r.FulfillmentStatus != "" {
+		switch r.FulfillmentStatus {
+		case "DELIVERED":
+			deliveredState, _ := servicefulfillment.ParseTaskStatus("DELIVERED")
+			q = q.Where(
+				"(NOT EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id) OR EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?))",
+				s.Tenant, s.Tenant, deliveredState,
+			)
+		case "UNCERTAIN":
+			q = q.Where(
+				"EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state NOT IN ?)",
+				s.Tenant, servicefulfillment.KnownTaskStates(),
+			)
+		default:
+			targetState, _ := servicefulfillment.ParseTaskStatus(r.FulfillmentStatus)
+			q = q.Where(
+				"EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?)",
+				s.Tenant, targetState,
+			)
+		}
+	}
+	out := &v1.OrderList{Current: page, Size: size, Records: []*v1.Order{}, StatusCounts: statusCounts}
+	if err := q.Count(&out.Total).Error; err != nil {
+		return nil, err
+	}
+	var rows []model.Order
+	if err := q.Order("completed_time DESC,id DESC").Offset(int(page-1) * int(size)).Limit(int(size)).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return out, nil
+	}
+	ids := make([]snowflake.ID, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	var tasks []model.FulfillmentTask
+	taskQuery := s.Table("fulfillment_task").Where("order_id IN ?", ids)
+	if buyer {
+		taskQuery = taskQuery.Where("buyer_id = ?", s.Actor.UserID)
+	}
+	if err := taskQuery.Select("order_id", "state", "failure_code", "provider_code", "display_json").Find(&tasks).Error; err != nil {
+		return nil, err
+	}
+	taskByOrder := make(map[snowflake.ID]model.FulfillmentTask, len(tasks))
+	var failed []snowflake.ID
+	for _, task := range tasks {
+		taskByOrder[task.OrderID] = task
+		if task.State == int32(pkgfulfillment.NotDelivered) {
+			failed = append(failed, task.OrderID)
+		}
+	}
+	refunded, err := refundedOrders(s, failed)
+	if err != nil {
+		return nil, err
+	}
+	var items []model.OrderItem
+	if err := s.Table("order_item").Select("id", "order_id", "product_name", "sku_name", "quantity", "delivery_type").Where("order_id IN ?", ids).Find(&items).Error; err != nil {
+		return nil, err
+	}
+	itemByOrder := make(map[snowflake.ID]model.OrderItem, len(items))
+	cardItemIDs := make([]snowflake.ID, 0, len(items))
+	for _, item := range items {
+		itemByOrder[item.OrderID] = item
+		if item.DeliveryType == model.DeliveryCard {
+			cardItemIDs = append(cardItemIDs, item.ID)
+		}
+	}
+	usedByItem := make(map[snowflake.ID]int32, len(cardItemIDs))
+	if len(cardItemIDs) > 0 {
+		var usedRows []struct {
+			OrderItemID snowflake.ID `gorm:"column:order_item_id"`
+			UsedCount   int64        `gorm:"column:used_count"`
+		}
+		if err := s.Table("delivery").
+			Select("order_item_id, COUNT(*) AS used_count").
+			Where("order_item_id IN ? AND delivery_type = ? AND buyer_used_time IS NOT NULL", cardItemIDs, model.DeliveryCard).
+			Group("order_item_id").
+			Scan(&usedRows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range usedRows {
+			usedByItem[row.OrderItemID] = int32(row.UsedCount)
+		}
+	}
+	for _, r := range rows {
+		order := orderVO(r)
+		if task, ok := taskByOrder[r.ID]; ok {
+			order.FulfillmentStatus = servicefulfillment.TaskStatus(task.State)
+			if buyer {
+				order.RenewalStatus, order.Reservation, order.RenewedExpiresAt = servicefulfillment.RenewalProgress(task)
+			}
+			if task.State == int32(pkgfulfillment.NotDelivered) {
+				order.SettlementStatus = refundStatus(refunded[r.ID])
+			}
+			if !buyer {
+				order.FailureCode = task.FailureCode
+			}
+		}
+		if item, ok := itemByOrder[r.ID]; ok {
+			applyOrderItemSummary(order, item)
+			if item.DeliveryType == model.DeliveryCard {
+				order.CardUsedCount = usedByItem[item.ID]
+			}
+		}
+		out.Records = append(out.Records, order)
+	}
+	if !buyer {
+		o.Directory.attach(ctx, out.Records, prefetched)
+	}
+	return out, nil
+}
+
+// Delivery 主动取货再次校验本人完成订单及每份交付，重复读取不会记账或分配库存。
+func (o Service) Delivery(ctx context.Context, rawID string) (*v1.MyDelivery, error) {
+	id, err := domain.ID(rawID)
+	if err != nil {
+		return nil, err
+	}
+	s, err := domain.Open(ctx, o.DB, o.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	var ord model.Order
+	if err := VisibleOrders(ctx, s, true).Where("id = ?", id).Take(&ord).Error; err != nil {
+		return nil, err
+	}
+	var item model.OrderItem
+	if err := s.Table("order_item").
+		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name").
+		Where("order_id = ?", id).Take(&item).Error; err != nil {
+		return nil, err
+	}
+	if item.DeliveryType == model.DeliveryService {
+		return &v1.MyDelivery{OrderId: id.String(), Records: []*v1.DeliveryUnit{}}, nil
+	}
+	var deliveries []model.Delivery
+	if err := s.Table("delivery").Where("order_item_id = ?", item.ID).Order("unit_no").Find(&deliveries).Error; err != nil {
+		return nil, err
+	}
+	if len(deliveries) != int(item.Quantity) {
+		return nil, domain.Fail(xerr.CommerceKeyUnavailable)
+	}
+	out := &v1.MyDelivery{OrderId: id.String(), Records: []*v1.DeliveryUnit{}}
+	for j, d := range deliveries {
+		if d.UnitNo != int32(j+1) || d.DeliveryType != item.DeliveryType {
+			return nil, domain.Fail(xerr.CommerceKeyUnavailable)
+		}
+		v := &v1.DeliveryUnit{UnitNo: d.UnitNo, DeliveryType: d.DeliveryType}
+		if d.DeliveryType == model.DeliveryCard {
+			if d.CardID == nil {
+				return nil, domain.Fail(xerr.CommerceKeyUnavailable)
+			}
+			var card model.Card
+			if err := s.Live("card").Where("id = ? AND sku_id = ? AND order_item_id = ? AND status = 2", *d.CardID, item.SKUID, item.ID).Take(&card).Error; err != nil {
+				return nil, domain.Fail(xerr.CommerceKeyUnavailable)
+			}
+			content, e := o.Inventory.Keys.Decrypt(s.Tenant, item.ProductID, card)
+			if e != nil {
+				return nil, e
+			}
+			v.CardContent = content
+			if d.BuyerUsedTime != nil {
+				v.BuyerUsedTime = d.BuyerUsedTime.UTC().Format(time.RFC3339Nano)
+			}
+		} else {
+			if d.EntitlementID == nil || item.ProductAssetID == nil {
+				return nil, domain.Fail(xerr.CommerceFileUnavailable)
+			}
+			var e model.Entitlement
+			if err := s.Live("entitlement").Where("id = ? AND buyer_id = ? AND order_item_id = ? AND product_asset_id = ? AND status = 1", *d.EntitlementID, s.Actor.UserID, item.ID, *item.ProductAssetID).Take(&e).Error; err != nil {
+				return nil, domain.Fail(xerr.CommerceFileUnavailable)
+			}
+			v.EntitlementId = e.ID.String()
+		}
+		out.Records = append(out.Records, v)
+	}
+	return out, nil
+}
+
+// MarkDeliveryUsed 仅允许本人订单的 CARD 交付份标记或撤销买家已使用状态，不改变库存及不可变交付事实。
+func (o Service) MarkDeliveryUsed(ctx context.Context, r *v1.MarkDeliveryUsedRequest) (*v1.DeliveryUsageResult, error) {
+	if r == nil || r.UnitNo < 1 || r.UnitNo > 100 {
+		return nil, domain.Invalid()
+	}
+	orderID, err := domain.ID(r.OrderId)
+	if err != nil {
+		return nil, err
+	}
+	s, err := domain.Open(ctx, o.DB, o.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	var usedAt *time.Time
+	var usedCount int64
+	err = s.Transaction(ctx, func(tx *domain.Session) error {
+		var ord model.Order
+		if e := VisibleOrders(ctx, tx, true).Where("id = ?", orderID).Take(&ord).Error; e != nil {
+			return e
+		}
+		var item model.OrderItem
+		if e := tx.Table("order_item").Where("order_id = ?", orderID).Take(&item).Error; e != nil {
+			return e
+		}
+		if item.DeliveryType != model.DeliveryCard || r.UnitNo > item.Quantity {
+			return domain.Invalid()
+		}
+		var d model.Delivery
+		if e := domain.Lock(tx.Table("delivery").Where("order_item_id = ? AND unit_no = ? AND delivery_type = ?", item.ID, r.UnitNo, model.DeliveryCard)).Take(&d).Error; e != nil {
+			return e
+		}
+		if r.Used {
+			if d.BuyerUsedTime != nil {
+				t := d.BuyerUsedTime.UTC()
+				usedAt = &t
+			} else {
+				now := domain.Now()
+				usedAt = &now
+			}
+		} else {
+			usedAt = nil
+		}
+		q := tx.Table("delivery").Where("id = ? AND order_item_id = ? AND unit_no = ? AND delivery_type = ?", d.ID, item.ID, r.UnitNo, model.DeliveryCard).Update("buyer_used_time", usedAt)
+		if q.Error != nil {
+			return q.Error
+		}
+		if q.RowsAffected != 1 {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		return tx.Table("delivery").Where("order_item_id = ? AND delivery_type = ? AND buyer_used_time IS NOT NULL", item.ID, model.DeliveryCard).Count(&usedCount).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &v1.DeliveryUsageResult{OrderId: orderID.String(), UnitNo: r.UnitNo, CardUsedCount: int32(usedCount)}
+	if usedAt != nil {
+		out.BuyerUsedTime = usedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return out, nil
+}

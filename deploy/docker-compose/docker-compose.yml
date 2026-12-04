@@ -1,27 +1,7 @@
-version: '3.8'
+include:
+  - postgresql.yml
 
 services:
-  # 1. 关系型数据库 (MySQL 8.0)
-  mysql:
-    image: mysql:8.0.33
-    container_name: blade-mysql
-    restart: always
-    environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: blade
-      TZ: Asia/Shanghai
-    command:
-      --default-authentication-plugin=mysql_native_password
-      --character-set-server=utf8mb4
-      --collation-server=utf8mb4_general_ci
-      --explicit_defaults_for_timestamp=true
-      --lower_case_table_names=1
-    ports:
-      - "3306:3306"
-    volumes:
-      - mysql-data:/var/lib/mysql
-      - ../sql:/docker-entrypoint-initdb.d:ro
-
   # 2. 缓存数据库 (Redis 7.0)
   redis:
     image: redis:7.0-alpine
@@ -33,17 +13,49 @@ services:
     volumes:
       - redis-data:/data
 
-  # 3. 注册与配置中心 (Nacos 2.2.3)
-  nacos:
-    image: nacos/nacos-server:v2.2.3
-    container_name: blade-nacos
-    restart: always
+  nacos-schema:
+    image: nacos/nacos-server:v3.2.2
+    entrypoint: ["/bin/sh", "-ec", "cp /home/nacos/conf/pg-schema.sql /schema/pg-schema.sql"]
+    volumes:
+      - nacos-schema:/schema
+
+  nacos-init:
+    image: postgres:18-alpine
     environment:
-      - MODE=standalone
-      - PREFER_HOST_MODE=hostname
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: blade-local-admin
+      BLADE_NACOS_PG_PASSWORD: ${BLADE_NACOS_PG_PASSWORD:?}
+    entrypoint: ["/bin/sh", "/init-postgresql.sh"]
+    volumes:
+      - nacos-schema:/schema:ro
+      - ../nacos/init-postgresql.sh:/init-postgresql.sh:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      nacos-schema: {condition: service_completed_successfully}
+
+  # 3. 注册与配置中心
+  nacos:
+    image: nacos/nacos-server:v3.2.2
+    container_name: blade-nacos
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: hostname
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_TOKEN: ${BLADE_NACOS_AUTH_TOKEN:?}
+      NACOS_AUTH_IDENTITY_KEY: ${BLADE_NACOS_IDENTITY_KEY:?}
+      NACOS_AUTH_IDENTITY_VALUE: ${BLADE_NACOS_IDENTITY_VALUE:?}
+      BLADE_NACOS_PG_PASSWORD: ${BLADE_NACOS_PG_PASSWORD:?}
+    volumes:
+      - ../nacos/postgresql-dev.properties:/home/nacos/conf/application.properties:ro
+      - nacos-data:/home/nacos/data
     ports:
-      - "8848:8848"
-      - "9848:9848"
+      - "127.0.0.1:${BLADE_NACOS_HTTP_PORT:-18848}:8848"
+      - "127.0.0.1:${BLADE_NACOS_GRPC_PORT:-19848}:9848"
+      - "127.0.0.1:${BLADE_NACOS_CONSOLE_PORT:-18880}:8080"
+    depends_on:
+      nacos-init: {condition: service_completed_successfully}
 
   # 4. 全链路追踪基础设施 (Jaeger All-in-One)
   jaeger:
@@ -74,6 +86,24 @@ services:
       - "9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  # 5b. 可观测监控大盘 (Grafana，自动挂载 Prometheus 数据源与 go-blade 黄金指标大盘)
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: blade-grafana
+    restart: always
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
 
   # 6. 对象存储服务 (MinIO)
   minio:
@@ -113,7 +143,9 @@ services:
       - kafka-data:/var/lib/kafka/data
 
 volumes:
-  mysql-data:
+  nacos-schema:
+  nacos-data:
   redis-data:
   minio-data:
   kafka-data:
+  grafana-data:

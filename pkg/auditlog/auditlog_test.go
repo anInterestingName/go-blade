@@ -66,6 +66,12 @@ func TestMaskPhone_And_MaskJSON(t *testing.T) {
 	assert.Equal(t, "plain text body", nonJSON)
 }
 
+// TestMaskPasswordResetJSON 验证重置凭据及嵌套确认密码统一脱敏。
+func TestMaskPasswordResetJSON(t *testing.T) {
+	raw := []byte(`{"confirmPassword":"one","nested":{"confirm_password":"two","newPassword":"three","emailCode":"123456","transaction":"four"}}`)
+	assert.JSONEq(t, `{"confirmPassword":"******","nested":{"confirm_password":"******","newPassword":"******","emailCode":"******","transaction":"******"}}`, MaskJSON(raw))
+}
+
 func TestAuditMiddleware_Desensitization_And_BodyPreservation(t *testing.T) {
 	tpHolder, err := trace.InitTracer(trace.Config{
 		ServiceName: "test-audit-service",

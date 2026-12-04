@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
@@ -71,6 +72,9 @@ type Client struct {
 	UserID int64
 	// Events 接收服务端推送事件的缓冲通道
 	Events chan Event
+	// Done 通知慢消费者重新连接并从公告列表补齐状态。
+	Done       chan struct{}
+	disconnect sync.Once
 }
 
 // Hub 维护所有在线 SSE 客户端连接，支持按租户广播、按用户单播与全局广播。
@@ -97,6 +101,7 @@ func (h *Hub) Register(tenantID string, userID int64) (*Client, func()) {
 		TenantID: cleanTenant,
 		UserID:   userID,
 		Events:   make(chan Event, 32),
+		Done:     make(chan struct{}),
 	}
 
 	h.mu.Lock()
@@ -137,6 +142,7 @@ func (h *Hub) BroadcastToTenant(tenantID string, ev Event) int {
 			case c.Events <- ev:
 				delivered++
 			default:
+				c.disconnect.Do(func() { close(c.Done) })
 			}
 		}
 	}
@@ -166,6 +172,7 @@ func (h *Hub) SendToUser(tenantID string, userID int64, ev Event) int {
 			case c.Events <- ev:
 				delivered++
 			default:
+				c.disconnect.Do(func() { close(c.Done) })
 			}
 		}
 	}
@@ -219,19 +226,39 @@ func (h *Hub) StreamHandler() http.HandlerFunc {
 				"tenant_id": client.TenantID,
 			},
 		}
-		_, _ = w.Write(connectedFrame.Format())
-		flusher.Flush()
+		write := func(frame []byte) bool {
+			// 包装器支持时设置单次写截止；HTTP服务器仍需提供整条流的写入上限。
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if _, err := w.Write(frame); err != nil {
+				return false
+			}
+			flusher.Flush()
+			return true
+		}
+		if !write(connectedFrame.Format()) {
+			return
+		}
+		heartbeat := time.NewTicker(15 * time.Second)
+		defer heartbeat.Stop()
 
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-client.Done:
+				_ = write(Event{Event: "resync", Data: "消费过慢，请刷新公告列表"}.Format())
+				return
+			case <-heartbeat.C:
+				if !write([]byte(": heartbeat\n\n")) {
+					return
+				}
 			case ev, open := <-client.Events:
 				if !open {
 					return
 				}
-				_, _ = w.Write(ev.Format())
-				flusher.Flush()
+				if !write(ev.Format()) {
+					return
+				}
 			}
 		}
 	}

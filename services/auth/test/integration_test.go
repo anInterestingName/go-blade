@@ -103,10 +103,11 @@ func setupTestServer(t *testing.T) (*miniredis.Miniredis, *rest.Server, *svc.Ser
 			Port: 8888,
 		},
 		Auth: config.AuthConfig{
-			AccessSecret:  "blade-secret-key-for-test-32bytes",
-			AccessExpire:  3600,
-			RefreshExpire: 86400,
-			Issuer:        "blade",
+			LegacyUserIdentity: true,
+			AccessSecret:       "blade-secret-key-for-test-32bytes",
+			AccessExpire:       3600,
+			RefreshExpire:      86400,
+			Issuer:             "blade",
 		},
 		Redis: pkgredis.Config{
 			Host: mr.Addr(),
@@ -125,7 +126,7 @@ func setupTestServer(t *testing.T) (*miniredis.Miniredis, *rest.Server, *svc.Ser
 func TestAuthWorkflow_Integration(t *testing.T) {
 	_, server, svcCtx, db := setupTestServer(t)
 
-	// 1. 测试 CORS 预检请求 OPTIONS（必须动态回显 Origin 并设置 Allow-Credentials 为 true）
+	// 1. Auth 直连不授予任意来源凭据跨域，浏览器通过已配置来源的网关进入。
 	{
 		req := httptest.NewRequest(http.MethodOptions, "/blade-auth/oauth/token", nil)
 		req.Header.Set("Origin", "http://localhost:8080")
@@ -133,14 +134,14 @@ func TestAuthWorkflow_Integration(t *testing.T) {
 		rec := httptest.NewRecorder()
 		server.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusNoContent {
-			t.Fatalf("expected status 204 for OPTIONS, got %d", rec.Code)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected status 403 for unconfigured OPTIONS, got %d", rec.Code)
 		}
-		if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "http://localhost:8080" {
-			t.Errorf("expected Access-Control-Allow-Origin 'http://localhost:8080', got %s", origin)
+		if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "" {
+			t.Errorf("expected no CORS origin grant, got %s", origin)
 		}
-		if cred := rec.Header().Get("Access-Control-Allow-Credentials"); cred != "true" {
-			t.Errorf("expected Access-Control-Allow-Credentials 'true', got %s", cred)
+		if cred := rec.Header().Get("Access-Control-Allow-Credentials"); cred != "" {
+			t.Errorf("expected no CORS credential grant, got %s", cred)
 		}
 	}
 

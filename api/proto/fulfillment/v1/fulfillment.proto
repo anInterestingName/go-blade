@@ -1,0 +1,202 @@
+// Package fulfillment.v1 定义商城与内网业务服务之间的权益履约契约。
+syntax = "proto3";
+
+package fulfillment.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/fulfillment/v1;fulfillmentv1";
+
+// DisplayItem 是可直接向买家展示的纯文本标签和值。
+message DisplayItem {
+  string label = 1;
+  string value = 2;
+}
+
+// EntitlementVersion 描述当前租户可新开通的已发布权益版本。
+message EntitlementVersion {
+  // 交付方分配的不可变版本引用，有效范围是交付方和租户。
+  string version_id = 1;
+  string title = 2;
+  repeated DisplayItem display_items = 3;
+  // 每次履约可提交的最大数量，取值 1 至 100。
+  int32 max_quantity = 4;
+}
+
+// ListEntitlementVersionsRequest 请求当前租户可选版本的稳定分页。
+message ListEntitlementVersionsRequest {
+  // 页码从 1 开始，0 表示默认值 1。
+  int32 current = 1;
+  // 页容量为 1 至 100，0 表示默认值 20。
+  int32 size = 2;
+}
+
+// ListEntitlementVersionsResponse 返回可绑定版本和分页信息。
+message ListEntitlementVersionsResponse {
+  repeated EntitlementVersion records = 1;
+  int64 total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// EntitlementVersionPurpose 区分销售资格核验和草稿绑定。
+enum EntitlementVersionPurpose {
+  // 缺省值沿用旧客户端的销售资格语义。
+  ENTITLEMENT_VERSION_PURPOSE_UNSPECIFIED = 0;
+  ENTITLEMENT_VERSION_PURPOSE_SALES_ELIGIBILITY = 1;
+  ENTITLEMENT_VERSION_PURPOSE_DRAFT_BINDING = 2;
+}
+
+// GetEntitlementVersionRequest 按所选用途核验不可变版本引用。
+message GetEntitlementVersionRequest {
+  string version_id = 1;
+  EntitlementVersionPurpose purpose = 2;
+}
+
+// PreviewPurchaseRequest 校验指定租户买家购买一个权益版本的资格。
+message PreviewPurchaseRequest {
+  string buyer_id = 1;
+  string version_id = 2;
+  int32 quantity = 3;
+  // 商城按当前租户从受信 SKU 取得的商品雪花 ID。缺省沿用旧购买契约。
+  string product_id = 4;
+}
+
+// PurchaseTerms 是成交后必须在受理锁内复核的购买约定。
+message PurchaseTerms {
+  // activate 从实际开通时刻起算。renew 必须选择一种续期约定。
+  string action = 1;
+  // 旧预约在固定时段开始时交付。
+  Reservation period = 2;
+  // 同商品直接续期，互斥于 period，提交时须携带 product_id。
+  DirectRenewal direct_renewal = 3;
+}
+
+// DirectRenewal 固定原订阅及续期前后的服务到期 Unix 秒。
+message DirectRenewal {
+  string subscription_id = 1;
+  int64 previous_expires_at = 2;
+  int64 expires_at = 3;
+}
+
+// Reservation 以 Unix 秒表示已约定或实际确认的半开周期。
+message Reservation {
+  int64 starts_at = 1;
+  int64 expires_at = 2;
+}
+
+// PurchasePreview 返回允许的购买约定或稳定的阻止原因。
+message PurchasePreview {
+  PurchaseTerms terms = 1;
+  string reason = 2;
+  int64 committed_until = 3;
+  EntitlementVersion version = 4;
+  int32 duration_days = 5;
+  int64 quota_bytes = 6;
+}
+
+// SubmitFulfillmentRequest 以商城成交快照发起幂等履约。
+message SubmitFulfillmentRequest {
+  // 由商城为任务生成，同一租户内始终唯一。
+  string fulfillment_id = 1;
+  string order_id = 2;
+  string buyer_id = 3;
+  string version_id = 4;
+  int32 quantity = 5;
+  PurchaseTerms purchase_terms = 6;
+  // 来自成交订单项的商品雪花 ID，重投沿用原值。
+  string product_id = 7;
+}
+
+// GetFulfillmentRequest 在当前租户按履约标识回查对应买家的持久结果。
+message GetFulfillmentRequest {
+  string fulfillment_id = 1;
+  string buyer_id = 2;
+}
+
+// FulfillmentStatus 表示交付方已持久化的结果。
+enum FulfillmentStatus {
+  FULFILLMENT_STATUS_UNSPECIFIED = 0;
+  // 已受理且仍在处理。
+  FULFILLMENT_STATUS_PROCESSING = 1;
+  // 交付方需要核实外部副作用。
+  FULFILLMENT_STATUS_UNCERTAIN = 2;
+  // 已确认交付。
+  FULFILLMENT_STATUS_DELIVERED = 3;
+  // 已确认永久失败且无交付副作用。
+  FULFILLMENT_STATUS_NOT_DELIVERED = 4;
+}
+
+// FulfillmentResult 返回可回读的履约状态及安全引用。
+message FulfillmentResult {
+  string fulfillment_id = 1;
+  FulfillmentStatus status = 2;
+  // 已交付时可返回交付方业务资源的非敏感标识。
+  string resource_id = 3;
+  // 确认未交付时返回稳定业务原因码，供商城核对及补偿。
+  string failure_code = 4;
+  // 预约交付仍在处理中时，可返回建议的下次回查 Unix 秒。0 沿用正常回查。
+  int64 next_check_at = 5;
+  // 由交付方确认的预约时段，独立于回查调度。
+  Reservation reservation = 6;
+  // 面板已确认的续期目标 Unix 秒。仅已交付的直接续期有值，resource_id 为原订阅 ID。
+  int64 renewed_expires_at = 7;
+}
+
+// FulfillmentService 仅供持有内网服务身份及对应租户授权的调用方调用。
+service FulfillmentService {
+  option (blade.v1.service) = {
+    logical_service: "vpn"
+    default_rpc_scope: "blade.rpc.vpn.fulfillment"
+    default_rpc_identity: MACHINE
+    gateway_exposed: false
+    backend_auth_mode: GATEWAY_DELEGATED
+  };
+
+  // ListEntitlementVersions 列出当前可绑定的版本。
+  rpc ListEntitlementVersions(ListEntitlementVersionsRequest) returns (ListEntitlementVersionsResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+      }
+    };
+  }
+  // GetEntitlementVersion 核验版本归属和新开通资格。
+  rpc GetEntitlementVersion(GetEntitlementVersionRequest) returns (EntitlementVersion) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+      }
+    };
+  }
+  // PreviewPurchase 只读校验买家购买资格，由支持该能力的交付方实现。
+  rpc PreviewPurchase(PreviewPurchaseRequest) returns (PurchasePreview) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+      }
+    };
+  }
+  // SubmitFulfillment 先回放持久记录，相同标识异参返回 AlreadyExists。
+  rpc SubmitFulfillment(SubmitFulfillmentRequest) returns (FulfillmentResult) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+        retryable: false
+      }
+    };
+  }
+  // GetFulfillment 查询持久结果，当前租户中无该买家对应记录时返回 NotFound。
+  rpc GetFulfillment(GetFulfillmentRequest) returns (FulfillmentResult) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+      }
+    };
+  }
+}

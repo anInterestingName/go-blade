@@ -1,0 +1,64 @@
+# 商城内部 RPC 与用户鉴权
+
+2026-11-19 按用户确认，Gateway 到 Commerce 沿用现有调用方式。外部请求由 Gateway 统一验证 JWT，内部使用普通 gRPC，通过 `pkg/rpc` 透传 `BladeClaims` 和租户 Metadata。
+
+商城后台和买家接口共用 Gateway RBAC，支持精确 action、全局通配权限及有效超管角色。所有商城 RPC 通过 System 的 `ResolveBusinessAccess` 实时核验租户、账号和角色权限。后台使用统一的合并 DataScope，买家积分、订单与交付仍按本人归属查询。内部身份 Metadata 依赖受控网络入口。
+
+## 配置
+
+Gateway 始终注册商城路由，通过 `CommerceTenantID` 与 `Upstreams.Commerce` 连接商城。Commerce 启动需要经营租户、MySQL、RPC 监听、System 地址和原有卡密密钥。可选 Resource 只需提供有效地址。商城启用开关已退出 Gateway 和 Commerce 配置。
+
+```yaml
+# Gateway
+CommerceTenantID: "000000"
+Upstreams:
+  Commerce:
+    Target: nacos:///service-commerce
+
+# Commerce（独立配置文件）
+OperatingTenantID: "000000"
+RpcServer:
+  ListenOn: 127.0.0.1:9006
+System:
+  Target: nacos:///service-system
+CardKeyringFile: ../../dist/service-secrets/commerce-card-keyring.yaml
+```
+
+业务服务履约通过 [通用契约](../commerce-fulfillment-contract.md) 接入。以下是可选的商城配置示例。
+
+```yaml
+FulfillmentProviders:
+  membership:
+    Name: 会员
+    RPC:
+      Target: nacos:///service-membership
+    TenantIDs: ["000000"]
+    CredentialFile: /run/secrets/commerce-membership
+    SalesEnabled: false
+```
+
+凭证文件保存 32 字节随机值的无填充 Base64URL 表示，由商城和对应交付方分别挂载。交付方只在履约 RPC 中验证该凭证及允许访问的租户。保持原有受控内网访问限制。销售开关默认关闭，可以独立暂停新兑换。已成交任务继续沿用原路由和凭证回查，待存量结束后再撤下交付方注册。
+
+## 部署切换
+
+仓库 `deploy/nacos/dev-go/` 模板已统一移除 System 的 `RpcTLS` 与各调用方的 `SystemTLS`，Commerce 使用普通 gRPC 注册 `service-commerce`，不再登记 `security=mtls`。Kubernetes 商城 Deployment 和发布脚本不再要求 `service-commerce-mtls` Secret，保留 `service-commerce-keyring`。
+
+本次授权升级按 System → Commerce → Gateway 的顺序发布。配置中心保留两个服务一致的经营租户和现有上游地址，并清理旧商城开关字段。仍使用早期商城强制 mTLS 版本的环境需先成套完成内部 RPC 配置切换。
+
+`pkg/rpc`、System、Resource 以及其他调用方原有可选 TLS 工具保留，默认模板不启用；后续需要内部服务验证时再统一设计。回退旧代码时，须将服务端和客户端证书配置成套恢复。
+
+## 验证
+
+回归覆盖全部商城路由的 RBAC、经营租户停用、权限撤销时的网关缓存、合并数据范围、完整兑换与重试，以及本人交付归属。数据库结构和角色授权迁移保持原有行为。
+
+早期 B/C/D 批次文档与证据中的强制 mTLS 描述是当时实现记录；当前传输与鉴权方式以本文为准。
+
+## 用户积分账户同步
+
+用户资料由 System 提供，Commerce 使用已有 `blade_commerce_asset_account` 表保存积分状态。经营租户内现有用户和后续新增用户使用相同的同步路径。同步创建初始为 0 的账户，数据库唯一键保证重复同步只建一条。历史余额、积分流水及已有入账记录的归属继续有效。
+
+上线按 System → Commerce → Gateway → Saber 的顺序。自动建账需要在 Commerce 配置 `AccountRoster.Caller` 与 `AccountRoster.CredentialFile`，并在 System 的 `RuntimeSettings.Callers` 中为同一调用方配置相同服务凭证、`Namespaces: [commerce-roster]` 和经营租户 `TenantIDs`。配对示例见 `deploy/nacos/dev-go/` 的两份服务配置。同步启动后立即执行首轮，随后每隔 15 秒执行，故障恢复后补齐。此路径可在关闭 MQ 的环境中运行。
+
+未配置同步凭证时，运营列表按当前授权范围读取用户资料，并将暂缺积分记录的用户显示为 0 分待开户。手工发放仍可完成首次建账。同步启用后，列表可同时按已记账账户的归属快照与未记账用户的当前部门授权。
+
+回退时先回退 Commerce 或关闭同步配置，再回退 System 的目录契约。已初始化的零积分账户与既有流水可由旧商城代码读取，数据库无需回退。

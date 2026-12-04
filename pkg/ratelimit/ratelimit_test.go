@@ -154,3 +154,37 @@ func TestRateLimitMiddleware_HTTP429AndTenantIsolation(t *testing.T) {
 	handler(recOtherTenant, reqOtherTenant)
 	require.Equal(t, http.StatusOK, recOtherTenant.Code)
 }
+
+func TestDynamicLimiter_HotUpdateEnableDisableAndQuota(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	ctx := context.Background()
+
+	// 1. 初始 Rate=0（未开启限流），连续请求均放行
+	limiter := NewDynamicLimiter(Config{Rate: 0})
+	for i := 0; i < 10; i++ {
+		ok, err := limiter.Allow(ctx, "hot:key")
+		require.NoError(t, err)
+		assert.True(t, ok)
+	}
+
+	// 2. 热更新开启限流 Rate=2, Window=2s
+	limiter.UpdateConfig(Config{Rate: 2, Window: 2 * time.Second})
+	ok1, _ := limiter.Allow(ctx, "hot:key")
+	ok2, _ := limiter.Allow(ctx, "hot:key")
+	ok3, _ := limiter.Allow(ctx, "hot:key")
+	assert.True(t, ok1)
+	assert.True(t, ok2)
+	assert.False(t, ok3)
+
+	// 3. 热更新调高配额至 Rate=5，原本被限流的第 4 次请求立即放行
+	limiter.UpdateConfig(Config{Rate: 5, Window: 2 * time.Second})
+	ok4, _ := limiter.Allow(ctx, "hot:key")
+	assert.True(t, ok4)
+
+	// 4. 热更新关闭限流 Rate=0，后续无限放行
+	limiter.UpdateConfig(Config{Rate: 0})
+	for i := 0; i < 10; i++ {
+		ok, _ := limiter.Allow(ctx, "hot:key")
+		assert.True(t, ok)
+	}
+}

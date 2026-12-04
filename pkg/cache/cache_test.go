@@ -167,3 +167,95 @@ func TestCache_GetOrLoad_Singleflight_50Concurrency(t *testing.T) {
 	assert.Equal(t, int64(8888), val.ID)
 	assert.Equal(t, int32(1), loaderCalls.Load())
 }
+
+func TestCache_DisableLocalMemory_RemoteOnly(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+
+	rdsClient := zeroredis.MustNewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	})
+	ctx := context.Background()
+
+	c1 := NewCache[testUser](Options{
+		Prefix:             "blade:test:nolocal:",
+		DefaultTTL:         5 * time.Second,
+		DisableLocalMemory: true,
+		Remote:             rdsClient,
+	})
+	c2 := NewCache[testUser](Options{
+		Prefix:             "blade:test:nolocal:",
+		DefaultTTL:         5 * time.Second,
+		DisableLocalMemory: true,
+		Remote:             rdsClient,
+	})
+
+	u := testUser{ID: 77, Name: "Shared"}
+	require.NoError(t, c1.Set(ctx, "k", u, 5*time.Second))
+
+	// 本地内存 Map 必须始终保持为空
+	c1.mu.RLock()
+	require.Empty(t, c1.mem)
+	c1.mu.RUnlock()
+
+	got, ok, err := c2.Get(ctx, "k")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, u, got)
+
+	// 从 Redis 删除后 c1 与 c2 均不再返回旧值
+	require.NoError(t, c2.Delete(ctx, "k"))
+	_, ok, err = c1.Get(ctx, "k")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
+func TestSingleflight_CoalesceAndCallerTimeoutIsolation(t *testing.T) {
+	sf := NewSingleflight[int](time.Second)
+	var calls atomic.Int32
+	release := make(chan struct{})
+
+	// 1. 首个调用方设置很短的超时并提前取消，不应打断共享回源
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var err1, err2 error
+	var val2 int
+
+	go func() {
+		defer wg.Done()
+		_, err1 = sf.Do(shortCtx, "k1", func(ctx context.Context) (int, error) {
+			calls.Add(1)
+			select {
+			case <-release:
+				return 42, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		})
+	}()
+
+	time.Sleep(5 * time.Millisecond)
+	go func() {
+		defer wg.Done()
+		val2, err2 = sf.Do(context.Background(), "k1", func(ctx context.Context) (int, error) {
+			calls.Add(1)
+			return 99, nil
+		})
+	}()
+
+	// 等待第一个调用方超时退出后放行共享回源
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	require.ErrorIs(t, err1, context.DeadlineExceeded)
+	require.NoError(t, err2)
+	require.Equal(t, 42, val2)
+	require.Equal(t, int32(1), calls.Load())
+}

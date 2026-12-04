@@ -1,0 +1,279 @@
+// Package blade.v1 定义全仓统一契约驱动网关、授权与 RPC 策略元模型扩展选项。
+syntax = "proto3";
+
+package blade.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "github.com/go-blade/api/proto/blade/v1;bladev1";
+
+// RpcIdentity 定义内网 RPC 入口允许的调用主体身份类型。
+enum RpcIdentity {
+  // RPC_IDENTITY_UNSPECIFIED 未指定调用主体身份。
+  RPC_IDENTITY_UNSPECIFIED = 0;
+  // INHERIT 继承所属 ServiceOptions 的 default_rpc_identity。
+  INHERIT = 1;
+  // USER 仅允许携带合法用户委托信息的调用方。
+  USER = 2;
+  // MACHINE 仅允许纯机器凭据调用且禁止携带用户委托信息。
+  MACHINE = 3;
+  // EITHER 同时兼容合法机器调用或合法用户委托调用。
+  EITHER = 4;
+}
+
+// BackendAuthMode 定义下游服务端契约拦截器的 RBAC 复核模式。
+enum BackendAuthMode {
+  // BACKEND_AUTH_MODE_UNSPECIFIED 未指定服务端复核模式。
+  BACKEND_AUTH_MODE_UNSPECIFIED = 0;
+  // REALTIME_RESOLVE 实时调用 System.ResolveBusinessAccess 复核权限并注入 DataScope。
+  REALTIME_RESOLVE = 1;
+  // GATEWAY_DELEGATED 在 TLS 与受限调用方前提下信任网关实时校验后的委托身份。
+  GATEWAY_DELEGATED = 2;
+}
+
+// JsonNaming 定义网关 HTTP 请求与响应的 JSON 字段命名风格。
+enum JsonNaming {
+  // JSON_NAMING_UNSPECIFIED 未显式指定命名风格（服务未声明时默认 SNAKE_CASE）。
+  JSON_NAMING_UNSPECIFIED = 0;
+  // SNAKE_CASE 使用 proto 下划线蛇形字段名。
+  SNAKE_CASE = 1;
+  // CAMEL_CASE 使用 protojson 标准小驼峰字段名。
+  CAMEL_CASE = 2;
+}
+
+// TenantMode 定义网关与服务端对请求租户上下文的校验策略。
+enum TenantMode {
+  // TENANT_MODE_UNSPECIFIED 未指定租户校验策略。
+  TENANT_MODE_UNSPECIFIED = 0;
+  // REQUIRED 必须存在合法且一致的租户标识。
+  REQUIRED = 1;
+  // COMMERCE_FIXED 核验固定经营租户（例如 "000000"）。
+  COMMERCE_FIXED = 2;
+  // OPTIONAL 允许未携带租户头（由默认租户兜底）。
+  OPTIONAL = 3;
+}
+
+// ErrorProfile 定义网关统一错误响应的领域错误映射配置。
+enum ErrorProfile {
+  // ERROR_PROFILE_UNSPECIFIED 未指定错误映射配置（默认 STANDARD）。
+  ERROR_PROFILE_UNSPECIFIED = 0;
+  // STANDARD 使用平台标准统一错误响应映射。
+  STANDARD = 1;
+  // COMMERCE 使用商城域错误映射与安全文案收敛。
+  COMMERCE = 2;
+  // PAYMENT 使用支付域错误映射与安全文案收敛。
+  PAYMENT = 3;
+}
+
+// RequestMode 定义网关输入解码器的解析模式。
+enum RequestMode {
+  // REQUEST_MODE_UNSPECIFIED 未指定请求解码模式。
+  REQUEST_MODE_UNSPECIFIED = 0;
+  // JSON_STRICT 严格 JSON Token 校验（拒收未知字段、别名、重复键、null、尾随数据及未授权注入字段）。
+  JSON_STRICT = 1;
+  // JSON 标准 JSON 校验与契约字段检查。
+  JSON = 2;
+  // QUERY 从 URL 查询参数白名单解析标量及标量切片字段。
+  QUERY = 3;
+  // ID_LIST 兼容 Query ids=1,2 与 JSON {"ids":[...]} 批量标识列表。
+  ID_LIST = 4;
+  // REQUEST_MODE_CUSTOM 交由 custom_handler 自定义解析请求。
+  REQUEST_MODE_CUSTOM = 5;
+}
+
+// ResponseMode 定义网关响应编码与适配模式。
+enum ResponseMode {
+  // RESPONSE_MODE_UNSPECIFIED 未指定响应模式（非自定义处理器默认 PROTO_JSON）。
+  RESPONSE_MODE_UNSPECIFIED = 0;
+  // PROTO_JSON 按 json_naming 与 EmitDefaultValues=true 编码响应并包装标准信封。
+  PROTO_JSON = 1;
+  // VO_ADAPTER 经强类型历史 VO 适配器转换并脱敏后包装标准信封。
+  VO_ADAPTER = 2;
+  // RESPONSE_MODE_CUSTOM 交由 custom_handler 自定义输出响应。
+  RESPONSE_MODE_CUSTOM = 3;
+}
+
+// IdempotentMode 定义写接口幂等防重放治理模式。
+enum IdempotentMode {
+  // IDEMPOTENT_MODE_UNSPECIFIED 未指定幂等模式（默认 DEFAULT）。
+  IDEMPOTENT_MODE_UNSPECIFIED = 0;
+  // DEFAULT 走标准网关幂等中间件治理。
+  DEFAULT = 1;
+  // BYPASS_REPLAY 跳过幂等重放校验（如回调或只读型 POST 查询）。
+  BYPASS_REPLAY = 2;
+  // HEADER_KEY 校验单值 Idempotency-Key 并拒绝冲突的旧式幂等头。
+  HEADER_KEY = 3;
+}
+
+// AccessLevel 定义网关路由的对外访问认证与鉴权级别。
+enum AccessLevel {
+  // ACCESS_LEVEL_UNSPECIFIED 未指定访问级别。
+  ACCESS_LEVEL_UNSPECIFIED = 0;
+  // PUBLIC 公开白名单路由，免用户登录态访问。
+  PUBLIC = 1;
+  // AUTHENTICATED 需已登录用户态，但不要求特定 RBAC 权限码。
+  AUTHENTICATED = 2;
+  // PERMISSION 需已登录用户态且满足声明的 RBAC 权限码集合。
+  PERMISSION = 3;
+}
+
+// PermissionMode 定义多权限码之间的组合判定逻辑。
+enum PermissionMode {
+  // PERMISSION_MODE_UNSPECIFIED 未指定权限组合模式（默认 ALL）。
+  PERMISSION_MODE_UNSPECIFIED = 0;
+  // ALL 必须同时具备全部声明的权限码。
+  ALL = 1;
+  // ANY 具备任意一个声明的权限码即可通过。
+  ANY = 2;
+}
+
+// HttpProfile 定义服务级默认 HTTP 治理配置。
+message HttpProfile {
+  // json_naming 服务级默认 JSON 字段命名风格。
+  JsonNaming json_naming = 1;
+  // no_store 是否默认输出 Cache-Control: no-store 响应头。
+  bool no_store = 2;
+  // omit_audit_payload 是否在操作审计中省略请求载荷。
+  bool omit_audit_payload = 3;
+  // max_body_bytes 服务级默认最大请求体字节数（0 表示不额外覆写网关默认上限）。
+  int64 max_body_bytes = 4;
+  // tenant_mode 服务级默认租户校验策略。
+  TenantMode tenant_mode = 5;
+  // error_profile 服务级默认域错误映射配置。
+  ErrorProfile error_profile = 6;
+}
+
+// ServiceOptions 定义 Protobuf Service 级统一契约根选项。
+message ServiceOptions {
+  // logical_service 所属逻辑部署服务名（如 commerce、vpn、system、auth）。
+  string logical_service = 1;
+  // default_rpc_scope 默认内网 RPC 机器鉴权 scope。
+  string default_rpc_scope = 2;
+  // default_rpc_identity 服务级默认调用主体身份策略。
+  RpcIdentity default_rpc_identity = 3;
+  // gateway_exposed 是否允许网关按服务通配调用该服务。
+  bool gateway_exposed = 4;
+  // backend_auth_mode 服务端契约拦截器默认 RBAC 复核模式。
+  BackendAuthMode backend_auth_mode = 5;
+  // default_http_profile 服务级默认 HTTP 治理配置。
+  HttpProfile default_http_profile = 6;
+}
+
+// HttpBinding 定义单个 RPC 方法的 HTTP 路由映射与网关治理选项。
+message HttpBinding {
+  // method HTTP 请求方法（GET / POST / PUT / DELETE）。
+  string method = 1;
+  // path 路由路径（以 / 开头，支持 :param 或 {param} 路径参数）。
+  string path = 2;
+  // additional_bindings 额外 HTTP 路由绑定列表（不允许再嵌套）。
+  repeated HttpBinding additional_bindings = 3;
+  // request_mode 请求解码模式。
+  RequestMode request_mode = 4;
+  // response_mode 响应编码模式。
+  ResponseMode response_mode = 5;
+  // custom_handler 是否走网关协议逃生舱手写处理器。
+  bool custom_handler = 6;
+  // json_naming 可选方法级 JSON 命名风格覆写。
+  JsonNaming json_naming = 7;
+  // no_store 可选方法级 Cache-Control: no-store 覆写。
+  optional bool no_store = 8;
+  // omit_audit_payload 可选方法级审计省略载荷覆写。
+  optional bool omit_audit_payload = 9;
+  // max_body_bytes 可选方法级最大请求体字节数覆写。
+  optional int64 max_body_bytes = 10;
+  // idempotent_mode 幂等防重放模式。
+  IdempotentMode idempotent_mode = 11;
+  // audit_object_field 用于提取审计对象 ID 的输入字段名或点分路径。
+  string audit_object_field = 12;
+  // audit_target_field 用于提取审计目标标识的输入字段名或点分路径。
+  string audit_target_field = 13;
+  // rate_limit_group 可选独立限流分组标识。
+  string rate_limit_group = 14;
+  // access_override 可选单绑定对外访问认证级别覆写（未指定时继承方法级 auth.access）。
+  AccessLevel access_override = 15;
+  // permissions_override 可选单绑定 RBAC 权限码列表覆写（非空时替换方法级 auth.permissions）。
+  repeated string permissions_override = 16;
+  // permission_mode_override 可选单绑定多权限码判定模式覆写（未指定时继承方法级 auth.permission_mode）。
+  PermissionMode permission_mode_override = 17;
+  // exact_permission_override 可选单绑定实时精确权限校验覆写（未设置时继承方法级 auth.exact_permission）。
+  optional bool exact_permission_override = 18;
+  // tenant_mode_override 可选单绑定租户校验策略覆写（未指定时继承方法级 auth.tenant_mode）。
+  TenantMode tenant_mode_override = 19;
+  // optional_auth 可选单绑定公开路由可选鉴权标记（true 表示匿名放行但携带令牌时强制校验）。
+  optional bool optional_auth = 20;
+}
+
+// AuthPolicy 定义单个 RPC 方法的对外访问控制与服务端复核覆写策略。
+message AuthPolicy {
+  // access 网关对外访问认证级别。
+  AccessLevel access = 1;
+  // permissions 当 access 为 PERMISSION 时必填的 RBAC 权限码列表。
+  repeated string permissions = 2;
+  // permission_mode 多权限码判定模式（ALL / ANY）。
+  PermissionMode permission_mode = 3;
+  // exact_permission 是否强制网关执行实时精确权限校验。
+  bool exact_permission = 4;
+  // backend_auth_mode 可选方法级服务端复核模式覆写。
+  BackendAuthMode backend_auth_mode = 5;
+  // tenant_mode 可选方法级租户校验策略覆写。
+  TenantMode tenant_mode = 6;
+  // target_user_field 用于提取目标用户 ID 的输入字段名或点分路径。
+  string target_user_field = 7;
+  // optional_auth 是否在 PUBLIC 路由上启用可选鉴权（未携带令牌头时匿名放行，携带令牌头时校验合法性）。
+  bool optional_auth = 8;
+}
+
+// RpcPolicy 定义单个 RPC 方法的内网机器策略与调用弹性选项。
+message RpcPolicy {
+  // identity 方法级调用主体身份策略（INHERIT 或未指定时继承服务默认值）。
+  RpcIdentity identity = 1;
+  // callers 允许横向调用该方法的内部非网关服务名列表。
+  repeated string callers = 2;
+  // scope 可选方法级内网 RPC 鉴权 scope 覆写。
+  string scope = 3;
+  // retryable 可选方法级重试图标记（未显式设置时 GET 默认 true，其余默认 false）。
+  optional bool retryable = 4;
+  // timeout_ms 可选方法级 RPC 超时毫秒数（0 表示使用网关默认超时）。
+  optional int32 timeout_ms = 5;
+}
+
+// MethodOptions 定义 Protobuf Method 级统一契约根选项。
+message MethodOptions {
+  // http 网关 HTTP 路由绑定（内部纯 RPC 方法可省略）。
+  HttpBinding http = 1;
+  // auth 访问控制与服务端复核策略。
+  AuthPolicy auth = 2;
+  // rpc 内网机器策略与调用选项。
+  RpcPolicy rpc = 3;
+}
+
+// FieldOptions 定义 Protobuf Message Field 级校验、脱敏与可见性选项。
+message FieldOptions {
+  // required 在 JSON_STRICT / QUERY 与 OpenAPI 中强制要求字段存在且非 null。
+  bool required = 1;
+  // mask 字段脱敏规则名称（需匹配 pkg/crypto 支持规则）。
+  string mask = 2;
+  // write_only 写入专用凭据标记，禁止出现在任何响应消息中。
+  bool write_only = 3;
+  // server_injected 服务端注入字段标记，禁止客户端提交并从请求文档剔除。
+  bool server_injected = 4;
+  // id_string 十进制雪花 ID 字符串格式校验与 OpenAPI 字符串类型标记。
+  bool id_string = 5;
+  // json_name_override 可选单字段 JSON 名称兼容覆写。
+  string json_name_override = 6;
+}
+
+extend google.protobuf.ServiceOptions {
+  // service 挂载在 Protobuf Service 上的统一契约选项（扩展号段 50001–50010）。
+  ServiceOptions service = 50001;
+}
+
+extend google.protobuf.MethodOptions {
+  // method 挂载在 Protobuf Method 上的统一契约选项（扩展号段 50001–50010）。
+  MethodOptions method = 50002;
+}
+
+extend google.protobuf.FieldOptions {
+  // field 挂载在 Protobuf Field 上的统一契约选项（扩展号段 50001–50010）。
+  FieldOptions field = 50003;
+}

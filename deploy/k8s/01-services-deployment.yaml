@@ -1,6 +1,7 @@
 # =============================================================================
 # go-blade 核心微服务 Kubernetes 生产级 Deployment 与 Service 编排清单
 # 对接标准 K8s Liveness (/healthz/live)、Readiness (/healthz/ready) 与 Prometheus (/metrics)
+# 监听地址和端口由目标环境 Nacos 配置提供，须与容器端口和探针一致。
 # =============================================================================
 
 apiVersion: apps/v1
@@ -21,7 +22,7 @@ spec:
         app: service-gateway
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8000"
+        prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 30
@@ -29,23 +30,33 @@ spec:
         - name: service-gateway
           image: go-blade/service-gateway:latest
           imagePullPolicy: IfNotPresent
-          args: ["-f", "/app/etc/gateway.yaml"]
+          args: ["-f", "/app/bootstrap/nacos.yaml"]
           ports:
             - name: http
-              containerPort: 8000
+              containerPort: 8080
+          env:
+            - name: NACOS_INSTANCE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           envFrom:
-            - configMapRef:
-                name: blade-common-env
+            - secretRef:
+                name: service-gateway-runtime
+                optional: true
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /app/bootstrap
+              readOnly: true
           livenessProbe:
             httpGet:
               path: /healthz/live
-              port: 8000
+              port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /healthz/ready
-              port: 8000
+              port: 8080
             initialDelaySeconds: 5
             periodSeconds: 5
           resources:
@@ -55,6 +66,10 @@ spec:
             limits:
               cpu: "1000m"
               memory: "512Mi"
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: blade-bootstrap
 ---
 apiVersion: v1
 kind: Service
@@ -67,8 +82,8 @@ spec:
     app: service-gateway
   ports:
     - name: http
-      port: 8000
-      targetPort: 8000
+      port: 8080
+      targetPort: 8080
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -88,7 +103,7 @@ spec:
         app: service-auth
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8081"
+        prometheus.io/port: "8888"
         prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 30
@@ -96,27 +111,48 @@ spec:
         - name: service-auth
           image: go-blade/service-auth:latest
           imagePullPolicy: IfNotPresent
-          args: ["-f", "/app/etc/auth.yaml"]
+          args: ["-f", "/app/bootstrap/nacos.yaml"]
           ports:
             - name: http
-              containerPort: 8081
+              containerPort: 8888
             - name: grpc
               containerPort: 9001
+          env:
+            - name: NACOS_INSTANCE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           envFrom:
-            - configMapRef:
-                name: blade-common-env
+            - secretRef:
+                name: service-auth-runtime
+                optional: true
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /app/bootstrap
+              readOnly: true
           livenessProbe:
             httpGet:
               path: /healthz/live
-              port: 8081
+              port: 8888
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /healthz/ready
-              port: 8081
+              port: 8888
             initialDelaySeconds: 5
             periodSeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: blade-bootstrap
 ---
 apiVersion: v1
 kind: Service
@@ -128,8 +164,8 @@ spec:
     app: service-auth
   ports:
     - name: http
-      port: 8081
-      targetPort: 8081
+      port: 8888
+      targetPort: 8888
     - name: grpc
       port: 9001
       targetPort: 9001
@@ -152,7 +188,7 @@ spec:
         app: service-system
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8082"
+        prometheus.io/port: "8889"
         prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 30
@@ -160,27 +196,48 @@ spec:
         - name: service-system
           image: go-blade/service-system:latest
           imagePullPolicy: IfNotPresent
-          args: ["-f", "/app/etc/system.yaml"]
+          args: ["-f", "/app/bootstrap/nacos.yaml"]
           ports:
             - name: http
-              containerPort: 8082
+              containerPort: 8889
             - name: grpc
               containerPort: 9002
+          env:
+            - name: NACOS_INSTANCE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           envFrom:
-            - configMapRef:
-                name: blade-common-env
+            - secretRef:
+                name: service-system-runtime
+                optional: true
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /app/bootstrap
+              readOnly: true
           livenessProbe:
             httpGet:
               path: /healthz/live
-              port: 8082
+              port: 8889
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /healthz/ready
-              port: 8082
+              port: 8889
             initialDelaySeconds: 5
             periodSeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: blade-bootstrap
 ---
 apiVersion: v1
 kind: Service
@@ -192,8 +249,8 @@ spec:
     app: service-system
   ports:
     - name: http
-      port: 8082
-      targetPort: 8082
+      port: 8889
+      targetPort: 8889
     - name: grpc
       port: 9002
       targetPort: 9002
@@ -216,7 +273,7 @@ spec:
         app: service-desk
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8083"
+        prometheus.io/port: "8890"
         prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 30
@@ -224,27 +281,48 @@ spec:
         - name: service-desk
           image: go-blade/service-desk:latest
           imagePullPolicy: IfNotPresent
-          args: ["-f", "/app/etc/desk.yaml"]
+          args: ["-f", "/app/bootstrap/nacos.yaml"]
           ports:
             - name: http
-              containerPort: 8083
+              containerPort: 8890
             - name: grpc
               containerPort: 9003
+          env:
+            - name: NACOS_INSTANCE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           envFrom:
-            - configMapRef:
-                name: blade-common-env
+            - secretRef:
+                name: service-desk-runtime
+                optional: true
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /app/bootstrap
+              readOnly: true
           livenessProbe:
             httpGet:
               path: /healthz/live
-              port: 8083
+              port: 8890
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /healthz/ready
-              port: 8083
+              port: 8890
             initialDelaySeconds: 5
             periodSeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: blade-bootstrap
 ---
 apiVersion: v1
 kind: Service
@@ -256,8 +334,239 @@ spec:
     app: service-desk
   ports:
     - name: http
-      port: 8083
-      targetPort: 8083
+      port: 8890
+      targetPort: 8890
     - name: grpc
       port: 9003
       targetPort: 9003
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: service-resource
+  namespace: go-blade
+  labels:
+    app: service-resource
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: service-resource
+  template:
+    metadata:
+      labels:
+        app: service-resource
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8891"
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: service-resource
+          image: go-blade/service-resource:latest
+          imagePullPolicy: IfNotPresent
+          args: ["-f", "/app/bootstrap/nacos.yaml"]
+          ports:
+            - name: http
+              containerPort: 8891
+            - name: grpc
+              containerPort: 9004
+          env:
+            - name: NACOS_INSTANCE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          envFrom:
+            - secretRef:
+                name: service-resource-runtime
+                optional: true
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /app/bootstrap
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /healthz/live
+              port: 8891
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 8891
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: blade-bootstrap
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service-resource
+  namespace: go-blade
+spec:
+  selector:
+    app: service-resource
+  ports:
+    - name: http
+      port: 8891
+      targetPort: 8891
+    - name: grpc
+      port: 9004
+      targetPort: 9004
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: service-ai
+  namespace: go-blade
+  labels:
+    app: service-ai
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: service-ai
+  template:
+    metadata:
+      labels:
+        app: service-ai
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8892"
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: service-ai
+          image: go-blade/service-ai:latest
+          imagePullPolicy: IfNotPresent
+          args: ["-f", "/app/bootstrap/nacos.yaml"]
+          ports:
+            - name: http
+              containerPort: 8892
+            - name: grpc
+              containerPort: 9005
+          env:
+            - name: NACOS_INSTANCE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          envFrom:
+            - secretRef:
+                name: service-ai-runtime
+                optional: true
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /app/bootstrap
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /healthz/live
+              port: 8892
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 8892
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: blade-bootstrap
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service-ai
+  namespace: go-blade
+spec:
+  selector:
+    app: service-ai
+  ports:
+    - name: http
+      port: 8892
+      targetPort: 8892
+    - name: grpc
+      port: 9005
+      targetPort: 9005
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: service-commerce
+  namespace: go-blade
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: service-commerce
+  template:
+    metadata:
+      labels:
+        app: service-commerce
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8893"
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: service-commerce
+          image: go-blade/service-commerce:latest
+          args: ["-f", "/app/bootstrap/nacos.yaml"]
+          ports:
+            - {name: http, containerPort: 8893}
+            - {name: grpc, containerPort: 9006}
+          env:
+            - name: NACOS_INSTANCE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          envFrom:
+            - secretRef: {name: service-commerce-runtime, optional: true}
+          volumeMounts:
+            - {name: bootstrap, mountPath: /app/bootstrap, readOnly: true}
+            - {name: keyring, mountPath: /app/keyring, readOnly: true}
+          livenessProbe:
+            httpGet: {path: /healthz/live, port: http}
+          readinessProbe:
+            httpGet: {path: /healthz/ready, port: http}
+          resources:
+            requests: {cpu: "100m", memory: "128Mi"}
+            limits: {cpu: "1000m", memory: "512Mi"}
+      volumes:
+        - name: bootstrap
+          configMap: {name: blade-bootstrap}
+        - name: keyring
+          secret: {secretName: service-commerce-keyring}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service-commerce
+  namespace: go-blade
+spec:
+  selector:
+    app: service-commerce
+  ports:
+    - {name: grpc, port: 9006, targetPort: grpc}

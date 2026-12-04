@@ -22,7 +22,7 @@ go-blade 是一个契约优先的 Go 微服务底座，设计目标是让服务�
 
 | 层次 | 当前实现 | 作用 |
 | --- | --- | --- |
-| 工作区 | go.work | 将 api、pkg 和四个服务模块放在同一工作区内开发和检查 |
+| 工作区 | go.work | 将 api、pkg 和五个服务模块放在同一工作区内开发和检查 |
 | 契约 | Protobuf + gRPC | api/proto/<domain>/v1 统一定义服务间接口 |
 | HTTP | go-zero REST | 网关负责鉴权、协议转换、统一响应和流量治理 |
 | 持久化 | GORM + MySQL | 租户隔离、审计字段、DataScope 和 SQL tracing 通过插件注入 |
@@ -30,27 +30,29 @@ go-blade 是一个契约优先的 Go 微服务底座，设计目标是让服务�
 | 可观测性 | OpenTelemetry + Jaeger + Prometheus | HTTP、gRPC、GORM 和消息链路共享 TraceID，并暴露指标 |
 | 弹性 | Redis/外部中间件 + 内存回退 | 缓存、锁、限流、消息、雪花节点等组件在依赖不可用时可降级到进程内实现 |
 
-双模降级适合本地开发、单元测试和短时依赖故障。生产环境仍应使用 Redis、MySQL、消息队列和对象存储，并通过健康检查和监控确认依赖恢复，避免把内存回退误当成跨实例一致性方案。
+基础能力按实际业务需求启用，无需部署整套中间件。最小模式使用 MySQL；Redis/MQ 关闭后可独立运行核心业务。本地状态适用于每种服务单副本，跨副本共享状态需启用相应依赖。完整说明见 [按需启用基础能力](../optional-components.md)。
 
 ### 1.2 工程目录
 
 ~~~text
 go-blade/
 ├── api/                         # 独立契约模块 github.com/go-blade/api
-│   └── proto/{auth,system,desk}/v1/
+│   ├── proto/{auth,system,desk,resource}/v1/
+│   └── openapi/openapi.yaml     # 网关 OpenAPI 3.0.3 契约
 ├── pkg/                         # 独立公共底座模块 github.com/go-blade/pkg
 │   ├── response/ xerr/ validator/ tenant/
 │   ├── database/ jwt/ middleware/ ratelimit/
 │   ├── rpc/ discovery/ config/ trace/ metrics/
 │   ├── cache/ lock/ oss/ mq/ event/ job/ sse/
-│   └── auditlog/ crypto/ health/ lifecycle/ httpclient/
+│   └── auditlog/ errorlog/ crypto/ excel/ health/ lifecycle/ httpclient/ migration/
 ├── services/
 │   ├── gateway/                 # HTTP 统一网关
 │   ├── auth/                    # 认证、Token、Hydra challenge
-│   ├── system/                  # 租户、用户、RBAC、DataScope、审计日志
-│   └── desk/                    # 通知公告和 SSE 事件源
+│   ├── system/                  # 租户、用户、RBAC、DataScope、岗位/区划、审计日志
+│   ├── desk/                    # 通知公告和 SSE 事件源
+│   └── resource/                # 附件元数据和动态 OSS 配置
 ├── deploy/
-│   ├── sql/                     # 01_schema.sql、02_seed_data.sql
+│   ├── sql/                     # 01_schema.sql、02_seed_data.sql、migrations/
 │   ├── docker-compose/          # 本地中间件编排
 │   └── k8s/                     # Namespace、Deployment、Service、HPA
 ├── scripts/                     # check、Protobuf 生成脚本
@@ -61,7 +63,7 @@ go-blade/
 
 服务内部遵循 cmd/ 薄入口、internal/config 配置、internal/handler HTTP 接入、internal/server gRPC 实现、internal/logic 业务逻辑、internal/model 持久化模型、internal/svc 依赖上下文的边界。服务之间只通过 api 中的 RPC 契约通信，禁止跨服务引用对方的 internal 包。
 
-### 1.3 5 分钟快速启动：零依赖模式
+### 1.3 快速验证与最小运行模式
 
 安装 Go 1.26 或更高版本并进入仓库根目录，然后运行：
 
@@ -75,20 +77,27 @@ Linux/macOS：
 ./scripts/check.sh
 ~~~
 
-脚本按 api、pkg、auth、gateway、system、desk 顺序执行 gofmt、go vet 和 go test；api 只有契约同步检查，不运行测试。
+脚本按 api、pkg、auth、gateway、system、desk、resource 顺序执行 gofmt、go vet 和 go test；api 只有契约同步检查，不运行测试。
 
-不依赖 Redis、MySQL 或 Nacos 时，可直接启动网关验证探针：
+最小 Compose 启动 PostgreSQL、Nacos、Auth、System、Desk、Resource、AI 和 Gateway。
 
 ~~~powershell
-go run ./services/gateway/cmd/api -f ./services/gateway/etc/gateway.yaml
-Invoke-RestMethod http://127.0.0.1:8080/ping
-Invoke-WebRequest http://127.0.0.1:8080/healthz/live
-Invoke-WebRequest http://127.0.0.1:8080/healthz/ready
+docker compose -p blade-minimal -f deploy/docker-compose/minimal.yml up --build -d --wait
 ~~~
 
-pkg 中的缓存、锁、限流、MQ、雪花节点和事件总线会在外部客户端未初始化时使用内存实现。该模式用于开发和测试，不提供跨进程数据共享。
+也可单独启动网关验证存活探针：
+
+~~~powershell
+go run ./services/gateway/cmd/api -config-mode local -f ./services/gateway/etc/gateway.yaml
+Invoke-RestMethod http://127.0.0.1:8080/ping
+Invoke-WebRequest http://127.0.0.1:8080/healthz/live
+~~~
+
+普通 YAML 默认关闭 Redis/MQ，并使用空的追踪 Endpoint。缓存、锁、限流、验证码和令牌状态在本进程运行；MQ 关闭时不创建 Broker、消费者或 OutboxRelay，不新增 Outbox 事件，网关权限每次直查，日志写入 logx，实时 SSE 返回 code=503。网关的就绪探针还会检查已配置的 Auth/System，单独启动网关时这些依赖未就绪会返回 503。
 
 ### 1.4 完整中间件联调
+
+需要扩展能力时，在对应环境的 Nacos 配置中启用 Redis、MQ 等组件并提供连接信息。Gateway 使用 `Upstreams.<服务>.Enabled` 控制可选服务。离线本地模式可以用 `UPSTREAM_DESK_TARGET` 和 `UPSTREAM_RESOURCE_TARGET` 设置 Desk 与 Resource 地址。
 
 ~~~bash
 docker compose -f deploy/docker-compose/docker-compose.yml up -d
@@ -107,10 +116,10 @@ Hydra 使用 PostgreSQL 5432，公共 API 为 4444，管理 API 为 4445。开�
 服务默认端口：
 
 ~~~powershell
-go run ./services/auth/cmd/api -f ./services/auth/etc/auth.yaml       # HTTP 8888，gRPC 9001
-go run ./services/system/cmd/api -f ./services/system/etc/system.yaml # HTTP 8889，gRPC 9002
-go run ./services/desk/cmd/api -f ./services/desk/etc/desk.yaml       # HTTP 8890，gRPC 9003
-go run ./services/gateway/cmd/api -f ./services/gateway/etc/gateway.yaml # HTTP 8080
+go run ./services/auth/cmd/api -config-mode local -f ./services/auth/etc/auth.yaml       # HTTP 8888，gRPC 9001
+go run ./services/system/cmd/api -config-mode local -f ./services/system/etc/system.yaml # HTTP 8889，gRPC 9002
+go run ./services/desk/cmd/api -config-mode local -f ./services/desk/etc/desk.yaml       # HTTP 8890，gRPC 9003
+go run ./services/gateway/cmd/api -config-mode local -f ./services/gateway/etc/gateway.yaml # HTTP 8080
 ~~~
 
 默认种子账号为 admin，密码为 admin123，租户为 000000。验证码是动态图片，自动化测试应使用测试夹具或替换验证码依赖，不能把固定验证码写入生产脚本。
@@ -483,13 +492,35 @@ SSE 连接必须处理断线重连和 Last-Event-ID 业务策略；Hub 本身只
 - pkg/health：/healthz/live 表示进程存活；/healthz/ready 会检查注册的 MySQL/Redis 等依赖，故障返回 503；同时提供 gRPC Health 协议。
 - pkg/lifecycle：建议按 TrafficDrain → ServerStop → WorkerStop → MessageQueue → Observability 注册关闭动作，使用统一超时，避免直接 os.Exit 丢失消息和 span。
 
+### 3.8 表格导入导出（pkg/excel）
+
+pkg/excel 提供泛型 `Export[T]` 与 `Import[T]`：结构体字段通过 `excel:"column:表头;index:列序"` 标签映射列，`Export` 输出带 UTF-8 BOM 的 CSV 流（Excel 打开中文不乱码），`Import` 逐行解析后自动执行 `validator.ValidateStruct`，并汇总带行号定位的中文错误明细。
+
+~~~go
+type userRow struct {
+    Account string `excel:"column:登录账号;index:0" validate:"required,min=3,max=45" label:"登录账号"`
+    Phone   string `excel:"column:手机号码;index:4" validate:"phone" label:"手机号码"`
+}
+
+// 导出：records 为任意结构体切片
+_ = excel.Export(w, records)
+
+// 导入：合法行进入 Records，非法行进入 Errors（含行号）
+res, err := excel.Import[userRow](ctx, reader)
+if res.HasErrors() {
+    return xerr.NewCodeError(xerr.RequestParamError, res.ErrorSummary())
+}
+~~~
+
+网关已内置 `GET /blade-system/user/export`（按当前租户与五级 DataScope 导出，可选 `mask=true` 脱敏手机号/邮箱）与 `POST /blade-system/user/import`（multipart 上传，逐行校验后批量建号并应用租户 `account.initPassword`）。
+
 ---
 
 ## 4. 内置核心微服务详解
 
 ### 4.1 services/gateway
 
-网关默认端口 8080，负责 HTTP API、鉴权、RBAC、限流、幂等、审计、SSE 和 gRPC 协议转换。完整路由如下：
+网关默认端口 8080，负责 HTTP API、鉴权、RBAC、限流、幂等、审计、SSE 和 gRPC 协议转换。Handler 按业务域拆分为 `routes.go`（中间件装配与路由注册）、`vo.go`（视图对象）、`auth_handler.go`、`system_handler.go`、`desk_handler.go`、`resource_handler.go`，并统一复用 `bridge.go` 中的泛型桥接助手（`HandleJSONToGRPC`、`HandleQueryToGRPC`、`HandleIDListToGRPC`）完成 Client 判空、解码、校验、gRPC 调用、脱敏与统一响应。完整路由如下：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -510,10 +541,16 @@ SSE 连接必须处理断线重连和 Last-Event-ID 业务策略；Hub 本身只
 | GET/POST | /blade-system/menu/{routes,tree}、/submit、/remove | 动态路由和菜单 |
 | GET/POST | /blade-system/dict/list、/submit、/remove | 字典 |
 | GET | /blade-system/log/api/list | API 审计日志分页查询 |
+| GET | /blade-system/log/error/list | 全局异常日志分页查询 |
 | GET/POST | /blade-system/param/list、/submit、/remove | 系统参数 |
+| GET/POST | /blade-system/post/list、/submit、/remove | 岗位管理 |
+| GET/POST | /blade-system/region/tree、/list、/submit、/remove | 多级行政区划树 |
+| GET/POST | /blade-system/user/export、/import | 用户表格导出与批量导入 |
 | GET/POST | /blade-desk/notice/{list,detail}、/submit、/remove | 通知公告 |
 | GET | /blade-desk/notice/stream | 多租户 SSE 实时流 |
 | POST/GET | /blade-resource/oss/endpoint/put-file、/presigned-url | 对象存储上传和预签名 URL |
+| GET/POST | /blade-resource/attach/list、/remove | 附件元数据查询与删除 |
+| GET/POST | /blade-resource/oss/list、/submit、/remove、/enable | 多租户 OSS 配置管理 |
 
 写接口通过 requireWritePerm 校验权限，例如 user:add、dept:add、role:grant、notice:add。管理员更新角色菜单后，网关通过 blade.system.rbac.changed 广播让各副本清理权限缓存。
 
@@ -531,11 +568,17 @@ Hydra 授权流：
 
 ### 4.3 services/system
 
-system 服务 HTTP 默认 8889、gRPC 9002，负责 blade_tenant、blade_user、blade_dept、blade_role、blade_menu、blade_dict、blade_param 和 blade_log_api。角色数据权限类型与 pkg/database 的五级 DataScope 对齐；菜单按钮的 action 同时供前端按钮显隐和网关写权限校验使用。
+system 服务 HTTP 默认 8889、gRPC 9002，负责 blade_tenant、blade_user、blade_dept、blade_role、blade_menu、blade_dict、blade_param、blade_post、blade_region、blade_log_api 和 blade_log_error。角色数据权限类型与 pkg/database 的五级 DataScope 对齐；菜单按钮的 action 同时供前端按钮显隐和网关写权限校验使用。
+
+岗位 blade_post 在同一租户内要求 post_code 唯一，并可通过 blade_user.post_id 关联到用户。行政区划 blade_region 是全局字典表（豁免租户过滤），以 code/parent_code/ancestors/region_level 维护国家、省、市、区县多级树，支持树形懒加载和增删改。用户导出/导入由网关调用 system 的 ListUsers/SaveUser 完成，逐行执行校验并自动应用租户 account.initPassword 参数。
 
 ### 4.4 services/desk
 
 desk 服务 HTTP 默认 8890、gRPC 9003，负责 blade_notice 通知公告 CRUD。公告提交后通过 MQ 发布领域事件，网关订阅并按租户向 SSE 客户端发送 notice.published。同一事件不能跨租户投递，消费者应从消息信封恢复 TenantID 后再调用 BroadcastToTenant。
+
+### 4.5 services/resource
+
+resource 服务 HTTP 默认 8891、gRPC 9004，负责 blade_attach 附件元数据与 blade_oss 多租户动态 OSS 配置。上传时按 `<tenant_id>/<YYYYMMDD>/<snowflake_id>_<filename>` 生成对象 Key 并落库原始文件名、大小、扩展名和访问链接；blade_oss 支持按租户配置 MinIO/S3/Local 端点，secret_key 以 AES-256-GCM 透明加密存储、查询响应统一脱敏为 ******。网关在未连接 ResourceClient 时会自动回退到 pkg/oss 本地 Provider。
 
 ---
 
@@ -552,29 +595,20 @@ docker build --build-arg SERVICE_NAME=system  -t go-blade/service-system:latest 
 docker build --build-arg SERVICE_NAME=desk    -t go-blade/service-desk:latest .
 ~~~
 
-运行镜像通过 /app/server -f /app/etc/<service>.yaml 启动。生产镜像应使用不可变 tag、非 root 用户、只读文件系统和外部 Secret；示例文件中的默认密钥只适用于本地联调。
+镜像通过 `/app/server -f /app/bootstrap/<service>.yaml` 启动，业务配置从 Nacos 加载。生产镜像使用不可变标签；开发 YAML 不打入生产镜像。
 
 ### 5.2 Kubernetes
 
-~~~bash
-kubectl apply -f deploy/k8s/00-namespace-config.yaml
-kubectl apply -f deploy/k8s/01-services-deployment.yaml
-kubectl apply -f deploy/k8s/02-hpa.yaml
+~~~powershell
+pwsh -File deploy/k8s/apply.ps1 -NamespaceID blade-prod -ImageTag v1.2.3
 kubectl -n go-blade get pods,svc,hpa
 ~~~
 
-清单包含 go-blade Namespace、公共 ConfigMap、四个服务 Deployment/Service 和 gateway/system HPA。Liveness 使用 /healthz/live，Readiness 使用 /healthz/ready，终止宽限期为 30 秒。上线前确认：
-
-- 镜像中的 YAML 端口与 Deployment containerPort、Service targetPort 一致；仓库默认本地配置是 gateway 8080、auth 8888、system 8889、desk 8890，而清单示例使用 8000、8081、8082、8083，部署时必须通过镜像配置或清单统一；
-- blade-common-env 的 Nacos、MySQL、Redis、Kafka、OTLP 地址能在集群 DNS 中解析；
-- Prometheus scrape 端口与实际 metrics 监听端口一致；
-- readiness 依赖的 MySQL/Redis 已准备好，避免 Pod 在依赖未就绪时接收流量；
-- HPA 已安装 Metrics Server，并为每个容器设置 requests/limits；
-- 优雅停机期间先摘除流量，再停止 gRPC/HTTP，最后排空 MQ 和刷新观测数据。
+脚本先等待迁移 Job 成功，再更新七个 Deployment/Service 和 Gateway/System HPA，并等待服务就绪。Liveness 使用 `/healthz/live`，Readiness 使用 `/healthz/ready`。发布所需镜像、Nacos DataID、证书与密钥见 [部署与运维指南](../../deploy/README.md#6-kubernetes-生产集群部署)。
 
 ### 5.3 数据库初始化和迁移
 
-01_schema.sql 创建核心表和索引，02_seed_data.sql 写入管理租户、角色、组织、管理员和菜单按钮。生产部署不要重复执行含种子数据的脚本来代替迁移工具；应将后续表结构变更写成带版本号的迁移，并在备份后执行。
+正式新库和升级库都由同一个 Job 执行 `deploy/sql/migrations/`，以 `blade_schema_migrations` 和 SHA-256 校验和记录历史。服务不在启动或处理请求时执行 DDL；离线演示脚本不能作为正式库的历史基线。
 
 生产环境至少修改：MySQL 密码、Redis 密码/TLS、Nacos 账号和 Namespace、Hydra DSN/密钥、JWT/HMAC Secret、加密主密钥、MinIO/S3 凭证、Kafka ACL 和 OTLP 认证。
 
@@ -632,3 +666,5 @@ kubectl -n go-blade get pods,svc,hpa
 
 先确认网关已启用 AuditMiddleware，MQ broker 已初始化，blade.audit.api 消费者正在运行；然后检查 blade_mq_outbox、死信主题和 blade_log_api。审计是异步链路，查询时要允许短暂延迟，并监控失败重试次数。
 
+
+RBAC 的实时身份校验、角色分配限制、新增读取权限和升级步骤见 [RBAC 安全优化说明](../rbac-hardening.md)。

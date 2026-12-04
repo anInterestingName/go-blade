@@ -1,12 +1,43 @@
+// Package xerr 验证统一业务错误码与 gRPC 编解码行为。
 package xerr
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/go-blade/pkg/i18n"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// TestLocalizedMessages 验证中英文错误码字典覆盖一致，以及标准和自定义文案的行为。
+func TestLocalizedMessages(t *testing.T) {
+	english := i18n.WithLocale(t.Context(), "en-GB")
+	if len(codeMsgMap) != len(codeMsgMapEN) {
+		t.Fatalf("Chinese entries = %d, English entries = %d", len(codeMsgMap), len(codeMsgMapEN))
+	}
+	for code, zh := range codeMsgMap {
+		en := codeMsgMapEN[code]
+		if strings.TrimSpace(en) == "" || en == zh {
+			t.Errorf("code %d has no English translation", code)
+		}
+		standard := NewCode(code)
+		if standard.GetMsg() != zh || LocalizeErrMsg(english, code, standard.GetMsg()) != en {
+			t.Errorf("code %d did not preserve the Chinese message and translate it to English", code)
+		}
+		if MapErrMsgLocale("ja", code) != zh || MapErrMsgCtx(t.Context(), code) != zh {
+			t.Errorf("code %d did not fall back to Chinese", code)
+		}
+	}
+	if got := MapErrMsgCtx(english, -1); got != "Something went wrong. Please try again later." {
+		t.Errorf("unexpected English fallback: %q", got)
+	}
+	custom := NewCodeError(RequestParamError, "自定义提示")
+	if got := LocalizeErrMsg(english, custom.Code, custom.Msg); got != custom.Msg {
+		t.Errorf("custom message changed to %q", got)
+	}
+}
 
 func TestCodeError(t *testing.T) {
 	err := NewCodeError(UserNotFound, MapErrMsg(UserNotFound))
@@ -41,6 +72,7 @@ func TestToGrpcError_And_ParseGrpcBizError(t *testing.T) {
 	}{
 		{OK, codes.OK},
 		{RequestParamError, codes.InvalidArgument},
+		{TooManyRequests, codes.ResourceExhausted},
 		{CaptchaError, codes.InvalidArgument},
 		{Unauthorized, codes.Unauthenticated},
 		{TokenExpired, codes.Unauthenticated},
@@ -52,6 +84,22 @@ func TestToGrpcError_And_ParseGrpcBizError(t *testing.T) {
 		{UserNotFound, codes.NotFound},
 		{DataNotExist, codes.NotFound},
 		{DataAlreadyExist, codes.AlreadyExists},
+		{ServiceUnavailable, codes.Unavailable},
+		{PromptNotFound, codes.NotFound},
+		{PromptCodeDuplicate, codes.AlreadyExists},
+		{PromptConflict, codes.Aborted},
+		{PromptTemplateInvalid, codes.InvalidArgument},
+		{PromptSystemPolicyForbidden, codes.PermissionDenied},
+		{TagCategoryNotFound, codes.NotFound},
+		{TagCategoryCodeDuplicate, codes.AlreadyExists},
+		{TagConflict, codes.Aborted},
+		{TagCycleDetected, codes.InvalidArgument},
+		{SettingsInvalidData, codes.DataLoss},
+		{SettingsConflict, codes.Aborted},
+		{SettingsUnavailable, codes.Unavailable},
+		{VPNOperatorGrantDisabled, codes.FailedPrecondition},
+		{VPNSubscriptionLinkDisabled, codes.FailedPrecondition},
+		{VPNAccountManualWriteDisabled, codes.FailedPrecondition},
 	}
 
 	for _, tc := range cases {

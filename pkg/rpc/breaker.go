@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/xerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -181,10 +182,14 @@ func (cb *CircuitBreaker) RecordFailure() {
 }
 
 // IsSystemFailure 判断 gRPC 错误是否属于计入熔断器的下游系统级故障。
+// 已编码的 TooManyRequests 业务限频表示下游正常处理请求，返回 false。
 // 仅 codes.Unavailable、codes.DeadlineExceeded、codes.Internal、codes.ResourceExhausted 视为系统故障；
 // 其余业务状态码（如 InvalidArgument、NotFound、PermissionDenied、Unauthenticated、AlreadyExists 等）返回 false。
 func IsSystemFailure(err error) bool {
 	if err == nil {
+		return false
+	}
+	if bizCode, _, isBiz := xerr.ParseGrpcBizError(status.Convert(err).Message()); isBiz && bizCode == xerr.TooManyRequests {
 		return false
 	}
 	code := status.Code(err)

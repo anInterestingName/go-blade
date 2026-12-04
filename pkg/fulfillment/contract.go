@@ -1,0 +1,218 @@
+// Package fulfillment 提供通用内网履约客户端及交付方接入能力。
+package fulfillment
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	v1 "github.com/go-blade/api/proto/fulfillment/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+const (
+	// Processing 表示交付方已受理并正在处理。
+	Processing = v1.FulfillmentStatus_FULFILLMENT_STATUS_PROCESSING
+	// Uncertain 表示交付方仍需核实副作用。
+	Uncertain = v1.FulfillmentStatus_FULFILLMENT_STATUS_UNCERTAIN
+	// Delivered 表示交付方已确认交付。
+	Delivered = v1.FulfillmentStatus_FULFILLMENT_STATUS_DELIVERED
+	// NotDelivered 表示交付方已确认未产生交付副作用。
+	NotDelivered = v1.FulfillmentStatus_FULFILLMENT_STATUS_NOT_DELIVERED
+)
+
+var (
+	referencePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	failurePattern   = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+)
+
+// ParseID 解析规范十进制雪花标识；无效标识返回零。
+func ParseID(raw string) int64 {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+		return 0
+	}
+	return id
+}
+
+// Page 应用履约目录的默认分页并核验取值。
+func Page(current, size int32) (int32, int32, error) {
+	if current == 0 {
+		current = 1
+	}
+	if size == 0 {
+		size = 20
+	}
+	if current < 1 || size < 1 || size > 100 {
+		return 0, 0, status.Error(codes.InvalidArgument, "履约版本分页无效")
+	}
+	return current, size, nil
+}
+
+func checkSubmit(req *v1.SubmitFulfillmentRequest) error {
+	if ParseID(req.GetFulfillmentId()) == 0 || ParseID(req.GetBuyerId()) == 0 || ParseID(req.GetOrderId()) == 0 ||
+		!referencePattern.MatchString(req.GetVersionId()) || !validOptionalID(req.GetProductId()) {
+		return status.Error(codes.InvalidArgument, "履约标识无效")
+	}
+	if terms := req.GetPurchaseTerms(); terms != nil && !validTerms(terms, req.GetProductId()) {
+		return status.Error(codes.InvalidArgument, "购买约定无效")
+	}
+	return nil
+}
+
+func checkLookup(req *v1.GetFulfillmentRequest) error {
+	if ParseID(req.GetFulfillmentId()) == 0 || ParseID(req.GetBuyerId()) == 0 {
+		return status.Error(codes.InvalidArgument, "履约标识无效")
+	}
+	return nil
+}
+
+func checkPurchaseRequest(req *v1.PreviewPurchaseRequest) error {
+	if ParseID(req.GetBuyerId()) == 0 || !validOptionalID(req.GetProductId()) || req.GetQuantity() < 1 || req.GetQuantity() > 100 {
+		return status.Error(codes.InvalidArgument, "买家标识或购买数量无效")
+	}
+	return ValidateVersionRef(req.GetVersionId())
+}
+
+func validOptionalID(id string) bool { return id == "" || ParseID(id) != 0 }
+
+func validReservation(period *v1.Reservation) bool {
+	return period.GetStartsAt() > 0 && period.GetExpiresAt() > period.GetStartsAt()
+}
+
+func validTerms(terms *v1.PurchaseTerms, productID string) bool {
+	period, direct := terms.GetPeriod(), terms.GetDirectRenewal()
+	switch terms.GetAction() {
+	case "activate":
+		return period == nil && direct == nil
+	case "renew":
+		if direct == nil {
+			return validReservation(period)
+		}
+		return period == nil && ParseID(productID) != 0 && ParseID(direct.GetSubscriptionId()) != 0 &&
+			direct.GetPreviousExpiresAt() > 0 && direct.GetExpiresAt() > direct.GetPreviousExpiresAt()
+	default:
+		return false
+	}
+}
+
+func checkPurchasePreview(out *v1.PurchasePreview, req *v1.PreviewPurchaseRequest) (*v1.PurchasePreview, error) {
+	version := out.GetVersion()
+	validDetails := false
+	if version != nil && out.GetDurationDays() > 0 && out.GetQuotaBytes() >= 0 {
+		_, err := checkVersion(version, req.GetVersionId())
+		validDetails = err == nil
+	}
+	if out.GetTerms() == nil && failurePattern.MatchString(out.GetReason()) && out.GetCommittedUntil() >= 0 &&
+		(version == nil && out.GetDurationDays() == 0 && out.GetQuotaBytes() == 0 || validDetails) {
+		return out, nil
+	}
+	terms := out.GetTerms()
+	if validTerms(terms, req.GetProductId()) && out.GetReason() == "" && validDetails {
+		switch {
+		case terms.GetDirectRenewal() != nil:
+			direct := terms.GetDirectRenewal()
+			if direct.GetPreviousExpiresAt() == out.GetCommittedUntil() &&
+				direct.GetExpiresAt()-direct.GetPreviousExpiresAt() == int64(out.GetDurationDays())*86400 {
+				return out, nil
+			}
+		case terms.GetPeriod() != nil:
+			if terms.GetPeriod().GetStartsAt() == out.GetCommittedUntil() {
+				return out, nil
+			}
+		default:
+			return out, nil
+		}
+	}
+	return nil, status.Error(codes.Unavailable, "购买预览无法核实")
+}
+
+func checkSubmitResult(out *v1.FulfillmentResult, req *v1.SubmitFulfillmentRequest) (*v1.FulfillmentResult, error) {
+	if direct := req.GetPurchaseTerms().GetDirectRenewal(); direct != nil {
+		if out.GetReservation() != nil || out.GetStatus() == Delivered &&
+			(out.GetResourceId() != direct.GetSubscriptionId() || out.GetRenewedExpiresAt() != direct.GetExpiresAt()) {
+			return nil, status.Error(codes.Unavailable, "直接续期结果与购买约定不一致")
+		}
+	}
+	return checkResult(out, req.GetFulfillmentId())
+}
+
+// ValidateVersionRef 核验交付方定义的权益版本引用格式。
+func ValidateVersionRef(id string) error {
+	if !referencePattern.MatchString(id) {
+		return status.Error(codes.InvalidArgument, "权益版本引用无效")
+	}
+	return nil
+}
+
+func checkResult(out *v1.FulfillmentResult, id string) (*v1.FulfillmentResult, error) {
+	if out.GetReservation() != nil && (!validReservation(out.GetReservation()) || out.GetStatus() != Processing) {
+		return nil, status.Error(codes.Unavailable, "履约预约无法核实")
+	}
+	if out.GetRenewedExpiresAt() != 0 && (out.GetRenewedExpiresAt() < 0 || out.GetStatus() != Delivered ||
+		ParseID(out.GetResourceId()) == 0 || out.GetReservation() != nil) {
+		return nil, status.Error(codes.Unavailable, "续期结果无法核实")
+	}
+	if out.GetFulfillmentId() == id {
+		switch out.GetStatus() {
+		case Processing, Uncertain:
+			if out.GetResourceId() == "" && out.GetFailureCode() == "" {
+				return out, nil
+			}
+		case Delivered:
+			if (out.GetResourceId() == "" || referencePattern.MatchString(out.GetResourceId())) && out.GetFailureCode() == "" {
+				return out, nil
+			}
+		case NotDelivered:
+			if out.GetResourceId() == "" && failurePattern.MatchString(out.GetFailureCode()) {
+				return out, nil
+			}
+		}
+	}
+	return nil, status.Error(codes.Unavailable, "履约结果无法核实")
+}
+
+func checkVersion(out *v1.EntitlementVersion, id string) (*v1.EntitlementVersion, error) {
+	if out.GetVersionId() != id || !validVersion(out) {
+		return nil, status.Error(codes.Unavailable, "权益版本响应无效")
+	}
+	return out, nil
+}
+
+func checkPage(out *v1.ListEntitlementVersionsResponse, current, size int32) (*v1.ListEntitlementVersionsResponse, error) {
+	if out.GetCurrent() != current || out.GetSize() != size || len(out.GetRecords()) > int(size) ||
+		out.GetTotal() < int64(len(out.GetRecords())) {
+		return nil, status.Error(codes.Unavailable, "权益版本分页响应无效")
+	}
+	seen := make(map[string]struct{}, len(out.GetRecords()))
+	for _, version := range out.GetRecords() {
+		if !validVersion(version) {
+			return nil, status.Error(codes.Unavailable, "权益版本响应无效")
+		}
+		if _, ok := seen[version.VersionId]; ok {
+			return nil, status.Error(codes.Unavailable, "权益版本分页包含重复版本")
+		}
+		seen[version.VersionId] = struct{}{}
+	}
+	return out, nil
+}
+
+func validVersion(v *v1.EntitlementVersion) bool {
+	if !referencePattern.MatchString(v.GetVersionId()) || !displayText(v.GetTitle(), 200) || v.GetMaxQuantity() < 1 || v.GetMaxQuantity() > 100 || len(v.GetDisplayItems()) > 12 {
+		return false
+	}
+	for _, item := range v.DisplayItems {
+		if !displayText(item.GetLabel(), 40) || !displayText(item.GetValue(), 200) {
+			return false
+		}
+	}
+	return true
+}
+
+func displayText(text string, max int) bool {
+	return strings.TrimSpace(text) != "" && utf8.ValidString(text) &&
+		utf8.RuneCountInString(text) <= max && !strings.ContainsFunc(text, unicode.IsControl)
+}

@@ -299,7 +299,7 @@ func NewKafkaBroker(cfg Config, customTransport ...KafkaTransport) (*KafkaBroker
 		transport: tr,
 		stopCh:    make(chan struct{}),
 	}
-	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval)
+	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval, true)
 	return b, nil
 }
 

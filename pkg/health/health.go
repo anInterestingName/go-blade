@@ -14,6 +14,7 @@ import (
 	"github.com/zeromicro/go-zero/rest/httpx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 )
@@ -30,7 +31,7 @@ type CheckFunc func(ctx context.Context) error
 
 // NamedChecker 定义具备名称标识的可插拔健康检查器接口。
 type NamedChecker interface {
-	// Name 返回当前检查项的组件名称（如 "mysql", "redis"）。
+	// Name 返回当前检查项的组件名称（如 "postgres", "redis"）。
 	Name() string
 	// Check 执行健康探测，返回 nil 表示健康，返回非 nil error 表示故障。
 	Check(ctx context.Context) error
@@ -61,6 +62,21 @@ func PingChecker(name string, ping func(ctx context.Context) error) NamedChecker
 		name: name,
 		ping: ping,
 	}
+}
+
+// GRPCConnChecker 构造针对出站 gRPC 客户端连接 (*grpc.ClientConn) 的就绪检查器。
+// 当连接处于 TransientFailure 或 Shutdown 状态时判定为不可用故障，Idle / Connecting / Ready 状态视为正常。
+func GRPCConnChecker(name string, conn *grpc.ClientConn) NamedChecker {
+	return PingChecker(name, func(ctx context.Context) error {
+		if conn == nil {
+			return errors.New("grpc client connection is nil")
+		}
+		state := conn.GetState()
+		if state == connectivity.TransientFailure || state == connectivity.Shutdown {
+			return errors.New("grpc connection state is " + state.String())
+		}
+		return nil
+	})
 }
 
 // StatusReport 表示整体健康探测的状态报告。

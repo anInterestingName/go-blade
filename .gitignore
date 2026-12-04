@@ -16,6 +16,7 @@ coverage.txt
 # IDE & Editor files
 .idea/
 .vscode/
+.run/
 *.swp
 *.swo
 *~
@@ -28,7 +29,10 @@ go.work.sum
 
 # Agent tool configurations, skills & scratchpads
 .agents/
+.claude/
+.codex/
 .dsh/
+.playwright-cli/
 .scratch/
 
 # Logs

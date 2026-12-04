@@ -2,12 +2,14 @@ syntax = "proto3";
 
 package desk.v1;
 
+import "api/proto/blade/v1/contract.proto";
+
 option go_package = "github.com/go-blade/api/proto/desk/v1;deskv1";
 
 // NoticeInfo 通知公告实体。
 message NoticeInfo {
   // 主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 租户编号
   string tenant_id = 2;
   // 公告标题
@@ -21,9 +23,9 @@ message NoticeInfo {
   // 业务状态 (1: 正常, 2: 停用)
   int32 status = 7;
   // 创建人主键 ID
-  int64 create_user = 8;
+  int64 create_user = 8 [(blade.v1.field).id_string = true];
   // 创建部门主键 ID
-  int64 create_dept = 9;
+  int64 create_dept = 9 [(blade.v1.field).id_string = true];
   // 创建时间
   string create_time = 10;
 }
@@ -55,7 +57,7 @@ message ListNoticesResponse {
 // GetNoticeRequest 查询单条通知公告详情请求。
 message GetNoticeRequest {
   // 公告主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // GetNoticeResponse 查询单条通知公告详情响应。
@@ -67,9 +69,9 @@ message GetNoticeResponse {
 // SaveNoticeRequest 新增或修改通知公告请求。
 message SaveNoticeRequest {
   // 主键 ID（大于 0 时为修改，小于等于 0 时为新增）
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
   // 公告标题
-  string title = 2;
+  string title = 2 [(blade.v1.field).required = true];
   // 公告分类
   int32 category = 3;
   // 发布时间
@@ -83,13 +85,13 @@ message SaveNoticeRequest {
 // SaveNoticeResponse 新增或修改通知公告响应。
 message SaveNoticeResponse {
   // 保存后的公告主键 ID
-  int64 id = 1;
+  int64 id = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteNoticesRequest 批量删除通知公告请求。
 message DeleteNoticesRequest {
   // 待删除的公告主键 ID 列表
-  repeated int64 ids = 1;
+  repeated int64 ids = 1 [(blade.v1.field).id_string = true];
 }
 
 // DeleteNoticesResponse 批量删除通知公告响应。
@@ -100,15 +102,93 @@ message DeleteNoticesResponse {
 
 // DeskService 协同工作台 gRPC 服务契约。
 service DeskService {
-  // ListNotices 分页查询通知公告列表。
-  rpc ListNotices(ListNoticesRequest) returns (ListNoticesResponse);
+  option (blade.v1.service) = {
+    logical_service: "desk"
+    default_rpc_scope: "blade.rpc.desk.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: false
+      omit_audit_payload: false
+      max_body_bytes: 0
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // ListNotices 分页查询通知公告列表（额外绑定公告 SSE 实时推送流）。
+  rpc ListNotices(ListNoticesRequest) returns (ListNoticesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-desk/notice/list"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-desk/notice/stream"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+        }
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        timeout_ms: 355000
+      }
+    };
+  }
 
   // GetNotice 查询单条通知公告详情。
-  rpc GetNotice(GetNoticeRequest) returns (GetNoticeResponse);
+  rpc GetNotice(GetNoticeRequest) returns (GetNoticeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-desk/notice/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
 
   // SaveNotice 新增或编辑通知公告。
-  rpc SaveNotice(SaveNoticeRequest) returns (SaveNoticeResponse);
+  rpc SaveNotice(SaveNoticeRequest) returns (SaveNoticeResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-desk/notice/submit"
+        request_mode: JSON
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notice:add"]
+      }
+    };
+  }
 
   // DeleteNotices 批量逻辑软删除通知公告。
-  rpc DeleteNotices(DeleteNoticesRequest) returns (DeleteNoticesResponse);
+  rpc DeleteNotices(DeleteNoticesRequest) returns (DeleteNoticesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-desk/notice/remove"
+        request_mode: ID_LIST
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notice:delete"]
+      }
+    };
+  }
 }

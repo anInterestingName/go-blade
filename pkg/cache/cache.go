@@ -17,12 +17,27 @@ const (
 	DefaultTTL = 5 * time.Minute
 )
 
+// RemoteStore 定义与 Redis 兼容的远端共享缓存接口。
+type RemoteStore interface {
+	GetCtx(ctx context.Context, key string) (string, error)
+	SetexCtx(ctx context.Context, key, value string, seconds int) error
+	DelCtx(ctx context.Context, keys ...string) (int, error)
+}
+
+type remotePrefixScanner interface {
+	ScanCtx(ctx context.Context, cursor uint64, match string, count int64) ([]string, uint64, error)
+}
+
 // Options 定义泛型缓存实例的初始化配置项。
 type Options struct {
 	// Prefix 缓存键统一前缀（如 "blade:system:user:"）
 	Prefix string
 	// DefaultTTL 未显式指定 TTL 时的默认过期时间，缺省为 5 分钟
 	DefaultTTL time.Duration
+	// DisableLocalMemory 禁用进程内内存缓存副本，仅读写共享 Redis（仍保留 Singleflight 并发回源归并）。
+	DisableLocalMemory bool
+	// Remote 可选注入的共享远端缓存实例；未指定时按全局 pkg/redis 单例访问。
+	Remote RemoteStore
 }
 
 type memItem[T any] struct {
@@ -42,6 +57,10 @@ type Cache[T any] struct {
 	Prefix string
 	// DefaultTTL 默认过期时间
 	DefaultTTL time.Duration
+	// DisableLocalMemory 是否禁用进程内内存副本
+	DisableLocalMemory bool
+	// Remote 可选显式注入的共享远端缓存实例
+	Remote RemoteStore
 
 	mu      sync.RWMutex
 	mem     map[string]memItem[T]
@@ -56,11 +75,23 @@ func NewCache[T any](opts Options) *Cache[T] {
 		ttl = DefaultTTL
 	}
 	return &Cache[T]{
-		Prefix:     opts.Prefix,
-		DefaultTTL: ttl,
-		mem:        make(map[string]memItem[T]),
-		flights:    make(map[string]*flightCall[T]),
+		Prefix:             opts.Prefix,
+		DefaultTTL:         ttl,
+		DisableLocalMemory: opts.DisableLocalMemory,
+		Remote:             opts.Remote,
+		mem:                make(map[string]memItem[T]),
+		flights:            make(map[string]*flightCall[T]),
 	}
+}
+
+func (c *Cache[T]) remoteStore() RemoteStore {
+	if c != nil && c.Remote != nil {
+		return c.Remote
+	}
+	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
+		return rds
+	}
+	return nil
 }
 
 func (c *Cache[T]) fullKey(key string) string {
@@ -92,8 +123,8 @@ func (c *Cache[T]) Get(ctx context.Context, key string) (T, bool, error) {
 	}
 	fk := c.fullKey(key)
 
-	// 1. 优先尝试从全局 Redis 读取
-	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
+	// 1. 优先尝试从共享 Redis 读取
+	if rds := c.remoteStore(); rds != nil {
 		raw, rErr := rds.GetCtx(ctx, fk)
 		if rErr == nil && raw != "" {
 			var val T
@@ -102,6 +133,13 @@ func (c *Cache[T]) Get(ctx context.Context, key string) (T, bool, error) {
 			}
 			return val, true, nil
 		}
+		if rErr != nil && c.DisableLocalMemory {
+			return zero, false, rErr
+		}
+	}
+
+	if c.DisableLocalMemory {
+		return zero, false, nil
 	}
 
 	// 2. 从进程内内存 TTL Map 读取
@@ -131,19 +169,21 @@ func (c *Cache[T]) Set(ctx context.Context, key string, val T, ttl time.Duration
 	fk := c.fullKey(key)
 	d := c.resolveTTL(ttl)
 
-	// 1. 写入进程内内存缓存
-	c.mu.Lock()
-	if c.mem == nil {
-		c.mem = make(map[string]memItem[T])
+	// 1. 写入进程内内存缓存（若未禁用本地副本）
+	if !c.DisableLocalMemory {
+		c.mu.Lock()
+		if c.mem == nil {
+			c.mem = make(map[string]memItem[T])
+		}
+		c.mem[fk] = memItem[T]{
+			val:       val,
+			expiresAt: time.Now().Add(d),
+		}
+		c.mu.Unlock()
 	}
-	c.mem[fk] = memItem[T]{
-		val:       val,
-		expiresAt: time.Now().Add(d),
-	}
-	c.mu.Unlock()
 
-	// 2. 若全局 Redis 已初始化，则 JSON 序列化后同步写入 Redis
-	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
+	// 2. 若共享 Redis 已就绪，则 JSON 序列化后同步写入 Redis
+	if rds := c.remoteStore(); rds != nil {
 		b, mErr := json.Marshal(val)
 		if mErr != nil {
 			return mErr
@@ -170,15 +210,21 @@ func (c *Cache[T]) Delete(ctx context.Context, keys ...string) error {
 	}
 
 	fullKeys := make([]string, 0, len(keys))
-	c.mu.Lock()
-	for _, k := range keys {
-		fk := c.fullKey(k)
-		fullKeys = append(fullKeys, fk)
-		delete(c.mem, fk)
+	if !c.DisableLocalMemory {
+		c.mu.Lock()
+		for _, k := range keys {
+			fk := c.fullKey(k)
+			fullKeys = append(fullKeys, fk)
+			delete(c.mem, fk)
+		}
+		c.mu.Unlock()
+	} else {
+		for _, k := range keys {
+			fullKeys = append(fullKeys, c.fullKey(k))
+		}
 	}
-	c.mu.Unlock()
 
-	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
+	if rds := c.remoteStore(); rds != nil {
 		_, rErr := rds.DelCtx(ctx, fullKeys...)
 		return rErr
 	}
@@ -192,18 +238,22 @@ func (c *Cache[T]) DeleteByPrefix(ctx context.Context, prefix string) error {
 	}
 	fullPrefix := c.fullKey(prefix)
 
-	c.mu.Lock()
-	for k := range c.mem {
-		if strings.HasPrefix(k, fullPrefix) {
-			delete(c.mem, k)
+	if !c.DisableLocalMemory {
+		c.mu.Lock()
+		for k := range c.mem {
+			if strings.HasPrefix(k, fullPrefix) {
+				delete(c.mem, k)
+			}
 		}
+		c.mu.Unlock()
 	}
-	c.mu.Unlock()
 
-	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
-		keys, _, sErr := rds.ScanCtx(ctx, 0, fullPrefix+"*", 1000)
-		if sErr == nil && len(keys) > 0 {
-			_, _ = rds.DelCtx(ctx, keys...)
+	if rds := c.remoteStore(); rds != nil {
+		if scanner, ok := rds.(remotePrefixScanner); ok {
+			keys, _, sErr := scanner.ScanCtx(ctx, 0, fullPrefix+"*", 1000)
+			if sErr == nil && len(keys) > 0 {
+				_, _ = rds.DelCtx(ctx, keys...)
+			}
 		}
 	}
 	return nil

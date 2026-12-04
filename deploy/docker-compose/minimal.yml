@@ -1,0 +1,116 @@
+# 使用 Nacos 启动配置和发现 RPC，复用 PostgreSQL 初始化任务。
+include:
+  - postgresql.yml
+
+x-bootstrap: &bootstrap ${BLADE_NACOS_BOOTSTRAP:-../nacos/bootstrap-compose.yaml}:/app/bootstrap/nacos.yaml:ro
+
+x-app: &app
+  entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i)"; exec /app/server "$$@"', "--"]
+  command: ["-f", "/app/bootstrap/nacos.yaml"]
+  environment:
+    BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
+    JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-compose-local-blade-signing-key-change-for-other-environments}
+  volumes:
+    - *bootstrap
+  depends_on: &app-dependencies
+    postgres-seed: {condition: service_completed_successfully}
+    nacos-publish: {condition: service_completed_successfully}
+
+x-probe: &probe
+  interval: 2s
+  timeout: 3s
+  retries: 60
+
+services:
+  nacos:
+    image: nacos/nacos-server:v3.2.2
+    environment:
+      MODE: standalone
+      NACOS_AUTH_ENABLE: "false"
+      NACOS_AUTH_IDENTITY_KEY: blade-compose
+      NACOS_AUTH_IDENTITY_VALUE: blade-compose-local
+      NACOS_AUTH_TOKEN: YmxhZGUtY29tcG9zZS1sb2NhbC1uYWNvcy1leGFtcGxlLWtleQ==
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8848/nacos/v3/admin/core/state"]
+    volumes:
+      - minimal-nacos:/home/nacos/data
+  nacos-publish:
+    build:
+      context: ../..
+      args: {SERVICE_NAME: nacos-publish}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for config in /configs/compose/blade-common.yaml /configs/compose/auth-api.yaml /configs/dev-go/system-api.yaml /configs/dev-go/desk-api.yaml /configs/dev-go/resource-api.yaml /configs/dev-go/ai-api.yaml /configs/compose/gateway-api.yaml; do
+          /app/server -f /app/bootstrap/nacos.yaml -source "$$config" -preserve-existing
+        done
+    volumes:
+      - *bootstrap
+      - ../nacos/compose:/configs/compose:ro
+      - ../nacos/dev-go:/configs/dev-go:ro
+    depends_on:
+      nacos: {condition: service_healthy}
+  auth:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: auth}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8888/healthz/ready"]
+  system:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: system}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8889/healthz/ready"]
+  desk:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: desk}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8890/healthz/ready"]
+  resource:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: resource}
+    volumes:
+      - *bootstrap
+      - minimal-oss:/app/data/oss
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8891/healthz/ready"]
+  ai:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: ai}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8892/healthz/ready"]
+  gateway:
+    <<: *app
+    build:
+      context: ../..
+      args: {SERVICE_NAME: gateway}
+    ports: ["127.0.0.1:${BLADE_GATEWAY_PORT:-8080}:8080"]
+    depends_on:
+      <<: *app-dependencies
+      auth: {condition: service_healthy}
+      system: {condition: service_healthy}
+      desk: {condition: service_healthy}
+      resource: {condition: service_healthy}
+      ai: {condition: service_healthy}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz/ready"]
+
+volumes:
+  minimal-oss:
+  minimal-nacos:
