@@ -60,6 +60,8 @@ go vet ./scripts/integration.go
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 go vet ./scripts/publish-nacos.go
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+go vet ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 go vet ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 go vet ./scripts/sync-rpc-policies.go ./scripts/sync-rpc-policies_test.go
@@ -73,6 +75,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 go test ./scripts/integration.go ./scripts/integration_test.go
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 go test ./scripts/publish-nacos.go ./scripts/publish-nacos_test.go
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+go test ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 go test ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

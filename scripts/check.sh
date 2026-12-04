@@ -68,6 +68,7 @@ echo "gofmt passed."
 go vet ./scripts/coverage.go
 go vet ./scripts/integration.go
 go vet ./scripts/publish-nacos.go
+go vet ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
 go vet ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
 go vet ./scripts/sync-rpc-policies.go ./scripts/sync-rpc-policies_test.go
 go vet ./scripts/gen-gateway.go ./scripts/gen-gateway_test.go
@@ -75,6 +76,7 @@ go vet ./scripts/gen-openapi.go ./scripts/gen-openapi_test.go
 go test ./scripts/coverage.go ./scripts/coverage_test.go
 go test ./scripts/integration.go ./scripts/integration_test.go
 go test ./scripts/publish-nacos.go ./scripts/publish-nacos_test.go
+go test ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
 go test ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
 go test ./scripts/sync-rpc-policies.go ./scripts/sync-rpc-policies_test.go
 go test ./scripts/gen-gateway.go ./scripts/gen-gateway_test.go

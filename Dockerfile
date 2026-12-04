@@ -20,7 +20,8 @@ COPY go.work ./
 COPY api ./api
 COPY pkg ./pkg
 COPY services ./services
-COPY scripts/publish-nacos.go ./scripts/
+COPY scripts/publish-nacos.go scripts/rpc-bootstrap.go ./scripts/
+COPY deploy/rpc/policies.json ./deploy/rpc/policies.json
 COPY deploy/sql/postgresql/migrations ./deploy/sql/postgresql/migrations
 
 # 编译指定微服务的静态二进制
@@ -29,6 +30,9 @@ RUN set -eu; mkdir -p /out/etc /out/deploy; if [ "$SERVICE_NAME" = "migrate" ]; 
       cp -R deploy/sql /out/deploy/; \
     elif [ "$SERVICE_NAME" = "nacos-publish" ]; then \
       CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app ./scripts/publish-nacos.go; \
+    elif [ "$SERVICE_NAME" = "rpc-bootstrap" ]; then \
+      CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app ./scripts/rpc-bootstrap.go; \
+      mkdir -p /out/deploy/rpc && cp deploy/rpc/policies.json /out/deploy/rpc/policies.json; \
     else \
       CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/app "./services/${SERVICE_NAME}/cmd/api"; \
     fi
