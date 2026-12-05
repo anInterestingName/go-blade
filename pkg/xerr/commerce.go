@@ -44,4 +44,16 @@ const (
 	CommerceMultipleSKUs = 48220
 	// CommerceRechargeUnavailable 表示当前充值或支付方式已停止接收新单。
 	CommerceRechargeUnavailable = 48221
+	// CommercePromoUnavailable 表示充值优惠码总开关关闭或暂未开放。
+	CommercePromoUnavailable = 48222
+	// CommercePromoInvalid 表示优惠码不存在、未启用、未开始、已过期或已作废。
+	CommercePromoInvalid = 48223
+	// CommercePromoIneligible 表示当前充值金额、模式或支付方式不满足优惠码条件，或零优惠被拦截。
+	CommercePromoIneligible = 48224
+	// CommercePromoExhausted 表示活动总配额、单码次数或单人限次已耗尽。
+	CommercePromoExhausted = 48225
+	// CommercePromoReserveLimit 表示买家已存在未支付的活跃优惠码预占订单。
+	CommercePromoReserveLimit = 48226
+	// CommercePromoRateLimited 表示优惠码试算超频或连续无效试错触发冷却限流。
+	CommercePromoRateLimited = 48227
 )

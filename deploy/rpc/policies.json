@@ -77,6 +77,17 @@
   {
     "target": "commerce",
     "methods": [
+      "/commerce.v1.CommercePromoService/*"
+    ],
+    "scope": "blade.rpc.commerce.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "commerce",
+    "methods": [
       "/commerce.v1.CommerceService/*"
     ],
     "scope": "blade.rpc.commerce.access",

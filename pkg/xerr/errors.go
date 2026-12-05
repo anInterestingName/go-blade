@@ -100,7 +100,7 @@ func ParseGrpcBizError(msg string) (int, string, bool) {
 
 func mapBizCodeToGrpc(code int) codes.Code {
 	switch code {
-	case CommerceMethodUnsupported, CommerceImportInvalid, CommerceArithmeticInvalid:
+	case CommerceMethodUnsupported, CommerceImportInvalid, CommerceArithmeticInvalid, CommercePromoInvalid:
 		return codes.InvalidArgument
 	case CommerceNotFound:
 		return codes.NotFound
@@ -109,8 +109,11 @@ func mapBizCodeToGrpc(code int) codes.Code {
 	case CommerceConflict, CommerceSaleChanged, CommerceMultipleSKUs:
 		return codes.Aborted
 	case CommerceNotSaleable, CommercePointsInsufficient, CommerceAccountFrozen, CommerceStockInsufficient,
-		CommerceReversalForbidden, CommerceKeyUnavailable, CommerceFileUnavailable, CommerceDeleteForbidden, CommerceVPNPlanConflict, CommerceRechargeUnavailable:
+		CommerceReversalForbidden, CommerceKeyUnavailable, CommerceFileUnavailable, CommerceDeleteForbidden, CommerceVPNPlanConflict, CommerceRechargeUnavailable,
+		CommercePromoUnavailable, CommercePromoIneligible, CommercePromoExhausted, CommercePromoReserveLimit:
 		return codes.FailedPrecondition
+	case CommercePromoRateLimited:
+		return codes.ResourceExhausted
 	case CommerceScopeUnavailable:
 		return codes.PermissionDenied
 	case CommerceUnavailable:
@@ -342,6 +345,12 @@ var codeMsgMap = map[int]string{
 	CommerceVPNPlanConflict:     "已有套餐，可在已购周期全部结束后更换",
 	CommerceMultipleSKUs:        "此商品包含多个规格，请在规格管理中逐个编辑",
 	CommerceRechargeUnavailable: "当前充值或所选支付方式不可用，请刷新后重新选择",
+	CommercePromoUnavailable:    "当前暂未开放优惠码活动",
+	CommercePromoInvalid:        "优惠码无效或已失效",
+	CommercePromoIneligible:     "当前充值金额或方式不满足该优惠码条件",
+	CommercePromoExhausted:      "该优惠码已领完或已达到使用上限",
+	CommercePromoReserveLimit:   "您有一笔待支付的优惠订单，请先完成支付或取消后再试",
+	CommercePromoRateLimited:    "优惠码尝试过于频繁，请稍后再试",
 }
 
 // MapErrMsg 根据错误码获取标准错误提示。

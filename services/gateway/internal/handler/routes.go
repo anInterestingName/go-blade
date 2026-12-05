@@ -243,6 +243,12 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	}); err != nil {
 		panic(err)
 	}
+	if err := registerCommercePromoServiceContractRoutes(server, contractRuntime, func() commercev1.CommercePromoServiceClient { return svcCtx.CommercePromoClient }, CommercePromoServiceHooks{
+		ExportPromoBatchCodes:            handleExportPromoBatchCodes(svcCtx),
+		PreviewRechargePromoBeforeInvoke: beforeInvokePreviewRechargePromo(svcCtx),
+	}); err != nil {
+		panic(err)
+	}
 	if err := registerVPNServiceContractRoutes(server, contractRuntime, func() vpnv1.VPNServiceClient { return svcCtx.VPNClient }, VPNServiceHooks{
 		BindAccount:               handleBindAccount(svcCtx),
 		CreatePlan:                handleCreatePlan(svcCtx),

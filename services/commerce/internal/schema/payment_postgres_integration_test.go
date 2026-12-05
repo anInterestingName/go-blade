@@ -94,6 +94,10 @@ func TestPostgreSQLPaymentActionMenu(t *testing.T) {
 		cv1.PermissionRechargeRefund:          "/commerce/orders",
 		cv1.PermissionPaymentReconcileView:    "/commerce/reconciliation",
 		cv1.PermissionPaymentReconcileResolve: "/commerce/reconciliation",
+		cv1.PermissionPromoView:               "/commerce/promo-codes",
+		cv1.PermissionPromoEdit:               "/commerce/promo-codes",
+		cv1.PermissionPromoCodeGenerate:       "/commerce/promo-codes",
+		cv1.PermissionPromoCodeExport:         "/commerce/promo-codes",
 	} {
 		var path string
 		var grants int
@@ -116,8 +120,21 @@ func TestPostgreSQLPaymentActionMenu(t *testing.T) {
 	var retiredRoleGrants, retiredTopMenuLinks int
 	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE menu_id = 1123598815738681408`).Row().Scan(&retiredRoleGrants))
 	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM blade_top_menu_setting WHERE menu_id = 1123598815738681408`).Row().Scan(&retiredTopMenuLinks))
-	require.Zero(t, retiredRoleGrants)
-	require.Zero(t, retiredTopMenuLinks)
+	var promoCode, promoPath, promoComponent string
+	var promoCategory, promoStatus, promoDeleted int
+	err = db.Raw(`SELECT code, path, component, category, status, is_deleted FROM blade_menu WHERE id = 1123598815738681420`).
+		Row().Scan(&promoCode, &promoPath, &promoComponent, &promoCategory, &promoStatus, &promoDeleted)
+	require.NoError(t, err)
+	require.Equal(t, "promoCodes", promoCode)
+	require.Equal(t, "/commerce/promo-codes", promoPath)
+	require.Equal(t, "views/commerce/promo-codes", promoComponent)
+	require.Equal(t, 1, promoCategory)
+	require.Equal(t, 1, promoStatus)
+	require.Zero(t, promoDeleted)
+
+	var promoRoleGrants int
+	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE menu_id BETWEEN 1123598815738681420 AND 1123598815738681424`).Row().Scan(&promoRoleGrants))
+	require.Zero(t, promoRoleGrants)
 }
 
 // TestPostgreSQLSettingsMenuMerge 验证从 000015 升级至 000016 的存量角色菜单可达性补齐、最小权限边界、1408 逻辑下线及与空库初始化一致性。
@@ -281,8 +298,8 @@ func testPostgreSQLPaymentConstraints(t *testing.T, db *gorm.DB) {
 		VALUES (21,'档位',100,10,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
 
 	const insertOrder = `INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,points,tenant_id,create_time,update_time)
-		VALUES (?,101,?,?,decode(repeat('01',32),'hex'),21,1,'档位',100,10,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`
+		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,original_amount_fen,points,tenant_id,create_time,update_time)
+		VALUES (?,101,?,?,decode(repeat('01',32),'hex'),21,1,'档位',100,100,10,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`
 	verifyPostgresSQLState(t, db.Exec(insertOrder, 30, 2, "request_00000000").Error, "23503")
 	assertOneInsert(t, db, insertOrder, []any{31, 1, "request_00000001"}, []any{32, 1, "request_00000001"})
 	require.NoError(t, db.Exec(insertOrder, 33, 1, "request_00000002").Error)
@@ -339,24 +356,24 @@ func testPostgreSQLPaymentConstraints(t *testing.T, db *gorm.DB) {
 		VALUES (64,0,500,5000,'other',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
 
 	postgresMustExec(t, db, `INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,points,bonus_points,tenant_id,create_time,update_time)
-		VALUES (34,101,1,'request_custom_0001',decode(repeat('02',32),'hex'),'CUSTOM',NULL,0,1,'自定义金额充值',5000,5500,500,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,points,bonus_points,tenant_id,create_time,update_time)
+		VALUES (34,101,1,'request_custom_0001',decode(repeat('02',32),'hex'),'CUSTOM',NULL,0,1,'自定义金额充值',5000,5000,5500,500,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
 	// 非法自定义订单组合必须被 CHECK 拦截。
 	verifyPostgresSQLState(t, db.Exec(`INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,points,bonus_points,tenant_id,create_time,update_time)
-		VALUES (35,101,1,'request_custom_0002',decode(repeat('02',32),'hex'),'CUSTOM',21,0,1,'自定义金额充值',5000,5500,500,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,points,bonus_points,tenant_id,create_time,update_time)
+		VALUES (35,101,1,'request_custom_0002',decode(repeat('02',32),'hex'),'CUSTOM',21,0,1,'自定义金额充值',5000,5000,5500,500,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
 	verifyPostgresSQLState(t, db.Exec(`INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,points,bonus_points,tenant_id,create_time,update_time)
-		VALUES (36,101,1,'request_custom_0003',decode(repeat('02',32),'hex'),'CUSTOM',NULL,0,0,'自定义金额充值',5000,5000,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,points,bonus_points,tenant_id,create_time,update_time)
+		VALUES (36,101,1,'request_custom_0003',decode(repeat('02',32),'hex'),'CUSTOM',NULL,0,0,'自定义金额充值',5000,5000,5000,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
 	verifyPostgresSQLState(t, db.Exec(`INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,points,bonus_points,tenant_id,create_time,update_time)
-		VALUES (37,101,1,'request_custom_0004',decode(repeat('02',32),'hex'),'CUSTOM',NULL,1,1,'自定义金额充值',5000,5000,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,points,bonus_points,tenant_id,create_time,update_time)
+		VALUES (37,101,1,'request_custom_0004',decode(repeat('02',32),'hex'),'CUSTOM',NULL,1,1,'自定义金额充值',5000,5000,5000,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
 	verifyPostgresSQLState(t, db.Exec(`INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,points,bonus_points,tenant_id,create_time,update_time)
-		VALUES (38,101,1,'request_custom_0005',decode(repeat('02',32),'hex'),'PACKAGE',21,1,1,'档位',100,10,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,points,bonus_points,tenant_id,create_time,update_time)
+		VALUES (38,101,1,'request_custom_0005',decode(repeat('02',32),'hex'),'PACKAGE',21,1,1,'档位',100,100,10,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
 	verifyPostgresSQLState(t, db.Exec(`INSERT INTO blade_commerce_recharge_order
-		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,points,bonus_points,tenant_id,create_time,update_time)
-		VALUES (39,101,1,'request_custom_0006',decode(repeat('02',32),'hex'),'CUSTOM',NULL,0,1,'自定义金额充值',5000,5000,5000,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,points,bonus_points,tenant_id,create_time,update_time)
+		VALUES (39,101,1,'request_custom_0006',decode(repeat('02',32),'hex'),'CUSTOM',NULL,0,1,'自定义金额充值',5000,5000,5000,5000,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
 }
 
 // TestPostgreSQLPaymentUXV2Upgrade 验证从 000014（含存量固定档位订单）升级至 000015 后与空库初始化结构完全一致。
@@ -444,6 +461,170 @@ func TestPostgreSQLMerchantNotifyURLCheck(t *testing.T) {
 	postgresMustExec(t, upgrade, `UPDATE blade_commerce_payment_merchant SET notify_url = 'https://hook.example.com/notify' WHERE id = 801`)
 	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET notify_url = 'http://insecure.example.com/notify' WHERE id = 801`).Error, "23514")
 	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_payment_merchant SET notify_url = ' https://spaced.example.com/notify' WHERE id = 801`).Error, "23514")
+}
+
+// TestPostgreSQLPromoUpgradeAndConstraints 验证 000018 → 000019 升级、存量充值单回填、结构摘要一致性及全部优惠码核心约束。
+func TestPostgreSQLPromoUpgradeAndConstraints(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	upgrade := newPostgresFixture(t).admin
+	fresh := newPostgresFixture(t).admin
+	files, err := migration.NewRunner(upgrade, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000018" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(upgrade, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000018")
+
+	// 在 000018 基线上写入存量固定档位与自定义金额充值单，验证升级自动回填 original_amount_fen。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_asset_account
+		(id,owner_id,asset_type,available,lock_version,tenant_id,create_time,update_time)
+		VALUES (1,101,'POINTS',0,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		       (2,102,'POINTS',0,0,'other',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_recharge_package
+		(id,name,amount_fen,points,tenant_id,create_time,update_time)
+		VALUES (21,'历史档位',1000,1000,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,points,bonus_points,tenant_id,create_time,update_time)
+		VALUES (31,101,1,'legacy_pkg_00000001',decode(repeat('01',32),'hex'),'PACKAGE',21,1,0,'历史档位',1000,1000,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		       (32,101,1,'legacy_cst_00000002',decode(repeat('02',32),'hex'),'CUSTOM',NULL,0,1,'自定义金额充值',5000,5500,500,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
+
+	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	require.NoError(t, err)
+	initialized, err := inspectPostgreSQL(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, initialized, upgraded)
+
+	// 验证存量充值订单升级回填结果。
+	for _, tc := range []struct {
+		id     int64
+		amount int64
+	}{
+		{31, 1000},
+		{32, 5000},
+	} {
+		var orig, disc, promoBonus int64
+		var usageID *int64
+		var snap string
+		err = upgrade.Raw(`SELECT original_amount_fen, discount_amount_fen, promo_bonus_points, promo_usage_id, promo_code_snapshot
+			FROM blade_commerce_recharge_order WHERE tenant_id = 'shop' AND id = ?`, tc.id).
+			Row().Scan(&orig, &disc, &promoBonus, &usageID, &snap)
+		require.NoError(t, err)
+		require.Equal(t, tc.amount, orig)
+		require.Zero(t, disc)
+		require.Zero(t, promoBonus)
+		require.Nil(t, usageID)
+		require.Equal(t, "", snap)
+	}
+
+	// 1. 活动规则约束：4 种合法玩法、min_payable_fen 越界、玩法参数互斥、时间窗与配额（late_committed_count 独立于配额上限）。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_promo_campaign
+		(id,name,benefit_type,apply_pricing_mode,discount_fen,discount_bps,max_discount_fen,bonus_points,bonus_bps,max_bonus_points,min_order_amount_fen,min_payable_fen,total_quota,per_user_limit,valid_from,valid_to,campaign_state,tenant_id,create_time,update_time)
+		VALUES
+		(101,'满减活动','CASH_OFF','ALL',200,0,0,0,0,0,1000,1,1,1,'2026-01-01 00:00:00','2026-12-31 23:59:59','ACTIVE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(102,'折扣活动','CASH_DISCOUNT','PACKAGE',0,8500,3000,0,0,0,5000,100,0,1,'2026-01-01 00:00:00','2026-12-31 23:59:59','DRAFT','shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(103,'固定加赠','BONUS_POINTS_FIXED','CUSTOM',0,0,0,200,0,0,0,100,10,0,'2026-01-01 00:00:00','2026-12-31 23:59:59','ACTIVE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		(104,'比例加赠','BONUS_POINTS_PCT','ALL',0,0,0,0,2000,5000,0,100,10,2,'2026-01-01 00:00:00','2026-12-31 23:59:59','ACTIVE','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+
+	// min_payable_fen = 0 或 > 100000000 拒绝。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_campaign
+		(id,name,benefit_type,discount_fen,min_payable_fen,valid_from,valid_to,tenant_id,create_time,update_time)
+		VALUES (105,'零实付','CASH_OFF',100,0,'2026-01-01 00:00:00','2026-12-31 00:00:00','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_campaign
+		(id,name,benefit_type,discount_fen,min_payable_fen,valid_from,valid_to,tenant_id,create_time,update_time)
+		VALUES (106,'超上限实付','CASH_OFF',100,100000001,'2026-01-01 00:00:00','2026-12-31 00:00:00','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	// valid_to <= valid_from 拒绝。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_campaign
+		(id,name,benefit_type,discount_fen,valid_from,valid_to,tenant_id,create_time,update_time)
+		VALUES (107,'倒挂时间','CASH_OFF',100,'2026-12-31 00:00:00','2026-01-01 00:00:00','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	// 玩法互斥检查：CASH_OFF 混入 discount_bps 拒绝；CASH_DISCOUNT 超 9999 拒绝。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_campaign
+		(id,name,benefit_type,discount_fen,discount_bps,valid_from,valid_to,tenant_id,create_time,update_time)
+		VALUES (108,'混参','CASH_OFF',100,8500,'2026-01-01 00:00:00','2026-12-31 00:00:00','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_campaign
+		(id,name,benefit_type,discount_bps,valid_from,valid_to,tenant_id,create_time,update_time)
+		VALUES (109,'非法折扣','CASH_DISCOUNT',10000,'2026-01-01 00:00:00','2026-12-31 00:00:00','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	// total_quota = 1 时 reserved_count + used_count > 1 被拒绝，但 late_committed_count 独立统计允许递增。
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_promo_campaign SET reserved_count = 1, used_count = 1 WHERE id = 101 AND tenant_id = 'shop'`).Error, "23514")
+	postgresMustExec(t, upgrade, `UPDATE blade_commerce_promo_campaign SET used_count = 1, late_committed_count = 2 WHERE id = 101 AND tenant_id = 'shop'`)
+	postgresMustExec(t, upgrade, `UPDATE blade_commerce_promo_campaign SET used_count = 0, late_committed_count = 0, total_quota = 10 WHERE id = 101 AND tenant_id = 'shop'`)
+
+	// 2. 批次与码实例约束：批次幂等、跨租户 FK、码唯一、单码配额与可空 per_user_limit。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_promo_batch
+		(id,campaign_id,source_name,create_mode,code_prefix,code_count,request_id,tenant_id,create_time,update_time)
+		VALUES (201,101,'首期口令','CUSTOM','',1,'batch_req_00000001','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_batch
+		(id,campaign_id,source_name,create_mode,code_prefix,code_count,request_id,tenant_id,create_time,update_time)
+		VALUES (202,101,'重复幂等','CUSTOM','',1,'batch_req_00000001','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23505")
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_batch
+		(id,campaign_id,source_name,create_mode,code_prefix,code_count,request_id,tenant_id,create_time,update_time)
+		VALUES (203,101,'自定义多码','CUSTOM','',2,'batch_req_00000002','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_batch
+		(id,campaign_id,source_name,create_mode,code_prefix,code_count,request_id,tenant_id,create_time,update_time)
+		VALUES (204,101,'跨租户','CUSTOM','',1,'batch_req_00000003','other',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23503")
+
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_promo_code
+		(id,campaign_id,batch_id,normalized_code,display_code,max_uses,per_user_limit,tenant_id,create_time,update_time)
+		VALUES (301,101,201,'VIP2026','VIP-2026',1,NULL,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		       (302,101,201,'VIP2027','VIP-2027',5,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_code
+		(id,campaign_id,batch_id,normalized_code,display_code,max_uses,tenant_id,create_time,update_time)
+		VALUES (303,101,201,'VIP2026','VIP2026',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23505")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_promo_code SET reserved_count = 1, used_count = 1 WHERE id = 301 AND tenant_id = 'shop'`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_promo_code SET per_user_limit = -1 WHERE id = 301 AND tenant_id = 'shop'`).Error, "23514")
+
+	// 3. 使用记录约束：单买家双活跃预占被部分唯一索引拒绝、双向状态时间 CHECK、释放后允许再预占及 LATE_COMMITTED 合法性。
+	const insertUsage = `INSERT INTO blade_commerce_promo_usage
+		(id,scene,campaign_id,batch_id,code_id,user_id,biz_ref_type,biz_ref_id,state,original_amount_fen,discount_amount_fen,payable_amount_fen,promo_bonus_points,reserved_at,tenant_id,create_time,update_time)
+		VALUES (?,'RECHARGE',101,201,302,101,'RECHARGE_ORDER',?,'RESERVED',1000,200,800,0,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`
+	assertOneInsert(t, upgrade, insertUsage, []any{401, 501}, []any{402, 502})
+	var activeUsageID int64
+	require.NoError(t, upgrade.Raw(`SELECT id FROM blade_commerce_promo_usage WHERE tenant_id = 'shop' AND user_id = 101 AND state = 'RESERVED'`).Row().Scan(&activeUsageID))
+
+	// 非法资金等式与状态时间双向检查被拒绝。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_promo_usage
+		(id,scene,campaign_id,batch_id,code_id,user_id,biz_ref_type,biz_ref_id,state,original_amount_fen,discount_amount_fen,payable_amount_fen,promo_bonus_points,reserved_at,tenant_id,create_time,update_time)
+		VALUES (403,'RECHARGE',101,201,302,102,'RECHARGE_ORDER',503,'RESERVED',1000,200,900,0,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_promo_usage SET state = 'COMMITTED' WHERE id = ? AND tenant_id = 'shop'`, activeUsageID).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_promo_usage SET state = 'RELEASED' WHERE id = ? AND tenant_id = 'shop'`, activeUsageID).Error, "23514")
+	verifyPostgresSQLState(t, upgrade.Exec(`UPDATE blade_commerce_promo_usage SET state = 'LATE_COMMITTED', committed_at = LOCALTIMESTAMP WHERE id = ? AND tenant_id = 'shop'`, activeUsageID).Error, "23514")
+
+	// 释放原预占后允许同一买家建立新预占，且释放记录可无阻推进为 LATE_COMMITTED（保留 released_at 并写入 committed_at）。
+	require.NoError(t, upgrade.Exec(`UPDATE blade_commerce_promo_usage SET state = 'RELEASED', release_reason = 'EPAY_TIMEOUT', released_at = LOCALTIMESTAMP WHERE id = ? AND tenant_id = 'shop'`, activeUsageID).Error)
+	require.NoError(t, upgrade.Exec(`UPDATE blade_commerce_promo_usage SET state = 'LATE_COMMITTED', committed_at = LOCALTIMESTAMP WHERE id = ? AND tenant_id = 'shop'`, activeUsageID).Error)
+	require.NoError(t, upgrade.Exec(insertUsage, 404, 504).Error)
+
+	// 4. 充值订单资金恒等式与优惠加赠 CHECK。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,discount_amount_fen,points,bonus_points,promo_bonus_points,promo_usage_id,promo_code_snapshot,tenant_id,create_time,update_time)
+		VALUES (504,101,1,'promo_order_00000001',decode(repeat('03',32),'hex'),'PACKAGE',21,1,0,'历史档位',800,1000,200,1200,0,200,404,'VIP-2027','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	// original_amount_fen != amount_fen + discount_amount_fen 拒绝。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,discount_amount_fen,points,bonus_points,promo_bonus_points,tenant_id,create_time,update_time)
+		VALUES (505,101,1,'promo_order_00000002',decode(repeat('04',32),'hex'),'PACKAGE',21,1,0,'历史档位',800,1000,100,1000,0,0,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	// bonus_points + promo_bonus_points >= points 拒绝。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,discount_amount_fen,points,bonus_points,promo_bonus_points,tenant_id,create_time,update_time)
+		VALUES (506,101,1,'promo_order_00000003',decode(repeat('05',32),'hex'),'CUSTOM',NULL,0,1,'自定义金额充值',5000,5000,0,1000,500,500,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	// promo_usage_id 与 promo_code_snapshot 必须成对存在。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,discount_amount_fen,points,bonus_points,promo_bonus_points,promo_usage_id,promo_code_snapshot,tenant_id,create_time,update_time)
+		VALUES (507,101,1,'promo_order_00000004',decode(repeat('06',32),'hex'),'PACKAGE',21,1,0,'历史档位',1000,1000,0,1000,0,0,NULL,'VIP-2027','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23514")
+	// 同一 promo_usage_id 不允许绑定两个充值单。
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,pricing_mode,package_id,package_revision,custom_policy_revision,package_name,amount_fen,original_amount_fen,discount_amount_fen,points,bonus_points,promo_bonus_points,promo_usage_id,promo_code_snapshot,tenant_id,create_time,update_time)
+		VALUES (508,101,1,'promo_order_00000005',decode(repeat('07',32),'hex'),'PACKAGE',21,1,0,'历史档位',800,1000,200,1200,0,200,404,'VIP-2027','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23505")
+
+	// 重复执行 ApplyPostgreSQL 幂等。
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
 }
 
 func assertOneInsert(t *testing.T, db *gorm.DB, statement string, first, second []any) {

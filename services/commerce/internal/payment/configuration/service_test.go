@@ -932,4 +932,74 @@ func TestMerchantNotifyURLAndReadiness(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, options.Enabled)
 	require.Empty(t, options.Methods)
+	require.False(t, options.PromoEnabled)
+}
+
+type keyedSettingsStub struct {
+	values map[string]settings.BoolResult
+	errs   map[string]error
+	modes  map[string]settings.ReadMode
+}
+
+func (s *keyedSettingsStub) GetBool(_ context.Context, def settings.Definition, mode settings.ReadMode) (settings.BoolResult, error) {
+	if s.modes != nil {
+		s.modes[def.Key] = mode
+	}
+	if err := s.errs[def.Key]; err != nil {
+		return settings.BoolResult{}, err
+	}
+	return s.values[def.Key], nil
+}
+
+func (s *keyedSettingsStub) GetManagedBool(ctx context.Context, def settings.Definition, mode settings.ReadMode) (settings.BoolResult, error) {
+	return s.GetBool(ctx, def, mode)
+}
+
+func (s *keyedSettingsStub) UpdateManagedBool(_ context.Context, def settings.Definition, value bool, version int64) (settings.BoolResult, error) {
+	res := settings.BoolResult{Value: value, Version: version + 1}
+	s.values[def.Key] = res
+	return res, nil
+}
+
+func TestListRechargeOptionsPromoEnabled(t *testing.T) {
+	db := openTestSQLite(t)
+	keys, err := newKeyring("k1", map[string]string{"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))})
+	require.NoError(t, err)
+	stub := &keyedSettingsStub{
+		values: map[string]settings.BoolResult{
+			v1.PaymentRechargeEnabled.Key: {Value: true, Version: 1},
+			v1.PromoRechargeEnabled.Key:   {Value: true, Version: 1},
+		},
+		errs:  map[string]error{},
+		modes: map[string]settings.ReadMode{},
+	}
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		Keys:                keys,
+		Settings:            stub,
+		DefaultNotifyOrigin: "https://gateway.example.test",
+		Supports:            channel.Supports,
+		ValidateCredentials: channel.ValidateCredentials,
+	}
+	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{TenantID: "shop", UserID: 7, DeptID: 1})
+
+	opts, err := svc.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, opts.Enabled)
+	require.True(t, opts.PromoEnabled)
+	require.Equal(t, settings.ReadCached, stub.modes[v1.PromoRechargeEnabled.Key])
+
+	stub.values[v1.PromoRechargeEnabled.Key] = settings.BoolResult{Value: false, Version: 2}
+	opts, err = svc.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, opts.Enabled)
+	require.False(t, opts.PromoEnabled)
+
+	// 优惠开关读取故障时 fail-closed 返回 promo_enabled=false，但不阻断正常充值选项。
+	stub.errs[v1.PromoRechargeEnabled.Key] = settings.ErrUnavailable
+	opts, err = svc.ListRechargeOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, opts.Enabled)
+	require.False(t, opts.PromoEnabled)
 }

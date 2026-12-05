@@ -68,6 +68,7 @@ func TestDeployRPCPolicies_CoverAllProtoMethodsAndPaymentBoundaries(t *testing.T
 		authv1.File_api_proto_auth_v1_auth_proto,
 		commercev1.File_api_proto_commerce_v1_commerce_proto,
 		commercev1.File_api_proto_commerce_v1_payment_proto,
+		commercev1.File_api_proto_commerce_v1_promo_proto,
 		deskv1.File_api_proto_desk_v1_desk_proto,
 		fulfillmentv1.File_api_proto_fulfillment_v1_fulfillment_proto,
 		reportv1.File_api_proto_report_v1_report_proto,
@@ -131,5 +132,17 @@ func TestDeployRPCPolicies_CoverAllProtoMethodsAndPaymentBoundaries(t *testing.T
 		} else {
 			require.Equal(t, "user", rule.Identity, "%s 必须要求 user 委托身份", fullMethod)
 		}
+	}
+
+	// 4. 锁定 CommercePromoService 边界：全部 12 个 RPC 必须由 gateway 以 user 委托身份调用。
+	promoSvc := commercev1.File_api_proto_commerce_v1_promo_proto.Services().ByName("CommercePromoService")
+	require.NotNil(t, promoSvc)
+	require.Equal(t, 12, promoSvc.Methods().Len())
+	for i := 0; i < promoSvc.Methods().Len(); i++ {
+		fullMethod := "/" + string(promoSvc.FullName()) + "/" + string(promoSvc.Methods().Get(i).Name())
+		rule, ok := resolvePolicyRule(rules, "commerce", fullMethod, "gateway")
+		require.True(t, ok, "gateway 缺少对 %s 的授权规则", fullMethod)
+		require.Equal(t, "blade.rpc.commerce.access", rule.Scope)
+		require.Equal(t, "user", rule.Identity, "%s 必须要求 user 委托身份", fullMethod)
 	}
 }

@@ -683,19 +683,21 @@ const file_api_proto_settings_v1_settings_proto_rawDesc = "" +
 	"\vValueSource\x12\x1c\n" +
 	"\x18VALUE_SOURCE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14VALUE_SOURCE_DEFAULT\x10\x01\x12\x19\n" +
-	"\x15VALUE_SOURCE_EXPLICIT\x10\x022\xb3\a\n" +
+	"\x15VALUE_SOURCE_EXPLICIT\x10\x022\xca\b\n" +
 	"\x0fSettingsService\x12\xa2\x01\n" +
-	"\x11GetRuntimeSetting\x12%.settings.v1.GetRuntimeSettingRequest\x1a&.settings.v1.GetRuntimeSettingResponse\">\x92\xb5\x18:\x12\x02\b\x02\x1a4\b\x04\x12\bcommerce\x12\x03vpn\x1a!blade.rpc.system.runtime-settings\x12\xd2\x02\n" +
-	"\x11GetManagedSetting\x12%.settings.v1.GetManagedSettingRequest\x1a&.settings.v1.GetManagedSettingResponse\"\xed\x01\x92\xb5\x18\xe8\x01\n" +
-	"\x82\x01\n" +
+	"\x11GetRuntimeSetting\x12%.settings.v1.GetRuntimeSettingRequest\x1a&.settings.v1.GetRuntimeSettingResponse\">\x92\xb5\x18:\x12\x02\b\x02\x1a4\b\x04\x12\bcommerce\x12\x03vpn\x1a!blade.rpc.system.runtime-settings\x12\x9d\x03\n" +
+	"\x11GetManagedSetting\x12%.settings.v1.GetManagedSettingRequest\x1a&.settings.v1.GetManagedSettingResponse\"\xb8\x02\x92\xb5\x18\xb3\x02\n" +
+	"\xcd\x01\n" +
 	"\x03GET\x12\x18/blade-vpn/settings/list\x1a/\n" +
 	"\x03GET\x12\"/blade-vpn/settings/operator-grant \x05(\x030\x01\x1a*\n" +
-	"\x03GET\x12\x1d/blade-commerce/settings/list \x05(\x030\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:view\x12\x16commerce:settings:view\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x12\xde\x02\n" +
-	"\x14UpdateManagedSetting\x12(.settings.v1.UpdateManagedSettingRequest\x1a).settings.v1.UpdateManagedSettingResponse\"\xf0\x01\x92\xb5\x18\xeb\x01\n" +
-	"\x85\x01\n" +
+	"\x03GET\x12\x1d/blade-commerce/settings/list \x05(\x030\x01\x1aI\n" +
+	"\x03GET\x12#/blade-commerce/promo/settings/list \x05(\x030\x01\x82\x01\x13commerce:promo:view\x90\x01\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:view\x12\x16commerce:settings:view\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x12\xaa\x03\n" +
+	"\x14UpdateManagedSetting\x12(.settings.v1.UpdateManagedSettingRequest\x1a).settings.v1.UpdateManagedSettingResponse\"\xbc\x02\x92\xb5\x18\xb7\x02\n" +
+	"\xd1\x01\n" +
 	"\x04POST\x12\x18/blade-vpn/settings/item\x1a0\n" +
 	"\x04POST\x12\"/blade-vpn/settings/operator-grant \x05(\x030\x01\x1a+\n" +
-	"\x04POST\x12\x1d/blade-commerce/settings/item \x05(\x030\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:edit\x12\x16commerce:settings:edit\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x1aE\x8a\xb5\x18A\n" +
+	"\x04POST\x12\x1d/blade-commerce/settings/item \x05(\x030\x01\x1aJ\n" +
+	"\x04POST\x12#/blade-commerce/promo/settings/item \x05(\x030\x01\x82\x01\x13commerce:promo:edit\x90\x01\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:edit\x12\x16commerce:settings:edit\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x1aE\x8a\xb5\x18A\n" +
 	"\x06system\x12 blade.rpc.system.manage-settings\x18\x02 \x01(\x022\x0f\b\x02\x10\x01\x18\x01 \x80\x80\x80\x02(\x010\x01B6Z4github.com/go-blade/api/proto/settings/v1;settingsv1b\x06proto3"
 
 var (

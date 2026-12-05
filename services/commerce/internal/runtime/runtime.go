@@ -23,6 +23,7 @@ import (
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/config"
+	"github.com/go-blade/services/commerce/internal/payment/promo"
 	"github.com/go-blade/services/commerce/internal/payment/recharge"
 	"github.com/go-blade/services/commerce/internal/server"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
@@ -62,6 +63,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 	contractRegistry, err := contract.Load(
 		commercev1.File_api_proto_commerce_v1_commerce_proto,
 		commercev1.File_api_proto_commerce_v1_payment_proto,
+		commercev1.File_api_proto_commerce_v1_promo_proto,
 	)
 	if err != nil {
 		return err
@@ -71,6 +73,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 		Services: []string{
 			commercev1.CommerceService_ServiceDesc.ServiceName,
 			commercev1.CommercePaymentService_ServiceDesc.ServiceName,
+			commercev1.CommercePromoService_ServiceDesc.ServiceName,
 		},
 		FixedTenant: s.Config.OperatingTenantID,
 		Authorizer:  s.Policy.ContractAuthorizer(),
@@ -84,6 +87,8 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 	commercev1.RegisterCommerceServiceServer(grpcServer, commerce)
 	payments := recharge.Service{Configuration: s.Payment}
 	commercev1.RegisterCommercePaymentServiceServer(grpcServer, server.NewPaymentServer(commerce, payments))
+	promos := promo.Service{DB: s.DB, Tenant: s.Config.OperatingTenantID, Settings: s.Payment.Settings, Config: s.Payment}
+	commercev1.RegisterCommercePromoServiceServer(grpcServer, server.NewPromoServer(commerce, promos))
 	health.RegisterGRPCHealthServer(grpcServer, s.Health)
 	rpcListener, err := net.Listen("tcp", s.Config.RpcServer.ListenOn)
 	if err != nil {

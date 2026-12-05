@@ -25,6 +25,8 @@ tags:
     description: commerce.v1.CommerceService（逻辑服务：commerce）
   - name: CommercePaymentService
     description: commerce.v1.CommercePaymentService（逻辑服务：commerce）
+  - name: CommercePromoService
+    description: commerce.v1.CommercePromoService（逻辑服务：commerce）
   - name: SettingsService
     description: settings.v1.SettingsService（逻辑服务：system）
   - name: DeskService
@@ -1022,6 +1024,15 @@ components:
           allOf:
             - $ref: '#/components/schemas/BrowserSessionResponse'
           nullable: true
+    CancelMyRechargeRequest:
+      type: object
+      additionalProperties: false
+      required: [recharge_id]
+      properties:
+        recharge_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     CardList:
       type: object
       additionalProperties: false
@@ -1239,6 +1250,12 @@ components:
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         expected_points:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        promo_code:
+          type: string
+        expected_amount_fen:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
@@ -1480,6 +1497,37 @@ components:
           type: string
         terms:
           $ref: '#/components/schemas/VpnV1_PlanTerms'
+    CreatePromoCodesRequest:
+      type: object
+      additionalProperties: false
+      required: [campaign_id, source_name, create_mode, max_uses, request_id]
+      properties:
+        campaign_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        source_name:
+          type: string
+        create_mode:
+          type: string
+        custom_code:
+          type: string
+          writeOnly: true
+        code_prefix:
+          type: string
+        code_count:
+          type: integer
+          format: int32
+        max_uses:
+          type: integer
+          format: int32
+        per_user_limit:
+          type: integer
+          format: int32
+        expires_at:
+          type: string
+        request_id:
+          type: string
     CreatePromptRequest:
       type: object
       required: [promptName, promptCode, promptType, publishMode]
@@ -2566,6 +2614,32 @@ components:
           type: string
         created_at:
           type: string
+    ExportPromoBatchCodesReply:
+      type: object
+      additionalProperties: false
+      properties:
+        filename:
+          type: string
+        content_type:
+          type: string
+        content:
+          type: string
+          format: byte
+    ExportPromoBatchCodesReplyResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ExportPromoBatchCodesReply'
+          nullable: true
     FileBinding:
       type: object
       additionalProperties: false
@@ -5422,6 +5496,25 @@ components:
           type: string
         testVariablesJson:
           type: string
+    PreviewRechargePromoRequest:
+      type: object
+      additionalProperties: false
+      required: [pricing_mode, promo_code]
+      properties:
+        pricing_mode:
+          type: string
+        package_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        amount_fen:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        promo_code:
+          type: string
+        method:
+          type: string
     PreviewReportRequest:
       type: object
       additionalProperties: false
@@ -5656,6 +5749,357 @@ components:
         total_skus:
           type: string
           format: int64
+    PromoBatch:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        campaign_id:
+          type: string
+        source_name:
+          type: string
+        create_mode:
+          type: string
+        code_prefix:
+          type: string
+        code_count:
+          type: integer
+          format: int32
+        request_id:
+          type: string
+        batch_state:
+          type: string
+        active_code_count:
+          type: integer
+          format: int32
+        revoked_code_count:
+          type: integer
+          format: int32
+        created_at:
+          type: string
+        updated_at:
+          type: string
+    PromoBatchList:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromoBatch'
+        total:
+          type: string
+        current:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+    PromoBatchListResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PromoBatchList'
+          nullable: true
+    PromoBatchResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PromoBatch'
+          nullable: true
+    PromoCampaign:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scene:
+          type: string
+        name:
+          type: string
+        benefit_type:
+          type: string
+        apply_pricing_mode:
+          type: string
+        discount_fen:
+          type: string
+        discount_bps:
+          type: integer
+          format: int32
+        max_discount_fen:
+          type: string
+        bonus_points:
+          type: string
+        bonus_bps:
+          type: integer
+          format: int32
+        max_bonus_points:
+          type: string
+        min_order_amount_fen:
+          type: string
+        min_payable_fen:
+          type: string
+        allow_stack_tier_bonus:
+          type: boolean
+        allow_epay:
+          type: boolean
+        total_quota:
+          type: integer
+          format: int32
+        reserved_count:
+          type: integer
+          format: int32
+        used_count:
+          type: integer
+          format: int32
+        late_committed_count:
+          type: integer
+          format: int32
+        per_user_limit:
+          type: integer
+          format: int32
+        valid_from:
+          type: string
+        valid_to:
+          type: string
+        campaign_state:
+          type: string
+        lock_version:
+          type: string
+        has_codes:
+          type: boolean
+        created_at:
+          type: string
+        updated_at:
+          type: string
+    PromoCampaignList:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromoCampaign'
+        total:
+          type: string
+        current:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+    PromoCampaignListResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PromoCampaignList'
+          nullable: true
+    PromoCampaignResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PromoCampaign'
+          nullable: true
+    PromoCode:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        campaign_id:
+          type: string
+        batch_id:
+          type: string
+        source_name:
+          type: string
+        display_code:
+          type: string
+        normalized_code:
+          type: string
+        max_uses:
+          type: integer
+          format: int32
+        per_user_limit:
+          type: integer
+          format: int32
+        effective_per_user_limit:
+          type: integer
+          format: int32
+        reserved_count:
+          type: integer
+          format: int32
+        used_count:
+          type: integer
+          format: int32
+        late_committed_count:
+          type: integer
+          format: int32
+        expires_at:
+          type: string
+        effective_expires_at:
+          type: string
+        code_state:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+    PromoCodeList:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromoCode'
+        total:
+          type: string
+        current:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+    PromoCodeListResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PromoCodeList'
+          nullable: true
+    PromoCodeResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PromoCode'
+          nullable: true
+    PromoUsage:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scene:
+          type: string
+        campaign_id:
+          type: string
+        batch_id:
+          type: string
+        code_id:
+          type: string
+        display_code:
+          type: string
+        user_id:
+          type: string
+        biz_ref_type:
+          type: string
+        biz_ref_id:
+          type: string
+        state:
+          type: string
+        original_amount_fen:
+          type: string
+        discount_amount_fen:
+          type: string
+        payable_amount_fen:
+          type: string
+        promo_bonus_points:
+          type: string
+        benefit_snapshot_json:
+          type: string
+        release_reason:
+          type: string
+        reserved_at:
+          type: string
+        committed_at:
+          type: string
+        released_at:
+          type: string
+    PromoUsageList:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromoUsage'
+        total:
+          type: string
+        current:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+    PromoUsageListResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PromoUsageList'
+          nullable: true
     PromptActionState:
       type: object
       additionalProperties: false
@@ -6202,6 +6646,8 @@ components:
             type: string
         custom_policy:
           $ref: '#/components/schemas/CustomRechargePolicy'
+        promo_enabled:
+          type: boolean
     RechargeOptionsResponse:
       type: object
       required: [code, success, msg, data]
@@ -6251,6 +6697,29 @@ components:
           type: string
         bonus_points:
           type: string
+        original_amount_fen:
+          type: string
+        discount_amount_fen:
+          type: string
+        promo_bonus_points:
+          type: string
+        promo_code:
+          type: string
+    RechargeOrderResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/RechargeOrder'
+          nullable: true
     RechargePackage:
       type: object
       additionalProperties: false
@@ -6286,6 +6755,53 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/RechargePackage'
+          nullable: true
+    RechargePromoPreview:
+      type: object
+      additionalProperties: false
+      properties:
+        display_code:
+          type: string
+        campaign_name:
+          type: string
+        benefit_type:
+          type: string
+        original_amount_fen:
+          type: string
+        discount_amount_fen:
+          type: string
+        payable_amount_fen:
+          type: string
+        min_payable_fen:
+          type: string
+        capped_by_min_payable:
+          type: boolean
+        base_points:
+          type: string
+        tier_bonus_points:
+          type: string
+        promo_bonus_points:
+          type: string
+        final_points:
+          type: string
+        tier_bonus_stacked:
+          type: boolean
+        allow_epay:
+          type: boolean
+    RechargePromoPreviewResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/RechargePromoPreview'
           nullable: true
     RechargeRefund:
       type: object
@@ -6872,6 +7388,48 @@ components:
           type: string
         request_id:
           type: string
+    RevokePromoBatchReply:
+      type: object
+      additionalProperties: false
+      properties:
+        batch:
+          $ref: '#/components/schemas/PromoBatch'
+        revoked_codes:
+          type: integer
+          format: int32
+    RevokePromoBatchReplyResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/RevokePromoBatchReply'
+          nullable: true
+    RevokePromoBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [batch_id]
+      properties:
+        batch_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    RevokePromoCodeRequest:
+      type: object
+      additionalProperties: false
+      required: [code_id]
+      properties:
+        code_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     RoleInfo:
       type: object
       additionalProperties: false
@@ -7602,6 +8160,69 @@ components:
           type: string
         exchange_notice:
           type: string
+    SavePromoCampaignRequest:
+      type: object
+      additionalProperties: false
+      required: [name, benefit_type, apply_pricing_mode, min_payable_fen, allow_stack_tier_bonus, allow_epay, valid_from, valid_to]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        name:
+          type: string
+        benefit_type:
+          type: string
+        apply_pricing_mode:
+          type: string
+        discount_fen:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        discount_bps:
+          type: integer
+          format: int32
+        max_discount_fen:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        bonus_points:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        bonus_bps:
+          type: integer
+          format: int32
+        max_bonus_points:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        min_order_amount_fen:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        min_payable_fen:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        allow_stack_tier_bonus:
+          type: boolean
+        allow_epay:
+          type: boolean
+        total_quota:
+          type: integer
+          format: int32
+        per_user_limit:
+          type: integer
+          format: int32
+        valid_from:
+          type: string
+        valid_to:
+          type: string
+        lock_version:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     SaveRechargePackageRequest:
       type: object
       additionalProperties: false
@@ -8059,6 +8680,21 @@ components:
         status:
           type: integer
           format: int32
+        lock_version:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    SetPromoCampaignStateRequest:
+      type: object
+      additionalProperties: false
+      required: [id, target_state, lock_version]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        target_state:
+          type: string
         lock_version:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
@@ -11253,6 +11889,45 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/me/recharge/cancel:
+    post:
+      operationId: CommercePaymentService_CancelMyRecharge
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.CancelMyRecharge
+      x-rpc: /commerce.v1.CommercePaymentService/CancelMyRecharge
+      x-access: permission
+      x-permissions: ['commerce:me:recharge']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelMyRechargeRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RechargeOrderResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/me/recharge/checkout:
     post:
       operationId: CommercePaymentService_CheckoutRecharge
@@ -12995,6 +13670,657 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/batch/export:
+    get:
+      operationId: CommercePromoService_ExportPromoBatchCodes
+      tags: [CommercePromoService]
+      summary: CommercePromoService.ExportPromoBatchCodes
+      x-rpc: /commerce.v1.CommercePromoService/ExportPromoBatchCodes
+      x-access: permission
+      x-permissions: ['commerce:promo:code:export']
+      x-exact-permission: true
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportPromoBatchCodesReplyResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/batch/list:
+    get:
+      operationId: CommercePromoService_ListPromoBatches
+      tags: [CommercePromoService]
+      summary: CommercePromoService.ListPromoBatches
+      x-rpc: /commerce.v1.CommercePromoService/ListPromoBatches
+      x-access: permission
+      x-permissions: ['commerce:promo:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: campaign_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: batch_state
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoBatchListResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/batch/revoke:
+    post:
+      operationId: CommercePromoService_RevokePromoBatch
+      tags: [CommercePromoService]
+      summary: CommercePromoService.RevokePromoBatch
+      x-rpc: /commerce.v1.CommercePromoService/RevokePromoBatch
+      x-access: permission
+      x-permissions: ['commerce:promo:code:generate']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokePromoBatchRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevokePromoBatchReplyResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/campaign/detail:
+    get:
+      operationId: CommercePromoService_GetPromoCampaign
+      tags: [CommercePromoService]
+      summary: CommercePromoService.GetPromoCampaign
+      x-rpc: /commerce.v1.CommercePromoService/GetPromoCampaign
+      x-access: permission
+      x-permissions: ['commerce:promo:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoCampaignResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/campaign/list:
+    get:
+      operationId: CommercePromoService_ListPromoCampaigns
+      tags: [CommercePromoService]
+      summary: CommercePromoService.ListPromoCampaigns
+      x-rpc: /commerce.v1.CommercePromoService/ListPromoCampaigns
+      x-access: permission
+      x-permissions: ['commerce:promo:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: campaign_state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: benefit_type
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoCampaignListResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/campaign/state:
+    post:
+      operationId: CommercePromoService_SetPromoCampaignState
+      tags: [CommercePromoService]
+      summary: CommercePromoService.SetPromoCampaignState
+      x-rpc: /commerce.v1.CommercePromoService/SetPromoCampaignState
+      x-access: permission
+      x-permissions: ['commerce:promo:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetPromoCampaignStateRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoCampaignResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/campaign/submit:
+    post:
+      operationId: CommercePromoService_SavePromoCampaign
+      tags: [CommercePromoService]
+      summary: CommercePromoService.SavePromoCampaign
+      x-rpc: /commerce.v1.CommercePromoService/SavePromoCampaign
+      x-access: permission
+      x-permissions: ['commerce:promo:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SavePromoCampaignRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoCampaignResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/code/create:
+    post:
+      operationId: CommercePromoService_CreatePromoCodes
+      tags: [CommercePromoService]
+      summary: CommercePromoService.CreatePromoCodes
+      x-rpc: /commerce.v1.CommercePromoService/CreatePromoCodes
+      x-access: permission
+      x-permissions: ['commerce:promo:code:generate']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePromoCodesRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoBatchResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/code/list:
+    get:
+      operationId: CommercePromoService_ListPromoCodes
+      tags: [CommercePromoService]
+      summary: CommercePromoService.ListPromoCodes
+      x-rpc: /commerce.v1.CommercePromoService/ListPromoCodes
+      x-access: permission
+      x-permissions: ['commerce:promo:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: campaign_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: code_state
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoCodeListResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/code/revoke:
+    post:
+      operationId: CommercePromoService_RevokePromoCode
+      tags: [CommercePromoService]
+      summary: CommercePromoService.RevokePromoCode
+      x-rpc: /commerce.v1.CommercePromoService/RevokePromoCode
+      x-access: permission
+      x-permissions: ['commerce:promo:code:generate']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokePromoCodeRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoCodeResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/preview:
+    post:
+      operationId: CommercePromoService_PreviewRechargePromo
+      tags: [CommercePromoService]
+      summary: CommercePromoService.PreviewRechargePromo
+      x-rpc: /commerce.v1.CommercePromoService/PreviewRechargePromo
+      x-access: permission
+      x-permissions: ['commerce:me:recharge']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewRechargePromoRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RechargePromoPreviewResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/settings/item:
+    post:
+      operationId: SettingsService_UpdateManagedSetting_POST
+      tags: [SettingsService]
+      summary: SettingsService.UpdateManagedSetting
+      x-rpc: /settings.v1.SettingsService/UpdateManagedSetting
+      x-access: permission
+      x-permissions: ['commerce:promo:edit']
+      x-exact-permission: true
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateManagedSettingRequest'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateManagedSettingResponseResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/settings/list:
+    get:
+      operationId: SettingsService_GetManagedSetting_GET
+      tags: [SettingsService]
+      summary: SettingsService.GetManagedSetting
+      x-rpc: /settings.v1.SettingsService/GetManagedSetting
+      x-access: permission
+      x-permissions: ['commerce:promo:view']
+      x-exact-permission: true
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetManagedSettingResponseResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/promo/usage/list:
+    get:
+      operationId: CommercePromoService_ListPromoUsages
+      tags: [CommercePromoService]
+      summary: CommercePromoService.ListPromoUsages
+      x-rpc: /commerce.v1.CommercePromoService/ListPromoUsages
+      x-access: permission
+      x-permissions: ['commerce:promo:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: campaign_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: code_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: user_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromoUsageListResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/reconciliation/check:
     post:
       operationId: CommerceService_Reconcile
@@ -13036,7 +14362,7 @@ paths:
           description: 上游业务服务或授权服务暂不可用
   /blade-commerce/settings/item:
     post:
-      operationId: SettingsService_UpdateManagedSetting_POST
+      operationId: SettingsService_UpdateManagedSetting_b2
       tags: [SettingsService]
       summary: SettingsService.UpdateManagedSetting
       x-rpc: /settings.v1.SettingsService/UpdateManagedSetting
@@ -13081,7 +14407,7 @@ paths:
           description: 上游业务服务或授权服务暂不可用
   /blade-commerce/settings/list:
     get:
-      operationId: SettingsService_GetManagedSetting_GET
+      operationId: SettingsService_GetManagedSetting_b2
       tags: [SettingsService]
       summary: SettingsService.GetManagedSetting
       x-rpc: /settings.v1.SettingsService/GetManagedSetting

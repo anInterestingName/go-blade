@@ -16,18 +16,20 @@ import (
 var merchantOrderPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 type orderRow struct {
-	ID, BuyerID, AccountID, PaymentID, MerchantID snowflake.ID
-	CreditEntryID                                 *snowflake.ID
-	AmountFen, Points, BonusPoints                int64
-	CredentialVersion                             int64
-	TenantID, PricingMode, PackageName, Currency  string
-	Method, Terminal, Channel, MerchantOrderNo    string
-	PaymentState, CreditState, CreditFailureCode  string
-	RefundState                                   string
-	ChannelTradeNo, CheckoutKind, CheckoutValue   string
-	CreatedAt, ExpiresAt                          time.Time
-	PaidAt, NextCreditAt                          *time.Time
-	RequestHash                                   []byte
+	ID, BuyerID, AccountID, PaymentID, MerchantID   snowflake.ID
+	CreditEntryID, PromoUsageID                     *snowflake.ID
+	AmountFen, OriginalAmountFen, DiscountAmountFen int64
+	Points, BonusPoints, PromoBonusPoints           int64
+	CredentialVersion                               int64
+	TenantID, PricingMode, PackageName, Currency    string
+	PromoCodeSnapshot                               string
+	Method, Terminal, Channel, MerchantOrderNo      string
+	PaymentState, CreditState, CreditFailureCode    string
+	RefundState                                     string
+	ChannelTradeNo, CheckoutKind, CheckoutValue     string
+	CreatedAt, ExpiresAt                            time.Time
+	PaidAt, NextCreditAt                            *time.Time
+	RequestHash                                     []byte
 }
 
 func orderQuery(s *domain.Session) *gorm.DB {
@@ -35,7 +37,9 @@ func orderQuery(s *domain.Session) *gorm.DB {
 	return s.DB.Table("blade_commerce_recharge_order AS r").
 		Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = r.tenant_id AND p.recharge_id = r.id").
 		Where("r.tenant_id = ? AND r.is_deleted = 0", s.Tenant).
-		Select(`r.id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name, r.amount_fen, r.currency, r.points, r.bonus_points,
+		Select(`r.id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name, r.amount_fen,
+			r.original_amount_fen, r.discount_amount_fen, r.currency, r.points, r.bonus_points, r.promo_bonus_points,
+			r.promo_usage_id, r.promo_code_snapshot,
 			r.credit_state, r.credit_failure_code, r.credit_entry_id, r.request_hash, r.create_time AS created_at,
 			p.id AS payment_id, p.merchant_id, p.channel, p.credential_version, p.method, p.terminal,
 			p.merchant_order_no, p.channel_trade_no, p.state AS payment_state, p.expires_at, p.paid_at, p.checkout_kind, p.checkout_value,
@@ -168,11 +172,19 @@ func (r orderRow) view() *v1.RechargeOrder {
 	if pricingMode == "" {
 		pricingMode = PricingModePackage
 	}
+	origAmount := r.OriginalAmountFen
+	if origAmount <= 0 {
+		origAmount = r.AmountFen
+	}
 	out := &v1.RechargeOrder{Id: r.ID.String(), PackageName: r.PackageName, Currency: r.Currency,
 		AmountFen: strconv.FormatInt(r.AmountFen, 10), Points: strconv.FormatInt(r.Points, 10),
 		Method: r.Method, PaymentState: r.PaymentState, CreditState: r.CreditState, RefundState: r.RefundState,
 		CreatedAt: r.CreatedAt.UTC().Format(time.RFC3339Nano), ExpiresAt: r.ExpiresAt.UTC().Format(time.RFC3339Nano),
-		PricingMode: pricingMode, BonusPoints: strconv.FormatInt(r.BonusPoints, 10)}
+		PricingMode: pricingMode, BonusPoints: strconv.FormatInt(r.BonusPoints, 10),
+		OriginalAmountFen: strconv.FormatInt(origAmount, 10),
+		DiscountAmountFen: strconv.FormatInt(r.DiscountAmountFen, 10),
+		PromoBonusPoints:  strconv.FormatInt(r.PromoBonusPoints, 10),
+		PromoCode:         r.PromoCodeSnapshot}
 	if r.CreditEntryID != nil {
 		out.CreditEntryId = r.CreditEntryID.String()
 	}

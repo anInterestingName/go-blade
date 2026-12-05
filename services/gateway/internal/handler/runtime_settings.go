@@ -64,6 +64,7 @@ func handleGetManagedSetting(s *svc.ServiceContext) http.HandlerFunc {
 	}
 	vpnList := listHandler(vpnv1.PermissionSettingsView, vpnv1.SettingsDefinitions())
 	commerceList := listHandler(commercev1.PermissionSettingsView, commercev1.SettingsDefinitions())
+	promoList := listHandler(commercev1.PermissionPromoView, []settings.Definition{commercev1.PromoRechargeEnabled})
 	vpnGrant := requireRuntimeSettingsPermission(s, vpnv1.PermissionSettingsView, "无 VPN 设置查看权限",
 		HandleQueryToGRPC(nil, "", vpnOperatorGrantReadMode,
 			func(ctx context.Context, mode *settings.ReadMode, _ ...grpc.CallOption) (*settings.BoolResult, error) {
@@ -80,6 +81,8 @@ func handleGetManagedSetting(s *svc.ServiceContext) http.HandlerFunc {
 			vpnList(w, r)
 		case commerceSettingsPath + "/list":
 			commerceList(w, r)
+		case commercePromoSettingsPath + "/list":
+			promoList(w, r)
 		case vpnSettingsPath + "/operator-grant":
 			vpnGrant(w, r)
 		default:
@@ -121,6 +124,7 @@ func handleUpdateManagedSetting(s *svc.ServiceContext) http.HandlerFunc {
 	}
 	vpnItem := updateHandler(vpnv1.PermissionSettingsEdit, vpnv1.SettingsDefinitions())
 	commerceItem := updateHandler(commercev1.PermissionSettingsEdit, commercev1.SettingsDefinitions())
+	promoItem := updateHandler(commercev1.PermissionPromoEdit, []settings.Definition{commercev1.PromoRechargeEnabled})
 	vpnGrant := requireRuntimeSettingsPermission(s, vpnv1.PermissionSettingsEdit, "无 VPN 设置修改权限",
 		HandleJSONToGRPC(nil, "", validateVPNSettingUpdate,
 			func(ctx context.Context, in *vpnOperatorGrantSettingUpdate, _ ...grpc.CallOption) (*settings.BoolResult, error) {
@@ -137,6 +141,8 @@ func handleUpdateManagedSetting(s *svc.ServiceContext) http.HandlerFunc {
 			vpnItem(w, r)
 		case commerceSettingsPath + "/item":
 			commerceItem(w, r)
+		case commercePromoSettingsPath + "/item":
+			promoItem(w, r)
 		case vpnSettingsPath + "/operator-grant":
 			vpnGrant(w, r)
 		default:

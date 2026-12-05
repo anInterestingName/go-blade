@@ -15,6 +15,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/go-blade/services/commerce/internal/payment/promo"
 	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
@@ -24,6 +25,7 @@ const checkLeaseDuration = 45 * time.Second
 const creditRetryDelay = 30 * time.Second
 const workBatch = 8
 const epayExpiredCheckInterval = 15 * time.Minute
+const epayPromoReleaseTimeout = 30 * time.Minute
 const epayCheckPeriod = 7 * 24 * time.Hour
 
 func openPayments(s *domain.Session) *gorm.DB {
@@ -333,6 +335,12 @@ func (s Service) checkPayment(ctx context.Context, session *domain.Session, id s
 	if fact.State == channel.PaymentPaid {
 		return confirmPaid(ctx, session, row, route, fact)
 	}
+	// 易支付 V1 无关单接口：创建超过 30 分钟仍未实收时，在局部事务内按固定锁序释放优惠码预占，支付单仍按既定计划低频补查。
+	if row.Channel == channel.Epay && row.PromoUsageID != nil && domain.Now().Sub(row.CreatedAt) >= epayPromoReleaseTimeout {
+		if err := releasePromoOnTimeout(ctx, session, row.ID, row.PaymentID, *row.PromoUsageID, promo.ReleaseReasonEpayTimeout); err != nil {
+			return err
+		}
+	}
 	expired := !row.ExpiresAt.After(domain.Now())
 	state := fact.State
 	if expired && state == channel.PaymentPending {
@@ -341,15 +349,88 @@ func (s Service) checkPayment(ctx context.Context, session *domain.Session, id s
 			return err
 		}
 	}
-	values := map[string]any{"update_time": domain.Now()}
 	switch {
 	case state == channel.PaymentClosed || (expired && state == channel.PaymentNotFound):
-		values["state"], values["next_check_at"] = "CLOSED", nil
-		values["checkout_kind"], values["checkout_value"] = nil, nil
+		return closePaymentAndReleasePromo(ctx, session, row.ID, id, lease)
 	case state == channel.PaymentPending:
-		values["state"] = "PENDING"
+		return openPayments(session).Where("id = ? AND next_check_at = ?", id, lease).
+			Updates(map[string]any{"state": "PENDING", "update_time": domain.Now()}).Error
 	default:
 		return nil
 	}
-	return openPayments(session).Where("id = ? AND next_check_at = ?", id, lease).Updates(values).Error
+}
+
+func closePaymentAndReleasePromo(ctx context.Context, session *domain.Session, rechargeID, paymentID snowflake.ID, lease time.Time) error {
+	return session.Transaction(ctx, func(tx *domain.Session) error {
+		var order struct {
+			ID           snowflake.ID
+			CreditState  string
+			PromoUsageID *snowflake.ID
+		}
+		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", rechargeID)).
+			Select("id, credit_state, promo_usage_id").Take(&order).Error; err != nil {
+			return err
+		}
+		var payment struct {
+			ID          snowflake.ID
+			State       string
+			NextCheckAt *time.Time
+		}
+		if err := domain.Lock(tx.Table("payment_order").Where("id = ? AND recharge_id = ?", paymentID, rechargeID)).
+			Select("id, state, next_check_at").Take(&payment).Error; err != nil {
+			return err
+		}
+		if payment.State == "PAID" || payment.State == "CLOSED" || payment.NextCheckAt == nil || !payment.NextCheckAt.UTC().Equal(lease.UTC()) {
+			return nil
+		}
+		now := domain.Now()
+		if err := tx.Table("payment_order").Where("id = ?", payment.ID).Updates(map[string]any{
+			"state":          "CLOSED",
+			"next_check_at":  nil,
+			"checkout_kind":  nil,
+			"checkout_value": nil,
+			"update_time":    now,
+		}).Error; err != nil {
+			return err
+		}
+		if order.CreditState == "UNPAID" {
+			if err := tx.Live("recharge_order").Where("id = ?", order.ID).Updates(tx.Updates(map[string]any{
+				"credit_state": "CANCELLED",
+			})).Error; err != nil {
+				return err
+			}
+		}
+		if order.PromoUsageID != nil {
+			if _, err := promo.ReleaseUsage(tx, *order.PromoUsageID, promo.ReleaseReasonPaymentClosed, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func releasePromoOnTimeout(ctx context.Context, session *domain.Session, rechargeID, paymentID, usageID snowflake.ID, reason string) error {
+	return session.Transaction(ctx, func(tx *domain.Session) error {
+		var order struct {
+			ID           snowflake.ID
+			PromoUsageID *snowflake.ID
+		}
+		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", rechargeID)).
+			Select("id, promo_usage_id").Take(&order).Error; err != nil {
+			return err
+		}
+		var payment struct {
+			ID    snowflake.ID
+			State string
+		}
+		if err := domain.Lock(tx.Table("payment_order").Where("id = ? AND recharge_id = ?", paymentID, rechargeID)).
+			Select("id, state").Take(&payment).Error; err != nil {
+			return err
+		}
+		if payment.State == "PAID" || order.PromoUsageID == nil || *order.PromoUsageID != usageID {
+			return nil
+		}
+		_, err := promo.ReleaseUsage(tx, usageID, reason, domain.Now())
+		return err
+	})
 }

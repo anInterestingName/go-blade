@@ -1,6 +1,6 @@
 # Commerce 支付充值契约
 
-Commerce 持有商户、档位、充值和资金处理。买家通过 Gateway 登录态访问本人充值，运营通过 Gateway 和 System 实时校验租户、动作及数据范围。金额为人民币整数分，积分及余额沿用现有积分账本。HTTP 的 ID、金额、积分、版本和列表总数均为十进制字符串，日期为 UTC RFC 3339。 [架构决策](adr/0004-commerce-points-recharge.md) · [Proto](../api/proto/commerce/v1/payment.proto) · [OpenAPI](../api/openapi/commerce-payment.json)
+Commerce 持有商户、档位、充值、优惠码营销和资金处理。买家通过 Gateway 登录态访问本人充值与优惠码试算，运营通过 Gateway 和 System 实时校验租户、动作及数据范围。金额为人民币整数分，积分及余额沿用现有积分账本。HTTP 的 ID、金额、积分、版本和列表总数均为十进制字符串，日期为 UTC RFC 3339。 [架构决策](adr/0004-commerce-points-recharge.md) · [Payment Proto](../api/proto/commerce/v1/payment.proto) · [Promo Proto](../api/proto/commerce/v1/promo.proto) · [Settings Proto](../api/proto/settings/v1/settings.proto) · [OpenAPI](../api/openapi/openapi.yaml)
 
 ## 商户与档位
 
@@ -78,3 +78,73 @@ Commerce 持有商户、档位、充值和资金处理。买家通过 Gateway �
 - **`GetUserRoutes` 可达性与前端入口收敛**：`SystemServer.GetUserRoutes` 对 `/commerce/settings` 路由同时认可 `commerce:settings:view` 与 `commerce:payment:settings:view` 放行，保证仅支付权限角色仍可通过统一「商城设置」进入支付配置（Saber 管理入口为 `/commerce/settings?section=payment-providers` / `payment-routing` / `payment-pricing` / `payment-webhooks`，旧路径 `/commerce/payment-settings` 由前端静默重定向至 `/commerce/settings?section=payment-providers`）。
 
 [设置合并迁移](../deploy/sql/postgresql/migrations/000016_commerce_settings_merge.up.sql) · [权限菜单集成测试](../services/commerce/internal/schema/payment_postgres_integration_test.go)
+
+## PostgreSQL 000019 与充值优惠码及营销活动（REQ-2026-041）
+
+000019 在不侵入既有积分账本分录来源的前提下，引入租户级充值优惠活动、统一属性发码批次、单码配额与使用事实状态机，并将优惠资金快照接入充值主链路：
+
+### 数据库迁移与权限种子
+
+| 表 / 对象 | 分类与核心结构 | 约束、索引与历史兼容 |
+| --- | --- | --- |
+| `blade_commerce_promo_campaign` | 租户营销活动规则（`scene = 'RECHARGE'`、`benefit_type`、`apply_pricing_mode`、4 类玩法参数、`min_order_amount_fen`、`min_payable_fen`、`allow_stack_tier_bonus`、`allow_epay`、`total_quota`、`reserved_count`、`used_count`、`late_committed_count`、`per_user_limit`、`valid_from`/`valid_to`、`campaign_state`、`lock_version`）。 | 物理列严格按 `id → 核心业务字段 → tenant_id → 基础元数据` 排列。CHECK 约束覆盖 `min_payable_fen ∈ [1, 100000000]`、`valid_to > valid_from`、4 种玩法字段互斥有效与 `total_quota = 0 OR reserved_count + used_count <= total_quota`（`late_committed_count` 独立记账不入配额 CHECK）。 |
+| `blade_commerce_promo_batch` | 统一属性发码批次（`create_mode` 为 `CUSTOM` 或 `GENERATED`、`source_name`、`code_prefix`、`code_count`、`request_id`、`batch_state`）。 | 复合外键指向活动 `(tenant_id, id)`；唯一键 `(tenant_id, campaign_id, request_id)` 保障发码幂等重放与同键异参 `48211` 拦截。 |
+| `blade_commerce_promo_code` | 单码实例（`normalized_code COLLATE "C"`、`display_code`、`max_uses`、可空覆盖 `per_user_limit` 与 `expires_at`、`reserved_count`、`used_count`、`late_committed_count`、`code_state`）。 | 租户内 `(tenant_id, normalized_code)` 唯一；CHECK 保证 `max_uses = 0 OR reserved_count + used_count <= max_uses`；采用 `pkg/promocode` Crockford Base32 去混淆字符集（`23456789ABCDEFGHJKMNPQRSTVWXYZ`）生成与规范化。 |
+| `blade_commerce_promo_usage` | 预占/核销/释放/迟到实收事实表（`scene`、`campaign_id`、`batch_id`、`code_id`、`user_id`、`biz_ref_type`、`biz_ref_id`、`state`、原价/减免/实付/优惠加赠快照、`benefit_snapshot_json`、`release_reason`、`reserved_at`、`committed_at`、`released_at`）。 | 唯一键 `(tenant_id, biz_ref_type, biz_ref_id)`；部分唯一索引 `uk_c_promo_usage_active_reserve ON (tenant_id, user_id, scene) WHERE state = 'RESERVED'` 保证单买家同场景最多 1 笔活跃预占；双向 CHECK 锁定 `COMMITTED/LATE_COMMITTED ↔ committed_at` 与 `RELEASED/LATE_COMMITTED ↔ released_at`。 |
+| `blade_commerce_recharge_order`（扩展） | 新增 `original_amount_fen`（按历史 `amount_fen` 回填后再设 `NOT NULL`）、`discount_amount_fen`（默认 `0`）、`promo_bonus_points`（默认 `0`）、可空 `promo_usage_id` 与 `promo_code_snapshot`（`varchar(40) COLLATE "C"`）。 | `amount_fen` 始终保存渠道实付现金；CHECK 锁定 `original_amount_fen = amount_fen + discount_amount_fen` 与 `bonus_points + promo_bonus_points < points`；复合外键 `fk_c_recharge_order_promo_usage` 与唯一约束 `uq_c_recharge_order_promo_usage` 关联使用事实。 |
+| `blade_menu`（权限种子） | 独立菜单 `1123598815738681420`（`promoCodes` / `/commerce/promo-codes` / `views/commerce/promo-codes`）及 4 个动作权限 `1123598815738681421`–`1424`。 | 精确动作码：`commerce:promo:view`、`commerce:promo:edit`、`commerce:promo:code:generate`、`commerce:promo:code:export`。System `ResolveBusinessAccess` 对该 4 项动作执行实时精确校验并返回整租户范围（`AllData = true`）。 |
+
+### 运行时受管总开关与接口契约
+
+- **总开关 `commerce.promo.recharge_enabled`**：声明于 `commercev1.PromoRechargeEnabled` 并注册至 System `DefaultSettingsRegistry()`，缺省 `false`，支持 `ReadCached` 与 `ReadAuthoritative` 两种读模式。
+  - **管理端受管配置路由（`camelCase`、`Cache-Control: no-store`、`48302` 版本冲突透传）**：通过 `settings.proto` `permissions_override` 与 `runtime_settings.go` 提供专属路径 `GET /blade-commerce/promo/settings/list`（精确权限 `commerce:promo:view`）与 `POST /blade-commerce/promo/settings/item`（精确权限 `commerce:promo:edit`），严格限定单键 `commerce.promo.recharge_enabled`，避免与通用商城设置 `commerce:settings:*` 耦合。
+  - **买家侧读取策略**：`ListRechargeOptions` 通过 `ReadCached` 读出 `RechargeOptions.promo_enabled`（故障时 fail-closed 返回 `false`）；`PreviewRechargePromo` 与带码 `CheckoutRecharge` 均执行 `ReadAuthoritative` 校验（关闭返回 `48222`，配置中心不可用返回 `48303`）。
+- **`CommercePromoService`（12 个 RPC，`snake_case`、`REALTIME_RESOLVE`、`COMMERCE_FIXED`、`ErrorProfile_PAYMENT`、`omit_audit_payload: true`）**：
+  - 统一内网 RPC 策略允许 `gateway` 以 `user` 委托身份经 `blade.rpc.commerce.access` 调用。
+  - 活动管理：`GET /blade-commerce/promo/campaign/{list,detail}`、`POST /blade-commerce/promo/campaign/{submit,state}`（乐观锁 `lock_version`，`DRAFT → ACTIVE ↔ PAUSED → ENDED` 不可逆，已生码或核销后锁定玩法类型且总额不可低于 `reserved + used`）。
+  - 统一发码、作废与导出：`POST /blade-commerce/promo/code/create`（`CUSTOM` / `GENERATED` 1–5000 共享 `source_name`、`max_uses`、可选覆盖 `per_user_limit`/`expires_at` 与幂等 `request_id`）、`GET /blade-commerce/promo/batch/list`、`POST /blade-commerce/promo/batch/revoke`、`GET /blade-commerce/promo/code/list`、`POST /blade-commerce/promo/code/revoke`、`GET /blade-commerce/promo/usage/list`。
+  - **批次 CSV 流式导出（`GET /blade-commerce/promo/batch/export?batch_id=...`）**：仅白名单接受 `batch_id`（拒绝 URL 携带 Token 或多余参数），输出带 UTF-8 BOM 与公式注入转义（`=`, `+`, `-`, `@`, `\t`, `\r` 前缀保护）的 CSV 字节流，设置 `Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="..."`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，审计不采集码正文。
+  - **买家试算（`POST /blade-commerce/promo/preview`）**：网关命中独立限流组 `promo-preview` 并通过 `BeforeInvoke` 注入可信来源 `client_ip`（拒绝客户端伪造）；服务端叠加用户与 IP 突发频控及连续 5 次无效试错冷却（返回 `48227`）。
+- **`CommercePaymentService` 扩展（共 20 个 RPC）**：
+  - `POST /blade-commerce/me/recharge/checkout`：新增可选 `promo_code` 与 `expected_amount_fen`。带码下单强制要求同时提供 `expected_amount_fen` 与 `expected_points`（无论 `PACKAGE` 或 `CUSTOM` 模式），并将规范化 `promo_code`、预期金额与预期积分纳入 `request_hash`（`SHA-256`）；无码时禁止传递 `expected_amount_fen`。`RechargeOrder` 响应补全 `original_amount_fen`、`discount_amount_fen`、`promo_bonus_points` 与 `promo_code`。
+  - `POST /blade-commerce/me/recharge/cancel`（`CancelMyRecharge`，请求体 `{"recharge_id":"..."}`）：买家主动取消本人未支付充值单并立即释放优惠码预占。
+
+### 充值优惠码专用业务错误码
+
+网关 `ErrorProfile_PAYMENT` 与 `commerceSafeError` 透传 `48222`–`48227` 标准化中英文错误提示，不泄露底层细节：
+
+| 错误码 | 常量名 | 语义与典型触发场景 |
+| --- | --- | --- |
+| `48222` | `CommercePromoUnavailable` | `commerce.promo.recharge_enabled` 受管开关关闭。 |
+| `48223` | `CommercePromoInvalid` | 模糊化无效码响应（码不存在、格式非法、未开始、已过期、批次/码已作废或活动非 `ACTIVE`）。 |
+| `48224` | `CommercePromoIneligible` | 不满足门槛、适用模式、`allow_epay` 限制，或现金类优惠触发零优惠防呆（`original_amount_fen <= min_payable_fen`）。 |
+| `48225` | `CommercePromoExhausted` | 活动总额度、单码可用次数或单用户限用次数已耗尽。 |
+| `48226` | `CommercePromoReserveLimit` | 当前买家已存在一笔未支付的活跃优惠码预占订单（命中活跃预占校验或 `uk_c_promo_usage_active_reserve`）。 |
+| `48227` | `CommercePromoRateLimited` | 优惠码试算触发用户/IP 突发限流或连续无效试错冷却窗口。 |
+
+### 三步计价、固定锁序、超时释放与迟到实收状态机
+
+- **纯整数三步试算（`math/big.Int`，零浮点误差）**：
+  1. **Step 1（资格与零优惠防呆）**：权威校验开关、规范化查码与状态模糊化（`48223`）；优先检查当前买家活跃预占（`48226`），再校门槛/模式/渠道（`48224`）与配额/单人限次（`48225`）；对 `CASH_OFF` / `CASH_DISCOUNT` 拦截 `original_amount_fen <= min_payable_fen`（`48224`）防止无效耗码。
+  2. **Step 2（名义优惠与阶梯加赠叠加）**：按活动 `allow_stack_tier_bonus` 决定是否保留自定义充值阶梯加赠积分，精确计算立减、折扣（含 `max_discount_fen` 封顶）、固定赠积分或比例赠积分（含 `max_bonus_points` 封顶），并校最终积分上限 `10_000_000_000_000_000`。
+  3. **Step 3（最低实付自动封底）**：现金减免超过 `original_amount_fen - min_payable_fen` 时截断并置 `capped_by_min_payable = true`，保证 `payable_amount_fen >= min_payable_fen >= 1`。
+- **严格固定加锁顺序（杜绝跨事务死锁）**：
+  - **下单事务（Lock Order A）**：`blade_commerce_asset_account → blade_commerce_promo_campaign → blade_commerce_promo_code → blade_commerce_recharge_package / blade_commerce_custom_recharge_policy`。在解析支付路由后复核 `allow_epay` 与试算结果；若权威 `payable_amount_fen` 或 `final_points` 偏离买家预期值，立即返回 `CommerceSaleChanged (48206)`（绝不静默按原价建单）；条件原子递增活动与码 `reserved_count` 并写入 `RESERVED` 使用事实，按实付 `payable_amount_fen` 向支付渠道建单。
+  - **取消 / 关单 / 收款确认事务（Lock Order B）**：`blade_commerce_recharge_order → blade_commerce_payment_order → blade_commerce_promo_usage → blade_commerce_promo_campaign → blade_commerce_promo_code`。
+- **释放补偿、迟到实收无条件入账与整笔退款语义**：
+  - **买家主动取消（`CancelMyRecharge`）**：事务外先调渠道 `QueryPayment`；若渠道已实收则立即走 `confirmPaid` 核销入账并返回 `48205`；非易支付渠道调用 `ClosePayment` 后，在本地事务置 `payment_order = CLOSED`、`credit_state = CANCELLED`，并释放预占为 `RELEASED (BUYER_CANCELLED)` 扣减 `reserved_count`。
+  - **后台超时释放（`worker`）**：常规渠道（支付宝/微信/通联）确认关单时同事务释放为 `RELEASED (PAYMENT_CLOSED)`；易支付 V1 无关单接口，订单创建满 **30 分钟** 仍未实收时在局部事务释放为 `RELEASED (EPAY_TIMEOUT)` 并扣减 `reserved_count`，支付单仍维持既有低频补查计划与 7 天核对窗口。
+  - **收款确认与迟到实收兜底（`confirmPaid`）**：正常实收将 `RESERVED → COMMITTED`（`reserved_count - 1, used_count + 1`）；若原预占已 `RELEASED`（无论是 `EPAY_TIMEOUT`、`BUYER_CANCELLED` 还是 `PAYMENT_CLOSED`）后仍收到合法实收事实，**绝不阻断资金与积分入账**——允许 `credit_state IN ('UNPAID', 'CANCELLED') → 'PENDING'` 无条件安排全额积分入账，同时将使用事实推进至 `LATE_COMMITTED`（保留 `released_at` 与 `release_reason`、补写 `committed_at`、递增独立 `late_committed_count` 并输出结构化告警日志供运营核账）。
+  - **整笔原路退款**：沿用实付 `amount_fen` 原路退现金，占用并回收包含阶梯加赠与优惠码加赠在内的全额 `points`，**不退回优惠码使用次数**（`COMMITTED` 与 `used_count` 保持不变）。
+
+```mermaid
+stateDiagram-v2
+    [*] --> RESERVED: 下单事务原子预占
+    RESERVED --> COMMITTED: 正常实收确认
+    RESERVED --> RELEASED: 买家取消 / 常规关单 / 易支付30分钟超时
+    RELEASED --> LATE_COMMITTED: 释放后迟到实收（无条件入账 + 独立告警计数）
+    COMMITTED --> [*]
+    LATE_COMMITTED --> [*]
+```
+
+[优惠码迁移 SQL](../deploy/sql/postgresql/migrations/000019_commerce_recharge_promo.up.sql) · [Promo Proto](../api/proto/commerce/v1/promo.proto) · [Settings Proto](../api/proto/settings/v1/settings.proto) · [全链路集成测试](../services/commerce/internal/payment/recharge/promo_postgres_test.go) · [线上 OpenAPI](../api/openapi/openapi.yaml)

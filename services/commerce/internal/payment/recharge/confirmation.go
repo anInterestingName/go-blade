@@ -16,6 +16,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
+	"github.com/go-blade/services/commerce/internal/payment/promo"
 	"gorm.io/gorm/clause"
 )
 
@@ -145,7 +146,7 @@ func confirmPaid(ctx context.Context, session *domain.Session, row orderRow, rou
 	}
 	err := session.Transaction(ctx, func(tx *domain.Session) error {
 		var credit orderRow
-		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "credit_state").Take(&credit).Error; err != nil {
+		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "credit_state", "promo_usage_id").Take(&credit).Error; err != nil {
 			return err
 		}
 		var existing orderRow
@@ -166,14 +167,21 @@ func confirmPaid(ctx context.Context, session *domain.Session, row orderRow, rou
 				return err
 			}
 		}
+		// 严格固定锁序 3→4→5：promo_usage → promo_campaign → promo_code。
+		// 若原预占已被释放，无条件推进为 LATE_COMMITTED，绝不阻断实收资金与积分入账。
+		if credit.PromoUsageID != nil {
+			if err := promo.CommitUsageOnPaid(ctx, tx, *credit.PromoUsageID, now); err != nil {
+				return err
+			}
+		}
 		values := map[string]any{}
-		if fact.HasRefund && (credit.CreditState == "PENDING" || credit.CreditState == "UNPAID") {
+		if fact.HasRefund && (credit.CreditState == "PENDING" || credit.CreditState == "UNPAID" || credit.CreditState == "CANCELLED") {
 			values = map[string]any{"credit_state": "REFUND_HELD", "next_credit_at": nil, "credit_failure_code": "CHANNEL_REFUND"}
 			// 渠道已退款的事实留给对账处理。暂停未记账积分。
 			if err := recordDiscrepancy(tx, row.Channel, row.MerchantID, row.PaymentID, "REFUND_MISMATCH", fact.TradeNo); err != nil {
 				return err
 			}
-		} else if credit.CreditState == "UNPAID" {
+		} else if credit.CreditState == "UNPAID" || credit.CreditState == "CANCELLED" {
 			values = map[string]any{"credit_state": "PENDING", "next_credit_at": now, "credit_failure_code": ""}
 		}
 		if len(values) == 0 {

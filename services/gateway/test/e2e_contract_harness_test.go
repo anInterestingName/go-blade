@@ -94,9 +94,15 @@ func e2eContractExpectedServices() []e2eContractProtoInventory {
 	return []e2eContractProtoInventory{
 		{
 			RelPath: "api/proto/commerce/v1/payment.proto", Package: "commerce.v1",
-			Service: "CommercePaymentService", ExpectedRPCs: 19, LogicalService: "commerce",
+			Service: "CommercePaymentService", ExpectedRPCs: 20, LogicalService: "commerce",
 			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "SNAKE_CASE",
 			Descriptor: commercev1.File_api_proto_commerce_v1_payment_proto,
+		},
+		{
+			RelPath: "api/proto/commerce/v1/promo.proto", Package: "commerce.v1",
+			Service: "CommercePromoService", ExpectedRPCs: 12, LogicalService: "commerce",
+			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "SNAKE_CASE",
+			Descriptor: commercev1.File_api_proto_commerce_v1_promo_proto,
 		},
 		{
 			RelPath: "api/proto/commerce/v1/commerce.proto", Package: "commerce.v1",
@@ -765,6 +771,7 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 		fulfillmentv1.File_api_proto_fulfillment_v1_fulfillment_proto,
 		commercev1.File_api_proto_commerce_v1_commerce_proto,
 		commercev1.File_api_proto_commerce_v1_payment_proto,
+		commercev1.File_api_proto_commerce_v1_promo_proto,
 	)
 	require.NoError(t, err)
 
@@ -882,6 +889,7 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 	aiv1.RegisterAIServiceServer(grpcServer, aiServer)
 	commercev1.RegisterCommerceServiceServer(grpcServer, commerceServer)
 	commercev1.RegisterCommercePaymentServiceServer(grpcServer, stack.paymentSrv)
+	commercev1.RegisterCommercePromoServiceServer(grpcServer, &commercev1.UnimplementedCommercePromoServiceServer{})
 	vpnv1.RegisterVPNServiceServer(grpcServer, stack.vpnSrv)
 	stack.grpcServer = grpcServer
 
@@ -954,6 +962,8 @@ func e2eContractSeedDatabase(t *testing.T, db *gorm.DB) {
 		"commerce:inventory:import", "commerce:inventory:view", "commerce:asset:adjust", "commerce:order:view",
 		"commerce:settings:view", "commerce:settings:edit",
 		commercev1.PermissionPaymentSettingsView, commercev1.PermissionPaymentSettingsEdit,
+		commercev1.PermissionPromoView, commercev1.PermissionPromoEdit,
+		commercev1.PermissionPromoCodeGenerate, commercev1.PermissionPromoCodeExport,
 		commercev1.PermissionMyRecharge, commercev1.PermissionRechargeView, commercev1.PermissionRechargeRefund,
 		commercev1.PermissionPaymentReconcileView, commercev1.PermissionPaymentReconcileResolve,
 		commercev1.PermissionShopView, commercev1.PermissionShopRedeem, commercev1.PermissionMyAssets,

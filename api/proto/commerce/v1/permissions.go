@@ -58,6 +58,14 @@ const (
 	PermissionPaymentReconcileView = "commerce:payment:reconcile:view"
 	// PermissionPaymentReconcileResolve 允许运营处置并关闭支付对账差异记录。
 	PermissionPaymentReconcileResolve = "commerce:payment:reconcile:resolve"
+	// PermissionPromoView 允许运营查看充值优惠活动、批次、优惠码与使用记录。
+	PermissionPromoView = "commerce:promo:view"
+	// PermissionPromoEdit 允许运营维护充值优惠活动规则、状态与总开关。
+	PermissionPromoEdit = "commerce:promo:edit"
+	// PermissionPromoCodeGenerate 允许运营创建优惠码、单码作废与整批作废。
+	PermissionPromoCodeGenerate = "commerce:promo:code:generate"
+	// PermissionPromoCodeExport 允许运营导出批次优惠码 CSV。
+	PermissionPromoCodeExport = "commerce:promo:code:export"
 )
 
 // IsSettingsPermission 判断权限是否为商城设置的精确动作权限。

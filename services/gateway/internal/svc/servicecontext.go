@@ -44,7 +44,9 @@ type ServiceContext struct {
 	CommerceClient commercev1.CommerceServiceClient
 	// CommercePaymentClient 复用商城连接提供支付充值 RPC。
 	CommercePaymentClient commercev1.CommercePaymentServiceClient
-	commerceConn          *grpc.ClientConn
+	// CommercePromoClient 复用商城连接提供充值优惠码与营销活动 RPC。
+	CommercePromoClient commercev1.CommercePromoServiceClient
+	commerceConn        *grpc.ClientConn
 	// Config 网关核心配置
 	Config config.Config
 	// JWTHandler JWT 令牌签发与解析处理器（对称 HMAC）
@@ -271,6 +273,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		svcCtx.commerceConn = conn
 		svcCtx.CommerceClient = commercev1.NewCommerceServiceClient(conn)
 		svcCtx.CommercePaymentClient = commercev1.NewCommercePaymentServiceClient(conn)
+		svcCtx.CommercePromoClient = commercev1.NewCommercePromoServiceClient(conn)
 		healthChecker.AddChecker(health.GRPCConnChecker("upstream-commerce", conn))
 	}
 	if c.Upstreams.VPN.Target != "" {
