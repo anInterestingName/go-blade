@@ -252,7 +252,7 @@ func productFields(ctx context.Context, r *v1.SaveProductRequest) (model.Product
 	return model.Product{CategoryID: category, Code: r.Code, Name: strings.TrimSpace(r.Name),
 		DeliveryType: r.DeliveryType, Description: r.Description, CoverAttachID: cover, Sort: r.Sort,
 		UsageButtonText: usageBtn, RedeemURL: usageURL, UsageGuide: usageGuide,
-		Highlights: highlights, NoticeMode: mode, ExchangeNotice: notice}, nil
+		Highlights: highlights, NoticeMode: mode, ExchangeNotice: notice, Refundable: r.Refundable}, nil
 }
 
 func (c Service) validateProductCover(ctx context.Context, id *snowflake.ID) error {
@@ -323,6 +323,7 @@ func (c Service) SaveProduct(ctx context.Context, r *v1.SaveProductRequest) (*v1
 		row.CategoryID, row.Name, row.Description, row.CoverAttachID, row.Sort = fields.CategoryID, fields.Name, fields.Description, fields.CoverAttachID, fields.Sort
 		row.Code, row.DeliveryType = fields.Code, fields.DeliveryType
 		row.UsageButtonText, row.RedeemURL, row.UsageGuide = fields.UsageButtonText, fields.RedeemURL, fields.UsageGuide
+		row.Refundable = fields.Refundable
 		// 旧版提交缺少新版字段时保留现有设置。
 		if row.ID == 0 || r.NoticeMode != "" || r.ExchangeNotice != "" || r.Highlights != nil {
 			row.Highlights, row.NoticeMode, row.ExchangeNotice = fields.Highlights, fields.NoticeMode, fields.ExchangeNotice
@@ -644,7 +645,7 @@ func (c Service) ListCategories(ctx context.Context, buyer bool) (*v1.CategoryLi
 }
 
 func productVO(r model.Product) *v1.Product {
-	p := &v1.Product{Id: r.ID.String(), CategoryId: r.CategoryID.String(), Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType, Description: r.Description, Sort: r.Sort, Status: int32(r.Status), LockVersion: strconv.FormatInt(r.LockVersion, 10), UsageButtonText: r.UsageButtonText, RedeemUrl: r.RedeemURL, UsageGuide: r.UsageGuide}
+	p := &v1.Product{Id: r.ID.String(), CategoryId: r.CategoryID.String(), Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType, Description: r.Description, Sort: r.Sort, Status: int32(r.Status), LockVersion: strconv.FormatInt(r.LockVersion, 10), UsageButtonText: r.UsageButtonText, RedeemUrl: r.RedeemURL, UsageGuide: r.UsageGuide, Refundable: r.Refundable}
 	p.Highlights, p.NoticeMode, p.ExchangeNotice = r.Highlights, r.NoticeMode, r.ExchangeNotice
 	if r.CoverAttachID != nil {
 		p.CoverAttachId = r.CoverAttachID.String()

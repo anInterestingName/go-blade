@@ -52,6 +52,10 @@ type MerchantRecord struct {
 	GatewayURL string
 	// NotifyURL 是商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
 	NotifyURL string
+	// AllowRefund 表示是否允许对该商户已支付订单发起原路退款（EPAY 恒为 false）。
+	AllowRefund bool
+	// AllowUserRefund 表示是否允许买家自助提交充值退款申请（需同时开启 AllowRefund）。
+	AllowUserRefund bool
 }
 
 type bindingRecord struct {

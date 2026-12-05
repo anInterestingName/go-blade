@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// TestPaymentHTTPContract 验证充值 20 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
+// TestPaymentHTTPContract 验证充值 26 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
 func TestPaymentHTTPContract(t *testing.T) {
 	service := cv1.File_api_proto_commerce_v1_payment_proto.Services().ByName("CommercePaymentService")
 	if service == nil {
@@ -36,8 +36,8 @@ func TestPaymentHTTPContract(t *testing.T) {
 	}
 
 	methods := service.Methods()
-	if methods.Len() != 20 {
-		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 20", methods.Len())
+	if methods.Len() != 26 {
+		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 26", methods.Len())
 	}
 
 	expectedPerms := map[string]string{
@@ -55,9 +55,15 @@ func TestPaymentHTTPContract(t *testing.T) {
 		"ListMyRecharges":            cv1.PermissionMyRecharge,
 		"GetMyRecharge":              cv1.PermissionMyRecharge,
 		"CancelMyRecharge":           cv1.PermissionMyRecharge,
+		"ApplyMyRefund":              cv1.PermissionMyRecharge,
+		"CancelMyRefund":             cv1.PermissionMyRecharge,
 		"ListRecharges":              cv1.PermissionRechargeView,
 		"GetRecharge":                cv1.PermissionRechargeView,
+		"ListRefundReviews":          cv1.PermissionRechargeView,
+		"GetRefundReviewContext":     cv1.PermissionRechargeView,
 		"RefundRecharge":             cv1.PermissionRechargeRefund,
+		"ApproveRefundReview":        cv1.PermissionRechargeRefund,
+		"RejectRefundReview":         cv1.PermissionRechargeRefund,
 		"ListRechargeDiscrepancies":  cv1.PermissionPaymentReconcileView,
 		"ResolveRechargeDiscrepancy": cv1.PermissionPaymentReconcileResolve,
 	}
@@ -104,6 +110,13 @@ func TestPaymentHTTPContract(t *testing.T) {
 			authOpts.GetPermissions()[0] != wantPerm ||
 			!authOpts.GetExactPermission() {
 			t.Fatalf("RPC %s 权限契约不符合预期: got %+v want %s (exact=true)", name, authOpts, wantPerm)
+		}
+		if name == "ApplyMyRefund" {
+			if !httpOpts.GetCustomHandler() ||
+				httpOpts.GetIdempotentMode() != bladev1.IdempotentMode_BYPASS_REPLAY ||
+				httpOpts.GetRateLimitGroup() != "payment-user-refund" {
+				t.Fatalf("ApplyMyRefund 限流与幂等契约不符合预期: %+v", httpOpts)
+			}
 		}
 	}
 
@@ -157,6 +170,15 @@ func TestPaymentHTTPContract(t *testing.T) {
 		if fd == nil || fd.Number() != num || fd.Kind() != protoreflect.StringKind {
 			t.Fatalf("RechargeOrder.%s 字段定义异常: got %v want string field #%d", name, fd, num)
 		}
+	}
+	if fd := orderMsg.Fields().ByName("user_refundable"); fd == nil || fd.Number() != 20 || fd.Kind() != protoreflect.BoolKind {
+		t.Fatalf("RechargeOrder.user_refundable 字段定义异常: %v", fd)
+	}
+	if fd := orderMsg.Fields().ByName("user_refund_disabled_reason"); fd == nil || fd.Number() != 21 || fd.Kind() != protoreflect.StringKind {
+		t.Fatalf("RechargeOrder.user_refund_disabled_reason 字段定义异常: %v", fd)
+	}
+	if fd := orderMsg.Fields().ByName("user_refund_ticket"); fd == nil || fd.Number() != 22 || fd.Kind() != protoreflect.MessageKind {
+		t.Fatalf("RechargeOrder.user_refund_ticket 字段定义异常: %v", fd)
 	}
 
 	cancelMethod := service.Methods().ByName("CancelMyRecharge")

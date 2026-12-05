@@ -531,7 +531,9 @@ type Product struct {
 	// 履约健康度级别：OK、WARNING 或 ERROR（仅管理端列表返回）
 	HealthLevel string `protobuf:"bytes,29,opt,name=health_level,json=healthLevel,proto3" json:"health_level,omitempty"`
 	// 简短只读履约摘要（仅管理端列表返回）
-	BoundSummary  string `protobuf:"bytes,30,opt,name=bound_summary,json=boundSummary,proto3" json:"bound_summary,omitempty"`
+	BoundSummary string `protobuf:"bytes,30,opt,name=bound_summary,json=boundSummary,proto3" json:"bound_summary,omitempty"`
+	// 是否支持退换（新建与存量默认 false）
+	Refundable    bool `protobuf:"varint,31,opt,name=refundable,proto3" json:"refundable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -774,6 +776,13 @@ func (x *Product) GetBoundSummary() string {
 		return x.BoundSummary
 	}
 	return ""
+}
+
+func (x *Product) GetRefundable() bool {
+	if x != nil {
+		return x.Refundable
+	}
+	return false
 }
 
 // ProductListRequest 查询商品分页。
@@ -1097,8 +1106,10 @@ type SaveProductRequest struct {
 	Highlights     []string `protobuf:"bytes,13,rep,name=highlights,proto3" json:"highlights,omitempty"`
 	NoticeMode     string   `protobuf:"bytes,14,opt,name=notice_mode,json=noticeMode,proto3" json:"notice_mode,omitempty"`
 	ExchangeNotice string   `protobuf:"bytes,15,opt,name=exchange_notice,json=exchangeNotice,proto3" json:"exchange_notice,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 是否支持退换（默认 false）
+	Refundable    bool `protobuf:"varint,16,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SaveProductRequest) Reset() {
@@ -1234,6 +1245,13 @@ func (x *SaveProductRequest) GetExchangeNotice() string {
 		return x.ExchangeNotice
 	}
 	return ""
+}
+
+func (x *SaveProductRequest) GetRefundable() bool {
+	if x != nil {
+		return x.Refundable
+	}
+	return false
 }
 
 // OneStopSKUInput 描述统一单/多规格一站式保存中的单条规格输入。
@@ -1401,7 +1419,9 @@ type SaveProductOneStopRequest struct {
 	// 单规格兼容模式下可选指定默认规格名
 	SkuName string `protobuf:"bytes,23,opt,name=sku_name,json=skuName,proto3" json:"sku_name,omitempty"`
 	// 待 CAS 逻辑删除的无引用规格列表
-	RemovedSkus   []*DeleteRequest `protobuf:"bytes,24,rep,name=removed_skus,json=removedSkus,proto3" json:"removed_skus,omitempty"`
+	RemovedSkus []*DeleteRequest `protobuf:"bytes,24,rep,name=removed_skus,json=removedSkus,proto3" json:"removed_skus,omitempty"`
+	// 是否支持退换（默认 false）
+	Refundable    bool `protobuf:"varint,25,opt,name=refundable,proto3" json:"refundable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1602,6 +1622,13 @@ func (x *SaveProductOneStopRequest) GetRemovedSkus() []*DeleteRequest {
 		return x.RemovedSkus
 	}
 	return nil
+}
+
+func (x *SaveProductOneStopRequest) GetRefundable() bool {
+	if x != nil {
+		return x.Refundable
+	}
+	return false
 }
 
 // DuplicateProductRequest 将源商品和首个有效规格复制为新草稿。
@@ -4946,6 +4973,8 @@ type Order struct {
 	RenewedExpiresAt int64 `protobuf:"varint,21,opt,name=renewed_expires_at,json=renewedExpiresAt,proto3" json:"renewed_expires_at,omitempty"`
 	// CARD 订单中买家已标记使用的卡密份数。
 	CardUsedCount int32 `protobuf:"varint,22,opt,name=card_used_count,json=cardUsedCount,proto3" json:"card_used_count,omitempty"`
+	// 成交快照：商品是否支持退换
+	Refundable    bool `protobuf:"varint,23,opt,name=refundable,proto3" json:"refundable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5134,6 +5163,13 @@ func (x *Order) GetCardUsedCount() int32 {
 	return 0
 }
 
+func (x *Order) GetRefundable() bool {
+	if x != nil {
+		return x.Refundable
+	}
+	return false
+}
+
 // OrderItem 返回不可变成交快照。
 type OrderItem struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -5162,8 +5198,10 @@ type OrderItem struct {
 	// 成交快照：全品类使用指引说明
 	UsageGuide     string `protobuf:"bytes,12,opt,name=usage_guide,json=usageGuide,proto3" json:"usage_guide,omitempty"`
 	ExchangeNotice string `protobuf:"bytes,13,opt,name=exchange_notice,json=exchangeNotice,proto3" json:"exchange_notice,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 成交快照：商品是否支持退换
+	Refundable    bool `protobuf:"varint,14,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OrderItem) Reset() {
@@ -5287,6 +5325,13 @@ func (x *OrderItem) GetExchangeNotice() string {
 	return ""
 }
 
+func (x *OrderItem) GetRefundable() bool {
+	if x != nil {
+		return x.Refundable
+	}
+	return false
+}
+
 // OrderDetail 不含明文卡密和下载URL。
 type OrderDetail struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -5301,7 +5346,13 @@ type OrderDetail struct {
 	// SERVICE 的持久任务与成交权益快照。
 	Fulfillment *ServiceFulfillment `protobuf:"bytes,5,opt,name=fulfillment,proto3" json:"fulfillment,omitempty"`
 	// 买家积分账户ID，用于只读核对跳转（仅管理端返回）
-	AccountId     string `protobuf:"bytes,6,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountId string `protobuf:"bytes,6,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// 卡密首次查看时间摘要（UTC RFC3339Nano）；未查看为空串
+	FirstViewedAt string `protobuf:"bytes,7,opt,name=first_viewed_at,json=firstViewedAt,proto3" json:"first_viewed_at,omitempty"`
+	// 资料首次下载时间（UTC RFC3339Nano）；未下载为空串
+	FirstDownloadedAt string `protobuf:"bytes,8,opt,name=first_downloaded_at,json=firstDownloadedAt,proto3" json:"first_downloaded_at,omitempty"`
+	// 资料累计下载次数
+	DownloadCount int32 `protobuf:"varint,9,opt,name=download_count,json=downloadCount,proto3" json:"download_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5376,6 +5427,27 @@ func (x *OrderDetail) GetAccountId() string {
 		return x.AccountId
 	}
 	return ""
+}
+
+func (x *OrderDetail) GetFirstViewedAt() string {
+	if x != nil {
+		return x.FirstViewedAt
+	}
+	return ""
+}
+
+func (x *OrderDetail) GetFirstDownloadedAt() string {
+	if x != nil {
+		return x.FirstDownloadedAt
+	}
+	return ""
+}
+
+func (x *OrderDetail) GetDownloadCount() int32 {
+	if x != nil {
+		return x.DownloadCount
+	}
+	return 0
 }
 
 // ServiceFulfillment 返回订单的安全履约状态和成交权益快照。
@@ -5826,6 +5898,8 @@ type DeliveryUnit struct {
 	EntitlementId string `protobuf:"bytes,4,opt,name=entitlement_id,json=entitlementId,proto3" json:"entitlement_id,omitempty"`
 	// 买家自助标记卡密已使用时间（UTC RFC3339Nano）；未使用为空串
 	BuyerUsedTime string `protobuf:"bytes,5,opt,name=buyer_used_time,json=buyerUsedTime,proto3" json:"buyer_used_time,omitempty"`
+	// 首次查看/解密卡密时间（UTC RFC3339Nano）；未查看为空串
+	FirstViewedAt string `protobuf:"bytes,6,opt,name=first_viewed_at,json=firstViewedAt,proto3" json:"first_viewed_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5891,6 +5965,13 @@ func (x *DeliveryUnit) GetEntitlementId() string {
 func (x *DeliveryUnit) GetBuyerUsedTime() string {
 	if x != nil {
 		return x.BuyerUsedTime
+	}
+	return ""
+}
+
+func (x *DeliveryUnit) GetFirstViewedAt() string {
+	if x != nil {
+		return x.FirstViewedAt
 	}
 	return ""
 }
@@ -6411,7 +6492,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x12\n" +
 	"\x04sort\x18\x04 \x01(\x05R\x04sort\x12\x16\n" +
 	"\x06status\x18\x05 \x01(\x05R\x06status\x12)\n" +
-	"\flock_version\x18\x06 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\"\xcd\b\n" +
+	"\flock_version\x18\x06 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\"\xed\b\n" +
 	"\aProduct\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vcategory_id\x18\x02 \x01(\tR\n" +
@@ -6449,7 +6530,10 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x13low_stock_sku_count\x18\x1b \x01(\x05R\x10lowStockSkuCount\x12*\n" +
 	"\x11unbound_sku_count\x18\x1c \x01(\x05R\x0funboundSkuCount\x12!\n" +
 	"\fhealth_level\x18\x1d \x01(\tR\vhealthLevel\x12#\n" +
-	"\rbound_summary\x18\x1e \x01(\tR\fboundSummary\"\xab\x02\n" +
+	"\rbound_summary\x18\x1e \x01(\tR\fboundSummary\x12\x1e\n" +
+	"\n" +
+	"refundable\x18\x1f \x01(\bR\n" +
+	"refundable\"\xab\x02\n" +
 	"\x12ProductListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12'\n" +
@@ -6475,7 +6559,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x04 \x01(\x05R\x04size\x12E\n" +
-	"\rstatus_counts\x18\x05 \x01(\v2 .commerce.v1.ProductStatusCountsR\fstatusCounts\"\x89\x04\n" +
+	"\rstatus_counts\x18\x05 \x01(\v2 .commerce.v1.ProductStatusCountsR\fstatusCounts\"\xa9\x04\n" +
 	"\x12SaveProductRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12'\n" +
 	"\vcategory_id\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\n" +
@@ -6498,7 +6582,10 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"highlights\x12\x1f\n" +
 	"\vnotice_mode\x18\x0e \x01(\tR\n" +
 	"noticeMode\x12'\n" +
-	"\x0fexchange_notice\x18\x0f \x01(\tR\x0eexchangeNotice\"\x80\x03\n" +
+	"\x0fexchange_notice\x18\x0f \x01(\tR\x0eexchangeNotice\x12\x1e\n" +
+	"\n" +
+	"refundable\x18\x10 \x01(\bR\n" +
+	"refundable\"\x80\x03\n" +
 	"\x0fOneStopSKUInput\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12)\n" +
 	"\flock_version\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\x12\x12\n" +
@@ -6511,7 +6598,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x16entitlement_version_id\x18\t \x01(\tR\x14entitlementVersionId\x12#\n" +
 	"\tattach_id\x18\n" +
 	" \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\battachId\x12+\n" +
-	"\rinitial_cards\x18\v \x03(\tB\x06\x9a\xb5\x18\x02\x18\x01R\finitialCards\"\x8e\a\n" +
+	"\rinitial_cards\x18\v \x03(\tB\x06\x9a\xb5\x18\x02\x18\x01R\finitialCards\"\xae\a\n" +
 	"\x19SaveProductOneStopRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12'\n" +
 	"\vcategory_id\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\n" +
@@ -6543,7 +6630,10 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\apublish\x18\x15 \x01(\bR\apublish\x120\n" +
 	"\x04skus\x18\x16 \x03(\v2\x1c.commerce.v1.OneStopSKUInputR\x04skus\x12\x19\n" +
 	"\bsku_name\x18\x17 \x01(\tR\askuName\x12=\n" +
-	"\fremoved_skus\x18\x18 \x03(\v2\x1a.commerce.v1.DeleteRequestR\vremovedSkus\"y\n" +
+	"\fremoved_skus\x18\x18 \x03(\v2\x1a.commerce.v1.DeleteRequestR\vremovedSkus\x12\x1e\n" +
+	"\n" +
+	"refundable\x18\x19 \x01(\bR\n" +
+	"refundable\"y\n" +
 	"\x17DuplicateProductRequest\x12\x18\n" +
 	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12)\n" +
 	"\flock_version\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\x12\x19\n" +
@@ -6810,7 +6900,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\fconfirmation\x18\v \x01(\tR\fconfirmation\x12#\n" +
 	"\rversion_title\x18\f \x01(\tR\fversionTitle\x12.\n" +
 	"\x13previous_expires_at\x18\r \x01(\x03R\x11previousExpiresAt\x12,\n" +
-	"\x12renewed_expires_at\x18\x0e \x01(\x03R\x10renewedExpiresAt\"\x96\a\n" +
+	"\x12renewed_expires_at\x18\x0e \x01(\x03R\x10renewedExpiresAt\"\xb6\a\n" +
 	"\x05Order\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\border_no\x18\x02 \x01(\tR\aorderNo\x12\x19\n" +
@@ -6835,10 +6925,13 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x0erenewal_status\x18\x13 \x01(\tR\rrenewalStatus\x12=\n" +
 	"\vreservation\x18\x14 \x01(\v2\x1b.fulfillment.v1.ReservationR\vreservation\x12,\n" +
 	"\x12renewed_expires_at\x18\x15 \x01(\x03R\x10renewedExpiresAt\x12&\n" +
-	"\x0fcard_used_count\x18\x16 \x01(\x05R\rcardUsedCount\x1a\\\n" +
+	"\x0fcard_used_count\x18\x16 \x01(\x05R\rcardUsedCount\x12\x1e\n" +
+	"\n" +
+	"refundable\x18\x17 \x01(\bR\n" +
+	"refundable\x1a\\\n" +
 	"\x11TranslationsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x121\n" +
-	"\x05value\x18\x02 \x01(\v2\x1b.system.v1.TranslationFieldR\x05value:\x028\x01\"\xc5\x03\n" +
+	"\x05value\x18\x02 \x01(\v2\x1b.system.v1.TranslationFieldR\x05value:\x028\x01\"\xe5\x03\n" +
 	"\tOrderItem\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fproduct_name\x18\x02 \x01(\tR\vproductName\x12\x19\n" +
@@ -6855,7 +6948,10 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"redeem_url\x18\v \x01(\tR\tredeemUrl\x12\x1f\n" +
 	"\vusage_guide\x18\f \x01(\tR\n" +
 	"usageGuide\x12'\n" +
-	"\x0fexchange_notice\x18\r \x01(\tR\x0eexchangeNotice\"\x90\x02\n" +
+	"\x0fexchange_notice\x18\r \x01(\tR\x0eexchangeNotice\x12\x1e\n" +
+	"\n" +
+	"refundable\x18\x0e \x01(\bR\n" +
+	"refundable\"\x8f\x03\n" +
 	"\vOrderDetail\x12(\n" +
 	"\x05order\x18\x01 \x01(\v2\x12.commerce.v1.OrderR\x05order\x12*\n" +
 	"\x04item\x18\x02 \x01(\v2\x16.commerce.v1.OrderItemR\x04item\x12#\n" +
@@ -6863,7 +6959,10 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x0easset_entry_id\x18\x04 \x01(\tR\fassetEntryId\x12A\n" +
 	"\vfulfillment\x18\x05 \x01(\v2\x1f.commerce.v1.ServiceFulfillmentR\vfulfillment\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x06 \x01(\tR\taccountId\"\xb4\x01\n" +
+	"account_id\x18\x06 \x01(\tR\taccountId\x12&\n" +
+	"\x0ffirst_viewed_at\x18\a \x01(\tR\rfirstViewedAt\x12.\n" +
+	"\x13first_downloaded_at\x18\b \x01(\tR\x11firstDownloadedAt\x12%\n" +
+	"\x0edownload_count\x18\t \x01(\x05R\rdownloadCount\"\xb4\x01\n" +
 	"\x12ServiceFulfillment\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12S\n" +
@@ -6896,13 +6995,14 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x04 \x01(\x05R\x04size\x12C\n" +
-	"\rstatus_counts\x18\x05 \x01(\v2\x1e.commerce.v1.OrderStatusCountsR\fstatusCounts\"\xbe\x01\n" +
+	"\rstatus_counts\x18\x05 \x01(\v2\x1e.commerce.v1.OrderStatusCountsR\fstatusCounts\"\xe6\x01\n" +
 	"\fDeliveryUnit\x12\x17\n" +
 	"\aunit_no\x18\x01 \x01(\x05R\x06unitNo\x12#\n" +
 	"\rdelivery_type\x18\x02 \x01(\tR\fdeliveryType\x12!\n" +
 	"\fcard_content\x18\x03 \x01(\tR\vcardContent\x12%\n" +
 	"\x0eentitlement_id\x18\x04 \x01(\tR\rentitlementId\x12&\n" +
-	"\x0fbuyer_used_time\x18\x05 \x01(\tR\rbuyerUsedTime\"i\n" +
+	"\x0fbuyer_used_time\x18\x05 \x01(\tR\rbuyerUsedTime\x12&\n" +
+	"\x0ffirst_viewed_at\x18\x06 \x01(\tR\rfirstViewedAt\"i\n" +
 	"\x17MarkDeliveryUsedRequest\x12!\n" +
 	"\border_id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\aorderId\x12\x17\n" +
 	"\aunit_no\x18\x02 \x01(\x05R\x06unitNo\x12\x12\n" +

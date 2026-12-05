@@ -56,4 +56,14 @@ const (
 	CommercePromoReserveLimit = 48226
 	// CommercePromoRateLimited 表示优惠码试算超频或连续无效试错触发冷却限流。
 	CommercePromoRateLimited = 48227
+	// CommerceRefundDisabled 表示当前支付服务商未开启退款功能。
+	CommerceRefundDisabled = 48228
+	// CommerceUserRefundDisabled 表示当前支付渠道暂不支持用户自助申请退款。
+	CommerceUserRefundDisabled = 48229
+	// CommerceRefundWindowExpired 表示已超过 30 天可申请退款期限。
+	CommerceRefundWindowExpired = 48230
+	// CommerceRefundLimitReached 表示该订单退款申请已达次数上限。
+	CommerceRefundLimitReached = 48231
+	// CommerceRefundAlreadyHandled 表示该退款申请已被处理或买家已撤销。
+	CommerceRefundAlreadyHandled = 48232
 )

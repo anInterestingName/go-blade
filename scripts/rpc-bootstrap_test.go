@@ -382,9 +382,9 @@ func TestDeriveServicesFromPolicies_RealPoliciesAndPureBoundaries(t *testing.T) 
 		t.Fatalf("pure receiver resource must not appear in Clients map")
 	}
 
-	// commerce 调用 ai/resource/system/vpn（含履约 scope）。
+	// commerce 调用 ai/desk/resource/system/vpn（含退款通知与履约 scope）。
 	comm := byName["commerce"]
-	wantCommAud := []string{"service-ai", "service-resource", "service-system", "service-vpn"}
+	wantCommAud := []string{"service-ai", "service-desk", "service-resource", "service-system", "service-vpn"}
 	if !slices.Equal(comm.Audiences, wantCommAud) {
 		t.Fatalf("commerce audiences = %v, want %v", comm.Audiences, wantCommAud)
 	}

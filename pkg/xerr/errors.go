@@ -106,11 +106,12 @@ func mapBizCodeToGrpc(code int) codes.Code {
 		return codes.NotFound
 	case CommerceCodeDuplicate, CommerceRequestConflict:
 		return codes.AlreadyExists
-	case CommerceConflict, CommerceSaleChanged, CommerceMultipleSKUs:
+	case CommerceConflict, CommerceSaleChanged, CommerceMultipleSKUs, CommerceRefundAlreadyHandled:
 		return codes.Aborted
 	case CommerceNotSaleable, CommercePointsInsufficient, CommerceAccountFrozen, CommerceStockInsufficient,
 		CommerceReversalForbidden, CommerceKeyUnavailable, CommerceFileUnavailable, CommerceDeleteForbidden, CommerceVPNPlanConflict, CommerceRechargeUnavailable,
-		CommercePromoUnavailable, CommercePromoIneligible, CommercePromoExhausted, CommercePromoReserveLimit:
+		CommercePromoUnavailable, CommercePromoIneligible, CommercePromoExhausted, CommercePromoReserveLimit,
+		CommerceRefundDisabled, CommerceUserRefundDisabled, CommerceRefundWindowExpired, CommerceRefundLimitReached:
 		return codes.FailedPrecondition
 	case CommercePromoRateLimited:
 		return codes.ResourceExhausted
@@ -324,33 +325,38 @@ var codeMsgMap = map[int]string{
 	VPNSubscriptionLinkDisabled:   "当前租户已暂停获取原生订阅链接",
 	VPNAccountManualWriteDisabled: "当前租户已暂停提交新的 VPN 人工账户操作",
 
-	CommerceUnavailable:         "商城暂不可用",
-	CommerceMethodUnsupported:   "当前仅支持积分兑换",
-	CommerceNotFound:            "记录不存在或无权访问",
-	CommerceCodeDuplicate:       "编码已被占用",
-	CommerceConflict:            "记录已变更，请刷新",
-	CommerceSaleChanged:         "成交条件已变化，请重新确认",
-	CommerceNotSaleable:         "商品或规格当前不可兑换",
-	CommercePointsInsufficient:  "可用积分不足",
-	CommerceAccountFrozen:       "积分账户已冻结",
-	CommerceStockInsufficient:   "可用库存不足",
-	CommerceRequestConflict:     "请求号与原操作参数不一致",
-	CommerceReversalForbidden:   "此记录不可撤销或已撤销",
-	CommerceImportInvalid:       "整批导入校验失败",
-	CommerceKeyUnavailable:      "库存交付暂不可用",
-	CommerceFileUnavailable:     "资料暂不可下载，请稍后重试",
-	CommerceDeleteForbidden:     "存在业务引用，不能删除",
-	CommerceScopeUnavailable:    "无法确认当前数据权限",
-	CommerceArithmeticInvalid:   "积分数值超出允许范围",
-	CommerceVPNPlanConflict:     "已有套餐，可在已购周期全部结束后更换",
-	CommerceMultipleSKUs:        "此商品包含多个规格，请在规格管理中逐个编辑",
-	CommerceRechargeUnavailable: "当前充值或所选支付方式不可用，请刷新后重新选择",
-	CommercePromoUnavailable:    "当前暂未开放优惠码活动",
-	CommercePromoInvalid:        "优惠码无效或已失效",
-	CommercePromoIneligible:     "当前充值金额或方式不满足该优惠码条件",
-	CommercePromoExhausted:      "该优惠码已领完或已达到使用上限",
-	CommercePromoReserveLimit:   "您有一笔待支付的优惠订单，请先完成支付或取消后再试",
-	CommercePromoRateLimited:    "优惠码尝试过于频繁，请稍后再试",
+	CommerceUnavailable:          "商城暂不可用",
+	CommerceMethodUnsupported:    "当前仅支持积分兑换",
+	CommerceNotFound:             "记录不存在或无权访问",
+	CommerceCodeDuplicate:        "编码已被占用",
+	CommerceConflict:             "记录已变更，请刷新",
+	CommerceSaleChanged:          "成交条件已变化，请重新确认",
+	CommerceNotSaleable:          "商品或规格当前不可兑换",
+	CommercePointsInsufficient:   "可用积分不足",
+	CommerceAccountFrozen:        "积分账户已冻结",
+	CommerceStockInsufficient:    "可用库存不足",
+	CommerceRequestConflict:      "请求号与原操作参数不一致",
+	CommerceReversalForbidden:    "此记录不可撤销或已撤销",
+	CommerceImportInvalid:        "整批导入校验失败",
+	CommerceKeyUnavailable:       "库存交付暂不可用",
+	CommerceFileUnavailable:      "资料暂不可下载，请稍后重试",
+	CommerceDeleteForbidden:      "存在业务引用，不能删除",
+	CommerceScopeUnavailable:     "无法确认当前数据权限",
+	CommerceArithmeticInvalid:    "积分数值超出允许范围",
+	CommerceVPNPlanConflict:      "已有套餐，可在已购周期全部结束后更换",
+	CommerceMultipleSKUs:         "此商品包含多个规格，请在规格管理中逐个编辑",
+	CommerceRechargeUnavailable:  "当前充值或所选支付方式不可用，请刷新后重新选择",
+	CommercePromoUnavailable:     "当前暂未开放优惠码活动",
+	CommercePromoInvalid:         "优惠码无效或已失效",
+	CommercePromoIneligible:      "当前充值金额或方式不满足该优惠码条件",
+	CommercePromoExhausted:       "该优惠码已领完或已达到使用上限",
+	CommercePromoReserveLimit:    "您有一笔待支付的优惠订单，请先完成支付或取消后再试",
+	CommercePromoRateLimited:     "优惠码尝试过于频繁，请稍后再试",
+	CommerceRefundDisabled:       "当前支付服务商未开启退款功能",
+	CommerceUserRefundDisabled:   "当前支付渠道暂不支持用户自助申请退款",
+	CommerceRefundWindowExpired:  "已超过 30 天可申请退款期限",
+	CommerceRefundLimitReached:   "该订单退款申请已达次数上限",
+	CommerceRefundAlreadyHandled: "该退款申请已被处理或买家已撤销，请刷新后查看",
 }
 
 // MapErrMsg 根据错误码获取标准错误提示。

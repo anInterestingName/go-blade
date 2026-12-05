@@ -94,3 +94,31 @@ func TestInlinePaymentKeyringYAMLAndMutualExclusion(t *testing.T) {
 		t.Fatal("combined payment keyring file and inline keyring accepted")
 	}
 }
+
+// TestDeskUpstreamConfigAndNacosDefaults 验证 Desk 上游在单机可选与 Nacos 自动装配/显式关闭下的行为。
+func TestDeskUpstreamConfigAndNacosDefaults(t *testing.T) {
+	c := Config{OperatingTenantID: "shop"}
+	c.DB.DSN = "postgres://fixture@localhost/isolated"
+	c.RpcServer.ListenOn = "127.0.0.1:9006"
+	c.System.Target = "127.0.0.1:9002"
+	c.Desk = &rpc.ClientConfig{}
+	if err := c.Validate(); err == nil {
+		t.Fatal("empty Desk target accepted")
+	}
+
+	c.Desk = nil
+	c.ConfigureNacosUpstreams()
+	if c.Desk == nil || c.Desk.Target != "nacos:///service-desk" {
+		t.Fatalf("expected Nacos default desk target, got %+v", c.Desk)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	disabled := false
+	c.Desk = &rpc.ClientConfig{Enabled: &disabled, Timeout: 2000}
+	c.ConfigureNacosUpstreams()
+	if c.Desk != nil {
+		t.Fatalf("expected disabled Desk upstream to be cleared, got %+v", c.Desk)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
@@ -24,6 +25,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/order"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
+	"github.com/go-blade/services/commerce/internal/payment/recharge"
 	"github.com/go-blade/services/commerce/internal/persistence"
 	"github.com/go-blade/services/commerce/internal/schema"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
@@ -54,6 +56,10 @@ type ServiceContext struct {
 	BuyerDirectory order.BuyerDirectory
 	// Payment 是支付设置和租户商户凭据入口。
 	Payment configuration.Service
+	// Desk 提供工作台定向通知与待办消红点契约（未配置 Desk 上游时为 nil）。
+	Desk deskv1.DeskServiceClient
+	// RefundNotifier 是接入 System/Desk 的跨服务退款审核通知器。
+	RefundNotifier recharge.RefundNotifier
 	// Health 汇总必需依赖与停机状态。
 	Health *health.Checker
 	// Broker 是显式启用的持久消息驱动。
@@ -61,6 +67,7 @@ type ServiceContext struct {
 	// Relay 是仅在 MQ 启用时创建的既有事务发件箱转发器。
 	Relay         *mq.OutboxRelay
 	systemConn    *grpc.ClientConn
+	deskConn      *grpc.ClientConn
 	resourceConn  *grpc.ClientConn
 	providerConns []*grpc.ClientConn
 	brokerOnce    sync.Once
@@ -161,6 +168,14 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 		provider.Settings = settingsClient
 		s.Providers[config.VPNProviderCode] = provider
 	}
+	if c.Desk != nil {
+		s.deskConn, err = rpc.DialUpstream(*c.Desk)
+		if err != nil {
+			return nil, errors.New("commerce Desk connection failed")
+		}
+		s.Desk = deskv1.NewDeskServiceClient(s.deskConn)
+		s.RefundNotifier = recharge.NewDeskRefundNotifier(c.OperatingTenantID, system, s.Desk)
+	}
 	if c.Resource != nil {
 		s.resourceConn, err = rpc.DialUpstream(*c.Resource)
 		if err != nil {
@@ -211,6 +226,9 @@ func (s *ServiceContext) Close(ctx context.Context) error {
 	err = s.CloseBroker(ctx)
 	if s.systemConn != nil {
 		err = errors.Join(err, s.systemConn.Close())
+	}
+	if s.deskConn != nil {
+		err = errors.Join(err, s.deskConn.Close())
 	}
 	if s.resourceConn != nil {
 		err = errors.Join(err, s.resourceConn.Close())

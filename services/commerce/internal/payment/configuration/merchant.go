@@ -19,6 +19,7 @@ func merchantView(row MerchantRecord, credentialVersion int64, wapEnabled, ident
 		Enabled: row.Status == statusEnabled, Revision: decimal(row.Revision), CredentialConfigured: credentialVersion > 0,
 		GatewayUrl: row.GatewayURL, CredentialVersion: decimal(credentialVersion), WapEnabled: wapEnabled,
 		IdentityLocked: identityLocked, NotifyUrl: row.NotifyURL,
+		AllowRefund: row.AllowRefund, AllowUserRefund: row.AllowUserRefund,
 	}
 }
 
@@ -47,6 +48,12 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 	expected, err := revision(r.GetRevision())
 	if err != nil || r == nil || !supportedChannel(r.Channel) ||
 		!validText(r.Name, 100, false) {
+		return nil, domain.Invalid()
+	}
+	if r.Channel == channel.Epay && (r.AllowRefund || r.AllowUserRefund) {
+		return nil, domain.Invalid()
+	}
+	if !r.AllowRefund && r.AllowUserRefund {
 		return nil, domain.Invalid()
 	}
 	appRef, gateway := r.AppRef, r.GatewayUrl
@@ -89,6 +96,7 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 		row := MerchantRecord{
 			ConfigRecord: newConfigRecord(session, statusFor(r.Enabled)), Channel: r.Channel, MerchantRef: r.MerchantRef,
 			AppRef: appRef, Name: r.Name, GatewayURL: gateway, NotifyURL: notifyURL,
+			AllowRefund: r.AllowRefund, AllowUserRefund: r.AllowUserRefund,
 		}
 		err := session.Transaction(ctx, func(tx *domain.Session) error {
 			if err := tx.DB.Table("blade_commerce_payment_merchant").Create(&row).Error; err != nil {
@@ -167,7 +175,14 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 			credVersion = next
 			wapEnabled = alipayWapFromFields(row.Channel, r.CredentialFields)
 		}
-		updates := map[string]any{"name": r.Name, "status": statusFor(r.Enabled), "notify_url": notifyURL, "revision": next}
+		updates := map[string]any{
+			"name":              r.Name,
+			"status":            statusFor(r.Enabled),
+			"notify_url":        notifyURL,
+			"allow_refund":      r.AllowRefund,
+			"allow_user_refund": r.AllowUserRefund,
+			"revision":          next,
+		}
 		if identityChanged {
 			updates["merchant_ref"] = r.MerchantRef
 			updates["app_ref"] = appRef
@@ -178,6 +193,7 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 		}
 		row.MerchantRef, row.AppRef, row.GatewayURL = candidate.MerchantRef, candidate.AppRef, candidate.GatewayURL
 		row.Name, row.Status, row.NotifyURL, row.Revision = r.Name, statusFor(r.Enabled), notifyURL, next
+		row.AllowRefund, row.AllowUserRefund = r.AllowRefund, r.AllowUserRefund
 		view = merchantView(row, credVersion, wapEnabled, locked)
 		return nil
 	})

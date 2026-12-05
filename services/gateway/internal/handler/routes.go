@@ -232,6 +232,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		panic(err)
 	}
 	if err := registerCommercePaymentServiceContractRoutes(server, contractRuntime, func() commercev1.CommercePaymentServiceClient { return svcCtx.CommercePaymentClient }, CommercePaymentServiceHooks{
+		ApplyMyRefund:       handleApplyMyRefund(svcCtx),
 		CheckoutRecharge:    handleCheckoutRecharge(svcCtx),
 		NotifyPayment:       handleCommercePaymentNotice(svcCtx),
 		RefundRecharge:      handleRefundRecharge(svcCtx),

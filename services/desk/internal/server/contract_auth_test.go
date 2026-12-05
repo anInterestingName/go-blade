@@ -25,12 +25,47 @@ func TestNewDeskContractAuthInterceptor(t *testing.T) {
 		t.Fatalf("contract.Load(desk.proto, report.proto) failed: %v", err)
 	}
 	deskSpec, ok := reg.Service(deskv1.DeskService_ServiceDesc.ServiceName)
-	if !ok || len(deskSpec.Methods) != 4 {
-		t.Fatalf("expected 4 DeskService methods, got ok=%v count=%d", ok, len(deskSpec.Methods))
+	if !ok || len(deskSpec.Methods) != 11 {
+		t.Fatalf("expected 11 DeskService methods, got ok=%v count=%d", ok, len(deskSpec.Methods))
 	}
 	reportSpec, ok := reg.Service(reportv1.ReportService_ServiceDesc.ServiceName)
 	if !ok || len(reportSpec.Methods) != 6 {
 		t.Fatalf("expected 6 ReportService methods, got ok=%v count=%d", ok, len(reportSpec.Methods))
+	}
+
+	// 验证新增内部机器 RPC 与用户端收件箱 RPC 契约元模型策略
+	for _, fullMethod := range []string{
+		deskv1.DeskService_SendTargetedNotification_FullMethodName,
+		deskv1.DeskService_ResolveInboxByBiz_FullMethodName,
+	} {
+		spec, exists := reg.Method(fullMethod)
+		if !exists {
+			t.Fatalf("missing contract method %s", fullMethod)
+		}
+		if spec.RPC.Identity != contract.RpcIdentityMachine {
+			t.Fatalf("%s: expected MACHINE identity, got %v", fullMethod, spec.RPC.Identity)
+		}
+		if len(spec.RPC.Callers) != 1 || spec.RPC.Callers[0] != "commerce" {
+			t.Fatalf("%s: expected callers=[commerce], got %v", fullMethod, spec.RPC.Callers)
+		}
+		if spec.RPC.Scope != "blade.rpc.desk.inbox-dispatch" {
+			t.Fatalf("%s: unexpected scope %q", fullMethod, spec.RPC.Scope)
+		}
+	}
+	for _, fullMethod := range []string{
+		deskv1.DeskService_ListMyInbox_FullMethodName,
+		deskv1.DeskService_GetMyInboxSummary_FullMethodName,
+		deskv1.DeskService_MarkInboxRead_FullMethodName,
+		deskv1.DeskService_GetNotificationPreferences_FullMethodName,
+		deskv1.DeskService_SaveNotificationPreference_FullMethodName,
+	} {
+		spec, exists := reg.Method(fullMethod)
+		if !exists {
+			t.Fatalf("missing contract method %s", fullMethod)
+		}
+		if spec.RPC.Identity != contract.RpcIdentityUser || spec.Auth.Access != contract.AccessAuthenticated {
+			t.Fatalf("%s: expected USER+AUTHENTICATED, got identity=%v access=%v", fullMethod, spec.RPC.Identity, spec.Auth.Access)
+		}
 	}
 
 	ic, err := NewDeskContractAuthInterceptor()
@@ -42,6 +77,11 @@ func TestNewDeskContractAuthInterceptor(t *testing.T) {
 	for _, fullMethod := range []string{
 		deskv1.DeskService_ListNotices_FullMethodName,
 		deskv1.DeskService_SaveNotice_FullMethodName,
+		deskv1.DeskService_ListMyInbox_FullMethodName,
+		deskv1.DeskService_GetMyInboxSummary_FullMethodName,
+		deskv1.DeskService_MarkInboxRead_FullMethodName,
+		deskv1.DeskService_GetNotificationPreferences_FullMethodName,
+		deskv1.DeskService_SaveNotificationPreference_FullMethodName,
 		reportv1.ReportService_ListReports_FullMethodName,
 		reportv1.ReportService_SaveReport_FullMethodName,
 		reportv1.ReportService_PreviewReport_FullMethodName,
@@ -73,6 +113,11 @@ func TestNewDeskContractAuthInterceptor(t *testing.T) {
 	missingUserCtx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(pkgrpc.MetadataTenantID, "000000"))
 	for _, fullMethod := range []string{
 		deskv1.DeskService_SaveNotice_FullMethodName,
+		deskv1.DeskService_ListMyInbox_FullMethodName,
+		deskv1.DeskService_GetMyInboxSummary_FullMethodName,
+		deskv1.DeskService_MarkInboxRead_FullMethodName,
+		deskv1.DeskService_GetNotificationPreferences_FullMethodName,
+		deskv1.DeskService_SaveNotificationPreference_FullMethodName,
 		reportv1.ReportService_SaveReport_FullMethodName,
 	} {
 		_, err = ic(missingUserCtx, nil, &grpc.UnaryServerInfo{FullMethod: fullMethod}, func(ctx context.Context, req any) (any, error) {
@@ -81,6 +126,20 @@ func TestNewDeskContractAuthInterceptor(t *testing.T) {
 		})
 		if status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("%s: expected Unauthenticated, got %v", fullMethod, status.Code(err))
+		}
+	}
+
+	// 2b. 未携带合法机器调用方身份时拒绝访问内部机器 RPC
+	for _, fullMethod := range []string{
+		deskv1.DeskService_SendTargetedNotification_FullMethodName,
+		deskv1.DeskService_ResolveInboxByBiz_FullMethodName,
+	} {
+		_, err = ic(missingUserCtx, nil, &grpc.UnaryServerInfo{FullMethod: fullMethod}, func(ctx context.Context, req any) (any, error) {
+			t.Fatalf("handler should not be called for %s without machine caller", fullMethod)
+			return nil, nil
+		})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("%s: expected PermissionDenied without machine caller, got %v", fullMethod, status.Code(err))
 		}
 	}
 

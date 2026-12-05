@@ -300,6 +300,41 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "", clearedNotify.NotifyUrl)
+
+	// 验证 PostgreSQL 上商户退款双开关默认 false、EPAY 禁止开启、allow_user_refund=>allow_refund 及持久化投影。
+	require.False(t, clearedNotify.AllowRefund)
+	require.False(t, clearedNotify.AllowUserRefund)
+	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "epay-refund-blocked", GatewayUrl: "https://epay.example.test",
+		Name: "EPAY禁止开退款", Revision: "0", AllowRefund: true,
+	})
+	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
+	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: clearedNotify.Id, Channel: clearedNotify.Channel, MerchantRef: clearedNotify.MerchantRef, AppRef: clearedNotify.AppRef,
+		Name: clearedNotify.Name, Revision: clearedNotify.Revision, Enabled: clearedNotify.Enabled,
+		AllowRefund: false, AllowUserRefund: true,
+	})
+	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
+	policyOn, err := first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Id: clearedNotify.Id, Channel: clearedNotify.Channel, MerchantRef: clearedNotify.MerchantRef, AppRef: clearedNotify.AppRef,
+		Name: clearedNotify.Name, Revision: clearedNotify.Revision, Enabled: clearedNotify.Enabled,
+		AllowRefund: true, AllowUserRefund: true,
+	})
+	require.NoError(t, err)
+	require.True(t, policyOn.AllowRefund)
+	require.True(t, policyOn.AllowUserRefund)
+	settingsView, err = second.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	var foundPolicy *v1.PaymentMerchant
+	for _, m := range settingsView.Merchants {
+		if m.Id == policyOn.Id {
+			foundPolicy = m
+			break
+		}
+	}
+	require.NotNil(t, foundPolicy)
+	require.True(t, foundPolicy.AllowRefund)
+	require.True(t, foundPolicy.AllowUserRefund)
 }
 
 func paymentConfigurationDB(t *testing.T) (*gorm.DB, *gorm.DB) {

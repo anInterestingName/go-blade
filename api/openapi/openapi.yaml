@@ -481,6 +481,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RechargeRefund'
+        merchant_allow_refund:
+          type: boolean
+        merchant_allow_user_refund:
+          type: boolean
+        refund_block_reason:
+          type: string
     AdminRechargeOrderResponse:
       type: object
       required: [code, success, msg, data]
@@ -510,6 +516,33 @@ components:
           type: string
           example: 操作成功
         data: {}
+    ApplyMyRefundRequest:
+      type: object
+      required: [recharge_id, reason]
+      properties:
+        recharge_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        request_id:
+          type: string
+        reason:
+          type: string
+    ApproveRefundReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        note:
+          type: string
     AttachDeleteResult:
       type: object
       additionalProperties: false
@@ -1030,6 +1063,19 @@ components:
       required: [recharge_id]
       properties:
         recharge_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    CancelMyRefundRequest:
+      type: object
+      additionalProperties: false
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
@@ -2165,6 +2211,8 @@ components:
           type: string
         buyer_used_time:
           type: string
+        first_viewed_at:
+          type: string
     DeliveryUsageResult:
       type: object
       additionalProperties: false
@@ -2879,6 +2927,31 @@ components:
           allOf:
             - $ref: '#/components/schemas/GetMenuTreeResponse'
           nullable: true
+    GetMyInboxSummaryResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        unread_count:
+          type: string
+          format: int64
+        open_action_count:
+          type: string
+          format: int64
+    GetMyInboxSummaryResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetMyInboxSummaryResponse'
+          nullable: true
     GetNoticeResponse:
       type: object
       additionalProperties: false
@@ -2900,6 +2973,29 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/GetNoticeResponse'
+          nullable: true
+    GetNotificationPreferencesResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationPreference'
+    GetNotificationPreferencesResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetNotificationPreferencesResponse'
           nullable: true
     GetPanelStatusResponse:
       type: object
@@ -3565,6 +3661,50 @@ components:
           type: string
         message:
           type: string
+    InboxItem:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        recipient_user_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        event_type:
+          type: string
+        biz_type:
+          type: string
+        biz_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        title:
+          type: string
+        summary:
+          type: string
+        action_url:
+          type: string
+        action_status:
+          type: string
+        handled_by:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        handled_by_name:
+          type: string
+        handled_at:
+          type: string
+        handle_result:
+          type: string
+        is_read:
+          type: boolean
+        read_time:
+          type: string
+        create_time:
+          type: string
     ListAccountOperationsResponse:
       type: object
       additionalProperties: false
@@ -3839,6 +3979,44 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/ListErrorLogsResponse'
+          nullable: true
+    ListMyInboxResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboxItem'
+        total:
+          type: string
+          format: int64
+        size:
+          type: string
+          format: int64
+        current:
+          type: string
+          format: int64
+        unread_count:
+          type: string
+          format: int64
+        open_action_count:
+          type: string
+          format: int64
+    ListMyInboxResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListMyInboxResponse'
           nullable: true
     ListMySubscriptionsResponse:
       type: object
@@ -4572,6 +4750,44 @@ components:
           format: int32
         used:
           type: boolean
+    MarkInboxReadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        mark_all:
+          type: boolean
+    MarkInboxReadResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        updated_count:
+          type: string
+          format: int64
+        unread_count:
+          type: string
+          format: int64
+        open_action_count:
+          type: string
+          format: int64
+    MarkInboxReadResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MarkInboxReadResponse'
+          nullable: true
     MenuInfo:
       type: object
       additionalProperties: false
@@ -4703,6 +4919,16 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         create_time:
           type: string
+    NotificationPreference:
+      type: object
+      additionalProperties: false
+      properties:
+        event_type:
+          type: string
+        inbox_enabled:
+          type: boolean
+        email_enabled:
+          type: boolean
     OneStopSKUInput:
       type: object
       additionalProperties: false
@@ -4807,6 +5033,8 @@ components:
         card_used_count:
           type: integer
           format: int32
+        refundable:
+          type: boolean
     OrderBuyerOptions:
       type: object
       additionalProperties: false
@@ -4847,6 +5075,13 @@ components:
           $ref: '#/components/schemas/ServiceFulfillment'
         account_id:
           type: string
+        first_viewed_at:
+          type: string
+        first_downloaded_at:
+          type: string
+        download_count:
+          type: integer
+          format: int32
     OrderDetailResponse:
       type: object
       required: [code, success, msg, data]
@@ -4909,6 +5144,8 @@ components:
           type: string
         exchange_notice:
           type: string
+        refundable:
+          type: boolean
     OrderList:
       type: object
       additionalProperties: false
@@ -5215,6 +5452,10 @@ components:
           type: boolean
         notify_url:
           type: string
+        allow_refund:
+          type: boolean
+        allow_user_refund:
+          type: boolean
     PaymentMerchantDiagnostic:
       type: object
       additionalProperties: false
@@ -5628,6 +5869,8 @@ components:
           type: string
         bound_summary:
           type: string
+        refundable:
+          type: boolean
     ProductCover:
       type: object
       additionalProperties: false
@@ -6705,6 +6948,12 @@ components:
           type: string
         promo_code:
           type: string
+        user_refundable:
+          type: boolean
+        user_refund_disabled_reason:
+          type: string
+        user_refund_ticket:
+          $ref: '#/components/schemas/UserRefundTicket'
     RechargeOrderResponse:
       type: object
       required: [code, success, msg, data]
@@ -6832,6 +7081,22 @@ components:
         request_id:
           type: string
         reason:
+          type: string
+        initiator_type:
+          type: string
+        hold_mode:
+          type: string
+        revision:
+          type: string
+        reviewed_by:
+          type: string
+        reviewed_at:
+          type: string
+        review_note:
+          type: string
+        cancelled_at:
+          type: string
+        created_at:
           type: string
     RechargeRefundResponse:
       type: object
@@ -7005,6 +7270,132 @@ components:
           type: string
         reason:
           type: string
+    RefundReviewAccountSnapshot:
+      type: object
+      additionalProperties: false
+      properties:
+        account_status:
+          type: integer
+          format: int32
+        available_points:
+          type: string
+        required_points:
+          type: string
+        held_points:
+          type: string
+        shortfall_points:
+          type: string
+    RefundReviewContext:
+      type: object
+      additionalProperties: false
+      properties:
+        refund:
+          $ref: '#/components/schemas/RechargeRefund'
+        recharge:
+          $ref: '#/components/schemas/AdminRechargeOrder'
+        account:
+          $ref: '#/components/schemas/RefundReviewAccountSnapshot'
+        post_paid_orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/RefundReviewPostPaidOrder'
+    RefundReviewContextResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/RefundReviewContext'
+          nullable: true
+    RefundReviewList:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/RefundReviewRecord'
+        total:
+          type: string
+        current:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        pending_count:
+          type: string
+          format: int64
+    RefundReviewListResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/RefundReviewList'
+          nullable: true
+    RefundReviewPostPaidOrder:
+      type: object
+      additionalProperties: false
+      properties:
+        order_id:
+          type: string
+        order_no:
+          type: string
+        product_name:
+          type: string
+        sku_name:
+          type: string
+        delivery_type:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        total_points:
+          type: string
+        completed_time:
+          type: string
+        settlement_status:
+          type: string
+        fulfillment_status:
+          type: string
+        refundable:
+          type: boolean
+        first_viewed_at:
+          type: string
+        viewed_card_count:
+          type: integer
+          format: int32
+        first_downloaded_at:
+          type: string
+        download_count:
+          type: integer
+          format: int32
+        entitlement_status:
+          type: integer
+          format: int32
+    RefundReviewRecord:
+      type: object
+      additionalProperties: false
+      properties:
+        refund:
+          $ref: '#/components/schemas/RechargeRefund'
+        recharge:
+          $ref: '#/components/schemas/AdminRechargeOrder'
     RegionInfo:
       type: object
       additionalProperties: false
@@ -7091,6 +7482,21 @@ components:
           allOf:
             - $ref: '#/components/schemas/RegisterResponse'
           nullable: true
+    RejectRefundReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [id, revision, reason]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        reason:
+          type: string
     RemoveEmailBindingRequest:
       type: object
       additionalProperties: false
@@ -7797,6 +8203,38 @@ components:
           allOf:
             - $ref: '#/components/schemas/SaveNoticeResponse'
           nullable: true
+    SaveNotificationPreferenceRequest:
+      type: object
+      additionalProperties: false
+      required: [event_type]
+      properties:
+        event_type:
+          type: string
+        inbox_enabled:
+          type: boolean
+        email_enabled:
+          type: boolean
+    SaveNotificationPreferenceResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        preference:
+          $ref: '#/components/schemas/NotificationPreference'
+    SaveNotificationPreferenceResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/SaveNotificationPreferenceResponse'
+          nullable: true
     SaveOssConfigRequest:
       type: object
       additionalProperties: false
@@ -7979,6 +8417,10 @@ components:
           type: string
         notify_url:
           type: string
+        allow_refund:
+          type: boolean
+        allow_user_refund:
+          type: boolean
     SavePaymentSettingsRequest:
       type: object
       properties:
@@ -8115,6 +8557,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CommerceV1_DeleteRequest'
+        refundable:
+          type: boolean
     SaveProductRequest:
       type: object
       additionalProperties: false
@@ -8160,6 +8604,8 @@ components:
           type: string
         exchange_notice:
           type: string
+        refundable:
+          type: boolean
     SavePromoCampaignRequest:
       type: object
       additionalProperties: false
@@ -9384,6 +9830,43 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/TranslationField'
+    UserRefundTicket:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+        reason:
+          type: string
+        review_note:
+          type: string
+        revision:
+          type: string
+        created_at:
+          type: string
+        reviewed_at:
+          type: string
+        refunded_at:
+          type: string
+        cancelled_at:
+          type: string
+    UserRefundTicketResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/UserRefundTicket'
+          nullable: true
     UsualLogInfo:
       type: object
       additionalProperties: false
@@ -12095,6 +12578,89 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/me/recharge/refund:
+    post:
+      operationId: CommercePaymentService_ApplyMyRefund
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.ApplyMyRefund
+      x-rpc: /commerce.v1.CommercePaymentService/ApplyMyRefund
+      x-access: permission
+      x-permissions: ['commerce:me:recharge']
+      x-exact-permission: true
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyMyRefundRequest'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserRefundTicketResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/me/recharge/refund/cancel:
+    post:
+      operationId: CommercePaymentService_CancelMyRefund
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.CancelMyRefund
+      x-rpc: /commerce.v1.CommercePaymentService/CancelMyRefund
+      x-access: permission
+      x-permissions: ['commerce:me:recharge']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelMyRefundRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserRefundTicketResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/order/buyer-options:
     get:
       operationId: CommerceService_ListOrderBuyerOptions
@@ -12852,6 +13418,191 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RechargeDiscrepancyResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/payment/refund/review/approve:
+    post:
+      operationId: CommercePaymentService_ApproveRefundReview
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.ApproveRefundReview
+      x-rpc: /commerce.v1.CommercePaymentService/ApproveRefundReview
+      x-access: permission
+      x-permissions: ['commerce:payment:refund']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveRefundReviewRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RechargeRefundResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/payment/refund/review/detail:
+    get:
+      operationId: CommercePaymentService_GetRefundReviewContext
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.GetRefundReviewContext
+      x-rpc: /commerce.v1.CommercePaymentService/GetRefundReviewContext
+      x-access: permission
+      x-permissions: ['commerce:payment:recharge:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundReviewContextResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/payment/refund/review/list:
+    get:
+      operationId: CommercePaymentService_ListRefundReviews
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.ListRefundReviews
+      x-rpc: /commerce.v1.CommercePaymentService/ListRefundReviews
+      x-access: permission
+      x-permissions: ['commerce:payment:recharge:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: initiator_type
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: buyer_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: merchant_order_no
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundReviewListResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/payment/refund/review/reject:
+    post:
+      operationId: CommercePaymentService_RejectRefundReview
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.RejectRefundReview
+      x-rpc: /commerce.v1.CommercePaymentService/RejectRefundReview
+      x-access: permission
+      x-permissions: ['commerce:payment:refund']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectRefundReviewRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RechargeRefundResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -14775,6 +15526,159 @@ paths:
           description: 权限或租户校验失败
         "413":
           description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-desk/inbox/list:
+    get:
+      operationId: DeskService_ListMyInbox
+      tags: [DeskService]
+      summary: DeskService.ListMyInbox
+      x-rpc: /desk.v1.DeskService/ListMyInbox
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: action_status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: unread_only
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListMyInboxResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-desk/inbox/preferences:
+    get:
+      operationId: DeskService_GetNotificationPreferences
+      tags: [DeskService]
+      summary: DeskService.GetNotificationPreferences
+      x-rpc: /desk.v1.DeskService/GetNotificationPreferences
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetNotificationPreferencesResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+    post:
+      operationId: DeskService_SaveNotificationPreference
+      tags: [DeskService]
+      summary: DeskService.SaveNotificationPreference
+      x-rpc: /desk.v1.DeskService/SaveNotificationPreference
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveNotificationPreferenceRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SaveNotificationPreferenceResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-desk/inbox/read:
+    post:
+      operationId: DeskService_MarkInboxRead
+      tags: [DeskService]
+      summary: DeskService.MarkInboxRead
+      x-rpc: /desk.v1.DeskService/MarkInboxRead
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkInboxReadRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarkInboxReadResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-desk/inbox/summary:
+    get:
+      operationId: DeskService_GetMyInboxSummary
+      tags: [DeskService]
+      summary: DeskService.GetMyInboxSummary
+      x-rpc: /desk.v1.DeskService/GetMyInboxSummary
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetMyInboxSummaryResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
         "503":
           description: 上游业务服务或授权服务暂不可用
   /blade-desk/notice/detail:

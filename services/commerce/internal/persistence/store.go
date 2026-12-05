@@ -145,8 +145,19 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 		if tx.Dialector.Name() == "postgres" {
 			switch e := entity.(type) {
 			case *model.Delivery:
+				var omits []string
 				if e.BuyerUsedTime == nil {
-					return tx.Omit("buyer_used_time").Create(entity).Error
+					omits = append(omits, "buyer_used_time")
+				}
+				if e.FirstViewedAt == nil {
+					omits = append(omits, "first_viewed_at")
+				}
+				if len(omits) > 0 {
+					return tx.Omit(omits...).Create(entity).Error
+				}
+			case *model.Entitlement:
+				if e.FirstDownloadedAt == nil {
+					return tx.Omit("first_downloaded_at").Create(entity).Error
 				}
 			}
 		}
@@ -288,6 +299,7 @@ func (s *Store) UpdateCatalog(ctx context.Context, entity any) error {
 			updates["usage_button_text"] = e.UsageButtonText
 			updates["redeem_url"] = e.RedeemURL
 			updates["usage_guide"] = e.UsageGuide
+			updates["refundable"] = e.Refundable
 		case *model.SKU:
 			var old model.SKU
 			if err := t.GetCatalog(ctx, id, &old); err != nil {

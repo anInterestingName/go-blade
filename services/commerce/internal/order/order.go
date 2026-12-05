@@ -154,7 +154,7 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 		if err != nil {
 			return err
 		}
-		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: p.UsageGuide, ExchangeNotice: notice}
+		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: p.UsageGuide, ExchangeNotice: notice, Refundable: p.Refundable}
 		if p.DeliveryType == model.DeliveryCard {
 			item.UsageButtonText = p.UsageButtonText
 			item.RedeemURL = p.RedeemURL
@@ -195,6 +195,7 @@ func applyOrderItemSummary(dst *v1.Order, item model.OrderItem) {
 	dst.SkuName = item.SKUName
 	dst.Quantity = item.Quantity
 	dst.DeliveryType = item.DeliveryType
+	dst.Refundable = item.Refundable
 }
 
 // VisibleOrders 只允许本人或同一授权买家范围读取完成订单。
@@ -222,7 +223,7 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 	}
 	var item model.OrderItem
 	if err := s.Table("order_item").
-		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,usage_button_text,redeem_url,usage_guide,exchange_notice").
+		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,usage_button_text,redeem_url,usage_guide,exchange_notice,refundable").
 		Where("order_id = ?", id).Take(&item).Error; err != nil {
 		return nil, err
 	}
@@ -230,7 +231,7 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 	if err := s.Table("settlement").Where("order_id = ?", id).Take(&settled).Error; err != nil {
 		return nil, err
 	}
-	v := &v1.OrderItem{Id: item.ID.String(), ProductName: item.ProductName, SkuName: item.SKUName, SkuCode: item.SKUCode, PointsPrice: strconv.FormatInt(item.PointsPrice, 10), Quantity: item.Quantity, DeliveryType: item.DeliveryType, UsageButtonText: item.UsageButtonText, RedeemUrl: item.RedeemURL, UsageGuide: item.UsageGuide, ExchangeNotice: item.ExchangeNotice}
+	v := &v1.OrderItem{Id: item.ID.String(), ProductName: item.ProductName, SkuName: item.SKUName, SkuCode: item.SKUCode, PointsPrice: strconv.FormatInt(item.PointsPrice, 10), Quantity: item.Quantity, DeliveryType: item.DeliveryType, UsageButtonText: item.UsageButtonText, RedeemUrl: item.RedeemURL, UsageGuide: item.UsageGuide, ExchangeNotice: item.ExchangeNotice, Refundable: item.Refundable}
 	if item.ProductAssetID != nil {
 		v.ProductAssetId = item.ProductAssetID.String()
 	}
@@ -240,11 +241,42 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 	out := &v1.OrderDetail{Order: orderVO(ord), Item: v, SettlementId: settled.ID.String(), AssetEntryId: settled.AssetEntryID.String()}
 	applyOrderItemSummary(out.Order, item)
 	if item.DeliveryType == model.DeliveryCard {
-		var usedCount int64
-		if err := s.Table("delivery").Where("order_item_id = ? AND delivery_type = ? AND buyer_used_time IS NOT NULL", item.ID, model.DeliveryCard).Count(&usedCount).Error; err != nil {
+		var cardDeliveries []struct {
+			BuyerUsedTime *time.Time `gorm:"column:buyer_used_time"`
+			FirstViewedAt *time.Time `gorm:"column:first_viewed_at"`
+		}
+		if err := s.Table("delivery").
+			Select("buyer_used_time, first_viewed_at").
+			Where("order_item_id = ? AND delivery_type = ?", item.ID, model.DeliveryCard).
+			Find(&cardDeliveries).Error; err != nil {
 			return nil, err
 		}
-		out.Order.CardUsedCount = int32(usedCount)
+		var usedCount int32
+		var firstViewed *time.Time
+		for _, row := range cardDeliveries {
+			if row.BuyerUsedTime != nil {
+				usedCount++
+			}
+			if row.FirstViewedAt != nil && (firstViewed == nil || row.FirstViewedAt.Before(*firstViewed)) {
+				t := row.FirstViewedAt.UTC()
+				firstViewed = &t
+			}
+		}
+		out.Order.CardUsedCount = usedCount
+		if firstViewed != nil {
+			out.FirstViewedAt = firstViewed.UTC().Format(time.RFC3339Nano)
+		}
+	} else if item.DeliveryType == model.DeliveryFile {
+		var ent model.Entitlement
+		if err := s.Live("entitlement").
+			Select("first_downloaded_at, download_count").
+			Where("order_item_id = ?", item.ID).
+			Take(&ent).Error; err == nil {
+			out.DownloadCount = ent.DownloadCount
+			if ent.FirstDownloadedAt != nil {
+				out.FirstDownloadedAt = ent.FirstDownloadedAt.UTC().Format(time.RFC3339Nano)
+			}
+		}
 	}
 	if item.DeliveryType == model.DeliveryService {
 		var task model.FulfillmentTask
@@ -453,7 +485,7 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 		return nil, err
 	}
 	var items []model.OrderItem
-	if err := s.Table("order_item").Select("id", "order_id", "product_name", "sku_name", "quantity", "delivery_type").Where("order_id IN ?", ids).Find(&items).Error; err != nil {
+	if err := s.Table("order_item").Select("id", "order_id", "product_name", "sku_name", "quantity", "delivery_type", "refundable").Where("order_id IN ?", ids).Find(&items).Error; err != nil {
 		return nil, err
 	}
 	itemByOrder := make(map[snowflake.ID]model.OrderItem, len(items))
@@ -540,6 +572,7 @@ func (o Service) Delivery(ctx context.Context, rawID string) (*v1.MyDelivery, er
 		return nil, domain.Fail(xerr.CommerceKeyUnavailable)
 	}
 	out := &v1.MyDelivery{OrderId: id.String(), Records: []*v1.DeliveryUnit{}}
+	needsFirstView := false
 	for j, d := range deliveries {
 		if d.UnitNo != int32(j+1) || d.DeliveryType != item.DeliveryType {
 			return nil, domain.Fail(xerr.CommerceKeyUnavailable)
@@ -561,6 +594,11 @@ func (o Service) Delivery(ctx context.Context, rawID string) (*v1.MyDelivery, er
 			if d.BuyerUsedTime != nil {
 				v.BuyerUsedTime = d.BuyerUsedTime.UTC().Format(time.RFC3339Nano)
 			}
+			if d.FirstViewedAt != nil {
+				v.FirstViewedAt = d.FirstViewedAt.UTC().Format(time.RFC3339Nano)
+			} else {
+				needsFirstView = true
+			}
 		} else {
 			if d.EntitlementID == nil || item.ProductAssetID == nil {
 				return nil, domain.Fail(xerr.CommerceFileUnavailable)
@@ -572,6 +610,32 @@ func (o Service) Delivery(ctx context.Context, rawID string) (*v1.MyDelivery, er
 			v.EntitlementId = e.ID.String()
 		}
 		out.Records = append(out.Records, v)
+	}
+	if item.DeliveryType == model.DeliveryCard && needsFirstView {
+		now := domain.Now()
+		res := s.Table("delivery").
+			Where("order_item_id = ? AND delivery_type = ? AND first_viewed_at IS NULL", item.ID, model.DeliveryCard).
+			Update("first_viewed_at", now)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		firstViewed := now
+		if res.RowsAffected == 0 {
+			var persisted model.Delivery
+			if err := s.Table("delivery").
+				Select("first_viewed_at").
+				Where("order_item_id = ? AND delivery_type = ? AND first_viewed_at IS NOT NULL", item.ID, model.DeliveryCard).
+				Order("unit_no ASC").
+				Take(&persisted).Error; err == nil && persisted.FirstViewedAt != nil {
+				firstViewed = *persisted.FirstViewedAt
+			}
+		}
+		formatted := firstViewed.UTC().Format(time.RFC3339Nano)
+		for _, rec := range out.Records {
+			if rec.DeliveryType == model.DeliveryCard && rec.FirstViewedAt == "" {
+				rec.FirstViewedAt = formatted
+			}
+		}
 	}
 	return out, nil
 }

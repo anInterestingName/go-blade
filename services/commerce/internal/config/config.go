@@ -28,6 +28,8 @@ type Config struct {
 	System rpc.ClientConfig `json:"system,optional"`
 	// Resource 是可选私有资料服务，未配置时关闭资料发布与下载。
 	Resource *rpc.ClientConfig `json:"resource,optional"`
+	// Desk 是可选工作台通知服务，Nacos 模式下默认按逻辑服务名 desk 发现。
+	Desk *rpc.ClientConfig `json:"desk,optional"`
 	// Settings 配置商城调用 System 运行时设置所需的凭证。
 	Settings *RuntimeSettingsConfig `json:"settings,optional"`
 	// AccountRoster 配置读取经营租户用户目录和自动开户的服务凭证。
@@ -116,6 +118,17 @@ func (c *Config) ConfigureNacosUpstreams() {
 			c.Resource = &resource
 		}
 	}
+	if c.Desk != nil {
+		if c.Desk.Enabled != nil && !*c.Desk.Enabled {
+			c.Desk = nil
+		} else {
+			desk := c.Desk.ForService("desk")
+			c.Desk = &desk
+		}
+	} else {
+		desk := (rpc.ClientConfig{}).ForService("desk")
+		c.Desk = &desk
+	}
 	if provider, ok := c.FulfillmentProviders[VPNProviderCode]; ok {
 		provider.RPC = provider.RPC.ForService("vpn")
 		c.FulfillmentProviders[VPNProviderCode] = provider
@@ -149,6 +162,9 @@ func (c Config) Validate() error {
 	}
 	if c.Resource != nil && c.Resource.Target == "" {
 		return errors.New("commerce Resource requires an upstream target")
+	}
+	if c.Desk != nil && c.Desk.Target == "" {
+		return errors.New("commerce Desk requires an upstream target")
 	}
 	if _, registered := c.FulfillmentProviders[VPNProviderCode]; registered && c.Settings == nil {
 		return errors.New("commerce VPN provider requires runtime settings")

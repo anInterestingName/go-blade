@@ -3,6 +3,7 @@ package event
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/mq"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/stretchr/testify/assert"
@@ -190,4 +192,52 @@ func TestMQBusAdapter_And_ConcurrentPublishWhileClose(t *testing.T) {
 		_ = bus.Close(context.Background())
 	}()
 	wg.Wait()
+}
+
+func TestInboxEvents_TopicsAndSerialization(t *testing.T) {
+	assert.Equal(t, "blade.desk.inbox.pushed", TopicInboxPushed)
+	assert.Equal(t, "blade.desk.inbox.resolved", TopicInboxResolved)
+
+	pushed := InboxPushedEvent{
+		TenantID:     "100001",
+		EventType:    "PAYMENT_REFUND_PENDING",
+		BizType:      "PAYMENT_REFUND",
+		BizID:        snowflake.ID(900000000000000001),
+		Title:        "新的充值退款申请待审核",
+		Summary:      "订单 R20261205001 申请退款",
+		ActionURL:    "/commerce/orders?tab=refund-review&refund_id=900000000000000001",
+		ActionStatus: "OPEN",
+		CreateTime:   "2026-12-05T01:00:00Z",
+		Recipients: []InboxPushedRecipient{
+			{ID: snowflake.ID(800000000000000001), RecipientUserID: snowflake.ID(700000000000000001)},
+		},
+	}
+
+	rawPushed, err := json.Marshal(pushed)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawPushed), `"biz_id":"900000000000000001"`)
+	assert.Contains(t, string(rawPushed), `"recipient_user_id":"700000000000000001"`)
+
+	var decodedPushed InboxPushedEvent
+	require.NoError(t, json.Unmarshal(rawPushed, &decodedPushed))
+	assert.Equal(t, pushed, decodedPushed)
+
+	resolved := InboxResolvedEvent{
+		TenantID:        "100001",
+		BizType:         "PAYMENT_REFUND",
+		BizID:           snowflake.ID(900000000000000001),
+		HandledBy:       snowflake.ID(700000000000000002),
+		HandledByName:   "运营A",
+		HandledAt:       "2026-12-05T01:05:00Z",
+		HandleResult:    "APPROVED",
+		AffectedUserIDs: []snowflake.ID{snowflake.ID(700000000000000001), snowflake.ID(700000000000000002)},
+	}
+
+	rawResolved, err := json.Marshal(resolved)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawResolved), `"affected_user_ids":["700000000000000001","700000000000000002"]`)
+
+	var decodedResolved InboxResolvedEvent
+	require.NoError(t, json.Unmarshal(rawResolved, &decodedResolved))
+	assert.Equal(t, resolved, decodedResolved)
 }

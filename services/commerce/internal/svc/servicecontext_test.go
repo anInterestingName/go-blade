@@ -12,6 +12,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/redis"
+	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/services/commerce/internal/config"
 	"gorm.io/gorm"
 )
@@ -102,5 +103,32 @@ func TestInlinePaymentKeyringInitialization(t *testing.T) {
 	conflict.PaymentKeyringFile = "/run/commerce/payment-keyring.yaml"
 	if _, err := newServiceContext(context.Background(), conflict, d); err == nil {
 		t.Fatal("combined payment keyring sources accepted")
+	}
+}
+
+// TestDeskRefundNotifierInitialization 验证配置 Desk 上游时自动装配 DeskRefundNotifier，未配置时保持 nil。
+func TestDeskRefundNotifierInitialization(t *testing.T) {
+	c := runtimeConfig(t)
+	d := dependencies{
+		openDB: func(database.Config) (*gorm.DB, error) { return gorm.Open(sqlite.Open(":memory:"), &gorm.Config{}) },
+	}
+	withoutDesk, err := newServiceContext(context.Background(), c, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withoutDesk.Desk != nil || withoutDesk.RefundNotifier != nil {
+		_ = withoutDesk.Close(context.Background())
+		t.Fatal("expected nil Desk and RefundNotifier when Desk upstream is omitted")
+	}
+	_ = withoutDesk.Close(context.Background())
+
+	c.Desk = &rpc.ClientConfig{Target: "127.0.0.1:2"}
+	withDesk, err := newServiceContext(context.Background(), c, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer withDesk.Close(context.Background())
+	if withDesk.Desk == nil || withDesk.RefundNotifier == nil {
+		t.Fatal("expected non-nil Desk and RefundNotifier when Desk upstream is configured")
 	}
 }

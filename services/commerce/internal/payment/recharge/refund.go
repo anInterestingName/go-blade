@@ -23,7 +23,11 @@ type refundRow struct {
 	HoldEntryID, ReleaseEntryID           *snowflake.ID
 	RequestID, Reason, State, FailureCode string
 	MerchantRefundNo, ChannelRefundNo     string
+	InitiatorType, HoldMode, ReviewNote   string
+	Revision                              int64
+	ReviewedBy                            *snowflake.ID
 	RefundedAt, NextCheckAt               *time.Time
+	ReviewedAt, CancelledAt               *time.Time
 	CreateTime                            time.Time
 }
 
@@ -56,7 +60,8 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 			return domain.Fail(xerr.CommerceUnavailable)
 		}
 		q := tx.Table("payment_refund").Where("payment_id = ?", order.PaymentID)
-		err := domain.Lock(q.Session(&gorm.Session{}).Where("request_id = ?", req.RequestId)).Take(&refund).Error
+		// 先在充值订单排他锁内无锁读出，确保先锁 asset_account 再锁 payment_refund，杜绝死锁。
+		err := q.Session(&gorm.Session{}).Where("request_id = ?", req.RequestId).Take(&refund).Error
 		existing := err == nil
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
@@ -68,19 +73,33 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 			if refund.State != "NEEDS_REVIEW" {
 				return nil
 			}
-		} else {
+		}
+		if !order.MerchantAllowRefund {
+			return domain.Fail(xerr.CommerceRefundDisabled)
+		}
+		if !existing {
 			var count int64
-			if err := q.Where("state <> 'FAILED'").Count(&count).Error; err != nil {
+			if err := q.Where("state NOT IN ('FAILED','REJECTED','CANCELLED')").Count(&count).Error; err != nil {
 				return err
 			}
 			if count != 0 {
 				return domain.Fail(xerr.CommerceConflict)
 			}
 			refundID := snowflake.NextID()
-			refund = refundRow{ID: refundID, PaymentID: order.PaymentID, MerchantID: order.MerchantID,
-				MerchantRefundNo: "R" + refundID.String(), Reason: reason, RequestID: req.RequestId}
+			refund = refundRow{
+				ID:               refundID,
+				PaymentID:        order.PaymentID,
+				MerchantID:       order.MerchantID,
+				MerchantRefundNo: "R" + refundID.String(),
+				Reason:           reason,
+				RequestID:        req.RequestId,
+				InitiatorType:    "ADMIN",
+				HoldMode:         "NONE",
+				Revision:         1,
+			}
 		}
 		now := domain.Now()
+		refund.HoldMode = "NONE"
 		switch order.CreditState {
 		case "CREDITED":
 			entry, err := asset.HoldRechargeRefund(ctx, tx, refund.ID, order.AccountID, order.BuyerID, order.Points)
@@ -99,6 +118,7 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 				}
 			} else {
 				refund.HoldEntryID = &entry.ID
+				refund.HoldMode = "POINTS"
 				reserved = true
 			}
 		case "PENDING":
@@ -107,6 +127,7 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 			})).Error; err != nil {
 				return err
 			}
+			refund.HoldMode = "CREDIT_PAUSE"
 			reserved = true
 		default:
 			return domain.Fail(xerr.CommerceConflict)
@@ -115,14 +136,41 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 		if reserved {
 			refund.State, refund.FailureCode, refund.NextCheckAt = "PENDING", "", &now
 		}
-		values := tx.Updates(map[string]any{"state": refund.State, "failure_code": refund.FailureCode,
-			"next_check_at": refund.NextCheckAt, "hold_entry_id": refund.HoldEntryID})
 		if existing {
-			return tx.Table("payment_refund").Where("id = ?", refund.ID).Updates(values).Error
+			var lockedRefund refundRow
+			if err := domain.Lock(q.Session(&gorm.Session{}).Where("id = ? AND state = 'NEEDS_REVIEW'", refund.ID)).Take(&lockedRefund).Error; err != nil {
+				return err
+			}
+			refund.Revision = lockedRefund.Revision + 1
+			values := tx.Updates(map[string]any{
+				"state":         refund.State,
+				"hold_mode":     refund.HoldMode,
+				"failure_code":  refund.FailureCode,
+				"next_check_at": refund.NextCheckAt,
+				"hold_entry_id": refund.HoldEntryID,
+				"revision":      refund.Revision,
+			})
+			return tx.Table("payment_refund").Where("id = ? AND state = 'NEEDS_REVIEW'", refund.ID).Updates(values).Error
 		}
-		values["id"], values["tenant_id"], values["payment_id"], values["merchant_id"] = refund.ID, tx.Tenant, refund.PaymentID, refund.MerchantID
-		values["request_id"], values["merchant_refund_no"], values["reason"] = refund.RequestID, refund.MerchantRefundNo, refund.Reason
-		values["create_user"], values["create_time"] = tx.Actor.UserID, now
+		refund.CreateTime = now
+		values := tx.Updates(map[string]any{
+			"id":                 refund.ID,
+			"tenant_id":          tx.Tenant,
+			"payment_id":         refund.PaymentID,
+			"merchant_id":        refund.MerchantID,
+			"request_id":         refund.RequestID,
+			"merchant_refund_no": refund.MerchantRefundNo,
+			"reason":             refund.Reason,
+			"initiator_type":     refund.InitiatorType,
+			"hold_mode":          refund.HoldMode,
+			"revision":           refund.Revision,
+			"state":              refund.State,
+			"failure_code":       refund.FailureCode,
+			"next_check_at":      refund.NextCheckAt,
+			"hold_entry_id":      refund.HoldEntryID,
+			"create_user":        tx.Actor.UserID,
+			"create_time":        now,
+		})
 		return tx.DB.Table("blade_commerce_payment_refund").Create(values).Error
 	})
 	if err != nil {
@@ -146,9 +194,34 @@ func validNote(text string) bool {
 }
 
 func (r refundRow) view(order orderRow) *v1.RechargeRefund {
-	out := &v1.RechargeRefund{Id: r.ID.String(), RechargeId: order.ID.String(), State: r.State,
-		AmountFen: strconv.FormatInt(order.AmountFen, 10), HeldPoints: "0", MerchantRefundNo: r.MerchantRefundNo,
-		ChannelRefundNo: r.ChannelRefundNo, FailureCode: r.FailureCode, RequestId: r.RequestID, Reason: r.Reason}
+	initiator := r.InitiatorType
+	if initiator == "" {
+		initiator = "ADMIN"
+	}
+	holdMode := r.HoldMode
+	if holdMode == "" {
+		holdMode = "NONE"
+	}
+	rev := r.Revision
+	if rev <= 0 {
+		rev = 1
+	}
+	out := &v1.RechargeRefund{
+		Id:               r.ID.String(),
+		RechargeId:       order.ID.String(),
+		State:            r.State,
+		AmountFen:        strconv.FormatInt(order.AmountFen, 10),
+		HeldPoints:       "0",
+		MerchantRefundNo: r.MerchantRefundNo,
+		ChannelRefundNo:  r.ChannelRefundNo,
+		FailureCode:      r.FailureCode,
+		RequestId:        r.RequestID,
+		Reason:           r.Reason,
+		InitiatorType:    initiator,
+		HoldMode:         holdMode,
+		Revision:         strconv.FormatInt(rev, 10),
+		ReviewNote:       r.ReviewNote,
+	}
 	if r.HoldEntryID != nil {
 		out.HoldEntryId = r.HoldEntryID.String()
 		out.HeldPoints = strconv.FormatInt(order.Points, 10)
@@ -158,6 +231,45 @@ func (r refundRow) view(order orderRow) *v1.RechargeRefund {
 	}
 	if r.RefundedAt != nil {
 		out.RefundedAt = r.RefundedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if r.ReviewedBy != nil {
+		out.ReviewedBy = r.ReviewedBy.String()
+	}
+	if r.ReviewedAt != nil {
+		out.ReviewedAt = r.ReviewedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if r.CancelledAt != nil {
+		out.CancelledAt = r.CancelledAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !r.CreateTime.IsZero() {
+		out.CreatedAt = r.CreateTime.UTC().Format(time.RFC3339Nano)
+	}
+	return out
+}
+
+func (r refundRow) userTicket() *v1.UserRefundTicket {
+	rev := r.Revision
+	if rev <= 0 {
+		rev = 1
+	}
+	out := &v1.UserRefundTicket{
+		Id:         r.ID.String(),
+		State:      r.State,
+		Reason:     r.Reason,
+		ReviewNote: r.ReviewNote,
+		Revision:   strconv.FormatInt(rev, 10),
+	}
+	if !r.CreateTime.IsZero() {
+		out.CreatedAt = r.CreateTime.UTC().Format(time.RFC3339Nano)
+	}
+	if r.ReviewedAt != nil {
+		out.ReviewedAt = r.ReviewedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if r.RefundedAt != nil {
+		out.RefundedAt = r.RefundedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if r.CancelledAt != nil {
+		out.CancelledAt = r.CancelledAt.UTC().Format(time.RFC3339Nano)
 	}
 	return out
 }

@@ -94,7 +94,7 @@ func e2eContractExpectedServices() []e2eContractProtoInventory {
 	return []e2eContractProtoInventory{
 		{
 			RelPath: "api/proto/commerce/v1/payment.proto", Package: "commerce.v1",
-			Service: "CommercePaymentService", ExpectedRPCs: 20, LogicalService: "commerce",
+			Service: "CommercePaymentService", ExpectedRPCs: 26, LogicalService: "commerce",
 			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "SNAKE_CASE",
 			Descriptor: commercev1.File_api_proto_commerce_v1_payment_proto,
 		},
@@ -130,7 +130,7 @@ func e2eContractExpectedServices() []e2eContractProtoInventory {
 		},
 		{
 			RelPath: "api/proto/desk/v1/desk.proto", Package: "desk.v1",
-			Service: "DeskService", ExpectedRPCs: 4, LogicalService: "desk",
+			Service: "DeskService", ExpectedRPCs: 11, LogicalService: "desk",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "SNAKE_CASE",
 			Descriptor: deskv1.File_api_proto_desk_v1_desk_proto,
 		},
@@ -154,7 +154,7 @@ func e2eContractExpectedServices() []e2eContractProtoInventory {
 		},
 		{
 			RelPath: "api/proto/system/v1/system.proto", Package: "system.v1",
-			Service: "SystemService", ExpectedRPCs: 71, LogicalService: "system",
+			Service: "SystemService", ExpectedRPCs: 72, LogicalService: "system",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "CAMEL_CASE",
 			Descriptor: systemv1.File_api_proto_system_v1_system_proto,
 		},

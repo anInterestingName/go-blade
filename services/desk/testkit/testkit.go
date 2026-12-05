@@ -11,10 +11,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// NewEmbeddedDeskServer 使用指定的共享 GORM 数据库与 MQ Broker 构造真实的 DeskServiceServer 实例并自动迁移公告表模型。
+// NewEmbeddedDeskServer 使用指定的共享 GORM 数据库与 MQ Broker 构造真实的 DeskServiceServer 实例并自动迁移工作台表模型。
 func NewEmbeddedDeskServer(db *gorm.DB, broker mq.Broker) (deskv1.DeskServiceServer, error) {
 	if db != nil {
-		if err := db.AutoMigrate(&model.Notice{}, &mq.OutboxRecord{}); err != nil {
+		if err := db.AutoMigrate(&model.Notice{}, &model.InboxItem{}, &model.NotificationPreference{}, &mq.OutboxRecord{}); err != nil {
 			return nil, err
 		}
 	}

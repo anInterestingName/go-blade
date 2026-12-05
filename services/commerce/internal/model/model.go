@@ -69,6 +69,8 @@ type Product struct {
 	NoticeMode string `gorm:"column:notice_mode;type:varchar(16);not null;default:default" json:"notice_mode"`
 	// ExchangeNotice 表示商品自定义兑换须知。
 	ExchangeNotice string `gorm:"column:exchange_notice;type:text;not null" json:"exchange_notice"`
+	// Refundable 表示商品是否支持退换（新建与存量默认 false）。
+	Refundable bool `gorm:"column:refundable;type:boolean;not null;default:false" json:"refundable"`
 	// LockVersion 表示编辑并发版本。
 	LockVersion int64 `gorm:"column:lock_version;type:bigint;not null" json:"lock_version"`
 	// TenantID 表示授权租户。
@@ -309,6 +311,8 @@ type OrderItem struct {
 	UsageGuide string `gorm:"column:usage_guide;type:text;not null" json:"usage_guide"`
 	// ExchangeNotice 表示成交时的生效兑换须知。
 	ExchangeNotice string `gorm:"column:exchange_notice;type:text;not null" json:"exchange_notice"`
+	// Refundable 表示成交时的商品是否支持退换快照。
+	Refundable bool `gorm:"column:refundable;type:boolean;not null;default:false" json:"refundable"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示事实记录主体。
@@ -435,6 +439,10 @@ type Entitlement struct {
 	OrderItemID snowflake.ID `gorm:"column:order_item_id;type:bigint;not null" json:"order_item_id"`
 	// ProductAssetID 表示不可变资料绑定版本。
 	ProductAssetID snowflake.ID `gorm:"column:product_asset_id;type:bigint;not null" json:"product_asset_id"`
+	// FirstDownloadedAt 表示资料首次签名下载时间。
+	FirstDownloadedAt *time.Time `gorm:"column:first_downloaded_at;type:datetime(3)" json:"first_downloaded_at"`
+	// DownloadCount 表示资料累计签名下载次数。
+	DownloadCount int32 `gorm:"column:download_count;type:int;not null;default:0" json:"download_count"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示创建人。
@@ -472,6 +480,8 @@ type Delivery struct {
 	EntitlementID *snowflake.ID `gorm:"column:entitlement_id;type:bigint" json:"entitlement_id"`
 	// BuyerUsedTime 表示买家自助标记卡密已使用时间。
 	BuyerUsedTime *time.Time `gorm:"column:buyer_used_time;type:datetime(3)" json:"buyer_used_time"`
+	// FirstViewedAt 表示买家首次查看解密卡密时间。
+	FirstViewedAt *time.Time `gorm:"column:first_viewed_at;type:datetime(3)" json:"first_viewed_at"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示事实记录主体。

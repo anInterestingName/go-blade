@@ -38,6 +38,8 @@ func TestPaymentServerTestPaymentMerchantAuthorization(t *testing.T) {
 			app_ref TEXT NOT NULL DEFAULT '',
 			gateway_url TEXT NOT NULL DEFAULT '',
 			notify_url TEXT NOT NULL DEFAULT '',
+			allow_refund BOOLEAN NOT NULL DEFAULT 0,
+			allow_user_refund BOOLEAN NOT NULL DEFAULT 0,
 			name TEXT NOT NULL,
 			revision INTEGER NOT NULL DEFAULT 1,
 			tenant_id TEXT NOT NULL,

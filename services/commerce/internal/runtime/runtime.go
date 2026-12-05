@@ -85,7 +85,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 	commerce := server.NewWithProviders(s.DB, s.Config.OperatingTenantID, s.CardKeys, s.Resource, s.Policy, s.Providers).
 		WithUserDirectory(s.UserDirectory).WithBuyerDirectory(s.BuyerDirectory)
 	commercev1.RegisterCommerceServiceServer(grpcServer, commerce)
-	payments := recharge.Service{Configuration: s.Payment}
+	payments := recharge.Service{Configuration: s.Payment, RefundNotifier: s.RefundNotifier}
 	commercev1.RegisterCommercePaymentServiceServer(grpcServer, server.NewPaymentServer(commerce, payments))
 	promos := promo.Service{DB: s.DB, Tenant: s.Config.OperatingTenantID, Settings: s.Payment.Settings, Config: s.Payment}
 	commercev1.RegisterCommercePromoServiceServer(grpcServer, server.NewPromoServer(commerce, promos))

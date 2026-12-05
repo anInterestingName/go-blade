@@ -66,11 +66,13 @@ type commerceSaveProductRequest struct {
 	NoticeMode string `json:"notice_mode"`
 	// ExchangeNotice 对应商品自定义兑换须知。
 	ExchangeNotice string `json:"exchange_notice"`
+	// Refundable 对应是否支持退换。
+	Refundable bool `json:"refundable"`
 }
 
 func (r *commerceSaveProductRequest) rpc(ctx context.Context) (*v1.SaveProductRequest, error) {
 	auditlog.SetOperationMetadata(ctx, r.ID.raw(), "")
-	return &v1.SaveProductRequest{Id: r.ID.raw(), CategoryId: r.CategoryID.raw(), Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType, Description: r.Description, CoverAttachId: r.CoverAttachID.raw(), Sort: r.Sort, LockVersion: r.LockVersion, UsageButtonText: r.UsageButtonText, RedeemUrl: r.RedeemURL, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice}, nil
+	return &v1.SaveProductRequest{Id: r.ID.raw(), CategoryId: r.CategoryID.raw(), Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType, Description: r.Description, CoverAttachId: r.CoverAttachID.raw(), Sort: r.Sort, LockVersion: r.LockVersion, UsageButtonText: r.UsageButtonText, RedeemUrl: r.RedeemURL, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice, Refundable: r.Refundable}, nil
 }
 
 type commerceImportCardsRequest struct {
@@ -317,6 +319,8 @@ type commerceProductVO struct {
 	HealthLevel string `json:"health_level,omitempty"`
 	// BoundSummary 表示管理端简短只读履约摘要。
 	BoundSummary string `json:"bound_summary,omitempty"`
+	// Refundable 表示商品是否支持退换。
+	Refundable bool `json:"refundable"`
 }
 
 type commerceProductStatusCountsVO struct {
@@ -350,7 +354,7 @@ type commerceProductPageVO struct {
 }
 
 func commerceProductViewWithHealth(r *v1.Product, includeHealth bool) commerceProductVO {
-	out := commerceProductVO{ID: commerceViewID(r.GetId()), CategoryID: commerceViewID(r.GetCategoryId()), Code: r.GetCode(), Name: r.GetName(), DeliveryType: r.GetDeliveryType(), Description: r.GetDescription(), CoverAttachID: commerceViewID(r.GetCoverAttachId()), Sort: r.GetSort(), Status: r.GetStatus(), LockVersion: r.GetLockVersion(), SKUCount: r.GetSkuCount(), MinPointsPrice: r.GetMinPointsPrice(), MaxPointsPrice: r.GetMaxPointsPrice(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide()}
+	out := commerceProductVO{ID: commerceViewID(r.GetId()), CategoryID: commerceViewID(r.GetCategoryId()), Code: r.GetCode(), Name: r.GetName(), DeliveryType: r.GetDeliveryType(), Description: r.GetDescription(), CoverAttachID: commerceViewID(r.GetCoverAttachId()), Sort: r.GetSort(), Status: r.GetStatus(), LockVersion: r.GetLockVersion(), SKUCount: r.GetSkuCount(), MinPointsPrice: r.GetMinPointsPrice(), MaxPointsPrice: r.GetMaxPointsPrice(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), Refundable: r.GetRefundable()}
 	out.CoverURL, out.Highlights, out.NoticeMode = r.GetCoverUrl(), append([]string{}, r.GetHighlights()...), r.GetNoticeMode()
 	out.ExchangeNotice, out.EffectiveExchangeNotice = r.GetExchangeNotice(), r.GetEffectiveExchangeNotice()
 	for _, sku := range r.GetServiceSkus() {
@@ -715,6 +719,8 @@ type commerceOrderVO struct {
 	FailureCode string `json:"failure_code,omitempty"`
 	// CardUsedCount 表示 CARD 订单已标记使用的卡密份数。
 	CardUsedCount int32 `json:"card_used_count,omitempty"`
+	// Refundable 表示成交时的商品是否支持退换快照。
+	Refundable bool `json:"refundable"`
 }
 
 type commerceReservationVO struct {
@@ -723,7 +729,7 @@ type commerceReservationVO struct {
 }
 
 func commerceOrderView(r *v1.Order) commerceOrderVO {
-	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount()}
+	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable()}
 	if period := r.GetReservation(); period != nil {
 		out.Reservation = &commerceReservationVO{StartsAt: period.GetStartsAt(), ExpiresAt: period.GetExpiresAt()}
 	}
@@ -771,10 +777,12 @@ type commerceOrderItemVO struct {
 	UsageGuide string `json:"usage_guide,omitempty"`
 	// ExchangeNotice 是下单时的生效须知快照。
 	ExchangeNotice string `json:"exchange_notice"`
+	// Refundable 表示成交时的商品是否支持退换快照。
+	Refundable bool `json:"refundable"`
 }
 
 func commerceOrderItemView(r *v1.OrderItem) commerceOrderItemVO {
-	return commerceOrderItemVO{ID: commerceViewID(r.GetId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), SKUCode: r.GetSkuCode(), PointsPrice: r.GetPointsPrice(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), ProductAssetID: commerceViewID(r.GetProductAssetId()), AssetDisplayName: r.GetAssetDisplayName(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), ExchangeNotice: r.GetExchangeNotice()}
+	return commerceOrderItemVO{ID: commerceViewID(r.GetId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), SKUCode: r.GetSkuCode(), PointsPrice: r.GetPointsPrice(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), ProductAssetID: commerceViewID(r.GetProductAssetId()), AssetDisplayName: r.GetAssetDisplayName(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), ExchangeNotice: r.GetExchangeNotice(), Refundable: r.GetRefundable()}
 }
 
 type commerceOrderDetailVO struct {
@@ -790,6 +798,12 @@ type commerceOrderDetailVO struct {
 	Fulfillment *commerceFulfillmentVO `json:"fulfillment,omitempty"`
 	// AccountID 表示买家积分账户ID（仅管理端返回）。
 	AccountID commerceID `json:"account_id,omitempty"`
+	// FirstViewedAt 表示卡密首次查看时间摘要（UTC RFC3339Nano）。
+	FirstViewedAt string `json:"first_viewed_at"`
+	// FirstDownloadedAt 表示资料首次下载时间（UTC RFC3339Nano）。
+	FirstDownloadedAt string `json:"first_downloaded_at"`
+	// DownloadCount 表示资料累计下载次数。
+	DownloadCount int32 `json:"download_count"`
 }
 
 type commerceFulfillmentVO struct {
@@ -800,7 +814,7 @@ type commerceFulfillmentVO struct {
 }
 
 func commerceOrderDetailView(r *v1.OrderDetail) commerceOrderDetailVO {
-	out := commerceOrderDetailVO{Order: commerceOrderView(r.GetOrder()), Item: commerceOrderItemView(r.GetItem()), SettlementID: commerceViewID(r.GetSettlementId()), AssetEntryID: commerceViewID(r.GetAssetEntryId()), AccountID: commerceViewID(r.GetAccountId())}
+	out := commerceOrderDetailVO{Order: commerceOrderView(r.GetOrder()), Item: commerceOrderItemView(r.GetItem()), SettlementID: commerceViewID(r.GetSettlementId()), AssetEntryID: commerceViewID(r.GetAssetEntryId()), AccountID: commerceViewID(r.GetAccountId()), FirstViewedAt: r.GetFirstViewedAt(), FirstDownloadedAt: r.GetFirstDownloadedAt(), DownloadCount: r.GetDownloadCount()}
 	if task := r.GetFulfillment(); task != nil {
 		out.Fulfillment = &commerceFulfillmentVO{
 			ID: commerceViewID(task.GetId()), Status: task.GetStatus(),
@@ -870,10 +884,12 @@ type commerceDeliveryUnitVO struct {
 	EntitlementID commerceID `json:"entitlement_id"`
 	// BuyerUsedTime 对应安全字段buyer_used_time。
 	BuyerUsedTime string `json:"buyer_used_time,omitempty"`
+	// FirstViewedAt 表示首次查看/解密卡密时间（UTC RFC3339Nano）。
+	FirstViewedAt string `json:"first_viewed_at"`
 }
 
 func commerceDeliveryUnitView(r *v1.DeliveryUnit) commerceDeliveryUnitVO {
-	return commerceDeliveryUnitVO{UnitNo: r.GetUnitNo(), DeliveryType: r.GetDeliveryType(), CardContent: r.GetCardContent(), EntitlementID: commerceViewID(r.GetEntitlementId()), BuyerUsedTime: r.GetBuyerUsedTime()}
+	return commerceDeliveryUnitVO{UnitNo: r.GetUnitNo(), DeliveryType: r.GetDeliveryType(), CardContent: r.GetCardContent(), EntitlementID: commerceViewID(r.GetEntitlementId()), BuyerUsedTime: r.GetBuyerUsedTime(), FirstViewedAt: r.GetFirstViewedAt()}
 }
 
 type commerceDeliveryUsageResultVO struct {

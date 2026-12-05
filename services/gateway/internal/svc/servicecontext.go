@@ -28,6 +28,7 @@ import (
 	"github.com/go-blade/pkg/ratelimit"
 	"github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/sse"
 	"github.com/go-blade/services/gateway/internal/config"
 	gwmiddleware "github.com/go-blade/services/gateway/internal/middleware"
@@ -207,6 +208,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 
 	svcCtx.RegisterRBACCacheInvalidationSubscriber()
 	svcCtx.RegisterNoticeRealtimePushSubscriber()
+	svcCtx.RegisterInboxRealtimePushSubscriber()
 
 	// 初始化 Auth 微服务的 gRPC 客户端连接
 	if c.Upstreams.Auth.Target != "" {
@@ -325,6 +327,118 @@ func (s *ServiceContext) RegisterNoticeRealtimePushSubscriber() {
 		})
 		return nil
 	}, mq.WithGroup("service-gateway-notice"), mq.WithBroadcast())
+}
+
+type inboxMessageSSEPayload struct {
+	ID              string       `json:"id,omitempty"`
+	TenantID        string       `json:"tenant_id"`
+	RecipientUserID snowflake.ID `json:"recipient_user_id"`
+	EventType       string       `json:"event_type"`
+	BizType         string       `json:"biz_type"`
+	BizID           snowflake.ID `json:"biz_id"`
+	Title           string       `json:"title"`
+	Summary         string       `json:"summary"`
+	ActionURL       string       `json:"action_url"`
+	ActionStatus    string       `json:"action_status"`
+	IsRead          bool         `json:"is_read"`
+	CreateTime      string       `json:"create_time"`
+}
+
+type inboxResolvedSSEPayload struct {
+	TenantID      string       `json:"tenant_id"`
+	BizType       string       `json:"biz_type"`
+	BizID         snowflake.ID `json:"biz_id"`
+	HandledBy     snowflake.ID `json:"handled_by"`
+	HandledByName string       `json:"handled_by_name"`
+	HandledAt     string       `json:"handled_at"`
+	HandleResult  string       `json:"handle_result"`
+}
+
+// RegisterInboxRealtimePushSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅个人定向收件箱推送与归档消红点事件，
+// 严格通过 SSEHub.SendToUser 向指定接收人单播 `"inbox.message"` 与 `"inbox.resolved"` 事件帧，绝不向全租户广播。
+func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
+	if s == nil || s.MQBroker == nil || s.SSEHub == nil {
+		return
+	}
+	_ = s.MQBroker.Subscribe(event.TopicInboxPushed, func(_ context.Context, msg mq.Message) error {
+		var ev event.InboxPushedEvent
+		if err := msg.DecodeJSON(&ev); err != nil {
+			return nil
+		}
+		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
+			return nil
+		}
+		seenUsers := make(map[int64]struct{}, len(ev.Recipients))
+		for _, rec := range ev.Recipients {
+			uid := rec.RecipientUserID.Int64()
+			if uid <= 0 {
+				continue
+			}
+			if _, dup := seenUsers[uid]; dup {
+				continue
+			}
+			seenUsers[uid] = struct{}{}
+			var itemID string
+			if rec.ID > 0 {
+				itemID = rec.ID.String()
+			}
+			s.SSEHub.SendToUser(ev.TenantID, uid, sse.Event{
+				ID:    msg.ID,
+				Event: "inbox.message",
+				Data: inboxMessageSSEPayload{
+					ID:              itemID,
+					TenantID:        ev.TenantID,
+					RecipientUserID: rec.RecipientUserID,
+					EventType:       ev.EventType,
+					BizType:         ev.BizType,
+					BizID:           ev.BizID,
+					Title:           ev.Title,
+					Summary:         ev.Summary,
+					ActionURL:       ev.ActionURL,
+					ActionStatus:    ev.ActionStatus,
+					IsRead:          false,
+					CreateTime:      ev.CreateTime,
+				},
+			})
+		}
+		return nil
+	}, mq.WithGroup("service-gateway-inbox-pushed"), mq.WithBroadcast())
+
+	_ = s.MQBroker.Subscribe(event.TopicInboxResolved, func(_ context.Context, msg mq.Message) error {
+		var ev event.InboxResolvedEvent
+		if err := msg.DecodeJSON(&ev); err != nil {
+			return nil
+		}
+		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
+			return nil
+		}
+		payload := inboxResolvedSSEPayload{
+			TenantID:      ev.TenantID,
+			BizType:       ev.BizType,
+			BizID:         ev.BizID,
+			HandledBy:     ev.HandledBy,
+			HandledByName: ev.HandledByName,
+			HandledAt:     ev.HandledAt,
+			HandleResult:  ev.HandleResult,
+		}
+		seenUsers := make(map[int64]struct{}, len(ev.AffectedUserIDs))
+		for _, rawUID := range ev.AffectedUserIDs {
+			uid := rawUID.Int64()
+			if uid <= 0 {
+				continue
+			}
+			if _, dup := seenUsers[uid]; dup {
+				continue
+			}
+			seenUsers[uid] = struct{}{}
+			s.SSEHub.SendToUser(ev.TenantID, uid, sse.Event{
+				ID:    msg.ID,
+				Event: "inbox.resolved",
+				Data:  payload,
+			})
+		}
+		return nil
+	}, mq.WithGroup("service-gateway-inbox-resolved"), mq.WithBroadcast())
 }
 
 // ApplyDynamicConfig 在运行时无重启地将新配置热更新至网关的鉴权白名单与双模限流器。
