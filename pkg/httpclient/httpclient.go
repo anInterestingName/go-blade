@@ -135,10 +135,17 @@ func (c *Client) DoWithRoute(req *http.Request, route string) (*http.Response, e
 	if c == nil {
 		c = NewClient(Config{})
 	}
+	recorded := false
 	if c.breaker != nil {
 		if err := c.breaker.Allow(); err != nil {
 			return nil, ErrCircuitOpen
 		}
+		// 兜底覆盖 io.ReadAll 失败与任何 panic 退出路径，防止半开探测名额永久泄漏。
+		defer func() {
+			if !recorded {
+				c.breaker.RecordFailure()
+			}
+		}()
 	}
 
 	ctx := req.Context()
@@ -237,6 +244,7 @@ retryLoop:
 	if c.breaker != nil {
 		// 仅网络故障、超时或 HTTP >= 500 视为系统故障；2xx/3xx/4xx 视为下游服务存活
 		c.breaker.Record(lastErr != nil || statusCode >= http.StatusInternalServerError)
+		recorded = true
 	}
 
 	span.SetAttributes(

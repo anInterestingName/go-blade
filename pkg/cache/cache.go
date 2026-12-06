@@ -128,14 +128,23 @@ func (c *Cache[T]) Get(ctx context.Context, key string) (T, bool, error) {
 	// 1. 优先尝试从共享 Redis 读取
 	if rds := c.remoteStore(); rds != nil {
 		raw, rErr := rds.GetCtx(ctx, fk)
-		if rErr == nil && raw != "" {
+		if rErr == nil {
+			if raw == "" {
+				// Redis 健康且明确 miss 时同步清理本进程残留副本，防止多副本删键后回落脏本地缓存。
+				if !c.DisableLocalMemory {
+					c.mu.Lock()
+					delete(c.mem, fk)
+					c.mu.Unlock()
+				}
+				return zero, false, nil
+			}
 			var val T
 			if uErr := json.Unmarshal([]byte(raw), &val); uErr != nil {
 				return zero, false, uErr
 			}
 			return val, true, nil
 		}
-		if rErr != nil && c.DisableLocalMemory {
+		if c.DisableLocalMemory {
 			return zero, false, rErr
 		}
 	}
@@ -163,7 +172,7 @@ func (c *Cache[T]) Get(ctx context.Context, key string) (T, bool, error) {
 	return item.val, true, nil
 }
 
-// Set 将泛型数据写入缓存（同时写入可用 Redis 与进程内内存 TTL Map）。
+// Set 将泛型数据写入缓存（共享 Redis 可用时写入 Redis 并清理本进程残留副本；无 Redis 时写入进程内内存 TTL Map）。
 func (c *Cache[T]) Set(ctx context.Context, key string, val T, ttl time.Duration) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -171,20 +180,7 @@ func (c *Cache[T]) Set(ctx context.Context, key string, val T, ttl time.Duration
 	fk := c.fullKey(key)
 	d := c.resolveTTL(ttl)
 
-	// 1. 写入进程内内存缓存（若未禁用本地副本）
-	if !c.DisableLocalMemory {
-		c.mu.Lock()
-		if c.mem == nil {
-			c.mem = make(map[string]memItem[T])
-		}
-		c.mem[fk] = memItem[T]{
-			val:       val,
-			expiresAt: time.Now().Add(d),
-		}
-		c.mu.Unlock()
-	}
-
-	// 2. 若共享 Redis 已就绪，则 JSON 序列化后同步写入 Redis
+	// 1. 若共享 Redis 已就绪，则 JSON 序列化后同步写入 Redis 并直接返回，不再双写本地 c.mem
 	if rds := c.remoteStore(); rds != nil {
 		b, mErr := json.Marshal(val)
 		if mErr != nil {
@@ -197,6 +193,25 @@ func (c *Cache[T]) Set(ctx context.Context, key string, val T, ttl time.Duration
 		if rErr := rds.SetexCtx(ctx, fk, string(b), sec); rErr != nil {
 			return rErr
 		}
+		if !c.DisableLocalMemory {
+			c.mu.Lock()
+			delete(c.mem, fk)
+			c.mu.Unlock()
+		}
+		return nil
+	}
+
+	// 2. 仅无可用 Redis 时写入进程内内存缓存（若未禁用本地副本）
+	if !c.DisableLocalMemory {
+		c.mu.Lock()
+		if c.mem == nil {
+			c.mem = make(map[string]memItem[T])
+		}
+		c.mem[fk] = memItem[T]{
+			val:       val,
+			expiresAt: time.Now().Add(d),
+		}
+		c.mu.Unlock()
 	}
 
 	return nil

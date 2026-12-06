@@ -367,6 +367,7 @@ func TestCache_GetOrLoad_PanicAndCallerCancelIsolation(t *testing.T) {
 
 type pagedScanStore struct {
 	mu       sync.Mutex
+	data     map[string]string
 	pages    map[uint64]scanPage
 	cursors  []uint64
 	patterns []string
@@ -381,11 +382,19 @@ type scanPage struct {
 	err        error
 }
 
-func (s *pagedScanStore) GetCtx(context.Context, string) (string, error) {
-	return "", nil
+func (s *pagedScanStore) GetCtx(_ context.Context, key string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data[key], nil
 }
 
-func (s *pagedScanStore) SetexCtx(context.Context, string, string, int) error {
+func (s *pagedScanStore) SetexCtx(_ context.Context, key, value string, _ int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data == nil {
+		s.data = make(map[string]string)
+	}
+	s.data[key] = value
 	return nil
 }
 
@@ -394,6 +403,9 @@ func (s *pagedScanStore) DelCtx(_ context.Context, keys ...string) (int, error) 
 	defer s.mu.Unlock()
 	s.delCalls++
 	s.deleted = append(s.deleted, keys...)
+	for _, k := range keys {
+		delete(s.data, k)
+	}
 	return len(keys), nil
 }
 
@@ -480,4 +492,95 @@ func TestCache_DeleteByPrefix_MiniredisLargeKeyset(t *testing.T) {
 		assert.False(t, mr.Exists(fmt.Sprintf("blade:test:bulk:tenantA:%d", i)), "key %d should be deleted", i)
 	}
 	assert.True(t, mr.Exists("blade:test:bulk:tenantB:keep"))
+}
+
+type failingRemoteStore struct {
+	err error
+}
+
+func (f failingRemoteStore) GetCtx(context.Context, string) (string, error) {
+	return "", f.err
+}
+
+func (f failingRemoteStore) SetexCtx(context.Context, string, string, int) error {
+	return f.err
+}
+
+func (f failingRemoteStore) DelCtx(context.Context, ...string) (int, error) {
+	return 0, f.err
+}
+
+// TestCache_MultiReplica_RedisMissClearsLocalAndNoDualWrite 验证共享 Redis 模式下：
+// 1. Set 写 Redis 成功后不再双写本地 c.mem；
+// 2. 任一副本删除 Redis 键后，另一副本读取遇到 Redis 明确 miss 时清理残留本地副本并返回未命中；
+// 3. 当 Redis 返回连接错误（而非 miss）且未禁用本地缓存时仍可降级读取本地缓存。
+func TestCache_MultiReplica_RedisMissClearsLocalAndNoDualWrite(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	mr := miniredis.RunT(t)
+	rdsClient := zeroredis.MustNewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	})
+	ctx := context.Background()
+
+	replicaA := NewCache[testUser](Options{
+		Prefix:     "blade:test:replica:",
+		DefaultTTL: time.Minute,
+		Remote:     rdsClient,
+	})
+	replicaB := NewCache[testUser](Options{
+		Prefix:     "blade:test:replica:",
+		DefaultTTL: time.Minute,
+		Remote:     rdsClient,
+	})
+
+	userA := testUser{ID: 101, Name: "ReplicaUser"}
+	require.NoError(t, replicaA.Set(ctx, "u1", userA, time.Minute))
+
+	// Redis 正常时 Set 不应双写 c.mem
+	replicaA.mu.RLock()
+	assert.Empty(t, replicaA.mem)
+	replicaA.mu.RUnlock()
+
+	gotB, okB, err := replicaB.Get(ctx, "u1")
+	require.NoError(t, err)
+	assert.True(t, okB)
+	assert.Equal(t, userA, gotB)
+
+	// 注入历史残留本地脏副本，随后由 replicaB 删除共享 Redis 中的键
+	fk := replicaA.fullKey("u1")
+	replicaA.mu.Lock()
+	replicaA.mem[fk] = memItem[testUser]{val: testUser{ID: 999, Name: "StaleLocal"}, expiresAt: time.Now().Add(time.Minute)}
+	replicaA.mu.Unlock()
+
+	require.NoError(t, replicaB.Delete(ctx, "u1"))
+
+	// replicaA 读取时 Redis 返回 ("", nil) 明确 miss，必须清理残留 c.mem[fk] 并返回 (zero, false, nil)
+	gotA, okA, err := replicaA.Get(ctx, "u1")
+	require.NoError(t, err)
+	assert.False(t, okA)
+	assert.Zero(t, gotA)
+
+	replicaA.mu.RLock()
+	_, stillInMem := replicaA.mem[fk]
+	replicaA.mu.RUnlock()
+	assert.False(t, stillInMem, "explicit Redis miss must purge stale local c.mem entry")
+
+	// 当 Redis 报错（非 miss）时，未禁用本地缓存的实例仍可回落本地 c.mem
+	fallbackCache := NewCache[testUser](Options{
+		Prefix:     "blade:test:fallback:",
+		DefaultTTL: time.Minute,
+		Remote:     failingRemoteStore{err: errors.New("redis connection refused")},
+	})
+	fallbackCache.mu.Lock()
+	fallbackCache.mem[fallbackCache.fullKey("u2")] = memItem[testUser]{
+		val:       testUser{ID: 202, Name: "LocalFallback"},
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	fallbackCache.mu.Unlock()
+
+	gotFB, okFB, err := fallbackCache.Get(ctx, "u2")
+	require.NoError(t, err)
+	assert.True(t, okFB)
+	assert.Equal(t, testUser{ID: 202, Name: "LocalFallback"}, gotFB)
 }

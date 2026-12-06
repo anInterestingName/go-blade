@@ -318,8 +318,10 @@ type MemoryBroker struct {
 	mu     sync.RWMutex
 	groups map[string]map[string]*memoryGroupConsumer
 	closed bool
+	stopCh chan struct{}
 
 	delaySched *delayScheduler
+	pubWG      sync.WaitGroup
 	wg         sync.WaitGroup
 }
 
@@ -342,6 +344,7 @@ func newMemoryBroker(cfg Config, useRedisDelay bool) *MemoryBroker {
 	b := &MemoryBroker{
 		cfg:    cfg,
 		groups: make(map[string]map[string]*memoryGroupConsumer),
+		stopCh: make(chan struct{}),
 	}
 	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval, useRedisDelay)
 	return b
@@ -382,11 +385,16 @@ func (b *MemoryBroker) Publish(ctx context.Context, topic string, payload any, o
 	for _, gc := range topicGroups {
 		consumers = append(consumers, gc)
 	}
+	b.pubWG.Add(1)
 	b.mu.RUnlock()
+	defer b.pubWG.Done()
 
 	for _, gc := range consumers {
 		select {
 		case gc.queue <- cloneMessage(msg):
+		case <-b.stopCh:
+			collector.RecordMQPublish(b.cfg.ServiceName, msg.Topic, metrics.MQPublishResultError)
+			return ErrBrokerClosed
 		case <-ctx.Done():
 			collector.RecordMQPublish(b.cfg.ServiceName, msg.Topic, metrics.MQPublishResultError)
 			return ctx.Err()
@@ -465,12 +473,22 @@ func (b *MemoryBroker) Close(ctx context.Context) error {
 		b.mu.Unlock()
 	} else {
 		b.closed = true
+		if b.stopCh != nil {
+			close(b.stopCh)
+		}
+		groupsToClose := make([]*memoryGroupConsumer, 0)
 		for _, topicGroups := range b.groups {
 			for _, gc := range topicGroups {
-				close(gc.queue)
+				groupsToClose = append(groupsToClose, gc)
 			}
 		}
 		b.mu.Unlock()
+
+		// 等待所有已进入发送阶段的 Publish 退出后再关闭消费通道，杜绝 send on closed channel panic。
+		b.pubWG.Wait()
+		for _, gc := range groupsToClose {
+			close(gc.queue)
+		}
 	}
 
 	done := make(chan struct{})
