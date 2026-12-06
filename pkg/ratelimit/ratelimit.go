@@ -2,6 +2,7 @@
 package ratelimit
 
 import (
+	"container/heap"
 	"context"
 	"net/http"
 	"strconv"
@@ -26,6 +27,9 @@ const (
 	DefaultKeyPrefix = "blade:ratelimit:"
 	// TooManyRequestsMessage 触发限流时返回的默认中文提示语。
 	TooManyRequestsMessage = "请求过于频繁，请稍后再试"
+
+	defaultMaxMemoryEntries      = 50000
+	defaultMemoryCleanupInterval = time.Minute
 )
 
 // rateLimitLuaScript 基于 Redis 的原子固定窗口计数限流脚本（毫秒级过期）。
@@ -73,16 +77,53 @@ func (c *Config) applyDefaults() {
 }
 
 type windowCounter struct {
+	key      string
 	count    int
 	expireAt time.Time
+	index    int
+}
+
+type expiryMinHeap []*windowCounter
+
+func (h expiryMinHeap) Len() int { return len(h) }
+
+func (h expiryMinHeap) Less(i, j int) bool {
+	return h[i].expireAt.Before(h[j].expireAt)
+}
+
+func (h expiryMinHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index = i
+	h[j].index = j
+}
+
+func (h *expiryMinHeap) Push(x any) {
+	item := x.(*windowCounter)
+	item.index = len(*h)
+	*h = append(*h, item)
+}
+
+func (h *expiryMinHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	item.index = -1
+	*h = old[:n-1]
+	return item
 }
 
 // Limiter 支持分布式 Redis Lua 脚本与进程内内存回退的双模限流器，支持运行时并发安全热更新配置。
 type Limiter struct {
-	mu       sync.Mutex
-	cfg      Config
-	disabled bool
-	counters map[string]windowCounter
+	mu              sync.Mutex
+	cfg             Config
+	disabled        bool
+	counters        map[string]*windowCounter
+	expiryHeap      expiryMinHeap
+	lastCleanup     time.Time
+	maxEntries      int
+	cleanupInterval time.Duration
+	now             func() time.Time
 }
 
 // NewLimiter 根据指定配置构造并返回一个双模限流器实例。
@@ -90,7 +131,7 @@ func NewLimiter(cfg Config) *Limiter {
 	cfg.applyDefaults()
 	return &Limiter{
 		cfg:      cfg,
-		counters: make(map[string]windowCounter),
+		counters: make(map[string]*windowCounter),
 	}
 }
 
@@ -106,7 +147,7 @@ func NewDynamicLimiter(cfg Config) *Limiter {
 	return &Limiter{
 		cfg:      normalized,
 		disabled: disabled,
-		counters: make(map[string]windowCounter),
+		counters: make(map[string]*windowCounter),
 	}
 }
 
@@ -128,7 +169,9 @@ func (l *Limiter) UpdateConfig(newCfg Config) {
 		if strings.TrimSpace(newCfg.KeyPrefix) != "" {
 			l.cfg.KeyPrefix = strings.TrimSpace(newCfg.KeyPrefix)
 		}
-		l.counters = make(map[string]windowCounter)
+		l.counters = make(map[string]*windowCounter)
+		l.expiryHeap = nil
+		l.lastCleanup = time.Time{}
 		return
 	}
 
@@ -137,7 +180,9 @@ func (l *Limiter) UpdateConfig(newCfg Config) {
 	l.disabled = false
 	l.cfg = newCfg
 	if windowChanged {
-		l.counters = make(map[string]windowCounter)
+		l.counters = make(map[string]*windowCounter)
+		l.expiryHeap = nil
+		l.lastCleanup = time.Time{}
 	}
 }
 
@@ -214,8 +259,43 @@ func buildKeyWithPrefix(prefix, key string) string {
 	return prefix + clean
 }
 
+func (l *Limiter) nowLocked() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+func (l *Limiter) maxMemoryEntriesLocked() int {
+	if l.maxEntries > 0 {
+		return l.maxEntries
+	}
+	return defaultMaxMemoryEntries
+}
+
+func (l *Limiter) memoryCleanupIntervalLocked() time.Duration {
+	if l.cleanupInterval > 0 {
+		return l.cleanupInterval
+	}
+	interval := defaultMemoryCleanupInterval
+	if l.cfg.Window > 0 && l.cfg.Window < interval {
+		interval = l.cfg.Window
+	}
+	if interval < time.Second {
+		interval = time.Second
+	}
+	return interval
+}
+
+func (l *Limiter) purgeExpiredLocked(now time.Time) {
+	for len(l.expiryHeap) > 0 && !now.Before(l.expiryHeap[0].expireAt) {
+		expired := heap.Pop(&l.expiryHeap).(*windowCounter)
+		delete(l.counters, expired.key)
+	}
+	l.lastCleanup = now
+}
+
 func (l *Limiter) allowMemory(fullKey string) bool {
-	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -223,22 +303,46 @@ func (l *Limiter) allowMemory(fullKey string) bool {
 		return true
 	}
 
+	now := l.nowLocked()
 	if l.counters == nil {
-		l.counters = make(map[string]windowCounter)
+		l.counters = make(map[string]*windowCounter)
 	}
 
-	entry, exists := l.counters[fullKey]
-	if !exists || !now.Before(entry.expireAt) {
-		l.counters[fullKey] = windowCounter{
-			count:    1,
-			expireAt: now.Add(l.cfg.Window),
+	cleanupInterval := l.memoryCleanupIntervalLocked()
+	if l.lastCleanup.IsZero() {
+		l.lastCleanup = now
+	} else if now.Sub(l.lastCleanup) >= cleanupInterval {
+		l.purgeExpiredLocked(now)
+	}
+
+	if entry, exists := l.counters[fullKey]; exists {
+		if now.Before(entry.expireAt) {
+			entry.count++
+			return entry.count <= l.cfg.Rate
 		}
+		entry.count = 1
+		entry.expireAt = now.Add(l.cfg.Window)
+		heap.Fix(&l.expiryHeap, entry.index)
 		return l.cfg.Rate >= 1
 	}
 
-	entry.count++
+	maxEntries := l.maxMemoryEntriesLocked()
+	if len(l.counters) >= maxEntries {
+		l.purgeExpiredLocked(now)
+		for len(l.counters) >= maxEntries && len(l.expiryHeap) > 0 {
+			oldest := heap.Pop(&l.expiryHeap).(*windowCounter)
+			delete(l.counters, oldest.key)
+		}
+	}
+
+	entry := &windowCounter{
+		key:      fullKey,
+		count:    1,
+		expireAt: now.Add(l.cfg.Window),
+	}
 	l.counters[fullKey] = entry
-	return entry.count <= l.cfg.Rate
+	heap.Push(&l.expiryHeap, entry)
+	return l.cfg.Rate >= 1
 }
 
 // DefaultKeyExtractor 默认的 HTTP 请求限流维度提取函数：
@@ -250,15 +354,19 @@ func DefaultKeyExtractor(r *http.Request) string {
 // DefaultKeyExtractorWithTrustedCIDRs 构造结合可信代理 CIDR 的限流维度提取函数。
 func DefaultKeyExtractorWithTrustedCIDRs(trustedCIDRs ...string) func(r *http.Request) string {
 	return func(r *http.Request) string {
-		tenantID := tenant.FromTenant(r.Context())
-		if hdrTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); hdrTenant != "" && tenantID == tenant.DefaultTenantID {
-			tenantID = hdrTenant
+		if r == nil {
+			return tenant.DefaultTenantID + "::unknown"
 		}
+		tenantID := tenant.FromTenant(r.Context())
 		clientIP := httputil.ExtractClientIP(r, trustedCIDRs...)
 		if clientIP == "" {
 			clientIP = "unknown"
 		}
-		return tenantID + ":" + r.URL.Path + ":" + clientIP
+		path := ""
+		if r.URL != nil {
+			path = r.URL.Path
+		}
+		return tenantID + ":" + path + ":" + clientIP
 	}
 }
 

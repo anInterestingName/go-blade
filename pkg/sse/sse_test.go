@@ -163,3 +163,40 @@ func TestHub_ResyncPayloadConfigurable(t *testing.T) {
 	assert.Contains(t, body, "event: resync")
 	assert.Contains(t, body, "data: 消费过慢，请刷新列表")
 }
+
+func TestEvent_Format_SanitizesControlCharsAndNormalizesCR(t *testing.T) {
+	ev := Event{
+		ID:    "evt-1\r\nevent: injected\x00",
+		Event: "notice\r\ndata: fake\n\x00",
+		Data:  "line1\r\nline2\rline3\nline4\r\r\nline5",
+	}
+	formatted := string(ev.Format())
+
+	assert.NotContains(t, formatted, "\r")
+	assert.NotContains(t, formatted, "\x00")
+	assert.Equal(t,
+		"id: evt-1event: injected\n"+
+			"event: noticedata: fake\n"+
+			"data: line1\n"+
+			"data: line2\n"+
+			"data: line3\n"+
+			"data: line4\n"+
+			"data: \n"+
+			"data: line5\n\n",
+		formatted,
+	)
+
+	byteEv := Event{
+		ID:    "b1\r",
+		Event: "bytes\x00",
+		Data:  []byte("a\rb\r\nc"),
+	}
+	assert.Equal(t,
+		"id: b1\n"+
+			"event: bytes\n"+
+			"data: a\n"+
+			"data: b\n"+
+			"data: c\n\n",
+		string(byteEv.Format()),
+	)
+}
