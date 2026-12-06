@@ -30,3 +30,25 @@ DB:
   Driver: postgres
 MQ:
   Enabled: false
+
+# 商城后台周期任务（经独立 river_commerce Schema 选主调度，Schema 由部署期 scripts/cmd/migrate 迁移）。
+BackgroundJobs:
+  UserAccountSyncEnabled: true
+  UserAccountSyncIntervalSeconds: 60
+  ReconciliationEnabled: true
+  ReconciliationIntervalSeconds: 3600
+  RefundNotifyCompensateEnabled: true
+  RefundNotifyCompensateIntervalSeconds: 120
+  RiverSchema: river_commerce
+  RiverMaxConns: 8
+  RiverMinConns: 1
+  RiverMaxWorkers: 4
+
+# 事务发件箱（blade_mq_outbox）清理与死信巡检：与 system 共享数据库时保持关闭避免重复扫描，独立库部署时可显式开启。
+OutboxCleanup:
+  Enabled: false
+  IntervalSeconds: 3600
+  RetentionDays: 7
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+  AlertPendingAgeSeconds: 600

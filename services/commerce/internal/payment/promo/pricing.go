@@ -70,7 +70,7 @@ func EvaluatePricing(in PricingInput) (PricingResult, error) {
 	if in.Campaign.ApplyPricingMode != PricingScopeAll && in.Campaign.ApplyPricingMode != in.PricingMode {
 		return PricingResult{}, domain.Fail(xerr.CommercePromoIneligible)
 	}
-	if !in.Campaign.AllowEpay && in.Channel == channel.Epay {
+	if !in.Campaign.AllowEpay && channel.IsEpay(in.Channel) {
 		return PricingResult{}, domain.Fail(xerr.CommercePromoIneligible)
 	}
 	if in.OriginalAmountFen < in.Campaign.MinOrderAmountFen {

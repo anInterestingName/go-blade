@@ -4,14 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"regexp"
+	"math/big"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/vpn/internal/marzban"
@@ -21,8 +24,6 @@ import (
 )
 
 const panelKey = "hk"
-
-var tenantPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,12}$`)
 
 type accountBinding struct {
 	ID              snowflake.ID `gorm:"primaryKey;autoIncrement:false"`
@@ -55,6 +56,12 @@ func (s *Server) accountAccess(ctx context.Context, req *systemv1.ResolveBusines
 	if s.db == nil || s.inventoryOff {
 		return nil, status.Error(codes.Unavailable, "VPN 账户管理未启用")
 	}
+	if policy, ok := rpc.ResolvedBusinessAccess(ctx, req); ok {
+		if !policy.GetAllowed() || policy.GetUserId() != claims.UserID {
+			return nil, status.Error(codes.PermissionDenied, i18n.Text(ctx, "无操作权限", "You do not have permission to perform this action"))
+		}
+		return policy, nil
+	}
 	policy, err := s.access.ResolveBusinessAccess(ctx, req)
 	switch status.Code(err) {
 	case codes.OK:
@@ -70,7 +77,7 @@ func (s *Server) accountAccess(ctx context.Context, req *systemv1.ResolveBusines
 }
 
 func (s *Server) bindingTarget(ctx context.Context, req *v1.BindAccountRequest) (*systemv1.ResolveBusinessAccessResponse, error) {
-	if !marzban.ValidUsername(req.GetUsername()) || managedUsernamePattern.MatchString(req.GetUsername()) || !tenantPattern.MatchString(req.GetTenantId()) || req.GetOwnerUserId() <= 0 {
+	if !marzban.ValidUsername(req.GetUsername()) || managedUsernamePattern.MatchString(req.GetUsername()) || !tenant.IsValidTenantID(req.GetTenantId()) || req.GetOwnerUserId() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "用户名、目标租户或关联用户无效", "Invalid username, target tenant, or linked user"))
 	}
 	policy, err := s.accountAccess(ctx, &systemv1.ResolveBusinessAccessRequest{
@@ -163,11 +170,25 @@ func (s *Server) BindAccount(ctx context.Context, req *v1.BindAccountRequest) (*
 	return view, nil
 }
 
-// ListAccounts 使用授权范围的本地总数和分页，按实际面板批量补齐当前页。
+// ListAccounts 使用授权范围的本地总数和分页，支持面板、关键字、状态筛选及按需全量状态聚合。
 func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) (*v1.ListAccountsResponse, error) {
 	current, size := req.GetCurrent(), req.GetSize()
 	if current < 1 || current > 100000 || size < 1 || size > 20 {
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "分页超出范围", "Pagination is out of range"))
+	}
+	keyword := strings.TrimSpace(req.GetKeyword())
+	if utf8.RuneCountInString(keyword) > 100 {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "搜索关键字过长", "Keyword is too long"))
+	}
+	filterStatus := strings.TrimSpace(req.GetStatus())
+	switch filterStatus {
+	case "", "all", "active", "warn", "abnormal":
+	default:
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "账户状态筛选无效", "Invalid account status filter"))
+	}
+	panelKeyFilter := strings.TrimSpace(req.GetPanelKey())
+	if utf8.RuneCountInString(panelKeyFilter) > 32 {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "面板标识过长", "Panel key is too long"))
 	}
 	ctx, policy, err := s.accountReadContext(ctx)
 	if err != nil {
@@ -187,15 +208,40 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 		}
 		targetKey = panel.PanelKey
 	}
+	includeSummary := req.GetIncludeSummary() || (filterStatus != "" && filterStatus != "all")
 	out := &v1.ListAccountsResponse{Current: current, Size: size}
+	if includeSummary {
+		out.StatusCounts = &v1.AccountStatusCounts{}
+	}
 	if !policy.GetAllData() && !policy.GetIncludeSelf() && len(policy.GetDeptIds()) == 0 {
 		return out, nil
 	}
 	var rows []accountBinding
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := scopedAccounts(ctx, tx)
+		baseQ := scopedAccounts(ctx, tx)
+		if req.GetIncludeSummary() && req.PanelId == nil {
+			var panelKeys []string
+			if err := baseQ.Session(&gorm.Session{}).
+				Where("panel_key <> ''").
+				Distinct("panel_key").
+				Order("panel_key ASC").
+				Pluck("panel_key", &panelKeys).Error; err != nil {
+				return err
+			}
+			out.PanelKeys = panelKeys
+		}
+		query := baseQ.Session(&gorm.Session{})
 		if targetKey != "" {
 			query = query.Where("panel_key = ?", targetKey)
+		} else if panelKeyFilter != "" {
+			query = query.Where("panel_key = ?", panelKeyFilter)
+		}
+		if keyword != "" {
+			like := "%" + strings.ToLower(keyword) + "%"
+			query = query.Where("(LOWER(username) LIKE ? OR LOWER(panel_key) LIKE ? OR CAST(owner_user_id AS TEXT) LIKE ?)", like, like, like)
+		}
+		if includeSummary {
+			return query.Order("id DESC").Find(&rows).Error
 		}
 		if err := query.Count(&out.Total).Error; err != nil {
 			return err
@@ -208,6 +254,41 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 	if len(rows) == 0 {
 		return out, nil
 	}
+	views, err := s.resolveAccountViews(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	if !includeSummary {
+		out.Records = views
+		return out, nil
+	}
+	counts := &v1.AccountStatusCounts{All: int64(len(views))}
+	filtered := make([]*v1.AccountView, 0, len(views))
+	for _, view := range views {
+		bucket := classifyAccountBucket(view)
+		switch bucket {
+		case "active":
+			counts.Active++
+		case "warn":
+			counts.Warn++
+		default:
+			counts.Abnormal++
+		}
+		if filterStatus == "" || filterStatus == "all" || bucket == filterStatus {
+			filtered = append(filtered, view)
+		}
+	}
+	out.StatusCounts = counts
+	out.Total = int64(len(filtered))
+	offset := int((current - 1) * size)
+	if offset < len(filtered) {
+		end := min(offset+int(size), len(filtered))
+		out.Records = filtered[offset:end]
+	}
+	return out, nil
+}
+
+func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding) ([]*v1.AccountView, error) {
 	subscriptions, err := s.accountSubscriptions(ctx, rows)
 	if err != nil {
 		return nil, err
@@ -241,7 +322,7 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 		})
 	}
 	pending.Wait()
-	out.Records = make([]*v1.AccountView, 0, len(rows))
+	views := make([]*v1.AccountView, 0, len(rows))
 	for _, row := range rows {
 		batch := batches[row.PanelKey]
 		snapshot, found := batch.remote[row.Username]
@@ -254,9 +335,37 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 		view := accountView(row, snapshot, state)
 		view.PanelId = batch.id
 		subscriptions[row.ID].attachToAccount(view, now, snapshot.UsedBytes)
-		out.Records = append(out.Records, view)
+		views = append(views, view)
 	}
-	return out, nil
+	return views, nil
+}
+
+func isAccountHighUsage(snapshot *v1.AccountSnapshot) bool {
+	if snapshot == nil || snapshot.QuotaBytes == nil || *snapshot.QuotaBytes <= 0 {
+		return false
+	}
+	used := snapshot.GetUsedBytes()
+	quota := *snapshot.QuotaBytes
+	if used >= quota {
+		return true
+	}
+	if used <= 0 {
+		return false
+	}
+	return new(big.Int).Mul(big.NewInt(used), big.NewInt(4)).
+		Cmp(new(big.Int).Mul(big.NewInt(quota), big.NewInt(3))) >= 0
+}
+
+func classifyAccountBucket(view *v1.AccountView) string {
+	snap := view.GetSnapshot()
+	if view.GetRemoteState() != "available" || snap == nil ||
+		snap.GetStatus() == "disabled" || snap.GetStatus() == "expired" {
+		return "abnormal"
+	}
+	if snap.GetStatus() == "limited" || snap.GetStatus() == "on_hold" || isAccountHighUsage(snap) {
+		return "warn"
+	}
+	return "active"
 }
 
 // GetAccount 检查本地归属与数据范围，再读取上游详情。

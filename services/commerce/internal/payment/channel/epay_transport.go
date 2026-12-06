@@ -47,7 +47,7 @@ func GatewayEndpoint(provider, gatewayURL string) (string, error) {
 		return "https://api.mch.weixin.qq.com", nil
 	case Allinpay:
 		return "https://vsp.allinpay.com", nil
-	case Epay:
+	case Epay, EpayV2:
 		return NormalizeEpayGateway(gatewayURL)
 	default:
 		return "", ErrUnsupported

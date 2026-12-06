@@ -2,6 +2,7 @@
 package test
 
 import (
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/services/gateway/internal/config"
 	"github.com/go-blade/services/gateway/internal/handler"
 	"github.com/go-blade/services/gateway/internal/svc"
@@ -14,7 +15,7 @@ import (
 
 // TestBrowserSessionGatewayPreflight 验证 OPTIONS 不会绕过来源白名单或落入认证处理器。
 func TestBrowserSessionGatewayPreflight(t *testing.T) {
-	c := config.Config{RestConf: rest.RestConf{Host: "127.0.0.1", Port: 0}, CORSAllowedOrigins: []string{"https://app.example.test"}, Auth: config.AuthConfig{AccessSecret: "session-cors-test-secret-32bytes"}}
+	c := config.Config{BaseServiceConfig: pkgconfig.BaseServiceConfig{RestConf: rest.RestConf{Host: "127.0.0.1", Port: 0}}, CORSAllowedOrigins: []string{"https://app.example.test"}, Auth: config.AuthConfig{AccessSecret: "session-cors-test-secret-32bytes"}}
 	s := svc.NewServiceContext(c)
 	t.Cleanup(s.Close)
 	server := rest.MustNewServer(c.RestConf)

@@ -1,4 +1,4 @@
-// Package job 提供零外部依赖的标准 5 段（分 时 日 月 周）与 6 段（秒 分 时 日 月 周）Cron 表达式解析器及调度支持。
+// Package job 提供基于 River 的 PostgreSQL 分布式任务队列、周期调度运行时与轻量内存兼容调度器。
 package job
 
 import (
@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/robfig/cron/v3"
 )
 
 var (
@@ -14,7 +16,18 @@ var (
 	ErrInvalidCronSpec = errors.New("invalid cron expression")
 )
 
+var bladeCronParser = cron.NewParser(
+	cron.SecondOptional |
+		cron.Minute |
+		cron.Hour |
+		cron.Dom |
+		cron.Month |
+		cron.Dow |
+		cron.Descriptor,
+)
+
 // CronSchedule 定义计算下一次定时触发时间的标准接口。
+// 该接口与 github.com/robfig/cron/v3.Schedule 及 github.com/riverqueue/river.PeriodicSchedule 完全同构。
 type CronSchedule interface {
 	// Next 计算在给定时间 t 之后的下一个触发时刻（严格大于 t）。
 	Next(t time.Time) time.Time
@@ -28,245 +41,218 @@ func (s intervalSchedule) Next(t time.Time) time.Time {
 	return t.Add(s.interval)
 }
 
-// specSchedule 基于位掩码 (Bitmask) 实现的 6 字段（秒 分 时 日 月 周）日历调度器。
-type specSchedule struct {
-	second uint64 // bits 0..59
-	minute uint64 // bits 0..59
-	hour   uint64 // bits 0..23
-	dom    uint64 // bits 1..31
-	month  uint64 // bits 1..12
-	dow    uint64 // bits 0..6 (Sunday=0 .. Saturday=6)
-}
-
 // ParseCron 解析标准 Cron 表达式并返回 CronSchedule。
-// 支持格式：
-// 1. 宏描述符：`@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, `@hourly`, `@every <duration>`
-// 2. 标准 5 段式：`minute hour dom month dow`（默认秒固定为 0）
-// 3. 扩展 6 段式：`second minute hour dom month dow`
-// 每个字段均支持 `*`、`,`（列表）、`-`（范围）与 `/`（步长）。
+// 底层由 github.com/robfig/cron/v3 驱动，支持格式：
+// 1. 时区前缀：`CRON_TZ=<IANA 时区>` 或 `TZ=<IANA 时区>`（如 `CRON_TZ=Asia/Shanghai 0 30 2 * * *`）
+// 2. 宏描述符：`@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, `@hourly`, `@every <duration>`（兼容亚秒间隔）
+// 3. 标准 5 段式：`minute hour dom month dow`（默认秒为 0，支持 MON-FRI/JAN-DEC 与标准 dom/dow OR 语义，并兼容周日 7）
+// 4. 扩展 6 段式：`second minute hour dom month dow`
 func ParseCron(spec string) (CronSchedule, error) {
 	clean := strings.TrimSpace(spec)
 	if clean == "" {
 		return nil, ErrInvalidCronSpec
 	}
 
-	if strings.HasPrefix(clean, "@") {
-		return parseDescriptor(clean)
+	tzPrefix, body, err := splitCronTZPrefix(clean)
+	if err != nil {
+		return nil, err
+	}
+	if body == "" {
+		return nil, fmt.Errorf("%w: empty cron schedule in %q", ErrInvalidCronSpec, spec)
 	}
 
-	fields := strings.Fields(clean)
-	var secField, minField, hourField, domField, monthField, dowField string
-	switch len(fields) {
-	case 5:
-		secField = "0"
-		minField, hourField, domField, monthField, dowField = fields[0], fields[1], fields[2], fields[3], fields[4]
-	case 6:
-		secField, minField, hourField, domField, monthField, dowField = fields[0], fields[1], fields[2], fields[3], fields[4], fields[5]
-	default:
-		return nil, fmt.Errorf("%w: expected 5 or 6 fields, got %d in %q", ErrInvalidCronSpec, len(fields), spec)
-	}
-
-	secMask, err := parseCronField(secField, 0, 59)
-	if err != nil {
-		return nil, err
-	}
-	minMask, err := parseCronField(minField, 0, 59)
-	if err != nil {
-		return nil, err
-	}
-	hourMask, err := parseCronField(hourField, 0, 23)
-	if err != nil {
-		return nil, err
-	}
-	domMask, err := parseCronField(domField, 1, 31)
-	if err != nil {
-		return nil, err
-	}
-	monthMask, err := parseCronField(monthField, 1, 12)
-	if err != nil {
-		return nil, err
-	}
-	// 周字段允许 0..7（其中 7 也映射到周日 0）
-	dowRawMask, err := parseCronField(dowField, 0, 7)
-	if err != nil {
-		return nil, err
-	}
-	if dowRawMask&(1<<7) != 0 {
-		dowRawMask |= 1 << 0
-		dowRawMask &^= 1 << 7
-	}
-
-	return &specSchedule{
-		second: secMask,
-		minute: minMask,
-		hour:   hourMask,
-		dom:    domMask,
-		month:  monthMask,
-		dow:    dowRawMask,
-	}, nil
-}
-
-func parseDescriptor(desc string) (CronSchedule, error) {
-	lower := strings.ToLower(desc)
-	switch lower {
-	case "@yearly", "@annually":
-		return ParseCron("0 0 0 1 1 *")
-	case "@monthly":
-		return ParseCron("0 0 0 1 * *")
-	case "@weekly":
-		return ParseCron("0 0 0 * * 0")
-	case "@daily", "@midnight":
-		return ParseCron("0 0 0 * * *")
-	case "@hourly":
-		return ParseCron("0 0 * * * *")
-	}
-
-	if strings.HasPrefix(lower, "@every ") {
-		durStr := strings.TrimSpace(desc[len("@every "):])
-		d, err := time.ParseDuration(durStr)
-		if err != nil || d <= 0 {
-			return nil, fmt.Errorf("%w: invalid @every duration %q", ErrInvalidCronSpec, durStr)
+	// 兼容亚秒级 @every <duration> 并严格拦截非正数间隔（robfig/cron/v3 会将 <1s 截断抬升至 1s）。
+	if sched, handled, everyErr := parseEveryDescriptor(body, spec); handled {
+		if everyErr != nil {
+			return nil, everyErr
 		}
-		return intervalSchedule{interval: d}, nil
+		return sched, nil
 	}
 
-	return nil, fmt.Errorf("%w: unrecognized descriptor %q", ErrInvalidCronSpec, desc)
-}
-
-func parseCronField(field string, minVal, maxVal int) (uint64, error) {
-	if field == "" {
-		return 0, ErrInvalidCronSpec
-	}
-	var mask uint64
-	parts := strings.Split(field, ",")
-	for _, part := range parts {
-		partMask, err := parseCronRange(strings.TrimSpace(part), minVal, maxVal)
-		if err != nil {
-			return 0, err
-		}
-		mask |= partMask
-	}
-	if mask == 0 {
-		return 0, ErrInvalidCronSpec
-	}
-	return mask, nil
-}
-
-func parseCronRange(expr string, minVal, maxVal int) (uint64, error) {
-	if expr == "" {
-		return 0, ErrInvalidCronSpec
-	}
-
-	step := 1
-	rangeExpr := expr
-	if slashIdx := strings.IndexByte(expr, '/'); slashIdx != -1 {
-		rangeExpr = expr[:slashIdx]
-		stepStr := expr[slashIdx+1:]
-		parsedStep, err := strconv.Atoi(stepStr)
-		if err != nil || parsedStep <= 0 {
-			return 0, fmt.Errorf("%w: invalid step %q", ErrInvalidCronSpec, expr)
-		}
-		step = parsedStep
-	}
-
-	var start, end int
-	if rangeExpr == "*" || rangeExpr == "?" {
-		start = minVal
-		end = maxVal
-	} else if dashIdx := strings.IndexByte(rangeExpr, '-'); dashIdx != -1 {
-		var err error
-		start, err = strconv.Atoi(rangeExpr[:dashIdx])
-		if err != nil {
-			return 0, fmt.Errorf("%w: invalid range start in %q", ErrInvalidCronSpec, expr)
-		}
-		end, err = strconv.Atoi(rangeExpr[dashIdx+1:])
-		if err != nil {
-			return 0, fmt.Errorf("%w: invalid range end in %q", ErrInvalidCronSpec, expr)
-		}
+	normalized := body
+	if strings.HasPrefix(normalized, "@") {
+		normalized = strings.ToLower(normalized)
 	} else {
-		val, err := strconv.Atoi(rangeExpr)
-		if err != nil {
-			return 0, fmt.Errorf("%w: invalid value %q", ErrInvalidCronSpec, expr)
-		}
-		start = val
-		if strings.Contains(expr, "/") {
-			end = maxVal
-		} else {
-			end = val
+		var normErr error
+		normalized, normErr = normalizeCronFields(normalized, spec)
+		if normErr != nil {
+			return nil, normErr
 		}
 	}
 
-	if start < minVal || end > maxVal || start > end {
-		return 0, fmt.Errorf("%w: value out of bounds [%d-%d] in %q", ErrInvalidCronSpec, minVal, maxVal, expr)
+	if tzPrefix != "" {
+		normalized = tzPrefix + " " + normalized
 	}
 
-	var mask uint64
-	for i := start; i <= end; i += step {
-		mask |= 1 << uint(i)
+	sched, err := bladeCronParser.Parse(normalized)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidCronSpec, err)
 	}
-	return mask, nil
+	if specSched, ok := sched.(*cron.SpecSchedule); ok {
+		if specSched.Second == 0 || specSched.Minute == 0 || specSched.Hour == 0 ||
+			specSched.Dom == 0 || specSched.Month == 0 || specSched.Dow == 0 {
+			return nil, fmt.Errorf("%w: empty cron field in %q", ErrInvalidCronSpec, spec)
+		}
+	}
+	return sched, nil
 }
 
-// Next 计算在给定时间 t 之后的下一个匹配 Cron 日历规则的整秒时刻。
-func (s *specSchedule) Next(t time.Time) time.Time {
-	// 从下一秒整点开始向后搜索（上限 5 年，防止闰年 2 月 29 日越界）
-	cand := t.Add(time.Second - time.Duration(t.Nanosecond())*time.Nanosecond)
-	yearLimit := t.Year() + 5
-
-WRAP:
-	if cand.Year() > yearLimit {
-		return time.Time{}
+// splitCronTZPrefix 在交由 robfig/cron/v3 解析前安全拆分 CRON_TZ=/TZ= 前缀，
+// 防止缺少空格或空时区名触发上游切片越界 Panic 或静默回退到 UTC。
+func splitCronTZPrefix(clean string) (string, string, error) {
+	if !strings.HasPrefix(clean, "TZ=") && !strings.HasPrefix(clean, "CRON_TZ=") {
+		return "", clean, nil
 	}
-
-	// 1. 匹配月份 (1..12)
-	for (s.month & (1 << uint(cand.Month()))) == 0 {
-		cand = time.Date(cand.Year(), cand.Month()+1, 1, 0, 0, 0, 0, cand.Location())
-		if cand.Year() > yearLimit {
-			return time.Time{}
-		}
+	idx := strings.IndexAny(clean, " \t\r\n")
+	if idx < 0 {
+		return "", "", fmt.Errorf("%w: missing schedule after timezone prefix in %q", ErrInvalidCronSpec, clean)
 	}
-
-	// 2. 匹配日期与星期
-	for !s.dayMatches(cand) {
-		m := cand.Month()
-		cand = time.Date(cand.Year(), cand.Month(), cand.Day()+1, 0, 0, 0, 0, cand.Location())
-		if cand.Month() != m {
-			goto WRAP
-		}
+	prefix := clean[:idx]
+	eq := strings.IndexByte(prefix, '=')
+	tzName := prefix[eq+1:]
+	if tzName == "" {
+		return "", "", fmt.Errorf("%w: empty timezone in %q", ErrInvalidCronSpec, clean)
 	}
-
-	// 3. 匹配小时 (0..23)
-	for (s.hour & (1 << uint(cand.Hour()))) == 0 {
-		d := cand.Day()
-		cand = time.Date(cand.Year(), cand.Month(), cand.Day(), cand.Hour()+1, 0, 0, 0, cand.Location())
-		if cand.Day() != d {
-			goto WRAP
-		}
+	if _, err := time.LoadLocation(tzName); err != nil {
+		return "", "", fmt.Errorf("%w: invalid timezone %q: %v", ErrInvalidCronSpec, tzName, err)
 	}
-
-	// 4. 匹配分钟 (0..59)
-	for (s.minute & (1 << uint(cand.Minute()))) == 0 {
-		h := cand.Hour()
-		cand = cand.Truncate(time.Minute).Add(time.Minute)
-		if cand.Hour() != h {
-			goto WRAP
-		}
-	}
-
-	// 5. 匹配秒 (0..59)
-	for (s.second & (1 << uint(cand.Second()))) == 0 {
-		min := cand.Minute()
-		cand = cand.Truncate(time.Second).Add(time.Second)
-		if cand.Minute() != min {
-			goto WRAP
-		}
-	}
-
-	return cand
+	rest := strings.TrimSpace(clean[idx+1:])
+	return prefix, rest, nil
 }
 
-func (s *specSchedule) dayMatches(t time.Time) bool {
-	domBit := uint64(1) << uint(t.Day())
-	dowBit := uint64(1) << uint(t.Weekday())
-	return (s.dom&domBit) != 0 && (s.dow&dowBit) != 0
+func parseEveryDescriptor(body, rawSpec string) (CronSchedule, bool, error) {
+	lower := strings.ToLower(body)
+	if !strings.HasPrefix(lower, "@every") {
+		return nil, false, nil
+	}
+	rest := body[len("@every"):]
+	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return nil, false, nil
+	}
+	durStr := strings.TrimSpace(rest)
+	d, err := time.ParseDuration(durStr)
+	if err != nil || d <= 0 {
+		return nil, true, fmt.Errorf("%w: invalid @every duration %q in %q", ErrInvalidCronSpec, durStr, rawSpec)
+	}
+	return intervalSchedule{interval: d}, true, nil
+}
+
+func normalizeCronFields(body, rawSpec string) (string, error) {
+	fields := strings.Fields(body)
+	if len(fields) != 5 && len(fields) != 6 {
+		return "", fmt.Errorf("%w: expected 5 or 6 fields, got %d in %q", ErrInvalidCronSpec, len(fields), rawSpec)
+	}
+	for _, field := range fields {
+		if hasEmptyCommaPart(field) {
+			return "", fmt.Errorf("%w: empty list item in field %q", ErrInvalidCronSpec, field)
+		}
+	}
+
+	dowIdx := len(fields) - 1
+	normDow, err := normalizeDowSundaySeven(fields[dowIdx])
+	if err != nil {
+		return "", err
+	}
+	fields[dowIdx] = normDow
+	return strings.Join(fields, " "), nil
+}
+
+func hasEmptyCommaPart(field string) bool {
+	for _, part := range strings.Split(field, ",") {
+		if strings.TrimSpace(part) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeDowSundaySeven 将标准 Cron 中允许的周日值 7 兼容归一化为 robfig/cron/v3 接受的 0。
+func normalizeDowSundaySeven(field string) (string, error) {
+	if !strings.ContainsRune(field, '7') {
+		return field, nil
+	}
+	parts := strings.Split(field, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if !strings.ContainsRune(part, '7') {
+			out = append(out, part)
+			continue
+		}
+		rangeAndStep := strings.Split(part, "/")
+		if len(rangeAndStep) > 2 {
+			return "", fmt.Errorf("%w: invalid dow expression %q", ErrInvalidCronSpec, part)
+		}
+		rangeExpr := rangeAndStep[0]
+		hasStep := len(rangeAndStep) == 2
+		var step int
+		if hasStep {
+			parsedStep, err := strconv.Atoi(rangeAndStep[1])
+			if err != nil || parsedStep <= 0 {
+				return "", fmt.Errorf("%w: invalid dow step %q", ErrInvalidCronSpec, part)
+			}
+			step = parsedStep
+		}
+
+		if rangeExpr == "7" {
+			out = append(out, "0")
+			continue
+		}
+
+		if strings.ContainsRune(rangeExpr, '-') {
+			bounds := strings.Split(rangeExpr, "-")
+			if len(bounds) != 2 {
+				return "", fmt.Errorf("%w: invalid dow range %q", ErrInvalidCronSpec, part)
+			}
+			startRaw, endRaw := bounds[0], bounds[1]
+			if endRaw == "7" {
+				if startRaw == "7" {
+					out = append(out, "0")
+					continue
+				}
+				if !hasStep {
+					out = append(out, startRaw+"-6", "0")
+					continue
+				}
+				startVal, ok := parseDowValue(startRaw)
+				if !ok || startVal > 7 {
+					return "", fmt.Errorf("%w: invalid dow range %q", ErrInvalidCronSpec, part)
+				}
+				for v := startVal; v <= 7; v += step {
+					if v == 7 {
+						out = append(out, "0")
+					} else {
+						out = append(out, strconv.Itoa(v))
+					}
+				}
+				continue
+			}
+		}
+
+		out = append(out, part)
+	}
+	return strings.Join(out, ","), nil
+}
+
+func parseDowValue(raw string) (int, bool) {
+	switch strings.ToLower(raw) {
+	case "sun":
+		return 0, true
+	case "mon":
+		return 1, true
+	case "tue":
+		return 2, true
+	case "wed":
+		return 3, true
+	case "thu":
+		return 4, true
+	case "fri":
+		return 5, true
+	case "sat":
+		return 6, true
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
 }

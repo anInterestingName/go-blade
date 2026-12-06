@@ -12,6 +12,7 @@ import (
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/services/commerce/internal/access"
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/inventory"
@@ -90,8 +91,8 @@ func NewEmbeddedCommerceWithFulfillment(
 	system sv1.SystemServiceClient,
 	key, hash string,
 	registrations map[string]FulfillmentProvider,
-	issuer *rpc.TestMachineIssuer,
-	rules []rpc.TestMachineRule,
+	issuer *rpctest.TestMachineIssuer,
+	rules []rpctest.TestMachineRule,
 	readers ...FulfillmentSettingsReader,
 ) (cv1.CommerceServiceServer, grpc.UnaryServerInterceptor, func(context.Context) (bool, error), error) {
 	t.Helper()

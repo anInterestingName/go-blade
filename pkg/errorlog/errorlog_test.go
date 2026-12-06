@@ -101,3 +101,24 @@ func TestErrorLogMiddleware_ResultResponseInternalAndPanicAndMQ(t *testing.T) {
 
 	require.Len(t, memRec.Entries(), 2)
 }
+
+func TestErrorLogMiddleware_FlushUnwrapAndTrustedClientIP(t *testing.T) {
+	memRec := NewMemoryRecorder(10)
+	mw := ErrorLogMiddleware("service-gateway", memRec, WithTrustedProxyCIDRs("192.0.2.0/24"))
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/sse-500", bytes.NewReader([]byte(`{"k":"v"}`)))
+	req.Header.Set("X-Forwarded-For", "198.51.100.77")
+
+	mw(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		require.NoError(t, rc.Flush())
+		_ = rc.SetWriteDeadline(time.Now().Add(time.Second))
+		w.WriteHeader(http.StatusInternalServerError)
+	})(rec, req)
+
+	assert.True(t, rec.Flushed)
+	entries := memRec.Entries()
+	require.Len(t, entries, 1)
+	assert.Equal(t, "198.51.100.77", entries[0].ClientIP)
+}

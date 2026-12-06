@@ -9,18 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	aiv1 "github.com/go-blade/api/proto/ai/v1"
-	authv1 "github.com/go-blade/api/proto/auth/v1"
+	apiproto "github.com/go-blade/api/proto"
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
-	deskv1 "github.com/go-blade/api/proto/desk/v1"
-	fulfillmentv1 "github.com/go-blade/api/proto/fulfillment/v1"
-	reportv1 "github.com/go-blade/api/proto/report/v1"
-	resourcev1 "github.com/go-blade/api/proto/resource/v1"
-	settingsv1 "github.com/go-blade/api/proto/settings/v1"
-	systemv1 "github.com/go-blade/api/proto/system/v1"
-	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 type deployRPCPolicyRule struct {
@@ -63,20 +54,7 @@ func TestDeployRPCPolicies_CoverAllProtoMethodsAndPaymentBoundaries(t *testing.T
 	require.NoError(t, json.Unmarshal(raw, &rules))
 	require.NotEmpty(t, rules)
 
-	files := []protoreflect.FileDescriptor{
-		aiv1.File_api_proto_ai_v1_ai_proto,
-		authv1.File_api_proto_auth_v1_auth_proto,
-		commercev1.File_api_proto_commerce_v1_commerce_proto,
-		commercev1.File_api_proto_commerce_v1_payment_proto,
-		commercev1.File_api_proto_commerce_v1_promo_proto,
-		deskv1.File_api_proto_desk_v1_desk_proto,
-		fulfillmentv1.File_api_proto_fulfillment_v1_fulfillment_proto,
-		reportv1.File_api_proto_report_v1_report_proto,
-		resourcev1.File_api_proto_resource_v1_resource_proto,
-		settingsv1.File_api_proto_settings_v1_settings_proto,
-		systemv1.File_api_proto_system_v1_system_proto,
-		vpnv1.File_api_proto_vpn_v1_vpn_proto,
-	}
+	files := apiproto.AllProtoFiles()
 
 	protoMethods := make(map[string]bool)
 	for _, file := range files {

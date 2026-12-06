@@ -289,6 +289,9 @@ func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 		})
 	require.Equal(t, codes.Unimplemented, status.Code(err))
 	require.True(t, IsOutboundPolicyError(err))
+	var policyDenied interface{ OutboundPolicyDenied() bool }
+	require.ErrorAs(t, err, &policyDenied)
+	require.True(t, policyDenied.OutboundPolicyDenied())
 	require.False(t, IsSystemFailure(err))
 	logged := output.String()
 	require.Contains(t, logged, `"direction":"outgoing"`)

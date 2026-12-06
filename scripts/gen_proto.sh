@@ -29,12 +29,12 @@ fi
 
 if ! command -v protoc-gen-go &> /dev/null; then
     echo "[提示] 未检测到 protoc-gen-go 插件，正在尝试自动安装..."
-    go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+    go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 fi
 
 if ! command -v protoc-gen-go-grpc &> /dev/null; then
     echo "[提示] 未检测到 protoc-gen-go-grpc 插件，正在尝试自动安装..."
-    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
 fi
 
 echo "==> 工具链检查完毕:"

@@ -13,6 +13,7 @@ import (
 	"github.com/glebarez/sqlite"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
@@ -76,7 +77,7 @@ func runBrowserSessionServices(t *testing.T, db *gorm.DB, rds *zeroredis.Redis) 
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 900, RoleID: "9", RoleName: "administrator"})
 	login := func(t *testing.T, account string) *authv1.BrowserSessionResponse {
 		t.Helper()
-		cap, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+		cap, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 		require.NoError(t, err)
 		out, err := first.LoginBrowserSession(ctx, &authv1.BrowserSessionLoginRequest{RememberLogin: true, Login: &authv1.LoginRequest{TenantId: "100001", Account: account, Password: "Synthetic#123", CaptchaKey: cap.Key, CaptchaCode: cap.Code}})
 		require.NoError(t, err)

@@ -26,6 +26,7 @@ import (
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/mq"
@@ -97,7 +98,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 	realResourceServer, err := resourcetestkit.NewEmbeddedResourceServer(db, sharedBroker)
 	require.NoError(t, err)
 
-	// 6. 写入与 deploy/sql/02_seed_data.sql 一致的初始种子数据
+	// 6. 写入与 PostgreSQL 种子一致的初始测试数据
 	seedFullStackDatabase(t, db)
 	applyFrontendParamNavigation(t, db)
 
@@ -118,10 +119,6 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 
 	// 7. 启动真实的 Gateway HTTP 服务，通过 gRPC 连接上述真实微服务（验证网关 Redis 配置项自动初始化）
 	gwConfig := gwcfg.Config{
-		RestConf: rest.RestConf{
-			Host: "127.0.0.1",
-			Port: 0,
-		},
 		Redis: pkgredis.Config{
 			Host: mr.Addr(),
 			Type: zeroredis.NodeType,
@@ -142,6 +139,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 			Resource: pkgrpc.ClientConfig{Target: grpcLis.Addr().String()},
 		},
 	}
+	gwConfig.RestConf = rest.RestConf{Host: "127.0.0.1", Port: 0}
 
 	gwSvcCtx := gwsvc.NewServiceContext(gwConfig, sharedBroker)
 	defer gwSvcCtx.Close()
@@ -171,7 +169,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		assert.True(t, strings.HasPrefix(capResp.Data["image"], "data:image/png;base64,"))
 
 		// 从 Miniredis 读取真实生成的 4 位验证码
-		captchaCode, err := mr.Get(pkgredis.CaptchaKeyPrefix + captchaKey)
+		captchaCode, err := mr.Get(pkgcaptcha.CaptchaKeyPrefix + captchaKey)
 		require.NoError(t, err)
 		require.Len(t, captchaCode, 4)
 
@@ -204,7 +202,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		require.NotEmpty(t, loginResp.Data.RefreshToken)
 
 		// 验证验证码已被 Lua 脚本原子销毁（防重放）
-		assert.False(t, mr.Exists(pkgredis.CaptchaKeyPrefix+captchaKey), "验证码消费后应立即从 Redis 删除")
+		assert.False(t, mr.Exists(pkgcaptcha.CaptchaKeyPrefix+captchaKey), "验证码消费后应立即从 Redis 删除")
 
 		return loginResp.Data.AccessToken, loginResp.Data.RefreshToken
 	}
@@ -555,7 +553,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(wCap.Body.Bytes(), &capResp))
 			captchaKey := capResp.Data["captcha_key"]
-			ans, err := mr.Get(pkgredis.CaptchaKeyPrefix + captchaKey)
+			ans, err := mr.Get(pkgcaptcha.CaptchaKeyPrefix + captchaKey)
 			require.NoError(t, err)
 
 			lb, _ := json.Marshal(map[string]string{
@@ -855,7 +853,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 	})
 }
 
-// seedFullStackDatabase 向内存数据库中注入与 deploy/sql/02_seed_data.sql 一致的种子数据及多租户测试数据。
+// seedFullStackDatabase 向内存数据库中注入与 PostgreSQL 种子（000002_reference_seed.up.sql / development.sql）一致的测试数据及多租户测试数据。
 func seedFullStackDatabase(t *testing.T, db *gorm.DB) {
 	t.Helper()
 
@@ -874,7 +872,7 @@ func seedFullStackDatabase(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.Exec(`INSERT INTO blade_dept (id, tenant_id, parent_id, dept_name, full_name, sort, is_deleted) VALUES
 		(1123598813738675201, '000000', 0, '总部', 'go-blade 集团总部', 1, 0)`).Error)
 
-	// 4. 用户（使用 02_seed_data.sql 中的真实 bcrypt 哈希密码）
+	// 4. 用户（使用 development.sql 中的真实 bcrypt 哈希密码）
 	adminHash := "$2a$10$jcV1t6Hr03Ma0wddRitEPOBkG8cI6LeDI1jOGlmydT6HmyGKudPDa" // admin123
 	staffHashBytes, err := bcrypt.GenerateFromPassword([]byte("staff123"), bcrypt.DefaultCost)
 	require.NoError(t, err)

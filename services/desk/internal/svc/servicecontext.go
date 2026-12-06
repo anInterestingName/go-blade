@@ -8,7 +8,6 @@ import (
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/services/desk/internal/report"
 	"google.golang.org/grpc"
-	"time"
 
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/mq"
@@ -19,10 +18,11 @@ import (
 
 // ServiceContext 存放协同工作台微服务的 GORM 数据库、Redis、事务发件箱转发器与消息队列 Broker 依赖。
 type ServiceContext struct {
-	Config      config.Config
-	DB          *gorm.DB
-	MQBroker    mq.Broker
-	OutboxRelay *mq.OutboxRelay
+	Config       config.Config
+	DB           *gorm.DB
+	MQBroker     mq.Broker
+	OutboxRelay  *mq.OutboxRelay
+	outboxRunner *mq.OutboxRelayRunner
 	// Reports 托管独立契约的报表域，复用Desk生命周期。
 	Reports    *report.Server
 	systemConn *grpc.ClientConn
@@ -80,26 +80,40 @@ func (s *ServiceContext) CloseReportDependencies() {
 	}
 }
 
+const deskOutboxLockKey = "blade:mq:outbox:relay:desk:lock"
+
+func (s *ServiceContext) ensureOutboxRunner() *mq.OutboxRelayRunner {
+	if s == nil || s.DB == nil || s.MQBroker == nil {
+		return nil
+	}
+	if s.outboxRunner == nil {
+		s.outboxRunner = mq.NewOutboxRelayRunner(s.DB, s.MQBroker, deskOutboxLockKey)
+	}
+	return s.outboxRunner
+}
+
 // StartOutboxRelay 当 DB 与 MQBroker 均就绪时，初始化并启动 Desk 服务的本地事务发件箱后台投递协程。
 func (s *ServiceContext) StartOutboxRelay(ctx context.Context) {
-	if s == nil || s.DB == nil || s.MQBroker == nil {
+	runner := s.ensureOutboxRunner()
+	if runner == nil {
 		return
 	}
-	if s.OutboxRelay != nil {
-		s.OutboxRelay.Stop()
-	}
-	s.OutboxRelay = mq.NewOutboxRelay(s.DB, s.MQBroker, mq.OutboxRelayOptions{
-		PollInterval: 500 * time.Millisecond,
-		BatchSize:    50,
-		LockTTL:      3 * time.Second,
-		LockKey:      "blade:mq:outbox:relay:desk:lock",
-	})
-	s.OutboxRelay.Start(ctx)
+	runner.Start(ctx)
+	s.OutboxRelay = runner.Relay()
 }
 
 // StopOutboxRelay 优雅停止 Desk 服务的后台 OutboxRelay 轮询协程。
 func (s *ServiceContext) StopOutboxRelay() {
-	if s != nil && s.OutboxRelay != nil {
-		s.OutboxRelay.Stop()
+	if s == nil || s.outboxRunner == nil {
+		return
+	}
+	s.outboxRunner.Stop()
+	s.OutboxRelay = nil
+}
+
+// FlushOutboxOnce 立即尝试投递 Desk 服务积压的事务发件箱消息。
+func (s *ServiceContext) FlushOutboxOnce(ctx context.Context) {
+	if runner := s.ensureOutboxRunner(); runner != nil {
+		runner.FlushOnce(ctx)
 	}
 }

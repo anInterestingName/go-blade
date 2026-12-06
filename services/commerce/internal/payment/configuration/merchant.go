@@ -50,14 +50,11 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 		!validText(r.Name, 100, false) {
 		return nil, domain.Invalid()
 	}
-	if r.Channel == channel.Epay && (r.AllowRefund || r.AllowUserRefund) {
-		return nil, domain.Invalid()
-	}
 	if !r.AllowRefund && r.AllowUserRefund {
 		return nil, domain.Invalid()
 	}
 	appRef, gateway := r.AppRef, r.GatewayUrl
-	if r.Channel == channel.Epay {
+	if channel.IsEpay(r.Channel) {
 		gateway, err = channel.NormalizeEpayGateway(gateway)
 		if err != nil {
 			return nil, domain.Invalid()
@@ -265,7 +262,7 @@ func (s Service) DeletePaymentMerchant(ctx context.Context, r *v1.DeletePaymentM
 		return nil
 	})
 	if err != nil {
-		return nil, merchantDeleteError(err)
+		return nil, configError(err)
 	}
 	return &v1.DeletePaymentMerchantReply{Id: id.String()}, nil
 }
@@ -331,18 +328,10 @@ func merchantIdentityLocked(session *domain.Session, merchantID snowflake.ID) (b
 	return found == 1, nil
 }
 
-func merchantDeleteError(err error) error {
-	var state interface{ SQLState() string }
-	if errors.As(err, &state) && state.SQLState() == "23503" {
-		return domain.Fail(xerr.CommerceDeleteForbidden)
-	}
-	return configError(err)
-}
-
 func (s Service) appendCredential(tx *domain.Session, merchant MerchantRecord, version int64, fields map[string]string) error {
 	record := credentialRecord{
 		ID: snowflake.NextID(), MerchantID: merchant.ID, Channel: merchant.Channel, Version: version,
-		TenantID: tx.Tenant, CreateUser: tx.Actor.UserID, CreateTime: domain.Now(),
+		TenantID: tx.Tenant, CreateUser: snowflake.ID(tx.Actor.UserID), CreateTime: domain.Now(),
 	}
 	if err := s.Keys.seal(&record, fields); err != nil {
 		return domain.Fail(xerr.SettingsUnavailable)
@@ -351,7 +340,7 @@ func (s Service) appendCredential(tx *domain.Session, merchant MerchantRecord, v
 }
 
 func supportedChannel(provider string) bool {
-	return provider == channel.Alipay || provider == channel.WeChat || provider == channel.Allinpay || provider == channel.Epay
+	return provider == channel.Alipay || provider == channel.WeChat || provider == channel.Allinpay || channel.IsEpay(provider)
 }
 
 func (s Service) merchantSupported(channel string) bool {

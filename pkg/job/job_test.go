@@ -190,12 +190,151 @@ func TestParseCron_AllMacros_And_ImpossibleSchedule(t *testing.T) {
 	assert.True(t, schedImpossible.Next(base).IsZero(), "impossible date 2/31 must return zero time without infinite loop")
 }
 
+func TestParseCron_NamesTimezoneAndDomDowOR(t *testing.T) {
+	// 1. MON-FRI 与 JAN-DEC 名称范围支持（2026-10-30 为周五，下一个工作日为 2026-11-02 周一）
+	fridayEvening := time.Date(2026, 10, 30, 18, 0, 0, 0, time.UTC)
+	schedWeekday, err := ParseCron("0 9 * JAN-DEC MON-FRI")
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC), schedWeekday.Next(fridayEvening))
+
+	// 2. CRON_TZ= 时区支持（Asia/Shanghai 02:30 对应 UTC 前一日 18:30）
+	baseUTC := time.Date(2026, 10, 27, 17, 0, 0, 0, time.UTC)
+	schedTZ, err := ParseCron("CRON_TZ=Asia/Shanghai 30 2 * * *")
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2026, 10, 27, 18, 30, 0, 0, time.UTC), schedTZ.Next(baseUTC))
+
+	// 3. 标准 Vixie dom / dow OR 语义（每月 15 日或周一，2026-10-12 为周一，早于 10-15）
+	schedOR, err := ParseCron("0 0 15 * MON")
+	require.NoError(t, err)
+	oct11 := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
+	assert.Equal(t, time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC), schedOR.Next(oct11))
+
+	// 4. 周日 7 范围兼容与非法表达式防御（含 TZ= 无空格与非正数 @every）
+	schedRange7, err := ParseCron("0 0 * * 5-7")
+	require.NoError(t, err)
+	assert.Equal(t, time.Friday, schedRange7.Next(time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)).Weekday())
+
+	for _, bad := range []string{"", "TZ=UTC", "CRON_TZ=Asia/Shanghai", "TZ= * * * * *", "CRON_TZ=Invalid/Zone * * * * *", "@every 0s", "@every -5s", "* * * * ,", "0 0 * * 8"} {
+		_, parseErr := ParseCron(bad)
+		require.ErrorIs(t, parseErr, ErrInvalidCronSpec, "spec %q should fail with ErrInvalidCronSpec", bad)
+	}
+}
+
+func TestScheduler_StartContextCancellationAndStopWithContext(t *testing.T) {
+	// 1. 验证 Start(ctx) 取消会立即向在途任务传播 ctx.Done()
+	t.Run("start ctx cancellation propagates to in-flight task", func(t *testing.T) {
+		s := NewScheduler()
+		started := make(chan struct{}, 1)
+		canceled := make(chan struct{}, 1)
+
+		require.NoError(t, s.RegisterInterval("cancel-propagation", 10*time.Millisecond, func(ctx context.Context) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			select {
+			case canceled <- struct{}{}:
+			default:
+			}
+			return ctx.Err()
+		}, WithDistributedLock(false)))
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		s.Start(runCtx)
+
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("in-flight task did not start in time")
+		}
+
+		cancel()
+
+		select {
+		case <-canceled:
+		case <-time.After(time.Second):
+			t.Fatal("in-flight task did not observe Start(ctx) cancellation")
+		}
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), time.Second)
+		defer stopCancel()
+		require.NoError(t, s.StopWithContext(stopCtx))
+	})
+
+	// 2. 验证 StopWithContext 主动取消在途任务并在预算内完成；对无视取消的任务按预算返回 DeadlineExceeded
+	t.Run("stop with context cancels task and respects deadline", func(t *testing.T) {
+		s := NewScheduler()
+		started := make(chan struct{}, 1)
+		canceled := make(chan struct{}, 1)
+
+		require.NoError(t, s.RegisterCron("stop-with-ctx-cron", "@every 10ms", func(ctx context.Context) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			select {
+			case canceled <- struct{}{}:
+			default:
+			}
+			return ctx.Err()
+		}, WithDistributedLock(false)))
+
+		s.Start(context.Background())
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("cron task did not start in time")
+		}
+
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), time.Second)
+		defer stopCancel()
+		require.NoError(t, s.StopWithContext(stopCtx))
+
+		select {
+		case <-canceled:
+		case <-time.After(time.Second):
+			t.Fatal("cron task did not observe StopWithContext cancellation")
+		}
+
+		// 验证当任务阻塞忽略取消时，StopWithContext 按预算超时返回
+		sBlocked := NewScheduler()
+		blockedStarted := make(chan struct{}, 1)
+		release := make(chan struct{})
+		defer close(release)
+
+		require.NoError(t, sBlocked.RegisterInterval("stubborn-task", 10*time.Millisecond, func(ctx context.Context) error {
+			select {
+			case blockedStarted <- struct{}{}:
+			default:
+			}
+			<-release
+			return nil
+		}, WithDistributedLock(false)))
+
+		sBlocked.Start(context.Background())
+		select {
+		case <-blockedStarted:
+		case <-time.After(time.Second):
+			t.Fatal("stubborn task did not start")
+		}
+
+		shortCtx, shortCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer shortCancel()
+		err := sBlocked.StopWithContext(shortCtx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
 func FuzzParseCron(f *testing.F) {
 	f.Add("*/15 0-23 1,15 1-12 0-6")
 	f.Add("0 30 2 31 2 *")
 	f.Add("@every 5s")
 	f.Add("@daily")
 	f.Add("* * * * * *")
+	f.Add("CRON_TZ=Asia/Shanghai 0 30 2 * * MON-FRI")
+	f.Add("TZ=UTC")
+	f.Add("CRON_TZ=")
 	f.Add("invalid/0 99 -1 * *")
 
 	base := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)

@@ -170,6 +170,8 @@ func TestCommerceAllRoutes(t *testing.T) {
 				body = `{"category_id":"1","name":"Sample","delivery_type":"CARD","points_price":"10"}`
 			case "DuplicateProduct":
 				body = `{"id":"9007199254740993"}`
+			case "SaveShopStockDisplayPolicy":
+				body = `{"stock_display_mode":"level","low_stock_threshold":5}`
 			case "BatchSetProductStatus":
 				body = `{"status":2,"items":[{"id":"9007199254740993","lock_version":"1"}]}`
 			case "BatchMoveProductCategory":
@@ -767,11 +769,14 @@ func TestCommerceAdminListHealthAndShopIsolation(t *testing.T) {
 	}
 
 	mock.shopProductList = mock.productList
-	w = commerceDo(server, "GET", "/blade-commerce/shop/products?current=1&size=20&sort_by=price_asc", "", "buyer", "")
+	w = commerceDo(server, "GET", "/blade-commerce/shop/products?current=1&size=20&sort_by=price_asc&only_redeemable=true", "", "buyer", "")
 	require.Equal(t, 200, w.Code)
 	shopReq, ok := mock.last.(*cv1.ProductListRequest)
 	require.True(t, ok)
 	require.Equal(t, "price_asc", shopReq.GetSortBy())
+	require.True(t, shopReq.GetOnlyRedeemable())
+	wBad := commerceDo(server, "GET", "/blade-commerce/shop/products?only_redeemable=maybe", "", "buyer", "")
+	require.Contains(t, wBad.Body.String(), `"success":false`)
 	var buyerResp struct {
 		Success bool `json:"success"`
 		Data    struct {
@@ -1012,6 +1017,21 @@ func TestCommerceOpenAPISpecParity(t *testing.T) {
 	require.Contains(t, doc.Components.Schemas["ProductList"].Properties, "status_counts")
 	require.Contains(t, doc.Components.Schemas, "ProductStatusCounts")
 	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "product_asset_name")
+	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "stock_status")
+	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "stock_display_mode")
+
+	stockDisplayOp := doc.Paths["/blade-commerce/settings/stock-display"]["post"]
+	require.Equal(t, []string{"commerce:settings:edit"}, stockDisplayOp.Permissions)
+	require.False(t, stockDisplayOp.CustomHandler)
+	require.Contains(t, doc.Components.Schemas["ShopPolicy"].Properties, "stock_display_mode")
+	require.Contains(t, doc.Components.Schemas["ShopPolicy"].Properties, "low_stock_threshold")
+	saveStockSchema := doc.Components.Schemas["SaveShopStockDisplayPolicyRequest"]
+	require.Contains(t, saveStockSchema.Required, "stock_display_mode")
+	require.Contains(t, saveStockSchema.Required, "low_stock_threshold")
+	require.NotContains(t, saveStockSchema.Required, "lock_version")
+	require.Contains(t, saveStockSchema.Properties, "stock_display_mode")
+	require.Contains(t, saveStockSchema.Properties, "low_stock_threshold")
+	require.Contains(t, saveStockSchema.Properties, "lock_version")
 
 	oneStopSchema := doc.Components.Schemas["SaveProductOneStopRequest"]
 	require.NotContains(t, oneStopSchema.Required, "points_price")
@@ -1029,4 +1049,166 @@ func TestCommerceOpenAPISpecParity(t *testing.T) {
 	} {
 		require.Contains(t, doc.Components.Schemas, schemaName)
 	}
+}
+
+// TestCommerceStockDisplayPolicyAndBuyerMasking 验证库存展示设置接口严格 JSON/精确权限、买家策略白名单及 level 模式彻底省略 available_stock 键。
+func TestCommerceStockDisplayPolicyAndBuyerMasking(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+
+	// 1. 精确权限校验：缺少 commerce:settings:edit、通配符或超级管理员无精确权限均返回 403。
+	for _, tc := range []struct {
+		action string
+		role   string
+	}{
+		{cv1.PermissionSettingsView, "staff"},
+		{"*", "staff"},
+		{"*:*:*", "staff"},
+		{"", "administrator"},
+	} {
+		identity.action, identity.role = tc.action, tc.role
+		w := commerceDo(server, "POST", "/blade-commerce/settings/stock-display", `{"stock_display_mode":"level","low_stock_threshold":8}`, "staff", "")
+		require.Equal(t, 403, w.Code)
+		require.Zero(t, mock.calls)
+	}
+
+	// 2. 严格 JSON 入参校验（缺必填字段、null、未知字段、别名、重复键、错误类型、非法 id_string lock_version、尾随内容）。
+	identity.action, identity.role = cv1.PermissionSettingsEdit, "staff"
+	for _, badBody := range []string{
+		`{}`,
+		`{"low_stock_threshold":5}`,
+		`{"stock_display_mode":"level"}`,
+		`{"stock_display_mode":null,"low_stock_threshold":5}`,
+		`{"stock_display_mode":"level","low_stock_threshold":null}`,
+		`{"stock_display_mode":"level","low_stock_threshold":5,"extra":true}`,
+		`{"STOCK_DISPLAY_MODE":"level","low_stock_threshold":5}`,
+		`{"stock_display_mode":"level","stock_display_mode":"exact","low_stock_threshold":5}`,
+		`{"stock_display_mode":"level","low_stock_threshold":"5"}`,
+		`{"stock_display_mode":"level","low_stock_threshold":5,"lock_version":1}`,
+		`{"stock_display_mode":"level","low_stock_threshold":5,"lock_version":"abc"}`,
+		`{"stock_display_mode":"level","low_stock_threshold":5,"lock_version":"01"}`,
+		`{"stock_display_mode":"level","low_stock_threshold":5,"lock_version":"-1"}`,
+		`{"stock_display_mode":"level","low_stock_threshold":5}{}`,
+	} {
+		w := commerceDo(server, "POST", "/blade-commerce/settings/stock-display", badBody, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "body=%s", badBody)
+		require.Zero(t, mock.calls, "body=%s", badBody)
+	}
+
+	// 3. 合法保存与管理端策略查询响应字段完整性。
+	mock.shopPolicy = &cv1.ShopPolicy{
+		DefaultExchangeNotice:   "自定义须知",
+		LockVersion:             "9007199254740995",
+		EffectiveExchangeNotice: "自定义须知",
+		StockDisplayMode:        "level",
+		LowStockThreshold:       12,
+	}
+	w := commerceDo(server, "POST", "/blade-commerce/settings/stock-display", `{"stock_display_mode":"level","low_stock_threshold":12,"lock_version":"9007199254740993"}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"success":true`)
+	saveReq, ok := mock.last.(*cv1.SaveShopStockDisplayPolicyRequest)
+	require.True(t, ok)
+	require.Equal(t, "level", saveReq.GetStockDisplayMode())
+	require.EqualValues(t, 12, saveReq.GetLowStockThreshold())
+	require.Equal(t, "9007199254740993", saveReq.GetLockVersion())
+
+	var policyResp struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &policyResp))
+	require.Equal(t, "自定义须知", policyResp.Data["default_exchange_notice"])
+	require.Equal(t, "9007199254740995", policyResp.Data["lock_version"])
+	require.Equal(t, "自定义须知", policyResp.Data["effective_exchange_notice"])
+	require.Equal(t, "level", policyResp.Data["stock_display_mode"])
+	require.Equal(t, float64(12), policyResp.Data["low_stock_threshold"])
+
+	// 领域错误安全透传（48204 并发冲突与 400 参数错误）。
+	mock.err = xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceConflict, "internal row lock"))
+	w = commerceDo(server, "POST", "/blade-commerce/settings/stock-display", `{"stock_display_mode":"level","low_stock_threshold":12,"lock_version":"1"}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), fmt.Sprintf(`"code":%d`, xerr.CommerceConflict))
+	require.NotContains(t, w.Body.String(), "internal row lock")
+	mock.err = nil
+
+	identity.action = cv1.PermissionSettingsView
+	w = commerceDo(server, "GET", "/blade-commerce/settings/policy", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"stock_display_mode":"level"`)
+	require.Contains(t, w.Body.String(), `"low_stock_threshold":12`)
+
+	// 4. 买家策略接口白名单：即使上游 proto 携带 lock_version / default_exchange_notice，网关视图仍严格剔除。
+	mock.buyerShopPolicy = &cv1.ShopPolicy{
+		DefaultExchangeNotice:   "内部草稿须知",
+		LockVersion:             "99",
+		EffectiveExchangeNotice: "生效兑换须知",
+		StockDisplayMode:        "level",
+		LowStockThreshold:       12,
+	}
+	identity.action = cv1.PermissionShopView
+	w = commerceDo(server, "GET", "/blade-commerce/shop/policy", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	var buyerPolicyResp struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &buyerPolicyResp))
+	require.Len(t, buyerPolicyResp.Data, 3)
+	require.Equal(t, "生效兑换须知", buyerPolicyResp.Data["effective_exchange_notice"])
+	require.Equal(t, "level", buyerPolicyResp.Data["stock_display_mode"])
+	require.Equal(t, float64(12), buyerPolicyResp.Data["low_stock_threshold"])
+	_, hasLockVersion := buyerPolicyResp.Data["lock_version"]
+	_, hasDraftNotice := buyerPolicyResp.Data["default_exchange_notice"]
+	require.False(t, hasLockVersion)
+	require.False(t, hasDraftNotice)
+
+	// 5. level 模式下：买家商品列表与详情 JSON 彻底不包含 "available_stock" 键，且正确输出 stock_status 与 stock_display_mode。
+	maskedSKU := &cv1.SKU{
+		Id:               "301",
+		ProductId:        "201",
+		Code:             "card_m",
+		Name:             "月卡",
+		PointsPrice:      "100",
+		SaleRevision:     "1",
+		LockVersion:      "1",
+		Status:           1,
+		Sort:             1,
+		AvailableStock:   "",
+		StockStatus:      "LOW",
+		StockDisplayMode: "level",
+	}
+	maskedProduct := &cv1.Product{
+		Id: "201", CategoryId: "101", Code: "card_pack", Name: "脱敏卡密", DeliveryType: "CARD",
+		Status: 2, LockVersion: "1", SkuCount: 1, MinPointsPrice: "100", MaxPointsPrice: "100",
+		Skus: []*cv1.SKU{maskedSKU},
+	}
+	mock.shopProductList = &cv1.ProductList{Current: 1, Size: 20, Total: 1, Records: []*cv1.Product{maskedProduct}}
+	mock.shopProductDetail = &cv1.ProductDetail{Product: maskedProduct, Skus: []*cv1.SKU{maskedSKU}}
+
+	w = commerceDo(server, "GET", "/blade-commerce/shop/products?current=1&size=20", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.NotContains(t, w.Body.String(), `"available_stock"`)
+	require.Contains(t, w.Body.String(), `"stock_status":"LOW"`)
+	require.Contains(t, w.Body.String(), `"stock_display_mode":"level"`)
+
+	w = commerceDo(server, "GET", "/blade-commerce/shop/product?id=201", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.NotContains(t, w.Body.String(), `"available_stock"`)
+	require.Contains(t, w.Body.String(), `"stock_status":"LOW"`)
+	require.Contains(t, w.Body.String(), `"stock_display_mode":"level"`)
+
+	// 6. 管理端商品详情保留精确 available_stock（含 "0" 与正整数）且省略买家 stock_display_mode。
+	mock.productDetail = &cv1.ProductDetail{
+		Product: &cv1.Product{Id: "201", CategoryId: "101", Code: "card_pack", Name: "管理端卡密", DeliveryType: "CARD", Status: 2, LockVersion: "1"},
+		Skus: []*cv1.SKU{
+			{Id: "301", ProductId: "201", Code: "s0", Name: "售罄档", PointsPrice: "100", SaleRevision: "1", LockVersion: "1", Status: 1, AvailableStock: "0", StockStatus: "OUT_OF_STOCK"},
+			{Id: "302", ProductId: "201", Code: "s12", Name: "充足档", PointsPrice: "200", SaleRevision: "1", LockVersion: "1", Status: 1, AvailableStock: "12", StockStatus: "SUFFICIENT"},
+		},
+	}
+	identity.action = cv1.PermissionCatalogView
+	w = commerceDo(server, "GET", "/blade-commerce/product/detail?id=201", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"available_stock":"0"`)
+	require.Contains(t, w.Body.String(), `"available_stock":"12"`)
+	require.Contains(t, w.Body.String(), `"stock_status":"OUT_OF_STOCK"`)
+	require.Contains(t, w.Body.String(), `"stock_status":"SUFFICIENT"`)
+	require.NotContains(t, w.Body.String(), `"stock_display_mode"`)
 }

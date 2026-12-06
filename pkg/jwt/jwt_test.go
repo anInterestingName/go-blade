@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -224,5 +225,96 @@ func TestTokenBlacklist_RevokeAndIntercept(t *testing.T) {
 	}
 	if _, err := comp.ValidateToken(ctx, rsaTokenStr); err != ErrTokenRevoked {
 		t.Fatalf("expected ErrTokenRevoked from CompositeValidator.ValidateToken, got: %v", err)
+	}
+}
+
+func resetTestMemBlacklist(maxSize int) {
+	blacklistMu.Lock()
+	memBlacklist = make(map[string]time.Time)
+	memBlacklistMaxSize = maxSize
+	memBlacklistWriteOps = 0
+	blacklistMu.Unlock()
+}
+
+func memBlacklistLen() int {
+	blacklistMu.RLock()
+	defer blacklistMu.RUnlock()
+	return len(memBlacklist)
+}
+
+func TestTokenBlacklist_RedisModeDoesNotWriteMemBlacklist(t *testing.T) {
+	resetTestMemBlacklist(defaultMemBlacklistMaxEntries)
+	t.Cleanup(func() { resetTestMemBlacklist(defaultMemBlacklistMaxEntries) })
+
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("start miniredis failed: %v", err)
+	}
+	defer mr.Close()
+
+	rds := zeroredis.MustNewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	})
+	pkgredis.SetRedis(rds)
+	defer pkgredis.SetRedis(nil)
+
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		tok := fmt.Sprintf("redis-only-token-%d", i)
+		if err := RevokeToken(ctx, tok, 5*time.Minute); err != nil {
+			t.Fatalf("RevokeToken failed: %v", err)
+		}
+		if !IsTokenRevoked(ctx, tok) {
+			t.Fatalf("expected token %d to be revoked in Redis", i)
+		}
+	}
+
+	if got := memBlacklistLen(); got != 0 {
+		t.Fatalf("expected memBlacklist to remain empty in Redis mode, got %d entries", got)
+	}
+}
+
+func TestTokenBlacklist_MemoryFallbackLazyExpireAndBoundedEviction(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	resetTestMemBlacklist(3)
+	t.Cleanup(func() { resetTestMemBlacklist(defaultMemBlacklistMaxEntries) })
+
+	ctx := context.Background()
+
+	// 1. 写入即将过期的令牌后，在后续写入时惰性清理已过期条目
+	for i := 0; i < 3; i++ {
+		if err := RevokeToken(ctx, fmt.Sprintf("short-%d", i), 15*time.Millisecond); err != nil {
+			t.Fatalf("RevokeToken short failed: %v", err)
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	if err := RevokeToken(ctx, "fresh-1", time.Minute); err != nil {
+		t.Fatalf("RevokeToken fresh-1 failed: %v", err)
+	}
+	if got := memBlacklistLen(); got != 1 {
+		t.Fatalf("expected expired entries to be lazily purged leaving 1 entry, got %d", got)
+	}
+
+	// 2. 达到容量上限时，优先淘汰最早过期条目，保证内存字典严格有界
+	if err := RevokeToken(ctx, "fresh-soon", 2*time.Second); err != nil {
+		t.Fatalf("RevokeToken fresh-soon failed: %v", err)
+	}
+	if err := RevokeToken(ctx, "fresh-later", 10*time.Minute); err != nil {
+		t.Fatalf("RevokeToken fresh-later failed: %v", err)
+	}
+	if err := RevokeToken(ctx, "fresh-newest", 20*time.Minute); err != nil {
+		t.Fatalf("RevokeToken fresh-newest failed: %v", err)
+	}
+
+	if got := memBlacklistLen(); got != 3 {
+		t.Fatalf("expected bounded memBlacklist size 3, got %d", got)
+	}
+	if IsTokenRevoked(ctx, "fresh-soon") {
+		t.Fatal("expected earliest-expiring entry fresh-soon to be evicted when capacity reached")
+	}
+	if !IsTokenRevoked(ctx, "fresh-1") || !IsTokenRevoked(ctx, "fresh-later") || !IsTokenRevoked(ctx, "fresh-newest") {
+		t.Fatal("expected longer-lived entries to remain in memBlacklist")
 	}
 }

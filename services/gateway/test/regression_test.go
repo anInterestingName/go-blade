@@ -106,7 +106,6 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 	aiv1.RegisterAIServiceServer(grpcServer, aiServer)
 	go func() { _ = grpcServer.Serve(lis) }()
 	c := config.Config{
-		RestConf: rest.RestConf{Host: "127.0.0.1", Port: 0},
 		Auth: config.AuthConfig{
 			AccessSecret: "regression-gateway-secret-32bytes",
 			Whitelist: []string{
@@ -116,6 +115,7 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 			},
 		},
 	}
+	c.RestConf = rest.RestConf{Host: "127.0.0.1", Port: 0}
 	if broker == nil {
 		enabled := false
 		c.MQ.Enabled = &enabled

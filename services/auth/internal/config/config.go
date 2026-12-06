@@ -2,30 +2,70 @@
 package config
 
 import (
+	"strings"
 	"time"
 
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/database"
-	pkgredis "github.com/go-blade/pkg/redis"
+	"github.com/go-blade/pkg/job"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/services/auth/internal/mail"
-	"github.com/zeromicro/go-zero/rest"
 )
 
 // Config 包含 auth 微服务的所有配置项。
 type Config struct {
-	rest.RestConf
-	RpcServer pkgrpc.ServerConfig   `json:"rpcServer,optional"`
-	Nacos     pkgconfig.NacosConfig `json:"nacos,optional"`
-	Auth      AuthConfig
-	Redis     pkgredis.Config
-	DB        database.Config
+	pkgconfig.BaseServiceConfig
+	serviceboot.RPCServiceConfig
+	Auth AuthConfig
+	// River 定义认证服务分布式周期任务使用的独立 River Schema 与 PGX 连接池配置。
+	River RiverConfig `json:",optional"`
 	// Email 定义默认关闭的邮箱登录与SMTP配置。
 	Email mail.Config `json:"email,optional"`
 	// Upstreams 定义实时身份和权限复核的服务连接。
 	Upstreams struct {
 		System pkgrpc.ClientConfig `json:"system,optional"`
 	} `json:"upstreams,optional"`
+}
+
+// RiverConfig 定义认证服务 River 运行时的独立 PostgreSQL Schema、连接池与并发配置。
+type RiverConfig struct {
+	// Schema 指定 River 独立 PostgreSQL Schema，留空时默认使用 job.RiverSchemaAuth（"river_auth"）。
+	Schema string `json:",optional"`
+	// MaxConns 指定独立 PGX 连接池最大连接数（<=0 时沿用 database.DefaultPGXPoolMaxConns）。
+	MaxConns int32 `json:",optional"`
+	// MinConns 指定独立 PGX 连接池最小保活连接数（<=0 时沿用 database.DefaultPGXPoolMinConns）。
+	MinConns int32 `json:",optional"`
+	// MaxWorkers 指定 River 默认队列最大并发 Worker 数（<=0 时沿用 job.DefaultRiverMaxWorkers）。
+	MaxWorkers int `json:",optional"`
+}
+
+// EffectiveSchema 返回生效的 River PostgreSQL Schema 名称，未配置时默认回退至 river_auth。
+func (c RiverConfig) EffectiveSchema() string {
+	if s := strings.TrimSpace(c.Schema); s != "" {
+		return s
+	}
+	return job.RiverSchemaAuth
+}
+
+// PGXPoolOptions 将 RiverConfig 中的有界连接池参数转换为 database.PGXPoolOption 列表。
+func (c RiverConfig) PGXPoolOptions() []database.PGXPoolOption {
+	var opts []database.PGXPoolOption
+	if c.MaxConns > 0 {
+		opts = append(opts, database.WithPGXMaxConns(c.MaxConns))
+	}
+	if c.MinConns > 0 {
+		opts = append(opts, database.WithPGXMinConns(c.MinConns))
+	}
+	return opts
+}
+
+// EffectiveMaxWorkers 返回生效的 River 默认队列并发 Worker 数。
+func (c RiverConfig) EffectiveMaxWorkers() int {
+	if c.MaxWorkers > 0 {
+		return c.MaxWorkers
+	}
+	return job.DefaultRiverMaxWorkers
 }
 
 // AuthConfig 包含 JWT 签发、鉴权与防暴力破解登录锁定相关配置。
@@ -38,6 +78,8 @@ type AuthConfig struct {
 	BrowserSessionPolicyVersion int64 `json:",optional"`
 	// BrowserSessionCleanup 控制过期浏览器会话与已消费摘要的分布式小批量定时清理。
 	BrowserSessionCleanup BrowserSessionCleanupConfig `json:",optional"`
+	// EmailFlowCleanup 控制过期邮箱认证事务（blade_auth_email_flow）的分布式小批量定时清理（严禁触碰恢复审计表）。
+	EmailFlowCleanup EmailFlowCleanupConfig `json:",optional"`
 	// PasswordEmailRequired 启用密码与邮箱码联合认证，配置失效时拒绝降级。
 	PasswordEmailRequired bool `json:",optional"`
 	AccessSecret          string
@@ -123,9 +165,62 @@ func (c BrowserSessionCleanupConfig) GracePeriod() time.Duration {
 	return time.Duration(*c.GracePeriodSeconds) * time.Second
 }
 
-// GetNacos 返回 Nacos 配置中心与服务注册配置，实现 pkgconfig 的 nacosHolder 接口。
-func (c Config) GetNacos() pkgconfig.NacosConfig {
-	return c.Nacos
+// EmailFlowCleanupConfig 定义过期邮箱认证事务（blade_auth_email_flow）的定时清理参数。
+// 该清理器仅物理删除已超宽限期的临时事务，绝不触碰不可变审计表 blade_auth_email_recovery。
+type EmailFlowCleanupConfig struct {
+	// Enabled 是否开启定时清理；省略时默认启用。
+	Enabled *bool `json:",optional"`
+	// IntervalSeconds 清理周期（秒）；未配置或非正值时默认 3600 秒（1 小时）。
+	IntervalSeconds int64 `json:",optional"`
+	// BatchSize 单批最大物理删除条数；未配置或非正值时默认 500，上限 5000。
+	BatchSize int `json:",optional"`
+	// MaxBatchesPerRun 单轮清理的最大批次数上限；未配置或非正值时默认 20。
+	MaxBatchesPerRun int `json:",optional"`
+	// GracePeriodSeconds 到期后的额外安全缓冲保留时长（秒）；省略时默认 3600 秒（1 小时），负值按 0 处理。
+	GracePeriodSeconds *int64 `json:",optional"`
+}
+
+// IsEnabled 返回是否启用过期邮箱认证流水定时清理（缺省为 true）。
+func (c EmailFlowCleanupConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// Interval 返回生效的邮箱认证流水清理周期（默认 1 小时）。
+func (c EmailFlowCleanupConfig) Interval() time.Duration {
+	if c.IntervalSeconds <= 0 {
+		return time.Hour
+	}
+	return time.Duration(c.IntervalSeconds) * time.Second
+}
+
+// EffectiveBatchSize 返回生效的单批物理删除条数上限（默认 500，硬性上限 5000）。
+func (c EmailFlowCleanupConfig) EffectiveBatchSize() int {
+	if c.BatchSize <= 0 {
+		return 500
+	}
+	if c.BatchSize > maxBrowserSessionCleanupBatchSize {
+		return maxBrowserSessionCleanupBatchSize
+	}
+	return c.BatchSize
+}
+
+// EffectiveMaxBatches 返回生效的单轮最大批次数上限（默认 20）。
+func (c EmailFlowCleanupConfig) EffectiveMaxBatches() int {
+	if c.MaxBatchesPerRun <= 0 {
+		return 20
+	}
+	return c.MaxBatchesPerRun
+}
+
+// GracePeriod 返回邮箱认证流水到期后的安全缓冲保留时长（默认 1 小时），永不为负。
+func (c EmailFlowCleanupConfig) GracePeriod() time.Duration {
+	if c.GracePeriodSeconds == nil {
+		return time.Hour
+	}
+	if *c.GracePeriodSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(*c.GracePeriodSeconds) * time.Second
 }
 
 // ConfigureNacosUpstreams 使用逻辑服务名配置 System 访问。

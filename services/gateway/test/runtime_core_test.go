@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/auditlog"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/stretchr/testify/require"
@@ -90,7 +90,7 @@ func TestIntegration_AcceptanceRegistration(t *testing.T) {
 		Key string `json:"captcha_key"`
 	}
 	require.NoError(t, json.Unmarshal(captcha.Data, &data))
-	code, err := rds.GetCtx(t.Context(), pkgredis.CaptchaKeyPrefix+data.Key)
+	code, err := rds.GetCtx(t.Context(), pkgcaptcha.CaptchaKeyPrefix+data.Key)
 	require.NoError(t, err)
 	require.NotEmpty(t, code)
 	const guestEmail = "runtime_guest@example.test"
@@ -102,7 +102,7 @@ func TestIntegration_AcceptanceRegistration(t *testing.T) {
 	require.Equal(t, xerr.CaptchaError, replayed.Code)
 	captcha = a.request(http.MethodGet, "/blade-auth/oauth/captcha", nil)
 	require.NoError(t, json.Unmarshal(captcha.Data, &data))
-	code, err = rds.GetCtx(t.Context(), pkgredis.CaptchaKeyPrefix+data.Key)
+	code, err = rds.GetCtx(t.Context(), pkgcaptcha.CaptchaKeyPrefix+data.Key)
 	require.NoError(t, err)
 	form["captchaKey"], form["captchaCode"] = data.Key, code
 	created := a.request(http.MethodPost, "/blade-auth/register", form)

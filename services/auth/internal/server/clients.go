@@ -16,8 +16,9 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
-	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
+	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/hydra"
@@ -33,30 +34,26 @@ type clientOperator struct {
 }
 
 func (s *AuthServer) clientActor(ctx context.Context, action string) (*clientOperator, error) {
-	c := jwt.FromClaims(ctx)
-	if c == nil || c.UserID <= 0 || c.TenantID != tenant.FromTenant(ctx) {
-		return nil, status.Error(codes.Unauthenticated, "缺少有效身份")
-	}
-	if s.svcCtx.SystemClient == nil || s.svcCtx.DB == nil || s.svcCtx.ClientAdmin == nil {
+	if s.svcCtx.DB == nil || s.svcCtx.ClientAdmin == nil {
+		if _, err := jwt.RequireTenantClaims(ctx); err != nil {
+			return nil, err
+		}
 		return nil, status.Error(codes.Unavailable, "客户端管理未配置")
 	}
-	actor, err := s.svcCtx.SystemClient.GetUser(ctx, &systemv1.GetUserRequest{UserId: c.UserID})
+	if s.svcCtx.SystemClient == nil {
+		if _, err := jwt.RequireTenantClaims(ctx); err != nil {
+			return nil, err
+		}
+		return nil, status.Error(codes.Unavailable, "客户端管理未配置")
+	}
+	actor, err := pkgrpc.AuthorizeRealtimeUser(ctx, s.svcCtx.SystemClient, "client:"+action, "缺少客户端操作权限")
 	if err != nil {
 		return nil, err
 	}
-	if actor == nil || actor.User == nil || actor.User.Status != 1 || actor.User.TenantId != c.TenantID {
-		return nil, status.Error(codes.PermissionDenied, "账号不可用")
-	}
-	allowed := slices.Contains(actor.Roles, "admin") || slices.Contains(actor.Roles, "administrator")
-	for _, p := range actor.Permissions {
-		if p == "client:"+action || p == "*" || p == "*:*:*" {
-			allowed = true
-		}
-	}
-	if !allowed {
-		return nil, status.Error(codes.PermissionDenied, "缺少客户端操作权限")
-	}
-	return &clientOperator{BladeClaims: c, platform: c.TenantID == tenant.DefaultTenantID && slices.Contains(actor.Roles, "administrator")}, nil
+	return &clientOperator{
+		BladeClaims: actor.Claims,
+		platform:    actor.Claims.TenantID == tenant.DefaultTenantID && actor.HasRole(jwt.SuperAdminRoleAdministrator),
+	}, nil
 }
 
 func clientInfo(row model.ClientRecord) *authv1.ClientInfo {
@@ -85,16 +82,7 @@ func (s *AuthServer) ListClients(ctx context.Context, req *authv1.ListClientsReq
 	if req == nil {
 		req = &authv1.ListClientsRequest{}
 	}
-	page, size := req.Current, req.Size
-	if page < 1 {
-		page = 1
-	}
-	if size < 1 {
-		size = 10
-	}
-	if size > 100 {
-		size = 100
-	}
+	page, size := database.NormalizePage(req.Current, req.Size, 10, 100)
 	if page > 1000000 {
 		return nil, status.Error(codes.InvalidArgument, "页码过大")
 	}

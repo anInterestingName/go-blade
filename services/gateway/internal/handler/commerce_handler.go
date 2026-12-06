@@ -57,8 +57,7 @@ func commerceViewID(raw string) commerceID {
 	return commerceID(v)
 }
 func commerceSafeObject(raw string) string {
-	id, e := strconv.ParseInt(raw, 10, 64)
-	if e == nil && id > 0 && strconv.FormatInt(id, 10) == raw {
+	if _, err := snowflake.ParseStrictID(raw); err == nil {
 		return raw
 	}
 	return ""
@@ -68,8 +67,8 @@ func commerceInvalid() error {
 }
 
 func isPositiveDecimalInt(raw string) bool {
-	n, err := strconv.ParseInt(raw, 10, 64)
-	return err == nil && n > 0 && strconv.FormatInt(n, 10) == raw
+	_, err := snowflake.ParseStrictID(raw)
+	return err == nil
 }
 
 // unmarshalStrictStruct 对嵌套结构体元素执行与顶层一致的严格 JSON 校验。

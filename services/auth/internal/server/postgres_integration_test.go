@@ -10,8 +10,8 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/migration/testkit"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/stretchr/testify/require"
@@ -99,14 +99,14 @@ func TestIntegration_AuthPostgreSQL(t *testing.T) {
 		s, db, ctx, _, _, _ := authFixtureForDB(t, fixture(t))
 		s.svcCtx.Config.Auth.LegacyUserIdentity = true
 		require.NoError(t, db.WithContext(ctx).Model(&model.User{}).Where("id = ?", 1).UpdateColumn("account", "Alice ").Error)
-		captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+		captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 		require.NoError(t, err)
 		out, err := s.Login(ctx, &authv1.LoginRequest{Account: " ALICE ", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code})
 		require.NoError(t, err)
 		require.NotEmpty(t, out.GetTokenResult().GetAccessToken())
 		require.NoError(t, db.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", TenantName: "旧账号租户", Status: 1}).Error)
 		s.svcCtx.Config.Auth.BrowserSessionEnabled = true
-		captcha, err = pkgredis.GenerateCaptcha(ctx, time.Minute)
+		captcha, err = pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 		require.NoError(t, err)
 		session, err := s.LoginBrowserSession(ctx, &authv1.BrowserSessionLoginRequest{Login: &authv1.LoginRequest{
 			Account: "alice", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code,

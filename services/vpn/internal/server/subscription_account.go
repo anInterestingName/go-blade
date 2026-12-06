@@ -87,7 +87,7 @@ func canDispatchSubscriptionToAccount(ctx context.Context, tx *gorm.DB, row subs
 	}
 	var count int64
 	if err := tx.WithContext(ctx).Model(&accountOperation{}).
-		Where("tenant_id = ? AND active_account_id = ?", row.TenantID, *row.VPNAccountID).Count(&count).Error; err != nil || count > 0 {
+		Where("tenant_id = ? AND account_id = ? AND status IN (1, 2, 3) AND is_deleted = 0", row.TenantID, *row.VPNAccountID).Count(&count).Error; err != nil || count > 0 {
 		return false, err
 	}
 	if row.HoldsSlot == subscriptionSlotHeld {
@@ -96,7 +96,7 @@ func canDispatchSubscriptionToAccount(ctx context.Context, tx *gorm.DB, row subs
 	if err := releaseExpiredSubscription(ctx, tx, row.OwnerUserID, now); err != nil {
 		return false, err
 	}
-	err = subscriptionRows(ctx, tx).Where(`(active_owner = ? OR
+	err = subscriptionRows(ctx, tx).Where(`((holds_slot = 1 AND is_deleted = 0 AND owner_user_id = ?) OR
 		(vpn_account_id = ? AND id <> ? AND starts_at < ? AND status BETWEEN ? AND ?))`,
 		row.OwnerUserID, *row.VPNAccountID, row.ID, row.StartsAt, subscriptionQueued, subscriptionConfirming).Count(&count).Error
 	return count == 0, err

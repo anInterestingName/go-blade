@@ -9,8 +9,8 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/stretchr/testify/require"
@@ -64,7 +64,7 @@ func verifyRegistrationEmailAccount(t *testing.T, s *AuthServer, ctx context.Con
 	check, err := s.CheckRegistration(foreign, &authv1.CheckRegistrationRequest{Field: "email", Value: strings.ToUpper(email), ClientIp: "192.0.2.18"})
 	require.NoError(t, err)
 	require.False(t, check.Available)
-	captcha, err := pkgredis.GenerateCaptcha(foreign, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(foreign, time.Minute)
 	require.NoError(t, err)
 	_, err = s.SendRegistrationCode(foreign, &authv1.SendRegistrationCodeRequest{Email: email, CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.18"})
 	require.ErrorContains(t, err, "邮箱已被使用")
@@ -172,7 +172,7 @@ func TestRegistrationIdentityAndExpiry(t *testing.T) {
 
 func registrationStart(t *testing.T, s *AuthServer, ctx context.Context, account, email string) *authv1.EmailCodeResponse {
 	t.Helper()
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.SendRegistrationCode(ctx, &authv1.SendRegistrationCodeRequest{Account: account, Email: email, CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.12"})
 	require.NoError(t, err)
@@ -201,7 +201,7 @@ func TestRegistrationVerifiedAtomic(t *testing.T) {
 // TestRegistrationRequiresEmailProof 验证未验证邮箱不能创建半完成账号。
 func TestRegistrationRequiresEmailProof(t *testing.T) {
 	s, ctx, _ := registrationFixture(t)
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	_, err = s.Register(ctx, &authv1.RegisterRequest{Account: "unverified", Password: "Secret1234", ConfirmPassword: "Secret1234", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code})
 	require.Error(t, err)
@@ -248,7 +248,7 @@ func TestRegistrationAvailability(t *testing.T) {
 	}
 	sink := s.svcCtx.MailSender.(*inbox)
 	sink.fail = true
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	_, err = s.SendRegistrationCode(ctx, &authv1.SendRegistrationCodeRequest{Account: "new.user", Email: "free@example.test", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.12"})
 	require.Error(t, err)

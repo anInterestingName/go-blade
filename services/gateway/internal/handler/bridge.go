@@ -227,14 +227,9 @@ func extractIDList(r *http.Request) ([]int64, error) {
 }
 
 func splitIDString(raw string) ([]int64, error) {
-	parts := strings.Split(raw, ",")
-	out := make([]int64, 0, len(parts))
-	for _, p := range parts {
-		v, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64)
-		if err != nil || v <= 0 {
-			return nil, xerr.NewCodeError(xerr.RequestParamError, "ID 必须为有效的正整数")
-		}
-		out = append(out, v)
+	ids, err := snowflake.ParseIDList(raw)
+	if err != nil || len(ids) == 0 {
+		return nil, xerr.NewCodeError(xerr.RequestParamError, "ID 必须为有效的正整数")
 	}
-	return out, nil
+	return snowflake.IDsToInt64(ids), nil
 }

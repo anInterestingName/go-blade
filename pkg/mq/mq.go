@@ -1,4 +1,4 @@
-// Package mq 提供可插拔、多驱动自适应（支持 Redis Streams + Memory 双模、Kafka 及外部扩展驱动）的分布式消息队列底座。
+// Package mq 提供可插拔、多驱动自适应（内置 Redis Streams + Memory 双模，支持通过 RegisterDriver 扩展外部驱动）的分布式消息队列底座。
 // 原生支持多租户上下文 (TenantID) 与 OpenTelemetry W3C TraceContext (traceparent) 自动注入与跨进程还原、
 // 集群竞争消费 (Queue/Group) 与全实例广播消费 (Broadcast)、消费端 Panic 隔离恢复、指数退避重试与死信队列 (<topic>.dlq) 转发、
 // 分布式延迟消息投递 (WithDelay) 以及 GORM 本地事务发件箱 (Transactional Outbox)。
@@ -29,7 +29,7 @@ const (
 	DriverMemory = "memory"
 	// DriverRedis 基于 Redis Streams (XADD / XREADGROUP / XACK) 的持久化流消息队列驱动。
 	DriverRedis = "redis"
-	// DriverKafka 基于 Apache Kafka 的高吞吐分布式消息队列驱动。
+	// DriverKafka Apache Kafka 驱动标识（需通过 RegisterDriver 显式注册真实驱动后方可使用）。
 	DriverKafka = "kafka"
 
 	// DefaultGroup 未显式指定消费组名称时的默认集群消费组标识。
@@ -219,7 +219,7 @@ type Broker interface {
 type Config struct {
 	// Enabled 是否启用消息队列；未指定时保持旧配置的驱动行为，false 时不创建任何 Broker 或后台任务。
 	Enabled *bool `json:"enabled,optional"`
-	// Driver 驱动类型：可选 "auto"（默认，Redis Streams + Memory 双模）、"memory"、"redis"、"kafka"
+	// Driver 驱动类型：内置 "auto"（默认，Redis Streams + Memory 双模）、"memory"、"redis"；其他驱动（如 "kafka"）需先通过 RegisterDriver 注册。
 	Driver string `json:"driver,optional"`
 	// ServiceName 当前服务名称，用于生成默认消费组与广播实例标识
 	ServiceName string `json:"serviceName,optional"`
@@ -233,8 +233,45 @@ type Config struct {
 	BlockTimeout time.Duration `json:"blockTimeout,optional"`
 	// DelayPollInterval 分布式延迟队列到期扫描周期（默认 50ms）
 	DelayPollInterval time.Duration `json:"delayPollInterval,optional"`
-	// Kafka Kafka 驱动专属配置
+	// Kafka 外部 Kafka 驱动配置（保留用于配置解析与扩展驱动读取）
 	Kafka KafkaConfig `json:"kafka,optional"`
+}
+
+// KafkaConfig 定义外部 Kafka 消息队列驱动的连接与策略配置边界。
+type KafkaConfig struct {
+	// Brokers Kafka 集群 Broker 地址列表（默认 ["127.0.0.1:9092"]）
+	Brokers []string `json:"brokers,optional"`
+	// ClientID 客户端应用标识（默认沿用 ServiceName）
+	ClientID string `json:"clientId,optional"`
+	// Partitions 默认逻辑分区数（默认 3）
+	Partitions int `json:"partitions,optional"`
+	// AutoCreateTopic 是否允许发布/订阅时自动初始化主题（默认 true）
+	AutoCreateTopic *bool `json:"autoCreateTopic,optional"`
+	// BatchTimeout 批量写入刷盘超时时间（默认 10ms）
+	BatchTimeout time.Duration `json:"batchTimeout,optional"`
+}
+
+func (kc *KafkaConfig) applyDefaults(serviceName string) {
+	if len(kc.Brokers) == 0 {
+		kc.Brokers = []string{"127.0.0.1:9092"}
+	}
+	if strings.TrimSpace(kc.ClientID) == "" {
+		if strings.TrimSpace(serviceName) != "" {
+			kc.ClientID = serviceName
+		} else {
+			kc.ClientID = "go-blade-kafka"
+		}
+	}
+	if kc.Partitions <= 0 {
+		kc.Partitions = 3
+	}
+	if kc.AutoCreateTopic == nil {
+		autoCreate := true
+		kc.AutoCreateTopic = &autoCreate
+	}
+	if kc.BatchTimeout <= 0 {
+		kc.BatchTimeout = 10 * time.Millisecond
+	}
 }
 
 // IsEnabled 返回是否启用消息队列，未指定开关时兼容已有配置。
@@ -292,7 +329,7 @@ func RegisterDriver(name string, factory DriverFactory) {
 }
 
 // NewBroker 根据给定的 Config 创建并初始化对应的消息队列 Broker 实例。
-// 默认支持 "auto"（Redis Streams + Memory 双模）、"memory"、"redis" 与 "kafka"。
+// 默认内置 "auto"（Redis Streams + Memory 双模）、"memory" 与 "redis"；未注册驱动返回 ErrUnsupportedDriver。
 func NewBroker(cfg Config) (Broker, error) {
 	if !cfg.IsEnabled() {
 		return nil, ErrDisabled

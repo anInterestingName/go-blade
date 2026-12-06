@@ -25,11 +25,11 @@ type Category struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -80,11 +80,11 @@ type Product struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -119,11 +119,11 @@ type SKU struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -156,7 +156,7 @@ type ProductAsset struct {
 	// CreateDept 表示主体发生时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示事实发生时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 }
 
 // TableName 返回ProductAsset的固定表名。
@@ -183,11 +183,11 @@ type CardBatch struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -220,11 +220,11 @@ type AssetAccount struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -251,7 +251,7 @@ type Order struct {
 	// TotalPoints 表示成交积分合计。
 	TotalPoints int64 `gorm:"column:total_points;type:bigint;not null" json:"total_points"`
 	// CompletedTime 表示完成时间。
-	CompletedTime time.Time `gorm:"column:completed_time;type:datetime(3);not null" json:"completed_time"`
+	CompletedTime time.Time `gorm:"column:completed_time;precision:3;not null" json:"completed_time"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示创建人。
@@ -259,11 +259,11 @@ type Order struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -320,7 +320,7 @@ type OrderItem struct {
 	// CreateDept 表示主体发生时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示事实发生时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 }
 
 // TableName 返回OrderItem的固定表名。
@@ -335,7 +335,7 @@ type Card struct {
 	// BatchID 表示导入批次。
 	BatchID snowflake.ID `gorm:"column:batch_id;type:bigint;not null" json:"batch_id"`
 	// Ciphertext 表示nonce与密文；仅内存解密。
-	Ciphertext []byte `gorm:"column:ciphertext;type:varbinary(1024);not null" json:"-"`
+	Ciphertext []byte `gorm:"column:ciphertext;not null" json:"-"`
 	// KeyVersion 表示持久加密密钥版本。
 	KeyVersion string `gorm:"column:key_version;type:varchar(32);not null" json:"key_version"`
 	// ContentHash 表示租户和规格绑定HMAC。
@@ -343,7 +343,7 @@ type Card struct {
 	// OrderItemID 表示已售订单项。
 	OrderItemID *snowflake.ID `gorm:"column:order_item_id;type:bigint" json:"order_item_id"`
 	// SoldTime 表示出售时间。
-	SoldTime *time.Time `gorm:"column:sold_time;type:datetime(3)" json:"sold_time"`
+	SoldTime *time.Time `gorm:"column:sold_time;precision:3" json:"sold_time"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示创建人。
@@ -351,11 +351,11 @@ type Card struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -394,7 +394,7 @@ type AssetEntry struct {
 	// CreateDept 表示主体发生时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示事实发生时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 }
 
 // TableName 返回AssetEntry的固定表名。
@@ -421,7 +421,7 @@ type Settlement struct {
 	// CreateDept 表示主体发生时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示事实发生时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 }
 
 // TableName 返回Settlement的固定表名。
@@ -440,7 +440,7 @@ type Entitlement struct {
 	// ProductAssetID 表示不可变资料绑定版本。
 	ProductAssetID snowflake.ID `gorm:"column:product_asset_id;type:bigint;not null" json:"product_asset_id"`
 	// FirstDownloadedAt 表示资料首次签名下载时间。
-	FirstDownloadedAt *time.Time `gorm:"column:first_downloaded_at;type:datetime(3)" json:"first_downloaded_at"`
+	FirstDownloadedAt *time.Time `gorm:"column:first_downloaded_at;precision:3" json:"first_downloaded_at"`
 	// DownloadCount 表示资料累计签名下载次数。
 	DownloadCount int32 `gorm:"column:download_count;type:int;not null;default:0" json:"download_count"`
 	// TenantID 表示授权租户。
@@ -450,11 +450,11 @@ type Entitlement struct {
 	// CreateDept 表示创建时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示创建时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 	// UpdateUser 表示最近修改人。
 	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null" json:"update_user"`
 	// UpdateTime 表示最近修改时间。
-	UpdateTime time.Time `gorm:"column:update_time;type:datetime(3);not null;autoUpdateTime:false" json:"update_time"`
+	UpdateTime time.Time `gorm:"column:update_time;precision:3;not null;autoUpdateTime:false" json:"update_time"`
 	// Status 表示业务状态。
 	Status int16 `gorm:"column:status;type:smallint;not null" json:"status"`
 	// IsDeleted 表示逻辑删除。
@@ -479,9 +479,9 @@ type Delivery struct {
 	// EntitlementID 表示资料权益引用。
 	EntitlementID *snowflake.ID `gorm:"column:entitlement_id;type:bigint" json:"entitlement_id"`
 	// BuyerUsedTime 表示买家自助标记卡密已使用时间。
-	BuyerUsedTime *time.Time `gorm:"column:buyer_used_time;type:datetime(3)" json:"buyer_used_time"`
+	BuyerUsedTime *time.Time `gorm:"column:buyer_used_time;precision:3" json:"buyer_used_time"`
 	// FirstViewedAt 表示买家首次查看解密卡密时间。
-	FirstViewedAt *time.Time `gorm:"column:first_viewed_at;type:datetime(3)" json:"first_viewed_at"`
+	FirstViewedAt *time.Time `gorm:"column:first_viewed_at;precision:3" json:"first_viewed_at"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示事实记录主体。
@@ -489,7 +489,7 @@ type Delivery struct {
 	// CreateDept 表示主体发生时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示事实发生时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 }
 
 // TableName 返回Delivery的固定表名。
@@ -518,7 +518,7 @@ type Request struct {
 	// CreateDept 表示主体发生时部门。
 	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null" json:"create_dept"`
 	// CreateTime 表示事实发生时间。
-	CreateTime time.Time `gorm:"column:create_time;type:datetime(3);not null;autoCreateTime:false" json:"create_time"`
+	CreateTime time.Time `gorm:"column:create_time;precision:3;not null;autoCreateTime:false" json:"create_time"`
 }
 
 // TableName 返回Request的固定表名。

@@ -115,6 +115,12 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 		}
 	case *model.ShopPolicy:
 		e.LockVersion = 1
+		if e.StockDisplayMode == "" {
+			e.StockDisplayMode = "exact"
+		}
+		if e.LowStockThreshold <= 0 {
+			e.LowStockThreshold = 5
+		}
 	case *model.SKU:
 		e.LockVersion = 1
 		e.SaleRevision = 1
@@ -372,7 +378,7 @@ func (s *Store) DeleteCatalog(ctx context.Context, entity any) error {
 			refs["blade_commerce_order_item"] = "product_id = ?"
 		case *model.SKU:
 			refs["blade_commerce_order_item"] = "sku_id = ?"
-			refs["blade_commerce_card"] = "sku_id = ?"
+			refs["blade_commerce_card"] = "sku_id = ? AND is_deleted = 0"
 			refs["blade_commerce_product_asset"] = "sku_id = ?"
 		}
 		for ref, condition := range refs {

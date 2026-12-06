@@ -26,6 +26,7 @@ jobs:
           cache-dependency-path: |
             api/go.sum
             pkg/go.sum
+            scripts/go.sum
             services/auth/go.sum
             services/gateway/go.sum
             services/system/go.sum
@@ -47,13 +48,25 @@ jobs:
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
           bash ./scripts/check-proto.sh
 
+      - name: Verify standalone module integrity (GOWORK=off)
+        run: |
+          set -euo pipefail
+          for mod in api pkg scripts services/auth services/gateway services/system services/desk services/resource services/ai services/commerce services/vpn; do
+            echo "==> Checking standalone module: $mod"
+            (
+              cd "$mod"
+              GOWORK=off go mod tidy -diff
+              GOWORK=off go vet ./...
+            )
+          done
+
       - name: Run full workspace check suite (gofmt + go vet + go test -race + fuzz)
         run: |
           chmod +x ./scripts/check.sh
           ./scripts/check.sh --race --cover --fuzz --fuzz-time 2s
 
       - name: Upload test and coverage reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: linux-test-results
@@ -68,11 +81,18 @@ jobs:
             echo "Building service-${svc}..."
             CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o "dist/service-${svc}" "./$service"
           done
-          CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o dist/blade-migrate ./services/commerce/cmd/migrate
+          CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o dist/blade-migrate ./scripts/cmd/migrate
           ls -lh dist/
 
+      - name: Verify Docker multi-stage builds
+        run: |
+          docker build --build-arg SERVICE_NAME=gateway -t go-blade/service-gateway:ci .
+          docker build --build-arg SERVICE_NAME=system -t go-blade/service-system:ci .
+          docker build --build-arg SERVICE_NAME=rpc-bootstrap -t go-blade/rpc-bootstrap:ci .
+          docker build --build-arg SERVICE_NAME=migrate -t go-blade/blade-migrate:ci .
+
   real-runtime:
-    name: Six services with PostgreSQL
+    name: Eight services with PostgreSQL
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -85,19 +105,19 @@ jobs:
         run: go run ./scripts/integration.go
       - name: Verify released Go binaries use PostgreSQL
         run: |
-          go list -deps ./services/*/cmd/api ./services/commerce/cmd/migrate > release-dependencies.txt
+          go list -deps ./services/*/cmd/api ./scripts/cmd/migrate > release-dependencies.txt
           if grep -E '(^|/)(mysql|mariadb)(/|$)' release-dependencies.txt; then
             echo "A release package still depends on a retired database driver"
             exit 1
           fi
       - name: Run without optional infrastructure
-        if: always()
+        if: ${{ !cancelled() }}
         run: go run ./scripts/integration.go --minimal
       - name: Verify MinIO and two Gateway replicas
-        if: always()
+        if: ${{ !cancelled() }}
         run: go run ./scripts/integration.go --acceptance
       - name: Upload runtime test and container logs
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: runtime-integration-postgres

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -24,14 +25,14 @@ func TestDialProviders_AllProvidersRequireAndUseOAuth(t *testing.T) {
 	require.ErrorContains(t, err, "履约需要内网 OAuth2")
 
 	// 启用机器认证后，非 VPN 交付方直接通过 DialOAuth 建立连接
-	rules := []rpc.TestMachineRule{{
+	rules := []rpctest.TestMachineRule{{
 		Target:   "membership",
 		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
 		Scope:    "blade.rpc.membership.fulfillment",
 		Callers:  []string{"commerce"},
 		Identity: "machine",
 	}}
-	rpc.InstallTestMachineSecurity(t, "commerce", false, rules, "commerce", "membership")
+	rpctest.InstallTestMachineSecurity(t, "commerce", false, rules, "commerce", "membership")
 	providers, conns, err := DialProviders(configs)
 	require.NoError(t, err)
 	t.Cleanup(func() {

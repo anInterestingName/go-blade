@@ -46,6 +46,6 @@ UPDATE blade_auth_browser_session SET revoked_at = UNIX_TIMESTAMP() WHERE revoke
 
 ## 证据与待验收
 
-工程记录：[execution.md](../.scratch/remember-login/execution.md)。真实MySQL/Redis使用本轮新建的专用临时容器，结束已移除，未变更业务库。完整目标验收见Saber `doc/test/TEST-REQ-2026-022-browser-sessions.md`，包括HTTPS重启、多标签、Chrome/Edge/Firefox原生密码库、真实邮件/Hydra与两个独立Gateway进程。原生浏览器保存/更新/填充尚未执行，不能由DOM/Node测试代替。
+真实MySQL/Redis使用本轮新建的专用临时容器，结束已移除，未变更业务库（历史验证记录，完整过程日志留存于本地归档目录）。完整目标验收见Saber `doc/test/TEST-REQ-2026-022-browser-sessions.md`，包括HTTPS重启、多标签、Chrome/Edge/Firefox原生密码库、真实邮件/Hydra与两个独立Gateway进程。原生浏览器保存/更新/填充尚未执行，不能由DOM/Node测试代替。
 
 2026-11-17本机启用记录：用户已明确确认启用当前开发环境，dev-go Nacos与默认租户注册参数已更新，000016已在本机开发库应用，Auth/Gateway由用户手动启动。只读公开接口确认两项enabled均true。`deploy/nacos/dev/` 模板体现本机开关及回环来源，实际随机CSRF密钥仅由部署环境变量/Nacos安全注入，仓库模板不保存真实密钥。

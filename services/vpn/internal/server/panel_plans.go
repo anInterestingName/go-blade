@@ -65,7 +65,7 @@ func checkPanelPlanReferences(ctx context.Context, tx *gorm.DB, key string) erro
 }
 
 func (s *Server) panelBindingDB(ctx context.Context, permission, tid string, panelID int64) (*gorm.DB, *systemv1.ResolveBusinessAccessResponse, error) {
-	if !tenantPattern.MatchString(tid) || panelID <= 0 {
+	if !tenant.IsValidTenantID(tid) || panelID <= 0 {
 		return nil, nil, status.Error(codes.InvalidArgument, "面板 ID 或目标租户无效")
 	}
 	_, actor, err := s.authorizePanel(ctx, permission, tid)

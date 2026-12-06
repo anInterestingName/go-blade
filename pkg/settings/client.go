@@ -14,9 +14,21 @@ import (
 )
 
 // ClientConfig 保留受管设置客户端的可选扩展配置；运行期服务身份统一由公共 RPC 拦截器透传机器 JWT。
-type ClientConfig struct {
-	// Caller 调用方逻辑服务名称（可选，用于日志诊断，不再承载静态凭证）。
-	Caller string
+type ClientConfig struct{}
+
+// RuntimeSettingsConfig 定义业务微服务调用 System 运行时受管设置契约的可选标识配置。
+// 运行期调用方身份统一由公共 RPC 机器 JWT 透传，Caller 仅保留逻辑调用方名称覆盖。
+type RuntimeSettingsConfig struct {
+	// Caller 调用方可选服务标识；为空时由 ResolveCaller 回落至调用方默认值（如 "service-commerce"）。
+	Caller string `json:"caller,optional"`
+}
+
+// ResolveCaller 返回规范化后的调用方服务标识，缺省时回落至 defaultCaller。
+func (c RuntimeSettingsConfig) ResolveCaller(defaultCaller string) string {
+	if trimmed := strings.TrimSpace(c.Caller); trimmed != "" {
+		return trimmed
+	}
+	return defaultCaller
 }
 
 // Client 封装基于 pkg/rpc 复用已有 gRPC 连接的类型化配置读取与管理更新客户端。
@@ -38,7 +50,6 @@ func NewClient(upstream settingsv1.SettingsServiceClient, cfg ClientConfig) *Cli
 	if upstream == nil {
 		return nil
 	}
-	cfg.Caller = strings.TrimSpace(cfg.Caller)
 	return &Client{
 		upstream: upstream,
 		cfg:      cfg,

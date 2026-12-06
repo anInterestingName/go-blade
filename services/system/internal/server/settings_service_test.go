@@ -18,6 +18,7 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -191,7 +192,7 @@ func setupSettingsFixtureDB(t *testing.T) (*SystemServer, *countingSettingStore,
 	return srv, store, proxy, mr, callers
 }
 
-var settingsTestRules = []rpc.TestMachineRule{
+var settingsTestRules = []rpctest.TestMachineRule{
 	{
 		Target:   "system",
 		Methods:  []string{settingsv1.SettingsService_GetRuntimeSetting_FullMethodName},
@@ -213,7 +214,7 @@ func incomingIdentityCtx(ctx context.Context, tid string, uid int64) context.Con
 	return metadata.NewIncomingContext(ctx, metadata.Pairs(rpc.MetadataTenantID, tid, rpc.MetadataUserID, strconv.FormatInt(uid, 10)))
 }
 
-func incomingMachineUserCtx(t *testing.T, issuer *rpc.TestMachineIssuer, callerService, tid string, uid int64) context.Context {
+func incomingMachineUserCtx(t *testing.T, issuer *rpctest.TestMachineIssuer, callerService, tid string, uid int64) context.Context {
 	t.Helper()
 	srvInt := issuer.ServerInterceptor(t, "system", settingsTestRules)
 	tok := issuer.SignToken(t, callerService, "service-system", jwt.RPCMachineScope, "blade.rpc.system.runtime-settings", jwt.RPCTenantScope(tid))
@@ -230,7 +231,7 @@ func incomingMachineUserCtx(t *testing.T, issuer *rpc.TestMachineIssuer, callerS
 
 func TestSettingsService_AuthorizationAndMenuFiltering(t *testing.T) {
 	srv, _, _, _, _ := setupSettingsFixtureDB(t)
-	issuer := rpc.NewTestMachineIssuer(t, "vpn", "demo", "gateway", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "vpn", "demo", "gateway", "system")
 
 	// 1. 直接 gRPC 运行期鉴权校验（无机器身份拒绝）
 	_, err := srv.GetRuntimeSetting(t.Context(), &settingsv1.GetRuntimeSettingRequest{Key: vpnv1.KeyOperatorGrantEnabled})
@@ -307,7 +308,7 @@ func TestSettingsService_AuthorizationAndMenuFiltering(t *testing.T) {
 
 func TestSettingsService_TwoReplicasCacheInvalidationRacesAndFallback(t *testing.T) {
 	srv1, store1, proxy, mr, callers := setupSettingsFixtureDB(t)
-	issuer := rpc.NewTestMachineIssuer(t, "vpn", "demo", "gateway", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "vpn", "demo", "gateway", "system")
 	db := srv1.svcCtx.DB
 
 	// 构造第二套 System 副本，共享同一个数据库与同一个 Redis
@@ -492,7 +493,7 @@ func TestSettingsService_TwoReplicasCacheInvalidationRacesAndFallback(t *testing
 
 func TestSettingsService_LoopbackClientTimeoutAndSecondNamespace(t *testing.T) {
 	srv, store, _, _, _ := setupSettingsFixtureDB(t)
-	issuer := rpc.NewTestMachineIssuer(t, "demo", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "demo", "system")
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -547,7 +548,7 @@ func TestRuntimeSettingsMachineAuthorization(t *testing.T) {
 	policy.AllowedTenants = map[string]struct{}{tenant.DefaultTenantID: {}, "100001": {}}
 	callers["service-vpn"] = policy
 	srv := NewSystemServer(&svc.ServiceContext{}, WithSettingsCallers(callers), WithSettingsStore(store))
-	issuer := rpc.NewTestMachineIssuer(t, "vpn", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "vpn", "system")
 	srvInt := issuer.ServerInterceptor(t, "system", settingsTestRules)
 	method := &grpc.UnaryServerInfo{FullMethod: settingsv1.SettingsService_GetRuntimeSetting_FullMethodName}
 

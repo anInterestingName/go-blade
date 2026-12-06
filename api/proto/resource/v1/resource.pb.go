@@ -2078,11 +2078,11 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"object_key\x18\x01 \x01(\tR\tobjectKey\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12\x18\n" +
-	"\aexpires\x18\x04 \x01(\x03R\aexpires\"\x86\x01\n" +
+	"\aexpires\x18\x04 \x01(\x03R\aexpires\"\xa0\x01\n" +
 	"\x13ListAttachesRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\x03R\x04size\x12#\n" +
-	"\roriginal_name\x18\x03 \x01(\tR\foriginalName\x12\x1c\n" +
+	"\x04size\x18\x02 \x01(\x03R\x04size\x12=\n" +
+	"\roriginal_name\x18\x03 \x01(\tB\x18\x9a\xb5\x18\x14:\foriginalName:\x04nameR\foriginalName\x12\x1c\n" +
 	"\textension\x18\x04 \x01(\tR\textension\"\x8d\x01\n" +
 	"\x14ListAttachesResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.resource.v1.AttachInfoR\arecords\x12\x14\n" +
@@ -2097,12 +2097,12 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\x12AttachDeleteResult\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"|\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\x8b\x01\n" +
 	"\x15ListOssConfigsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x1a\n" +
-	"\bcategory\x18\x03 \x01(\tR\bcategory\x12\x19\n" +
-	"\boss_code\x18\x04 \x01(\tR\aossCode\"\x92\x01\n" +
+	"\bcategory\x18\x03 \x01(\tR\bcategory\x12(\n" +
+	"\boss_code\x18\x04 \x01(\tB\r\x9a\xb5\x18\t:\aossCodeR\aossCode\"\x92\x01\n" +
 	"\x16ListOssConfigsResponse\x124\n" +
 	"\arecords\x18\x01 \x03(\v2\x1a.resource.v1.OssConfigInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
@@ -2176,10 +2176,10 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\x11SignCommerceAsset\x12%.resource.v1.SignCommerceAssetRequest\x1a&.resource.v1.SignCommerceAssetResponse\":\x92\xb5\x186\x12\x02\b\x02\x1a0\b\x02\x12\bcommerce\x1a\"blade.rpc.resource.commerce-assets\x12\xaa\x01\n" +
 	"\x15ValidateCommerceCover\x12).resource.v1.RegisterCommerceAssetRequest\x1a*.resource.v1.RegisterCommerceAssetResponse\":\x92\xb5\x186\x12\x02\b\x02\x1a0\b\x02\x12\bcommerce\x1a\"blade.rpc.resource.commerce-assets\x12\xa2\x01\n" +
 	"\x10PutCommerceCover\x12$.resource.v1.PutCommerceCoverRequest\x1a*.resource.v1.RegisterCommerceAssetResponse\"<\x92\xb5\x188\x12\x02\b\x02\x1a2\b\x02\x12\bcommerce\x1a\"blade.rpc.resource.commerce-assets \x00\x12\xa0\x01\n" +
-	"\x10GetCommerceCover\x12).resource.v1.RegisterCommerceAssetRequest\x1a%.resource.v1.GetCommerceCoverResponse\":\x92\xb5\x186\x12\x02\b\x02\x1a0\b\x02\x12\bcommerce\x1a\"blade.rpc.resource.commerce-assets\x12\xcd\x01\n" +
-	"\x15BindAttachmentStorage\x12).resource.v1.BindAttachmentStorageRequest\x1a*.resource.v1.BindAttachmentStorageResponse\"]\x92\xb5\x18Y\n" +
-	"5\n" +
-	"\x04POST\x12#/blade-resource/attach/bind-storage \x05(\x030\x01b\x02id\x12\x1c\b\x03\x12\aoss:add\x12\rattach:delete\x18\x01\x1a\x02 \x00\x12\x8e\x01\n" +
+	"\x10GetCommerceCover\x12).resource.v1.RegisterCommerceAssetRequest\x1a%.resource.v1.GetCommerceCoverResponse\":\x92\xb5\x186\x12\x02\b\x02\x1a0\b\x02\x12\bcommerce\x1a\"blade.rpc.resource.commerce-assets\x12\xcb\x01\n" +
+	"\x15BindAttachmentStorage\x12).resource.v1.BindAttachmentStorageRequest\x1a*.resource.v1.BindAttachmentStorageResponse\"[\x92\xb5\x18W\n" +
+	"3\n" +
+	"\x04POST\x12#/blade-resource/attach/bind-storage \x01(\x02b\x02id\x12\x1c\b\x03\x12\aoss:add\x12\rattach:delete\x18\x01\x1a\x02 \x00\x12\x8e\x01\n" +
 	"\aPutFile\x12\x1b.resource.v1.PutFileRequest\x1a\x1c.resource.v1.PutFileResponse\"H\x92\xb5\x18D\n" +
 	":\n" +
 	"\x04POST\x12%/blade-resource/oss/endpoint/put-file \x05(\x030\x01H\x01P\x80\x80\x84\n" +
@@ -2189,16 +2189,16 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\x03GET\x12\x1e/blade-resource/attach/content \x05(\x030\x01@\x01\x12\x06\b\x010\x03@\x01\x1a\x02\b\x04\x12\xa3\x01\n" +
 	"\x0fGetPresignedURL\x12#.resource.v1.GetPresignedURLRequest\x1a$.resource.v1.GetPresignedURLResponse\"E\x92\xb5\x18A\n" +
 	"7\n" +
-	"\x03GET\x12*/blade-resource/oss/endpoint/presigned-url \x05(\x030\x01\x12\x02\b\x02\x1a\x02 \x01\x12\x94\x01\n" +
-	"\fListAttaches\x12 .resource.v1.ListAttachesRequest\x1a!.resource.v1.ListAttachesResponse\"?\x92\xb5\x18;\n" +
-	"(\n" +
-	"\x03GET\x12\x1b/blade-resource/attach/list \x05(\x030\x01\x12\x0f\b\x03\x12\vattach:list\x12\xa1\x01\n" +
+	"\x03GET\x12*/blade-resource/oss/endpoint/presigned-url \x05(\x030\x01\x12\x02\b\x02\x1a\x02 \x01\x12\x95\x01\n" +
+	"\fListAttaches\x12 .resource.v1.ListAttachesRequest\x1a!.resource.v1.ListAttachesResponse\"@\x92\xb5\x18<\n" +
+	")\n" +
+	"\x03GET\x12\x1b/blade-resource/attach/list \x03(\x02\xc0\x01\x01\x12\x0f\b\x03\x12\vattach:list\x12\xa1\x01\n" +
 	"\x0eDeleteAttaches\x12\".resource.v1.DeleteAttachesRequest\x1a#.resource.v1.DeleteAttachesResponse\"F\x92\xb5\x18B\n" +
 	")\n" +
-	"\x04POST\x12\x1d/blade-resource/attach/remove \x04(\x02\x12\x11\b\x03\x12\rattach:delete\x1a\x02 \x00\x12\x94\x01\n" +
-	"\x0eListOssConfigs\x12\".resource.v1.ListOssConfigsRequest\x1a#.resource.v1.ListOssConfigsResponse\"9\x92\xb5\x185\n" +
-	"%\n" +
-	"\x03GET\x12\x18/blade-resource/oss/list \x05(\x030\x01\x12\f\b\x03\x12\boss:list\x12\x97\x01\n" +
+	"\x04POST\x12\x1d/blade-resource/attach/remove \x04(\x02\x12\x11\b\x03\x12\rattach:delete\x1a\x02 \x00\x12\x95\x01\n" +
+	"\x0eListOssConfigs\x12\".resource.v1.ListOssConfigsRequest\x1a#.resource.v1.ListOssConfigsResponse\":\x92\xb5\x186\n" +
+	"&\n" +
+	"\x03GET\x12\x18/blade-resource/oss/list \x03(\x02\xc0\x01\x01\x12\f\b\x03\x12\boss:list\x12\x97\x01\n" +
 	"\rSaveOssConfig\x12!.resource.v1.SaveOssConfigRequest\x1a\".resource.v1.SaveOssConfigResponse\"?\x92\xb5\x18;\n" +
 	"(\n" +
 	"\x04POST\x12\x1a/blade-resource/oss/submit \x02(\x01H\x01\x12\v\b\x03\x12\aoss:add\x1a\x02 \x00\x12\xa1\x01\n" +

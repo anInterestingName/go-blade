@@ -432,17 +432,17 @@ func registerCommercePaymentServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route20.HTTPMethod, Path: gateway.RestPath(route20.Path), Handler: handler20}}, gateway.RouteOptions(route20)...)
 
-	route21, ok := routeByKey["POST /blade-commerce/payment/refund/review/approve"]
+	route21, ok := routeByKey["POST /blade-commerce/payment/refund/manual-resolve"]
 	if !ok {
-		return errors.New("register CommercePaymentService routes: missing contract route POST /blade-commerce/payment/refund/review/approve")
+		return errors.New("register CommercePaymentService routes: missing contract route POST /blade-commerce/payment/refund/manual-resolve")
 	}
-	ep21 := &gateway.Endpoint[*commercev1.ApproveRefundReviewRequest, *commercev1.RechargeRefund]{
+	ep21 := &gateway.Endpoint[*commercev1.ResolveManualRefundRequest, *commercev1.RechargeRefund]{
 		Route:      route21,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
-		NewRequest: func() *commercev1.ApproveRefundReviewRequest { return &commercev1.ApproveRefundReviewRequest{} },
-		Call: func(ctx context.Context, req *commercev1.ApproveRefundReviewRequest, opts ...grpc.CallOption) (*commercev1.RechargeRefund, error) {
-			return clientFn().ApproveRefundReview(ctx, req, opts...)
+		NewRequest: func() *commercev1.ResolveManualRefundRequest { return &commercev1.ResolveManualRefundRequest{} },
+		Call: func(ctx context.Context, req *commercev1.ResolveManualRefundRequest, opts ...grpc.CallOption) (*commercev1.RechargeRefund, error) {
+			return clientFn().ResolveManualRefund(ctx, req, opts...)
 		},
 	}
 	handler21, err := ep21.BuildHandler()
@@ -451,17 +451,17 @@ func registerCommercePaymentServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route21.HTTPMethod, Path: gateway.RestPath(route21.Path), Handler: handler21}}, gateway.RouteOptions(route21)...)
 
-	route22, ok := routeByKey["GET /blade-commerce/payment/refund/review/detail"]
+	route22, ok := routeByKey["POST /blade-commerce/payment/refund/review/approve"]
 	if !ok {
-		return errors.New("register CommercePaymentService routes: missing contract route GET /blade-commerce/payment/refund/review/detail")
+		return errors.New("register CommercePaymentService routes: missing contract route POST /blade-commerce/payment/refund/review/approve")
 	}
-	ep22 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.RefundReviewContext]{
+	ep22 := &gateway.Endpoint[*commercev1.ApproveRefundReviewRequest, *commercev1.RechargeRefund]{
 		Route:      route22,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
-		NewRequest: func() *commercev1.IDRequest { return &commercev1.IDRequest{} },
-		Call: func(ctx context.Context, req *commercev1.IDRequest, opts ...grpc.CallOption) (*commercev1.RefundReviewContext, error) {
-			return clientFn().GetRefundReviewContext(ctx, req, opts...)
+		NewRequest: func() *commercev1.ApproveRefundReviewRequest { return &commercev1.ApproveRefundReviewRequest{} },
+		Call: func(ctx context.Context, req *commercev1.ApproveRefundReviewRequest, opts ...grpc.CallOption) (*commercev1.RechargeRefund, error) {
+			return clientFn().ApproveRefundReview(ctx, req, opts...)
 		},
 	}
 	handler22, err := ep22.BuildHandler()
@@ -470,17 +470,17 @@ func registerCommercePaymentServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route22.HTTPMethod, Path: gateway.RestPath(route22.Path), Handler: handler22}}, gateway.RouteOptions(route22)...)
 
-	route23, ok := routeByKey["GET /blade-commerce/payment/refund/review/list"]
+	route23, ok := routeByKey["GET /blade-commerce/payment/refund/review/detail"]
 	if !ok {
-		return errors.New("register CommercePaymentService routes: missing contract route GET /blade-commerce/payment/refund/review/list")
+		return errors.New("register CommercePaymentService routes: missing contract route GET /blade-commerce/payment/refund/review/detail")
 	}
-	ep23 := &gateway.Endpoint[*commercev1.RefundReviewListRequest, *commercev1.RefundReviewList]{
+	ep23 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.RefundReviewContext]{
 		Route:      route23,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
-		NewRequest: func() *commercev1.RefundReviewListRequest { return &commercev1.RefundReviewListRequest{} },
-		Call: func(ctx context.Context, req *commercev1.RefundReviewListRequest, opts ...grpc.CallOption) (*commercev1.RefundReviewList, error) {
-			return clientFn().ListRefundReviews(ctx, req, opts...)
+		NewRequest: func() *commercev1.IDRequest { return &commercev1.IDRequest{} },
+		Call: func(ctx context.Context, req *commercev1.IDRequest, opts ...grpc.CallOption) (*commercev1.RefundReviewContext, error) {
+			return clientFn().GetRefundReviewContext(ctx, req, opts...)
 		},
 	}
 	handler23, err := ep23.BuildHandler()
@@ -489,17 +489,17 @@ func registerCommercePaymentServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route23.HTTPMethod, Path: gateway.RestPath(route23.Path), Handler: handler23}}, gateway.RouteOptions(route23)...)
 
-	route24, ok := routeByKey["POST /blade-commerce/payment/refund/review/reject"]
+	route24, ok := routeByKey["GET /blade-commerce/payment/refund/review/list"]
 	if !ok {
-		return errors.New("register CommercePaymentService routes: missing contract route POST /blade-commerce/payment/refund/review/reject")
+		return errors.New("register CommercePaymentService routes: missing contract route GET /blade-commerce/payment/refund/review/list")
 	}
-	ep24 := &gateway.Endpoint[*commercev1.RejectRefundReviewRequest, *commercev1.RechargeRefund]{
+	ep24 := &gateway.Endpoint[*commercev1.RefundReviewListRequest, *commercev1.RefundReviewList]{
 		Route:      route24,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
-		NewRequest: func() *commercev1.RejectRefundReviewRequest { return &commercev1.RejectRefundReviewRequest{} },
-		Call: func(ctx context.Context, req *commercev1.RejectRefundReviewRequest, opts ...grpc.CallOption) (*commercev1.RechargeRefund, error) {
-			return clientFn().RejectRefundReview(ctx, req, opts...)
+		NewRequest: func() *commercev1.RefundReviewListRequest { return &commercev1.RefundReviewListRequest{} },
+		Call: func(ctx context.Context, req *commercev1.RefundReviewListRequest, opts ...grpc.CallOption) (*commercev1.RefundReviewList, error) {
+			return clientFn().ListRefundReviews(ctx, req, opts...)
 		},
 	}
 	handler24, err := ep24.BuildHandler()
@@ -508,17 +508,17 @@ func registerCommercePaymentServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route24.HTTPMethod, Path: gateway.RestPath(route24.Path), Handler: handler24}}, gateway.RouteOptions(route24)...)
 
-	route25, ok := routeByKey["GET /blade-commerce/payment/settings"]
+	route25, ok := routeByKey["POST /blade-commerce/payment/refund/review/reject"]
 	if !ok {
-		return errors.New("register CommercePaymentService routes: missing contract route GET /blade-commerce/payment/settings")
+		return errors.New("register CommercePaymentService routes: missing contract route POST /blade-commerce/payment/refund/review/reject")
 	}
-	ep25 := &gateway.Endpoint[*commercev1.Empty, *commercev1.PaymentSettings]{
+	ep25 := &gateway.Endpoint[*commercev1.RejectRefundReviewRequest, *commercev1.RechargeRefund]{
 		Route:      route25,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
-		NewRequest: func() *commercev1.Empty { return &commercev1.Empty{} },
-		Call: func(ctx context.Context, req *commercev1.Empty, opts ...grpc.CallOption) (*commercev1.PaymentSettings, error) {
-			return clientFn().GetPaymentSettings(ctx, req, opts...)
+		NewRequest: func() *commercev1.RejectRefundReviewRequest { return &commercev1.RejectRefundReviewRequest{} },
+		Call: func(ctx context.Context, req *commercev1.RejectRefundReviewRequest, opts ...grpc.CallOption) (*commercev1.RechargeRefund, error) {
+			return clientFn().RejectRefundReview(ctx, req, opts...)
 		},
 	}
 	handler25, err := ep25.BuildHandler()
@@ -527,15 +527,34 @@ func registerCommercePaymentServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route25.HTTPMethod, Path: gateway.RestPath(route25.Path), Handler: handler25}}, gateway.RouteOptions(route25)...)
 
-	route26, ok := routeByKey["POST /blade-commerce/payment/settings"]
+	route26, ok := routeByKey["GET /blade-commerce/payment/settings"]
 	if !ok {
-		return errors.New("register CommercePaymentService routes: missing contract route POST /blade-commerce/payment/settings")
+		return errors.New("register CommercePaymentService routes: missing contract route GET /blade-commerce/payment/settings")
 	}
-	customHandler26, err := rt.WrapCustomHandler(route26, hooks.SavePaymentSettings)
+	ep26 := &gateway.Endpoint[*commercev1.Empty, *commercev1.PaymentSettings]{
+		Route:      route26,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *commercev1.Empty { return &commercev1.Empty{} },
+		Call: func(ctx context.Context, req *commercev1.Empty, opts ...grpc.CallOption) (*commercev1.PaymentSettings, error) {
+			return clientFn().GetPaymentSettings(ctx, req, opts...)
+		},
+	}
+	handler26, err := ep26.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route26.HTTPMethod, Path: gateway.RestPath(route26.Path), Handler: customHandler26}}, gateway.RouteOptions(route26)...)
+	server.AddRoutes([]rest.Route{{Method: route26.HTTPMethod, Path: gateway.RestPath(route26.Path), Handler: handler26}}, gateway.RouteOptions(route26)...)
+
+	route27, ok := routeByKey["POST /blade-commerce/payment/settings"]
+	if !ok {
+		return errors.New("register CommercePaymentService routes: missing contract route POST /blade-commerce/payment/settings")
+	}
+	customHandler27, err := rt.WrapCustomHandler(route27, hooks.SavePaymentSettings)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route27.HTTPMethod, Path: gateway.RestPath(route27.Path), Handler: customHandler27}}, gateway.RouteOptions(route27)...)
 
 	return nil
 }

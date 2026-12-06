@@ -10,10 +10,10 @@ import (
 	"unicode/utf8"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/mail"
 	"github.com/go-blade/services/auth/internal/model"
@@ -64,10 +64,10 @@ func (s *EmailLogic) SendPasswordResetCode(ctx context.Context, req *authv1.Send
 	if err := s.emailAttemptRate(ctx, req.GetClientIp()); err != nil {
 		return nil, err
 	}
-	if !digits(req.GetCaptchaCode(), pkgredis.DefaultCaptchaLength) {
+	if !digits(req.GetCaptchaCode(), pkgcaptcha.DefaultCaptchaLength) {
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "图形验证码错误或已失效", "The CAPTCHA code is invalid or has expired"))
 	}
-	ok, err := pkgredis.VerifyCaptcha(ctx, req.GetCaptchaKey(), req.GetCaptchaCode(), true)
+	ok, err := pkgcaptcha.VerifyCaptcha(ctx, req.GetCaptchaKey(), req.GetCaptchaCode(), true)
 	if err != nil {
 		return nil, passwordResetUnavailable(ctx)
 	}
@@ -149,7 +149,7 @@ func (s *EmailLogic) queuePasswordReset(ctx context.Context, row *model.EmailFlo
 			Delete(&model.EmailFlow{}).Error
 		logx.WithContext(cleanup).Error("password reset mail delivery failed")
 	}
-	if err := s.svcCtx.MailQueue.Submit(ctx, mail.Delivery{To: row.Email, Code: code, Purpose: mail.PurposePasswordReset, Failed: failed}); err != nil {
+	if err := s.svcCtx.MailQueue.Submit(tenant.WithTenant(ctx, row.TenantID), mail.Delivery{To: row.Email, Code: code, Purpose: mail.PurposePasswordReset, Failed: failed}); err != nil {
 		// 维持受理响应一致，独立清理未能投递的批次。
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()

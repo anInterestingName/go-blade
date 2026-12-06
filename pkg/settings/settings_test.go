@@ -13,6 +13,7 @@ import (
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -149,9 +150,7 @@ func (s *stubSettingsRPC) UpdateManagedSetting(ctx context.Context, req *setting
 func TestClientBoolSemanticsAndErrorMapping(t *testing.T) {
 	ctx := testActorCtx(t, "100001", 7)
 	stub := &stubSettingsRPC{}
-	client := settings.NewClient(stub, settings.ClientConfig{
-		Caller: "service-vpn",
-	})
+	client := settings.NewClient(stub, settings.ClientConfig{})
 
 	// 1. 缺省值 vs 显式 false 区分
 	stub.runtimeFn = func(_ context.Context, req *settingsv1.GetRuntimeSettingRequest) (*settingsv1.GetRuntimeSettingResponse, error) {
@@ -315,14 +314,14 @@ func TestLoopbackRPCNamespaceIsolation(t *testing.T) {
 	reg, err := settings.NewRegistry(vpnv1.OperatorGrantEnabled, vpnv1.CommerceFulfillmentEnabled, testDemoSetting)
 	require.NoError(t, err)
 
-	rules := []rpc.TestMachineRule{{
+	rules := []rpctest.TestMachineRule{{
 		Target:   "system",
 		Methods:  []string{"/settings.v1.SettingsService/GetRuntimeSetting"},
 		Scope:    "blade.rpc.system.runtime-settings",
 		Callers:  []string{"vpn", "demo"},
 		Identity: "either",
 	}}
-	issuer := rpc.NewTestMachineIssuer(t, "vpn", "demo", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "vpn", "demo", "system")
 
 	policies := map[string]rpc.ServiceCallerPolicy{
 		"service-vpn": {
@@ -395,14 +394,14 @@ func TestMachineBoolExplicitTenant(t *testing.T) {
 	def := vpnv1.CommerceFulfillmentEnabled
 	reg, err := settings.NewRegistry(def)
 	require.NoError(t, err)
-	rules := []rpc.TestMachineRule{{
+	rules := []rpctest.TestMachineRule{{
 		Target:   "system",
 		Methods:  []string{"/settings.v1.SettingsService/GetRuntimeSetting"},
 		Scope:    "blade.rpc.system.runtime-settings",
 		Callers:  []string{"vpn"},
 		Identity: "either",
 	}}
-	issuer := rpc.NewTestMachineIssuer(t, "vpn", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "vpn", "system")
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -448,4 +447,10 @@ func TestMachineBoolExplicitTenant(t *testing.T) {
 	require.ErrorIs(t, err, settings.ErrReadModeNotAllowed)
 	_, err = client.GetBool(ctx, def, settings.ReadAuthoritative)
 	require.ErrorIs(t, err, settings.ErrUnauthenticated)
+}
+
+func TestRuntimeSettingsConfig_ResolveCaller(t *testing.T) {
+	require.Equal(t, "service-commerce", (settings.RuntimeSettingsConfig{}).ResolveCaller("service-commerce"))
+	require.Equal(t, "service-vpn", (settings.RuntimeSettingsConfig{Caller: "   "}).ResolveCaller("service-vpn"))
+	require.Equal(t, "custom-caller", (settings.RuntimeSettingsConfig{Caller: " custom-caller "}).ResolveCaller("service-vpn"))
 }

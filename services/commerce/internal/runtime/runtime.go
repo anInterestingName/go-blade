@@ -14,6 +14,7 @@ import (
 
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/contract"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
@@ -28,6 +29,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/server"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"github.com/go-blade/services/commerce/internal/svc"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 )
 
@@ -105,10 +107,27 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 		mux.HandleFunc(route.Method+" "+route.Path, route.Handler)
 	}
 	httpServer := &http.Server{Handler: metrics.MetricsMiddleware(discovery.ServiceName(ServiceName))(trace.TraceMiddleware(discovery.ServiceName(ServiceName))(mux.ServeHTTP)), ReadHeaderTimeout: 5 * time.Second}
-	tp, err := trace.InitTracer(trace.Config{ServiceName: discovery.ServiceName(ServiceName), Endpoint: s.Config.Telemetry.Endpoint, Sampler: s.Config.Telemetry.Sampler})
+	tp, err := trace.InitTracer(trace.Config{
+		ServiceName: discovery.ServiceName(ServiceName),
+		Endpoint:    s.Config.Telemetry.Endpoint,
+		Sampler:     s.Config.Telemetry.Sampler,
+		Disabled:    s.Config.Telemetry.Disabled,
+	})
 	if err != nil {
 		return errors.New("commerce tracing initialization failed")
 	}
+	var riverPool *pgxpool.Pool
+	var closeRiverPoolOnce sync.Once
+	closeRiverPool := func() {
+		closeRiverPoolOnce.Do(func() {
+			if riverPool != nil {
+				riverPool.Close()
+			}
+		})
+	}
+	// 先注册兜底关闭再 defer lc.Shutdown，确保正常停机时先在 PhaseBackgroundWorker 停止 River，再在 PhaseObservability 关闭 PGX 池。
+	defer closeRiverPool()
+
 	lc := serviceboot.NewLifecycle(s.Health)
 	lc.Register("servers", lifecycle.PhaseServerStop, func(ctx context.Context) error {
 		serviceboot.StopGRPC(ctx, grpcServer)
@@ -137,16 +156,32 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 			return errors.New("commerce Nacos registration failed")
 		}
 	}
+	periodicServices := CommercePeriodicServices{
+		Accounts: asset.Service{DB: s.DB, Tenant: s.Config.OperatingTenantID, Directory: s.UserDirectory},
+		Payments: payments,
+	}
+	if s.DB != nil && s.DB.Dialector != nil && s.DB.Dialector.Name() == database.DriverPostgres && HasEnabledCommerceBackgroundJobs(s, periodicServices) {
+		pool, poolErr := database.OpenPGXPool(ctx, s.Config.DB, s.Config.BackgroundJobs.PGXPoolOptions()...)
+		if poolErr != nil {
+			return errors.New("commerce river pgx pool initialization failed")
+		}
+		riverPool = pool
+		lc.Register("commerce-river-pgx-pool-close", lifecycle.PhaseObservability, func(context.Context) error {
+			closeRiverPool()
+			return nil
+		})
+	}
+	if _, err := StartCommerceBackgroundJobs(ctx, s, periodicServices, riverPool, lc); err != nil {
+		return errors.New("commerce background jobs initialization failed")
+	}
+
 	workCtx, stopWorker := context.WithCancel(ctx)
 	defer stopWorker()
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
 		var workers sync.WaitGroup
-		accounts := asset.Service{DB: s.DB, Tenant: s.Config.OperatingTenantID, Directory: s.UserDirectory}
-		workers.Go(func() { accounts.RunUserAccountSync(workCtx) })
 		workers.Go(func() { payments.Run(workCtx) })
-		workers.Go(func() { payments.RunReconciliation(workCtx) })
 		workers.Go(func() {
 			servicefulfillment.Worker{DB: s.DB, Tenant: s.Config.OperatingTenantID, Providers: s.Providers}.Run(workCtx)
 		})
@@ -154,9 +189,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 	}()
 	lc.Register("workers", lifecycle.PhaseBackgroundWorker, func(ctx context.Context) error {
 		stopWorker()
-		if s.Relay != nil {
-			s.Relay.Stop()
-		}
+		s.StopOutboxRelay()
 		select {
 		case <-workerDone:
 			return nil
@@ -164,9 +197,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 			return ctx.Err()
 		}
 	})
-	if s.Relay != nil {
-		s.Relay.Start(ctx)
-	}
+	s.StartOutboxRelay(ctx)
 	return serviceboot.Serve(ctx, lc,
 		func() error { return grpcServer.Serve(rpcListener) },
 		func() error { return httpServer.Serve(httpListener) },

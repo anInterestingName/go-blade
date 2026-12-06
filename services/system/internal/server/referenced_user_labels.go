@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -11,6 +10,7 @@ import (
 	v1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/crypto"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"google.golang.org/grpc/codes"
@@ -30,11 +30,11 @@ func (s *SystemServer) ResolveReferencedUserLabels(ctx context.Context, req *v1.
 	}
 	ids := make([]int64, 0, len(req.GetUserIds()))
 	for _, raw := range req.GetUserIds() {
-		id, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+		id, err := snowflake.ParseStrictID(raw)
+		if err != nil {
 			return nil, status.Error(codes.InvalidArgument, "用户名称查询参数无效")
 		}
-		ids = append(ids, id)
+		ids = append(ids, id.Int64())
 	}
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Unavailable, "用户名称暂不可用")

@@ -39,4 +39,4 @@
 ## 关联文档
 
 - [正式需求](../../../Saber/doc/requirements/REQ-2026-024-commerce-points.md)、[详细设计](../../../Saber/doc/design/DESIGN-REQ-2026-024-commerce-points.md)、[数据库](../../../Saber/doc/design/DB-REQ-2026-024-commerce-points.md)、[测试](../../../Saber/doc/test/TEST-REQ-2026-024-commerce-points.md)。
-- [原始规格](../../.scratch/commerce-points/spec.md)、[数据库规划](../../.scratch/commerce-points/database-plan.md)、[工单01](../../.scratch/commerce-points/issues/01-requirements-and-contract.md)、[源码评估](../research/zcard-core-integration-evaluation-2026-11-17.md)。
+- [源码评估](../research/zcard-core-integration-evaluation-2026-11-17.md)、[B 批次底座说明](../database/commerce-points-foundation.md)、[C 批次交接](../database/commerce-points-c.md)。

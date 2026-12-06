@@ -43,14 +43,20 @@ type SystemServiceHooks struct {
 	DeleteTopMenusToVO func(*systemv1.DeleteTopMenusResponse) any
 	// DeleteUsersToVO 将 /system.v1.SystemService/DeleteUsers 的响应适配为兼容 VO。
 	DeleteUsersToVO func(*systemv1.DeleteUsersResponse) any
-	// GetDeptTree 提供 /system.v1.SystemService/GetDeptTree 的 custom_handler 逃生舱处理函数。
-	GetDeptTree http.HandlerFunc
+	// GetDeptTreeBeforeInvoke 在 /system.v1.SystemService/GetDeptTree 发起 RPC 前注入或校验服务端受控字段。
+	GetDeptTreeBeforeInvoke func(context.Context, *http.Request, *systemv1.GetDeptTreeRequest) error
+	// GetDeptTreeToVO 将 /system.v1.SystemService/GetDeptTree 的响应适配为兼容 VO。
+	GetDeptTreeToVO func(*systemv1.GetDeptTreeResponse) any
 	// GetMenuTreeToVO 将 /system.v1.SystemService/GetMenuTree 的响应适配为兼容 VO。
 	GetMenuTreeToVO func(*systemv1.GetMenuTreeResponse) any
-	// GetRegionTree 提供 /system.v1.SystemService/GetRegionTree 的 custom_handler 逃生舱处理函数。
-	GetRegionTree http.HandlerFunc
-	// GetRoleMenuIds 提供 /system.v1.SystemService/GetRoleMenuIds 的 custom_handler 逃生舱处理函数。
-	GetRoleMenuIds http.HandlerFunc
+	// GetRegionTreeBeforeInvoke 在 /system.v1.SystemService/GetRegionTree 发起 RPC 前注入或校验服务端受控字段。
+	GetRegionTreeBeforeInvoke func(context.Context, *http.Request, *systemv1.GetRegionTreeRequest) error
+	// GetRegionTreeToVO 将 /system.v1.SystemService/GetRegionTree 的响应适配为兼容 VO。
+	GetRegionTreeToVO func(*systemv1.GetRegionTreeResponse) any
+	// GetRoleMenuIdsBeforeInvoke 在 /system.v1.SystemService/GetRoleMenuIds 发起 RPC 前注入或校验服务端受控字段。
+	GetRoleMenuIdsBeforeInvoke func(context.Context, *http.Request, *systemv1.GetRoleMenuIdsRequest) error
+	// GetRoleMenuIdsToVO 将 /system.v1.SystemService/GetRoleMenuIds 的响应适配为兼容 VO。
+	GetRoleMenuIdsToVO func(*systemv1.GetRoleMenuIdsResponse) any
 	// GetTagCategoryDetailToVO 将 /system.v1.SystemService/GetTagCategoryDetail 的响应适配为兼容 VO。
 	GetTagCategoryDetailToVO func(*systemv1.GetTagCategoryDetailResponse) any
 	// GetTagDetailToVO 将 /system.v1.SystemService/GetTagDetail 的响应适配为兼容 VO。
@@ -59,8 +65,10 @@ type SystemServiceHooks struct {
 	GetTagOptionsToVO func(*systemv1.GetTagOptionsResponse) any
 	// GetTagTreeToVO 将 /system.v1.SystemService/GetTagTree 的响应适配为兼容 VO。
 	GetTagTreeToVO func(*systemv1.GetTagTreeResponse) any
-	// GetTenant 提供 /system.v1.SystemService/GetTenant 的 custom_handler 逃生舱处理函数。
-	GetTenant http.HandlerFunc
+	// GetTenantBeforeInvoke 在 /system.v1.SystemService/GetTenant 发起 RPC 前注入或校验服务端受控字段。
+	GetTenantBeforeInvoke func(context.Context, *http.Request, *systemv1.GetTenantRequest) error
+	// GetTenantToVO 将 /system.v1.SystemService/GetTenant 的响应适配为兼容 VO。
+	GetTenantToVO func(*systemv1.GetTenantResponse) any
 	// GetTopMenuDetailToVO 将 /system.v1.SystemService/GetTopMenuDetail 的响应适配为兼容 VO。
 	GetTopMenuDetailToVO func(*systemv1.GetTopMenuDetailResponse) any
 	// GetTopMenuGrantTreeToVO 将 /system.v1.SystemService/GetTopMenuGrantTree 的响应适配为兼容 VO。
@@ -75,8 +83,10 @@ type SystemServiceHooks struct {
 	GetUserDetailBeforeInvoke func(context.Context, *http.Request, *systemv1.GetUserDetailRequest) error
 	// GetUserDetailToVO 将 /system.v1.SystemService/GetUserDetail 的响应适配为兼容 VO。
 	GetUserDetailToVO func(*systemv1.GetUserDetailResponse) any
-	// GetUserRoutes 提供 /system.v1.SystemService/GetUserRoutes 的 custom_handler 逃生舱处理函数。
-	GetUserRoutes http.HandlerFunc
+	// GetUserRoutesBeforeInvoke 在 /system.v1.SystemService/GetUserRoutes 发起 RPC 前注入或校验服务端受控字段。
+	GetUserRoutesBeforeInvoke func(context.Context, *http.Request, *systemv1.GetUserRoutesRequest) error
+	// GetUserRoutesToVO 将 /system.v1.SystemService/GetUserRoutes 的响应适配为兼容 VO。
+	GetUserRoutesToVO func(*systemv1.GetUserRoutesResponse) any
 	// GetUserTopMenusBeforeInvoke 在 /system.v1.SystemService/GetUserTopMenus 发起 RPC 前注入或校验服务端受控字段。
 	GetUserTopMenusBeforeInvoke func(context.Context, *http.Request, *systemv1.GetUserTopMenusRequest) error
 	// GetUserTopMenusToVO 将 /system.v1.SystemService/GetUserTopMenus 的响应适配为兼容 VO。
@@ -89,32 +99,52 @@ type SystemServiceHooks struct {
 	GrantRoleMenus http.HandlerFunc
 	// GrantTopMenus 提供 /system.v1.SystemService/GrantTopMenus 的 custom_handler 逃生舱处理函数。
 	GrantTopMenus http.HandlerFunc
-	// ListAuditLogs 提供 /system.v1.SystemService/ListAuditLogs 的 custom_handler 逃生舱处理函数。
-	ListAuditLogs http.HandlerFunc
-	// ListDicts 提供 /system.v1.SystemService/ListDicts 的 custom_handler 逃生舱处理函数。
-	ListDicts http.HandlerFunc
-	// ListErrorLogs 提供 /system.v1.SystemService/ListErrorLogs 的 custom_handler 逃生舱处理函数。
-	ListErrorLogs http.HandlerFunc
-	// ListParams 提供 /system.v1.SystemService/ListParams 的 custom_handler 逃生舱处理函数。
-	ListParams http.HandlerFunc
-	// ListPosts 提供 /system.v1.SystemService/ListPosts 的 custom_handler 逃生舱处理函数。
-	ListPosts http.HandlerFunc
-	// ListRegions 提供 /system.v1.SystemService/ListRegions 的 custom_handler 逃生舱处理函数。
-	ListRegions http.HandlerFunc
-	// ListRoles 提供 /system.v1.SystemService/ListRoles 的 custom_handler 逃生舱处理函数。
-	ListRoles http.HandlerFunc
+	// ListAuditLogsBeforeInvoke 在 /system.v1.SystemService/ListAuditLogs 发起 RPC 前注入或校验服务端受控字段。
+	ListAuditLogsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListAuditLogsRequest) error
+	// ListAuditLogsToVO 将 /system.v1.SystemService/ListAuditLogs 的响应适配为兼容 VO。
+	ListAuditLogsToVO func(*systemv1.ListAuditLogsResponse) any
+	// ListDictsBeforeInvoke 在 /system.v1.SystemService/ListDicts 发起 RPC 前注入或校验服务端受控字段。
+	ListDictsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListDictsRequest) error
+	// ListDictsToVO 将 /system.v1.SystemService/ListDicts 的响应适配为兼容 VO。
+	ListDictsToVO func(*systemv1.ListDictsResponse) any
+	// ListErrorLogsBeforeInvoke 在 /system.v1.SystemService/ListErrorLogs 发起 RPC 前注入或校验服务端受控字段。
+	ListErrorLogsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListErrorLogsRequest) error
+	// ListErrorLogsToVO 将 /system.v1.SystemService/ListErrorLogs 的响应适配为兼容 VO。
+	ListErrorLogsToVO func(*systemv1.ListErrorLogsResponse) any
+	// ListParamsBeforeInvoke 在 /system.v1.SystemService/ListParams 发起 RPC 前注入或校验服务端受控字段。
+	ListParamsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListParamsRequest) error
+	// ListParamsToVO 将 /system.v1.SystemService/ListParams 的响应适配为兼容 VO。
+	ListParamsToVO func(*systemv1.ListParamsResponse) any
+	// ListPostsBeforeInvoke 在 /system.v1.SystemService/ListPosts 发起 RPC 前注入或校验服务端受控字段。
+	ListPostsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListPostsRequest) error
+	// ListPostsToVO 将 /system.v1.SystemService/ListPosts 的响应适配为兼容 VO。
+	ListPostsToVO func(*systemv1.ListPostsResponse) any
+	// ListRegionsBeforeInvoke 在 /system.v1.SystemService/ListRegions 发起 RPC 前注入或校验服务端受控字段。
+	ListRegionsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListRegionsRequest) error
+	// ListRegionsToVO 将 /system.v1.SystemService/ListRegions 的响应适配为兼容 VO。
+	ListRegionsToVO func(*systemv1.ListRegionsResponse) any
+	// ListRolesBeforeInvoke 在 /system.v1.SystemService/ListRoles 发起 RPC 前注入或校验服务端受控字段。
+	ListRolesBeforeInvoke func(context.Context, *http.Request, *systemv1.ListRolesRequest) error
+	// ListRolesToVO 将 /system.v1.SystemService/ListRoles 的响应适配为兼容 VO。
+	ListRolesToVO func(*systemv1.ListRolesResponse) any
 	// ListTagCategories 提供 /system.v1.SystemService/ListTagCategories 的 custom_handler 逃生舱处理函数。
 	ListTagCategories http.HandlerFunc
 	// ListTags 提供 /system.v1.SystemService/ListTags 的 custom_handler 逃生舱处理函数。
 	ListTags http.HandlerFunc
-	// ListTenants 提供 /system.v1.SystemService/ListTenants 的 custom_handler 逃生舱处理函数。
-	ListTenants http.HandlerFunc
+	// ListTenantsBeforeInvoke 在 /system.v1.SystemService/ListTenants 发起 RPC 前注入或校验服务端受控字段。
+	ListTenantsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListTenantsRequest) error
+	// ListTenantsToVO 将 /system.v1.SystemService/ListTenants 的响应适配为兼容 VO。
+	ListTenantsToVO func(*systemv1.ListTenantsResponse) any
 	// ListTopMenusToVO 将 /system.v1.SystemService/ListTopMenus 的响应适配为兼容 VO。
 	ListTopMenusToVO func(*systemv1.ListTopMenusResponse) any
-	// ListUsers 提供 /system.v1.SystemService/ListUsers 的 custom_handler 逃生舱处理函数。
-	ListUsers http.HandlerFunc
-	// ListUsualLogs 提供 /system.v1.SystemService/ListUsualLogs 的 custom_handler 逃生舱处理函数。
-	ListUsualLogs http.HandlerFunc
+	// ListUsersBeforeInvoke 在 /system.v1.SystemService/ListUsers 发起 RPC 前注入或校验服务端受控字段。
+	ListUsersBeforeInvoke func(context.Context, *http.Request, *systemv1.ListUsersRequest) error
+	// ListUsersToVO 将 /system.v1.SystemService/ListUsers 的响应适配为兼容 VO。
+	ListUsersToVO func(*systemv1.ListUsersResponse) any
+	// ListUsualLogsBeforeInvoke 在 /system.v1.SystemService/ListUsualLogs 发起 RPC 前注入或校验服务端受控字段。
+	ListUsualLogsBeforeInvoke func(context.Context, *http.Request, *systemv1.ListUsualLogsRequest) error
+	// ListUsualLogsToVO 将 /system.v1.SystemService/ListUsualLogs 的响应适配为兼容 VO。
+	ListUsualLogsToVO func(*systemv1.ListUsualLogsResponse) any
 	// ListVPNOptions 提供 /system.v1.SystemService/ListVPNOptions 的 custom_handler 逃生舱处理函数。
 	ListVPNOptions http.HandlerFunc
 	// RemoveTagToVO 将 /system.v1.SystemService/RemoveTag 的响应适配为兼容 VO。
@@ -199,17 +229,26 @@ func registerSystemServiceContractRoutes(
 	if hooks.DeleteUsersToVO == nil {
 		return errors.New("register SystemService routes: hooks.DeleteUsersToVO is required")
 	}
-	if hooks.GetDeptTree == nil {
-		return errors.New("register SystemService routes: hooks.GetDeptTree is required")
+	if hooks.GetDeptTreeBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.GetDeptTreeBeforeInvoke is required")
+	}
+	if hooks.GetDeptTreeToVO == nil {
+		return errors.New("register SystemService routes: hooks.GetDeptTreeToVO is required")
 	}
 	if hooks.GetMenuTreeToVO == nil {
 		return errors.New("register SystemService routes: hooks.GetMenuTreeToVO is required")
 	}
-	if hooks.GetRegionTree == nil {
-		return errors.New("register SystemService routes: hooks.GetRegionTree is required")
+	if hooks.GetRegionTreeBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.GetRegionTreeBeforeInvoke is required")
 	}
-	if hooks.GetRoleMenuIds == nil {
-		return errors.New("register SystemService routes: hooks.GetRoleMenuIds is required")
+	if hooks.GetRegionTreeToVO == nil {
+		return errors.New("register SystemService routes: hooks.GetRegionTreeToVO is required")
+	}
+	if hooks.GetRoleMenuIdsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.GetRoleMenuIdsBeforeInvoke is required")
+	}
+	if hooks.GetRoleMenuIdsToVO == nil {
+		return errors.New("register SystemService routes: hooks.GetRoleMenuIdsToVO is required")
 	}
 	if hooks.GetTagCategoryDetailToVO == nil {
 		return errors.New("register SystemService routes: hooks.GetTagCategoryDetailToVO is required")
@@ -223,8 +262,11 @@ func registerSystemServiceContractRoutes(
 	if hooks.GetTagTreeToVO == nil {
 		return errors.New("register SystemService routes: hooks.GetTagTreeToVO is required")
 	}
-	if hooks.GetTenant == nil {
-		return errors.New("register SystemService routes: hooks.GetTenant is required")
+	if hooks.GetTenantBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.GetTenantBeforeInvoke is required")
+	}
+	if hooks.GetTenantToVO == nil {
+		return errors.New("register SystemService routes: hooks.GetTenantToVO is required")
 	}
 	if hooks.GetTopMenuDetailToVO == nil {
 		return errors.New("register SystemService routes: hooks.GetTopMenuDetailToVO is required")
@@ -247,8 +289,11 @@ func registerSystemServiceContractRoutes(
 	if hooks.GetUserDetailToVO == nil {
 		return errors.New("register SystemService routes: hooks.GetUserDetailToVO is required")
 	}
-	if hooks.GetUserRoutes == nil {
-		return errors.New("register SystemService routes: hooks.GetUserRoutes is required")
+	if hooks.GetUserRoutesBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.GetUserRoutesBeforeInvoke is required")
+	}
+	if hooks.GetUserRoutesToVO == nil {
+		return errors.New("register SystemService routes: hooks.GetUserRoutesToVO is required")
 	}
 	if hooks.GetUserTopMenusBeforeInvoke == nil {
 		return errors.New("register SystemService routes: hooks.GetUserTopMenusBeforeInvoke is required")
@@ -268,26 +313,47 @@ func registerSystemServiceContractRoutes(
 	if hooks.GrantTopMenus == nil {
 		return errors.New("register SystemService routes: hooks.GrantTopMenus is required")
 	}
-	if hooks.ListAuditLogs == nil {
-		return errors.New("register SystemService routes: hooks.ListAuditLogs is required")
+	if hooks.ListAuditLogsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListAuditLogsBeforeInvoke is required")
 	}
-	if hooks.ListDicts == nil {
-		return errors.New("register SystemService routes: hooks.ListDicts is required")
+	if hooks.ListAuditLogsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListAuditLogsToVO is required")
 	}
-	if hooks.ListErrorLogs == nil {
-		return errors.New("register SystemService routes: hooks.ListErrorLogs is required")
+	if hooks.ListDictsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListDictsBeforeInvoke is required")
 	}
-	if hooks.ListParams == nil {
-		return errors.New("register SystemService routes: hooks.ListParams is required")
+	if hooks.ListDictsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListDictsToVO is required")
 	}
-	if hooks.ListPosts == nil {
-		return errors.New("register SystemService routes: hooks.ListPosts is required")
+	if hooks.ListErrorLogsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListErrorLogsBeforeInvoke is required")
 	}
-	if hooks.ListRegions == nil {
-		return errors.New("register SystemService routes: hooks.ListRegions is required")
+	if hooks.ListErrorLogsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListErrorLogsToVO is required")
 	}
-	if hooks.ListRoles == nil {
-		return errors.New("register SystemService routes: hooks.ListRoles is required")
+	if hooks.ListParamsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListParamsBeforeInvoke is required")
+	}
+	if hooks.ListParamsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListParamsToVO is required")
+	}
+	if hooks.ListPostsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListPostsBeforeInvoke is required")
+	}
+	if hooks.ListPostsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListPostsToVO is required")
+	}
+	if hooks.ListRegionsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListRegionsBeforeInvoke is required")
+	}
+	if hooks.ListRegionsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListRegionsToVO is required")
+	}
+	if hooks.ListRolesBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListRolesBeforeInvoke is required")
+	}
+	if hooks.ListRolesToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListRolesToVO is required")
 	}
 	if hooks.ListTagCategories == nil {
 		return errors.New("register SystemService routes: hooks.ListTagCategories is required")
@@ -295,17 +361,26 @@ func registerSystemServiceContractRoutes(
 	if hooks.ListTags == nil {
 		return errors.New("register SystemService routes: hooks.ListTags is required")
 	}
-	if hooks.ListTenants == nil {
-		return errors.New("register SystemService routes: hooks.ListTenants is required")
+	if hooks.ListTenantsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListTenantsBeforeInvoke is required")
+	}
+	if hooks.ListTenantsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListTenantsToVO is required")
 	}
 	if hooks.ListTopMenusToVO == nil {
 		return errors.New("register SystemService routes: hooks.ListTopMenusToVO is required")
 	}
-	if hooks.ListUsers == nil {
-		return errors.New("register SystemService routes: hooks.ListUsers is required")
+	if hooks.ListUsersBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListUsersBeforeInvoke is required")
 	}
-	if hooks.ListUsualLogs == nil {
-		return errors.New("register SystemService routes: hooks.ListUsualLogs is required")
+	if hooks.ListUsersToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListUsersToVO is required")
+	}
+	if hooks.ListUsualLogsBeforeInvoke == nil {
+		return errors.New("register SystemService routes: hooks.ListUsualLogsBeforeInvoke is required")
+	}
+	if hooks.ListUsualLogsToVO == nil {
+		return errors.New("register SystemService routes: hooks.ListUsualLogsToVO is required")
 	}
 	if hooks.ListVPNOptions == nil {
 		return errors.New("register SystemService routes: hooks.ListVPNOptions is required")
@@ -398,21 +473,43 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/dept/tree")
 	}
-	customHandler2, err := rt.WrapCustomHandler(route2, hooks.GetDeptTree)
+	ep2 := &gateway.Endpoint[*systemv1.GetDeptTreeRequest, *systemv1.GetDeptTreeResponse]{
+		Route:      route2,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.GetDeptTreeRequest { return &systemv1.GetDeptTreeRequest{} },
+		Call: func(ctx context.Context, req *systemv1.GetDeptTreeRequest, opts ...grpc.CallOption) (*systemv1.GetDeptTreeResponse, error) {
+			return clientFn().GetDeptTree(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.GetDeptTreeBeforeInvoke,
+		ToVO:         hooks.GetDeptTreeToVO,
+	}
+	handler2, err := ep2.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route2.HTTPMethod, Path: gateway.RestPath(route2.Path), Handler: customHandler2}}, gateway.RouteOptions(route2)...)
+	server.AddRoutes([]rest.Route{{Method: route2.HTTPMethod, Path: gateway.RestPath(route2.Path), Handler: handler2}}, gateway.RouteOptions(route2)...)
 
 	route3, ok := routeByKey["GET /blade-system/dict/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/dict/list")
 	}
-	customHandler3, err := rt.WrapCustomHandler(route3, hooks.ListDicts)
+	ep3 := &gateway.Endpoint[*systemv1.ListDictsRequest, *systemv1.ListDictsResponse]{
+		Route:      route3,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListDictsRequest { return &systemv1.ListDictsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListDictsRequest, opts ...grpc.CallOption) (*systemv1.ListDictsResponse, error) {
+			return clientFn().ListDicts(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListDictsBeforeInvoke,
+		ToVO:         hooks.ListDictsToVO,
+	}
+	handler3, err := ep3.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route3.HTTPMethod, Path: gateway.RestPath(route3.Path), Handler: customHandler3}}, gateway.RouteOptions(route3)...)
+	server.AddRoutes([]rest.Route{{Method: route3.HTTPMethod, Path: gateway.RestPath(route3.Path), Handler: handler3}}, gateway.RouteOptions(route3)...)
 
 	route4, ok := routeByKey["POST /blade-system/dict/remove"]
 	if !ok {
@@ -457,21 +554,43 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/api/list")
 	}
-	customHandler6, err := rt.WrapCustomHandler(route6, hooks.ListAuditLogs)
+	ep6 := &gateway.Endpoint[*systemv1.ListAuditLogsRequest, *systemv1.ListAuditLogsResponse]{
+		Route:      route6,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListAuditLogsRequest { return &systemv1.ListAuditLogsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListAuditLogsRequest, opts ...grpc.CallOption) (*systemv1.ListAuditLogsResponse, error) {
+			return clientFn().ListAuditLogs(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListAuditLogsBeforeInvoke,
+		ToVO:         hooks.ListAuditLogsToVO,
+	}
+	handler6, err := ep6.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: customHandler6}}, gateway.RouteOptions(route6)...)
+	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
 
 	route7, ok := routeByKey["GET /blade-system/log/error/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/error/list")
 	}
-	customHandler7, err := rt.WrapCustomHandler(route7, hooks.ListErrorLogs)
+	ep7 := &gateway.Endpoint[*systemv1.ListErrorLogsRequest, *systemv1.ListErrorLogsResponse]{
+		Route:      route7,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListErrorLogsRequest { return &systemv1.ListErrorLogsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListErrorLogsRequest, opts ...grpc.CallOption) (*systemv1.ListErrorLogsResponse, error) {
+			return clientFn().ListErrorLogs(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListErrorLogsBeforeInvoke,
+		ToVO:         hooks.ListErrorLogsToVO,
+	}
+	handler7, err := ep7.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: customHandler7}}, gateway.RouteOptions(route7)...)
+	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
 
 	route8, ok := routeByKey["GET /blade-system/log/usual/detail"]
 	if !ok {
@@ -497,11 +616,22 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/usual/list")
 	}
-	customHandler9, err := rt.WrapCustomHandler(route9, hooks.ListUsualLogs)
+	ep9 := &gateway.Endpoint[*systemv1.ListUsualLogsRequest, *systemv1.ListUsualLogsResponse]{
+		Route:      route9,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListUsualLogsRequest { return &systemv1.ListUsualLogsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListUsualLogsRequest, opts ...grpc.CallOption) (*systemv1.ListUsualLogsResponse, error) {
+			return clientFn().ListUsualLogs(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListUsualLogsBeforeInvoke,
+		ToVO:         hooks.ListUsualLogsToVO,
+	}
+	handler9, err := ep9.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: customHandler9}}, gateway.RouteOptions(route9)...)
+	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
 
 	route10, ok := routeByKey["POST /blade-system/log/usual/report"]
 	if !ok {
@@ -557,11 +687,22 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/menu/routes")
 	}
-	customHandler13, err := rt.WrapCustomHandler(route13, hooks.GetUserRoutes)
+	ep13 := &gateway.Endpoint[*systemv1.GetUserRoutesRequest, *systemv1.GetUserRoutesResponse]{
+		Route:      route13,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.GetUserRoutesRequest { return &systemv1.GetUserRoutesRequest{} },
+		Call: func(ctx context.Context, req *systemv1.GetUserRoutesRequest, opts ...grpc.CallOption) (*systemv1.GetUserRoutesResponse, error) {
+			return clientFn().GetUserRoutes(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.GetUserRoutesBeforeInvoke,
+		ToVO:         hooks.GetUserRoutesToVO,
+	}
+	handler13, err := ep13.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: customHandler13}}, gateway.RouteOptions(route13)...)
+	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: handler13}}, gateway.RouteOptions(route13)...)
 
 	route14, ok := routeByKey["POST /blade-system/menu/submit"]
 	if !ok {
@@ -637,11 +778,22 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/param/list")
 	}
-	customHandler18, err := rt.WrapCustomHandler(route18, hooks.ListParams)
+	ep18 := &gateway.Endpoint[*systemv1.ListParamsRequest, *systemv1.ListParamsResponse]{
+		Route:      route18,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListParamsRequest { return &systemv1.ListParamsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListParamsRequest, opts ...grpc.CallOption) (*systemv1.ListParamsResponse, error) {
+			return clientFn().ListParams(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListParamsBeforeInvoke,
+		ToVO:         hooks.ListParamsToVO,
+	}
+	handler18, err := ep18.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route18.HTTPMethod, Path: gateway.RestPath(route18.Path), Handler: customHandler18}}, gateway.RouteOptions(route18)...)
+	server.AddRoutes([]rest.Route{{Method: route18.HTTPMethod, Path: gateway.RestPath(route18.Path), Handler: handler18}}, gateway.RouteOptions(route18)...)
 
 	route19, ok := routeByKey["POST /blade-system/param/remove"]
 	if !ok {
@@ -686,11 +838,22 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/post/list")
 	}
-	customHandler21, err := rt.WrapCustomHandler(route21, hooks.ListPosts)
+	ep21 := &gateway.Endpoint[*systemv1.ListPostsRequest, *systemv1.ListPostsResponse]{
+		Route:      route21,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListPostsRequest { return &systemv1.ListPostsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListPostsRequest, opts ...grpc.CallOption) (*systemv1.ListPostsResponse, error) {
+			return clientFn().ListPosts(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListPostsBeforeInvoke,
+		ToVO:         hooks.ListPostsToVO,
+	}
+	handler21, err := ep21.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route21.HTTPMethod, Path: gateway.RestPath(route21.Path), Handler: customHandler21}}, gateway.RouteOptions(route21)...)
+	server.AddRoutes([]rest.Route{{Method: route21.HTTPMethod, Path: gateway.RestPath(route21.Path), Handler: handler21}}, gateway.RouteOptions(route21)...)
 
 	route22, ok := routeByKey["POST /blade-system/post/remove"]
 	if !ok {
@@ -735,11 +898,22 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/region/list")
 	}
-	customHandler24, err := rt.WrapCustomHandler(route24, hooks.ListRegions)
+	ep24 := &gateway.Endpoint[*systemv1.ListRegionsRequest, *systemv1.ListRegionsResponse]{
+		Route:      route24,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListRegionsRequest { return &systemv1.ListRegionsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListRegionsRequest, opts ...grpc.CallOption) (*systemv1.ListRegionsResponse, error) {
+			return clientFn().ListRegions(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListRegionsBeforeInvoke,
+		ToVO:         hooks.ListRegionsToVO,
+	}
+	handler24, err := ep24.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route24.HTTPMethod, Path: gateway.RestPath(route24.Path), Handler: customHandler24}}, gateway.RouteOptions(route24)...)
+	server.AddRoutes([]rest.Route{{Method: route24.HTTPMethod, Path: gateway.RestPath(route24.Path), Handler: handler24}}, gateway.RouteOptions(route24)...)
 
 	route25, ok := routeByKey["POST /blade-system/region/remove"]
 	if !ok {
@@ -774,11 +948,22 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/region/tree")
 	}
-	customHandler27, err := rt.WrapCustomHandler(route27, hooks.GetRegionTree)
+	ep27 := &gateway.Endpoint[*systemv1.GetRegionTreeRequest, *systemv1.GetRegionTreeResponse]{
+		Route:      route27,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.GetRegionTreeRequest { return &systemv1.GetRegionTreeRequest{} },
+		Call: func(ctx context.Context, req *systemv1.GetRegionTreeRequest, opts ...grpc.CallOption) (*systemv1.GetRegionTreeResponse, error) {
+			return clientFn().GetRegionTree(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.GetRegionTreeBeforeInvoke,
+		ToVO:         hooks.GetRegionTreeToVO,
+	}
+	handler27, err := ep27.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route27.HTTPMethod, Path: gateway.RestPath(route27.Path), Handler: customHandler27}}, gateway.RouteOptions(route27)...)
+	server.AddRoutes([]rest.Route{{Method: route27.HTTPMethod, Path: gateway.RestPath(route27.Path), Handler: handler27}}, gateway.RouteOptions(route27)...)
 
 	route28, ok := routeByKey["POST /blade-system/role/grant"]
 	if !ok {
@@ -804,21 +989,43 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/role/list")
 	}
-	customHandler30, err := rt.WrapCustomHandler(route30, hooks.ListRoles)
+	ep30 := &gateway.Endpoint[*systemv1.ListRolesRequest, *systemv1.ListRolesResponse]{
+		Route:      route30,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListRolesRequest { return &systemv1.ListRolesRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListRolesRequest, opts ...grpc.CallOption) (*systemv1.ListRolesResponse, error) {
+			return clientFn().ListRoles(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListRolesBeforeInvoke,
+		ToVO:         hooks.ListRolesToVO,
+	}
+	handler30, err := ep30.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route30.HTTPMethod, Path: gateway.RestPath(route30.Path), Handler: customHandler30}}, gateway.RouteOptions(route30)...)
+	server.AddRoutes([]rest.Route{{Method: route30.HTTPMethod, Path: gateway.RestPath(route30.Path), Handler: handler30}}, gateway.RouteOptions(route30)...)
 
 	route31, ok := routeByKey["GET /blade-system/role/menu-keys"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/role/menu-keys")
 	}
-	customHandler31, err := rt.WrapCustomHandler(route31, hooks.GetRoleMenuIds)
+	ep31 := &gateway.Endpoint[*systemv1.GetRoleMenuIdsRequest, *systemv1.GetRoleMenuIdsResponse]{
+		Route:      route31,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.GetRoleMenuIdsRequest { return &systemv1.GetRoleMenuIdsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.GetRoleMenuIdsRequest, opts ...grpc.CallOption) (*systemv1.GetRoleMenuIdsResponse, error) {
+			return clientFn().GetRoleMenuIds(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.GetRoleMenuIdsBeforeInvoke,
+		ToVO:         hooks.GetRoleMenuIdsToVO,
+	}
+	handler31, err := ep31.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: customHandler31}}, gateway.RouteOptions(route31)...)
+	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: handler31}}, gateway.RouteOptions(route31)...)
 
 	route32, ok := routeByKey["POST /blade-system/role/remove"]
 	if !ok {
@@ -1063,21 +1270,43 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tenant/info")
 	}
-	customHandler48, err := rt.WrapCustomHandler(route48, hooks.GetTenant)
+	ep48 := &gateway.Endpoint[*systemv1.GetTenantRequest, *systemv1.GetTenantResponse]{
+		Route:      route48,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.GetTenantRequest { return &systemv1.GetTenantRequest{} },
+		Call: func(ctx context.Context, req *systemv1.GetTenantRequest, opts ...grpc.CallOption) (*systemv1.GetTenantResponse, error) {
+			return clientFn().GetTenant(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.GetTenantBeforeInvoke,
+		ToVO:         hooks.GetTenantToVO,
+	}
+	handler48, err := ep48.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route48.HTTPMethod, Path: gateway.RestPath(route48.Path), Handler: customHandler48}}, gateway.RouteOptions(route48)...)
+	server.AddRoutes([]rest.Route{{Method: route48.HTTPMethod, Path: gateway.RestPath(route48.Path), Handler: handler48}}, gateway.RouteOptions(route48)...)
 
 	route49, ok := routeByKey["GET /blade-system/tenant/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tenant/list")
 	}
-	customHandler49, err := rt.WrapCustomHandler(route49, hooks.ListTenants)
+	ep49 := &gateway.Endpoint[*systemv1.ListTenantsRequest, *systemv1.ListTenantsResponse]{
+		Route:      route49,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListTenantsRequest { return &systemv1.ListTenantsRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListTenantsRequest, opts ...grpc.CallOption) (*systemv1.ListTenantsResponse, error) {
+			return clientFn().ListTenants(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListTenantsBeforeInvoke,
+		ToVO:         hooks.ListTenantsToVO,
+	}
+	handler49, err := ep49.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route49.HTTPMethod, Path: gateway.RestPath(route49.Path), Handler: customHandler49}}, gateway.RouteOptions(route49)...)
+	server.AddRoutes([]rest.Route{{Method: route49.HTTPMethod, Path: gateway.RestPath(route49.Path), Handler: handler49}}, gateway.RouteOptions(route49)...)
 
 	route50, ok := routeByKey["POST /blade-system/tenant/remove"]
 	if !ok {
@@ -1244,11 +1473,22 @@ func registerSystemServiceContractRoutes(
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/user/list")
 	}
-	customHandler59, err := rt.WrapCustomHandler(route59, hooks.ListUsers)
+	ep59 := &gateway.Endpoint[*systemv1.ListUsersRequest, *systemv1.ListUsersResponse]{
+		Route:      route59,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.ListUsersRequest { return &systemv1.ListUsersRequest{} },
+		Call: func(ctx context.Context, req *systemv1.ListUsersRequest, opts ...grpc.CallOption) (*systemv1.ListUsersResponse, error) {
+			return clientFn().ListUsers(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListUsersBeforeInvoke,
+		ToVO:         hooks.ListUsersToVO,
+	}
+	handler59, err := ep59.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route59.HTTPMethod, Path: gateway.RestPath(route59.Path), Handler: customHandler59}}, gateway.RouteOptions(route59)...)
+	server.AddRoutes([]rest.Route{{Method: route59.HTTPMethod, Path: gateway.RestPath(route59.Path), Handler: handler59}}, gateway.RouteOptions(route59)...)
 
 	route60, ok := routeByKey["POST /blade-system/user/remove"]
 	if !ok {

@@ -4,20 +4,16 @@ package oss
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/go-blade/pkg/i18n"
 	"time"
 
-	"github.com/go-blade/pkg/response"
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 )
@@ -349,105 +345,54 @@ func TestS3Provider_WithMockS3Server(t *testing.T) {
 	}
 }
 
-func TestUploadAndPresignedHTTPHandlers(t *testing.T) {
-	provider, err := NewProvider(Config{
-		Driver:      DriverMemory,
-		Endpoint:    "http://oss.blade.local",
-		BucketName:  "blade-resource",
-		MaxFileSize: 1024 * 1024,
-	})
-	if err != nil {
-		t.Fatalf("NewProvider failed: %v", err)
+// TestS3Provider_RequiresCredentials 验证 S3/MinIO 驱动不再静默填充默认 minioadmin 凭据。
+func TestS3Provider_RequiresCredentials(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+	}{
+		{
+			name: "s3 missing accessKey",
+			cfg: Config{
+				Driver:    DriverS3,
+				Endpoint:  "http://127.0.0.1:9000",
+				AccessKey: "   ",
+				SecretKey: "test-sk",
+			},
+		},
+		{
+			name: "s3 missing secretKey",
+			cfg: Config{
+				Driver:    DriverS3,
+				Endpoint:  "http://127.0.0.1:9000",
+				AccessKey: "test-ak",
+				SecretKey: "",
+			},
+		},
+		{
+			name: "minio missing both credentials",
+			cfg: Config{
+				Driver:   DriverMinIO,
+				Endpoint: "http://127.0.0.1:9000",
+			},
+		},
 	}
 
-	uploadHandler := UploadHTTPHandler(provider)
-	presignHandler := PresignedURLHTTPHandler(provider)
-
-	// 1. 测试表单上传成功（携带 Blade-Tenant-Id 请求头）
-	var bodyBuf bytes.Buffer
-	mw := multipart.NewWriter(&bodyBuf)
-	fw, err := mw.CreateFormFile("file", "../../avatar.png")
-	if err != nil {
-		t.Fatalf("CreateFormFile failed: %v", err)
-	}
-	fileBytes := []byte("fake-png-binary-content")
-	_, _ = fw.Write(fileBytes)
-	_ = mw.Close()
-
-	req := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", &bodyBuf)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set(tenant.HeaderTenantID, "999999")
-	rec := httptest.NewRecorder()
-
-	uploadHandler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected HTTP 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	var uploadResp response.Response[OssFile]
-	if err := json.Unmarshal(rec.Body.Bytes(), &uploadResp); err != nil {
-		t.Fatalf("failed to unmarshal upload response: %v", err)
-	}
-	if !uploadResp.Success || uploadResp.Code != xerr.OK {
-		t.Fatalf("expected success response, got: %+v", uploadResp)
-	}
-	if !strings.HasPrefix(uploadResp.Data.Name, "999999/") || !strings.HasSuffix(uploadResp.Data.Name, "_avatar.png") {
-		t.Fatalf("expected sanitized tenant object key, got: %s", uploadResp.Data.Name)
-	}
-	if strings.Contains(uploadResp.Data.Name, "..") {
-		t.Fatalf("path traversal not stripped in uploaded object key: %s", uploadResp.Data.Name)
-	}
-	if uploadResp.Data.Size != int64(len(fileBytes)) {
-		t.Fatalf("expected size %d, got %d", len(fileBytes), uploadResp.Data.Size)
-	}
-
-	// 2. 测试上传非法后缀文件被拦截
-	var badBuf bytes.Buffer
-	badMw := multipart.NewWriter(&badBuf)
-	badFw, _ := badMw.CreateFormFile("file", "trojan.exe")
-	_, _ = badFw.Write([]byte("MZ..."))
-	_ = badMw.Close()
-
-	badReq := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", &badBuf)
-	badReq.Header.Set("Content-Type", badMw.FormDataContentType())
-	badRec := httptest.NewRecorder()
-
-	uploadHandler.ServeHTTP(badRec, badReq)
-
-	var badResp response.Response[any]
-	if err := json.Unmarshal(badRec.Body.Bytes(), &badResp); err != nil {
-		t.Fatalf("failed to unmarshal bad upload response: %v", err)
-	}
-	if badResp.Success || badResp.Code != xerr.RequestParamError {
-		t.Fatalf("expected 400 RequestParamError for .exe upload, got: %+v", badResp)
-	}
-
-	// 3. 测试 PresignedURLHTTPHandler (PUT & GET)
-	putPresignReq := httptest.NewRequest(http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=PUT&filename=contract.pdf&expires=600", nil)
-	putPresignReq.Header.Set(tenant.HeaderTenantID, "999999")
-	putPresignRec := httptest.NewRecorder()
-	presignHandler.ServeHTTP(putPresignRec, putPresignReq)
-
-	var putPresignResp response.Response[PresignedURLData]
-	if err := json.Unmarshal(putPresignRec.Body.Bytes(), &putPresignResp); err != nil {
-		t.Fatalf("failed to unmarshal presigned PUT response: %v", err)
-	}
-	if !putPresignResp.Success || !strings.HasPrefix(putPresignResp.Data.ObjectKey, "999999/") || putPresignResp.Data.Expires != 600 {
-		t.Fatalf("unexpected presigned PUT response: %+v", putPresignResp)
-	}
-
-	getPresignReq := httptest.NewRequest(http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=GET&objectKey="+url.QueryEscape(uploadResp.Data.Name), nil)
-	getPresignReq.Header.Set(tenant.HeaderTenantID, "999999")
-	getPresignRec := httptest.NewRecorder()
-	presignHandler.ServeHTTP(getPresignRec, getPresignReq)
-
-	var getPresignResp response.Response[PresignedURLData]
-	if err := json.Unmarshal(getPresignRec.Body.Bytes(), &getPresignResp); err != nil {
-		t.Fatalf("failed to unmarshal presigned GET response: %v", err)
-	}
-	if !getPresignResp.Success || getPresignResp.Data.Method != http.MethodGet || getPresignResp.Data.URL == "" {
-		t.Fatalf("unexpected presigned GET response: %+v", getPresignResp)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s3p, s3Err := NewS3Provider(tc.cfg)
+			if s3p != nil || s3Err == nil {
+				t.Fatalf("NewS3Provider expected nil provider and error, got provider=%v err=%v", s3p, s3Err)
+			}
+			_, err := NewProvider(tc.cfg)
+			if err == nil {
+				t.Fatalf("NewProvider expected error for missing S3/MinIO credentials, got nil")
+			}
+			ce, ok := err.(*xerr.CodeError)
+			if !ok || ce.Code != xerr.RequestParamError {
+				t.Fatalf("expected RequestParamError(400), got %v", err)
+			}
+		})
 	}
 }
 

@@ -5,10 +5,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/exporters/jaeger"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -25,12 +25,14 @@ const (
 
 // Config 链路追踪配置。
 type Config struct {
-	// Endpoint OTLP HTTP 或 Jaeger 上报端点 (如 http://127.0.0.1:4318/v1/traces 或 http://127.0.0.1:14268/api/traces)
+	// Endpoint OTLP HTTP 上报端点 (如 http://127.0.0.1:4318/v1/traces)
 	Endpoint string `json:"endpoint,optional"`
 	// Sampler 采样比率 (0.0 至 1.0，默认为 1.0 全量采样)
 	Sampler float64 `json:"sampler,optional"`
 	// ServiceName 当前微服务名 (如 service-gateway, service-auth)
 	ServiceName string `json:"serviceName,optional"`
+	// Disabled 为 true 时跳过远程 OTLP Exporter 初始化，仅保留本地内存采样 TracerProvider。
+	Disabled bool `json:"disabled,optional"`
 }
 
 // TracerProviderHolder 包装 TracerProvider 与释放逻辑。
@@ -39,9 +41,8 @@ type TracerProviderHolder struct {
 }
 
 // InitTracer 初始化全局 OpenTelemetry TracerProvider。
-// 若 cfg.Endpoint 包含 "/api/traces" 则兼容 Jaeger Exporter；
-// 若 cfg.Endpoint 为其他非空地址则使用标准 OTLP HTTP Exporter；
-// 若 cfg.Endpoint 为空则创建无 Exporter 的内存采样 TracerProvider，确保本地总是能生成有效的 TraceID 和 SpanID。
+// 若 cfg.Disabled 为 false 且 cfg.Endpoint 为非空地址则使用标准 OTLP HTTP Exporter（拒绝已淘汰的 Jaeger Thrift /api/traces 端点并给出迁移提示）；
+// 若 cfg.Disabled 为 true 或 cfg.Endpoint 为空则创建无 Exporter 的内存采样 TracerProvider，确保本地总是能生成有效的 TraceID 和 SpanID。
 func InitTracer(cfg Config) (*TracerProviderHolder, error) {
 	if cfg.Sampler <= 0 {
 		cfg.Sampler = 1.0
@@ -53,20 +54,23 @@ func InitTracer(cfg Config) (*TracerProviderHolder, error) {
 	var exp sdktrace.SpanExporter
 	var err error
 	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint != "" {
+	if !cfg.Disabled && endpoint != "" {
 		if strings.Contains(endpoint, "/api/traces") {
-			exp, err = jaeger.New(jaeger.WithCollectorEndpoint(jaeger.WithEndpoint(endpoint)))
-			if err != nil {
-				return nil, fmt.Errorf("create jaeger exporter failed: %w", err)
-			}
-		} else {
-			if !strings.Contains(endpoint, "://") {
-				endpoint = "http://" + endpoint
-			}
-			exp, err = otlptracehttp.New(context.Background(), otlptracehttp.WithEndpointURL(endpoint))
-			if err != nil {
-				return nil, fmt.Errorf("create otlp http exporter failed: %w", err)
-			}
+			return nil, fmt.Errorf("legacy jaeger collector endpoint %q is no longer supported; use OTLP HTTP endpoint (e.g. http://127.0.0.1:4318/v1/traces)", endpoint)
+		}
+		if !strings.Contains(endpoint, "://") {
+			endpoint = "http://" + endpoint
+		}
+		parsed, parseErr := url.Parse(endpoint)
+		if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, fmt.Errorf("invalid otlp http endpoint %q: expected http(s)://host:port[/v1/traces]", cfg.Endpoint)
+		}
+		if parsed.Path == "/" {
+			parsed.Path = ""
+		}
+		exp, err = otlptracehttp.New(context.Background(), otlptracehttp.WithEndpointURL(parsed.String()))
+		if err != nil {
+			return nil, fmt.Errorf("create otlp http exporter failed: %w", err)
 		}
 	}
 

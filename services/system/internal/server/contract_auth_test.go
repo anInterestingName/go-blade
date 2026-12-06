@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	pkgconfig "github.com/go-blade/pkg/config"
@@ -27,6 +28,7 @@ import (
 	pkghealth "github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -40,6 +42,7 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 	reg, err := contract.Load(
 		systemv1.File_api_proto_system_v1_system_proto,
 		settingsv1.File_api_proto_settings_v1_settings_proto,
+		mailv1.File_api_proto_mail_v1_mail_proto,
 	)
 	require.NoError(t, err)
 
@@ -55,6 +58,14 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 	setSvc, ok := reg.Service(settingsv1.SettingsService_ServiceDesc.ServiceName)
 	require.True(t, ok)
 	require.Len(t, setSvc.Methods, 3)
+
+	mailSvc, ok := reg.Service(mailv1.MailService_ServiceDesc.ServiceName)
+	require.True(t, ok)
+	require.Len(t, mailSvc.Methods, 17)
+	require.Equal(t, "system", mailSvc.LogicalService)
+	require.Equal(t, "blade.rpc.system.mail-admin", mailSvc.DefaultRPCScope)
+	require.Equal(t, contract.RpcIdentityUser, mailSvc.DefaultRPCIdentity)
+	require.Equal(t, contract.BackendAuthGatewayDelegated, mailSvc.BackendAuthMode)
 
 	// 验证 ListVPNOptions 5 条绑定各自精确权限覆写
 	expectedVPNPerms := map[string]string{
@@ -158,6 +169,19 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 	require.Equal(t, "user", managedSettingRule.Identity)
 	require.Equal(t, "blade.rpc.system.manage-settings", managedSettingRule.Scope)
 	require.Equal(t, []string{"commerce", "gateway"}, managedSettingRule.Callers)
+
+	mailDispatchRule, ok := findExactRule(mailv1.MailService_SendMail_FullMethodName)
+	require.True(t, ok)
+	require.True(t, slices.Contains(mailDispatchRule.Methods, mailv1.MailService_GetRuntimeStatus_FullMethodName))
+	require.Equal(t, "machine", mailDispatchRule.Identity)
+	require.Equal(t, "blade.rpc.system.mail-dispatch", mailDispatchRule.Scope)
+	require.Equal(t, []string{"auth"}, mailDispatchRule.Callers)
+
+	mailAdminWildcard, ok := findExactRule("/" + mailv1.MailService_ServiceDesc.ServiceName + "/*")
+	require.True(t, ok)
+	require.Equal(t, "user", mailAdminWildcard.Identity)
+	require.Equal(t, "blade.rpc.system.mail-admin", mailAdminWildcard.Scope)
+	require.Equal(t, []string{"gateway"}, mailAdminWildcard.Callers)
 }
 
 func TestNewSystemContractAuthInterceptor(t *testing.T) {
@@ -190,6 +214,10 @@ func TestNewSystemContractAuthInterceptor(t *testing.T) {
 		settingsv1.SettingsService_GetRuntimeSetting_FullMethodName,
 		settingsv1.SettingsService_GetManagedSetting_FullMethodName,
 		settingsv1.SettingsService_UpdateManagedSetting_FullMethodName,
+		mailv1.MailService_GetMailOverview_FullMethodName,
+		mailv1.MailService_SaveMailChannel_FullMethodName,
+		mailv1.MailService_SaveMailTemplate_FullMethodName,
+		mailv1.MailService_ListMailDeliveryLogs_FullMethodName,
 	} {
 		called := false
 		_, err := ic(userCtx, nil, &grpc.UnaryServerInfo{FullMethod: fullMethod}, func(ctx context.Context, req any) (any, error) {
@@ -220,6 +248,10 @@ func TestNewSystemContractAuthInterceptor(t *testing.T) {
 		systemv1.SystemService_ResolveReferencedUserLabels_FullMethodName,
 		settingsv1.SettingsService_GetManagedSetting_FullMethodName,
 		settingsv1.SettingsService_UpdateManagedSetting_FullMethodName,
+		mailv1.MailService_GetMailOverview_FullMethodName,
+		mailv1.MailService_SaveMailChannel_FullMethodName,
+		mailv1.MailService_SaveMailTemplate_FullMethodName,
+		mailv1.MailService_ListMailDeliveryLogs_FullMethodName,
 	} {
 		_, err := ic(noUserCtx, nil, &grpc.UnaryServerInfo{FullMethod: fullMethod}, func(context.Context, any) (any, error) {
 			t.Fatalf("%s should reject call without user identity", fullMethod)
@@ -243,18 +275,25 @@ func TestNewSystemContractAuthInterceptor(t *testing.T) {
 	}
 
 	// 3.5. MACHINE 方法禁止用户委托且拒绝未认证调用方 (PermissionDenied)
-	for _, ctxCase := range []context.Context{userCtx, noUserCtx} {
-		_, err := ic(ctxCase, nil, &grpc.UnaryServerInfo{FullMethod: systemv1.SystemService_ResolveNotificationRecipients_FullMethodName}, func(context.Context, any) (any, error) {
-			t.Fatalf("ResolveNotificationRecipients should reject user or unauthenticated caller")
-			return nil, nil
-		})
-		require.Equal(t, codes.PermissionDenied, status.Code(err))
+	for _, fullMethod := range []string{
+		systemv1.SystemService_ResolveNotificationRecipients_FullMethodName,
+		mailv1.MailService_SendMail_FullMethodName,
+		mailv1.MailService_GetRuntimeStatus_FullMethodName,
+	} {
+		for _, ctxCase := range []context.Context{userCtx, noUserCtx} {
+			_, err := ic(ctxCase, nil, &grpc.UnaryServerInfo{FullMethod: fullMethod}, func(context.Context, any) (any, error) {
+				t.Fatalf("%s should reject user or unauthenticated caller", fullMethod)
+				return nil, nil
+			})
+			require.Equal(t, codes.PermissionDenied, status.Code(err), fullMethod)
+		}
 	}
 
 	// 4. 未声明方法与未声明服务 Fail-Closed 拒绝 (PermissionDenied)
 	for _, undeclared := range []string{
 		"/system.v1.SystemService/Unknown",
 		"/settings.v1.SettingsService/Unknown",
+		"/mail.v1.MailService/Unknown",
 		"/unknown.v1.UnregisteredService/Ping",
 	} {
 		_, err := ic(userCtx, nil, &grpc.UnaryServerInfo{FullMethod: undeclared}, func(context.Context, any) (any, error) {
@@ -309,6 +348,7 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 	reg, err := contract.Load(
 		systemv1.File_api_proto_system_v1_system_proto,
 		settingsv1.File_api_proto_settings_v1_settings_proto,
+		mailv1.File_api_proto_mail_v1_mail_proto,
 	)
 	require.NoError(t, err)
 	rules, err := reg.CompileRPCPolicies(nil)
@@ -335,16 +375,18 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 		"PrivateKey":  string(srvKeyPEM),
 	})
 	require.NoError(t, err)
-	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "system", true, sharedJSON, credJSON)
+	rpctest.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "system", true, sharedJSON, credJSON)
 
 	authInterceptor, err := NewSystemContractAuthInterceptor()
 	require.NoError(t, err)
 
 	capSys := &contractCaptureSystemServer{}
 	capSet := &contractCaptureSettingsServer{}
+	capMail := &contractCaptureMailServer{}
 	grpcServer := pkgrpc.NewServer(grpc.ChainUnaryInterceptor(authInterceptor))
 	systemv1.RegisterSystemServiceServer(grpcServer, capSys)
 	settingsv1.RegisterSettingsServiceServer(grpcServer, capSet)
+	mailv1.RegisterMailServiceServer(grpcServer, capMail)
 	pkghealth.RegisterGRPCHealthServer(grpcServer, pkghealth.NewChecker())
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -367,6 +409,7 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 
 	sysClient := systemv1.NewSystemServiceClient(conn)
 	setClient := settingsv1.NewSettingsServiceClient(conn)
+	mailClient := mailv1.NewMailServiceClient(conn)
 
 	signMachineToken := func(clientID string, scopes ...string) string {
 		now := time.Now()
@@ -381,8 +424,8 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 		})
 	}
 
-	gatewayTok := signMachineToken("client-gateway", jwt.RPCMachineScope, "blade.rpc.system.access", "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.manage-settings", jwt.RPCTenantScope("000000"))
-	authTok := signMachineToken("client-auth", jwt.RPCMachineScope, "blade.rpc.system.access", "blade.rpc.system.identity", jwt.RPCTenantScope("000000"))
+	gatewayTok := signMachineToken("client-gateway", jwt.RPCMachineScope, "blade.rpc.system.access", "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.manage-settings", "blade.rpc.system.mail-admin", jwt.RPCTenantScope("000000"))
+	authTok := signMachineToken("client-auth", jwt.RPCMachineScope, "blade.rpc.system.access", "blade.rpc.system.identity", "blade.rpc.system.mail-dispatch", jwt.RPCTenantScope("000000"))
 	vpnTok := signMachineToken("client-vpn", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.runtime-settings", jwt.RPCTenantScope("000000"))
 	commerceTok := signMachineToken("client-commerce", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.business-access", "blade.rpc.system.commerce-roster", "blade.rpc.system.manage-settings", "blade.rpc.system.notification-recipients", jwt.RPCTenantScope("000000"))
 	deskTok := signMachineToken("client-desk", jwt.RPCMachineScope, "blade.rpc.system.identity", "blade.rpc.system.report", "blade.rpc.system.notification-recipients", jwt.RPCTenantScope("000000"))
@@ -482,6 +525,29 @@ func TestSystemContractAuth_CallerAndIdentityEnforced(t *testing.T) {
 	require.NoError(t, err)
 	_, err = setClient.GetManagedSetting(withBearer(userCtx, vpnTok), &settingsv1.GetManagedSettingRequest{Key: "vpn.test"})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 8. MailService 一并受控：管理接口仅允许 gateway 用户态，SendMail/GetRuntimeStatus 仅允许 auth 纯机器态
+	_, err = mailClient.GetMailOverview(withBearer(userCtx, gatewayTok), &mailv1.GetMailOverviewRequest{})
+	require.NoError(t, err)
+	_, err = mailClient.GetMailOverview(withBearer(tenantCtx, gatewayTok), &mailv1.GetMailOverviewRequest{})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = mailClient.GetMailOverview(withBearer(userCtx, authTok), &mailv1.GetMailOverviewRequest{})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	_, err = mailClient.GetRuntimeStatus(withBearer(tenantCtx, authTok), &mailv1.GetRuntimeStatusRequest{TenantId: "000000"})
+	require.NoError(t, err)
+	_, err = mailClient.SendMail(withBearer(tenantCtx, authTok), &mailv1.SendMailRequest{TenantId: "000000", SceneCode: "auth.login_code", To: "u@example.com"})
+	require.NoError(t, err)
+	// auth 携带用户态调用 MACHINE 接口被拒绝
+	_, err = mailClient.SendMail(withBearer(userCtx, authTok), &mailv1.SendMailRequest{TenantId: "000000", SceneCode: "auth.login_code", To: "u@example.com"})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	// gateway/commerce/vpn/unknown 调用 SendMail 与 GetRuntimeStatus 均被拒绝
+	for _, tok := range []string{gatewayTok, commerceTok, vpnTok, unknownTok} {
+		_, err = mailClient.SendMail(withBearer(tenantCtx, tok), &mailv1.SendMailRequest{TenantId: "000000", SceneCode: "auth.login_code", To: "u@example.com"})
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		_, err = mailClient.GetRuntimeStatus(withBearer(tenantCtx, tok), &mailv1.GetRuntimeStatusRequest{TenantId: "000000"})
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+	}
 }
 
 type contractCaptureSystemServer struct {
@@ -541,6 +607,22 @@ func (s *contractCaptureSettingsServer) GetRuntimeSetting(_ context.Context, _ *
 
 func (s *contractCaptureSettingsServer) GetManagedSetting(_ context.Context, _ *settingsv1.GetManagedSettingRequest) (*settingsv1.GetManagedSettingResponse, error) {
 	return &settingsv1.GetManagedSettingResponse{}, nil
+}
+
+type contractCaptureMailServer struct {
+	mailv1.UnimplementedMailServiceServer
+}
+
+func (s *contractCaptureMailServer) GetMailOverview(_ context.Context, _ *mailv1.GetMailOverviewRequest) (*mailv1.MailOverview, error) {
+	return &mailv1.MailOverview{}, nil
+}
+
+func (s *contractCaptureMailServer) GetRuntimeStatus(_ context.Context, _ *mailv1.GetRuntimeStatusRequest) (*mailv1.GetRuntimeStatusResponse, error) {
+	return &mailv1.GetRuntimeStatusResponse{}, nil
+}
+
+func (s *contractCaptureMailServer) SendMail(_ context.Context, _ *mailv1.SendMailRequest) (*mailv1.SendMailResponse, error) {
+	return &mailv1.SendMailResponse{}, nil
 }
 
 func signSystemRS256JWT(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any) string {

@@ -129,3 +129,55 @@ func TestPaymentServerTestPaymentMerchantAuthorization(t *testing.T) {
 	_, err = paymentEdit.DeletePaymentMerchant(actor(1), &v1.DeletePaymentMerchantRequest{Id: "invalid-id", Revision: "1"})
 	wantCode(t, err, xerr.RequestParamError)
 }
+
+// TestPaymentServerResolveManualRefundAuthorization 验证人工核实结案 RPC 严格要求 commerce:payment:refund 权限并收敛公共错误。
+func TestPaymentServerResolveManualRefundAuthorization(t *testing.T) {
+	db := sqliteDB(t)
+	ddls := []string{
+		`CREATE TABLE blade_commerce_recharge_order (
+			id INTEGER PRIMARY KEY,
+			tenant_id TEXT NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_order (
+			id INTEGER PRIMARY KEY,
+			recharge_id INTEGER NOT NULL,
+			merchant_id INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_payment_refund (
+			id INTEGER PRIMARY KEY,
+			payment_id INTEGER NOT NULL,
+			merchant_id INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL
+		)`,
+	}
+	for _, ddl := range ddls {
+		require.NoError(t, db.Exec(ddl).Error)
+	}
+
+	viewOnly := &recordingPaymentPolicy{allowAction: v1.PermissionRechargeView}
+	paymentView := NewPaymentServer(New(db, "shop", nil, &testResource{version: "v1"}, viewOnly), recharge.Service{
+		Configuration: configuration.Service{DB: db, Tenant: "shop"},
+	})
+	_, err := paymentView.ResolveManualRefund(actor(1), &v1.ResolveManualRefundRequest{
+		Id: "1001", Revision: "2", Outcome: "CONFIRMED_SUCCEEDED", Note: "核实已退",
+	})
+	require.Equal(t, v1.PermissionRechargeRefund, viewOnly.seenAction)
+	wantCode(t, err, xerr.Forbidden)
+
+	refundPolicy := &recordingPaymentPolicy{allowAction: v1.PermissionRechargeRefund}
+	paymentRefund := NewPaymentServer(New(db, "shop", nil, &testResource{version: "v1"}, refundPolicy), recharge.Service{
+		Configuration: configuration.Service{DB: db, Tenant: "shop"},
+	})
+	_, err = paymentRefund.ResolveManualRefund(actor(1), &v1.ResolveManualRefundRequest{
+		Id: "1001", Revision: "2", Outcome: "CONFIRMED_FAILED", Note: "核实未退", ChannelRefundNo: "NOT-ALLOWED",
+	})
+	require.Equal(t, v1.PermissionRechargeRefund, refundPolicy.seenAction)
+	wantCode(t, err, xerr.RequestParamError)
+
+	_, err = paymentRefund.ResolveManualRefund(actor(1), &v1.ResolveManualRefundRequest{
+		Id: "1001", Revision: "2", Outcome: "CONFIRMED_SUCCEEDED", Note: "核实已退",
+	})
+	wantCode(t, err, xerr.CommerceNotFound)
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
@@ -406,9 +407,9 @@ func (noopAuthorizer) Authorize(ctx context.Context, _ []string, _ contract.Perm
 
 // TestDeskRefundNotifierContractAuthMachineRPC 验证携带用户身份的请求触发 DeskRefundNotifier 时能完整通过真实 ContractAuthInterceptor 机器鉴权。
 func TestDeskRefundNotifierContractAuthMachineRPC(t *testing.T) {
-	issuer := rpc.NewTestMachineIssuer(t)
+	issuer := rpctest.NewTestMachineIssuer(t)
 	issuer.RegisterService("commerce", "blade-rpc-commerce", "secret-commerce")
-	rules := []rpc.TestMachineRule{
+	rules := []rpctest.TestMachineRule{
 		{
 			Target:   "system",
 			Methods:  []string{"/system.v1.SystemService/ResolveNotificationRecipients"},
@@ -488,13 +489,65 @@ func TestDeskRefundNotifierContractAuthMachineRPC(t *testing.T) {
 	}, &v1.RechargeRefund{Id: refundID.String()})
 
 	notifier.NotifyRefundResolved(userCtx, refundID, rechargeID, 801, 1000, 1000, "APPROVED", 901, "运营甲", "核对通过")
+	notifier.NotifyManualConfirmRequired(userCtx, refundID, &v1.AdminRechargeOrder{
+		Order: &v1.RechargeOrder{Id: rechargeID.String(), AmountFen: "1000", Points: "1000"},
+	}, &v1.RechargeRefund{Id: refundID.String(), State: "MANUAL_CONFIRM"})
+	notifier.NotifyManualRefundResolved(userCtx, refundID, rechargeID, 801, 1000, 1000, "CONFIRMED_SUCCEEDED", 901, "运营甲")
 
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
-	require.Equal(t, 1, stub.recipientCalled)
-	require.Equal(t, 2, stub.sendCalled)
-	require.Equal(t, 1, stub.resolveCalled)
+	require.Equal(t, 2, stub.recipientCalled)
+	require.Equal(t, 4, stub.sendCalled)
+	require.Equal(t, 2, stub.resolveCalled)
 	require.Equal(t, "commerce", stub.machineCaller)
 	require.False(t, stub.sawUserClaims)
 	require.False(t, stub.sawUserMetadata)
+}
+
+// TestDeskRefundNotifierManualConfirmAndCompensation 验证 MANUAL_CONFIRM 待办投递、24h 补偿与人工结案双通知隔离。
+func TestDeskRefundNotifierManualConfirmAndCompensation(t *testing.T) {
+	svc, recipients, desk := unitReviewServiceWithNotifier(t, nil)
+	now := domain.Now()
+
+	// 1. 24h 补偿扫描同时覆盖 MANUAL_CONFIRM（按 update_time 窗口）且排除超 24h 旧记录。
+	recentManualID := snowflake.NextID()
+	oldManualID := snowflake.NextID()
+	seedSQLitePaidRecharge(t, svc, 811, 8, 1200, 1200, 1200, now.Add(-2*time.Hour), &recentManualID, "MANUAL_CONFIRM", now.Add(-30*time.Minute), "ADMIN")
+	seedSQLitePaidRecharge(t, svc, 812, 8, 1200, 1200, 1200, now.Add(-30*time.Hour), &oldManualID, "MANUAL_CONFIRM", now.Add(-26*time.Hour), "ADMIN")
+
+	require.NoError(t, svc.CompensatePendingRefundNotifications(t.Context()))
+	require.Len(t, recipients.calls, 1)
+	require.Equal(t, v1.PermissionRechargeRefund, recipients.calls[0].req.GetPermission())
+	require.Len(t, desk.sent, 1)
+	manualMsg := desk.sent[0]
+	require.Equal(t, inboxEventRefundPending, manualMsg.GetEventType())
+	require.Equal(t, inboxBizTypeRefundManual, manualMsg.GetBizType())
+	require.Equal(t, recentManualID.Int64(), manualMsg.GetBizId())
+	require.Equal(t, inboxActionStatusOpen, manualMsg.GetActionStatus())
+	require.Equal(t, "/commerce/orders?tab=refund-review&refund_id="+recentManualID.String(), manualMsg.GetActionUrl())
+	require.NotContains(t, manualMsg.GetTitle()+manualMsg.GetSummary(), "MCH_SECRET_REF_999")
+
+	// 2. 人工结案通知：即使 ResolveInboxByBiz 暂不可用，也继续以 biz_type = PAYMENT_REFUND_MANUAL 通知买家。
+	notifier := svc.RefundNotifier
+	desk.resolveErr = errors.New("desk resolve down")
+	notifier.NotifyManualRefundResolved(t.Context(), recentManualID, 7001, 811, 1200, 1200, "CONFIRMED_SUCCEEDED", 901, "运营甲")
+	require.Len(t, desk.resolved, 1)
+	require.Equal(t, inboxBizTypeRefundManual, desk.resolved[0].GetBizType())
+	require.Equal(t, "CONFIRMED_SUCCEEDED", desk.resolved[0].GetHandleResult())
+	require.Len(t, desk.sent, 2)
+	succBuyer := desk.sent[1]
+	require.Equal(t, inboxEventRefundResult, succBuyer.GetEventType())
+	require.Equal(t, inboxBizTypeRefundManual, succBuyer.GetBizType())
+	require.Equal(t, []int64{811}, succBuyer.GetRecipientUserIds())
+	require.Contains(t, succBuyer.GetTitle(), "已确认到账")
+	require.Equal(t, "/commerce/my-assets?recharge_id=7001", succBuyer.GetActionUrl())
+
+	desk.resolveErr = nil
+	notifier.NotifyManualRefundResolved(t.Context(), recentManualID, 7001, 811, 1200, 1200, "CONFIRMED_FAILED", 901, "运营甲")
+	require.Len(t, desk.resolved, 2)
+	require.Equal(t, "CONFIRMED_FAILED", desk.resolved[1].GetHandleResult())
+	require.Len(t, desk.sent, 3)
+	failBuyer := desk.sent[2]
+	require.Equal(t, inboxBizTypeRefundManual, failBuyer.GetBizType())
+	require.Contains(t, failBuyer.GetTitle(), "未成功")
 }

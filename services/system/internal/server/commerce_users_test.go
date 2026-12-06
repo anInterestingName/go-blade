@@ -9,6 +9,7 @@ import (
 	v1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/stretchr/testify/require"
@@ -50,14 +51,14 @@ func TestCommerceUserDirectory(t *testing.T) {
 	s.settingsCallers = map[string]rpc.ServiceCallerPolicy{
 		"service-commerce": {Caller: "service-commerce", AllowedNamespaces: map[string]struct{}{"commerce-roster": {}}, AllowedTenants: map[string]struct{}{shop: {}}},
 	}
-	rosterRules := []rpc.TestMachineRule{{
+	rosterRules := []rpctest.TestMachineRule{{
 		Target:   "system",
 		Methods:  []string{v1.SystemService_ListCommerceUsers_FullMethodName},
 		Scope:    "blade.rpc.system.commerce-roster",
 		Callers:  []string{"commerce", "other"},
 		Identity: "either",
 	}}
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "other", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "other", "system")
 	srvInt := issuer.ServerInterceptor(t, "system", rosterRules)
 	callAsMachine := func(service, tenantID string, req *v1.ListCommerceUsersRequest) (*v1.ListCommerceUsersResponse, error) {
 		tok := ""

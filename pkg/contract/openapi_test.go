@@ -703,7 +703,7 @@ paths:
 	require.Contains(t, betaSchema["properties"].(map[string]any), "beta_flag")
 }
 
-func TestGenerateOpenAPI_LegacyConflictDetection(t *testing.T) {
+func TestGenerateOpenAPI_BaselineConflictDetection(t *testing.T) {
 	fb := newTestFile("conflict.proto", "commerce.v1")
 	fb.addMessage("ListCategoryReq")
 	fb.addMessage("ListCategoryResp")
@@ -717,20 +717,20 @@ func TestGenerateOpenAPI_LegacyConflictDetection(t *testing.T) {
 	reg, err := contract.Load(fb.build(t))
 	require.NoError(t, err)
 
-	// 即使 legacy.yaml 为仅包含 paths 的最小片段且使用 {category_id}，也必须检出同位置参数冲突。
-	legacyFragment := []byte(`paths:
+	// 即使基线为仅包含 paths 的最小片段且使用 {category_id}，也必须检出同位置参数冲突。
+	baselineFragment := []byte(`paths:
   /blade-commerce/category/{category_id}:
     get:
       responses:
         "200":
-          description: legacy
+          description: baseline
 `)
-	_, err = reg.GenerateOpenAPI(legacyFragment)
+	_, err = reg.GenerateOpenAPI(baselineFragment)
 	require.Error(t, err)
 	msg := strings.ToLower(err.Error())
 	require.Contains(t, msg, "conflict")
 	require.Contains(t, msg, "duplicate")
-	require.Contains(t, msg, "legacy")
+	require.Contains(t, msg, "baseline")
 	require.Contains(t, msg, "/blade-commerce/category/{id}")
 }
 

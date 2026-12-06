@@ -1,11 +1,13 @@
-// Package middleware 提供微服务通用的 HTTP 中间件，包括 JWT 鉴权拦截、上下文注入与跨域支持。
 package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
+	"sync"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
@@ -19,102 +21,271 @@ const (
 	HeaderAuthorization = "Authorization"
 )
 
-// WithClaims 将解析出的 BladeClaims 用户凭据载荷注入到 context.Context 中。
-// 内部委托给 jwt.WithClaims，确保跨包（HTTP 中间件、gRPC 拦截器、GORM 插件）共用统一 Context Key。
+// WithClaims 将解析后的 JWT 载荷写入请求上下文（委托至 pkg/jwt.WithClaims 统一存储键）。
 func WithClaims(ctx context.Context, claims *jwt.BladeClaims) context.Context {
 	return jwt.WithClaims(ctx, claims)
 }
 
-// FromClaims 从 context.Context 中提取当前用户的 BladeClaims 载荷信息。
-// 若未登录或提取失败，返回 nil。
+// FromClaims 从请求上下文提取已验证的用户声明（委托至 pkg/jwt.FromClaims）。
 func FromClaims(ctx context.Context) *jwt.BladeClaims {
 	return jwt.FromClaims(ctx)
 }
 
 // MatchWhitelist 判断请求路径 path 是否匹配白名单规则 pattern。
-// 支持精确匹配、以 "*" 结尾的前缀通配、或目录边界前缀匹配（防止 /ping 误匹配 /ping_admin）。
+// 支持精确匹配、/* 通配后缀及目录前缀边界匹配，避免 /oauth/captcha 误放行 /oauth/captcha_secret。
 func MatchWhitelist(path, pattern string) bool {
-	pattern = strings.TrimSpace(pattern)
 	if pattern == "" {
 		return false
 	}
-	if pattern == path {
+	if pattern == "/*" {
 		return true
 	}
-	if strings.HasSuffix(pattern, "*") {
-		prefix := strings.TrimSuffix(pattern, "*")
-		return strings.HasPrefix(path, prefix)
+	if strings.HasSuffix(pattern, "/*") {
+		prefix := strings.TrimSuffix(pattern, "/*")
+		if prefix == "" {
+			return true
+		}
+		return path == prefix || strings.HasPrefix(path, prefix+"/")
 	}
-	dirPrefix := strings.TrimSuffix(pattern, "/") + "/"
-	return strings.HasPrefix(path, dirPrefix)
+	if path == pattern {
+		return true
+	}
+	clean := strings.TrimSuffix(pattern, "/")
+	if clean == "" {
+		return path == "/"
+	}
+	return path == clean || strings.HasPrefix(path, clean+"/")
+}
+
+// BuildWhitelist 将内置基础白名单与自定义白名单合并、裁剪空白并去重。
+func BuildWhitelist(builtin, custom []string) []string {
+	seen := make(map[string]struct{}, len(builtin)+len(custom))
+	merged := make([]string, 0, len(builtin)+len(custom))
+	appendUnique := func(items []string) {
+		for _, raw := range items {
+			p := strings.TrimSpace(raw)
+			if p == "" {
+				continue
+			}
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+			merged = append(merged, p)
+		}
+	}
+	appendUnique(builtin)
+	appendUnique(custom)
+	return merged
+}
+
+// AuthMiddlewareOptions 配置动态鉴权中间件的可选响应行为。
+type AuthMiddlewareOptions struct {
+	// ForbiddenHTTPStatus 指定跨租户拒绝时写入的 HTTP 状态码（默认 http.StatusForbidden，网关兼容模式下可设为 http.StatusOK）。
+	ForbiddenHTTPStatus int
+}
+
+// DynamicAuthMiddleware 提供支持运行时并发安全热更新白名单与可选鉴权路径的 HTTP 统一鉴权中间件。
+type DynamicAuthMiddleware struct {
+	validator           jwt.TokenValidator
+	forbiddenHTTPStatus int
+	mu                  sync.RWMutex
+	whitelist           []string
+	optionalAuthPaths   []string
+}
+
+// NewDynamicAuthMiddleware 构造支持任意 TokenValidator 与运行时热更新白名单的 HTTP 鉴权中间件。
+func NewDynamicAuthMiddleware(validator jwt.TokenValidator, whitelist []string) *DynamicAuthMiddleware {
+	return NewDynamicAuthMiddlewareWithOptions(validator, whitelist, AuthMiddlewareOptions{})
+}
+
+// NewDynamicAuthMiddlewareWithOptions 使用自定义响应选项构造动态 HTTP 鉴权中间件。
+func NewDynamicAuthMiddlewareWithOptions(validator jwt.TokenValidator, whitelist []string, opts AuthMiddlewareOptions) *DynamicAuthMiddleware {
+	statusCode := opts.ForbiddenHTTPStatus
+	if statusCode == 0 {
+		statusCode = http.StatusForbidden
+	}
+	m := &DynamicAuthMiddleware{
+		validator:           validator,
+		forbiddenHTTPStatus: statusCode,
+	}
+	m.UpdateWhitelist(whitelist)
+	return m
+}
+
+// UpdateWhitelist 在运行时并发安全地原子替换免鉴权白名单路径列表。
+func (m *DynamicAuthMiddleware) UpdateWhitelist(whitelist []string) {
+	if m == nil {
+		return
+	}
+	cleaned := BuildWhitelist(nil, whitelist)
+	m.mu.Lock()
+	m.whitelist = cleaned
+	m.mu.Unlock()
+}
+
+// Whitelist 返回当前生效的免鉴权白名单副本。
+func (m *DynamicAuthMiddleware) Whitelist() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, len(m.whitelist))
+	copy(out, m.whitelist)
+	return out
+}
+
+// UpdateOptionalAuthPaths 在运行时并发安全地更新可选鉴权公开路径（无令牌放行，携带令牌时严格验签）。
+func (m *DynamicAuthMiddleware) UpdateOptionalAuthPaths(paths []string) {
+	if m == nil {
+		return
+	}
+	cleaned := BuildWhitelist(nil, paths)
+	m.mu.Lock()
+	m.optionalAuthPaths = cleaned
+	m.mu.Unlock()
+}
+
+// OptionalAuthPaths 返回当前生效的可选鉴权公开路径副本。
+func (m *DynamicAuthMiddleware) OptionalAuthPaths() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, len(m.optionalAuthPaths))
+	copy(out, m.optionalAuthPaths)
+	return out
+}
+
+// Handle 包装下游 HTTP 处理器，执行白名单、可选鉴权、JWT 验签与跨租户一致性校验。
+func (m *DynamicAuthMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		path := r.URL.Path
+		tokenStr := extractBearerToken(r)
+
+		authenticatedOptional := m.isOptionalAuthPath(path) && tokenStr != ""
+		if m.isWhitelisted(path) && !authenticatedOptional {
+			if headerTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); headerTenant != "" && tenant.IsValidTenantID(headerTenant) {
+				ctx = tenant.WithTenant(ctx, headerTenant)
+			}
+			next(w, r.WithContext(ctx))
+			return
+		}
+
+		if tokenStr == "" {
+			response.FailJsonWithStatus(ctx, w, http.StatusUnauthorized, xerr.Unauthorized,
+				i18n.Text(ctx, "缺少访问令牌", "An access token is required"))
+			return
+		}
+		if isNilTokenValidator(m.validator) {
+			response.FailJsonWithStatus(ctx, w, http.StatusUnauthorized, xerr.TokenInvalid,
+				i18n.Text(ctx, "令牌校验器未配置", "Token validator is not configured"))
+			return
+		}
+
+		claims, err := m.validator.ValidateToken(ctx, tokenStr)
+		if err != nil {
+			switch {
+			case errors.Is(err, jwt.ErrTokenExpired):
+				response.FailJsonWithStatus(ctx, w, http.StatusUnauthorized, xerr.TokenExpired,
+					i18n.Text(ctx, "登录已过期，请重新登录", "Session expired, please sign in again"))
+			case errors.Is(err, jwt.ErrTokenRevoked):
+				response.FailJsonWithStatus(ctx, w, http.StatusUnauthorized, xerr.Unauthorized,
+					i18n.Text(ctx, "登录已注销，请重新登录", "Session revoked, please sign in again"))
+			default:
+				response.FailJsonWithStatus(ctx, w, http.StatusUnauthorized, xerr.TokenInvalid,
+					i18n.Text(ctx, "令牌无效或已过期", "Invalid or expired access token"))
+			}
+			return
+		}
+
+		if claims == nil || claims.UserID <= 0 || !tenant.IsValidTenantID(claims.TenantID) {
+			response.FailJsonWithStatus(ctx, w, http.StatusUnauthorized, xerr.TokenInvalid,
+				i18n.Text(ctx, "令牌载荷缺少有效身份", "Token claims missing valid identity"))
+			return
+		}
+
+		headerTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID))
+		if headerTenant != "" && headerTenant != claims.TenantID {
+			response.FailJsonWithStatus(ctx, w, m.forbiddenHTTPStatus, xerr.Forbidden,
+				i18n.Text(ctx, "租户信息不匹配，拒绝跨租户访问", "Tenant mismatch, cross-tenant access denied"))
+			return
+		}
+
+		ctx = WithClaims(ctx, claims)
+		ctx = tenant.WithTenant(ctx, claims.TenantID)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func (m *DynamicAuthMiddleware) isWhitelisted(path string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, pattern := range m.whitelist {
+		if MatchWhitelist(path, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *DynamicAuthMiddleware) isOptionalAuthPath(path string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, pattern := range m.optionalAuthPaths {
+		if MatchWhitelist(path, pattern) {
+			return true
+		}
+	}
+	return false
 }
 
 // AuthMiddleware 构造 HTTP 统一鉴权拦截中间件（基于对称 JWTHandler）。
-// jwtHandler: JWT 编解码处理器；whiteList: 允许免登直接放行的 URL 路径或通配白名单列表。
 func AuthMiddleware(jwtHandler *jwt.JWTHandler, whiteList ...string) func(http.HandlerFunc) http.HandlerFunc {
 	return AuthMiddlewareWithValidator(jwtHandler, whiteList...)
 }
 
 // AuthMiddlewareWithValidator 构造支持任意 TokenValidator（含 JWTHandler、JWKSValidator 及 CompositeValidator）的 HTTP 鉴权中间件。
 func AuthMiddlewareWithValidator(validator jwt.TokenValidator, whiteList ...string) func(http.HandlerFunc) http.HandlerFunc {
-	return func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			path := r.URL.Path
+	return NewDynamicAuthMiddleware(validator, whiteList).Handle
+}
 
-			// 1. 白名单放行校验
-			for _, pattern := range whiteList {
-				if MatchWhitelist(path, pattern) {
-					next(w, r)
-					return
-				}
-			}
-
-			// 2. 提取凭证字符串（优先从 Blade-Auth，其次从 Authorization 获取）
-			tokenStr := r.Header.Get(HeaderBladeAuth)
-			if tokenStr == "" {
-				tokenStr = r.Header.Get(HeaderAuthorization)
-			}
-			tokenStr = strings.TrimSpace(tokenStr)
-
-			if tokenStr == "" {
-				response.FailJsonWithStatus(r.Context(), w, http.StatusUnauthorized, xerr.Unauthorized, "请求未授权，请先登录")
-				return
-			}
-
-			if validator == nil {
-				response.FailJsonWithStatus(r.Context(), w, http.StatusUnauthorized, xerr.TokenInvalid, xerr.MapErrMsg(xerr.TokenInvalid))
-				return
-			}
-
-			// 3. 解析与校验 Token
-			claims, err := validator.ValidateToken(r.Context(), tokenStr)
-			if err != nil {
-				if err == jwt.ErrTokenExpired {
-					response.FailJsonWithStatus(r.Context(), w, http.StatusUnauthorized, xerr.TokenExpired, xerr.MapErrMsg(xerr.TokenExpired))
-					return
-				}
-				if err == jwt.ErrTokenRevoked {
-					response.FailJsonWithStatus(r.Context(), w, http.StatusUnauthorized, xerr.Unauthorized, "令牌已注销，请重新登录")
-					return
-				}
-				response.FailJsonWithStatus(r.Context(), w, http.StatusUnauthorized, xerr.TokenInvalid, xerr.MapErrMsg(xerr.TokenInvalid))
-				return
-			}
-
-			// 4. 严格校验租户一致性：若请求头显式传入了 Blade-Tenant-Id 且与 Token 所属租户不一致（含 000000），一律拒绝
-			headerTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID))
-			if headerTenant != "" && claims.TenantID != "" && headerTenant != claims.TenantID {
-				response.FailJsonWithStatus(r.Context(), w, http.StatusForbidden, xerr.Forbidden, "租户信息不匹配，拒绝跨租户访问")
-				return
-			}
-
-			// 5. 将已验证的租户与用户信息注入请求上下文并放行
-			ctx := r.Context()
-			if claims.TenantID != "" {
-				ctx = tenant.WithTenant(ctx, claims.TenantID)
-			}
-			ctx = WithClaims(ctx, claims)
-			next(w, r.WithContext(ctx))
-		}
+func extractBearerToken(r *http.Request) string {
+	if r == nil {
+		return ""
 	}
+	for _, header := range []string{HeaderBladeAuth, HeaderAuthorization} {
+		raw := strings.TrimSpace(r.Header.Get(header))
+		if raw == "" {
+			continue
+		}
+		if len(raw) >= 7 && strings.EqualFold(raw[:7], "Bearer ") {
+			token := strings.TrimSpace(raw[7:])
+			if token != "" {
+				return token
+			}
+			continue
+		}
+		return raw
+	}
+	return ""
+}
+
+func isNilTokenValidator(v jwt.TokenValidator) bool {
+	if v == nil {
+		return true
+	}
+	if jh, ok := v.(*jwt.JWTHandler); ok && jh == nil {
+		return true
+	}
+	return false
 }

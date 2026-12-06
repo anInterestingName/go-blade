@@ -9,7 +9,6 @@ import (
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
-	"github.com/go-blade/pkg/promocode"
 	"github.com/go-blade/pkg/ratelimit"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/domain"
@@ -278,7 +277,7 @@ func (s Service) PreviewRechargePromo(ctx context.Context, req *v1.PreviewRechar
 	}
 
 	// 4. 规范化优惠码并只读查询码、批次与活动；任何不存在或格式不符统一模糊返回 48223 并累计连续试错。
-	normCode, err := promocode.Normalize(req.GetPromoCode())
+	normCode, err := NormalizeCode(req.GetPromoCode())
 	if err != nil {
 		guard.recordInvalid(session.Tenant, session.Actor.UserID, req.GetClientIp())
 		return nil, domain.Fail(xerr.CommercePromoInvalid)

@@ -1,4 +1,4 @@
-// Package redis 提供基于 go-zero 的 Redis 客户端单例封装与防重放验证码存储能力。
+// Package redis 提供基于 go-zero 的 Redis 客户端单例封装能力。
 package redis
 
 import (

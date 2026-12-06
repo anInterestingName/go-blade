@@ -49,52 +49,8 @@ type NacosRegistry struct {
 
 // NewNacosRegistry 根据 Nacos 配置初始化并返回 NacosRegistry 实例。
 func NewNacosRegistry(nc config.NacosConfig) (*NacosRegistry, error) {
-	var serverConfigs []constant.ServerConfig
-	for _, sc := range nc.ServerConfigs {
-		scheme := sc.Scheme
-		if scheme == "" {
-			scheme = "http"
-		}
-		contextPath := sc.ContextPath
-		if contextPath == "" {
-			contextPath = "/nacos"
-		}
-		serverConfigs = append(serverConfigs, *constant.NewServerConfig(
-			sc.IPAddr,
-			sc.Port,
-			constant.WithScheme(scheme),
-			constant.WithContextPath(contextPath),
-		))
-	}
-
-	timeoutMs := nc.ClientConfig.TimeoutMs
-	if timeoutMs == 0 {
-		timeoutMs = 5000
-	}
-	logLevel := nc.ClientConfig.LogLevel
-	if logLevel == "" {
-		logLevel = "warn"
-	}
-
-	var clientCustomOpts []constant.ClientOption
-	if nc.ClientConfig.NamespaceID != "" {
-		clientCustomOpts = append(clientCustomOpts, constant.WithNamespaceId(nc.ClientConfig.NamespaceID))
-	}
-	clientCustomOpts = append(clientCustomOpts, constant.WithTimeoutMs(timeoutMs))
-	clientCustomOpts = append(clientCustomOpts, constant.WithLogLevel(logLevel))
-	clientCustomOpts = append(clientCustomOpts, constant.WithNotLoadCacheAtStart(true), constant.WithUpdateCacheWhenEmpty(true))
-	if nc.ClientConfig.Username != "" {
-		clientCustomOpts = append(clientCustomOpts, constant.WithUsername(nc.ClientConfig.Username))
-		clientCustomOpts = append(clientCustomOpts, constant.WithPassword(nc.ClientConfig.Password))
-	}
-	if nc.ClientConfig.LogDir != "" {
-		clientCustomOpts = append(clientCustomOpts, constant.WithLogDir(nc.ClientConfig.LogDir))
-	}
-	if nc.ClientConfig.CacheDir != "" {
-		clientCustomOpts = append(clientCustomOpts, constant.WithCacheDir(nc.ClientConfig.CacheDir))
-	}
-
-	clientConfig := constant.NewClientConfig(clientCustomOpts...)
+	serverConfigs := config.BuildNacosServerConfigs(nc)
+	clientConfig := config.BuildNacosClientConfig(nc, constant.WithUpdateCacheWhenEmpty(true))
 
 	namingClient, err := clients.NewNamingClient(
 		vo.NacosClientParam{

@@ -25,6 +25,7 @@ import (
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	pkgjwt "github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -421,7 +422,7 @@ func TestE2EContractTier5(t *testing.T) {
 		_, err = fulfillmentv1.NewFulfillmentServiceClient(fulConn).SubmitFulfillment(missingUserMD, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "f1"})
 		require.Equal(t, codes.Unauthenticated, status.Code(err))
 		unauthorizedCallerTok := s.machineIssuer.SignToken(t, "gateway", "service-vpn", pkgjwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", pkgjwt.RPCTenantScope("000000"))
-		unauthorizedCallerMD := pkgrpc.WithMachineBearerToken(missingUserMD, unauthorizedCallerTok)
+		unauthorizedCallerMD := rpctest.WithMachineBearerToken(missingUserMD, unauthorizedCallerTok)
 		_, err = fulfillmentv1.NewFulfillmentServiceClient(fulConn).SubmitFulfillment(unauthorizedCallerMD, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "f1"})
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 

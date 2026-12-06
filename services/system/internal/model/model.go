@@ -24,15 +24,15 @@ type Tenant struct {
 	// Address 联系地址
 	Address string `gorm:"column:address;type:varchar(255)" json:"address"`
 	// CreateUser 创建人 ID，0 表示历史未知或系统主体。
-	CreateUser snowflake.ID `gorm:"column:create_user;default:0" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建时部门 ID，0 表示无部门。
-	CreateDept snowflake.ID `gorm:"column:create_dept;default:0" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 最近修改人 ID，0 表示历史未知或系统主体。
-	UpdateUser snowflake.ID `gorm:"column:update_user;default:0" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// Status 状态 (1: 正常, 2: 冻结)
-	Status int `gorm:"column:status;type:smallint;default:1" json:"status"`
+	Status int `gorm:"column:status;type:smallint;not null;default:1" json:"status"`
 	// IsDeleted 逻辑删除 (0: 正常, 1: 已删除)
-	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0" json:"is_deleted"`
+	IsDeleted int `gorm:"column:is_deleted;type:smallint;not null;default:0" json:"is_deleted"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -71,11 +71,11 @@ type Menu struct {
 	// IsDeleted 逻辑删除标记
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -122,11 +122,11 @@ type User struct {
 	// IsDeleted 逻辑删除 (0: 正常, 1: 已删除)
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -161,11 +161,11 @@ type Role struct {
 	// IsDeleted 逻辑删除 (0: 正常, 1: 已删除)
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -213,11 +213,11 @@ type Dept struct {
 	// IsDeleted 逻辑删除 (0: 正常, 1: 已删除)
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -246,17 +246,17 @@ type Dict struct {
 	// Status 字典业务状态（1:正常，2:停用）。
 	Status int `gorm:"column:status;type:smallint;default:1" json:"status"`
 	// CreateDept 创建时部门 ID，0 表示无部门。
-	CreateDept snowflake.ID `gorm:"column:create_dept;default:0" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// Sort 排序权重
 	Sort int `gorm:"column:sort;type:int;default:0" json:"sort"`
 	// Remark 备注
 	Remark string `gorm:"column:remark;type:varchar(255)" json:"remark"`
 	// IsDeleted 逻辑删除 (0: 正常, 1: 已删除)
-	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
+	IsDeleted int `gorm:"column:is_deleted;type:smallint;not null;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -326,11 +326,11 @@ type Param struct {
 	// IsDeleted 逻辑删除 (0: 正常, 1: 已删除)
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -404,11 +404,11 @@ type Post struct {
 	// IsDeleted 逻辑删除 (0:正常, 1:已删除)
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -519,11 +519,11 @@ type TopMenu struct {
 	// IsDeleted 逻辑删除 (0:正常, 1:已删除)
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -596,11 +596,11 @@ type TagCategory struct {
 	// IsDeleted 逻辑删除（0:正常, 1:已删除）
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;not null;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user;default:0" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept;default:0" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user;default:0" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间
@@ -641,11 +641,11 @@ type Tag struct {
 	// IsDeleted 逻辑删除（0:正常, 1:已删除）
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;not null;default:0;index:idx_blade_tag_tree;index:idx_blade_tag_parent" json:"is_deleted"`
 	// CreateUser 创建人 ID
-	CreateUser snowflake.ID `gorm:"column:create_user;default:0" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept;default:0" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 更新人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user;default:0" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间

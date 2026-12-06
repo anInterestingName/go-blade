@@ -198,7 +198,7 @@ func TestPostgreSQLPromoCheckoutAllBenefitsAndRefund(t *testing.T) {
 	first, second, promoSvc, sf := promoRechargeFixture(t)
 	ops := database.WithDataScope(userContext(t.Context(), "shop", 800, 1), database.DataScope{Type: database.DataScopeAll})
 
-	m := enableMerchant(t, ops, first, "promo-wechat-01")
+	m := enableMerchantWithPolicy(t, ops, first, "promo-wechat-01", true, false)
 	_, err := first.Configuration.SavePaymentBinding(ops, &v1.SavePaymentBindingRequest{
 		MerchantId: m.Id, Method: channel.WeChat, Enabled: true, Revision: "0", Sort: 1,
 	})

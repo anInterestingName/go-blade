@@ -340,7 +340,7 @@ func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subs
 		row.RemoteCreatedAt = account.RemoteCreatedAt
 		var writing int64
 		operations := exactVPNTenant(tx.WithContext(ctx).Model(&accountOperation{}), "tenant_id", tenant.FromTenant(ctx))
-		if err := operations.Where("active_account_id = ? AND is_deleted = 0", account.ID).Count(&writing).Error; err != nil {
+		if err := operations.Where("account_id = ? AND status IN (1, 2, 3) AND is_deleted = 0", account.ID).Count(&writing).Error; err != nil {
 			return version, "", err
 		}
 		if writing != 0 {
@@ -354,7 +354,7 @@ func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subs
 }
 
 func releaseExpiredSubscription(ctx context.Context, tx *gorm.DB, owner snowflake.ID, now time.Time) error {
-	return subscriptionRows(ctx, tx).Where("active_owner = ? AND status = ? AND GREATEST(expires_at, service_expires_at) <= ?",
+	return subscriptionRows(ctx, tx).Where("holds_slot = 1 AND is_deleted = 0 AND owner_user_id = ? AND status = ? AND GREATEST(expires_at, service_expires_at) <= ?",
 		owner, subscriptionDelivered, now.Unix()).
 		Updates(map[string]any{"holds_slot": subscriptionSlotFree, "update_user": 0, "update_time": now}).Error
 }
@@ -368,7 +368,7 @@ func allocateSubscriptionPeriod(ctx context.Context, tx *gorm.DB, row *subscript
 		return "", err
 	}
 	var occupied subscription
-	err = subscriptionRows(ctx, tx).Select("status", "expires_at", "service_expires_at").Where("active_owner = ?", row.OwnerUserID).
+	err = subscriptionRows(ctx, tx).Select("status", "expires_at", "service_expires_at").Where("holds_slot = 1 AND is_deleted = 0 AND owner_user_id = ?", row.OwnerUserID).
 		Clauses(clause.Locking{Strength: "UPDATE"}).Take(&occupied).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err

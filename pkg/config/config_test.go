@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 )
 
@@ -54,7 +56,7 @@ func (c TestAppConfig) GetNacos() NacosConfig {
 	return c.Nacos
 }
 
-func TestLoadConfig_LocalOnly(t *testing.T) {
+func TestLoadService_LocalOnly(t *testing.T) {
 	tmpDir := t.TempDir()
 	yamlFile := filepath.Join(tmpDir, "app.yaml")
 	content := "name: local-service\nport: 8080\n"
@@ -63,47 +65,12 @@ func TestLoadConfig_LocalOnly(t *testing.T) {
 	}
 
 	var cfg TestAppConfig
-	if err := LoadConfig(context.Background(), yamlFile, &cfg); err != nil {
-		t.Fatalf("LoadConfig failed: %v", err)
+	if err := LoadServiceFromFile(context.Background(), yamlFile, "local", "app", &cfg); err != nil {
+		t.Fatalf("LoadServiceFromFile local failed: %v", err)
 	}
 
 	if cfg.Name != "local-service" || cfg.Port != 8080 {
 		t.Fatalf("unexpected config values: %+v", cfg)
-	}
-}
-
-func TestLoadConfig_NacosOverride(t *testing.T) {
-	tmpDir := t.TempDir()
-	yamlFile := filepath.Join(tmpDir, "app.yaml")
-	// 本地配置仅包含 nacos 连接信息与默认 name
-	localYaml := `
-name: local-service
-port: 8080
-nacos:
-  dataId: test-service.yaml
-  group: DEFAULT_GROUP
-  serverConfigs:
-    - ipAddr: 127.0.0.1
-      port: 8848
-`
-	if err := os.WriteFile(yamlFile, []byte(localYaml), 0644); err != nil {
-		t.Fatalf("failed to write local yaml: %v", err)
-	}
-
-	mockClient := newMockNacosClient()
-	mockClient.configs["DEFAULT_GROUP:test-service.yaml"] = `
-name: nacos-remote-service
-port: 9090
-`
-
-	var cfg TestAppConfig
-	err := LoadConfig(context.Background(), yamlFile, &cfg, WithClient(mockClient))
-	if err != nil {
-		t.Fatalf("LoadConfig with nacos override failed: %v", err)
-	}
-
-	if cfg.Name != "nacos-remote-service" || cfg.Port != 9090 {
-		t.Fatalf("expected remote values, got: %+v", cfg)
 	}
 }
 
@@ -139,79 +106,6 @@ func TestListenConfig(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_DetectNacosFromEnv(t *testing.T) {
-	// 设置测试环境变量
-	t.Setenv(EnvNacosAddr, "127.0.0.1:8848")
-	t.Setenv(EnvNacosNamespace, "test-ns")
-	t.Setenv(EnvNacosGroup, "TEST_GROUP")
-	t.Setenv(EnvNacosDataID, "custom-app.yaml")
-
-	mockClient := newMockNacosClient()
-	mockClient.configs["TEST_GROUP:custom-app.yaml"] = `
-name: env-loaded-service
-port: 7070
-`
-
-	var cfg TestAppConfig
-	// 即使没有本地文件，也可以直接从环境变量探测到的 Nacos 拉取
-	err := LoadConfig(context.Background(), "", &cfg, WithClient(mockClient))
-	if err != nil {
-		t.Fatalf("LoadConfig from env nacos failed: %v", err)
-	}
-
-	if cfg.Name != "env-loaded-service" || cfg.Port != 7070 {
-		t.Fatalf("unexpected values from env nacos: %+v", cfg)
-	}
-}
-
-func TestLoadConfig_DetectNacosFromEnv_InferDataID(t *testing.T) {
-	// 未指定 NACOS_DATA_ID 时，根据目标结构体或文件名自动推导
-	t.Setenv(EnvNacosHost, "127.0.0.1")
-	t.Setenv(EnvNacosPort, "8848")
-
-	mockClient := newMockNacosClient()
-	mockClient.configs["DEFAULT_GROUP:auth-service.yaml"] = `
-name: inferred-auth-service
-port: 6060
-`
-
-	var cfg TestAppConfig
-	// 传入虚拟文件路径 etc/auth-service.yaml，即使文件不存在，也能推导出 auth-service.yaml 并成功拉取 Nacos 配置
-	err := LoadConfig(context.Background(), "etc/auth-service.yaml", &cfg, WithClient(mockClient))
-	if err != nil {
-		t.Fatalf("LoadConfig with inferred dataId failed: %v", err)
-	}
-
-	if cfg.Name != "inferred-auth-service" || cfg.Port != 6060 {
-		t.Fatalf("unexpected values from inferred dataId: %+v", cfg)
-	}
-}
-
-func TestLoadConfig_DetectNacos_FallbackToLocal(t *testing.T) {
-	// 当设置了 Nacos 环境变量但 Nacos 中不存在该配置时，平滑回退到本地已有的 yaml 文件
-	t.Setenv(EnvNacosHost, "127.0.0.1")
-	t.Setenv(EnvNacosDataID, "not-exist.yaml")
-
-	mockClient := newMockNacosClient()
-
-	tmpDir := t.TempDir()
-	yamlFile := filepath.Join(tmpDir, "local-fallback.yaml")
-	content := "name: local-fallback-service\nport: 5050\n"
-	if err := os.WriteFile(yamlFile, []byte(content), 0644); err != nil {
-		t.Fatalf("failed to write local yaml: %v", err)
-	}
-
-	var cfg TestAppConfig
-	err := LoadConfig(context.Background(), yamlFile, &cfg, WithClient(mockClient))
-	if err != nil {
-		t.Fatalf("LoadConfig fallback failed: %v", err)
-	}
-
-	if cfg.Name != "local-fallback-service" || cfg.Port != 5050 {
-		t.Fatalf("expected fallback to local config, got: %+v", cfg)
-	}
-}
-
 type TestMicroserviceConfig struct {
 	Name  string      `json:"name"`
 	Port  int         `json:"port"`
@@ -230,27 +124,17 @@ func (c TestMicroserviceConfig) GetNacos() NacosConfig {
 	return c.Nacos
 }
 
-func TestLoadConfig_SharedConfigsDeepMergeAndBackfill(t *testing.T) {
-	tmpDir := t.TempDir()
-	// 本地仅提供薄层引导配置（故意省略 Port、Auth、Redis 等必填项，验证不会被本地必填项校验阻断）
-	bootstrapYaml := `
-Name: gateway-api
-Nacos:
-  ServerConfigs:
-    - IPAddr: 127.0.0.1
-      Port: 8848
-  ClientConfig:
-    NamespaceID: dev-go
-    Username: nacos
-    Password: "123456"
-  Group: DEFAULT_GROUP
-  DataID: gateway-api.yaml
-  SharedConfigs:
-    - blade-common.yaml
-`
-	yamlFile := filepath.Join(tmpDir, "gateway.yaml")
-	if err := os.WriteFile(yamlFile, []byte(bootstrapYaml), 0644); err != nil {
-		t.Fatalf("failed to write bootstrap yaml: %v", err)
+func TestLoadFromNacos_SharedConfigsDeepMergeAndBackfill(t *testing.T) {
+	nc := NacosConfig{
+		ServerConfigs: []ServerConfig{{IPAddr: "127.0.0.1", Port: 8848}},
+		ClientConfig: ClientConfig{
+			NamespaceID: "dev-go",
+			Username:    "nacos",
+			Password:    "123456",
+		},
+		Group:         "DEFAULT_GROUP",
+		DataID:        "gateway-api.yaml",
+		SharedConfigs: []string{"blade-common.yaml"},
 	}
 
 	mockClient := newMockNacosClient()
@@ -274,8 +158,9 @@ Auth:
 `
 
 	var cfg TestMicroserviceConfig
-	if err := LoadConfig(context.Background(), yamlFile, &cfg, WithClient(mockClient)); err != nil {
-		t.Fatalf("LoadConfig with sharedConfigs failed: %v", err)
+	loader := NewLoader(WithClient(mockClient))
+	if err := loader.LoadFromNacos(context.Background(), nc, &cfg); err != nil {
+		t.Fatalf("LoadFromNacos with sharedConfigs failed: %v", err)
 	}
 
 	if cfg.Name != "gateway-api" || cfg.Port != 8080 {
@@ -299,48 +184,6 @@ Auth:
 	}
 	if len(cfg.Nacos.SharedConfigs) != 1 || cfg.Nacos.SharedConfigs[0] != "blade-common.yaml" {
 		t.Fatalf("expected bootstrap Nacos.SharedConfigs backfilled, got %+v", cfg.Nacos.SharedConfigs)
-	}
-}
-
-func TestLoadConfig_EnvSharedDataIDsAndAutoApiSuffix(t *testing.T) {
-	t.Setenv(EnvNacosAddr, "127.0.0.1:8848")
-	t.Setenv(EnvNacosNamespace, "dev-go")
-	t.Setenv(EnvNacosSharedDataIDs, "blade-common, extra-shared.yaml")
-
-	mockClient := newMockNacosClient()
-	mockClient.configs["DEFAULT_GROUP:blade-common.yaml"] = `
-Auth:
-  AccessSecret: common-secret
-Redis:
-  Host: 127.0.0.1:6379
-  Pass: init-pass
-`
-	mockClient.configs["DEFAULT_GROUP:extra-shared.yaml"] = `
-Redis:
-  Pass: overridden-shared-pass
-`
-	// 文件名为 etc/gateway.yaml，自动推导命中 gateway-api.yaml
-	mockClient.configs["DEFAULT_GROUP:gateway-api.yaml"] = `
-Name: gateway-api
-Port: 8080
-`
-
-	var cfg TestMicroserviceConfig
-	if err := LoadConfig(context.Background(), "etc/gateway.yaml", &cfg, WithClient(mockClient)); err != nil {
-		t.Fatalf("LoadConfig from env with shared data IDs failed: %v", err)
-	}
-
-	if cfg.Name != "gateway-api" || cfg.Port != 8080 {
-		t.Fatalf("unexpected Name/Port: %+v", cfg)
-	}
-	if cfg.Auth.AccessSecret != "common-secret" {
-		t.Fatalf("unexpected Auth.AccessSecret: %s", cfg.Auth.AccessSecret)
-	}
-	if cfg.Redis.Host != "127.0.0.1:6379" || cfg.Redis.Pass != "overridden-shared-pass" {
-		t.Fatalf("unexpected Redis after multi-shared merge: %+v", cfg.Redis)
-	}
-	if cfg.Nacos.ClientConfig.NamespaceID != "dev-go" || cfg.Nacos.DataID != "gateway-api.yaml" {
-		t.Fatalf("expected env Nacos backfilled, got: %+v", cfg.Nacos)
 	}
 }
 
@@ -395,8 +238,9 @@ type TestCloudNativeConfig struct {
 		ListenOn string `json:"listenOn,optional"`
 	} `json:"rpcServer,optional"`
 	Auth struct {
-		AccessSecret string `json:"accessSecret"`
-		JWKSURL      string `json:"jwksUrl,optional"`
+		AccessSecret  string `json:"accessSecret"`
+		JWKSURL       string `json:"jwksUrl,optional"`
+		HydraAdminURL string `json:"hydraAdminUrl,optional"`
 	} `json:"auth"`
 	Redis struct {
 		Host string `json:"host"`
@@ -422,10 +266,16 @@ type TestCloudNativeConfig struct {
 		Desk struct {
 			Target string `json:"target,optional"`
 		} `json:"desk,optional"`
+		Commerce struct {
+			Target string `json:"target,optional"`
+		} `json:"commerce,optional"`
+		VPN struct {
+			Target string `json:"target,optional"`
+		} `json:"vpn,optional"`
 	} `json:"upstreams,optional"`
 }
 
-func TestLoadConfig_CloudNativeEnvOverrides(t *testing.T) {
+func TestLoadService_CloudNativeEnvOverrides(t *testing.T) {
 	tmpDir := t.TempDir()
 	yamlFile := filepath.Join(tmpDir, "service.yaml")
 	localYaml := `
@@ -464,14 +314,18 @@ Upstreams:
 	t.Setenv(EnvKafkaBrokers, "kafka-1:9092, kafka-2:9092")
 	t.Setenv(EnvJWTAccessSecret, "prod-jwt-secret-32bytes-minimum!!")
 	t.Setenv(EnvJWKSURL, "http://hydra:4444/.well-known/jwks.json")
+	t.Setenv(EnvHydraAdminURL, "http://hydra:4445")
+	t.Setenv(EnvLegacyHydraAdminURL, "http://legacy-hydra:4445")
 	t.Setenv(EnvOTLPEndpoint, "http://blade-jaeger.go-blade.svc.cluster.local:4318")
 	t.Setenv(EnvUpstreamAuthTarget, "service-auth.go-blade.svc.cluster.local:9001")
 	t.Setenv(EnvUpstreamSystemTarget, "service-system.go-blade.svc.cluster.local:9002")
 	t.Setenv(EnvUpstreamDeskTarget, "service-desk.go-blade.svc.cluster.local:9003")
+	t.Setenv(EnvUpstreamCommerceTarget, "service-commerce.go-blade.svc.cluster.local:9006")
+	t.Setenv(EnvUpstreamVPNTarget, "service-vpn.go-blade.svc.cluster.local:9007")
 
 	var cfg TestCloudNativeConfig
-	if err := LoadConfig(context.Background(), yamlFile, &cfg); err != nil {
-		t.Fatalf("LoadConfig failed: %v", err)
+	if err := LoadServiceFromFile(context.Background(), yamlFile, "local", "system", &cfg); err != nil {
+		t.Fatalf("LoadServiceFromFile local failed: %v", err)
 	}
 
 	if cfg.Port != 18889 || cfg.RpcServer.ListenOn != "0.0.0.0:19002" {
@@ -486,7 +340,9 @@ Upstreams:
 	if cfg.MQ.Driver != "kafka" || len(cfg.MQ.Kafka.Brokers) != 2 || cfg.MQ.Kafka.Brokers[1] != "kafka-2:9092" {
 		t.Fatalf("unexpected MQ/Kafka env override: %+v", cfg.MQ)
 	}
-	if cfg.Auth.AccessSecret != "prod-jwt-secret-32bytes-minimum!!" || cfg.Auth.JWKSURL != "http://hydra:4444/.well-known/jwks.json" {
+	if cfg.Auth.AccessSecret != "prod-jwt-secret-32bytes-minimum!!" ||
+		cfg.Auth.JWKSURL != "http://hydra:4444/.well-known/jwks.json" ||
+		cfg.Auth.HydraAdminURL != "http://hydra:4445" {
 		t.Fatalf("unexpected Auth env override: %+v", cfg.Auth)
 	}
 	if cfg.Telemetry.Endpoint != "http://blade-jaeger.go-blade.svc.cluster.local:4318" || cfg.Telemetry.Batcher != "otlphttp" {
@@ -494,7 +350,46 @@ Upstreams:
 	}
 	if cfg.Upstreams.Auth.Target != "service-auth.go-blade.svc.cluster.local:9001" ||
 		cfg.Upstreams.System.Target != "service-system.go-blade.svc.cluster.local:9002" ||
-		cfg.Upstreams.Desk.Target != "service-desk.go-blade.svc.cluster.local:9003" {
+		cfg.Upstreams.Desk.Target != "service-desk.go-blade.svc.cluster.local:9003" ||
+		cfg.Upstreams.Commerce.Target != "service-commerce.go-blade.svc.cluster.local:9006" ||
+		cfg.Upstreams.VPN.Target != "service-vpn.go-blade.svc.cluster.local:9007" {
 		t.Fatalf("unexpected Upstreams env override: %+v", cfg.Upstreams)
+	}
+}
+
+func TestHydraAdminURLLegacyFallback(t *testing.T) {
+	t.Setenv(EnvLegacyHydraAdminURL, "http://legacy-hydra:4445")
+	var cfg TestCloudNativeConfig
+	ApplyEnvOverrides(&cfg)
+	if cfg.Auth.HydraAdminURL != "http://legacy-hydra:4445" {
+		t.Fatalf("expected legacy HYDRA_ADMIN_URL fallback, got %q", cfg.Auth.HydraAdminURL)
+	}
+	t.Setenv(EnvHydraAdminURL, "http://preferred-hydra:4445")
+	ApplyEnvOverrides(&cfg)
+	if cfg.Auth.HydraAdminURL != "http://preferred-hydra:4445" {
+		t.Fatalf("expected BLADE_HYDRA_ADMIN_URL precedence, got %q", cfg.Auth.HydraAdminURL)
+	}
+}
+
+func TestBuildNacosConfigs_DefaultsAndOverrides(t *testing.T) {
+	nc := NacosConfig{
+		ClientConfig: ClientConfig{
+			NamespaceID: "dev-go",
+		},
+		ServerConfigs: []ServerConfig{
+			{IPAddr: "127.0.0.1", Port: 8848, Scheme: "http"},
+		},
+	}
+	scs := BuildNacosServerConfigs(nc)
+	if len(scs) != 1 || scs[0].IpAddr != "127.0.0.1" || scs[0].Port != 8848 || scs[0].Scheme != "http" || scs[0].ContextPath != "/nacos" {
+		t.Fatalf("unexpected server configs: %+v", scs)
+	}
+	cc := BuildNacosClientConfig(nc, constant.WithUpdateCacheWhenEmpty(true))
+	if cc.NamespaceId != "dev-go" || cc.TimeoutMs != 5000 || cc.LogLevel != "warn" || !cc.UpdateCacheWhenEmpty {
+		t.Fatalf("unexpected default client config: %+v", cc)
+	}
+	expectedPrefix := filepath.Join(os.TempDir(), "nacos")
+	if !strings.HasPrefix(cc.LogDir, expectedPrefix) || !strings.HasPrefix(cc.CacheDir, expectedPrefix) {
+		t.Fatalf("expected os.TempDir()/nacos dirs, got log=%q cache=%q", cc.LogDir, cc.CacheDir)
 	}
 }

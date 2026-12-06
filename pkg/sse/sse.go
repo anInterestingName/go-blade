@@ -72,22 +72,64 @@ type Client struct {
 	UserID int64
 	// Events 接收服务端推送事件的缓冲通道
 	Events chan Event
-	// Done 通知慢消费者重新连接并从公告列表补齐状态。
+	// Done 通知慢消费者重新连接并重新同步状态。
 	Done       chan struct{}
 	disconnect sync.Once
 }
 
+// DefaultResyncPayload 慢消费者断开时下发的默认 resync 事件载荷。
+const DefaultResyncPayload = "stream consumer lag detected, please resync"
+
+// HubOption 定义 SSE 推送中心的可选配置项。
+type HubOption func(*Hub)
+
+// WithResyncPayload 配置慢消费者触发 resync 事件时下发的载荷（字符串或可 JSON 序列化对象）。
+func WithResyncPayload(payload any) HubOption {
+	return func(h *Hub) {
+		if payload != nil {
+			h.resyncPayload = payload
+		}
+	}
+}
+
 // Hub 维护所有在线 SSE 客户端连接，支持按租户广播、按用户单播与全局广播。
 type Hub struct {
-	mu      sync.RWMutex
-	clients map[string]*Client
+	mu            sync.RWMutex
+	clients       map[string]*Client
+	resyncPayload any
 }
 
 // NewHub 创建并初始化一个并发安全的 SSE 推送中心实例。
-func NewHub() *Hub {
-	return &Hub{
-		clients: make(map[string]*Client),
+func NewHub(opts ...HubOption) *Hub {
+	h := &Hub{
+		clients:       make(map[string]*Client),
+		resyncPayload: DefaultResyncPayload,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
+}
+
+// SetResyncPayload 设置慢消费者断开时下发的 resync 事件载荷。
+func (h *Hub) SetResyncPayload(payload any) {
+	if h == nil || payload == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.resyncPayload = payload
+}
+
+func (h *Hub) getResyncPayload() any {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.resyncPayload != nil {
+		return h.resyncPayload
+	}
+	return DefaultResyncPayload
 }
 
 // Register 注册一个新的 SSE 客户端连接并返回 Client 实例与注销回调。
@@ -246,7 +288,7 @@ func (h *Hub) StreamHandler() http.HandlerFunc {
 			case <-ctx.Done():
 				return
 			case <-client.Done:
-				_ = write(Event{Event: "resync", Data: "消费过慢，请刷新公告列表"}.Format())
+				_ = write(Event{Event: "resync", Data: h.getResyncPayload()}.Format())
 				return
 			case <-heartbeat.C:
 				if !write([]byte(": heartbeat\n\n")) {

@@ -61,7 +61,7 @@ func (s Service) CancelMine(ctx context.Context, rawID string) (*v1.RechargeOrde
 		_ = confirmPaid(sysCtx, sysSession, row, route, fact)
 		return nil, domain.Fail(xerr.CommerceConflict)
 	}
-	// 对支持关单的常规渠道（非易支付）执行上游关单。
+	// 对支持上游关单的渠道（非易支付 V1；易支付 V2 尝试关单，若网关降级返回 PaymentPending 则返回 48205 冲突）执行上游关单。
 	if fact.State == channel.PaymentPending && row.Channel != channel.Epay {
 		closeState, closeErr := adapter.ClosePayment(ctx, row.MerchantOrderNo)
 		if closeErr != nil {

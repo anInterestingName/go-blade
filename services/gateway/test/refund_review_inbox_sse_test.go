@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-blade/api/events"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
-	"github.com/go-blade/pkg/event"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/response"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -345,14 +345,14 @@ func TestGateway_InboxSSEUnicastAndMultiOperatorResolution(t *testing.T) {
 	}
 
 	// 5. 跨租户伪造 MQ 消息（msg.TenantID != ev.TenantID）必须被网关拦截丢弃。
-	require.NoError(t, g.ctx.MQBroker.Publish(tenant.WithTenant(t.Context(), "100002"), event.TopicInboxPushed, event.InboxPushedEvent{
+	require.NoError(t, g.ctx.MQBroker.Publish(tenant.WithTenant(t.Context(), "100002"), events.TopicInboxPushed, events.InboxPushedEvent{
 		TenantID:     "100001",
 		EventType:    "PAYMENT_REFUND_PENDING",
 		BizType:      "PAYMENT_REFUND",
 		BizID:        9007199254748803,
 		Title:        "伪造租户通知",
 		ActionStatus: "OPEN",
-		Recipients:   []event.InboxPushedRecipient{{ID: 1, RecipientUserID: snowflake.ID(opA.Id)}},
+		Recipients:   []events.InboxPushedRecipient{{ID: 1, RecipientUserID: events.ID(opA.Id)}},
 	}))
 	select {
 	case unexpected := <-opAFrames:

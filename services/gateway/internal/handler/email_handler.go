@@ -3,11 +3,11 @@ package handler
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"strings"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	"github.com/go-blade/pkg/httputil"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
@@ -115,37 +115,5 @@ func handleVerifyEmailCode(sc *svc.ServiceContext) http.HandlerFunc {
 }
 
 func emailClientIP(r *http.Request, cidrs []string) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	peer := net.ParseIP(host)
-	if peer == nil {
-		return ""
-	}
-	trusted := func(ip net.IP) bool {
-		for _, raw := range cidrs {
-			_, network, err := net.ParseCIDR(raw)
-			if err == nil && network.Contains(ip) {
-				return true
-			}
-		}
-		return false
-	}
-	if !trusted(peer) {
-		return peer.String()
-	}
-	chain := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	if len(chain) > 20 {
-		return peer.String()
-	}
-	current := peer
-	for i := len(chain) - 1; i >= 0 && trusted(current); i-- {
-		next := net.ParseIP(strings.TrimSpace(chain[i]))
-		if next == nil {
-			return peer.String()
-		}
-		current = next
-	}
-	return current.String()
+	return httputil.ExtractClientIP(r, cidrs...)
 }

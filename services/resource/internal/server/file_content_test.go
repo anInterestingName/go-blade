@@ -14,6 +14,7 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/resource/internal/config"
 	"github.com/go-blade/services/resource/internal/model"
 	"github.com/go-blade/services/resource/internal/svc"
@@ -67,6 +68,16 @@ func TestFileContent_PersistedReadAndSignedTenantBoundary(t *testing.T) {
 	require.Equal(t, codes.NotFound, status.Code(err), "跨租户对象元数据不可见")
 	_, err = s.GetFile(t.Context(), &resourcev1.GetFileRequest{ObjectKey: key, Expires: time.Now().Add(-time.Second).Unix(), Signature: signed.Signature})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	bizCode, bizMsg, isBiz := xerr.ParseGrpcBizError(status.Convert(err).Message())
+	require.True(t, isBiz)
+	require.Equal(t, xerr.Forbidden, bizCode)
+	require.NotEmpty(t, bizMsg)
+
+	_, err = s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "bad.exe", Content: []byte("x"), Size: 1, ContentType: "application/octet-stream"})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	bizCode, _, isBiz = xerr.ParseGrpcBizError(status.Convert(err).Message())
+	require.True(t, isBiz)
+	require.Equal(t, xerr.RequestParamError, bizCode)
 	// 重建服务仍从磁盘读取同一对象，回显不依赖上传进程的内存。
 	restarted := svc.NewServiceContext(c)
 	restarted.DB = db

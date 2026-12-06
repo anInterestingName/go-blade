@@ -17,6 +17,8 @@ Commerce 持有商户、档位、充值、优惠码营销和资金处理。买�
 | 支付宝 | `private_key` 为应用私钥，`public_key` 为支付宝公钥。已签约手机网站支付时可将 `wap_enabled` 设为字符串 `"true"`，缺省关闭移动浏览器支付。 |
 | 微信 | `private_key` 为商户私钥，`public_key` 为平台公钥，另填写 `merchant_serial`、`platform_serial`、`api_v3_key`。当前交互为桌面 Native 扫码。 |
 | 通联 | `private_key` 为商户私钥，`public_key` 为渠道公钥，按签约产品填写可选 `org_id`。当前交互为桌面扫码。 |
+| 易支付 V1 (`EPAY`) | `merchant_key` 为 MD5 共享密钥（无控制字符与首尾空白，≤ 256 字节）；配合 `merchant_ref`（`pid`）与规范化公网 HTTPS `gateway_url`。支持桌面/移动收银、GET/POST 通知与按商户授权开启的 `act=refund` 退款。 |
+| 易支付 V2 (`EPAY_V2`) | `private_key` 为商户 RSA 私钥（PKCS#1/PKCS#8 PEM ≥ 2048 位），`public_key` 为平台 RSA 公钥（SPKI PEM ≥ 2048 位）；配合 `merchant_ref`（`pid`）与规范化公网 HTTPS `gateway_url`。支持 `/api/pay/*` 下单、查单、关单（含降级）、GET/POST 通知、幂等退款与退款查询。 |
 
 在 Commerce 服务配置中支持两种互斥来源提供支付专用密钥环：配置中心内联 `PaymentKeyring`（`Active` + `Keys`），或指向仅服务身份可读部署文件的 `PaymentKeyringFile`（二者不得同时配置）。`Active` 为当前密钥 ID，`Keys` 为密钥 ID 至 32 字节独立随机值的标准 Base64 映射。高敏感生产环境优先通过部署 Secret 挂载 `PaymentKeyringFile`；密钥轮换时先向所有副本分发已有和新 ID，待所有副本可解密后再切换 `Active`。保留仍被凭据引用的旧 ID。无密钥环时买家充值关闭。更新内网 RPC 策略后，给 Commerce 客户端配置 System 的 `blade.rpc.system.manage-settings` scope，System 将该调用方的管理访问限制到充值开关。
 
@@ -26,7 +28,7 @@ Commerce 持有商户、档位、充值、优惠码营销和资金处理。买�
 | --- | --- |
 | 支付单 | `CREATED → PENDING` 表示渠道已受理下单，`UNKNOWN` 表示请求结果有歧义，继续用原单号查单。验签或可信查单确认实收后写 `PAID`。确认关单或渠道确定未建单时写 `CLOSED`。与关单竞争的合法实收事实仍可从 `CLOSED` 转为 `PAID`。支付回跳和本地超时只触发读取或补查。 |
 | 充值到账 | `UNPAID → PENDING → CREDITED`。写 `PAID` 时同事务安排到账任务。记账同事务更新积分账户、追加充值流水并标记 `CREDITED`。冻结、溢出和暂时错误保留 `PENDING` 及稳定原因。已收款待到账订单进入退款时锁为 `REFUND_HELD`，退款成功转 `CANCELLED`，明确失败回到 `PENDING`。已到账订单保持 `CREDITED`，通过退款状态和后续账本分录记录资金处置。 |
-| 退款单 | 余额不足进入 `NEEDS_REVIEW`，获授权的运营以原退款请求重试，由同一笔退款继续处理。已占用等额积分或已锁定待到账订单后记 `PENDING`，提交后调用原渠道。渠道结果不明为 `UNKNOWN`，保持占用并用原退款单号查单。成功为 `SUCCEEDED`。确认失败时同事务释放占用并标记 `FAILED`，释放暂时不能完成时进入 `RESTORE_PENDING`。 |
+| 退款单 | 买家自助申请进入 `PENDING_REVIEW`，可撤销为 `CANCELLED` 或被驳回为 `REJECTED`；运营直退遇余额不足进入 `NEEDS_REVIEW`，获授权运营可以原请求重试。已占用等额积分（`POINTS`）或锁定待到账订单（`CREDIT_PAUSE`）后记 `PENDING` 并调用原渠道。支持退查的渠道在结果不明时记 `UNKNOWN` 并以原退款单号查单；不支持退查的 `EPAY` V1 在出站前先行 CAS 置 `UNKNOWN(CHANNEL_SUBMITTED)`，异常或重启时仅调用只读 `act=order`，仍无法确认则转 `MANUAL_CONFIRM`（停止自动重试、保持占分，待运营核实后通过 `ResolveManualRefund` 人工结案）。成功为 `SUCCEEDED`，确认失败同事务释放占用（或经 `RESTORE_PENDING` 重试）并标记 `FAILED`。 |
 | 对账差异 | `OPEN → RESOLVED`。差异按租户、商户、类型和渠道参考号去重，处理记录保存操作者和处理说明。无本地订单的渠道差异按商户所属租户查询。 |
 
 充值保存买家、积分账户、档位名称、版本、金额及积分。支付保存原商户、渠道、凭据版本、支付方式、终端及稳定商户单号。支付、退款金额从不可变充值快照读取。支付关闭后的回调、配置改绑后的退款仍以历史支付单为准。退款数量由整笔充值确定。
@@ -105,7 +107,7 @@ Commerce 持有商户、档位、充值、优惠码营销和资金处理。买�
   - 统一发码、作废与导出：`POST /blade-commerce/promo/code/create`（`CUSTOM` / `GENERATED` 1–5000 共享 `source_name`、`max_uses`、可选覆盖 `per_user_limit`/`expires_at` 与幂等 `request_id`）、`GET /blade-commerce/promo/batch/list`、`POST /blade-commerce/promo/batch/revoke`、`GET /blade-commerce/promo/code/list`、`POST /blade-commerce/promo/code/revoke`、`GET /blade-commerce/promo/usage/list`。
   - **批次 CSV 流式导出（`GET /blade-commerce/promo/batch/export?batch_id=...`）**：仅白名单接受 `batch_id`（拒绝 URL 携带 Token 或多余参数），输出带 UTF-8 BOM 与公式注入转义（`=`, `+`, `-`, `@`, `\t`, `\r` 前缀保护）的 CSV 字节流，设置 `Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="..."`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，审计不采集码正文。
   - **买家试算（`POST /blade-commerce/promo/preview`）**：网关命中独立限流组 `promo-preview` 并通过 `BeforeInvoke` 注入可信来源 `client_ip`（拒绝客户端伪造）；服务端叠加用户与 IP 突发频控及连续 5 次无效试错冷却（返回 `48227`）。
-- **`CommercePaymentService` 扩展（共 20 个 RPC）**：
+- **`CommercePaymentService` 扩展（至 000019 共 20 个 RPC；000020 扩至 26 个；000021 扩至 27 个）**：
   - `POST /blade-commerce/me/recharge/checkout`：新增可选 `promo_code` 与 `expected_amount_fen`。带码下单强制要求同时提供 `expected_amount_fen` 与 `expected_points`（无论 `PACKAGE` 或 `CUSTOM` 模式），并将规范化 `promo_code`、预期金额与预期积分纳入 `request_hash`（`SHA-256`）；无码时禁止传递 `expected_amount_fen`。`RechargeOrder` 响应补全 `original_amount_fen`、`discount_amount_fen`、`promo_bonus_points` 与 `promo_code`。
   - `POST /blade-commerce/me/recharge/cancel`（`CancelMyRecharge`，请求体 `{"recharge_id":"..."}`）：买家主动取消本人未支付充值单并立即释放优惠码预占。
 
@@ -117,7 +119,7 @@ Commerce 持有商户、档位、充值、优惠码营销和资金处理。买�
 | --- | --- | --- |
 | `48222` | `CommercePromoUnavailable` | `commerce.promo.recharge_enabled` 受管开关关闭。 |
 | `48223` | `CommercePromoInvalid` | 模糊化无效码响应（码不存在、格式非法、未开始、已过期、批次/码已作废或活动非 `ACTIVE`）。 |
-| `48224` | `CommercePromoIneligible` | 不满足门槛、适用模式、`allow_epay` 限制，或现金类优惠触发零优惠防呆（`original_amount_fen <= min_payable_fen`）。 |
+| `48224` | `CommercePromoIneligible` | 不满足门槛、适用模式、`allow_epay` 限制（经 `channel.IsEpay` 同时管控 `EPAY` 与 `EPAY_V2`），或现金类优惠触发零优惠防呆（`original_amount_fen <= min_payable_fen`）。 |
 | `48225` | `CommercePromoExhausted` | 活动总额度、单码可用次数或单用户限用次数已耗尽。 |
 | `48226` | `CommercePromoReserveLimit` | 当前买家已存在一笔未支付的活跃优惠码预占订单（命中活跃预占校验或 `uk_c_promo_usage_active_reserve`）。 |
 | `48227` | `CommercePromoRateLimited` | 优惠码试算触发用户/IP 突发限流或连续无效试错冷却窗口。 |
@@ -132,8 +134,8 @@ Commerce 持有商户、档位、充值、优惠码营销和资金处理。买�
   - **下单事务（Lock Order A）**：`blade_commerce_asset_account → blade_commerce_promo_campaign → blade_commerce_promo_code → blade_commerce_recharge_package / blade_commerce_custom_recharge_policy`。在解析支付路由后复核 `allow_epay` 与试算结果；若权威 `payable_amount_fen` 或 `final_points` 偏离买家预期值，立即返回 `CommerceSaleChanged (48206)`（绝不静默按原价建单）；条件原子递增活动与码 `reserved_count` 并写入 `RESERVED` 使用事实，按实付 `payable_amount_fen` 向支付渠道建单。
   - **取消 / 关单 / 收款确认事务（Lock Order B）**：`blade_commerce_recharge_order → blade_commerce_payment_order → blade_commerce_promo_usage → blade_commerce_promo_campaign → blade_commerce_promo_code`。
 - **释放补偿、迟到实收无条件入账与整笔退款语义**：
-  - **买家主动取消（`CancelMyRecharge`）**：事务外先调渠道 `QueryPayment`；若渠道已实收则立即走 `confirmPaid` 核销入账并返回 `48205`；非易支付渠道调用 `ClosePayment` 后，在本地事务置 `payment_order = CLOSED`、`credit_state = CANCELLED`，并释放预占为 `RELEASED (BUYER_CANCELLED)` 扣减 `reserved_count`。
-  - **后台超时释放（`worker`）**：常规渠道（支付宝/微信/通联）确认关单时同事务释放为 `RELEASED (PAYMENT_CLOSED)`；易支付 V1 无关单接口，订单创建满 **30 分钟** 仍未实收时在局部事务释放为 `RELEASED (EPAY_TIMEOUT)` 并扣减 `reserved_count`，支付单仍维持既有低频补查计划与 7 天核对窗口。
+  - **买家主动取消（`CancelMyRecharge`）**：事务外先调渠道 `QueryPayment`；若渠道已实收则立即走 `confirmPaid` 核销入账并返回 `48205`；非 `EPAY` V1 渠道（含 `EPAY_V2`）调用 `ClosePayment`，确认关单后在本地事务置 `payment_order = CLOSED`、`credit_state = CANCELLED`，并释放预占为 `RELEASED (BUYER_CANCELLED)` 扣减 `reserved_count`（若 `EPAY_V2` 网关不支持关单降级返回 `PaymentPending`，则按 `48205` 冲突提示并交由超时兜底）。
+  - **后台超时释放（`worker`）**：支持关单的渠道（支付宝/微信/通联及开放 `/api/pay/close` 的 `EPAY_V2`）确认关单时同事务释放为 `RELEASED (PAYMENT_CLOSED)`；`EPAY` V1 无关单接口及不支持 `/api/pay/close` 的 `EPAY_V2`（经 `channel.IsEpay` 统一兜底）在订单创建满 **30 分钟** 仍未实收时于局部事务释放为 `RELEASED (EPAY_TIMEOUT)` 并扣减 `reserved_count`，支付单仍维持既有低频补查计划与 7 天核对窗口。
   - **收款确认与迟到实收兜底（`confirmPaid`）**：正常实收将 `RESERVED → COMMITTED`（`reserved_count - 1, used_count + 1`）；若原预占已 `RELEASED`（无论是 `EPAY_TIMEOUT`、`BUYER_CANCELLED` 还是 `PAYMENT_CLOSED`）后仍收到合法实收事实，**绝不阻断资金与积分入账**——允许 `credit_state IN ('UNPAID', 'CANCELLED') → 'PENDING'` 无条件安排全额积分入账，同时将使用事实推进至 `LATE_COMMITTED`（保留 `released_at` 与 `release_reason`、补写 `committed_at`、递增独立 `late_committed_count` 并输出结构化告警日志供运营核账）。
   - **整笔原路退款**：沿用实付 `amount_fen` 原路退现金，占用并回收包含阶梯加赠与优惠码加赠在内的全额 `points`，**不退回优惠码使用次数**（`COMMITTED` 与 `used_count` 保持不变）。
 
@@ -148,3 +150,25 @@ stateDiagram-v2
 ```
 
 [优惠码迁移 SQL](../deploy/sql/postgresql/migrations/000019_commerce_recharge_promo.up.sql) · [Promo Proto](../api/proto/commerce/v1/promo.proto) · [Settings Proto](../api/proto/settings/v1/settings.proto) · [全链路集成测试](../services/commerce/internal/payment/recharge/promo_postgres_test.go) · [线上 OpenAPI](../api/openapi/openapi.yaml)
+
+## PostgreSQL 000021 与易支付 V1 退款完善及易支付 V2（REQ-2026-043）
+
+000021 在 000020（商户退款开关、退款审核队列与 `blade_desk_inbox` 定向收件箱）基线上，完善易支付 V1（`EPAY`）防重发退款与人工核实结案闭环，并完整接入彩虹易支付标准 V2（`EPAY_V2`）通道：
+
+### 数据库约束与零 Desk 迁移设计
+
+- **`blade_commerce_payment_merchant`**：`blade_commerce_payment_merchant_channel_check` 纳入 `EPAY_V2`；`blade_commerce_payment_merchant_gateway_check` 扩展为 `(channel IN ('EPAY', 'EPAY_V2')) = (gateway_url <> '')`；`ck_c_payment_merchant_refund_policy` 调整为 `CHECK (NOT allow_user_refund OR allow_refund)`，解除对 `EPAY` 商户退款开关的硬禁用（全渠道存量与新建默认保持 `allow_refund = false, allow_user_refund = false`）。
+- **`blade_commerce_payment_binding` & `blade_commerce_payment_order`**：渠道 CHECK 约束纳入 `EPAY_V2`（可绑定 `ALIPAY` / `WECHAT`）；`blade_commerce_payment_credential`、`blade_commerce_payment_discrepancy` 与 `000017` 身份锁定触发器通过复合外键自动兼容 `EPAY_V2`。
+- **`blade_commerce_payment_refund`**：新增 `manual_resolved_by bigint NULL`、`manual_resolved_at timestamp(3) without time zone NULL`、`manual_resolution_note varchar(500) NOT NULL DEFAULT ''`；`ck_c_payment_refund_state` 扩展为 10 态（纳入 `MANUAL_CONFIRM`）；新增 `ck_c_payment_refund_manual_confirm`（进入 `MANUAL_CONFIRM` 时必须 `next_check_at IS NULL AND hold_mode IN ('POINTS', 'CREDIT_PAUSE')`）、`ck_c_payment_refund_manual_resolve`（三审计字段必须同时为空或同时非空，且仅允许在 `SUCCEEDED`/`FAILED` 终态存在）及局部索引 `ix_c_payment_refund_manual_confirm`（`WHERE state = 'MANUAL_CONFIRM'`）。既有 `uq_c_payment_refund_active` 自动将 `MANUAL_CONFIRM` 视为活跃单防止重复建单，`ix_c_payment_refund_check` 自动排除 `MANUAL_CONFIRM` 防止后台继续轮询。
+- **零 Desk 迁移通知隔离**：人工核实待办与结案通知直接复用 `blade_desk_inbox` 的 `PAYMENT_REFUND_PENDING` / `PAYMENT_REFUND_RESULT` 事件类型，采用独立 `biz_type = 'PAYMENT_REFUND_MANUAL'`，在 `uq_desk_inbox_idempotent` 上与初审通知（`PAYMENT_REFUND`）天然隔离。
+
+### V1 At-Most-Once 防重发屏障与 `ResolveManualRefund` 契约
+
+- **防重发屏障（`refund_worker.go`）**：对 `!channel.SupportsRefundQuery(order.Channel)`（即 `EPAY` V1）且 `state = 'PENDING'` 的任务，Worker **必须在调用 `POST /api.php?act=refund` 之前**原子执行 `UPDATE ... SET state = 'UNKNOWN', failure_code = 'CHANNEL_SUBMITTED' WHERE id = ? AND state = 'PENDING' AND next_check_at = ?`（`RowsAffected != 1` 立即中止）。后续仅允许发出 1 次 `act=refund`；遇到 `ErrUnknown` 或崩溃重启认领到 `UNKNOWN` 时**绝不再调用 `adapter.Refund`**，仅调用只读 `adapter.QueryPayment` 核验（识别 `HasRefund = true` 且单号/商户/金额匹配即自动 `completeRefund`）。无法确认已退时 CAS 推进至 `MANUAL_CONFIRM`（`failure_code = 'EPAY_MANUAL_CONFIRM_REQUIRED'`, `next_check_at = NULL`, `revision + 1`），保持 `POINTS`/`CREDIT_PAUSE` 占分，推送 `PAYMENT_REFUND_MANUAL` 待办给具备 `commerce:payment:refund` 权限的订阅运营（含 24 小时补偿扫描），并在滞留 1 小时后由 `reconcile.flagStalled` 记 `REFUND_STALLED` 提示关注。
+- **人工核实结案（`POST /blade-commerce/payment/refund/manual-resolve` / `ResolveManualRefund`）**：
+  - `JSON_STRICT` 请求体：`id`（必填雪花串）、`revision`（必填版本串）、`outcome`（`CONFIRMED_SUCCEEDED` 或 `CONFIRMED_FAILED`）、`note`（必填 1~500 字核实说明）、`channel_refund_no`（可选，仅 `CONFIRMED_SUCCEEDED` 允许非空，≤128 字符且无控制字符）；`PROTO_JSON`（`SNAKE_CASE`、`no_store`、`omit_audit_payload`）返回含 `manual_resolved_by/at/note` 的 `RechargeRefund`。
+  - 权限与锁序：精确校验 `commerce:payment:refund` + `REALTIME_RESOLVE` + `DataScope`；事务内严格遵循 `recharge_order → asset_account → payment_refund` 全局防死锁锁序，校验 `state = 'MANUAL_CONFIRM' AND revision = ?`，并发或状态冲突统一返回 `CommerceRefundAlreadyHandled (48232)`。
+  - 终态落账与通知：`CONFIRMED_SUCCEEDED` 写入终态、审计字段与可选流水号，若为 `CREDIT_PAUSE` 同步置 `credit_state = 'CANCELLED'`；`CONFIRMED_FAILED` 对 `POINTS` 模式调用 `asset.ReleaseRechargeRefund` 写入 `REFUND_RELEASE` 释放占分，对 `CREDIT_PAUSE` 恢复 `credit_state = 'PENDING'`。事务提交后先 `ResolveInboxByBiz('PAYMENT_REFUND_MANUAL')` 消除全员待核实红点，再向买家发送 `biz_type = 'PAYMENT_REFUND_MANUAL'` 最终结果通知。
+- **视图隔离与全链路协同**：买家侧 `UserRefundTicket` 将 `MANUAL_CONFIRM` 脱敏映射为 `PENDING`（通用“审核通过，退款处理中”），不泄露内部异常；后台 `RefundReviewList` 同步统计 `manual_confirm_count`。网关 `/blade-commerce/payment/notify/EPAY_V2/{merchant_id}` 开放 GET/POST 匿名透传（其余非易支付渠道 GET 保持 404）；`reconcile` 纳入 `EPAY_V2` 逐笔收款与退款核对并跳过 `!SupportsRefundQuery` 的 `reconcileRefundFacts` 消除 V1 虚警；`promo/pricing.go` 通过 `channel.IsEpay` 使 `allow_epay` 统一管控 `EPAY` 与 `EPAY_V2`。
+
+[000021 迁移 SQL](../deploy/sql/postgresql/migrations/000021_commerce_epay_v1_refund_and_v2.up.sql) · [Payment Proto](../api/proto/commerce/v1/payment.proto) · [渠道协议说明](../services/commerce/internal/payment/channel/README.md) · [发布与验收](commerce-payment-recharge-rollout.md)

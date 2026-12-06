@@ -5,5 +5,4 @@
 *.sh text eol=lf
 
 # Migration runners verify the original byte stream, including line endings.
-deploy/sql/migrations/*.up.sql -text
 deploy/sql/postgresql/migrations/*.up.sql -text

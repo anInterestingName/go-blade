@@ -195,7 +195,8 @@ func TestRedisStreamBroker_StreamAndDelayedDelivery(t *testing.T) {
 	}
 }
 
-func TestKafkaBroker_HeadersPartitionAndBroadcast(t *testing.T) {
+// TestNewBroker_UnregisteredKafkaDriverFailsClosed 验证未注册真实 Kafka 驱动时 fail-closed 返回明确错误，并保留 RegisterDriver 扩展机制。
+func TestNewBroker_UnregisteredKafkaDriverFailsClosed(t *testing.T) {
 	pkgredis.SetRedis(nil)
 
 	broker, err := NewBroker(Config{
@@ -206,31 +207,18 @@ func TestKafkaBroker_HeadersPartitionAndBroadcast(t *testing.T) {
 			Partitions: 4,
 		},
 	})
+	require.ErrorIs(t, err, ErrUnsupportedDriver)
+	require.Nil(t, broker)
+
+	const customDriver = "custom-ext-test"
+	custom := NewMemoryBroker(Config{ServiceName: "service-ext-test"})
+	defer func() { _ = custom.Close(context.Background()) }()
+	RegisterDriver(customDriver, func(Config) (Broker, error) {
+		return custom, nil
+	})
+	got, err := NewBroker(Config{Driver: customDriver})
 	require.NoError(t, err)
-	defer func() { _ = broker.Close(context.Background()) }()
-
-	var node1Count, node2Count int32
-	tenantCh := make(chan string, 2)
-
-	require.NoError(t, broker.Subscribe("blade.kafka.rbac", func(ctx context.Context, msg Message) error {
-		atomic.AddInt32(&node1Count, 1)
-		tenantCh <- tenant.FromTenant(ctx)
-		return nil
-	}, WithBroadcast()))
-
-	require.NoError(t, broker.Subscribe("blade.kafka.rbac", func(ctx context.Context, msg Message) error {
-		atomic.AddInt32(&node2Count, 1)
-		return nil
-	}, WithBroadcast()))
-
-	ctx := tenant.WithTenant(context.Background(), "990001")
-	require.NoError(t, broker.Publish(ctx, "blade.kafka.rbac", map[string]any{"action": "grant"}, WithKey("role-1")))
-
-	require.Eventually(t, func() bool {
-		return atomic.LoadInt32(&node1Count) == 1 && atomic.LoadInt32(&node2Count) == 1
-	}, 2*time.Second, 10*time.Millisecond)
-
-	assert.Equal(t, "990001", <-tenantCh)
+	assert.Same(t, custom, got)
 }
 
 type mockBusinessOrder struct {

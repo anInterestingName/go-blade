@@ -12,6 +12,7 @@ import (
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
@@ -71,7 +72,7 @@ func runSettingsRedisAndTwoSystemReplicas(t *testing.T, db *gorm.DB, redisAddr s
 	redisFault := &faultyRedisProxy{inner: rds1}
 	srv1 := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds1}, WithSettingsCallers(callers), WithSettingsStore(store1), WithSettingsRedisStore(redisFault), WithSettingsCacheTTL(10*time.Second))
 	srv2 := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds2}, WithSettingsCallers(callers), WithSettingsStore(store2), WithSettingsCacheTTL(10*time.Second))
-	issuer := rpc.NewTestMachineIssuer(t, "vpn", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "vpn", "system")
 
 	serve := func(srv *SystemServer) *settings.Client {
 		lis, err := net.Listen("tcp", "127.0.0.1:0")

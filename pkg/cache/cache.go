@@ -45,12 +45,6 @@ type memItem[T any] struct {
 	expiresAt time.Time
 }
 
-type flightCall[T any] struct {
-	wg  sync.WaitGroup
-	val T
-	err error
-}
-
 // Cache 提供支持 Redis 与进程内内存双模自适应存储、并发 Singleflight 防击穿的泛型缓存封装。
 type Cache[T any] struct {
 	// Prefix 缓存键前缀
@@ -62,10 +56,10 @@ type Cache[T any] struct {
 	// Remote 可选显式注入的共享远端缓存实例
 	Remote RemoteStore
 
-	mu      sync.RWMutex
-	mem     map[string]memItem[T]
-	fmu     sync.Mutex
-	flights map[string]*flightCall[T]
+	mu         sync.RWMutex
+	mem        map[string]memItem[T]
+	flightOnce sync.Once
+	flight     *Singleflight[T]
 }
 
 // NewCache 构造并初始化一个泛型 Cache 实例。
@@ -74,14 +68,22 @@ func NewCache[T any](opts Options) *Cache[T] {
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	return &Cache[T]{
+	c := &Cache[T]{
 		Prefix:             opts.Prefix,
 		DefaultTTL:         ttl,
 		DisableLocalMemory: opts.DisableLocalMemory,
 		Remote:             opts.Remote,
 		mem:                make(map[string]memItem[T]),
-		flights:            make(map[string]*flightCall[T]),
 	}
+	c.singleflight()
+	return c
+}
+
+func (c *Cache[T]) singleflight() *Singleflight[T] {
+	c.flightOnce.Do(func() {
+		c.flight = NewSingleflight[T](defaultFlightTimeout)
+	})
+	return c.flight
 }
 
 func (c *Cache[T]) remoteStore() RemoteStore {
@@ -250,9 +252,25 @@ func (c *Cache[T]) DeleteByPrefix(ctx context.Context, prefix string) error {
 
 	if rds := c.remoteStore(); rds != nil {
 		if scanner, ok := rds.(remotePrefixScanner); ok {
-			keys, _, sErr := scanner.ScanCtx(ctx, 0, fullPrefix+"*", 1000)
-			if sErr == nil && len(keys) > 0 {
-				_, _ = rds.DelCtx(ctx, keys...)
+			var cursor uint64
+			pattern := fullPrefix + "*"
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				keys, nextCursor, sErr := scanner.ScanCtx(ctx, cursor, pattern, 1000)
+				if sErr != nil {
+					return sErr
+				}
+				if len(keys) > 0 {
+					if _, dErr := rds.DelCtx(ctx, keys...); dErr != nil {
+						return dErr
+					}
+				}
+				if nextCursor == 0 {
+					break
+				}
+				cursor = nextCursor
 			}
 		}
 	}
@@ -274,41 +292,18 @@ func (c *Cache[T]) GetOrLoad(ctx context.Context, key string, ttl time.Duration,
 	}
 
 	fk := c.fullKey(key)
+	return c.singleflight().Do(ctx, fk, func(runCtx context.Context) (T, error) {
+		// 二次检查缓存（Double-Check），避免刚完成的前序请求已写入缓存
+		if val, ok, err := c.Get(runCtx, key); err == nil && ok {
+			return val, nil
+		}
 
-	c.fmu.Lock()
-	if c.flights == nil {
-		c.flights = make(map[string]*flightCall[T])
-	}
-	if call, inFlight := c.flights[fk]; inFlight {
-		c.fmu.Unlock()
-		call.wg.Wait()
-		return call.val, call.err
-	}
-	call := &flightCall[T]{}
-	call.wg.Add(1)
-	c.flights[fk] = call
-	c.fmu.Unlock()
+		loadedVal, err := loader(runCtx)
+		if err != nil {
+			return zero, err
+		}
 
-	defer func() {
-		c.fmu.Lock()
-		delete(c.flights, fk)
-		c.fmu.Unlock()
-		call.wg.Done()
-	}()
-
-	// 二次检查缓存（Double-Check），避免刚完成的前序请求已写入缓存
-	if val, ok, err := c.Get(ctx, key); err == nil && ok {
-		call.val = val
-		return val, nil
-	}
-
-	loadedVal, err := loader(ctx)
-	if err != nil {
-		call.err = err
-		return zero, err
-	}
-
-	_ = c.Set(ctx, key, loadedVal, ttl)
-	call.val = loadedVal
-	return loadedVal, nil
+		_ = c.Set(runCtx, key, loadedVal, ttl)
+		return loadedVal, nil
+	})
 }

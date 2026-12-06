@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-blade/api/openapi"
@@ -14,6 +15,7 @@ import (
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	fulfillmentv1 "github.com/go-blade/api/proto/fulfillment/v1"
+	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	reportv1 "github.com/go-blade/api/proto/report/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
@@ -39,13 +41,47 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+var (
+	registerPaymentNotifyNormalizerOnce sync.Once
+	registerAuditSensitiveKeysOnce      sync.Once
+)
+
+func ensureGatewayAuditSensitiveKeys() {
+	registerAuditSensitiveKeysOnce.Do(func() {
+		auditlog.RegisterSensitiveKeys(
+			"contents", "card_content", "csv", "preview_digest", "download_url",
+			"password", "api_key", "apiKey", "secret",
+		)
+	})
+}
+
+func ensurePaymentNotifyPathNormalizer() {
+	registerPaymentNotifyNormalizerOnce.Do(func() {
+		metrics.RegisterPathNormalizer(func(rawPath string) (string, bool) {
+			const paymentNotifyPrefix = "/blade-commerce/payment/notify/"
+			if !strings.HasPrefix(rawPath, paymentNotifyPrefix) {
+				return "", false
+			}
+			rest := strings.TrimPrefix(rawPath, paymentNotifyPrefix)
+			segs := strings.Split(rest, "/")
+			if len(segs) >= 2 && segs[0] != "" && segs[1] != "" {
+				return "/blade-commerce/payment/notify/:channel/:merchant_id", true
+			}
+			return "", false
+		})
+	})
+}
+
 // RegisterHandlers 注册网关的统一路由。
 func RegisterHandlers(server *rest.Server, svcCtx *svc.ServiceContext) {
 	_ = registerHandlers(server, svcCtx)
 }
 
 func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *ContractRuntime {
+	ensurePaymentNotifyPathNormalizer()
+	ensureGatewayAuditSensitiveKeys()
 	contractRuntime := NewContractRuntime(svcCtx)
+	contractRuntime.RegisterPublicGuard(commercev1.CommercePaymentService_NotifyPayment_FullMethodName, isPaymentNoticeRequest)
 	// 挂载全局 CORS、Trace、Metrics、可选 RateLimit、幂等防重放与统一鉴权拦截器
 	corsMiddleware := pkgmiddleware.NewCorsMiddleware(svcCtx.Config.CORSAllowedOrigins)
 	server.Use(pkgmiddleware.LocaleMiddleware)
@@ -67,7 +103,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
 		guarded := pkgmiddleware.IdempotentMiddleware(0)(next)
 		return func(w http.ResponseWriter, r *http.Request) {
-			if contractRuntime.SkipGatewayIdempotentMiddleware(r) || isPaymentNoticeRequest(r) {
+			if contractRuntime.SkipGatewayIdempotentMiddleware(r) {
 				next(w, r)
 				return
 			}
@@ -92,15 +128,14 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		guarded := authMiddleware.Handle(next)
 		strictGuarded := strictAuthMiddleware.Handle(next)
 		return func(w http.ResponseWriter, r *http.Request) {
-			if isPaymentNoticeRequest(r) {
+			switch contractRuntime.EvaluatePublicGuard(r) {
+			case PublicGuardAllow:
 				next(w, r)
-				return
-			}
-			if isPaymentNoticePath(r.URL.Path) {
+			case PublicGuardDeny:
 				strictGuarded(w, r)
-				return
+			default:
+				guarded(w, r)
 			}
-			guarded(w, r)
 		}
 	})
 	server.Use(permissionLoadMiddleware(svcCtx, contractRuntime))
@@ -108,10 +143,17 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	if svcCtx.AuditPipeline != nil {
 		auditRecorder = svcCtx.AuditPipeline
 	}
+	auditOpts := []auditlog.AuditOption{
+		auditlog.WithTrustedProxyCIDRs(svcCtx.Config.TrustedProxyCIDRs...),
+		auditlog.WithSensitiveKeys(
+			"contents", "card_content", "csv", "preview_digest", "download_url",
+			"password", "api_key", "apiKey", "secret",
+		),
+	}
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
-		guarded := auditlog.AuditMiddleware("service-gateway", auditRecorder)(next)
+		guarded := auditlog.AuditMiddleware("service-gateway", auditRecorder, auditOpts...)(next)
 		return func(w http.ResponseWriter, r *http.Request) {
-			if isPaymentNoticeRequest(r) {
+			if contractRuntime.SkipAuditMiddleware(r) {
 				next(w, r)
 				return
 			}
@@ -124,9 +166,9 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		errRecorder = svcCtx.ErrorPipeline
 	}
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
-		guarded := errorlog.ErrorLogMiddleware("service-gateway", errRecorder)(next)
+		guarded := errorlog.ErrorLogMiddleware("service-gateway", errRecorder, errorlog.WithTrustedProxyCIDRs(svcCtx.Config.TrustedProxyCIDRs...))(next)
 		return func(w http.ResponseWriter, r *http.Request) {
-			if isPaymentNoticeRequest(r) {
+			if contractRuntime.SkipErrorLogMiddleware(r) {
 				next(w, r)
 				return
 			}
@@ -199,29 +241,30 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		ListFulfillmentVersionsToVO: func(r *fulfillmentv1.ListEntitlementVersionsResponse) any {
 			return commerceFulfillmentVersionsView(r)
 		},
-		ListMyEntries:             handleListMyEntries(svcCtx),
-		ListMyOrders:              handleListMyOrders(svcCtx),
-		ListOrderBuyerOptionsToVO: func(r *commercev1.OrderBuyerOptions) any { return commerceOrderBuyerOptionsView(r) },
-		ListOrdersToVO:            func(r *commercev1.OrderList) any { return commerceOrderListView(r) },
-		ListProductsToVO:          func(r *commercev1.ProductList) any { return commerceProductListView(r) },
-		ListSKUsToVO:              func(r *commercev1.SKUList) any { return commerceSKUListView(r) },
-		ListShopCategoriesToVO:    func(r *commercev1.CategoryList) any { return commerceCategoryListView(r) },
-		ListShopProducts:          handleListShopProducts(svcCtx),
-		MarkMyDeliveryUsedToVO:    func(r *commercev1.DeliveryUsageResult) any { return commerceDeliveryUsageResultView(r) },
-		PreviewCardsToVO:          func(r *commercev1.CardPreview) any { return commerceCardPreviewView(r) },
-		PreviewShopPurchase:       handlePreviewShopPurchase(svcCtx),
-		ReconcileToVO:             func(r *commercev1.ReconcileResult) any { return commerceReconcileResultView(r) },
-		Redeem:                    handleRedeem(svcCtx),
-		ReverseEntry:              handleReverseEntry(svcCtx),
-		SaveCategoryToVO:          func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
-		SaveProductToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
-		SaveProductOneStop:        handleSaveProductOneStop(svcCtx),
-		SaveSKUToVO:               func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
-		SaveShopPolicyToVO:        commercePolicyView,
-		SetAccountStatusToVO:      func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
-		SetCardStatusToVO:         func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
-		SetProductStatusToVO:      func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
-		UploadProductCover:        handleUploadProductCover(svcCtx),
+		ListMyEntries:                  handleListMyEntries(svcCtx),
+		ListMyOrders:                   handleListMyOrders(svcCtx),
+		ListOrderBuyerOptionsToVO:      func(r *commercev1.OrderBuyerOptions) any { return commerceOrderBuyerOptionsView(r) },
+		ListOrdersToVO:                 func(r *commercev1.OrderList) any { return commerceOrderListView(r) },
+		ListProductsToVO:               func(r *commercev1.ProductList) any { return commerceProductListView(r) },
+		ListSKUsToVO:                   func(r *commercev1.SKUList) any { return commerceSKUListView(r) },
+		ListShopCategoriesToVO:         func(r *commercev1.CategoryList) any { return commerceCategoryListView(r) },
+		ListShopProducts:               handleListShopProducts(svcCtx),
+		MarkMyDeliveryUsedToVO:         func(r *commercev1.DeliveryUsageResult) any { return commerceDeliveryUsageResultView(r) },
+		PreviewCardsToVO:               func(r *commercev1.CardPreview) any { return commerceCardPreviewView(r) },
+		PreviewShopPurchase:            handlePreviewShopPurchase(svcCtx),
+		ReconcileToVO:                  func(r *commercev1.ReconcileResult) any { return commerceReconcileResultView(r) },
+		Redeem:                         handleRedeem(svcCtx),
+		ReverseEntry:                   handleReverseEntry(svcCtx),
+		SaveCategoryToVO:               func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
+		SaveProductToVO:                func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
+		SaveProductOneStop:             handleSaveProductOneStop(svcCtx),
+		SaveSKUToVO:                    func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
+		SaveShopPolicyToVO:             commercePolicyView,
+		SaveShopStockDisplayPolicyToVO: commercePolicyView,
+		SetAccountStatusToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
+		SetCardStatusToVO:              func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
+		SetProductStatusToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
+		UploadProductCover:             handleUploadProductCover(svcCtx),
 	}); err != nil {
 		panic(err)
 	}
@@ -229,6 +272,9 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		GetManagedSetting:    handleGetManagedSetting(svcCtx),
 		UpdateManagedSetting: handleUpdateManagedSetting(svcCtx),
 	}); err != nil {
+		panic(err)
+	}
+	if err := registerMailServiceContractRoutes(server, contractRuntime, func() mailv1.MailServiceClient { return svcCtx.MailClient }, MailServiceHooks{}); err != nil {
 		panic(err)
 	}
 	if err := registerCommercePaymentServiceContractRoutes(server, contractRuntime, func() commercev1.CommercePaymentServiceClient { return svcCtx.CommercePaymentClient }, CommercePaymentServiceHooks{
@@ -251,35 +297,58 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		panic(err)
 	}
 	if err := registerVPNServiceContractRoutes(server, contractRuntime, func() vpnv1.VPNServiceClient { return svcCtx.VPNClient }, VPNServiceHooks{
-		BindAccount:               handleBindAccount(svcCtx),
-		CreatePlan:                handleCreatePlan(svcCtx),
-		DeletePanel:               handleDeletePanel(svcCtx),
-		GetAccount:                handleGetAccount(svcCtx),
-		GetAccountUsage:           handleGetAccountUsage(svcCtx),
-		GetMySubscriptionLink:     handleGetMySubscriptionLink(svcCtx),
-		GetPanel:                  handleGetPanel(svcCtx),
-		GetPanelStatus:            handleGetPanelStatus(svcCtx),
-		GetPlan:                   handleGetPlan(svcCtx),
-		GrantSubscription:         handleGrantSubscription(svcCtx),
-		ListAccountOperations:     handleListAccountOperations(svcCtx),
-		ListAccounts:              handleListAccounts(svcCtx),
-		ListClaimableAccounts:     handleListClaimableAccounts(svcCtx),
-		ListMySubscriptions:       handleListMySubscriptions(svcCtx),
-		ListPanelBindablePlans:    handleListPanelBindablePlans(svcCtx),
-		ListPanelPlanBindings:     handleListPanelPlanBindings(svcCtx),
-		ListPanels:                handleListPanels(svcCtx),
-		ListPlanVersions:          handleListPlanVersions(svcCtx),
-		ListPlans:                 handleListPlans(svcCtx),
-		ListProvisioningPanels:    handleListProvisioningPanels(svcCtx),
-		PreviewAccount:            handlePreviewAccount(svcCtx),
-		ProbePanel:                handleProbePanel(svcCtx),
-		PublishPlan:               handlePublishPlan(svcCtx),
-		ReconcileAccountOperation: handleReconcileAccountOperation(svcCtx),
-		RetirePlan:                handleRetirePlan(svcCtx),
-		SavePanel:                 handleSavePanel(svcCtx),
-		SavePlanDraft:             handleSavePlanDraft(svcCtx),
-		SetPanelPlanBinding:       handleSetPanelPlanBinding(svcCtx),
-		SubmitAccountChange:       handleSubmitAccountChange(svcCtx),
+		BindAccountBeforeInvoke:               vpnBindAccountBeforeInvoke,
+		BindAccountToVO:                       vpnAccountVOAny,
+		CreatePlan:                            handleCreatePlan(svcCtx),
+		DeletePanelBeforeInvoke:               deletePanelBeforeInvoke,
+		DeletePanelToVO:                       vpnPanelConfigVO,
+		GetAccountBeforeInvoke:                vpnAccountIDBeforeInvoke,
+		GetAccountToVO:                        vpnAccountVOAny,
+		GetAccountUsageBeforeInvoke:           vpnAccountIDBeforeInvoke,
+		GetAccountUsageToVO:                   vpnAccountUsageVO,
+		GetMySubscriptionLinkBeforeInvoke:     getMySubscriptionLinkBeforeInvoke,
+		GetPanelBeforeInvoke:                  panelIDBeforeInvoke,
+		GetPanelToVO:                          vpnPanelConfigVO,
+		GetPanelStatus:                        handleGetPanelStatus(svcCtx),
+		GetPlanBeforeInvoke:                   getPlanBeforeInvoke,
+		GetPlanToVO:                           vpnPlanVO,
+		GrantSubscriptionBeforeInvoke:         grantSubscriptionBeforeInvoke,
+		GrantSubscriptionToVO:                 vpnSubscriptionVO,
+		ListAccountOperationsToVO:             vpnAccountOperationsVO,
+		ListAccountsBeforeInvoke:              vpnAccountPageBeforeInvoke,
+		ListAccountsToVO:                      vpnAccountsPageVO,
+		ListClaimableAccountsBeforeInvoke:     vpnClaimableAccountsBeforeInvoke,
+		ListClaimableAccountsToVO:             vpnClaimableAccountsVO,
+		ListMySubscriptionsBeforeInvoke:       listMySubscriptionsBeforeInvoke,
+		ListMySubscriptionsToVO:               vpnSubscriptionPageVO,
+		ListPanelBindablePlansBeforeInvoke:    panelTenantPageBeforeInvoke,
+		ListPanelBindablePlansToVO:            vpnPlansPageVO,
+		ListPanelPlanBindingsBeforeInvoke:     panelTenantPageBeforeInvoke,
+		ListPanelPlanBindingsToVO:             listPanelPlanBindingsVO,
+		ListPanelsBeforeInvoke:                listPanelsBeforeInvoke,
+		ListPanelsToVO:                        vpnPanelsPageVO,
+		ListPlanVersionsBeforeInvoke:          listPlanVersionsBeforeInvoke,
+		ListPlanVersionsToVO:                  vpnPlanVersionsPageVO,
+		ListPlansBeforeInvoke:                 listPlansBeforeInvoke,
+		ListPlansToVO:                         vpnPlansPageVO,
+		ListProvisioningPanelsBeforeInvoke:    listProvisioningPanelsBeforeInvoke,
+		ListProvisioningPanelsToVO:            listProvisioningPanelsVO,
+		PreviewAccountBeforeInvoke:            vpnBindAccountBeforeInvoke,
+		PreviewAccountToVO:                    vpnPreviewVO,
+		ProbePanelBeforeInvoke:                panelIDBeforeInvoke,
+		ProbePanelToVO:                        vpnPanelConfigVO,
+		PublishPlanBeforeInvoke:               planRevisionBeforeInvoke,
+		PublishPlanToVO:                       vpnPlanVO,
+		ReconcileAccountOperationBeforeInvoke: reconcileAccountOperationBeforeInvoke,
+		ReconcileAccountOperationToVO:         vpnOperationVO,
+		RetirePlanBeforeInvoke:                planRevisionBeforeInvoke,
+		RetirePlanToVO:                        vpnPlanVO,
+		SavePanel:                             handleSavePanel(svcCtx),
+		SavePlanDraft:                         handleSavePlanDraft(svcCtx),
+		SetPanelPlanBindingBeforeInvoke:       setPanelPlanBindingBeforeInvoke,
+		SetPanelPlanBindingToVO:               vpnPanelPlanBindingVO,
+		SubmitAccountChangeBeforeInvoke:       submitAccountChangeBeforeInvoke,
+		SubmitAccountChangeToVO:               vpnOperationVO,
 	}); err != nil {
 		panic(err)
 	}
@@ -332,31 +401,35 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 
 	// 3. System 微服务代理路由 (/blade-system/** 及 /blade-vpn/* 选项)
 	if err := registerSystemServiceContractRoutes(server, contractRuntime, func() systemv1.SystemServiceClient { return svcCtx.SystemClient }, SystemServiceHooks{
-		ChangeTagCategoryStatus: handleChangeTagCategoryStatus(svcCtx),
-		ChangeTagStatus:         handleChangeTagStatus(svcCtx),
-		CreateTag:               handleCreateTag(svcCtx),
-		CreateTagCategory:       handleCreateTagCategory(svcCtx),
-		DeleteDeptsToVO:         func(r *systemv1.DeleteDeptsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeleteDictsToVO:         func(r *systemv1.DeleteDictsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeleteMenusToVO:         func(r *systemv1.DeleteMenusResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeleteParamsToVO:        func(r *systemv1.DeleteParamsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeletePostsToVO:         func(r *systemv1.DeletePostsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeleteRegions:           handleDeleteRegions(svcCtx),
-		DeleteRolesToVO:         func(r *systemv1.DeleteRolesResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeleteTenantsToVO:       func(r *systemv1.DeleteTenantsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeleteTopMenusToVO:      func(r *systemv1.DeleteTopMenusResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		DeleteUsersToVO:         func(r *systemv1.DeleteUsersResponse) any { return map[string]int64{"affected": r.GetAffected()} },
-		GetDeptTree:             handleGetDeptTree(svcCtx),
-		GetMenuTreeToVO:         func(r *systemv1.GetMenuTreeResponse) any { return toMenuTreeVO(r) },
-		GetRegionTree:           handleGetRegionTree(svcCtx),
-		GetRoleMenuIds:          handleGetRoleMenuKeys(svcCtx),
+		ChangeTagCategoryStatus:    handleChangeTagCategoryStatus(svcCtx),
+		ChangeTagStatus:            handleChangeTagStatus(svcCtx),
+		CreateTag:                  handleCreateTag(svcCtx),
+		CreateTagCategory:          handleCreateTagCategory(svcCtx),
+		DeleteDeptsToVO:            func(r *systemv1.DeleteDeptsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeleteDictsToVO:            func(r *systemv1.DeleteDictsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeleteMenusToVO:            func(r *systemv1.DeleteMenusResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeleteParamsToVO:           func(r *systemv1.DeleteParamsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeletePostsToVO:            func(r *systemv1.DeletePostsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeleteRegions:              handleDeleteRegions(svcCtx),
+		DeleteRolesToVO:            func(r *systemv1.DeleteRolesResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeleteTenantsToVO:          func(r *systemv1.DeleteTenantsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeleteTopMenusToVO:         func(r *systemv1.DeleteTopMenusResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		DeleteUsersToVO:            func(r *systemv1.DeleteUsersResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		GetDeptTreeBeforeInvoke:    getDeptTreeBeforeInvoke,
+		GetDeptTreeToVO:            func(r *systemv1.GetDeptTreeResponse) any { return convertDeptTree(r.GetTree()) },
+		GetMenuTreeToVO:            func(r *systemv1.GetMenuTreeResponse) any { return toMenuTreeVO(r) },
+		GetRegionTreeBeforeInvoke:  getRegionTreeBeforeInvoke,
+		GetRegionTreeToVO:          func(r *systemv1.GetRegionTreeResponse) any { return toRegionVOList(r.GetTree()) },
+		GetRoleMenuIdsBeforeInvoke: getRoleMenuIdsBeforeInvoke,
+		GetRoleMenuIdsToVO:         func(r *systemv1.GetRoleMenuIdsResponse) any { return toRoleMenuKeysVO(r) },
 		GetTagCategoryDetailToVO: func(r *systemv1.GetTagCategoryDetailResponse) any {
 			return toTagCategoryVO(r.GetCategory())
 		},
-		GetTagDetailToVO:  func(r *systemv1.GetTagDetailResponse) any { return toTagVO(r.GetTag()) },
-		GetTagOptionsToVO: func(r *systemv1.GetTagOptionsResponse) any { return toTagOptionsVO(r) },
-		GetTagTreeToVO:    func(r *systemv1.GetTagTreeResponse) any { return toTagTreeVO(r) },
-		GetTenant:         handleGetTenant(svcCtx),
+		GetTagDetailToVO:      func(r *systemv1.GetTagDetailResponse) any { return toTagVO(r.GetTag()) },
+		GetTagOptionsToVO:     func(r *systemv1.GetTagOptionsResponse) any { return toTagOptionsVO(r) },
+		GetTagTreeToVO:        func(r *systemv1.GetTagTreeResponse) any { return toTagTreeVO(r) },
+		GetTenantBeforeInvoke: getTenantBeforeInvoke,
+		GetTenantToVO:         func(r *systemv1.GetTenantResponse) any { return toGetTenantVO(r) },
 		GetTopMenuDetailToVO: func(r *systemv1.GetTopMenuDetailResponse) any {
 			return toTopMenuDetailVO(r)
 		},
@@ -377,8 +450,9 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 			req.IncludeTranslations = true
 			return nil
 		},
-		GetUserDetailToVO: func(r *systemv1.GetUserDetailResponse) any { return toManagedUserVO(r.GetUser()) },
-		GetUserRoutes:     handleGetRoutes(svcCtx),
+		GetUserDetailToVO:         func(r *systemv1.GetUserDetailResponse) any { return toManagedUserVO(r.GetUser()) },
+		GetUserRoutesBeforeInvoke: getUserRoutesBeforeInvoke,
+		GetUserRoutesToVO:         func(r *systemv1.GetUserRoutesResponse) any { return toUserRoutesVO(r) },
 		GetUserTopMenusBeforeInvoke: func(ctx context.Context, _ *http.Request, req *systemv1.GetUserTopMenusRequest) error {
 			claims := pkgmiddleware.FromClaims(ctx)
 			if claims == nil || claims.UserID <= 0 {
@@ -388,36 +462,46 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 			req.RoleIds = claims.RoleID
 			return nil
 		},
-		GetUserTopMenusToVO:   func(r *systemv1.GetUserTopMenusResponse) any { return toUserTopMenusVO(r) },
-		GetUsualLogToVO:       func(r *systemv1.GetUsualLogResponse) any { return toUsualLogDetailVO(r) },
-		GrantRoleDataScope:    handleGrantRoleDataScope(svcCtx),
-		GrantRoleMenus:        handleGrantRoleMenus(svcCtx),
-		GrantTopMenus:         handleGrantTopMenus(svcCtx),
-		ListAuditLogs:         handleListAuditLogs(svcCtx),
-		ListDicts:             handleListDicts(svcCtx),
-		ListErrorLogs:         handleListErrorLogs(svcCtx),
-		ListParams:            handleListParams(svcCtx),
-		ListPosts:             handleListPosts(svcCtx),
-		ListRegions:           handleListRegions(svcCtx),
-		ListRoles:             handleListRoles(svcCtx),
-		ListTagCategories:     handleListTagCategories(svcCtx),
-		ListTags:              handleListTags(svcCtx),
-		ListTenants:           handleListTenants(svcCtx),
-		ListTopMenusToVO:      func(r *systemv1.ListTopMenusResponse) any { return toTopMenusPageVO(r) },
-		ListUsers:             handleListUsers(svcCtx),
-		ListUsualLogs:         handleListUsualLogs(svcCtx),
-		ListVPNOptions:        handleListVPNOptions(svcCtx),
-		RemoveTagToVO:         func(r *systemv1.RemoveTagResultResponse) any { return r.GetSuccess() },
-		RemoveTagCategoryToVO: func(r *systemv1.RemoveTagResultResponse) any { return r.GetSuccess() },
-		ReportUsualLogs:       handleReportUsualLogs(svcCtx),
-		ResetPassword:         handleResetPassword(svcCtx),
-		ResolveUnlockUsers:    handleUnlockUsers(svcCtx),
-		SaveTopMenu:           handleSaveTopMenu(svcCtx),
-		SaveUser:              handleSaveUser(svcCtx),
-		UpdatePassword:        handleUpdatePassword(svcCtx),
-		UpdateTag:             handleUpdateTag(svcCtx),
-		UpdateTagCategory:     handleUpdateTagCategory(svcCtx),
-		UpdateUserInfo:        handleUpdateUserInfo(svcCtx),
+		GetUserTopMenusToVO:       func(r *systemv1.GetUserTopMenusResponse) any { return toUserTopMenusVO(r) },
+		GetUsualLogToVO:           func(r *systemv1.GetUsualLogResponse) any { return toUsualLogDetailVO(r) },
+		GrantRoleDataScope:        handleGrantRoleDataScope(svcCtx),
+		GrantRoleMenus:            handleGrantRoleMenus(svcCtx),
+		GrantTopMenus:             handleGrantTopMenus(svcCtx),
+		ListAuditLogsBeforeInvoke: listAuditLogsBeforeInvoke,
+		ListAuditLogsToVO:         func(r *systemv1.ListAuditLogsResponse) any { return toListAuditLogsVO(r) },
+		ListDictsBeforeInvoke:     listDictsBeforeInvoke,
+		ListDictsToVO:             func(r *systemv1.ListDictsResponse) any { return toListDictsVO(r) },
+		ListErrorLogsBeforeInvoke: listErrorLogsBeforeInvoke,
+		ListErrorLogsToVO:         func(r *systemv1.ListErrorLogsResponse) any { return toListErrorLogsVO(r) },
+		ListParamsBeforeInvoke:    listParamsBeforeInvoke,
+		ListParamsToVO:            func(r *systemv1.ListParamsResponse) any { return toListParamsVO(r) },
+		ListPostsBeforeInvoke:     listPostsBeforeInvoke,
+		ListPostsToVO:             func(r *systemv1.ListPostsResponse) any { return toListPostsVO(r) },
+		ListRegionsBeforeInvoke:   listRegionsBeforeInvoke,
+		ListRegionsToVO:           func(r *systemv1.ListRegionsResponse) any { return toRegionVOList(r.GetRecords()) },
+		ListRolesBeforeInvoke:     listRolesBeforeInvoke,
+		ListRolesToVO:             func(r *systemv1.ListRolesResponse) any { return toListRolesVO(r) },
+		ListTagCategories:         handleListTagCategories(svcCtx),
+		ListTags:                  handleListTags(svcCtx),
+		ListTenantsBeforeInvoke:   listTenantsBeforeInvoke,
+		ListTenantsToVO:           func(r *systemv1.ListTenantsResponse) any { return toListTenantsVO(r) },
+		ListTopMenusToVO:          func(r *systemv1.ListTopMenusResponse) any { return toTopMenusPageVO(r) },
+		ListUsersBeforeInvoke:     listUsersBeforeInvoke,
+		ListUsersToVO:             func(r *systemv1.ListUsersResponse) any { return toListUsersVO(r) },
+		ListUsualLogsBeforeInvoke: listUsualLogsBeforeInvoke,
+		ListUsualLogsToVO:         func(r *systemv1.ListUsualLogsResponse) any { return toListUsualLogsVO(r) },
+		ListVPNOptions:            handleListVPNOptions(svcCtx),
+		RemoveTagToVO:             func(r *systemv1.RemoveTagResultResponse) any { return r.GetSuccess() },
+		RemoveTagCategoryToVO:     func(r *systemv1.RemoveTagResultResponse) any { return r.GetSuccess() },
+		ReportUsualLogs:           handleReportUsualLogs(svcCtx),
+		ResetPassword:             handleResetPassword(svcCtx),
+		ResolveUnlockUsers:        handleUnlockUsers(svcCtx),
+		SaveTopMenu:               handleSaveTopMenu(svcCtx),
+		SaveUser:                  handleSaveUser(svcCtx),
+		UpdatePassword:            handleUpdatePassword(svcCtx),
+		UpdateTag:                 handleUpdateTag(svcCtx),
+		UpdateTagCategory:         handleUpdateTagCategory(svcCtx),
+		UpdateUserInfo:            handleUpdateUserInfo(svcCtx),
 	}); err != nil {
 		panic(err)
 	}
@@ -437,15 +521,17 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 
 	// 5. Resource 资源与附件管理微服务代理路由 (/blade-resource/**)
 	if err := registerResourceServiceContractRoutes(server, contractRuntime, func() resourcev1.ResourceServiceClient { return svcCtx.ResourceClient }, ResourceServiceHooks{
-		BindAttachmentStorage: handleBindAttachmentStorage(svcCtx),
-		DeleteAttachesToVO:    func(r *resourcev1.DeleteAttachesResponse) any { return toAttachDeleteVO(r) },
-		DeleteOssConfigsToVO:  func(r *resourcev1.DeleteOssConfigsResponse) any { return r.GetAffected() },
-		EnableOssConfig:       handleEnableOssConfig(svcCtx),
-		GetFile:               handleFileContent(svcCtx),
-		GetPresignedURL:       handleGetPresignedURL(svcCtx),
-		ListAttaches:          handleListAttaches(svcCtx),
-		ListOssConfigs:        handleListOssConfigs(svcCtx),
-		PutFile:               handlePutFile(svcCtx),
+		BindAttachmentStorageToVO:  func(r *resourcev1.BindAttachmentStorageResponse) any { return toBindAttachmentStorageVO(r) },
+		DeleteAttachesToVO:         func(r *resourcev1.DeleteAttachesResponse) any { return toAttachDeleteVO(r) },
+		DeleteOssConfigsToVO:       func(r *resourcev1.DeleteOssConfigsResponse) any { return r.GetAffected() },
+		EnableOssConfig:            handleEnableOssConfig(svcCtx),
+		GetFile:                    handleFileContent(svcCtx),
+		GetPresignedURL:            handleGetPresignedURL(svcCtx),
+		ListAttachesBeforeInvoke:   listAttachesBeforeInvoke,
+		ListAttachesToVO:           func(r *resourcev1.ListAttachesResponse) any { return toListAttachesVO(r) },
+		ListOssConfigsBeforeInvoke: listOssConfigsBeforeInvoke,
+		ListOssConfigsToVO:         func(r *resourcev1.ListOssConfigsResponse) any { return toListOssConfigsVO(r) },
+		PutFile:                    handlePutFile(svcCtx),
 	}); err != nil {
 		panic(err)
 	}
@@ -473,13 +559,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 
 // isSuperAdmin 判断逗号分隔的角色字符串中是否包含超级管理员角色（administrator 或 admin）。
 func isSuperAdmin(roleNames string) bool {
-	for _, r := range strings.Split(roleNames, ",") {
-		lower := strings.ToLower(strings.TrimSpace(r))
-		if lower == pkgmiddleware.SuperAdminRoleAdministrator || lower == pkgmiddleware.SuperAdminRoleAdmin {
-			return true
-		}
-	}
-	return false
+	return jwt.IsSuperAdminRole(roleNames)
 }
 
 // permissionLoadMiddleware 实时校验用户状态和有效角色，再加载可缓存的按钮权限。
@@ -578,9 +658,6 @@ func gatewayRateLimitKey(svcCtx *svc.ServiceContext, contractRuntime *ContractRu
 		}
 		if group := contractRuntime.RateLimitGroup(r); group != "" {
 			return group + ":" + clientIP
-		}
-		if isPaymentNoticePath(r.URL.Path) {
-			return "payment-notify:" + clientIP
 		}
 		tenantID := tenant.DefaultTenantID
 		if claims := jwt.FromClaims(r.Context()); claims != nil && strings.TrimSpace(claims.TenantID) != "" {

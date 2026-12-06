@@ -9,11 +9,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/oss"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/resource/internal/config"
 	"github.com/go-blade/services/resource/internal/model"
@@ -254,4 +257,53 @@ func TestStorage_LegacyBindingIsExplicitAndOneTime(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.DeleteOssConfigs(ctx, &resourcev1.DeleteOssConfigsRequest{Ids: []int64{unused.Id}})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), "待核对附件可能引用任一历史配置，不能提前删除")
+}
+
+// TestStorage_SaveOssConfigRefreshesUpdateUser 验证先查后 Save(&existing) 必须刷新 update_user 并保护创建期审计字段。
+func TestStorage_SaveOssConfigRefreshesUpdateUser(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "audit.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.Use(database.NewAuditPlugin()))
+	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
+	s, _ := storageFixtureForDB(t, db)
+
+	creatorCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 101, DeptID: 201})
+	editorCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 303, DeptID: 404})
+
+	created, err := s.SaveOssConfig(creatorCtx, &resourcev1.SaveOssConfigRequest{
+		Category:  "local",
+		OssCode:   "audit-save",
+		BaseDir:   t.TempDir(),
+		SecretKey: "first-key",
+	})
+	require.NoError(t, err)
+
+	var before model.OssConfig
+	require.NoError(t, db.WithContext(creatorCtx).First(&before, created.Id).Error)
+	require.Equal(t, snowflake.ID(101), before.CreateUser)
+	require.Equal(t, snowflake.ID(201), before.CreateDept)
+	require.Equal(t, snowflake.ID(101), before.UpdateUser)
+
+	time.Sleep(5 * time.Millisecond)
+	_, err = s.SaveOssConfig(editorCtx, &resourcev1.SaveOssConfigRequest{
+		Id:       created.Id,
+		Category: "local",
+		OssCode:  "audit-save",
+		BaseDir:  before.BaseDir,
+		Remark:   "updated-by-editor",
+	})
+	require.NoError(t, err)
+
+	var after model.OssConfig
+	require.NoError(t, db.WithContext(editorCtx).First(&after, created.Id).Error)
+	require.Equal(t, snowflake.ID(303), after.UpdateUser)
+	require.True(t, after.UpdateTime.After(before.UpdateTime))
+	require.Equal(t, before.CreateUser, after.CreateUser)
+	require.Equal(t, before.CreateDept, after.CreateDept)
+	require.True(t, before.CreateTime.Equal(after.CreateTime))
 }

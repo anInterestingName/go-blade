@@ -207,6 +207,16 @@ func TestDiagnoseMerchantHealthyAndNoSideEffects(t *testing.T) {
 			wantEndpoint: "https://pay.example.com/epay",
 			wantHost:     "pay.example.com",
 		},
+		{
+			name:         "epay_v2",
+			provider:     channel.EpayV2,
+			merchantRef:  "20086",
+			gatewayURL:   "https://V2.Example.com/epay/",
+			enabled:      true,
+			creds:        map[string]string{"private_key": secretPEM, "public_key": secretKey},
+			wantEndpoint: "https://v2.example.com/epay",
+			wantHost:     "v2.example.com",
+		},
 	}
 
 	for _, tc := range cases {

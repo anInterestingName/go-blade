@@ -23,7 +23,6 @@ func TestPostgreSQLResourceCommercePrivateMigration(t *testing.T) {
 	require.Equal(t, "general", purpose)
 	require.Empty(t, version)
 	require.Empty(t, hash)
-	require.Error(t, db.Exec("UPDATE blade_attach SET purpose='commerce_private' WHERE id=1").Error)
 	require.True(t, db.Migrator().HasIndex("blade_attach", "ix_attach_purpose"))
 	require.True(t, db.Migrator().HasIndex("blade_attach", "idx_attach_storage_config"))
 }

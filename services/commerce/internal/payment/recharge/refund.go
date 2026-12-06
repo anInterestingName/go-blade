@@ -14,7 +14,6 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/domain"
-	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"gorm.io/gorm"
 )
 
@@ -24,10 +23,12 @@ type refundRow struct {
 	RequestID, Reason, State, FailureCode string
 	MerchantRefundNo, ChannelRefundNo     string
 	InitiatorType, HoldMode, ReviewNote   string
+	ManualResolutionNote                  string
 	Revision                              int64
-	ReviewedBy                            *snowflake.ID
+	ReviewedBy, ManualResolvedBy          *snowflake.ID
 	RefundedAt, NextCheckAt               *time.Time
 	ReviewedAt, CancelledAt               *time.Time
+	ManualResolvedAt                      *time.Time
 	CreateTime                            time.Time
 }
 
@@ -55,9 +56,6 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 		}
 		if order.PaymentState != "PAID" {
 			return domain.Fail(xerr.CommerceConflict)
-		}
-		if order.Channel == channel.Epay {
-			return domain.Fail(xerr.CommerceUnavailable)
 		}
 		q := tx.Table("payment_refund").Where("payment_id = ?", order.PaymentID)
 		// 先在充值订单排他锁内无锁读出，确保先锁 asset_account 再锁 payment_refund，杜绝死锁。
@@ -207,20 +205,21 @@ func (r refundRow) view(order orderRow) *v1.RechargeRefund {
 		rev = 1
 	}
 	out := &v1.RechargeRefund{
-		Id:               r.ID.String(),
-		RechargeId:       order.ID.String(),
-		State:            r.State,
-		AmountFen:        strconv.FormatInt(order.AmountFen, 10),
-		HeldPoints:       "0",
-		MerchantRefundNo: r.MerchantRefundNo,
-		ChannelRefundNo:  r.ChannelRefundNo,
-		FailureCode:      r.FailureCode,
-		RequestId:        r.RequestID,
-		Reason:           r.Reason,
-		InitiatorType:    initiator,
-		HoldMode:         holdMode,
-		Revision:         strconv.FormatInt(rev, 10),
-		ReviewNote:       r.ReviewNote,
+		Id:                   r.ID.String(),
+		RechargeId:           order.ID.String(),
+		State:                r.State,
+		AmountFen:            strconv.FormatInt(order.AmountFen, 10),
+		HeldPoints:           "0",
+		MerchantRefundNo:     r.MerchantRefundNo,
+		ChannelRefundNo:      r.ChannelRefundNo,
+		FailureCode:          r.FailureCode,
+		RequestId:            r.RequestID,
+		Reason:               r.Reason,
+		InitiatorType:        initiator,
+		HoldMode:             holdMode,
+		Revision:             strconv.FormatInt(rev, 10),
+		ReviewNote:           r.ReviewNote,
+		ManualResolutionNote: r.ManualResolutionNote,
 	}
 	if r.HoldEntryID != nil {
 		out.HoldEntryId = r.HoldEntryID.String()
@@ -241,6 +240,12 @@ func (r refundRow) view(order orderRow) *v1.RechargeRefund {
 	if r.CancelledAt != nil {
 		out.CancelledAt = r.CancelledAt.UTC().Format(time.RFC3339Nano)
 	}
+	if r.ManualResolvedBy != nil {
+		out.ManualResolvedBy = r.ManualResolvedBy.String()
+	}
+	if r.ManualResolvedAt != nil {
+		out.ManualResolvedAt = r.ManualResolvedAt.UTC().Format(time.RFC3339Nano)
+	}
 	if !r.CreateTime.IsZero() {
 		out.CreatedAt = r.CreateTime.UTC().Format(time.RFC3339Nano)
 	}
@@ -252,9 +257,14 @@ func (r refundRow) userTicket() *v1.UserRefundTicket {
 	if rev <= 0 {
 		rev = 1
 	}
+	// 面向买家隐藏内部人工核实状态，统一归入处理中，不暴露渠道异常或内部核实字段。
+	state := r.State
+	if state == "MANUAL_CONFIRM" {
+		state = "PENDING"
+	}
 	out := &v1.UserRefundTicket{
 		Id:         r.ID.String(),
-		State:      r.State,
+		State:      state,
 		Reason:     r.Reason,
 		ReviewNote: r.ReviewNote,
 		Revision:   strconv.FormatInt(rev, 10),

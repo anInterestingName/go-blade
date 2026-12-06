@@ -6,15 +6,11 @@ import (
 	"strconv"
 
 	v1 "github.com/go-blade/api/proto/vpn/v1"
-	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/response"
-	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const vpnPlansPath = "/blade-vpn/plans"
@@ -27,11 +23,11 @@ type vpnPlanTerms struct {
 }
 
 func (in vpnPlanTerms) rpcTerms() (*v1.PlanTerms, error) {
-	quota, err := strconv.ParseInt(in.QuotaBytes, 10, 64)
-	if err != nil || quota <= 0 || strconv.FormatInt(quota, 10) != in.QuotaBytes {
+	quota, err := snowflake.ParseStrictID(in.QuotaBytes)
+	if err != nil {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "流量必须为正整数字节数")
 	}
-	return &v1.PlanTerms{Name: in.Name, DurationDays: in.DurationDays, QuotaBytes: quota, PoolKey: in.PoolKey}, nil
+	return &v1.PlanTerms{Name: in.Name, DurationDays: in.DurationDays, QuotaBytes: quota.Int64(), PoolKey: in.PoolKey}, nil
 }
 
 type vpnCreatePlan struct {
@@ -49,11 +45,11 @@ type vpnPlanRevision struct {
 func (*vpnPlanRevision) strictJSON() {}
 
 func (in vpnPlanRevision) rpcRevision() (*v1.PlanRevisionRequest, error) {
-	revision, err := strconv.ParseInt(in.Revision, 10, 64)
-	if err != nil || revision <= 0 || strconv.FormatInt(revision, 10) != in.Revision || in.ID <= 0 {
+	revision, err := snowflake.ParseStrictID(in.Revision)
+	if err != nil || in.ID <= 0 {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "套餐 ID 或修订无效")
 	}
-	return &v1.PlanRevisionRequest{Id: in.ID.Int64(), Revision: revision}, nil
+	return &v1.PlanRevisionRequest{Id: in.ID.Int64(), Revision: revision.Int64()}, nil
 }
 
 type vpnSaveDraft struct {
@@ -70,6 +66,22 @@ type vpnPlanVersionView struct {
 	PublishedAt string       `json:"publishedAt,omitempty"`
 }
 
+type vpnPlanStatusCountsVO struct {
+	All       int64 `json:"all"`
+	Published int64 `json:"published"`
+	HasDraft  int64 `json:"hasDraft"`
+	Retired   int64 `json:"retired"`
+}
+
+type vpnPlanPageVO struct {
+	Records      []vpnPlanView          `json:"records"`
+	Total        int64                  `json:"total"`
+	Size         int64                  `json:"size"`
+	Current      int64                  `json:"current"`
+	Pages        int64                  `json:"pages"`
+	StatusCounts *vpnPlanStatusCountsVO `json:"statusCounts,omitempty"`
+}
+
 type vpnPlanView struct {
 	ID        snowflake.ID        `json:"id"`
 	Code      string              `json:"code"`
@@ -79,35 +91,47 @@ type vpnPlanView struct {
 	Draft     *vpnPlanVersionView `json:"draft,omitempty"`
 }
 
-func handleListPlans(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPlanView, false, "无 VPN 套餐操作权限",
-		HandleQueryToGRPC(nil, "", vpnPlansListRequest,
-			vpnPlanRPC(s, false, v1.VPNServiceClient.ListPlans), vpnPlansPageVO))
+func listPlansBeforeInvoke(_ context.Context, r *http.Request, req *v1.ListPlansRequest) error {
+	current, size, err := vpnPlanPageApply(r, req.GetCurrent(), req.GetSize())
+	if err != nil {
+		return err
+	}
+	req.Current = current
+	req.Size = size
+	return nil
 }
 
-func handleGetPlan(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPlanView, false, "无 VPN 套餐操作权限",
-		HandleQueryToGRPC(nil, "", vpnPlanDetailRequest,
-			vpnPlanRPC(s, false, v1.VPNServiceClient.GetPlan), vpnPlanVO))
+func getPlanBeforeInvoke(_ context.Context, _ *http.Request, req *v1.PlanIDRequest) error {
+	if req.GetId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "套餐 ID 无效")
+	}
+	return nil
 }
 
-func handleListPlanVersions(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPlanView, false, "无 VPN 套餐操作权限",
-		HandleQueryToGRPC(nil, "", vpnPlanVersionsRequest,
-			vpnPlanRPC(s, false, v1.VPNServiceClient.ListPlanVersions), vpnPlanVersionsPageVO))
+func listPlanVersionsBeforeInvoke(_ context.Context, r *http.Request, req *v1.ListPlanVersionsRequest) error {
+	if req.GetId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "套餐 ID 无效")
+	}
+	current, size, err := vpnPlanPageApply(r, req.GetCurrent(), req.GetSize())
+	if err != nil {
+		return err
+	}
+	req.Current = current
+	req.Size = size
+	return nil
 }
 
 func handleCreatePlan(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPlanCreate, false, "无 VPN 套餐操作权限",
+	return requireVPNPermission(s, "", false, "无 VPN 套餐操作权限",
 		HandleJSONToGRPC(nil, "",
 			func(_ context.Context, in *vpnCreatePlan) (*v1.CreatePlanRequest, error) {
 				terms, err := in.rpcTerms()
 				return &v1.CreatePlanRequest{Code: in.Code, Terms: terms}, err
-			}, vpnPlanRPC(s, true, v1.VPNServiceClient.CreatePlan), vpnPlanVO))
+			}, callVPNRPC(s, true, vpnPlanRPCErrOpts, v1.VPNServiceClient.CreatePlan), vpnPlanViewFromProto))
 }
 
 func handleSavePlanDraft(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPlanEdit, false, "无 VPN 套餐操作权限",
+	return requireVPNPermission(s, "", false, "无 VPN 套餐操作权限",
 		HandleJSONToGRPC(nil, "",
 			func(_ context.Context, in *vpnSaveDraft) (*v1.SavePlanDraftRequest, error) {
 				plan, err := in.rpcRevision()
@@ -116,24 +140,17 @@ func handleSavePlanDraft(s *svc.ServiceContext) http.HandlerFunc {
 				}
 				terms, err := in.rpcTerms()
 				return &v1.SavePlanDraftRequest{Plan: plan, Terms: terms}, err
-			}, vpnPlanRPC(s, true, v1.VPNServiceClient.SavePlanDraft), vpnPlanVO))
+			}, callVPNRPC(s, true, vpnPlanRPCErrOpts, v1.VPNServiceClient.SavePlanDraft), vpnPlanViewFromProto))
 }
 
-func handlePublishPlan(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPlanPublish, false, "无 VPN 套餐操作权限",
-		HandleJSONToGRPC(nil, "", func(_ context.Context, in *vpnPlanRevision) (*v1.PlanRevisionRequest, error) {
-			return in.rpcRevision()
-		}, vpnPlanRPC(s, true, v1.VPNServiceClient.PublishPlan), vpnPlanVO))
+func planRevisionBeforeInvoke(_ context.Context, _ *http.Request, req *v1.PlanRevisionRequest) error {
+	if req.GetId() <= 0 || req.GetRevision() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "套餐 ID 或修订无效")
+	}
+	return nil
 }
 
-func handleRetirePlan(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPlanRetire, false, "无 VPN 套餐操作权限",
-		HandleJSONToGRPC(nil, "", func(_ context.Context, in *vpnPlanRevision) (*v1.PlanRevisionRequest, error) {
-			return in.rpcRevision()
-		}, vpnPlanRPC(s, true, v1.VPNServiceClient.RetirePlan), vpnPlanVO))
-}
-
-func vpnPlanVersionsPageVO(out *v1.ListPlanVersionsResponse) *response.IPage[*vpnPlanVersionView] {
+func vpnPlanVersionsPageVO(out *v1.ListPlanVersionsResponse) any {
 	rows := make([]*vpnPlanVersionView, 0, len(out.GetRecords()))
 	for _, row := range out.GetRecords() {
 		rows = append(rows, vpnPlanVersionVO(row))
@@ -141,83 +158,17 @@ func vpnPlanVersionsPageVO(out *v1.ListPlanVersionsResponse) *response.IPage[*vp
 	return response.NewIPage(rows, out.GetTotal(), int64(out.GetCurrent()), int64(out.GetSize()))
 }
 
-func vpnPlanRPC[Req, Resp any](s *svc.ServiceContext, write bool, call func(v1.VPNServiceClient, context.Context, *Req, ...grpc.CallOption) (*Resp, error)) func(context.Context, *Req, ...grpc.CallOption) (*Resp, error) {
-	return func(ctx context.Context, req *Req, opts ...grpc.CallOption) (*Resp, error) {
-		if write {
-			opts = append(opts, rpc.WithoutRetry())
-		}
-		out, err := call(s.VPNClient, ctx, req, opts...)
-		if err == nil && isClientNil(out) {
-			err = status.Error(codes.Unavailable, "empty upstream")
-		}
-		switch status.Code(err) {
-		case codes.Unavailable, codes.DeadlineExceeded:
-			return nil, xerr.NewCodeError(xerr.ServiceUnavailable, "VPN 套餐目录暂不可用")
-		case codes.AlreadyExists, codes.Aborted, codes.FailedPrecondition:
-			return nil, xerr.NewCodeError(xerr.RequestParamError, status.Convert(err).Message())
-		default:
-			return out, err
-		}
+func vpnPlanPageApply(r *http.Request, cur, sz int32) (int32, int32, error) {
+	cParsed := int64(cur)
+	sParsed := int64(sz)
+	if !r.URL.Query().Has("current") {
+		cParsed = 1
 	}
-}
-
-func vpnPlansListRequest(r *http.Request) (*v1.ListPlansRequest, error) {
-	query, err := vpnQuery(r, "current", "size")
-	if err != nil {
-		return nil, err
+	if !r.URL.Query().Has("size") {
+		sParsed = 10
 	}
-	current, size, err := vpnPlanPage(query.Get("current"), query.Get("size"))
-	return &v1.ListPlansRequest{Current: current, Size: size}, err
-}
-
-func vpnPlanDetailRequest(r *http.Request) (*v1.PlanIDRequest, error) {
-	query, err := vpnQuery(r, "id")
-	if err != nil {
-		return nil, err
-	}
-	id, err := vpnPlanID(query.Get("id"))
-	if err != nil {
-		return nil, err
-	}
-	auditlog.SetOperationMetadata(r.Context(), strconv.FormatInt(id, 10), "")
-	return &v1.PlanIDRequest{Id: id}, nil
-}
-
-func vpnPlanVersionsRequest(r *http.Request) (*v1.ListPlanVersionsRequest, error) {
-	query, err := vpnQuery(r, "id", "current", "size")
-	if err != nil {
-		return nil, err
-	}
-	id, err := vpnPlanID(query.Get("id"))
-	if err != nil {
-		return nil, err
-	}
-	current, size, err := vpnPlanPage(query.Get("current"), query.Get("size"))
-	if err != nil {
-		return nil, err
-	}
-	auditlog.SetOperationMetadata(r.Context(), strconv.FormatInt(id, 10), "")
-	return &v1.ListPlanVersionsRequest{Id: id, Current: current, Size: size}, nil
-}
-
-func vpnPlanID(raw string) (int64, error) {
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
-		return 0, xerr.NewCodeError(xerr.RequestParamError, "套餐 ID 无效")
-	}
-	return id, nil
-}
-
-func vpnPlanPage(current, size string) (int32, int32, error) {
-	if current == "" {
-		current = "1"
-	}
-	if size == "" {
-		size = "10"
-	}
-	c, ce := strconv.ParseInt(current, 10, 32)
-	s, se := strconv.ParseInt(size, 10, 32)
-	if ce != nil || se != nil || c < 1 || c > 100000 || s < 1 || s > 50 {
+	c, s, err := database.ValidatePage(cParsed, sParsed, 50)
+	if err != nil || c > 100000 {
 		return 0, 0, xerr.NewCodeError(xerr.RequestParamError, "分页参数无效")
 	}
 	return int32(c), int32(s), nil
@@ -234,17 +185,41 @@ func vpnPlanVersionVO(in *v1.PlanVersion) *vpnPlanVersionView {
 	}
 }
 
-func vpnPlanVO(in *v1.PlanView) vpnPlanView {
+func vpnPlanVO(in *v1.PlanView) any {
+	return vpnPlanViewFromProto(in)
+}
+
+func vpnPlanViewFromProto(in *v1.PlanView) vpnPlanView {
 	return vpnPlanView{
 		ID: snowflake.ID(in.GetId()), Code: in.GetCode(), State: in.GetState(), Revision: strconv.FormatInt(in.GetRevision(), 10),
 		Published: vpnPlanVersionVO(in.GetPublished()), Draft: vpnPlanVersionVO(in.GetDraft()),
 	}
 }
 
-func vpnPlansPageVO(out *v1.ListPlansResponse) *response.IPage[vpnPlanView] {
+func vpnPlansPageVO(out *v1.ListPlansResponse) any {
 	rows := make([]vpnPlanView, 0, len(out.GetRecords()))
 	for _, row := range out.GetRecords() {
-		rows = append(rows, vpnPlanVO(row))
+		rows = append(rows, vpnPlanViewFromProto(row))
 	}
-	return response.NewIPage(rows, out.GetTotal(), int64(out.GetCurrent()), int64(out.GetSize()))
+	size := int64(out.GetSize())
+	var pages int64
+	if size > 0 {
+		pages = (out.GetTotal() + size - 1) / size
+	}
+	page := &vpnPlanPageVO{
+		Records: rows,
+		Total:   out.GetTotal(),
+		Size:    size,
+		Current: int64(out.GetCurrent()),
+		Pages:   pages,
+	}
+	if sc := out.GetStatusCounts(); sc != nil {
+		page.StatusCounts = &vpnPlanStatusCountsVO{
+			All:       sc.GetAll(),
+			Published: sc.GetPublished(),
+			HasDraft:  sc.GetHasDraft(),
+			Retired:   sc.GetRetired(),
+		}
+	}
+	return page
 }

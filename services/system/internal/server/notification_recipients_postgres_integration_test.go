@@ -13,6 +13,7 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/migration/testkit"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
@@ -37,8 +38,8 @@ func TestIntegration_ResolveNotificationRecipientsPostgreSQL(t *testing.T) {
 	contractInterceptor, err := NewSystemContractAuthInterceptor()
 	require.NoError(t, err)
 
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "desk", "gateway", "system")
-	machineInt := issuer.ServerInterceptor(t, "system", rpc.TestMachineRulesFromContract(rules))
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "desk", "gateway", "system")
+	machineInt := issuer.ServerInterceptor(t, "system", rpctest.TestMachineRulesFromContract(rules))
 
 	call := func(service, tid string, req *v1.ResolveNotificationRecipientsRequest) (*v1.ResolveNotificationRecipientsResponse, error) {
 		tok := issuer.SignToken(t, service, "service-system", jwt.RPCMachineScope, "blade.rpc.system.notification-recipients", jwt.RPCTenantScope(tid))

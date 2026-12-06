@@ -160,6 +160,8 @@ message ProductListRequest {
   bool alert_only = 8;
   // 排序方式：管理端允许 ""、"sort_asc"、"price_asc"、"price_desc" 或 "stock_asc"；买家端允许 ""、"default"（可兑优先）、"price_asc" 或 "price_desc"
   string sort_by = 9;
+  // 仅买家端允许：仅返回当前买家可用积分足够且有库存/可兑换资格的商品
+  bool only_redeemable = 10;
 }
 
 // ProductStatusCounts 返回当前筛选范围下管理端商品各状态及预警分布计数。
@@ -291,17 +293,31 @@ message DuplicateProductRequest {
   string new_name = 3;
 }
 
-// ShopPolicy 返回当前租户的生效须知。缺少自定义正文时使用系统条款。
+// ShopPolicy 返回当前租户的生效须知与买家端库存展示策略。缺少自定义正文时使用系统条款。
 message ShopPolicy {
   string default_exchange_notice = 1;
   string lock_version = 2;
   string effective_exchange_notice = 3;
+  // 买家端卡密库存展示模式：exact（精确数量）或 level（状态提示）
+  string stock_display_mode = 4;
+  // 买家端卡密低库存阈值（1 至 999999，默认 5）
+  int32 low_stock_threshold = 5;
 }
 
 // SaveShopPolicyRequest 保存租户须知。空正文恢复系统条款。
 message SaveShopPolicyRequest {
   string default_exchange_notice = 1;
   string lock_version = 2 [(blade.v1.field).id_string = true];
+}
+
+// SaveShopStockDisplayPolicyRequest 按版本保存租户级买家端卡密库存展示策略。
+message SaveShopStockDisplayPolicyRequest {
+  // 买家端卡密库存展示模式：exact 或 level
+  string stock_display_mode = 1 [(blade.v1.field).required = true];
+  // 买家端卡密低库存阈值（1 至 999999）
+  int32 low_stock_threshold = 2 [(blade.v1.field).required = true];
+  // 编辑并发版本；首次保存可为空或 0
+  string lock_version = 3 [(blade.v1.field).id_string = true];
 }
 
 // UploadProductCoverRequest 接收有界的光栅图片内容。
@@ -418,6 +434,10 @@ message SKU {
   bool vpn_purchase_preview = 15;
   // FILE 规格绑定资料显示名（仅管理端返回）
   string product_asset_name = 16;
+  // CARD 库存状态档位：SUFFICIENT、LOW 或 OUT_OF_STOCK（非 CARD 为空）
+  string stock_status = 17;
+  // 买家端生效的库存展示模式：exact 或 level（仅买家端 CARD SKU 返回）
+  string stock_display_mode = 18;
 }
 
 // SKUList 返回商品下有效规格。
@@ -1796,7 +1816,24 @@ service CommerceService {
       }
     };
   }
-  // GetBuyerShopPolicy 读取买家可见的生效默认须知。
+  // SaveShopStockDisplayPolicy 按版本保存租户级买家端库存展示策略。
+  rpc SaveShopStockDisplayPolicy(SaveShopStockDisplayPolicyRequest) returns (ShopPolicy) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/settings/stock-display"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
+  // GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
   rpc GetBuyerShopPolicy(Empty) returns (ShopPolicy) {
     option (blade.v1.method) = {
       http: {

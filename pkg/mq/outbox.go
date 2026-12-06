@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -368,12 +371,45 @@ func (r *OutboxRelay) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if _, err := r.ProcessPendingOnce(ctx); err != nil {
-					logx.Errorf("[mq-outbox] process pending outbox failed: %v", err)
-				}
+				safeTick(ctx, "outbox_relay", func() {
+					if _, err := r.ProcessPendingOnce(ctx); err != nil {
+						logx.Errorf("[mq-outbox] process pending outbox failed: %v", err)
+					}
+				})
 			}
 		}
 	}()
+}
+
+var (
+	mqPanicURICredentialsRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
+	mqPanicSecretKVRe       = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|authorization|apikey|api_key|private_key)\s*([=:])\s*([^\s,;'"}\]]+)`)
+)
+
+func safeTick(ctx context.Context, component string, fn func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			logx.WithContext(ctx).Errorw("[mq] panic recovered in background loop",
+				logx.Field("component", component),
+				logx.Field("panic", sanitizeMQPanicSummary(r)),
+				logx.Field("stack", string(debug.Stack())),
+			)
+		}
+	}()
+	fn()
+}
+
+func sanitizeMQPanicSummary(v any) string {
+	raw := fmt.Sprint(v)
+	raw = mqPanicURICredentialsRe.ReplaceAllString(raw, `${1}***${3}`)
+	raw = mqPanicSecretKVRe.ReplaceAllString(raw, `${1}${2}***`)
+	if len(raw) > 512 {
+		return raw[:512] + "...(truncated)"
+	}
+	return raw
 }
 
 // Stop 优雅停止后台 OutboxRelay 轮询协程。
@@ -387,4 +423,85 @@ func (r *OutboxRelay) Stop() {
 	close(r.stopCh)
 	r.mu.Unlock()
 	r.wg.Wait()
+}
+
+// OutboxRelayRunner 统一封装本地事务发件箱转发器的启停生命周期与写后即推刷新，
+// 消除多服务在 ServiceContext 与 Server 层重复维护 OutboxRelay 启停与 flushOutboxOnce 样板。
+type OutboxRelayRunner struct {
+	db      *gorm.DB
+	broker  Broker
+	lockKey string
+
+	mu    sync.RWMutex
+	relay *OutboxRelay
+}
+
+// NewOutboxRelayRunner 构造面向指定数据库连接、MQ Broker 与分布式锁键名的 OutboxRelayRunner。
+func NewOutboxRelayRunner(db *gorm.DB, broker Broker, lockKey string) *OutboxRelayRunner {
+	if strings.TrimSpace(lockKey) == "" {
+		lockKey = OutboxRelayLockKey
+	}
+	return &OutboxRelayRunner{
+		db:      db,
+		broker:  broker,
+		lockKey: lockKey,
+	}
+}
+
+// Start 当 DB 与 MQBroker 均已就绪时，初始化并启动后台 OutboxRelay 轮询协程。
+func (r *OutboxRelayRunner) Start(ctx context.Context) {
+	if r == nil || r.db == nil || r.broker == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.relay != nil {
+		r.relay.Stop()
+	}
+	relay := NewOutboxRelay(r.db, r.broker, OutboxRelayOptions{
+		PollInterval: 500 * time.Millisecond,
+		BatchSize:    50,
+		LockTTL:      3 * time.Second,
+		LockKey:      r.lockKey,
+	})
+	r.relay = relay
+	r.mu.Unlock()
+	relay.Start(ctx)
+}
+
+// Stop 优雅停止后台 OutboxRelay 轮询协程（幂等空安全）。
+func (r *OutboxRelayRunner) Stop() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	relay := r.relay
+	r.relay = nil
+	r.mu.Unlock()
+	if relay != nil {
+		relay.Stop()
+	}
+}
+
+// Relay 返回当前运行中的 OutboxRelay 实例；未启动或已停止时返回 nil。
+func (r *OutboxRelayRunner) Relay() *OutboxRelay {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.relay
+}
+
+// FlushOnce 在业务事务提交后立即触发一次 Outbox 待发送消息投递；未就绪时安全跳过。
+func (r *OutboxRelayRunner) FlushOnce(ctx context.Context) {
+	if r == nil || r.db == nil || r.broker == nil {
+		return
+	}
+	relay := r.Relay()
+	if relay == nil {
+		relay = NewOutboxRelay(r.db, r.broker, OutboxRelayOptions{
+			LockKey: r.lockKey,
+		})
+	}
+	_, _ = relay.ProcessPendingOnce(ctx)
 }

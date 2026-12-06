@@ -452,8 +452,12 @@ type commerceSKUVO struct {
 	ProductAssetID commerceID `json:"product_asset_id"`
 	// ProductAssetName 表示 FILE 规格绑定资料显示名（仅管理端返回）。
 	ProductAssetName string `json:"product_asset_name,omitempty"`
-	// AvailableStock 对应安全字段available_stock。
-	AvailableStock string `json:"available_stock"`
+	// AvailableStock 对应安全字段available_stock；买家端状态提示模式或非卡密为空时省略。
+	AvailableStock string `json:"available_stock,omitempty"`
+	// StockStatus 表示卡密库存状态档位（SUFFICIENT/LOW/OUT_OF_STOCK）。
+	StockStatus string `json:"stock_status,omitempty"`
+	// StockDisplayMode 表示买家端生效的库存展示模式（exact/level）。
+	StockDisplayMode string `json:"stock_display_mode,omitempty"`
 	// ProviderCode 是管理端可见的交付方标识。
 	ProviderCode string `json:"provider_code,omitempty"`
 	// VPNPurchasePreview 表示买家可预览 VPN SKU 的购买条件。
@@ -465,7 +469,24 @@ type commerceSKUVO struct {
 }
 
 func commerceSKUView(r *v1.SKU) commerceSKUVO {
-	out := commerceSKUVO{ID: commerceViewID(r.GetId()), ProductID: commerceViewID(r.GetProductId()), Code: r.GetCode(), Name: r.GetName(), PointsPrice: r.GetPointsPrice(), SaleRevision: r.GetSaleRevision(), LockVersion: r.GetLockVersion(), Status: r.GetStatus(), Sort: r.GetSort(), ProductAssetID: commerceViewID(r.GetProductAssetId()), ProductAssetName: r.GetProductAssetName(), AvailableStock: r.GetAvailableStock(), ProviderCode: r.GetProviderCode(), VPNPurchasePreview: r.GetVpnPurchasePreview()}
+	out := commerceSKUVO{
+		ID:                 commerceViewID(r.GetId()),
+		ProductID:          commerceViewID(r.GetProductId()),
+		Code:               r.GetCode(),
+		Name:               r.GetName(),
+		PointsPrice:        r.GetPointsPrice(),
+		SaleRevision:       r.GetSaleRevision(),
+		LockVersion:        r.GetLockVersion(),
+		Status:             r.GetStatus(),
+		Sort:               r.GetSort(),
+		ProductAssetID:     commerceViewID(r.GetProductAssetId()),
+		ProductAssetName:   r.GetProductAssetName(),
+		AvailableStock:     r.GetAvailableStock(),
+		StockStatus:        r.GetStockStatus(),
+		StockDisplayMode:   r.GetStockDisplayMode(),
+		ProviderCode:       r.GetProviderCode(),
+		VPNPurchasePreview: r.GetVpnPurchasePreview(),
+	}
 	if version := r.GetEntitlementVersion(); version != nil {
 		view := commerceEntitlementView(version)
 		redeemable := r.GetRedeemable()
@@ -1146,7 +1167,7 @@ func handleReverseEntry(s *svc.ServiceContext) http.HandlerFunc {
 
 func handleListShopProducts(s *svc.ServiceContext) http.HandlerFunc {
 	return HandleQueryToGRPC(func() any { return s.CommerceClient }, "商城服务暂不可用", func(r *http.Request) (*v1.ProductListRequest, error) {
-		if err := commerceQuery(r, "current", "size", "category_id", "keyword", "delivery_type", "sort_by"); err != nil {
+		if err := commerceQuery(r, "current", "size", "category_id", "keyword", "delivery_type", "sort_by", "only_redeemable"); err != nil {
 			return nil, err
 		}
 		auditlog.SetOperationMetadata(r.Context(), commerceSafeObject(r.URL.Query().Get("category_id")), "")
@@ -1158,7 +1179,19 @@ func handleListShopProducts(s *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			return nil, err
 		}
-		return &v1.ProductListRequest{Current: current, Size: size, CategoryId: r.URL.Query().Get("category_id"), Keyword: r.URL.Query().Get("keyword"), DeliveryType: r.URL.Query().Get("delivery_type"), SortBy: r.URL.Query().Get("sort_by")}, nil
+		onlyRedeemable, err := commerceQueryBool(r, "only_redeemable")
+		if err != nil {
+			return nil, err
+		}
+		return &v1.ProductListRequest{
+			Current:        current,
+			Size:           size,
+			CategoryId:     r.URL.Query().Get("category_id"),
+			Keyword:        r.URL.Query().Get("keyword"),
+			DeliveryType:   r.URL.Query().Get("delivery_type"),
+			SortBy:         r.URL.Query().Get("sort_by"),
+			OnlyRedeemable: onlyRedeemable,
+		}, nil
 	}, commerceCall(func(ctx context.Context, r *v1.ProductListRequest, opts ...grpc.CallOption) (*v1.ProductList, error) {
 		return s.CommerceClient.ListShopProducts(ctx, r, opts...)
 	}), commerceShopProductListView)

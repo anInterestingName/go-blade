@@ -14,8 +14,23 @@ import (
 	"strings"
 
 	"github.com/zeromicro/go-zero/core/conf"
+	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/zeromicro/go-zero/rest"
 	"gopkg.in/yaml.v3"
 )
+
+// BaseServiceConfig 封装微服务通用的 go-zero REST 探针监听与 Nacos 配置中心声明。
+// 业务服务可匿名嵌入该结构体，100% 保持现有 YAML 键路径与环境变量覆盖语义不变。
+type BaseServiceConfig struct {
+	rest.RestConf
+	// Nacos 服务注册与动态配置中心连接参数。
+	Nacos NacosConfig `json:"nacos,optional"`
+}
+
+// GetNacos 返回 Nacos 配置中心与服务注册配置，统一满足 LoadService 的 nacosHolder 接口。
+func (c BaseServiceConfig) GetNacos() NacosConfig {
+	return c.Nacos
+}
 
 // LoadService 按逻辑服务名加载环境共享引导和 Nacos 配置。
 // 仅显式传入 -config-mode local 时允许读取完整本地配置，供离线开发与测试使用。
@@ -35,6 +50,11 @@ func IsValidServiceName(serviceName string) bool {
 
 // ServiceDataID 根据逻辑服务名推导服务专属 YAML 的 DataID。
 func ServiceDataID(serviceName string) string { return serviceName + "-api.yaml" }
+
+// LoadServiceFromFile 按逻辑服务名与指定模式加载配置（无 flag 解析，供 CLI 工具及测试调用）。
+func LoadServiceFromFile(ctx context.Context, file, mode, serviceName string, target any, opts ...Option) error {
+	return loadService(ctx, file, mode, serviceName, target, opts...)
+}
 
 func loadService(ctx context.Context, file, mode, serviceName string, target any, opts ...Option) error {
 	if !IsValidServiceName(serviceName) {
@@ -232,16 +252,12 @@ func applySecretEnv(target map[string]any) {
 	paths := map[string]string{
 		EnvDatabaseDSN: "DB.DSN", EnvRedisPass: "Redis.Pass",
 		EnvJWTAccessSecret: "Auth.AccessSecret", "AUTH_CLIENT_SECRET_KEY": "Auth.ClientSecretKey",
-		"BLADE_HYDRA_ADMIN_URL": "Auth.HydraAdminURL",
-		"BLADE_CSRF_SECRET":     "BrowserSession.CSRFSecret",
-		"EMAIL_HMAC_SECRET":     "Email.HMACSecret", "SMTP_USERNAME": "Email.Username", "SMTP_PASSWORD": "Email.Password",
+		EnvHydraAdminURL:    "Auth.HydraAdminURL",
+		"BLADE_CSRF_SECRET": "BrowserSession.CSRFSecret",
+		"EMAIL_HMAC_SECRET": "Email.HMACSecret", "SMTP_USERNAME": "Email.Username", "SMTP_PASSWORD": "Email.Password",
 		"REPORT_USERNAME": "Report.Username", "REPORT_PASSWORD": "Report.Password",
 	}
-	for name, path := range paths {
-		secret, supplied := os.LookupEnv(name)
-		if !supplied || (name == EnvDatabaseDSN && strings.TrimSpace(secret) == "") {
-			continue
-		}
+	setSecretField := func(path, secret string) {
 		section, field, _ := strings.Cut(path, ".")
 		sectionKey, _ := findCaseInsensitiveKey(target, section)
 		if group, ok := toStringAnyMap(target[sectionKey]); ok {
@@ -249,6 +265,19 @@ func applySecretEnv(target map[string]any) {
 				field = fieldKey
 			}
 			group[field] = secret
+		}
+	}
+	for name, path := range paths {
+		secret, supplied := os.LookupEnv(name)
+		if !supplied || (name == EnvDatabaseDSN && strings.TrimSpace(secret) == "") {
+			continue
+		}
+		setSecretField(path, secret)
+	}
+	if _, canonicalSupplied := os.LookupEnv(EnvHydraAdminURL); !canonicalSupplied {
+		if legacySecret, legacySupplied := os.LookupEnv(EnvLegacyHydraAdminURL); legacySupplied {
+			logx.Infof("[config][DEPRECATED] 环境变量 %s 已废弃，请迁移至 %s", EnvLegacyHydraAdminURL, EnvHydraAdminURL)
+			setSecretField("Auth.HydraAdminURL", legacySecret)
 		}
 	}
 }

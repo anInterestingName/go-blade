@@ -5,12 +5,12 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/gateway/internal/svc"
 	"github.com/zeromicro/go-zero/rest/pathvar"
@@ -25,24 +25,20 @@ func isPaymentNoticePath(path string) bool {
 
 func isValidPaymentNoticeChannel(channel string) bool {
 	switch channel {
-	case "ALIPAY", "WECHAT", "ALLINPAY", "EPAY":
+	case "ALIPAY", "WECHAT", "ALLINPAY", "EPAY", "EPAY_V2":
 		return true
 	default:
 		return false
 	}
 }
 
+func isEpayPaymentNoticeChannel(channel string) bool {
+	return channel == "EPAY" || channel == "EPAY_V2"
+}
+
 func isValidPaymentNoticeMerchantID(merchantID string) bool {
-	if merchantID == "" || merchantID[0] == '0' {
-		return false
-	}
-	for i := 0; i < len(merchantID); i++ {
-		if merchantID[i] < '0' || merchantID[i] > '9' {
-			return false
-		}
-	}
-	id, err := strconv.ParseInt(merchantID, 10, 64)
-	return err == nil && id > 0 && strconv.FormatInt(id, 10) == merchantID
+	_, err := snowflake.ParseStrictID(merchantID)
+	return err == nil
 }
 
 func isPaymentNoticeRequest(r *http.Request) bool {
@@ -64,7 +60,7 @@ func handleCommercePaymentNotice(s *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		vars := pathvar.Vars(r)
 		provider, merchantID := vars["channel"], vars["merchant_id"]
-		if r.Method == http.MethodGet && provider != "EPAY" {
+		if r.Method == http.MethodGet && !isEpayPaymentNoticeChannel(provider) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

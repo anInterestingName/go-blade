@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	sv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/access"
@@ -24,6 +26,9 @@ import (
 	"github.com/go-blade/services/commerce/internal/server"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
 
@@ -66,9 +71,43 @@ func RegisterRechargeFixture(t *testing.T, db *gorm.DB, grpcServer *grpc.Server,
 	return pkg
 }
 
-// RechargeFixtureIdentity 复用生产转发身份拦截器限制网关测试经营租户。
+// RechargeFixtureIdentity 为测试夹具验证并提取网关转发的用户与固定经营租户身份。
 func RechargeFixtureIdentity() grpc.UnaryServerInterceptor {
-	return (access.ForwardedIdentity{Tenant: "shop"}).Unary()
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		tids := md.Get(rpc.MetadataTenantID)
+		uids := md.Get(rpc.MetadataUserID)
+		if len(tids) != 1 || tids[0] == "" {
+			return nil, status.Error(codes.Unauthenticated, "缺少明确租户身份")
+		}
+		if tids[0] != "shop" {
+			return nil, status.Error(codes.PermissionDenied, "经营租户不匹配")
+		}
+		if len(uids) != 1 {
+			return nil, status.Error(codes.Unauthenticated, "缺少明确用户身份")
+		}
+		uid, err := strconv.ParseInt(uids[0], 10, 64)
+		if err != nil || uid <= 0 || strconv.FormatInt(uid, 10) != uids[0] {
+			return nil, status.Error(codes.Unauthenticated, "用户身份无效")
+		}
+		next := tenant.WithTenant(ctx, "shop")
+		next = jwt.WithClaims(next, &jwt.BladeClaims{
+			TenantID: "shop",
+			UserID:   uid,
+			Account:  firstFixtureMeta(md, rpc.MetadataAccount),
+			UserName: firstFixtureMeta(md, rpc.MetadataUserName),
+			NickName: firstFixtureMeta(md, rpc.MetadataNickName),
+		})
+		return handler(next, req)
+	}
+}
+
+func firstFixtureMeta(md metadata.MD, key string) string {
+	vals := md.Get(key)
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
 }
 
 type enabledFixture struct{ configuration.SettingsClient }

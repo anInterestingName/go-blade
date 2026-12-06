@@ -1,4 +1,4 @@
-// Package metrics 提供基于 Prometheus 的 HTTP 与 gRPC 核心监控指标采集、中间件打点与 /metrics 暴露能力。
+// Package metrics 提供基于 Prometheus 的 HTTP、gRPC、数据库与后台任务核心监控指标采集、中间件打点与 /metrics 暴露能力。
 package metrics
 
 import (
@@ -8,11 +8,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/httputil"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Collector 封装统一的 HTTP、gRPC 与数据库 Prometheus 监控指标收集器。
+const (
+	// JobResultOK 表示后台任务单次执行成功。
+	JobResultOK = "ok"
+	// JobResultError 表示后台任务单次执行失败（含待重试的中间错误）。
+	JobResultError = "error"
+	// JobResultPanic 表示后台任务执行过程中发生未捕获 Panic。
+	JobResultPanic = "panic"
+	// JobResultDiscarded 表示后台任务耗尽最大重试次数被最终丢弃。
+	JobResultDiscarded = "discarded"
+	// JobResultSkipped 表示后台任务因分布式锁已被占用等原因主动跳过本次执行。
+	JobResultSkipped = "skipped"
+)
+
+// defaultJobDurationBuckets 定义覆盖 5ms 至 5min 的后台任务执行耗时分桶。
+var defaultJobDurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300}
+
+// Collector 封装统一的 HTTP、gRPC、数据库与后台任务 Prometheus 监控指标收集器。
 type Collector struct {
 	// Registry 当前收集器绑定的 Prometheus 注册表。
 	Registry *prometheus.Registry
@@ -32,6 +49,16 @@ type Collector struct {
 	SettingsReadsTotal *prometheus.CounterVec
 	// SettingsInvalidationsTotal 运行时配置缓存失效计数器（标签：namespace, key, result）。
 	SettingsInvalidationsTotal *prometheus.CounterVec
+	// JobRunsTotal 后台任务执行结果总数计数器（标签：service, job, result）。
+	JobRunsTotal *prometheus.CounterVec
+	// JobDurationSeconds 后台任务单次执行耗时直方图（标签：service, job）。
+	JobDurationSeconds *prometheus.HistogramVec
+	// JobLastSuccessTimestampSeconds 后台任务最近一次成功完成的 Unix 秒级时间戳（标签：service, job）。
+	JobLastSuccessTimestampSeconds *prometheus.GaugeVec
+	// JobInFlight 当前正在执行中的后台任务并发数（标签：service, job）。
+	JobInFlight *prometheus.GaugeVec
+	// JobBacklogItems 后台队列或发件箱积压/死信条目数（标签：service, queue, state）。
+	JobBacklogItems *prometheus.GaugeVec
 }
 
 var (
@@ -110,18 +137,67 @@ func NewCollector() *Collector {
 		[]string{"namespace", "key", "result"},
 	)
 
-	reg.MustRegister(httpReqs, httpDur, grpcReqs, grpcDur, dbQueries, dbDur, settingsReads, settingsInvalidations)
+	jobRuns := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_job_runs_total",
+			Help: "Total number of background job executions by service, job and result.",
+		},
+		[]string{"service", "job", "result"},
+	)
+
+	jobDur := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "blade_job_duration_seconds",
+			Help:    "Background job execution latency distributions in seconds by service and job.",
+			Buckets: defaultJobDurationBuckets,
+		},
+		[]string{"service", "job"},
+	)
+
+	jobLastSuccess := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "blade_job_last_success_timestamp_seconds",
+			Help: "Unix timestamp in seconds of the most recent successful background job run.",
+		},
+		[]string{"service", "job"},
+	)
+
+	jobInFlight := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "blade_job_in_flight",
+			Help: "Current number of in-flight background job executions by service and job.",
+		},
+		[]string{"service", "job"},
+	)
+
+	jobBacklog := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "blade_job_backlog_items",
+			Help: "Current number of queued, delayed or dead-lettered background items by service, queue and state.",
+		},
+		[]string{"service", "queue", "state"},
+	)
+
+	reg.MustRegister(
+		httpReqs, httpDur, grpcReqs, grpcDur, dbQueries, dbDur, settingsReads, settingsInvalidations,
+		jobRuns, jobDur, jobLastSuccess, jobInFlight, jobBacklog,
+	)
 
 	return &Collector{
-		Registry:                   reg,
-		HTTPRequestsTotal:          httpReqs,
-		HTTPRequestDurationSeconds: httpDur,
-		GRPCRequestsTotal:          grpcReqs,
-		GRPCRequestDurationSeconds: grpcDur,
-		DBQueriesTotal:             dbQueries,
-		DBQueryDurationSeconds:     dbDur,
-		SettingsReadsTotal:         settingsReads,
-		SettingsInvalidationsTotal: settingsInvalidations,
+		Registry:                       reg,
+		HTTPRequestsTotal:              httpReqs,
+		HTTPRequestDurationSeconds:     httpDur,
+		GRPCRequestsTotal:              grpcReqs,
+		GRPCRequestDurationSeconds:     grpcDur,
+		DBQueriesTotal:                 dbQueries,
+		DBQueryDurationSeconds:         dbDur,
+		SettingsReadsTotal:             settingsReads,
+		SettingsInvalidationsTotal:     settingsInvalidations,
+		JobRunsTotal:                   jobRuns,
+		JobDurationSeconds:             jobDur,
+		JobLastSuccessTimestampSeconds: jobLastSuccess,
+		JobInFlight:                    jobInFlight,
+		JobBacklogItems:                jobBacklog,
 	}
 }
 
@@ -265,8 +341,137 @@ func RecordSettingsInvalidation(namespace, key, result string) {
 	DefaultCollector().RecordSettingsInvalidation(namespace, key, result)
 }
 
+func normalizeLowCardinalityLabel(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "unknown"
+	}
+	return trimmed
+}
+
+func normalizeJobResult(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case JobResultOK:
+		return JobResultOK
+	case JobResultError:
+		return JobResultError
+	case JobResultPanic:
+		return JobResultPanic
+	case JobResultDiscarded:
+		return JobResultDiscarded
+	case JobResultSkipped:
+		return JobResultSkipped
+	default:
+		return JobResultError
+	}
+}
+
+// RecordJobRun 在当前 Collector 中记录一次后台任务执行的结果计数、耗时直方图与最近成功时间戳。
+// result 严格归一化至 ok / error / panic / discarded / skipped 五项枚举，空标签统一兜底为 unknown。
+// 当 duration >= 0 且 result 不为 skipped 时同步记录 blade_job_duration_seconds；
+// 当 result 为 ok 时同步刷新 blade_job_last_success_timestamp_seconds。
+func (c *Collector) RecordJobRun(service, job, result string, duration time.Duration) {
+	if c == nil || c.JobRunsTotal == nil {
+		return
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	jobName := normalizeLowCardinalityLabel(job)
+	normResult := normalizeJobResult(result)
+
+	c.JobRunsTotal.WithLabelValues(svc, jobName, normResult).Inc()
+	if duration >= 0 && normResult != JobResultSkipped && c.JobDurationSeconds != nil {
+		c.JobDurationSeconds.WithLabelValues(svc, jobName).Observe(duration.Seconds())
+	}
+	if normResult == JobResultOK && c.JobLastSuccessTimestampSeconds != nil {
+		c.JobLastSuccessTimestampSeconds.WithLabelValues(svc, jobName).SetToCurrentTime()
+	}
+}
+
+// RecordJobRun 向全局默认 Collector 记录一次后台任务执行结果、耗时与最近成功时间戳。
+func RecordJobRun(service, job, result string, duration time.Duration) {
+	DefaultCollector().RecordJobRun(service, job, result, duration)
+}
+
+// ObserveJobDuration 在当前 Collector 中单独记录一次后台任务的执行耗时（不递增运行结果计数）。
+func (c *Collector) ObserveJobDuration(service, job string, duration time.Duration) {
+	if c == nil || c.JobDurationSeconds == nil {
+		return
+	}
+	if duration < 0 {
+		duration = 0
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	jobName := normalizeLowCardinalityLabel(job)
+	c.JobDurationSeconds.WithLabelValues(svc, jobName).Observe(duration.Seconds())
+}
+
+// ObserveJobDuration 向全局默认 Collector 单独记录一次后台任务的执行耗时。
+func ObserveJobDuration(service, job string, duration time.Duration) {
+	DefaultCollector().ObserveJobDuration(service, job, duration)
+}
+
+// AddJobInFlight 在当前 Collector 中增减指定后台任务的在途并发执行计数（+1 进入，-1 退出）。
+func (c *Collector) AddJobInFlight(service, job string, delta float64) {
+	if c == nil || c.JobInFlight == nil {
+		return
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	jobName := normalizeLowCardinalityLabel(job)
+	c.JobInFlight.WithLabelValues(svc, jobName).Add(delta)
+}
+
+// AddJobInFlight 向全局默认 Collector 增减指定后台任务的在途并发执行计数。
+func AddJobInFlight(service, job string, delta float64) {
+	DefaultCollector().AddJobInFlight(service, job, delta)
+}
+
+// SetJobBacklog 在当前 Collector 中设置指定服务、队列与状态维度的积压/死信条目数。
+func (c *Collector) SetJobBacklog(service, queue, state string, count float64) {
+	if c == nil || c.JobBacklogItems == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	q := normalizeLowCardinalityLabel(queue)
+	st := normalizeLowCardinalityLabel(state)
+	c.JobBacklogItems.WithLabelValues(svc, q, st).Set(count)
+}
+
+// SetJobBacklog 向全局默认 Collector 设置指定服务、队列与状态维度的积压/死信条目数。
+func SetJobBacklog(service, queue, state string, count float64) {
+	DefaultCollector().SetJobBacklog(service, queue, state, count)
+}
+
+// PathNormalizer 定义针对特定业务路径前缀的自定义归一化函数。
+// 参数 rawPath 已确保以 "/" 开头；若匹配自定义规则，返回归一化路径与 true，否则返回 "", false。
+type PathNormalizer func(rawPath string) (string, bool)
+
+var (
+	pathNormalizersMu sync.RWMutex
+	pathNormalizers   []PathNormalizer
+)
+
+// RegisterPathNormalizer 注册自定义路径归一化规则，用于在默认动态段折叠前归一化特定业务路径前缀。
+func RegisterPathNormalizer(fn PathNormalizer) {
+	if fn == nil {
+		return
+	}
+	pathNormalizersMu.Lock()
+	defer pathNormalizersMu.Unlock()
+	pathNormalizers = append(pathNormalizers, fn)
+}
+
+// ResetPathNormalizers 清空已注册的自定义路径归一化规则（主要用于单元测试隔离）。
+func ResetPathNormalizers() {
+	pathNormalizersMu.Lock()
+	defer pathNormalizersMu.Unlock()
+	pathNormalizers = nil
+}
+
 // NormalizePath 对 URL Path 执行防高基数归一化处理：
-// 将纯数字 ID（如雪花 ID）、UUID 或超长哈希段替换为统一的 ":id" 占位符，并对公开支付通知路径做固定参数归一化，防止动态路径撑爆 Prometheus 时间序列内存。
+// 将纯数字 ID（如雪花 ID）、UUID 或超长哈希段替换为统一的 ":id" 占位符，并优先匹配已注册的自定义路径归一化规则，防止动态路径撑爆 Prometheus 时间序列内存。
 func NormalizePath(rawPath string) string {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || trimmed == "/" {
@@ -276,12 +481,13 @@ func NormalizePath(rawPath string) string {
 	if !strings.HasPrefix(prefixed, "/") {
 		prefixed = "/" + prefixed
 	}
-	const paymentNotifyPrefix = "/blade-commerce/payment/notify/"
-	if strings.HasPrefix(prefixed, paymentNotifyPrefix) {
-		rest := strings.TrimPrefix(prefixed, paymentNotifyPrefix)
-		segs := strings.Split(rest, "/")
-		if len(segs) >= 2 && segs[0] != "" && segs[1] != "" {
-			return "/blade-commerce/payment/notify/:channel/:merchant_id"
+	pathNormalizersMu.RLock()
+	normalizers := make([]PathNormalizer, len(pathNormalizers))
+	copy(normalizers, pathNormalizers)
+	pathNormalizersMu.RUnlock()
+	for _, fn := range normalizers {
+		if normalized, ok := fn(prefixed); ok {
+			return normalized
 		}
 	}
 	parts := strings.Split(trimmed, "/")
@@ -333,39 +539,6 @@ func isDynamicPathSegment(seg string) bool {
 	return false
 }
 
-// statusRecorder 包装 http.ResponseWriter 以捕获响应 HTTP 状态码。
-type statusRecorder struct {
-	http.ResponseWriter
-	statusCode int
-	written    bool
-}
-
-func (r *statusRecorder) WriteHeader(code int) {
-	if !r.written {
-		r.statusCode = code
-		r.written = true
-	}
-	r.ResponseWriter.WriteHeader(code)
-}
-
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	if !r.written {
-		r.statusCode = http.StatusOK
-		r.written = true
-	}
-	return r.ResponseWriter.Write(b)
-}
-
-// Flush 透传流式响应刷新，避免指标采集包装器缓冲 SSE 首帧和心跳。
-func (r *statusRecorder) Flush() {
-	_ = http.NewResponseController(r.ResponseWriter).Flush()
-}
-
-// Unwrap 返回底层响应写入器，使 ResponseController 能继续查找流式能力。
-func (r *statusRecorder) Unwrap() http.ResponseWriter {
-	return r.ResponseWriter
-}
-
 // MetricsMiddleware 构造 HTTP 监控指标采集中间件，自动统计 HTTP 请求次数、响应状态码与耗时直方图。
 func MetricsMiddleware(serviceName string) func(http.HandlerFunc) http.HandlerFunc {
 	if strings.TrimSpace(serviceName) == "" {
@@ -374,15 +547,12 @@ func MetricsMiddleware(serviceName string) func(http.HandlerFunc) http.HandlerFu
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			rec := &statusRecorder{
-				ResponseWriter: w,
-				statusCode:     http.StatusOK,
-			}
+			rec := httputil.NewStatusWriter(w)
 
 			next(rec, r)
 
 			duration := time.Since(start)
-			statusStr := strconv.Itoa(rec.statusCode)
+			statusStr := strconv.Itoa(rec.StatusCode())
 			normalizedPath := NormalizePath(r.URL.Path)
 			DefaultCollector().RecordHTTP(serviceName, r.Method, normalizedPath, statusStr, duration)
 		}

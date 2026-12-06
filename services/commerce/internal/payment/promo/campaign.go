@@ -260,10 +260,10 @@ func (s Service) SavePromoCampaign(ctx context.Context, req *v1.SavePromoCampaig
 			CampaignState:       CampaignDraft,
 			LockVersion:         1,
 			TenantID:            session.Tenant,
-			CreateUser:          session.Actor.UserID,
-			CreateDept:          session.Actor.DeptID,
+			CreateUser:          snowflake.ID(session.Actor.UserID),
+			CreateDept:          snowflake.ID(session.Actor.DeptID),
 			CreateTime:          now,
-			UpdateUser:          session.Actor.UserID,
+			UpdateUser:          snowflake.ID(session.Actor.UserID),
 			UpdateTime:          now,
 			Status:              statusNormal,
 			IsDeleted:           0,
@@ -356,7 +356,7 @@ func (s Service) SavePromoCampaign(ctx context.Context, req *v1.SavePromoCampaig
 		row.ValidFrom = in.validFrom
 		row.ValidTo = in.validTo
 		row.LockVersion = nextVersion
-		row.UpdateUser = tx.Actor.UserID
+		row.UpdateUser = snowflake.ID(tx.Actor.UserID)
 		row.UpdateTime = now
 		saved = row
 		return nil
@@ -426,7 +426,7 @@ func (s Service) SetPromoCampaignState(ctx context.Context, req *v1.SetPromoCamp
 		}
 		row.CampaignState = target
 		row.LockVersion = nextVersion
-		row.UpdateUser = tx.Actor.UserID
+		row.UpdateUser = snowflake.ID(tx.Actor.UserID)
 		row.UpdateTime = now
 		saved = row
 		return nil

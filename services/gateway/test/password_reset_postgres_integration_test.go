@@ -18,6 +18,7 @@ import (
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	"github.com/go-blade/pkg/auditlog"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/migration/testkit"
 	"github.com/go-blade/pkg/mq"
@@ -113,10 +114,10 @@ func runPasswordResetWithRedis(t *testing.T, db *gorm.DB) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	c := config.Config{
-		RestConf:           rest.RestConf{Host: "127.0.0.1"},
 		CORSAllowedOrigins: []string{resetOrigin},
 		BrowserSession:     config.BrowserSessionConfig{Enabled: true, CSRFSecret: strings.Repeat("c", 32)},
 	}
+	c.RestConf = rest.RestConf{Host: "127.0.0.1"}
 	newGateway := func() *rest.Server {
 		web := rest.MustNewServer(c.RestConf)
 		t.Cleanup(web.Stop)
@@ -272,9 +273,9 @@ func seedPasswordResetUser(t *testing.T, db *gorm.DB) {
 		resetTenant, resetAccount, resetAccount, string(hash)).Error)
 }
 
-func resetImage(t *testing.T) *pkgredis.CaptchaResult {
+func resetImage(t *testing.T) *pkgcaptcha.CaptchaResult {
 	t.Helper()
-	result, err := pkgredis.GenerateCaptcha(t.Context(), time.Minute)
+	result, err := pkgcaptcha.GenerateCaptcha(t.Context(), time.Minute)
 	require.NoError(t, err)
 	return result
 }

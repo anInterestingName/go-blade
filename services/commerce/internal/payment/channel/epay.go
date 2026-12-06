@@ -184,6 +184,14 @@ func (a *epayAdapter) QueryPayment(ctx context.Context, order string) (Payment, 
 	if result.Order != order || string(result.PID) != a.pid {
 		return Payment{}, ErrMismatch
 	}
+	if result.Status == "2" || isEpayRefundedTradeStatus(result.TradeStatus) {
+		p, err := a.payment(order, result.Trade, result.Method, string(result.Money), parsedTime(result.EndTime, time.DateTime))
+		if err != nil {
+			return Payment{}, err
+		}
+		p.HasRefund = true
+		return p, nil
+	}
 	switch result.Status {
 	case "0":
 		state := PaymentPending
@@ -247,9 +255,47 @@ func (a *epayAdapter) ClosePayment(context.Context, string) (PaymentState, error
 	return PaymentPending, nil
 }
 
-// Refund 返回通用 V1 退款能力未配置。
-func (a *epayAdapter) Refund(context.Context, RefundRequest) (Refund, error) {
-	return Refund{}, ErrUnsupported
+// Refund 调用易支付 V1 标准退款接口（POST /api.php?act=refund），仅在确定性未执行拒绝时返回 RefundFailed。
+func (a *epayAdapter) Refund(ctx context.Context, req RefundRequest) (Refund, error) {
+	if err := validateRefund(req); err != nil {
+		return Refund{State: RefundUnknown}, err
+	}
+	fields := url.Values{
+		"pid":          {a.pid},
+		"key":          {a.key},
+		"out_trade_no": {req.OrderNo},
+		"money":        {fenToYuan(req.AmountFen)},
+	}
+	if req.TradeNo != "" {
+		fields.Set("trade_no", req.TradeNo)
+	}
+	var result struct {
+		Code epayValue `json:"code"`
+		Msg  string    `json:"msg"`
+	}
+	if err := a.call(ctx, "/api.php?act=refund", fields, &result); err != nil {
+		return Refund{State: RefundUnknown}, ErrUnknown
+	}
+	if result.Code == "1" {
+		return Refund{
+			State:      RefundSucceeded,
+			OrderNo:    req.OrderNo,
+			TradeNo:    req.TradeNo,
+			RefundNo:   req.RefundNo,
+			AmountFen:  req.AmountFen,
+			Currency:   CNY,
+			RefundedAt: time.Now().UTC(),
+		}, nil
+	}
+	if isEpayCredentialError(result.Code, result.Msg) || isEpayDeterministicRefundRejection(result.Msg) {
+		return Refund{
+			State:    RefundFailed,
+			OrderNo:  req.OrderNo,
+			TradeNo:  req.TradeNo,
+			RefundNo: req.RefundNo,
+		}, nil
+	}
+	return Refund{State: RefundUnknown}, ErrUnknown
 }
 
 // QueryRefund 返回通用 V1 退款查询能力未配置。
@@ -270,6 +316,10 @@ func isEpayCredentialError(code epayValue, msg string) bool {
 	if code == "1" {
 		return false
 	}
+	return isEpayCredentialMsg(msg)
+}
+
+func isEpayCredentialMsg(msg string) bool {
 	normalized := normalizeEpayMsg(msg)
 	if normalized == "" {
 		return false
@@ -290,6 +340,10 @@ func isEpayOrderNotFound(code epayValue, msg string) bool {
 	if code == "1" {
 		return false
 	}
+	return isEpayOrderNotFoundMsg(msg)
+}
+
+func isEpayOrderNotFoundMsg(msg string) bool {
 	switch normalizeEpayMsg(msg) {
 	case "订单不存在", "订单号不存在", "订单编号不存在", "该订单不存在", "该订单号不存在",
 		"未找到该订单", "查无此订单", "查无此单", "没有找到该订单", "订单未找到",
@@ -298,4 +352,70 @@ func isEpayOrderNotFound(code epayValue, msg string) bool {
 	default:
 		return false
 	}
+}
+
+func isEpayRefundedTradeStatus(tradeStatus string) bool {
+	switch strings.ToUpper(strings.TrimSpace(tradeStatus)) {
+	case "TRADE_REFUND", "REFUND", "REFUND_SUCCESS":
+		return true
+	default:
+		return false
+	}
+}
+
+func isEpayDeterministicRefundRejection(msg string) bool {
+	normalized := normalizeEpayMsg(msg)
+	if normalized == "" {
+		return false
+	}
+	// 严防误放分：任何暗示已退款、重复退款、处理中、系统繁忙、超时或余额不足的提示均归类为 ErrUnknown。
+	for _, ambiguous := range []string{
+		"已退", "重复退", "退款中", "处理中", "繁忙", "超时", "余额不足",
+		"already refund", "refunded", "duplicate", "processing", "timeout", "busy",
+		"not enough", "insufficient",
+	} {
+		if strings.Contains(normalized, ambiguous) {
+			return false
+		}
+	}
+	// 1. 权限或退款 API 开关未开启
+	for _, token := range []string{
+		"未开启订单退款", "未开启退款", "退款api未开启", "未开通退款", "未开通订单退款", "不支持退款",
+		"refund api disabled", "refund not enabled", "refund disabled", "refund not supported",
+	} {
+		if strings.Contains(normalized, token) {
+			return true
+		}
+	}
+	// 2. 订单不存在或未支付
+	if isEpayOrderNotFound("", msg) {
+		return true
+	}
+	for _, token := range []string{
+		"订单不存在", "订单号不存在", "订单编号不存在", "未找到该订单", "查无此订单", "查无此单", "订单未找到",
+		"订单未支付", "订单未付款", "未付款", "未支付",
+		"order not found", "order does not exist", "order not exist", "trade not exist", "not paid", "unpaid",
+	} {
+		if strings.Contains(normalized, token) {
+			return true
+		}
+	}
+	// 3. 退款金额非法或超限
+	if strings.Contains(normalized, "退款金额") || strings.Contains(normalized, "金额") {
+		for _, qualifier := range []string{
+			"大于", "超过", "超限", "超出", "有误", "错误", "非法", "无效", "不合法", "不能小于", "不能为0", "必须大于",
+		} {
+			if strings.Contains(normalized, qualifier) {
+				return true
+			}
+		}
+	}
+	for _, token := range []string{
+		"invalid money", "invalid amount", "amount exceeds", "money exceeds", "refund exceeds", "exceeds order",
+	} {
+		if strings.Contains(normalized, token) {
+			return true
+		}
+	}
+	return false
 }

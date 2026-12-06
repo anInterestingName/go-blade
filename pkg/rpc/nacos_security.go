@@ -12,6 +12,26 @@ import (
 	"github.com/go-blade/pkg/discovery"
 )
 
+// SecuritySnapshot 保存进程级内网传输与机器鉴权状态的快照，用于在隔离测试后恢复原状态。
+type SecuritySnapshot struct {
+	transport *internalTransport
+	machine   *machineSecurity
+}
+
+// SnapshotSecurity 读取当前进程级内网传输与机器鉴权状态快照。
+func SnapshotSecurity() SecuritySnapshot {
+	return SecuritySnapshot{
+		transport: processTransport.Load(),
+		machine:   processMachine.Load(),
+	}
+}
+
+// Restore 将进程级内网传输与机器鉴权状态恢复为快照保存时的值。
+func (s SecuritySnapshot) Restore() {
+	processTransport.Store(s.transport)
+	processMachine.Store(s.machine)
+}
+
 // ConfigureNacosSecurity 按环境等级在内存中校验并装配共享 RPC 配置和当前服务凭据。
 // 仅当 profile 显式为 dev 且未提供证书材料时允许豁免 gRPC TLS；test、prod 及空值一律按严格 TLS 校验。
 func ConfigureNacosSecurity(profile, service string, servesRPC bool, shared, credential []byte) error {

@@ -3,21 +3,20 @@ package server
 
 import (
 	"context"
-	"sort"
-	"strconv"
+	"slices"
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
-	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/system/internal/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 func (s *SystemServer) currentActor(ctx context.Context) (*systemv1.GetUserResponse, error) {
-	claims := jwt.FromClaims(ctx)
-	if claims == nil || claims.UserID <= 0 || claims.TenantID != tenant.FromTenant(ctx) {
+	claims, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
 		return nil, status.Error(codes.Unauthenticated, "缺少有效用户身份")
 	}
 	actor, err := s.GetUser(ctx, &systemv1.GetUserRequest{UserId: claims.UserID})
@@ -31,24 +30,15 @@ func (s *SystemServer) currentActor(ctx context.Context) (*systemv1.GetUserRespo
 }
 
 func normalizeRoleIDs(raw string) (string, []int64, error) {
-	seen := map[int64]bool{}
-	var ids []int64
-	if strings.TrimSpace(raw) != "" {
-		for _, part := range strings.Split(raw, ",") {
-			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
-			if err != nil || id <= 0 {
-				return "", nil, status.Error(codes.InvalidArgument, "角色ID格式错误")
-			}
-			if !seen[id] {
-				seen[id] = true
-				ids = append(ids, id)
-			}
-		}
+	parsed, err := snowflake.ParseIDList(raw, snowflake.WithDedup())
+	if err != nil {
+		return "", nil, status.Error(codes.InvalidArgument, "角色ID格式错误")
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	parts := make([]string, len(ids))
-	for i, id := range ids {
-		parts[i] = strconv.FormatInt(id, 10)
+	slices.Sort(parsed)
+	ids := snowflake.IDsToInt64(parsed)
+	parts := make([]string, len(parsed))
+	for i, id := range parsed {
+		parts[i] = id.String()
 	}
 	normalized := strings.Join(parts, ",")
 	if len(normalized) > 255 {
@@ -58,12 +48,7 @@ func normalizeRoleIDs(raw string) (string, []int64, error) {
 }
 
 func hasPermission(perms []string, required string) bool {
-	for _, perm := range perms {
-		if perm == required || perm == "*" || perm == "*:*:*" {
-			return true
-		}
-	}
-	return false
+	return jwt.HasPermission(perms, required)
 }
 
 func actorCanRead(actor *systemv1.GetUserResponse, permission string) bool {

@@ -61,15 +61,19 @@ func TestMetrics_HTTPMiddlewareAndHandler(t *testing.T) {
 	assert.Contains(t, body, `blade_grpc_request_duration_seconds_count{method="/system.v1.UserService/GetUser",service="service-system"} 1`)
 }
 
-// TestMetrics_StreamingFlush 验证真实中间件链能在请求结束前刷新 SSE 内容。
+// TestMetrics_StreamingFlush 验证真实中间件链能在请求结束前刷新 SSE 内容并支持 ResponseController 解包。
 func TestMetrics_StreamingFlush(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	handler := MetricsMiddleware("stream-fixture")(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, err := w.Write([]byte("data: ready\n\n"))
 		require.NoError(t, err)
-		require.NoError(t, http.NewResponseController(w).Flush())
+		rc := http.NewResponseController(w)
+		require.NoError(t, rc.Flush())
 		require.True(t, recorder.Flushed, "请求尚未结束时必须已经刷新到底层")
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		require.True(t, ok, "指标采集包装器必须实现 Unwrap()")
+		require.Same(t, recorder, unwrapper.Unwrap())
 	})
 	handler(recorder, httptest.NewRequest(http.MethodGet, "/stream", nil))
 }
@@ -95,16 +99,95 @@ func TestMetrics_IsolatedCollector(t *testing.T) {
 	assert.Contains(t, body, `blade_settings_invalidations_total{key="vpn.subscription.operator_grant_enabled",namespace="vpn",result="ok"} 1`)
 }
 
+func TestMetrics_JobGoldenSignals_RegistrationNormalizationAndExport(t *testing.T) {
+	c := NewCollector()
+
+	// 1. 正常枚举与 5 项黄金指标写入
+	c.AddJobInFlight("commerce", "commerce_payment_reconcile", 1)
+	c.RecordJobRun("commerce", "commerce_payment_reconcile", JobResultOK, 120*time.Millisecond)
+	c.RecordJobRun("commerce", "commerce_payment_reconcile", JobResultError, 45*time.Millisecond)
+	c.RecordJobRun("commerce", "commerce_payment_reconcile", JobResultDiscarded, -1)
+	c.RecordJobRun("commerce", "commerce_payment_reconcile", JobResultPanic, -1)
+	c.RecordJobRun("commerce", "commerce_payment_reconcile", JobResultSkipped, 5*time.Millisecond)
+	c.AddJobInFlight("commerce", "commerce_payment_reconcile", -1)
+	c.SetJobBacklog("system", "blade_mq_outbox", "dead_letter", 3)
+
+	// 2. 空标签与非法动态结果枚举必须归一化兜底，严禁高基数扩散
+	c.RecordJobRun("   ", "", "dynamic_user_12345", 10*time.Millisecond)
+	c.SetJobBacklog("", " ", "", -5)
+	c.ObserveJobDuration("", "", -2*time.Second)
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	c.Handler()(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+
+	assert.Contains(t, body, `blade_job_runs_total{job="commerce_payment_reconcile",result="ok",service="commerce"} 1`)
+	assert.Contains(t, body, `blade_job_runs_total{job="commerce_payment_reconcile",result="error",service="commerce"} 1`)
+	assert.Contains(t, body, `blade_job_runs_total{job="commerce_payment_reconcile",result="discarded",service="commerce"} 1`)
+	assert.Contains(t, body, `blade_job_runs_total{job="commerce_payment_reconcile",result="panic",service="commerce"} 1`)
+	assert.Contains(t, body, `blade_job_runs_total{job="commerce_payment_reconcile",result="skipped",service="commerce"} 1`)
+	// 仅 ok 与 error 传入非负耗时（skipped、discarded(-1)、panic(-1) 不计入耗时直方图）
+	assert.Contains(t, body, `blade_job_duration_seconds_count{job="commerce_payment_reconcile",service="commerce"} 2`)
+	assert.Contains(t, body, `blade_job_last_success_timestamp_seconds{job="commerce_payment_reconcile",service="commerce"} `)
+	assert.Contains(t, body, `blade_job_in_flight{job="commerce_payment_reconcile",service="commerce"} 0`)
+	assert.Contains(t, body, `blade_job_backlog_items{queue="blade_mq_outbox",service="system",state="dead_letter"} 3`)
+
+	// 验证空标签兜底与非法枚举归并至 error
+	assert.Contains(t, body, `blade_job_runs_total{job="unknown",result="error",service="unknown"} 1`)
+	assert.NotContains(t, body, "dynamic_user_12345")
+	assert.Contains(t, body, `blade_job_backlog_items{queue="unknown",service="unknown",state="unknown"} 0`)
+	assert.Contains(t, body, `blade_job_duration_seconds_count{job="unknown",service="unknown"} 2`)
+
+	// 验证全局封装与 nil 安全
+	var nilCollector *Collector
+	assert.NotPanics(t, func() {
+		nilCollector.RecordJobRun("svc", "j", JobResultOK, time.Millisecond)
+		nilCollector.ObserveJobDuration("svc", "j", time.Millisecond)
+		nilCollector.AddJobInFlight("svc", "j", 1)
+		nilCollector.SetJobBacklog("svc", "q", "s", 1)
+	})
+
+	RecordJobRun("auth", "auth_session_cleanup", JobResultOK, 20*time.Millisecond)
+	AddJobInFlight("auth", "auth_session_cleanup", 1)
+	AddJobInFlight("auth", "auth_session_cleanup", -1)
+	SetJobBacklog("auth", "email_flow", "expired", 7)
+
+	globalRec := httptest.NewRecorder()
+	MetricsHandler()(globalRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	globalBody := globalRec.Body.String()
+	assert.Contains(t, globalBody, `blade_job_runs_total{job="auth_session_cleanup",result="ok",service="auth"} 1`)
+	assert.Contains(t, globalBody, `blade_job_backlog_items{queue="email_flow",service="auth",state="expired"} 7`)
+}
+
 func TestNormalizePath_AntiHighCardinality(t *testing.T) {
+	ResetPathNormalizers()
+	t.Cleanup(ResetPathNormalizers)
+
 	assert.Equal(t, "/blade-system/user/:id", NormalizePath("/blade-system/user/1782390182301"))
 	assert.Equal(t, "/blade-system/dept/:id/detail", NormalizePath("/blade-system/dept/550e8400-e29b-41d4-a716-446655440000/detail"))
 	assert.Equal(t, "/blade-system/user/list", NormalizePath("/blade-system/user/list"))
-	assert.Equal(t, "/blade-commerce/payment/notify/:channel/:merchant_id", NormalizePath("/blade-commerce/payment/notify/WECHAT/9007199254740999"))
-	assert.Equal(t, "/blade-commerce/payment/notify/:channel/:merchant_id", NormalizePath("/blade-commerce/payment/notify/EPAY/12345"))
-	assert.Equal(t, "/blade-commerce/payment/notify/:channel/:merchant_id", NormalizePath("/blade-commerce/payment/notify/random-channel/random-merchant"))
-	assert.Equal(t, "/blade-commerce/payment/notify/:channel/:merchant_id", NormalizePath("blade-commerce/payment/notify/ALIPAY/999"))
 	assert.Equal(t, "/blade-commerce/payment/settings", NormalizePath("/blade-commerce/payment/settings"))
 	assert.Equal(t, "/", NormalizePath(""))
+
+	RegisterPathNormalizer(func(rawPath string) (string, bool) {
+		const prefix = "/blade-custom/callback/"
+		if !strings.HasPrefix(rawPath, prefix) {
+			return "", false
+		}
+		rest := strings.TrimPrefix(rawPath, prefix)
+		segs := strings.Split(rest, "/")
+		if len(segs) >= 2 && segs[0] != "" && segs[1] != "" {
+			return "/blade-custom/callback/:channel/:merchant_id", true
+		}
+		return "", false
+	})
+
+	assert.Equal(t, "/blade-custom/callback/:channel/:merchant_id", NormalizePath("/blade-custom/callback/WECHAT/9007199254740999"))
+	assert.Equal(t, "/blade-custom/callback/:channel/:merchant_id", NormalizePath("blade-custom/callback/ALIPAY/random-merchant"))
+	assert.Equal(t, "/blade-custom/callback/single", NormalizePath("/blade-custom/callback/single"))
 }
 
 func TestGrafanaDashboard_PromQLMetricsAlignment(t *testing.T) {

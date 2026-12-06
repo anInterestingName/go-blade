@@ -25,12 +25,12 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/go-blade/api/events"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/auditlog"
 	pkgconfig "github.com/go-blade/pkg/config"
-	"github.com/go-blade/pkg/event"
 	pkgjwt "github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -380,9 +380,11 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 
 	secretKey := "test-gateway-secret-32bytes-key"
 	c := config.Config{
-		RestConf: rest.RestConf{
-			Host: "127.0.0.1",
-			Port: 8080,
+		BaseServiceConfig: pkgconfig.BaseServiceConfig{
+			RestConf: rest.RestConf{
+				Host: "127.0.0.1",
+				Port: 8080,
+			},
 		},
 		Auth: config.AuthConfig{
 			AccessSecret: secretKey,
@@ -1151,7 +1153,7 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		require.NoError(t, gwCtx2.PermCache.Set(context.Background(), "000000:1:1", []string{"*"}, 5*time.Minute))
 
 		// 模拟 System 服务发布租户 100001 的 RBAC 权限变更广播事件
-		err := sharedBroker.Publish(context.Background(), event.TopicRBACChanged, event.RBACChangedEvent{
+		err := sharedBroker.Publish(context.Background(), events.TopicRBACChanged, events.RBACChangedEvent{
 			TenantID: "100001",
 			Action:   "grant_role_menus",
 			RoleIDs:  []int64{200},
@@ -1257,10 +1259,12 @@ RateLimit:
 `
 
 	c := config.Config{
-		Nacos: pkgconfig.NacosConfig{
-			Group:         "DEFAULT_GROUP",
-			DataID:        "gateway-api.yaml",
-			SharedConfigs: []string{"blade-common.yaml"},
+		BaseServiceConfig: pkgconfig.BaseServiceConfig{
+			Nacos: pkgconfig.NacosConfig{
+				Group:         "DEFAULT_GROUP",
+				DataID:        "gateway-api.yaml",
+				SharedConfigs: []string{"blade-common.yaml"},
+			},
 		},
 	}
 	loader := pkgconfig.NewLoader(pkgconfig.WithClient(nacosMock))

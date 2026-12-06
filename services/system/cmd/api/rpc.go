@@ -4,6 +4,7 @@ package main
 import (
 	"net"
 
+	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	pkgconfig "github.com/go-blade/pkg/config"
@@ -38,6 +39,13 @@ func openSystemRPC(c config.Config, service systemv1.SystemServiceServer, checks
 	systemv1.RegisterSystemServiceServer(grpcServer, service)
 	if settingsService, ok := service.(settingsv1.SettingsServiceServer); ok {
 		settingsv1.RegisterSettingsServiceServer(grpcServer, settingsService)
+	}
+	if mailService, ok := service.(mailv1.MailServiceServer); ok {
+		mailv1.RegisterMailServiceServer(grpcServer, mailService)
+	} else if provider, ok := service.(interface {
+		MailServiceServer() mailv1.MailServiceServer
+	}); ok {
+		mailv1.RegisterMailServiceServer(grpcServer, provider.MailServiceServer())
 	}
 	health.RegisterGRPCHealthServer(grpcServer, checks)
 	return rpcEndpoint{listener: listener, server: grpcServer}, nil

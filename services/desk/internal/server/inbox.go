@@ -7,8 +7,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-blade/api/events"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
-	"github.com/go-blade/pkg/event"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
@@ -103,9 +104,9 @@ func (s *DeskServer) SendTargetedNotification(
 
 	now := time.Now().UTC()
 	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
-	deliveredRecipients := make([]event.InboxPushedRecipient, 0, len(targetIDs))
+	deliveredRecipients := make([]events.InboxPushedRecipient, 0, len(targetIDs))
 	deliveredUserIDs := make([]int64, 0, len(targetIDs))
-	var pushedEvent event.InboxPushedEvent
+	var pushedEvent events.InboxPushedEvent
 
 	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
 		for _, uid := range targetIDs {
@@ -146,9 +147,9 @@ func (s *DeskServer) SendTargetedNotification(
 				return res.Error
 			}
 			if res.RowsAffected > 0 {
-				deliveredRecipients = append(deliveredRecipients, event.InboxPushedRecipient{
-					ID:              item.ID,
-					RecipientUserID: snowflake.ID(uid),
+				deliveredRecipients = append(deliveredRecipients, events.InboxPushedRecipient{
+					ID:              events.ID(item.ID),
+					RecipientUserID: events.ID(uid),
 				})
 				deliveredUserIDs = append(deliveredUserIDs, uid)
 			}
@@ -158,11 +159,11 @@ func (s *DeskServer) SendTargetedNotification(
 			return nil
 		}
 
-		pushedEvent = event.InboxPushedEvent{
+		pushedEvent = events.InboxPushedEvent{
 			TenantID:     tenantID,
 			EventType:    eventType,
 			BizType:      bizType,
-			BizID:        snowflake.ID(req.BizId),
+			BizID:        events.ID(req.BizId),
 			Title:        title,
 			Summary:      summary,
 			ActionURL:    actionURL,
@@ -171,7 +172,7 @@ func (s *DeskServer) SendTargetedNotification(
 			Recipients:   deliveredRecipients,
 		}
 		if hasOutbox {
-			return mq.PublishInTx(dbCtx, tx, event.TopicInboxPushed, pushedEvent, mq.WithKey(tenantID))
+			return mq.PublishInTx(dbCtx, tx, events.TopicInboxPushed, pushedEvent, mq.WithKey(tenantID))
 		}
 		return nil
 	})
@@ -181,7 +182,7 @@ func (s *DeskServer) SendTargetedNotification(
 	}
 
 	if len(deliveredRecipients) > 0 {
-		s.dispatchOutboxOrDirect(dbCtx, hasOutbox, event.TopicInboxPushed, pushedEvent, tenantID)
+		s.dispatchOutboxOrDirect(dbCtx, hasOutbox, events.TopicInboxPushed, pushedEvent, tenantID)
 	}
 
 	return &deskv1.SendTargetedNotificationResponse{
@@ -230,7 +231,7 @@ func (s *DeskServer) ResolveInboxByBiz(
 	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
 	var resolvedCount int32
 	var affectedUserIDs []int64
-	var resolvedEvent event.InboxResolvedEvent
+	var resolvedEvent events.InboxResolvedEvent
 
 	const resolveSQL = `
 UPDATE blade_desk_inbox
@@ -277,23 +278,23 @@ RETURNING recipient_user_id`
 
 		resolvedCount = int32(len(rawIDs))
 		affectedUserIDs = deduplicateRawIDs(rawIDs)
-		eventIDs := make([]snowflake.ID, 0, len(affectedUserIDs))
+		eventIDs := make([]events.ID, 0, len(affectedUserIDs))
 		for _, uid := range affectedUserIDs {
-			eventIDs = append(eventIDs, snowflake.ID(uid))
+			eventIDs = append(eventIDs, events.ID(uid))
 		}
 
-		resolvedEvent = event.InboxResolvedEvent{
+		resolvedEvent = events.InboxResolvedEvent{
 			TenantID:        tenantID,
 			BizType:         bizType,
-			BizID:           snowflake.ID(req.BizId),
-			HandledBy:       snowflake.ID(updateUser),
+			BizID:           events.ID(req.BizId),
+			HandledBy:       events.ID(updateUser),
 			HandledByName:   handledByName,
 			HandledAt:       now.Format(time.RFC3339Nano),
 			HandleResult:    handleResult,
 			AffectedUserIDs: eventIDs,
 		}
 		if hasOutbox {
-			return mq.PublishInTx(dbCtx, tx, event.TopicInboxResolved, resolvedEvent, mq.WithKey(tenantID))
+			return mq.PublishInTx(dbCtx, tx, events.TopicInboxResolved, resolvedEvent, mq.WithKey(tenantID))
 		}
 		return nil
 	})
@@ -303,7 +304,7 @@ RETURNING recipient_user_id`
 	}
 
 	if resolvedCount > 0 {
-		s.dispatchOutboxOrDirect(dbCtx, hasOutbox, event.TopicInboxResolved, resolvedEvent, tenantID)
+		s.dispatchOutboxOrDirect(dbCtx, hasOutbox, events.TopicInboxResolved, resolvedEvent, tenantID)
 	}
 
 	return &deskv1.ResolveInboxByBizResponse{
@@ -326,26 +327,18 @@ func (s *DeskServer) ListMyInbox(
 	}
 	dbCtx := tenant.WithTenant(ctx, tenantID)
 
-	current := int64(1)
-	size := int64(10)
+	var reqCurrent, reqSize int64
 	var actionStatus string
 	var unreadOnly bool
 	if req != nil {
-		if req.Current > 0 {
-			current = req.Current
-		}
-		if req.Size > 0 {
-			size = req.Size
-		}
-		if size > 100 {
-			size = 100
-		}
+		reqCurrent, reqSize = req.Current, req.Size
 		actionStatus = strings.TrimSpace(req.ActionStatus)
 		if actionStatus != "" && !model.IsValidInboxActionStatus(actionStatus) {
 			return nil, status.Error(codes.InvalidArgument, "invalid action_status filter")
 		}
 		unreadOnly = req.UnreadOnly
 	}
+	current, size := database.NormalizePage(reqCurrent, reqSize, 10, 100)
 
 	query := s.svcCtx.DB.WithContext(dbCtx).
 		Model(&model.InboxItem{}).
@@ -641,15 +634,11 @@ func resolveMachineTenant(ctx context.Context, reqTenantID string) (string, erro
 }
 
 func requireInboxUserIdentity(ctx context.Context) (string, *jwt.BladeClaims, error) {
-	claims := jwt.FromClaims(ctx)
-	if claims == nil || claims.UserID <= 0 {
-		return "", nil, status.Error(codes.Unauthenticated, i18n.Text(ctx, "缺少有效用户身份", "Missing valid user identity"))
+	claims, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
+		return "", nil, err
 	}
-	tenantID := tenant.FromTenant(ctx)
-	if claims.TenantID != "" && claims.TenantID != tenantID {
-		return "", nil, status.Error(codes.PermissionDenied, i18n.Text(ctx, "租户身份不匹配", "Tenant identity mismatch"))
-	}
-	return tenantID, claims, nil
+	return claims.TenantID, claims, nil
 }
 
 func queryInboxSummary(ctx context.Context, db *gorm.DB, tenantID string, userID int64) (int64, int64, error) {

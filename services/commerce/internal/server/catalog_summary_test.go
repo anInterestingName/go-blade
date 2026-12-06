@@ -2,13 +2,16 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"testing"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/services/commerce/internal/catalog"
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/domain"
@@ -910,4 +913,205 @@ func TestBuyerCategoryCountsAndProductSorting(t *testing.T) {
 	}
 	_, err = s.ListProducts(ctx, &v1.ProductListRequest{Current: 1, Size: 20, SortBy: catalog.SortByBuyerDefault})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// TestBuyerShopOnlyRedeemableFiltering 验证买家货架 only_redeemable 结合积分余额、库存、VPN预览及跨页分页的精确过滤。
+func TestBuyerShopOnlyRedeemableFiltering(t *testing.T) {
+	db := sqliteDB(t)
+	base := service(t, db)
+	provider, client := membershipRPC(t)
+	providers := servicefulfillment.Providers{
+		config.VPNProviderCode: {
+			Config: config.FulfillmentProvider{Name: "VPN", TenantIDs: []string{"shop"}, SalesEnabled: true},
+			Client: fulfillment.NewClient(client, []string{"shop"}),
+			Settings: salesSettingReader(func(context.Context, settings.ReadMode) (bool, error) {
+				return true, nil
+			}),
+		},
+	}
+	s := NewWithProviders(db, "shop", base.inventory.Keys, &testResource{version: "resource-v1"}, base.policy, providers)
+	admin, buyer := actor(7), actor(8)
+
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "货架", Sort: 1, Status: 1})
+	must(t, err)
+
+	// 1. 售罄卡密（20分，0库存）
+	pSoldOut, err := s.SaveProduct(admin, &v1.SaveProductRequest{
+		CategoryId: cat.Id, Code: "r_soldout", Name: "售罄卡密", DeliveryType: "CARD", Sort: 1,
+	})
+	must(t, err)
+	_, err = s.SaveSKU(admin, &v1.SaveSKURequest{
+		ProductId: pSoldOut.Id, Code: "r_soldout_s1", Name: "月卡", PointsPrice: "20", Status: 1, Sort: 1,
+	})
+	must(t, err)
+	_, err = s.SetProductStatus(admin, &v1.SetProductStatusRequest{Id: pSoldOut.Id, Status: 2, LockVersion: pSoldOut.LockVersion})
+	must(t, err)
+
+	// 2. 已绑定资料 FILE（80分）
+	pFile, err := s.SaveProduct(admin, &v1.SaveProductRequest{
+		CategoryId: cat.Id, Code: "r_file", Name: "可兑资料", DeliveryType: "FILE", Sort: 2,
+	})
+	must(t, err)
+	skuFile, err := s.SaveSKU(admin, &v1.SaveSKURequest{
+		ProductId: pFile.Id, Code: "r_file_s1", Name: "手册", PointsPrice: "80", Status: 1, Sort: 1,
+	})
+	must(t, err)
+	_, err = s.BindFile(admin, &v1.BindFileRequest{SkuId: skuFile.Id, AttachId: "101", LockVersion: skuFile.LockVersion})
+	must(t, err)
+	_, err = s.SetProductStatus(admin, &v1.SetProductStatusRequest{Id: pFile.Id, Status: 2, LockVersion: pFile.LockVersion})
+	must(t, err)
+
+	// 3. 有库存卡密（150分）
+	pCard, err := s.SaveProduct(admin, &v1.SaveProductRequest{
+		CategoryId: cat.Id, Code: "r_card", Name: "高价卡密", DeliveryType: "CARD", Sort: 3,
+	})
+	must(t, err)
+	skuCard, err := s.SaveSKU(admin, &v1.SaveSKURequest{
+		ProductId: pCard.Id, Code: "r_card_s1", Name: "季卡", PointsPrice: "150", Status: 1, Sort: 1,
+	})
+	must(t, err)
+	importTestCards(t, s, "r-card", skuCard.Id, 2, "r-card-req")
+	_, err = s.SetProductStatus(admin, &v1.SetProductStatusRequest{Id: pCard.Id, Status: 2, LockVersion: pCard.LockVersion})
+	must(t, err)
+
+	// 4. VPN SERVICE（50分）
+	pSvc, err := s.SaveProduct(admin, &v1.SaveProductRequest{
+		CategoryId: cat.Id, Code: "r_vpn", Name: "VPN 服务", DeliveryType: "SERVICE", Sort: 4,
+	})
+	must(t, err)
+	_, err = s.SaveSKU(admin, &v1.SaveSKURequest{
+		ProductId: pSvc.Id, Code: "r_vpn_s1", Name: "月度节点", PointsPrice: "50", Status: 1, Sort: 1,
+		ProviderCode: config.VPNProviderCode, EntitlementVersionId: "member-v1",
+	})
+	must(t, err)
+	_, err = s.SetProductStatus(admin, &v1.SetProductStatusRequest{Id: pSvc.Id, Status: 2, LockVersion: pSvc.LockVersion})
+	must(t, err)
+
+	// 管理端不允许传入 only_redeemable=true
+	_, err = s.ListProducts(admin, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// 零积分买家：only_redeemable=true 返回 0 条
+	zeroRes, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	must(t, err)
+	require.EqualValues(t, 0, zeroRes.Total)
+	require.Empty(t, zeroRes.Records)
+
+	// 给买家发放 100 积分；先令 VPN 预览返回 plan_conflict（不可兑）
+	_, err = s.AdjustPoints(admin, &v1.AdjustPointsRequest{
+		RequestId: "redeem-filter-adj-1", OwnerId: "8", AssetType: model.AssetPoints, Delta: "100", Reason: "测试充值",
+	})
+	must(t, err)
+	provider.store.mu.Lock()
+	provider.store.preview = &fv1.PurchasePreview{Reason: "plan_conflict", DurationDays: 30}
+	provider.store.mu.Unlock()
+
+	conflictRes, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	must(t, err)
+	require.EqualValues(t, 1, conflictRes.Total)
+	require.Len(t, conflictRes.Records, 1)
+	require.Equal(t, pFile.Id, conflictRes.Records[0].Id)
+
+	// 清除冲突原因后：100分应命中 FILE(80) + SERVICE(50)，排除售罄 CARD(20) 与超预算 CARD(150)
+	provider.store.mu.Lock()
+	provider.store.preview = nil
+	provider.store.mu.Unlock()
+	res100, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	must(t, err)
+	require.EqualValues(t, 2, res100.Total)
+	require.Len(t, res100.Records, 2)
+	require.Equal(t, []string{pFile.Id, pSvc.Id}, []string{res100.Records[0].Id, res100.Records[1].Id})
+
+	// 再加 100 积分（共 200 分），size=1 翻页验证 3 页填满（FILE -> CARD -> SERVICE）
+	_, err = s.AdjustPoints(admin, &v1.AdjustPointsRequest{
+		RequestId: "redeem-filter-adj-2", OwnerId: "8", AssetType: model.AssetPoints, Delta: "100", Reason: "加分",
+	})
+	must(t, err)
+	p1, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 1, OnlyRedeemable: true})
+	must(t, err)
+	p2, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 2, Size: 1, OnlyRedeemable: true})
+	must(t, err)
+	p3, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 3, Size: 1, OnlyRedeemable: true})
+	must(t, err)
+	require.EqualValues(t, 3, p1.Total)
+	require.EqualValues(t, 3, p2.Total)
+	require.EqualValues(t, 3, p3.Total)
+	require.Equal(t, []string{pFile.Id, pCard.Id, pSvc.Id}, []string{p1.Records[0].Id, p2.Records[0].Id, p3.Records[0].Id})
+
+	// VPN 预览出错（如冲突/不可用）时，SERVICE 商品被过滤，仅剩 FILE + CARD（2条）
+	provider.store.mu.Lock()
+	provider.store.previewErr = status.Error(codes.FailedPrecondition, "plan_conflict")
+	provider.store.mu.Unlock()
+	noSvc, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	must(t, err)
+	require.EqualValues(t, 2, noSvc.Total)
+	require.Equal(t, []string{pFile.Id, pCard.Id}, []string{noSvc.Records[0].Id, noSvc.Records[1].Id})
+
+	// 冻结买家账户后，only_redeemable=true 返回 0 条
+	acc, err := s.GetMyAsset(buyer, &v1.Empty{})
+	must(t, err)
+	_, err = s.SetAccountStatus(admin, &v1.SetAccountStatusRequest{
+		Id: acc.Id, Status: 2, StateRevision: acc.StateRevision,
+	})
+	must(t, err)
+	frozenRes, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	must(t, err)
+	require.EqualValues(t, 0, frozenRes.Total)
+	require.Empty(t, frozenRes.Records)
+}
+
+// TestCatalogSummaryAdminHealthUnaffectedByBuyerStockPolicy 验证买家端 level 模式与自定义阈值不影响管理端健康度阈值与精确库存汇总。
+func TestCatalogSummaryAdminHealthUnaffectedByBuyerStockPolicy(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin, buyer := actor(7), actor(8)
+
+	_, err := s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 20, LockVersion: "0",
+	})
+	require.NoError(t, err)
+
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "后台健康度隔离", Status: 1})
+	require.NoError(t, err)
+	prod, err := s.SaveProduct(admin, &v1.SaveProductRequest{
+		CategoryId: cat.Id, Code: "admin_health_iso", Name: "六张卡密商品", DeliveryType: model.DeliveryCard, Sort: 1,
+	})
+	require.NoError(t, err)
+	sku, err := s.SaveSKU(admin, &v1.SaveSKURequest{
+		ProductId: prod.Id, Code: "admin_health_iso_sku", Name: "标准档", PointsPrice: "50", Status: 1, Sort: 1,
+	})
+	require.NoError(t, err)
+	importTestCards(t, s, "admin-iso", sku.Id, 6, "admin-iso-req")
+	_, err = s.SetProductStatus(admin, &v1.SetProductStatusRequest{Id: prod.Id, Status: 2, LockVersion: prod.LockVersion})
+	require.NoError(t, err)
+
+	// 管理端健康度始终采用 DefaultLowStockThreshold=5，6 张卡密为 OK 且保留精确总库存。
+	adminList, err := s.ListProducts(admin, &v1.ProductListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Len(t, adminList.Records, 1)
+	require.Equal(t, catalog.HealthLevelOK, adminList.Records[0].HealthLevel)
+	require.EqualValues(t, 0, adminList.Records[0].LowStockSkuCount)
+	require.Equal(t, "6", adminList.Records[0].AvailableStockTotal)
+
+	adminDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: prod.Id})
+	require.NoError(t, err)
+	require.Len(t, adminDetail.Skus, 1)
+	require.Equal(t, "6", adminDetail.Skus[0].AvailableStock)
+	require.Equal(t, catalog.StockStatusSufficient, adminDetail.Skus[0].StockStatus)
+	require.Empty(t, adminDetail.Skus[0].StockDisplayMode)
+
+	// 买家端按自定义阈值 20 与 level 模式展示为 LOW 且脱敏精确库存。
+	buyerList, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Len(t, buyerList.Records, 1)
+	require.Len(t, buyerList.Records[0].Skus, 1)
+	require.Empty(t, buyerList.Records[0].Skus[0].AvailableStock)
+	require.Equal(t, catalog.StockStatusLow, buyerList.Records[0].Skus[0].StockStatus)
+	require.Equal(t, catalog.StockDisplayLevel, buyerList.Records[0].Skus[0].StockDisplayMode)
+
+	buyerDetail, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: prod.Id})
+	require.NoError(t, err)
+	require.Len(t, buyerDetail.Skus, 1)
+	require.Empty(t, buyerDetail.Skus[0].AvailableStock)
+	require.Equal(t, catalog.StockStatusLow, buyerDetail.Skus[0].StockStatus)
+	require.Equal(t, catalog.StockDisplayLevel, buyerDetail.Skus[0].StockDisplayMode)
 }

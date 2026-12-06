@@ -193,11 +193,11 @@ func ParsePositive(raw string) (int64, error) {
 
 // ID 解析规范雪花引用。
 func ID(raw string) (snowflake.ID, error) {
-	n, e := ParsePositive(raw)
-	if e != nil {
+	id, err := snowflake.ParseStrictID(raw)
+	if err != nil {
 		return 0, Invalid()
 	}
-	return snowflake.ID(n), nil
+	return id, nil
 }
 
 // OptionalID 解析可空引用。
@@ -211,16 +211,11 @@ func OptionalID(raw string) (*snowflake.ID, error) {
 
 // Page 校验稳定分页边界。
 func Page(current, size int32) (int32, int32, error) {
-	if current == 0 {
-		current = 1
-	}
-	if size == 0 {
-		size = 20
-	}
-	if current < 1 || size < 1 || size > 100 || int64(current)*int64(size) > 2147483647 {
+	c, s, err := database.ValidatePageWithDefault(int64(current), int64(size), 20, 100)
+	if err != nil || c*s > 2147483647 {
 		return 0, 0, Invalid()
 	}
-	return current, size, nil
+	return int32(c), int32(s), nil
 }
 
 // Digest 以固定数组字段次序计算规范参数摘要。

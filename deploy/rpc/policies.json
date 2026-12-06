@@ -170,6 +170,29 @@
   {
     "target": "system",
     "methods": [
+      "/mail.v1.MailService/GetRuntimeStatus",
+      "/mail.v1.MailService/SendMail"
+    ],
+    "scope": "blade.rpc.system.mail-dispatch",
+    "callers": [
+      "auth"
+    ],
+    "identity": "machine"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/mail.v1.MailService/*"
+    ],
+    "scope": "blade.rpc.system.mail-admin",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "system",
+    "methods": [
       "/settings.v1.SettingsService/GetManagedSetting",
       "/settings.v1.SettingsService/UpdateManagedSetting"
     ],

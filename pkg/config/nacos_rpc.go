@@ -3,17 +3,12 @@ package config
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
 	"regexp"
-	"strconv"
-	"strings"
 	"time"
+
+	"github.com/go-blade/pkg/nacosv3"
 )
 
 var nacosRPCGroup = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -60,99 +55,42 @@ func LoadRPCSecurity(ctx context.Context, nc NacosConfig, service string) (share
 }
 
 func readNacosRPCSecurity(ctx context.Context, timeout time.Duration, nc NacosConfig, server ServerConfig, service string) ([]byte, []byte, error) {
-	base := url.URL{Scheme: server.Scheme, Host: net.JoinHostPort(server.IPAddr, strconv.FormatUint(server.Port, 10))}
-	if base.Scheme == "" {
-		base.Scheme = "http"
+	ep := nacosv3.ServerEndpoint{
+		Scheme:      server.Scheme,
+		IPAddr:      server.IPAddr,
+		Port:        server.Port,
+		ContextPath: server.ContextPath,
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	switch base.Scheme {
-	case "https":
-	case "http":
-		if nc.IsDevProfile() {
-			if err := ValidateDevPlaintextHost(ctx, server.IPAddr); err != nil {
-				return nil, nil, fmt.Errorf("dev 环境仅允许通过 HTTP 读取回环或私有内网 Nacos 的 RPC 凭据: %w", err)
-			}
-			transport.DialContext = NewDevPrivateDialContext(&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second})
-		} else if !IsLoopbackHost(server.IPAddr) {
-			return nil, nil, errors.New("远程 Nacos 的 RPC 凭据必须通过 HTTPS 读取")
+	sess, err := nacosv3.Connect(ctx, ep, nc.ClientConfig.Username, nc.ClientConfig.Password, nacosv3.ClientOptions{
+		IsDev:       nc.IsDevProfile(),
+		Timeout:     timeout,
+		LookupNetIP: lookupNetIP,
+	})
+	if err != nil {
+		if errors.Is(err, nacosv3.ErrPlaintextHostDenied) {
+			return nil, nil, fmt.Errorf("dev 环境仅允许通过 HTTP 读取回环或私有内网 Nacos 的 RPC 凭据: %w", err)
 		}
-	default:
-		return nil, nil, fmt.Errorf("不支持的 Nacos 协议 %q", base.Scheme)
-	}
-	client := &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	base.Path = strings.TrimRight(server.ContextPath, "/")
-	if base.Path == "" {
-		base.Path = "/nacos"
+		return nil, nil, err
 	}
 
-	form := url.Values{"username": {nc.ClientConfig.Username}, "password": {nc.ClientConfig.Password}}
-	login, err := http.NewRequestWithContext(ctx, http.MethodPost, base.JoinPath("v3/auth/user/login").String(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, nil, errors.New("无法构造 Nacos 登录请求")
-	}
-	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	var identity struct {
-		Token string `json:"accessToken"`
-	}
-	if err := readNacosJSON(client, login, &identity); err != nil || identity.Token == "" {
-		return nil, nil, errors.New("Nacos 登录失败")
-	}
-	shared, err := readNacosRPCData(ctx, client, base, identity.Token, nc, RPCSecurityDataID)
+	shared, err := readNacosRPCData(ctx, sess, nc, RPCSecurityDataID)
 	if err != nil {
 		return nil, nil, err
 	}
-	credential, err := readNacosRPCData(ctx, client, base, identity.Token, nc, RPCCredentialDataID(service))
+	credential, err := readNacosRPCData(ctx, sess, nc, RPCCredentialDataID(service))
 	if err != nil {
 		return nil, nil, err
 	}
 	return shared, credential, nil
 }
 
-func readNacosRPCData(ctx context.Context, client *http.Client, base url.URL, token string, nc NacosConfig, dataID string) ([]byte, error) {
-	endpoint := base.JoinPath("v3/client/cs/config")
-	endpoint.RawQuery = url.Values{
-		"namespaceId": {nc.ClientConfig.NamespaceID},
-		"groupName":   {nc.rpcSecurityGroup},
-		"dataId":      {dataID},
-	}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+func readNacosRPCData(ctx context.Context, sess *nacosv3.Session, nc NacosConfig, dataID string) ([]byte, error) {
+	content, _, found, err := sess.GetClientConfig(ctx, nc.ClientConfig.NamespaceID, nc.rpcSecurityGroup, dataID)
 	if err != nil {
-		return nil, errors.New("无法构造 Nacos 配置请求")
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	var result struct {
-		Code *int
-		Data struct {
-			Content string
-		}
-	}
-	if err := readNacosJSON(client, req, &result); err != nil {
 		return nil, fmt.Errorf("读取 %s: %w", dataID, err)
 	}
-	if result.Code == nil || *result.Code != 0 || strings.TrimSpace(result.Data.Content) == "" {
+	if !found {
 		return nil, fmt.Errorf("Nacos 配置 %s 缺失或不可用", dataID)
 	}
-	return []byte(result.Data.Content), nil
-}
-
-func readNacosJSON(client *http.Client, req *http.Request, value any) error {
-	res, err := client.Do(req)
-	if err != nil {
-		return errors.New("Nacos 请求失败")
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("Nacos 返回 HTTP %d", res.StatusCode)
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(value); err != nil {
-		return errors.New("Nacos 响应格式无效")
-	}
-	return nil
+	return content, nil
 }

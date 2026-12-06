@@ -14,7 +14,6 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/database"
-	"github.com/go-blade/pkg/promocode"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
@@ -33,12 +32,16 @@ const maxActiveUnpaidPerBuyer = 10
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 
-// RefundNotifier 定义退款审核状态变更后的跨服务定向通知与消红点回调契约。
+// RefundNotifier 定义退款审核与人工核实状态变更后的跨服务定向通知与消红点回调契约。
 type RefundNotifier interface {
 	// NotifyRefundPending 在买家提交充值退款申请进入待审核后通知租户运营。
 	NotifyRefundPending(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund)
 	// NotifyRefundResolved 在运营审批闭环或买家撤销后归档运营待办，并在审批结果时通知买家本人。
 	NotifyRefundResolved(ctx context.Context, refundID, rechargeID, buyerID snowflake.ID, amountFen, points int64, handleResult string, handledBy int64, handledByName, reviewNote string)
+	// NotifyManualConfirmRequired 在易支付 V1 退款结果未确认进入 MANUAL_CONFIRM 后向租户运营投递待人工核实通知。
+	NotifyManualConfirmRequired(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund)
+	// NotifyManualRefundResolved 在运营人工核实结案后消除全员待核实红点，并向买家投递最终退款结果通知。
+	NotifyManualRefundResolved(ctx context.Context, refundID, rechargeID, buyerID snowflake.ID, amountFen, points int64, outcome string, handledBy int64, handledByName string)
 }
 
 // Service 使用已授权的商城会话和原商户处理充值。
@@ -129,7 +132,7 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		if amtErr != nil || ptsErr != nil {
 			return nil, domain.Invalid()
 		}
-		normalizedPromo, promoNormErr = promocode.Normalize(rawPromoCode)
+		normalizedPromo, promoNormErr = promo.NormalizeCode(rawPromoCode)
 	} else if req.GetExpectedAmountFen() != "" {
 		return nil, domain.Invalid()
 	}

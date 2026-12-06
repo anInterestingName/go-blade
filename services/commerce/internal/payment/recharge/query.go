@@ -11,7 +11,6 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
-	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"gorm.io/gorm"
 )
 
@@ -216,10 +215,7 @@ func (r orderRow) checkout(now time.Time) *v1.RechargeCheckout {
 	return out
 }
 
-func refundBlockReason(channelName string, allowRefund bool) string {
-	if channelName == channel.Epay {
-		return "EPAY_UNSUPPORTED"
-	}
+func refundBlockReason(allowRefund bool) string {
 	if !allowRefund {
 		return "MERCHANT_DISABLED"
 	}
@@ -238,7 +234,7 @@ func (r orderRow) adminView(refunds []*v1.RechargeRefund) *v1.AdminRechargeOrder
 		Refunds:                 refunds,
 		MerchantAllowRefund:     r.MerchantAllowRefund,
 		MerchantAllowUserRefund: r.MerchantAllowUserRefund,
-		RefundBlockReason:       refundBlockReason(r.Channel, r.MerchantAllowRefund),
+		RefundBlockReason:       refundBlockReason(r.MerchantAllowRefund),
 	}
 }
 
@@ -287,6 +283,9 @@ func populateUserRefundViews(session *domain.Session, rows []orderRow, views []*
 		if i >= len(views) || views[i] == nil {
 			continue
 		}
+		if views[i].RefundState == "MANUAL_CONFIRM" {
+			views[i].RefundState = "PENDING"
+		}
 		list := byPayment[row.PaymentID]
 		if len(list) > 0 {
 			views[i].UserRefundTicket = list[0].userTicket()
@@ -318,7 +317,7 @@ func evaluateUserRefundEligibility(row orderRow, refunds []refundRow, accountSta
 			return false, "ACTIVE_REFUND_EXISTS"
 		}
 	}
-	if row.Channel == channel.Epay || !row.MerchantAllowRefund || !row.MerchantAllowUserRefund {
+	if !row.MerchantAllowRefund || !row.MerchantAllowUserRefund {
 		return false, "CHANNEL_UNSUPPORTED"
 	}
 	if rejectedCount >= maxUserRefundRejectedCount || cancelledCount >= maxUserRefundCancelledCount {

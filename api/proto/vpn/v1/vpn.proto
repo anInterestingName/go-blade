@@ -36,6 +36,7 @@ service VPNService {
         access: PERMISSION
         permissions: ["vpn:panel:view"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         timeout_ms: 15000
@@ -48,12 +49,16 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/panel/list"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PANEL
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:panel:view"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         timeout_ms: 15000
@@ -66,13 +71,17 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/panel/detail"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PANEL
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:panel:view"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         timeout_ms: 15000
@@ -92,6 +101,7 @@ service VPNService {
         access: PERMISSION
         permissions: ["vpn:panel:edit"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         retryable: false
@@ -105,13 +115,17 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/panel/delete"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PANEL
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:panel:edit"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         retryable: false
@@ -125,13 +139,17 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/panel/probe"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PANEL
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:panel:probe"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         retryable: false
@@ -145,12 +163,16 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/accounts/bind/panel-users"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_ACCOUNT
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:account:bind"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         timeout_ms: 15000
@@ -163,13 +185,17 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/accounts/preview"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_ACCOUNT
+        before_invoke_hook: true
         audit_object_field: "owner_user_id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:account:bind"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         retryable: false
@@ -183,13 +209,17 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/accounts/bind"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_ACCOUNT
+        before_invoke_hook: true
         audit_object_field: "owner_user_id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:account:bind"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         retryable: false
@@ -203,7 +233,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/accounts/list"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_ACCOUNT
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -221,7 +254,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/accounts/detail"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_ACCOUNT
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -240,7 +276,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/accounts/usage"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_ACCOUNT
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -259,21 +298,28 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/accounts/manage/create"
+        permissions_override: ["vpn:account:create"]
         additional_bindings: [
           {
             method: "POST"
             path: "/blade-vpn/accounts/manage/state"
+            permissions_override: ["vpn:account:state"]
           },
           {
             method: "POST"
             path: "/blade-vpn/accounts/manage/quota"
+            permissions_override: ["vpn:account:quota"]
           },
           {
             method: "POST"
             path: "/blade-vpn/accounts/manage/expiry"
+            permissions_override: ["vpn:account:expiry"]
           }
         ]
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_MANAGED
+        before_invoke_hook: true
         audit_object_field: "account_id"
       }
       auth: {
@@ -295,9 +341,9 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/accounts/operations"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_MANAGED
       }
       auth: {
         access: PERMISSION
@@ -315,7 +361,10 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/accounts/operations/reconcile"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_MANAGED
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -335,9 +384,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/plans/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -352,9 +402,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/plans/detail"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -370,9 +421,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/plans/versions"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -425,7 +477,10 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/plans/publish"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -444,7 +499,10 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/plans/retire"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -463,13 +521,17 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/panel/plan-bindings"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "panel_id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:panel:plan-view"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -479,13 +541,17 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/panel/plan-options"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "panel_id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:panel:plan-view"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -495,13 +561,17 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/panel/plan-binding"
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "panel_id"
       }
       auth: {
         access: PERMISSION
         permissions: ["vpn:panel:plan-edit"]
         exact_permission: true
+        tenant_mode: PLATFORM_ONLY
       }
       rpc: {
         retryable: false
@@ -514,7 +584,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/plans/provisioning-panels"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_PLAN
+        before_invoke_hook: true
         audit_object_field: "plan_id"
       }
       auth: {
@@ -530,9 +603,10 @@ service VPNService {
       http: {
         method: "POST"
         path: "/blade-vpn/subscriptions/grant"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_SUBSCRIPTION
+        before_invoke_hook: true
         idempotent_mode: BYPASS_REPLAY
         audit_object_field: "owner_user_id"
       }
@@ -553,9 +627,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/subscriptions/mine"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        error_profile: VPN_SUBSCRIPTION
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -570,7 +645,10 @@ service VPNService {
       http: {
         method: "GET"
         path: "/blade-vpn/subscriptions/mine/link"
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        error_profile: VPN_SUBSCRIPTION
+        before_invoke_hook: true
         audit_object_field: "id"
       }
       auth: {
@@ -664,18 +742,29 @@ message GetPanelStatusResponse {
   string sampled_at = 3;
 }
 
-// ListPanelsRequest 指定面板列表分页。
+// ListPanelsRequest 指定面板列表分页与筛选条件。
 message ListPanelsRequest {
   int32 current = 1;
   int32 size = 2;
+  string keyword = 3;
+  string status = 4;
 }
 
-// ListPanelsResponse 返回脱敏面板记录。
+// PanelStatusCounts 返回面板关键字筛选范围内的全量状态分桶计数。
+message PanelStatusCounts {
+  int64 all = 1;
+  int64 connected = 2;
+  int64 alert = 3;
+  int64 disabled = 4;
+}
+
+// ListPanelsResponse 返回脱敏面板记录及全量状态计数。
 message ListPanelsResponse {
   repeated PanelView records = 1;
   int64 total = 2;
   int32 current = 3;
   int32 size = 4;
+  PanelStatusCounts status_counts = 5;
 }
 
 // PanelIDRequest 指定一块面板。
@@ -750,12 +839,16 @@ message AccountIDRequest {
   int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
-// ListAccountsRequest 定义本地账户的分页窗口。
+// ListAccountsRequest 定义本地账户的分页窗口与筛选条件。
 message ListAccountsRequest {
   int32 current = 1;
   int32 size = 2;
   // panel_id 为可选筛选条件，仍受租户及账户数据权限约束。
   optional int64 panel_id = 3 [(blade.v1.field).id_string = true];
+  string keyword = 4;
+  string status = 5;
+  string panel_key = 6;
+  bool include_summary = 7;
 }
 
 // AccountSnapshot 是面板账户允许展示的字段。
@@ -778,12 +871,22 @@ message AccountView {
   SubscriptionView subscription = 8;
 }
 
+// AccountStatusCounts 返回授权与关键字/面板筛选范围内的全量账户状态计数。
+message AccountStatusCounts {
+  int64 all = 1;
+  int64 active = 2;
+  int64 warn = 3;
+  int64 abnormal = 4;
+}
+
 // ListAccountsResponse 的总数仅来自本地授权范围。
 message ListAccountsResponse {
   repeated AccountView records = 1;
   int64 total = 2;
   int32 current = 3;
   int32 size = 4;
+  AccountStatusCounts status_counts = 5;
+  repeated string panel_keys = 6;
 }
 
 // AccountUsage 汇总面板默认的近期窗口，剔除节点拓扑。
@@ -794,7 +897,7 @@ message AccountUsage {
 // AccountChangeRequest 描述固定的单项账户管理动作。
 message AccountChangeRequest {
   string request_id = 1 [(blade.v1.field).required = true];
-  string action = 2;
+  string action = 2 [(blade.v1.field).server_injected = true];
   int64 account_id = 3 [(blade.v1.field).id_string = true];
   int64 owner_user_id = 4 [(blade.v1.field).id_string = true];
   optional bool enabled = 5;
@@ -829,18 +932,29 @@ message AccountOperation {
   string panel_key = 8;
 }
 
-// ListPlansRequest 定义套餐分页窗口。
+// ListPlansRequest 定义套餐分页窗口与筛选条件。
 message ListPlansRequest {
   int32 current = 1;
   int32 size = 2;
+  string keyword = 3;
+  string status = 4;
 }
 
-// ListPlansResponse 返回租户套餐及分页总数。
+// PlanStatusCounts 返回套餐关键字筛选范围内的全量状态分布计数。
+message PlanStatusCounts {
+  int64 all = 1;
+  int64 published = 2;
+  int64 has_draft = 3;
+  int64 retired = 4;
+}
+
+// ListPlansResponse 返回租户套餐、分页总数及全量状态分布。
 message ListPlansResponse {
   repeated PlanView records = 1;
   int64 total = 2;
   int32 current = 3;
   int32 size = 4;
+  PlanStatusCounts status_counts = 5;
 }
 
 // PlanIDRequest 引用本地套餐。

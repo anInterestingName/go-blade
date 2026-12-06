@@ -5,9 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	pkgconfig "github.com/go-blade/pkg/config"
+	"github.com/go-blade/pkg/job"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/core/conf"
 )
 
@@ -120,5 +123,145 @@ func TestDeskUpstreamConfigAndNacosDefaults(t *testing.T) {
 	c.ConfigureNacosUpstreams()
 	if c.Desk != nil {
 		t.Fatalf("expected disabled Desk upstream to be cleared, got %+v", c.Desk)
+	}
+}
+
+// TestConfig_LoadAllEnvironmentYAMLs 验证嵌入式 BaseServiceConfig/RPCServiceConfig 能无损反序列化商城全套环境 YAML。
+func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
+	t.Setenv(pkgconfig.EnvDatabaseDSN, "postgres://blade:secret@127.0.0.1:5432/blade?sslmode=disable")
+	root := filepath.Join("..", "..", "..", "..", "deploy", "nacos")
+	for _, tc := range []struct {
+		env, profile, bootstrap string
+	}{
+		{"compose", "dev", "bootstrap-dev.yaml"},
+		{"dev", "dev", "bootstrap-dev.yaml"},
+		{"prod", "prod", "bootstrap-prod.yaml"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			commonRaw, err := os.ReadFile(filepath.Join(root, tc.env, "blade-common-"+tc.profile+".yaml"))
+			require.NoError(t, err)
+			svcRaw, err := os.ReadFile(filepath.Join(root, tc.env, "commerce-api-"+tc.profile+".yaml"))
+			require.NoError(t, err)
+			client := pkgconfig.NewMemoryNacosClient(map[string]string{
+				"DEFAULT_GROUP:blade-common-" + tc.profile + ".yaml": string(commonRaw),
+				"DEFAULT_GROUP:commerce-api-" + tc.profile + ".yaml": string(svcRaw),
+			})
+			var cfg Config
+			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "commerce", &cfg, pkgconfig.WithClient(client))
+			require.NoError(t, err)
+			require.Equal(t, "commerce-api", cfg.Name)
+			require.Contains(t, []string{"0.0.0.0:9006", "127.0.0.1:9006"}, cfg.RpcServer.ListenOn)
+			require.Equal(t, "nacos:///service-system", cfg.System.Target)
+			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
+			require.True(t, cfg.BackgroundJobs.IsUserAccountSyncEnabled())
+			require.Equal(t, 60*time.Second, cfg.BackgroundJobs.UserAccountSyncInterval())
+			require.True(t, cfg.BackgroundJobs.IsReconciliationEnabled())
+			require.Equal(t, time.Hour, cfg.BackgroundJobs.ReconciliationInterval())
+			require.True(t, cfg.BackgroundJobs.IsRefundNotifyCompensateEnabled())
+			require.Equal(t, 2*time.Minute, cfg.BackgroundJobs.RefundNotifyCompensateInterval())
+			require.Equal(t, job.RiverSchemaCommerce, cfg.BackgroundJobs.EffectiveRiverSchema())
+			require.Equal(t, int32(8), cfg.BackgroundJobs.RiverMaxConns)
+			require.Equal(t, int32(1), cfg.BackgroundJobs.RiverMinConns)
+			require.Equal(t, 4, cfg.BackgroundJobs.EffectiveRiverMaxWorkers())
+			require.NotNil(t, cfg.OutboxCleanup.Enabled)
+			require.False(t, cfg.OutboxCleanup.IsEnabled())
+			require.Equal(t, 7*24*time.Hour, cfg.OutboxCleanup.Retention())
+			require.NoError(t, cfg.Validate())
+		})
+	}
+}
+
+// TestOutboxCleanupConfig_DefaultsAndYAML 验证商城发件箱清理默认关闭（同库防重扫）并支持独立库显式开启。
+func TestOutboxCleanupConfig_DefaultsAndYAML(t *testing.T) {
+	var def OutboxCleanupConfig
+	require.False(t, def.IsEnabled())
+	require.Equal(t, time.Hour, def.Interval())
+	require.Equal(t, 7*24*time.Hour, def.Retention())
+	require.Equal(t, 500, def.EffectiveBatchSize())
+	require.Equal(t, 20, def.EffectiveMaxBatches())
+	require.Equal(t, 10*time.Minute, def.AlertPendingAge())
+
+	raw := []byte(`Name: commerce-api
+Port: 8893
+OperatingTenantID: "000000"
+DB:
+  DSN: postgres://fixture@localhost/isolated
+RpcServer:
+  ListenOn: "127.0.0.1:9006"
+System:
+  Target: "127.0.0.1:9002"
+OutboxCleanup:
+  Enabled: true
+  IntervalSeconds: 900
+  RetentionDays: 14
+  BatchSize: 99999
+  MaxBatchesPerRun: 12
+  AlertPendingAgeSeconds: 180
+`)
+	var parsed Config
+	require.NoError(t, conf.LoadFromYamlBytes(raw, &parsed))
+	require.NoError(t, parsed.Validate())
+	require.True(t, parsed.OutboxCleanup.IsEnabled())
+	require.Equal(t, 15*time.Minute, parsed.OutboxCleanup.Interval())
+	require.Equal(t, 14*24*time.Hour, parsed.OutboxCleanup.Retention())
+	require.Equal(t, 5000, parsed.OutboxCleanup.EffectiveBatchSize())
+	require.Equal(t, 12, parsed.OutboxCleanup.EffectiveMaxBatches())
+	require.Equal(t, 3*time.Minute, parsed.OutboxCleanup.AlertPendingAge())
+	mqCfg := parsed.OutboxCleanup.ToMQConfig("commerce")
+	require.True(t, mqCfg.IsEnabled())
+	require.Equal(t, "commerce", mqCfg.EffectiveServiceName())
+}
+
+// TestBackgroundJobsConfig_DefaultsOverridesAndValidation 验证商城后台周期任务配置零值默认、显式关闭/覆写及非法 Schema 拦截。
+func TestBackgroundJobsConfig_DefaultsOverridesAndValidation(t *testing.T) {
+	var def BackgroundJobsConfig
+	require.True(t, def.IsUserAccountSyncEnabled())
+	require.Equal(t, 60*time.Second, def.UserAccountSyncInterval())
+	require.True(t, def.IsReconciliationEnabled())
+	require.Equal(t, time.Hour, def.ReconciliationInterval())
+	require.True(t, def.IsRefundNotifyCompensateEnabled())
+	require.Equal(t, 2*time.Minute, def.RefundNotifyCompensateInterval())
+	require.Equal(t, job.RiverSchemaCommerce, def.EffectiveRiverSchema())
+	require.Equal(t, job.DefaultRiverMaxWorkers, def.EffectiveRiverMaxWorkers())
+	require.Empty(t, def.PGXPoolOptions())
+
+	raw := []byte(`Name: commerce-api
+Port: 8893
+OperatingTenantID: "000000"
+DB:
+  DSN: postgres://fixture@localhost/isolated
+RpcServer:
+  ListenOn: "127.0.0.1:9006"
+System:
+  Target: "127.0.0.1:9002"
+BackgroundJobs:
+  UserAccountSyncEnabled: false
+  UserAccountSyncIntervalSeconds: 90
+  ReconciliationEnabled: false
+  ReconciliationIntervalSeconds: 1800
+  RefundNotifyCompensateEnabled: false
+  RefundNotifyCompensateIntervalSeconds: 300
+  RiverSchema: river_commerce_custom
+  RiverMaxConns: 6
+  RiverMinConns: 2
+  RiverMaxWorkers: 8
+`)
+	var parsed Config
+	require.NoError(t, conf.LoadFromYamlBytes(raw, &parsed))
+	require.NoError(t, parsed.Validate())
+	require.False(t, parsed.BackgroundJobs.IsUserAccountSyncEnabled())
+	require.Equal(t, 90*time.Second, parsed.BackgroundJobs.UserAccountSyncInterval())
+	require.False(t, parsed.BackgroundJobs.IsReconciliationEnabled())
+	require.Equal(t, 30*time.Minute, parsed.BackgroundJobs.ReconciliationInterval())
+	require.False(t, parsed.BackgroundJobs.IsRefundNotifyCompensateEnabled())
+	require.Equal(t, 5*time.Minute, parsed.BackgroundJobs.RefundNotifyCompensateInterval())
+	require.Equal(t, "river_commerce_custom", parsed.BackgroundJobs.EffectiveRiverSchema())
+	require.Equal(t, 8, parsed.BackgroundJobs.EffectiveRiverMaxWorkers())
+	require.Len(t, parsed.BackgroundJobs.PGXPoolOptions(), 2)
+
+	for _, invalidSchema := range []string{"public", "pg_catalog", "BAD-SCHEMA"} {
+		bad := parsed
+		bad.BackgroundJobs.RiverSchema = invalidSchema
+		require.Error(t, bad.Validate(), "schema %q should be rejected", invalidSchema)
 	}
 }

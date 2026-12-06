@@ -62,7 +62,9 @@ func TestGateway_Batch5ResourceContractAndAuthorization(t *testing.T) {
 	require.NotContains(t, list.Body.String(), "synthetic-test-secret")
 	require.Contains(t, list.Body.String(), "******")
 	bad := g.request(t, "100001", http.MethodPost, "/blade-resource/attach/bind-storage", "application/json", fmt.Sprintf(`{"id":"%d"}`, upload.Attach.Id))
-	require.Contains(t, bad.Body.String(), "必须显式指定")
+	require.Contains(t, bad.Body.String(), `"code":400`)
+	require.Contains(t, bad.Body.String(), "缺少必填字段")
+	require.Contains(t, bad.Body.String(), "storage_config_id")
 	// 普通账号没有管理action，不能查询配置/附件、删除或绑定。
 	role, err := g.system.SaveRole(ctx, &systemv1.SaveRoleRequest{RoleName: "资源普通用户", RoleAlias: "batch5_viewer", DataScopeType: 1})
 	require.NoError(t, err)

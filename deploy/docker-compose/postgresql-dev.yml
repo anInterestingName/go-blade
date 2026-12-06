@@ -29,4 +29,4 @@ volumes:
 
 secrets:
   postgres_password:
-    file: ${BLADE_POSTGRES_PASSWORD_FILE:-../../.scratch/postgresql-dev/postgres-password}
+    file: ${BLADE_POSTGRES_PASSWORD_FILE:?set BLADE_POSTGRES_PASSWORD_FILE}

@@ -1,8 +1,8 @@
 # Commerce B 批次运行与持久化底座
 
-> 本文为 B 批次历史记录。现行开关、权限和调用方式见[商城 RPC 说明](commerce-rpc.md)。
+> 历史快照说明：本文保留 2026-11-18 B 批次阶段记录（MySQL 演进期快照）；当前已统一迁至 PostgreSQL 18、`scripts/cmd/migrate` 与 `database.BaseEntity`/`TenantEntity`，现行开关、权限和调用方式见[商城 RPC 说明](commerce-rpc.md)。
 
-日期：2026-11-18。范围：[02](../../.scratch/commerce-points/issues/02-commerce-runtime.md)、[03](../../.scratch/commerce-points/issues/03-schema-and-migrations.md)。依据：[正式数据库设计](../../../Saber/doc/design/DB-REQ-2026-024-commerce-points.md)、[详细设计](../../../Saber/doc/design/DESIGN-REQ-2026-024-commerce-points.md)、[批次计划](../../.scratch/commerce-points/plan.md)。
+日期：2026-11-18。范围：Commerce B 批次（运行时与持久化底座阶段）。依据：[正式数据库设计](../../../Saber/doc/design/DB-REQ-2026-024-commerce-points.md)、[详细设计](../../../Saber/doc/design/DESIGN-REQ-2026-024-commerce-points.md)。
 
 ## 本批能力与后续接口
 
@@ -82,4 +82,4 @@ go test -tags=integration -v ./services/commerce/...
 
 测试只创建随机 `blade_commerce_b_*` 新库并清理这些库。全量/历史000001–000020升级结构比较、重复/并发部署执行者、校验和篡改、三表中断/漂移拒绝/恢复、14模型创建、元数据刷新/保护、逻辑删除、Raw/Exec/Table/JOIN隔离、复合外键、唯一键/CHECK和并发CAS分别验证。SQLite只作行为快测，时间精度和MySQL约束不由SQLite代替。Linux测试子进程通过真实SIGTERM验证最小服务正常退出；Windows执行对应上下文取消测试。
 
-实际命令、结果、历史迁移摘要和下一票接口见02/03的Comments与[本批证据目录](../../.scratch/commerce-points/evidence)。当前阶段不包含生产环境迁移、给现有用户发积分、完整兑换并发验收或正式页面验收。
+2026-11-18 当批命令、结果、历史迁移摘要和接口说明留存于本地阶段证据归档（未纳入 Git）。当前阶段不包含生产环境迁移、给现有用户发积分、完整兑换并发验收或正式页面验收。

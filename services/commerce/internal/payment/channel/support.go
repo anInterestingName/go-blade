@@ -12,6 +12,21 @@ import (
 
 var accountID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
+// IsEpay 判断渠道是否为易支付聚合通道（V1 或 V2）。
+func IsEpay(provider string) bool {
+	return provider == Epay || provider == EpayV2
+}
+
+// SupportsRefundQuery 判断渠道是否支持标准退款查询接口。
+func SupportsRefundQuery(provider string) bool {
+	switch provider {
+	case Alipay, WeChat, Allinpay, EpayV2:
+		return true
+	default:
+		return false
+	}
+}
+
 // Supports 判断适配器是否提供指定支付方式与终端的交互。
 func Supports(provider, method, terminal string) bool {
 	switch provider {
@@ -21,7 +36,7 @@ func Supports(provider, method, terminal string) bool {
 		return method == WeChat && terminal == Desktop
 	case Allinpay:
 		return (method == Alipay || method == WeChat) && terminal == Desktop
-	case Epay:
+	case Epay, EpayV2:
 		return (method == Alipay || method == WeChat) && (terminal == Desktop || terminal == Mobile)
 	default:
 		return false
@@ -64,6 +79,8 @@ func ValidateCredentials(provider, merchantRef, appRef string, fields map[string
 		if val := fields["org_id"]; val != "" && !accountID.MatchString(val) {
 			return ErrCredentials
 		}
+	case EpayV2:
+		// 仅允许且必填商户 RSA 私钥（private_key）与平台 RSA 公钥（public_key）。
 	default:
 		return ErrUnsupported
 	}
@@ -98,7 +115,11 @@ func ValidMerchantIdentity(merchantRef, appRef string) bool {
 }
 
 func privateKey(pemText string) *rsa.PrivateKey {
-	p, rest := pem.Decode([]byte(pemText))
+	trimmed := strings.TrimSpace(pemText)
+	if !strings.HasPrefix(trimmed, "-----BEGIN ") {
+		return nil
+	}
+	p, rest := pem.Decode([]byte(trimmed))
 	if p == nil || len(strings.TrimSpace(string(rest))) != 0 {
 		return nil
 	}
@@ -116,7 +137,11 @@ func privateKey(pemText string) *rsa.PrivateKey {
 }
 
 func publicKey(pemText string) *rsa.PublicKey {
-	p, rest := pem.Decode([]byte(pemText))
+	trimmed := strings.TrimSpace(pemText)
+	if !strings.HasPrefix(trimmed, "-----BEGIN PUBLIC KEY-----") {
+		return nil
+	}
+	p, rest := pem.Decode([]byte(trimmed))
 	if p == nil || len(strings.TrimSpace(string(rest))) != 0 || p.Type != "PUBLIC KEY" {
 		return nil
 	}

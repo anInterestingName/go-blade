@@ -56,6 +56,8 @@ func (m *vpnInventoryMock) ListAccounts(_ context.Context, req *v1.ListAccountsR
 	m.list = req
 	return &v1.ListAccountsResponse{
 		Current: req.Current, Size: req.Size, Total: 1,
+		PanelKeys:    []string{"hk", "sg"},
+		StatusCounts: &v1.AccountStatusCounts{All: 3, Active: 1, Warn: 1, Abnormal: 1},
 		Records: []*v1.AccountView{{
 			Id: 9223372036854775805, OwnerUserId: 9223372036854775806, Username: "fixture", RemoteState: "available",
 			PanelId: 9223372036854775804, PanelKey: "hk",
@@ -136,6 +138,15 @@ func TestVPNAccountRoutes(t *testing.T) {
 	out = call(http.MethodGet, "/list?tenantId=000000", "", "100001", 2)
 	require.Contains(t, out.Body.String(), `"success":false`)
 	require.EqualValues(t, 2, vpn.list.Current)
+	out = call(http.MethodGet, "/list?current=1&size=10&keyword=fix&status=active&panelKey=hk&includeSummary=true", "", "100001", 2)
+	require.Contains(t, out.Body.String(), `"success":true`)
+	require.Contains(t, out.Body.String(), `"statusCounts":{"all":3,"active":1,"warn":1,"abnormal":1}`)
+	require.Contains(t, out.Body.String(), `"panelKeys":["hk","sg"]`)
+	require.Equal(t, "fix", vpn.list.GetKeyword())
+	require.Equal(t, "active", vpn.list.GetStatus())
+	require.Equal(t, "hk", vpn.list.GetPanelKey())
+	require.True(t, vpn.list.GetIncludeSummary())
+	require.Contains(t, call(http.MethodGet, "/list?includeSummary=bad", "", "100001", 2).Body.String(), `"success":false`)
 	const body = `{"username":"fixture","tenantId":"100001","ownerUserId":"9223372036854775806","previewVersion":"2026-11-20T00:00:00Z"}`
 	const candidates = "/bind/panel-users"
 	require.Equal(t, http.StatusForbidden, call(http.MethodGet, candidates, "", "100001", 1).Code)

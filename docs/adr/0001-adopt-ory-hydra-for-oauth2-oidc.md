@@ -4,7 +4,7 @@
 - **日期**: 2026-10-23
 - **决策人**: 架构团队、go-blade 核心维护者
 
-> 2026-11-10 工单52实施边界：用户已明确确认“Saber public SPA + PKCE”，本期据此交付可显式启用的授权码 + S256 PKCE 流程；默认仍关闭 OIDC。实现选择不代表全系统强制切换，本 ADR 的整体状态保持 Proposed。生产发行者、精确回调地址、其他客户端及最终推广仍需环境确认。浏览器不保存 client_secret；首期不申请 offline_access，到期重新登录。详见[配置与安全边界](../oidc-pkce.md)。
+> 2026-12-06 状态说明：交互式浏览器 OIDC（授权码 + S256 PKCE）仍保持按需显式启用（默认关闭），故本 ADR 的整体推广状态保持 `Proposed`；服务间机器身份鉴权（Ory Hydra `client_credentials` + `BLADE_RPC`）已在 `minimal.yml` 单次启动与生产部署方案中作为默认单轨启用。浏览器不保存 `client_secret`，首期不申请 `offline_access`，详见[配置与安全边界](../oidc-pkce.md)与[内网 RPC 部署](../rpc-oauth2.md)。
 
 ---
 
@@ -49,7 +49,7 @@
 
 ## 4. 实施指导规范 (Implementation Guidelines)
 
-1. **部署配置**：在 `deploy/docker-compose/hydra.yaml` 中固化本地调试编排，配置统一的 Public（4444）与 Admin（4445）端口。
+1. **部署配置**：在 `deploy/docker-compose/minimal.yml`（默认单次 `up` 集成启动）与 `deploy/docker-compose/docker-compose.hydra.yaml`（独立本地联调扩展）中固化编排，统一暴露 Public（4444）与 Admin（4445）端口。
 2. **底座增强 (`pkg/jwt`)**：在保持现有轻量对称加解密向后兼容的基础上，新增基于 JWKS 的公钥轮转验签支持。
 3. **服务实现 (`services/auth`)**：遵循 go-zero 项目结构。当前通过 `internal/hydra` REST 适配复用 `pkg/httpclient` 的治理能力，不额外引入官方 SDK；仅 Auth 访问 Admin API，Gateway 经契约 RPC 桥接。
 

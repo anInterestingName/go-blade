@@ -82,7 +82,9 @@ func TestManagedUserTranslationBridge(t *testing.T) {
 	RegisterHandlers(srv, s)
 
 	list := httptest.NewRecorder()
-	handleListUsers(s).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/blade-system/user/list", nil))
+	listReq := httptest.NewRequest(http.MethodGet, "/blade-system/user/list", nil)
+	listReq.Header.Set("Blade-Auth", "bearer "+tok)
+	srv.ServeHTTP(list, listReq)
 	require.True(t, client.list.GetIncludeTranslations())
 	require.Contains(t, list.Body.String(), `"dept_id":"`+raw+`"`)
 	require.Contains(t, list.Body.String(), `"translations":{"dept_id":{"items":[{"value":"`+raw+`","label":"研发部"}]}}`)
@@ -106,7 +108,23 @@ func TestManagedUserTranslationBridge(t *testing.T) {
 // TestExactDictionaryBridge 验证新旧查询参数和非法输入的行为。
 func TestExactDictionaryBridge(t *testing.T) {
 	client := &displayLabelSystemClient{}
-	handler := handleListDicts(&svc.ServiceContext{SystemClient: client})
+	jwtHandler, err := jwt.NewJWTHandler("test-secret-key-32bytes-for-test!", time.Hour, time.Hour, "blade")
+	require.NoError(t, err)
+	tokRes, err := jwtHandler.GenerateToken(jwt.TokenPayload{
+		TenantID: "000000",
+		UserID:   1,
+		DeptID:   1,
+		RoleID:   "1",
+		RoleName: "administrator",
+		Account:  "admin",
+		UserName: "Admin",
+	})
+	require.NoError(t, err)
+	s := &svc.ServiceContext{SystemClient: client, JWTHandler: jwtHandler, TokenValidator: jwtHandler}
+	srv := rest.MustNewServer(rest.RestConf{Host: "127.0.0.1", Port: 0})
+	t.Cleanup(srv.Stop)
+	RegisterHandlers(srv, s)
+
 	for _, test := range []struct {
 		query string
 		valid bool
@@ -120,7 +138,9 @@ func TestExactDictionaryBridge(t *testing.T) {
 	} {
 		client.dict = nil
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/blade-system/dict/list"+test.query, nil))
+		req := httptest.NewRequest(http.MethodGet, "/blade-system/dict/list"+test.query, nil)
+		req.Header.Set("Blade-Auth", "bearer "+tokRes.AccessToken)
+		srv.ServeHTTP(w, req)
 		if test.valid {
 			require.NotNil(t, client.dict, test.query)
 			require.Equal(t, test.exact, client.dict.GetExactCode())

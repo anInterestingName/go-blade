@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -156,5 +157,90 @@ func TestTenantPlugin_CRUD(t *testing.T) {
 	}
 	if readCfg.Value != "GoBlade" {
 		t.Fatalf("unexpected config value: %s", readCfg.Value)
+	}
+}
+
+func TestIsValidTenantID(t *testing.T) {
+	for _, valid := range []string{"000000", "a", "shop", "tenant_01-A", "123456789012"} {
+		if !IsValidTenantID(valid) {
+			t.Fatalf("expected valid tenant id %q", valid)
+		}
+	}
+	for _, invalid := range []string{"", " ", " 000000", "000000 ", "1234567890123", "tenant.1", "tenant/1", "租户1"} {
+		if IsValidTenantID(invalid) {
+			t.Fatalf("expected invalid tenant id %q", invalid)
+		}
+	}
+}
+
+func TestTenantPlugin_CrossTenantAndUpdateProtection(t *testing.T) {
+	db := setupTestDB(t)
+	ctxA := WithTenant(context.Background(), "TENANT_A")
+	ctxB := WithTenant(context.Background(), "TENANT_B")
+
+	// 1. 普通创建拒绝写入与当前上下文不一致的 tenant_id（单条、批量、map）
+	if err := db.WithContext(ctxA).Create(&User{Name: "CrossSingle", TenantID: "TENANT_B"}).Error; !errors.Is(err, ErrCrossTenantWrite) {
+		t.Fatalf("expected ErrCrossTenantWrite for single struct, got %v", err)
+	}
+	batch := []User{{Name: "BatchOK"}, {Name: "BatchCross", TenantID: "TENANT_B"}}
+	if err := db.WithContext(ctxA).Create(&batch).Error; !errors.Is(err, ErrCrossTenantWrite) {
+		t.Fatalf("expected ErrCrossTenantWrite for batch slice, got %v", err)
+	}
+	if err := db.WithContext(ctxA).Model(&User{}).Create(map[string]any{"name": "MapCross", "tenant_id": "TENANT_B"}).Error; !errors.Is(err, ErrCrossTenantWrite) {
+		t.Fatalf("expected ErrCrossTenantWrite for map create, got %v", err)
+	}
+
+	// map 未传 tenant_id 时自动注入当前租户
+	okMap := map[string]any{"name": "MapOK"}
+	if err := db.WithContext(ctxA).Model(&User{}).Create(okMap).Error; err != nil {
+		t.Fatalf("map create with auto tenant failed: %v", err)
+	}
+	if okMap["tenant_id"] != "TENANT_A" {
+		t.Fatalf("expected map tenant_id TENANT_A, got %v", okMap["tenant_id"])
+	}
+
+	// 2. WithCrossTenant 允许显式跨租户管理写入
+	if err := db.WithContext(WithCrossTenant(ctxA)).Create(&User{Name: "CrossAllowed", TenantID: "TENANT_B"}).Error; err != nil {
+		t.Fatalf("WithCrossTenant create failed: %v", err)
+	}
+	var countB int64
+	if err := db.WithContext(ctxB).Model(&User{}).Where("name = ?", "CrossAllowed").Count(&countB).Error; err != nil || countB != 1 {
+		t.Fatalf("expected CrossAllowed in TENANT_B, count=%d err=%v", countB, err)
+	}
+
+	// 3. 普通更新拒绝修改 tenant_id（Update / Updates(map) / Save）
+	seed := User{Name: "Protected"}
+	if err := db.WithContext(ctxA).Create(&seed).Error; err != nil {
+		t.Fatalf("seed user failed: %v", err)
+	}
+	if err := db.WithContext(ctxA).Model(&User{}).Where("id = ?", seed.ID).Update("tenant_id", "TENANT_B").Error; !errors.Is(err, ErrTenantModification) {
+		t.Fatalf("expected ErrTenantModification on Update(tenant_id), got %v", err)
+	}
+	if err := db.WithContext(ctxA).Model(&User{}).Where("id = ?", seed.ID).Updates(map[string]any{"name": "Changed", "tenant_id": "TENANT_B"}).Error; !errors.Is(err, ErrTenantModification) {
+		t.Fatalf("expected ErrTenantModification on Updates(map), got %v", err)
+	}
+	if err := db.WithContext(ctxA).Model(&User{}).Where("id = ?", seed.ID).Updates(map[string]any{"TenantID": "TENANT_B"}).Error; !errors.Is(err, ErrTenantModification) {
+		t.Fatalf("expected ErrTenantModification on Updates(TenantID), got %v", err)
+	}
+
+	tampered := seed
+	tampered.TenantID = "TENANT_B"
+	tampered.Name = "TamperedSave"
+	if err := db.WithContext(ctxA).Save(&tampered).Error; !errors.Is(err, ErrTenantModification) {
+		t.Fatalf("expected ErrTenantModification on Save changing tenant_id, got %v", err)
+	}
+
+	// 同租户正常 Save 应允许成功并保持原租户
+	legit := seed
+	legit.Name = "LegitSave"
+	if err := db.WithContext(ctxA).Save(&legit).Error; err != nil {
+		t.Fatalf("legit Save failed: %v", err)
+	}
+	var reloaded User
+	if err := db.WithContext(ctxA).First(&reloaded, seed.ID).Error; err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if reloaded.Name != "LegitSave" || reloaded.TenantID != "TENANT_A" {
+		t.Fatalf("unexpected reloaded user after legit Save: %+v", reloaded)
 	}
 }

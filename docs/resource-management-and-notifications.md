@@ -30,7 +30,7 @@ Saber随主布局启动通知流，公告页可关闭和手动重试。使用统
 
 ## 验证与验收
 
-工程日志见.scratch/frontend-microservices-integration/batch5-execution.md。2026-11-10 的 [Batch 6](../.scratch/frontend-microservices-integration/batch6-execution.md) 已在隔离 MySQL、真实 MinIO、独立 Desk、Redis Streams 和两个 Gateway 中验证原存储读取/物理删除、同名哨兵保留、未绑定保护及一次绑定、密钥保留与故障重试、启用唯一约束、广播及租户隔离。审计/异常日志对无法结构化脱敏的请求正文只保留省略标识，避免 CSV 密码列落日志。
+2026-11-10 Batch 6 阶段已在隔离 MySQL、真实 MinIO、独立 Desk、Redis Streams 和两个 Gateway 中验证原存储读取/物理删除、同名哨兵保留、未绑定保护及一次绑定、密钥保留与故障重试、启用唯一约束、广播及租户隔离（Batch 5/Batch 6 过程日志留存于本地归档目录）。审计/异常日志对无法结构化脱敏的请求正文只保留省略标识，避免 CSV 密码列落日志。
 
 Saber REQ-2026-018 的12项完整手工用例仍未执行；上述后端子步骤通过不代表整项通过。真实浏览器 Console/Network、主题/视口、Token恢复/退出/切租户、慢消费者及MySQL并发切换仍须按文档执行。
 

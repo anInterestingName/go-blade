@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-blade/api/events"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
-	"github.com/go-blade/pkg/event"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
@@ -40,19 +41,11 @@ func (s *DeskServer) ListNotices(ctx context.Context, req *deskv1.ListNoticesReq
 		return nil, status.Error(codes.Internal, "desk database not initialized")
 	}
 
-	current := int64(1)
-	size := int64(10)
+	var reqCurrent, reqSize int64
 	if req != nil {
-		if req.Current > 0 {
-			current = req.Current
-		}
-		if req.Size > 0 {
-			size = req.Size
-		}
-		if size > 100 {
-			size = 100
-		}
+		reqCurrent, reqSize = req.Current, req.Size
 	}
+	current, size := database.NormalizePage(reqCurrent, reqSize, 10, 100)
 
 	db := s.svcCtx.DB.WithContext(ctx).Model(&model.Notice{}).Where("is_deleted = 0")
 	if req != nil {
@@ -202,8 +195,8 @@ func (s *DeskServer) saveNoticeWithOutbox(
 	releaseTime string,
 ) error {
 	tenantID := tenant.FromTenant(ctx)
-	ev := event.NoticePublishedEvent{
-		ID:          id,
+	ev := events.NoticePublishedEvent{
+		ID:          events.ID(id),
 		TenantID:    tenantID,
 		Title:       title,
 		Category:    category,
@@ -211,7 +204,7 @@ func (s *DeskServer) saveNoticeWithOutbox(
 	}
 
 	if s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{}) {
-		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, event.TopicNoticePublished, ev, bizFn, mq.WithKey(tenantID)); err != nil {
+		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, events.TopicNoticePublished, ev, bizFn, mq.WithKey(tenantID)); err != nil {
 			return err
 		}
 		s.flushOutboxOnce(ctx)
@@ -222,22 +215,16 @@ func (s *DeskServer) saveNoticeWithOutbox(
 		return err
 	}
 	if s.svcCtx.MQBroker != nil {
-		_ = s.svcCtx.MQBroker.Publish(ctx, event.TopicNoticePublished, ev, mq.WithKey(tenantID))
+		_ = s.svcCtx.MQBroker.Publish(ctx, events.TopicNoticePublished, ev, mq.WithKey(tenantID))
 	}
 	return nil
 }
 
 func (s *DeskServer) flushOutboxOnce(ctx context.Context) {
-	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil || s.svcCtx.MQBroker == nil {
+	if s == nil || s.svcCtx == nil {
 		return
 	}
-	relay := s.svcCtx.OutboxRelay
-	if relay == nil {
-		relay = mq.NewOutboxRelay(s.svcCtx.DB, s.svcCtx.MQBroker, mq.OutboxRelayOptions{
-			LockKey: "blade:mq:outbox:relay:desk:lock",
-		})
-	}
-	_, _ = relay.ProcessPendingOnce(ctx)
+	s.svcCtx.FlushOutboxOnce(ctx)
 }
 
 // DeleteNotices 批量逻辑软删除通知公告（将 is_deleted 置为 1）。

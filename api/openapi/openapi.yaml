@@ -37,6 +37,8 @@ tags:
     description: resource.v1.ResourceService（逻辑服务：resource）
   - name: SystemService
     description: system.v1.SystemService（逻辑服务：system）
+  - name: MailService
+    description: mail.v1.MailService（逻辑服务：system）
   - name: VPNService
     description: vpn.v1.VPNService（逻辑服务：vpn）
 security:
@@ -189,11 +191,10 @@ components:
           format: int32
     AccountChangeRequest:
       type: object
+      additionalProperties: false
       required: [requestId]
       properties:
         requestId:
-          type: string
-        action:
           type: string
         accountId:
           type: string
@@ -274,16 +275,18 @@ components:
           type: string
     AccountOperationRequest:
       type: object
+      additionalProperties: false
       required: [id]
       properties:
         id:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
-    AccountOperationResponse:
+    AccountOperationVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -303,10 +306,11 @@ components:
           $ref: '#/components/schemas/AccountSnapshot'
         version:
           type: string
-    AccountPreviewResponse:
+    AccountPreviewVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -333,6 +337,22 @@ components:
         expiresAt:
           type: string
           format: int64
+    AccountStatusCounts:
+      type: object
+      additionalProperties: false
+      properties:
+        all:
+          type: string
+          format: int64
+        active:
+          type: string
+          format: int64
+        warn:
+          type: string
+          format: int64
+        abnormal:
+          type: string
+          format: int64
     AccountUsage:
       type: object
       additionalProperties: false
@@ -340,10 +360,11 @@ components:
         usedBytes:
           type: string
           format: int64
-    AccountUsageResponse:
+    AccountUsageVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -397,10 +418,11 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         subscription:
           $ref: '#/components/schemas/SubscriptionView'
-    AccountViewResponse:
+    AccountViewVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -893,6 +915,7 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     BindAccountRequest:
       type: object
+      additionalProperties: false
       required: [username, tenantId, ownerUserId]
       properties:
         username:
@@ -911,6 +934,7 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     BindAttachmentStorageRequest:
       type: object
+      additionalProperties: false
       required: [id, storage_config_id]
       properties:
         id:
@@ -927,10 +951,11 @@ components:
       properties:
         attach:
           $ref: '#/components/schemas/AttachInfo'
-    BindAttachmentStorageResponseResponse:
+    BindAttachmentStorageResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -1787,6 +1812,43 @@ components:
           allOf:
             - $ref: '#/components/schemas/DeleteDictsResponse'
           nullable: true
+    DeleteMailChannelRequest:
+      type: object
+      additionalProperties: false
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          format: int64
+    DeleteMailChannelResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        deleted:
+          type: boolean
+    DeleteMailChannelResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DeleteMailChannelResponse'
+          nullable: true
     DeleteMenusRequest:
       type: object
       additionalProperties: false
@@ -2310,6 +2372,64 @@ components:
           allOf:
             - $ref: '#/components/schemas/DesignSessionResponse'
           nullable: true
+    DiagnoseMailChannelRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        channelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        testRecipient:
+          type: string
+        locale:
+          type: string
+        sceneCode:
+          type: string
+    DiagnoseMailChannelResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        channelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        channelName:
+          type: string
+        provider:
+          type: string
+        ok:
+          type: boolean
+        failedStage:
+          type: string
+        summary:
+          type: string
+        providerMessageId:
+          type: string
+        totalLatencyMs:
+          type: integer
+          format: int32
+        testedAt:
+          type: string
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailDiagnosticStep'
+    DiagnoseMailChannelResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DiagnoseMailChannelResponse'
+          nullable: true
     DiagnosticCheck:
       type: object
       additionalProperties: false
@@ -2812,10 +2932,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DeptInfo'
-    GetDeptTreeResponseResponse:
+    GetDeptTreeResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3103,10 +3224,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RegionInfo'
-    GetRegionTreeResponseResponse:
+    GetRegionTreeResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3165,10 +3287,11 @@ components:
             type: string
             pattern: ^(0|[1-9][0-9]{0,18})$
             description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
-    GetRoleMenuIdsResponseResponse:
+    GetRoleMenuIdsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3278,10 +3401,11 @@ components:
       properties:
         tenant:
           $ref: '#/components/schemas/TenantInfo'
-    GetTenantResponseResponse:
+    GetTenantResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3433,10 +3557,11 @@ components:
           type: array
           items:
             type: string
-    GetUserRoutesResponseResponse:
+    GetUserRoutesResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3570,6 +3695,7 @@ components:
           nullable: true
     GrantSubscriptionRequest:
       type: object
+      additionalProperties: false
       required: [requestId, ownerUserId, versionId, panelId]
       properties:
         requestId:
@@ -3713,10 +3839,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AccountOperation'
-    ListAccountOperationsResponseResponse:
+    ListAccountOperationsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3745,10 +3872,17 @@ components:
         size:
           type: integer
           format: int32
-    ListAccountsResponseResponse:
+        statusCounts:
+          $ref: '#/components/schemas/AccountStatusCounts'
+        panelKeys:
+          type: array
+          items:
+            type: string
+    ListAccountsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3777,10 +3911,11 @@ components:
         current:
           type: string
           format: int64
-    ListAttachesResponseResponse:
+    ListAttachesResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3809,10 +3944,11 @@ components:
         current:
           type: string
           format: int64
-    ListAuditLogsResponseResponse:
+    ListAuditLogsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3835,10 +3971,11 @@ components:
         nextOffset:
           type: integer
           format: int32
-    ListClaimableAccountsResponseResponse:
+    ListClaimableAccountsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3900,10 +4037,11 @@ components:
         current:
           type: string
           format: int64
-    ListDictsResponseResponse:
+    ListDictsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -3965,7 +4103,31 @@ components:
         current:
           type: string
           format: int64
-    ListErrorLogsResponseResponse:
+    ListErrorLogsResponseVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListErrorLogsResponse'
+          nullable: true
+    ListMailChannelsResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailChannel'
+    ListMailChannelsResponseResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
@@ -3978,7 +4140,62 @@ components:
           type: string
         data:
           allOf:
-            - $ref: '#/components/schemas/ListErrorLogsResponse'
+            - $ref: '#/components/schemas/ListMailChannelsResponse'
+          nullable: true
+    ListMailDeliveryLogsResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailDeliveryLog'
+        total:
+          type: string
+          format: int64
+        current:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+    ListMailDeliveryLogsResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListMailDeliveryLogsResponse'
+          nullable: true
+    ListMailTemplatesResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailTemplate'
+    ListMailTemplatesResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListMailTemplatesResponse'
           nullable: true
     ListMyInboxResponse:
       type: object
@@ -4037,10 +4254,11 @@ components:
           format: int32
         summary:
           $ref: '#/components/schemas/SubscriptionSummary'
-    ListMySubscriptionsResponseResponse:
+    ListMySubscriptionsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4117,10 +4335,11 @@ components:
         current:
           type: string
           format: int64
-    ListOssConfigsResponseResponse:
+    ListOssConfigsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4149,10 +4368,11 @@ components:
         size:
           type: integer
           format: int32
-    ListPanelPlanBindingsResponseResponse:
+    ListPanelPlanBindingsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4181,10 +4401,13 @@ components:
         size:
           type: integer
           format: int32
-    ListPanelsResponseResponse:
+        statusCounts:
+          $ref: '#/components/schemas/PanelStatusCounts'
+    ListPanelsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4213,10 +4436,11 @@ components:
         current:
           type: string
           format: int64
-    ListParamsResponseResponse:
+    ListParamsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4245,10 +4469,11 @@ components:
         size:
           type: integer
           format: int32
-    ListPlanVersionsResponseResponse:
+    ListPlanVersionsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4277,10 +4502,13 @@ components:
         size:
           type: integer
           format: int32
-    ListPlansResponseResponse:
+        statusCounts:
+          $ref: '#/components/schemas/PlanStatusCounts'
+    ListPlansResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4309,10 +4537,11 @@ components:
         current:
           type: string
           format: int64
-    ListPostsResponseResponse:
+    ListPostsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4398,10 +4627,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RegionInfo'
-    ListRegionsResponseResponse:
+    ListRegionsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4463,10 +4693,11 @@ components:
         current:
           type: string
           format: int64
-    ListRolesResponseResponse:
+    ListRolesResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4559,10 +4790,11 @@ components:
         current:
           type: string
           format: int64
-    ListTenantsResponseResponse:
+    ListTenantsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4624,10 +4856,11 @@ components:
         current:
           type: string
           format: int64
-    ListUsersResponseResponse:
+    ListUsersResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4656,10 +4889,11 @@ components:
         current:
           type: string
           format: int64
-    ListUsualLogsResponseResponse:
+    ListUsualLogsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -4737,6 +4971,374 @@ components:
           allOf:
             - $ref: '#/components/schemas/LoginResponse'
           nullable: true
+    MailBrandProfile:
+      type: object
+      additionalProperties: false
+      properties:
+        channelMode:
+          type: string
+        brandName:
+          type: string
+        logoUrl:
+          type: string
+        primaryColor:
+          type: string
+        defaultFromName:
+          type: string
+        footerText:
+          type: string
+        supportEmail:
+          type: string
+        supportUrl:
+          type: string
+        revision:
+          type: string
+          format: int64
+        isCustomized:
+          type: boolean
+        updateTime:
+          type: string
+    MailBrandProfileResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MailBrandProfile'
+          nullable: true
+    MailChannel:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        name:
+          type: string
+        provider:
+          type: string
+        preset:
+          type: string
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        securityMode:
+          type: string
+        username:
+          type: string
+        fromAddress:
+          type: string
+        fromName:
+          type: string
+        replyTo:
+          type: string
+        remark:
+          type: string
+        isActive:
+          type: boolean
+        credentialConfigured:
+          type: boolean
+        credentialVersion:
+          type: string
+          format: int64
+        lastTestedAt:
+          type: string
+        lastTestOk:
+          type: boolean
+        lastTestSummary:
+          type: string
+        revision:
+          type: string
+          format: int64
+        tenantId:
+          type: string
+        createTime:
+          type: string
+        updateTime:
+          type: string
+    MailChannelActionRequest:
+      type: object
+      additionalProperties: false
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          format: int64
+    MailChannelResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MailChannel'
+          nullable: true
+    MailDeliveryLog:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        channelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        channelName:
+          type: string
+        provider:
+          type: string
+        sceneCode:
+          type: string
+        locale:
+          type: string
+        format:
+          type: string
+        recipientMasked:
+          type: string
+        subjectPreview:
+          type: string
+        sendStatus:
+          type: string
+        errorStage:
+          type: string
+        errorCode:
+          type: string
+        errorMessage:
+          type: string
+        providerMessageId:
+          type: string
+        latencyMs:
+          type: integer
+          format: int32
+        traceId:
+          type: string
+        tenantId:
+          type: string
+        createTime:
+          type: string
+    MailDiagnosticStep:
+      type: object
+      additionalProperties: false
+      properties:
+        stage:
+          type: string
+        status:
+          type: string
+        errorCode:
+          type: string
+        message:
+          type: string
+        suggestion:
+          type: string
+        latencyMs:
+          type: integer
+          format: int32
+    MailEffectiveSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        source:
+          type: string
+        available:
+          type: boolean
+        channelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        channelName:
+          type: string
+        provider:
+          type: string
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        securityMode:
+          type: string
+        fromAddress:
+          type: string
+        fromName:
+          type: string
+        readOnly:
+          type: boolean
+        summary:
+          type: string
+    MailOverview:
+      type: object
+      additionalProperties: false
+      properties:
+        tenantId:
+          type: string
+        isPlatformTenant:
+          type: boolean
+        channelMode:
+          type: string
+        policyRevision:
+          type: string
+          format: int64
+        effectiveSource:
+          type: string
+        ready:
+          type: boolean
+        keyringReady:
+          type: boolean
+        envFallbackConfigured:
+          type: boolean
+        effectiveSummary:
+          $ref: '#/components/schemas/MailEffectiveSummary'
+        presets:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailProviderPreset'
+    MailOverviewResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MailOverview'
+          nullable: true
+    MailProviderPreset:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        label:
+          type: string
+        provider:
+          type: string
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        securityMode:
+          type: string
+        hint:
+          type: string
+    MailTemplate:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        sceneCode:
+          type: string
+        sceneName:
+          type: string
+        locale:
+          type: string
+        format:
+          type: string
+        editMode:
+          type: string
+        subject:
+          type: string
+        structured:
+          $ref: '#/components/schemas/MailV1_MailTemplateStructured'
+        customHtml:
+          type: string
+        customText:
+          type: string
+        isCustomized:
+          type: boolean
+        revision:
+          type: string
+          format: int64
+        updateTime:
+          type: string
+        variables:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailTemplateVariable'
+    MailTemplateResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MailTemplate'
+          nullable: true
+    MailTemplateStructured:
+      type: object
+      additionalProperties: false
+      properties:
+        heading:
+          type: string
+        intro:
+          type: string
+        highlightLabel:
+          type: string
+        bodyNote:
+          type: string
+        securityNotice:
+          type: string
+    MailTemplateVariable:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        label:
+          type: string
+        required:
+          type: boolean
+        example:
+          type: string
+    MailV1_MailTemplateStructured:
+      type: object
+      additionalProperties: false
+      properties:
+        heading:
+          type: string
+        intro:
+          type: string
+        highlightLabel:
+          type: string
+        bodyNote:
+          type: string
+        securityNotice:
+          type: string
     MarkDeliveryUsedRequest:
       type: object
       additionalProperties: false
@@ -5254,6 +5856,7 @@ components:
           type: string
     PanelIDRequest:
       type: object
+      additionalProperties: false
       required: [id]
       properties:
         id:
@@ -5284,10 +5887,11 @@ components:
           type: boolean
         defaultForNew:
           type: boolean
-    PanelPlanBindingResponse:
+    PanelPlanBindingVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -5301,6 +5905,7 @@ components:
           nullable: true
     PanelRevisionRequest:
       type: object
+      additionalProperties: false
       required: [id, revision]
       properties:
         id:
@@ -5311,6 +5916,22 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    PanelStatusCounts:
+      type: object
+      additionalProperties: false
+      properties:
+        all:
+          type: string
+          format: int64
+        connected:
+          type: string
+          format: int64
+        alert:
+          type: string
+          format: int64
+        disabled:
+          type: string
+          format: int64
     PanelView:
       type: object
       additionalProperties: false
@@ -5343,6 +5964,22 @@ components:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PanelView'
+          nullable: true
+    PanelViewVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -5619,6 +6256,22 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    PlanStatusCounts:
+      type: object
+      additionalProperties: false
+      properties:
+        all:
+          type: string
+          format: int64
+        published:
+          type: string
+          format: int64
+        hasDraft:
+          type: string
+          format: int64
+        retired:
+          type: string
+          format: int64
     PlanTerms:
       type: object
       additionalProperties: false
@@ -5683,6 +6336,22 @@ components:
           allOf:
             - $ref: '#/components/schemas/PlanView'
           nullable: true
+    PlanViewVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PlanView'
+          nullable: true
     PostInfo:
       type: object
       additionalProperties: false
@@ -5723,6 +6392,66 @@ components:
           writeOnly: true
         source_name:
           type: string
+    PreviewMailTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [sceneCode, locale, format, editMode, subject]
+      properties:
+        sceneCode:
+          type: string
+        locale:
+          type: string
+        format:
+          type: string
+        editMode:
+          type: string
+        subject:
+          type: string
+        structured:
+          $ref: '#/components/schemas/MailTemplateStructured'
+        customHtml:
+          type: string
+        customText:
+          type: string
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+    PreviewMailTemplateResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        subject:
+          type: string
+        htmlBody:
+          type: string
+        textBody:
+          type: string
+        format:
+          type: string
+        missingRequiredVariables:
+          type: array
+          items:
+            type: string
+        unknownVariables:
+          type: array
+          items:
+            type: string
+    PreviewMailTemplateResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PreviewMailTemplateResponse'
+          nullable: true
     PreviewPromptRequest:
       type: object
       required: [promptType]
@@ -6687,10 +7416,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProvisioningPanel'
-    ProvisioningPanelsResponseResponse:
+    ProvisioningPanelsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -7098,6 +7828,12 @@ components:
           type: string
         created_at:
           type: string
+        manual_resolved_by:
+          type: string
+        manual_resolved_at:
+          type: string
+        manual_resolution_note:
+          type: string
     RechargeRefundResponse:
       type: object
       required: [code, success, msg, data]
@@ -7331,6 +8067,9 @@ components:
           type: integer
           format: int32
         pending_count:
+          type: string
+          format: int64
+        manual_confirm_count:
           type: string
           format: int64
     RefundReviewListResponse:
@@ -7698,6 +8437,18 @@ components:
         expires_at:
           type: string
           format: int64
+    ResetMailTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [sceneCode, locale]
+      properties:
+        sceneCode:
+          type: string
+        locale:
+          type: string
+        revision:
+          type: string
+          format: int64
     ResetPasswordRequest:
       type: object
       required: [user_ids]
@@ -7730,6 +8481,25 @@ components:
           allOf:
             - $ref: '#/components/schemas/ResetPasswordResponse'
           nullable: true
+    ResolveManualRefundRequest:
+      type: object
+      additionalProperties: false
+      required: [id, revision, outcome, note]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        outcome:
+          type: string
+        note:
+          type: string
+        channel_refund_no:
+          type: string
     ResolveRechargeDiscrepancyRequest:
       type: object
       additionalProperties: false
@@ -7919,6 +8689,10 @@ components:
           type: boolean
         product_asset_name:
           type: string
+        stock_status:
+          type: string
+        stock_display_mode:
+          type: string
     SKUList:
       type: object
       additionalProperties: false
@@ -8099,6 +8873,90 @@ components:
           allOf:
             - $ref: '#/components/schemas/SaveDictResponse'
           nullable: true
+    SaveMailBrandProfileRequest:
+      type: object
+      additionalProperties: false
+      required: [brandName, primaryColor]
+      properties:
+        brandName:
+          type: string
+        logoUrl:
+          type: string
+        primaryColor:
+          type: string
+        defaultFromName:
+          type: string
+        footerText:
+          type: string
+        supportEmail:
+          type: string
+        supportUrl:
+          type: string
+        revision:
+          type: string
+          format: int64
+    SaveMailChannelRequest:
+      type: object
+      additionalProperties: false
+      required: [name, provider, fromAddress]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        name:
+          type: string
+        provider:
+          type: string
+        preset:
+          type: string
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        securityMode:
+          type: string
+        username:
+          type: string
+        secret:
+          type: string
+          writeOnly: true
+        fromAddress:
+          type: string
+        fromName:
+          type: string
+        replyTo:
+          type: string
+        remark:
+          type: string
+        revision:
+          type: string
+          format: int64
+    SaveMailTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [sceneCode, locale, format, editMode, subject]
+      properties:
+        sceneCode:
+          type: string
+        locale:
+          type: string
+        format:
+          type: string
+        editMode:
+          type: string
+        subject:
+          type: string
+        structured:
+          $ref: '#/components/schemas/MailTemplateStructured'
+        customHtml:
+          type: string
+        customText:
+          type: string
+        revision:
+          type: string
+          format: int64
     SaveMenuRequest:
       type: object
       additionalProperties: false
@@ -8869,6 +9727,20 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    SaveShopStockDisplayPolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [stock_display_mode, low_stock_threshold]
+      properties:
+        stock_display_mode:
+          type: string
+        low_stock_threshold:
+          type: integer
+          format: int32
+        lock_version:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     SaveTenantRequest:
       type: object
       additionalProperties: false
@@ -9099,6 +9971,7 @@ components:
           format: int32
     SetPanelPlanBindingRequest:
       type: object
+      additionalProperties: false
       required: [panelId, tenantId, planId, enabled]
       properties:
         panelId:
@@ -9202,6 +10075,11 @@ components:
           type: string
         effective_exchange_notice:
           type: string
+        stock_display_mode:
+          type: string
+        low_stock_threshold:
+          type: integer
+          format: int32
     ShopPolicyVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -9357,10 +10235,11 @@ components:
         serviceExpiresAt:
           type: string
           format: int64
-    SubscriptionViewResponse:
+    SubscriptionViewVOResponse:
       type: object
       required: [code, success, msg, data]
       additionalProperties: false
+      x-vo-adapter: true
       properties:
         code:
           type: integer
@@ -9586,6 +10465,16 @@ components:
           type: string
         label:
           type: string
+    UpdateMailPolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [channelMode]
+      properties:
+        channelMode:
+          type: string
+        revision:
+          type: string
+          format: int64
     UpdateManagedSettingRequest:
       type: object
       required: [key, expectedVersion]
@@ -9944,6 +10833,7 @@ components:
           type: string
     VpnV1_PlanRevisionRequest:
       type: object
+      additionalProperties: false
       required: [id, revision]
       properties:
         id:
@@ -13426,6 +14316,45 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/payment/refund/manual-resolve:
+    post:
+      operationId: CommercePaymentService_ResolveManualRefund
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.ResolveManualRefund
+      x-rpc: /commerce.v1.CommercePaymentService/ResolveManualRefund
+      x-access: permission
+      x-permissions: ['commerce:payment:refund']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveManualRefundRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RechargeRefundResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/payment/refund/review/approve:
     post:
       operationId: CommercePaymentService_ApproveRefundReview
@@ -14123,6 +15052,11 @@ paths:
           required: false
           schema:
             type: string
+        - name: only_redeemable
+          in: query
+          required: false
+          schema:
+            type: boolean
       responses:
         "200":
           description: 统一响应
@@ -15268,6 +16202,46 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/settings/stock-display:
+    post:
+      operationId: CommerceService_SaveShopStockDisplayPolicy
+      tags: [CommerceService]
+      summary: CommerceService.SaveShopStockDisplayPolicy
+      x-rpc: /commerce.v1.CommerceService/SaveShopStockDisplayPolicy
+      x-access: permission
+      x-permissions: ['commerce:settings:edit']
+      x-exact-permission: true
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveShopStockDisplayPolicyRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShopPolicyVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/shop/categories:
     get:
       operationId: CommerceService_ListShopCategories
@@ -16115,28 +17089,24 @@ paths:
       x-access: permission
       x-permissions: ['oss:add', 'attach:delete']
       x-permission-mode: all
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/BindAttachmentStorageRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BindAttachmentStorageResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/BindAttachmentStorageResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16183,22 +17153,40 @@ paths:
       x-rpc: /resource.v1.ResourceService/ListAttaches
       x-access: permission
       x-permissions: ['attach:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: original_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: extension
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListAttachesResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListAttachesResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16361,22 +17349,40 @@ paths:
       x-rpc: /resource.v1.ResourceService/ListOssConfigs
       x-access: permission
       x-permissions: ['oss:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: oss_code
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListOssConfigsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListOssConfigsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16534,22 +17540,23 @@ paths:
       summary: SystemService.GetDeptTree
       x-rpc: /system.v1.SystemService/GetDeptTree
       x-access: authenticated
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: dept_name
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GetDeptTreeResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/GetDeptTreeResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16563,22 +17570,52 @@ paths:
       summary: SystemService.ListDicts
       x-rpc: /system.v1.SystemService/ListDicts
       x-access: authenticated
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: dict_value
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: parent_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: exact_code
+          in: query
+          required: false
+          schema:
+            type: boolean
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListDictsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListDictsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16662,22 +17699,56 @@ paths:
       x-rpc: /system.v1.SystemService/ListAuditLogs
       x-access: permission
       x-permissions: ['log:api:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: account
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: method
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status_code
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: trace_id
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListAuditLogsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListAuditLogsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16692,22 +17763,50 @@ paths:
       x-rpc: /system.v1.SystemService/ListErrorLogs
       x-access: permission
       x-permissions: ['log:error:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: service_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: method
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: trace_id
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListErrorLogsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListErrorLogsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16755,22 +17854,55 @@ paths:
       x-rpc: /system.v1.SystemService/ListUsualLogs
       x-access: permission
       x-permissions: ['log:usual:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: service_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: server_host
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: log_level
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: log_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: request_uri
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListUsualLogsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListUsualLogsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16806,6 +17938,613 @@ paths:
               schema:
                 type: string
                 format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/brand/detail:
+    get:
+      operationId: MailService_GetMailBrandProfile
+      tags: [MailService]
+      summary: MailService.GetMailBrandProfile
+      x-rpc: /mail.v1.MailService/GetMailBrandProfile
+      x-access: permission
+      x-permissions: ['system:mail:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailBrandProfileResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/brand/save:
+    post:
+      operationId: MailService_SaveMailBrandProfile
+      tags: [MailService]
+      summary: MailService.SaveMailBrandProfile
+      x-rpc: /mail.v1.MailService/SaveMailBrandProfile
+      x-access: permission
+      x-permissions: ['system:mail:channel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveMailBrandProfileRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailBrandProfileResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/channel/activate:
+    post:
+      operationId: MailService_ActivateMailChannel
+      tags: [MailService]
+      summary: MailService.ActivateMailChannel
+      x-rpc: /mail.v1.MailService/ActivateMailChannel
+      x-access: permission
+      x-permissions: ['system:mail:channel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MailChannelActionRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailChannelResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/channel/deactivate:
+    post:
+      operationId: MailService_DeactivateMailChannel
+      tags: [MailService]
+      summary: MailService.DeactivateMailChannel
+      x-rpc: /mail.v1.MailService/DeactivateMailChannel
+      x-access: permission
+      x-permissions: ['system:mail:channel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MailChannelActionRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailChannelResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/channel/delete:
+    post:
+      operationId: MailService_DeleteMailChannel
+      tags: [MailService]
+      summary: MailService.DeleteMailChannel
+      x-rpc: /mail.v1.MailService/DeleteMailChannel
+      x-access: permission
+      x-permissions: ['system:mail:channel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteMailChannelRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteMailChannelResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/channel/diagnose:
+    post:
+      operationId: MailService_DiagnoseMailChannel
+      tags: [MailService]
+      summary: MailService.DiagnoseMailChannel
+      x-rpc: /mail.v1.MailService/DiagnoseMailChannel
+      x-access: permission
+      x-permissions: ['system:mail:test']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiagnoseMailChannelRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnoseMailChannelResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/channel/save:
+    post:
+      operationId: MailService_SaveMailChannel
+      tags: [MailService]
+      summary: MailService.SaveMailChannel
+      x-rpc: /mail.v1.MailService/SaveMailChannel
+      x-access: permission
+      x-permissions: ['system:mail:channel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveMailChannelRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailChannelResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/channels/list:
+    get:
+      operationId: MailService_ListMailChannels
+      tags: [MailService]
+      summary: MailService.ListMailChannels
+      x-rpc: /mail.v1.MailService/ListMailChannels
+      x-access: permission
+      x-permissions: ['system:mail:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListMailChannelsResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/logs/list:
+    get:
+      operationId: MailService_ListMailDeliveryLogs
+      tags: [MailService]
+      summary: MailService.ListMailDeliveryLogs
+      x-rpc: /mail.v1.MailService/ListMailDeliveryLogs
+      x-access: permission
+      x-permissions: ['system:mail:log:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: sceneCode
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: sendStatus
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: recipientKeyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: startTime
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: endTime
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListMailDeliveryLogsResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/overview:
+    get:
+      operationId: MailService_GetMailOverview
+      tags: [MailService]
+      summary: MailService.GetMailOverview
+      x-rpc: /mail.v1.MailService/GetMailOverview
+      x-access: permission
+      x-permissions: ['system:mail:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailOverviewResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/policy/save:
+    post:
+      operationId: MailService_UpdateMailPolicy
+      tags: [MailService]
+      summary: MailService.UpdateMailPolicy
+      x-rpc: /mail.v1.MailService/UpdateMailPolicy
+      x-access: permission
+      x-permissions: ['system:mail:channel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMailPolicyRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailOverviewResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/template/preview:
+    post:
+      operationId: MailService_PreviewMailTemplate
+      tags: [MailService]
+      summary: MailService.PreviewMailTemplate
+      x-rpc: /mail.v1.MailService/PreviewMailTemplate
+      x-access: permission
+      x-permissions: ['system:mail:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewMailTemplateRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewMailTemplateResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/template/reset:
+    post:
+      operationId: MailService_ResetMailTemplate
+      tags: [MailService]
+      summary: MailService.ResetMailTemplate
+      x-rpc: /mail.v1.MailService/ResetMailTemplate
+      x-access: permission
+      x-permissions: ['system:mail:template:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetMailTemplateRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailTemplateResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/template/save:
+    post:
+      operationId: MailService_SaveMailTemplate
+      tags: [MailService]
+      summary: MailService.SaveMailTemplate
+      x-rpc: /mail.v1.MailService/SaveMailTemplate
+      x-access: permission
+      x-permissions: ['system:mail:template:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveMailTemplateRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailTemplateResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/mail/templates/list:
+    get:
+      operationId: MailService_ListMailTemplates
+      tags: [MailService]
+      summary: MailService.ListMailTemplates
+      x-rpc: /mail.v1.MailService/ListMailTemplates
+      x-access: permission
+      x-permissions: ['system:mail:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: sceneCode
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: locale
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListMailTemplatesResponseResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -16886,22 +18625,25 @@ paths:
       summary: SystemService.GetUserRoutes
       x-rpc: /system.v1.SystemService/GetUserRoutes
       x-access: authenticated
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: top_menu_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GetUserRoutesResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/GetUserRoutesResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -17040,22 +18782,40 @@ paths:
       x-rpc: /system.v1.SystemService/ListParams
       x-access: permission
       x-permissions: ['param:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: param_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: param_key
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListParamsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListParamsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -17138,22 +18898,46 @@ paths:
       summary: SystemService.ListPosts
       x-rpc: /system.v1.SystemService/ListPosts
       x-access: authenticated
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: post_code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: post_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListPostsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListPostsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -17236,22 +19020,39 @@ paths:
       summary: SystemService.ListRegions
       x-rpc: /system.v1.SystemService/ListRegions
       x-access: authenticated
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: parent_code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: region_level
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListRegionsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListRegionsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -17332,22 +19133,28 @@ paths:
       summary: SystemService.GetRegionTree
       x-rpc: /system.v1.SystemService/GetRegionTree
       x-access: authenticated
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: parent_code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: name
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GetRegionTreeResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/GetRegionTreeResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -17434,22 +19241,40 @@ paths:
       x-rpc: /system.v1.SystemService/ListRoles
       x-access: permission
       x-permissions: ['role:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: role_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: role_alias
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListRolesResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListRolesResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -17464,22 +19289,25 @@ paths:
       x-rpc: /system.v1.SystemService/GetRoleMenuIds
       x-access: permission
       x-permissions: ['role:grant']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: role_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GetRoleMenuIdsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/GetRoleMenuIdsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18034,22 +19862,23 @@ paths:
       summary: SystemService.GetTenant
       x-rpc: /system.v1.SystemService/GetTenant
       x-access: authenticated
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: tenant_id
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GetTenantResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/GetTenantResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18064,22 +19893,40 @@ paths:
       x-rpc: /system.v1.SystemService/ListTenants
       x-access: permission
       x-permissions: ['tenant:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: tenant_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: tenant_name
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListTenantsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListTenantsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18470,22 +20317,47 @@ paths:
       x-rpc: /system.v1.SystemService/ListUsers
       x-access: permission
       x-permissions: ['user:list']
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: account
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: real_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: dept_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListUsersResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListUsersResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18731,20 +20603,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:bind']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/BindAccountRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -18753,11 +20625,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18775,14 +20643,32 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:bind']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: panelId
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -18791,11 +20677,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListClaimableAccountsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListClaimableAccountsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18889,14 +20771,21 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -18905,11 +20794,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18927,14 +20812,53 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: panelId
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: panelKey
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: includeSummary
+          in: query
+          required: false
+          schema:
+            type: boolean
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -18943,11 +20867,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListAccountsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListAccountsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -18963,23 +20883,22 @@ paths:
       summary: VPNService.SubmitAccountChange
       x-rpc: /vpn.v1.VPNService/SubmitAccountChange
       x-access: permission
-      x-permissions: ['vpn:account:create', 'vpn:account:state', 'vpn:account:quota', 'vpn:account:expiry']
-      x-permission-mode: any
+      x-permissions: ['vpn:account:create']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/AccountChangeRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -18988,11 +20907,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountOperationResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountOperationVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19046,23 +20961,22 @@ paths:
       summary: VPNService.SubmitAccountChange
       x-rpc: /vpn.v1.VPNService/SubmitAccountChange
       x-access: permission
-      x-permissions: ['vpn:account:create', 'vpn:account:state', 'vpn:account:quota', 'vpn:account:expiry']
-      x-permission-mode: any
+      x-permissions: ['vpn:account:expiry']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/AccountChangeRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19071,11 +20985,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountOperationResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountOperationVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19091,23 +21001,22 @@ paths:
       summary: VPNService.SubmitAccountChange
       x-rpc: /vpn.v1.VPNService/SubmitAccountChange
       x-access: permission
-      x-permissions: ['vpn:account:create', 'vpn:account:state', 'vpn:account:quota', 'vpn:account:expiry']
-      x-permission-mode: any
+      x-permissions: ['vpn:account:quota']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/AccountChangeRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19116,11 +21025,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountOperationResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountOperationVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19136,23 +21041,22 @@ paths:
       summary: VPNService.SubmitAccountChange
       x-rpc: /vpn.v1.VPNService/SubmitAccountChange
       x-access: permission
-      x-permissions: ['vpn:account:create', 'vpn:account:state', 'vpn:account:quota', 'vpn:account:expiry']
-      x-permission-mode: any
+      x-permissions: ['vpn:account:state']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/AccountChangeRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19161,11 +21065,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountOperationResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountOperationVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19183,14 +21083,14 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:operations']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19199,11 +21099,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListAccountOperationsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListAccountOperationsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19221,20 +21117,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:operations']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/AccountOperationRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19243,11 +21139,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountOperationResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountOperationVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19265,20 +21157,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:bind']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/BindAccountRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19287,11 +21179,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountPreviewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountPreviewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19309,14 +21197,21 @@ paths:
       x-access: permission
       x-permissions: ['vpn:account:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19325,11 +21220,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountUsageResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/AccountUsageVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19347,20 +21238,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:panel:edit']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/PanelRevisionRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19369,11 +21260,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PanelViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/PanelViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19391,14 +21278,21 @@ paths:
       x-access: permission
       x-permissions: ['vpn:panel:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19407,11 +21301,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PanelViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/PanelViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19429,14 +21319,36 @@ paths:
       x-access: permission
       x-permissions: ['vpn:panel:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19445,11 +21357,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListPanelsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListPanelsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19467,20 +21375,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:panel:plan-edit']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/SetPanelPlanBindingRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19489,11 +21397,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PanelPlanBindingResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/PanelPlanBindingVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19511,14 +21415,38 @@ paths:
       x-access: permission
       x-permissions: ['vpn:panel:plan-view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: panelId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: tenantId
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19527,11 +21455,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListPanelPlanBindingsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListPanelPlanBindingsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19549,14 +21473,38 @@ paths:
       x-access: permission
       x-permissions: ['vpn:panel:plan-view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: panelId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: tenantId
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19565,11 +21513,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListPlansResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListPlansResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19587,20 +21531,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:panel:probe']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/PanelIDRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19609,11 +21553,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PanelViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/PanelViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19795,14 +21735,21 @@ paths:
       x-access: permission
       x-permissions: ['vpn:plan:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19811,11 +21758,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PlanViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/PlanViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19877,14 +21820,36 @@ paths:
       x-access: permission
       x-permissions: ['vpn:plan:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19893,11 +21858,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListPlansResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListPlansResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19915,14 +21876,28 @@ paths:
       x-access: permission
       x-permissions: ['vpn:plan:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: planId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: versionId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19931,11 +21906,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProvisioningPanelsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ProvisioningPanelsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19953,20 +21924,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:plan:publish']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/VpnV1_PlanRevisionRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -19975,11 +21946,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PlanViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/PlanViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19997,20 +21964,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:plan:retire']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/VpnV1_PlanRevisionRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -20019,11 +21986,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PlanViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/PlanViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -20041,14 +22004,33 @@ paths:
       x-access: permission
       x-permissions: ['vpn:plan:view']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -20057,11 +22039,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListPlanVersionsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListPlanVersionsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -20246,20 +22224,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:subscription:grant']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/GrantSubscriptionRequest'
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -20268,11 +22246,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SubscriptionViewResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/SubscriptionViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -20328,14 +22302,26 @@ paths:
       x-access: permission
       x-permissions: ['vpn:subscription:self']
       x-exact-permission: true
-      x-custom-handler: true
+      x-vo-adapter: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -20344,11 +22330,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ListMySubscriptionsResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
+                $ref: '#/components/schemas/ListMySubscriptionsResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -20366,14 +22348,20 @@ paths:
       x-access: permission
       x-permissions: ['vpn:subscription:link']
       x-exact-permission: true
-      x-custom-handler: true
       security:
         - BladeAuth: []
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
       responses:
         "200":
-          description: 自定义或流式响应
+          description: 统一响应
           headers:
             Cache-Control:
               schema:
@@ -20383,10 +22371,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SubscriptionLinkResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
         "401":
           description: 未认证或令牌失效
         "403":

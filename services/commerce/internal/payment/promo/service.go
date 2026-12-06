@@ -136,10 +136,10 @@ type CampaignRecord struct {
 	CampaignState       string
 	LockVersion         int64
 	TenantID            string
-	CreateUser          int64
-	CreateDept          int64
+	CreateUser          snowflake.ID
+	CreateDept          snowflake.ID
 	CreateTime          time.Time `gorm:"autoCreateTime:false"`
-	UpdateUser          int64
+	UpdateUser          snowflake.ID
 	UpdateTime          time.Time `gorm:"autoUpdateTime:false"`
 	Status              int16
 	IsDeleted           int16
@@ -156,10 +156,10 @@ type BatchRecord struct {
 	RequestID  string
 	BatchState string
 	TenantID   string
-	CreateUser int64
-	CreateDept int64
+	CreateUser snowflake.ID
+	CreateDept snowflake.ID
 	CreateTime time.Time `gorm:"autoCreateTime:false"`
-	UpdateUser int64
+	UpdateUser snowflake.ID
 	UpdateTime time.Time `gorm:"autoUpdateTime:false"`
 	Status     int16
 	IsDeleted  int16
@@ -180,10 +180,10 @@ type CodeRecord struct {
 	ExpiresAt          *time.Time
 	CodeState          string
 	TenantID           string
-	CreateUser         int64
-	CreateDept         int64
+	CreateUser         snowflake.ID
+	CreateDept         snowflake.ID
 	CreateTime         time.Time `gorm:"autoCreateTime:false"`
-	UpdateUser         int64
+	UpdateUser         snowflake.ID
 	UpdateTime         time.Time `gorm:"autoUpdateTime:false"`
 	Status             int16
 	IsDeleted          int16

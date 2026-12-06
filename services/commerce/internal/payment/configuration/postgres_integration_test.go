@@ -6,7 +6,11 @@ package configuration
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"net/url"
 	"os"
@@ -301,14 +305,45 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "", clearedNotify.NotifyUrl)
 
-	// 验证 PostgreSQL 上商户退款双开关默认 false、EPAY 禁止开启、allow_user_refund=>allow_refund 及持久化投影。
+	// 验证 PostgreSQL 上商户退款双开关默认 false、EPAY/EPAY_V2 解禁与联动约束及持久化投影。
 	require.False(t, clearedNotify.AllowRefund)
 	require.False(t, clearedNotify.AllowUserRefund)
+	epayRefundOn, err := first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Epay, MerchantRef: "epay-refund-enabled", GatewayUrl: "https://epay.example.test",
+		Name: "EPAY开启退款", Revision: "0", AllowRefund: true, AllowUserRefund: true,
+	})
+	require.NoError(t, err)
+	require.True(t, epayRefundOn.AllowRefund)
+	require.True(t, epayRefundOn.AllowUserRefund)
+
 	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
-		Channel: channel.Epay, MerchantRef: "epay-refund-blocked", GatewayUrl: "https://epay.example.test",
-		Name: "EPAY禁止开退款", Revision: "0", AllowRefund: true,
+		Channel: channel.Epay, MerchantRef: "epay-refund-invalid", GatewayUrl: "https://epay.example.test",
+		Name: "EPAY联动违规", Revision: "0", AllowRefund: false, AllowUserRefund: true,
 	})
 	require.Equal(t, xerr.RequestParamError, paymentCode(t, err))
+
+	// 验证 EPAY_V2 商户完整配置（RSA2 真实 2048 位密钥校验、网关归一、绑定及双开关投影）。
+	v2Priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	v2PrivPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(v2Priv)}))
+	v2PubDER, err := x509.MarshalPKIXPublicKey(&v2Priv.PublicKey)
+	require.NoError(t, err)
+	v2PubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: v2PubDER}))
+	realValidated := first
+	realValidated.ValidateCredentials = channel.ValidateCredentials
+	epayV2, err := realValidated.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.EpayV2, MerchantRef: "epay-v2-1001", GatewayUrl: "https://V2.Example.test/pay/",
+		Name: "易支付V2商户", Revision: "0", Enabled: true, AllowRefund: true, AllowUserRefund: true,
+		CredentialFields: map[string]string{"private_key": v2PrivPEM, "public_key": v2PubPEM},
+	})
+	require.NoError(t, err)
+	require.Equal(t, channel.EpayV2, epayV2.Channel)
+	require.Equal(t, "https://v2.example.test/pay", epayV2.GatewayUrl)
+	require.Equal(t, domain.Digest("https://v2.example.test/pay"), epayV2.AppRef)
+	require.True(t, epayV2.CredentialConfigured)
+	require.True(t, epayV2.AllowRefund)
+	require.True(t, epayV2.AllowUserRefund)
+
 	_, err = first.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
 		Id: clearedNotify.Id, Channel: clearedNotify.Channel, MerchantRef: clearedNotify.MerchantRef, AppRef: clearedNotify.AppRef,
 		Name: clearedNotify.Name, Revision: clearedNotify.Revision, Enabled: clearedNotify.Enabled,
@@ -325,16 +360,20 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	require.True(t, policyOn.AllowUserRefund)
 	settingsView, err = second.GetPaymentSettings(ctx)
 	require.NoError(t, err)
-	var foundPolicy *v1.PaymentMerchant
+	byID := make(map[string]*v1.PaymentMerchant, len(settingsView.Merchants))
 	for _, m := range settingsView.Merchants {
-		if m.Id == policyOn.Id {
-			foundPolicy = m
-			break
-		}
+		byID[m.Id] = m
 	}
-	require.NotNil(t, foundPolicy)
-	require.True(t, foundPolicy.AllowRefund)
-	require.True(t, foundPolicy.AllowUserRefund)
+	require.NotNil(t, byID[policyOn.Id])
+	require.True(t, byID[policyOn.Id].AllowRefund)
+	require.True(t, byID[policyOn.Id].AllowUserRefund)
+	require.NotNil(t, byID[epayRefundOn.Id])
+	require.True(t, byID[epayRefundOn.Id].AllowRefund)
+	require.True(t, byID[epayRefundOn.Id].AllowUserRefund)
+	require.NotNil(t, byID[epayV2.Id])
+	require.Equal(t, channel.EpayV2, byID[epayV2.Id].Channel)
+	require.True(t, byID[epayV2.Id].AllowRefund)
+	require.True(t, byID[epayV2.Id].AllowUserRefund)
 }
 
 func paymentConfigurationDB(t *testing.T) (*gorm.DB, *gorm.DB) {

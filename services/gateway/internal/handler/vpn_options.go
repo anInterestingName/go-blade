@@ -45,13 +45,16 @@ func handleListVPNOptions(s *svc.ServiceContext) http.HandlerFunc {
 
 func vpnOptionRoute[O any](s *svc.ServiceContext, path, permission string, platformOnly, needsTenant bool, toVO func(*systemv1.ListVPNOptionsResponse) O) rest.Route {
 	client := func() any { return s.SystemClient }
+	queryHandler := HandleQueryToGRPC(client, "系统服务暂不可用", vpnOptionRequest(permission, needsTenant),
+		func(ctx context.Context, req *systemv1.ListVPNOptionsRequest, opts ...grpc.CallOption) (*systemv1.ListVPNOptionsResponse, error) {
+			return s.SystemClient.ListVPNOptions(ctx, req, opts...)
+		}, toVO)
 	return rest.Route{
 		Method: http.MethodGet, Path: path,
-		Handler: requireVPNPermission(s, permission, platformOnly, "无 VPN 选择项查询权限",
-			HandleQueryToGRPC(client, "系统服务暂不可用", vpnOptionRequest(permission, needsTenant),
-				func(ctx context.Context, req *systemv1.ListVPNOptionsRequest, opts ...grpc.CallOption) (*systemv1.ListVPNOptionsResponse, error) {
-					return s.SystemClient.ListVPNOptions(ctx, req, opts...)
-				}, toVO)),
+		Handler: requireVPNPermission(s, permission, platformOnly, "无 VPN 选择项查询权限", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			queryHandler(w, r)
+		}),
 	}
 }
 

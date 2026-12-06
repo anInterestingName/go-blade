@@ -8,7 +8,7 @@
 - 最小 Compose 通过容器初始化挂载快照和种子。Kubernetes 先执行 `commerce/cmd/migrate`，空库版本化路径从 `000001` 执行。`000001` 只有 DDL，`02_seed_data.sql` 另建立默认租户、角色、部门和演示用户。后续迁移中的角色授权 `INSERT … SELECT` 依赖已有角色，比较两套路径时必须同时检查种子及授权实际结果。 [最小 Compose](../../deploy/docker-compose/minimal.yml) · [部署说明](../../deploy/README.md) · [初始迁移](../../deploy/sql/migrations/000001_init_core_schema.up.sql) · [快照种子](../../deploy/sql/02_seed_data.sql) · [版本化授权示例](../../deploy/sql/migrations/000039_vpn_menu_group.up.sql)
 - 两库共同表的引擎、表排序规则、外键规则和 CHECK 一致。目录中有 86 条索引列差异，涉及索引命名、辅助索引和两条仅在单侧存在的唯一约束。`blade_tenant.uk_tenant_id` 仅快照存在，`blade_oss.active_tenant` 与 `ux_oss_active_tenant` 仅增量存在。371 条列目录差异中，323 条仅注释不同，30 条涉及列顺序，17 条涉及实际属性，另有 `active_tenant` 只在增量中。实际属性包括快照的 16 个 `ON UPDATE CURRENT_TIMESTAMP` 及 `blade_user.post_id` 的 NULL 约束差异。工单 03 逐项记录保留的语义，并结合存量目录确定 NULL 的转换规则。 [快照](../../deploy/sql/01_schema.sql) · [资源管理迁移](../../deploy/sql/migrations/000011_batch5_resource_management.up.sql) · [岗位字段迁移](../../deploy/sql/migrations/000012_add_user_post_ids.up.sql)
 - 增量落库后有 128 条菜单、16 条字典和 1 条参数，租户、用户、角色、角色菜单为空。快照加种子有 154 条菜单、27 条字典、3 条参数、1 个租户、1 个用户、2 个角色和 131 条角色菜单。两个入口对 VPN 分组和五个直接子菜单的父项与顺序一致。工单 03 需要明确 PostgreSQL 生效的角色权限与各环境初始化数据。 [快照种子](../../deploy/sql/02_seed_data.sql) · [VPN 分组迁移](../../deploy/sql/migrations/000039_vpn_menu_group.up.sql)
-- 本地复跑入口是 `python .scratch/postgresql-migration/compare_mysql_baseline.py`，使用本机镜像和自动清理的临时容器。结果保存在 `.scratch/postgresql-migration/evidence/mysql-baseline.json`，包含全量迁移校验和、共同表的目录差异、种子行数和 VPN 菜单关系。
+- 2026-11-25 历史快照说明：本盘点记录切换前 MySQL 基线（`deploy/sql/` 与 `services/commerce/cmd/migrate` 已于后续清理并迁出为 `scripts/cmd/migrate`）；当期结构比对脚本与 JSON 产物仅保留于本地归档目录，未纳入 Git。
 
 ## 表、写入归属与约束
 
@@ -163,4 +163,54 @@
 
 `database.InitGorm` 默认使用 MySQL。选择 PostgreSQL 时设置 `DB.Driver` 为 `postgres`，并提供 `DB.DSN` 或部署 Secret `BLADE_DB_DSN`。严格 Nacos 模式先合并共享配置和服务配置，再注入 Secret。本地模式读取 YAML 后应用环境覆盖。原 `MYSQL_*` 覆盖继续服务于 MySQL。部署 PostgreSQL DSN 使用 `sslmode=verify-full` 与可信 CA，并设置 `TimeZone=UTC`，隔离本地联调可显式使用 `sslmode=disable`。 [数据库初始化](../../pkg/database/database.go) · [配置加载](../../pkg/config/service.go) · [TLS](https://www.postgresql.org/docs/18/libpq-ssl.html)
 
-`database.ClassifyError` 按驱动错误码区分唯一键冲突、死锁、序列化失败和未获得锁。后续业务工单按各自事务边界决定重试和业务错误映射。迁移命令的引擎选择与 Commerce 结构就绪校验由工单 04 实施。 [错误分类](../../pkg/database/errors.go) · [现有迁移命令](../../services/commerce/cmd/migrate/main.go)
+`database.ClassifyError` 按驱动错误码区分唯一键冲突、死锁、序列化失败和未获得锁。后续业务工单按各自事务边界决定重试和业务错误映射。全库部署迁移已收敛至 [scripts/cmd/migrate](../../scripts/cmd/migrate/main.go)，后台 River 运行时则通过 [database.OpenPGXPool](../../pkg/database/pgxpool.go) 创建独立有界 `*pgxpool.Pool`（默认 `MaxConns=8`、`MinConns=1`），与业务在线 GORM 连接池物理隔离。 [错误分类](../../pkg/database/errors.go) · [部署迁移命令](../../scripts/cmd/migrate/main.go) · [独立 PGX 连接池](../../pkg/database/pgxpool.go)
+
+## 后台清理索引迁移（000025）、River 多 Schema 拓扑与 riverui 运维指南
+
+### 1. `000025` 后台清理与发件箱巡检索引迁移
+
+接续 `000024`，全库 PostgreSQL 版本化增量迁移当前演进至 [000025_background_cleanup_indexes.up.sql](../../deploy/sql/postgresql/migrations/000025_background_cleanup_indexes.up.sql)。本版本仅增补 4 条幂等 `CREATE INDEX IF NOT EXISTS` 语句，严格遵守 `AGENTS.md §3.5.5` 红线（0 外键、0 业务 `CHECK`、0 触发器、0 生成列），且不触碰任何 `blade_commerce_*` 表结构（保持 `services/commerce/internal/schema/postgres_manifest.json` 校验和不变）：
+
+| 索引名 | 目标表与列定义 | 条件谓词 | 业务用途 |
+| --- | --- | --- | --- |
+| `idx_outbox_sent_updated` | `blade_mq_outbox (updated_at, id)` | `WHERE status = 1` | 支撑 `pkg/mq.OutboxCleaner` 有界小批量清理超过保留期（默认 7 天）的已投递记录；绝不扫描或删除 `status = 0`（待投递）与 `status = 2`（失败死信）。 |
+| `idx_log_api_created_id` | `blade_log_api (created_at, id)` | 无 | 支撑 `system_log_retention_cleanup` 按需分批清理操作审计日志。 |
+| `idx_log_error_created_id` | `blade_log_error (created_at, id)` | 无 | 支撑 `system_log_retention_cleanup` 按需分批清理系统异常日志。 |
+| `idx_mail_delivery_log_created_id` | `blade_mail_delivery_log (create_time, id)` | 无 | 支撑 `system_log_retention_cleanup` 按需分批清理邮件投递日志（执行前经 `Migrator().HasTable` 防御检查）。 |
+
+### 2. 部署期迁移与 4 个独立 River Schema 拓扑
+
+- **统一部署迁移入口**：[scripts/cmd/migrate](../../scripts/cmd/migrate/main.go) 通过环境变量 `BLADE_MIGRATION_DSN` 连接目标库，先执行 `000001`–`000025` 并通过 [migrateverify](../../scripts/internal/migrateverify/verify.go) 与 [VerifyPostgreSQLArchitectureRedlines](../../services/commerce/internal/schema/postgres.go) 校验迁移校验和及 `public` Schema 架构红线，再默认调用 `ApplyAndVerifyRiverSchemas` 幂等创建并升级全部 4 个独立 River Schema（`-skip-river` 仅用于隔离测试，仍保留 `public` 红线校验）。业务微服务启动与请求处理期间严禁执行任何 DDL。
+- **按服务隔离 Schema 与红线保护**：[ValidateRiverSchema](../../pkg/job/river_migrate.go) 显式拒绝空串、`public`、`information_schema` 与 `pg_*` 前缀，确保 River 内部表（`river_job`、`river_leader`、`river_queue` 等）全部隔离在专属 `river_<service>` Schema 中，既避免不同微服务共用单一 `river_leader` 导致跨服务选主饥饿，又保证 `public` Schema 零外键/零 `CHECK`/零触发器/零生成列。River 自身作业默认留存清理策略为：已完成 24h、已取消 24h、已丢弃 7d（见 [pkg/job/river.go](../../pkg/job/river.go)）。
+
+| 服务 | 独立 River Schema | 托管周期 Worker（River `PeriodicJobs`） | 默认开关与核心策略 | 原地加固高频队列（`job.RunLoop` + PG `FOR UPDATE SKIP LOCKED`） |
+| --- | --- | --- | --- | --- |
+| `auth` | `river_auth` | `auth_browser_session_cleanup`、`auth_email_flow_cleanup` | 均默认开启（1h，缓冲宽限期 1h，单批 `500 × 20`）；`auth_email_flow_cleanup` 仅清理 `blade_auth_email_flow`，**严禁触碰**不可变审计表 `blade_auth_email_recovery`。 | 进程内邮箱发信队列（严禁将明文验证码落盘） |
+| `commerce` | `river_commerce` | `commerce_user_account_sync`、`commerce_payment_reconcile`、`commerce_refund_notify_compensate`、`commerce_outbox_cleanup` | 前三项默认开启（60s / 1h 超时 12m / 2m）；`commerce_outbox_cleanup` 默认关闭（避免与 `system` 同库重复扫描，独立库可显式开启）。 | `commerce_recharge_credit`、`commerce_recharge_payment`、`commerce_recharge_refund`（保留 Epay V1 At-Most-Once 屏障）、`commerce_service_fulfillment`（滞留渐进退避 `5s→15s→1m→5m→15m`）、`OutboxRelayRunner` |
+| `system` | `river_system` | `system_outbox_cleanup`、`system_log_retention_cleanup` | `system_outbox_cleanup` 默认开启（1h，保留 7d，死信/超龄积压上报 `blade_job_backlog_items`）；`system_log_retention_cleanup` **严格默认关闭（`Enabled: false`）**，合规确认后按需开启（默认 Cron `0 30 3 * * *`，API/邮件日志 30 天、异常日志 90 天，`<=0` 跳过对应表）。 | `OutboxRelayRunner` |
+| `desk` | `river_desk` | `desk_outbox_cleanup` | 默认关闭（同库部署由 `system` 统一扫描，独立库部署可显式开启）。 | `OutboxRelayRunner` |
+| `vpn` | 无需 | 无周期清理任务 | 无 River Schema 依赖。 | `vpn_subscription_worker`（到期订阅与流量周期双队列原子认领，外部面板调用锁外执行且错误日志脱敏） |
+
+### 3. `riverui` 内网运维面板对接指引与安全边界
+
+如需可视化巡检各微服务的 River 周期作业、运行态、失败重试或丢弃列表，可在内网运维域独立部署官方 [`riverqueue/riverui`](https://github.com/riverqueue/riverui)（`riverui` 不负责 DDL 迁移，部署前须已完成 `scripts/cmd/migrate`）：
+
+1. **按 Schema 显式指定目标域**：由于 `go-blade` 不在 `public` Schema 建 River 表，启动 `riverui` 时**必须显式设置** `RIVER_SCHEMA`（或 CLI 参数 `-schema`）为 `river_auth`、`river_commerce`、`river_system`、`river_desk` 之一，严禁留空回退至 `public`。
+2. **多 Schema 接入方式**：
+   - **内网常驻分路径挂载（推荐）**：为需要观测的服务分别部署轻量 `riverui` 实例，设置各自 `RIVER_SCHEMA=river_<service>` 与 `PATH_PREFIX=/river/<service>`，统一经内网运维反向代理暴露。
+   - **堡垒机按需巡检示例**（绑定 `127.0.0.1` 避免监听对外网卡，凭据须来自受管 Secret，生产启用 `sslmode=verify-full`）：
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e DATABASE_URL="postgres://<riverui_ro_user>:<secret>@<pg-internal-host>:5432/<dbname>?sslmode=verify-full" \
+  -e RIVER_SCHEMA="river_commerce" \
+  -e PATH_PREFIX="/river/commerce" \
+  ghcr.io/riverqueue/riverui:latest
+```
+
+3. **硬性安全边界（严禁突破）**：
+   - **严禁暴露至公网，严禁挂载至对外业务 `Gateway`**：`riverui` 不内置 go-blade 多租户与 RBAC 鉴权，必须仅部署于私网 / VPN / 堡垒机隔离网络，并由内网反向代理前置运维身份认证（OIDC / SSO / mTLS）与访问审计日志。
+   - **最小权限专用数据库角色**：为 `riverui` 分配专用 PostgreSQL 角色，**严禁授予 `public` 业务表的任何读写权限**；常规巡检仅授予目标 `river_*` Schema 的 `USAGE` 与 `SELECT` 只读权限，仅在经审批需手工重试/取消作业的运维通道中按最小范围授予对应 `river_*` Schema 的必要写权限。
+   - **零敏感载荷纪律**：结合 [RiverErrorHandler](../../pkg/job/river_observability.go) 严禁输出 `EncodedArgs` 与业务作业参数禁止携带明文密码、Token、验证码或支付/面板密钥的约束，防止敏感凭据在运维面板或日志中暴露。
+
+[River 运行时](../../pkg/job/river.go) · [River Schema 迁移](../../pkg/job/river_migrate.go) · [高频状态机 RunLoop](../../pkg/job/loop.go) · [发件箱清理器](../../pkg/mq/outbox_cleanup.go)

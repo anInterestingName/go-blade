@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
+	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/health"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/services/system/internal/config"
+	"github.com/go-blade/services/system/internal/server"
+	"github.com/go-blade/services/system/internal/svc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -58,5 +61,36 @@ func TestPrimaryRPCRemainsCompatible(t *testing.T) {
 	_, err = sysClient.ListUsers(noUserCtx, &systemv1.ListUsersRequest{})
 	if status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("expected Unauthenticated from contract auth interceptor on SystemService.ListUsers, got %v", err)
+	}
+}
+
+// TestOpenSystemRPCMountsMailService 验证 openSystemRPC 自动挂载 MailService 并启用契约鉴权拦截。
+func TestOpenSystemRPCMountsMailService(t *testing.T) {
+	var cfg config.Config
+	cfg.RpcServer.ListenOn = "127.0.0.1:0"
+	endpoint, err := openSystemRPC(cfg, server.NewSystemServer(&svc.ServiceContext{}), health.NewChecker())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer endpoint.listener.Close()
+	defer endpoint.server.Stop()
+
+	go endpoint.server.Serve(endpoint.listener)
+	conn, err := grpc.NewClient(endpoint.listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	mailClient := mailv1.NewMailServiceClient(conn)
+	noUserCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs(pkgrpc.MetadataTenantID, "000000"))
+
+	if _, err := mailClient.GetMailOverview(noUserCtx, &mailv1.GetMailOverviewRequest{}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("expected Unauthenticated on MailService.GetMailOverview without user identity, got %v", err)
+	}
+	if _, err := mailClient.SendMail(noUserCtx, &mailv1.SendMailRequest{TenantId: "000000", SceneCode: "auth.login_code", To: "u@example.com"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied on MailService.SendMail without machine auth, got %v", err)
 	}
 }

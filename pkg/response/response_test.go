@@ -190,6 +190,16 @@ func TestResultResponse_PreservesExplicitFailureData(t *testing.T) {
 	}
 }
 
+type testOutboundPolicyError struct{}
+
+func (testOutboundPolicyError) Error() string { return "outbound rpc policy missing" }
+
+func (testOutboundPolicyError) OutboundPolicyDenied() bool { return true }
+
+func (testOutboundPolicyError) GRPCStatus() *status.Status {
+	return status.New(codes.Unimplemented, "outbound rpc policy missing")
+}
+
 // TestResultResponse_OutboundPolicyDeniedReportsAndReturns503 验证出站 RPC 策略缺失返回脱敏 503 并上报异常日志，不误导为 403。
 func TestResultResponse_OutboundPolicyDeniedReportsAndReturns503(t *testing.T) {
 	var reportedType string
@@ -200,23 +210,49 @@ func TestResultResponse_OutboundPolicyDeniedReportsAndReturns503(t *testing.T) {
 	})
 	t.Cleanup(func() { SetServerErrorReporter(nil) })
 
-	rawErr := status.Error(codes.Unimplemented, "出站内网 RPC 未获授权")
-	for locale, wantMsg := range map[string]string{
-		i18n.LocaleZH: "当前功能不可用",
-		i18n.LocaleEN: "This feature is currently unavailable",
+	for _, tc := range []struct {
+		name   string
+		rawErr error
+		setup  func()
+	}{
+		{
+			name:   "interface_error",
+			rawErr: testOutboundPolicyError{},
+		},
+		{
+			name:   "registered_matcher",
+			rawErr: status.Error(codes.Unimplemented, "custom policy denied"),
+			setup: func() {
+				SetOutboundPolicyErrorMatcher(func(err error) bool {
+					st, ok := status.FromError(err)
+					return ok && st.Code() == codes.Unimplemented && st.Message() == "custom policy denied"
+				})
+				t.Cleanup(func() { SetOutboundPolicyErrorMatcher(nil) })
+			},
+		},
 	} {
-		reportedType, reportedErr = "", nil
-		w := httptest.NewRecorder()
-		ResultResponse(i18n.WithLocale(t.Context(), locale), w, nil, rawErr)
-		var got Response[any]
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-			t.Fatal(err)
-		}
-		if got.Success || got.Code != xerr.ServiceUnavailable || got.Msg != wantMsg {
-			t.Fatalf("locale %s 应返回 503 安全提示，实际为 %+v", locale, got)
-		}
-		if reportedType != "rpc_outbound_policy_denied" || reportedErr == nil {
-			t.Fatalf("locale %s 应上报 rpc_outbound_policy_denied 异常，实际 type=%q err=%v", locale, reportedType, reportedErr)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.setup != nil {
+				tc.setup()
+			}
+			for locale, wantMsg := range map[string]string{
+				i18n.LocaleZH: "当前功能不可用",
+				i18n.LocaleEN: "This feature is currently unavailable",
+			} {
+				reportedType, reportedErr = "", nil
+				w := httptest.NewRecorder()
+				ResultResponse(i18n.WithLocale(t.Context(), locale), w, nil, tc.rawErr)
+				var got Response[any]
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Success || got.Code != xerr.ServiceUnavailable || got.Msg != wantMsg {
+					t.Fatalf("locale %s 应返回 503 安全提示，实际为 %+v", locale, got)
+				}
+				if reportedType != "rpc_outbound_policy_denied" || reportedErr == nil {
+					t.Fatalf("locale %s 应上报 rpc_outbound_policy_denied 异常，实际 type=%q err=%v", locale, reportedType, reportedErr)
+				}
+			}
+		})
 	}
 }

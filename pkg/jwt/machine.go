@@ -14,6 +14,8 @@ import (
 
 var machineClientID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,100}$`)
 
+const defaultMachineClockSkewLeeway = 5 * time.Second
+
 var (
 	// ErrMachineJWKSUnavailable 表示未能取得机器 JWT 对应的验签公钥。
 	ErrMachineJWKSUnavailable = errors.New("机器令牌验签公钥不可用")
@@ -34,6 +36,8 @@ type MachineClaims struct {
 type MachineValidator struct {
 	keys   *JWKSValidator
 	issuer string
+	now    func() time.Time
+	leeway time.Duration
 }
 
 // NewMachineValidator 创建面向机器令牌的严格验签入口。
@@ -42,13 +46,27 @@ func NewMachineValidator(jwksURL, issuer string, client *http.Client) *MachineVa
 	if client != nil {
 		keys.httpClient = client
 	}
-	return &MachineValidator{keys: keys, issuer: issuer}
+	return &MachineValidator{
+		keys:   keys,
+		issuer: issuer,
+		now:    time.Now,
+		leeway: defaultMachineClockSkewLeeway,
+	}
 }
 
 // Validate 验证 Hydra 机器 JWT 的签名、签发方、受众、限时及不可变客户端身份。
 func (v *MachineValidator) Validate(ctx context.Context, raw, audience string) (*MachineClaims, error) {
 	if v.issuer == "" || audience == "" || raw == "" || len(raw) > 16384 {
 		return nil, ErrTokenInvalid
+	}
+	nowFn := v.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	leeway := v.leeway
+	if leeway < 0 {
+		leeway = 0
 	}
 	claims := &MachineClaims{}
 	var keyErr error
@@ -57,7 +75,8 @@ func (v *MachineValidator) Validate(ctx context.Context, raw, audience string) (
 		keyErr = err
 		return key, err
 	}, gojwt.WithValidMethods([]string{"RS256"}), gojwt.WithIssuer(v.issuer), gojwt.WithAudience(audience),
-		gojwt.WithExpirationRequired(), gojwt.WithIssuedAt())
+		gojwt.WithExpirationRequired(), gojwt.WithIssuedAt(),
+		gojwt.WithTimeFunc(func() time.Time { return now }), gojwt.WithLeeway(leeway))
 	if keyErr != nil {
 		return nil, errors.Join(ErrTokenInvalid, ErrMachineJWKSUnavailable)
 	}
@@ -67,8 +86,14 @@ func (v *MachineValidator) Validate(ctx context.Context, raw, audience string) (
 	if errors.Is(err, gojwt.ErrTokenUsedBeforeIssued) || errors.Is(err, gojwt.ErrTokenNotValidYet) {
 		return nil, errors.Join(ErrTokenInvalid, ErrMachineTokenNotActive)
 	}
-	if err != nil || !token.Valid || claims.IssuedAt == nil ||
-		!claims.ExpiresAt.After(claims.IssuedAt.Time) ||
+	if err != nil || !token.Valid || claims.IssuedAt == nil || claims.ExpiresAt == nil {
+		return nil, ErrTokenInvalid
+	}
+	// 仅对 iat/nbf 容忍跨机轻微时钟超前，exp 仍严格按当前时间判定已过期。
+	if !claims.ExpiresAt.Time.After(now) {
+		return nil, ErrTokenExpired
+	}
+	if !claims.ExpiresAt.After(claims.IssuedAt.Time) ||
 		!machineClientID.MatchString(claims.ClientID) || claims.Subject != claims.ClientID ||
 		!slices.Contains(claims.Scopes, RPCMachineScope) {
 		return nil, ErrTokenInvalid

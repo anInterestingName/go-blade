@@ -203,6 +203,8 @@ const (
 	TenantMode_COMMERCE_FIXED TenantMode = 2
 	// OPTIONAL 允许未携带租户头（由默认租户兜底）。
 	TenantMode_OPTIONAL TenantMode = 3
+	// PLATFORM_ONLY 仅允许平台默认租户（"000000"）访问。
+	TenantMode_PLATFORM_ONLY TenantMode = 4
 )
 
 // Enum value maps for TenantMode.
@@ -212,12 +214,14 @@ var (
 		1: "REQUIRED",
 		2: "COMMERCE_FIXED",
 		3: "OPTIONAL",
+		4: "PLATFORM_ONLY",
 	}
 	TenantMode_value = map[string]int32{
 		"TENANT_MODE_UNSPECIFIED": 0,
 		"REQUIRED":                1,
 		"COMMERCE_FIXED":          2,
 		"OPTIONAL":                3,
+		"PLATFORM_ONLY":           4,
 	}
 )
 
@@ -260,6 +264,16 @@ const (
 	ErrorProfile_COMMERCE ErrorProfile = 2
 	// PAYMENT 使用支付域错误映射与安全文案收敛。
 	ErrorProfile_PAYMENT ErrorProfile = 3
+	// VPN_ACCOUNT 使用 VPN 账户域错误映射。
+	ErrorProfile_VPN_ACCOUNT ErrorProfile = 4
+	// VPN_MANAGED 使用 VPN 托管变更域错误映射。
+	ErrorProfile_VPN_MANAGED ErrorProfile = 5
+	// VPN_PANEL 使用 VPN 面板管理域错误映射。
+	ErrorProfile_VPN_PANEL ErrorProfile = 6
+	// VPN_PLAN 使用 VPN 套餐与渠道域错误映射。
+	ErrorProfile_VPN_PLAN ErrorProfile = 7
+	// VPN_SUBSCRIPTION 使用 VPN 订阅域错误映射。
+	ErrorProfile_VPN_SUBSCRIPTION ErrorProfile = 8
 )
 
 // Enum value maps for ErrorProfile.
@@ -269,12 +283,22 @@ var (
 		1: "STANDARD",
 		2: "COMMERCE",
 		3: "PAYMENT",
+		4: "VPN_ACCOUNT",
+		5: "VPN_MANAGED",
+		6: "VPN_PANEL",
+		7: "VPN_PLAN",
+		8: "VPN_SUBSCRIPTION",
 	}
 	ErrorProfile_value = map[string]int32{
 		"ERROR_PROFILE_UNSPECIFIED": 0,
 		"STANDARD":                  1,
 		"COMMERCE":                  2,
 		"PAYMENT":                   3,
+		"VPN_ACCOUNT":               4,
+		"VPN_MANAGED":               5,
+		"VPN_PANEL":                 6,
+		"VPN_PLAN":                  7,
+		"VPN_SUBSCRIPTION":          8,
 	}
 )
 
@@ -818,9 +842,17 @@ type HttpBinding struct {
 	// tenant_mode_override 可选单绑定租户校验策略覆写（未指定时继承方法级 auth.tenant_mode）。
 	TenantModeOverride TenantMode `protobuf:"varint,19,opt,name=tenant_mode_override,json=tenantModeOverride,proto3,enum=blade.v1.TenantMode" json:"tenant_mode_override,omitempty"`
 	// optional_auth 可选单绑定公开路由可选鉴权标记（true 表示匿名放行但携带令牌时强制校验）。
-	OptionalAuth  *bool `protobuf:"varint,20,opt,name=optional_auth,json=optionalAuth,proto3,oneof" json:"optional_auth,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	OptionalAuth *bool `protobuf:"varint,20,opt,name=optional_auth,json=optionalAuth,proto3,oneof" json:"optional_auth,omitempty"`
+	// skip_audit 是否在网关跳过操作审计中间件（适用于高并发匿名回调，防止审计放大写入）。
+	SkipAudit *bool `protobuf:"varint,21,opt,name=skip_audit,json=skipAudit,proto3,oneof" json:"skip_audit,omitempty"`
+	// skip_error_log 是否在网关跳过异常日志采集中间件（适用于第三方回调，防止异常放大写入）。
+	SkipErrorLog *bool `protobuf:"varint,22,opt,name=skip_error_log,json=skipErrorLog,proto3,oneof" json:"skip_error_log,omitempty"`
+	// error_profile 可选绑定级域错误映射配置（未指定时继承服务级默认配置）。
+	ErrorProfile ErrorProfile `protobuf:"varint,23,opt,name=error_profile,json=errorProfile,proto3,enum=blade.v1.ErrorProfile" json:"error_profile,omitempty"`
+	// before_invoke_hook 是否要求网关代码生成器为该方法生成 BeforeInvoke 前置钩子。
+	BeforeInvokeHook bool `protobuf:"varint,24,opt,name=before_invoke_hook,json=beforeInvokeHook,proto3" json:"before_invoke_hook,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *HttpBinding) Reset() {
@@ -989,6 +1021,34 @@ func (x *HttpBinding) GetTenantModeOverride() TenantMode {
 func (x *HttpBinding) GetOptionalAuth() bool {
 	if x != nil && x.OptionalAuth != nil {
 		return *x.OptionalAuth
+	}
+	return false
+}
+
+func (x *HttpBinding) GetSkipAudit() bool {
+	if x != nil && x.SkipAudit != nil {
+		return *x.SkipAudit
+	}
+	return false
+}
+
+func (x *HttpBinding) GetSkipErrorLog() bool {
+	if x != nil && x.SkipErrorLog != nil {
+		return *x.SkipErrorLog
+	}
+	return false
+}
+
+func (x *HttpBinding) GetErrorProfile() ErrorProfile {
+	if x != nil {
+		return x.ErrorProfile
+	}
+	return ErrorProfile_ERROR_PROFILE_UNSPECIFIED
+}
+
+func (x *HttpBinding) GetBeforeInvokeHook() bool {
+	if x != nil {
+		return x.BeforeInvokeHook
 	}
 	return false
 }
@@ -1263,8 +1323,10 @@ type FieldOptions struct {
 	IdString bool `protobuf:"varint,5,opt,name=id_string,json=idString,proto3" json:"id_string,omitempty"`
 	// json_name_override 可选单字段 JSON 名称兼容覆写。
 	JsonNameOverride string `protobuf:"bytes,6,opt,name=json_name_override,json=jsonNameOverride,proto3" json:"json_name_override,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// query_aliases 可选查询或路径参数兼容别名列表（仅在 QUERY / ID_LIST 解码阶段生效）。
+	QueryAliases  []string `protobuf:"bytes,7,rep,name=query_aliases,json=queryAliases,proto3" json:"query_aliases,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FieldOptions) Reset() {
@@ -1339,6 +1401,13 @@ func (x *FieldOptions) GetJsonNameOverride() string {
 	return ""
 }
 
+func (x *FieldOptions) GetQueryAliases() []string {
+	if x != nil {
+		return x.QueryAliases
+	}
+	return nil
+}
+
 var file_api_proto_blade_v1_contract_proto_extTypes = []protoimpl.ExtensionInfo{
 	{
 		ExtendedType:  (*descriptorpb.ServiceOptions)(nil),
@@ -1410,7 +1479,8 @@ const file_api_proto_blade_v1_contract_proto_rawDesc = "" +
 	"\x14default_rpc_identity\x18\x03 \x01(\x0e2\x15.blade.v1.RpcIdentityR\x12defaultRpcIdentity\x12'\n" +
 	"\x0fgateway_exposed\x18\x04 \x01(\bR\x0egatewayExposed\x12E\n" +
 	"\x11backend_auth_mode\x18\x05 \x01(\x0e2\x19.blade.v1.BackendAuthModeR\x0fbackendAuthMode\x12G\n" +
-	"\x14default_http_profile\x18\x06 \x01(\v2\x15.blade.v1.HttpProfileR\x12defaultHttpProfile\"\xfe\b\n" +
+	"\x14default_http_profile\x18\x06 \x01(\v2\x15.blade.v1.HttpProfileR\x12defaultHttpProfile\"\xda\n" +
+	"\n" +
 	"\vHttpBinding\x12\x16\n" +
 	"\x06method\x18\x01 \x01(\tR\x06method\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12F\n" +
@@ -1433,12 +1503,19 @@ const file_api_proto_blade_v1_contract_proto_rawDesc = "" +
 	"\x18permission_mode_override\x18\x11 \x01(\x0e2\x18.blade.v1.PermissionModeR\x16permissionModeOverride\x12?\n" +
 	"\x19exact_permission_override\x18\x12 \x01(\bH\x03R\x17exactPermissionOverride\x88\x01\x01\x12F\n" +
 	"\x14tenant_mode_override\x18\x13 \x01(\x0e2\x14.blade.v1.TenantModeR\x12tenantModeOverride\x12(\n" +
-	"\roptional_auth\x18\x14 \x01(\bH\x04R\foptionalAuth\x88\x01\x01B\v\n" +
+	"\roptional_auth\x18\x14 \x01(\bH\x04R\foptionalAuth\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"skip_audit\x18\x15 \x01(\bH\x05R\tskipAudit\x88\x01\x01\x12)\n" +
+	"\x0eskip_error_log\x18\x16 \x01(\bH\x06R\fskipErrorLog\x88\x01\x01\x12;\n" +
+	"\rerror_profile\x18\x17 \x01(\x0e2\x16.blade.v1.ErrorProfileR\ferrorProfile\x12,\n" +
+	"\x12before_invoke_hook\x18\x18 \x01(\bR\x10beforeInvokeHookB\v\n" +
 	"\t_no_storeB\x15\n" +
 	"\x13_omit_audit_payloadB\x11\n" +
 	"\x0f_max_body_bytesB\x1c\n" +
 	"\x1a_exact_permission_overrideB\x10\n" +
-	"\x0e_optional_auth\"\x9a\x03\n" +
+	"\x0e_optional_authB\r\n" +
+	"\v_skip_auditB\x11\n" +
+	"\x0f_skip_error_log\"\x9a\x03\n" +
 	"\n" +
 	"AuthPolicy\x12-\n" +
 	"\x06access\x18\x01 \x01(\x0e2\x15.blade.v1.AccessLevelR\x06access\x12 \n" +
@@ -1463,7 +1540,7 @@ const file_api_proto_blade_v1_contract_proto_rawDesc = "" +
 	"\rMethodOptions\x12)\n" +
 	"\x04http\x18\x01 \x01(\v2\x15.blade.v1.HttpBindingR\x04http\x12(\n" +
 	"\x04auth\x18\x02 \x01(\v2\x14.blade.v1.AuthPolicyR\x04auth\x12%\n" +
-	"\x03rpc\x18\x03 \x01(\v2\x13.blade.v1.RpcPolicyR\x03rpc\"\xd1\x01\n" +
+	"\x03rpc\x18\x03 \x01(\v2\x13.blade.v1.RpcPolicyR\x03rpc\"\xf6\x01\n" +
 	"\fFieldOptions\x12\x1a\n" +
 	"\brequired\x18\x01 \x01(\bR\brequired\x12\x12\n" +
 	"\x04mask\x18\x02 \x01(\tR\x04mask\x12\x1d\n" +
@@ -1471,7 +1548,8 @@ const file_api_proto_blade_v1_contract_proto_rawDesc = "" +
 	"write_only\x18\x03 \x01(\bR\twriteOnly\x12'\n" +
 	"\x0fserver_injected\x18\x04 \x01(\bR\x0eserverInjected\x12\x1b\n" +
 	"\tid_string\x18\x05 \x01(\bR\bidString\x12,\n" +
-	"\x12json_name_override\x18\x06 \x01(\tR\x10jsonNameOverride*[\n" +
+	"\x12json_name_override\x18\x06 \x01(\tR\x10jsonNameOverride\x12#\n" +
+	"\rquery_aliases\x18\a \x03(\tR\fqueryAliases*[\n" +
 	"\vRpcIdentity\x12\x1c\n" +
 	"\x18RPC_IDENTITY_UNSPECIFIED\x10\x00\x12\v\n" +
 	"\aINHERIT\x10\x01\x12\b\n" +
@@ -1489,18 +1567,24 @@ const file_api_proto_blade_v1_contract_proto_rawDesc = "" +
 	"\n" +
 	"SNAKE_CASE\x10\x01\x12\x0e\n" +
 	"\n" +
-	"CAMEL_CASE\x10\x02*Y\n" +
+	"CAMEL_CASE\x10\x02*l\n" +
 	"\n" +
 	"TenantMode\x12\x1b\n" +
 	"\x17TENANT_MODE_UNSPECIFIED\x10\x00\x12\f\n" +
 	"\bREQUIRED\x10\x01\x12\x12\n" +
 	"\x0eCOMMERCE_FIXED\x10\x02\x12\f\n" +
-	"\bOPTIONAL\x10\x03*V\n" +
+	"\bOPTIONAL\x10\x03\x12\x11\n" +
+	"\rPLATFORM_ONLY\x10\x04*\xab\x01\n" +
 	"\fErrorProfile\x12\x1d\n" +
 	"\x19ERROR_PROFILE_UNSPECIFIED\x10\x00\x12\f\n" +
 	"\bSTANDARD\x10\x01\x12\f\n" +
 	"\bCOMMERCE\x10\x02\x12\v\n" +
-	"\aPAYMENT\x10\x03*w\n" +
+	"\aPAYMENT\x10\x03\x12\x0f\n" +
+	"\vVPN_ACCOUNT\x10\x04\x12\x0f\n" +
+	"\vVPN_MANAGED\x10\x05\x12\r\n" +
+	"\tVPN_PANEL\x10\x06\x12\f\n" +
+	"\bVPN_PLAN\x10\a\x12\x14\n" +
+	"\x10VPN_SUBSCRIPTION\x10\b*w\n" +
 	"\vRequestMode\x12\x1c\n" +
 	"\x18REQUEST_MODE_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vJSON_STRICT\x10\x01\x12\b\n" +
@@ -1587,25 +1671,26 @@ var file_api_proto_blade_v1_contract_proto_depIdxs = []int32{
 	8,  // 11: blade.v1.HttpBinding.access_override:type_name -> blade.v1.AccessLevel
 	9,  // 12: blade.v1.HttpBinding.permission_mode_override:type_name -> blade.v1.PermissionMode
 	3,  // 13: blade.v1.HttpBinding.tenant_mode_override:type_name -> blade.v1.TenantMode
-	8,  // 14: blade.v1.AuthPolicy.access:type_name -> blade.v1.AccessLevel
-	9,  // 15: blade.v1.AuthPolicy.permission_mode:type_name -> blade.v1.PermissionMode
-	1,  // 16: blade.v1.AuthPolicy.backend_auth_mode:type_name -> blade.v1.BackendAuthMode
-	3,  // 17: blade.v1.AuthPolicy.tenant_mode:type_name -> blade.v1.TenantMode
-	0,  // 18: blade.v1.RpcPolicy.identity:type_name -> blade.v1.RpcIdentity
-	12, // 19: blade.v1.MethodOptions.http:type_name -> blade.v1.HttpBinding
-	13, // 20: blade.v1.MethodOptions.auth:type_name -> blade.v1.AuthPolicy
-	14, // 21: blade.v1.MethodOptions.rpc:type_name -> blade.v1.RpcPolicy
-	17, // 22: blade.v1.service:extendee -> google.protobuf.ServiceOptions
-	18, // 23: blade.v1.method:extendee -> google.protobuf.MethodOptions
-	19, // 24: blade.v1.field:extendee -> google.protobuf.FieldOptions
-	11, // 25: blade.v1.service:type_name -> blade.v1.ServiceOptions
-	15, // 26: blade.v1.method:type_name -> blade.v1.MethodOptions
-	16, // 27: blade.v1.field:type_name -> blade.v1.FieldOptions
-	28, // [28:28] is the sub-list for method output_type
-	28, // [28:28] is the sub-list for method input_type
-	25, // [25:28] is the sub-list for extension type_name
-	22, // [22:25] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	4,  // 14: blade.v1.HttpBinding.error_profile:type_name -> blade.v1.ErrorProfile
+	8,  // 15: blade.v1.AuthPolicy.access:type_name -> blade.v1.AccessLevel
+	9,  // 16: blade.v1.AuthPolicy.permission_mode:type_name -> blade.v1.PermissionMode
+	1,  // 17: blade.v1.AuthPolicy.backend_auth_mode:type_name -> blade.v1.BackendAuthMode
+	3,  // 18: blade.v1.AuthPolicy.tenant_mode:type_name -> blade.v1.TenantMode
+	0,  // 19: blade.v1.RpcPolicy.identity:type_name -> blade.v1.RpcIdentity
+	12, // 20: blade.v1.MethodOptions.http:type_name -> blade.v1.HttpBinding
+	13, // 21: blade.v1.MethodOptions.auth:type_name -> blade.v1.AuthPolicy
+	14, // 22: blade.v1.MethodOptions.rpc:type_name -> blade.v1.RpcPolicy
+	17, // 23: blade.v1.service:extendee -> google.protobuf.ServiceOptions
+	18, // 24: blade.v1.method:extendee -> google.protobuf.MethodOptions
+	19, // 25: blade.v1.field:extendee -> google.protobuf.FieldOptions
+	11, // 26: blade.v1.service:type_name -> blade.v1.ServiceOptions
+	15, // 27: blade.v1.method:type_name -> blade.v1.MethodOptions
+	16, // 28: blade.v1.field:type_name -> blade.v1.FieldOptions
+	29, // [29:29] is the sub-list for method output_type
+	29, // [29:29] is the sub-list for method input_type
+	26, // [26:29] is the sub-list for extension type_name
+	23, // [23:26] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_blade_v1_contract_proto_init() }

@@ -34,7 +34,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// ServiceContext 拥有商城运行依赖；关闭 MQ 时 Broker 和 Relay 均为 nil。
+// CommerceOutboxRelayLockKey 是商城事务发件箱转发器在分布式锁中的专属键名（与 system/desk 隔离）。
+const CommerceOutboxRelayLockKey = "blade:mq:outbox:relay:commerce:lock"
+
+// ServiceContext 拥有商城运行依赖；关闭 MQ 时 Broker、OutboxRunner 和 Relay 均为 nil。
 type ServiceContext struct {
 	// Config 是启动时确定的配置，安全边界变更需要重启。
 	Config config.Config
@@ -64,7 +67,9 @@ type ServiceContext struct {
 	Health *health.Checker
 	// Broker 是显式启用的持久消息驱动。
 	Broker mq.Broker
-	// Relay 是仅在 MQ 启用时创建的既有事务发件箱转发器。
+	// OutboxRunner 是仅在 MQ 启用时创建的统一事务发件箱转发器运行器（使用独立锁键 CommerceOutboxRelayLockKey）。
+	OutboxRunner *mq.OutboxRelayRunner
+	// Relay 是 OutboxRunner 运行期间暴露的当前事务发件箱转发器；未启用或已停止时为 nil。
 	Relay         *mq.OutboxRelay
 	systemConn    *grpc.ClientConn
 	deskConn      *grpc.ClientConn
@@ -77,6 +82,7 @@ type ServiceContext struct {
 type dependencies struct {
 	openDB    func(database.Config) (*gorm.DB, error)
 	initRedis func(redis.Config) error
+	pingRedis func(context.Context) error
 	newBroker func(mq.Config) (mq.Broker, error)
 }
 
@@ -85,6 +91,7 @@ func NewServiceContext(ctx context.Context, c config.Config) (*ServiceContext, e
 	return newServiceContext(ctx, c, dependencies{
 		openDB:    database.InitGorm,
 		initRedis: func(c redis.Config) error { _, err := redis.InitRedis(c); return err },
+		pingRedis: redis.PingContext,
 		newBroker: func(c mq.Config) (mq.Broker, error) { return mq.NewOptionalBroker(c) },
 	})
 }
@@ -136,10 +143,14 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 		if err = d.initRedis(c.Redis); err != nil {
 			return nil, errors.New("commerce Redis initialization failed")
 		}
-		if err = redis.PingContext(ctx); err != nil {
+		pingRedis := d.pingRedis
+		if pingRedis == nil {
+			pingRedis = redis.PingContext
+		}
+		if err = pingRedis(ctx); err != nil {
 			return nil, errors.New("commerce Redis is unavailable")
 		}
-		s.Health.Register("redis", redis.PingContext)
+		s.Health.Register("redis", pingRedis)
 	}
 	if _, err = snowflake.InitAutoNode(ctx, "service-commerce"); err != nil {
 		return nil, err
@@ -209,9 +220,39 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 		if !s.DB.Migrator().HasTable(&mq.OutboxRecord{}) {
 			return nil, errors.New("commerce outbox schema is missing; run deployment migrations")
 		}
-		s.Relay = mq.NewOutboxRelay(s.DB, s.Broker)
+		s.OutboxRunner = mq.NewOutboxRelayRunner(s.DB, s.Broker, CommerceOutboxRelayLockKey)
 	}
 	return s, nil
+}
+
+// StartOutboxRelay 仅在 MQ 已显式启用且 OutboxRunner 已装配时启动商城事务发件箱后台投递协程（500ms 轮询与独立锁键）。
+func (s *ServiceContext) StartOutboxRelay(ctx context.Context) {
+	if s == nil || s.OutboxRunner == nil {
+		return
+	}
+	s.OutboxRunner.Start(ctx)
+	s.Relay = s.OutboxRunner.Relay()
+}
+
+// StopOutboxRelay 优雅停止商城事务发件箱后台投递协程（幂等空安全）。
+func (s *ServiceContext) StopOutboxRelay() {
+	if s == nil {
+		return
+	}
+	if s.OutboxRunner != nil {
+		s.OutboxRunner.Stop()
+	} else if s.Relay != nil {
+		s.Relay.Stop()
+	}
+	s.Relay = nil
+}
+
+// FlushOutboxOnce 立即尝试投递商城积压的事务发件箱消息；MQ 关闭时安全跳过。
+func (s *ServiceContext) FlushOutboxOnce(ctx context.Context) {
+	if s == nil || s.OutboxRunner == nil {
+		return
+	}
+	s.OutboxRunner.FlushOnce(ctx)
 }
 
 // Close 关闭发件箱、消息驱动、RPC 和数据库；不修改已有业务数据。
@@ -219,9 +260,7 @@ func (s *ServiceContext) Close(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
-	if s.Relay != nil {
-		s.Relay.Stop()
-	}
+	s.StopOutboxRelay()
 	var err error
 	err = s.CloseBroker(ctx)
 	if s.systemConn != nil {

@@ -14,28 +14,55 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
-
-	"github.com/go-blade/pkg/auditlog"
 )
 
 const (
 	// CipherPrefix 标记字符串已经过 AES-256-GCM 加密的标准版本前缀，防止二次重复加密。
 	CipherPrefix = "enc:v1:"
-	// defaultMasterSecret 未显式初始化全局密钥时的兜底默认主密钥。
+	// EnvMasterKey 显式注入全局字段级加解密主密钥的环境变量名称。
+	EnvMasterKey = "BLADE_CRYPTO_MASTER_KEY"
+	// MaskedPlaceholder 密码、密钥与令牌等高度敏感字段的统一掩码占位符。
+	MaskedPlaceholder = "******"
+	// defaultMasterSecret 仅用于本地 dev 或未声明 APP_ENV 时的开发/测试兼容兜底密钥。
 	defaultMasterSecret = "go-blade-default-aes256-master-key"
 )
 
 var (
+	// ErrCipherNotInitialized 表示全局字段级加解密或盲索引密钥尚未初始化。
+	ErrCipherNotInitialized = errors.New("crypto cipher is not initialized")
+
 	keyMu          sync.RWMutex
 	defaultAEAD    cipher.AEAD
 	defaultHMACKey []byte
 )
 
 func init() {
-	_ = SetGlobalKey(defaultMasterSecret)
+	initDefaultKey(os.Getenv)
+}
+
+func initDefaultKey(getenv func(string) string) {
+	resetGlobalKey()
+	if envKey := strings.TrimSpace(getenv(EnvMasterKey)); envKey != "" {
+		_ = SetGlobalKey(envKey)
+		return
+	}
+	// 仅在显式 dev 或未声明 APP_ENV（本地开发/单测兼容）时启用兜底密钥；
+	// prod/test 等受控环境未配置 BLADE_CRYPTO_MASTER_KEY 或调用 SetGlobalKey 时保持未初始化状态（Fail-Closed）。
+	appEnv := strings.ToLower(strings.TrimSpace(getenv("APP_ENV")))
+	if appEnv == "" || appEnv == "dev" {
+		_ = SetGlobalKey(defaultMasterSecret)
+	}
+}
+
+func resetGlobalKey() {
+	keyMu.Lock()
+	defaultAEAD = nil
+	defaultHMACKey = nil
+	keyMu.Unlock()
 }
 
 // SetGlobalKey 设置全局默认的字段级加解密与盲索引主密钥（通过 SHA-256 派生出标准 32 字节 AES-256 密钥）。
@@ -58,7 +85,7 @@ func SetGlobalKey(secret string) error {
 
 	keyMu.Lock()
 	defaultAEAD = aead
-	defaultHMACKey = hmacSeed[:]
+	defaultHMACKey = append([]byte(nil), hmacSeed[:]...)
 	keyMu.Unlock()
 	return nil
 }
@@ -73,7 +100,7 @@ func Encrypt(plaintext string) (string, error) {
 	aead := defaultAEAD
 	keyMu.RUnlock()
 	if aead == nil {
-		return "", errors.New("crypto cipher is not initialized")
+		return "", ErrCipherNotInitialized
 	}
 
 	nonce := make([]byte, aead.NonceSize())
@@ -100,7 +127,7 @@ func Decrypt(ciphertext string) (string, error) {
 	aead := defaultAEAD
 	keyMu.RUnlock()
 	if aead == nil {
-		return "", errors.New("crypto cipher is not initialized")
+		return "", ErrCipherNotInitialized
 	}
 
 	nonceSize := aead.NonceSize()
@@ -126,6 +153,9 @@ func BlindIndex(plaintext string) string {
 	keyMu.RLock()
 	hmacKey := defaultHMACKey
 	keyMu.RUnlock()
+	if len(hmacKey) == 0 {
+		panic("crypto hmac key is not initialized")
+	}
 
 	mac := hmac.New(sha256.New, hmacKey)
 	_, _ = mac.Write([]byte(trimmed))
@@ -172,6 +202,38 @@ func (es EncryptedString) String() string {
 	return string(es)
 }
 
+// MaskPhone 对手机号码字符串执行掩码脱敏（例如 `"13812345678"` -> `"138****5678"`）。
+// 若长度不足以按标准手机号保留前 3 后 4，则按安全降级规则掩码中间字符。
+func MaskPhone(phone string) string {
+	trimmed := strings.TrimSpace(phone)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	n := len(runes)
+	if n >= 7 {
+		return string(runes[:3]) + "****" + string(runes[n-4:])
+	}
+	if n <= 2 {
+		return MaskedPlaceholder
+	}
+	return string(runes[:1]) + "****" + string(runes[n-1:])
+}
+
+// MaskIDCard 对身份证号字符串执行掩码脱敏（保留前 6 位与后 4 位，中间替换为 `"********"`）。
+func MaskIDCard(idCard string) string {
+	trimmed := strings.TrimSpace(idCard)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	n := len(runes)
+	if n >= 15 {
+		return string(runes[:6]) + "********" + string(runes[n-4:])
+	}
+	return MaskPhone(trimmed)
+}
+
 // MaskEmail 对电子邮箱地址进行掩码脱敏（例如 `"alice@example.com"` -> `"a***e@example.com"`）。
 func MaskEmail(email string) string {
 	trimmed := strings.TrimSpace(email)
@@ -194,7 +256,7 @@ func MaskBankCard(card string) string {
 	if len(runes) > 8 {
 		return string(runes[:4]) + "********" + string(runes[len(runes)-4:])
 	}
-	return auditlog.MaskPhone(trimmed)
+	return MaskPhone(trimmed)
 }
 
 // MaskChineseName 对姓名进行掩码脱敏（例如 `"张三"` -> `"张*"`，`"欧阳修"` -> `"欧*修"`）。
@@ -218,9 +280,9 @@ func MaskByRule(rule, val string) string {
 	}
 	switch strings.ToLower(strings.TrimSpace(rule)) {
 	case "phone", "mobile":
-		return auditlog.MaskPhone(val)
+		return MaskPhone(val)
 	case "id_card", "idcard":
-		return auditlog.MaskIDCard(val)
+		return MaskIDCard(val)
 	case "email":
 		return MaskEmail(val)
 	case "bank_card", "bankcard":
@@ -228,7 +290,7 @@ func MaskByRule(rule, val string) string {
 	case "name", "real_name":
 		return MaskChineseName(val)
 	case "secret", "password", "token":
-		return auditlog.MaskedPlaceholder
+		return MaskedPlaceholder
 	default:
 		return val
 	}

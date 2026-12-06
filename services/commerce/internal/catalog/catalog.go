@@ -15,6 +15,7 @@ import (
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/persistence"
@@ -668,6 +669,103 @@ func saleQuery(s *domain.Session, q *gorm.DB, sales []string) *gorm.DB {
 		)`, s.Tenant, s.Tenant, sales)
 }
 
+func buyerPointsBalance(s *domain.Session) (int64, bool, error) {
+	var acc model.AssetAccount
+	err := s.Live("asset_account").Where("owner_id = ? AND asset_type = 'POINTS'", s.Actor.UserID).Take(&acc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, true, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return acc.Available, acc.Status == model.AccountActive, nil
+}
+
+func redeemableProductPredicate(tenant string, available int64, sales []string) (string, []any) {
+	args := []any{tenant, available}
+	serviceClause := "1 = 0"
+	if len(sales) > 0 {
+		serviceClause = "(blade_commerce_product.delivery_type = 'SERVICE' AND EXISTS (SELECT 1 FROM blade_commerce_service_binding sb WHERE sb.tenant_id = sku.tenant_id AND sb.sku_id = sku.id AND sb.provider_code IN ?))"
+		args = append(args, sales)
+	}
+	expr := `EXISTS (
+		SELECT 1 FROM blade_commerce_sku sku
+		WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id
+		  AND sku.is_deleted = 0 AND sku.status = 1 AND sku.points_price > 0 AND sku.points_price <= ?
+		  AND (
+			(blade_commerce_product.delivery_type = 'CARD' AND EXISTS (SELECT 1 FROM blade_commerce_card c WHERE c.tenant_id = sku.tenant_id AND c.sku_id = sku.id AND c.is_deleted = 0 AND c.status = 1))
+			OR (blade_commerce_product.delivery_type = 'FILE' AND EXISTS (SELECT 1 FROM blade_commerce_product_asset pa WHERE pa.tenant_id = sku.tenant_id AND pa.sku_id = sku.id))
+			OR ` + serviceClause + `
+		  )
+	)`
+	return expr, args
+}
+
+func (c Service) filterRedeemableServiceProducts(ctx context.Context, s *domain.Session, candidates []model.Product, available int64, sales []string) ([]model.Product, error) {
+	serviceIDs := make([]snowflake.ID, 0)
+	for _, p := range candidates {
+		if p.DeliveryType == model.DeliveryService {
+			serviceIDs = append(serviceIDs, p.ID)
+		}
+	}
+	if len(serviceIDs) == 0 || len(sales) == 0 {
+		return candidates, nil
+	}
+	var skus []model.SKU
+	if err := s.Live("sku").Where("product_id IN ? AND status = 1 AND points_price > 0 AND points_price <= ?", serviceIDs, available).
+		Order("sort,id").Find(&skus).Error; err != nil {
+		return nil, err
+	}
+	skuIDs := make([]snowflake.ID, 0, len(skus))
+	skusByProduct := make(map[snowflake.ID][]model.SKU, len(serviceIDs))
+	for _, sku := range skus {
+		skuIDs = append(skuIDs, sku.ID)
+		skusByProduct[sku.ProductID] = append(skusByProduct[sku.ProductID], sku)
+	}
+	bindings := make(map[snowflake.ID]model.ServiceBinding, len(skuIDs))
+	if len(skuIDs) > 0 {
+		var rows []model.ServiceBinding
+		if err := s.Table("service_binding").Where("sku_id IN ? AND provider_code IN ?", skuIDs, sales).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			bindings[row.SKUID] = row
+		}
+	}
+	buyerID := strconv.FormatInt(s.Actor.UserID, 10)
+	kept := make([]model.Product, 0, len(candidates))
+	for _, p := range candidates {
+		if p.DeliveryType != model.DeliveryService {
+			kept = append(kept, p)
+			continue
+		}
+		redeemable := false
+		for _, sku := range skusByProduct[p.ID] {
+			binding, ok := bindings[sku.ID]
+			if !ok {
+				continue
+			}
+			if binding.ProviderCode == config.VPNProviderCode {
+				preview, err := c.Providers.PreviewVPNPurchase(ctx, buyerID, p.ID.String(), binding.VersionID, 1)
+				if err == nil && preview != nil && preview.GetReason() == "" {
+					redeemable = true
+					break
+				}
+				continue
+			}
+			version, err := c.Providers.VerifyVersion(ctx, binding.ProviderCode, binding.VersionID)
+			if err == nil && version != nil && version.GetMaxQuantity() >= 1 {
+				redeemable = true
+				break
+			}
+		}
+		if redeemable {
+			kept = append(kept, p)
+		}
+	}
+	return kept, nil
+}
+
 // ListProducts 返回管理或已登录买家的稳定商品分页。
 func (c Service) ListProducts(ctx context.Context, r *v1.ProductListRequest, buyer bool) (*v1.ProductList, error) {
 	if r == nil || utf8.RuneCountInString(r.Keyword) > 100 || r.Status < 0 || r.Status > 3 {
@@ -677,6 +775,9 @@ func (c Service) ListProducts(ctx context.Context, r *v1.ProductListRequest, buy
 		return nil, domain.Invalid()
 	}
 	if buyer && (r.Status != 0 || r.AlertOnly) {
+		return nil, domain.Invalid()
+	}
+	if !buyer && r.OnlyRedeemable {
 		return nil, domain.Invalid()
 	}
 	if r.DeliveryType != "" && r.DeliveryType != model.DeliveryCard && r.DeliveryType != model.DeliveryFile && r.DeliveryType != model.DeliveryService {
@@ -748,12 +849,51 @@ func (c Service) ListProducts(ctx context.Context, r *v1.ProductListRequest, buy
 			q = q.Where(alertExpr, alertArgs...)
 		}
 	}
-	if e := q.Count(&out.Total).Error; e != nil {
-		return nil, e
-	}
 	var rows []model.Product
-	if e := q.Order(productOrderClause(s.Tenant, r.SortBy, buyer, sales)).Offset(int(page-1) * int(size)).Limit(int(size)).Find(&rows).Error; e != nil {
-		return nil, e
+	if buyer && r.OnlyRedeemable {
+		available, active, err := buyerPointsBalance(s)
+		if err != nil {
+			return nil, err
+		}
+		if !active || available <= 0 {
+			return out, nil
+		}
+		pred, predArgs := redeemableProductPredicate(s.Tenant, available, sales)
+		q = q.Where(pred, predArgs...)
+		var serviceCount int64
+		if err := q.Session(&gorm.Session{}).Where("blade_commerce_product.delivery_type = ?", model.DeliveryService).Count(&serviceCount).Error; err != nil {
+			return nil, err
+		}
+		if serviceCount > 0 {
+			var candidates []model.Product
+			if e := q.Order(productOrderClause(s.Tenant, r.SortBy, buyer, sales)).Find(&candidates).Error; e != nil {
+				return nil, e
+			}
+			filtered, err := c.filterRedeemableServiceProducts(ctx, s, candidates, available, sales)
+			if err != nil {
+				return nil, err
+			}
+			out.Total = int64(len(filtered))
+			offset := int(page-1) * int(size)
+			if offset < len(filtered) {
+				end := min(offset+int(size), len(filtered))
+				rows = filtered[offset:end]
+			}
+		} else {
+			if e := q.Count(&out.Total).Error; e != nil {
+				return nil, e
+			}
+			if e := q.Order(productOrderClause(s.Tenant, r.SortBy, buyer, sales)).Offset(int(page-1) * int(size)).Limit(int(size)).Find(&rows).Error; e != nil {
+				return nil, e
+			}
+		}
+	} else {
+		if e := q.Count(&out.Total).Error; e != nil {
+			return nil, e
+		}
+		if e := q.Order(productOrderClause(s.Tenant, r.SortBy, buyer, sales)).Offset(int(page-1) * int(size)).Limit(int(size)).Find(&rows).Error; e != nil {
+			return nil, e
+		}
 	}
 	for _, p := range rows {
 		out.Records = append(out.Records, productVO(p))
@@ -766,7 +906,7 @@ func (c Service) ListProducts(ctx context.Context, r *v1.ProductListRequest, buy
 		for i, p := range rows {
 			out.Records[i].EffectiveExchangeNotice = mergeNotice(policy.EffectiveExchangeNotice, p.NoticeMode, p.ExchangeNotice)
 		}
-		if err := c.addBuyerSKUs(s, rows, out.Records, sales); err != nil {
+		if err := c.addBuyerSKUs(s, rows, out.Records, sales, policy); err != nil {
 			return nil, err
 		}
 	} else if !buyer && len(rows) > 0 {
@@ -848,11 +988,13 @@ func (c Service) GetProduct(ctx context.Context, idRaw string, buyer bool) (*v1.
 		return nil, domain.Invalid()
 	}
 	out := &v1.ProductDetail{Product: productVO(p), Skus: []*v1.SKU{}}
+	var policy *v1.ShopPolicy
 	if buyer {
-		out.Product.EffectiveExchangeNotice, e = EffectiveExchangeNotice(ctx, s, p)
+		policy, e = readShopPolicy(ctx, s)
 		if e != nil {
 			return nil, e
 		}
+		out.Product.EffectiveExchangeNotice = mergeNotice(policy.EffectiveExchangeNotice, p.NoticeMode, p.ExchangeNotice)
 	}
 	for _, sku := range skus {
 		v := skuVO(sku)
@@ -861,7 +1003,7 @@ func (c Service) GetProduct(ctx context.Context, idRaw string, buyer bool) (*v1.
 			if e := s.Live("card").Where("sku_id = ? AND status = 1", sku.ID).Count(&count).Error; e != nil {
 				return nil, e
 			}
-			v.AvailableStock = strconv.FormatInt(count, 10)
+			applyCardStockDisplay(v, count, buyer, policy)
 		} else if p.DeliveryType == model.DeliveryFile {
 			var a model.ProductAsset
 			e := s.Table("product_asset").Where("sku_id = ?", sku.ID).Order("version DESC").Take(&a).Error

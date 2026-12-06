@@ -78,7 +78,7 @@ var (
 	memLocks = make(map[string]memoryEntry)
 )
 
-// Lock 分布式锁实例（同时作为 RedisLock 的别名主体）。
+// Lock 分布式锁实例。
 // 当全局 pkg/redis 已初始化时使用 Redis SetnxEx + Lua 脚本实现；
 // 当 Redis 未初始化时自动使用进程内内存锁回退，确保单测与降级场景下的并发安全。
 type Lock struct {
@@ -86,9 +86,6 @@ type Lock struct {
 	token string
 	ttl   time.Duration
 }
-
-// RedisLock 是 Lock 的类型别名，对齐分布式锁命名约定。
-type RedisLock = Lock
 
 // NewLock 构造一个针对指定业务 key 的分布式锁实例（尚未执行加锁）。
 // 若 key 未包含 `blade:` 前缀，会自动补全 `blade:lock:` 前缀；若已包含 `blade:` 前缀则保持原样。
@@ -112,11 +109,6 @@ func NewLock(key string, ttl time.Duration) (*Lock, error) {
 		token: token,
 		ttl:   ttl,
 	}, nil
-}
-
-// NewRedisLock 构造一个分布式锁实例（NewLock 的别名函数）。
-func NewRedisLock(key string, ttl time.Duration) (*RedisLock, error) {
-	return NewLock(key, ttl)
 }
 
 // Acquire 构造并立即尝试获取指定 key 的分布式锁。

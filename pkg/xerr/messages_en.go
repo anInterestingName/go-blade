@@ -96,4 +96,18 @@ var codeMsgMapEN = map[int]string{
 	CommerceRefundWindowExpired:  "The 30-day refund request window has expired",
 	CommerceRefundLimitReached:   "The refund request limit for this order has been reached",
 	CommerceRefundAlreadyHandled: "This refund request has already been processed or cancelled. Refresh and try again.",
+
+	MailUnavailable:            "Email service is not configured or has been disabled",
+	MailChannelNotFound:        "Mail channel not found",
+	MailChannelConflict:        "The mail channel configuration has changed. Refresh and try again.",
+	MailChannelDeleteForbidden: "An active mail channel cannot be deleted directly",
+	MailCredentialRequired:     "Authentication credentials are required when creating a mail channel",
+	MailKeyringUnavailable:     "The mail credential encryption keyring is unavailable",
+	MailSSRFBlocked:            "The target mail server address is blocked by security policy",
+	MailTemplateNotFound:       "Mail template scene not found",
+	MailTemplateInvalid:        "Invalid mail template format or variables",
+	MailTemplateConflict:       "The mail template or brand profile has changed. Refresh and try again.",
+	MailHeaderInjection:        "Mail header fields cannot contain line breaks or control characters",
+	MailTestRateLimited:        "Too many test email attempts. Please try again later.",
+	MailDeliveryFailed:         "Email delivery failed. Check the mail channel diagnostics.",
 }

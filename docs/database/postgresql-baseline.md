@@ -63,7 +63,7 @@ go test -tags=integration ./services/auth/internal/server ./services/system/inte
 
 - 关联写入在 PostgreSQL 与 MySQL 上都使用 `FOR UPDATE`。检查包含经营租户、适用的逻辑删除与 DataScope 条件。需要同时锁定商品与 SKU 时，先锁商品再锁 SKU。真实 PostgreSQL 验证了父商品锁等待、删除后拒绝新增 SKU 及同版本更新只有一笔成功。 [关联检查](../../services/commerce/internal/persistence/references.go) · [持久化测试](../../services/commerce/internal/persistence/postgres_integration_test.go)
 - 商城事务通过统一的数据库错误分类识别死锁、序列化冲突及锁超时，并在请求时限内最多尝试三次整事务。并发开户遇到重复键时，插入的嵌套事务回滚到保存点，随后重新锁定已提交账户。重复兑换在事务回滚后按原请求键回查。分别验证了最后一张卡、最后一笔积分、同请求重放和逐步写入失败的整单回滚。 [事务和请求重放](../../services/commerce/internal/domain/session.go) · [锁超时测试](../../services/commerce/internal/domain/postgres_integration_test.go) · [业务测试](../../services/commerce/internal/server/postgres_integration_test.go)
-- 历史窗口对账将数据库求和的完整十进制结果读入字符串，再以大整数核对账本及结算，覆盖窗口之外的大额扣减。卡密以原密钥重建服务后能读出原值，已成交快照和资料下载权益保留。履约验证使用仿真 gRPC 交付方，覆盖回复超时后以原履约 ID 回查和 Worker 重建后继续处理。确认未交付时保留原结算并记录稳定失败原因，积分补偿由独立工单跟进。 [账本核对](../../services/commerce/internal/reconciliation/reconciliation.go) · [履约测试](../../services/commerce/internal/server/service_fulfillment_test.go) · [积分补偿工单](../../.scratch/vpn/issues/12-fulfillment-reconciliation.md)
+- 历史窗口对账将数据库求和的完整十进制结果读入字符串，再以大整数核对账本及结算，覆盖窗口之外的大额扣减。卡密以原密钥重建服务后能读出原值，已成交快照和资料下载权益保留。履约验证使用仿真 gRPC 交付方，覆盖回复超时后以原履约 ID 回查和 Worker 重建后继续处理。确认未交付时保留原结算并记录稳定失败原因，积分补偿由独立对账与补偿流程跟进。 [账本核对](../../services/commerce/internal/reconciliation/reconciliation.go) · [履约测试](../../services/commerce/internal/server/service_fulfillment_test.go)
 
 ```sh
 go test -tags=integration ./services/commerce/internal/server ./services/commerce/internal/persistence ./services/commerce/internal/domain ./services/commerce/internal/schema -run '^TestPostgreSQLCommerce' -count=1 -v

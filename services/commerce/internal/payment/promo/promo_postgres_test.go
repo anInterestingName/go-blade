@@ -357,10 +357,14 @@ func TestPostgreSQLPromoPreviewAndRateLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(`INSERT INTO blade_commerce_payment_merchant
 		(id,channel,merchant_ref,app_ref,gateway_url,name,revision,tenant_id,create_time,update_time,status,is_deleted)
-		VALUES (701,'EPAY','epay-1','','https://epay.example.test','易支付商户',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
+		VALUES
+		(701,'EPAY','epay-1','','https://epay.example.test','易支付商户',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0),
+		(703,'EPAY_V2','epay-v2-1','','https://epayv2.example.test','易支付V2商户',1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO blade_commerce_payment_binding
 		(id,method,merchant_id,channel,sort,revision,tenant_id,create_time,update_time,status,is_deleted)
-		VALUES (702,'ALIPAY',701,'EPAY',1,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
+		VALUES
+		(702,'ALIPAY',701,'EPAY',1,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0),
+		(704,'WECHAT',703,'EPAY_V2',2,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
 
 	// 创建活动 1：满 0 减 1000 分，最低实付 100 分，允许阶梯加赠，禁止易支付。
 	camp, err := svc.SavePromoCampaign(adminCtx, &v1.SavePromoCampaignRequest{
@@ -419,9 +423,13 @@ func TestPostgreSQLPromoPreviewAndRateLimit(t *testing.T) {
 	require.Equal(t, "5500", customPreview.FinalPoints)
 	require.True(t, customPreview.TierBonusStacked)
 
-	// 4. allow_epay=false 且 method=ALIPAY 绑定易支付 -> 预判拦截 48224。
+	// 4. allow_epay=false 且 method=ALIPAY（绑定 EPAY）或 WECHAT（绑定 EPAY_V2）-> 均预判拦截 48224。
 	_, err = svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
 		PricingMode: PricingScopeCustom, AmountFen: "5000", PromoCode: "SAVE-10", Method: channel.Alipay, ClientIp: "198.51.100.10",
+	})
+	require.Equal(t, xerr.CommercePromoIneligible, promoErrCode(t, err))
+	_, err = svc.PreviewRechargePromo(buyerCtx, &v1.PreviewRechargePromoRequest{
+		PricingMode: PricingScopeCustom, AmountFen: "5000", PromoCode: "SAVE-10", Method: channel.WeChat, ClientIp: "198.51.100.10",
 	})
 	require.Equal(t, xerr.CommercePromoIneligible, promoErrCode(t, err))
 

@@ -22,7 +22,6 @@ const (
 )
 
 var (
-	legacyColonParamPattern = regexp.MustCompile(`/:([A-Za-z_][A-Za-z0-9_]*)`)
 	openAPIPathParamPattern = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 	canonicalHTTPMethodRank = map[string]int{
 		"get":     0,
@@ -53,34 +52,34 @@ type schemaVariantKey struct {
 	excludedPathFields string
 }
 
-type legacyRouteEntry struct {
+type baselineRouteEntry struct {
 	rawPath string
 	method  string
 }
 
-type legacyRouteKey struct {
+type baselineRouteKey struct {
 	upperMethod   string
 	canonicalPath string
 }
 
-// GenerateOpenAPI 根据已加载的服务契约注册表与过渡期 legacyYAML 基线生成确定的 OpenAPI 3.0.3 文档字节序列。
-// 当注册表为 nil 或尚未包含任何 HTTP 路由（例如零注解过渡期基线）时，函数仅校验 legacyYAML 的合法性并原样返回其字节副本；
-// 当存在已标注 HTTP 路由时，会执行与 legacyYAML 的同 Method+Path 冲突阻断检查、生成各路由 Operation 与组件 Schema，
+// GenerateOpenAPI 根据已加载的服务契约注册表与可选网关原生 baselineYAML 基线生成确定的 OpenAPI 3.0.3 文档字节序列。
+// 当注册表为 nil 或尚未包含任何 HTTP 路由时，函数校验 baselineYAML 的合法性并原样返回其字节副本；
+// 当存在已标注 HTTP 路由时，会执行与 baselineYAML 的同 Method+Path 冲突阻断检查、生成各路由 Operation 与组件 Schema，
 // 并验证最终文档中全部内部 $ref 引用可解析后输出确定性排序的 2 空格缩进 LF YAML。
-func (r *Registry) GenerateOpenAPI(legacyYAML []byte) ([]byte, error) {
+func (r *Registry) GenerateOpenAPI(baselineYAML []byte) ([]byte, error) {
 	var routes []HTTPRouteSpec
 	if r != nil {
 		routes = r.HTTPRoutes()
 	}
 
 	if len(routes) == 0 {
-		if err := validateLegacyBaselineYAML(legacyYAML); err != nil {
+		if err := validateBaselineYAML(baselineYAML); err != nil {
 			return nil, err
 		}
-		return slices.Clone(legacyYAML), nil
+		return slices.Clone(baselineYAML), nil
 	}
 
-	rootDoc, err := parseOrBootstrapOpenAPIRoot(legacyYAML)
+	rootDoc, err := parseOrBootstrapOpenAPIRoot(baselineYAML)
 	if err != nil {
 		return nil, err
 	}
@@ -93,12 +92,12 @@ func (r *Registry) GenerateOpenAPI(legacyYAML []byte) ([]byte, error) {
 	schemasNode := ensureMappingKey(componentsNode, "schemas")
 	tagsNode := ensureSequenceKey(rootMap, "tags")
 
-	legacyRoutes, usedOpIDs, err := collectLegacyRoutesAndOpIDs(pathsNode)
+	baselineRoutes, usedOpIDs, err := collectBaselineRoutesAndOpIDs(pathsNode)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := detectLegacyRouteConflicts(routes, legacyRoutes); err != nil {
+	if err := detectBaselineRouteConflicts(routes, baselineRoutes); err != nil {
 		return nil, err
 	}
 
@@ -114,7 +113,7 @@ func (r *Registry) GenerateOpenAPI(legacyYAML []byte) ([]byte, error) {
 
 	for i := 0; i+1 < len(schemasNode.Content); i += 2 {
 		name := schemasNode.Content[i].Value
-		gen.claimedSchemas[name] = "__legacy__"
+		gen.claimedSchemas[name] = "__baseline__"
 	}
 
 	for _, route := range routes {
@@ -142,11 +141,11 @@ func (r *Registry) GenerateOpenAPI(legacyYAML []byte) ([]byte, error) {
 	return out, nil
 }
 
-func validateLegacyBaselineYAML(legacyYAML []byte) error {
-	if len(bytes.TrimSpace(legacyYAML)) == 0 {
+func validateBaselineYAML(baselineYAML []byte) error {
+	if len(bytes.TrimSpace(baselineYAML)) == 0 {
 		return errors.New("contract: OpenAPI 基线 YAML 不能为空（当前无已标注 HTTP 路由）")
 	}
-	doc, err := parseSingleYAMLMapping(legacyYAML)
+	doc, err := parseSingleYAMLMapping(baselineYAML)
 	if err != nil {
 		return fmt.Errorf("contract: 解析 OpenAPI 基线 YAML 失败: %w", err)
 	}
@@ -166,18 +165,18 @@ func validateLegacyBaselineYAML(legacyYAML []byte) error {
 	return nil
 }
 
-func parseOrBootstrapOpenAPIRoot(legacyYAML []byte) (*yaml.Node, error) {
-	if len(bytes.TrimSpace(legacyYAML)) == 0 {
+func parseOrBootstrapOpenAPIRoot(baselineYAML []byte) (*yaml.Node, error) {
+	if len(bytes.TrimSpace(baselineYAML)) == 0 {
 		return newCanonicalOpenAPIRootDoc(), nil
 	}
-	doc, err := parseSingleYAMLMapping(legacyYAML)
+	doc, err := parseSingleYAMLMapping(baselineYAML)
 	if err != nil {
-		return nil, fmt.Errorf("contract: 解析 legacy OpenAPI YAML 失败: %w", err)
+		return nil, fmt.Errorf("contract: 解析基线 OpenAPI YAML 失败: %w", err)
 	}
 	root := doc.Content[0]
 	if oaNode := lookupMappingValue(root, "openapi"); oaNode != nil {
 		if oaNode.Kind != yaml.ScalarNode || strings.TrimSpace(oaNode.Value) != openAPIVersion303 {
-			return nil, fmt.Errorf("contract: legacy OpenAPI 版本必须为 %q（实际为 %q）", openAPIVersion303, oaNode.Value)
+			return nil, fmt.Errorf("contract: 基线 OpenAPI 版本必须为 %q（实际为 %q）", openAPIVersion303, oaNode.Value)
 		}
 	} else {
 		setMappingScalar(root, "openapi", openAPIVersion303)
@@ -292,8 +291,8 @@ func ensureOpenAPIRootMetadata(root *yaml.Node) {
 	}
 }
 
-func collectLegacyRoutesAndOpIDs(pathsNode *yaml.Node) (map[legacyRouteKey]legacyRouteEntry, map[string]struct{}, error) {
-	routes := make(map[legacyRouteKey]legacyRouteEntry)
+func collectBaselineRoutesAndOpIDs(pathsNode *yaml.Node) (map[baselineRouteKey]baselineRouteEntry, map[string]struct{}, error) {
+	routes := make(map[baselineRouteKey]baselineRouteEntry)
 	opIDs := make(map[string]struct{})
 	if pathsNode == nil || pathsNode.Kind != yaml.MappingNode {
 		return routes, opIDs, nil
@@ -305,9 +304,9 @@ func collectLegacyRoutesAndOpIDs(pathsNode *yaml.Node) (map[legacyRouteKey]legac
 		if pathItem == nil || pathItem.Kind != yaml.MappingNode {
 			continue
 		}
-		canon, err := normalizeLegacyPathForConflict(rawPath)
+		canon, err := normalizeBaselinePathForConflict(rawPath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("contract: legacy OpenAPI 路径 %q 无效: %w", rawPath, err)
+			return nil, nil, fmt.Errorf("contract: 基线 OpenAPI 路径 %q 无效: %w", rawPath, err)
 		}
 		for j := 0; j+1 < len(pathItem.Content); j += 2 {
 			methodKey := strings.ToLower(strings.TrimSpace(pathItem.Content[j].Value))
@@ -315,7 +314,7 @@ func collectLegacyRoutesAndOpIDs(pathsNode *yaml.Node) (map[legacyRouteKey]legac
 				continue
 			}
 			upperMethod := strings.ToUpper(methodKey)
-			routes[legacyRouteKey{upperMethod: upperMethod, canonicalPath: canon}] = legacyRouteEntry{
+			routes[baselineRouteKey{upperMethod: upperMethod, canonicalPath: canon}] = baselineRouteEntry{
 				rawPath: rawPath,
 				method:  upperMethod,
 			}
@@ -330,25 +329,23 @@ func collectLegacyRoutesAndOpIDs(pathsNode *yaml.Node) (map[legacyRouteKey]legac
 	return routes, opIDs, nil
 }
 
-func normalizeLegacyPathForConflict(rawPath string) (string, error) {
+func normalizeBaselinePathForConflict(rawPath string) (string, error) {
 	if canon, _, err := normalizePathSegments(rawPath); err == nil {
 		return canon, nil
 	}
-	replaced := legacyColonParamPattern.ReplaceAllString(rawPath, "/{${1}}")
-	replaced = openAPIPathParamPattern.ReplaceAllString(replaced, "{}")
-	return replaced, nil
+	return openAPIPathParamPattern.ReplaceAllString(rawPath, "{}"), nil
 }
 
-func detectLegacyRouteConflicts(routes []HTTPRouteSpec, legacyRoutes map[legacyRouteKey]legacyRouteEntry) error {
+func detectBaselineRouteConflicts(routes []HTTPRouteSpec, baselineRoutes map[baselineRouteKey]baselineRouteEntry) error {
 	for _, route := range routes {
 		canon, _, err := normalizePathSegments(route.Path)
 		if err != nil {
 			canon = openAPIPathParamPattern.ReplaceAllString(route.NormalizedPath, "{}")
 		}
 		upperMethod := strings.ToUpper(route.HTTPMethod)
-		if entry, exists := legacyRoutes[legacyRouteKey{upperMethod: upperMethod, canonicalPath: canon}]; exists {
+		if entry, exists := baselineRoutes[baselineRouteKey{upperMethod: upperMethod, canonicalPath: canon}]; exists {
 			return fmt.Errorf(
-				"contract: openapi legacy conflict: duplicate route %s %s (rpc %s conflicts with legacy.yaml path %q); remove migrated route from legacy.yaml",
+				"contract: openapi baseline conflict: duplicate route %s %s (rpc %s conflicts with baseline path %q)",
 				upperMethod, route.NormalizedPath, route.FullMethod, entry.rawPath,
 			)
 		}

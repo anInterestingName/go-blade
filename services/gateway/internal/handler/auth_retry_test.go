@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -38,7 +39,7 @@ func TestAuthenticationHTTPDoesNotRetryConsumedCredentials(t *testing.T) {
 			GetCaptchaKey() string
 			GetCaptchaCode() string
 		}); ok {
-			valid, err := pkgredis.VerifyCaptcha(ctx, credentials.GetCaptchaKey(), credentials.GetCaptchaCode(), true)
+			valid, err := pkgcaptcha.VerifyCaptcha(ctx, credentials.GetCaptchaKey(), credentials.GetCaptchaCode(), true)
 			if err != nil || !valid {
 				return nil, status.Error(codes.InvalidArgument, "图形验证码错误或已使用")
 			}
@@ -81,7 +82,7 @@ func TestAuthenticationHTTPDoesNotRetryConsumedCredentials(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.path, func(t *testing.T) {
 			calls.Store(0)
-			captcha, err := pkgredis.GenerateCaptcha(t.Context(), 0)
+			captcha, err := pkgcaptcha.GenerateCaptcha(t.Context(), 0)
 			require.NoError(t, err)
 			body, err := json.Marshal(map[string]string{
 				"account": "synthetic-account", "password": "synthetic-password",

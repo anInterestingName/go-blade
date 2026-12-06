@@ -3,6 +3,8 @@ Name: auth-api
 Host: 0.0.0.0
 Port: 8888
 
+# Upstreams.System 复用同一连接调用 SystemService 与 mail.v1.MailService（内部发信/就绪探测需机器 scope: blade.rpc.system.mail-dispatch）。
+# 邮箱验证码摘要密钥 EMAIL_HMAC_SECRET (>=32字节) 仍由环境变量/Secret 注入，发信通道与模板统一由 System 托管。
 Upstreams:
   System:
     Timeout: 5000
@@ -12,6 +14,13 @@ Auth:
   BrowserSessionEnabled: true
   BrowserSessionPolicyVersion: 1
   BrowserSessionCleanup:
+    Enabled: true
+    IntervalSeconds: 3600
+    BatchSize: 500
+    MaxBatchesPerRun: 20
+    GracePeriodSeconds: 3600
+  # 过期邮箱认证流水（blade_auth_email_flow）清理（经 river_auth 调度，绝不触碰不可变审计表 blade_auth_email_recovery）。
+  EmailFlowCleanup:
     Enabled: true
     IntervalSeconds: 3600
     BatchSize: 500
@@ -33,3 +42,10 @@ Telemetry:
 RpcServer:
   ListenOn: 0.0.0.0:9001
   Timeout: 5000
+
+# 认证中心后台周期任务使用的独立 River Schema 与有界 PGX 连接池配置（Schema 由部署期 scripts/cmd/migrate 迁移）。
+River:
+  Schema: river_auth
+  MaxConns: 8
+  MinConns: 1
+  MaxWorkers: 4

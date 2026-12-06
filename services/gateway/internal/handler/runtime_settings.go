@@ -18,6 +18,8 @@ import (
 	"google.golang.org/grpc"
 )
 
+const commerceSettingsPath = "/blade-commerce/settings"
+
 type runtimeSettingView struct {
 	Key                string       `json:"key"`
 	DisplayName        string       `json:"displayName"`
@@ -154,7 +156,6 @@ func handleUpdateManagedSetting(s *svc.ServiceContext) http.HandlerFunc {
 func requireRuntimeSettingsPermission(s *svc.ServiceContext, permission, denied string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		w.Header().Set("Cache-Control", "no-store")
 		if !hasRuntimeSettingsPermission(ctx, permission) {
 			response.FailJsonWithStatus(ctx, w, http.StatusForbidden, xerr.Forbidden, denied)
 			return
@@ -162,9 +163,6 @@ func requireRuntimeSettingsPermission(s *svc.ServiceContext, permission, denied 
 		if s == nil || isClientNil(s.SettingsClient) {
 			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
 			return
-		}
-		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		}
 		next(w, r)
 	}

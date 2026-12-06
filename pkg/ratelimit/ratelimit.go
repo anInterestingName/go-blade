@@ -3,17 +3,18 @@ package ratelimit
 
 import (
 	"context"
-	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/httputil"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -179,15 +180,16 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, error) {
 	}
 
 	if r, err := pkgredis.GetRedis(); err == nil && r != nil {
-		res, err := r.EvalCtx(
+		res, evalErr := r.EvalCtx(
 			ctx,
 			rateLimitLuaScript,
 			[]string{fullKey},
 			strconv.Itoa(cfg.Rate),
 			strconv.FormatInt(windowMs, 10),
 		)
-		if err != nil {
-			return false, fmt.Errorf("redis rate limit eval failed: %w", err)
+		if evalErr != nil {
+			logx.WithContext(ctx).Errorf("[ratelimit] redis eval failed, falling back to in-memory limiter (key=%s): %v", fullKey, evalErr)
+			return l.allowMemory(fullKey), nil
 		}
 		if code, ok := res.(int64); ok {
 			return code == 1, nil
@@ -240,39 +242,29 @@ func (l *Limiter) allowMemory(fullKey string) bool {
 }
 
 // DefaultKeyExtractor 默认的 HTTP 请求限流维度提取函数：
-// 提取格式为 "<tenantID>:<path>:<clientIP>"。
+// 提取格式为 "<tenantID>:<path>:<clientIP>"（未配置可信代理时不采信 X-Forwarded-For）。
 func DefaultKeyExtractor(r *http.Request) string {
-	tenantID := tenant.FromTenant(r.Context())
-	if hdrTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); hdrTenant != "" && tenantID == tenant.DefaultTenantID {
-		tenantID = hdrTenant
-	}
-	clientIP := extractClientIP(r)
-	return tenantID + ":" + r.URL.Path + ":" + clientIP
+	return DefaultKeyExtractorWithTrustedCIDRs()(r)
 }
 
-func extractClientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
+// DefaultKeyExtractorWithTrustedCIDRs 构造结合可信代理 CIDR 的限流维度提取函数。
+func DefaultKeyExtractorWithTrustedCIDRs(trustedCIDRs ...string) func(r *http.Request) string {
+	return func(r *http.Request) string {
+		tenantID := tenant.FromTenant(r.Context())
+		if hdrTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); hdrTenant != "" && tenantID == tenant.DefaultTenantID {
+			tenantID = hdrTenant
 		}
+		clientIP := httputil.ExtractClientIP(r, trustedCIDRs...)
+		if clientIP == "" {
+			clientIP = "unknown"
+		}
+		return tenantID + ":" + r.URL.Path + ":" + clientIP
 	}
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-Ip")); xri != "" {
-		return xri
-	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
-	}
-	if strings.TrimSpace(r.RemoteAddr) != "" {
-		return strings.TrimSpace(r.RemoteAddr)
-	}
-	return "unknown"
 }
 
 // RateLimitMiddleware 构造 HTTP 限流保护中间件。
 // 当 keyExtractor 为 nil 时默认按 "租户 + 路由路径 + 客户端 IP" 维度限流；
-// 当超出窗口限流阈值时返回 HTTP 429 TooManyRequests 及统一 Response JSON 结构。
+// 当超出窗口限流阈值时返回 HTTP 429 TooManyRequests；当限流器发生内部检查错误时记录日志并返回 HTTP 503 而非伪装为 429。
 func RateLimitMiddleware(limiter *Limiter, keyExtractor func(r *http.Request) string) func(http.HandlerFunc) http.HandlerFunc {
 	if limiter == nil {
 		limiter = NewLimiter(Config{})
@@ -281,11 +273,26 @@ func RateLimitMiddleware(limiter *Limiter, keyExtractor func(r *http.Request) st
 		keyExtractor = DefaultKeyExtractor
 	}
 
+	return rateLimitMiddlewareWithCheck(limiter.Allow, keyExtractor)
+}
+
+func rateLimitMiddlewareWithCheck(allow func(context.Context, string) (bool, error), keyExtractor func(r *http.Request) string) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			key := keyExtractor(r)
-			allowed, err := limiter.Allow(r.Context(), key)
-			if err != nil || !allowed {
+			allowed, err := allow(r.Context(), key)
+			if err != nil {
+				logx.WithContext(r.Context()).Errorf("[ratelimit] limiter check failed (key=%s): %v", key, err)
+				response.FailJsonWithStatus(
+					r.Context(),
+					w,
+					http.StatusServiceUnavailable,
+					xerr.ServiceUnavailable,
+					xerr.MapErrMsgCtx(r.Context(), xerr.ServiceUnavailable),
+				)
+				return
+			}
+			if !allowed {
 				response.FailJsonWithStatus(
 					r.Context(),
 					w,

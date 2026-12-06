@@ -53,6 +53,6 @@ Saber“系统管理 → 客户端管理”调用`/blade-auth/client/list|detail
 
 ## 验证与恢复
 
-统一Go检查、Proto再生成一致性、Saber类型检查和生产构建分别记录在[执行记录](../.scratch/frontend-microservices-integration/batch7-execution.md)。这些检查不证明真实Hydra换票、SMTP投递、共享jsreport多租户或浏览器流程已通过。
+统一Go检查、Proto再生成一致性、Saber类型检查和生产构建已按 Batch 7 检查清单完成验证（过程记录留存于本地临时归档）。这些检查不证明真实Hydra换票、SMTP投递、共享jsreport多租户或浏览器流程已通过。
 
 出现pending状态时先等待原30秒租约结束，再使用原操作键重试；失败响应不表示远端没有执行。不要在恢复过程中重配凭据派生密钥。回滚优先关闭可选开关和入口，保留新表、绑定修订与墓碑，避免降级恢复历史邮箱身份或遗失远端注册/模板映射。

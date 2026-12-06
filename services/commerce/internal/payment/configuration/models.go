@@ -22,13 +22,13 @@ type ConfigRecord struct {
 	// TenantID 是配置所属租户。
 	TenantID string
 	// CreateUser 是创建人。
-	CreateUser int64
+	CreateUser snowflake.ID
 	// CreateDept 是创建时部门。
-	CreateDept int64
+	CreateDept snowflake.ID
 	// CreateTime 是创建时间。
 	CreateTime time.Time `gorm:"autoCreateTime:false"`
 	// UpdateUser 是最近修改人。
-	UpdateUser int64
+	UpdateUser snowflake.ID
 	// UpdateTime 是最近修改时间。
 	UpdateTime time.Time `gorm:"autoUpdateTime:false"`
 	// Status 是启停状态。
@@ -48,11 +48,11 @@ type MerchantRecord struct {
 	AppRef string
 	// Name 是租户可编辑的名称。
 	Name string
-	// GatewayURL 是易支付商户创建时固定的 API 基地址。
+	// GatewayURL 是易支付（V1/V2）商户创建时固定的 API 基地址。
 	GatewayURL string
 	// NotifyURL 是商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
 	NotifyURL string
-	// AllowRefund 表示是否允许对该商户已支付订单发起原路退款（EPAY 恒为 false）。
+	// AllowRefund 表示是否允许对该商户已支付订单发起原路退款（各渠道默认 false，按需显式开启）。
 	AllowRefund bool
 	// AllowUserRefund 表示是否允许买家自助提交充值退款申请（需同时开启 AllowRefund）。
 	AllowUserRefund bool
@@ -100,7 +100,7 @@ type credentialRecord struct {
 	// TenantID 是凭据所属租户。
 	TenantID string
 	// CreateUser 是凭据提交人。
-	CreateUser int64
+	CreateUser snowflake.ID
 	// CreateTime 是提交时间。
 	CreateTime time.Time `gorm:"autoCreateTime:false"`
 }
@@ -108,8 +108,8 @@ type credentialRecord struct {
 func newConfigRecord(s *domain.Session, status int16) ConfigRecord {
 	now := domain.Now()
 	return ConfigRecord{
-		ID: snowflake.NextID(), Revision: 1, TenantID: s.Tenant, CreateUser: s.Actor.UserID,
-		CreateDept: s.Actor.DeptID, CreateTime: now, UpdateUser: s.Actor.UserID, UpdateTime: now, Status: status,
+		ID: snowflake.NextID(), Revision: 1, TenantID: s.Tenant, CreateUser: snowflake.ID(s.Actor.UserID),
+		CreateDept: snowflake.ID(s.Actor.DeptID), CreateTime: now, UpdateUser: snowflake.ID(s.Actor.UserID), UpdateTime: now, Status: status,
 	}
 }
 

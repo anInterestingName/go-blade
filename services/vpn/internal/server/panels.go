@@ -12,6 +12,7 @@ import (
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/vpn/internal/config"
@@ -29,7 +30,14 @@ func (s *Server) authorizePanel(ctx context.Context, permission, targetTenant st
 	if claims.TenantID != tenant.DefaultTenantID {
 		return nil, nil, status.Error(codes.PermissionDenied, "面板管理仅限获授权的平台运维")
 	}
-	policy, err := s.access.ResolveBusinessAccess(ctx, &systemv1.ResolveBusinessAccessRequest{Permission: permission, TargetTenantId: targetTenant})
+	req := &systemv1.ResolveBusinessAccessRequest{Permission: permission, TargetTenantId: targetTenant}
+	if policy, ok := rpc.ResolvedBusinessAccess(ctx, req); ok {
+		if !policy.GetAllowed() || !policy.GetAllData() || policy.GetUserId() != claims.UserID {
+			return nil, nil, status.Error(codes.PermissionDenied, "面板管理仅限获授权的平台运维")
+		}
+		return claims, policy, nil
+	}
+	policy, err := s.access.ResolveBusinessAccess(ctx, req)
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.PermissionDenied, codes.Unauthenticated:
@@ -69,7 +77,7 @@ func (row panelRow) view() *v1.PanelView {
 	return out
 }
 
-// ListPanels 分页返回平台面板和最近采样。
+// ListPanels 分页返回平台面板和最近采样，支持关键字与状态筛选及全量状态计数。
 func (s *Server) ListPanels(ctx context.Context, req *v1.ListPanelsRequest) (*v1.ListPanelsResponse, error) {
 	if _, err := s.panelAccess(ctx, v1.PermissionPanelView); err != nil {
 		return nil, err
@@ -78,13 +86,57 @@ func (s *Server) ListPanels(ctx context.Context, req *v1.ListPanelsRequest) (*v1
 	if current < 1 || current > 100000 || size < 1 || size > 100 {
 		return nil, status.Error(codes.InvalidArgument, "分页超出范围")
 	}
+	keyword := strings.TrimSpace(req.GetKeyword())
+	if utf8.RuneCountInString(keyword) > 100 {
+		return nil, status.Error(codes.InvalidArgument, "搜索关键字过长")
+	}
+	filterStatus := strings.TrimSpace(req.GetStatus())
+	switch filterStatus {
+	case "", "all", "connected", "alert", "disabled":
+	default:
+		return nil, status.Error(codes.InvalidArgument, "面板状态筛选无效")
+	}
 	out := &v1.ListPanelsResponse{Current: current, Size: size}
 	var rows []panelRow
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := panelDB(ctx, tx).Count(&out.Total).Error; err != nil {
+		baseQ := panelDB(ctx, tx)
+		if keyword != "" {
+			like := "%" + strings.ToLower(keyword) + "%"
+			baseQ = baseQ.Where("(LOWER(name) LIKE ? OR LOWER(panel_key) LIKE ? OR LOWER(origin) LIKE ?)", like, like, like)
+		}
+		var counts struct {
+			AllCount       int64 `gorm:"column:all_count"`
+			ConnectedCount int64 `gorm:"column:connected_count"`
+			AlertCount     int64 `gorm:"column:alert_count"`
+			DisabledCount  int64 `gorm:"column:disabled_count"`
+		}
+		if err := baseQ.Session(&gorm.Session{}).Select(
+			"COUNT(*) AS all_count, " +
+				"COALESCE(SUM(CASE WHEN status = 1 AND probe_status = 1 THEN 1 ELSE 0 END), 0) AS connected_count, " +
+				"COALESCE(SUM(CASE WHEN status = 1 AND probe_status <> 1 THEN 1 ELSE 0 END), 0) AS alert_count, " +
+				"COALESCE(SUM(CASE WHEN status <> 1 THEN 1 ELSE 0 END), 0) AS disabled_count",
+		).Scan(&counts).Error; err != nil {
 			return err
 		}
-		return panelDB(ctx, tx).Order("id DESC").Limit(int(size)).Offset(int((current - 1) * size)).Find(&rows).Error
+		out.StatusCounts = &v1.PanelStatusCounts{
+			All:       counts.AllCount,
+			Connected: counts.ConnectedCount,
+			Alert:     counts.AlertCount,
+			Disabled:  counts.DisabledCount,
+		}
+		listQ := baseQ.Session(&gorm.Session{})
+		switch filterStatus {
+		case "connected":
+			listQ = listQ.Where("status = 1 AND probe_status = 1")
+		case "alert":
+			listQ = listQ.Where("status = 1 AND probe_status <> 1")
+		case "disabled":
+			listQ = listQ.Where("status <> 1")
+		}
+		if err := listQ.Count(&out.Total).Error; err != nil {
+			return err
+		}
+		return listQ.Order("id DESC").Limit(int(size)).Offset(int((current - 1) * size)).Find(&rows).Error
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "面板列表暂不可用")
@@ -198,7 +250,7 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 func (s *Server) checkPanelReferences(ctx context.Context, tx *gorm.DB, key string) error {
 	var count int64
 	// 全局引用检查显式遍历各租户，主表锁由调用方持有。
-	if err := tx.WithContext(ctx).Table("blade_vpn_account").Where("panel_key = ?", key).Count(&count).Error; err != nil {
+	if err := tx.WithContext(ctx).Table("blade_vpn_account").Where("panel_key = ? AND is_deleted = 0", key).Count(&count).Error; err != nil {
 		return err
 	}
 	if count != 0 {

@@ -11,6 +11,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -168,7 +169,7 @@ func TestCommercePaymentSwitch(t *testing.T) {
 	callers := map[string]rpc.ServiceCallerPolicy{
 		caller: {Caller: caller, AllowedNamespaces: map[string]struct{}{"commerce": {}}},
 	}
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "system")
 	first := NewSystemServer(fixture.svcCtx, WithSettingsCallers(callers))
 	second := NewSystemServer(fixture.svcCtx, WithSettingsCallers(callers))
 	ctx := incomingMachineUserCtx(t, issuer, "commerce", "100001", 100)

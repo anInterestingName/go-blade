@@ -28,8 +28,10 @@ import (
 	pkghealth "github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/vpn/internal/marzban"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -92,16 +94,22 @@ func TestVPNAndFulfillmentContractLoad(t *testing.T) {
 
 	grantMethod, ok := reg.Method(v1.VPNService_GrantSubscription_FullMethodName)
 	require.True(t, ok)
-	require.True(t, grantMethod.HTTP.CustomHandler)
-	require.Equal(t, contract.RequestModeCustom, grantMethod.HTTP.RequestMode)
-	require.Equal(t, contract.ResponseModeCustom, grantMethod.HTTP.ResponseMode)
+	require.False(t, grantMethod.HTTP.CustomHandler)
+	require.Equal(t, contract.RequestModeJSONStrict, grantMethod.HTTP.RequestMode)
+	require.Equal(t, contract.ResponseModeVOAdapter, grantMethod.HTTP.ResponseMode)
+	require.Equal(t, contract.ErrorProfileVPNSubscription, grantMethod.HTTP.ErrorProfile)
+	require.True(t, grantMethod.HTTP.BeforeInvokeHook)
 	require.Equal(t, contract.IdempotentBypassReplay, grantMethod.HTTP.IdempotentMode)
 	require.Equal(t, "owner_user_id", grantMethod.Auth.TargetUserField)
 	require.False(t, grantMethod.RPC.Retryable)
 
 	changeMethod, ok := reg.Method(v1.VPNService_SubmitAccountChange_FullMethodName)
 	require.True(t, ok)
-	require.True(t, changeMethod.HTTP.CustomHandler)
+	require.False(t, changeMethod.HTTP.CustomHandler)
+	require.Equal(t, contract.RequestModeJSONStrict, changeMethod.HTTP.RequestMode)
+	require.Equal(t, contract.ResponseModeVOAdapter, changeMethod.HTTP.ResponseMode)
+	require.Equal(t, contract.ErrorProfileVPNManaged, changeMethod.HTTP.ErrorProfile)
+	require.True(t, changeMethod.HTTP.BeforeInvokeHook)
 	require.Len(t, changeMethod.HTTP.AdditionalBindings, 3)
 	require.Equal(t, contract.PermissionModeAny, changeMethod.Auth.PermissionMode)
 	require.Equal(t, "owner_user_id", changeMethod.Auth.TargetUserField)
@@ -402,7 +410,7 @@ func TestVPNContractAuth_MachineCallerEnforced(t *testing.T) {
 		"PrivateKey":  string(srvKeyPEM),
 	})
 	require.NoError(t, err)
-	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "vpn", true, sharedJSON, credJSON)
+	rpctest.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "vpn", true, sharedJSON, credJSON)
 
 	srv := New(contractAuthAccessStub{fn: func(_ context.Context, req *systemv1.ResolveBusinessAccessRequest) (*systemv1.ResolveBusinessAccessResponse, error) {
 		return &systemv1.ResolveBusinessAccessResponse{Allowed: true, AllData: true, UserId: 1001, DeptId: 10}, nil
@@ -572,4 +580,103 @@ func generateTestTLSBundle(t *testing.T, dnsOrIP string) (caPEM []byte, caKey *r
 	pool = x509.NewCertPool()
 	require.True(t, pool.AppendCertsFromPEM(caPEM))
 	return caPEM, caKey, certPEM, keyPEM, pool
+}
+
+type stubStatusPanel struct{}
+
+func (stubStatusPanel) Version(context.Context) (string, error) { return "0.8.4", nil }
+func (stubStatusPanel) Account(context.Context, string) (marzban.AccountSnapshot, error) {
+	return marzban.AccountSnapshot{}, nil
+}
+func (stubStatusPanel) Accounts(context.Context, []string) (map[string]marzban.AccountSnapshot, error) {
+	return nil, nil
+}
+func (stubStatusPanel) SearchUsernames(context.Context, string, int32) ([]string, *int32, error) {
+	return nil, nil, nil
+}
+func (stubStatusPanel) AccountUsage(context.Context, string, string) (int64, error) {
+	return 0, nil
+}
+
+// TestVPNContractAuth_SingleResolveBusinessAccessPerRequest 验证经过契约拦截器的 VPN 请求只触发 1 次 ResolveBusinessAccess RPC，并在分支/直连场景安全回退。
+func TestVPNContractAuth_SingleResolveBusinessAccessPerRequest(t *testing.T) {
+	var calls []*systemv1.ResolveBusinessAccessRequest
+	srv := New(contractAuthAccessStub{fn: func(_ context.Context, req *systemv1.ResolveBusinessAccessRequest) (*systemv1.ResolveBusinessAccessResponse, error) {
+		calls = append(calls, req)
+		return &systemv1.ResolveBusinessAccessResponse{
+			Allowed:         true,
+			AllData:         true,
+			UserId:          1,
+			DeptId:          5,
+			TargetUserValid: true,
+			TargetDeptId:    6,
+		}, nil
+	}}, stubStatusPanel{}, nil)
+
+	interceptor, err := NewVPNContractAuthInterceptor(srv.ContractAuthorizer())
+	require.NoError(t, err)
+
+	// 1. GetPanelStatus 经过拦截器后，authorizePanel 复用上下文快照，全链路仅 1 次 ResolveBusinessAccess。
+	calls = nil
+	resp, err := interceptor(
+		incomingContractCtx(tenant.DefaultTenantID, "1"),
+		&v1.GetPanelStatusRequest{},
+		&grpc.UnaryServerInfo{FullMethod: v1.VPNService_GetPanelStatus_FullMethodName},
+		func(ctx context.Context, req any) (any, error) {
+			return srv.GetPanelStatus(ctx, req.(*v1.GetPanelStatusRequest))
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, calls, 1, "单次 GetPanelStatus 请求仅应发起 1 次 ResolveBusinessAccess")
+	require.Equal(t, v1.PermissionPanelView, calls[0].GetPermission())
+
+	// 2. ListPanelPlanBindings 同租户命中 1 次缓存，跨租户参数则安全回退实时校验。
+	calls = nil
+	_, err = interceptor(
+		incomingContractCtx(tenant.DefaultTenantID, "1"),
+		&v1.PanelTenantPageRequest{PanelId: 10, TenantId: tenant.DefaultTenantID},
+		&grpc.UnaryServerInfo{FullMethod: v1.VPNService_ListPanelPlanBindings_FullMethodName},
+		func(ctx context.Context, _ any) (any, error) {
+			_, _, authErr := srv.authorizePanel(ctx, v1.PermissionPanelPlanView, tenant.DefaultTenantID)
+			require.NoError(t, authErr)
+			_, _, crossErr := srv.authorizePanel(ctx, v1.PermissionPanelPlanView, "100001")
+			require.NoError(t, crossErr)
+			return &v1.ListPanelPlanBindingsResponse{}, nil
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, calls, 2)
+	require.Equal(t, tenant.DefaultTenantID, calls[0].GetTargetTenantId())
+	require.Equal(t, "100001", calls[1].GetTargetTenantId())
+
+	// 3. ListClaimableAccounts（CheckPermissionOnly）与 GrantSubscription（TargetUserId）在拦截器内均复用快照仅 1 次 RPC。
+	calls = nil
+	_, err = interceptor(
+		incomingContractCtx(tenant.DefaultTenantID, "1"),
+		&v1.ListClaimableAccountsRequest{},
+		&grpc.UnaryServerInfo{FullMethod: v1.VPNService_ListClaimableAccounts_FullMethodName},
+		func(ctx context.Context, _ any) (any, error) {
+			policy, ok := pkgrpc.ResolvedBusinessAccess(ctx, &systemv1.ResolveBusinessAccessRequest{
+				Permission:          v1.PermissionAccountBind,
+				CheckPermissionOnly: true,
+			})
+			require.True(t, ok)
+			require.True(t, policy.GetAllowed())
+			return &v1.ListClaimableAccountsResponse{}, nil
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, calls, 1)
+
+	// 4. 未经过拦截器的直连单测调用安全回退到真实 ResolveBusinessAccess。
+	calls = nil
+	directCtx := jwt.WithClaims(incomingContractCtx(tenant.DefaultTenantID, "1"), &jwt.BladeClaims{
+		TenantID: tenant.DefaultTenantID,
+		UserID:   1,
+	})
+	directCtx = tenant.WithTenant(directCtx, tenant.DefaultTenantID)
+	_, err = srv.GetPanelStatus(directCtx, &v1.GetPanelStatusRequest{})
+	require.NoError(t, err)
+	require.Len(t, calls, 1)
 }

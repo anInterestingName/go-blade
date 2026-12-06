@@ -8,8 +8,8 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/logic"
 	"github.com/go-blade/services/auth/internal/model"
@@ -61,7 +61,7 @@ func browserFixture(t *testing.T) (*AuthServer, *time.Time) {
 func browserLogin(t *testing.T, s *AuthServer, remember bool) *authv1.BrowserSessionResponse {
 	t.Helper()
 	ctx := tenant.WithTenant(t.Context(), "100001")
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.LoginBrowserSession(ctx, &authv1.BrowserSessionLoginRequest{RememberLogin: remember, Login: &authv1.LoginRequest{TenantId: "100001", Account: "alice", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code}})
 	require.NoError(t, err)

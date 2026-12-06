@@ -42,6 +42,7 @@ const (
 	CommercePaymentService_GetRefundReviewContext_FullMethodName     = "/commerce.v1.CommercePaymentService/GetRefundReviewContext"
 	CommercePaymentService_ApproveRefundReview_FullMethodName        = "/commerce.v1.CommercePaymentService/ApproveRefundReview"
 	CommercePaymentService_RejectRefundReview_FullMethodName         = "/commerce.v1.CommercePaymentService/RejectRefundReview"
+	CommercePaymentService_ResolveManualRefund_FullMethodName        = "/commerce.v1.CommercePaymentService/ResolveManualRefund"
 	CommercePaymentService_ListRechargeDiscrepancies_FullMethodName  = "/commerce.v1.CommercePaymentService/ListRechargeDiscrepancies"
 	CommercePaymentService_ResolveRechargeDiscrepancy_FullMethodName = "/commerce.v1.CommercePaymentService/ResolveRechargeDiscrepancy"
 	CommercePaymentService_NotifyPayment_FullMethodName              = "/commerce.v1.CommercePaymentService/NotifyPayment"
@@ -76,6 +77,7 @@ type CommercePaymentServiceClient interface {
 	GetRefundReviewContext(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*RefundReviewContext, error)
 	ApproveRefundReview(ctx context.Context, in *ApproveRefundReviewRequest, opts ...grpc.CallOption) (*RechargeRefund, error)
 	RejectRefundReview(ctx context.Context, in *RejectRefundReviewRequest, opts ...grpc.CallOption) (*RechargeRefund, error)
+	ResolveManualRefund(ctx context.Context, in *ResolveManualRefundRequest, opts ...grpc.CallOption) (*RechargeRefund, error)
 	ListRechargeDiscrepancies(ctx context.Context, in *RechargeDiscrepancyListRequest, opts ...grpc.CallOption) (*RechargeDiscrepancyList, error)
 	ResolveRechargeDiscrepancy(ctx context.Context, in *ResolveRechargeDiscrepancyRequest, opts ...grpc.CallOption) (*RechargeDiscrepancy, error)
 	NotifyPayment(ctx context.Context, in *PaymentNotificationRequest, opts ...grpc.CallOption) (*PaymentNotificationReply, error)
@@ -319,6 +321,16 @@ func (c *commercePaymentServiceClient) RejectRefundReview(ctx context.Context, i
 	return out, nil
 }
 
+func (c *commercePaymentServiceClient) ResolveManualRefund(ctx context.Context, in *ResolveManualRefundRequest, opts ...grpc.CallOption) (*RechargeRefund, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RechargeRefund)
+	err := c.cc.Invoke(ctx, CommercePaymentService_ResolveManualRefund_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *commercePaymentServiceClient) ListRechargeDiscrepancies(ctx context.Context, in *RechargeDiscrepancyListRequest, opts ...grpc.CallOption) (*RechargeDiscrepancyList, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RechargeDiscrepancyList)
@@ -378,6 +390,7 @@ type CommercePaymentServiceServer interface {
 	GetRefundReviewContext(context.Context, *IDRequest) (*RefundReviewContext, error)
 	ApproveRefundReview(context.Context, *ApproveRefundReviewRequest) (*RechargeRefund, error)
 	RejectRefundReview(context.Context, *RejectRefundReviewRequest) (*RechargeRefund, error)
+	ResolveManualRefund(context.Context, *ResolveManualRefundRequest) (*RechargeRefund, error)
 	ListRechargeDiscrepancies(context.Context, *RechargeDiscrepancyListRequest) (*RechargeDiscrepancyList, error)
 	ResolveRechargeDiscrepancy(context.Context, *ResolveRechargeDiscrepancyRequest) (*RechargeDiscrepancy, error)
 	NotifyPayment(context.Context, *PaymentNotificationRequest) (*PaymentNotificationReply, error)
@@ -459,6 +472,9 @@ func (UnimplementedCommercePaymentServiceServer) ApproveRefundReview(context.Con
 }
 func (UnimplementedCommercePaymentServiceServer) RejectRefundReview(context.Context, *RejectRefundReviewRequest) (*RechargeRefund, error) {
 	return nil, status.Error(codes.Unimplemented, "method RejectRefundReview not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) ResolveManualRefund(context.Context, *ResolveManualRefundRequest) (*RechargeRefund, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveManualRefund not implemented")
 }
 func (UnimplementedCommercePaymentServiceServer) ListRechargeDiscrepancies(context.Context, *RechargeDiscrepancyListRequest) (*RechargeDiscrepancyList, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRechargeDiscrepancies not implemented")
@@ -905,6 +921,24 @@ func _CommercePaymentService_RejectRefundReview_Handler(srv interface{}, ctx con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommercePaymentService_ResolveManualRefund_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveManualRefundRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).ResolveManualRefund(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_ResolveManualRefund_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).ResolveManualRefund(ctx, req.(*ResolveManualRefundRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CommercePaymentService_ListRechargeDiscrepancies_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RechargeDiscrepancyListRequest)
 	if err := dec(in); err != nil {
@@ -1057,6 +1091,10 @@ var CommercePaymentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RejectRefundReview",
 			Handler:    _CommercePaymentService_RejectRefundReview_Handler,
+		},
+		{
+			MethodName: "ResolveManualRefund",
+			Handler:    _CommercePaymentService_ResolveManualRefund_Handler,
 		},
 		{
 			MethodName: "ListRechargeDiscrepancies",

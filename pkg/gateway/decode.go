@@ -78,6 +78,25 @@ func buildFieldLookup(desc protoreflect.MessageDescriptor, naming contract.JsonN
 	return byKey, specs
 }
 
+func buildQueryFieldLookup(desc protoreflect.MessageDescriptor, naming contract.JsonNaming) (byKey map[string]fieldMeta, specs []contract.FieldSpec) {
+	byKey, specs = buildFieldLookup(desc, naming)
+	for _, spec := range specs {
+		if spec.ServerInjected {
+			continue
+		}
+		fd := spec.Descriptor
+		if fd.IsMap() || fd.Kind() == protoreflect.MessageKind || fd.Kind() == protoreflect.GroupKind || fd.Kind() == protoreflect.BytesKind {
+			continue
+		}
+		for _, alias := range spec.QueryAliases {
+			if _, exists := byKey[alias]; !exists {
+				byKey[alias] = fieldMeta{fd: fd, spec: spec}
+			}
+		}
+	}
+	return byKey, specs
+}
+
 func effectiveFieldJSONName(fd protoreflect.FieldDescriptor, spec contract.FieldSpec, naming contract.JsonNaming) string {
 	if spec.JSONNameOverride != "" {
 		return spec.JSONNameOverride
@@ -1054,8 +1073,9 @@ func decodeQueryRequest(
 		return xerr.NewCodeError(xerr.RequestParamError, "查询参数格式错误")
 	}
 
-	byKey, specs := buildFieldLookup(desc, naming)
+	byKey, specs := buildQueryFieldLookup(desc, naming)
 	seen := make(map[string]struct{}, len(q)+len(pathVars))
+	seenKeys := make(map[string]struct{}, len(q))
 	seenOneofs := make(map[protoreflect.FullName]protoreflect.Name)
 
 	for k, vals := range q {
@@ -1066,6 +1086,10 @@ func decodeQueryRequest(
 		if meta.fd.IsMap() || meta.fd.Kind() == protoreflect.MessageKind || meta.fd.Kind() == protoreflect.GroupKind || meta.fd.Kind() == protoreflect.BytesKind {
 			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("查询参数 %q 不支持非标量类型", k))
 		}
+		if _, dup := seenKeys[string(meta.fd.Name())]; dup {
+			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("查询参数 %q 存在重复别名传值", k))
+		}
+		seenKeys[string(meta.fd.Name())] = struct{}{}
 		if !meta.fd.IsList() {
 			if len(vals) > 1 {
 				return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("查询参数 %q 不允许重复传值", k))

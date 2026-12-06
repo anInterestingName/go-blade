@@ -11,7 +11,6 @@ import (
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
-	"github.com/go-blade/pkg/promocode"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/domain"
@@ -99,10 +98,10 @@ func (s Service) CreatePromoCodes(ctx context.Context, req *v1.CreatePromoCodesR
 			RequestID:  params.requestID,
 			BatchState: StateActive,
 			TenantID:   tx.Tenant,
-			CreateUser: tx.Actor.UserID,
-			CreateDept: tx.Actor.DeptID,
+			CreateUser: snowflake.ID(tx.Actor.UserID),
+			CreateDept: snowflake.ID(tx.Actor.DeptID),
 			CreateTime: now,
-			UpdateUser: tx.Actor.UserID,
+			UpdateUser: snowflake.ID(tx.Actor.UserID),
 			UpdateTime: now,
 			Status:     statusNormal,
 			IsDeleted:  0,
@@ -124,10 +123,10 @@ func (s Service) CreatePromoCodes(ctx context.Context, req *v1.CreatePromoCodesR
 				ExpiresAt:      params.expiresAt,
 				CodeState:      StateActive,
 				TenantID:       tx.Tenant,
-				CreateUser:     tx.Actor.UserID,
-				CreateDept:     tx.Actor.DeptID,
+				CreateUser:     snowflake.ID(tx.Actor.UserID),
+				CreateDept:     snowflake.ID(tx.Actor.DeptID),
 				CreateTime:     now,
-				UpdateUser:     tx.Actor.UserID,
+				UpdateUser:     snowflake.ID(tx.Actor.UserID),
 				UpdateTime:     now,
 				Status:         statusNormal,
 				IsDeleted:      0,
@@ -201,7 +200,7 @@ func validateCreateCodesInput(req *v1.CreatePromoCodesRequest) (createBatchParam
 		if req.GetCodePrefix() != "" || (req.GetCodeCount() != 0 && req.GetCodeCount() != 1) {
 			return createBatchParams{}, domain.Invalid()
 		}
-		norm, disp, err := promocode.NormalizeCustomDisplay(req.GetCustomCode())
+		norm, disp, err := NormalizeCustomCodeDisplay(req.GetCustomCode())
 		if err != nil {
 			return createBatchParams{}, domain.Invalid()
 		}
@@ -212,7 +211,7 @@ func validateCreateCodesInput(req *v1.CreatePromoCodesRequest) (createBatchParam
 		if req.GetCustomCode() != "" || req.GetCodeCount() < 1 || req.GetCodeCount() > MaxBatchCodeCount {
 			return createBatchParams{}, domain.Invalid()
 		}
-		prefix, err := promocode.ValidatePrefix(req.GetCodePrefix())
+		prefix, err := ValidateCodePrefix(req.GetCodePrefix())
 		if err != nil {
 			return createBatchParams{}, domain.Invalid()
 		}
@@ -232,7 +231,7 @@ func insertGeneratedCodes(tx *domain.Session, batch BatchRecord, params createBa
 	for round := 0; round < maxCollisionRounds && remaining > 0; round++ {
 		chunk := make([]CodeRecord, 0, remaining)
 		for len(chunk) < remaining {
-			norm, disp, err := promocode.Generate(params.codePrefix, promocode.DefaultBodyLen)
+			norm, disp, err := GenerateCode(params.codePrefix, DefaultCodeBodyLen)
 			if err != nil {
 				return err
 			}
@@ -251,10 +250,10 @@ func insertGeneratedCodes(tx *domain.Session, batch BatchRecord, params createBa
 				ExpiresAt:      params.expiresAt,
 				CodeState:      StateActive,
 				TenantID:       tx.Tenant,
-				CreateUser:     tx.Actor.UserID,
-				CreateDept:     tx.Actor.DeptID,
+				CreateUser:     snowflake.ID(tx.Actor.UserID),
+				CreateDept:     snowflake.ID(tx.Actor.DeptID),
 				CreateTime:     now,
-				UpdateUser:     tx.Actor.UserID,
+				UpdateUser:     snowflake.ID(tx.Actor.UserID),
 				UpdateTime:     now,
 				Status:         statusNormal,
 				IsDeleted:      0,
@@ -499,7 +498,7 @@ func (s Service) ListPromoCodes(ctx context.Context, req *v1.ListPromoCodesReque
 	}
 
 	base := session.DB.Table("blade_commerce_promo_code AS c").
-		Joins("JOIN blade_commerce_promo_batch AS b ON b.tenant_id = c.tenant_id AND b.id = c.batch_id").
+		Joins("JOIN blade_commerce_promo_batch AS b ON b.tenant_id = c.tenant_id AND b.id = c.batch_id AND b.is_deleted = 0").
 		Where("c.tenant_id = ? AND c.campaign_id = ? AND c.is_deleted = 0", session.Tenant, campaignID)
 	if batchID != nil {
 		base = base.Where("c.batch_id = ?", *batchID)
@@ -588,7 +587,7 @@ func (s Service) RevokePromoCode(ctx context.Context, req *v1.RevokePromoCodeReq
 				return err
 			}
 			row.CodeState = StateRevoked
-			row.UpdateUser = tx.Actor.UserID
+			row.UpdateUser = snowflake.ID(tx.Actor.UserID)
 			row.UpdateTime = now
 		}
 		updated = row

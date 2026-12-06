@@ -6,9 +6,9 @@ RPCSecurityGroup: BLADE_RPC
 
 # 全链路追踪配置（公共采集端点，各微服务在专属配置中覆盖 Telemetry.Name）
 Telemetry:
-  Endpoint: http://127.0.0.1:14268/api/traces
+  Endpoint: http://127.0.0.1:4318/v1/traces
   Sampler: 1.0
-  Batcher: jaeger
+  Batcher: otlphttp
 
 # 认证与 JWT 令牌公共配置（AccessSecret 由环境变量 JWT_ACCESS_SECRET 注入）
 Auth:

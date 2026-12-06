@@ -17,7 +17,9 @@ import (
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/payment/promo"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 const notificationBodyLimit = 1 << 20
@@ -26,6 +28,25 @@ func (s Service) systemSession(ctx context.Context) (context.Context, *domain.Se
 	ctx = tenant.WithTenant(ctx, s.Configuration.Tenant)
 	db := s.Configuration.DB.WithContext(database.WithSensitiveSQL(ctx))
 	return ctx, &domain.Session{DB: db, Tenant: s.Configuration.Tenant}
+}
+
+// pollSession 构造仅用于后台高频待办探测的只读会话：
+// 跳过 OpenTelemetry Tracing Span，且仅在原 GormLogger 级别高于 Warn（如 Info）时降级至 Warn，避免误抬高 Error 级配置。
+func (s Service) pollSession(ctx context.Context, session *domain.Session) *domain.Session {
+	base := session
+	if base == nil {
+		_, base = s.systemSession(ctx)
+	}
+	pollCtx := database.WithSkipTracing(database.WithSensitiveSQL(tenant.WithTenant(ctx, base.Tenant)))
+	sessCfg := &gorm.Session{Context: pollCtx}
+	if gl, ok := base.DB.Logger.(*database.GormLogger); ok && gl.LogLevel > gormlogger.Warn {
+		sessCfg.Logger = gl.LogMode(gormlogger.Warn)
+	}
+	return &domain.Session{
+		DB:     base.DB.Session(sessCfg),
+		Actor:  base.Actor,
+		Tenant: base.Tenant,
+	}
 }
 
 func (s Service) adapter(route configuration.Route) (channel.Adapter, error) {
@@ -41,7 +62,7 @@ func (s Service) adapter(route configuration.Route) (channel.Adapter, error) {
 // RPC 层在调用前校验已授权的 Gateway 机器身份和经营租户。
 func (s Service) Notify(ctx context.Context, req *v1.PaymentNotificationRequest) (*v1.PaymentNotificationReply, error) {
 	merchantID, err := domain.ID(req.GetMerchantId())
-	if err != nil || !slices.Contains([]string{channel.Alipay, channel.WeChat, channel.Allinpay, channel.Epay}, req.GetChannel()) {
+	if err != nil || !slices.Contains([]string{channel.Alipay, channel.WeChat, channel.Allinpay, channel.Epay, channel.EpayV2}, req.GetChannel()) {
 		return nil, domain.Invalid()
 	}
 	ctx, session := s.systemSession(ctx)

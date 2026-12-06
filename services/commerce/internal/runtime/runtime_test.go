@@ -52,7 +52,7 @@ func TestRuntimeReadinessAndGracefulCancellation(t *testing.T) {
 	}
 	port := lis.Addr().(*net.TCPAddr).Port
 	lis.Close()
-	c := config.Config{Nacos: pkgconfig.NacosConfig{Group: "commerce-test"}}
+	c := config.Config{BaseServiceConfig: pkgconfig.BaseServiceConfig{Nacos: pkgconfig.NacosConfig{Group: "commerce-test"}}}
 	c.Host = "127.0.0.1"
 	c.Port = port
 	c.RpcServer.ListenOn = "127.0.0.1:0"
@@ -63,7 +63,7 @@ func TestRuntimeReadinessAndGracefulCancellation(t *testing.T) {
 	pool, _ := db.DB()
 	defer pool.Close()
 	h := health.NewChecker()
-	h.Register("mysql", pool.PingContext)
+	h.Register("postgres", pool.PingContext)
 	s := &svc.ServiceContext{Config: c, DB: db, Health: h}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -168,7 +168,7 @@ func TestServeDoesNotStartWorkerWhenRegistrationFails(t *testing.T) {
 	port := lis.Addr().(*net.TCPAddr).Port
 	lis.Close()
 
-	c := config.Config{OperatingTenantID: "000000", Nacos: pkgconfig.NacosConfig{Group: "commerce-test"}}
+	c := config.Config{OperatingTenantID: "000000", BaseServiceConfig: pkgconfig.BaseServiceConfig{Nacos: pkgconfig.NacosConfig{Group: "commerce-test"}}}
 	c.Host = "127.0.0.1"
 	c.Port = port
 	c.RpcServer.ListenOn = "127.0.0.1:0"

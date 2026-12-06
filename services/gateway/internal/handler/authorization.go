@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/go-blade/pkg/jwt"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/xerr"
@@ -15,15 +16,10 @@ func hasRequestPermission(ctx context.Context, required string) bool {
 	if claims == nil {
 		return false
 	}
-	if isSuperAdmin(claims.RoleName) {
+	if jwt.IsSuperAdminRole(claims.RoleName) {
 		return true
 	}
-	for _, perm := range pkgmiddleware.FromPermissions(ctx) {
-		if perm == required || perm == "*" || perm == "*:*:*" {
-			return true
-		}
-	}
-	return false
+	return jwt.HasPermission(pkgmiddleware.FromPermissions(ctx), required)
 }
 
 func requireAnyPerm(perms ...string) func(http.HandlerFunc) http.HandlerFunc {

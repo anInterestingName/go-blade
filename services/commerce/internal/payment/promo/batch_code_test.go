@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/glebarez/sqlite"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/stretchr/testify/require"
@@ -170,6 +173,62 @@ func TestPromoEnabledAuthoritativeFailClosed(t *testing.T) {
 	// 4. 总开关开启 -> 放行
 	stub = &stubSettingsClient{val: true}
 	require.NoError(t, (Service{DB: dummyDB, Tenant: "shop", Settings: stub}).RequirePromoEnabled(ctx))
+}
+
+func TestListPromoCodesExcludesDeletedBatch(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	require.NoError(t, db.Table("blade_commerce_promo_campaign").AutoMigrate(&CampaignRecord{}))
+	require.NoError(t, db.Table("blade_commerce_promo_batch").AutoMigrate(&BatchRecord{}))
+	require.NoError(t, db.Table("blade_commerce_promo_code").AutoMigrate(&CodeRecord{}))
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	campaignID := snowflake.ID(1001)
+	activeBatchID := snowflake.ID(2001)
+	deletedBatchID := snowflake.ID(2002)
+
+	require.NoError(t, db.Table("blade_commerce_promo_campaign").Create(&CampaignRecord{
+		ID: campaignID, Name: "活动", BenefitType: BenefitCashOff, ApplyPricingMode: PricingScopeAll,
+		DiscountFen: 100, TotalQuota: 10, PerUserLimit: 1, ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+		CampaignState: CampaignActive, LockVersion: 1, TenantID: "shop", CreateUser: 7, CreateDept: 1,
+		CreateTime: now, UpdateUser: 7, UpdateTime: now, Status: statusNormal, IsDeleted: 0,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_promo_batch").Create(&BatchRecord{
+		ID: activeBatchID, CampaignID: campaignID, SourceName: "有效批次", CreateMode: CreateModeCustom,
+		CodeCount: 1, RequestID: "req-active-batch", BatchState: StateActive, TenantID: "shop",
+		CreateUser: 7, CreateDept: 1, CreateTime: now, UpdateUser: 7, UpdateTime: now, Status: statusNormal, IsDeleted: 0,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_promo_batch").Create(&BatchRecord{
+		ID: deletedBatchID, CampaignID: campaignID, SourceName: "已删批次", CreateMode: CreateModeCustom,
+		CodeCount: 1, RequestID: "req-deleted-batch", BatchState: StateActive, TenantID: "shop",
+		CreateUser: 7, CreateDept: 1, CreateTime: now, UpdateUser: 7, UpdateTime: now, Status: statusNormal, IsDeleted: 1,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_promo_code").Create(&CodeRecord{
+		ID: snowflake.ID(3001), CampaignID: campaignID, BatchID: activeBatchID, NormalizedCode: "ACTIVE1", DisplayCode: "ACTIVE1",
+		MaxUses: 1, CodeState: StateActive, TenantID: "shop", CreateUser: 7, CreateDept: 1, CreateTime: now,
+		UpdateUser: 7, UpdateTime: now, Status: statusNormal, IsDeleted: 0,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_promo_code").Create(&CodeRecord{
+		ID: snowflake.ID(3002), CampaignID: campaignID, BatchID: deletedBatchID, NormalizedCode: "DELETED1", DisplayCode: "DELETED1",
+		MaxUses: 1, CodeState: StateActive, TenantID: "shop", CreateUser: 7, CreateDept: 1, CreateTime: now,
+		UpdateUser: 7, UpdateTime: now, Status: statusNormal, IsDeleted: 0,
+	}).Error)
+
+	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{TenantID: "shop", UserID: 7, DeptID: 1})
+	svc := Service{DB: db, Tenant: "shop"}
+	resp, err := svc.ListPromoCodes(ctx, &v1.ListPromoCodesRequest{
+		CampaignId: campaignID.String(),
+		Current:    1,
+		Size:       20,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", resp.GetTotal())
+	require.Len(t, resp.GetRecords(), 1)
+	require.Equal(t, "ACTIVE1", resp.GetRecords()[0].GetDisplayCode())
 }
 
 func mustErr(_ validatedCampaignInput, err error) error { return err }

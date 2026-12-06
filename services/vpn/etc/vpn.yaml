@@ -18,9 +18,8 @@ Panel:
 # PanelStore:
 #   KeyFile: secrets/vpn-panel-keys.json
 #   AllowedOrigins: [https://panel.example.invalid]
-# 启用运行时受管配置检查时声明 Settings 节（调用方身份统一由机器 JWT 认证）。
-# Settings:
-#   Caller: service-vpn
+# 启用运行时受管配置检查时声明 Settings 节（统一复用公共 RPC 机器 JWT）。
+# Settings: {}
 
 DB:
   Driver: postgres

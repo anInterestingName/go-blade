@@ -23,7 +23,6 @@ import (
 	"github.com/go-blade/services/vpn/internal/config"
 	"github.com/go-blade/services/vpn/internal/marzban"
 	"github.com/go-blade/services/vpn/internal/server"
-	"github.com/zeromicro/go-zero/rest"
 	"google.golang.org/grpc"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	"gorm.io/gorm"
@@ -90,7 +89,7 @@ func run(ctx context.Context, cfg config.Config) error {
 			return errors.New("VPN 账户数据库连接池不可用")
 		}
 		defer sqlDB.Close()
-		checks.Register(cfg.DB.DriverName(), sqlDB.PingContext)
+		serviceboot.RegisterDBHealth(checks, cfg.DB.DriverName(), db)
 		if _, err := snowflake.InitAutoNode(ctx, "service-vpn"); err != nil {
 			return err
 		}
@@ -140,9 +139,21 @@ func run(ctx context.Context, cfg config.Config) error {
 		fulfillmentv1.RegisterFulfillmentServiceServer(grpcServer, server.NewFulfillment(vpnServer, systemClient, fulfillment.TenantIDs))
 	}
 
-	web := rest.MustNewServer(cfg.RestConf)
-	web.AddRoutes(serviceboot.ProbeRoutes(checks))
 	lc := serviceboot.NewLifecycle(checks)
+	provider, err := trace.InitTracer(trace.Config{
+		ServiceName: serviceboot.ResolveTraceServiceName(cfg.Telemetry.Name, serviceName),
+		Endpoint:    cfg.Telemetry.Endpoint,
+		Sampler:     cfg.Telemetry.Sampler,
+		Disabled:    cfg.Telemetry.Disabled,
+	})
+	if err != nil {
+		log.Print("VPN 追踪初始化失败")
+	}
+	if provider != nil {
+		lc.Register("tracer-shutdown", lifecycle.PhaseObservability, provider.Shutdown)
+	}
+	web := serviceboot.MustNewRESTServer(cfg.RestConf)
+	web.AddRoutes(serviceboot.ProbeRoutes(checks))
 	if cfg.PanelStore != nil && cfg.InventoryEnabled && cfg.AccountWritesEnabled {
 		workerCtx, stopWorker := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -160,15 +171,6 @@ func run(ctx context.Context, cfg config.Config) error {
 				return ctx.Err()
 			}
 		})
-	}
-	provider, err := trace.InitTracer(trace.Config{
-		ServiceName: "service-vpn", Endpoint: cfg.Telemetry.Endpoint, Sampler: cfg.Telemetry.Sampler,
-	})
-	if err != nil {
-		log.Print("VPN 追踪初始化失败")
-	}
-	if provider != nil {
-		lc.Register("tracer-shutdown", lifecycle.PhaseObservability, provider.Shutdown)
 	}
 	if err := serviceboot.RegisterAddress(ctx, lc, registry, serviceName, listener.Addr().String(), cfg.Nacos, nil); err != nil {
 		return err

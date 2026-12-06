@@ -66,7 +66,7 @@ func TestAuditPlugin_CreateAndUpdate(t *testing.T) {
 	ctxCreate := tenant.WithTenant(context.Background(), "000000")
 	ctxCreate = jwt.WithClaims(ctxCreate, claimsCreator)
 
-	// 1. 单条插入自动填充 create_user, create_dept, update_user, create_time, update_time, status
+	// 1. 单条插入自动填充 create_user, create_dept, update_user, create_time, update_time；并保留合法零值 status=0
 	single := auditBusinessRecord{
 		Title:  "Single Doc",
 		DeptID: 2001,
@@ -86,8 +86,8 @@ func TestAuditPlugin_CreateAndUpdate(t *testing.T) {
 	if single.CreateTime.IsZero() || single.UpdateTime.IsZero() {
 		t.Fatalf("expected non-zero create_time and update_time")
 	}
-	if single.Status != 1 {
-		t.Fatalf("expected default status=1, got %d", single.Status)
+	if single.Status != 0 {
+		t.Fatalf("expected zero status=0 to be preserved, got %d", single.Status)
 	}
 	if single.IsDeleted != 0 {
 		t.Fatalf("expected default is_deleted=0, got %d", single.IsDeleted)
@@ -282,4 +282,126 @@ func TestDataScopePlugin_FiveLevelsAndTenantOverlay(t *testing.T) {
 			t.Fatalf("expected 0 records when DataScopeCustom has empty DeptIDs, got %d", len(list))
 		}
 	})
+}
+
+func TestAuditPlugin_UpdateRefreshesAndProtectsImmutableMetadata(t *testing.T) {
+	db := setupAuditAndDataScopeDB(t)
+
+	type embeddedTenantDoc struct {
+		TenantEntity
+		Title string `gorm:"column:title"`
+	}
+	if err := db.AutoMigrate(&embeddedTenantDoc{}); err != nil {
+		t.Fatalf("auto migrate embeddedTenantDoc failed: %v", err)
+	}
+
+	ctxCreator := jwt.WithClaims(tenant.WithTenant(context.Background(), "100001"), &jwt.BladeClaims{
+		TenantID: "100001",
+		UserID:   1001,
+		DeptID:   2001,
+	})
+	doc := embeddedTenantDoc{
+		TenantEntity: TenantEntity{
+			BaseEntity: BaseEntity{
+				ID:     snowflake.ID(5001),
+				Status: 2,
+			},
+		},
+		Title: "Initial",
+	}
+	if err := db.WithContext(ctxCreator).Create(&doc).Error; err != nil {
+		t.Fatalf("create doc failed: %v", err)
+	}
+	if doc.TenantID != "100001" || doc.CreateUser != snowflake.ID(1001) || doc.CreateDept != snowflake.ID(2001) || doc.UpdateUser != snowflake.ID(1001) {
+		t.Fatalf("unexpected initial audit fields: %+v", doc)
+	}
+	if doc.Status != 2 || doc.IsDeleted != 0 {
+		t.Fatalf("expected explicit status=2 and is_deleted=0, got status=%d is_deleted=%d", doc.Status, doc.IsDeleted)
+	}
+
+	origCreateTime := doc.CreateTime
+	origUpdateTime := doc.UpdateTime
+	time.Sleep(5 * time.Millisecond)
+
+	// 1. 先查后 Save：必须刷新 update_user / update_time，且不得覆盖 create_user / create_dept / create_time
+	var loaded embeddedTenantDoc
+	if err := db.WithContext(ctxCreator).First(&loaded, doc.ID).Error; err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	loaded.Title = "SavedByEditor"
+	loaded.CreateUser = snowflake.ID(9999)
+	loaded.CreateDept = snowflake.ID(8888)
+	loaded.CreateTime = time.Unix(100, 0).UTC()
+
+	ctxEditor := jwt.WithClaims(tenant.WithTenant(context.Background(), "100001"), &jwt.BladeClaims{
+		TenantID: "100001",
+		UserID:   3003,
+		DeptID:   4004,
+	})
+	if err := db.WithContext(ctxEditor).Save(&loaded).Error; err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	var afterSave embeddedTenantDoc
+	if err := db.WithContext(ctxEditor).First(&afterSave, doc.ID).Error; err != nil {
+		t.Fatalf("query after save failed: %v", err)
+	}
+	if afterSave.Title != "SavedByEditor" {
+		t.Fatalf("expected title SavedByEditor, got %s", afterSave.Title)
+	}
+	if afterSave.UpdateUser != snowflake.ID(3003) {
+		t.Fatalf("expected update_user=3003 on Save, got %d", afterSave.UpdateUser)
+	}
+	if !afterSave.UpdateTime.After(origUpdateTime) {
+		t.Fatalf("expected update_time to advance after Save: orig=%v, new=%v", origUpdateTime, afterSave.UpdateTime)
+	}
+	if afterSave.CreateUser != snowflake.ID(1001) || afterSave.CreateDept != snowflake.ID(2001) || !afterSave.CreateTime.Equal(origCreateTime) {
+		t.Fatalf("immutable create metadata mutated on Save: got user=%d dept=%d time=%v (want 1001/2001/%v)", afterSave.CreateUser, afterSave.CreateDept, afterSave.CreateTime, origCreateTime)
+	}
+
+	// 2. Updates(map) 尝试篡改 create_* 与旧 update_user 时，必须保护 create_* 并刷新为当前用户
+	time.Sleep(5 * time.Millisecond)
+	ctxSecond := jwt.WithClaims(tenant.WithTenant(context.Background(), "100001"), &jwt.BladeClaims{
+		TenantID: "100001",
+		UserID:   5005,
+		DeptID:   6006,
+	})
+	if err := db.WithContext(ctxSecond).Model(&embeddedTenantDoc{}).Where("id = ?", doc.ID).Updates(map[string]any{
+		"title":       "MapUpdated",
+		"create_user": int64(9999),
+		"create_dept": int64(8888),
+		"create_time": time.Unix(200, 0).UTC(),
+		"update_user": int64(7777),
+	}).Error; err != nil {
+		t.Fatalf("map update failed: %v", err)
+	}
+
+	var afterMap embeddedTenantDoc
+	if err := db.WithContext(ctxSecond).First(&afterMap, doc.ID).Error; err != nil {
+		t.Fatalf("query after map update failed: %v", err)
+	}
+	if afterMap.Title != "MapUpdated" || afterMap.UpdateUser != snowflake.ID(5005) {
+		t.Fatalf("expected title MapUpdated and update_user=5005, got title=%s update_user=%d", afterMap.Title, afterMap.UpdateUser)
+	}
+	if afterMap.CreateUser != snowflake.ID(1001) || afterMap.CreateDept != snowflake.ID(2001) || !afterMap.CreateTime.Equal(origCreateTime) {
+		t.Fatalf("immutable create metadata mutated on map update: got %+v", afterMap)
+	}
+
+	// 3. WithSkipAudit 允许显式跳过 AuditPlugin 更新审计刷新（验证无 autoUpdateTime 标签的模型保持原 update_user 与 update_time）
+	skipRec := auditBusinessRecord{Title: "SkipBase", DeptID: 2001}
+	if err := db.WithContext(ctxCreator).Create(&skipRec).Error; err != nil {
+		t.Fatalf("create skipRec failed: %v", err)
+	}
+	prevUpdateTime := skipRec.UpdateTime
+	time.Sleep(5 * time.Millisecond)
+	if err := db.WithContext(WithSkipAudit(ctxEditor)).Model(&auditBusinessRecord{}).Where("id = ?", skipRec.ID).Update("title", "SkipAuditTitle").Error; err != nil {
+		t.Fatalf("skip audit update failed: %v", err)
+	}
+	var afterSkip auditBusinessRecord
+	if err := db.WithContext(ctxEditor).First(&afterSkip, skipRec.ID).Error; err != nil {
+		t.Fatalf("query after skip audit failed: %v", err)
+	}
+	if afterSkip.Title != "SkipAuditTitle" || afterSkip.UpdateUser != int64(1001) || !afterSkip.UpdateTime.Equal(prevUpdateTime) {
+		t.Fatalf("expected WithSkipAudit to preserve update_user=1001 and update_time=%v, got %+v", prevUpdateTime, afterSkip)
+	}
 }

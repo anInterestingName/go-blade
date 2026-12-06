@@ -3,15 +3,17 @@ package server
 
 import (
 	"context"
+	"testing"
+	"time"
+
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
-	"testing"
-	"time"
 )
 
 // TestMonthlyReportUsesCurrentDataScope 验证报表数据不能越过部门或租户，撤权下一次生效。
@@ -27,7 +29,7 @@ func verifyMonthlyReportDataScope(t *testing.T, s *SystemServer, db *gorm.DB, ct
 	require.NoError(t, db.WithContext(ctx).Create(&model.Dept{ID: 100, DeptName: "本部门"}).Error)
 	when := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, db.WithContext(ctx).Create(&[]model.User{{ID: 3, Account: "outside", DeptID: 200, Status: 1, CreateTime: when}, {ID: 4, Account: "inside", DeptID: 100, Status: 2, CreateTime: when}}).Error)
-	require.NoError(t, db.WithContext(ctx).Model(&model.User{}).Where("id IN ?", []int64{1, 2}).UpdateColumn("create_time", when).Error)
+	require.NoError(t, db.WithContext(database.WithSkipAudit(ctx)).Model(&model.User{}).Where("id IN ?", []int64{1, 2}).UpdateColumn("create_time", when).Error)
 	require.NoError(t, db.WithContext(tenant.WithTenant(ctx, "100002")).Create(&model.User{ID: 5, Account: "other-tenant", DeptID: 100, Status: 1, CreateTime: when}).Error)
 	out, err := s.GetDepartmentMonthlyReport(ctx, &systemv1.DepartmentMonthlyReportRequest{Month: "2026-11"})
 	require.NoError(t, err)

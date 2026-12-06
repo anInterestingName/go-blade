@@ -14,6 +14,7 @@ import (
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/mq"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
@@ -52,7 +53,7 @@ func TestGateway_WithoutMQ_CoreWritesAndImmediatePermissionRevoke(t *testing.T) 
 	require.True(t, granted.Success)
 	auth, err := authtestkit.NewEmbeddedAuthServer(db, nil, g.ctx.Config.Auth.AccessSecret)
 	require.NoError(t, err)
-	captcha, err := pkgredis.GenerateCaptcha(t.Context(), 0)
+	captcha, err := pkgcaptcha.GenerateCaptcha(t.Context(), 0)
 	require.NoError(t, err)
 	loginRequest := &authv1.LoginRequest{TenantId: "100001", Account: "staff_without_mq", Password: "Test#123456", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code}
 	login, err := auth.Login(ctx, loginRequest)

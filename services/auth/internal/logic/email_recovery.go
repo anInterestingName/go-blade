@@ -21,16 +21,6 @@ import (
 
 var recoveryReference = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{5,79}$`)
 
-func emailAdminRoles(roles []string) bool {
-	for _, role := range roles {
-		role = strings.TrimSpace(role)
-		if strings.EqualFold(role, "admin") || strings.EqualFold(role, "administrator") {
-			return true
-		}
-	}
-	return false
-}
-
 func emailAdminTarget(ctx context.Context, db *gorm.DB, user *model.User) (bool, error) {
 	var count int64
 	err := db.WithContext(ctx).Model(&model.Role{}).Where("tenant_id = ? AND id IN ? AND LOWER(TRIM(role_alias)) IN ? AND is_deleted = 0", user.TenantID, parseRoleIDs(user.RoleID), []string{"admin", "administrator"}).Count(&count).Error
@@ -45,8 +35,8 @@ func (s *EmailLogic) RecoverEmail(ctx context.Context, req *authv1.RecoverEmailR
 	if req == nil || req.UserId <= 0 || !recoveryReference.MatchString(req.Reference) {
 		return nil, flowInvalid(ctx)
 	}
-	c := jwt.FromClaims(ctx)
-	if c == nil || c.TenantID != tenant.FromTenant(ctx) || c.UserID <= 0 || c.UserID == req.UserId {
+	c, err := jwt.RequireTenantClaims(ctx)
+	if err != nil || c.UserID == req.UserId {
 		return nil, status.Error(codes.PermissionDenied, "管理员本人须由部署负责人线下恢复")
 	}
 	actor, err := s.emailActor(ctx, req.Password)
@@ -57,7 +47,7 @@ func (s *EmailLogic) RecoverEmail(ctx context.Context, req *authv1.RecoverEmailR
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "管理员身份复核失败")
 	}
-	if live == nil || live.User == nil || live.User.Id != c.UserID || live.User.TenantId != c.TenantID || live.User.Status != 1 || !emailAdminRoles(live.Roles) {
+	if live == nil || live.User == nil || live.User.Id != c.UserID || live.User.TenantId != c.TenantID || live.User.Status != 1 || !jwt.IsSuperAdminRole(strings.Join(live.Roles, ",")) {
 		return nil, status.Error(codes.PermissionDenied, "仅授权管理员可以恢复凭据")
 	}
 	var u model.User
@@ -68,7 +58,7 @@ func (s *EmailLogic) RecoverEmail(ctx context.Context, req *authv1.RecoverEmailR
 	if err != nil {
 		return nil, err
 	}
-	if emailAdminRoles(strings.Split(roles, ",")) {
+	if jwt.IsSuperAdminRole(roles) {
 		return nil, status.Error(codes.PermissionDenied, "管理员凭据须由部署负责人线下恢复")
 	}
 	expires, err := s.grantRecovery(ctx, req.UserId, actor.ID.Int64(), req.Reference)

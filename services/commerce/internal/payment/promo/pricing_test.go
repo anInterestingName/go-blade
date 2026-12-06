@@ -196,6 +196,19 @@ func TestEvaluatePricingFuzzyInvalidEligibilityQuotaAndOverflow(t *testing.T) {
 	_, err = EvaluatePricing(epayDenied)
 	require.Equal(t, xerr.CommercePromoIneligible, errCode(t, err))
 
+	epayV2Denied := basePricingInput()
+	epayV2Denied.Campaign.AllowEpay = false
+	epayV2Denied.Channel = channel.EpayV2
+	_, err = EvaluatePricing(epayV2Denied)
+	require.Equal(t, xerr.CommercePromoIneligible, errCode(t, err))
+
+	epayV2Allowed := basePricingInput()
+	epayV2Allowed.Campaign.AllowEpay = true
+	epayV2Allowed.Channel = channel.EpayV2
+	resV2, err := EvaluatePricing(epayV2Allowed)
+	require.NoError(t, err)
+	require.Equal(t, int64(4000), resV2.PayableAmountFen)
+
 	belowMin := basePricingInput()
 	belowMin.Campaign.MinOrderAmountFen = 10000
 	belowMin.OriginalAmountFen = 9999

@@ -3,6 +3,7 @@ go 1.26.0
 use (
 	./api
 	./pkg
+	./scripts
 	./services/ai
 	./services/auth
 	./services/commerce
@@ -12,3 +13,5 @@ use (
 	./services/system
 	./services/vpn
 )
+
+replace google.golang.org/genproto => google.golang.org/genproto v0.0.0-20240814211410-ddb44dafa142

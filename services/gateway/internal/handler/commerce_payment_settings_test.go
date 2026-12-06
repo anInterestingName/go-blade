@@ -26,30 +26,32 @@ import (
 
 type paymentClientFixture struct {
 	v1.CommercePaymentServiceClient
-	saves         int
-	checkoutCalls int
-	refundCalls   int
-	notifyCalls   int
-	err           error
-	checkout      *v1.CheckoutRechargeRequest
-	refund        *v1.RefundRechargeRequest
-	discrepancy   *v1.ResolveRechargeDiscrepancyRequest
-	merchant      *v1.SavePaymentMerchantRequest
-	deleted       *v1.DeletePaymentMerchantRequest
-	binding       *v1.SavePaymentBindingRequest
-	pkg           *v1.SaveRechargePackageRequest
-	customPolicy  *v1.SaveCustomRechargePolicyRequest
-	testedID      string
-	addresses     *v1.PaymentAddresses
-	notification  *v1.PaymentNotificationRequest
-	notifyTenant  string
+	saves              int
+	checkoutCalls      int
+	refundCalls        int
+	notifyCalls        int
+	manualResolveCalls int
+	err                error
+	checkout           *v1.CheckoutRechargeRequest
+	refund             *v1.RefundRechargeRequest
+	manualResolve      *v1.ResolveManualRefundRequest
+	discrepancy        *v1.ResolveRechargeDiscrepancyRequest
+	merchant           *v1.SavePaymentMerchantRequest
+	deleted            *v1.DeletePaymentMerchantRequest
+	binding            *v1.SavePaymentBindingRequest
+	pkg                *v1.SaveRechargePackageRequest
+	customPolicy       *v1.SaveCustomRechargePolicyRequest
+	testedID           string
+	addresses          *v1.PaymentAddresses
+	notification       *v1.PaymentNotificationRequest
+	notifyTenant       string
 }
 
 // NotifyPayment 记录透传的原始通知，并模拟 Commerce 已确认收款。
 func (f *paymentClientFixture) NotifyPayment(ctx context.Context, req *v1.PaymentNotificationRequest, _ ...grpc.CallOption) (*v1.PaymentNotificationReply, error) {
 	f.notifyCalls++
 	f.notification, f.notifyTenant = req, tenant.FromTenant(ctx)
-	if req.Channel == "EPAY" {
+	if req.Channel == "EPAY" || req.Channel == "EPAY_V2" {
 		return &v1.PaymentNotificationReply{Status: http.StatusOK, Body: []byte("success")}, f.err
 	}
 	return &v1.PaymentNotificationReply{Status: http.StatusNoContent}, f.err
@@ -77,8 +79,10 @@ func TestEpayNotificationQuery(t *testing.T) {
 func (f *paymentClientFixture) SavePaymentMerchant(_ context.Context, req *v1.SavePaymentMerchantRequest, _ ...grpc.CallOption) (*v1.PaymentMerchant, error) {
 	f.merchant = req
 	return &v1.PaymentMerchant{
-		Id: "1", GatewayUrl: req.GatewayUrl, NotifyUrl: req.NotifyUrl, CredentialConfigured: len(req.CredentialFields) != 0,
-	}, nil
+		Id: "1", Channel: req.Channel, GatewayUrl: req.GatewayUrl, NotifyUrl: req.NotifyUrl,
+		AllowRefund: req.AllowRefund, AllowUserRefund: req.AllowUserRefund,
+		CredentialConfigured: len(req.CredentialFields) != 0,
+	}, f.err
 }
 
 // DeletePaymentMerchant 捕获收款商户删除请求。
@@ -257,6 +261,35 @@ func (f *paymentClientFixture) RefundRecharge(_ context.Context, in *v1.RefundRe
 	f.refundCalls++
 	f.refund = in
 	return &v1.RechargeRefund{Id: "9007199254740998", RechargeId: in.RechargeId, State: "PENDING", RequestId: in.RequestId}, f.err
+}
+
+// ResolveManualRefund 记录运营人工核实结案请求并返回终态退款单。
+func (f *paymentClientFixture) ResolveManualRefund(_ context.Context, in *v1.ResolveManualRefundRequest, _ ...grpc.CallOption) (*v1.RechargeRefund, error) {
+	f.manualResolveCalls++
+	f.manualResolve = in
+	if f.err != nil {
+		return nil, f.err
+	}
+	state := "SUCCEEDED"
+	failureCode := ""
+	refundedAt := "2026-12-05T12:00:00Z"
+	if in.GetOutcome() == "CONFIRMED_FAILED" {
+		state = "FAILED"
+		failureCode = "MANUAL_CONFIRMED_FAILED"
+		refundedAt = ""
+	}
+	return &v1.RechargeRefund{
+		Id:                   in.GetId(),
+		RechargeId:           "9007199254740993",
+		State:                state,
+		ChannelRefundNo:      in.GetChannelRefundNo(),
+		FailureCode:          failureCode,
+		RefundedAt:           refundedAt,
+		Revision:             "3",
+		ManualResolvedBy:     "1001",
+		ManualResolvedAt:     "2026-12-05T12:00:00Z",
+		ManualResolutionNote: in.GetNote(),
+	}, nil
 }
 
 // ResolveRechargeDiscrepancy 记录差异处理请求并返回差异记录。
@@ -680,4 +713,210 @@ func TestDeletePaymentMerchantGateway(t *testing.T) {
 	client.err = xerr.ToGrpcError(xerr.NewCode(xerr.CommerceDeleteForbidden))
 	w = commerceDo(server, http.MethodPost, commercePaymentPath+"/merchant/remove", `{"id":"1001","revision":"2"}`, "buyer", "")
 	require.Contains(t, w.Body.String(), `"code":48216`)
+}
+
+// TestEpayV2NotificationGateway 验证 EPAY_V2 的 GET/POST 公开通知透传、错误兜底与非易支付渠道 GET 拦截。
+func TestEpayV2NotificationGateway(t *testing.T) {
+	server, svc, _, _ := commerceHTTP(t)
+	client := &paymentClientFixture{}
+	svc.CommercePaymentClient = client
+
+	path := commercePaymentPath + "/notify/EPAY_V2/9007199254740999"
+	const query = "pid=1001&out_trade_no=ORD20261205&trade_no=V2T001&money=10.00&trade_status=TRADE_SUCCESS&timestamp=1764900000&sign_type=RSA&sign=abc%2Bdef%3D"
+
+	// 1. EPAY_V2 GET 通知公开透传，保留原始查询串并禁止缓存与审计放大。
+	getW := httptest.NewRecorder()
+	server.ServeHTTP(getW, httptest.NewRequest(http.MethodGet, path+"?"+query, nil))
+	require.Equal(t, http.StatusOK, getW.Code)
+	require.Equal(t, "success", getW.Body.String())
+	require.Equal(t, "no-store", getW.Header().Get("Cache-Control"))
+	require.Equal(t, "shop", client.notifyTenant)
+	require.Equal(t, "EPAY_V2", client.notification.GetChannel())
+	require.Equal(t, "9007199254740999", client.notification.GetMerchantId())
+	require.Equal(t, "application/x-www-form-urlencoded", client.notification.GetContentType())
+	require.Equal(t, query, string(client.notification.GetBody()))
+	require.Empty(t, svc.AuditRecorder.Entries())
+	require.Empty(t, svc.ErrorRecorder.Entries())
+
+	// 2. EPAY_V2 POST 通知公开透传，原样保留请求体与 Content-Type。
+	const postBody = "pid=1001&out_trade_no=ORD20261205&trade_status=TRADE_SUCCESS&timestamp=1764900000&sign_type=RSA&sign=xyz%3D"
+	postReq := httptest.NewRequest(http.MethodPost, path, strings.NewReader(postBody))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postW := httptest.NewRecorder()
+	server.ServeHTTP(postW, postReq)
+	require.Equal(t, http.StatusOK, postW.Code)
+	require.Equal(t, "success", postW.Body.String())
+	require.Equal(t, "no-store", postW.Header().Get("Cache-Control"))
+	require.Equal(t, "EPAY_V2", client.notification.GetChannel())
+	require.Equal(t, postBody, string(client.notification.GetBody()))
+	require.Equal(t, 2, client.notifyCalls)
+
+	// 3. EPAY_V2 空查询 GET 直接返回 failure 且不调用下游。
+	emptyW := httptest.NewRecorder()
+	server.ServeHTTP(emptyW, httptest.NewRequest(http.MethodGet, path, nil))
+	require.Equal(t, http.StatusOK, emptyW.Code)
+	require.Equal(t, "failure", emptyW.Body.String())
+	require.Equal(t, 2, client.notifyCalls)
+
+	// 4. 非 EPAY / EPAY_V2 渠道的 GET 通知返回 404 且绝不调用下游。
+	for _, ch := range []string{"ALIPAY", "WECHAT", "ALLINPAY"} {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, commercePaymentPath+"/notify/"+ch+"/9007199254740999?foo=bar", nil))
+		require.Equal(t, http.StatusNotFound, w.Code, "渠道 %s 的 GET 通知必须返回 404", ch)
+	}
+	require.Equal(t, 2, client.notifyCalls)
+
+	// 5. 非法渠道或非法 merchant_id 匿名访问仍被严格鉴权拦截。
+	for _, bad := range []string{
+		commercePaymentPath + "/notify/EPAY_V3/9007199254740999?pid=1",
+		commercePaymentPath + "/notify/EPAY_V2/0?pid=1",
+		commercePaymentPath + "/notify/EPAY_V2/0123?pid=1",
+	} {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, bad, nil))
+		require.Equal(t, http.StatusUnauthorized, w.Code, "匿名非法路径 %s 不得绕过鉴权", bad)
+	}
+	require.Equal(t, 2, client.notifyCalls)
+
+	// 6. 下游验签失败或错误时返回纯文本 failure，且不泄露错误详情、不放大审计/错误日志。
+	client.err = xerr.ToGrpcError(xerr.NewCodeError(xerr.Forbidden, "rsa-private-detail"))
+	errW := httptest.NewRecorder()
+	server.ServeHTTP(errW, httptest.NewRequest(http.MethodGet, path+"?"+query, nil))
+	require.Equal(t, http.StatusOK, errW.Code)
+	require.Equal(t, "failure", errW.Body.String())
+	require.NotContains(t, errW.Body.String(), "rsa-private-detail")
+	require.Empty(t, svc.AuditRecorder.Entries())
+	require.Empty(t, svc.ErrorRecorder.Entries())
+}
+
+// TestEpayV2MerchantSubmitAndRefundSwitchesGateway 验证 EPAY_V2 服务商保存、私钥保密与 EPAY/EPAY_V2 退款双开关透传。
+func TestEpayV2MerchantSubmitAndRefundSwitchesGateway(t *testing.T) {
+	server, svc, _, identity := commerceHTTP(t)
+	client := &paymentClientFixture{}
+	svc.CommercePaymentClient = client
+	identity.action = v1.PermissionPaymentSettingsEdit
+
+	const privSecret = "epay-v2-private-key-pem-fixture"
+	const pubSecret = "epay-v2-public-key-pem-fixture"
+	const submitPath = commercePaymentPath + "/merchant/submit"
+
+	// 1. 非法 JSON_STRICT（缺少必填 enabled / 未知字段）在网关层拒绝，不调用下游。
+	for _, bad := range []string{
+		`{"channel":"EPAY_V2","gateway_url":"https://v2.example.test","merchant_ref":"1001","name":"易支付V2","revision":"0"}`,
+		`{"channel":"EPAY_V2","gateway_url":"https://v2.example.test","merchant_ref":"1001","name":"易支付V2","enabled":true,"revision":"0","unknown":"x"}`,
+	} {
+		w := commerceDo(server, http.MethodPost, submitPath, bad, "buyer", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.Nil(t, client.merchant)
+	}
+
+	// 2. 合法 EPAY_V2 商户含 RSA 公私钥与退款双开关保存：透传完整且绝不在响应或审计日志中泄露凭据。
+	v2Body := `{"channel":"EPAY_V2","gateway_url":"https://v2.example.test","merchant_ref":"1001","name":"易支付V2","enabled":true,"revision":"0","allow_refund":true,"allow_user_refund":true,"credential_fields":{"private_key":"` + privSecret + `","public_key":"` + pubSecret + `"}}`
+	w := commerceDo(server, http.MethodPost, submitPath, v2Body, "buyer", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"channel":"EPAY_V2"`)
+	require.Contains(t, w.Body.String(), `"credential_configured":true`)
+	require.Contains(t, w.Body.String(), `"allow_refund":true`)
+	require.Contains(t, w.Body.String(), `"allow_user_refund":true`)
+	require.NotContains(t, w.Body.String(), privSecret)
+	require.NotContains(t, w.Body.String(), pubSecret)
+	require.Equal(t, "EPAY_V2", client.merchant.GetChannel())
+	require.Equal(t, privSecret, client.merchant.GetCredentialFields()["private_key"])
+	require.Equal(t, pubSecret, client.merchant.GetCredentialFields()["public_key"])
+	require.True(t, client.merchant.GetAllowRefund())
+	require.True(t, client.merchant.GetAllowUserRefund())
+
+	// 3. EPAY V1 商户开启退款双开关同样原样透传。
+	v1Body := `{"channel":"EPAY","gateway_url":"https://v1.example.test","merchant_ref":"1002","name":"易支付V1","enabled":true,"revision":"1","allow_refund":true,"allow_user_refund":false}`
+	w = commerceDo(server, http.MethodPost, submitPath, v1Body, "buyer", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"channel":"EPAY"`)
+	require.Contains(t, w.Body.String(), `"allow_refund":true`)
+	require.Contains(t, w.Body.String(), `"allow_user_refund":false`)
+	require.True(t, client.merchant.GetAllowRefund())
+	require.False(t, client.merchant.GetAllowUserRefund())
+
+	for _, entry := range svc.AuditRecorder.Entries() {
+		require.NotContains(t, entry.RequestBody, privSecret)
+		require.NotContains(t, entry.RequestBody, pubSecret)
+		require.NotContains(t, entry.RequestBody, "private_key")
+	}
+}
+
+// TestResolveManualRefundGateway 验证 POST /blade-commerce/payment/refund/manual-resolve 的精确权限、严格解码、审计脱敏与冲突映射。
+func TestResolveManualRefundGateway(t *testing.T) {
+	server, svc, _, identity := commerceHTTP(t)
+	client := &paymentClientFixture{}
+	svc.CommercePaymentClient = client
+
+	const resolvePath = commercePaymentPath + "/refund/manual-resolve"
+	const validSucceeded = `{"id":"9007199254741011","revision":"2","outcome":"CONFIRMED_SUCCEEDED","note":"易支付后台已核实退回原卡","channel_refund_no":"EPAY-MAN-001"}`
+
+	// 1. 未认证、跨租户与非精确退款权限全部拒绝且不调用下游。
+	require.Equal(t, http.StatusUnauthorized, commerceDo(server, http.MethodPost, resolvePath, validSucceeded, "", "").Code)
+	identity.action = v1.PermissionRechargeRefund
+	require.Equal(t, http.StatusForbidden, commerceDo(server, http.MethodPost, resolvePath, validSucceeded, "other", "").Code)
+	for _, wrong := range []string{"*", "*:*:*", v1.PermissionRechargeView, v1.PermissionPaymentSettingsEdit, v1.PermissionMyRecharge} {
+		identity.action = wrong
+		require.Equal(t, http.StatusForbidden, commerceDo(server, http.MethodPost, resolvePath, validSucceeded, "staff", "").Code)
+	}
+	require.Zero(t, client.manualResolveCalls)
+
+	// 2. JSON_STRICT 负向校验：缺少必填字段、数值 ID、未知字段或 camelCase 别名全部在网关层拦截。
+	identity.action = v1.PermissionRechargeRefund
+	for _, bad := range []string{
+		`{"revision":"2","outcome":"CONFIRMED_SUCCEEDED","note":"缺id"}`,
+		`{"id":"9007199254741011","outcome":"CONFIRMED_SUCCEEDED","note":"缺revision"}`,
+		`{"id":"9007199254741011","revision":"2","note":"缺outcome"}`,
+		`{"id":"9007199254741011","revision":"2","outcome":"CONFIRMED_SUCCEEDED"}`,
+		`{"id":9007199254741011,"revision":"2","outcome":"CONFIRMED_SUCCEEDED","note":"数值ID"}`,
+		`{"id":"9007199254741011","revision":"2","outcome":"CONFIRMED_SUCCEEDED","note":"未知字段","extra":"1"}`,
+		`{"id":"9007199254741011","revision":"2","outcome":"CONFIRMED_SUCCEEDED","note":"驼峰","channelRefundNo":"X"}`,
+	} {
+		w := commerceDo(server, http.MethodPost, resolvePath, bad, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "非法载荷应被拒绝: %s", bad)
+	}
+	require.Zero(t, client.manualResolveCalls)
+
+	// 3. CONFIRMED_SUCCEEDED 合法请求：正确透传、返回人工审计三字段且审计日志不记录自由文本 note。
+	w := commerceDo(server, http.MethodPost, resolvePath, validSucceeded, "staff", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"state":"SUCCEEDED"`)
+	require.Contains(t, w.Body.String(), `"channel_refund_no":"EPAY-MAN-001"`)
+	require.Contains(t, w.Body.String(), `"manual_resolved_by":"1001"`)
+	require.Contains(t, w.Body.String(), `"manual_resolved_at":"2026-12-05T12:00:00Z"`)
+	require.Contains(t, w.Body.String(), `"manual_resolution_note":"易支付后台已核实退回原卡"`)
+	require.Equal(t, 1, client.manualResolveCalls)
+	require.Equal(t, "9007199254741011", client.manualResolve.GetId())
+	require.Equal(t, "2", client.manualResolve.GetRevision())
+	require.Equal(t, "CONFIRMED_SUCCEEDED", client.manualResolve.GetOutcome())
+	require.Equal(t, "EPAY-MAN-001", client.manualResolve.GetChannelRefundNo())
+
+	// 4. CONFIRMED_FAILED 可省略 channel_refund_no。
+	const validFailed = `{"id":"9007199254741012","revision":"2","outcome":"CONFIRMED_FAILED","note":"易支付后台查无退款记录"}`
+	w = commerceDo(server, http.MethodPost, resolvePath, validFailed, "staff", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"state":"FAILED"`)
+	require.Contains(t, w.Body.String(), `"failure_code":"MANUAL_CONFIRMED_FAILED"`)
+	require.Equal(t, "", client.manualResolve.GetChannelRefundNo())
+
+	entries := svc.AuditRecorder.Entries()
+	require.GreaterOrEqual(t, len(entries), 2)
+	lastTwo := entries[len(entries)-2:]
+	require.Equal(t, resolvePath, lastTwo[0].Path)
+	require.Contains(t, lastTwo[0].RequestBody, `"object_id":"9007199254741011"`)
+	require.Equal(t, resolvePath, lastTwo[1].Path)
+	require.Contains(t, lastTwo[1].RequestBody, `"object_id":"9007199254741012"`)
+	for _, entry := range entries {
+		require.NotContains(t, entry.RequestBody, "易支付后台已核实退回原卡")
+		require.NotContains(t, entry.RequestBody, "易支付后台查无退款记录")
+	}
+
+	// 5. 并发版本冲突（CommerceRefundAlreadyHandled = 48232）正确映射且不泄露内部信息。
+	client.err = xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceRefundAlreadyHandled, "internal-lock-detail"))
+	w = commerceDo(server, http.MethodPost, resolvePath, validSucceeded, "staff", "")
+	require.Contains(t, w.Body.String(), `"code":48232`)
+	require.NotContains(t, w.Body.String(), "internal-lock-detail")
 }

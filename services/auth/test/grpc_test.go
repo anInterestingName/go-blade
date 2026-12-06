@@ -21,6 +21,7 @@ import (
 	"gorm.io/gorm"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
@@ -130,7 +131,7 @@ func TestAuthGRPCWorkflow_Integration(t *testing.T) {
 	assert.Greater(t, imgCfg.Height, 1)
 
 	// 7. 发起 gRPC Login 请求
-	captchaRes, err := pkgredis.GenerateCaptchaWithLength(context.Background(), 4, 1*time.Minute)
+	captchaRes, err := pkgcaptcha.GenerateCaptchaWithLength(context.Background(), 4, 1*time.Minute)
 	require.NoError(t, err)
 
 	loginResp, err := authClient.Login(ctx0, &authv1.LoginRequest{
@@ -161,7 +162,7 @@ func TestAuthGRPCWorkflow_Integration(t *testing.T) {
 	assert.Equal(t, "access_token", validateResp.BladeClaims.Category)
 
 	// 9. 验证 ValidateToken 跨租户拦截（包括传入 "000000" 检验 "100001" 的 Token 也绝不豁免）
-	capTenant1, err := pkgredis.GenerateCaptchaWithLength(context.Background(), 4, 1*time.Minute)
+	capTenant1, err := pkgcaptcha.GenerateCaptchaWithLength(context.Background(), 4, 1*time.Minute)
 	require.NoError(t, err)
 	loginTenant1, err := authClient.Login(ctx1, &authv1.LoginRequest{
 		TenantId:    "100001",

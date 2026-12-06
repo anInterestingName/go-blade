@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/trace"
+	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/rest/httpx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -94,9 +95,6 @@ type Checker struct {
 	checks map[string]CheckFunc
 }
 
-// Manager 是 Checker 的类型别名，便于语义化管理多组件健康探针。
-type Manager = Checker
-
 var (
 	defaultOnce    sync.Once
 	defaultChecker *Checker
@@ -112,11 +110,6 @@ func NewChecker(checkers ...NamedChecker) *Checker {
 		c.AddChecker(item)
 	}
 	return c
-}
-
-// NewManager 创建并初始化一个新的健康检查管理器实例（NewChecker 的语义化别名）。
-func NewManager(checkers ...NamedChecker) *Manager {
-	return NewChecker(checkers...)
 }
 
 // DefaultChecker 获取全局默认的健康检查管理器单例。
@@ -224,11 +217,24 @@ func (c *Checker) ReadyHandler() http.HandlerFunc {
 			return
 		}
 
+		logx.WithContext(ctx).Errorf("[health] readiness check failed: %v", err)
+		sanitized := StatusReport{
+			Status:     report.Status,
+			Components: make(map[string]string, len(report.Components)),
+		}
+		for name, componentStatus := range report.Components {
+			if componentStatus == StatusUp {
+				sanitized.Components[name] = StatusUp
+			} else {
+				sanitized.Components[name] = StatusDown
+			}
+		}
+
 		httpx.WriteJsonCtx(ctx, w, http.StatusServiceUnavailable, &response.Response[StatusReport]{
 			Code:    http.StatusServiceUnavailable,
 			Success: false,
-			Msg:     err.Error(),
-			Data:    report,
+			Msg:     http.StatusText(http.StatusServiceUnavailable),
+			Data:    sanitized,
 		})
 	}
 }

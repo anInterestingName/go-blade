@@ -298,9 +298,9 @@ func TestVPNSubscriptionRoutes_ErrorMappingAndStrictValidation(t *testing.T) {
 		require.Equal(t, 400, env.Code)
 	}
 
-	// 5. VPNClient 为 nil 时返回 503 且不触发 errorRecorder
+	// 5. VPNClient 为 nil 时 Stage 3 直接返回 HTTP 503；errorRecorder 仅记录脱敏摘要，不泄露敏感请求体
 	s.VPNClient = nil
-	for _, req := range []struct {
+	for idx, req := range []struct {
 		method, path, body string
 		user               int64
 	}{
@@ -308,9 +308,11 @@ func TestVPNSubscriptionRoutes_ErrorMappingAndStrictValidation(t *testing.T) {
 		{http.MethodGet, "/mine", "", 8},
 	} {
 		httpCode, env, _ := call(req.method, req.path, req.body, req.user)
-		require.Equal(t, http.StatusOK, httpCode)
+		require.Equal(t, http.StatusServiceUnavailable, httpCode)
 		require.False(t, env.Success)
 		require.Equal(t, 503, env.Code)
-		require.Empty(t, failures.Entries())
+		entries := failures.Entries()
+		require.Len(t, entries, idx+1)
+		require.NotContains(t, entries[idx].RequestBody, "grant-req-01")
 	}
 }

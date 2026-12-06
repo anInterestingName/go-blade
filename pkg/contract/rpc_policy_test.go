@@ -281,7 +281,7 @@ func TestCompileRPCPolicies_FailClosedOnUnspecifiedGatewayDefaultIdentity(t *tes
 	require.Contains(t, err.Error(), "default_rpc_identity")
 }
 
-func TestCompileRPCPolicies_LegacyMergeAndConflictDetection(t *testing.T) {
+func TestCompileRPCPolicies_LegacyRetiredFailClosed(t *testing.T) {
 	fb := newTestFile("commerce/v1/payment.proto", "commerce.v1")
 	fb.addMessage("EmptyReq")
 	fb.addMessage("EmptyResp")
@@ -298,172 +298,64 @@ func TestCompileRPCPolicies_LegacyMergeAndConflictDetection(t *testing.T) {
 			Http: &bladev1.HttpBinding{Method: "GET", Path: "/blade-commerce/payment/settings", RequestMode: bladev1.RequestMode_QUERY},
 			Auth: basePermAuth("commerce_payment_view"),
 		}),
-		methodProto("NotifyPayment", ".commerce.v1.EmptyReq", ".commerce.v1.EmptyResp", &bladev1.MethodOptions{
-			Http: &bladev1.HttpBinding{Method: "POST", Path: "/blade-commerce/payment/notify", RequestMode: bladev1.RequestMode_JSON_STRICT},
-			Auth: basePublicAuth(),
-			Rpc:  &bladev1.RpcPolicy{Identity: bladev1.RpcIdentity_MACHINE},
+	)
+	reg, err := contract.Load(fb.build(t))
+	require.NoError(t, err)
+
+	_, err = reg.CompileRPCPolicies([]contract.PolicyRule{
+		{
+			Target:   "ai",
+			Methods:  []string{"/ai.v1.AIService/*"},
+			Scope:    "blade.rpc.ai.access",
+			Callers:  []string{"gateway"},
+			Identity: "user",
+		},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no longer supported")
+
+	var nilReg *contract.Registry
+	_, err = nilReg.CompileRPCPolicies(nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "nil")
+}
+
+func TestCompileRPCPolicies_DeterminismAndParseRPCPolicies(t *testing.T) {
+	fb := newTestFile("system/v1/system.proto", "system.v1")
+	fb.addMessage("EmptyReq")
+	fb.addMessage("EmptyResp")
+	fb.addService(
+		"SystemService",
+		&bladev1.ServiceOptions{
+			LogicalService:     "system",
+			DefaultRpcScope:    "blade.rpc.system.access",
+			DefaultRpcIdentity: bladev1.RpcIdentity_USER,
+			GatewayExposed:     true,
+			BackendAuthMode:    bladev1.BackendAuthMode_REALTIME_RESOLVE,
+		},
+		methodProto("ResolveBusinessAccess", ".system.v1.EmptyReq", ".system.v1.EmptyResp", &bladev1.MethodOptions{
+			Http: &bladev1.HttpBinding{Method: "GET", Path: "/blade-system/access", RequestMode: bladev1.RequestMode_QUERY},
+			Auth: basePermAuth("system_access"),
+			Rpc:  &bladev1.RpcPolicy{Scope: "blade.rpc.system.business-access", Callers: []string{"vpn", "commerce"}},
 		}),
 	)
 	reg, err := contract.Load(fb.build(t))
 	require.NoError(t, err)
 
-	t.Run("ValidNonConflictingLegacyMerges", func(t *testing.T) {
-		legacy := []contract.PolicyRule{
-			{
-				Target:   "ai",
-				Methods:  []string{"/ai.v1.AIService/*"},
-				Scope:    "blade.rpc.ai.access",
-				Callers:  []string{"gateway"},
-				Identity: "user",
-			},
-		}
-		merged, err := reg.CompileRPCPolicies(legacy)
-		require.NoError(t, err)
-		require.Len(t, merged, 3)
-		require.Equal(t, "ai", merged[0].Target)
-		require.Equal(t, "/commerce.v1.CommercePaymentService/NotifyPayment", merged[1].Methods[0])
-		require.Equal(t, "/commerce.v1.CommercePaymentService/*", merged[2].Methods[0])
-	})
-
-	t.Run("RejectsExactMethodInsideMigratedServiceWildcard", func(t *testing.T) {
-		legacy := []contract.PolicyRule{
-			{
-				Target:   "commerce",
-				Methods:  []string{"/commerce.v1.CommercePaymentService/GetPaymentSettings"},
-				Scope:    "blade.rpc.commerce.access",
-				Callers:  []string{"gateway"},
-				Identity: "user",
-			},
-		}
-		_, err := reg.CompileRPCPolicies(legacy)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "legacy conflict")
-		require.Contains(t, err.Error(), "GetPaymentSettings")
-	})
-
-	t.Run("RejectsExactAndWildcardCollisions", func(t *testing.T) {
-		for _, pat := range []string{
-			"/commerce.v1.CommercePaymentService/NotifyPayment",
-			"/commerce.v1.CommercePaymentService/*",
-		} {
-			_, err := reg.CompileRPCPolicies([]contract.PolicyRule{{
-				Target:   "commerce",
-				Methods:  []string{pat},
-				Scope:    "blade.rpc.commerce.access",
-				Callers:  []string{"gateway"},
-				Identity: "user",
-			}})
-			require.Error(t, err)
-			require.Contains(t, err.Error(), "conflict")
-		}
-	})
-
-	t.Run("RejectsInvalidLegacyRules", func(t *testing.T) {
-		badCases := []contract.PolicyRule{
-			{Target: "ai", Methods: []string{"/ai.v1.AIService/*"}, Scope: "blade.rpc.ai.access", Callers: []string{"commerce"}, Identity: "user"},
-			{Target: "ai", Methods: []string{"/ai.v1.AIService/*", "/ai.v1.AIService/Chat"}, Scope: "blade.rpc.ai.access", Callers: []string{"gateway"}, Identity: "user"},
-			{Target: "ai", Methods: []string{"/ai.v1.AIService/Chat"}, Scope: "blade.rpc.machine", Callers: []string{"gateway"}, Identity: "user"},
-			{Target: "ai", Methods: []string{"/ai.v1.AIService/Chat"}, Scope: "blade.rpc.ai.access", Callers: []string{"gateway"}, Identity: "admin"},
-			{Target: "AI_BAD", Methods: []string{"/ai.v1.AIService/Chat"}, Scope: "blade.rpc.ai.access", Callers: []string{"gateway"}, Identity: "user"},
-			{Target: "ai", Methods: []string{"ai.v1.AIService/Chat"}, Scope: "blade.rpc.ai.access", Callers: []string{"gateway"}, Identity: "user"},
-		}
-		for _, bad := range badCases {
-			_, err := reg.CompileRPCPolicies([]contract.PolicyRule{bad})
-			require.Error(t, err)
-		}
-	})
-
-	t.Run("RejectsGlobalCallerCollisionWithinLegacy", func(t *testing.T) {
-		legacy := []contract.PolicyRule{
-			{Target: "ai", Methods: []string{"/ai.v1.AIService/Chat"}, Scope: "blade.rpc.ai.access", Callers: []string{"gateway"}, Identity: "user"},
-			{Target: "ai", Methods: []string{"/ai.v1.AIService/Chat"}, Scope: "blade.rpc.ai.access", Callers: []string{"gateway", "desk"}, Identity: "either"},
-		}
-		_, err := reg.CompileRPCPolicies(legacy)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "policy conflict")
-	})
-}
-
-func TestCompileRPCPolicies_NilRegistryImmutabilityAndDeterminism(t *testing.T) {
-	legacyA := []contract.PolicyRule{
-		{
-			Target:   "system",
-			Methods:  []string{"/system.v1.SystemService/*"},
-			Scope:    "blade.rpc.system.access",
-			Callers:  []string{"gateway"},
-			Identity: "user",
-		},
-		{
-			Target:   "system",
-			Methods:  []string{"/system.v1.SystemService/ResolveBusinessAccess"},
-			Scope:    "blade.rpc.system.business-access",
-			Callers:  []string{"vpn", "gateway", "commerce"},
-			Identity: "user",
-		},
-		{
-			Target:   "auth",
-			Methods:  []string{"/auth.v1.AuthService/UnlockAccounts", "/auth.v1.AuthService/GetClient"},
-			Scope:    "blade.rpc.auth.access",
-			Callers:  []string{"gateway"},
-			Identity: "user",
-		},
-	}
-	legacyB := []contract.PolicyRule{
-		{
-			Target:   "auth",
-			Methods:  []string{"/auth.v1.AuthService/GetClient", "/auth.v1.AuthService/UnlockAccounts"},
-			Scope:    "blade.rpc.auth.access",
-			Callers:  []string{"gateway"},
-			Identity: "user",
-		},
-		{
-			Target:   "system",
-			Methods:  []string{"/system.v1.SystemService/ResolveBusinessAccess"},
-			Scope:    "blade.rpc.system.business-access",
-			Callers:  []string{"commerce", "gateway", "vpn"},
-			Identity: "user",
-		},
-		{
-			Target:   "system",
-			Methods:  []string{"/system.v1.SystemService/*"},
-			Scope:    "blade.rpc.system.access",
-			Callers:  []string{"gateway"},
-			Identity: "user",
-		},
-	}
-
-	var nilReg *contract.Registry
-	outA, err := nilReg.CompileRPCPolicies(legacyA)
+	outA, err := reg.CompileRPCPolicies(nil)
 	require.NoError(t, err)
-	outB, err := nilReg.CompileRPCPolicies(legacyB)
+	outB, err := reg.CompileRPCPolicies(nil)
 	require.NoError(t, err)
-
-	// 验证输入切片未被原地修改。
-	require.Equal(t, []string{"vpn", "gateway", "commerce"}, legacyA[1].Callers)
-	require.Equal(t, []string{"/auth.v1.AuthService/UnlockAccounts", "/auth.v1.AuthService/GetClient"}, legacyA[2].Methods)
 
 	// 验证精确规则严格位于通配符之前且输出字节完全一致。
-	require.Equal(t, "/system.v1.SystemService/ResolveBusinessAccess", outA[1].Methods[0])
-	require.Equal(t, "/system.v1.SystemService/*", outA[2].Methods[0])
+	require.Equal(t, "/system.v1.SystemService/ResolveBusinessAccess", outA[0].Methods[0])
+	require.Equal(t, "/system.v1.SystemService/*", outA[1].Methods[0])
 
 	bytesA, err := contract.MarshalRPCPolicies(outA)
 	require.NoError(t, err)
 	bytesB, err := contract.MarshalRPCPolicies(outB)
 	require.NoError(t, err)
 	require.Equal(t, string(bytesA), string(bytesB))
-
-	// 验证修改返回切片不影响后续编译。
-	outA[0].Callers[0] = "tampered"
-	outA2, err := nilReg.CompileRPCPolicies(legacyA)
-	require.NoError(t, err)
-	require.Equal(t, []string{"gateway"}, outA2[0].Callers)
-
-	// 验证 nil / 空切片与 ParseRPCPolicies。
-	emptyOut, err := nilReg.CompileRPCPolicies(nil)
-	require.NoError(t, err)
-	emptyBytes, err := contract.MarshalRPCPolicies(emptyOut)
-	require.NoError(t, err)
-	require.Equal(t, "[]\n", string(emptyBytes))
 
 	parsed, err := contract.ParseRPCPolicies(bytesB)
 	require.NoError(t, err)

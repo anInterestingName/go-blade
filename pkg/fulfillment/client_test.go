@@ -11,6 +11,7 @@ import (
 	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -20,7 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var fulfillmentTestRules = []rpc.TestMachineRule{{
+var fulfillmentTestRules = []rpctest.TestMachineRule{{
 	Target:   "vpn",
 	Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
 	Scope:    "blade.rpc.vpn.fulfillment",
@@ -105,7 +106,7 @@ func serve(t *testing.T, server v1.FulfillmentServiceServer, interceptors ...grp
 	return listener.Addr().String()
 }
 
-func dialAuthenticated(t *testing.T, issuer *rpc.TestMachineIssuer, target string, maxRetries int) *grpc.ClientConn {
+func dialAuthenticated(t *testing.T, issuer *rpctest.TestMachineIssuer, target string, maxRetries int) *grpc.ClientConn {
 	t.Helper()
 	conn, err := rpc.DialWithConfig(
 		rpc.ClientConfig{Target: target, Timeout: 2000, MaxRetries: maxRetries, DisableBreaker: true},
@@ -119,7 +120,7 @@ func dialAuthenticated(t *testing.T, issuer *rpc.TestMachineIssuer, target strin
 
 // TestClient 验证机器 JWT 派发、不自动重试写入及无效响应降级。
 func TestClient(t *testing.T) {
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
 	provider := &testProvider{}
 	target := serve(t, fulfillment.NewProviderServer(provider, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
 	conn := dialAuthenticated(t, issuer, target, 2)
@@ -161,7 +162,7 @@ func TestClient(t *testing.T) {
 
 // TestProviderServer 验证鉴权优先、无机器令牌拒绝、伪造用户 Claims 拒绝及结果校验。
 func TestProviderServer(t *testing.T) {
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "gateway", "vpn")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "gateway", "vpn")
 	provider := &testProvider{}
 	target := serve(t, fulfillment.NewProviderServer(provider, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
 	conn, err := rpc.DialWithConfig(
@@ -180,16 +181,16 @@ func TestProviderServer(t *testing.T) {
 	// 2. 携带伪造用户 Claims 调用机器专用履约接口返回 PermissionDenied
 	goodTok := issuer.SignToken(t, "commerce", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("shop"))
 	userCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{UserID: 17, TenantID: "shop"})
-	_, err = client.SubmitFulfillment(rpc.WithMachineBearerToken(userCtx, goodTok), req)
+	_, err = client.SubmitFulfillment(rpctest.WithMachineBearerToken(userCtx, goodTok), req)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 3. 未授权调用方（gateway）拒绝
 	gwTok := issuer.SignToken(t, "gateway", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("shop"))
-	_, err = client.SubmitFulfillment(rpc.WithMachineBearerToken(tenant.WithTenant(t.Context(), "shop"), gwTok), req)
+	_, err = client.SubmitFulfillment(rpctest.WithMachineBearerToken(tenant.WithTenant(t.Context(), "shop"), gwTok), req)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 4. 合法机器令牌下先校验参数（非法 FulfillmentId 返回 InvalidArgument，不进入业务层）
-	machineCtx := rpc.WithMachineBearerToken(tenant.WithTenant(t.Context(), "shop"), goodTok)
+	machineCtx := rpctest.WithMachineBearerToken(tenant.WithTenant(t.Context(), "shop"), goodTok)
 	_, err = client.SubmitFulfillment(machineCtx, req)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	require.Zero(t, provider.calls.Load())
@@ -205,7 +206,7 @@ func TestProviderServer(t *testing.T) {
 
 // TestPurchasePreviewContract 验证购买预览的机器 JWT、租户和响应事实。
 func TestPurchasePreviewContract(t *testing.T) {
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
 	target := serve(t, fulfillment.NewProviderServer(&testProvider{}, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
 	rawConn, err := rpc.DialWithConfig(
 		rpc.ClientConfig{Target: target, Timeout: 2000, DisableBreaker: true},
@@ -246,7 +247,7 @@ func (p purposeProvider) GetEntitlementVersion(_ context.Context, req *v1.GetEnt
 
 // TestEntitlementVersionPurpose 验证旧调用用途和草稿用途以及未知枚举不会派发。
 func TestEntitlementVersionPurpose(t *testing.T) {
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
 	recorder := purposeProvider{purposes: make(chan v1.EntitlementVersionPurpose, 4)}
 	target := serve(t, fulfillment.NewProviderServer(recorder, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
 	conn := dialAuthenticated(t, issuer, target, 0)
@@ -267,7 +268,7 @@ func TestEntitlementVersionPurpose(t *testing.T) {
 
 // TestDirectRenewalContract 验证直接续期跨 RPC 往返及请求与结果的一致性。
 func TestDirectRenewalContract(t *testing.T) {
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
 	target := serve(t, fulfillment.NewProviderServer(&testProvider{}, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
 	conn := dialAuthenticated(t, issuer, target, 0)
 	client := fulfillment.NewClient(v1.NewFulfillmentServiceClient(conn), []string{"shop"})

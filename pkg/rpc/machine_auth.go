@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,22 +29,91 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const authorizationMD = "authorization"
+const authorizationMD = MetadataAuthorization
 
 const outboundPolicyDeniedMessage = "出站内网 RPC 未获授权"
 
+// outboundPolicyDeniedError 标记本地出站内网 RPC 策略缺失或机器凭据未配置错误，
+// 同时兼容 gRPC Unimplemented 状态与结构化 OutboundPolicyDenied() 接口。
+type outboundPolicyDeniedError struct{}
+
+func (outboundPolicyDeniedError) Error() string {
+	return outboundPolicyDeniedMessage
+}
+
+func (outboundPolicyDeniedError) GRPCStatus() *status.Status {
+	return status.New(codes.Unimplemented, outboundPolicyDeniedMessage)
+}
+
+// OutboundPolicyDenied 供上层通过结构化接口识别出站策略拦截错误，避免依赖文案字符串匹配。
+func (outboundPolicyDeniedError) OutboundPolicyDenied() bool {
+	return true
+}
+
 // IsOutboundPolicyError 判断错误是否由本地出站内网 RPC 策略缺失或机器凭据未配置触发。
 func IsOutboundPolicyError(err error) bool {
+	var marker interface {
+		OutboundPolicyDenied() bool
+	}
+	if errors.As(err, &marker) && marker.OutboundPolicyDenied() {
+		return true
+	}
 	st, ok := status.FromError(err)
 	return ok && st.Code() == codes.Unimplemented && st.Message() == outboundPolicyDeniedMessage
 }
 
-type machineRule struct {
+// MachineRule 描述一条内网机器鉴权规则，语义与 deploy/rpc/policies.json 对齐。
+type MachineRule struct {
 	Target   string   `json:"target"`
 	Methods  []string `json:"methods"`
 	Scope    string   `json:"scope"`
 	Callers  []string `json:"callers"`
 	Identity string   `json:"identity"`
+}
+
+type machineRule = MachineRule
+
+// ScopedMachineSecurity 表示独立于进程级全局状态的作用域内网机器鉴权实例。
+type ScopedMachineSecurity struct {
+	inner *machineSecurity
+}
+
+// NewScopedMachineSecurity 构建独立于进程级全局状态的作用域机器鉴权实例，供测试夹具或隔离场景使用。
+func NewScopedMachineSecurity(profile, service, issuer string, rules []MachineRule, clients map[string]string, secret string) (*ScopedMachineSecurity, error) {
+	inner, err := newMachineSecurity(profile, nil, service, issuer, slices.Clone(rules), maps.Clone(clients), secret)
+	if err != nil {
+		return nil, err
+	}
+	return &ScopedMachineSecurity{inner: inner}, nil
+}
+
+// Authorize 校验入站 RPC 上下文的机器访问令牌、动作授权、租户作用域与委托用户身份。
+func (s *ScopedMachineSecurity) Authorize(ctx context.Context, method string) (context.Context, error) {
+	if s == nil || s.inner == nil {
+		return ctx, status.Error(codes.Internal, "作用域机器鉴权未初始化")
+	}
+	return s.inner.authorize(ctx, method)
+}
+
+// UnaryServerInterceptor 返回使用当前作用域机器鉴权实例校验入站请求的服务端一元拦截器。
+func (s *ScopedMachineSecurity) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		authCtx, err := s.Authorize(ctx, info.FullMethod)
+		if err != nil {
+			return nil, err
+		}
+		return handler(authCtx, req)
+	}
+}
+
+// UnaryClientInterceptor 返回使用当前作用域机器鉴权实例签发并注入出站机器令牌的客户端一元拦截器。
+func (s *ScopedMachineSecurity) UnaryClientInterceptor(targetService string) grpc.UnaryClientInterceptor {
+	if s == nil || s.inner == nil {
+		return func(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			return status.Error(codes.Internal, "作用域机器鉴权未初始化")
+		}
+	}
+	return s.inner.outgoing(discovery.ServiceName(targetService))
 }
 
 type machineSecurity struct {
@@ -294,7 +364,7 @@ func (p *machineSecurity) outgoing(audience string) grpc.UnaryClientInterceptor 
 					logx.Field("target", target),
 					logx.Field("rpc_caller", p.service),
 					logx.Field("reason", reason))
-				return status.Error(codes.Unimplemented, outboundPolicyDeniedMessage)
+				return outboundPolicyDeniedError{}
 			}
 			tid := tenant.FromTenant(ctx)
 			if claims := jwt.FromClaims(ctx); claims != nil {

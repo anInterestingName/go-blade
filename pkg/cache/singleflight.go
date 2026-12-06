@@ -4,11 +4,18 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
+
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const defaultFlightTimeout = 10 * time.Second
+
+// ErrSingleflightPanic 表示 Singleflight 异步回源加载函数发生未捕获的 Panic 并已被安全拦截恢复。
+var ErrSingleflightPanic = errors.New("singleflight loader panicked")
 
 type sharedFlight[T any] struct {
 	done chan struct{}
@@ -67,6 +74,11 @@ func (g *Singleflight[T]) Do(ctx context.Context, key string, fn func(context.Co
 			defer cancel()
 
 			defer func() {
+				if r := recover(); r != nil {
+					call.val = zero
+					call.err = fmt.Errorf("%w: %v", ErrSingleflightPanic, r)
+					logx.WithContext(runCtx).Errorf("[cache] singleflight loader panic on key=%s: %v\n%s", key, r, debug.Stack())
+				}
 				g.mu.Lock()
 				delete(g.flights, key)
 				g.mu.Unlock()

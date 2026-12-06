@@ -16,8 +16,8 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -51,7 +51,30 @@ func emailRateUpsert(now, expiry int64) clause.OnConflict {
 	return clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: updates}
 }
 
+func (s *EmailLogic) mailSender() authmail.Sender {
+	if s.svcCtx.MailSender != nil {
+		return s.svcCtx.MailSender
+	}
+	if s.svcCtx.MailClient != nil {
+		return authmail.NewSystemSender(s.svcCtx.MailClient)
+	}
+	return nil
+}
+
 func (s *EmailLogic) emailReady(ctx context.Context) error {
+	if s.svcCtx.MailClient != nil {
+		if s.svcCtx.DB == nil || len(s.svcCtx.Config.Email.HMACSecret) < 32 {
+			return status.Error(codes.Unavailable, "邮箱服务未配置")
+		}
+		available, err := authmail.CheckRuntimeStatus(ctx, s.svcCtx.MailClient)
+		if err != nil {
+			return status.Error(codes.Unavailable, "邮箱服务暂不可用")
+		}
+		if !available {
+			return status.Error(codes.FailedPrecondition, "邮箱验证码服务未启用")
+		}
+		return nil
+	}
 	if !s.svcCtx.Config.Email.Enabled {
 		return status.Error(codes.FailedPrecondition, "邮箱验证码服务未启用")
 	}
@@ -79,9 +102,9 @@ func (s *EmailLogic) emailHash(parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 func (s *EmailLogic) emailActor(ctx context.Context, password string) (*model.User, error) {
-	c := jwt.FromClaims(ctx)
-	if c == nil || c.UserID <= 0 || c.TenantID != tenant.FromTenant(ctx) {
-		return nil, status.Error(codes.Unauthenticated, "缺少有效登录身份")
+	c, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var user model.User
 	if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND status = 1", c.TenantID, c.UserID).First(&user).Error; err != nil {
@@ -99,7 +122,8 @@ func (s *EmailLogic) emailActor(ctx context.Context, password string) (*model.Us
 	return &user, nil
 }
 
-// GetEmailLoginConfig 返回默认关闭的公开功能开关。
+// GetEmailLoginConfig 返回公开邮箱登录与验证码功能开关：
+// 当接入 System MailService 时实时探测当前租户发信就绪态，否则回退本地 SMTP 配置与数据库检查。
 func (s *EmailLogic) GetEmailLoginConfig(ctx context.Context, req *authv1.EmailConfigRequest) (*authv1.EmailConfigResponse, error) {
 	out := &authv1.EmailConfigResponse{PasswordEmailRequired: s.svcCtx.Config.Auth.PasswordEmailRequired}
 	if s.emailReady(ctx) == nil {
@@ -195,7 +219,7 @@ func (s *EmailLogic) SendEmailCode(ctx context.Context, req *authv1.SendEmailCod
 	if err != nil {
 		return nil, err
 	}
-	pass, err := pkgredis.VerifyCaptcha(ctx, req.CaptchaKey, req.CaptchaCode, true)
+	pass, err := pkgcaptcha.VerifyCaptcha(ctx, req.CaptchaKey, req.CaptchaCode, true)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "图形验证码服务不可用")
 	}
@@ -249,22 +273,27 @@ func (s *EmailLogic) SendEmailCode(ctx context.Context, req *authv1.SendEmailCod
 	if err = s.svcCtx.DB.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"user_id", "profile_revision", "digest", "nonce", "expires_at", "attempts"})}).Create(&row).Error; err != nil {
 		return nil, status.Error(codes.Unavailable, "验证码存储不可用")
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, authmail.DeliveryTimeout)
-	defer cancel()
+	mailPurpose := authmail.PurposeLogin
+	if req.Purpose == "bind" {
+		mailPurpose = authmail.PurposeBindEmail
+	}
+	deliveryCtx := tenant.WithTenant(ctx, t)
 	if s.svcCtx.MailQueue != nil {
-		delivery := authmail.Delivery{To: email, Code: code, Failed: func(cleanup context.Context) {
+		delivery := authmail.Delivery{To: email, Code: code, Purpose: mailPurpose, Failed: func(cleanup context.Context) {
 			cleanup = tenant.WithTenant(cleanup, t)
 			_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(key)).Where("tenant_id = ? AND nonce = ?", t, row.Nonce).Delete(&model.EmailCode{}).Error
 			logx.Error("email verification delivery failed")
 		}}
-		if err = s.svcCtx.MailQueue.Submit(ctx, delivery); err != nil {
+		if err = s.svcCtx.MailQueue.Submit(deliveryCtx, delivery); err != nil {
 			cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			delivery.Failed(cleanup)
 			done()
 		}
 		return &authv1.EmailCodeResponse{Accepted: true}, nil
 	}
-	if err = s.svcCtx.MailSender.Send(sendCtx, email, code); err != nil {
+	sendCtx, cancel := context.WithTimeout(deliveryCtx, authmail.DeliveryTimeout)
+	defer cancel()
+	if err = authmail.SendWithPurpose(sendCtx, s.mailSender(), email, code, mailPurpose); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(key)).Where("tenant_id = ? AND nonce = ?", t, row.Nonce).Delete(&model.EmailCode{}).Error
@@ -407,16 +436,16 @@ func (s *EmailLogic) GetEmailBinding(ctx context.Context, req *authv1.EmailConfi
 	if err := s.emailReady(ctx); err != nil {
 		return nil, err
 	}
-	c := jwt.FromClaims(ctx)
-	if c == nil || c.TenantID != tenant.FromTenant(ctx) {
-		return nil, status.Error(codes.Unauthenticated, "缺少有效身份")
+	c, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var user model.User
 	if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND status = 1 AND is_deleted = 0", c.TenantID, c.UserID).First(&user).Error; err != nil {
 		return nil, status.Error(codes.PermissionDenied, "账号不可用")
 	}
 	var binding model.EmailBinding
-	err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND profile_revision = ?", c.TenantID, c.UserID, user.EmailRevision).First(&binding).Error
+	err = s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND profile_revision = ?", c.TenantID, c.UserID, user.EmailRevision).First(&binding).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return &authv1.EmailBindingResponse{}, nil
 	}

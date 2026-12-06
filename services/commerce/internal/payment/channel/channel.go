@@ -17,6 +17,8 @@ const (
 	Allinpay = "ALLINPAY"
 	// Epay 是支持 PID 和共享密钥的易支付 V1 渠道。
 	Epay = "EPAY"
+	// EpayV2 是支持 PID 与 RSA2 非对称签名的易支付 V2 标准渠道。
+	EpayV2 = "EPAY_V2"
 	// Desktop 表示支持网页跳转或他设备扫码的终端。
 	Desktop = "DESKTOP"
 	// Mobile 表示手机网页终端。

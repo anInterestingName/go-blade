@@ -14,6 +14,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/go-blade/services/system/internal/svc"
@@ -25,7 +26,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func setupNotificationRecipientServer(t *testing.T) (*SystemServer, *gorm.DB, *rpc.TestMachineIssuer, func(service, scopeTenant string, withUser bool, req *v1.ResolveNotificationRecipientsRequest) (*v1.ResolveNotificationRecipientsResponse, error)) {
+func setupNotificationRecipientServer(t *testing.T) (*SystemServer, *gorm.DB, *rpctest.TestMachineIssuer, func(service, scopeTenant string, withUser bool, req *v1.ResolveNotificationRecipientsRequest) (*v1.ResolveNotificationRecipientsResponse, error)) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "notification_recipients.db")), &gorm.Config{})
 	require.NoError(t, err)
@@ -44,8 +45,8 @@ func setupNotificationRecipientServer(t *testing.T) (*SystemServer, *gorm.DB, *r
 	require.NoError(t, err)
 
 	// 额外构造测试规则，验证 handler 本身对非白名单服务（如 gateway）也执行纵深拦截。
-	testRules := rpc.TestMachineRulesFromContract(rules)
-	testRules = append(testRules, rpc.TestMachineRule{
+	testRules := rpctest.TestMachineRulesFromContract(rules)
+	testRules = append(testRules, rpctest.TestMachineRule{
 		Target:   "system",
 		Methods:  []string{v1.SystemService_ResolveNotificationRecipients_FullMethodName},
 		Scope:    "blade.rpc.system.notification-recipients",
@@ -53,7 +54,7 @@ func setupNotificationRecipientServer(t *testing.T) (*SystemServer, *gorm.DB, *r
 		Identity: "either",
 	})
 
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "desk", "gateway", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "desk", "gateway", "system")
 	srvInt := issuer.ServerInterceptor(t, "system", testRules)
 
 	call := func(service, scopeTenant string, withUser bool, req *v1.ResolveNotificationRecipientsRequest) (*v1.ResolveNotificationRecipientsResponse, error) {

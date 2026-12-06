@@ -6,6 +6,11 @@ Enabled: true
 InventoryEnabled: true
 AccountWritesEnabled: true
 
+Prometheus:
+  Host: 0.0.0.0
+  Port: 9098
+  Path: /metrics
+
 RpcServer:
   ListenOn: 0.0.0.0:9007
 

@@ -10,22 +10,19 @@ import (
 	"github.com/go-blade/pkg/ratelimit"
 	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
-	"github.com/zeromicro/go-zero/rest"
 )
 
 // Config 定义网关的核心配置项。
 type Config struct {
+	pkgconfig.BaseServiceConfig
 	// CommerceTenantID 是商城唯一经营租户；配置商城上游时必填。
 	CommerceTenantID string `json:"commerceTenantID,optional"`
 	// CORSAllowedOrigins 是精确来源白名单，禁止通配符和任意来源凭据回显。
 	CORSAllowedOrigins []string `json:",optional"`
 	// BrowserSession 控制面向浏览器的受保护 Cookie 会话入口。
 	BrowserSession BrowserSessionConfig `json:",optional"`
-	rest.RestConf
 	// TrustedProxyCIDRs 限定可提供X-Forwarded-For的代理网段，缺省只使用连接对端IP。
 	TrustedProxyCIDRs []string `json:"trustedProxyCIDRs,optional"`
-	// Nacos 服务注册与动态发现配置
-	Nacos pkgconfig.NacosConfig `json:"nacos,optional"`
 	// Redis 分布式缓存、限流、Token 黑名单与 Redis Streams 消息队列连接配置（可选）
 	Redis pkgredis.Config `json:"redis,optional"`
 	// Auth JWT 鉴权配置
@@ -67,9 +64,9 @@ func (c Config) ValidateBrowserSession() error {
 	return nil
 }
 
-// GetNacos 返回网关的 Nacos 配置信息，用于实现 NacosConfigProvider 接口以支持远程配置加载。
-func (c Config) GetNacos() pkgconfig.NacosConfig {
-	return c.Nacos
+// Validate 校验网关安全配置（委托 ValidateBrowserSession，供 pkgconfig.LoadService 自动执行）。
+func (c Config) Validate() error {
+	return c.ValidateBrowserSession()
 }
 
 // AuthConfig 包含 JWT 校验密钥、JWKS 远程公钥端点与鉴权白名单配置。

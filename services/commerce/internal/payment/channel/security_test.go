@@ -75,6 +75,8 @@ func TestOutboundHeaderStripping(t *testing.T) {
 	aliM, aliKey := fixtureMerchant(t, Alipay)
 	wxM, wxKey := fixtureMerchant(t, WeChat)
 	allinM, allinKey := fixtureMerchant(t, Allinpay)
+	epayV2M, _, _ := fixtureEpayV2Merchant(t, false)
+	epayV2M.GatewayURL = "https://v2.example.com/epay"
 
 	var seenHosts []string
 	f := newFactory(roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -105,7 +107,7 @@ func TestOutboundHeaderStripping(t *testing.T) {
 			}
 			res.Set("sign", fixtureSignature(t, allinKey, crypto.SHA1, res.EncodeAliPaySignParams()))
 			return fixtureResponse(http.StatusOK, res.JsonBody()), nil
-		case "pay.example.com":
+		case "pay.example.com", "v2.example.com":
 			return fixtureResponse(http.StatusOK, `{"code":-1,"msg":"订单不存在"}`), nil
 		default:
 			t.Fatalf("未预期外部主机 %q", req.URL.Host)
@@ -138,11 +140,17 @@ func TestOutboundHeaderStripping(t *testing.T) {
 	_, err = epay.QueryPayment(ctx, "PAY_1")
 	require.NoError(t, err)
 
+	epayV2, err := f.New(epayV2M)
+	require.NoError(t, err)
+	_, err = epayV2.QueryPayment(ctx, "PAY_1")
+	require.NoError(t, err)
+
 	require.Contains(t, seenHosts, "openapi.alipay.com")
 	require.Contains(t, seenHosts, "dwbillcenter.alipay.com")
 	require.Contains(t, seenHosts, "api.mch.weixin.qq.com")
 	require.Contains(t, seenHosts, "vsp.allinpay.com")
 	require.Contains(t, seenHosts, "pay.example.com")
+	require.Contains(t, seenHosts, "v2.example.com")
 }
 
 // TestAlipayBeijingTimestamp 验证进程运行在 UTC 时区时，支付宝下单跳转 URL 与查单请求仍使用北京时间。
@@ -495,6 +503,27 @@ func TestValidateCredentialsNegative(t *testing.T) {
 		}, wantErr: ErrCredentials},
 		{name: "通联非法org_id", provider: Allinpay, merchantRef: "m1", appRef: "a1", fields: map[string]string{
 			"private_key": validAllin.Fields["private_key"], "public_key": validAllin.Fields["public_key"], "org_id": "bad/org",
+		}, wantErr: ErrCredentials},
+		{name: "易支付V2缺少私钥", provider: EpayV2, merchantRef: "1001", appRef: "a1", fields: map[string]string{
+			"public_key": validAli.Fields["public_key"],
+		}, wantErr: ErrCredentials},
+		{name: "易支付V2缺少公钥", provider: EpayV2, merchantRef: "1001", appRef: "a1", fields: map[string]string{
+			"private_key": validAli.Fields["private_key"],
+		}, wantErr: ErrCredentials},
+		{name: "易支付V2多余字段merchant_key", provider: EpayV2, merchantRef: "1001", appRef: "a1", fields: map[string]string{
+			"private_key": validAli.Fields["private_key"], "public_key": validAli.Fields["public_key"], "merchant_key": "k",
+		}, wantErr: ErrCredentials},
+		{name: "易支付V21024位弱私钥", provider: EpayV2, merchantRef: "1001", appRef: "a1", fields: map[string]string{
+			"private_key": weakPriv, "public_key": validAli.Fields["public_key"],
+		}, wantErr: ErrCredentials},
+		{name: "易支付V21024位弱公钥", provider: EpayV2, merchantRef: "1001", appRef: "a1", fields: map[string]string{
+			"private_key": validAli.Fields["private_key"], "public_key": weakPub,
+		}, wantErr: ErrCredentials},
+		{name: "易支付V2前导垃圾PEM", provider: EpayV2, merchantRef: "1001", appRef: "a1", fields: map[string]string{
+			"private_key": "garbage" + validAli.Fields["private_key"], "public_key": validAli.Fields["public_key"],
+		}, wantErr: ErrCredentials},
+		{name: "易支付V2尾随垃圾PEM", provider: EpayV2, merchantRef: "1001", appRef: "a1", fields: map[string]string{
+			"private_key": validAli.Fields["private_key"], "public_key": validAli.Fields["public_key"] + "garbage",
 		}, wantErr: ErrCredentials},
 	}
 	for _, tc := range cases {

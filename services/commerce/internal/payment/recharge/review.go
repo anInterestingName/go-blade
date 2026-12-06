@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
@@ -16,7 +18,6 @@ import (
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
-	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"gorm.io/gorm"
 )
 
@@ -92,7 +93,7 @@ func (s Service) ApplyMyRefund(ctx context.Context, req *v1.ApplyMyRefundRequest
 		if order.PaymentState != "PAID" {
 			return domain.Fail(xerr.CommerceConflict)
 		}
-		if order.Channel == channel.Epay || !order.MerchantAllowRefund || !order.MerchantAllowUserRefund {
+		if !order.MerchantAllowRefund || !order.MerchantAllowUserRefund {
 			return domain.Fail(xerr.CommerceUserRefundDisabled)
 		}
 		now := domain.Now()
@@ -312,6 +313,10 @@ func (s Service) ListRefundReviews(ctx context.Context, req *v1.RefundReviewList
 	if err := base.Session(&gorm.Session{}).Where("f.state = 'PENDING_REVIEW'").Count(&pendingCount).Error; err != nil {
 		return nil, err
 	}
+	var manualConfirmCount int64
+	if err := base.Session(&gorm.Session{}).Where("f.state = 'MANUAL_CONFIRM'").Count(&manualConfirmCount).Error; err != nil {
+		return nil, err
+	}
 
 	query := base
 	if state != "" {
@@ -362,11 +367,12 @@ func (s Service) ListRefundReviews(ctx context.Context, req *v1.RefundReviewList
 	}
 
 	return &v1.RefundReviewList{
-		Records:      records,
-		Total:        strconv.FormatInt(total, 10),
-		Current:      current,
-		Size:         size,
-		PendingCount: pendingCount,
+		Records:            records,
+		Total:              strconv.FormatInt(total, 10),
+		Current:            current,
+		Size:               size,
+		PendingCount:       pendingCount,
+		ManualConfirmCount: manualConfirmCount,
 	}, nil
 }
 
@@ -474,9 +480,6 @@ func (s Service) ApproveRefundReview(ctx context.Context, req *v1.ApproveRefundR
 		}
 		if refund.State != "PENDING_REVIEW" || refund.Revision != expectedRev {
 			return domain.Fail(xerr.CommerceRefundAlreadyHandled)
-		}
-		if order.Channel == channel.Epay {
-			return domain.Fail(xerr.CommerceUnavailable)
 		}
 		if !order.MerchantAllowRefund {
 			return domain.Fail(xerr.CommerceRefundDisabled)
@@ -658,6 +661,205 @@ func (s Service) RejectRefundReview(ctx context.Context, req *v1.RejectRefundRev
 	return refund.view(order), nil
 }
 
+// ResolveManualRefund 对处于 MANUAL_CONFIRM 状态的退款单执行人工核实结案（确认已退或确认未退），
+// 严格遵循全局防死锁加锁顺序与乐观锁版本控制，并在提交后消除待核实待办及通知买家最终结果。
+func (s Service) ResolveManualRefund(ctx context.Context, req *v1.ResolveManualRefundRequest) (*v1.RechargeRefund, error) {
+	session, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	refundID, err := domain.ID(req.GetId())
+	expectedRev, revErr := domain.ParsePositive(req.GetRevision())
+	outcome := req.GetOutcome()
+	note := strings.TrimSpace(req.GetNote())
+	channelRefundNo := strings.TrimSpace(req.GetChannelRefundNo())
+	if err != nil || revErr != nil || !validNote(note) {
+		return nil, domain.Invalid()
+	}
+	switch outcome {
+	case "CONFIRMED_SUCCEEDED":
+		if channelRefundNo != "" && !validChannelRefundNo(channelRefundNo) {
+			return nil, domain.Invalid()
+		}
+	case "CONFIRMED_FAILED":
+		if channelRefundNo != "" {
+			return nil, domain.Invalid()
+		}
+	default:
+		return nil, domain.Invalid()
+	}
+
+	rechargeID, err := findRefundRechargeID(session, refundID, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var order orderRow
+	var refund refundRow
+	err = session.Transaction(ctx, func(tx *domain.Session) error {
+		order, refund = orderRow{}, refundRow{}
+		// 严格遵循全局防死锁加锁顺序：recharge_order -> asset_account -> payment_refund。
+		if err := lockRecharge(ctx, tx, rechargeID, true); err != nil {
+			return err
+		}
+		if err := orderQuery(tx).Where("r.id = ?", rechargeID).Take(&order).Error; err != nil {
+			return err
+		}
+		if _, err := lockAccountForOrder(tx, order.AccountID, order.BuyerID); err != nil {
+			return err
+		}
+		if err := domain.Lock(tx.Table("payment_refund").Where("id = ? AND payment_id = ?", refundID, order.PaymentID)).
+			Take(&refund).Error; err != nil {
+			return err
+		}
+		if refund.State != "MANUAL_CONFIRM" || refund.Revision != expectedRev {
+			return domain.Fail(xerr.CommerceRefundAlreadyHandled)
+		}
+
+		now := domain.Now()
+		resolver := snowflake.ID(tx.Actor.UserID)
+		nextRev := expectedRev + 1
+
+		switch outcome {
+		case "CONFIRMED_SUCCEEDED":
+			switch refund.HoldMode {
+			case "POINTS":
+				if refund.HoldEntryID == nil {
+					return domain.Fail(xerr.CommerceConflict)
+				}
+			case "CREDIT_PAUSE":
+				res := tx.Live("recharge_order").
+					Where("id = ? AND credit_state = 'REFUND_HELD'", order.ID).
+					Updates(tx.Updates(map[string]any{
+						"credit_state":        "CANCELLED",
+						"credit_failure_code": "",
+						"next_credit_at":      nil,
+					}))
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected != 1 {
+					return domain.Fail(xerr.CommerceConflict)
+				}
+			default:
+				return domain.Fail(xerr.CommerceConflict)
+			}
+			var number *string
+			if channelRefundNo != "" {
+				number = &channelRefundNo
+			}
+			res := tx.Table("payment_refund").
+				Where("id = ? AND state = 'MANUAL_CONFIRM' AND revision = ?", refund.ID, expectedRev).
+				Updates(tx.Updates(map[string]any{
+					"state":                  "SUCCEEDED",
+					"channel_refund_no":      number,
+					"failure_code":           "",
+					"next_check_at":          nil,
+					"refunded_at":            now,
+					"manual_resolved_by":     resolver,
+					"manual_resolved_at":     now,
+					"manual_resolution_note": note,
+					"revision":               nextRev,
+				}))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return domain.Fail(xerr.CommerceRefundAlreadyHandled)
+			}
+			refund.State = "SUCCEEDED"
+			refund.ChannelRefundNo = channelRefundNo
+			refund.FailureCode = ""
+			refund.NextCheckAt = nil
+			refund.RefundedAt = &now
+			refund.ManualResolvedBy = &resolver
+			refund.ManualResolvedAt = &now
+			refund.ManualResolutionNote = note
+			refund.Revision = nextRev
+			return nil
+
+		case "CONFIRMED_FAILED":
+			var releaseEntryID *snowflake.ID
+			switch refund.HoldMode {
+			case "POINTS":
+				if refund.HoldEntryID == nil {
+					return domain.Fail(xerr.CommerceConflict)
+				}
+				entry, err := asset.ReleaseRechargeRefund(ctx, tx, refund.ID, *refund.HoldEntryID, order.AccountID, order.BuyerID, order.Points, "运营人工核实退款未成功，释放占用积分")
+				if err != nil {
+					return err
+				}
+				releaseEntryID = &entry.ID
+			case "CREDIT_PAUSE":
+				res := tx.Live("recharge_order").
+					Where("id = ? AND credit_state = 'REFUND_HELD'", order.ID).
+					Updates(tx.Updates(map[string]any{
+						"credit_state":        "PENDING",
+						"credit_failure_code": "",
+						"next_credit_at":      now,
+					}))
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected != 1 {
+					return domain.Fail(xerr.CommerceConflict)
+				}
+			default:
+				return domain.Fail(xerr.CommerceConflict)
+			}
+			res := tx.Table("payment_refund").
+				Where("id = ? AND state = 'MANUAL_CONFIRM' AND revision = ?", refund.ID, expectedRev).
+				Updates(tx.Updates(map[string]any{
+					"state":                  "FAILED",
+					"failure_code":           "MANUAL_CONFIRMED_FAILED",
+					"release_entry_id":       releaseEntryID,
+					"next_check_at":          nil,
+					"manual_resolved_by":     resolver,
+					"manual_resolved_at":     now,
+					"manual_resolution_note": note,
+					"revision":               nextRev,
+				}))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return domain.Fail(xerr.CommerceRefundAlreadyHandled)
+			}
+			refund.State = "FAILED"
+			refund.FailureCode = "MANUAL_CONFIRMED_FAILED"
+			refund.ReleaseEntryID = releaseEntryID
+			refund.NextCheckAt = nil
+			refund.ManualResolvedBy = &resolver
+			refund.ManualResolvedAt = &now
+			refund.ManualResolutionNote = note
+			refund.Revision = nextRev
+			return nil
+		default:
+			return domain.Invalid()
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if s.RefundNotifier != nil {
+		s.RefundNotifier.NotifyManualRefundResolved(ctx, refund.ID, order.ID, order.BuyerID, order.AmountFen, order.Points, outcome, session.Actor.UserID, session.Actor.UserName)
+	}
+	return refund.view(order), nil
+}
+
+func validChannelRefundNo(s string) bool {
+	if s == "" || len(s) > 128 || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
 func lockRechargeByBuyer(tx *domain.Session, id snowflake.ID) error {
 	var row struct {
 		ID snowflake.ID
@@ -693,7 +895,7 @@ func findRefundRechargeID(session *domain.Session, refundID snowflake.ID, buyerO
 
 func validRefundState(state string) bool {
 	switch state {
-	case "PENDING_REVIEW", "REJECTED", "CANCELLED", "NEEDS_REVIEW", "PENDING", "UNKNOWN", "RESTORE_PENDING", "SUCCEEDED", "FAILED":
+	case "PENDING_REVIEW", "REJECTED", "CANCELLED", "NEEDS_REVIEW", "PENDING", "UNKNOWN", "MANUAL_CONFIRM", "RESTORE_PENDING", "SUCCEEDED", "FAILED":
 		return true
 	default:
 		return false
@@ -716,6 +918,7 @@ func reviewSelectColumns() string {
 	return `f.id AS refund_id, f.payment_id, f.merchant_id, f.hold_entry_id, f.release_entry_id,
 		f.request_id, f.reason, f.state, f.failure_code, f.merchant_refund_no, f.channel_refund_no,
 		f.initiator_type, f.hold_mode, f.revision, f.reviewed_by, f.reviewed_at, f.review_note,
+		f.manual_resolved_by, f.manual_resolved_at, f.manual_resolution_note,
 		f.cancelled_at, f.refunded_at, f.next_check_at, f.create_time AS refund_create_time,
 		r.id AS recharge_id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name,
 		r.amount_fen, r.currency, r.points, r.bonus_points, r.credit_state, r.credit_failure_code,
@@ -744,6 +947,9 @@ type reviewJoinedRow struct {
 	ReviewedBy              *snowflake.ID `gorm:"column:reviewed_by"`
 	ReviewedAt              *time.Time    `gorm:"column:reviewed_at"`
 	ReviewNote              string        `gorm:"column:review_note"`
+	ManualResolvedBy        *snowflake.ID `gorm:"column:manual_resolved_by"`
+	ManualResolvedAt        *time.Time    `gorm:"column:manual_resolved_at"`
+	ManualResolutionNote    string        `gorm:"column:manual_resolution_note"`
 	CancelledAt             *time.Time    `gorm:"column:cancelled_at"`
 	RefundedAt              *time.Time    `gorm:"column:refunded_at"`
 	NextCheckAt             *time.Time    `gorm:"column:next_check_at"`
@@ -814,27 +1020,30 @@ func (r reviewJoinedRow) toOrderRow() orderRow {
 
 func (r reviewJoinedRow) toRefundRow() refundRow {
 	return refundRow{
-		ID:               r.RefundID,
-		PaymentID:        r.PaymentID,
-		MerchantID:       r.MerchantID,
-		HoldEntryID:      r.HoldEntryID,
-		ReleaseEntryID:   r.ReleaseEntryID,
-		RequestID:        r.RequestID,
-		Reason:           r.Reason,
-		State:            r.State,
-		FailureCode:      r.FailureCode,
-		MerchantRefundNo: r.MerchantRefundNo,
-		ChannelRefundNo:  r.ChannelRefundNo,
-		InitiatorType:    r.InitiatorType,
-		HoldMode:         r.HoldMode,
-		Revision:         r.Revision,
-		ReviewedBy:       r.ReviewedBy,
-		ReviewedAt:       r.ReviewedAt,
-		ReviewNote:       r.ReviewNote,
-		CancelledAt:      r.CancelledAt,
-		RefundedAt:       r.RefundedAt,
-		NextCheckAt:      r.NextCheckAt,
-		CreateTime:       r.RefundCreateTime,
+		ID:                   r.RefundID,
+		PaymentID:            r.PaymentID,
+		MerchantID:           r.MerchantID,
+		HoldEntryID:          r.HoldEntryID,
+		ReleaseEntryID:       r.ReleaseEntryID,
+		RequestID:            r.RequestID,
+		Reason:               r.Reason,
+		State:                r.State,
+		FailureCode:          r.FailureCode,
+		MerchantRefundNo:     r.MerchantRefundNo,
+		ChannelRefundNo:      r.ChannelRefundNo,
+		InitiatorType:        r.InitiatorType,
+		HoldMode:             r.HoldMode,
+		Revision:             r.Revision,
+		ReviewedBy:           r.ReviewedBy,
+		ReviewedAt:           r.ReviewedAt,
+		ReviewNote:           r.ReviewNote,
+		ManualResolvedBy:     r.ManualResolvedBy,
+		ManualResolvedAt:     r.ManualResolvedAt,
+		ManualResolutionNote: r.ManualResolutionNote,
+		CancelledAt:          r.CancelledAt,
+		RefundedAt:           r.RefundedAt,
+		NextCheckAt:          r.NextCheckAt,
+		CreateTime:           r.RefundCreateTime,
 	}
 }
 

@@ -14,9 +14,6 @@ import (
 	"github.com/go-blade/pkg/jwt"
 )
 
-// NoAnnotatedServicesErrorText 是注册表未发现任何已标注 blade.v1.service 服务时的标准错误文本。
-const NoAnnotatedServicesErrorText = "contract: no annotated services found in provided descriptors"
-
 // PolicyRule 描述单条内网 RPC 机器鉴权与调用方委托策略规则，字段契约与 deploy/rpc/policies.json 一致。
 type PolicyRule struct {
 	// Target 目标逻辑部署服务名（如 commerce、vpn、system）。
@@ -58,11 +55,6 @@ type PolicyDiff struct {
 // HasChanges 返回当前差异结果是否包含任意规则新增、移除或属性变更。
 func (d PolicyDiff) HasChanges() bool {
 	return len(d.Added) > 0 || len(d.Removed) > 0 || len(d.Changed) > 0
-}
-
-// IsNoAnnotatedServicesError 判断错误是否为描述集中不包含任何已标注契约服务的提示错误。
-func IsNoAnnotatedServicesError(err error) bool {
-	return err != nil && strings.TrimSpace(err.Error()) == NoAnnotatedServicesErrorText
 }
 
 // ParseRPCPolicies 以严格单 JSON 文档模式反序列化 RPC 策略规则切片。
@@ -127,25 +119,23 @@ type ruleTriple struct {
 	caller  string
 }
 
-// CompileRPCPolicies 将注册表中已标注契约的服务与过渡期 legacy 规则确定性编译合并为统一 RPC 策略列表。
-// 当接收者 r 为 nil 时，仅对 legacy 规则执行校验、规范化与确定性排序而不修改输入切片。
+// CompileRPCPolicies 将注册表中已标注契约的服务确定性编译为统一 RPC 策略列表。
+// 过渡期 legacy 策略参数已退役，调用方应传 nil；若传入非空切片或注册表为 nil 将返回错误。
 func (r *Registry) CompileRPCPolicies(legacy []PolicyRule) ([]PolicyRule, error) {
-	legacyCopy := clonePolicyRules(legacy)
-
-	var services []ServiceSpec
-	if r != nil {
-		services = r.Services()
+	if len(legacy) > 0 {
+		return nil, errors.New("contract: legacy RPC policies are no longer supported; declare policies in proto")
+	}
+	if r == nil {
+		return nil, errors.New("contract: registry is nil")
 	}
 
+	services := r.Services()
 	compiled := make([]PolicyRule, 0)
-	migratedServices := make(map[string]string, len(services))
-	compiledPatternTargets := make(map[string]struct{})
 
 	for _, svc := range services {
 		if err := validatePolicyService(svc); err != nil {
 			return nil, err
 		}
-		migratedServices[svc.FullName] = svc.LogicalService
 
 		groupedExact := make(map[exactRuleGroupKey]*PolicyRule)
 		groupOrder := make([]exactRuleGroupKey, 0)
@@ -220,7 +210,6 @@ func (r *Registry) CompileRPCPolicies(legacy []PolicyRule) ([]PolicyRule, error)
 			if !slices.Contains(grp.Methods, m.FullMethod) {
 				grp.Methods = append(grp.Methods, m.FullMethod)
 			}
-			compiledPatternTargets[svc.LogicalService+"\x00"+m.FullMethod] = struct{}{}
 		}
 
 		for _, gKey := range groupOrder {
@@ -238,29 +227,15 @@ func (r *Registry) CompileRPCPolicies(legacy []PolicyRule) ([]PolicyRule, error)
 				Callers:  []string{"gateway"},
 				Identity: svc.DefaultRPCIdentity.String(),
 			})
-			compiledPatternTargets[svc.LogicalService+"\x00"+wildcardPat] = struct{}{}
 		}
 	}
 
-	validatedLegacy := make([]PolicyRule, 0, len(legacyCopy))
-	for i, lr := range legacyCopy {
-		normRule, err := validateAndNormalizeLegacyRule(i, lr, migratedServices, compiledPatternTargets)
-		if err != nil {
-			return nil, err
-		}
-		validatedLegacy = append(validatedLegacy, normRule)
-	}
-
-	merged := make([]PolicyRule, 0, len(compiled)+len(validatedLegacy))
-	merged = append(merged, compiled...)
-	merged = append(merged, validatedLegacy...)
-
-	if err := checkGlobalPolicyCollisions(merged); err != nil {
+	if err := checkGlobalPolicyCollisions(compiled); err != nil {
 		return nil, err
 	}
 
-	sortPolicyRules(merged)
-	return merged, nil
+	sortPolicyRules(compiled)
+	return compiled, nil
 }
 
 // DiffRPCPolicies 计算当前策略与新编译策略之间的规则变更及受影响需滚动重启的服务列表。
@@ -422,83 +397,6 @@ func normalizePolicyCallers(callers []string, ctx string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
-}
-
-func validateAndNormalizeLegacyRule(
-	idx int,
-	lr PolicyRule,
-	migratedServices map[string]string,
-	compiledPatternTargets map[string]struct{},
-) (PolicyRule, error) {
-	prefix := fmt.Sprintf("legacy policy rule[%d]", idx)
-	if !serviceLabelPattern.MatchString(lr.Target) {
-		return PolicyRule{}, fmt.Errorf("%s: target %q must match ^[a-z][a-z0-9-]{0,39}$", prefix, lr.Target)
-	}
-	if !actionScopePattern.MatchString(lr.Scope) || lr.Scope == jwt.RPCMachineScope {
-		return PolicyRule{}, fmt.Errorf("%s: scope %q must match ^blade\\.rpc\\.[a-z0-9.-]+$ and cannot equal %q", prefix, lr.Scope, jwt.RPCMachineScope)
-	}
-	if lr.Identity != "user" && lr.Identity != "machine" && lr.Identity != "either" {
-		return PolicyRule{}, fmt.Errorf("%s: identity %q must be user, machine, or either", prefix, lr.Identity)
-	}
-	if len(lr.Callers) == 0 {
-		return PolicyRule{}, fmt.Errorf("%s: callers cannot be empty", prefix)
-	}
-	callers, err := normalizePolicyCallers(lr.Callers, prefix)
-	if err != nil {
-		return PolicyRule{}, err
-	}
-	if len(lr.Methods) == 0 {
-		return PolicyRule{}, fmt.Errorf("%s: methods cannot be empty", prefix)
-	}
-
-	seenMethods := make(map[string]struct{}, len(lr.Methods))
-	normMethods := make([]string, 0, len(lr.Methods))
-	var hasWildcard, hasExact bool
-
-	for _, pat := range lr.Methods {
-		svcName, isWildcard, err := parsePolicyPattern(pat)
-		if err != nil {
-			return PolicyRule{}, fmt.Errorf("%s: %w", prefix, err)
-		}
-		if isWildcard {
-			hasWildcard = true
-			if !slices.Equal(callers, []string{"gateway"}) {
-				return PolicyRule{}, fmt.Errorf("%s: wildcard pattern %q is only permitted for callers=[\"gateway\"] (got %v)", prefix, pat, callers)
-			}
-		} else {
-			hasExact = true
-		}
-		if hasWildcard && hasExact {
-			return PolicyRule{}, fmt.Errorf("%s: cannot mix wildcard and exact method patterns in one rule", prefix)
-		}
-
-		if migratedTarget, migrated := migratedServices[svcName]; migrated {
-			return PolicyRule{}, fmt.Errorf(
-				"%s: legacy conflict for %q (target=%q): service %s is already governed by proto contract (logical_service=%q); remove from policies.legacy.json",
-				prefix, pat, lr.Target, svcName, migratedTarget,
-			)
-		}
-		if _, dup := compiledPatternTargets[lr.Target+"\x00"+pat]; dup {
-			return PolicyRule{}, fmt.Errorf(
-				"%s: legacy conflict for %q (target=%q): pattern duplicates contract-compiled rule",
-				prefix, pat, lr.Target,
-			)
-		}
-
-		if _, dup := seenMethods[pat]; !dup {
-			seenMethods[pat] = struct{}{}
-			normMethods = append(normMethods, pat)
-		}
-	}
-
-	slices.Sort(normMethods)
-	return PolicyRule{
-		Target:   lr.Target,
-		Methods:  normMethods,
-		Scope:    lr.Scope,
-		Callers:  callers,
-		Identity: lr.Identity,
-	}, nil
 }
 
 func parsePolicyPattern(pat string) (svcName string, isWildcard bool, err error) {

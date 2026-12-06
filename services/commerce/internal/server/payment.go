@@ -266,6 +266,16 @@ func (s *PaymentServer) RejectRefundReview(ctx context.Context, req *v1.RejectRe
 	return result, domain.PublicError(err)
 }
 
+// ResolveManualRefund 校验退款审批权限与数据范围后对 MANUAL_CONFIRM 退款单执行人工核实结案。
+func (s *PaymentServer) ResolveManualRefund(ctx context.Context, req *v1.ResolveManualRefundRequest) (*v1.RechargeRefund, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeRefund, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ResolveManualRefund(ctx, req)
+	return result, domain.PublicError(err)
+}
+
 // ListRechargeDiscrepancies 校验资金差异查询的动作和数据范围。
 func (s *PaymentServer) ListRechargeDiscrepancies(ctx context.Context, req *v1.RechargeDiscrepancyListRequest) (*v1.RechargeDiscrepancyList, error) {
 	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentReconcileView, "")

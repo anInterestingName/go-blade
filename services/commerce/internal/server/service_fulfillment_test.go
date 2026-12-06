@@ -16,6 +16,7 @@ import (
 	cv1 "github.com/go-blade/api/proto/commerce/v1"
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/config"
@@ -52,7 +53,7 @@ type membershipRecord struct {
 	result  *fv1.FulfillmentResult
 }
 
-var membershipTestRules = []rpc.TestMachineRule{{
+var membershipTestRules = []rpctest.TestMachineRule{{
 	Target:   "vpn",
 	Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
 	Scope:    "blade.rpc.vpn.fulfillment",
@@ -223,7 +224,7 @@ func TestMembershipFulfillmentContract(t *testing.T) {
 
 func membershipRPC(t *testing.T) (*membershipProvider, fv1.FulfillmentServiceClient) {
 	t.Helper()
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
 	listener := bufconn.Listen(64 << 10)
 	provider := &membershipProvider{store: &membershipStore{records: make(map[string]membershipRecord), autoDeliver: true}}
 	server := rpc.NewServer(grpc.ChainUnaryInterceptor(

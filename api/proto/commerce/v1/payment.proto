@@ -394,6 +394,22 @@ service CommercePaymentService {
       }
     };
   }
+  rpc ResolveManualRefund(ResolveManualRefundRequest) returns (RechargeRefund) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/refund/manual-resolve"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:refund"]
+        exact_permission: true
+      }
+    };
+  }
   rpc ListRechargeDiscrepancies(RechargeDiscrepancyListRequest) returns (RechargeDiscrepancyList) {
     option (blade.v1.method) = {
       http: {
@@ -440,6 +456,9 @@ service CommercePaymentService {
         request_mode: REQUEST_MODE_CUSTOM
         response_mode: RESPONSE_MODE_CUSTOM
         custom_handler: true
+        idempotent_mode: BYPASS_REPLAY
+        skip_audit: true
+        skip_error_log: true
         max_body_bytes: 1048576
         rate_limit_group: "payment-notify"
       }
@@ -486,7 +505,7 @@ message PaymentAddresses {
 // PaymentMerchant 仅返回可公开的标识及凭据状态。
 message PaymentMerchant {
   string id = 1 [(blade.v1.field).id_string = true];
-  // channel 为 ALIPAY、WECHAT、ALLINPAY 或 EPAY。
+  // channel 为 ALIPAY、WECHAT、ALLINPAY、EPAY 或 EPAY_V2。
   string channel = 2;
   string merchant_ref = 3;
   string app_ref = 4;
@@ -503,7 +522,7 @@ message PaymentMerchant {
   bool identity_locked = 12;
   // notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
   string notify_url = 13;
-  // allow_refund 为 true 表示允许对该商户已支付订单发起原路退款（EPAY 恒为 false）。
+  // allow_refund 为 true 表示允许对该商户已支付订单发起原路退款（新建默认 false）。
   bool allow_refund = 14;
   // allow_user_refund 为 true 表示允许买家自助申请充值退款（需同时开启 allow_refund）。
   bool allow_user_refund = 15;
@@ -520,11 +539,11 @@ message SavePaymentMerchantRequest {
   string revision = 7 [(blade.v1.field).id_string = true];
   // credential_fields 可随商户表单原子保存。响应始终仅返回配置状态。
   map<string, string> credential_fields = 8 [(blade.v1.field).write_only = true];
-  // gateway_url 是易支付商户的上游 API 基地址，产生首笔交易后不可修改。
+  // gateway_url 是易支付（EPAY / EPAY_V2）商户的上游 API 基地址，产生首笔交易后不可修改。
   string gateway_url = 9;
   // notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
   string notify_url = 10;
-  // allow_refund 为 true 表示允许对该商户已支付订单退款；新建缺省或 EPAY 渠道必须为 false。
+  // allow_refund 为 true 表示允许对该商户已支付订单退款；新建缺省为 false。
   bool allow_refund = 11;
   // allow_user_refund 为 true 表示允许买家自助提交充值退款申请；仅当 allow_refund=true 时可开启。
   bool allow_user_refund = 12;
@@ -764,7 +783,7 @@ message AdminRechargeOrder {
   bool merchant_allow_refund = 9;
   // merchant_allow_user_refund 表示对应服务商当前是否允许买家自助申请退款。
   bool merchant_allow_user_refund = 10;
-  // refund_block_reason 为空或返回运营直接发起退款被阻断的原因码（EPAY_UNSUPPORTED / MERCHANT_DISABLED）。
+  // refund_block_reason 为空或返回运营直接发起退款被阻断的原因码（如 MERCHANT_DISABLED）。
   string refund_block_reason = 11;
 }
 
@@ -784,7 +803,7 @@ message RefundRechargeRequest {
 message RechargeRefund {
   string id = 1;
   string recharge_id = 2;
-  // state 为 PENDING_REVIEW、REJECTED、CANCELLED、NEEDS_REVIEW、PENDING、UNKNOWN、SUCCEEDED、RESTORE_PENDING 或 FAILED。
+  // state 为 PENDING_REVIEW、REJECTED、CANCELLED、NEEDS_REVIEW、PENDING、UNKNOWN、MANUAL_CONFIRM、RESTORE_PENDING、SUCCEEDED 或 FAILED。
   string state = 3;
   string amount_fen = 4;
   string held_points = 5;
@@ -813,6 +832,12 @@ message RechargeRefund {
   string cancelled_at = 20;
   // created_at 为退款工单创建 UTC 时间（RFC3339Nano）。
   string created_at = 21;
+  // manual_resolved_by 为人工核实结案运营用户 ID（未人工结案为空）。
+  string manual_resolved_by = 22;
+  // manual_resolved_at 为人工核实结案 UTC 时间（RFC3339Nano）。
+  string manual_resolved_at = 23;
+  // manual_resolution_note 为人工核实依据说明（1~500 字）。
+  string manual_resolution_note = 24;
 }
 
 // ApplyMyRefundRequest 买家提交充值退款申请请求。
@@ -844,13 +869,14 @@ message RefundReviewRecord {
   AdminRechargeOrder recharge = 2;
 }
 
-// RefundReviewList 返回分页退款审核队列及当前可见待审核数量。
+// RefundReviewList 返回分页退款审核队列、当前可见待审核数量及待人工核实数量。
 message RefundReviewList {
   repeated RefundReviewRecord records = 1;
   string total = 2;
   int32 current = 3;
   int32 size = 4;
   int64 pending_count = 5;
+  int64 manual_confirm_count = 6;
 }
 
 // RefundReviewAccountSnapshot 描述审核抽屉中的买家积分账户余额与缺口快照。
@@ -902,6 +928,17 @@ message RejectRefundReviewRequest {
   string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
   string revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
   string reason = 3 [(blade.v1.field).required = true];
+}
+
+// ResolveManualRefundRequest 运营人工核实易支付 V1 异常退款后提交最终结案结论请求。
+message ResolveManualRefundRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string revision = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  // outcome 为 CONFIRMED_SUCCEEDED 或 CONFIRMED_FAILED。
+  string outcome = 3 [(blade.v1.field).required = true];
+  string note = 4 [(blade.v1.field).required = true];
+  // channel_refund_no 仅在 CONFIRMED_SUCCEEDED 时可选填写。
+  string channel_refund_no = 5;
 }
 
 message RechargeDiscrepancyListRequest {

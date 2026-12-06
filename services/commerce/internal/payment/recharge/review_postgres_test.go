@@ -23,9 +23,11 @@ import (
 )
 
 type spyRefundNotifier struct {
-	mu       sync.Mutex
-	pending  []snowflake.ID
-	resolved []string
+	mu             sync.Mutex
+	pending        []snowflake.ID
+	resolved       []string
+	manualPending  []snowflake.ID
+	manualResolved []string
 }
 
 func (n *spyRefundNotifier) NotifyRefundPending(_ context.Context, refundID snowflake.ID, _ *v1.AdminRechargeOrder, _ *v1.RechargeRefund) {
@@ -38,6 +40,18 @@ func (n *spyRefundNotifier) NotifyRefundResolved(_ context.Context, refundID, _,
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.resolved = append(n.resolved, fmt.Sprintf("%s:%s", refundID.String(), handleResult))
+}
+
+func (n *spyRefundNotifier) NotifyManualConfirmRequired(_ context.Context, refundID snowflake.ID, _ *v1.AdminRechargeOrder, _ *v1.RechargeRefund) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.manualPending = append(n.manualPending, refundID)
+}
+
+func (n *spyRefundNotifier) NotifyManualRefundResolved(_ context.Context, refundID, _, _ snowflake.ID, _, _ int64, outcome string, _ int64, _ string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.manualResolved = append(n.manualResolved, fmt.Sprintf("%s:%s", refundID.String(), outcome))
 }
 
 func seedPaidRechargeAt(t *testing.T, s Service, m *v1.PaymentMerchant, pkg *v1.RechargePackage, buyerCtx context.Context, key string, credit bool, paidAt time.Time) orderRow {

@@ -32,15 +32,29 @@ type panelManagementSystem struct{ systemv1.SystemServiceClient }
 func (panelManagementSystem) GetUser(ctx context.Context, req *systemv1.GetUserRequest, _ ...grpc.CallOption) (*systemv1.GetUserResponse, error) {
 	result, err := (vpnSystemMock{}).GetUser(ctx, req)
 	if !req.IdentityOnly && req.UserId == 2 {
-		result.Permissions = []string{v1.PermissionPanelEdit}
+		result.Permissions = []string{v1.PermissionPanelEdit, v1.PermissionPanelView}
 	}
 	return result, err
 }
 
 type panelManagementClient struct {
 	v1.VPNServiceClient
-	input *v1.SavePanelRequest
-	err   error
+	input   *v1.SavePanelRequest
+	listReq *v1.ListPanelsRequest
+	err     error
+}
+
+func (client *panelManagementClient) ListPanels(_ context.Context, req *v1.ListPanelsRequest, _ ...grpc.CallOption) (*v1.ListPanelsResponse, error) {
+	client.listReq = req
+	return &v1.ListPanelsResponse{
+		Current:      req.GetCurrent(),
+		Size:         req.GetSize(),
+		Total:        1,
+		StatusCounts: &v1.PanelStatusCounts{All: 5, Connected: 3, Alert: 1, Disabled: 1},
+		Records: []*v1.PanelView{{
+			Id: 9007199254740993, Revision: 1, Key: "hk", Name: "HK", Origin: "https://panel.example", Enabled: true,
+		}},
+	}, nil
 }
 
 func (client *panelManagementClient) SavePanel(_ context.Context, req *v1.SavePanelRequest, _ ...grpc.CallOption) (*v1.PanelView, error) {
@@ -118,4 +132,30 @@ func TestVPNPanelSavePrivacy(t *testing.T) {
 		require.NotContains(t, fields, user)
 		require.NotContains(t, fields, password)
 	}
+}
+
+// TestVPNPanelListFiltersAndStatusCounts 验证面板列表网关透传 keyword/status 并输出全量 statusCounts。
+func TestVPNPanelListFiltersAndStatusCounts(t *testing.T) {
+	c := config.Config{Auth: config.AuthConfig{AccessSecret: "fixture-vpn-panel-list-secret-32"}}
+	s := svc.NewServiceContext(c)
+	t.Cleanup(s.Close)
+	client := &panelManagementClient{}
+	s.SystemClient, s.VPNClient = panelManagementSystem{}, client
+	webConf := rest.RestConf{Host: "127.0.0.1"}
+	webConf.Middlewares.Log = false
+	web := rest.MustNewServer(webConf)
+	t.Cleanup(web.Stop)
+	RegisterHandlers(web, s)
+
+	auth, err := s.JWTHandler.GenerateToken(jwt.TokenPayload{TenantID: tenant.DefaultTenantID, UserID: 2})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, vpnPanelPath+"/list?current=1&size=10&keyword=hk&status=connected", nil)
+	req.Header.Set("Blade-Auth", "bearer "+auth.AccessToken)
+	req.Header.Set("Blade-Tenant-Id", tenant.DefaultTenantID)
+	res := httptest.NewRecorder()
+	web.ServeHTTP(res, req)
+	require.Equal(t, http.StatusOK, res.Code)
+	require.Equal(t, "hk", client.listReq.GetKeyword())
+	require.Equal(t, "connected", client.listReq.GetStatus())
+	require.Contains(t, res.Body.String(), `"statusCounts":{"all":5,"connected":3,"alert":1,"disabled":1}`)
 }

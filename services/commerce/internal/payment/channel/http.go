@@ -131,7 +131,7 @@ func (f *Factory) New(merchant Merchant) (Adapter, error) {
 		return newWeChat(merchant, client)
 	case Allinpay:
 		return newAllinpay(merchant, client)
-	case Epay:
+	case Epay, EpayV2:
 		gateway, err := NormalizeEpayGateway(merchant.GatewayURL)
 		if err != nil {
 			return nil, err
@@ -140,7 +140,11 @@ func (f *Factory) New(merchant Merchant) (Adapter, error) {
 		if err != nil {
 			return nil, ErrCredentials
 		}
-		return newEpay(merchant, f.epayClient(strings.ToLower(u.Hostname())))
+		epayHTTP := f.epayClient(strings.ToLower(u.Hostname()))
+		if merchant.Provider == EpayV2 {
+			return newEpayV2(merchant, epayHTTP)
+		}
+		return newEpay(merchant, epayHTTP)
 	default:
 		return nil, ErrUnsupported
 	}

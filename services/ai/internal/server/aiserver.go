@@ -10,13 +10,11 @@ import (
 	"unicode/utf8"
 
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
-	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
-	pkgmiddleware "github.com/go-blade/pkg/middleware"
+	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
-	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/ai/internal/model"
 	"github.com/go-blade/services/ai/internal/svc"
@@ -57,14 +55,14 @@ type promptActor struct {
 	userID      int64
 	isSuper     bool
 	allScope    bool
-	permissions map[string]bool
+	permissions []string
 }
 
 func (a *promptActor) hasPerm(code string) bool {
 	if a == nil {
 		return false
 	}
-	return a.isSuper || a.permissions[code] || a.permissions["*"] || a.permissions["*:*:*"]
+	return a.isSuper || jwt.HasPermission(a.permissions, code)
 }
 
 func promptBizErr(code int) error {
@@ -83,19 +81,6 @@ func promptParamErr(ctx context.Context, chinese, english string) error {
 	return xerr.ToGrpcError(xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, chinese, english))
 }
 
-func normalizePage(current, size int64) (int64, int64) {
-	if current < 1 {
-		current = 1
-	}
-	if size < 1 {
-		size = 10
-	}
-	if size > 500 {
-		size = 500
-	}
-	return current, size
-}
-
 func formatPromptTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -103,64 +88,21 @@ func formatPromptTime(t time.Time) string {
 	return t.Format("2006-01-02 15:04:05")
 }
 
-func isSuperAdminRole(roleNames string) bool {
-	for _, r := range strings.Split(roleNames, ",") {
-		lower := strings.ToLower(strings.TrimSpace(r))
-		if lower == pkgmiddleware.SuperAdminRoleAdministrator || lower == pkgmiddleware.SuperAdminRoleAdmin {
-			return true
-		}
-	}
-	return false
-}
-
-func isDuplicateKeyErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		return true
-	}
-	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "unique constraint") ||
-		strings.Contains(lower, "duplicate entry") ||
-		strings.Contains(lower, "unique failed")
-}
-
 func (s *AIServer) resolveActor(ctx context.Context, requiredPerm string) (*promptActor, error) {
-	claims := jwt.FromClaims(ctx)
-	tenantID := strings.TrimSpace(tenant.FromTenant(ctx))
-	if claims == nil || claims.UserID <= 0 || tenantID == "" || claims.TenantID != tenantID {
-		return nil, status.Error(codes.Unauthenticated, i18n.Text(ctx, "缺少有效身份或租户上下文", "A valid user identity and tenant are required"))
-	}
-
-	if s.svcCtx.SystemClient == nil {
-		return nil, status.Error(codes.Unavailable, "系统权限服务不可用")
-	}
-	identity, err := s.svcCtx.SystemClient.GetUser(ctx, &systemv1.GetUserRequest{UserId: claims.UserID})
+	verified, err := pkgrpc.ResolveRealtimeUserIdentity(ctx, s.svcCtx.SystemClient, false)
 	if err != nil {
 		return nil, err
 	}
-	if identity.GetUser().GetId() != claims.UserID || identity.GetUser().GetTenantId() != tenantID || identity.GetUser().GetStatus() != 1 {
-		return nil, status.Error(codes.PermissionDenied, i18n.Text(ctx, "用户身份无效", "Invalid user identity"))
-	}
-	if len(identity.GetDataScopeTypes()) == 0 {
+	if len(verified.Response.GetDataScopeTypes()) == 0 {
 		return nil, promptBizErr(xerr.PromptDataScopeUnavailable)
 	}
 	actor := &promptActor{
-		tenantID: tenantID, userID: claims.UserID,
-		isSuper:     isSuperAdminRole(strings.Join(identity.GetRoles(), ",")),
-		permissions: make(map[string]bool),
+		tenantID:    verified.Claims.TenantID,
+		userID:      verified.Claims.UserID,
+		isSuper:     verified.IsSuperAdmin,
+		allScope:    verified.AllDataScope,
+		permissions: verified.Permissions,
 	}
-	actor.allScope = actor.isSuper
-	for _, scopeType := range identity.GetDataScopeTypes() {
-		if scopeType == int32(database.DataScopeAll) {
-			actor.allScope = true
-		}
-	}
-	for _, permission := range identity.GetPermissions() {
-		actor.permissions[permission] = true
-	}
-
 	if requiredPerm != "" && !actor.hasPerm(requiredPerm) {
 		return nil, status.Error(codes.PermissionDenied, i18n.Text(ctx, "无权执行当前提示词操作", "You do not have permission to perform this prompt operation"))
 	}
@@ -490,7 +432,7 @@ func (s *AIServer) ListPrompts(ctx context.Context, req *aiv1.ListPromptsRequest
 		}
 	}
 
-	current, size := normalizePage(req.GetCurrent(), req.GetSize())
+	current, size := database.NormalizePage(req.GetCurrent(), req.GetSize(), 10, 500)
 	query := s.svcCtx.DB.WithContext(ctx).Model(&model.Prompt{}).
 		Where("tenant_id = ? AND is_deleted = 0", actor.tenantID)
 	if !actor.allScope {
@@ -730,7 +672,7 @@ func (s *AIServer) createPromptInternal(ctx context.Context, actor *promptActor,
 			UpdateTime:       now,
 		}
 		if err := tx.Create(&prompt).Error; err != nil {
-			if isDuplicateKeyErr(err) {
+			if database.ClassifyError(err) == database.ErrorDuplicateKey {
 				return promptBizErr(xerr.PromptCodeDuplicate)
 			}
 			return err
@@ -1328,7 +1270,7 @@ func (s *AIServer) ListPromptVersions(ctx context.Context, req *aiv1.ListPromptV
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
-	current, size := normalizePage(req.GetCurrent(), req.GetSize())
+	current, size := database.NormalizePage(req.GetCurrent(), req.GetSize(), 10, 500)
 	query := s.svcCtx.DB.WithContext(ctx).Model(&model.PromptVersion{}).
 		Where("tenant_id = ? AND prompt_id = ? AND is_deleted = 0", actor.tenantID, prompt.ID)
 

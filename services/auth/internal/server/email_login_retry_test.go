@@ -7,7 +7,7 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
-	pkgredis "github.com/go-blade/pkg/redis"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/stretchr/testify/require"
@@ -71,7 +71,7 @@ func TestEmailLoginWrongCodeRetry(t *testing.T) {
 func TestEmailLoginWrongPasswordRetry(t *testing.T) {
 	s, ctx, sink := jointFixture(t)
 	request := func(password string) (*authv1.EmailCodeResponse, error) {
-		captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+		captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 		require.NoError(t, err)
 		return s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{
 			Purpose: "login", Account: "alice", Password: password,
@@ -101,7 +101,7 @@ func TestEmailLoginResumeDuringCooldown(t *testing.T) {
 	var original model.EmailFlow
 	require.NoError(t, s.svcCtx.DB.WithContext(ctx).First(&original).Error)
 	resume := func(password string) (*authv1.EmailCodeResponse, error) {
-		captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+		captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 		require.NoError(t, err)
 		return s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{
 			Purpose: "login", Account: "alice", Password: password,
@@ -135,7 +135,7 @@ func TestEmailLoginResumeRejectsInvalidProof(t *testing.T) {
 			sink.code = ""
 			password := "safe-password"
 			db := s.svcCtx.DB.WithContext(ctx)
-			captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+			captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 			require.NoError(t, err)
 			req := &authv1.SendEmailCodeRequest{Purpose: "login", Account: "alice", Password: password, Transaction: start.Transaction, LoginChallenge: "original", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1"}
 			switch scenario {

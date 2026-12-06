@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: service-vpn
   namespace: go-blade
+  labels:
+    app: service-vpn
 spec:
   replicas: 1
   selector:
@@ -10,11 +12,16 @@ spec:
   template:
     metadata:
       labels: {app: service-vpn}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8894"
+        prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: service-vpn
           image: go-blade/service-vpn:latest
+          imagePullPolicy: IfNotPresent
           args: ["-f", "/app/bootstrap/nacos.yaml"]
           ports:
             - {name: http, containerPort: 8894}
@@ -29,8 +36,12 @@ spec:
             - secretRef: {name: service-vpn-runtime, optional: true}
           livenessProbe:
             httpGet: {path: /healthz/live, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 10
           readinessProbe:
             httpGet: {path: /healthz/ready, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 5
           resources:
             requests: {cpu: "50m", memory: "64Mi"}
             limits: {cpu: "500m", memory: "256Mi"}
@@ -51,6 +62,7 @@ metadata:
 spec:
   selector: {app: service-vpn}
   ports:
+    - {name: http, port: 8894, targetPort: http}
     - {name: grpc, port: 9007, targetPort: grpc}
 ---
 apiVersion: networking.k8s.io/v1

@@ -236,10 +236,12 @@ func testManagedAccountOperations(t *testing.T, db *gorm.DB) {
 		expectStatus(t, err, codes.Unavailable)
 	})
 
-	// 模拟领取后进程退出，另一个副本可核实，但没有再次远程写入。
+	// 模拟领取后进程退出，另一个副本可核实，但没有再次远程写入；直接写表绕过 AuditPlugin 对 update_time 的自动刷新。
 	dbCtx := tenant.WithTenant(t.Context(), "100001")
-	checkErr(t, db.WithContext(dbCtx).Model(&accountOperation{}).Where("id = ?", change.GetId()).
-		Updates(map[string]any{"status": operationDispatching, "update_time": time.Now().UTC().Add(-time.Minute)}).Error)
+	checkErr(t, db.WithContext(dbCtx).Exec(
+		"UPDATE blade_vpn_account_operation SET status = ?, update_time = ? WHERE id = ? AND tenant_id = ? AND is_deleted = 0",
+		operationDispatching, time.Now().UTC().Add(-time.Minute), change.GetId(), "100001",
+	).Error)
 	afterRestart, err := makeServer().ReconcileAccountOperation(ctx, &v1.AccountOperationRequest{Id: change.GetId()})
 	checkErr(t, err)
 	if afterRestart.GetState() != "configured" || panel.changeCalls != 1 {

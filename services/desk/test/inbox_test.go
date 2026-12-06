@@ -16,9 +16,9 @@ import (
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
+	"github.com/go-blade/api/events"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	"github.com/go-blade/pkg/database"
-	"github.com/go-blade/pkg/event"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -51,17 +51,17 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	svcCtx.StartOutboxRelay(context.Background())
 	defer svcCtx.StopOutboxRelay()
 
-	pushedCh := make(chan event.InboxPushedEvent, 16)
-	resolvedCh := make(chan event.InboxResolvedEvent, 16)
-	require.NoError(t, svcCtx.MQBroker.Subscribe(event.TopicInboxPushed, func(_ context.Context, msg mq.Message) error {
-		var ev event.InboxPushedEvent
+	pushedCh := make(chan events.InboxPushedEvent, 16)
+	resolvedCh := make(chan events.InboxResolvedEvent, 16)
+	require.NoError(t, svcCtx.MQBroker.Subscribe(events.TopicInboxPushed, func(_ context.Context, msg mq.Message) error {
+		var ev events.InboxPushedEvent
 		if err := msg.DecodeJSON(&ev); err == nil {
 			pushedCh <- ev
 		}
 		return nil
 	}, mq.WithBroadcast()))
-	require.NoError(t, svcCtx.MQBroker.Subscribe(event.TopicInboxResolved, func(_ context.Context, msg mq.Message) error {
-		var ev event.InboxResolvedEvent
+	require.NoError(t, svcCtx.MQBroker.Subscribe(events.TopicInboxResolved, func(_ context.Context, msg mq.Message) error {
+		var ev events.InboxResolvedEvent
 		if err := msg.DecodeJSON(&ev); err == nil {
 			resolvedCh <- ev
 		}
@@ -172,7 +172,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, int32(2), sendResp.DeliveredCount)
 	assert.ElementsMatch(t, []int64{op1ID, op2ID}, sendResp.DeliveredUserIds)
 
-	var pushedEv1 event.InboxPushedEvent
+	var pushedEv1 events.InboxPushedEvent
 	select {
 	case pushedEv1 = <-pushedCh:
 	case <-time.After(3 * time.Second):
@@ -196,7 +196,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 
 	// 幂等重放（含已存在 op1/op2 + 新接收人 op3）：仅新插 op3 并仅推送 op3
 	var outboxCountBefore int64
-	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", event.TopicInboxPushed).Count(&outboxCountBefore).Error)
+	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", events.TopicInboxPushed).Count(&outboxCountBefore).Error)
 
 	replayResp, err := client.SendTargetedNotification(machineCtx(tenantA), &deskv1.SendTargetedNotificationRequest{
 		TenantId:         tenantA,
@@ -212,7 +212,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, int32(1), replayResp.DeliveredCount)
 	assert.Equal(t, []int64{op3ID}, replayResp.DeliveredUserIds)
 
-	var pushedEvReplay event.InboxPushedEvent
+	var pushedEvReplay events.InboxPushedEvent
 	select {
 	case pushedEvReplay = <-pushedCh:
 	case <-time.After(3 * time.Second):
@@ -223,7 +223,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 
 	// 再次完全重复发送：全部命中 ON CONFLICT DO NOTHING，不写 Outbox
 	var outboxCountAfterReplay int64
-	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", event.TopicInboxPushed).Count(&outboxCountAfterReplay).Error)
+	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", events.TopicInboxPushed).Count(&outboxCountAfterReplay).Error)
 	assert.Equal(t, outboxCountBefore+1, outboxCountAfterReplay)
 
 	dupResp, err := client.SendTargetedNotification(machineCtx(tenantA), &deskv1.SendTargetedNotificationRequest{
@@ -239,7 +239,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	assert.Empty(t, dupResp.DeliveredUserIds)
 
 	var outboxCountAfterDup int64
-	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", event.TopicInboxPushed).Count(&outboxCountAfterDup).Error)
+	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", events.TopicInboxPushed).Count(&outboxCountAfterDup).Error)
 	assert.Equal(t, outboxCountAfterReplay, outboxCountAfterDup, "全部冲突幂等返回 0 时绝不写重复 Outbox")
 
 	// 4. 跨租户隔离：同 userID 在租户 B 看不到租户 A 的通知
@@ -329,7 +329,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, int32(3), resolveResp.ResolvedCount)
 	assert.ElementsMatch(t, []int64{op1ID, op2ID, op3ID}, resolveResp.AffectedUserIds)
 
-	var resolvedEv event.InboxResolvedEvent
+	var resolvedEv events.InboxResolvedEvent
 	select {
 	case resolvedEv = <-resolvedCh:
 	case <-time.After(3 * time.Second):
@@ -370,7 +370,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 
 	// 重复调用 ResolveInboxByBiz（无 OPEN 行）：幂等返回 0 且不写 Outbox
 	var resolveOutboxBefore int64
-	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", event.TopicInboxResolved).Count(&resolveOutboxBefore).Error)
+	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", events.TopicInboxResolved).Count(&resolveOutboxBefore).Error)
 
 	resolveAgain, err := client.ResolveInboxByBiz(machineCtx(tenantA), &deskv1.ResolveInboxByBizRequest{
 		TenantId:      tenantA,
@@ -385,7 +385,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	assert.Empty(t, resolveAgain.AffectedUserIds)
 
 	var resolveOutboxAfter int64
-	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", event.TopicInboxResolved).Count(&resolveOutboxAfter).Error)
+	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Where("topic = ?", events.TopicInboxResolved).Count(&resolveOutboxAfter).Error)
 	assert.Equal(t, resolveOutboxBefore, resolveOutboxAfter)
 
 	// 8. mark_all 仅标记当前用户（op2 对 refundID2 仍未读，op1 对 refundID2 未读）
@@ -446,7 +446,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		var pending int64
 		assert.NoError(c, db.Table(mq.OutboxRecord{}.TableName()).
-			Where("topic IN ? AND status <> ?", []string{event.TopicInboxPushed, event.TopicInboxResolved}, mq.OutboxStatusSent).
+			Where("topic IN ? AND status <> ?", []string{events.TopicInboxPushed, events.TopicInboxResolved}, mq.OutboxStatusSent).
 			Count(&pending).Error)
 		assert.Equal(c, int64(0), pending)
 	}, 5*time.Second, 20*time.Millisecond)

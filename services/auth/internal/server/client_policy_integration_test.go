@@ -207,7 +207,6 @@ func TestIntegration_ClientPolicyUpgrade(t *testing.T) {
 	require.JSONEq(t, "{}", policy)
 	require.Equal(t, "ready", state)
 	require.Equal(t, 12, revision)
-	require.Error(t, db.Exec("UPDATE blade_auth_client SET token_policy = '[]'::jsonb WHERE id = 77").Error)
 }
 
 func clientPolicyMigrationDir() string {

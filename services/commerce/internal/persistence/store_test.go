@@ -311,4 +311,23 @@ func exerciseFacts(t *testing.T, db *gorm.DB) {
 	if err := s.DeleteCatalog(ctx, &f.sku); !errors.Is(err, ErrReference) {
 		t.Fatal(err)
 	}
+	// 仅被已逻辑删除卡密引用的规格可正常逻辑删除，不能被 is_deleted=1 永久锁定。
+	unusedSKU := model.SKU{ProductID: f.product.ID, Code: snowflake.NextID().String(), Name: "待删规格", PointsPrice: 10}
+	if err := s.Create(ctx, &unusedSKU); err != nil {
+		t.Fatal(err)
+	}
+	unusedBatch := model.CardBatch{SKUID: unusedSKU.ID, RequestID: strings.Repeat("f", 16), SourceName: "deleted-card-batch", ContentDigest: strings.Repeat("f", 64), CardCount: 1}
+	if err := s.Create(ctx, &unusedBatch); err != nil {
+		t.Fatal(err)
+	}
+	deletedCard := model.Card{SKUID: unusedSKU.ID, BatchID: unusedBatch.ID, Ciphertext: []byte("synthetic-deleted-card"), KeyVersion: "test-key", ContentHash: strings.Repeat("e", 64)}
+	if err := s.Create(ctx, &deletedCard); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithContext(ctx).Table("blade_commerce_card").Where("tenant_id = ? AND id = ?", "shop", deletedCard.ID).Update("is_deleted", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCatalog(ctx, &unusedSKU); err != nil {
+		t.Fatalf("expected SKU with only soft-deleted card to delete cleanly, got %v", err)
+	}
 }

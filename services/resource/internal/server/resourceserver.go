@@ -4,13 +4,13 @@ package server
 import (
 	"bytes"
 	"context"
-	"errors"
 	"net/http"
 	"path"
 	"strings"
 	"time"
 
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/oss"
@@ -42,28 +42,6 @@ func NewResourceServer(svcCtx *svc.ServiceContext) *ResourceServer {
 func (s *ResourceServer) resolveProvider(ctx context.Context, ossCode string) (oss.Provider, error) {
 	p, _, err := s.uploadStorage(ctx, s.svcCtx.DB, ossCode)
 	return p, err
-}
-
-func mapOssErrorToGRPC(err error) error {
-	if err == nil {
-		return nil
-	}
-	var codeErr *xerr.CodeError
-	if errors.As(err, &codeErr) {
-		switch codeErr.GetCode() {
-		case xerr.RequestParamError:
-			return status.Error(codes.InvalidArgument, codeErr.GetMsg())
-		case xerr.Unauthorized:
-			return status.Error(codes.Unauthenticated, codeErr.GetMsg())
-		case xerr.Forbidden:
-			return status.Error(codes.PermissionDenied, codeErr.GetMsg())
-		case xerr.NotFound:
-			return status.Error(codes.NotFound, codeErr.GetMsg())
-		default:
-			return status.Error(codes.InvalidArgument, codeErr.GetMsg())
-		}
-	}
-	return status.Error(codes.Internal, err.Error())
 }
 
 // PutFile 上传文件至多租户对象存储，并将附件元数据持久化至 blade_attach 表。
@@ -100,7 +78,7 @@ func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileReq
 			req.GetContentType(),
 		)
 		if err != nil {
-			return mapOssErrorToGRPC(err)
+			return xerr.ToGrpcError(err)
 		}
 
 		if _, local := provider.(*oss.LocalProvider); local {
@@ -195,7 +173,7 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 		}
 		objectKey, uploadURL, pErr := provider.PresignedPutURL(ctx, filename, expires)
 		if pErr != nil {
-			return nil, mapOssErrorToGRPC(pErr)
+			return nil, xerr.ToGrpcError(pErr)
 		}
 		return &resourcev1.GetPresignedURLResponse{
 			ObjectKey: objectKey,
@@ -222,7 +200,7 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 		}
 		downloadURL, pErr := provider.PresignedGetURL(ctx, objectKey, expires)
 		if pErr != nil {
-			return nil, mapOssErrorToGRPC(pErr)
+			return nil, xerr.ToGrpcError(pErr)
 		}
 		if _, local := provider.(*oss.LocalProvider); local {
 			downloadURL = localSignedLink(objectKey, downloadURL)
@@ -245,19 +223,11 @@ func (s *ResourceServer) ListAttaches(ctx context.Context, req *resourcev1.ListA
 		return nil, status.Error(codes.Internal, "resource database not initialized")
 	}
 
-	current := int64(1)
-	size := int64(10)
+	var reqCurrent, reqSize int64
 	if req != nil {
-		if req.Current > 0 {
-			current = req.Current
-		}
-		if req.Size > 0 {
-			size = req.Size
-		}
-		if size > 100 {
-			size = 100
-		}
+		reqCurrent, reqSize = req.Current, req.Size
 	}
+	current, size := database.NormalizePage(reqCurrent, reqSize, 10, 100)
 
 	db := s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).Where("is_deleted = 0 AND purpose <> ?", commercePrivate)
 	if req != nil {
@@ -303,19 +273,11 @@ func (s *ResourceServer) ListOssConfigs(ctx context.Context, req *resourcev1.Lis
 		return nil, status.Error(codes.Internal, "resource database not initialized")
 	}
 
-	current := int64(1)
-	size := int64(10)
+	var reqCurrent, reqSize int64
 	if req != nil {
-		if req.Current > 0 {
-			current = req.Current
-		}
-		if req.Size > 0 {
-			size = req.Size
-		}
-		if size > 100 {
-			size = 100
-		}
+		reqCurrent, reqSize = req.Current, req.Size
 	}
+	current, size := database.NormalizePage(reqCurrent, reqSize, 10, 100)
 
 	db := s.svcCtx.DB.WithContext(ctx).Model(&model.OssConfig{}).Where("is_deleted = 0")
 	if req != nil {

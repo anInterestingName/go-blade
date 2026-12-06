@@ -18,19 +18,20 @@
                     │  Gateway 网关 (端口 8080)   │
                     └─────────────┬─────────────┘
                                   │ gRPC (透传 Claims / Tenant / Trace)
-      ┌──────────────┬────────────┼─────────────┬──────────────┬─────────────┐
-      ▼              ▼            ▼             ▼              ▼             ▼
-┌───────────┐  ┌───────────┐ ┌──────────┐ ┌───────────┐ ┌──────────┐ ┌──────────┐
-│   Auth    │  │  System   │ │   Desk   │ │ Resource  │ │    AI    │ │  Hydra   │
-│ 8888/9001 │  │ 8889/9002 │ │8890/9003 │ │ 8891/9004 │ │8892/9005 │ │4444/4445 │
-└─────┬─────┘  └─────┬─────┘ └────┬─────┘ └─────┬─────┘ └────┬─────┘ └────┬─────┘
-      │              │            │             │            │            │
-──────┴──────────────┴────────────┴─────────────┴────────────┴────────────┴──────
+  ┌──────────┬──────────┬─────────┼─────────┬──────────┬──────────┬──────────┬──────────┐
+  ▼          ▼          ▼         ▼         ▼          ▼          ▼          ▼          ▼
+┌──────┐ ┌────────┐ ┌──────┐ ┌────────┐ ┌──────┐ ┌──────────┐ ┌──────┐ ┌──────────┐ ┌────────┐
+│ Auth │ │ System │ │ Desk │ │Resource│ │  AI  │ │ Commerce │ │ VPN  │ │  Hydra   │ │ Nacos  │
+│8888/ │ │8889/   │ │8890/ │ │8891/   │ │8892/ │ │8893/     │ │8894/ │ │4444/4445 │ │8848/   │
+│9001  │ │9002    │ │9003  │ │9004    │ │9005  │ │9006      │ │9007  │ │(OAuth2)  │ │9848    │
+└──┬───┘ └───┬────┘ └──┬───┘ └───┬────┘ └──┬───┘ └────┬─────┘ └──┬───┘ └────┬─────┘ └───┬────┘
+   │         │         │         │         │          │          │          │           │
+───┴─────────┴─────────┴─────────┴─────────┴──────────┴──────────┴──────────┴───────────┴──────
 中间件与存储支撑：
-- PostgreSQL 18（业务库）
+- PostgreSQL 18（业务库 `blade` 与 Nacos 配置库 `blade_nacos`）
 - Redis 7.0 (可选，提供跨实例共享缓存、分布式锁、令牌黑名单、限流与 Redis Stream MQ)
-- Nacos（正式部署必需，提供配置中心与服务注册发现）
-- Apache Kafka / KRaft (可选，高吞吐消息总线)
+- Nacos 3.2.2（正式部署必需，提供配置中心、服务注册发现与 `BLADE_RPC` 安全配置组）
+- Apache Kafka / KRaft (可选，需通过 `pkg/mq.RegisterDriver` 注册外部驱动后使用)
 - MinIO / S3 (可选，对象存储)
 - Jaeger & Prometheus & Grafana (可选，全链路追踪与可观测大盘)
 ```
@@ -199,9 +200,9 @@ pwsh -File deploy/k8s/apply.ps1 -Profile prod -ImageTag v1.2.3 -NacosHost blade-
 
 当前部署从 `deploy/sql/postgresql/migrations/` 应用待执行的 PostgreSQL 迁移，通过事务级锁和 SHA-256 校验保护迁移历史。业务进程使用独立运行账号。
 
-升级前备份。已有业务表但没有有效迁移历史时，迁移器会拒绝执行；先审计结构和历史，不能自动标记版本，也不能重新导入快照。`01_schema.sql` 与 `02_seed_data.sql` 仅作为离线开发、测试和结构比对材料；生产管理员和种子数据按环境单独初始化，不导入演示账户。Job 失败时先检查 `kubectl -n go-blade logs job/<job-name>`，再依据实际结构推进恢复（见[商城部分 DDL 恢复说明](../docs/database/commerce-points-foundation.md)）。
+升级前备份。已有业务表但没有有效迁移历史时，迁移器会拒绝执行；先审计结构和历史，不能自动标记版本，也不能重新导入快照。开发种子脚本位于 `deploy/sql/postgresql/seed/development.sql`（仅用于本地/测试初始化，生产管理员和业务种子按环境单独初始化，不导入演示账户）。Job 失败时先检查 `kubectl -n go-blade logs job/<job-name>`，再依据实际结构推进恢复（见[商城部分 DDL 恢复说明](../docs/database/commerce-points-foundation.md)）。
 
-本地需要走同一迁移入口时，从仓库根目录运行 `go run ./services/commerce/cmd/migrate`，用安全环境注入 `BLADE_MIGRATION_DSN`；不要将密码写到命令参数。
+本地需要走同一迁移入口时，从仓库根目录运行 `go run ./scripts/cmd/migrate`，用安全环境注入 `BLADE_MIGRATION_DSN`；不要将密码写到命令参数。
 
 运行 `go run ./scripts/integration.go --acceptance` 验证 PostgreSQL 部署。支持 `--minimal` 仅依赖数据库，也支持默认启用 Redis 和 MQ。依赖、迁移、启动、业务和停机日志分别写入 `dist/integration/` 下的独立批次。存量转换与发布停写流程见[迁移演练手册](../docs/database/postgresql-cutover.md)。
 
@@ -224,9 +225,9 @@ pwsh -File deploy/k8s/apply.ps1 -Profile prod -ImageTag v1.2.3 -NacosHost blade-
 ### 8.3 生产环境安全检查清单
 
 上线前必须核验以下安全防护配置：
-- [ ] 修改数据库默认 `root` 用户与密码；
+- [ ] 修改 PostgreSQL 默认运维账号与业务运行账号口令（`BLADE_DB_DSN`、`BLADE_MIGRATION_DSN`、`BLADE_NACOS_PG_PASSWORD`），并开启传输加密；
 - [ ] 启用 Redis 鉴权密码 (`requirepass`)，必要时开启 TLS；
-- [ ] 更改 JWT 签名密钥 (`TokenSecret`) 与 AES-256 数据加密主密钥，切勿使用代码库默认开发密钥；
+- [ ] 更改 JWT 访问令牌签名密钥 (`JWT_ACCESS_SECRET`)、CSRF 密钥 (`BLADE_CSRF_SECRET`)、Nacos 认证密钥 (`BLADE_NACOS_AUTH_TOKEN`)、Hydra 系统密钥 (`BLADE_HYDRA_SYSTEM_SECRET`) 与 AES-256 数据加密主密钥 (`BLADE_CRYPTO_MASTER_KEY`)，切勿使用仓库开发默认值；
 - [ ] 关闭 Nacos / Swagger 等管理端点的外网公网暴露；
 - [ ] 将 Ory Hydra 的 Admin API (4445) 限制在内网受信网段访问；
 - [ ] 检查并确保各服务的 CPU / Memory Request 与 Limit 合理配置，防止资源泄露导致节点 OOM。

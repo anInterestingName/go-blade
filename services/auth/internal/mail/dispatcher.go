@@ -8,6 +8,10 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/i18n"
+	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/tenant"
+	pkgtrace "github.com/go-blade/pkg/trace"
+	"google.golang.org/grpc/metadata"
 )
 
 // Delivery 表示只驻留内存的待投递邮件，失败回调负责撤销对应验证码。
@@ -24,7 +28,11 @@ type Delivery struct {
 
 type queuedDelivery struct {
 	Delivery
-	locale string
+	tenantID  string
+	locale    string
+	requestID string
+	traceID   string
+	traceMD   metadata.MD
 }
 
 // Dispatcher 使用固定容量与两个worker投递邮件，关闭时排空，超时取消在途投递。
@@ -36,7 +44,7 @@ type Dispatcher struct {
 	cancel context.CancelFunc
 }
 
-// NewDispatcher 创建有界SMTP投递器，不持久化验证码明文。
+// NewDispatcher 创建有界邮件投递器，不持久化验证码明文。
 func NewDispatcher(sender Sender) *Dispatcher {
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Dispatcher{jobs: make(chan queuedDelivery, 64), done: make(chan struct{}), cancel: cancel}
@@ -46,16 +54,25 @@ func NewDispatcher(sender Sender) *Dispatcher {
 		go func() {
 			defer wg.Done()
 			for job := range d.jobs {
-				sendCtx, stop := context.WithTimeout(i18n.WithLocale(ctx, job.locale), DeliveryTimeout)
-				var err error
-				if purposeSender, ok := sender.(PurposeSender); ok {
-					err = purposeSender.SendWithPurpose(sendCtx, job.To, job.Code, job.Purpose)
-				} else {
-					err = sender.Send(sendCtx, job.To, job.Code)
+				workerCtx := tenant.WithTenant(i18n.WithLocale(ctx, job.locale), job.tenantID)
+				if len(job.traceMD) > 0 {
+					workerCtx = pkgtrace.ExtractGRPCMetadata(workerCtx, job.traceMD)
 				}
+				if job.traceID != "" && pkgtrace.TraceIDFromContext(workerCtx) == "" {
+					workerCtx = pkgtrace.WithTraceID(workerCtx, job.traceID)
+				}
+				if job.requestID != "" {
+					workerCtx = context.WithValue(workerCtx, pkgrpc.MetadataRequestID, job.requestID)
+				}
+				sendCtx, stop := context.WithTimeout(workerCtx, DeliveryTimeout)
+				err := SendWithPurpose(sendCtx, sender, job.To, job.Code, job.Purpose)
 				stop()
 				if err != nil && job.Failed != nil {
-					cleanup, done := context.WithTimeout(context.Background(), 2*time.Second)
+					cleanupBase := tenant.WithTenant(context.Background(), job.tenantID)
+					if job.traceID != "" {
+						cleanupBase = pkgtrace.WithTraceID(cleanupBase, job.traceID)
+					}
+					cleanup, done := context.WithTimeout(cleanupBase, 2*time.Second)
 					job.Failed(cleanup)
 					done()
 				}
@@ -73,10 +90,24 @@ func (d *Dispatcher) Submit(ctx context.Context, delivery Delivery) error {
 	if d.closed {
 		return errors.New("mail dispatcher closed")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	traceMD := metadata.New(nil)
+	pkgtrace.InjectGRPCMetadata(ctx, traceMD)
+	reqID, _ := ctx.Value(pkgrpc.MetadataRequestID).(string)
+	queued := queuedDelivery{
+		Delivery:  delivery,
+		tenantID:  tenant.FromTenant(ctx),
+		locale:    i18n.FromLocale(ctx),
+		requestID: reqID,
+		traceID:   pkgtrace.TraceIDFromContext(ctx),
+		traceMD:   traceMD,
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case d.jobs <- queuedDelivery{Delivery: delivery, locale: i18n.FromLocale(ctx)}:
+	case d.jobs <- queued:
 		return nil
 	default:
 		return errors.New("mail dispatcher full")

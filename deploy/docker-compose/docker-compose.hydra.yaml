@@ -1,18 +1,17 @@
 services:
-  # Ory Hydra 依赖的持久化数据库
+  # Ory Hydra 依赖的持久化数据库（不向宿主机暴露 5432，避免与主 PostgreSQL 端口冲突）
   hydra-postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: blade-hydra-postgres
     environment:
       POSTGRES_USER: hydra
-      POSTGRES_PASSWORD: secret_hydra_password
+      POSTGRES_PASSWORD: ${BLADE_HYDRA_DB_PASSWORD:-blade-compose-hydra-db-pass}
       POSTGRES_DB: hydra
-    ports:
-      - "5432:5432"
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
     volumes:
-      - hydra_pg_data:/var/lib/postgresql/data
+      - hydra_pg_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hydra"]
+      test: ["CMD-SHELL", "pg_isready -U hydra -d hydra"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -24,24 +23,25 @@ services:
     depends_on:
       hydra-postgres:
         condition: service_healthy
-    command: migrate sql -e --yes postgres://hydra:secret_hydra_password@hydra-postgres:5432/hydra?sslmode=disable
+    command: ["migrate", "sql", "-e", "--yes"]
+    environment:
+      DSN: postgres://hydra:${BLADE_HYDRA_DB_PASSWORD:-blade-compose-hydra-db-pass}@hydra-postgres:5432/hydra?sslmode=disable
     restart: on-failure
 
-  # Ory Hydra OAuth 2.1 / OIDC 授权服务器
+  # Ory Hydra OAuth 2.1 / OIDC 授权服务器（仅面向本机开发模式，生产请通过 minimal.yml + rpc-tls.override.yml 启动严格 TLS）
   hydra:
     image: oryd/hydra:v2.2.0
     container_name: blade-hydra
     depends_on:
       hydra-migrate:
         condition: service_completed_successfully
+    command: ["serve", "all", "--dev"]
     ports:
-      - "4444:4444" # Public API (Token, Authorization, JWKS)
+      - "127.0.0.1:4444:4444" # Public API (Token, Authorization, JWKS)
       - "127.0.0.1:4445:4445" # Admin API 只允许本机或容器内受控访问
     environment:
-      - DSN=postgres://hydra:secret_hydra_password@hydra-postgres:5432/hydra?sslmode=disable
-      - SECRETS_SYSTEM=a_very_secret_32_byte_string_for_hydra_system
-      - DOCKER_TLS_ON_OFF=false
-      - DEV=true # 开发模式禁用严格 TLS（生产请开启严格 TLS）
+      - DSN=postgres://hydra:${BLADE_HYDRA_DB_PASSWORD:-blade-compose-hydra-db-pass}@hydra-postgres:5432/hydra?sslmode=disable
+      - SECRETS_SYSTEM=${BLADE_HYDRA_SYSTEM_SECRET:-compose-local-hydra-system-secret-32bytes!}
       # 对外发行者 URL
       - URLS_SELF_ISSUER=http://localhost:4444/
       # 浏览器交互由 Saber 承载，Saber 再经 Gateway 调用 Auth。
@@ -52,10 +52,15 @@ services:
       - SERVE_PUBLIC_CORS_ALLOWED_ORIGINS=${SABER_PUBLIC_URL:-http://localhost:2888}
       - OAUTH2_PKCE_ENFORCED_FOR_PUBLIC_CLIENTS=true
       # 策略与模式
-      - OAUTH2_EXPOSE_INTERNAL_ERRORS=true
+      - OAUTH2_EXPOSE_INTERNAL_ERRORS=false
       - STRATEGIES_ACCESS_TOKEN=jwt # 签发标准 JWT 格式的 Access Token（方便网关离线 JWKS 验签）
       - TTL_ACCESS_TOKEN=2h
       - TTL_REFRESH_TOKEN=24h
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4445/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     restart: unless-stopped
 
 volumes:

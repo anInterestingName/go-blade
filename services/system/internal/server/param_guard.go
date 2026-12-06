@@ -11,25 +11,16 @@ func isReservedParamKey(raw string) bool {
 	return settingsv1.IsReservedParamKey(raw)
 }
 
-func hasManagedParamKey(db *gorm.DB) bool {
-	switch db.Dialector.Name() {
-	case database.DriverPostgres:
-		return true
-	default:
-		return false
-	}
-}
-
 func excludeManagedParamRows(db, query *gorm.DB) *gorm.DB {
-	if hasManagedParamKey(db) {
-		return query.Where("managed_key IS NULL")
+	if db != nil && db.Dialector.Name() == database.DriverPostgres {
+		return query.Where(`lower(trim(translate(param_key, E'\t\r\n', '   '))) NOT LIKE ?`, settingsv1.StoragePrefix+"%")
 	}
 	return query.Where("LOWER(TRIM(REPLACE(REPLACE(REPLACE(param_key, char(9), ' '), char(10), ' '), char(13), ' '))) NOT LIKE ?", settingsv1.StoragePrefix+"%")
 }
 
 func managedParamKeyFilter(db, query *gorm.DB, storageKey string) *gorm.DB {
-	if hasManagedParamKey(db) {
-		return query.Where("managed_key = ?", storageKey)
+	if db != nil && db.Dialector.Name() == database.DriverPostgres {
+		return query.Where(`lower(trim(translate(param_key, E'\t\r\n', '   '))) COLLATE "C" = ? AND lower(trim(translate(param_key, E'\t\r\n', '   '))) LIKE 'settings.%'`, storageKey)
 	}
 	return query.Where("LOWER(TRIM(REPLACE(REPLACE(REPLACE(param_key, char(9), ' '), char(10), ' '), char(13), ' '))) = ?", storageKey)
 }

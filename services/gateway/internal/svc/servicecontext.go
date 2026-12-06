@@ -4,14 +4,17 @@ package svc
 import (
 	"context"
 	"fmt"
-	reportv1 "github.com/go-blade/api/proto/report/v1"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/go-blade/api/events"
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
+	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	reportv1 "github.com/go-blade/api/proto/report/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
@@ -20,7 +23,6 @@ import (
 	"github.com/go-blade/pkg/cache"
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/errorlog"
-	"github.com/go-blade/pkg/event"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
@@ -91,7 +93,9 @@ type ServiceContext struct {
 	SystemClient systemv1.SystemServiceClient
 	// SettingsClient 复用 System 连接调用运行期与管理期受管配置 gRPC 接口。
 	SettingsClient settingsv1.SettingsServiceClient
-	systemConn     *grpc.ClientConn
+	// MailClient 复用 System 连接调用邮件服务配置中心与发送格式模板 gRPC 接口。
+	MailClient mailv1.MailServiceClient
+	systemConn *grpc.ClientConn
 	// DeskClient 下游 Desk 协同工作台微服务 gRPC 客户端
 	DeskClient deskv1.DeskServiceClient
 	// ReportClient 首期通过Desk连接调用独立的报表域契约。
@@ -103,6 +107,8 @@ type ServiceContext struct {
 	// AIClient 下游 AI 提示词管理与渲染微服务 gRPC 客户端
 	AIClient aiv1.AIServiceClient
 	aiConn   *grpc.ClientConn
+
+	closeOnce sync.Once
 }
 
 // NewServiceContext 根据网关配置初始化各服务依赖（支持可选注入自定义 mq.Broker）。
@@ -181,7 +187,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	errPipeline := errorlog.NewMultiRecorder(memErrRecorder, errorSink)
 	var sseHub *sse.Hub
 	if broker != nil && (c.SSEEnabled == nil || *c.SSEEnabled) {
-		sseHub = sse.NewHub()
+		sseHub = sse.NewHub(sse.WithResyncPayload("消费过慢，请刷新公告列表"))
 	}
 	healthChecker := health.NewChecker()
 	if redisEnabled {
@@ -230,6 +236,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		svcCtx.systemConn = conn
 		svcCtx.SystemClient = systemv1.NewSystemServiceClient(conn)
 		svcCtx.SettingsClient = settingsv1.NewSettingsServiceClient(conn)
+		svcCtx.MailClient = mailv1.NewMailServiceClient(conn)
 		healthChecker.AddChecker(health.GRPCConnChecker("upstream-system", conn))
 	}
 
@@ -281,9 +288,11 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	if c.Upstreams.VPN.Target != "" {
 		if conn, err := pkgrpc.DialUpstream(c.Upstreams.VPN); err != nil {
 			logx.Error("VPN 上游连接配置无效")
+			healthChecker.AddChecker(health.GRPCConnChecker("upstream-vpn", nil))
 		} else {
 			svcCtx.vpnConn = conn
 			svcCtx.VPNClient = vpnv1.NewVPNServiceClient(conn)
+			healthChecker.AddChecker(health.GRPCConnChecker("upstream-vpn", conn))
 		}
 	}
 	return svcCtx
@@ -295,8 +304,8 @@ func (s *ServiceContext) RegisterRBACCacheInvalidationSubscriber() {
 	if s == nil || s.MQBroker == nil || s.PermCache == nil {
 		return
 	}
-	_ = s.MQBroker.Subscribe(event.TopicRBACChanged, func(ctx context.Context, msg mq.Message) error {
-		var ev event.RBACChangedEvent
+	_ = s.MQBroker.Subscribe(events.TopicRBACChanged, func(ctx context.Context, msg mq.Message) error {
+		var ev events.RBACChangedEvent
 		_ = msg.DecodeJSON(&ev)
 		prefix := strings.TrimSpace(ev.TenantID)
 		if prefix != "" {
@@ -312,8 +321,8 @@ func (s *ServiceContext) RegisterNoticeRealtimePushSubscriber() {
 	if s == nil || s.MQBroker == nil || s.SSEHub == nil {
 		return
 	}
-	_ = s.MQBroker.Subscribe(event.TopicNoticePublished, func(ctx context.Context, msg mq.Message) error {
-		var ev event.NoticePublishedEvent
+	_ = s.MQBroker.Subscribe(events.TopicNoticePublished, func(ctx context.Context, msg mq.Message) error {
+		var ev events.NoticePublishedEvent
 		if err := msg.DecodeJSON(&ev); err != nil {
 			return nil
 		}
@@ -360,8 +369,8 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 	if s == nil || s.MQBroker == nil || s.SSEHub == nil {
 		return
 	}
-	_ = s.MQBroker.Subscribe(event.TopicInboxPushed, func(_ context.Context, msg mq.Message) error {
-		var ev event.InboxPushedEvent
+	_ = s.MQBroker.Subscribe(events.TopicInboxPushed, func(_ context.Context, msg mq.Message) error {
+		var ev events.InboxPushedEvent
 		if err := msg.DecodeJSON(&ev); err != nil {
 			return nil
 		}
@@ -388,10 +397,10 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 				Data: inboxMessageSSEPayload{
 					ID:              itemID,
 					TenantID:        ev.TenantID,
-					RecipientUserID: rec.RecipientUserID,
+					RecipientUserID: snowflake.ID(rec.RecipientUserID),
 					EventType:       ev.EventType,
 					BizType:         ev.BizType,
-					BizID:           ev.BizID,
+					BizID:           snowflake.ID(ev.BizID),
 					Title:           ev.Title,
 					Summary:         ev.Summary,
 					ActionURL:       ev.ActionURL,
@@ -404,8 +413,8 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 		return nil
 	}, mq.WithGroup("service-gateway-inbox-pushed"), mq.WithBroadcast())
 
-	_ = s.MQBroker.Subscribe(event.TopicInboxResolved, func(_ context.Context, msg mq.Message) error {
-		var ev event.InboxResolvedEvent
+	_ = s.MQBroker.Subscribe(events.TopicInboxResolved, func(_ context.Context, msg mq.Message) error {
+		var ev events.InboxResolvedEvent
 		if err := msg.DecodeJSON(&ev); err != nil {
 			return nil
 		}
@@ -415,8 +424,8 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 		payload := inboxResolvedSSEPayload{
 			TenantID:      ev.TenantID,
 			BizType:       ev.BizType,
-			BizID:         ev.BizID,
-			HandledBy:     ev.HandledBy,
+			BizID:         snowflake.ID(ev.BizID),
+			HandledBy:     snowflake.ID(ev.HandledBy),
 			HandledByName: ev.HandledByName,
 			HandledAt:     ev.HandledAt,
 			HandleResult:  ev.HandleResult,
@@ -506,31 +515,36 @@ func (s *ServiceContext) StopConfigHotReload() {
 	}
 }
 
-// Close 优雅释放网关持有的外部连接、配置监听器与消息队列资源。
+// Close 幂等且优雅地释放网关持有的外部连接、配置监听器与消息队列资源。
 func (s *ServiceContext) Close() {
-	if s.vpnConn != nil {
-		_ = s.vpnConn.Close()
+	if s == nil {
+		return
 	}
-	if s.commerceConn != nil {
-		_ = s.commerceConn.Close()
-	}
-	s.StopConfigHotReload()
-	if s.MQBroker != nil {
-		_ = s.MQBroker.Close(context.Background())
-	}
-	if s.authConn != nil {
-		_ = s.authConn.Close()
-	}
-	if s.systemConn != nil {
-		_ = s.systemConn.Close()
-	}
-	if s.deskConn != nil {
-		_ = s.deskConn.Close()
-	}
-	if s.resourceConn != nil {
-		_ = s.resourceConn.Close()
-	}
-	if s.aiConn != nil {
-		_ = s.aiConn.Close()
-	}
+	s.closeOnce.Do(func() {
+		if s.vpnConn != nil {
+			_ = s.vpnConn.Close()
+		}
+		if s.commerceConn != nil {
+			_ = s.commerceConn.Close()
+		}
+		s.StopConfigHotReload()
+		if s.MQBroker != nil {
+			_ = s.MQBroker.Close(context.Background())
+		}
+		if s.authConn != nil {
+			_ = s.authConn.Close()
+		}
+		if s.systemConn != nil {
+			_ = s.systemConn.Close()
+		}
+		if s.deskConn != nil {
+			_ = s.deskConn.Close()
+		}
+		if s.resourceConn != nil {
+			_ = s.resourceConn.Close()
+		}
+		if s.aiConn != nil {
+			_ = s.aiConn.Close()
+		}
+	})
 }
