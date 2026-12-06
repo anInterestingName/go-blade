@@ -34,7 +34,7 @@ func TestDictExactGroupCache(t *testing.T) {
 
 func verifyDictGroupCache(t *testing.T, db *gorm.DB, redisAddr string) {
 	t.Helper()
-	ctx := tenant.WithTenant(t.Context(), "100001")
+	ctx := tenant.WithTenant(t.Context(), tenant.DefaultTenantID)
 	secondTenant := tenant.WithTenant(t.Context(), "100002")
 	redis := func() *zeroredis.Redis {
 		return zeroredis.MustNewRedis(zeroredis.RedisConf{Host: redisAddr, Type: zeroredis.NodeType})
@@ -83,6 +83,12 @@ func verifyDictGroupCache(t *testing.T, db *gorm.DB, redisAddr string) {
 	require.EqualValues(t, 2, queries.Swap(0))
 	_, err := s.ListDicts(ctx, &systemv1.ListDictsRequest{Code: "  ", ExactCode: true})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// 非平台租户禁止新增、修改、删除全局字典，但可继续读取全局字典快照。
+	_, err = s.SaveDict(secondTenant, &systemv1.SaveDictRequest{Code: code, DictKey: "99", DictValue: "Illegal"})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = s.DeleteDicts(secondTenant, &systemv1.DeleteDictsRequest{Ids: []int64{801}})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 有子项的删除被拒绝，同组快照仍为热读。
 	_, err = s.DeleteDicts(ctx, &systemv1.DeleteDictsRequest{Ids: []int64{801}})

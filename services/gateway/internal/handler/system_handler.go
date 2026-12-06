@@ -31,7 +31,7 @@ func getTenantBeforeInvoke(ctx context.Context, _ *http.Request, req *systemv1.G
 	if req.TenantId == "" {
 		req.TenantId = tenant.FromTenant(ctx)
 	}
-	if req.TenantId != tenant.FromTenant(ctx) && !hasRequestPermission(ctx, "tenant:list") {
+	if req.TenantId != tenant.FromTenant(ctx) && (tenant.FromTenant(ctx) != tenant.DefaultTenantID || !hasRequestPermission(ctx, "tenant:list")) {
 		return xerr.NewCodeError(xerr.Forbidden, "无权查询其他租户信息")
 	}
 	return nil

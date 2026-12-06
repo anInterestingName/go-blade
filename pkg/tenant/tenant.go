@@ -156,7 +156,10 @@ func hasTenantColumn(stmt *gorm.Statement) bool {
 
 // applyTenantWhere 向 Statement 中附加 tenant_id 隔离条件。
 func (p *TenantPlugin) applyTenantWhere(stmt *gorm.Statement) {
-	if stmt == nil || stmt.Schema == nil || p.isTableIgnored(stmt.Table) {
+	if stmt == nil || IsCrossTenant(stmt.Context) {
+		return
+	}
+	if stmt.Schema == nil || p.isTableIgnored(stmt.Table) {
 		return
 	}
 	if !hasTenantColumn(stmt) {

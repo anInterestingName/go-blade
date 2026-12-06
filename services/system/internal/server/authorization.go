@@ -9,6 +9,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -156,6 +157,10 @@ func (s *SystemServer) protectAdminUsers(ctx context.Context, ids []int64) error
 	if err != nil {
 		return err
 	}
+	return s.protectAdminUsersWithActor(ctx, actor, ids)
+}
+
+func (s *SystemServer) protectAdminUsersWithActor(ctx context.Context, actor *systemv1.GetUserResponse, ids []int64) error {
 	if isSuperAdmin(strings.Join(actor.Roles, ",")) {
 		return nil
 	}
@@ -217,6 +222,11 @@ func (s *SystemServer) validateMenuGrant(ctx context.Context, roleIDs, menuIDs [
 	if !admin && !hasPermission(actor.Permissions, "role:grant") {
 		return status.Error(codes.PermissionDenied, "无权分配菜单权限")
 	}
+	if !admin {
+		if err := s.ensureGrantWithinActorPermissions(ctx, actor, roleIDs); err != nil {
+			return err
+		}
+	}
 	var menus []model.Menu
 	if len(menuIDs) > 0 {
 		if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", menuIDs).Find(&menus).Error; err != nil {
@@ -233,6 +243,43 @@ func (s *SystemServer) validateMenuGrant(ctx context.Context, roleIDs, menuIDs [
 	for _, id := range menuIDs {
 		if !validMenus[id] {
 			return status.Error(codes.InvalidArgument, "菜单不存在或已删除")
+		}
+	}
+	if tenant.FromTenant(ctx) != tenant.DefaultTenantID && len(menus) > 0 {
+		excludedMenus, err := s.loadPlatformExclusiveMenuIDs(ctx)
+		if err != nil {
+			return err
+		}
+		for _, menu := range menus {
+			if excludedMenus[menu.ID.Int64()] || isPlatformExclusiveMenuItem(menu) {
+				return status.Error(codes.PermissionDenied, "普通租户不可授予平台独占菜单或权限")
+			}
+		}
+	}
+	return nil
+}
+
+func (s *SystemServer) ensureGrantWithinActorPermissions(ctx context.Context, actor *systemv1.GetUserResponse, roleIDs []int64) error {
+	var existingRoleMenus []model.RoleMenu
+	if err := s.svcCtx.DB.WithContext(ctx).Where("role_id IN ?", roleIDs).Find(&existingRoleMenus).Error; err != nil {
+		return status.Error(codes.Internal, "查询角色已有授权失败")
+	}
+	existingMenuIDs := extractMenuIDs(existingRoleMenus)
+	if len(existingMenuIDs) == 0 {
+		return nil
+	}
+	var existingMenus []model.Menu
+	if err := s.svcCtx.DB.WithContext(ctx).
+		Where("id IN ? AND status = 1 AND is_deleted = 0", existingMenuIDs).
+		Find(&existingMenus).Error; err != nil {
+		return status.Error(codes.Internal, "查询角色已有菜单权限失败")
+	}
+	for _, m := range existingMenus {
+		if m.Category == 2 {
+			act := strings.TrimSpace(m.Action)
+			if act != "" && !hasPermission(actor.Permissions, act) {
+				return status.Error(codes.PermissionDenied, "无权修改拥有更高权限的角色授权")
+			}
 		}
 	}
 	return nil

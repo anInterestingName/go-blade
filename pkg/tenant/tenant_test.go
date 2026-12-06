@@ -244,3 +244,58 @@ func TestTenantPlugin_CrossTenantAndUpdateProtection(t *testing.T) {
 		t.Fatalf("unexpected reloaded user after legit Save: %+v", reloaded)
 	}
 }
+
+func TestTenantPlugin_WithCrossTenantQueryUpdateDelete(t *testing.T) {
+	db := setupTestDB(t)
+	ctxA := WithTenant(context.Background(), "CROSS_A")
+	ctxB := WithTenant(context.Background(), "CROSS_B")
+
+	if err := db.WithContext(ctxA).Create(&User{Name: "SharedTargetA"}).Error; err != nil {
+		t.Fatalf("create SharedTargetA failed: %v", err)
+	}
+	if err := db.WithContext(ctxB).Create(&User{Name: "SharedTargetB"}).Error; err != nil {
+		t.Fatalf("create SharedTargetB failed: %v", err)
+	}
+
+	// 1. Query: 普通租户仅看到本租户；WithCrossTenant 可跨租户查询全部记录。
+	var normalCount int64
+	if err := db.WithContext(ctxA).Model(&User{}).Where("name LIKE ?", "SharedTarget%").Count(&normalCount).Error; err != nil {
+		t.Fatalf("normal query failed: %v", err)
+	}
+	if normalCount != 1 {
+		t.Fatalf("expected normal query count 1, got %d", normalCount)
+	}
+	var crossUsers []User
+	if err := db.WithContext(WithCrossTenant(ctxA)).Where("name LIKE ?", "SharedTarget%").Order("id asc").Find(&crossUsers).Error; err != nil {
+		t.Fatalf("cross-tenant query failed: %v", err)
+	}
+	if len(crossUsers) != 2 {
+		t.Fatalf("expected cross-tenant query count 2, got %d", len(crossUsers))
+	}
+
+	// 2. Update: WithCrossTenant 可跨租户批量更新多个租户的匹配记录。
+	updRes := db.WithContext(WithCrossTenant(ctxA)).Model(&User{}).Where("name LIKE ?", "SharedTarget%").Update("name", "UpdatedAcrossTenants")
+	if updRes.Error != nil {
+		t.Fatalf("cross-tenant update failed: %v", updRes.Error)
+	}
+	if updRes.RowsAffected != 2 {
+		t.Fatalf("expected 2 rows updated across tenants, got %d", updRes.RowsAffected)
+	}
+
+	// 3. Delete: WithCrossTenant 可跨租户批量删除多个租户的匹配记录。
+	delRes := db.WithContext(WithCrossTenant(ctxA)).Where("name = ?", "UpdatedAcrossTenants").Delete(&User{})
+	if delRes.Error != nil {
+		t.Fatalf("cross-tenant delete failed: %v", delRes.Error)
+	}
+	if delRes.RowsAffected != 2 {
+		t.Fatalf("expected 2 rows deleted across tenants, got %d", delRes.RowsAffected)
+	}
+
+	var remaining int64
+	if err := db.WithContext(WithCrossTenant(ctxA)).Model(&User{}).Where("name IN ?", []string{"SharedTargetA", "SharedTargetB", "UpdatedAcrossTenants"}).Count(&remaining).Error; err != nil {
+		t.Fatalf("remaining count failed: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected 0 remaining users after cross-tenant delete, got %d", remaining)
+	}
+}

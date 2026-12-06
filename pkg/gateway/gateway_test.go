@@ -1665,3 +1665,80 @@ func TestQueryAliasesBindingErrorProfileAndHTTPStatusError(t *testing.T) {
 	require.Equal(t, contract.ErrorProfileVPNPlan, seenProfile)
 	require.Contains(t, wMap.Body.String(), "mapped:VPN_PLAN")
 }
+
+func TestDefaultVerifyTenant_PlatformOnly(t *testing.T) {
+	b := newTestProtoFile("test/platform/v1/platform.proto", "test.platform.v1")
+	b.addMessage("EmptyReq")
+	b.addMessage("EmptyResp")
+	b.addService("PlatformService", baseSvcOpts(bladev1.JsonNaming_SNAKE_CASE, bladev1.TenantMode_PLATFORM_ONLY),
+		mProto("PublicPlatform", ".test.platform.v1.EmptyReq", ".test.platform.v1.EmptyResp", &bladev1.MethodOptions{
+			Http: &bladev1.HttpBinding{
+				Method:       "GET",
+				Path:         "/blade-test/platform/public",
+				RequestMode:  bladev1.RequestMode_QUERY,
+				ResponseMode: bladev1.ResponseMode_PROTO_JSON,
+			},
+			Auth: &bladev1.AuthPolicy{Access: bladev1.AccessLevel_PUBLIC},
+			Rpc:  &bladev1.RpcPolicy{Identity: bladev1.RpcIdentity_MACHINE},
+		}),
+		mProto("AdminPlatform", ".test.platform.v1.EmptyReq", ".test.platform.v1.EmptyResp", &bladev1.MethodOptions{
+			Http: &bladev1.HttpBinding{
+				Method:       "POST",
+				Path:         "/blade-test/platform/admin",
+				RequestMode:  bladev1.RequestMode_JSON_STRICT,
+				ResponseMode: bladev1.ResponseMode_PROTO_JSON,
+			},
+			Auth: &bladev1.AuthPolicy{
+				Access:      bladev1.AccessLevel_PERMISSION,
+				Permissions: []string{"tenant:add"},
+			},
+			Rpc: &bladev1.RpcPolicy{Identity: bladev1.RpcIdentity_USER},
+		}),
+	)
+
+	reg, err := contract.Load(b.build(t))
+	require.NoError(t, err)
+
+	makeHandler := func(path string) http.HandlerFunc {
+		method := http.MethodGet
+		if strings.HasSuffix(path, "/admin") {
+			method = http.MethodPost
+		}
+		route := findRoute(t, reg, method, path)
+		reqDesc := route.Method.Descriptor.Input()
+		respDesc := route.Method.Descriptor.Output()
+		return (&gateway.Endpoint[*dynamicpb.Message, *dynamicpb.Message]{
+			Route:      route,
+			NewRequest: func() *dynamicpb.Message { return dynamicpb.NewMessage(reqDesc) },
+			Call: func(_ context.Context, _ *dynamicpb.Message, _ ...grpc.CallOption) (*dynamicpb.Message, error) {
+				return dynamicpb.NewMessage(respDesc), nil
+			},
+		}).Handler()
+	}
+
+	pubH := makeHandler("/blade-test/platform/public")
+	wPubOK := httptest.NewRecorder()
+	pubH(wPubOK, httptest.NewRequest(http.MethodGet, "/blade-test/platform/public", nil))
+	require.Equal(t, http.StatusOK, wPubOK.Code)
+
+	wPubDeny := httptest.NewRecorder()
+	rPubDeny := httptest.NewRequest(http.MethodGet, "/blade-test/platform/public", nil)
+	rPubDeny.Header.Set(tenant.HeaderTenantID, "100001")
+	pubH(wPubDeny, rPubDeny)
+	require.Equal(t, http.StatusForbidden, wPubDeny.Code)
+
+	adminH := makeHandler("/blade-test/platform/admin")
+	wAdminDeny := httptest.NewRecorder()
+	adminH(wAdminDeny, authReq(http.MethodPost, "/blade-test/platform/admin", `{}`, "100001", 1, "administrator", []string{"tenant:add"}))
+	require.Equal(t, http.StatusForbidden, wAdminDeny.Code)
+
+	wAdminHdrDeny := httptest.NewRecorder()
+	rAdminHdrDeny := authReq(http.MethodPost, "/blade-test/platform/admin", `{}`, tenant.DefaultTenantID, 1, "administrator", []string{"tenant:add"})
+	rAdminHdrDeny.Header.Set(tenant.HeaderTenantID, "100001")
+	adminH(wAdminHdrDeny, rAdminHdrDeny)
+	require.Equal(t, http.StatusForbidden, wAdminHdrDeny.Code)
+
+	wAdminOK := httptest.NewRecorder()
+	adminH(wAdminOK, authReq(http.MethodPost, "/blade-test/platform/admin", `{}`, tenant.DefaultTenantID, 1, "administrator", []string{"tenant:add"}))
+	require.Equal(t, http.StatusOK, wAdminOK.Code)
+}

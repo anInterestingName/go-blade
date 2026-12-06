@@ -260,6 +260,26 @@ func defaultVerifyTenant(ctx context.Context, r *http.Request, access contract.A
 			return ctx, xerr.NewCodeError(xerr.Forbidden, "经营租户不匹配")
 		}
 		return tenant.WithTenant(ctx, claims.TenantID), nil
+	case contract.TenantModePlatformOnly:
+		if access == contract.AccessPublic {
+			if hdrTenant != "" && hdrTenant != tenant.DefaultTenantID {
+				return ctx, xerr.NewCodeError(xerr.Forbidden, "仅平台租户允许访问该接口")
+			}
+			if explicit, ok := tenant.ExplicitFromTenant(ctx); ok && explicit != tenant.DefaultTenantID {
+				return ctx, xerr.NewCodeError(xerr.Forbidden, "仅平台租户允许访问该接口")
+			}
+			return tenant.WithTenant(ctx, tenant.DefaultTenantID), nil
+		}
+		if claims == nil || strings.TrimSpace(claims.TenantID) != tenant.DefaultTenantID {
+			return ctx, xerr.NewCodeError(xerr.Forbidden, "仅平台租户允许访问该接口")
+		}
+		if hdrTenant != "" && hdrTenant != tenant.DefaultTenantID {
+			return ctx, xerr.NewCodeError(xerr.Forbidden, "仅平台租户允许访问该接口")
+		}
+		if explicit, ok := tenant.ExplicitFromTenant(ctx); ok && explicit != tenant.DefaultTenantID {
+			return ctx, xerr.NewCodeError(xerr.Forbidden, "仅平台租户允许访问该接口")
+		}
+		return tenant.WithTenant(ctx, tenant.DefaultTenantID), nil
 	default:
 		return ctx, xerr.NewCodeError(xerr.Forbidden, "未知租户策略")
 	}

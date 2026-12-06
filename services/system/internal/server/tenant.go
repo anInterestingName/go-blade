@@ -33,7 +33,7 @@ func (s *SystemServer) GetTenant(ctx context.Context, req *systemv1.GetTenantReq
 			return nil, err
 		}
 		authPlatform := caller == "auth" && tenant.FromTenant(ctx) == tenant.DefaultTenantID && slices.Contains(actor.Roles, "administrator")
-		gatewayAdmin := caller == "gateway" && actorCanRead(actor, "tenant:list")
+		gatewayAdmin := caller == "gateway" && tenant.FromTenant(ctx) == tenant.DefaultTenantID && actorCanRead(actor, "tenant:list")
 		if !authPlatform && !gatewayAdmin {
 			return nil, status.Error(codes.PermissionDenied, "无权查询其他租户信息")
 		}
@@ -62,10 +62,27 @@ func (s *SystemServer) GetTenant(ctx context.Context, req *systemv1.GetTenantReq
 	}, nil
 }
 
+func (s *SystemServer) requirePlatformAdmin(ctx context.Context, deniedMsg string) error {
+	if tenant.FromTenant(ctx) != tenant.DefaultTenantID {
+		return status.Error(codes.PermissionDenied, deniedMsg)
+	}
+	actor, err := s.currentActor(ctx)
+	if err != nil {
+		return err
+	}
+	if !isSuperAdmin(strings.Join(actor.Roles, ",")) {
+		return status.Error(codes.PermissionDenied, deniedMsg)
+	}
+	return nil
+}
+
 // ListTenants 分页查询系统租户列表。
 func (s *SystemServer) ListTenants(ctx context.Context, req *systemv1.ListTenantsRequest) (*systemv1.ListTenantsResponse, error) {
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if err := s.requirePlatformAdmin(ctx, "仅平台租户超级管理员可查看租户列表"); err != nil {
+		return nil, err
 	}
 	current, size := normalizePage(req.GetCurrent(), req.GetSize())
 
@@ -118,6 +135,9 @@ func (s *SystemServer) SaveTenant(ctx context.Context, req *systemv1.SaveTenantR
 	}
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if err := s.requirePlatformAdmin(ctx, "仅平台租户超级管理员可维护租户"); err != nil {
+		return nil, err
 	}
 	tenantName := strings.TrimSpace(req.TenantName)
 	if tenantName == "" {
@@ -201,6 +221,9 @@ func (s *SystemServer) SaveTenant(ctx context.Context, req *systemv1.SaveTenantR
 func (s *SystemServer) DeleteTenants(ctx context.Context, req *systemv1.DeleteTenantsRequest) (*systemv1.DeleteTenantsResponse, error) {
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if err := s.requirePlatformAdmin(ctx, "仅平台租户超级管理员可删除租户"); err != nil {
+		return nil, err
 	}
 	if req == nil || len(req.Ids) == 0 {
 		return &systemv1.DeleteTenantsResponse{Affected: 0}, nil

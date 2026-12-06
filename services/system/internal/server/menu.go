@@ -38,9 +38,25 @@ func (s *SystemServer) GetMenuTree(ctx context.Context, req *systemv1.GetMenuTre
 		return nil, status.Error(codes.Internal, "query menus failed")
 	}
 
+	isPlatformTenant := tenant.FromTenant(ctx) == tenant.DefaultTenantID
+	var excludedMenus, emptyBaseMenus map[int64]bool
+	if !isPlatformTenant {
+		var exErr error
+		excludedMenus, emptyBaseMenus, exErr = s.loadPlatformExclusiveMenuFilter(ctx)
+		if exErr != nil {
+			return nil, exErr
+		}
+	}
+
 	list := make([]*systemv1.MenuInfo, 0, len(menus))
 	for i := range menus {
+		if !isPlatformTenant && (excludedMenus[menus[i].ID.Int64()] || emptyBaseMenus[menus[i].ID.Int64()] || isPlatformExclusiveMenuItem(menus[i])) {
+			continue
+		}
 		list = append(list, toMenuInfo(&menus[i]))
+	}
+	if !isPlatformTenant {
+		list = pruneEmptyBaseMenuGroup(list)
 	}
 
 	return &systemv1.GetMenuTreeResponse{
@@ -162,7 +178,7 @@ func (s *SystemServer) DeleteMenus(ctx context.Context, req *systemv1.DeleteMenu
 		}
 		affected = res.RowsAffected
 		if affected > 0 && tx.Migrator().HasTable(&model.TopMenuSetting{}) {
-			if err := tx.Session(&gorm.Session{NewDB: true}).WithContext(context.Background()).
+			if err := tx.Session(&gorm.Session{NewDB: true}).WithContext(tenant.WithCrossTenant(ctx)).
 				Where("menu_id IN ?", req.Ids).
 				Delete(&model.TopMenuSetting{}).Error; err != nil {
 				return err
@@ -202,4 +218,150 @@ func toMenuInfo(m *model.Menu) *systemv1.MenuInfo {
 		Category:  int32(m.Category),
 		Action:    m.Action,
 	}
+}
+
+const baseMenuGroupPath = "/base"
+
+var (
+	platformExclusiveMenuPaths = []string{
+		"/system/tenant",
+		"/system/dict",
+		"/base/region",
+		"/system/menu",
+	}
+	platformExclusiveActionPrefixes = []string{
+		"tenant:",
+		"system:tenant:",
+		"dict:",
+		"system:dict:",
+		"region:",
+		"system:region:",
+		"menu:",
+		"system:menu:",
+	}
+)
+
+func isPlatformExclusiveMenuPath(path string) bool {
+	p := strings.ToLower(strings.TrimSpace(path))
+	if len(p) > 1 {
+		p = strings.TrimRight(p, "/")
+	}
+	for _, target := range platformExclusiveMenuPaths {
+		if p == target || strings.HasPrefix(p, target+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isPlatformExclusiveAction(action string) bool {
+	act := strings.ToLower(strings.TrimSpace(action))
+	if act == "" {
+		return false
+	}
+	for _, prefix := range platformExclusiveActionPrefixes {
+		if strings.HasPrefix(act, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPlatformExclusiveMenuItem(m model.Menu) bool {
+	return isPlatformExclusiveMenuPath(m.Path) || isPlatformExclusiveAction(m.Action)
+}
+
+func collectPlatformExclusiveMenuIDs(menus []model.Menu) map[int64]bool {
+	excluded := make(map[int64]bool)
+	for _, m := range menus {
+		if isPlatformExclusiveMenuItem(m) {
+			excluded[m.ID.Int64()] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, m := range menus {
+			id := m.ID.Int64()
+			pid := m.ParentID.Int64()
+			if id > 0 && pid > 0 && !excluded[id] && excluded[pid] {
+				excluded[id] = true
+				changed = true
+			}
+		}
+	}
+	return excluded
+}
+
+func (s *SystemServer) loadPlatformExclusiveMenuFilter(ctx context.Context) (map[int64]bool, map[int64]bool, error) {
+	var allMenus []model.Menu
+	if err := s.svcCtx.DB.WithContext(ctx).
+		Select("id", "parent_id", "path", "category", "action").
+		Where("is_deleted = 0").
+		Find(&allMenus).Error; err != nil {
+		return nil, nil, status.Error(codes.Internal, "查询菜单权限配置失败")
+	}
+	excluded := collectPlatformExclusiveMenuIDs(allMenus)
+	baseIDs := make(map[int64]bool)
+	for _, m := range allMenus {
+		p := strings.TrimRight(strings.TrimSpace(m.Path), "/")
+		if p == baseMenuGroupPath && m.ParentID == 0 {
+			baseIDs[m.ID.Int64()] = true
+		}
+	}
+	emptyBase := make(map[int64]bool)
+	if len(baseIDs) > 0 {
+		hasChild := make(map[int64]bool, len(baseIDs))
+		for _, m := range allMenus {
+			if !excluded[m.ID.Int64()] && baseIDs[m.ParentID.Int64()] {
+				hasChild[m.ParentID.Int64()] = true
+			}
+		}
+		for id := range baseIDs {
+			if !hasChild[id] {
+				emptyBase[id] = true
+			}
+		}
+	}
+	return excluded, emptyBase, nil
+}
+
+func (s *SystemServer) loadPlatformExclusiveMenuIDs(ctx context.Context) (map[int64]bool, error) {
+	excluded, _, err := s.loadPlatformExclusiveMenuFilter(ctx)
+	return excluded, err
+}
+
+func pruneEmptyBaseMenuGroup(routes []*systemv1.MenuInfo) []*systemv1.MenuInfo {
+	if len(routes) == 0 {
+		return routes
+	}
+	baseIDs := make(map[int64]bool)
+	for _, r := range routes {
+		if r == nil {
+			continue
+		}
+		p := strings.TrimRight(strings.TrimSpace(r.GetPath()), "/")
+		if p == baseMenuGroupPath && r.GetParentId() == 0 {
+			baseIDs[r.GetId()] = true
+		}
+	}
+	if len(baseIDs) == 0 {
+		return routes
+	}
+	hasChild := make(map[int64]bool, len(baseIDs))
+	for _, r := range routes {
+		if r != nil && baseIDs[r.GetParentId()] {
+			hasChild[r.GetParentId()] = true
+		}
+	}
+	if len(hasChild) == len(baseIDs) {
+		return routes
+	}
+	filtered := make([]*systemv1.MenuInfo, 0, len(routes))
+	for _, r := range routes {
+		if r != nil && baseIDs[r.GetId()] && !hasChild[r.GetId()] {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	return filtered
 }

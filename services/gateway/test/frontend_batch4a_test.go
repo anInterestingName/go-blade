@@ -20,6 +20,8 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TestGateway_Batch4A_Ticket40_SelfProfileAndAvatar 验证工单 40：普通用户自助修改允许字段与头像持久化，拒绝越权提交角色/部门/状态或跨租户附件。
@@ -247,8 +249,20 @@ func TestGateway_Batch4A_Ticket41_AccountUnlock(t *testing.T) {
 func TestGateway_Batch4A_Ticket29_ControlledRegistration(t *testing.T) {
 	g := newRegressionGateway(t)
 	ctx := regressionTenant(t, g, "100001")
+	platformCtx := regressionTenant(t, g, tenant.DefaultTenantID)
 
-	_, err := g.system.SaveTenant(ctx, &systemv1.SaveTenantRequest{
+	_, denyErr := g.system.SaveTenant(ctx, &systemv1.SaveTenantRequest{
+		TenantId:   "100001",
+		TenantName: "开放租户",
+		Status:     1,
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(denyErr))
+
+	// 非平台租户通过 HTTP 网关调用平台独占接口必返 403。
+	denyHTTP := g.request(t, "100001", http.MethodPost, "/blade-system/tenant/submit", "application/json", `{"tenant_id":"100001","tenant_name":"越权租户","status":1}`)
+	require.Equal(t, http.StatusForbidden, denyHTTP.Code)
+
+	_, err := g.system.SaveTenant(platformCtx, &systemv1.SaveTenantRequest{
 		TenantId:   "100001",
 		TenantName: "开放租户",
 		Status:     1,

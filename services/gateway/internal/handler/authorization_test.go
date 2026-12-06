@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/go-blade/api/openapi"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
 	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/rest"
@@ -63,4 +65,26 @@ func TestRouteAuthorization_ContractCoverage(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, w.Code, route.Path)
 		})
 	}
+}
+
+// TestGetTenantBeforeInvoke_PlatformOnlyCrossTenant 验证非平台租户即使拥有 tenant:list 也不得通过网关跨租户查询其他租户。
+func TestGetTenantBeforeInvoke_PlatformOnlyCrossTenant(t *testing.T) {
+	ctx100001 := pkgmiddleware.WithPermissions(
+		pkgmiddleware.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{UserID: 1, TenantID: "100001", RoleName: "administrator"}),
+		[]string{"tenant:list"},
+	)
+	err := getTenantBeforeInvoke(ctx100001, nil, &systemv1.GetTenantRequest{TenantId: "000000"})
+	var ce *xerr.CodeError
+	require.ErrorAs(t, err, &ce)
+	require.Equal(t, xerr.Forbidden, ce.GetCode())
+
+	// 同租户查询仍放行。
+	require.NoError(t, getTenantBeforeInvoke(ctx100001, nil, &systemv1.GetTenantRequest{TenantId: "100001"}))
+
+	// 平台租户持有 tenant:list 时允许跨租户查询。
+	ctx000000 := pkgmiddleware.WithPermissions(
+		pkgmiddleware.WithClaims(tenant.WithTenant(t.Context(), tenant.DefaultTenantID), &jwt.BladeClaims{UserID: 1, TenantID: tenant.DefaultTenantID, RoleName: "operator"}),
+		[]string{"tenant:list"},
+	)
+	require.NoError(t, getTenantBeforeInvoke(ctx000000, nil, &systemv1.GetTenantRequest{TenantId: "100001"}))
 }

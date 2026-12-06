@@ -1374,6 +1374,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["tenant:list"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -1392,6 +1393,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["tenant:add"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -1408,6 +1410,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["tenant:delete"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -1699,6 +1702,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["menu:add"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -1715,6 +1719,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["menu:delete"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -1749,6 +1754,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["dict:add"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -1765,6 +1771,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["dict:delete"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -1988,6 +1995,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["region:add"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }
@@ -2005,6 +2013,7 @@ service SystemService {
       auth: {
         access: PERMISSION
         permissions: ["region:delete"]
+        tenant_mode: PLATFORM_ONLY
       }
     };
   }

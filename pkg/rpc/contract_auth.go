@@ -251,6 +251,10 @@ func authenticateMachineCall(
 		logContractAuthDenied(ctx, pm.method.FullMethod, pm.service.FullName, caller, firstMDValue(md, MetadataTenantID), "tenant_header_invalid", codes.PermissionDenied)
 		return ctx, status.Error(codes.PermissionDenied, i18n.Text(ctx, "租户标识无效", "Invalid tenant header"))
 	}
+	if pm.method.Auth.TenantMode == contract.TenantModePlatformOnly && tids[0] != tenant.DefaultTenantID {
+		logContractAuthDenied(ctx, pm.method.FullMethod, pm.service.FullName, caller, tids[0], "platform_tenant_required", codes.PermissionDenied)
+		return ctx, status.Error(codes.PermissionDenied, i18n.Text(ctx, "仅平台租户允许访问该接口", "Platform tenant required"))
+	}
 	if fixedTenant != "" && tids[0] != fixedTenant {
 		logContractAuthDenied(ctx, pm.method.FullMethod, pm.service.FullName, caller, tids[0], "fixed_tenant_mismatch", codes.PermissionDenied)
 		return ctx, status.Error(codes.PermissionDenied, i18n.Text(ctx, "经营租户不匹配", "Tenant mismatch"))
@@ -301,6 +305,10 @@ func authenticateUserCall(
 		deptID = parsedDept
 	}
 
+	if pm.method.Auth.TenantMode == contract.TenantModePlatformOnly && tids[0] != tenant.DefaultTenantID {
+		logContractAuthDenied(ctx, pm.method.FullMethod, pm.service.FullName, caller, tids[0], "platform_tenant_required", codes.PermissionDenied)
+		return ctx, status.Error(codes.PermissionDenied, i18n.Text(ctx, "仅平台租户允许访问该接口", "Platform tenant required"))
+	}
 	if fixedTenant != "" && tids[0] != fixedTenant {
 		logContractAuthDenied(ctx, pm.method.FullMethod, pm.service.FullName, caller, tids[0], "fixed_tenant_mismatch", codes.PermissionDenied)
 		return ctx, status.Error(codes.PermissionDenied, i18n.Text(ctx, "经营租户不匹配", "Tenant mismatch"))
