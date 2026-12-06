@@ -52,9 +52,18 @@ func NewLocalProvider(cfg Config) (*LocalProvider, error) {
 		normalized.AccessKey = "blade-local"
 	}
 
-	if normalized.Driver == DriverLocal && strings.TrimSpace(normalized.BaseDir) != "" {
-		if err := os.MkdirAll(normalized.BaseDir, 0o755); err != nil {
-			return nil, fmt.Errorf("failed to create local oss base directory: %w", err)
+	if normalized.Driver == DriverLocal {
+		if normalized.RequireLocalRoot || strings.TrimSpace(normalized.AllowedLocalRoot) != "" {
+			resolvedBase, err := ValidateLocalBaseDir(normalized.AllowedLocalRoot, normalized.BaseDir)
+			if err != nil {
+				return nil, err
+			}
+			normalized.BaseDir = resolvedBase
+		}
+		if strings.TrimSpace(normalized.BaseDir) != "" {
+			if err := os.MkdirAll(normalized.BaseDir, 0o755); err != nil {
+				return nil, fmt.Errorf("failed to create local oss base directory: %w", err)
+			}
 		}
 	}
 
@@ -69,25 +78,82 @@ func (p *LocalProvider) useFilesystem() bool {
 	return p.cfg.Driver != DriverMemory && strings.TrimSpace(p.cfg.BaseDir) != ""
 }
 
-// resolveLocalFilePath 将对象 Key 解析为安全的本地文件系统路径，严格防御目录穿越逃逸。
+// ValidateLocalBaseDir 校验动态本地存储目录必须严格位于服务端根目录的子目录内。
+// 对根目录与目标目录解析绝对路径与已有祖先路径符号链接后，拒绝绝对路径逃逸、.. 穿越与符号链接逃逸。
+func ValidateLocalBaseDir(rootDir, targetDir string) (string, error) {
+	rootTrimmed := strings.TrimSpace(rootDir)
+	if rootTrimmed == "" {
+		return "", xerr.NewCodeError(xerr.RequestParamError, "服务端未配置本地存储根目录，禁止使用动态 local 存储")
+	}
+	targetTrimmed := strings.TrimSpace(targetDir)
+	if targetTrimmed == "" {
+		return "", xerr.NewCodeError(xerr.RequestParamError, "本地存储目录不能为空")
+	}
+	rootResolved, err := resolveExistingAncestorSymlinks(rootTrimmed)
+	if err != nil {
+		return "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("本地存储根目录无效: %v", err))
+	}
+	targetResolved, err := resolveExistingAncestorSymlinks(targetTrimmed)
+	if err != nil {
+		return "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("本地存储目录路径无效: %v", err))
+	}
+	rel, err := filepath.Rel(rootResolved, targetResolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", xerr.NewCodeError(xerr.RequestParamError, "本地存储目录必须位于服务端允许的根目录子目录内")
+	}
+	return targetResolved, nil
+}
+
+func resolveExistingAncestorSymlinks(rawPath string) (string, error) {
+	absPath, err := filepath.Abs(rawPath)
+	if err != nil {
+		return "", err
+	}
+	cur := absPath
+	var tail []string
+	for {
+		_, statErr := os.Lstat(cur)
+		if statErr == nil {
+			resolved, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return "", evalErr
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(statErr) {
+			return "", statErr
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absPath, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// resolveLocalFilePath 将对象 Key 解析为安全的本地文件系统路径，严格防御目录穿越与符号链接逃逸。
 func (p *LocalProvider) resolveLocalFilePath(objectKey string) (string, error) {
 	cleanedKey, err := cleanObjectKey(objectKey)
 	if err != nil {
 		return "", err
 	}
-	baseAbs, err := filepath.Abs(p.cfg.BaseDir)
+	baseResolved, err := resolveExistingAncestorSymlinks(p.cfg.BaseDir)
 	if err != nil {
 		return "", err
 	}
-	targetAbs, err := filepath.Abs(filepath.Join(baseAbs, filepath.FromSlash(cleanedKey)))
+	targetResolved, err := resolveExistingAncestorSymlinks(filepath.Join(baseResolved, filepath.FromSlash(cleanedKey)))
 	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(baseAbs, targetAbs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", xerr.NewCodeError(xerr.RequestParamError, "非法的本地存储对象路径")
 	}
-	return targetAbs, nil
+	rel, err := filepath.Rel(baseResolved, targetResolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", xerr.NewCodeError(xerr.RequestParamError, "非法的本地存储对象路径")
+	}
+	return targetResolved, nil
 }
 
 // PutObject 将文件流保存至内存或本地磁盘，并返回标准 OssFile 结构。
@@ -237,8 +303,11 @@ func (p *LocalProvider) PresignedGetURL(ctx context.Context, objectKey string, e
 
 // buildSignedURL 使用 HMAC-SHA256 构造带有过期时间戳与签名的 URL。
 func (p *LocalProvider) buildSignedURL(method string, objectKey string, expires time.Duration) (string, error) {
-	if expires <= 0 {
+	if expires == 0 {
 		expires = DefaultPresignExpires
+	}
+	if expires < time.Second || expires > MaxPresignExpires {
+		return "", xerr.NewCodeError(xerr.RequestParamError, "预签名有效期必须在 1 至 604800 秒之间")
 	}
 	expUnix := time.Now().UTC().Add(expires).Unix()
 	payload := fmt.Sprintf("%s\n%s\n%s\n%d", strings.ToUpper(method), p.cfg.BucketName, objectKey, expUnix)

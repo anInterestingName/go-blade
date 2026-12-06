@@ -58,7 +58,7 @@ func privateResource(t *testing.T) (*ResourceServer, config.Config) {
 func privateResourceForDB(t *testing.T, db *gorm.DB) (*ResourceServer, config.Config) {
 	t.Helper()
 	disabled := false
-	cfg := config.Config{OSS: oss.Config{Driver: oss.DriverLocal, BaseDir: t.TempDir(), SecretKey: "synthetic-local-signing"}, CommerceDownloadKey: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("d", 32)))}
+	cfg := config.Config{CryptoMasterKey: "test-resource-crypto-master-key", OSS: oss.Config{Driver: oss.DriverLocal, BaseDir: t.TempDir(), SecretKey: "synthetic-local-signing"}, CommerceDownloadKey: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("d", 32)))}
 	cfg.MQ.Enabled = &disabled
 	service := svc.NewServiceContext(cfg)
 	service.DB = db

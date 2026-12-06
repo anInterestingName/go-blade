@@ -151,7 +151,7 @@ func TestIntegration_AcceptanceResources(t *testing.T) {
 	require.Contains(t, string(removed.Data), `"state":"deleted"`)
 	ctx := tenant.WithTenant(t.Context(), "300001")
 	for i, bucket := range []string{"blade-original", "blade-new"} {
-		provider, err := oss.NewS3Provider(oss.Config{Endpoint: os.Getenv("BLADE_TEST_MINIO_URL"), AccessKey: "blade-test-access", SecretKey: "blade-test-storage-secret", BucketName: bucket})
+		provider, err := oss.NewS3Provider(oss.Config{Endpoint: os.Getenv("BLADE_TEST_MINIO_URL"), AccessKey: "blade-test-access", SecretKey: "blade-test-storage-secret", BucketName: bucket, AllowPrivateEndpoint: true})
 		require.NoError(t, err)
 		object, err := provider.GetObject(ctx, uploaded.Data.Name)
 		if i == 0 {

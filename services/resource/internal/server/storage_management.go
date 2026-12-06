@@ -66,26 +66,46 @@ func (s *ResourceServer) DeleteAttaches(ctx context.Context, req *resourcev1.Del
 	out := &resourcev1.DeleteAttachesResponse{Results: make([]*resourcev1.AttachDeleteResult, 0, len(ids))}
 	for _, id := range ids {
 		r := &resourcev1.AttachDeleteResult{Id: id}
+		// 1. 无锁读取附件记录并解析原存储驱动
 		var row model.Attach
-		transactionErr := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", tenant.FromTenant(ctx), id).First(&row).Error
-			switch {
-			case errors.Is(err, gorm.ErrRecordNotFound):
-				r.State, r.Message = "not_found", "记录不存在或不属于当前租户"
-			case err != nil:
-				r.State, r.Message = "metadata_failed", "元数据查询失败，请重试"
-			case row.IsDeleted != 0:
-				r.State, r.Message = "already_deleted", "附件已删除"
-			case row.Purpose == commercePrivate:
-				r.State, r.Message = "retained", "商城私有资料必须保留，不能删除"
-			default:
-				provider, pErr := s.attachmentProviderDB(ctx, tx, row)
-				if pErr != nil {
-					r.State, r.Message = "storage_unavailable", "原存储不可用或归属待核对，元数据已保留"
-				} else if pErr = provider.DeleteObject(ctx, row.Name); pErr != nil {
-					logx.WithContext(ctx).Errorf("delete attach object failed (id=%d): %v", id, pErr)
-					r.State, r.Message = "object_failed", "对象删除失败，元数据已保留，可重试"
-				} else {
+		readErr := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant.FromTenant(ctx), id).First(&row).Error
+		switch {
+		case errors.Is(readErr, gorm.ErrRecordNotFound):
+			r.State, r.Message = "not_found", "记录不存在或不属于当前租户"
+		case readErr != nil:
+			r.State, r.Message = "metadata_failed", "元数据查询失败，请重试"
+		case row.IsDeleted != 0:
+			r.State, r.Message = "already_deleted", "附件已删除"
+		case row.Purpose == commercePrivate:
+			r.State, r.Message = "retained", "商城私有资料必须保留，不能删除"
+		default:
+			provider, pErr := s.attachmentProvider(ctx, row)
+			if pErr != nil {
+				r.State, r.Message = "storage_unavailable", "原存储不可用或归属待核对，元数据已保留"
+				break
+			}
+			// 2. 事务外执行对象存储删除 I/O
+			if pErr = provider.DeleteObject(ctx, row.Name); pErr != nil {
+				logx.WithContext(ctx).Errorf("delete attach object failed (id=%d): %v", id, pErr)
+				r.State, r.Message = "object_failed", "对象删除失败，元数据已保留，可重试"
+				break
+			}
+			// 3. 短事务加 FOR UPDATE 核验指纹与状态并软删元数据
+			transactionErr := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				var current model.Attach
+				err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", tenant.FromTenant(ctx), id).First(&current).Error
+				switch {
+				case errors.Is(err, gorm.ErrRecordNotFound):
+					r.State, r.Message = "not_found", "记录不存在或不属于当前租户"
+				case err != nil:
+					r.State, r.Message = "metadata_failed", "元数据查询失败，请重试"
+				case current.IsDeleted != 0:
+					r.State, r.Message = "already_deleted", "附件已删除"
+				case current.Purpose == commercePrivate:
+					r.State, r.Message = "retained", "商城私有资料必须保留，不能删除"
+				case current.StorageConfigID != row.StorageConfigID || current.StorageFingerprint != row.StorageFingerprint || current.Name != row.Name:
+					r.State, r.Message = "metadata_failed", "附件归属或状态已变更，请重试"
+				default:
 					updated := tx.Model(&model.Attach{}).Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND purpose <> ?", tenant.FromTenant(ctx), id, commercePrivate).Update("is_deleted", 1)
 					if updated.Error != nil {
 						r.State, r.Message = "metadata_failed", "对象已删除，元数据更新失败，请重试以完成清理"
@@ -95,13 +115,13 @@ func (s *ResourceServer) DeleteAttaches(ctx context.Context, req *resourcev1.Del
 						r.State, r.Message = "deleted", "对象及元数据已删除"
 					}
 				}
+				return nil
+			})
+			if transactionErr != nil {
+				r.State, r.Message = "metadata_failed", "元数据事务失败，请重试"
+			} else if r.State == "deleted" {
+				out.Affected++
 			}
-			return nil
-		})
-		if transactionErr != nil {
-			r.State, r.Message = "metadata_failed", "元数据事务失败，请重试"
-		} else if r.State == "deleted" {
-			out.Affected++
 		}
 		out.Results = append(out.Results, r)
 	}
@@ -147,7 +167,7 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 		if req.Id <= 0 && entity.SecretKey == "******" {
 			return status.Error(codes.InvalidArgument, "新增配置不能使用密钥掩码")
 		}
-		if err := validateStorage(entity, s.svcCtx.Config.OSS); err != nil {
+		if err := validateStorage(ctx, entity, s.svcCtx.Config.OSS); err != nil {
 			return err
 		}
 		var count int64
@@ -188,6 +208,7 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 	if err != nil {
 		return nil, storageMutationError(ctx, err)
 	}
+	s.svcCtx.InvalidateTenantProvider(tenant.FromTenant(ctx))
 	return &resourcev1.SaveOssConfigResponse{Id: saved.ID.Int64()}, nil
 }
 
@@ -233,6 +254,7 @@ func (s *ResourceServer) DeleteOssConfigs(ctx context.Context, req *resourcev1.D
 	if err != nil {
 		return nil, storageMutationError(ctx, err)
 	}
+	s.svcCtx.InvalidateTenantProvider(tenant.FromTenant(ctx))
 	return &resourcev1.DeleteOssConfigsResponse{Affected: affected}, nil
 }
 
@@ -258,7 +280,7 @@ func (s *ResourceServer) EnableOssConfig(ctx context.Context, req *resourcev1.En
 		if target == nil {
 			return status.Error(codes.NotFound, "OSS 配置不存在")
 		}
-		if err := validateStorage(*target, s.svcCtx.Config.OSS); err != nil {
+		if err := validateStorage(ctx, *target, s.svcCtx.Config.OSS); err != nil {
 			return err
 		}
 		if _, err := s.providerForConfig(ctx, *target); err != nil {
@@ -272,5 +294,6 @@ func (s *ResourceServer) EnableOssConfig(ctx context.Context, req *resourcev1.En
 	if err != nil {
 		return nil, storageMutationError(ctx, err)
 	}
+	s.svcCtx.InvalidateTenantProvider(tenant.FromTenant(ctx))
 	return &resourcev1.EnableOssConfigResponse{Success: true}, nil
 }

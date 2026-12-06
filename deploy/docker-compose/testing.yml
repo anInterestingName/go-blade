@@ -73,6 +73,8 @@ services:
   resource:
     image: redis:7-alpine
     entrypoint: ["/test/bin/resource", "-config-mode", "local", "-f", "/test/config/resource.yaml"]
+    environment:
+      BLADE_CRYPTO_MASTER_KEY: test-resource-crypto-master-key-32bytes!
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     depends_on:
       postgres: {condition: service_healthy}

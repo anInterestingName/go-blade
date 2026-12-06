@@ -104,8 +104,8 @@ func TestInitDefaultKey_TightenedByEnvironment(t *testing.T) {
 		initDefaultKey(os.Getenv)
 	})
 
-	// 1. 生产或测试环境未配置 BLADE_CRYPTO_MASTER_KEY 时拒绝加载硬编码默认密钥
-	for _, env := range []string{"prod", "PROD", "test"} {
+	// 1. 未设置 APP_ENV 或生产/测试环境未配置 BLADE_CRYPTO_MASTER_KEY 时拒绝加载硬编码默认密钥（Fail-Closed）
+	for _, env := range []string{"", "prod", "PROD", "test"} {
 		t.Run("fail_closed_"+env, func(t *testing.T) {
 			initDefaultKey(func(key string) string {
 				if key == "APP_ENV" {
@@ -113,6 +113,8 @@ func TestInitDefaultKey_TightenedByEnvironment(t *testing.T) {
 				}
 				return ""
 			})
+
+			assert.False(t, IsInitialized())
 
 			_, err := Encrypt("secret-payload")
 			require.ErrorIs(t, err, ErrCipherNotInitialized)
@@ -142,6 +144,7 @@ func TestInitDefaultKey_TightenedByEnvironment(t *testing.T) {
 	})
 	prodCipher, err := Encrypt("hello-prod")
 	require.NoError(t, err)
+	assert.True(t, IsInitialized())
 	prodPlain, err := Decrypt(prodCipher)
 	require.NoError(t, err)
 	assert.Equal(t, "hello-prod", prodPlain)
@@ -157,5 +160,6 @@ func TestInitDefaultKey_TightenedByEnvironment(t *testing.T) {
 	})
 	_, err = Decrypt(prodCipher)
 	require.Error(t, err)
+	assert.True(t, IsInitialized())
 	assert.NotEqual(t, prodIdx, BlindIndex("13800138000"))
 }

@@ -27,6 +27,9 @@ func main() {
 	if err := pkgconfig.LoadService(ctx, serviceName, &c); err != nil {
 		log.Fatalf("load resource config failed: %v", err)
 	}
+	if err := svc.EnsureCryptoReady(c); err != nil {
+		log.Fatalf("init resource crypto failed: %v", err)
+	}
 	err := serviceboot.RunRPCService(ctx, serviceName, c.BaseServiceConfig, func(_ context.Context, checks *health.Checker, _ *lifecycle.Manager) (serviceboot.RPCEndpoint, serviceboot.RPCServiceHooks, error) {
 		svcCtx := svc.NewServiceContext(c)
 		hooks := serviceboot.RPCServiceHooks{

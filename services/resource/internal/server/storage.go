@@ -11,13 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/resource/internal/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func storageFingerprint(c oss.Config) string {
@@ -43,9 +43,21 @@ func storageFingerprint(c oss.Config) string {
 }
 
 func modelStorageConfig(m model.OssConfig, base oss.Config) oss.Config {
-	c := oss.Config{Driver: normalizeDriver(m.Category), Endpoint: m.Endpoint, AccessKey: m.AccessKey,
-		SecretKey: m.SecretKey.String(), BucketName: m.BucketName, Region: m.Region, BaseDir: m.BaseDir,
-		MaxFileSize: base.MaxFileSize, AllowedExts: base.AllowedExts}
+	c := oss.Config{
+		Driver:               normalizeDriver(m.Category),
+		Endpoint:             m.Endpoint,
+		AccessKey:            m.AccessKey,
+		SecretKey:            m.SecretKey.String(),
+		BucketName:           m.BucketName,
+		Region:               m.Region,
+		BaseDir:              m.BaseDir,
+		MaxFileSize:          base.MaxFileSize,
+		AllowedExts:          base.AllowedExts,
+		AllowedLocalRoot:     base.BaseDir,
+		RequireLocalRoot:     true,
+		AllowedEndpointHosts: base.AllowedEndpointHosts,
+		AllowPrivateEndpoint: base.AllowPrivateEndpoint,
+	}
 	return c
 }
 
@@ -64,12 +76,15 @@ func normalizeDriver(v string) string {
 	}
 }
 
-func validateStorage(m model.OssConfig, base oss.Config) error {
+func validateStorage(ctx context.Context, m model.OssConfig, base oss.Config) error {
 	c := modelStorageConfig(m, base)
 	switch c.Driver {
 	case oss.DriverLocal:
 		if strings.TrimSpace(c.BaseDir) == "" || strings.TrimSpace(c.SecretKey) == "" {
 			return status.Error(codes.InvalidArgument, "本地存储需要目录和稳定签名密钥")
+		}
+		if _, err := oss.ValidateLocalBaseDir(base.BaseDir, c.BaseDir); err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
 		}
 	case oss.DriverMemory:
 		// 内存仅用于单进程开发和隔离测试。
@@ -80,6 +95,12 @@ func validateStorage(m model.OssConfig, base oss.Config) error {
 		}
 		if c.AccessKey == "" || c.SecretKey == "" || c.SecretKey == "******" || c.BucketName == "" {
 			return status.Error(codes.InvalidArgument, "S3/MinIO 需要访问密钥、秘密密钥和存储桶")
+		}
+		if err := httputil.ValidateRemoteEndpoint(ctx, c.Endpoint, httputil.RemoteEndpointOptions{
+			AllowPrivateEndpoint: base.AllowPrivateEndpoint,
+			AllowedEndpointHosts: base.AllowedEndpointHosts,
+		}); err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
 		}
 	default:
 		return status.Error(codes.InvalidArgument, "不支持的存储驱动")
@@ -100,7 +121,7 @@ func (s *ResourceServer) uploadStorage(ctx context.Context, db *gorm.DB, code st
 	identity := model.Attach{StorageFingerprint: storageFingerprint(s.svcCtx.Config.OSS)}
 	if db != nil {
 		var row model.OssConfig
-		q := db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx))
+		q := db.WithContext(ctx).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx))
 		if code = strings.TrimSpace(code); code != "" {
 			q = q.Where("oss_code = ?", code)
 		} else {

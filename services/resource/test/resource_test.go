@@ -45,6 +45,7 @@ func TestResourceService_E2E_Workflow(t *testing.T) {
 func exerciseResourceWorkflow(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	svcCtx := svc.NewServiceContext(config.Config{
+		CryptoMasterKey: "test-resource-crypto-master-key",
 		OSS: oss.Config{
 			Driver: oss.DriverMemory,
 		},

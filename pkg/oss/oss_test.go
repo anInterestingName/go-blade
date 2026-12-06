@@ -265,12 +265,13 @@ func TestS3Provider_WithMockS3Server(t *testing.T) {
 	defer mockS3.Close()
 
 	provider, err := NewProvider(Config{
-		Driver:     DriverMinIO,
-		Endpoint:   mockS3.URL,
-		AccessKey:  "test-ak",
-		SecretKey:  "test-sk",
-		BucketName: "blade-bucket",
-		Region:     "us-east-1",
+		Driver:               DriverMinIO,
+		Endpoint:             mockS3.URL,
+		AccessKey:            "test-ak",
+		SecretKey:            "test-sk",
+		BucketName:           "blade-bucket",
+		Region:               "us-east-1",
+		AllowPrivateEndpoint: true,
 	})
 	if err != nil {
 		t.Fatalf("NewProvider S3 failed: %v", err)

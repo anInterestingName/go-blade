@@ -3,7 +3,14 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,7 +50,10 @@ func storageFixture(t *testing.T) (*ResourceServer, context.Context) {
 func storageFixtureForDB(t *testing.T, db *gorm.DB) (*ResourceServer, context.Context) {
 	t.Helper()
 	enabled := false
-	c := config.Config{OSS: oss.Config{Driver: oss.DriverLocal, BaseDir: t.TempDir(), SecretKey: "fixture-signing-key"}}
+	c := config.Config{
+		CryptoMasterKey: "test-resource-crypto-master-key",
+		OSS:             oss.Config{Driver: oss.DriverLocal, BaseDir: t.TempDir(), SecretKey: "fixture-signing-key"},
+	}
 	c.MQ.Enabled = &enabled
 	sc := svc.NewServiceContext(c)
 	sc.DB = db
@@ -90,7 +100,7 @@ func TestStorage_SwitchKeepsOriginalReadAndDelete(t *testing.T) {
 func exerciseStorageSwitch(t *testing.T, s *ResourceServer, ctx context.Context) {
 	t.Helper()
 	create := func(code string) int64 {
-		r, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: code, BaseDir: t.TempDir(), SecretKey: "fixture-signing-key"})
+		r, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: code, BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "switch-"+code), SecretKey: "fixture-signing-key"})
 		require.NoError(t, err)
 		return r.Id
 	}
@@ -135,7 +145,7 @@ func exerciseStorageSwitch(t *testing.T, s *ResourceServer, ctx context.Context)
 // TestStorage_SecretRetentionLocationProtectionAndReplica 验证空值与掩码保留、密钥替换、引用保护与其他副本切换读取。
 func TestStorage_SecretRetentionLocationProtectionAndReplica(t *testing.T) {
 	s, ctx := storageFixture(t)
-	req := &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: "bound", BaseDir: t.TempDir(), SecretKey: "first-key"}
+	req := &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: "bound", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "bound"), SecretKey: "first-key"}
 	saved, err := s.SaveOssConfig(ctx, req)
 	require.NoError(t, err)
 	req.Id = saved.Id
@@ -158,12 +168,12 @@ func TestStorage_SecretRetentionLocationProtectionAndReplica(t *testing.T) {
 	require.NoError(t, err)
 	upload, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "protected.txt", Content: []byte("original")})
 	require.NoError(t, err)
-	req.BaseDir = t.TempDir()
+	req.BaseDir = filepath.Join(s.svcCtx.Config.OSS.BaseDir, "bound-moved")
 	_, err = s.SaveOssConfig(ctx, req)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	_, err = s.DeleteOssConfigs(ctx, &resourcev1.DeleteOssConfigsRequest{Ids: []int64{saved.Id}})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	other, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: "other", BaseDir: t.TempDir(), SecretKey: "other-key"})
+	other, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: "other", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "other"), SecretKey: "other-key"})
 	require.NoError(t, err)
 	// 独立服务上下文模拟第二个副本，无需进程内缓存失效广播。
 	c := s.svcCtx.Config
@@ -278,7 +288,7 @@ func TestStorage_SaveOssConfigRefreshesUpdateUser(t *testing.T) {
 	created, err := s.SaveOssConfig(creatorCtx, &resourcev1.SaveOssConfigRequest{
 		Category:  "local",
 		OssCode:   "audit-save",
-		BaseDir:   t.TempDir(),
+		BaseDir:   filepath.Join(s.svcCtx.Config.OSS.BaseDir, "audit-save"),
 		SecretKey: "first-key",
 	})
 	require.NoError(t, err)
@@ -306,4 +316,181 @@ func TestStorage_SaveOssConfigRefreshesUpdateUser(t *testing.T) {
 	require.Equal(t, before.CreateUser, after.CreateUser)
 	require.Equal(t, before.CreateDept, after.CreateDept)
 	require.True(t, before.CreateTime.Equal(after.CreateTime))
+}
+
+// TestStorage_H7_LocalSandboxAndEmptyRootRejected 验证动态 local 存储根目录沙箱拦截路径穿越、符号链接逃逸与未配置根目录场景。
+func TestStorage_H7_LocalSandboxAndEmptyRootRejected(t *testing.T) {
+	s, ctx := storageFixture(t)
+	outside := t.TempDir()
+	for _, bad := range []string{
+		outside,
+		s.svcCtx.Config.OSS.BaseDir,
+		filepath.Join(s.svcCtx.Config.OSS.BaseDir, "..", filepath.Base(outside)),
+	} {
+		_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+			Category:  "local",
+			OssCode:   "escape",
+			BaseDir:   bad,
+			SecretKey: "k",
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject base_dir=%s", bad)
+	}
+
+	// 符号链接逃逸拦截
+	link := filepath.Join(s.svcCtx.Config.OSS.BaseDir, "sym-escape")
+	if symErr := os.Symlink(outside, link); symErr == nil {
+		_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+			Category:  "local",
+			OssCode:   "sym-escape",
+			BaseDir:   filepath.Join(link, "sub"),
+			SecretKey: "k",
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	}
+
+	// 服务端未配置 BaseDir 时拒绝动态 local 配置
+	s.svcCtx.Config.OSS.BaseDir = ""
+	_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Category:  "local",
+		OssCode:   "no-root",
+		BaseDir:   filepath.Join(outside, "sub"),
+		SecretKey: "k",
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// TestStorage_H6_S3EndpointValidationAndAllowlist 验证 S3/MinIO 保存期 SSRF 拦截与静态 Allowlist 放行。
+func TestStorage_H6_S3EndpointValidationAndAllowlist(t *testing.T) {
+	s, ctx := storageFixture(t)
+	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockS3.Close()
+
+	for _, badEndpoint := range []string{
+		mockS3.URL,
+		"http://127.0.0.1:9000",
+		"http://169.254.169.254",
+		"http://[fe80::1]:9000",
+	} {
+		_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+			Category:   "minio",
+			OssCode:    "ssrf",
+			Endpoint:   badEndpoint,
+			AccessKey:  "ak",
+			SecretKey:  "sk",
+			BucketName: "bucket",
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "must block %s", badEndpoint)
+	}
+
+	// 仅在服务端静态配置 AllowedEndpointHosts 放行指定内网/回环主机时允许保存
+	u, err := url.Parse(mockS3.URL)
+	require.NoError(t, err)
+	s.svcCtx.Config.OSS.AllowedEndpointHosts = []string{u.Host}
+	saved, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Category:   "minio",
+		OssCode:    "allowlisted",
+		Endpoint:   mockS3.URL,
+		AccessKey:  "ak",
+		SecretKey:  "sk",
+		BucketName: "bucket",
+	})
+	require.NoError(t, err)
+	require.Greater(t, saved.Id, int64(0))
+}
+
+// TestStorage_M8_PutFileNoTxDuringIOAndCompensation 验证 PutFile 外部 I/O 在事务外执行且配置并发切换/入库失败时补偿清理对象。
+func TestStorage_M8_PutFileNoTxDuringIOAndCompensation(t *testing.T) {
+	s, ctx := storageFixture(t)
+	cfg1, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Category: "local", OssCode: "c1", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "m8-1"), SecretKey: "k1",
+	})
+	require.NoError(t, err)
+	cfg2, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Category: "local", OssCode: "c2", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "m8-2"), SecretKey: "k2",
+	})
+	require.NoError(t, err)
+	_, err = s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: cfg1.Id})
+	require.NoError(t, err)
+
+	var row1 model.OssConfig
+	require.NoError(t, s.svcCtx.DB.WithContext(ctx).First(&row1, cfg1.Id).Error)
+	realP, err := s.providerForConfig(ctx, row1)
+	require.NoError(t, err)
+	s.svcCtx.InvalidateTenantProvider("100001")
+
+	rawCfg, _ := json.Marshal(modelStorageConfig(row1, s.svcCtx.Config.OSS))
+	h := sha256.Sum256(rawCfg)
+	cacheKey := "100001:" + row1.ID.String() + ":" + hex.EncodeToString(h[:])
+
+	var uploadedKey string
+	switchProbe := &m8ProbeProvider{
+		Provider: realP,
+		afterPut: func(f *oss.OssFile) {
+			uploadedKey = f.Name
+			// SQLite 单连接下若 PutObject 仍在 DB 事务内，此处的 EnableOssConfig 会直接死锁或超时失败
+			_, switchErr := s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: cfg2.Id})
+			require.NoError(t, switchErr)
+		},
+	}
+	_, err = s.svcCtx.LoadStorageProvider(cacheKey, func() (oss.Provider, error) { return switchProbe, nil })
+	require.NoError(t, err)
+
+	_, err = s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "switched.txt", Content: []byte("body")})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.NotEmpty(t, uploadedKey)
+	_, statErr := os.Stat(filepath.Join(row1.BaseDir, filepath.FromSlash(uploadedKey)))
+	require.True(t, os.IsNotExist(statErr), "配置并发切换导致入库校验失败后必须补偿删除对象")
+
+	// 验证普通入库失败时也通过事务外补偿删除清理对象
+	require.NoError(t, s.svcCtx.DB.Callback().Create().Before("gorm:create").Register("m8_fail_attach_create", func(tx *gorm.DB) {
+		if tx.Statement.Table == "blade_attach" {
+			tx.AddError(errors.New("synthetic insert attach failure"))
+		}
+	}))
+	_, err = s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "comp.txt", Content: []byte("body")})
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.NoError(t, s.svcCtx.DB.Callback().Create().Remove("m8_fail_attach_create"))
+
+	entries, err := filepath.Glob(filepath.Join(row1.BaseDir, "*", "*", "*_comp.txt"))
+	require.NoError(t, err)
+	require.Empty(t, entries, "入库失败后必须通过事务外补偿删除清理对象")
+}
+
+type m8ProbeProvider struct {
+	oss.Provider
+	afterPut func(*oss.OssFile)
+}
+
+func (p *m8ProbeProvider) PutObject(ctx context.Context, originalFilename string, reader io.Reader, size int64, contentType string) (*oss.OssFile, error) {
+	out, err := p.Provider.PutObject(ctx, originalFilename, reader, size, contentType)
+	if err == nil && p.afterPut != nil {
+		p.afterPut(out)
+	}
+	return out, err
+}
+
+// TestStorage_M9_PresignExpiresBounds 验证 GetPresignedURL 对 expires 上下限与溢出保护。
+func TestStorage_M9_PresignExpiresBounds(t *testing.T) {
+	s, ctx := storageFixture(t)
+	up, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "doc.txt", Content: []byte("hello")})
+	require.NoError(t, err)
+
+	for _, badExp := range []int64{-1, -60, oss.MaxPresignExpiresSeconds + 1, math.MaxInt64} {
+		_, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
+			Method:    "GET",
+			ObjectKey: up.Attach.Name,
+			Expires:   badExp,
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject expires=%d", badExp)
+	}
+
+	okResp, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
+		Method:    "GET",
+		ObjectKey: up.Attach.Name,
+		Expires:   oss.MaxPresignExpiresSeconds,
+	})
+	require.NoError(t, err)
+	require.Equal(t, oss.MaxPresignExpiresSeconds, okResp.Expires)
 }

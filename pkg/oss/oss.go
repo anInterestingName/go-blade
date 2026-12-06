@@ -2,10 +2,10 @@
 package oss
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -36,6 +36,10 @@ const (
 	DefaultRegion = "us-east-1"
 	// DefaultPresignExpires 默认预签名 URL 有效期（15 分钟）
 	DefaultPresignExpires = 15 * time.Minute
+	// MaxPresignExpiresSeconds 预签名 URL 最大有效期秒数（7 天，对齐 AWS S3 V4 上限）
+	MaxPresignExpiresSeconds int64 = 604800
+	// MaxPresignExpires 预签名 URL 最大有效期时长（7 天）
+	MaxPresignExpires = time.Duration(MaxPresignExpiresSeconds) * time.Second
 )
 
 // DefaultAllowedExts 默认允许上传的安全文件扩展名白名单（全小写，含点号）。
@@ -65,6 +69,14 @@ type Config struct {
 	MaxFileSize int64 `json:"maxFileSize,default=20971520"`
 	// AllowedExts 允许上传的文件扩展名白名单
 	AllowedExts []string `json:"allowedExts,optional"`
+	// AllowedLocalRoot 服务端允许的动态本地存储根目录；设置后强制 BaseDir 位于该根目录的子目录内
+	AllowedLocalRoot string `json:"allowedLocalRoot,optional"`
+	// RequireLocalRoot 强制校验本地存储必须配置并受限于 AllowedLocalRoot（供租户动态配置使用）
+	RequireLocalRoot bool `json:"requireLocalRoot,optional"`
+	// AllowedEndpointHosts 服务端静态允许的内网/回环 S3 端点主机白名单（支持 host 或 host:port），不暴露给租户请求
+	AllowedEndpointHosts []string `json:"allowedEndpointHosts,optional"`
+	// AllowPrivateEndpoint 服务端静态允许连接回环或 RFC1918/ULA 私网 S3 端点（仅用于测试/受控内网，仍硬阻断云元数据与链路本地地址）
+	AllowPrivateEndpoint bool `json:"allowPrivateEndpoint,optional"`
 }
 
 // normalize 补全 Config 的零值默认参数。
@@ -104,6 +116,16 @@ func (c Config) normalize() Config {
 			normalized = append([]string(nil), DefaultAllowedExts...)
 		}
 		cfg.AllowedExts = normalized
+	}
+	cfg.AllowedLocalRoot = strings.TrimSpace(cfg.AllowedLocalRoot)
+	if len(cfg.AllowedEndpointHosts) > 0 {
+		hosts := make([]string, 0, len(cfg.AllowedEndpointHosts))
+		for _, host := range cfg.AllowedEndpointHosts {
+			if h := strings.ToLower(strings.TrimSpace(host)); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+		cfg.AllowedEndpointHosts = hosts
 	}
 	return cfg
 }
@@ -323,19 +345,36 @@ func readBounded(ctx context.Context, reader io.Reader, declaredSize int64, maxF
 	return data, nil
 }
 
-// resolveContentType 推断文件的 MIME Content-Type。
-func resolveContentType(contentType string, filename string, data []byte) string {
-	ct := strings.TrimSpace(contentType)
-	if ct != "" && ct != "application/octet-stream" {
-		return ct
-	}
-	if ext := strings.ToLower(path.Ext(filename)); ext != "" {
-		if byExt := mime.TypeByExtension(ext); byExt != "" {
-			return byExt
+// resolveContentType 忽略不可信的客户端 MIME 声明，按白名单扩展名与文件魔数推断安全的 Content-Type。
+func resolveContentType(_ string, filename string, data []byte) string {
+	ext := strings.ToLower(path.Ext(strings.TrimSpace(filename)))
+	switch ext {
+	case ".pdf":
+		if bytes.HasPrefix(data, []byte("%PDF-")) {
+			return "application/pdf"
 		}
+		return "application/octet-stream"
+	case ".jpg", ".jpeg":
+		if http.DetectContentType(data) == "image/jpeg" {
+			return "image/jpeg"
+		}
+		return "application/octet-stream"
+	case ".png":
+		if http.DetectContentType(data) == "image/png" {
+			return "image/png"
+		}
+		return "application/octet-stream"
+	case ".gif":
+		if http.DetectContentType(data) == "image/gif" {
+			return "image/gif"
+		}
+		return "application/octet-stream"
+	case ".webp":
+		if http.DetectContentType(data) == "image/webp" {
+			return "image/webp"
+		}
+		return "application/octet-stream"
+	default:
+		return "application/octet-stream"
 	}
-	if len(data) > 0 {
-		return http.DetectContentType(data)
-	}
-	return "application/octet-stream"
 }

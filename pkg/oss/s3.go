@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/xerr"
 )
 
@@ -42,7 +44,7 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "S3/MinIO 存储驱动缺少 endpoint 配置")
 	}
 	parsedURL, err := url.Parse(normalized.Endpoint)
-	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+	if err != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("无效的 S3 endpoint 地址: %s", normalized.Endpoint))
 	}
 	normalized.AccessKey = strings.TrimSpace(normalized.AccessKey)
@@ -54,11 +56,33 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "S3/MinIO 存储驱动缺少 secretKey 配置")
 	}
 
+	remoteOpts := httputil.RemoteEndpointOptions{
+		AllowPrivateEndpoint: normalized.AllowPrivateEndpoint,
+		AllowedEndpointHosts: normalized.AllowedEndpointHosts,
+	}
+	if err := httputil.ValidateRemoteEndpoint(context.Background(), normalized.Endpoint, remoteOpts); err != nil {
+		return nil, err
+	}
+
+	transport := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           httputil.SafeDialContext(remoteOpts),
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
 	return &S3Provider{
 		cfg:      normalized,
 		endpoint: parsedURL,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout:   60 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("S3/MinIO 端点禁止 HTTP 重定向")
+			},
 		},
 		nowFunc: func() time.Time {
 			return time.Now().UTC()

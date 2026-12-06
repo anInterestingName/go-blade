@@ -50,12 +50,20 @@ func initDefaultKey(getenv func(string) string) {
 		_ = SetGlobalKey(envKey)
 		return
 	}
-	// 仅在显式 dev 或未声明 APP_ENV（本地开发/单测兼容）时启用兜底密钥；
-	// prod/test 等受控环境未配置 BLADE_CRYPTO_MASTER_KEY 或调用 SetGlobalKey 时保持未初始化状态（Fail-Closed）。
+	// 仅在显式 APP_ENV=dev 时启用兜底密钥；
+	// 未设置 APP_ENV 或处于 prod/test 等受控环境且未配置 BLADE_CRYPTO_MASTER_KEY / 调用 SetGlobalKey 时保持未初始化状态（Fail-Closed）。
 	appEnv := strings.ToLower(strings.TrimSpace(getenv("APP_ENV")))
-	if appEnv == "" || appEnv == "dev" {
+	if appEnv == "dev" {
 		_ = SetGlobalKey(defaultMasterSecret)
 	}
+}
+
+// IsInitialized 报告全局字段级加解密与盲索引主密钥是否已就绪。
+func IsInitialized() bool {
+	keyMu.RLock()
+	ready := defaultAEAD != nil && len(defaultHMACKey) > 0
+	keyMu.RUnlock()
+	return ready
 }
 
 func resetGlobalKey() {

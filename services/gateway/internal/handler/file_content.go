@@ -28,9 +28,8 @@ func handleFileContent(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			response.ResultResponse(ctx, w, nil, err)
 			return
 		}
-		contentType := out.ContentType
-		if !strings.HasPrefix(contentType, "image/") && !strings.HasPrefix(contentType, "video/") {
-			contentType = "application/octet-stream"
+		contentType := resolveResponseContentType(out.ContentType, out.Content)
+		if !isInlineMediaContentType(contentType) {
 			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": out.OriginalName}))
 		}
 		w.Header().Set("Content-Type", contentType)
@@ -39,4 +38,30 @@ func handleFileContent(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "private, no-store")
 		http.ServeContent(w, r, out.OriginalName, time.Time{}, bytes.NewReader(out.Content))
 	}
+}
+
+func resolveResponseContentType(rawType string, content []byte) string {
+	mediaType := strings.ToLower(strings.TrimSpace(rawType))
+	if parsed, _, err := mime.ParseMediaType(rawType); err == nil {
+		mediaType = strings.ToLower(strings.TrimSpace(parsed))
+	}
+	switch mediaType {
+	case "application/pdf":
+		if bytes.HasPrefix(content, []byte("%PDF-")) {
+			return "application/pdf"
+		}
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		if http.DetectContentType(content) == mediaType {
+			return mediaType
+		}
+	default:
+		if strings.HasPrefix(mediaType, "video/") && strings.HasPrefix(http.DetectContentType(content), "video/") {
+			return mediaType
+		}
+	}
+	return "application/octet-stream"
+}
+
+func isInlineMediaContentType(contentType string) bool {
+	return strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "video/")
 }

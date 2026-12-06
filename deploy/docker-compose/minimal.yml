@@ -139,6 +139,9 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: resource}
+    environment:
+      <<: *app-env
+      BLADE_CRYPTO_MASTER_KEY: ${BLADE_CRYPTO_MASTER_KEY:-compose-local-resource-crypto-master-key-32b!}
     volumes:
       - *bootstrap
       - minimal-oss:/app/data/oss
