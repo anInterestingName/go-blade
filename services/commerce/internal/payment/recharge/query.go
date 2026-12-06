@@ -29,22 +29,22 @@ const (
 var merchantOrderPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 type orderRow struct {
-	ID, BuyerID, AccountID, PaymentID, MerchantID   snowflake.ID
-	CreditEntryID, PromoUsageID                     *snowflake.ID
-	DirectPurchaseID, DirectOrderID                 *snowflake.ID
-	AmountFen, OriginalAmountFen, DiscountAmountFen int64
-	Points, BonusPoints, PromoBonusPoints           int64
-	CredentialVersion                               int64
-	TenantID, PricingMode, PackageName, Currency    string
-	OrderScene, PromoCodeSnapshot                   string
-	Method, Terminal, Channel, MerchantOrderNo      string
-	PaymentState, CreditState, CreditFailureCode    string
-	RefundState                                     string
-	ChannelTradeNo, CheckoutKind, CheckoutValue     string
-	MerchantAllowRefund, MerchantAllowUserRefund    bool
-	CreatedAt, ExpiresAt                            time.Time
-	PaidAt, NextCreditAt                            *time.Time
-	RequestHash                                     []byte
+	ID, BuyerID, AccountID, PaymentID, MerchantID    snowflake.ID
+	CreditEntryID, PromoUsageID                      *snowflake.ID
+	DirectPurchaseID, DirectOrderID                  *snowflake.ID
+	AmountFen, OriginalAmountFen, DiscountAmountFen  int64
+	Points, BonusPoints, PromoBonusPoints            int64
+	CredentialVersion                                int64
+	TenantID, PricingMode, PackageName, Currency     string
+	OrderScene, DirectIntentState, PromoCodeSnapshot string
+	Method, Terminal, Channel, MerchantOrderNo       string
+	PaymentState, CreditState, CreditFailureCode     string
+	RefundState                                      string
+	ChannelTradeNo, CheckoutKind, CheckoutValue      string
+	MerchantAllowRefund, MerchantAllowUserRefund     bool
+	CreatedAt, ExpiresAt                             time.Time
+	PaidAt, NextCreditAt                             *time.Time
+	RequestHash                                      []byte
 }
 
 func orderQuery(s *domain.Session) *gorm.DB {
@@ -64,7 +64,7 @@ func buildOrderQuery(s *domain.Session, includeDirect bool) *gorm.DB {
 	sceneSelect := ""
 	if includeDirect {
 		q = q.Joins("LEFT JOIN blade_commerce_direct_purchase AS dp ON dp.tenant_id = r.tenant_id AND dp.recharge_id = r.id AND dp.is_deleted = 0")
-		sceneSelect = "r.order_scene, dp.id AS direct_purchase_id, dp.order_id AS direct_order_id, "
+		sceneSelect = "r.order_scene, dp.id AS direct_purchase_id, dp.order_id AS direct_order_id, dp.intent_state AS direct_intent_state, "
 	}
 	return q.Select(`r.id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name, r.amount_fen,
 			r.original_amount_fen, r.discount_amount_fen, r.currency, r.points, r.bonus_points, r.promo_bonus_points,
@@ -89,7 +89,7 @@ func (s Service) GetMine(ctx context.Context, rawID string) (*v1.RechargeCheckou
 		return nil, err
 	}
 	var row orderRow
-	if err := rechargeViewQuery(session).Where("r.id = ? AND r.buyer_id = ?", id, session.Actor.UserID).Take(&row).Error; err != nil {
+	if err := rechargeViewQuery(session).Where("r.id = ? AND r.buyer_id = ? AND r.order_scene = ?", id, session.Actor.UserID, model.OrderSceneRecharge).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	now := domain.Now()
@@ -528,6 +528,12 @@ func populateUserRefundViews(session *domain.Session, rows []orderRow, views []*
 func evaluateUserRefundEligibility(row orderRow, refunds []refundRow, accountStatus int16, now time.Time) (bool, string) {
 	if row.PaymentState != "PAID" {
 		return false, "NOT_PAID"
+	}
+	if row.OrderScene != model.OrderSceneRecharge && row.DirectIntentState != model.DirectPurchaseStateFallbackCredited {
+		if row.DirectIntentState == model.DirectPurchaseStateCompleted {
+			return false, "DIRECT_ORDER_COMPLETED"
+		}
+		return false, "DIRECT_ORDER_NOT_REFUNDABLE"
 	}
 	var rejectedCount, cancelledCount int
 	for _, f := range refunds {

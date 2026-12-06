@@ -128,12 +128,13 @@ func (i Service) BatchSetStatus(ctx context.Context, r *v1.BatchSetCardStatusReq
 		return nil, err
 	}
 
-	res := &v1.BatchCardOperationResult{
-		SucceededIds: make([]string, 0, len(ids)),
-		SkippedIds:   make([]string, 0),
-		Failures:     make([]*v1.BatchCardFailure, 0),
-	}
+	var res *v1.BatchCardOperationResult
 	err = s.Transaction(ctx, func(tx *domain.Session) error {
+		res = &v1.BatchCardOperationResult{
+			SucceededIds: make([]string, 0, len(ids)),
+			SkippedIds:   make([]string, 0),
+			Failures:     make([]*v1.BatchCardFailure, 0),
+		}
 		var initCards []model.Card
 		if e := domain.CatalogScope(ctx, tx.Live("card")).Select("id, sku_id").Where("id IN ?", ids).Find(&initCards).Error; e != nil {
 			return e
@@ -325,12 +326,13 @@ func (i Service) BatchOperateByScope(ctx context.Context, r *v1.BatchOperateCard
 		return nil, err
 	}
 
-	res := &v1.BatchCardOperationResult{
-		SucceededIds: make([]string, 0),
-		SkippedIds:   make([]string, 0),
-		Failures:     make([]*v1.BatchCardFailure, 0),
-	}
+	var res *v1.BatchCardOperationResult
 	err = s.Transaction(ctx, func(tx *domain.Session) error {
+		res = &v1.BatchCardOperationResult{
+			SucceededIds: make([]string, 0),
+			SkippedIds:   make([]string, 0),
+			Failures:     make([]*v1.BatchCardFailure, 0),
+		}
 		scopeCol := "sku_id"
 		scopeVal := skuID
 		if r.BatchId != "" {

@@ -391,9 +391,9 @@ func (s *PaymentServer) CancelMyRefund(ctx context.Context, req *v1.CancelMyRefu
 	return result, domain.PublicError(err)
 }
 
-// ListRefundReviews 校验充值查看权限与数据范围后分页查询退款审核队列。
+// ListRefundReviews 校验充值查看或退款审批权限与数据范围后分页查询退款审核队列。
 func (s *PaymentServer) ListRefundReviews(ctx context.Context, req *v1.RefundReviewListRequest) (*v1.RefundReviewList, error) {
-	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeView, "")
+	ctx, _, err := s.commerce.authorizeAny(ctx, "", v1.PermissionRechargeView, v1.PermissionRechargeRefund)
 	if err != nil {
 		return nil, err
 	}
@@ -401,9 +401,9 @@ func (s *PaymentServer) ListRefundReviews(ctx context.Context, req *v1.RefundRev
 	return result, domain.PublicError(err)
 }
 
-// GetRefundReviewContext 校验充值查看权限与数据范围后返回一屏审核上下文。
+// GetRefundReviewContext 校验充值查看或退款审批权限与数据范围后返回一屏审核上下文。
 func (s *PaymentServer) GetRefundReviewContext(ctx context.Context, req *v1.IDRequest) (*v1.RefundReviewContext, error) {
-	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionRechargeView, "")
+	ctx, _, err := s.commerce.authorizeAny(ctx, "", v1.PermissionRechargeView, v1.PermissionRechargeRefund)
 	if err != nil {
 		return nil, err
 	}

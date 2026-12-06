@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/catalog"
 	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -361,4 +363,77 @@ func TestListSKUOptionsAndLookupIsolation(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "secret")
 	_ = xerr.CommerceNotFound
+}
+
+func TestBatchOperationsTransactionRetryResetsResult(t *testing.T) {
+	db := openInventoryTestDB(t)
+	k := testKeys(t)
+	svc := Service{DB: db, Tenant: "shop", Keys: k}
+	ctx := testInventoryCtx("shop", 7, 81, database.DataScope{Type: database.DataScopeAll})
+
+	_, skuID := seedCardCatalog(t, db, "shop", 7, 81, "p_retry", "s_retry", "", "", "")
+	pre, err := svc.Preview(ctx, &v1.PreviewCardsRequest{
+		SkuId: skuID.String(), SourceName: "retry-batch", Contents: []string{"R-1", "R-2", "R-3"},
+	})
+	require.NoError(t, err)
+	batch, err := svc.Import(ctx, &v1.ImportCardsRequest{
+		SkuId: skuID.String(), SourceName: "retry-batch", Contents: []string{"R-1", "R-2", "R-3"},
+		PreviewDigest: pre.PreviewDigest, RequestId: "imp_retry_m7_0001",
+	})
+	require.NoError(t, err)
+
+	cardsPage, err := svc.ListCards(ctx, &v1.InventoryListRequest{SkuId: skuID.String(), Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Len(t, cardsPage.Records, 3)
+
+	// 将其中一张卡标记为已售，一张保持可售，一张先停用，确保每次事务执行都会产生 skipped/failure 与 succeeded 记录。
+	soldID := cardsPage.Records[0].Id
+	disabledID := cardsPage.Records[1].Id
+	availID := cardsPage.Records[2].Id
+	require.NoError(t, db.Table("blade_commerce_card").Where("id = ?", soldID).Update("status", model.CardSold).Error)
+	_, err = svc.BatchSetStatus(ctx, &v1.BatchSetCardStatusRequest{
+		Ids: []string{disabledID}, Status: int32(model.CardDisabled),
+	})
+	require.NoError(t, err)
+
+	var injectDeadlock atomic.Bool
+	var attempts atomic.Int32
+	require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:m7_retry_deadlock", func(tx *gorm.DB) {
+		if injectDeadlock.Load() && attempts.Add(1) == 1 {
+			_ = tx.AddError(&pgconn.PgError{Code: "40P01", Message: "deadlock detected"})
+		}
+	}))
+
+	// 1. BatchSetStatus 事务首轮因死锁回滚重试，第二轮不得叠加第一轮的 skipped/failure 计数。
+	injectDeadlock.Store(true)
+	attempts.Store(0)
+	setRes, err := svc.BatchSetStatus(ctx, &v1.BatchSetCardStatusRequest{
+		Ids:    []string{soldID, disabledID, availID},
+		Status: int32(model.CardDisabled),
+	})
+	injectDeadlock.Store(false)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, attempts.Load())
+	require.EqualValues(t, 1, setRes.SucceededCount)
+	require.Equal(t, []string{availID}, setRes.SucceededIds)
+	require.EqualValues(t, 2, setRes.SkippedCount)
+	require.EqualValues(t, 1, setRes.SkippedSoldCount)
+	require.Equal(t, []string{soldID, disabledID}, setRes.SkippedIds)
+	require.Len(t, setRes.Failures, 2)
+
+	// 2. BatchOperateByScope 事务首轮因死锁回滚重试，第二轮不得叠加第一轮的 skipped 计数或切片。
+	injectDeadlock.Store(true)
+	attempts.Store(0)
+	scopeRes, err := svc.BatchOperateByScope(ctx, &v1.BatchOperateCardsByScopeRequest{
+		BatchId: batch.Id,
+		Action:  scopeActionEnableDisabled,
+	})
+	injectDeadlock.Store(false)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, attempts.Load())
+	require.EqualValues(t, 2, scopeRes.SucceededCount)
+	require.Len(t, scopeRes.SucceededIds, 2)
+	require.EqualValues(t, 1, scopeRes.SkippedCount)
+	require.EqualValues(t, 1, scopeRes.SkippedSoldCount)
+	require.Equal(t, []string{soldID}, scopeRes.SkippedIds)
 }

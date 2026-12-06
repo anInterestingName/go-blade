@@ -15678,7 +15678,8 @@ paths:
       summary: CommercePaymentService.GetRefundReviewContext
       x-rpc: /commerce.v1.CommercePaymentService/GetRefundReviewContext
       x-access: permission
-      x-permissions: ['commerce:payment:recharge:view']
+      x-permissions: ['commerce:payment:recharge:view', 'commerce:payment:refund']
+      x-permission-mode: any
       x-exact-permission: true
       security:
         - BladeAuth: []
@@ -15718,7 +15719,8 @@ paths:
       summary: CommercePaymentService.ListRefundReviews
       x-rpc: /commerce.v1.CommercePaymentService/ListRefundReviews
       x-access: permission
-      x-permissions: ['commerce:payment:recharge:view']
+      x-permissions: ['commerce:payment:recharge:view', 'commerce:payment:refund']
+      x-permission-mode: any
       x-exact-permission: true
       security:
         - BladeAuth: []

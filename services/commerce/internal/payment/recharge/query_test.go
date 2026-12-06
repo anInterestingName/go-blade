@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
 )
 
 func TestRechargeQuerySceneIsolationAndDirectLinks(t *testing.T) {
@@ -338,4 +339,163 @@ func TestAdminRechargeBuyerKeywordAndLabels(t *testing.T) {
 	require.Equal(t, rec1.String(), numericBoth.Records[1].Order.Id)
 	require.Equal(t, "林晓明", numericBoth.Records[1].BuyerName)
 	require.Equal(t, "linxm", numericBoth.Records[1].BuyerAccount)
+}
+
+func TestDirectPurchaseStateMachineAndRefundReviewFields(t *testing.T) {
+	svc, db, _, _ := setupDirectCheckoutFixture(t)
+	var merchant struct {
+		ID snowflake.ID `gorm:"column:id"`
+	}
+	require.NoError(t, db.Table("blade_commerce_payment_merchant").Select("id").Take(&merchant).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_merchant").
+		Where("id = ?", merchant.ID).
+		Updates(map[string]any{"allow_refund": true, "allow_user_refund": true}).Error)
+
+	now := domain.Now()
+	buyerCtx := directPayBuyerCtx(701)
+	opsCtx := database.WithDataScope(directPayBuyerCtx(1), database.DataScope{Type: database.DataScopeAll})
+	_, sysSession := svc.systemSession(t.Context())
+
+	// 1. H20: GetMine 隔离 DIRECT_PURCHASE 订单；evaluateUserRefundEligibility 按场景与 intent_state 精确判定。
+	recDone, _, payDone := seedPaidDirectFixture(t, db, merchant.ID, model.DirectPurchaseStateCompleted, "CREDITED", "PAID")
+	require.NoError(t, db.Table("blade_commerce_payment_order").Where("id = ?", payDone).
+		Update("paid_at", now.Add(-time.Minute)).Error)
+
+	_, err := svc.GetMine(buyerCtx, recDone.String())
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	ok, reason := evaluateUserRefundEligibility(orderRow{
+		OrderScene: model.OrderSceneDirectPurchase, DirectIntentState: model.DirectPurchaseStateCompleted,
+		PaymentState: "PAID", CreditState: "CREDITED", PaidAt: &now,
+		MerchantAllowRefund: true, MerchantAllowUserRefund: true,
+	}, nil, model.AccountActive, now)
+	require.False(t, ok)
+	require.Equal(t, "DIRECT_ORDER_COMPLETED", reason)
+
+	ok, reason = evaluateUserRefundEligibility(orderRow{
+		OrderScene: model.OrderSceneDirectPurchase, DirectIntentState: model.DirectPurchaseStatePaidPendingFulfill,
+		PaymentState: "PAID", CreditState: "PENDING", PaidAt: &now,
+		MerchantAllowRefund: true, MerchantAllowUserRefund: true,
+	}, nil, model.AccountActive, now)
+	require.False(t, ok)
+	require.Equal(t, "DIRECT_ORDER_NOT_REFUNDABLE", reason)
+
+	ok, reason = evaluateUserRefundEligibility(orderRow{
+		OrderScene: model.OrderSceneDirectPurchase, DirectIntentState: model.DirectPurchaseStateFallbackCredited,
+		PaymentState: "PAID", CreditState: "CREDITED", PaidAt: &now,
+		MerchantAllowRefund: true, MerchantAllowUserRefund: true,
+	}, nil, model.AccountActive, now)
+	require.True(t, ok)
+	require.Empty(t, reason)
+
+	ok, reason = evaluateUserRefundEligibility(orderRow{
+		OrderScene:   model.OrderSceneRecharge,
+		PaymentState: "PAID", CreditState: "CREDITED", PaidAt: &now,
+		MerchantAllowRefund: true, MerchantAllowUserRefund: true,
+	}, nil, model.AccountActive, now)
+	require.True(t, ok)
+	require.Empty(t, reason)
+
+	// 2. H19: CancelMine 拒绝 DIRECT_PURCHASE 订单；closePaymentAndReleasePromo 关单同步置 direct_purchase.intent_state = CLOSED。
+	recUnpaid, dpUnpaid, payUnpaid := seedPaidDirectFixture(t, db, merchant.ID, model.DirectPurchaseStateUnpaid, "UNPAID", "PENDING")
+	_, err = svc.CancelMine(buyerCtx, recUnpaid.String())
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	lease := now.Add(time.Minute)
+	require.NoError(t, db.Table("blade_commerce_payment_order").Where("id = ?", payUnpaid).
+		Update("next_check_at", lease).Error)
+	require.NoError(t, closePaymentAndReleasePromo(t.Context(), sysSession, recUnpaid, payUnpaid, lease))
+
+	var closedDP model.DirectPurchase
+	require.NoError(t, db.Table("blade_commerce_direct_purchase").Where("id = ?", dpUnpaid).Take(&closedDP).Error)
+	require.Equal(t, model.DirectPurchaseStateClosed, closedDP.IntentState)
+	var closedCreditState string
+	require.NoError(t, db.Table("blade_commerce_recharge_order").Where("id = ?", recUnpaid).Pluck("credit_state", &closedCreditState).Error)
+	require.Equal(t, "CANCELLED", closedCreditState)
+
+	// 3. M5: confirmPaidInternal 遇 fact.HasRefund == true 时同样锁定并将 UNPAID direct_purchase 置为 CLOSED。
+	recRefundFact, dpRefundFact, payRefundFact := seedPaidDirectFixture(t, db, merchant.ID, model.DirectPurchaseStateUnpaid, "UNPAID", "PENDING")
+	var rowRefundFact orderRow
+	require.NoError(t, orderQuery(sysSession).Where("r.id = ?", recRefundFact).Take(&rowRefundFact).Error)
+	route, err := svc.Configuration.ReadMerchantCredential(t.Context(), sysSession, merchant.ID, 0)
+	require.NoError(t, err)
+	isDirect, err := confirmPaidInternal(t.Context(), sysSession, rowRefundFact, route, channel.Payment{
+		State:       channel.PaymentPaid,
+		OrderNo:     rowRefundFact.MerchantOrderNo,
+		TradeNo:     "tr-hasrefund-" + payRefundFact.String(),
+		MerchantRef: route.MerchantRef,
+		AppRef:      route.AppRef,
+		Method:      rowRefundFact.Method,
+		AmountFen:   rowRefundFact.AmountFen,
+		Currency:    rowRefundFact.Currency,
+		PaidAt:      now,
+		HasRefund:   true,
+	})
+	require.NoError(t, err)
+	require.True(t, isDirect)
+
+	var closedAfterHasRefund model.DirectPurchase
+	require.NoError(t, db.Table("blade_commerce_direct_purchase").Where("id = ?", dpRefundFact).Take(&closedAfterHasRefund).Error)
+	require.Equal(t, model.DirectPurchaseStateClosed, closedAfterHasRefund.IntentState)
+	var heldCreditState string
+	require.NoError(t, db.Table("blade_commerce_recharge_order").Where("id = ?", recRefundFact).Pluck("credit_state", &heldCreditState).Error)
+	require.Equal(t, "REFUND_HELD", heldCreditState)
+
+	// 4. M6: ListRefundReviews 与 GetRefundReviewContext 补全直付与优惠字段。
+	recReview, dpReview, payReview := seedPaidDirectFixture(t, db, merchant.ID, model.DirectPurchaseStateFallbackCredited, "CREDITED", "PAID")
+	directOrderID := snowflake.NextID()
+	require.NoError(t, db.Table("blade_commerce_direct_purchase").Where("id = ?", dpReview).
+		Update("order_id", directOrderID).Error)
+	require.NoError(t, db.Table("blade_commerce_recharge_order").Where("id = ?", recReview).Updates(map[string]any{
+		"original_amount_fen": 1000,
+		"discount_amount_fen": 200,
+		"amount_fen":          800,
+		"promo_bonus_points":  50,
+		"promo_code_snapshot": "SAVE20",
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_order").Where("id = ?", payReview).
+		Update("paid_at", now.Add(-time.Minute)).Error)
+
+	refundID := snowflake.NextID()
+	require.NoError(t, db.Table("blade_commerce_payment_refund").Create(map[string]any{
+		"id":                 refundID,
+		"tenant_id":          "shop",
+		"payment_id":         payReview,
+		"merchant_id":        merchant.ID,
+		"request_id":         "review_m6_" + refundID.String(),
+		"merchant_refund_no": "R" + refundID.String(),
+		"reason":             "M6字段验证",
+		"state":              "PENDING_REVIEW",
+		"initiator_type":     "USER",
+		"hold_mode":          "NONE",
+		"revision":           1,
+		"create_user":        701,
+		"create_time":        now,
+		"update_user":        701,
+		"update_time":        now,
+	}).Error)
+
+	reviewList, err := svc.ListRefundReviews(opsCtx, &v1.RefundReviewListRequest{Current: 1, Size: 20, State: "PENDING_REVIEW"})
+	require.NoError(t, err)
+	require.Equal(t, "1", reviewList.Total)
+	require.Len(t, reviewList.Records, 1)
+	listOrder := reviewList.Records[0].Recharge.Order
+	require.Equal(t, model.OrderSceneDirectPurchase, listOrder.OrderScene)
+	require.Equal(t, dpReview.String(), listOrder.DirectPurchaseId)
+	require.Equal(t, directOrderID.String(), listOrder.DirectOrderId)
+	require.Equal(t, "1000", listOrder.OriginalAmountFen)
+	require.Equal(t, "200", listOrder.DiscountAmountFen)
+	require.Equal(t, "50", listOrder.PromoBonusPoints)
+	require.Equal(t, "SAVE20", listOrder.PromoCode)
+
+	reviewCtx, err := svc.GetRefundReviewContext(opsCtx, refundID.String())
+	require.NoError(t, err)
+	ctxOrder := reviewCtx.Recharge.Order
+	require.Equal(t, model.OrderSceneDirectPurchase, ctxOrder.OrderScene)
+	require.Equal(t, dpReview.String(), ctxOrder.DirectPurchaseId)
+	require.Equal(t, directOrderID.String(), ctxOrder.DirectOrderId)
+	require.Equal(t, "1000", ctxOrder.OriginalAmountFen)
+	require.Equal(t, "200", ctxOrder.DiscountAmountFen)
+	require.Equal(t, "50", ctxOrder.PromoBonusPoints)
+	require.Equal(t, "SAVE20", ctxOrder.PromoCode)
 }

@@ -954,6 +954,7 @@ func reviewJoinedBaseQuery(session *domain.Session) *gorm.DB {
 	return session.DB.Table("blade_commerce_payment_refund AS f").
 		Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id AND p.merchant_id = f.merchant_id").
 		Joins("JOIN blade_commerce_recharge_order AS r ON r.tenant_id = p.tenant_id AND r.id = p.recharge_id AND r.is_deleted = 0").
+		Joins("LEFT JOIN blade_commerce_direct_purchase AS dp ON dp.tenant_id = r.tenant_id AND dp.recharge_id = r.id AND dp.is_deleted = 0").
 		Joins("LEFT JOIN blade_commerce_payment_merchant AS m ON m.tenant_id = p.tenant_id AND m.id = p.merchant_id AND m.is_deleted = 0").
 		Where("f.tenant_id = ?", session.Tenant)
 }
@@ -969,8 +970,10 @@ func reviewSelectColumns() string {
 		f.manual_resolved_by, f.manual_resolved_at, f.manual_resolution_note,
 		f.cancelled_at, f.refunded_at, f.next_check_at, f.create_time AS refund_create_time,
 		r.id AS recharge_id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name,
-		r.amount_fen, r.currency, r.points, r.bonus_points, r.credit_state, r.credit_failure_code,
-		r.credit_entry_id, r.create_time AS recharge_create_time,
+		r.amount_fen, r.original_amount_fen, r.discount_amount_fen, r.currency, r.points, r.bonus_points,
+		r.promo_bonus_points, r.promo_code_snapshot, r.order_scene,
+		dp.id AS direct_purchase_id, dp.order_id AS direct_order_id,
+		r.credit_state, r.credit_failure_code, r.credit_entry_id, r.create_time AS recharge_create_time,
 		p.channel, p.credential_version, p.method, p.terminal, p.merchant_order_no, p.channel_trade_no,
 		p.state AS payment_state, p.expires_at, p.paid_at, p.checkout_kind, p.checkout_value,
 		COALESCE(m.allow_refund, false) AS merchant_allow_refund,
@@ -1009,9 +1012,16 @@ type reviewJoinedRow struct {
 	PricingMode             string        `gorm:"column:pricing_mode"`
 	PackageName             string        `gorm:"column:package_name"`
 	AmountFen               int64         `gorm:"column:amount_fen"`
+	OriginalAmountFen       int64         `gorm:"column:original_amount_fen"`
+	DiscountAmountFen       int64         `gorm:"column:discount_amount_fen"`
 	Currency                string        `gorm:"column:currency"`
 	Points                  int64         `gorm:"column:points"`
 	BonusPoints             int64         `gorm:"column:bonus_points"`
+	PromoBonusPoints        int64         `gorm:"column:promo_bonus_points"`
+	PromoCodeSnapshot       string        `gorm:"column:promo_code_snapshot"`
+	OrderScene              string        `gorm:"column:order_scene"`
+	DirectPurchaseID        *snowflake.ID `gorm:"column:direct_purchase_id"`
+	DirectOrderID           *snowflake.ID `gorm:"column:direct_order_id"`
 	CreditState             string        `gorm:"column:credit_state"`
 	CreditFailureCode       string        `gorm:"column:credit_failure_code"`
 	CreditEntryID           *snowflake.ID `gorm:"column:credit_entry_id"`
@@ -1039,14 +1049,21 @@ func (r reviewJoinedRow) toOrderRow() orderRow {
 		PaymentID:               r.PaymentID,
 		MerchantID:              r.MerchantID,
 		CreditEntryID:           r.CreditEntryID,
+		DirectPurchaseID:        r.DirectPurchaseID,
+		DirectOrderID:           r.DirectOrderID,
 		AmountFen:               r.AmountFen,
+		OriginalAmountFen:       r.OriginalAmountFen,
+		DiscountAmountFen:       r.DiscountAmountFen,
 		Points:                  r.Points,
 		BonusPoints:             r.BonusPoints,
+		PromoBonusPoints:        r.PromoBonusPoints,
 		CredentialVersion:       r.CredentialVersion,
 		TenantID:                r.TenantID,
 		PricingMode:             r.PricingMode,
 		PackageName:             r.PackageName,
 		Currency:                r.Currency,
+		OrderScene:              r.OrderScene,
+		PromoCodeSnapshot:       r.PromoCodeSnapshot,
 		Method:                  r.Method,
 		Terminal:                r.Terminal,
 		Channel:                 r.Channel,

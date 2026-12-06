@@ -17,10 +17,12 @@ import (
 type recordingPaymentPolicy struct {
 	allowAction string
 	seenAction  string
+	seenActions []string
 }
 
 func (p *recordingPaymentPolicy) Authorize(ctx context.Context, action string, _ snowflake.ID) (context.Context, snowflake.ID, error) {
 	p.seenAction = action
+	p.seenActions = append(p.seenActions, action)
 	if action != p.allowAction {
 		return ctx, 0, xerr.NewCodeError(xerr.Forbidden, "无操作权限")
 	}
