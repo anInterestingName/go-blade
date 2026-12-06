@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
@@ -26,88 +25,66 @@ import (
 
 const errSystemUnavailable = "下游 System 系统服务不可用"
 
-// handleGetTenant 代理查询租户信息请求。
-func handleGetTenant(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.GetTenantRequest, error) {
-			tenantID := strings.TrimSpace(r.URL.Query().Get("tenantId"))
-			if tenantID == "" {
-				tenantID = strings.TrimSpace(r.URL.Query().Get("tenant_id"))
-			}
-			if tenantID == "" {
-				tenantID = tenant.FromTenant(r.Context())
-			}
-			if tenantID != tenant.FromTenant(r.Context()) && !hasRequestPermission(r.Context(), "tenant:list") {
-				return nil, xerr.NewCodeError(xerr.Forbidden, "无权查询其他租户信息")
-			}
-			return &systemv1.GetTenantRequest{TenantId: tenantID}, nil
-		},
-		func(ctx context.Context, in *systemv1.GetTenantRequest, opts ...grpc.CallOption) (*systemv1.GetTenantResponse, error) {
-			return svcCtx.SystemClient.GetTenant(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.GetTenantResponse) *TenantInfoVO {
-			t := rpcResp.GetTenant()
-			if t == nil {
-				return nil
-			}
-			return &TenantInfoVO{
-				ID:            snowflake.ID(t.GetId()),
-				TenantID:      t.GetTenantId(),
-				TenantName:    t.GetTenantName(),
-				Linkman:       t.GetLinkman(),
-				ContactNumber: t.GetContactNumber(),
-				Address:       t.GetAddress(),
-				Status:        t.GetStatus(),
-			}
-		},
-	)
+// getTenantBeforeInvoke 兜底当前租户并校验跨租户读取权限。
+func getTenantBeforeInvoke(ctx context.Context, _ *http.Request, req *systemv1.GetTenantRequest) error {
+	req.TenantId = strings.TrimSpace(req.TenantId)
+	if req.TenantId == "" {
+		req.TenantId = tenant.FromTenant(ctx)
+	}
+	if req.TenantId != tenant.FromTenant(ctx) && !hasRequestPermission(ctx, "tenant:list") {
+		return xerr.NewCodeError(xerr.Forbidden, "无权查询其他租户信息")
+	}
+	return nil
 }
 
-// handleListTenants 代理分页查询系统租户列表。
-func handleListTenants(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListTenantsRequest, error) {
-			tenantID := strings.TrimSpace(r.URL.Query().Get("tenantId"))
-			if tenantID == "" {
-				tenantID = strings.TrimSpace(r.URL.Query().Get("tenant_id"))
-			}
-			tenantName := strings.TrimSpace(r.URL.Query().Get("tenantName"))
-			if tenantName == "" {
-				tenantName = strings.TrimSpace(r.URL.Query().Get("tenant_name"))
-			}
-			return &systemv1.ListTenantsRequest{
-				Current:    parseQueryInt64(r, "current", 1),
-				Size:       parseQueryInt64(r, "size", 10),
-				TenantId:   tenantID,
-				TenantName: tenantName,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListTenantsRequest, opts ...grpc.CallOption) (*systemv1.ListTenantsResponse, error) {
-			return svcCtx.SystemClient.ListTenants(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListTenantsResponse) *response.IPage[*TenantInfoVO] {
-			records := make([]*TenantInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, t := range rpcResp.GetRecords() {
-				if t == nil {
-					continue
-				}
-				records = append(records, &TenantInfoVO{
-					ID:            snowflake.ID(t.GetId()),
-					TenantID:      t.GetTenantId(),
-					TenantName:    t.GetTenantName(),
-					Linkman:       t.GetLinkman(),
-					ContactNumber: t.GetContactNumber(),
-					Address:       t.GetAddress(),
-					Status:        t.GetStatus(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// toGetTenantVO 将下游租户详情响应转换为兼容 VO。
+func toGetTenantVO(rpcResp *systemv1.GetTenantResponse) *TenantInfoVO {
+	t := rpcResp.GetTenant()
+	if t == nil {
+		return nil
+	}
+	return &TenantInfoVO{
+		ID:            snowflake.ID(t.GetId()),
+		TenantID:      t.GetTenantId(),
+		TenantName:    t.GetTenantName(),
+		Linkman:       t.GetLinkman(),
+		ContactNumber: t.GetContactNumber(),
+		Address:       t.GetAddress(),
+		Status:        t.GetStatus(),
+	}
+}
+
+// listTenantsBeforeInvoke 补齐租户列表默认分页并规整筛选条件。
+func listTenantsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListTenantsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.TenantId = strings.TrimSpace(req.TenantId)
+	req.TenantName = strings.TrimSpace(req.TenantName)
+	return nil
+}
+
+// toListTenantsVO 将下游租户分页响应转换为兼容分页 VO。
+func toListTenantsVO(rpcResp *systemv1.ListTenantsResponse) *response.IPage[*TenantInfoVO] {
+	records := make([]*TenantInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, t := range rpcResp.GetRecords() {
+		if t == nil {
+			continue
+		}
+		records = append(records, &TenantInfoVO{
+			ID:            snowflake.ID(t.GetId()),
+			TenantID:      t.GetTenantId(),
+			TenantName:    t.GetTenantName(),
+			Linkman:       t.GetLinkman(),
+			ContactNumber: t.GetContactNumber(),
+			Address:       t.GetAddress(),
+			Status:        t.GetStatus(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
 
 // toGetUserVO 将下游 GetUserResponse 转换为当前登录用户信息与权限视图。
@@ -144,88 +121,70 @@ func toGetUserVO(rpcResp *systemv1.GetUserResponse) map[string]any {
 	}
 }
 
-// handleGetRoutes 代理获取用户动态路由树与权限按钮。
-func handleGetRoutes(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.GetUserRoutesRequest, error) {
-			claims := pkgmiddleware.FromClaims(r.Context())
-			if claims == nil || claims.UserID <= 0 {
-				return nil, xerr.NewCodeError(xerr.Unauthorized, "未通过身份认证")
-			}
-			return &systemv1.GetUserRoutesRequest{
-				UserId:    claims.UserID,
-				RoleIds:   claims.RoleID,
-				TopMenuId: parseQueryInt64(r, "topMenuId", parseQueryInt64(r, "top_menu_id", 0)),
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.GetUserRoutesRequest, opts ...grpc.CallOption) (*systemv1.GetUserRoutesResponse, error) {
-			return svcCtx.SystemClient.GetUserRoutes(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.GetUserRoutesResponse) map[string]any {
-			routes := make([]*MenuInfoVO, 0, len(rpcResp.GetRoutes()))
-			for _, m := range rpcResp.GetRoutes() {
-				if m == nil {
-					continue
-				}
-				routes = append(routes, &MenuInfoVO{
-					ID:        snowflake.ID(m.GetId()),
-					ParentID:  snowflake.ID(m.GetParentId()),
-					Code:      m.GetCode(),
-					Name:      m.GetName(),
-					Path:      m.GetPath(),
-					Component: m.GetComponent(),
-					Icon:      m.GetIcon(),
-					Sort:      m.GetSort(),
-					Category:  m.GetCategory(),
-					Action:    m.GetAction(),
-				})
-			}
-			buttons := rpcResp.GetButtons()
-			if buttons == nil {
-				buttons = make([]string, 0)
-			}
-			return map[string]any{
-				"routes":  routes,
-				"buttons": commerceButtonAliases(buttons),
-			}
-		},
-	)
+// getUserRoutesBeforeInvoke 注入当前登录用户与角色列表。
+func getUserRoutesBeforeInvoke(ctx context.Context, _ *http.Request, req *systemv1.GetUserRoutesRequest) error {
+	claims := pkgmiddleware.FromClaims(ctx)
+	if claims == nil || claims.UserID <= 0 {
+		return xerr.NewCodeError(xerr.Unauthorized, "未通过身份认证")
+	}
+	req.UserId = claims.UserID
+	req.RoleIds = claims.RoleID
+	return nil
 }
 
-// handleListUsers 代理分页查询系统用户列表。
-func handleListUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListUsersRequest, error) {
-			realName := strings.TrimSpace(r.URL.Query().Get("realName"))
-			if realName == "" {
-				realName = strings.TrimSpace(r.URL.Query().Get("real_name"))
-			}
-			return &systemv1.ListUsersRequest{
-				Current:             parseQueryInt64(r, "current", 1),
-				Size:                parseQueryInt64(r, "size", 10),
-				Account:             strings.TrimSpace(r.URL.Query().Get("account")),
-				RealName:            realName,
-				DeptId:              parseQueryInt64(r, "deptId", parseQueryInt64(r, "dept_id", 0)),
-				IncludeTranslations: true,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListUsersRequest, opts ...grpc.CallOption) (*systemv1.ListUsersResponse, error) {
-			return svcCtx.SystemClient.ListUsers(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListUsersResponse) *response.IPage[*UserInfoVO] {
-			records := make([]*UserInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, u := range rpcResp.GetRecords() {
-				if user := toManagedUserVO(u); user != nil {
-					records = append(records, user)
-				}
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// toUserRoutesVO 将下游用户动态路由与按钮响应转换为网关视图。
+func toUserRoutesVO(rpcResp *systemv1.GetUserRoutesResponse) map[string]any {
+	routes := make([]*MenuInfoVO, 0, len(rpcResp.GetRoutes()))
+	for _, m := range rpcResp.GetRoutes() {
+		if m == nil {
+			continue
+		}
+		routes = append(routes, &MenuInfoVO{
+			ID:        snowflake.ID(m.GetId()),
+			ParentID:  snowflake.ID(m.GetParentId()),
+			Code:      m.GetCode(),
+			Name:      m.GetName(),
+			Path:      m.GetPath(),
+			Component: m.GetComponent(),
+			Icon:      m.GetIcon(),
+			Sort:      m.GetSort(),
+			Category:  m.GetCategory(),
+			Action:    m.GetAction(),
+		})
+	}
+	buttons := rpcResp.GetButtons()
+	if buttons == nil {
+		buttons = make([]string, 0)
+	}
+	return map[string]any{
+		"routes":  routes,
+		"buttons": commerceButtonAliases(buttons),
+	}
+}
+
+// listUsersBeforeInvoke 补齐用户列表默认分页并开启管理翻译字段。
+func listUsersBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListUsersRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.Account = strings.TrimSpace(req.Account)
+	req.RealName = strings.TrimSpace(req.RealName)
+	req.IncludeTranslations = true
+	return nil
+}
+
+// toListUsersVO 将用户分页响应转换为网关管理视图。
+func toListUsersVO(rpcResp *systemv1.ListUsersResponse) *response.IPage[*UserInfoVO] {
+	records := make([]*UserInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, u := range rpcResp.GetRecords() {
+		if user := toManagedUserVO(u); user != nil {
+			records = append(records, user)
+		}
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
 
 // handleSaveUser 代理新增或修改系统用户。
@@ -516,108 +475,63 @@ func convertDeptTree(nodes []*systemv1.DeptInfo) []*DeptInfoVO {
 	return out
 }
 
-// handleGetDeptTree 代理查询部门树。
-func handleGetDeptTree(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.GetDeptTreeRequest, error) {
-			deptName := strings.TrimSpace(r.URL.Query().Get("deptName"))
-			if deptName == "" {
-				deptName = strings.TrimSpace(r.URL.Query().Get("dept_name"))
-			}
-			return &systemv1.GetDeptTreeRequest{DeptName: deptName}, nil
-		},
-		func(ctx context.Context, in *systemv1.GetDeptTreeRequest, opts ...grpc.CallOption) (*systemv1.GetDeptTreeResponse, error) {
-			return svcCtx.SystemClient.GetDeptTree(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.GetDeptTreeResponse) []*DeptInfoVO {
-			return convertDeptTree(rpcResp.GetTree())
-		},
-	)
+// getDeptTreeBeforeInvoke 规整部门名称查询条件。
+func getDeptTreeBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.GetDeptTreeRequest) error {
+	req.DeptName = strings.TrimSpace(req.DeptName)
+	return nil
 }
 
-// handleListRoles 代理分页查询角色列表。
-func handleListRoles(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListRolesRequest, error) {
-			roleName := strings.TrimSpace(r.URL.Query().Get("roleName"))
-			if roleName == "" {
-				roleName = strings.TrimSpace(r.URL.Query().Get("role_name"))
-			}
-			roleAlias := strings.TrimSpace(r.URL.Query().Get("roleAlias"))
-			if roleAlias == "" {
-				roleAlias = strings.TrimSpace(r.URL.Query().Get("role_alias"))
-			}
-			return &systemv1.ListRolesRequest{
-				Current:   parseQueryInt64(r, "current", 1),
-				Size:      parseQueryInt64(r, "size", 10),
-				RoleName:  roleName,
-				RoleAlias: roleAlias,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListRolesRequest, opts ...grpc.CallOption) (*systemv1.ListRolesResponse, error) {
-			return svcCtx.SystemClient.ListRoles(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListRolesResponse) *response.IPage[*RoleInfoVO] {
-			records := make([]*RoleInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, item := range rpcResp.GetRecords() {
-				if item == nil {
-					continue
-				}
-				records = append(records, &RoleInfoVO{
-					ID:               snowflake.ID(item.GetId()),
-					TenantID:         item.GetTenantId(),
-					ParentID:         snowflake.ID(item.GetParentId()),
-					RoleName:         item.GetRoleName(),
-					RoleAlias:        item.GetRoleAlias(),
-					Sort:             item.GetSort(),
-					DataScopeType:    item.GetDataScopeType(),
-					DataScopeDeptIDs: item.GetDataScopeDeptIds(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// listRolesBeforeInvoke 补齐角色列表默认分页并规整查询参数。
+func listRolesBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListRolesRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.RoleName = strings.TrimSpace(req.RoleName)
+	req.RoleAlias = strings.TrimSpace(req.RoleAlias)
+	return nil
 }
 
-// handleGetRoleMenuKeys 代理查询指定角色已授权的菜单与按钮主键 ID 列表。
-func handleGetRoleMenuKeys(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.GetRoleMenuIdsRequest, error) {
-			raw := strings.TrimSpace(r.URL.Query().Get("role_id"))
-			if raw == "" {
-				raw = strings.TrimSpace(r.URL.Query().Get("roleId"))
-			}
-			if raw == "" {
-				raw = strings.TrimSpace(r.URL.Query().Get("roleIds"))
-			}
-			if raw == "" || strings.Contains(raw, ",") {
-				return nil, xerr.NewCodeError(xerr.RequestParamError, "角色ID格式错误")
-			}
-			roleID, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || roleID <= 0 {
-				return nil, xerr.NewCodeError(xerr.RequestParamError, "角色ID格式错误")
-			}
-			return &systemv1.GetRoleMenuIdsRequest{RoleId: roleID}, nil
-		},
-		func(ctx context.Context, in *systemv1.GetRoleMenuIdsRequest, opts ...grpc.CallOption) (*systemv1.GetRoleMenuIdsResponse, error) {
-			return svcCtx.SystemClient.GetRoleMenuIds(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.GetRoleMenuIdsResponse) *RoleMenuKeysVO {
-			ids := make([]snowflake.ID, 0, len(rpcResp.GetMenuIds()))
-			for _, id := range rpcResp.GetMenuIds() {
-				if id > 0 {
-					ids = append(ids, snowflake.ID(id))
-				}
-			}
-			return &RoleMenuKeysVO{MenuIDs: ids}
-		},
-	)
+// toListRolesVO 将下游角色列表响应转换为兼容分页 VO。
+func toListRolesVO(rpcResp *systemv1.ListRolesResponse) *response.IPage[*RoleInfoVO] {
+	records := make([]*RoleInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, item := range rpcResp.GetRecords() {
+		if item == nil {
+			continue
+		}
+		records = append(records, &RoleInfoVO{
+			ID:               snowflake.ID(item.GetId()),
+			TenantID:         item.GetTenantId(),
+			ParentID:         snowflake.ID(item.GetParentId()),
+			RoleName:         item.GetRoleName(),
+			RoleAlias:        item.GetRoleAlias(),
+			Sort:             item.GetSort(),
+			DataScopeType:    item.GetDataScopeType(),
+			DataScopeDeptIDs: item.GetDataScopeDeptIds(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
+}
+
+// getRoleMenuIdsBeforeInvoke 校验角色 ID 必须为正整数。
+func getRoleMenuIdsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.GetRoleMenuIdsRequest) error {
+	if req.GetRoleId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "角色ID格式错误")
+	}
+	return nil
+}
+
+// toRoleMenuKeysVO 将角色已授权菜单主键响应转换为兼容 VO。
+func toRoleMenuKeysVO(rpcResp *systemv1.GetRoleMenuIdsResponse) *RoleMenuKeysVO {
+	ids := make([]snowflake.ID, 0, len(rpcResp.GetMenuIds()))
+	for _, id := range rpcResp.GetMenuIds() {
+		if id > 0 {
+			ids = append(ids, snowflake.ID(id))
+		}
+	}
+	return &RoleMenuKeysVO{MenuIDs: ids}
 }
 
 // handleGrantRoleMenus 代理为角色分配菜单与按钮权限（成功后清理本实例权限缓存）。
@@ -733,199 +647,125 @@ func toMenuTreeVO(rpcResp *systemv1.GetMenuTreeResponse) []*MenuInfoVO {
 	return list
 }
 
-// handleListDicts 代理分页查询字典列表。
-func handleListDicts(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListDictsRequest, error) {
-			query := r.URL.Query()
-			code := strings.TrimSpace(query.Get("code"))
-			var exact bool
-			if query.Has("exact_code") {
-				var err error
-				exact, err = strconv.ParseBool(query.Get("exact_code"))
-				if err != nil || exact && code == "" {
-					return nil, xerr.NewCode(xerr.RequestParamError)
-				}
-			}
-			dictVal := strings.TrimSpace(query.Get("dictValue"))
-			if dictVal == "" {
-				dictVal = strings.TrimSpace(query.Get("dict_value"))
-			}
-			return &systemv1.ListDictsRequest{
-				Current:   parseQueryInt64(r, "current", 1),
-				Size:      parseQueryInt64(r, "size", 10),
-				Code:      code,
-				DictValue: dictVal,
-				ParentId:  parseQueryInt64(r, "parentId", parseQueryInt64(r, "parent_id", -1)),
-				ExactCode: exact,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListDictsRequest, opts ...grpc.CallOption) (*systemv1.ListDictsResponse, error) {
-			return svcCtx.SystemClient.ListDicts(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListDictsResponse) *response.IPage[*DictInfoVO] {
-			records := make([]*DictInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, d := range rpcResp.GetRecords() {
-				if d == nil {
-					continue
-				}
-				records = append(records, &DictInfoVO{
-					ID:          snowflake.ID(d.GetId()),
-					ParentID:    snowflake.ID(d.GetParentId()),
-					Code:        d.GetCode(),
-					DictKey:     d.GetDictKey(),
-					DictValue:   d.GetDictValue(),
-					DictValueEn: d.GetDictValueEn(),
-					Sort:        d.GetSort(),
-					Remark:      d.GetRemark(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// listDictsBeforeInvoke 补齐字典分页与未传 parentId 时的 -1 默认值并校验 exact_code。
+func listDictsBeforeInvoke(_ context.Context, r *http.Request, req *systemv1.ListDictsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.Code = strings.TrimSpace(req.Code)
+	req.DictValue = strings.TrimSpace(req.DictValue)
+	if req.ExactCode && req.Code == "" {
+		return xerr.NewCode(xerr.RequestParamError)
+	}
+	if strings.TrimSpace(r.URL.Query().Get("parentId")) == "" && strings.TrimSpace(r.URL.Query().Get("parent_id")) == "" {
+		req.ParentId = -1
+	}
+	return nil
 }
 
-// handleListParams 代理分页查询系统动态参数列表。
-func handleListParams(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListParamsRequest, error) {
-			paramName := strings.TrimSpace(r.URL.Query().Get("paramName"))
-			if paramName == "" {
-				paramName = strings.TrimSpace(r.URL.Query().Get("param_name"))
-			}
-			paramKey := strings.TrimSpace(r.URL.Query().Get("paramKey"))
-			if paramKey == "" {
-				paramKey = strings.TrimSpace(r.URL.Query().Get("param_key"))
-			}
-			return &systemv1.ListParamsRequest{
-				Current:   parseQueryInt64(r, "current", 1),
-				Size:      parseQueryInt64(r, "size", 10),
-				ParamName: paramName,
-				ParamKey:  paramKey,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListParamsRequest, opts ...grpc.CallOption) (*systemv1.ListParamsResponse, error) {
-			return svcCtx.SystemClient.ListParams(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListParamsResponse) *response.IPage[*ParamInfoVO] {
-			records := make([]*ParamInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, p := range rpcResp.GetRecords() {
-				if p == nil {
-					continue
-				}
-				records = append(records, &ParamInfoVO{
-					ID:         snowflake.ID(p.GetId()),
-					TenantID:   p.GetTenantId(),
-					ParamName:  p.GetParamName(),
-					ParamKey:   p.GetParamKey(),
-					ParamValue: p.GetParamValue(),
-					Remark:     p.GetRemark(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// toListDictsVO 将下游字典分页响应转换为兼容分页 VO。
+func toListDictsVO(rpcResp *systemv1.ListDictsResponse) *response.IPage[*DictInfoVO] {
+	records := make([]*DictInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, d := range rpcResp.GetRecords() {
+		if d == nil {
+			continue
+		}
+		records = append(records, &DictInfoVO{
+			ID:          snowflake.ID(d.GetId()),
+			ParentID:    snowflake.ID(d.GetParentId()),
+			Code:        d.GetCode(),
+			DictKey:     d.GetDictKey(),
+			DictValue:   d.GetDictValue(),
+			DictValueEn: d.GetDictValueEn(),
+			Sort:        d.GetSort(),
+			Remark:      d.GetRemark(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
 
-// handleListPosts 代理分页查询系统岗位列表。
-func handleListPosts(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListPostsRequest, error) {
-			postCode := strings.TrimSpace(r.URL.Query().Get("postCode"))
-			if postCode == "" {
-				postCode = strings.TrimSpace(r.URL.Query().Get("post_code"))
-			}
-			postName := strings.TrimSpace(r.URL.Query().Get("postName"))
-			if postName == "" {
-				postName = strings.TrimSpace(r.URL.Query().Get("post_name"))
-			}
-			return &systemv1.ListPostsRequest{
-				Current:  parseQueryInt64(r, "current", 1),
-				Size:     parseQueryInt64(r, "size", 10),
-				PostCode: postCode,
-				PostName: postName,
-				Category: int32(parseQueryInt64(r, "category", 0)),
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListPostsRequest, opts ...grpc.CallOption) (*systemv1.ListPostsResponse, error) {
-			return svcCtx.SystemClient.ListPosts(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListPostsResponse) *response.IPage[*PostInfoVO] {
-			records := make([]*PostInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, p := range rpcResp.GetRecords() {
-				if p == nil {
-					continue
-				}
-				records = append(records, &PostInfoVO{
-					ID:       snowflake.ID(p.GetId()),
-					TenantID: p.GetTenantId(),
-					Category: p.GetCategory(),
-					PostCode: p.GetPostCode(),
-					PostName: p.GetPostName(),
-					Sort:     p.GetSort(),
-					Remark:   p.GetRemark(),
-					Status:   p.GetStatus(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// listParamsBeforeInvoke 补齐动态参数分页并规整查询参数。
+func listParamsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListParamsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.ParamName = strings.TrimSpace(req.ParamName)
+	req.ParamKey = strings.TrimSpace(req.ParamKey)
+	return nil
 }
 
-// handleGetRegionTree 代理查询国家/省/市/区县多级行政区划树。
-func handleGetRegionTree(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.GetRegionTreeRequest, error) {
-			parentCode := strings.TrimSpace(r.URL.Query().Get("parentCode"))
-			if parentCode == "" {
-				parentCode = strings.TrimSpace(r.URL.Query().Get("parent_code"))
-			}
-			return &systemv1.GetRegionTreeRequest{
-				ParentCode: parentCode,
-				Name:       strings.TrimSpace(r.URL.Query().Get("name")),
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.GetRegionTreeRequest, opts ...grpc.CallOption) (*systemv1.GetRegionTreeResponse, error) {
-			return svcCtx.SystemClient.GetRegionTree(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.GetRegionTreeResponse) []*RegionInfoVO {
-			return toRegionVOList(rpcResp.GetTree())
-		},
-	)
+// toListParamsVO 将下游动态参数响应转换为兼容分页 VO。
+func toListParamsVO(rpcResp *systemv1.ListParamsResponse) *response.IPage[*ParamInfoVO] {
+	records := make([]*ParamInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, p := range rpcResp.GetRecords() {
+		if p == nil {
+			continue
+		}
+		records = append(records, &ParamInfoVO{
+			ID:         snowflake.ID(p.GetId()),
+			TenantID:   p.GetTenantId(),
+			ParamName:  p.GetParamName(),
+			ParamKey:   p.GetParamKey(),
+			ParamValue: p.GetParamValue(),
+			Remark:     p.GetRemark(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
 
-// handleListRegions 代理查询行政区划平铺列表或按父编码懒加载列表。
-func handleListRegions(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListRegionsRequest, error) {
-			parentCode := strings.TrimSpace(r.URL.Query().Get("parentCode"))
-			if parentCode == "" {
-				parentCode = strings.TrimSpace(r.URL.Query().Get("parent_code"))
-			}
-			return &systemv1.ListRegionsRequest{
-				ParentCode:  parentCode,
-				Code:        strings.TrimSpace(r.URL.Query().Get("code")),
-				Name:        strings.TrimSpace(r.URL.Query().Get("name")),
-				RegionLevel: int32(parseQueryInt64(r, "regionLevel", parseQueryInt64(r, "region_level", 0))),
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListRegionsRequest, opts ...grpc.CallOption) (*systemv1.ListRegionsResponse, error) {
-			return svcCtx.SystemClient.ListRegions(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListRegionsResponse) []*RegionInfoVO {
-			return toRegionVOList(rpcResp.GetRecords())
-		},
-	)
+// listPostsBeforeInvoke 补齐岗位分页并规整查询参数。
+func listPostsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListPostsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.PostCode = strings.TrimSpace(req.PostCode)
+	req.PostName = strings.TrimSpace(req.PostName)
+	return nil
+}
+
+// toListPostsVO 将下游岗位列表响应转换为兼容分页 VO。
+func toListPostsVO(rpcResp *systemv1.ListPostsResponse) *response.IPage[*PostInfoVO] {
+	records := make([]*PostInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, p := range rpcResp.GetRecords() {
+		if p == nil {
+			continue
+		}
+		records = append(records, &PostInfoVO{
+			ID:       snowflake.ID(p.GetId()),
+			TenantID: p.GetTenantId(),
+			Category: p.GetCategory(),
+			PostCode: p.GetPostCode(),
+			PostName: p.GetPostName(),
+			Sort:     p.GetSort(),
+			Remark:   p.GetRemark(),
+			Status:   p.GetStatus(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
+}
+
+// getRegionTreeBeforeInvoke 规整行政区划树查询参数。
+func getRegionTreeBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.GetRegionTreeRequest) error {
+	req.ParentCode = strings.TrimSpace(req.ParentCode)
+	req.Name = strings.TrimSpace(req.Name)
+	return nil
+}
+
+// listRegionsBeforeInvoke 规整行政区划列表查询参数。
+func listRegionsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListRegionsRequest) error {
+	req.ParentCode = strings.TrimSpace(req.ParentCode)
+	req.Code = strings.TrimSpace(req.Code)
+	req.Name = strings.TrimSpace(req.Name)
+	return nil
 }
 
 // handleDeleteRegions 代理批量逻辑删除行政区划节点（以区划编码而非雪花 ID 作为删除键）。
@@ -1016,109 +856,88 @@ func toRegionVOList(items []*systemv1.RegionInfo) []*RegionInfoVO {
 	return out
 }
 
-// handleListAuditLogs 代理分页查询 API 操作审计日志列表。
-func handleListAuditLogs(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListAuditLogsRequest, error) {
-			traceID := strings.TrimSpace(r.URL.Query().Get("traceId"))
-			if traceID == "" {
-				traceID = strings.TrimSpace(r.URL.Query().Get("trace_id"))
-			}
-			return &systemv1.ListAuditLogsRequest{
-				Current:    parseQueryInt64(r, "current", 1),
-				Size:       parseQueryInt64(r, "size", 10),
-				Account:    strings.TrimSpace(r.URL.Query().Get("account")),
-				Method:     strings.TrimSpace(r.URL.Query().Get("method")),
-				Path:       strings.TrimSpace(r.URL.Query().Get("path")),
-				StatusCode: int32(parseQueryInt64(r, "statusCode", parseQueryInt64(r, "status_code", 0))),
-				TraceId:    traceID,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListAuditLogsRequest, opts ...grpc.CallOption) (*systemv1.ListAuditLogsResponse, error) {
-			return svcCtx.SystemClient.ListAuditLogs(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListAuditLogsResponse) *response.IPage[*AuditLogInfoVO] {
-			records := make([]*AuditLogInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, item := range rpcResp.GetRecords() {
-				if item == nil {
-					continue
-				}
-				records = append(records, &AuditLogInfoVO{
-					ID:          snowflake.ID(item.GetId()),
-					TenantID:    item.GetTenantId(),
-					ServiceName: item.GetServiceName(),
-					UserID:      snowflake.ID(item.GetUserId()),
-					Account:     item.GetAccount(),
-					Method:      item.GetMethod(),
-					Path:        item.GetPath(),
-					QueryParams: item.GetQueryParams(),
-					RequestBody: item.GetRequestBody(),
-					StatusCode:  item.GetStatusCode(),
-					DurationMs:  item.GetDurationMs(),
-					ClientIP:    item.GetClientIp(),
-					TraceID:     item.GetTraceId(),
-					CreatedAt:   item.GetCreatedAt(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// listAuditLogsBeforeInvoke 补齐操作审计日志分页并规整查询参数。
+func listAuditLogsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListAuditLogsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.Account = strings.TrimSpace(req.Account)
+	req.Method = strings.TrimSpace(req.Method)
+	req.Path = strings.TrimSpace(req.Path)
+	req.TraceId = strings.TrimSpace(req.TraceId)
+	return nil
 }
 
-// handleListErrorLogs 代理分页查询系统全局异常日志列表。
-func handleListErrorLogs(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListErrorLogsRequest, error) {
-			serviceName := strings.TrimSpace(r.URL.Query().Get("serviceName"))
-			if serviceName == "" {
-				serviceName = strings.TrimSpace(r.URL.Query().Get("service_name"))
-			}
-			traceID := strings.TrimSpace(r.URL.Query().Get("traceId"))
-			if traceID == "" {
-				traceID = strings.TrimSpace(r.URL.Query().Get("trace_id"))
-			}
-			return &systemv1.ListErrorLogsRequest{
-				Current:     parseQueryInt64(r, "current", 1),
-				Size:        parseQueryInt64(r, "size", 10),
-				ServiceName: serviceName,
-				Method:      strings.TrimSpace(r.URL.Query().Get("method")),
-				Path:        strings.TrimSpace(r.URL.Query().Get("path")),
-				TraceId:     traceID,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListErrorLogsRequest, opts ...grpc.CallOption) (*systemv1.ListErrorLogsResponse, error) {
-			return svcCtx.SystemClient.ListErrorLogs(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListErrorLogsResponse) *response.IPage[*ErrorLogInfoVO] {
-			records := make([]*ErrorLogInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, item := range rpcResp.GetRecords() {
-				if item == nil {
-					continue
-				}
-				records = append(records, &ErrorLogInfoVO{
-					ID:          snowflake.ID(item.GetId()),
-					TenantID:    item.GetTenantId(),
-					ServiceName: item.GetServiceName(),
-					UserID:      snowflake.ID(item.GetUserId()),
-					Account:     item.GetAccount(),
-					Method:      item.GetMethod(),
-					Path:        item.GetPath(),
-					QueryParams: item.GetQueryParams(),
-					RequestBody: item.GetRequestBody(),
-					StatusCode:  item.GetStatusCode(),
-					ErrorType:   item.GetErrorType(),
-					ErrorMsg:    item.GetErrorMsg(),
-					StackTrace:  item.GetStackTrace(),
-					ClientIP:    item.GetClientIp(),
-					TraceID:     item.GetTraceId(),
-					CreatedAt:   item.GetCreatedAt(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// toListAuditLogsVO 将下游操作审计日志响应转换为兼容分页 VO。
+func toListAuditLogsVO(rpcResp *systemv1.ListAuditLogsResponse) *response.IPage[*AuditLogInfoVO] {
+	records := make([]*AuditLogInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, item := range rpcResp.GetRecords() {
+		if item == nil {
+			continue
+		}
+		records = append(records, &AuditLogInfoVO{
+			ID:          snowflake.ID(item.GetId()),
+			TenantID:    item.GetTenantId(),
+			ServiceName: item.GetServiceName(),
+			UserID:      snowflake.ID(item.GetUserId()),
+			Account:     item.GetAccount(),
+			Method:      item.GetMethod(),
+			Path:        item.GetPath(),
+			QueryParams: item.GetQueryParams(),
+			RequestBody: item.GetRequestBody(),
+			StatusCode:  item.GetStatusCode(),
+			DurationMs:  item.GetDurationMs(),
+			ClientIP:    item.GetClientIp(),
+			TraceID:     item.GetTraceId(),
+			CreatedAt:   item.GetCreatedAt(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
+}
+
+// listErrorLogsBeforeInvoke 补齐异常日志分页并规整查询参数。
+func listErrorLogsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListErrorLogsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.ServiceName = strings.TrimSpace(req.ServiceName)
+	req.Method = strings.TrimSpace(req.Method)
+	req.Path = strings.TrimSpace(req.Path)
+	req.TraceId = strings.TrimSpace(req.TraceId)
+	return nil
+}
+
+// toListErrorLogsVO 将下游系统全局异常日志响应转换为兼容分页 VO。
+func toListErrorLogsVO(rpcResp *systemv1.ListErrorLogsResponse) *response.IPage[*ErrorLogInfoVO] {
+	records := make([]*ErrorLogInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, item := range rpcResp.GetRecords() {
+		if item == nil {
+			continue
+		}
+		records = append(records, &ErrorLogInfoVO{
+			ID:          snowflake.ID(item.GetId()),
+			TenantID:    item.GetTenantId(),
+			ServiceName: item.GetServiceName(),
+			UserID:      snowflake.ID(item.GetUserId()),
+			Account:     item.GetAccount(),
+			Method:      item.GetMethod(),
+			Path:        item.GetPath(),
+			QueryParams: item.GetQueryParams(),
+			RequestBody: item.GetRequestBody(),
+			StatusCode:  item.GetStatusCode(),
+			ErrorType:   item.GetErrorType(),
+			ErrorMsg:    item.GetErrorMsg(),
+			StackTrace:  item.GetStackTrace(),
+			ClientIP:    item.GetClientIp(),
+			TraceID:     item.GetTraceId(),
+			CreatedAt:   item.GetCreatedAt(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }

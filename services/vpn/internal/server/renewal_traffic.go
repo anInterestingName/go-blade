@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -20,65 +21,196 @@ const (
 	trafficElapsed
 )
 
-func (s *Server) processDueTraffic(ctx context.Context) {
-	var due []subscription
-	if err := s.db.WithContext(database.WithSkipTracing(ctx)).Table("blade_vpn_subscription").
-		Select("id", "tenant_id").Where("is_deleted = 0 AND traffic_next_attempt <= ? AND status = ?",
-		time.Now().UTC(), subscriptionDelivered).Order("traffic_next_attempt, id").Limit(20).Scan(&due).Error; err != nil {
-		return
+func (s *Server) processDueTraffic(ctx context.Context) (bool, error) {
+	if s.isPostgres() {
+		return s.processDueTrafficPG(ctx)
 	}
-	for _, row := range due {
-		if ctx.Err() != nil {
-			return
-		}
-		s.processTrafficPeriod(tenant.WithTenant(ctx, row.TenantID), row.ID)
-	}
+	return s.processDueTrafficCAS(ctx)
 }
 
-func (s *Server) processTrafficPeriod(ctx context.Context, id snowflake.ID) {
-	ctx, cancel := context.WithTimeout(ctx, subscriptionWorkTimeout)
-	defer cancel()
+func (s *Server) processDueTrafficPG(ctx context.Context) (bool, error) {
+	var worked bool
+	var firstErr error
+	for range subscriptionBatchLimit {
+		if ctx.Err() != nil {
+			return worked, ctx.Err()
+		}
+		now := time.Now().UTC()
+		token := snowflake.NextID()
+		claimed, ok, err := s.claimNextTrafficPG(ctx, token, now)
+		if err != nil {
+			if !errors.Is(ctx.Err(), context.Canceled) {
+				logVPNWorkerError(ctx, "VPN 流量周期任务认领失败", 0, "", "", "claim_traffic", vpnWorkerErrorCategory(err))
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			return worked, firstErr
+		}
+		if !ok {
+			return worked, firstErr
+		}
+		worked = true
+		if itemErr := s.processClaimedTrafficPeriod(tenant.WithTenant(ctx, claimed.TenantID), claimed.ID, token, now); itemErr != nil && firstErr == nil {
+			firstErr = itemErr
+		}
+	}
+	return worked, firstErr
+}
+
+// claimNextTrafficPG 在 PostgreSQL 下使用 FOR UPDATE SKIP LOCKED 原子认领一条到期流量周期任务并立即提交 45s 租约，
+// 释放行锁后再由调用方发起外部面板请求；原生 SQL 显式保留 tenant_id 与 is_deleted = 0 隔离条件。
+func (s *Server) claimNextTrafficPG(ctx context.Context, token snowflake.ID, now time.Time) (subscription, bool, error) {
+	claimCtx := database.WithSkipTracing(database.WithSensitiveSQL(ctx))
+	leaseUntil := now.Add(subscriptionLease)
+	var rows []subscription
+	err := s.pollDB().WithContext(claimCtx).Raw(`
+WITH candidate AS (
+	SELECT id, tenant_id
+	FROM blade_vpn_subscription
+	WHERE is_deleted = 0
+	  AND tenant_id <> ''
+	  AND traffic_next_attempt <= ?
+	  AND status = ?
+	ORDER BY traffic_next_attempt, id
+	FOR UPDATE SKIP LOCKED
+	LIMIT 1
+)
+UPDATE blade_vpn_subscription AS s
+SET lease_token = ?, traffic_next_attempt = ?, update_time = ?, update_user = 0
+FROM candidate
+WHERE s.id = candidate.id
+  AND s.tenant_id = candidate.tenant_id
+  AND s.tenant_id COLLATE "C" = candidate.tenant_id
+  AND s.is_deleted = 0
+RETURNING s.id, s.tenant_id, s.lease_token`,
+		now, subscriptionDelivered,
+		token, leaseUntil, now,
+	).Scan(&rows).Error
+	if err != nil {
+		return subscription{}, false, err
+	}
+	if len(rows) == 0 {
+		return subscription{}, false, nil
+	}
+	return rows[0], true, nil
+}
+
+func (s *Server) processDueTrafficCAS(ctx context.Context) (bool, error) {
+	var due []subscription
+	if err := s.pollDB().WithContext(database.WithSkipTracing(ctx)).Table("blade_vpn_subscription").
+		Select("id", "tenant_id").Where("is_deleted = 0 AND traffic_next_attempt <= ? AND status = ?",
+		time.Now().UTC(), subscriptionDelivered).Order("traffic_next_attempt, id").Limit(subscriptionBatchLimit).Scan(&due).Error; err != nil {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			logVPNWorkerError(ctx, "VPN 流量周期任务扫描失败", 0, "", "", "scan_due_traffic", vpnWorkerErrorCategory(err))
+		}
+		return false, err
+	}
+	if len(due) == 0 {
+		return false, nil
+	}
+	var worked bool
+	var firstErr error
+	for _, row := range due {
+		if ctx.Err() != nil {
+			return worked, ctx.Err()
+		}
+		itemWorked, itemErr := s.processTrafficPeriod(tenant.WithTenant(ctx, row.TenantID), row.ID)
+		if itemWorked {
+			worked = true
+		}
+		if itemErr != nil && firstErr == nil {
+			firstErr = itemErr
+		}
+	}
+	return worked, firstErr
+}
+
+func (s *Server) processTrafficPeriod(ctx context.Context, id snowflake.ID) (bool, error) {
 	now, token := time.Now().UTC(), snowflake.NextID()
 	claimed := subscriptionRows(ctx, s.db).Where("id = ? AND status = ? AND traffic_next_attempt <= ?", id, subscriptionDelivered, now).
 		Updates(map[string]any{"lease_token": token, "traffic_next_attempt": now.Add(subscriptionLease), "update_time": now, "update_user": 0})
-	if claimed.Error != nil || claimed.RowsAffected != 1 {
-		return
+	if claimed.Error != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", id, tenant.FromTenant(ctx), "", "claim_traffic", vpnWorkerErrorCategory(claimed.Error))
+		return false, claimed.Error
 	}
-	row := subscription{ID: id, LeaseToken: token}
+	if claimed.RowsAffected != 1 {
+		return false, nil
+	}
+	return true, s.processClaimedTrafficPeriod(ctx, id, token, now)
+}
+
+func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snowflake.ID, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, subscriptionWorkTimeout)
+	defer cancel()
+	row := subscription{ID: id, LeaseToken: token, TenantID: tenant.FromTenant(ctx)}
 	defer func() {
 		save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer stop()
-		now := time.Now().UTC()
-		subscriptionRows(save, s.db).Where("id = ? AND lease_token = ? AND traffic_next_attempt IS NOT NULL", id, token).
-			Updates(map[string]any{"traffic_next_attempt": now.Add(subscriptionReadbackWait), "lease_token": 0, "update_time": now, "update_user": 0})
+		releaseNow := time.Now().UTC()
+		if err := subscriptionRows(save, s.db).Where("id = ? AND lease_token = ? AND traffic_next_attempt IS NOT NULL", id, token).
+			Updates(map[string]any{"traffic_next_attempt": releaseNow.Add(subscriptionReadbackWait), "lease_token": 0, "update_time": releaseNow, "update_user": 0}).Error; err != nil {
+			logVPNWorkerError(save, "VPN 流量周期任务处理异常", id, row.TenantID, row.PanelKey, "release_traffic_lease", vpnWorkerErrorCategory(err))
+		}
 	}()
 	if err := subscriptionRows(ctx, s.db).Where("id = ? AND lease_token = ?", id, token).Take(&row).Error; err != nil {
-		return
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", id, row.TenantID, row.PanelKey, "load_claimed_traffic", vpnWorkerErrorCategory(err))
+		return err
 	}
 	if row.TrafficState == trafficPending && row.ExpiresAt <= now.Unix() {
-		updateTrafficState(ctx, s.db, row, trafficElapsed)
-		return
+		if err := updateTrafficState(ctx, s.db, row, trafficElapsed); err != nil {
+			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
+			return err
+		}
+		return nil
 	}
 	panel, writer, err := s.operationPanel(ctx, row.PanelKey)
-	if err != nil || writer == nil {
-		return
+	if err != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_operation_panel", vpnWorkerErrorCategory(err))
+		return err
+	}
+	if writer == nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_operation_panel", "writer_unavailable")
+		return marzban.ErrUnavailable
 	}
 	account, err := s.subscriptionAccount(ctx, row)
-	if err != nil || row.RemoteCreatedAt == "" || row.RemoteCreatedAt != account.RemoteCreatedAt {
-		return
+	if err != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_load_account", vpnWorkerErrorCategory(err))
+		return err
+	}
+	if row.RemoteCreatedAt == "" || row.RemoteCreatedAt != account.RemoteCreatedAt {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_load_account", "remote_created_at_mismatch")
+		return marzban.ErrResponse
 	}
 	snapshot, err := panel.Account(ctx, account.Username)
-	if err != nil || snapshot.Username != account.Username || snapshot.CreatedAt != account.RemoteCreatedAt || snapshot.Status == "on_hold" {
-		return
+	if err != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_panel_account", vpnWorkerErrorCategory(err))
+		return err
+	}
+	if snapshot.Username != account.Username || snapshot.CreatedAt != account.RemoteCreatedAt {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_panel_account", "account_snapshot_mismatch")
+		return marzban.ErrResponse
+	}
+	if snapshot.Status == "on_hold" {
+		return nil
 	}
 	fresh := row.TrafficState == trafficPending
-	if fresh && !s.prepareTrafficPeriod(ctx, &row, snapshot) {
-		return
+	if fresh {
+		prepared, prepErr := s.prepareTrafficPeriod(ctx, &row, snapshot)
+		if prepErr != nil {
+			return prepErr
+		}
+		if !prepared {
+			return nil
+		}
 	}
 	if row.ExpiresAt <= time.Now().Unix() {
 		// 已读回同一账户，放弃过期额度。后续周期会从面板最新累计用量起算。
-		updateTrafficState(ctx, s.db, row, trafficElapsed)
-		return
+		if err := updateTrafficState(ctx, s.db, row, trafficElapsed); err != nil {
+			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
+			return err
+		}
+		return nil
 	}
 	quota := row.QuotaBytes
 	if quota != 0 {
@@ -87,18 +219,29 @@ func (s *Server) processTrafficPeriod(ctx context.Context, id snowflake.ID) {
 	change := marzban.AccountChange{QuotaBytes: &quota, DisableAutomaticReset: true}
 	if !change.Matches(snapshot) {
 		snapshot, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+		if err != nil {
+			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_change_account", vpnWorkerErrorCategory(err))
+			return err
+		}
 	}
-	if err == nil && change.Matches(snapshot) && snapshot.Username == account.Username && snapshot.CreatedAt == account.RemoteCreatedAt {
-		save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer stop()
-		updateTrafficState(save, s.db, row, trafficApplied)
+	if !change.Matches(snapshot) || snapshot.Username != account.Username || snapshot.CreatedAt != account.RemoteCreatedAt {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_change_account", "account_snapshot_mismatch")
+		return marzban.ErrResponse
 	}
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer stop()
+	if err := updateTrafficState(save, s.db, row, trafficApplied); err != nil {
+		logVPNWorkerError(save, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
+		return err
+	}
+	return nil
 }
 
-func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, snapshot marzban.AccountSnapshot) bool {
+func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, snapshot marzban.AccountSnapshot) (bool, error) {
 	if snapshot.UsedBytes == nil || snapshot.ExpiresAt == nil || *snapshot.UsedBytes < 0 ||
 		*snapshot.UsedBytes > math.MaxInt64-row.QuotaBytes {
-		return false
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_prepare_period", "invalid_usage_snapshot")
+		return false, marzban.ErrResponse
 	}
 	var started bool
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -129,16 +272,20 @@ func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, sn
 		started = res.RowsAffected == 1
 		return res.Error
 	})
-	if err == nil && started {
-		row.TrafficState, row.UsageBaseline = trafficPrepared, *snapshot.UsedBytes
-		return true
+	if err != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_prepare_period", vpnWorkerErrorCategory(err))
+		return false, err
 	}
-	return false
+	if started {
+		row.TrafficState, row.UsageBaseline = trafficPrepared, *snapshot.UsedBytes
+		return true, nil
+	}
+	return false, nil
 }
 
-func updateTrafficState(ctx context.Context, db *gorm.DB, row subscription, state int16) {
-	subscriptionRows(ctx, db).Where("id = ? AND lease_token = ? AND status = ? AND traffic_state = ?",
+func updateTrafficState(ctx context.Context, db *gorm.DB, row subscription, state int16) error {
+	return subscriptionRows(ctx, db).Where("id = ? AND lease_token = ? AND status = ? AND traffic_state = ?",
 		row.ID, row.LeaseToken, subscriptionDelivered, row.TrafficState).Updates(map[string]any{
 		"traffic_state": state, "traffic_next_attempt": nil, "lease_token": 0, "update_time": time.Now().UTC(), "update_user": 0,
-	})
+	}).Error
 }

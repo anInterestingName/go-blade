@@ -32,6 +32,8 @@ type (
 	contractExactPermKey           struct{}
 	contractBypassReplayKey        struct{}
 	contractHeaderKeyIdempotentKey struct{}
+	contractSkipAuditKey           struct{}
+	contractSkipErrorLogKey        struct{}
 )
 
 type paramRouteEntry struct {
@@ -49,6 +51,7 @@ type ContractRuntime struct {
 	paramRoutes       map[string][]paramRouteEntry
 	publicPaths       map[string]struct{}
 	optionalAuthPaths map[string]struct{}
+	publicGuards      map[string]func(*http.Request) bool
 	adapters          *gateway.RuntimeAdapters
 }
 
@@ -60,6 +63,7 @@ func NewContractRuntime(svcCtx *svc.ServiceContext) *ContractRuntime {
 		paramRoutes:       make(map[string][]paramRouteEntry),
 		publicPaths:       make(map[string]struct{}),
 		optionalAuthPaths: make(map[string]struct{}),
+		publicGuards:      make(map[string]func(*http.Request) bool),
 	}
 	rt.adapters = &gateway.RuntimeAdapters{
 		RegisterRoute:      rt.registerRoute,
@@ -121,6 +125,12 @@ func (c *ContractRuntime) GovernanceMiddleware() func(http.HandlerFunc) http.Han
 					}
 					if route.EffectiveAuth().ExactPermission {
 						r = r.WithContext(context.WithValue(r.Context(), contractExactPermKey{}, true))
+					}
+					if route.Binding.SkipAudit {
+						r = r.WithContext(context.WithValue(r.Context(), contractSkipAuditKey{}, true))
+					}
+					if route.Binding.SkipErrorLog {
+						r = r.WithContext(context.WithValue(r.Context(), contractSkipErrorLogKey{}, true))
 					}
 				}
 			}
@@ -188,6 +198,72 @@ func (c *ContractRuntime) IsHeaderKeyIdempotent(r *http.Request) bool {
 // SkipGatewayIdempotentMiddleware 判断当前请求是否应跳过全局前置 IdempotentMiddleware（包含 BYPASS_REPLAY 与 HEADER_KEY）。
 func (c *ContractRuntime) SkipGatewayIdempotentMiddleware(r *http.Request) bool {
 	return c.IsBypassReplay(r) || c.IsHeaderKeyIdempotent(r)
+}
+
+// SkipAuditMiddleware 判断当前请求匹配的契约路由是否声明跳过网关操作审计中间件。
+func (c *ContractRuntime) SkipAuditMiddleware(r *http.Request) bool {
+	if r != nil {
+		if marked, _ := r.Context().Value(contractSkipAuditKey{}).(bool); marked {
+			return true
+		}
+	}
+	route, ok := c.LookupRoute(r)
+	return ok && route.Binding.SkipAudit
+}
+
+// SkipErrorLogMiddleware 判断当前请求匹配的契约路由是否声明跳过网关异常日志采集中间件。
+func (c *ContractRuntime) SkipErrorLogMiddleware(r *http.Request) bool {
+	if r != nil {
+		if marked, _ := r.Context().Value(contractSkipErrorLogKey{}).(bool); marked {
+			return true
+		}
+	}
+	route, ok := c.LookupRoute(r)
+	return ok && route.Binding.SkipErrorLog
+}
+
+// PublicGuardDecision 表示公开路由自定义匿名守卫的判定结果。
+type PublicGuardDecision uint8
+
+const (
+	// PublicGuardNone 表示该路由未注册匿名守卫，沿用标准鉴权流程。
+	PublicGuardNone PublicGuardDecision = iota
+	// PublicGuardAllow 表示匿名守卫已放行，跳过用户认证与请求头租户注入。
+	PublicGuardAllow
+	// PublicGuardDeny 表示匿名守卫拒绝放行，要求执行严格用户鉴权。
+	PublicGuardDeny
+)
+
+// RegisterPublicGuard 为指定 PUBLIC 契约方法注册额外的请求级匿名放行校验函数。
+// 若校验返回 false，网关鉴权层将拒绝匿名穿透并强制校验用户令牌。
+func (c *ContractRuntime) RegisterPublicGuard(fullMethod string, guard func(*http.Request) bool) {
+	if c == nil || fullMethod == "" || guard == nil {
+		return
+	}
+	c.mu.Lock()
+	c.publicGuards[fullMethod] = guard
+	c.mu.Unlock()
+}
+
+// EvaluatePublicGuard 判定当前请求在命中 PUBLIC 契约路由时的匿名守卫策略。
+func (c *ContractRuntime) EvaluatePublicGuard(r *http.Request) PublicGuardDecision {
+	if c == nil || r == nil {
+		return PublicGuardNone
+	}
+	route, ok := c.LookupRoute(r)
+	if !ok || route.EffectiveAuth().Access != contract.AccessPublic {
+		return PublicGuardNone
+	}
+	c.mu.RLock()
+	guard := c.publicGuards[route.FullMethod]
+	c.mu.RUnlock()
+	if guard == nil {
+		return PublicGuardNone
+	}
+	if guard(r) {
+		return PublicGuardAllow
+	}
+	return PublicGuardDeny
 }
 
 // IsExactPermission 判断当前请求匹配的契约路由是否要求实时精确权限校验。
@@ -486,15 +562,27 @@ func (c *ContractRuntime) verifyTenant(ctx context.Context, access contract.Acce
 			}
 			return tenant.WithTenant(ctx, commerceTID), nil
 		}
-		claims := jwt.FromClaims(ctx)
-		if claims == nil || claims.TenantID != commerceTID || tenant.FromTenant(ctx) != commerceTID {
+		claims, err := jwt.RequireTenantClaims(ctx)
+		if err != nil || claims.TenantID != commerceTID {
 			return ctx, xerr.NewCodeError(xerr.Forbidden, "经营租户不匹配")
+		}
+		return ctx, nil
+	case contract.TenantModePlatformOnly:
+		if access == contract.AccessPublic {
+			if explicit, ok := tenant.ExplicitFromTenant(ctx); ok && explicit != tenant.DefaultTenantID {
+				return ctx, xerr.NewCodeError(xerr.Forbidden, "仅平台租户允许访问该接口")
+			}
+			return tenant.WithTenant(ctx, tenant.DefaultTenantID), nil
+		}
+		claims, err := jwt.RequireTenantClaims(ctx)
+		if err != nil || claims.TenantID != tenant.DefaultTenantID {
+			return ctx, xerr.NewCodeError(xerr.Forbidden, "仅平台租户允许访问该接口")
 		}
 		return ctx, nil
 	case contract.TenantModeRequired:
 		claims := jwt.FromClaims(ctx)
 		if claims != nil {
-			if strings.TrimSpace(claims.TenantID) == "" || tenant.FromTenant(ctx) != claims.TenantID {
+			if _, err := jwt.RequireTenantClaims(ctx); err != nil {
 				return ctx, xerr.NewCodeError(xerr.Forbidden, "租户信息不匹配，拒绝跨租户访问")
 			}
 			return ctx, nil
@@ -521,6 +609,16 @@ func (c *ContractRuntime) mapError(_ context.Context, profile contract.ErrorProf
 		return commerceSafeError(err)
 	case contract.ErrorProfilePayment:
 		return paymentSafeError(err)
+	case contract.ErrorProfileVPNAccount:
+		return mapVPNRPCError(err, vpnAccountRPCErrOpts)
+	case contract.ErrorProfileVPNManaged:
+		return mapVPNRPCError(err, vpnManagedRPCErrOpts)
+	case contract.ErrorProfileVPNPanel:
+		return mapVPNRPCError(err, vpnPanelRPCErrOpts)
+	case contract.ErrorProfileVPNPlan:
+		return mapVPNRPCError(err, vpnPlanRPCErrOpts)
+	case contract.ErrorProfileVPNSubscription:
+		return mapVPNRPCError(err, vpnSubscriptionRPCErrOpts)
 	default:
 		return err
 	}

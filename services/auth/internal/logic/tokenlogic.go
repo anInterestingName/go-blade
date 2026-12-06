@@ -5,14 +5,14 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/ratelimit"
-	pkgredis "github.com/go-blade/pkg/redis"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/model"
@@ -142,7 +142,7 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 		return nil, nil, xerr.NewLocalizedCodeError(l.ctx, xerr.CaptchaError, "请输入验证码", "Enter the CAPTCHA code")
 	}
 
-	pass, err := pkgredis.VerifyCaptcha(l.ctx, captchaKey, captchaCode, true)
+	pass, err := pkgcaptcha.VerifyCaptcha(l.ctx, captchaKey, captchaCode, true)
 	if err != nil {
 		l.Errorf("VerifyCaptcha failed: %v", err)
 		return nil, nil, xerr.NewErrMsg("验证码服务异常")
@@ -290,18 +290,8 @@ func (l *TokenLogic) resolveRoleName(ctx context.Context, user model.User) (stri
 }
 
 func parseRoleIDs(raw string) []int64 {
-	parts := strings.Split(raw, ",")
-	ids := make([]int64, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if id, err := strconv.ParseInt(p, 10, 64); err == nil && id > 0 {
-			ids = append(ids, id)
-		}
-	}
-	return ids
+	ids, _ := snowflake.ParseIDList(raw, snowflake.WithSkipInvalid())
+	return snowflake.IDsToInt64(ids)
 }
 
 // IssueForUser 在邮箱凭证消费后重新加载当前账号状态、角色与锁定规则并签发同一双Token。

@@ -47,11 +47,17 @@ const (
 	BlacklistKeyPrefix = "blade:jwt:blacklist:"
 	// DefaultRevokeTTL 当无法提取有效剩余过期时间时默认使用的黑名单保留时长
 	DefaultRevokeTTL = 2 * time.Hour
+
+	defaultMemBlacklistMaxEntries = 10000
+	memBlacklistSweepThreshold    = 256
+	memBlacklistSweepInterval     = 64
 )
 
 var (
-	blacklistMu  sync.RWMutex
-	memBlacklist = make(map[string]time.Time)
+	blacklistMu          sync.RWMutex
+	memBlacklist         = make(map[string]time.Time)
+	memBlacklistMaxSize  = defaultMemBlacklistMaxEntries
+	memBlacklistWriteOps uint64
 )
 
 func normalizeTokenString(tokenString string) string {
@@ -71,7 +77,8 @@ func tokenBlacklistKey(tokenString string) string {
 	return BlacklistKeyPrefix + hex.EncodeToString(sum[:])
 }
 
-// RevokeToken 将指定的 JWT 令牌字符串主动加入吊销黑名单（使用 SHA-256 摘要作为键，同时写入 Redis 与进程内内存字典兜底）。
+// RevokeToken 将指定的 JWT 令牌字符串主动加入吊销黑名单（使用 SHA-256 摘要作为键）。
+// 已启用 Redis 时直接写入 Redis 并在成功后返回，不再双写进程内字典；仅无 Redis 回退模式使用有界惰性清理的 memBlacklist。
 func RevokeToken(ctx context.Context, tokenString string, ttl time.Duration) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -84,10 +91,6 @@ func RevokeToken(ctx context.Context, tokenString string, ttl time.Duration) err
 		ttl = DefaultRevokeTTL
 	}
 
-	blacklistMu.Lock()
-	memBlacklist[key] = time.Now().Add(ttl)
-	blacklistMu.Unlock()
-
 	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
 		sec := int(ttl.Seconds())
 		if sec <= 0 {
@@ -96,8 +99,72 @@ func RevokeToken(ctx context.Context, tokenString string, ttl time.Duration) err
 		if rErr := rds.SetexCtx(ctx, key, "1", sec); rErr != nil {
 			return rErr
 		}
+		return nil
 	}
+
+	recordMemBlacklist(key, ttl)
 	return nil
+}
+
+func recordMemBlacklist(key string, ttl time.Duration) {
+	now := time.Now()
+	exp := now.Add(ttl)
+
+	blacklistMu.Lock()
+	defer blacklistMu.Unlock()
+
+	if memBlacklist == nil {
+		memBlacklist = make(map[string]time.Time)
+	}
+
+	maxSize := memBlacklistMaxSize
+	if maxSize <= 0 {
+		maxSize = defaultMemBlacklistMaxEntries
+	}
+
+	memBlacklistWriteOps++
+	needSweep := len(memBlacklist) <= memBlacklistSweepThreshold ||
+		memBlacklistWriteOps%memBlacklistSweepInterval == 0 ||
+		len(memBlacklist) >= maxSize
+	if needSweep {
+		for k, v := range memBlacklist {
+			if !now.Before(v) {
+				delete(memBlacklist, k)
+			}
+		}
+	}
+
+	if _, exists := memBlacklist[key]; !exists {
+		for len(memBlacklist) >= maxSize {
+			if !needSweep {
+				for k, v := range memBlacklist {
+					if !now.Before(v) {
+						delete(memBlacklist, k)
+					}
+				}
+				needSweep = true
+				if len(memBlacklist) < maxSize {
+					break
+				}
+			}
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, v := range memBlacklist {
+				if first || v.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(memBlacklist, oldestKey)
+		}
+	}
+
+	memBlacklist[key] = exp
 }
 
 // RevokeTokenWithClaims 根据解析出的 BladeClaims.ExpiresAt 自动计算剩余有效期并调用 RevokeToken 加入黑名单。

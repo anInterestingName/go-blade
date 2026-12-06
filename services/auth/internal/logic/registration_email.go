@@ -12,8 +12,8 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/database"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	authmail "github.com/go-blade/services/auth/internal/mail"
@@ -173,7 +173,7 @@ func (l *RegisterLogic) SendRegistrationCode(ctx context.Context, req *authv1.Se
 	if err = e.emailAttemptRate(ctx, req.ClientIp); err != nil {
 		return nil, err
 	}
-	pass, err := pkgredis.VerifyCaptcha(ctx, req.CaptchaKey, req.CaptchaCode, true)
+	pass, err := pkgcaptcha.VerifyCaptcha(ctx, req.CaptchaKey, req.CaptchaCode, true)
 	if err != nil || !pass {
 		return nil, xerr.NewLocalizedCodeError(ctx, xerr.CaptchaError, "图形验证码错误或已失效", "The CAPTCHA code is invalid or has expired")
 	}
@@ -209,11 +209,12 @@ func (l *RegisterLogic) SendRegistrationCode(ctx context.Context, req *authv1.Se
 	failed := func(cleanup context.Context) {
 		_ = l.svcCtx.DB.WithContext(tenant.WithTenant(cleanup, row.TenantID)).Where(emailKey(key)).Where("nonce = ?", row.Nonce).Delete(&model.EmailCode{}).Error
 	}
+	delivery := authmail.Delivery{To: email, Code: code, Purpose: authmail.PurposeRegister, Failed: failed}
 	if l.svcCtx.MailQueue != nil {
-		err = l.svcCtx.MailQueue.Submit(ctx, authmail.Delivery{To: email, Code: code, Failed: failed})
+		err = l.svcCtx.MailQueue.Submit(ctx, delivery)
 	} else {
 		sendCtx, cancel := context.WithTimeout(ctx, authmail.DeliveryTimeout)
-		err = l.svcCtx.MailSender.Send(sendCtx, email, code)
+		err = authmail.SendWithPurpose(sendCtx, e.mailSender(), email, code, delivery.Purpose)
 		cancel()
 	}
 	if err != nil {
@@ -314,6 +315,5 @@ func registrationWriteError(err error) error {
 }
 
 func registrationUniqueError(err error) bool {
-	return database.ClassifyError(err) == database.ErrorDuplicateKey ||
-		(err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint failed"))
+	return database.ClassifyError(err) == database.ErrorDuplicateKey
 }

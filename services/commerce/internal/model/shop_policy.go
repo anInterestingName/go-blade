@@ -7,10 +7,12 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 )
 
-// ShopPolicy 保存一个租户的默认兑换须知。
+// ShopPolicy 保存一个租户的默认兑换须知与买家端库存展示策略。
 type ShopPolicy struct {
-	ID                    snowflake.ID `gorm:"primaryKey;autoIncrement:false"` // ID 是服务端生成的主键。
-	DefaultExchangeNotice string       `gorm:"type:text;not null"`             // DefaultExchangeNotice 是自定义默认正文。
+	ID                    snowflake.ID `gorm:"primaryKey;autoIncrement:false"`            // ID 是服务端生成的主键。
+	DefaultExchangeNotice string       `gorm:"type:text;not null"`                        // DefaultExchangeNotice 是自定义默认正文。
+	StockDisplayMode      string       `gorm:"type:varchar(16);not null;default:'exact'"` // StockDisplayMode 是买家端卡密库存展示模式。
+	LowStockThreshold     int32        `gorm:"not null;default:5"`                        // LowStockThreshold 是买家端卡密低库存阈值。
 	LockVersion           int64        // LockVersion 是并发编辑版本。
 	TenantID              string       // TenantID 是经过授权的租户。
 	CreateUser            snowflake.ID // CreateUser 是创建人。

@@ -1,10 +1,8 @@
 package integration_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -12,18 +10,12 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
-	pkgredis "github.com/go-blade/pkg/redis"
-	"github.com/go-blade/pkg/response"
-	pkgrpc "github.com/go-blade/pkg/rpc"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/hydra"
-	"github.com/go-blade/services/auth/internal/server"
-	"github.com/go-blade/services/auth/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -172,76 +164,67 @@ func startMockHydraAdminServer(t *testing.T, state *mockHydraState) *httptest.Se
 	return srv
 }
 
-func TestHydraChallengeFlow_HTTPAndGRPC_Integration(t *testing.T) {
-	_, restServer, svcCtx, _ := setupTestServer(t)
+func TestHydraChallengeFlow_GRPC_Integration(t *testing.T) {
+	client, _, svcCtx, _ := setupAuthIntegration(t)
 
 	hydraState := &mockHydraState{}
 	hydraSrv := startMockHydraAdminServer(t, hydraState)
 	svcCtx.HydraClient = hydra.NewHTTPAdminClient(hydraSrv.URL)
 
-	// 1. 测试 HTTP GET /blade-auth/oauth/login (skip=false)
-	{
-		req := httptest.NewRequest(http.MethodGet, "/blade-auth/oauth/login?login_challenge=lc_normal", nil)
-		rec := httptest.NewRecorder()
-		restServer.ServeHTTP(rec, req)
+	ctx := tenant.WithTenant(context.Background(), "000000")
 
-		require.Equal(t, http.StatusOK, rec.Code)
-		var resp response.Response[types.GetLoginChallengeResp]
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.True(t, resp.Success)
-		assert.Equal(t, "lc_normal", resp.Data.Challenge)
-		assert.False(t, resp.Data.Skip)
-		assert.Equal(t, "saber-web", resp.Data.ClientID)
-		assert.Empty(t, resp.Data.RedirectTo)
+	// 1. 测试 gRPC GetLoginChallenge (skip=false)
+	{
+		resp, err := client.GetLoginChallenge(ctx, &authv1.GetLoginChallengeRequest{
+			LoginChallenge: "lc_normal",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "lc_normal", resp.GetChallenge())
+		assert.False(t, resp.GetSkip())
+		assert.Equal(t, "saber-web", resp.GetClientId())
+		assert.Empty(t, resp.GetRedirectTo())
 	}
 
-	// 2. 测试 HTTP GET /blade-auth/oauth/login (skip=true 自动 AcceptLogin 并返回 redirect_to)
+	// 2. 测试 gRPC GetLoginChallenge (skip=true 自动 AcceptLogin 并返回 redirect_to)
 	{
-		req := httptest.NewRequest(http.MethodGet, "/blade-auth/oauth/login?login_challenge=lc_skip_true", nil)
-		rec := httptest.NewRecorder()
-		restServer.ServeHTTP(rec, req)
-
-		require.Equal(t, http.StatusOK, rec.Code)
-		var resp response.Response[types.GetLoginChallengeResp]
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.True(t, resp.Success)
-		assert.True(t, resp.Data.Skip)
-		assert.Equal(t, "000000:1123598821738675200", resp.Data.Subject)
-		assert.Equal(t, "http://hydra.example.com/oauth2/auth?login_verifier=lc_skip_true", resp.Data.RedirectTo)
+		resp, err := client.GetLoginChallenge(ctx, &authv1.GetLoginChallengeRequest{
+			LoginChallenge: "lc_skip_true",
+		})
+		require.NoError(t, err)
+		assert.True(t, resp.GetSkip())
+		assert.Equal(t, "000000:1123598821738675200", resp.GetSubject())
+		assert.Equal(t, "http://hydra.example.com/oauth2/auth?login_verifier=lc_skip_true", resp.GetRedirectTo())
 	}
 
-	// 3. 测试 HTTP POST /blade-auth/oauth/login 密码错误时拒绝且不调用 Hydra AcceptLogin
+	// 3. 测试 gRPC AcceptLoginChallenge 密码错误时拒绝且不调用 Hydra AcceptLogin
 	{
-		capWrong, err := pkgredis.GenerateCaptcha(context.Background(), time.Minute)
+		capWrong, err := pkgcaptcha.GenerateCaptcha(context.Background(), time.Minute)
 		require.NoError(t, err)
 
-		reqBody, _ := json.Marshal(types.AcceptLoginChallengeReq{
+		_, err = client.AcceptLoginChallenge(ctx, &authv1.AcceptLoginChallengeRequest{
 			LoginChallenge: "lc_normal",
-			TenantID:       "000000",
+			TenantId:       "000000",
 			Account:        "admin",
 			Password:       "wrong_password",
 			CaptchaKey:     capWrong.Key,
 			CaptchaCode:    capWrong.Code,
 		})
-		req := httptest.NewRequest(http.MethodPost, "/blade-auth/oauth/login", bytes.NewReader(reqBody))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		restServer.ServeHTTP(rec, req)
-
-		var resp response.Response[any]
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.False(t, resp.Success)
-		assert.Equal(t, xerr.PasswordError, resp.Code)
+		require.Error(t, err)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		bizCode, _, hasBiz := xerr.ParseGrpcBizError(st.Message())
+		require.True(t, hasBiz)
+		assert.Equal(t, xerr.PasswordError, bizCode)
 	}
 
-	// 4. 测试 HTTP POST /blade-auth/oauth/login 验证码+多租户账号密码校验成功后向 Hydra 发送 subject 与 context
+	// 4. 测试 gRPC AcceptLoginChallenge 验证码+多租户账号密码校验成功后向 Hydra 发送 subject 与 context
 	{
-		capOK, err := pkgredis.GenerateCaptcha(context.Background(), time.Minute)
+		capOK, err := pkgcaptcha.GenerateCaptcha(context.Background(), time.Minute)
 		require.NoError(t, err)
 
-		reqBody, _ := json.Marshal(types.AcceptLoginChallengeReq{
+		resp, err := client.AcceptLoginChallenge(ctx, &authv1.AcceptLoginChallengeRequest{
 			LoginChallenge: "lc_normal",
-			TenantID:       "000000",
+			TenantId:       "000000",
 			Account:        "admin",
 			Password:       "admin123",
 			CaptchaKey:     capOK.Key,
@@ -249,16 +232,8 @@ func TestHydraChallengeFlow_HTTPAndGRPC_Integration(t *testing.T) {
 			Remember:       true,
 			RememberFor:    3600,
 		})
-		req := httptest.NewRequest(http.MethodPost, "/blade-auth/oauth/login", bytes.NewReader(reqBody))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		restServer.ServeHTTP(rec, req)
-
-		require.Equal(t, http.StatusOK, rec.Code)
-		var resp response.Response[types.ChallengeRedirectResp]
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.True(t, resp.Success)
-		assert.Equal(t, "http://hydra.example.com/oauth2/auth?login_verifier=lc_normal", resp.Data.RedirectTo)
+		require.NoError(t, err)
+		assert.Equal(t, "http://hydra.example.com/oauth2/auth?login_verifier=lc_normal", resp.GetRedirectTo())
 
 		hydraState.mu.Lock()
 		loginBody := hydraState.lastLoginBody
@@ -277,24 +252,16 @@ func TestHydraChallengeFlow_HTTPAndGRPC_Integration(t *testing.T) {
 		assert.Equal(t, "管理员", loginBody.Context["nick_name"])
 	}
 
-	// 5. 测试 HTTP POST /blade-auth/oauth/consent 自动将 BladeClaims 注入 session.access_token 和 session.id_token
+	// 5. 测试 gRPC AcceptConsentChallenge 自动将 BladeClaims 注入 session.access_token 和 session.id_token
 	{
-		reqBody, _ := json.Marshal(types.AcceptConsentChallengeReq{
+		resp, err := client.AcceptConsentChallenge(ctx, &authv1.AcceptConsentChallengeRequest{
 			ConsentChallenge: "cc_normal",
 			GrantScope:       []string{"openid", "profile"},
 			Remember:         true,
 			RememberFor:      7200,
 		})
-		req := httptest.NewRequest(http.MethodPost, "/blade-auth/oauth/consent", bytes.NewReader(reqBody))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		restServer.ServeHTTP(rec, req)
-
-		require.Equal(t, http.StatusOK, rec.Code)
-		var resp response.Response[types.ChallengeRedirectResp]
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.True(t, resp.Success)
-		assert.Equal(t, "http://hydra.example.com/oauth2/auth?consent_verifier=cc_normal", resp.Data.RedirectTo)
+		require.NoError(t, err)
+		assert.Equal(t, "http://hydra.example.com/oauth2/auth?consent_verifier=cc_normal", resp.GetRedirectTo())
 
 		hydraState.mu.Lock()
 		consentBody := hydraState.lastConsentBody
@@ -318,15 +285,11 @@ func TestHydraChallengeFlow_HTTPAndGRPC_Integration(t *testing.T) {
 
 	// 6. 测试当 Hydra Consent Context 为空时，根据 Subject 回查数据库注入完整 BladeClaims
 	{
-		reqBody, _ := json.Marshal(types.AcceptConsentChallengeReq{
+		_, err := client.AcceptConsentChallenge(ctx, &authv1.AcceptConsentChallengeRequest{
 			ConsentChallenge: "cc_db_fallback",
 		})
-		req := httptest.NewRequest(http.MethodPost, "/blade-auth/oauth/consent", bytes.NewReader(reqBody))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		restServer.ServeHTTP(rec, req)
+		require.NoError(t, err)
 
-		require.Equal(t, http.StatusOK, rec.Code)
 		hydraState.mu.Lock()
 		consentBody := hydraState.lastConsentBody
 		hydraState.mu.Unlock()
@@ -338,101 +301,12 @@ func TestHydraChallengeFlow_HTTPAndGRPC_Integration(t *testing.T) {
 		assert.Equal(t, "administrator", consentBody.Session.AccessToken["role_name"])
 	}
 
-	// 7. 测试 HTTP POST /blade-auth/oauth/logout 完成登出挑战
+	// 7. 测试 gRPC AcceptLogoutChallenge 完成登出挑战
 	{
-		reqBody, _ := json.Marshal(types.AcceptLogoutChallengeReq{
+		resp, err := client.AcceptLogoutChallenge(ctx, &authv1.AcceptLogoutChallengeRequest{
 			LogoutChallenge: "lgc_001",
 		})
-		req := httptest.NewRequest(http.MethodPost, "/blade-auth/oauth/logout", bytes.NewReader(reqBody))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		restServer.ServeHTTP(rec, req)
-
-		require.Equal(t, http.StatusOK, rec.Code)
-		var resp response.Response[types.ChallengeRedirectResp]
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.True(t, resp.Success)
-		assert.Equal(t, "http://saber.example.com/login?logged_out=lgc_001", resp.Data.RedirectTo)
-	}
-
-	// 8. 测试 gRPC 4 个 Hydra Challenge 接口完整闭环
-	{
-		lis, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		defer lis.Close()
-
-		grpcServer := pkgrpc.NewServer()
-		authv1.RegisterAuthServiceServer(grpcServer, server.NewAuthServer(svcCtx))
-		go func() {
-			_ = grpcServer.Serve(lis)
-		}()
-		defer grpcServer.Stop()
-
-		conn, err := pkgrpc.Dial(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-		require.NoError(t, err)
-		defer conn.Close()
-
-		client := authv1.NewAuthServiceClient(conn)
-		ctx := tenant.WithTenant(context.Background(), "000000")
-
-		// gRPC GetLoginChallenge
-		getLoginResp, err := client.GetLoginChallenge(ctx, &authv1.GetLoginChallengeRequest{
-			LoginChallenge: "lc_grpc",
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "lc_grpc", getLoginResp.Challenge)
-		assert.False(t, getLoginResp.Skip)
-		assert.Equal(t, "saber-web", getLoginResp.ClientId)
-
-		// gRPC AcceptLoginChallenge (错误密码拒绝)
-		capBad, err := pkgredis.GenerateCaptcha(context.Background(), time.Minute)
-		require.NoError(t, err)
-		_, err = client.AcceptLoginChallenge(ctx, &authv1.AcceptLoginChallengeRequest{
-			LoginChallenge: "lc_grpc",
-			TenantId:       "000000",
-			Account:        "admin",
-			Password:       "bad_pwd",
-			CaptchaKey:     capBad.Key,
-			CaptchaCode:    capBad.Code,
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		bizCode, _, hasBiz := xerr.ParseGrpcBizError(st.Message())
-		require.True(t, hasBiz)
-		assert.Equal(t, xerr.PasswordError, bizCode)
-
-		// gRPC AcceptLoginChallenge (正确凭据)
-		capGrpc, err := pkgredis.GenerateCaptcha(context.Background(), time.Minute)
-		require.NoError(t, err)
-		acceptLoginResp, err := client.AcceptLoginChallenge(ctx, &authv1.AcceptLoginChallengeRequest{
-			LoginChallenge: "lc_grpc",
-			TenantId:       "000000",
-			Account:        "admin",
-			Password:       "admin123",
-			CaptchaKey:     capGrpc.Key,
-			CaptchaCode:    capGrpc.Code,
-			Remember:       true,
-			RememberFor:    1800,
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "http://hydra.example.com/oauth2/auth?login_verifier=lc_grpc", acceptLoginResp.RedirectTo)
-
-		// gRPC AcceptConsentChallenge
-		acceptConsentResp, err := client.AcceptConsentChallenge(ctx, &authv1.AcceptConsentChallengeRequest{
-			ConsentChallenge: "cc_grpc",
-			GrantScope:       []string{"openid"},
-			Remember:         true,
-			RememberFor:      1800,
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "http://hydra.example.com/oauth2/auth?consent_verifier=cc_grpc", acceptConsentResp.RedirectTo)
-
-		// gRPC AcceptLogoutChallenge
-		acceptLogoutResp, err := client.AcceptLogoutChallenge(ctx, &authv1.AcceptLogoutChallengeRequest{
-			LogoutChallenge: "lgc_grpc",
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "http://saber.example.com/login?logged_out=lgc_grpc", acceptLogoutResp.RedirectTo)
+		assert.Equal(t, "http://saber.example.com/login?logged_out=lgc_001", resp.GetRedirectTo())
 	}
 }

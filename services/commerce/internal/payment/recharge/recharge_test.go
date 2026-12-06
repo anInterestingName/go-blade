@@ -355,14 +355,24 @@ func TestEpayExpiredUpdates(t *testing.T) {
 	require.Nil(t, val)
 }
 
-// TestReconcileLockKey 验证对账咨询锁键按租户稳定且隔离。
-func TestReconcileLockKey(t *testing.T) {
-	k1 := reconcileLockKey("000000")
-	k2 := reconcileLockKey("000000")
-	k3 := reconcileLockKey("tenantA")
-	require.Equal(t, k1, k2)
-	require.NotEqual(t, k1, k3)
-	require.NotZero(t, k1)
+// TestReconcileOnceAndRiverArgs 验证无状态对账前提守护与支付对账/退款补偿 River 作业 Kind 标识。
+func TestReconcileOnceAndRiverArgs(t *testing.T) {
+	require.Equal(t, "commerce_payment_reconcile", (PaymentReconcileArgs{}).Kind())
+	require.Equal(t, "commerce_refund_notify_compensate", (RefundNotifyCompensateArgs{}).Kind())
+
+	var empty Service
+	require.False(t, empty.ReconcileReady())
+	require.False(t, empty.RefundNotifyCompensateReady())
+	require.NoError(t, empty.ReconcileOnce(context.Background()))
+	require.NoError(t, empty.CompensatePendingRefundNotifications(context.Background()))
+
+	ok, err := empty.RegisterPaymentReconcileWorker(nil, 0)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	ok, err = empty.RegisterRefundNotifyCompensateWorker(nil, 0)
+	require.NoError(t, err)
+	require.False(t, ok)
 }
 
 // TestBillRefundIndex 验证账单退款行索引匹配与无交易日空索引行为。
@@ -409,6 +419,8 @@ func unitSQLiteService(t *testing.T) (Service, *gorm.DB) {
 			app_ref TEXT NOT NULL DEFAULT '',
 			gateway_url TEXT NOT NULL DEFAULT '',
 			notify_url TEXT NOT NULL DEFAULT '',
+			allow_refund BOOLEAN NOT NULL DEFAULT 0,
+			allow_user_refund BOOLEAN NOT NULL DEFAULT 0,
 			name TEXT NOT NULL,
 			revision INTEGER NOT NULL DEFAULT 1,
 			tenant_id TEXT NOT NULL,
@@ -445,9 +457,14 @@ func unitSQLiteService(t *testing.T) (Service, *gorm.DB) {
 			custom_policy_revision INTEGER NOT NULL DEFAULT 0,
 			package_name TEXT NOT NULL,
 			amount_fen INTEGER NOT NULL,
+			original_amount_fen INTEGER NOT NULL DEFAULT 0,
+			discount_amount_fen INTEGER NOT NULL DEFAULT 0,
 			currency TEXT NOT NULL DEFAULT 'CNY',
 			points INTEGER NOT NULL,
 			bonus_points INTEGER NOT NULL DEFAULT 0,
+			promo_bonus_points INTEGER NOT NULL DEFAULT 0,
+			promo_usage_id INTEGER,
+			promo_code_snapshot TEXT NOT NULL DEFAULT '',
 			credit_state TEXT NOT NULL DEFAULT 'UNPAID',
 			credit_entry_id INTEGER,
 			credit_failure_code TEXT NOT NULL DEFAULT '',
@@ -494,6 +511,16 @@ func unitSQLiteService(t *testing.T) (Service, *gorm.DB) {
 			hold_entry_id INTEGER,
 			release_entry_id INTEGER,
 			failure_code TEXT NOT NULL DEFAULT '',
+			initiator_type TEXT NOT NULL DEFAULT 'ADMIN',
+			hold_mode TEXT NOT NULL DEFAULT 'NONE',
+			revision INTEGER NOT NULL DEFAULT 1,
+			reviewed_by INTEGER,
+			reviewed_at DATETIME,
+			review_note TEXT NOT NULL DEFAULT '',
+			manual_resolved_by INTEGER,
+			manual_resolved_at DATETIME,
+			manual_resolution_note TEXT NOT NULL DEFAULT '',
+			cancelled_at DATETIME,
 			refunded_at DATETIME,
 			next_check_at DATETIME,
 			tenant_id TEXT NOT NULL,
@@ -1077,4 +1104,165 @@ func TestCalculateCustomQuote(t *testing.T) {
 		{Id: "22", AmountFen: "100", Points: "10000000000000000", Enabled: true},
 	})
 	assertBizCode(err, xerr.RequestParamError)
+}
+
+// TestFlagStalledExcludesReviewAndTerminalStates 验证对账滞留扫描显式仅扫描执行态，排除 PENDING_REVIEW/REJECTED/CANCELLED。
+func TestFlagStalledExcludesReviewAndTerminalStates(t *testing.T) {
+	svc, db := unitSQLiteService(t)
+	now := domain.Now()
+	old := now.Add(-3 * time.Hour)
+	ctx := t.Context()
+	_, session := svc.systemSession(ctx)
+
+	require.NoError(t, db.Table("blade_commerce_payment_merchant").Create(map[string]any{
+		"id": 9101, "channel": channel.WeChat, "merchant_ref": "mch-stalled", "name": "对账商户",
+		"tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_recharge_order").Create(map[string]any{
+		"id": 9102, "buyer_id": 1001, "account_id": 2001, "request_id": "stalled-req-0001", "request_hash": []byte{1},
+		"package_name": "包", "amount_fen": 100, "points": 100, "credit_state": "CREDITED",
+		"tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_order").Create(map[string]any{
+		"id": 9103, "recharge_id": 9102, "merchant_id": 9101, "channel": channel.WeChat,
+		"method": channel.WeChat, "terminal": channel.Desktop, "merchant_order_no": "ORD9103",
+		"state": "PAID", "paid_at": old, "expires_at": now, "tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+
+	// 1. 插入超时 3h 的 PENDING_REVIEW / REJECTED / CANCELLED / SUCCEEDED / FAILED 记录，不应产生 REFUND_STALLED。
+	for i, st := range []string{"PENDING_REVIEW", "REJECTED", "CANCELLED", "SUCCEEDED", "FAILED"} {
+		id := int64(9200 + i)
+		row := map[string]any{
+			"id": id, "payment_id": 9103, "merchant_id": 9101,
+			"request_id": fmt.Sprintf("req-excl-%d", i), "reason": "test",
+			"merchant_refund_no": fmt.Sprintf("REXCL%d", i), "state": st,
+			"initiator_type": "USER", "hold_mode": "NONE", "revision": 1,
+			"tenant_id": "shop", "create_time": old, "update_time": old,
+		}
+		if st == "SUCCEEDED" {
+			row["refunded_at"] = old
+		}
+		if st == "CANCELLED" {
+			row["cancelled_at"] = old
+		}
+		require.NoError(t, db.Table("blade_commerce_payment_refund").Create(row).Error)
+	}
+	require.NoError(t, flagStalled(session, now.Add(-time.Hour)))
+	var cnt int64
+	require.NoError(t, db.Table("blade_commerce_payment_discrepancy").Where("kind = 'REFUND_STALLED'").Count(&cnt).Error)
+	require.EqualValues(t, 0, cnt, "PENDING_REVIEW/REJECTED/CANCELLED 不得被 flagStalled 误报")
+
+	// 2. 插入超时 3h 的 PENDING 与 MANUAL_CONFIRM 记录，均必须被 flagStalled 捕获为 REFUND_STALLED。
+	require.NoError(t, db.Table("blade_commerce_payment_refund").Create(map[string]any{
+		"id": 9301, "payment_id": 9103, "merchant_id": 9101,
+		"request_id": "req-stalled-pending", "reason": "test",
+		"merchant_refund_no": "RSTALL1", "state": "PENDING",
+		"initiator_type": "ADMIN", "hold_mode": "NONE", "revision": 1,
+		"tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_refund").Create(map[string]any{
+		"id": 9302, "payment_id": 9103, "merchant_id": 9101,
+		"request_id": "req-stalled-manual", "reason": "test",
+		"merchant_refund_no": "RSTALL2", "state": "MANUAL_CONFIRM",
+		"failure_code":   "EPAY_MANUAL_CONFIRM_REQUIRED",
+		"initiator_type": "ADMIN", "hold_mode": "POINTS", "revision": 2,
+		"tenant_id": "shop", "create_time": old, "update_time": old,
+	}).Error)
+	require.NoError(t, flagStalled(session, now.Add(-time.Hour)))
+	require.NoError(t, db.Table("blade_commerce_payment_discrepancy").Where("kind = 'REFUND_STALLED'").Count(&cnt).Error)
+	require.EqualValues(t, 2, cnt)
+}
+
+type unitReconcileRefundAdapter struct {
+	channel.Adapter
+	queryRefundCalls int
+	fact             channel.Refund
+	err              error
+}
+
+func (a *unitReconcileRefundAdapter) QueryRefund(_ context.Context, _ channel.RefundRequest) (channel.Refund, error) {
+	a.queryRefundCalls++
+	return a.fact, a.err
+}
+
+// TestReconcileRefundFactsSkipsUnsupportedChannels 验证对账跳过不支持查退的 EPAY V1，并对 EPAY_V2 正常核对退款事实。
+func TestReconcileRefundFactsSkipsUnsupportedChannels(t *testing.T) {
+	svc, db := unitSQLiteService(t)
+	now := domain.Now()
+	_, session := svc.systemSession(t.Context())
+
+	seed := func(merchantID, rechargeID, paymentID, refundID int64, provider, orderNo, refundNo, channelRefundNo string) {
+		require.NoError(t, db.Table("blade_commerce_payment_merchant").Create(map[string]any{
+			"id": merchantID, "channel": provider, "merchant_ref": fmt.Sprintf("pid-%d", merchantID), "name": provider,
+			"tenant_id": "shop", "create_time": now, "update_time": now,
+		}).Error)
+		require.NoError(t, db.Table("blade_commerce_recharge_order").Create(map[string]any{
+			"id": rechargeID, "buyer_id": 1001, "account_id": 2001, "request_id": "rec-" + orderNo, "request_hash": []byte{1},
+			"package_name": "包", "amount_fen": 500, "points": 500, "credit_state": "CREDITED",
+			"tenant_id": "shop", "create_time": now, "update_time": now,
+		}).Error)
+		require.NoError(t, db.Table("blade_commerce_payment_order").Create(map[string]any{
+			"id": paymentID, "recharge_id": rechargeID, "merchant_id": merchantID, "channel": provider,
+			"method": channel.Alipay, "terminal": channel.Desktop, "merchant_order_no": orderNo,
+			"channel_trade_no": "T" + orderNo, "state": "PAID", "paid_at": now, "expires_at": now.Add(time.Hour),
+			"tenant_id": "shop", "create_time": now, "update_time": now,
+		}).Error)
+		require.NoError(t, db.Table("blade_commerce_payment_refund").Create(map[string]any{
+			"id": refundID, "payment_id": paymentID, "merchant_id": merchantID,
+			"request_id": "rrec-" + refundNo, "reason": "对账验证",
+			"merchant_refund_no": refundNo, "channel_refund_no": channelRefundNo,
+			"state": "SUCCEEDED", "refunded_at": now, "initiator_type": "ADMIN", "hold_mode": "POINTS",
+			"revision": 2, "tenant_id": "shop", "create_time": now, "update_time": now,
+		}).Error)
+	}
+
+	seed(9401, 9402, 9403, 9404, channel.Epay, "ORDV1", "RV1", "")
+	v1Adapter := &unitReconcileRefundAdapter{err: channel.ErrUnsupported}
+	err := reconcileRefundFacts(t.Context(), session, configuration.Route{
+		MerchantID: 9401, Channel: channel.Epay,
+	}, v1Adapter, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.Zero(t, v1Adapter.queryRefundCalls, "EPAY V1 不支持 QueryRefund，对账必须直接跳过而非误报异常")
+
+	seed(9501, 9502, 9503, 9504, channel.EpayV2, "ORDV2", "RV2", "V2RF999")
+	v2Adapter := &unitReconcileRefundAdapter{
+		fact: channel.Refund{
+			OrderNo: "ORDV2", TradeNo: "TORDV2", RefundNo: "RV2", ChannelNumber: "V2RF999",
+			AmountFen: 500, Currency: channel.CNY, State: channel.RefundSucceeded, RefundedAt: now,
+		},
+	}
+	err = reconcileRefundFacts(t.Context(), session, configuration.Route{
+		MerchantID: 9501, Channel: channel.EpayV2,
+	}, v2Adapter, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, 1, v2Adapter.queryRefundCalls)
+	var discCount int64
+	require.NoError(t, db.Table("blade_commerce_payment_discrepancy").Count(&discCount).Error)
+	require.Zero(t, discCount)
+}
+
+// TestManualConfirmViewAndUserSanitization 验证运营视图完整透出 MANUAL_CONFIRM 与结案留痕，而买家视图脱敏为 PENDING。
+func TestManualConfirmViewAndUserSanitization(t *testing.T) {
+	now := domain.Now()
+	resolver := snowflake.ID(901)
+	row := refundRow{
+		ID: 8801, PaymentID: 8802, MerchantID: 8803,
+		RequestID: "req_manual_view_01", Reason: "误充",
+		State: "MANUAL_CONFIRM", FailureCode: "EPAY_MANUAL_CONFIRM_REQUIRED",
+		MerchantRefundNo: "R8801", InitiatorType: "USER", HoldMode: "POINTS",
+		Revision: 3, ReviewNote: "初审通过",
+		ManualResolvedBy: &resolver, ManualResolvedAt: &now, ManualResolutionNote: "已查易支付后台确认到账",
+		CreateTime: now,
+	}
+	ord := orderRow{ID: 8800, AmountFen: 1000, Points: 1000}
+	adminView := row.view(ord)
+	require.Equal(t, "MANUAL_CONFIRM", adminView.State)
+	require.Equal(t, "EPAY_MANUAL_CONFIRM_REQUIRED", adminView.FailureCode)
+	require.Equal(t, "901", adminView.ManualResolvedBy)
+	require.NotEmpty(t, adminView.ManualResolvedAt)
+	require.Equal(t, "已查易支付后台确认到账", adminView.ManualResolutionNote)
+
+	ticket := row.userTicket()
+	require.Equal(t, "PENDING", ticket.State, "面向买家必须将 MANUAL_CONFIRM 脱敏为 PENDING")
+	require.Equal(t, "初审通过", ticket.ReviewNote)
 }

@@ -17,7 +17,88 @@ import (
 	"gorm.io/gorm"
 )
 
-const systemExchangeNotice = "请在兑换前核对商品、所需积分和使用条件。\n请按商品说明使用。遇到交付问题，请保留订单号并联系平台。"
+const (
+	systemExchangeNotice = "请在兑换前核对商品、所需积分和使用条件。\n请按商品说明使用。遇到交付问题，请保留订单号并联系平台。"
+
+	// StockDisplayExact 表示买家端展示卡密精确可用库存数量。
+	StockDisplayExact = "exact"
+	// StockDisplayLevel 表示买家端仅展示卡密库存状态提示并脱敏精确数量。
+	StockDisplayLevel = "level"
+
+	// StockStatusSufficient 表示卡密库存充足（可用数量大于低库存阈值）。
+	StockStatusSufficient = "SUFFICIENT"
+	// StockStatusLow 表示卡密库存少量（可用数量在 1 至低库存阈值之间）。
+	StockStatusLow = "LOW"
+	// StockStatusOutOfStock 表示卡密已售罄（可用数量小于等于 0）。
+	StockStatusOutOfStock = "OUT_OF_STOCK"
+
+	// DefaultBuyerLowStockThreshold 是买家端卡密默认低库存阈值。
+	DefaultBuyerLowStockThreshold int32 = 5
+	// MinBuyerLowStockThreshold 是买家端卡密低库存阈值下限。
+	MinBuyerLowStockThreshold int32 = 1
+	// MaxBuyerLowStockThreshold 是买家端卡密低库存阈值上限。
+	MaxBuyerLowStockThreshold int32 = 999999
+)
+
+func normalizeStockDisplayMode(mode string) string {
+	if mode == StockDisplayLevel {
+		return StockDisplayLevel
+	}
+	return StockDisplayExact
+}
+
+func normalizeBuyerLowStockThreshold(threshold int32) int32 {
+	if threshold < MinBuyerLowStockThreshold || threshold > MaxBuyerLowStockThreshold {
+		return DefaultBuyerLowStockThreshold
+	}
+	return threshold
+}
+
+func validateStockDisplayPolicy(mode string, threshold int32) (string, int32, error) {
+	switch mode {
+	case StockDisplayExact, StockDisplayLevel:
+	default:
+		return "", 0, domain.Invalid()
+	}
+	if threshold < MinBuyerLowStockThreshold || threshold > MaxBuyerLowStockThreshold {
+		return "", 0, domain.Invalid()
+	}
+	return mode, threshold, nil
+}
+
+// ComputeStockStatus 根据卡密可用库存与低库存阈值计算三档状态：OUT_OF_STOCK、LOW 或 SUFFICIENT。
+func ComputeStockStatus(available int64, threshold int32) string {
+	if threshold <= 0 {
+		threshold = DefaultBuyerLowStockThreshold
+	}
+	if available <= 0 {
+		return StockStatusOutOfStock
+	}
+	if available <= int64(threshold) {
+		return StockStatusLow
+	}
+	return StockStatusSufficient
+}
+
+func applyCardStockDisplay(v *v1.SKU, count int64, buyer bool, policy *v1.ShopPolicy) {
+	threshold := DefaultBuyerLowStockThreshold
+	mode := StockDisplayExact
+	if buyer && policy != nil {
+		mode = normalizeStockDisplayMode(policy.GetStockDisplayMode())
+		threshold = normalizeBuyerLowStockThreshold(policy.GetLowStockThreshold())
+	}
+	v.StockStatus = ComputeStockStatus(count, threshold)
+	if !buyer {
+		v.AvailableStock = strconv.FormatInt(count, 10)
+		return
+	}
+	v.StockDisplayMode = mode
+	if mode == StockDisplayLevel {
+		v.AvailableStock = ""
+		return
+	}
+	v.AvailableStock = strconv.FormatInt(count, 10)
+}
 
 func noticeText(raw string) (string, error) {
 	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw)
@@ -75,8 +156,13 @@ func shopPolicyVO(row model.ShopPolicy) *v1.ShopPolicy {
 	if effective == "" {
 		effective = systemExchangeNotice
 	}
-	return &v1.ShopPolicy{DefaultExchangeNotice: row.DefaultExchangeNotice,
-		LockVersion: strconv.FormatInt(row.LockVersion, 10), EffectiveExchangeNotice: effective}
+	return &v1.ShopPolicy{
+		DefaultExchangeNotice:   row.DefaultExchangeNotice,
+		LockVersion:             strconv.FormatInt(row.LockVersion, 10),
+		EffectiveExchangeNotice: effective,
+		StockDisplayMode:        normalizeStockDisplayMode(row.StockDisplayMode),
+		LowStockThreshold:       normalizeBuyerLowStockThreshold(row.LowStockThreshold),
+	}
 }
 
 func readShopPolicy(ctx context.Context, s *domain.Session) (*v1.ShopPolicy, error) {
@@ -152,6 +238,67 @@ func (c Service) SaveShopPolicy(ctx context.Context, r *v1.SaveShopPolicyRequest
 		}
 		row.LockVersion++
 		row.DefaultExchangeNotice = notice
+		return nil
+	})
+	if domain.Duplicate(err) {
+		err = domain.Fail(xerr.CommerceConflict)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return shopPolicyVO(row), nil
+}
+
+// SaveShopStockDisplayPolicy 按版本保存当前租户买家端库存展示策略。首次保存接受空版本或零版本。
+func (c Service) SaveShopStockDisplayPolicy(ctx context.Context, r *v1.SaveShopStockDisplayPolicyRequest) (*v1.ShopPolicy, error) {
+	if r == nil {
+		return nil, domain.Invalid()
+	}
+	mode, threshold, err := validateStockDisplayPolicy(r.StockDisplayMode, r.LowStockThreshold)
+	if err != nil {
+		return nil, err
+	}
+	s, err := domain.Open(ctx, c.DB, c.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	var row model.ShopPolicy
+	err = s.Transaction(ctx, func(tx *domain.Session) error {
+		row = model.ShopPolicy{}
+		err := domain.Lock(tx.Live("shop_policy").Where("status = 1")).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if r.LockVersion != "" && r.LockVersion != "0" {
+				return domain.Fail(xerr.CommerceConflict)
+			}
+			row.DefaultExchangeNotice = ""
+			row.StockDisplayMode = mode
+			row.LowStockThreshold = threshold
+			return tx.Insert(ctx, &row)
+		}
+		if err != nil {
+			return err
+		}
+		if r.LockVersion == "" || r.LockVersion == "0" {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		if err := checkCAS(row.LockVersion, r.LockVersion); err != nil {
+			return err
+		}
+		result := tx.Live("shop_policy").Where("id = ? AND status = 1 AND lock_version = ?", row.ID, row.LockVersion).
+			Updates(tx.Updates(map[string]any{
+				"stock_display_mode":  mode,
+				"low_stock_threshold": threshold,
+				"lock_version":        row.LockVersion + 1,
+			}))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		row.LockVersion++
+		row.StockDisplayMode = mode
+		row.LowStockThreshold = threshold
 		return nil
 	})
 	if domain.Duplicate(err) {

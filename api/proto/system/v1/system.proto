@@ -151,7 +151,7 @@ message DictInfo {
 
 // GetTenantRequest 查询租户详情请求。
 message GetTenantRequest {
-  string tenant_id = 1;
+  string tenant_id = 1 [(blade.v1.field).query_aliases = "tenantId"];
 }
 
 // GetTenantResponse 查询租户详情响应。
@@ -163,8 +163,8 @@ message GetTenantResponse {
 message ListTenantsRequest {
   int64 current = 1;
   int64 size = 2;
-  string tenant_id = 3;
-  string tenant_name = 4;
+  string tenant_id = 3 [(blade.v1.field).query_aliases = "tenantId"];
+  string tenant_name = 4 [(blade.v1.field).query_aliases = "tenantName"];
 }
 
 // ListTenantsResponse 分页查询系统租户列表响应。
@@ -234,7 +234,7 @@ message GetUserRoutesRequest {
   int64 user_id = 1 [(blade.v1.field) = {server_injected: true, id_string: true}];
   string role_ids = 2 [(blade.v1.field).server_injected = true];
   // 顶部导航分组主键 ID（可选，大于 0 时仅返回该分组与角色授权的交集菜单树）
-  int64 top_menu_id = 3 [(blade.v1.field).id_string = true];
+  int64 top_menu_id = 3 [(blade.v1.field) = {id_string: true, query_aliases: ["topMenuId"]}];
 }
 
 // GetUserRoutesResponse 获取用户菜单路由响应。
@@ -248,8 +248,8 @@ message ListUsersRequest {
   int64 current = 1;
   int64 size = 2;
   string account = 3;
-  string real_name = 4;
-  int64 dept_id = 5 [(blade.v1.field).id_string = true];
+  string real_name = 4 [(blade.v1.field).query_aliases = "realName"];
+  int64 dept_id = 5 [(blade.v1.field) = {id_string: true, query_aliases: ["deptId"]}];
   bool include_translations = 6 [(blade.v1.field).server_injected = true];
 }
 
@@ -294,7 +294,7 @@ message DeleteUsersResponse {
 
 // GetDeptTreeRequest 获取部门树请求。
 message GetDeptTreeRequest {
-  string dept_name = 1;
+  string dept_name = 1 [(blade.v1.field).query_aliases = "deptName"];
 }
 
 // GetDeptTreeResponse 获取部门树响应。
@@ -331,8 +331,8 @@ message DeleteDeptsResponse {
 message ListRolesRequest {
   int64 current = 1;
   int64 size = 2;
-  string role_name = 3;
-  string role_alias = 4;
+  string role_name = 3 [(blade.v1.field).query_aliases = "roleName"];
+  string role_alias = 4 [(blade.v1.field).query_aliases = "roleAlias"];
 }
 
 // ListRolesResponse 分页查询角色列表响应。
@@ -394,7 +394,7 @@ message GrantRoleMenusResponse {
 
 // GetRoleMenuIdsRequest 查询指定角色已授权的菜单与按钮 ID 列表请求。
 message GetRoleMenuIdsRequest {
-  int64 role_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 role_id = 1 [(blade.v1.field) = {required: true, id_string: true, query_aliases: ["roleId", "roleIds"]}];
 }
 
 // GetRoleMenuIdsResponse 查询指定角色已授权的菜单与按钮 ID 列表响应。
@@ -447,8 +447,8 @@ message ListDictsRequest {
   int64 current = 1;
   int64 size = 2;
   string code = 3;
-  string dict_value = 4;
-  int64 parent_id = 5 [(blade.v1.field).id_string = true];
+  string dict_value = 4 [(blade.v1.field).query_aliases = "dictValue"];
+  int64 parent_id = 5 [(blade.v1.field) = {id_string: true, query_aliases: ["parentId"]}];
   // 按原编码精确匹配，区分大小写与重音。
   bool exact_code = 6;
 }
@@ -528,8 +528,8 @@ message ListAuditLogsRequest {
   string account = 3;
   string method = 4;
   string path = 5;
-  int32 status_code = 6;
-  string trace_id = 7;
+  int32 status_code = 6 [(blade.v1.field).query_aliases = "statusCode"];
+  string trace_id = 7 [(blade.v1.field).query_aliases = "traceId"];
 }
 
 // ListAuditLogsResponse 分页查询 API 操作审计日志响应。
@@ -554,8 +554,8 @@ message ParamInfo {
 message ListParamsRequest {
   int64 current = 1;
   int64 size = 2;
-  string param_name = 3;
-  string param_key = 4;
+  string param_name = 3 [(blade.v1.field).query_aliases = "paramName"];
+  string param_key = 4 [(blade.v1.field).query_aliases = "paramKey"];
 }
 
 // ListParamsResponse 分页查询系统动态参数响应。
@@ -636,10 +636,10 @@ message ErrorLogInfo {
 message ListErrorLogsRequest {
   int64 current = 1;
   int64 size = 2;
-  string service_name = 3;
+  string service_name = 3 [(blade.v1.field).query_aliases = "serviceName"];
   string method = 4;
   string path = 5;
-  string trace_id = 6;
+  string trace_id = 6 [(blade.v1.field).query_aliases = "traceId"];
 }
 
 // ListErrorLogsResponse 分页查询系统全局异常日志响应。
@@ -666,8 +666,8 @@ message PostInfo {
 message ListPostsRequest {
   int64 current = 1;
   int64 size = 2;
-  string post_code = 3;
-  string post_name = 4;
+  string post_code = 3 [(blade.v1.field).query_aliases = "postCode"];
+  string post_name = 4 [(blade.v1.field).query_aliases = "postName"];
   int32 category = 5;
 }
 
@@ -725,7 +725,7 @@ message RegionInfo {
 
 // GetRegionTreeRequest 查询行政区划树或懒加载子节点请求。
 message GetRegionTreeRequest {
-  string parent_code = 1;
+  string parent_code = 1 [(blade.v1.field).query_aliases = "parentCode"];
   string name = 2;
 }
 
@@ -736,10 +736,10 @@ message GetRegionTreeResponse {
 
 // ListRegionsRequest 查询行政区划列表请求。
 message ListRegionsRequest {
-  string parent_code = 1;
+  string parent_code = 1 [(blade.v1.field).query_aliases = "parentCode"];
   string code = 2;
   string name = 3;
-  int32 region_level = 4;
+  int32 region_level = 4 [(blade.v1.field).query_aliases = "regionLevel"];
 }
 
 // ListRegionsResponse 查询行政区划列表响应。
@@ -830,11 +830,11 @@ message UsualLogInfo {
 message ListUsualLogsRequest {
   int64 current = 1;
   int64 size = 2;
-  string service_id = 3;
-  string server_host = 4;
-  string log_level = 5;
-  string log_id = 6;
-  string request_uri = 7;
+  string service_id = 3 [(blade.v1.field).query_aliases = "serviceId"];
+  string server_host = 4 [(blade.v1.field).query_aliases = "serverHost"];
+  string log_level = 5 [(blade.v1.field).query_aliases = "logLevel"];
+  string log_id = 6 [(blade.v1.field).query_aliases = "logId"];
+  string request_uri = 7 [(blade.v1.field).query_aliases = "requestUri"];
 }
 
 // ListUsualLogsResponse 分页查询通用业务日志响应。
@@ -1346,9 +1346,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/tenant/info"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: AUTHENTICATED
@@ -1367,9 +1367,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/tenant/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -1455,9 +1455,8 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/menu/routes"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
       }
       auth: {
         access: AUTHENTICATED
@@ -1471,9 +1470,8 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/user/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
       }
       auth: {
         access: PERMISSION
@@ -1524,9 +1522,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/dept/tree"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: AUTHENTICATED
@@ -1574,9 +1572,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/role/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -1642,9 +1640,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/role/menu-keys"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -1727,9 +1725,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/dict/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: AUTHENTICATED
@@ -1777,9 +1775,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/log/api/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -1794,9 +1792,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/param/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -1883,9 +1881,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/log/error/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -1900,9 +1898,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/post/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: AUTHENTICATED
@@ -1950,9 +1948,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/region/tree"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: AUTHENTICATED
@@ -1966,9 +1964,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/region/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: AUTHENTICATED
@@ -2052,9 +2050,9 @@ service SystemService {
       http: {
         method: "GET"
         path: "/blade-system/log/usual/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -2250,6 +2248,17 @@ service SystemService {
         identity: USER
         callers: ["commerce", "vpn", "gateway"]
         scope: "blade.rpc.system.reference-labels"
+      }
+    };
+  }
+
+  // ResolveNotificationRecipients 按租户与精确动作权限解析活跃通知接收人用户 ID 列表。
+  rpc ResolveNotificationRecipients(ResolveNotificationRecipientsRequest) returns (ResolveNotificationRecipientsResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce", "desk"]
+        scope: "blade.rpc.system.notification-recipients"
       }
     };
   }
@@ -2571,4 +2580,17 @@ message ReferencedUserLabel {
 // ResolveReferencedUserLabelsResponse 只包含匹配且未删除的同租户用户。
 message ResolveReferencedUserLabelsResponse {
   repeated ReferencedUserLabel users = 1;
+}
+
+// ResolveNotificationRecipientsRequest 按租户与精确动作权限查询活跃通知接收人请求。
+message ResolveNotificationRecipientsRequest {
+  string tenant_id = 1;
+  string permission = 2;
+  int64 target_dept_id = 3 [(blade.v1.field).id_string = true];
+  int64 target_user_id = 4 [(blade.v1.field).id_string = true];
+}
+
+// ResolveNotificationRecipientsResponse 返回去重且有序的活跃接收人用户 ID 列表。
+message ResolveNotificationRecipientsResponse {
+  repeated int64 user_ids = 1 [(blade.v1.field).id_string = true];
 }

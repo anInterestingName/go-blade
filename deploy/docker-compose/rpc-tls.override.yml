@@ -30,8 +30,8 @@ services:
     image: nginx:1.27-alpine
     volumes:
       - ../rpc/hydra-nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc.pem:/run/secrets/hydra-cert.pem:ro
-      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc-key.pem:/run/secrets/hydra-key.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc.pem:/run/secrets/hydra-rpc.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?set BLADE_RPC_PKI_DIR}/hydra-rpc-key.pem:/run/secrets/hydra-rpc-key.pem:ro
     depends_on:
       hydra: {condition: service_healthy}
     healthcheck:

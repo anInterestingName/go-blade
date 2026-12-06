@@ -12,7 +12,7 @@ Telemetry:
   Name: service-auth
   Endpoint: ""
   Sampler: 1.0
-  Batcher: jaeger
+  Batcher: otlphttp
 
 RpcServer:
   ListenOn: 0.0.0.0:9001
@@ -21,6 +21,19 @@ RpcServer:
 Auth:
   BrowserSessionEnabled: false
   BrowserSessionPolicyVersion: 1
+  BrowserSessionCleanup:
+    Enabled: true
+    IntervalSeconds: 3600
+    BatchSize: 500
+    MaxBatchesPerRun: 20
+    GracePeriodSeconds: 3600
+  # 过期邮箱认证流水（blade_auth_email_flow）清理（经 river_auth 调度，绝不触碰不可变审计表 blade_auth_email_recovery）。
+  EmailFlowCleanup:
+    Enabled: true
+    IntervalSeconds: 3600
+    BatchSize: 500
+    MaxBatchesPerRun: 20
+    GracePeriodSeconds: 3600
   # 补齐邮箱绑定与迁移后显式开启；邮箱不可用时拒绝降级。
   PasswordEmailRequired: false
   AccessSecret: blade-secret-key-for-test-32bytes
@@ -60,3 +73,10 @@ DB:
   TablePrefix: blade_
   EnableTenant: true
   EnableAudit: true
+
+# 认证中心后台周期任务使用的独立 River Schema 与有界 PGX 连接池配置（Schema 由部署期 scripts/cmd/migrate 迁移）。
+River:
+  Schema: river_auth
+  MaxConns: 8
+  MinConns: 1
+  MaxWorkers: 4

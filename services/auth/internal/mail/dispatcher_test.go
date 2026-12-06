@@ -8,6 +8,10 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/jwt"
+	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/tenant"
+	pkgtrace "github.com/go-blade/pkg/trace"
 )
 
 type failedSender struct{}
@@ -22,21 +26,37 @@ type purposeSink struct {
 }
 
 type deliveryOptions struct {
-	purpose string
-	locale  string
+	purpose   string
+	locale    string
+	tenantID  string
+	requestID string
+	traceID   string
+	hasClaims bool
 }
 
-// SendWithPurpose 记录队列交给发送器的用途与语言。
+// SendWithPurpose 记录队列交给发送器的用途、租户、语言、追踪标识与用户态隔离状态。
 func (s purposeSink) SendWithPurpose(ctx context.Context, _, _, purpose string) error {
-	s.received <- deliveryOptions{purpose: purpose, locale: i18n.FromLocale(ctx)}
+	reqID, _ := ctx.Value(pkgrpc.MetadataRequestID).(string)
+	s.received <- deliveryOptions{
+		purpose:   purpose,
+		locale:    i18n.FromLocale(ctx),
+		tenantID:  tenant.FromTenant(ctx),
+		requestID: reqID,
+		traceID:   pkgtrace.TraceIDFromContext(ctx),
+		hasClaims: jwt.FromClaims(ctx) != nil,
+	}
 	return nil
 }
 
-// TestDispatcherPreservesPurposeAndLocale 验证异步邮件保留请求用途与语言。
+// TestDispatcherPreservesPurposeAndLocale 验证异步邮件保留请求用途、租户、语言与追踪标识，同时剥离用户身份。
 func TestDispatcherPreservesPurposeAndLocale(t *testing.T) {
 	sink := purposeSink{budgetSender{make(chan time.Duration, 1)}, make(chan deliveryOptions, 1)}
 	d := NewDispatcher(sink)
-	request, finishRequest := context.WithCancel(i18n.WithLocale(t.Context(), i18n.LocaleEN))
+	reqCtx := tenant.WithTenant(i18n.WithLocale(t.Context(), i18n.LocaleEN), "100001")
+	reqCtx = pkgtrace.WithTraceID(reqCtx, "trace-dispatch-1")
+	reqCtx = context.WithValue(reqCtx, pkgrpc.MetadataRequestID, "req-dispatch-1")
+	reqCtx = jwt.WithClaims(reqCtx, &jwt.BladeClaims{TenantID: "100001", UserID: 9})
+	request, finishRequest := context.WithCancel(reqCtx)
 	defer finishRequest()
 	if err := d.Submit(request, Delivery{To: "inbox@example.test", Code: "123456", Purpose: PurposePasswordReset}); err != nil {
 		t.Fatal(err)
@@ -49,8 +69,16 @@ func TestDispatcherPreservesPurposeAndLocale(t *testing.T) {
 	}
 	select {
 	case got := <-sink.received:
-		if got != (deliveryOptions{purpose: PurposePasswordReset, locale: i18n.LocaleEN}) {
-			t.Fatalf("unexpected delivery options: %+v", got)
+		want := deliveryOptions{
+			purpose:   PurposePasswordReset,
+			locale:    i18n.LocaleEN,
+			tenantID:  "100001",
+			requestID: "req-dispatch-1",
+			traceID:   "trace-dispatch-1",
+			hasClaims: false,
+		}
+		if got != want {
+			t.Fatalf("unexpected delivery options: got=%+v want=%+v", got, want)
 		}
 	default:
 		t.Fatal("purpose-aware sender was not used")
@@ -82,11 +110,14 @@ func TestDispatcherDeliveryBudget(t *testing.T) {
 	}
 }
 
-// TestDispatcherDrainsAndRevokes 验证投递失败会撤销凭证，关闭后不再受理。
+// TestDispatcherDrainsAndRevokes 验证投递失败会透传租户并撤销凭证，关闭后不再受理。
 func TestDispatcherDrainsAndRevokes(t *testing.T) {
 	d := NewDispatcher(failedSender{})
-	revoked := make(chan struct{}, 1)
-	if err := d.Submit(t.Context(), Delivery{To: "inbox@example.test", Code: "123456", Failed: func(context.Context) { revoked <- struct{}{} }}); err != nil {
+	revokedTenant := make(chan string, 1)
+	submitCtx := tenant.WithTenant(t.Context(), "200002")
+	if err := d.Submit(submitCtx, Delivery{To: "inbox@example.test", Code: "123456", Purpose: PurposeRegister, Failed: func(cleanup context.Context) {
+		revokedTenant <- tenant.FromTenant(cleanup)
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -95,7 +126,10 @@ func TestDispatcherDrainsAndRevokes(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-revoked:
+	case tid := <-revokedTenant:
+		if tid != "200002" {
+			t.Fatalf("unexpected failure callback tenant: %q", tid)
+		}
 	default:
 		t.Fatal("failed delivery retained code")
 	}

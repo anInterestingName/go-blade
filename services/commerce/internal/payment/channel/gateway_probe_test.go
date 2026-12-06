@@ -36,6 +36,11 @@ func TestGatewayEndpoint(t *testing.T) {
 		{name: "epay_port_rejected", provider: Epay, gatewayURL: "https://pay.example.com:8443", wantErr: ErrCredentials},
 		{name: "epay_ip_rejected", provider: Epay, gatewayURL: "https://127.0.0.1", wantErr: ErrCredentials},
 		{name: "epay_empty_rejected", provider: Epay, gatewayURL: "", wantErr: ErrCredentials},
+		{name: "epay_v2_normalized", provider: EpayV2, gatewayURL: "https://V2.Example.com/epay/", want: "https://v2.example.com/epay"},
+		{name: "epay_v2_http_rejected", provider: EpayV2, gatewayURL: "http://v2.example.com", wantErr: ErrCredentials},
+		{name: "epay_v2_port_rejected", provider: EpayV2, gatewayURL: "https://v2.example.com:443", wantErr: ErrCredentials},
+		{name: "epay_v2_ip_rejected", provider: EpayV2, gatewayURL: "https://10.0.0.1", wantErr: ErrCredentials},
+		{name: "epay_v2_empty_rejected", provider: EpayV2, gatewayURL: "", wantErr: ErrCredentials},
 		{name: "unknown_provider", provider: "UNKNOWN", wantErr: ErrUnsupported},
 	}
 	for _, tc := range cases {

@@ -125,7 +125,7 @@ func (s *Server) beginDirectRenewal(ctx context.Context, row subscription) bool 
 func renewalAccountIdle(ctx context.Context, tx *gorm.DB, row subscription) (bool, error) {
 	var writing int64
 	err := exactVPNTenant(tx.WithContext(ctx).Model(&accountOperation{}), "tenant_id", row.TenantID).
-		Where("active_account_id = ? AND is_deleted = 0", row.VPNAccountID).Count(&writing).Error
+		Where("account_id = ? AND status IN (1, 2, 3) AND is_deleted = 0", row.VPNAccountID).Count(&writing).Error
 	if err != nil || writing != 0 {
 		return false, err
 	}

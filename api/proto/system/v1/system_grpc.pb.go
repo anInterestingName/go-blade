@@ -19,77 +19,78 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SystemService_ResolveBusinessAccess_FullMethodName       = "/system.v1.SystemService/ResolveBusinessAccess"
-	SystemService_ListVPNOptions_FullMethodName              = "/system.v1.SystemService/ListVPNOptions"
-	SystemService_GetDepartmentMonthlyReport_FullMethodName  = "/system.v1.SystemService/GetDepartmentMonthlyReport"
-	SystemService_GetTenant_FullMethodName                   = "/system.v1.SystemService/GetTenant"
-	SystemService_ListTenants_FullMethodName                 = "/system.v1.SystemService/ListTenants"
-	SystemService_SaveTenant_FullMethodName                  = "/system.v1.SystemService/SaveTenant"
-	SystemService_DeleteTenants_FullMethodName               = "/system.v1.SystemService/DeleteTenants"
-	SystemService_GetUser_FullMethodName                     = "/system.v1.SystemService/GetUser"
-	SystemService_GetUserDetail_FullMethodName               = "/system.v1.SystemService/GetUserDetail"
-	SystemService_GetUserRoutes_FullMethodName               = "/system.v1.SystemService/GetUserRoutes"
-	SystemService_ListUsers_FullMethodName                   = "/system.v1.SystemService/ListUsers"
-	SystemService_SaveUser_FullMethodName                    = "/system.v1.SystemService/SaveUser"
-	SystemService_DeleteUsers_FullMethodName                 = "/system.v1.SystemService/DeleteUsers"
-	SystemService_GetDeptTree_FullMethodName                 = "/system.v1.SystemService/GetDeptTree"
-	SystemService_SaveDept_FullMethodName                    = "/system.v1.SystemService/SaveDept"
-	SystemService_DeleteDepts_FullMethodName                 = "/system.v1.SystemService/DeleteDepts"
-	SystemService_ListRoles_FullMethodName                   = "/system.v1.SystemService/ListRoles"
-	SystemService_SaveRole_FullMethodName                    = "/system.v1.SystemService/SaveRole"
-	SystemService_DeleteRoles_FullMethodName                 = "/system.v1.SystemService/DeleteRoles"
-	SystemService_GrantRoleMenus_FullMethodName              = "/system.v1.SystemService/GrantRoleMenus"
-	SystemService_GetRoleMenuIds_FullMethodName              = "/system.v1.SystemService/GetRoleMenuIds"
-	SystemService_GrantRoleDataScope_FullMethodName          = "/system.v1.SystemService/GrantRoleDataScope"
-	SystemService_GetMenuTree_FullMethodName                 = "/system.v1.SystemService/GetMenuTree"
-	SystemService_SaveMenu_FullMethodName                    = "/system.v1.SystemService/SaveMenu"
-	SystemService_DeleteMenus_FullMethodName                 = "/system.v1.SystemService/DeleteMenus"
-	SystemService_ListDicts_FullMethodName                   = "/system.v1.SystemService/ListDicts"
-	SystemService_SaveDict_FullMethodName                    = "/system.v1.SystemService/SaveDict"
-	SystemService_DeleteDicts_FullMethodName                 = "/system.v1.SystemService/DeleteDicts"
-	SystemService_ListAuditLogs_FullMethodName               = "/system.v1.SystemService/ListAuditLogs"
-	SystemService_ListParams_FullMethodName                  = "/system.v1.SystemService/ListParams"
-	SystemService_SaveParam_FullMethodName                   = "/system.v1.SystemService/SaveParam"
-	SystemService_DeleteParams_FullMethodName                = "/system.v1.SystemService/DeleteParams"
-	SystemService_UpdatePassword_FullMethodName              = "/system.v1.SystemService/UpdatePassword"
-	SystemService_ResetPassword_FullMethodName               = "/system.v1.SystemService/ResetPassword"
-	SystemService_ListErrorLogs_FullMethodName               = "/system.v1.SystemService/ListErrorLogs"
-	SystemService_ListPosts_FullMethodName                   = "/system.v1.SystemService/ListPosts"
-	SystemService_SavePost_FullMethodName                    = "/system.v1.SystemService/SavePost"
-	SystemService_DeletePosts_FullMethodName                 = "/system.v1.SystemService/DeletePosts"
-	SystemService_GetRegionTree_FullMethodName               = "/system.v1.SystemService/GetRegionTree"
-	SystemService_ListRegions_FullMethodName                 = "/system.v1.SystemService/ListRegions"
-	SystemService_SaveRegion_FullMethodName                  = "/system.v1.SystemService/SaveRegion"
-	SystemService_DeleteRegions_FullMethodName               = "/system.v1.SystemService/DeleteRegions"
-	SystemService_UpdateUserInfo_FullMethodName              = "/system.v1.SystemService/UpdateUserInfo"
-	SystemService_ResolveUnlockUsers_FullMethodName          = "/system.v1.SystemService/ResolveUnlockUsers"
-	SystemService_ListUsualLogs_FullMethodName               = "/system.v1.SystemService/ListUsualLogs"
-	SystemService_GetUsualLog_FullMethodName                 = "/system.v1.SystemService/GetUsualLog"
-	SystemService_ReportUsualLogs_FullMethodName             = "/system.v1.SystemService/ReportUsualLogs"
-	SystemService_ListTopMenus_FullMethodName                = "/system.v1.SystemService/ListTopMenus"
-	SystemService_GetTopMenuDetail_FullMethodName            = "/system.v1.SystemService/GetTopMenuDetail"
-	SystemService_SaveTopMenu_FullMethodName                 = "/system.v1.SystemService/SaveTopMenu"
-	SystemService_DeleteTopMenus_FullMethodName              = "/system.v1.SystemService/DeleteTopMenus"
-	SystemService_GetTopMenuGrantTree_FullMethodName         = "/system.v1.SystemService/GetTopMenuGrantTree"
-	SystemService_GetTopMenuMenuIds_FullMethodName           = "/system.v1.SystemService/GetTopMenuMenuIds"
-	SystemService_GrantTopMenus_FullMethodName               = "/system.v1.SystemService/GrantTopMenus"
-	SystemService_GetUserTopMenus_FullMethodName             = "/system.v1.SystemService/GetUserTopMenus"
-	SystemService_ListCommerceUsers_FullMethodName           = "/system.v1.SystemService/ListCommerceUsers"
-	SystemService_ResolveReferencedUserLabels_FullMethodName = "/system.v1.SystemService/ResolveReferencedUserLabels"
-	SystemService_ListTagCategories_FullMethodName           = "/system.v1.SystemService/ListTagCategories"
-	SystemService_GetTagCategoryDetail_FullMethodName        = "/system.v1.SystemService/GetTagCategoryDetail"
-	SystemService_CreateTagCategory_FullMethodName           = "/system.v1.SystemService/CreateTagCategory"
-	SystemService_UpdateTagCategory_FullMethodName           = "/system.v1.SystemService/UpdateTagCategory"
-	SystemService_ChangeTagCategoryStatus_FullMethodName     = "/system.v1.SystemService/ChangeTagCategoryStatus"
-	SystemService_RemoveTagCategory_FullMethodName           = "/system.v1.SystemService/RemoveTagCategory"
-	SystemService_ListTags_FullMethodName                    = "/system.v1.SystemService/ListTags"
-	SystemService_GetTagDetail_FullMethodName                = "/system.v1.SystemService/GetTagDetail"
-	SystemService_GetTagTree_FullMethodName                  = "/system.v1.SystemService/GetTagTree"
-	SystemService_GetTagOptions_FullMethodName               = "/system.v1.SystemService/GetTagOptions"
-	SystemService_CreateTag_FullMethodName                   = "/system.v1.SystemService/CreateTag"
-	SystemService_UpdateTag_FullMethodName                   = "/system.v1.SystemService/UpdateTag"
-	SystemService_ChangeTagStatus_FullMethodName             = "/system.v1.SystemService/ChangeTagStatus"
-	SystemService_RemoveTag_FullMethodName                   = "/system.v1.SystemService/RemoveTag"
+	SystemService_ResolveBusinessAccess_FullMethodName         = "/system.v1.SystemService/ResolveBusinessAccess"
+	SystemService_ListVPNOptions_FullMethodName                = "/system.v1.SystemService/ListVPNOptions"
+	SystemService_GetDepartmentMonthlyReport_FullMethodName    = "/system.v1.SystemService/GetDepartmentMonthlyReport"
+	SystemService_GetTenant_FullMethodName                     = "/system.v1.SystemService/GetTenant"
+	SystemService_ListTenants_FullMethodName                   = "/system.v1.SystemService/ListTenants"
+	SystemService_SaveTenant_FullMethodName                    = "/system.v1.SystemService/SaveTenant"
+	SystemService_DeleteTenants_FullMethodName                 = "/system.v1.SystemService/DeleteTenants"
+	SystemService_GetUser_FullMethodName                       = "/system.v1.SystemService/GetUser"
+	SystemService_GetUserDetail_FullMethodName                 = "/system.v1.SystemService/GetUserDetail"
+	SystemService_GetUserRoutes_FullMethodName                 = "/system.v1.SystemService/GetUserRoutes"
+	SystemService_ListUsers_FullMethodName                     = "/system.v1.SystemService/ListUsers"
+	SystemService_SaveUser_FullMethodName                      = "/system.v1.SystemService/SaveUser"
+	SystemService_DeleteUsers_FullMethodName                   = "/system.v1.SystemService/DeleteUsers"
+	SystemService_GetDeptTree_FullMethodName                   = "/system.v1.SystemService/GetDeptTree"
+	SystemService_SaveDept_FullMethodName                      = "/system.v1.SystemService/SaveDept"
+	SystemService_DeleteDepts_FullMethodName                   = "/system.v1.SystemService/DeleteDepts"
+	SystemService_ListRoles_FullMethodName                     = "/system.v1.SystemService/ListRoles"
+	SystemService_SaveRole_FullMethodName                      = "/system.v1.SystemService/SaveRole"
+	SystemService_DeleteRoles_FullMethodName                   = "/system.v1.SystemService/DeleteRoles"
+	SystemService_GrantRoleMenus_FullMethodName                = "/system.v1.SystemService/GrantRoleMenus"
+	SystemService_GetRoleMenuIds_FullMethodName                = "/system.v1.SystemService/GetRoleMenuIds"
+	SystemService_GrantRoleDataScope_FullMethodName            = "/system.v1.SystemService/GrantRoleDataScope"
+	SystemService_GetMenuTree_FullMethodName                   = "/system.v1.SystemService/GetMenuTree"
+	SystemService_SaveMenu_FullMethodName                      = "/system.v1.SystemService/SaveMenu"
+	SystemService_DeleteMenus_FullMethodName                   = "/system.v1.SystemService/DeleteMenus"
+	SystemService_ListDicts_FullMethodName                     = "/system.v1.SystemService/ListDicts"
+	SystemService_SaveDict_FullMethodName                      = "/system.v1.SystemService/SaveDict"
+	SystemService_DeleteDicts_FullMethodName                   = "/system.v1.SystemService/DeleteDicts"
+	SystemService_ListAuditLogs_FullMethodName                 = "/system.v1.SystemService/ListAuditLogs"
+	SystemService_ListParams_FullMethodName                    = "/system.v1.SystemService/ListParams"
+	SystemService_SaveParam_FullMethodName                     = "/system.v1.SystemService/SaveParam"
+	SystemService_DeleteParams_FullMethodName                  = "/system.v1.SystemService/DeleteParams"
+	SystemService_UpdatePassword_FullMethodName                = "/system.v1.SystemService/UpdatePassword"
+	SystemService_ResetPassword_FullMethodName                 = "/system.v1.SystemService/ResetPassword"
+	SystemService_ListErrorLogs_FullMethodName                 = "/system.v1.SystemService/ListErrorLogs"
+	SystemService_ListPosts_FullMethodName                     = "/system.v1.SystemService/ListPosts"
+	SystemService_SavePost_FullMethodName                      = "/system.v1.SystemService/SavePost"
+	SystemService_DeletePosts_FullMethodName                   = "/system.v1.SystemService/DeletePosts"
+	SystemService_GetRegionTree_FullMethodName                 = "/system.v1.SystemService/GetRegionTree"
+	SystemService_ListRegions_FullMethodName                   = "/system.v1.SystemService/ListRegions"
+	SystemService_SaveRegion_FullMethodName                    = "/system.v1.SystemService/SaveRegion"
+	SystemService_DeleteRegions_FullMethodName                 = "/system.v1.SystemService/DeleteRegions"
+	SystemService_UpdateUserInfo_FullMethodName                = "/system.v1.SystemService/UpdateUserInfo"
+	SystemService_ResolveUnlockUsers_FullMethodName            = "/system.v1.SystemService/ResolveUnlockUsers"
+	SystemService_ListUsualLogs_FullMethodName                 = "/system.v1.SystemService/ListUsualLogs"
+	SystemService_GetUsualLog_FullMethodName                   = "/system.v1.SystemService/GetUsualLog"
+	SystemService_ReportUsualLogs_FullMethodName               = "/system.v1.SystemService/ReportUsualLogs"
+	SystemService_ListTopMenus_FullMethodName                  = "/system.v1.SystemService/ListTopMenus"
+	SystemService_GetTopMenuDetail_FullMethodName              = "/system.v1.SystemService/GetTopMenuDetail"
+	SystemService_SaveTopMenu_FullMethodName                   = "/system.v1.SystemService/SaveTopMenu"
+	SystemService_DeleteTopMenus_FullMethodName                = "/system.v1.SystemService/DeleteTopMenus"
+	SystemService_GetTopMenuGrantTree_FullMethodName           = "/system.v1.SystemService/GetTopMenuGrantTree"
+	SystemService_GetTopMenuMenuIds_FullMethodName             = "/system.v1.SystemService/GetTopMenuMenuIds"
+	SystemService_GrantTopMenus_FullMethodName                 = "/system.v1.SystemService/GrantTopMenus"
+	SystemService_GetUserTopMenus_FullMethodName               = "/system.v1.SystemService/GetUserTopMenus"
+	SystemService_ListCommerceUsers_FullMethodName             = "/system.v1.SystemService/ListCommerceUsers"
+	SystemService_ResolveReferencedUserLabels_FullMethodName   = "/system.v1.SystemService/ResolveReferencedUserLabels"
+	SystemService_ResolveNotificationRecipients_FullMethodName = "/system.v1.SystemService/ResolveNotificationRecipients"
+	SystemService_ListTagCategories_FullMethodName             = "/system.v1.SystemService/ListTagCategories"
+	SystemService_GetTagCategoryDetail_FullMethodName          = "/system.v1.SystemService/GetTagCategoryDetail"
+	SystemService_CreateTagCategory_FullMethodName             = "/system.v1.SystemService/CreateTagCategory"
+	SystemService_UpdateTagCategory_FullMethodName             = "/system.v1.SystemService/UpdateTagCategory"
+	SystemService_ChangeTagCategoryStatus_FullMethodName       = "/system.v1.SystemService/ChangeTagCategoryStatus"
+	SystemService_RemoveTagCategory_FullMethodName             = "/system.v1.SystemService/RemoveTagCategory"
+	SystemService_ListTags_FullMethodName                      = "/system.v1.SystemService/ListTags"
+	SystemService_GetTagDetail_FullMethodName                  = "/system.v1.SystemService/GetTagDetail"
+	SystemService_GetTagTree_FullMethodName                    = "/system.v1.SystemService/GetTagTree"
+	SystemService_GetTagOptions_FullMethodName                 = "/system.v1.SystemService/GetTagOptions"
+	SystemService_CreateTag_FullMethodName                     = "/system.v1.SystemService/CreateTag"
+	SystemService_UpdateTag_FullMethodName                     = "/system.v1.SystemService/UpdateTag"
+	SystemService_ChangeTagStatus_FullMethodName               = "/system.v1.SystemService/ChangeTagStatus"
+	SystemService_RemoveTag_FullMethodName                     = "/system.v1.SystemService/RemoveTag"
 )
 
 // SystemServiceClient is the client API for SystemService service.
@@ -212,6 +213,8 @@ type SystemServiceClient interface {
 	ListCommerceUsers(ctx context.Context, in *ListCommerceUsersRequest, opts ...grpc.CallOption) (*ListCommerceUsersResponse, error)
 	// ResolveReferencedUserLabels 返回业务服务已授权记录引用的用户名称。
 	ResolveReferencedUserLabels(ctx context.Context, in *ResolveReferencedUserLabelsRequest, opts ...grpc.CallOption) (*ResolveReferencedUserLabelsResponse, error)
+	// ResolveNotificationRecipients 按租户与精确动作权限解析活跃通知接收人用户 ID 列表。
+	ResolveNotificationRecipients(ctx context.Context, in *ResolveNotificationRecipientsRequest, opts ...grpc.CallOption) (*ResolveNotificationRecipientsResponse, error)
 	// ListTagCategories 分页查询当前租户标签分类列表。
 	ListTagCategories(ctx context.Context, in *ListTagCategoriesRequest, opts ...grpc.CallOption) (*ListTagCategoriesResponse, error)
 	// GetTagCategoryDetail 查询当前租户标签分类详情。
@@ -820,6 +823,16 @@ func (c *systemServiceClient) ResolveReferencedUserLabels(ctx context.Context, i
 	return out, nil
 }
 
+func (c *systemServiceClient) ResolveNotificationRecipients(ctx context.Context, in *ResolveNotificationRecipientsRequest, opts ...grpc.CallOption) (*ResolveNotificationRecipientsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveNotificationRecipientsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ResolveNotificationRecipients_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *systemServiceClient) ListTagCategories(ctx context.Context, in *ListTagCategoriesRequest, opts ...grpc.CallOption) (*ListTagCategoriesResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListTagCategoriesResponse)
@@ -1080,6 +1093,8 @@ type SystemServiceServer interface {
 	ListCommerceUsers(context.Context, *ListCommerceUsersRequest) (*ListCommerceUsersResponse, error)
 	// ResolveReferencedUserLabels 返回业务服务已授权记录引用的用户名称。
 	ResolveReferencedUserLabels(context.Context, *ResolveReferencedUserLabelsRequest) (*ResolveReferencedUserLabelsResponse, error)
+	// ResolveNotificationRecipients 按租户与精确动作权限解析活跃通知接收人用户 ID 列表。
+	ResolveNotificationRecipients(context.Context, *ResolveNotificationRecipientsRequest) (*ResolveNotificationRecipientsResponse, error)
 	// ListTagCategories 分页查询当前租户标签分类列表。
 	ListTagCategories(context.Context, *ListTagCategoriesRequest) (*ListTagCategoriesResponse, error)
 	// GetTagCategoryDetail 查询当前租户标签分类详情。
@@ -1288,6 +1303,9 @@ func (UnimplementedSystemServiceServer) ListCommerceUsers(context.Context, *List
 }
 func (UnimplementedSystemServiceServer) ResolveReferencedUserLabels(context.Context, *ResolveReferencedUserLabelsRequest) (*ResolveReferencedUserLabelsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveReferencedUserLabels not implemented")
+}
+func (UnimplementedSystemServiceServer) ResolveNotificationRecipients(context.Context, *ResolveNotificationRecipientsRequest) (*ResolveNotificationRecipientsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveNotificationRecipients not implemented")
 }
 func (UnimplementedSystemServiceServer) ListTagCategories(context.Context, *ListTagCategoriesRequest) (*ListTagCategoriesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListTagCategories not implemented")
@@ -2378,6 +2396,24 @@ func _SystemService_ResolveReferencedUserLabels_Handler(srv interface{}, ctx con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SystemService_ResolveNotificationRecipients_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveNotificationRecipientsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ResolveNotificationRecipients(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ResolveNotificationRecipients_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ResolveNotificationRecipients(ctx, req.(*ResolveNotificationRecipientsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SystemService_ListTagCategories_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListTagCategoriesRequest)
 	if err := dec(in); err != nil {
@@ -2864,6 +2900,10 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveReferencedUserLabels",
 			Handler:    _SystemService_ResolveReferencedUserLabels_Handler,
+		},
+		{
+			MethodName: "ResolveNotificationRecipients",
+			Handler:    _SystemService_ResolveNotificationRecipients_Handler,
 		},
 		{
 			MethodName: "ListTagCategories",

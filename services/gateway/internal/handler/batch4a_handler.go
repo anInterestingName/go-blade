@@ -217,56 +217,32 @@ func extractUnlockIDList(r *http.Request) ([]int64, error) {
 	return nil, xerr.NewCodeError(xerr.RequestParamError, "用户 ID 列表不能为空")
 }
 
-// handleListUsualLogs 代理分页查询通用业务日志列表。
-func handleListUsualLogs(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.SystemClient },
-		errSystemUnavailable,
-		func(r *http.Request) (*systemv1.ListUsualLogsRequest, error) {
-			serviceID := strings.TrimSpace(r.URL.Query().Get("service_id"))
-			if serviceID == "" {
-				serviceID = strings.TrimSpace(r.URL.Query().Get("serviceId"))
-			}
-			serverHost := strings.TrimSpace(r.URL.Query().Get("server_host"))
-			if serverHost == "" {
-				serverHost = strings.TrimSpace(r.URL.Query().Get("serverHost"))
-			}
-			logLevel := strings.TrimSpace(r.URL.Query().Get("log_level"))
-			if logLevel == "" {
-				logLevel = strings.TrimSpace(r.URL.Query().Get("logLevel"))
-			}
-			logID := strings.TrimSpace(r.URL.Query().Get("log_id"))
-			if logID == "" {
-				logID = strings.TrimSpace(r.URL.Query().Get("logId"))
-			}
-			requestURI := strings.TrimSpace(r.URL.Query().Get("request_uri"))
-			if requestURI == "" {
-				requestURI = strings.TrimSpace(r.URL.Query().Get("requestUri"))
-			}
-			return &systemv1.ListUsualLogsRequest{
-				Current:    parseQueryInt64(r, "current", 1),
-				Size:       parseQueryInt64(r, "size", 10),
-				ServiceId:  serviceID,
-				ServerHost: serverHost,
-				LogLevel:   logLevel,
-				LogId:      logID,
-				RequestUri: requestURI,
-			}, nil
-		},
-		func(ctx context.Context, in *systemv1.ListUsualLogsRequest, opts ...grpc.CallOption) (*systemv1.ListUsualLogsResponse, error) {
-			return svcCtx.SystemClient.ListUsualLogs(ctx, in, opts...)
-		},
-		func(rpcResp *systemv1.ListUsualLogsResponse) *response.IPage[*UsualLogInfoVO] {
-			records := make([]*UsualLogInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, item := range rpcResp.GetRecords() {
-				if item == nil {
-					continue
-				}
-				records = append(records, toUsualLogInfoVO(item))
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// listUsualLogsBeforeInvoke 补齐通用日志分页并规整过滤参数。
+func listUsualLogsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1.ListUsualLogsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.ServiceId = strings.TrimSpace(req.ServiceId)
+	req.ServerHost = strings.TrimSpace(req.ServerHost)
+	req.LogLevel = strings.TrimSpace(req.LogLevel)
+	req.LogId = strings.TrimSpace(req.LogId)
+	req.RequestUri = strings.TrimSpace(req.RequestUri)
+	return nil
+}
+
+// toListUsualLogsVO 将通用业务日志响应转换为兼容分页 VO。
+func toListUsualLogsVO(rpcResp *systemv1.ListUsualLogsResponse) *response.IPage[*UsualLogInfoVO] {
+	records := make([]*UsualLogInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, item := range rpcResp.GetRecords() {
+		if item == nil {
+			continue
+		}
+		records = append(records, toUsualLogInfoVO(item))
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
 
 // toUsualLogDetailVO 将下游 GetUsualLogResponse 转换为通用业务日志详情视图。

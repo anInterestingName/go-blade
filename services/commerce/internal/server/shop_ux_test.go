@@ -13,6 +13,7 @@ import (
 	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/catalog"
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
@@ -1118,4 +1119,284 @@ func TestOneStopMultiSKUTOCTOURacePublishRejected(t *testing.T) {
 	after2, err := s.GetProduct(admin, &v1.IDRequest{Id: draft2.Id})
 	require.NoError(t, err)
 	require.EqualValues(t, model.ProductDraft, after2.Product.Status)
+}
+
+// TestShopUXStockDisplayPolicyLifecycleAndMasking 验证库存展示策略默认值、参数校验、CAS 正交保存、买家最小白名单与服务端真脱敏。
+func TestShopUXStockDisplayPolicyLifecycleAndMasking(t *testing.T) {
+	// 0. ComputeStockStatus 纯函数三档边界与非正阈值兜底。
+	require.Equal(t, catalog.StockStatusOutOfStock, catalog.ComputeStockStatus(-1, 0))
+	require.Equal(t, catalog.StockStatusOutOfStock, catalog.ComputeStockStatus(0, 0))
+	require.Equal(t, catalog.StockStatusLow, catalog.ComputeStockStatus(1, 0))
+	require.Equal(t, catalog.StockStatusLow, catalog.ComputeStockStatus(5, 0))
+	require.Equal(t, catalog.StockStatusSufficient, catalog.ComputeStockStatus(6, 0))
+	require.Equal(t, catalog.StockStatusOutOfStock, catalog.ComputeStockStatus(0, 1))
+	require.Equal(t, catalog.StockStatusLow, catalog.ComputeStockStatus(1, 1))
+	require.Equal(t, catalog.StockStatusSufficient, catalog.ComputeStockStatus(2, 1))
+	require.Equal(t, catalog.StockStatusLow, catalog.ComputeStockStatus(3, 3))
+	require.Equal(t, catalog.StockStatusSufficient, catalog.ComputeStockStatus(4, 3))
+
+	s := shopUXServerWithProviders(t)
+	admin, buyer := actor(7), actor(8)
+
+	// 1. 缺省策略回退（未落库）：管理端与买家端默认均为 exact / 5，买家端严禁返回 lock_version 与草稿须知。
+	initAdminPolicy, err := s.GetShopPolicy(admin, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, "0", initAdminPolicy.LockVersion)
+	require.Equal(t, "", initAdminPolicy.DefaultExchangeNotice)
+	require.NotEmpty(t, initAdminPolicy.EffectiveExchangeNotice)
+	require.Equal(t, catalog.StockDisplayExact, initAdminPolicy.StockDisplayMode)
+	require.EqualValues(t, catalog.DefaultBuyerLowStockThreshold, initAdminPolicy.LowStockThreshold)
+
+	initBuyerPolicy, err := s.GetBuyerShopPolicy(buyer, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, initAdminPolicy.EffectiveExchangeNotice, initBuyerPolicy.EffectiveExchangeNotice)
+	require.Equal(t, catalog.StockDisplayExact, initBuyerPolicy.StockDisplayMode)
+	require.EqualValues(t, catalog.DefaultBuyerLowStockThreshold, initBuyerPolicy.LowStockThreshold)
+	require.Empty(t, initBuyerPolicy.LockVersion)
+	require.Empty(t, initBuyerPolicy.DefaultExchangeNotice)
+
+	// 2. 参数白名单校验与首次建行 CAS 冲突。
+	_, err = s.SaveShopStockDisplayPolicy(admin, nil)
+	wantCode(t, err, xerr.RequestParamError)
+	for _, bad := range []*v1.SaveShopStockDisplayPolicyRequest{
+		{StockDisplayMode: "", LowStockThreshold: 5},
+		{StockDisplayMode: "LEVEL", LowStockThreshold: 5},
+		{StockDisplayMode: " exact", LowStockThreshold: 5},
+		{StockDisplayMode: "fuzzy", LowStockThreshold: 5},
+		{StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 0},
+		{StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: -5},
+		{StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 1000000},
+	} {
+		_, err = s.SaveShopStockDisplayPolicy(admin, bad)
+		wantCode(t, err, xerr.RequestParamError)
+	}
+	_, err = s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 10, LockVersion: "1",
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	// 3. 权限隔离校验：缺少 settings:edit 拒绝保存，缺少 shop:view 拒绝读取买家策略。
+	origPolicy := s.policy
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionSettingsEdit: true}}
+	_, err = s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 10,
+	})
+	wantCode(t, err, xerr.Forbidden)
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionShopView: true}}
+	_, err = s.GetBuyerShopPolicy(buyer, &v1.Empty{})
+	wantCode(t, err, xerr.Forbidden)
+	s.policy = origPolicy
+
+	// 4. 首次建行与双面板正交保存（零互覆）+ CAS 冲突。
+	p1, err := s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 10, LockVersion: "",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", p1.LockVersion)
+	require.Equal(t, "", p1.DefaultExchangeNotice)
+	require.NotEmpty(t, p1.EffectiveExchangeNotice)
+	require.Equal(t, catalog.StockDisplayLevel, p1.StockDisplayMode)
+	require.EqualValues(t, 10, p1.LowStockThreshold)
+
+	// 已建行后再传空版本或 "0" 必须报并发冲突。
+	for _, staleVer := range []string{"", "0", "99"} {
+		_, err = s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+			StockDisplayMode: catalog.StockDisplayExact, LowStockThreshold: 5, LockVersion: staleVer,
+		})
+		wantCode(t, err, xerr.CommerceConflict)
+	}
+
+	// SaveShopPolicy 仅改兑换须知，不覆盖库存展示列。
+	p2, err := s.SaveShopPolicy(admin, &v1.SaveShopPolicyRequest{
+		DefaultExchangeNotice: "租户自定义须知", LockVersion: p1.LockVersion,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "2", p2.LockVersion)
+	require.Equal(t, "租户自定义须知", p2.DefaultExchangeNotice)
+	require.Equal(t, "租户自定义须知", p2.EffectiveExchangeNotice)
+	require.Equal(t, catalog.StockDisplayLevel, p2.StockDisplayMode)
+	require.EqualValues(t, 10, p2.LowStockThreshold)
+
+	// 过期版本保存库存展示策略被 CAS 拒绝。
+	_, err = s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayExact, LowStockThreshold: 1, LockVersion: p1.LockVersion,
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	// SaveShopStockDisplayPolicy 支持边界值 1 与 999999，且不覆盖兑换须知。
+	p3, err := s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayExact, LowStockThreshold: 1, LockVersion: p2.LockVersion,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "3", p3.LockVersion)
+	require.Equal(t, "租户自定义须知", p3.DefaultExchangeNotice)
+	require.Equal(t, catalog.StockDisplayExact, p3.StockDisplayMode)
+	require.EqualValues(t, 1, p3.LowStockThreshold)
+
+	p4, err := s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 999999, LockVersion: p3.LockVersion,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "4", p4.LockVersion)
+	require.Equal(t, "租户自定义须知", p4.DefaultExchangeNotice)
+	require.Equal(t, catalog.StockDisplayLevel, p4.StockDisplayMode)
+	require.EqualValues(t, 999999, p4.LowStockThreshold)
+
+	// GetBuyerShopPolicy 白名单校验：返回生效须知与库存策略，不暴露 lock_version 与草稿须知。
+	buyerPolicy, err := s.GetBuyerShopPolicy(buyer, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, "租户自定义须知", buyerPolicy.EffectiveExchangeNotice)
+	require.Equal(t, catalog.StockDisplayLevel, buyerPolicy.StockDisplayMode)
+	require.EqualValues(t, 999999, buyerPolicy.LowStockThreshold)
+	require.Empty(t, buyerPolicy.LockVersion)
+	require.Empty(t, buyerPolicy.DefaultExchangeNotice)
+
+	// 另起隔离库验证首次由 SaveShopPolicy 建行时，库存列自动补写 exact / 5 且后续 SaveShopStockDisplayPolicy 互不覆盖。
+	t.Run("NoticeFirstInitDefaults", func(t *testing.T) {
+		fresh := service(t, sqliteDB(t))
+		first, err := fresh.SaveShopPolicy(admin, &v1.SaveShopPolicyRequest{DefaultExchangeNotice: "先建须知", LockVersion: "0"})
+		require.NoError(t, err)
+		require.Equal(t, "1", first.LockVersion)
+		require.Equal(t, catalog.StockDisplayExact, first.StockDisplayMode)
+		require.EqualValues(t, 5, first.LowStockThreshold)
+
+		var persisted model.ShopPolicy
+		require.NoError(t, fresh.db.WithContext(admin).Where("tenant_id = ? AND is_deleted = 0", "shop").Take(&persisted).Error)
+		require.Equal(t, catalog.StockDisplayExact, persisted.StockDisplayMode)
+		require.EqualValues(t, 5, persisted.LowStockThreshold)
+
+		updated, err := fresh.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+			StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 7, LockVersion: first.LockVersion,
+		})
+		require.NoError(t, err)
+		require.Equal(t, "2", updated.LockVersion)
+		require.Equal(t, "先建须知", updated.DefaultExchangeNotice)
+		require.Equal(t, catalog.StockDisplayLevel, updated.StockDisplayMode)
+		require.EqualValues(t, 7, updated.LowStockThreshold)
+	})
+
+	// 5. 准备 CARD(default)、CARD(override)、FILE、SERVICE 商品验证 level 脱敏与 exact 精确展示。
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "库存策略测试", Status: 1})
+	require.NoError(t, err)
+
+	cardDefault, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "默认须知卡密", DeliveryType: model.DeliveryCard, Publish: true, NoticeMode: "default",
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "售罄档", PointsPrice: "10", Status: 1, Sort: 1},
+			{Name: "临界低库存档", PointsPrice: "20", Status: 1, Sort: 2, InitialCards: []string{"m-low-1", "m-low-2", "m-low-3"}},
+			{Name: "充足档", PointsPrice: "30", Status: 1, Sort: 3, InitialCards: []string{"m-ok-1", "m-ok-2", "m-ok-3", "m-ok-4"}},
+		},
+	})
+	require.NoError(t, err)
+
+	cardOverride, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "覆盖须知卡密", DeliveryType: model.DeliveryCard, Publish: true,
+		NoticeMode: "override", ExchangeNotice: "单品覆盖须知",
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "覆盖档", PointsPrice: "15", Status: 1, Sort: 1, InitialCards: []string{"m-ov-1", "m-ov-2"}},
+		},
+	})
+	require.NoError(t, err)
+
+	fileProd, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "资料商品", DeliveryType: model.DeliveryFile, Publish: true,
+		Skus: []*v1.OneStopSKUInput{{Name: "资料档", PointsPrice: "25", Status: 1, Sort: 1, AttachId: "701"}},
+	})
+	require.NoError(t, err)
+
+	svcProd, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "服务商品", DeliveryType: model.DeliveryService, Publish: true,
+		Skus: []*v1.OneStopSKUInput{{Name: "服务档", PointsPrice: "35", Status: 1, Sort: 1, ProviderCode: "membership", EntitlementVersionId: "member-v1"}},
+	})
+	require.NoError(t, err)
+
+	// 切换策略为 level + threshold=3。
+	pLevel, err := s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 3, LockVersion: p4.LockVersion,
+	})
+	require.NoError(t, err)
+
+	// 5a. level 模式下：买家列表全部 CARD SKU 清空 AvailableStock，填充 StockStatus 与 StockDisplayMode；非 CARD 保持为空。
+	shopList, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	listByID := make(map[string]*v1.Product, len(shopList.Records))
+	for _, rec := range shopList.Records {
+		listByID[rec.Id] = rec
+	}
+
+	gotDefList := listByID[cardDefault.Id]
+	require.NotNil(t, gotDefList)
+	require.Len(t, gotDefList.Skus, 3)
+	require.Equal(t, []string{"", "", ""}, []string{gotDefList.Skus[0].AvailableStock, gotDefList.Skus[1].AvailableStock, gotDefList.Skus[2].AvailableStock})
+	require.Equal(t, []string{catalog.StockStatusOutOfStock, catalog.StockStatusLow, catalog.StockStatusSufficient}, []string{gotDefList.Skus[0].StockStatus, gotDefList.Skus[1].StockStatus, gotDefList.Skus[2].StockStatus})
+	require.Equal(t, []string{catalog.StockDisplayLevel, catalog.StockDisplayLevel, catalog.StockDisplayLevel}, []string{gotDefList.Skus[0].StockDisplayMode, gotDefList.Skus[1].StockDisplayMode, gotDefList.Skus[2].StockDisplayMode})
+
+	gotOvList := listByID[cardOverride.Id]
+	require.NotNil(t, gotOvList)
+	require.Equal(t, "单品覆盖须知", gotOvList.EffectiveExchangeNotice)
+	require.Len(t, gotOvList.Skus, 1)
+	require.Empty(t, gotOvList.Skus[0].AvailableStock)
+	require.Equal(t, catalog.StockStatusLow, gotOvList.Skus[0].StockStatus)
+	require.Equal(t, catalog.StockDisplayLevel, gotOvList.Skus[0].StockDisplayMode)
+
+	for _, nonCardID := range []string{fileProd.Id, svcProd.Id} {
+		rec := listByID[nonCardID]
+		require.NotNil(t, rec)
+		require.Len(t, rec.Skus, 1)
+		require.Empty(t, rec.Skus[0].AvailableStock)
+		require.Empty(t, rec.Skus[0].StockStatus)
+		require.Empty(t, rec.Skus[0].StockDisplayMode)
+	}
+
+	// 5b. level 模式下：买家详情（含 notice_mode="override"）必须同样清空 AvailableStock 并计算三档状态。
+	defDetail, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: cardDefault.Id})
+	require.NoError(t, err)
+	require.Len(t, defDetail.Skus, 3)
+	require.Equal(t, []string{"", "", ""}, []string{defDetail.Skus[0].AvailableStock, defDetail.Skus[1].AvailableStock, defDetail.Skus[2].AvailableStock})
+	require.Equal(t, []string{catalog.StockStatusOutOfStock, catalog.StockStatusLow, catalog.StockStatusSufficient}, []string{defDetail.Skus[0].StockStatus, defDetail.Skus[1].StockStatus, defDetail.Skus[2].StockStatus})
+	require.Equal(t, []string{catalog.StockDisplayLevel, catalog.StockDisplayLevel, catalog.StockDisplayLevel}, []string{defDetail.Skus[0].StockDisplayMode, defDetail.Skus[1].StockDisplayMode, defDetail.Skus[2].StockDisplayMode})
+
+	ovDetail, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: cardOverride.Id})
+	require.NoError(t, err)
+	require.Equal(t, "单品覆盖须知", ovDetail.Product.EffectiveExchangeNotice)
+	require.Len(t, ovDetail.Skus, 1)
+	require.Empty(t, ovDetail.Skus[0].AvailableStock)
+	require.Equal(t, catalog.StockStatusLow, ovDetail.Skus[0].StockStatus)
+	require.Equal(t, catalog.StockDisplayLevel, ovDetail.Skus[0].StockDisplayMode)
+
+	// 5c. level 模式下：管理端 GetProduct / ListSKUs 仍返回精确库存，且不填充买家 StockDisplayMode。
+	adminDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: cardDefault.Id})
+	require.NoError(t, err)
+	require.Equal(t, []string{"0", "3", "4"}, []string{adminDetail.Skus[0].AvailableStock, adminDetail.Skus[1].AvailableStock, adminDetail.Skus[2].AvailableStock})
+	require.Equal(t, []string{"", "", ""}, []string{adminDetail.Skus[0].StockDisplayMode, adminDetail.Skus[1].StockDisplayMode, adminDetail.Skus[2].StockDisplayMode})
+	require.Equal(t, []string{catalog.StockStatusOutOfStock, catalog.StockStatusLow, catalog.StockStatusLow}, []string{adminDetail.Skus[0].StockStatus, adminDetail.Skus[1].StockStatus, adminDetail.Skus[2].StockStatus})
+
+	adminSKUs, err := s.ListSKUs(admin, &v1.IDRequest{Id: cardOverride.Id})
+	require.NoError(t, err)
+	require.Len(t, adminSKUs.Records, 1)
+	require.Equal(t, "2", adminSKUs.Records[0].AvailableStock)
+	require.Equal(t, catalog.StockStatusLow, adminSKUs.Records[0].StockStatus)
+	require.Empty(t, adminSKUs.Records[0].StockDisplayMode)
+
+	// 5d. 切回 exact + threshold=2：买家列表与详情恢复精确 AvailableStock，并按新阈值重算 StockStatus（3 件 > 2 -> SUFFICIENT）。
+	_, err = s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayExact, LowStockThreshold: 2, LockVersion: pLevel.LockVersion,
+	})
+	require.NoError(t, err)
+
+	exactList, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, DeliveryType: model.DeliveryCard})
+	require.NoError(t, err)
+	exactByID := make(map[string]*v1.Product, len(exactList.Records))
+	for _, rec := range exactList.Records {
+		exactByID[rec.Id] = rec
+	}
+	require.Equal(t, []string{"0", "3", "4"}, []string{exactByID[cardDefault.Id].Skus[0].AvailableStock, exactByID[cardDefault.Id].Skus[1].AvailableStock, exactByID[cardDefault.Id].Skus[2].AvailableStock})
+	require.Equal(t, []string{catalog.StockStatusOutOfStock, catalog.StockStatusSufficient, catalog.StockStatusSufficient}, []string{exactByID[cardDefault.Id].Skus[0].StockStatus, exactByID[cardDefault.Id].Skus[1].StockStatus, exactByID[cardDefault.Id].Skus[2].StockStatus})
+	require.Equal(t, []string{catalog.StockDisplayExact, catalog.StockDisplayExact, catalog.StockDisplayExact}, []string{exactByID[cardDefault.Id].Skus[0].StockDisplayMode, exactByID[cardDefault.Id].Skus[1].StockDisplayMode, exactByID[cardDefault.Id].Skus[2].StockDisplayMode})
+
+	ovExactDetail, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: cardOverride.Id})
+	require.NoError(t, err)
+	require.Equal(t, "2", ovExactDetail.Skus[0].AvailableStock)
+	require.Equal(t, catalog.StockStatusLow, ovExactDetail.Skus[0].StockStatus)
+	require.Equal(t, catalog.StockDisplayExact, ovExactDetail.Skus[0].StockDisplayMode)
 }

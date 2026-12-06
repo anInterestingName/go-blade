@@ -50,16 +50,33 @@ type Sender interface {
 }
 
 const (
-	// PurposeVerification 使用通用验证码主题与正文。
+	// PurposeVerification 使用通用验证码主题与正文（兼容历史调用，默认映射到登录验证码场景）。
 	PurposeVerification = ""
+	// PurposeLogin 使用登录验证码场景与文案。
+	PurposeLogin = "login"
+	// PurposeRegister 使用账号注册验证码场景与文案。
+	PurposeRegister = "register"
+	// PurposeBindEmail 使用绑定或改绑邮箱验证码场景与文案。
+	PurposeBindEmail = "bind"
 	// PurposePasswordReset 使用密码重置主题与安全提醒。
 	PurposePasswordReset = "reset_password"
 )
 
-// PurposeSender 支持为验证码选择相应的邮件文案。
+// PurposeSender 支持为验证码选择相应的邮件文案或业务场景。
 type PurposeSender interface {
 	// SendWithPurpose 根据用途投递验证码邮件。
 	SendWithPurpose(ctx context.Context, to, code, purpose string) error
+}
+
+// SendWithPurpose 优先通过支持用途的发送器投递邮件，兼容仅实现基础 Sender 接口的测试桩。
+func SendWithPurpose(ctx context.Context, sender Sender, to, code, purpose string) error {
+	if sender == nil {
+		return errors.New("邮件服务未配置")
+	}
+	if purposeSender, ok := sender.(PurposeSender); ok {
+		return purposeSender.SendWithPurpose(ctx, to, code, purpose)
+	}
+	return sender.Send(ctx, to, code)
 }
 
 // SMTPSender 通过校验证书的隐式 TLS 或 STARTTLS 连接发送验证码。

@@ -59,7 +59,8 @@ func TestPostgreSQLShopUXUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"[]", "default", "", "旧引导"}, []string{highlights, noticeMode, notice, guide})
 	postgresMustExec(t, db, `UPDATE blade_commerce_product SET usage_guide = '说明' WHERE tenant_id = 'shop' AND id IN (91003,91004)`)
-	require.Error(t, db.Exec(`UPDATE blade_commerce_product SET redeem_url = 'https://example.com' WHERE tenant_id = 'shop' AND id = 91004`).Error)
+	require.True(t, db.Migrator().HasColumn("blade_commerce_product", "redeem_url"))
+	require.NoError(t, VerifyPostgreSQLArchitectureRedlines(ctx, db))
 	postgresMustExec(t, db, `INSERT INTO blade_commerce_shop_policy (id,tenant_id,create_time,update_time)
 		VALUES (91001,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
 	require.Error(t, db.Exec(`INSERT INTO blade_commerce_shop_policy (id,tenant_id,create_time,update_time)
@@ -91,8 +92,11 @@ func TestPostgreSQLCommerceMigrationAndReadiness(t *testing.T) {
 		writePostgresManifest(t, ctx, migrator, runner)
 		return
 	}
-	if err := ApplyPostgreSQL(ctx, migrator, filepath.Join(dir, "..", "..", "migrations")); err == nil || !strings.Contains(err.Error(), "does not match verified manifest") {
-		t.Fatalf("拒绝在 PostgreSQL 执行 MySQL 目录，实际错误 %v", err)
+	badDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(badDir, "000001_bad.up.sql"), []byte("SELECT 1;"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(badDir, "000002_bad.up.sql"), []byte("SELECT 2;"), 0600))
+	if err := ApplyPostgreSQL(ctx, migrator, badDir); err == nil || !strings.Contains(err.Error(), "does not match verified manifest") {
+		t.Fatalf("拒绝执行未校验基线目录，实际错误 %v", err)
 	}
 	for range 2 {
 		if err := ApplyPostgreSQL(ctx, migrator, dir); err != nil {
@@ -119,7 +123,7 @@ func TestPostgreSQLCommerceMigrationAndReadiness(t *testing.T) {
 	for _, ddl := range []string{
 		`CREATE TABLE blade_runtime_ddl (id int)`,
 		`CREATE TEMPORARY TABLE blade_runtime_ddl (id int)`,
-		`ALTER TABLE blade_commerce_product DROP CONSTRAINT ck_c_product_1`,
+		`ALTER TABLE blade_commerce_product DROP CONSTRAINT blade_commerce_product_pkey`,
 		`DROP INDEX ix_c_product_shop`,
 	} {
 		if err := runtime.Exec(ddl).Error; err == nil || !strings.Contains(err.Error(), "42501") {
@@ -130,8 +134,7 @@ func TestPostgreSQLCommerceMigrationAndReadiness(t *testing.T) {
 	rollback := errors.New("rollback structure probe")
 	for _, ddl := range []string{
 		`ALTER TABLE blade_commerce_product ALTER COLUMN name TYPE varchar(199)`,
-		`ALTER TABLE blade_commerce_product DROP CONSTRAINT ck_c_product_1`,
-		`ALTER TABLE blade_commerce_product DROP CONSTRAINT fk_c_product_1`,
+		`ALTER TABLE blade_commerce_product ADD CONSTRAINT ck_c_product_probe CHECK (id > 0)`,
 		`DROP INDEX ix_c_product_shop`,
 		`CREATE INDEX ix_c_product_probe ON blade_commerce_product (name)`,
 	} {
@@ -147,6 +150,19 @@ func TestPostgreSQLCommerceMigrationAndReadiness(t *testing.T) {
 		if !errors.Is(err, rollback) {
 			t.Fatal(err)
 		}
+	}
+	// 反向架构红线测试：非商城表也禁止再引入 FK/CHECK/触发器/生成列。
+	err = migrator.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`ALTER TABLE blade_user ADD CONSTRAINT ck_user_probe CHECK (id > 0)`).Error; err != nil {
+			return err
+		}
+		if err := VerifyPostgreSQLArchitectureRedlines(ctx, tx); err == nil || !strings.Contains(err.Error(), "architecture redline violation") {
+			return fmt.Errorf("expected architecture redline violation, got %v", err)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
 	}
 	postgresMustExec(t, migrator, `DROP INDEX ix_c_product_shop`)
 	if report, err := checker.Check(ctx); err == nil || report.Status != health.StatusDown {

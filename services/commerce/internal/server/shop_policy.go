@@ -28,7 +28,17 @@ func (s *Server) SaveShopPolicy(ctx context.Context, r *v1.SaveShopPolicyRequest
 	return result, domain.PublicError(err)
 }
 
-// GetBuyerShopPolicy 读取当前租户的生效默认须知。
+// SaveShopStockDisplayPolicy 执行当前租户买家端库存展示策略的并发版本更新。
+func (s *Server) SaveShopStockDisplayPolicy(ctx context.Context, r *v1.SaveShopStockDisplayPolicyRequest) (*v1.ShopPolicy, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.catalog.SaveShopStockDisplayPolicy(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// GetBuyerShopPolicy 读取当前租户的生效默认须知与买家端库存展示策略。
 func (s *Server) GetBuyerShopPolicy(ctx context.Context, _ *v1.Empty) (*v1.ShopPolicy, error) {
 	ctx, _, err := s.authorize(ctx, v1.PermissionShopView, "")
 	if err != nil {
@@ -38,7 +48,11 @@ func (s *Server) GetBuyerShopPolicy(ctx context.Context, _ *v1.Empty) (*v1.ShopP
 	if err != nil {
 		return nil, domain.PublicError(err)
 	}
-	return &v1.ShopPolicy{EffectiveExchangeNotice: result.GetEffectiveExchangeNotice()}, nil
+	return &v1.ShopPolicy{
+		EffectiveExchangeNotice: result.GetEffectiveExchangeNotice(),
+		StockDisplayMode:        result.GetStockDisplayMode(),
+		LowStockThreshold:       result.GetLowStockThreshold(),
+	}, nil
 }
 
 // UploadProductCover 校验目录编辑权限并上传封面。

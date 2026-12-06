@@ -15,8 +15,8 @@ import (
 
 // ResourceServiceHooks 定义 ResourceService 契约路由所需的逃生舱、VO 适配与前置注入钩子。
 type ResourceServiceHooks struct {
-	// BindAttachmentStorage 提供 /resource.v1.ResourceService/BindAttachmentStorage 的 custom_handler 逃生舱处理函数。
-	BindAttachmentStorage http.HandlerFunc
+	// BindAttachmentStorageToVO 将 /resource.v1.ResourceService/BindAttachmentStorage 的响应适配为兼容 VO。
+	BindAttachmentStorageToVO func(*resourcev1.BindAttachmentStorageResponse) any
 	// DeleteAttachesToVO 将 /resource.v1.ResourceService/DeleteAttaches 的响应适配为兼容 VO。
 	DeleteAttachesToVO func(*resourcev1.DeleteAttachesResponse) any
 	// DeleteOssConfigsToVO 将 /resource.v1.ResourceService/DeleteOssConfigs 的响应适配为兼容 VO。
@@ -27,10 +27,14 @@ type ResourceServiceHooks struct {
 	GetFile http.HandlerFunc
 	// GetPresignedURL 提供 /resource.v1.ResourceService/GetPresignedURL 的 custom_handler 逃生舱处理函数。
 	GetPresignedURL http.HandlerFunc
-	// ListAttaches 提供 /resource.v1.ResourceService/ListAttaches 的 custom_handler 逃生舱处理函数。
-	ListAttaches http.HandlerFunc
-	// ListOssConfigs 提供 /resource.v1.ResourceService/ListOssConfigs 的 custom_handler 逃生舱处理函数。
-	ListOssConfigs http.HandlerFunc
+	// ListAttachesBeforeInvoke 在 /resource.v1.ResourceService/ListAttaches 发起 RPC 前注入或校验服务端受控字段。
+	ListAttachesBeforeInvoke func(context.Context, *http.Request, *resourcev1.ListAttachesRequest) error
+	// ListAttachesToVO 将 /resource.v1.ResourceService/ListAttaches 的响应适配为兼容 VO。
+	ListAttachesToVO func(*resourcev1.ListAttachesResponse) any
+	// ListOssConfigsBeforeInvoke 在 /resource.v1.ResourceService/ListOssConfigs 发起 RPC 前注入或校验服务端受控字段。
+	ListOssConfigsBeforeInvoke func(context.Context, *http.Request, *resourcev1.ListOssConfigsRequest) error
+	// ListOssConfigsToVO 将 /resource.v1.ResourceService/ListOssConfigs 的响应适配为兼容 VO。
+	ListOssConfigsToVO func(*resourcev1.ListOssConfigsResponse) any
 	// PutFile 提供 /resource.v1.ResourceService/PutFile 的 custom_handler 逃生舱处理函数。
 	PutFile http.HandlerFunc
 }
@@ -51,8 +55,8 @@ func registerResourceServiceContractRoutes(
 	if clientFn == nil {
 		return errors.New("register ResourceService routes: clientFn cannot be nil")
 	}
-	if hooks.BindAttachmentStorage == nil {
-		return errors.New("register ResourceService routes: hooks.BindAttachmentStorage is required")
+	if hooks.BindAttachmentStorageToVO == nil {
+		return errors.New("register ResourceService routes: hooks.BindAttachmentStorageToVO is required")
 	}
 	if hooks.DeleteAttachesToVO == nil {
 		return errors.New("register ResourceService routes: hooks.DeleteAttachesToVO is required")
@@ -69,11 +73,17 @@ func registerResourceServiceContractRoutes(
 	if hooks.GetPresignedURL == nil {
 		return errors.New("register ResourceService routes: hooks.GetPresignedURL is required")
 	}
-	if hooks.ListAttaches == nil {
-		return errors.New("register ResourceService routes: hooks.ListAttaches is required")
+	if hooks.ListAttachesBeforeInvoke == nil {
+		return errors.New("register ResourceService routes: hooks.ListAttachesBeforeInvoke is required")
 	}
-	if hooks.ListOssConfigs == nil {
-		return errors.New("register ResourceService routes: hooks.ListOssConfigs is required")
+	if hooks.ListAttachesToVO == nil {
+		return errors.New("register ResourceService routes: hooks.ListAttachesToVO is required")
+	}
+	if hooks.ListOssConfigsBeforeInvoke == nil {
+		return errors.New("register ResourceService routes: hooks.ListOssConfigsBeforeInvoke is required")
+	}
+	if hooks.ListOssConfigsToVO == nil {
+		return errors.New("register ResourceService routes: hooks.ListOssConfigsToVO is required")
 	}
 	if hooks.PutFile == nil {
 		return errors.New("register ResourceService routes: hooks.PutFile is required")
@@ -94,11 +104,21 @@ func registerResourceServiceContractRoutes(
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/attach/bind-storage")
 	}
-	customHandler0, err := rt.WrapCustomHandler(route0, hooks.BindAttachmentStorage)
+	ep0 := &gateway.Endpoint[*resourcev1.BindAttachmentStorageRequest, *resourcev1.BindAttachmentStorageResponse]{
+		Route:      route0,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.BindAttachmentStorageRequest { return &resourcev1.BindAttachmentStorageRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.BindAttachmentStorageRequest, opts ...grpc.CallOption) (*resourcev1.BindAttachmentStorageResponse, error) {
+			return clientFn().BindAttachmentStorage(ctx, req, opts...)
+		},
+		ToVO: hooks.BindAttachmentStorageToVO,
+	}
+	handler0, err := ep0.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route0.HTTPMethod, Path: gateway.RestPath(route0.Path), Handler: customHandler0}}, gateway.RouteOptions(route0)...)
+	server.AddRoutes([]rest.Route{{Method: route0.HTTPMethod, Path: gateway.RestPath(route0.Path), Handler: handler0}}, gateway.RouteOptions(route0)...)
 
 	route1, ok := routeByKey["GET /blade-resource/attach/content"]
 	if !ok {
@@ -114,11 +134,22 @@ func registerResourceServiceContractRoutes(
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/attach/list")
 	}
-	customHandler2, err := rt.WrapCustomHandler(route2, hooks.ListAttaches)
+	ep2 := &gateway.Endpoint[*resourcev1.ListAttachesRequest, *resourcev1.ListAttachesResponse]{
+		Route:      route2,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.ListAttachesRequest { return &resourcev1.ListAttachesRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.ListAttachesRequest, opts ...grpc.CallOption) (*resourcev1.ListAttachesResponse, error) {
+			return clientFn().ListAttaches(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListAttachesBeforeInvoke,
+		ToVO:         hooks.ListAttachesToVO,
+	}
+	handler2, err := ep2.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route2.HTTPMethod, Path: gateway.RestPath(route2.Path), Handler: customHandler2}}, gateway.RouteOptions(route2)...)
+	server.AddRoutes([]rest.Route{{Method: route2.HTTPMethod, Path: gateway.RestPath(route2.Path), Handler: handler2}}, gateway.RouteOptions(route2)...)
 
 	route3, ok := routeByKey["POST /blade-resource/attach/remove"]
 	if !ok {
@@ -174,11 +205,22 @@ func registerResourceServiceContractRoutes(
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/oss/list")
 	}
-	customHandler7, err := rt.WrapCustomHandler(route7, hooks.ListOssConfigs)
+	ep7 := &gateway.Endpoint[*resourcev1.ListOssConfigsRequest, *resourcev1.ListOssConfigsResponse]{
+		Route:      route7,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.ListOssConfigsRequest { return &resourcev1.ListOssConfigsRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.ListOssConfigsRequest, opts ...grpc.CallOption) (*resourcev1.ListOssConfigsResponse, error) {
+			return clientFn().ListOssConfigs(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ListOssConfigsBeforeInvoke,
+		ToVO:         hooks.ListOssConfigsToVO,
+	}
+	handler7, err := ep7.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: customHandler7}}, gateway.RouteOptions(route7)...)
+	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
 
 	route8, ok := routeByKey["POST /blade-resource/oss/remove"]
 	if !ok {

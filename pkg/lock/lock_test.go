@@ -56,7 +56,7 @@ func TestRedisLock_AcquireAndUnlock(t *testing.T) {
 	}
 
 	// 3. 伪造另一个锁实例尝试释放 A 的锁（验证防误删）
-	lockFake, _ := NewRedisLock("order:pay:1001", 5*time.Second)
+	lockFake, _ := NewLock("order:pay:1001", 5*time.Second)
 	if err := lockFake.Unlock(ctx); !errors.Is(err, ErrLockNotHeld) {
 		t.Fatalf("expected fake unlock to return ErrLockNotHeld, got: %v", err)
 	}

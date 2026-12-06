@@ -125,7 +125,7 @@ func (c Service) salesProviderCodes(ctx context.Context) []string {
 	return codes
 }
 
-func (c Service) addBuyerSKUs(s *domain.Session, products []model.Product, views []*cv1.Product, sales []string) error {
+func (c Service) addBuyerSKUs(s *domain.Session, products []model.Product, views []*cv1.Product, sales []string, policy *cv1.ShopPolicy) error {
 	productIDs := make([]snowflake.ID, 0, len(products))
 	productByID := make(map[snowflake.ID]model.Product, len(products))
 	viewByID := make(map[snowflake.ID]*cv1.Product, len(products))
@@ -216,7 +216,7 @@ func (c Service) addBuyerSKUs(s *domain.Session, products []model.Product, views
 
 		switch product.DeliveryType {
 		case model.DeliveryCard:
-			v.AvailableStock = strconv.FormatInt(cardCounts[row.ID], 10)
+			applyCardStockDisplay(v, cardCounts[row.ID], true, policy)
 		case model.DeliveryFile:
 			assetID, ok := fileAssets[row.ID]
 			if !ok {

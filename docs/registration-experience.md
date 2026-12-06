@@ -63,7 +63,7 @@ SQLite迁移测试仅对000017使用等价表达式索引。下述本机迁移�
 
 迁移前校验历史脚本SHA-256全部一致，最新版本000016，唯一待执行项为000017。未删除账号名和非空邮箱的规范化重复分组均为0，未进行数据合并或清理。
 
-完整SQL备份保存在本机忽略目录 `.scratch/database-backups/registration-000017-20261117-163039/blade_go-before-000017.sql`，221899字节，SHA-256为 `6809E8217D726593B59CC55550A08DC491F5D7B99C40CE403C5E5E5CB41AB270`。备份含业务数据，仅本机保留，不纳入Git。
+完整SQL备份保存在本地忽略备份目录（`blade_go-before-000017.sql`，221899字节，SHA-256为 `6809E8217D726593B59CC55550A08DC491F5D7B99C40CE403C5E5E5CB41AB270`）。备份含业务数据，仅本机保留，不纳入Git。
 
 通过pkg/migration.Runner成功应用000017。回读确认blade_user.email长度254，active_account/active_email均为STORED GENERATED，uk_user_active_account/uk_user_active_email均为两个字段组成的唯一索引。原有2条用户记录在迁移前后的数据SHA-256完全一致；再次运行Runner.Up无新增执行项，台账最新版本为000017。
 

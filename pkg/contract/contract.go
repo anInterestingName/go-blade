@@ -153,6 +153,10 @@ func loadWithOptions(requireAllAnnotated bool, files ...protoreflect.FileDescrip
 				AuditObjectField: m.HTTP.AuditObjectField,
 				AuditTargetField: m.HTTP.AuditTargetField,
 				RateLimitGroup:   m.HTTP.RateLimitGroup,
+				SkipAudit:        m.HTTP.SkipAudit,
+				SkipErrorLog:     m.HTTP.SkipErrorLog,
+				ErrorProfile:     m.HTTP.ErrorProfile,
+				BeforeInvokeHook: m.HTTP.BeforeInvokeHook,
 				Auth:             primaryAuth,
 			}
 			reg.httpRoutes = append(reg.httpRoutes, HTTPRouteSpec{
@@ -444,6 +448,10 @@ func resolveHTTPSpec(profile HTTPProfileSpec, httpOpts *bladev1.HttpBinding, met
 	if httpOpts.GetIdempotentMode() != bladev1.IdempotentMode_IDEMPOTENT_MODE_UNSPECIFIED {
 		idempotent = convertIdempotentMode(httpOpts.GetIdempotentMode())
 	}
+	errProfile := profile.ErrorProfile
+	if httpOpts.GetErrorProfile() != bladev1.ErrorProfile_ERROR_PROFILE_UNSPECIFIED {
+		errProfile = convertErrorProfile(httpOpts.GetErrorProfile())
+	}
 
 	_, openAPIPath, _ := normalizePathSegments(httpOpts.GetPath())
 	primaryAuth := resolveBindingAuth(methodAuth, httpOpts)
@@ -463,7 +471,10 @@ func resolveHTTPSpec(profile HTTPProfileSpec, httpOpts *bladev1.HttpBinding, met
 		AuditObjectField: httpOpts.GetAuditObjectField(),
 		AuditTargetField: httpOpts.GetAuditTargetField(),
 		RateLimitGroup:   httpOpts.GetRateLimitGroup(),
-		ErrorProfile:     profile.ErrorProfile,
+		SkipAudit:        httpOpts.GetSkipAudit(),
+		SkipErrorLog:     httpOpts.GetSkipErrorLog(),
+		ErrorProfile:     errProfile,
+		BeforeInvokeHook: httpOpts.GetBeforeInvokeHook(),
 		PrimaryAuth:      primaryAuth,
 	}
 
@@ -513,6 +524,19 @@ func resolveHTTPSpec(profile HTTPProfileSpec, httpOpts *bladev1.HttpBinding, met
 		if ab.GetRateLimitGroup() != "" {
 			abRateLimit = ab.GetRateLimitGroup()
 		}
+		abSkipAudit := out.SkipAudit
+		if ab.SkipAudit != nil {
+			abSkipAudit = ab.GetSkipAudit()
+		}
+		abSkipErrorLog := out.SkipErrorLog
+		if ab.SkipErrorLog != nil {
+			abSkipErrorLog = ab.GetSkipErrorLog()
+		}
+		abErrProfile := out.ErrorProfile
+		if ab.GetErrorProfile() != bladev1.ErrorProfile_ERROR_PROFILE_UNSPECIFIED {
+			abErrProfile = convertErrorProfile(ab.GetErrorProfile())
+		}
+		abBeforeInvoke := out.BeforeInvokeHook || ab.GetBeforeInvokeHook()
 		_, abOpenAPIPath, _ := normalizePathSegments(ab.GetPath())
 		abAuth := resolveBindingAuth(methodAuth, ab)
 
@@ -531,6 +555,10 @@ func resolveHTTPSpec(profile HTTPProfileSpec, httpOpts *bladev1.HttpBinding, met
 			AuditObjectField: abAuditObj,
 			AuditTargetField: abAuditTarget,
 			RateLimitGroup:   abRateLimit,
+			SkipAudit:        abSkipAudit,
+			SkipErrorLog:     abSkipErrorLog,
+			ErrorProfile:     abErrProfile,
+			BeforeInvokeHook: abBeforeInvoke,
 			Auth:             abAuth,
 		})
 	}
@@ -603,6 +631,7 @@ func extractFieldSpecs(msg protoreflect.MessageDescriptor) []FieldSpec {
 			ServerInjected:   fOpts.GetServerInjected(),
 			IDString:         fOpts.GetIdString(),
 			JSONNameOverride: fOpts.GetJsonNameOverride(),
+			QueryAliases:     slices.Clone(fOpts.GetQueryAliases()),
 			Descriptor:       fd,
 		})
 	}
@@ -722,6 +751,8 @@ func convertTenantMode(v bladev1.TenantMode) TenantMode {
 		return TenantModeCommerceFixed
 	case bladev1.TenantMode_OPTIONAL:
 		return TenantModeOptional
+	case bladev1.TenantMode_PLATFORM_ONLY:
+		return TenantModePlatformOnly
 	default:
 		return TenantModeUnspecified
 	}
@@ -735,6 +766,16 @@ func convertErrorProfile(v bladev1.ErrorProfile) ErrorProfile {
 		return ErrorProfileCommerce
 	case bladev1.ErrorProfile_PAYMENT:
 		return ErrorProfilePayment
+	case bladev1.ErrorProfile_VPN_ACCOUNT:
+		return ErrorProfileVPNAccount
+	case bladev1.ErrorProfile_VPN_MANAGED:
+		return ErrorProfileVPNManaged
+	case bladev1.ErrorProfile_VPN_PANEL:
+		return ErrorProfileVPNPanel
+	case bladev1.ErrorProfile_VPN_PLAN:
+		return ErrorProfileVPNPlan
+	case bladev1.ErrorProfile_VPN_SUBSCRIPTION:
+		return ErrorProfileVPNSubscription
 	default:
 		return ErrorProfileUnspecified
 	}

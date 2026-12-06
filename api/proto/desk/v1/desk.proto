@@ -100,6 +100,128 @@ message DeleteNoticesResponse {
   int64 affected = 1;
 }
 
+// InboxItem 工作台个人定向通知条目。
+message InboxItem {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 recipient_user_id = 2 [(blade.v1.field).id_string = true];
+  string event_type = 3;
+  string biz_type = 4;
+  int64 biz_id = 5 [(blade.v1.field).id_string = true];
+  string title = 6;
+  string summary = 7;
+  string action_url = 8;
+  string action_status = 9;
+  int64 handled_by = 10 [(blade.v1.field).id_string = true];
+  string handled_by_name = 11;
+  string handled_at = 12;
+  string handle_result = 13;
+  bool is_read = 14;
+  string read_time = 15;
+  string create_time = 16;
+}
+
+// SendTargetedNotificationRequest 内部服务定向投递工作台个人通知请求。
+message SendTargetedNotificationRequest {
+  string tenant_id = 1;
+  repeated int64 recipient_user_ids = 2 [(blade.v1.field).id_string = true];
+  string event_type = 3;
+  string biz_type = 4;
+  int64 biz_id = 5 [(blade.v1.field).id_string = true];
+  string title = 6;
+  string summary = 7;
+  string action_url = 8;
+  string action_status = 9;
+}
+
+// SendTargetedNotificationResponse 返回实际落库投递的接收人统计。
+message SendTargetedNotificationResponse {
+  int32 delivered_count = 1;
+  repeated int64 delivered_user_ids = 2 [(blade.v1.field).id_string = true];
+}
+
+// ResolveInboxByBizRequest 内部服务按业务单据批量归档待办通知请求。
+message ResolveInboxByBizRequest {
+  string tenant_id = 1;
+  string biz_type = 2;
+  int64 biz_id = 3 [(blade.v1.field).id_string = true];
+  int64 handled_by = 4 [(blade.v1.field).id_string = true];
+  string handled_by_name = 5;
+  string handle_result = 6;
+}
+
+// ResolveInboxByBizResponse 返回本次被归档消红点的接收人集合。
+message ResolveInboxByBizResponse {
+  int32 resolved_count = 1;
+  repeated int64 affected_user_ids = 2 [(blade.v1.field).id_string = true];
+}
+
+// ListMyInboxRequest 分页查询当前登录用户个人定向收件箱请求。
+message ListMyInboxRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string action_status = 3;
+  bool unread_only = 4;
+}
+
+// ListMyInboxResponse 分页返回个人定向收件箱及未读/待办计数。
+message ListMyInboxResponse {
+  repeated InboxItem records = 1;
+  int64 total = 2;
+  int64 size = 3;
+  int64 current = 4;
+  int64 unread_count = 5;
+  int64 open_action_count = 6;
+}
+
+// GetMyInboxSummaryRequest 查询当前登录用户未读与待办角标计数请求。
+message GetMyInboxSummaryRequest {}
+
+// GetMyInboxSummaryResponse 返回当前登录用户未读与待办角标计数。
+message GetMyInboxSummaryResponse {
+  int64 unread_count = 1;
+  int64 open_action_count = 2;
+}
+
+// MarkInboxReadRequest 标记个人收件箱单条或全部通知为已读请求。
+message MarkInboxReadRequest {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  bool mark_all = 2;
+}
+
+// MarkInboxReadResponse 返回标记已读后的最新未读与待办计数。
+message MarkInboxReadResponse {
+  int64 updated_count = 1;
+  int64 unread_count = 2;
+  int64 open_action_count = 3;
+}
+
+// NotificationPreference 个人定向通知订阅偏好配置。
+message NotificationPreference {
+  string event_type = 1;
+  bool inbox_enabled = 2;
+  bool email_enabled = 3;
+}
+
+// GetNotificationPreferencesRequest 查询当前登录用户个人订阅偏好请求。
+message GetNotificationPreferencesRequest {}
+
+// GetNotificationPreferencesResponse 返回当前登录用户个人订阅偏好列表。
+message GetNotificationPreferencesResponse {
+  repeated NotificationPreference records = 1;
+}
+
+// SaveNotificationPreferenceRequest 保存当前登录用户单项事件订阅偏好请求。
+message SaveNotificationPreferenceRequest {
+  string event_type = 1 [(blade.v1.field).required = true];
+  bool inbox_enabled = 2;
+  bool email_enabled = 3;
+}
+
+// SaveNotificationPreferenceResponse 返回更新后的个人事件订阅偏好。
+message SaveNotificationPreferenceResponse {
+  NotificationPreference preference = 1;
+}
+
 // DeskService 协同工作台 gRPC 服务契约。
 service DeskService {
   option (blade.v1.service) = {
@@ -188,6 +310,105 @@ service DeskService {
       auth: {
         access: PERMISSION
         permissions: ["notice:delete"]
+      }
+    };
+  }
+
+  // SendTargetedNotification 内部机器接口：按接收人订阅偏好幂等写入个人定向收件箱并写 Outbox 事件。
+  rpc SendTargetedNotification(SendTargetedNotificationRequest) returns (SendTargetedNotificationResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+        scope: "blade.rpc.desk.inbox-dispatch"
+      }
+    };
+  }
+
+  // ResolveInboxByBiz 内部机器接口：按业务单据批量归档 OPEN 待办通知并广播消红点事件。
+  rpc ResolveInboxByBiz(ResolveInboxByBizRequest) returns (ResolveInboxByBizResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+        scope: "blade.rpc.desk.inbox-dispatch"
+      }
+    };
+  }
+
+  // ListMyInbox 分页查询当前登录用户的个人定向收件箱。
+  rpc ListMyInbox(ListMyInboxRequest) returns (ListMyInboxResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-desk/inbox/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // GetMyInboxSummary 获取当前登录用户的收件箱未读与待办计数。
+  rpc GetMyInboxSummary(GetMyInboxSummaryRequest) returns (GetMyInboxSummaryResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-desk/inbox/summary"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // MarkInboxRead 将个人收件箱单条或全部通知标记为已读。
+  rpc MarkInboxRead(MarkInboxReadRequest) returns (MarkInboxReadResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-desk/inbox/read"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // GetNotificationPreferences 读取当前登录用户的通知订阅偏好。
+  rpc GetNotificationPreferences(GetNotificationPreferencesRequest) returns (GetNotificationPreferencesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-desk/inbox/preferences"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // SaveNotificationPreference 保存当前登录用户的单类事件订阅偏好。
+  rpc SaveNotificationPreference(SaveNotificationPreferenceRequest) returns (SaveNotificationPreferenceResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-desk/inbox/preferences"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_target_field: "event_type"
+      }
+      auth: {
+        access: AUTHENTICATED
       }
     };
   }

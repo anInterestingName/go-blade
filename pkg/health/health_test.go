@@ -23,7 +23,7 @@ func TestHealth_HTTPProbes_LiveAndReady(t *testing.T) {
 	dbHealthy.Store(true)
 
 	checker := NewChecker(
-		PingChecker("mysql", func(ctx context.Context) error {
+		PingChecker("postgres", func(ctx context.Context) error {
 			if !dbHealthy.Load() {
 				return errors.New("connection refused")
 			}
@@ -65,10 +65,10 @@ func TestHealth_HTTPProbes_LiveAndReady(t *testing.T) {
 	assert.Equal(t, 200, readyResp1.Code)
 	assert.True(t, readyResp1.Success)
 	assert.Equal(t, StatusUp, readyResp1.Data.Status)
-	assert.Equal(t, StatusUp, readyResp1.Data.Components["mysql"])
+	assert.Equal(t, StatusUp, readyResp1.Data.Components["postgres"])
 	assert.Equal(t, StatusUp, readyResp1.Data.Components["redis"])
 
-	// 3. 模拟 MySQL 故障降级：ReadyHandler 返回 HTTP 503 ServiceUnavailable，但 LiveHandler 依然保持 HTTP 200
+	// 3. 模拟 PostgreSQL 故障降级：ReadyHandler 返回 HTTP 503 ServiceUnavailable，但 LiveHandler 依然保持 HTTP 200
 	dbHealthy.Store(false)
 
 	readyReq2 := httptest.NewRequest(http.MethodGet, "/healthz/ready", nil)
@@ -86,7 +86,8 @@ func TestHealth_HTTPProbes_LiveAndReady(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, readyResp2.Code)
 	assert.False(t, readyResp2.Success)
 	assert.Equal(t, StatusDown, readyResp2.Data.Status)
-	assert.Contains(t, readyResp2.Data.Components["mysql"], "connection refused")
+	assert.Equal(t, StatusDown, readyResp2.Data.Components["postgres"])
+	assert.NotContains(t, readyRec2.Body.String(), "connection refused")
 	assert.Equal(t, StatusUp, readyResp2.Data.Components["redis"])
 
 	liveRec2 := httptest.NewRecorder()
@@ -98,7 +99,7 @@ func TestHealth_GRPCHealthServer(t *testing.T) {
 	var serviceReady atomic.Bool
 	serviceReady.Store(true)
 
-	checker := NewManager()
+	checker := NewChecker()
 	checker.Register("database", func(ctx context.Context) error {
 		if !serviceReady.Load() {
 			return errors.New("db down")

@@ -32,7 +32,7 @@ while [[ $# -gt 0 ]]; do
             FUZZ_TIME="$2"
             shift 2
             ;;
-        --timeout)
+        --timeout|--test-timeout)
             TEST_TIMEOUT="$2"
             shift 2
             ;;
@@ -40,9 +40,13 @@ while [[ $# -gt 0 ]]; do
             REPORT_DIR="$2"
             shift 2
             ;;
+        -h|--help)
+            echo "Usage: ./scripts/check.sh [--target all|api|pkg|auth|gateway|system|desk|resource|commerce|ai|vpn] [--race] [--cover] [--fuzz] [--fuzz-time 2s] [--timeout 3m] [--report-dir dist/test-results]"
+            exit 0
+            ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: ./scripts/check.sh [--target all|pkg|auth|gateway|system|desk|resource|ai|commerce|vpn] [--race] [--cover] [--fuzz] [--fuzz-time 2s]"
+            echo "Usage: ./scripts/check.sh [--target all|api|pkg|auth|gateway|system|desk|resource|commerce|ai|vpn] [--race] [--cover] [--fuzz] [--fuzz-time 2s] [--timeout 3m] [--report-dir dist/test-results]"
             exit 1
             ;;
     esac
@@ -58,29 +62,35 @@ mkdir -p "$REPORT_DIR"
 COVER_PACKAGES="github.com/go-blade/pkg/...,github.com/go-blade/services/auth/internal/...,github.com/go-blade/services/system/internal/...,github.com/go-blade/services/desk/internal/...,github.com/go-blade/services/resource/internal/...,github.com/go-blade/services/ai/internal/...,github.com/go-blade/services/commerce/internal/...,github.com/go-blade/services/gateway/internal/...,github.com/go-blade/services/vpn/internal/..."
 
 echo "==> Checking gofmt..."
-unformatted=$(gofmt -l pkg api services/auth services/desk services/gateway services/resource services/system services/ai services/commerce services/vpn scripts)
+GOFMT_PATHS=()
+for pair in \
+    "api:api" \
+    "pkg:pkg" \
+    "auth:services/auth" \
+    "gateway:services/gateway" \
+    "system:services/system" \
+    "desk:services/desk" \
+    "resource:services/resource" \
+    "commerce:services/commerce" \
+    "ai:services/ai" \
+    "vpn:services/vpn"; do
+    m_name="${pair%%:*}"
+    m_path="${pair#*:}"
+    if [[ "$TARGET" == "all" || "$TARGET" == "$m_name" || "$TARGET" == "$m_path" ]] && [[ -d "$m_path" ]]; then
+        GOFMT_PATHS+=("$m_path")
+    fi
+done
+unformatted=$(gofmt -l "${GOFMT_PATHS[@]}" scripts)
 if [ -n "$unformatted" ]; then
     echo "The following files are not formatted with gofmt:"
     echo "$unformatted"
     exit 1
 fi
 echo "gofmt passed."
-go vet ./scripts/coverage.go
-go vet ./scripts/integration.go
-go vet ./scripts/publish-nacos.go
-go vet ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
-go vet ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
-go vet ./scripts/sync-rpc-policies.go ./scripts/sync-rpc-policies_test.go
-go vet ./scripts/gen-gateway.go ./scripts/gen-gateway_test.go
-go vet ./scripts/gen-openapi.go ./scripts/gen-openapi_test.go
-go test ./scripts/coverage.go ./scripts/coverage_test.go
-go test ./scripts/integration.go ./scripts/integration_test.go
-go test ./scripts/publish-nacos.go ./scripts/publish-nacos_test.go
-go test ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
-go test ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
-go test ./scripts/sync-rpc-policies.go ./scripts/sync-rpc-policies_test.go
-go test ./scripts/gen-gateway.go ./scripts/gen-gateway_test.go
-go test ./scripts/gen-openapi.go ./scripts/gen-openapi_test.go
+echo ""
+echo "==> Running go vet and go test in scripts..."
+(cd scripts && go vet ./... && go test -count=1 ./...)
+echo "scripts checks passed."
 
 if [[ -d "api/proto" ]]; then
     echo ""
@@ -206,22 +216,22 @@ run_module() {
     fi
 }
 
-run_module "api" "api" "0"
+run_module "api" "api" "1"
 run_module "pkg" "pkg" "1"
 run_module "auth" "services/auth" "1"
 run_module "gateway" "services/gateway" "1"
 run_module "system" "services/system" "1"
 run_module "desk" "services/desk" "1"
 run_module "resource" "services/resource" "1"
-run_module "ai" "services/ai" "1"
 run_module "commerce" "services/commerce" "1"
+run_module "ai" "services/ai" "1"
 run_module "vpn" "services/vpn" "1"
 
 if [[ $FUZZ -eq 1 && ( "$TARGET" == "all" || "$TARGET" == "pkg" ) ]]; then
     echo "==> Running Go native Fuzz tests in pkg (fuzztime=$FUZZ_TIME)..."
     (cd pkg && go test ./auditlog -run="^$" -fuzz="^FuzzMaskJSON$" -fuzztime="$FUZZ_TIME" -timeout="$TEST_TIMEOUT" -parallel=2) | tee "$REPORT_DIR/FuzzMaskJSON.log"
     (cd pkg && go test ./job -run="^$" -fuzz="^FuzzParseCron$" -fuzztime="$FUZZ_TIME" -timeout="$TEST_TIMEOUT" -parallel=2) | tee "$REPORT_DIR/FuzzParseCron.log"
-    (cd pkg && go test ./oss -run="^$" -fuzz="^FuzzBuildTenantObjectKey_NoPathTraversal$" -fuzztime="$FUZZ_TIME" -timeout="$TEST_TIMEOUT" -parallel=2) | tee "$REPORT_DIR/FuzzBuildTenantObjectKey.log"
+    (cd pkg && go test ./oss -run="^$" -fuzz="^FuzzBuildTenantObjectKey_NoPathTraversal$" -fuzztime="$FUZZ_TIME" -timeout="$TEST_TIMEOUT" -parallel=2) | tee "$REPORT_DIR/FuzzBuildTenantObjectKey_NoPathTraversal.log"
     echo "All Fuzz tests passed."
 fi
 

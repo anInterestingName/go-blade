@@ -2,8 +2,10 @@ package httpclient
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,4 +109,51 @@ func TestClient_CircuitBreaker_4xxExemptionAnd5xxTrip(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, StateClosed, cli.State())
+}
+
+// TestClient_ContextCancelStopsRetry 验证重试退避期间上下文取消会立即终止重试循环，不再发送后续请求。
+func TestClient_ContextCancelStopsRetry(t *testing.T) {
+	var attempts atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cli := NewClient(Config{
+		ServiceName:    "cancel-retry-test",
+		MaxRetries:     3,
+		RetryBackoff:   2 * time.Second,
+		DisableBreaker: true,
+	}, &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if attempts.Add(1) == 1 {
+				// 延迟 25ms 取消，确保首次响应返回并进入退避等待后再触发 ctx.Done()
+				time.AfterFunc(25*time.Millisecond, cancel)
+			}
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(strings.NewReader("unavailable")),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/retry", nil)
+	require.NoError(t, err)
+
+	start := time.Now()
+	resp, err := cli.Do(req)
+	elapsed := time.Since(start)
+
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	require.Nil(t, resp)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, int32(1), attempts.Load(), "ctx canceled during backoff must abort retry loop without sending another request")
+	assert.Less(t, elapsed, time.Second, "canceled retry should return promptly instead of waiting full backoff")
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }

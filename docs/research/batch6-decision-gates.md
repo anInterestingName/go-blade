@@ -1,6 +1,6 @@
 # Batch 6：报表样板、客户端模型与 API Scope 决策材料
 
-核对日期：2026-11-10。版本：0.1。关联工单：[57](../../.scratch/frontend-microservices-integration/issues/57-report-sample-and-adoption-gate.md)、[58](../../.scratch/frontend-microservices-integration/issues/58-client-model-decision.md)、[59](../../.scratch/frontend-microservices-integration/issues/59-api-scope-decision.md)。
+核对日期：2026-11-10。版本：0.1。关联 Batch 6 阶段调研项（57 报表样板、58 客户端模型、59 API Scope）。
 
 58/59 的本地范围梳理和可执行建议已交付，产品选择尚未确定；32/33 保持 needs-info。57 已实跑合成数据边界样板，候选引擎、设计器认证和保存未运行。本文没有批准引擎、商业授权、Hydra 全面切换或以 RBAC 取消 Scope，也没有新增生产 API。
 
@@ -22,23 +22,14 @@
 
 ### 可重跑的数据边界样板
 
-样板放在 [.scratch/report-sample](../../.scratch/frontend-microservices-integration/report-sample/sample_test.go)，不属于业务模块。使用仓库已有 `github.com/glebarez/sqlite v1.11.0` 和真实 `pkg/tenant.TenantPlugin`、`pkg/database.DataScopePlugin`，没有自写租户过滤替身。
+样板保留于本地阶段调研目录（`sample_test.go`），不属于业务模块。使用仓库已有 `github.com/glebarez/sqlite v1.11.0` 和真实 `pkg/tenant.TenantPlugin`、`pkg/database.DataScopePlugin`，没有自写租户过滤替身。
 
-从仓库根目录执行：
+实测环境：Windows/amd64、Go 1.26.4；未安装新依赖。`TestReportBoundarySample` 通过，四行合成数据中，租户 A 本部门只得到 ID 1、2；显式请求同租户其他部门 ID 3、其他租户同部门 ID 4 为空；本人范围只得到 ID 1；拒绝范围为空。输入投影仅发送 `label/count`，不包含租户、创建人或数据库连接信息（日志留存于本地归档目录）。
 
-```powershell
-Push-Location .scratch/frontend-microservices-integration/report-sample
-go test ./sample_test.go -count=1 -v
-go vet ./sample_test.go
-Pop-Location
-```
+产物（留存于本地归档目录）：
 
-实测环境：Windows/amd64、Go 1.26.4；未安装新依赖。`TestReportBoundarySample` 通过，四行合成数据中，租户 A 本部门只得到 ID 1、2；显式请求同租户其他部门 ID 3、其他租户同部门 ID 4 为空；本人范围只得到 ID 1；拒绝范围为空。输入投影仅发送 `label/count`，不包含租户、创建人或数据库连接信息。[实际日志](../../.scratch/frontend-microservices-integration/report-sample/boundary-test.log)
-
-产物：
-
-- [candidate-request.json](../../.scratch/frontend-microservices-integration/report-sample/candidate-request.json)：准备交给 jsreport HTTP Render API 的 `template + data`，模板为 Handlebars、recipe 为 `html`；尚未发送给候选引擎。
-- [boundary-preview.html](../../.scratch/frontend-microservices-integration/report-sample/boundary-preview.html)：Go `html/template` 生成的本地数据样板，页面明确标注引擎未运行。它仅展示过滤后的两行，不是 jsreport 渲染通过证据。
+- `candidate-request.json`：准备交给 jsreport HTTP Render API 的 `template + data`，模板为 Handlebars、recipe 为 `html`；尚未发送给候选引擎。
+- `boundary-preview.html`：Go `html/template` 生成的本地数据样板，页面明确标注引擎未运行。它仅展示过滤后的两行，不是 jsreport 渲染通过证据。
 
 过滤上下文在样板中由测试构造；它没有验证登录、服务间 RPC 或真实报表数据授权解析。这些必须在正式纵向切片中验证。原型不用来证明 MySQL、UReport 兼容、HTML 外观保真或正式浏览器验收通过。
 
@@ -108,7 +99,7 @@ Auth 已有 Hydra Login/Consent/Logout challenge 适配，但 [`hydra.AdminClien
 
 这片涉及外部协议环境，须模型选择后再估算；公共 SPA 客户端和轮换过渡作为后续独立片。32 原估算4–7人日不应直接当当前承诺。
 
-与 [30 社交提供方](../../.scratch/frontend-microservices-integration/draft-issues/30-social-login-linking.md) 的关系：30处理上游第三方身份及本地账号关联，本票处理我方下游协议客户端；彼此不能计为完成，也不自动加入硬依赖。与 [52 浏览器 PKCE](../../.scratch/frontend-microservices-integration/draft-issues/52-oidc-pkce.md) 的关系：public 客户端是52的环境准备之一，但注册客户端不包含 state/nonce/PKCE、Consent 和退出的浏览器闭环；52仍独立待决。
+与「30 社交提供方」的关系：30处理上游第三方身份及本地账号关联，本票处理我方下游协议客户端；彼此不能计为完成，也不自动加入硬依赖。与「52 浏览器 PKCE」的关系：public 客户端是52的环境准备之一，但注册客户端不包含 state/nonce/PKCE、Consent 和退出的浏览器闭环；52仍独立待决（详见 [oidc-pkce.md](../oidc-pkce.md)）。
 
 待确认：32究竟需要协议客户端还是仅应用目录；若前者，是否接受 Auth 代理 Hydra、首个 confidential 应用及其环境、允许 scope、secret轮换停机窗口、禁用/删除对存量 token 的要求。选择前32保持 needs-info。
 

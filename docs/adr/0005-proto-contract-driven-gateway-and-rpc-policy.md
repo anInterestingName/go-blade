@@ -8,7 +8,7 @@
 
 ## 1. 背景与上下文 (Context)
 
-在 `go-blade` 完成 11 个 Protobuf Service（243 个 RPC）与 8 个微服务进程落地后，单个对外接口的契约与治理语义长期分散在 **6 处互相脱节的文件**中：
+在 `go-blade` 完成多业务域 Protobuf Service 与 8 个微服务进程落地后，单个对外接口的契约与治理语义长期分散在 **6 处互相脱节的文件**中：
 
 1. `api/proto/<domain>/v1/*.proto`：仅定义 gRPC 方法与消息体，不包含 HTTP 路由、鉴权访问级别、脱敏规则或内网 RPC 调用策略。
 2. `api/proto/<domain>/v1/*_permissions.go` 与 `http-contract.json`：局部业务域手写的 RPC 权限码与 HTTP 映射补丁。
@@ -68,7 +68,7 @@
    - `deploy/rpc/policies.json` 成为唯一构建期策略产物（过渡期 `policies.legacy.json` 已在全部 11 个服务迁移完成后删除）。
 2. **静态启动加载（零运行时策略热重载）与 Nacos CAS 同步**：
    - 服务端与网关统一在启动期通过 `pkg/serviceboot.ConfigureRPC` -> `pkg/config.LoadRPCSecurity` -> `pkg/rpc.ConfigureNacosSecurity` / `ConfigureMachineAuthentication` 静态读取 `blade-rpc-security.json`。**`pkg/rpc/` 严禁注册运行时 `ListenConfig` 策略热重载监听**，避免安全策略切换窗口发生节点脑裂或常驻监听复杂度。
-   - 变更极少变动的内部策略时，使用 `go run ./scripts/sync-rpc-policies.go -publish-nacos -f <bootstrap.yaml> [-group BLADE_RPC] [-dry-run]`：通过 Nacos v3 Admin API（`v3/admin/cs/config`）携带 `casMd5` 乐观锁发布并执行 5 秒轮询回读确认；流式 JSON 替换逻辑**仅更新 `Policies` 字段**，逐字节保留 `CA`、`Issuer` 与 `Clients`，并输出受影响的目标与调用方服务清单以指导按依赖顺序滚动重启（`-dry-run` 自动屏蔽一切密钥与证书内容）。
+   - 变更极少变动的内部策略时，使用 `go run ./scripts/sync-rpc-policies.go -publish-nacos -f <bootstrap.yaml> [-group BLADE_RPC] [-dry-run]`：复用统一 `pkg/nacosv3` 客户端通过 Nacos v3 Admin API（`v3/admin/cs/config`）携带 `casMd5` 乐观锁发布并执行 5 秒轮询回读确认；流式 JSON 替换逻辑**仅更新 `Policies` 字段**，逐字节保留 `CA`、`Issuer` 与 `Clients`，并输出受影响的目标与调用方服务清单以指导按依赖顺序滚动重启（`-dry-run` 自动屏蔽一切密钥与证书内容）。
 3. **服务端分级契约拦截器（`pkg/rpc.NewContractAuthInterceptor`）**：
    - 除 `grpc.health.v1.Health` 外，未登记在 `ContractAuthOptions.Services` 或 `Contract.Registry` 中的方法均 **Fail-Closed** 拒绝（`codes.PermissionDenied`、`unregistered_method`）。
    - 统一强制校验 `MACHINE` / `USER` / `EITHER` 入站身份与 `FixedTenant` 租户一致性。
@@ -88,7 +88,7 @@
 ## 4. 架构影响与后果 (Consequences)
 
 ### 正向影响
-- **单一事实源**：11 个 Protobuf Service（243 个 RPC）全部收敛至 `.proto` 声明，彻底清除了 `policies.legacy.json`、`api/openapi/legacy.yaml`、`http-contract.json`、`commerce-payment.json`、`payment_permissions.go`、`middleware/auth.go` 业务白名单硬编码及 `routes.go` 路径前缀硬编码。
+- **单一事实源与声明式收敛**：全部 **12 个 Protobuf Service（273 个 RPC）**均由 `api/proto/registry.go` 导出 `AllProtoFiles()` 统一纳管；其中 **187 个 RPC** 已收敛为声明式 `pkg/gateway.Endpoint` 绑定，仅保留 **86 处**真正非标准协议/格式/聚合逃生舱（`custom_handler: true`），网关内非 `bridge.go` 手写桥接调用已由 100+ 处收敛至 **57 处**。彻底清除了 `policies.legacy.json`、`api/openapi/legacy.yaml`、`http-contract.json`、`commerce-payment.json`、`payment_permissions.go`、`middleware/auth.go` 业务白名单硬编码及 `routes.go` 路径前缀硬编码；`deploy/rpc/policies.json` 收敛为 **27 条规则**。
 - **故障根因消除**：新增 `gateway_exposed` 接口自动命中服务级通配规则，出站策略异常收敛为 `503` + `blade_log_error`，不再发生隐性 `403` 误报。
 - **开发效率与 CI 防漂移**：新增标准 RPC 只需修改 `.proto` 并执行三条 `-write` 命令；CI 在 `gofmt` 后立即以 `-check` 门禁阻断手工篡改或漏生成。
 

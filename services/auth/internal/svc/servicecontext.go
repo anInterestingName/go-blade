@@ -2,9 +2,11 @@
 package svc
 
 import (
+	"context"
 	"fmt"
 	"time"
 
+	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"google.golang.org/grpc"
@@ -32,7 +34,9 @@ type ServiceContext struct {
 	ClientAdmin hydra.ClientAdmin
 	// SystemClient 每次客户端管理操作实时复核账号和权限。
 	SystemClient systemv1.SystemServiceClient
-	// MailSender 只在显式启用邮箱功能时配置，测试可注入隔离收件箱。
+	// MailClient 调用 System 托管的 mail.v1.MailService 执行动态发信与运行时就绪探测。
+	MailClient mailv1.MailServiceClient
+	// MailSender 只在接入 MailService 或显式启用本地邮箱功能时配置，测试可注入隔离收件箱。
 	MailSender mail.Sender
 	// MailQueue 有界后台投递器，避免公开接口通过SMTP耗时泄露绑定状态。
 	MailQueue  *mail.Dispatcher
@@ -57,7 +61,11 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	var rds *redis.Redis
 	if c.Redis.IsEnabled() {
-		rds, _ = pkgredis.GetRedis()
+		var redisErr error
+		rds, redisErr = pkgredis.InitRedis(c.Redis)
+		if redisErr != nil {
+			panic(fmt.Sprintf("init auth redis failed: %v", redisErr))
+		}
 	}
 
 	var db *gorm.DB
@@ -91,16 +99,39 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		}
 		result.systemConn = conn
 		result.SystemClient = systemv1.NewSystemServiceClient(conn)
-	}
-	if c.Email.Enabled && c.Email.Validate() == nil {
+		result.UseMailClient(mailv1.NewMailServiceClient(conn))
+	} else if c.Email.Enabled && c.Email.Validate() == nil {
 		result.MailSender = &mail.SMTPSender{Config: c.Email}
 		result.MailQueue = mail.NewDispatcher(result.MailSender)
 	}
 	return result
 }
 
-// Close 释放认证服务的系统权限连接。
+// UseMailClient 注入 MailServiceClient 并装配基于 SystemSender 的有界内存投递队列。
+// 传入 nil 时会安全排空并清空动态发信装配，便于测试或回退本地发送器。
+func (s *ServiceContext) UseMailClient(client mailv1.MailServiceClient) {
+	if s.MailQueue != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = s.MailQueue.Close(ctx)
+		cancel()
+	}
+	s.MailClient = client
+	if client == nil {
+		s.MailSender = nil
+		s.MailQueue = nil
+		return
+	}
+	s.MailSender = mail.NewSystemSender(client)
+	s.MailQueue = mail.NewDispatcher(s.MailSender)
+}
+
+// Close 排空异步邮件投递队列并释放认证服务的系统权限连接。
 func (s *ServiceContext) Close() {
+	if s.MailQueue != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = s.MailQueue.Close(ctx)
+		cancel()
+	}
 	if s.systemConn != nil {
 		_ = s.systemConn.Close()
 	}

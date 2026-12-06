@@ -9,7 +9,7 @@ services:
     restart: always
     command: redis-server --appendonly yes --requirepass ""
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
 
@@ -66,16 +66,12 @@ services:
       - COLLECTOR_ZIPKIN_HOST_PORT=:9411
       - COLLECTOR_OTLP_ENABLED=true
     ports:
-      - "5775:5775/udp"
-      - "6831:6831/udp"
-      - "6832:6832/udp"
-      - "5778:5778"
-      - "16686:16686" # Jaeger Web UI 访问端点
-      - "14268:14268" # OpenTelemetry 上报端点
-      - "14250:14250"
-      - "4317:4317"   # OTLP gRPC 接收端点
-      - "4318:4318"   # OTLP HTTP 接收端点
-      - "9411:9411"
+      - "127.0.0.1:16686:16686" # Jaeger Web UI 访问端点
+      - "127.0.0.1:14268:14268" # OpenTelemetry 上报端点
+      - "127.0.0.1:14250:14250"
+      - "127.0.0.1:4317:4317"   # OTLP gRPC 接收端点
+      - "127.0.0.1:4318:4318"   # OTLP HTTP 接收端点
+      - "127.0.0.1:9411:9411"
 
   # 5. 指标监控系统 (Prometheus)
   prometheus:
@@ -83,7 +79,7 @@ services:
     container_name: blade-prometheus
     restart: always
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
@@ -99,7 +95,7 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_USERS_ALLOW_SIGN_UP: "false"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
@@ -107,7 +103,7 @@ services:
 
   # 6. 对象存储服务 (MinIO)
   minio:
-    image: minio/minio:latest
+    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
     container_name: blade-minio
     restart: always
     environment:
@@ -115,8 +111,8 @@ services:
       MINIO_ROOT_PASSWORD: minioadmin
     command: server /data --console-address ":9001"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio-data:/data
 
@@ -138,7 +134,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     volumes:
       - kafka-data:/var/lib/kafka/data
 

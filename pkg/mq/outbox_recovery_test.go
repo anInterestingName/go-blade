@@ -157,3 +157,65 @@ func TestOutboxRelay_IdlePollDoesNotSpamInfoLogs(t *testing.T) {
 
 	require.NotContains(t, output.String(), "[GORM-SQL]", "OutboxRelay 后台高频轮询不应输出 [GORM-SQL] INFO 刷屏日志")
 }
+
+// TestOutboxRelayRunner_StartFlushStop 验证 OutboxRelayRunner 在未启动即 FlushOnce、Start/Stop 生命周期下的投递语义。
+func TestOutboxRelayRunner_StartFlushStop(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	dbPath := filepath.Join(t.TempDir(), "runner_outbox.db")
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&mq.OutboxRecord{}))
+
+	broker := mq.NewMemoryBroker(mq.Config{})
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+
+	received := make(chan string, 2)
+	require.NoError(t, broker.Subscribe("blade.runner.test", func(_ context.Context, msg mq.Message) error {
+		received <- string(msg.Payload)
+		return nil
+	}))
+
+	runner := mq.NewOutboxRelayRunner(db, broker, "blade:mq:outbox:relay:runner-test:lock")
+	require.Nil(t, runner.Relay())
+
+	// 未调用 Start 前调用 FlushOnce 也能安全立即投递
+	require.NoError(t, mq.ExecuteInTx(t.Context(), db, "blade.runner.test", map[string]string{"msg": "before-start"}, func(*gorm.DB) error {
+		return nil
+	}))
+	runner.FlushOnce(t.Context())
+	select {
+	case got := <-received:
+		require.Contains(t, got, "before-start")
+	case <-time.After(2 * time.Second):
+		t.Fatal("FlushOnce failed before Start")
+	}
+
+	// Start/Stop 幂等且可后台轮询投递
+	runner.Start(t.Context())
+	require.NotNil(t, runner.Relay())
+	require.NoError(t, mq.ExecuteInTx(t.Context(), db, "blade.runner.test", map[string]string{"msg": "after-start"}, func(*gorm.DB) error {
+		return nil
+	}))
+	runner.FlushOnce(t.Context())
+	select {
+	case got := <-received:
+		require.Contains(t, got, "after-start")
+	case <-time.After(2 * time.Second):
+		t.Fatal("FlushOnce failed after Start")
+	}
+
+	runner.Stop()
+	runner.Stop()
+	require.Nil(t, runner.Relay())
+
+	// nil runner 空安全
+	var nilRunner *mq.OutboxRelayRunner
+	nilRunner.Start(t.Context())
+	nilRunner.FlushOnce(t.Context())
+	nilRunner.Stop()
+}

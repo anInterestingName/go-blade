@@ -7,12 +7,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/lock"
+	"github.com/go-blade/pkg/metrics"
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -88,20 +94,55 @@ type taskEntry struct {
 	cfg      TaskConfig
 }
 
-// Scheduler 分布式周期定时任务调度器。
+type schedulerRunState struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
+	stopOnce sync.Once
+	doneCh   chan struct{}
+}
+
+// Scheduler 轻量级内存/分布式锁定时任务调度器（仅保留用于不依赖 PostgreSQL 的单测与兼容路径）。
 type Scheduler struct {
-	mu      sync.RWMutex
-	tasks   map[string]*taskEntry
-	running bool
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	mu          sync.RWMutex
+	serviceName string
+	collector   *metrics.Collector
+	tasks       map[string]*taskEntry
+	running     bool
+	state       *schedulerRunState
 }
 
 // NewScheduler 创建并初始化一个分布式定时任务调度器实例。
 func NewScheduler() *Scheduler {
 	return &Scheduler{
-		tasks: make(map[string]*taskEntry),
+		serviceName: "scheduler",
+		tasks:       make(map[string]*taskEntry),
 	}
+}
+
+// SetServiceName 设置调度器在 Prometheus 指标与 OpenTelemetry Span 中上报的服务逻辑名。
+func (s *Scheduler) SetServiceName(service string) {
+	if s == nil {
+		return
+	}
+	clean := strings.TrimSpace(service)
+	if clean == "" {
+		clean = "scheduler"
+	}
+	s.mu.Lock()
+	s.serviceName = clean
+	s.mu.Unlock()
+}
+
+// SetMetricsCollector 设置调度器上报后台任务黄金指标使用的 Collector（nil 时回退至 metrics.DefaultCollector()）。
+func (s *Scheduler) SetMetricsCollector(collector *metrics.Collector) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.collector = collector
+	s.mu.Unlock()
 }
 
 // RegisterInterval 注册一个按固定时间间隔触发的周期性定时任务。
@@ -151,9 +192,10 @@ func (s *Scheduler) RegisterInterval(name string, interval time.Duration, fn Tas
 	}
 	s.tasks[cleanName] = entry
 
-	if s.running {
-		s.wg.Add(1)
-		go s.runTickerLoop(s.stopCh, entry)
+	if s.running && s.state != nil {
+		state := s.state
+		state.wg.Add(1)
+		go s.runTickerLoop(state, entry)
 	}
 
 	return nil
@@ -202,9 +244,10 @@ func (s *Scheduler) RegisterCron(name string, spec string, fn TaskFunc, opts ...
 	}
 	s.tasks[cleanName] = entry
 
-	if s.running {
-		s.wg.Add(1)
-		go s.runTickerLoop(s.stopCh, entry)
+	if s.running && s.state != nil {
+		state := s.state
+		state.wg.Add(1)
+		go s.runTickerLoop(state, entry)
 	}
 
 	return nil
@@ -232,8 +275,8 @@ func (s *Scheduler) RunOnce(ctx context.Context, name string) error {
 	return s.executeTask(ctx, entry)
 }
 
-// Start 启动调度器，为所有已注册的周期任务开启后台 Ticker 调度协程。
-// 当传入的 ctx 被取消或调用 Stop() 时，所有后台调度协程将安全退出。
+// Start 启动调度器，为所有已注册的周期任务开启后台调度协程。
+// 当传入的 ctx 被取消或调用 Stop() / StopWithContext() 时，将立即向在途任务传播取消信号并安全退出。
 func (s *Scheduler) Start(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -244,9 +287,15 @@ func (s *Scheduler) Start(ctx context.Context) {
 		s.mu.Unlock()
 		return
 	}
+	runCtx, runCancel := context.WithCancel(ctx)
+	state := &schedulerRunState{
+		ctx:    runCtx,
+		cancel: runCancel,
+		stopCh: make(chan struct{}),
+		doneCh: make(chan struct{}),
+	}
 	s.running = true
-	s.stopCh = make(chan struct{})
-	stopCh := s.stopCh
+	s.state = state
 
 	entries := make([]*taskEntry, 0, len(s.tasks))
 	for _, e := range s.tasks {
@@ -254,39 +303,72 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 
 	for _, entry := range entries {
-		s.wg.Add(1)
-		go s.runTickerLoop(stopCh, entry)
+		state.wg.Add(1)
+		go s.runTickerLoop(state, entry)
 	}
 	s.mu.Unlock()
 
 	go func() {
 		select {
 		case <-ctx.Done():
-			s.Stop()
-		case <-stopCh:
+			s.initiateStop(state)
+		case <-state.stopCh:
 		}
 	}()
 }
 
-// Stop 停止定时任务调度器并等待所有正在执行的定时任务协程退出。
+// Stop 停止定时任务调度器、取消所有在途任务上下文并等待全部调度协程退出。
 func (s *Scheduler) Stop() {
-	s.mu.Lock()
-	if !s.running {
-		s.mu.Unlock()
-		return
-	}
-	s.running = false
-	close(s.stopCh)
-	s.mu.Unlock()
-
-	s.wg.Wait()
+	_ = s.StopWithContext(context.Background())
 }
 
-func (s *Scheduler) runTickerLoop(stopCh <-chan struct{}, entry *taskEntry) {
-	defer s.wg.Done()
+// StopWithContext 停止定时任务调度器并立即取消在途任务上下文，在 ctx 截止前等待所有后台协程退出。
+// 若所有任务在 ctx 预算内结束返回 nil，否则返回 ctx.Err()。
+func (s *Scheduler) StopWithContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	state := s.initiateStop(nil)
+	if state == nil {
+		return nil
+	}
+	select {
+	case <-state.doneCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Scheduler) initiateStop(target *schedulerRunState) *schedulerRunState {
+	s.mu.Lock()
+	if target == nil {
+		target = s.state
+	}
+	if target == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	if s.state == target {
+		s.running = false
+	}
+	target.stopOnce.Do(func() {
+		close(target.stopCh)
+		target.cancel()
+		go func(st *schedulerRunState) {
+			st.wg.Wait()
+			close(st.doneCh)
+		}(target)
+	})
+	s.mu.Unlock()
+	return target
+}
+
+func (s *Scheduler) runTickerLoop(state *schedulerRunState, entry *taskEntry) {
+	defer state.wg.Done()
 
 	if entry.schedule != nil {
-		s.runCronLoop(stopCh, entry)
+		s.runCronLoop(state, entry)
 		return
 	}
 
@@ -295,15 +377,17 @@ func (s *Scheduler) runTickerLoop(stopCh <-chan struct{}, entry *taskEntry) {
 
 	for {
 		select {
-		case <-stopCh:
+		case <-state.stopCh:
+			return
+		case <-state.ctx.Done():
 			return
 		case <-ticker.C:
-			_ = s.executeTask(context.Background(), entry)
+			_ = s.executeTask(state.ctx, entry)
 		}
 	}
 }
 
-func (s *Scheduler) runCronLoop(stopCh <-chan struct{}, entry *taskEntry) {
+func (s *Scheduler) runCronLoop(state *schedulerRunState, entry *taskEntry) {
 	for {
 		now := time.Now()
 		next := entry.schedule.Next(now)
@@ -317,16 +401,30 @@ func (s *Scheduler) runCronLoop(stopCh <-chan struct{}, entry *taskEntry) {
 
 		timer := time.NewTimer(wait)
 		select {
-		case <-stopCh:
+		case <-state.stopCh:
+			timer.Stop()
+			return
+		case <-state.ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
-			_ = s.executeTask(context.Background(), entry)
+			_ = s.executeTask(state.ctx, entry)
 		}
 	}
 }
 
 func (s *Scheduler) executeTask(ctx context.Context, entry *taskEntry) (err error) {
+	s.mu.RLock()
+	service := s.serviceName
+	collector := s.collector
+	s.mu.RUnlock()
+	if service == "" {
+		service = "scheduler"
+	}
+	if collector == nil {
+		collector = metrics.DefaultCollector()
+	}
+
 	execCtx := ctx
 	var cancel context.CancelFunc
 	if entry.cfg.Timeout > 0 {
@@ -339,9 +437,11 @@ func (s *Scheduler) executeTask(ctx context.Context, entry *taskEntry) (err erro
 		acquiredLock, lockErr := lock.Acquire(execCtx, lockKey, entry.cfg.LockTTL)
 		if lockErr != nil {
 			if errors.Is(lockErr, lock.ErrLockNotAcquired) {
-				// 未抢到锁的副本静默跳过本次执行
+				// 未抢到锁的副本静默跳过本次执行并记录 skipped 指标
+				collector.RecordJobRun(service, entry.name, metrics.JobResultSkipped, -1)
 				return nil
 			}
+			collector.RecordJobRun(service, entry.name, metrics.JobResultError, -1)
 			return lockErr
 		}
 		if entry.cfg.UnlockOnFinish && acquiredLock != nil {
@@ -351,16 +451,51 @@ func (s *Scheduler) executeTask(ctx context.Context, entry *taskEntry) (err erro
 		}
 	}
 
+	spanCtx, span := otel.Tracer(jobTracerName).Start(
+		execCtx,
+		"job/"+entry.name,
+		oteltrace.WithNewRoot(),
+		oteltrace.WithSpanKind(oteltrace.SpanKindInternal),
+		oteltrace.WithAttributes(
+			attribute.String("service.name", service),
+			attribute.String("job.kind", entry.name),
+		),
+	)
+	defer span.End()
+
+	collector.AddJobInFlight(service, entry.name, 1)
+	defer collector.AddJobInFlight(service, entry.name, -1)
+	start := time.Now()
+
 	defer func() {
 		if r := recover(); r != nil {
-			logx.WithContext(execCtx).Errorf("[job] panic recovered in task %s: %v", entry.name, r)
-			err = fmt.Errorf("job task %s panicked: %v", entry.name, r)
+			summary := sanitizePanicSummary(r)
+			span.RecordError(errors.New(summary))
+			span.SetStatus(codes.Error, summary)
+			collector.RecordJobRun(service, entry.name, metrics.JobResultPanic, time.Since(start))
+			logx.WithContext(spanCtx).Errorw("[job] panic recovered in task",
+				logx.Field("service", service),
+				logx.Field("job", entry.name),
+				logx.Field("panic", summary),
+				logx.Field("stack", sanitizeSensitiveText(string(debug.Stack()))),
+			)
+			err = fmt.Errorf("job task %s panicked: %s", entry.name, summary)
 		}
 	}()
 
-	if runErr := entry.fn(execCtx); runErr != nil {
-		logx.WithContext(execCtx).Errorf("[job] task %s failed: %v", entry.name, runErr)
+	if runErr := entry.fn(spanCtx); runErr != nil {
+		summary := sanitizePanicSummary(runErr)
+		span.RecordError(errors.New(summary))
+		span.SetStatus(codes.Error, summary)
+		collector.RecordJobRun(service, entry.name, metrics.JobResultError, time.Since(start))
+		logx.WithContext(spanCtx).Errorw("[job] task execution failed",
+			logx.Field("service", service),
+			logx.Field("job", entry.name),
+			logx.Field("error", summary),
+		)
 		return runErr
 	}
+
+	collector.RecordJobRun(service, entry.name, metrics.JobResultOK, time.Since(start))
 	return nil
 }

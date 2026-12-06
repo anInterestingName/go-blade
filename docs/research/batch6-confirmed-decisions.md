@@ -1,4 +1,4 @@
-> 2026-11-11更新：59中保留独立API Scope的旧方向已被取消33的决定替代，接口操作权限统一使用现有RBAC。57/58样板及协议实测证据继续保留。当前范围见[工单总览](../../.scratch/frontend-microservices-integration/ticket-plan.md)，下方为11月10日记录。
+> 2026-11-11更新：59中保留独立API Scope的旧方向已被取消33的决定替代，接口操作权限统一使用现有RBAC。57/58样板及协议实测证据继续保留，下方为11月10日历史记录。
 
 # Batch 6 已确认方向与真实候选样板
 
@@ -8,7 +8,7 @@
 
 用户确认不要求兼容历史UReport XML或网页单元格设计。实际运行官方`jsreport/jsreport:4.15.0`，Node v22.23.4，镜像摘要`sha256:b4a4a5cfd9e3e8aebbcdfd035851b4aaeb9b04bc88a64a59c0596654ec9ccbf9`。
 
-[可重跑脚本](../../.scratch/frontend-microservices-integration/report-sample/verify_jsreport.py)在两个独立临时实例验证：真实GORM TenantPlugin/DataScopePlugin过滤后的A/B合成输入、内联HTML渲染、模板保存/再读/按存储模板渲染、编辑保存、匿名及错实例Basic凭据401、跨实例模板ID空结果、停机两秒有界失败及重启恢复。结果与清理均PASS：[实际报告](../../.scratch/frontend-microservices-integration/report-sample/runtime/20261110-060525-44728/result.json)。首次脚本将缺失实体预期为404，实测OData为200加`value:[]`；按空结果内容校验后通过，未将该断言差异误报为产品缺陷。
+通过独立可重跑验证脚本（留存于本地归档目录）在两个独立临时实例验证：真实GORM TenantPlugin/DataScopePlugin过滤后的A/B合成输入、内联HTML渲染、模板保存/再读/按存储模板渲染、编辑保存、匿名及错实例Basic凭据401、跨实例模板ID空结果、停机两秒有界失败及重启恢复。结果与清理均PASS（首次脚本将缺失实体预期为404，实测OData为200加`value:[]`；按空结果内容校验后通过，未将该断言差异误报为产品缺陷）。
 
 边界：引擎信任合法管理调用者提交的任意`data`，不会自动应用Blade租户权限。双实例隔离和Basic认证不等于正式Blade设计会话；服务端必须解析身份、加载授权数据、拒绝浏览器覆盖template/data、保存CAS版本、映射有界503。Studio浏览器编辑、同一引擎多租户映射、商业交付许可、生产部署均未通过本样板。首期限定一份部门月报、一种HTML模板、受控数据集、同源预览与版本保存；PDF、XLSX、Word及旧XML迁移不进入首期。
 
@@ -20,7 +20,7 @@
 
 模型决定已完成；不会将旧页面的OAuth字段改为无协议效果的应用元数据。正式32承载完整客户端管理，首个可独立交付片可先做confidential机器客户端的`client_credentials`，下一片交付confidential Web应用的authorization_code/精确redirect；后者仍属于32未完成范围。public SPA、完整PKCE浏览器登录继续由52等后续片管理。
 
-实际运行官方`oryd/hydra:v2.3.0`，摘要`sha256:b94007e19a1f7f78157e7f4ea340da8a55b5f104a0f1198755c256f38ef32b4b`，仅本地内存独立实例。客户端以`client_secret_basic`、`client_credentials`、`blade.api.read`进行协议探针：[脚本](../../.scratch/frontend-microservices-integration/hydra-client-sample.py)、[实际结果](../../.scratch/frontend-microservices-integration/hydra-client-sample/20261110-070328-37428/result.json)。11项均通过，容器已清理：
+实际运行官方`oryd/hydra:v2.3.0`，摘要`sha256:b94007e19a1f7f78157e7f4ea340da8a55b5f104a0f1198755c256f38ef32b4b`，仅本地内存独立实例。客户端以`client_secret_basic`、`client_credentials`、`blade.api.read`进行协议探针（脚本与结果留存于本地归档目录）。11项均通过，容器已清理：
 
 - 创建201、元数据详情200且不回传secret；真实换Token成功。
 - PATCH替换secret成功；旧secret换Token401，新secret成功。
@@ -43,4 +43,4 @@
 
 ## 页面验收已停止
 
-[页面执行记录](../../.scratch/frontend-microservices-integration/browser-acceptance/execution.md)记录实际子步骤及BROWSER6-001待复核问题；未继续发布提示词。23/54–56尚未全量验收。用户后续自行测试，不重复请求已有验证码授权，也不在其停止要求后继续测试。
+页面执行记录（留存于本地归档目录）记载了实际子步骤及BROWSER6-001待复核问题；未继续发布提示词。23/54–56尚未全量验收。用户后续自行测试，不重复请求已有验证码授权，也不在其停止要求后继续测试。

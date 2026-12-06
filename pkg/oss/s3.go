@@ -45,11 +45,13 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("无效的 S3 endpoint 地址: %s", normalized.Endpoint))
 	}
+	normalized.AccessKey = strings.TrimSpace(normalized.AccessKey)
 	if normalized.AccessKey == "" {
-		normalized.AccessKey = "minioadmin"
+		return nil, xerr.NewCodeError(xerr.RequestParamError, "S3/MinIO 存储驱动缺少 accessKey 配置")
 	}
+	normalized.SecretKey = strings.TrimSpace(normalized.SecretKey)
 	if normalized.SecretKey == "" {
-		normalized.SecretKey = "minioadmin"
+		return nil, xerr.NewCodeError(xerr.RequestParamError, "S3/MinIO 存储驱动缺少 secretKey 配置")
 	}
 
 	return &S3Provider{

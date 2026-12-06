@@ -9,12 +9,10 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-blade/pkg/i18n"
-	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -340,142 +338,4 @@ func resolveContentType(contentType string, filename string, data []byte) string
 		return http.DetectContentType(data)
 	}
 	return "application/octet-stream"
-}
-
-// UploadHTTPHandler 构造通用的表单文件上传 HTTP 处理函数（对标 /blade-resource/oss/endpoint/put-file）。
-// 解析 multipart/form-data 中的 file 字段，调用 provider.PutObject，并输出统一 R<OssFile> JSON 响应。
-func UploadHTTPHandler(provider Provider) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if r.Method != http.MethodPost {
-			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.MethodNotAllowed, "仅支持 POST 上传文件"))
-			return
-		}
-		if provider == nil {
-			response.ResultResponse(ctx, w, nil, xerr.NewErrMsg("对象存储服务未初始化"))
-			return
-		}
-
-		// 若请求头携带 Blade-Tenant-Id 且上下文尚未注入，则自动提取到上下文中
-		if headerTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); headerTenant != "" && tenant.FromTenant(ctx) == tenant.DefaultTenantID {
-			ctx = tenant.WithTenant(ctx, headerTenant)
-		}
-
-		if err := r.ParseMultipartForm(DefaultMaxFileSize); err != nil {
-			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.RequestParamError, "解析上传表单失败，请确认使用 multipart/form-data 格式且文件未超限"))
-			return
-		}
-		if r.MultipartForm != nil {
-			defer func() {
-				_ = r.MultipartForm.RemoveAll()
-			}()
-		}
-
-		file, header, err := r.FormFile("file")
-		if err != nil {
-			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.RequestParamError, "未找到上传文件字段 file"))
-			return
-		}
-		defer func() {
-			_ = file.Close()
-		}()
-
-		contentType := header.Header.Get("Content-Type")
-		ossFile, err := provider.PutObject(ctx, header.Filename, file, header.Size, contentType)
-		response.ResultResponse(ctx, w, ossFile, err)
-	}
-}
-
-// PresignedURLHTTPHandler 构造通用的预签名 URL 获取 HTTP 处理函数（对标 /blade-resource/oss/endpoint/presigned-url）。
-// 支持查询参数：
-// - method: "PUT"（默认，需传 filename）或 "GET"（需传 key / objectKey / name）
-// - filename: 原始文件名（PUT 时必填）
-// - key / objectKey / name: 已存储的对象 Key（GET 时必填）
-// - expires: 过期秒数（可选，默认 900 秒）
-func PresignedURLHTTPHandler(provider Provider) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if r.Method != http.MethodGet && r.Method != http.MethodPost {
-			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.MethodNotAllowed, "不支持的请求方法"))
-			return
-		}
-		if provider == nil {
-			response.ResultResponse(ctx, w, nil, xerr.NewErrMsg("对象存储服务未初始化"))
-			return
-		}
-
-		if headerTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); headerTenant != "" && tenant.FromTenant(ctx) == tenant.DefaultTenantID {
-			ctx = tenant.WithTenant(ctx, headerTenant)
-		}
-
-		query := r.URL.Query()
-		method := strings.ToUpper(strings.TrimSpace(query.Get("method")))
-		if method == "" {
-			if query.Get("key") != "" || query.Get("objectKey") != "" {
-				method = http.MethodGet
-			} else {
-				method = http.MethodPut
-			}
-		}
-
-		expires := DefaultPresignExpires
-		if expStr := strings.TrimSpace(query.Get("expires")); expStr != "" {
-			sec, err := strconv.ParseInt(expStr, 10, 64)
-			if err != nil || sec <= 0 {
-				response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.RequestParamError, "无效的 expires 参数"))
-				return
-			}
-			expires = time.Duration(sec) * time.Second
-		}
-
-		switch method {
-		case http.MethodPut:
-			filename := strings.TrimSpace(query.Get("filename"))
-			if filename == "" {
-				filename = strings.TrimSpace(query.Get("originalFilename"))
-			}
-			if filename == "" {
-				response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.RequestParamError, "缺少 filename 参数"))
-				return
-			}
-			objectKey, uploadURL, err := provider.PresignedPutURL(ctx, filename, expires)
-			if err != nil {
-				response.ResultResponse(ctx, w, nil, err)
-				return
-			}
-			response.ResultResponse(ctx, w, &PresignedURLData{
-				ObjectKey: objectKey,
-				URL:       uploadURL,
-				Method:    http.MethodPut,
-				Expires:   int64(expires.Seconds()),
-			}, nil)
-
-		case http.MethodGet:
-			objectKey := strings.TrimSpace(query.Get("objectKey"))
-			if objectKey == "" {
-				objectKey = strings.TrimSpace(query.Get("key"))
-			}
-			if objectKey == "" {
-				objectKey = strings.TrimSpace(query.Get("name"))
-			}
-			if objectKey == "" {
-				response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.RequestParamError, "缺少 objectKey 参数"))
-				return
-			}
-			downloadURL, err := provider.PresignedGetURL(ctx, objectKey, expires)
-			if err != nil {
-				response.ResultResponse(ctx, w, nil, err)
-				return
-			}
-			response.ResultResponse(ctx, w, &PresignedURLData{
-				ObjectKey: objectKey,
-				URL:       downloadURL,
-				Method:    http.MethodGet,
-				Expires:   int64(expires.Seconds()),
-			}, nil)
-
-		default:
-			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.RequestParamError, "method 仅支持 PUT 或 GET"))
-		}
-	}
 }

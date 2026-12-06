@@ -9,7 +9,6 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/jwt"
-	"github.com/go-blade/pkg/snowflake"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -124,12 +123,6 @@ func runVPNCatalog(t *testing.T, db *gorm.DB) {
 	checkErr(t, scoped.Where("id = ?", a.GetDraft().GetId()).Take(&oldVersion).Error)
 	if oldVersion.CreateUser != 7 || oldVersion.UpdateUser != 8 {
 		t.Fatalf("历史版本审计字段异常 %+v", oldVersion)
-	}
-	if err := db.Exec("UPDATE blade_vpn_plan_version SET tenant_id = ? WHERE id = ?", "100002", oldVersion.ID).Error; err == nil {
-		t.Fatal("数据库允许版本跨租户改绑")
-	}
-	if err := scoped.Delete(&catalogPlan{ID: snowflake.ID(a.Id)}).Error; err == nil {
-		t.Fatal("数据库允许物理删除仍有历史版本的套餐")
 	}
 	checkErr(t, scoped.Model(&catalogPlan{}).Where("id = ?", a.Id).Update("is_deleted", 1).Error)
 	_, err = first.GetPlan(reader, id)

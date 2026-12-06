@@ -2,17 +2,22 @@
 package xerr
 
 import (
+	"testing"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"testing"
 )
 
-// TestCommerceGRPCMapping 验证商城业务码不会误落Internal。
+// TestCommerceGRPCMapping 验证商城业务码不会误落Internal，且中英文安全文案对称覆盖。
 func TestCommerceGRPCMapping(t *testing.T) {
-	for code := CommerceUnavailable; code <= CommerceRechargeUnavailable; code++ {
+	for code := CommerceUnavailable; code <= CommerceRefundAlreadyHandled; code++ {
 		message := MapErrMsg(code)
 		if message == "" || message == MapErrMsg(-1) {
-			t.Fatalf("业务码 %d 缺少安全文案", code)
+			t.Fatalf("业务码 %d 缺少中文安全文案", code)
+		}
+		en := MapErrMsgLocale("en", code)
+		if en == "" || en == MapErrMsgLocale("en", -1) || en == message {
+			t.Fatalf("业务码 %d 缺少英文安全文案", code)
 		}
 		err := ToGrpcError(NewCodeError(code, message))
 		if status.Code(err) == codes.Internal {
@@ -20,7 +25,26 @@ func TestCommerceGRPCMapping(t *testing.T) {
 		}
 		got, msg, ok := ParseGrpcBizError(status.Convert(err).Message())
 		if !ok || got != code || msg != message {
-			t.Fatal("business error roundtrip")
+			t.Fatalf("business error roundtrip failed for %d", code)
+		}
+	}
+
+	promoExpectedGrpc := map[int]codes.Code{
+		CommercePromoUnavailable:     codes.FailedPrecondition,
+		CommercePromoInvalid:         codes.InvalidArgument,
+		CommercePromoIneligible:      codes.FailedPrecondition,
+		CommercePromoExhausted:       codes.FailedPrecondition,
+		CommercePromoReserveLimit:    codes.FailedPrecondition,
+		CommercePromoRateLimited:     codes.ResourceExhausted,
+		CommerceRefundDisabled:       codes.FailedPrecondition,
+		CommerceUserRefundDisabled:   codes.FailedPrecondition,
+		CommerceRefundWindowExpired:  codes.FailedPrecondition,
+		CommerceRefundLimitReached:   codes.FailedPrecondition,
+		CommerceRefundAlreadyHandled: codes.Aborted,
+	}
+	for code, want := range promoExpectedGrpc {
+		if got := status.Code(ToGrpcError(NewCode(code))); got != want {
+			t.Fatalf("promo code %d expected grpc %v, got %v", code, want, got)
 		}
 	}
 }

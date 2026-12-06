@@ -16,7 +16,6 @@ import (
 	"github.com/go-blade/services/gateway/internal/handler"
 	"github.com/go-blade/services/gateway/internal/svc"
 	"github.com/zeromicro/go-zero/core/logx"
-	"github.com/zeromicro/go-zero/rest"
 )
 
 const serviceName = "gateway"
@@ -25,9 +24,6 @@ func main() {
 	var c config.Config
 	if err := pkgconfig.LoadService(context.Background(), serviceName, &c); err != nil {
 		panic(fmt.Sprintf("load gateway config failed: %v", err))
-	}
-	if err := c.ValidateBrowserSession(); err != nil {
-		panic(fmt.Sprintf("invalid gateway browser session config: %v", err))
 	}
 
 	// 1. 初始化 OpenTelemetry Tracer、服务上下文与动态雪花算法节点
@@ -39,6 +35,7 @@ func main() {
 		ServiceName: traceServiceName,
 		Endpoint:    c.Telemetry.Endpoint,
 		Sampler:     c.Telemetry.Sampler,
+		Disabled:    c.Telemetry.Disabled,
 	})
 	if traceErr != nil {
 		logx.Errorf("init gateway tracer failed: %v", traceErr)
@@ -56,6 +53,7 @@ func main() {
 	}
 
 	svcCtx := svc.NewServiceContext(c)
+	// Close 为幂等操作：此处兜底 ServeREST 前启动失败分支，正常停机由 lifecycle 的 gateway-mq-close 阶段执行一次。
 	defer svcCtx.Close()
 	if _, err := snowflake.InitAutoNode(context.Background(), "service-gateway"); err != nil {
 		logx.Errorf("init snowflake auto node failed: %v", err)
@@ -69,7 +67,7 @@ func main() {
 	// 2. 初始化网关 HTTP Server
 	// go-zero原生日志会在慢请求/错误时复制正文，详细模式还会复制响应；仅保留本工程安全审计和指标。
 	c.Middlewares.Log = false
-	server := rest.MustNewServer(c.RestConf)
+	server := serviceboot.MustNewRESTServer(c.RestConf)
 
 	// 3. 注册统一路由
 	handler.RegisterHandlers(server, svcCtx)

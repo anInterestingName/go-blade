@@ -24,6 +24,9 @@ func TestClassifyError(t *testing.T) {
 		{&pgconn.PgError{Code: "55P03"}, ErrorLockUnavailable},
 		{&pgconn.PgError{Code: "57014"}, ErrorOther},
 		{gorm.ErrDuplicatedKey, ErrorDuplicateKey},
+		{fmt.Errorf("UNIQUE constraint failed: blade_user.email"), ErrorDuplicateKey},
+		{fmt.Errorf("constraint failed: UNIQUE constraint failed: blade_tag.code (2067)"), ErrorDuplicateKey},
+		{fmt.Errorf("ERROR: duplicate key value violates unique constraint \"uk_code\" (SQLSTATE 23505)"), ErrorDuplicateKey},
 		{context.DeadlineExceeded, ErrorOther},
 	} {
 		require.Equal(t, tc.want, ClassifyError(fmt.Errorf("database operation: %w", tc.err)))

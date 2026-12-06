@@ -95,6 +95,8 @@ const (
 	TenantModeCommerceFixed
 	// TenantModeOptional 表示允许未携带租户头。
 	TenantModeOptional
+	// TenantModePlatformOnly 表示仅允许平台默认租户（"000000"）访问。
+	TenantModePlatformOnly
 )
 
 // String 返回 TenantMode 的可读名称。
@@ -106,6 +108,8 @@ func (t TenantMode) String() string {
 		return "COMMERCE_FIXED"
 	case TenantModeOptional:
 		return "OPTIONAL"
+	case TenantModePlatformOnly:
+		return "PLATFORM_ONLY"
 	default:
 		return "UNSPECIFIED"
 	}
@@ -123,6 +127,16 @@ const (
 	ErrorProfileCommerce
 	// ErrorProfilePayment 表示使用支付域错误映射。
 	ErrorProfilePayment
+	// ErrorProfileVPNAccount 表示使用 VPN 账户域错误映射。
+	ErrorProfileVPNAccount
+	// ErrorProfileVPNManaged 表示使用 VPN 托管变更域错误映射。
+	ErrorProfileVPNManaged
+	// ErrorProfileVPNPanel 表示使用 VPN 面板管理域错误映射。
+	ErrorProfileVPNPanel
+	// ErrorProfileVPNPlan 表示使用 VPN 套餐与渠道域错误映射。
+	ErrorProfileVPNPlan
+	// ErrorProfileVPNSubscription 表示使用 VPN 订阅域错误映射。
+	ErrorProfileVPNSubscription
 )
 
 // String 返回 ErrorProfile 的可读名称。
@@ -134,6 +148,16 @@ func (e ErrorProfile) String() string {
 		return "COMMERCE"
 	case ErrorProfilePayment:
 		return "PAYMENT"
+	case ErrorProfileVPNAccount:
+		return "VPN_ACCOUNT"
+	case ErrorProfileVPNManaged:
+		return "VPN_MANAGED"
+	case ErrorProfileVPNPanel:
+		return "VPN_PANEL"
+	case ErrorProfileVPNPlan:
+		return "VPN_PLAN"
+	case ErrorProfileVPNSubscription:
+		return "VPN_SUBSCRIPTION"
 	default:
 		return "UNSPECIFIED"
 	}
@@ -355,6 +379,14 @@ type HTTPBindingSpec struct {
 	AuditTargetField string
 	// RateLimitGroup 可选独立限流分组名。
 	RateLimitGroup string
+	// SkipAudit 是否在网关跳过操作审计中间件。
+	SkipAudit bool
+	// SkipErrorLog 是否在网关跳过异常日志采集中间件。
+	SkipErrorLog bool
+	// ErrorProfile 生效的域错误映射配置。
+	ErrorProfile ErrorProfile
+	// BeforeInvokeHook 是否要求网关代码生成器为该方法生成 BeforeInvoke 前置钩子。
+	BeforeInvokeHook bool
 	// Auth 该绑定生效的对外访问控制与租户策略（继承或覆写方法级 AuthPolicy）。
 	Auth AuthSpec
 }
@@ -391,8 +423,14 @@ type HTTPSpec struct {
 	AuditTargetField string
 	// RateLimitGroup 可选独立限流分组名。
 	RateLimitGroup string
+	// SkipAudit 是否在网关跳过操作审计中间件。
+	SkipAudit bool
+	// SkipErrorLog 是否在网关跳过异常日志采集中间件。
+	SkipErrorLog bool
 	// ErrorProfile 生效的域错误映射配置。
 	ErrorProfile ErrorProfile
+	// BeforeInvokeHook 是否要求网关代码生成器为该方法生成 BeforeInvoke 前置钩子。
+	BeforeInvokeHook bool
 	// PrimaryAuth 主 HTTP 绑定生效的访问控制与租户策略。
 	PrimaryAuth AuthSpec
 }
@@ -449,6 +487,8 @@ type FieldSpec struct {
 	IDString bool
 	// JSONNameOverride 可选单字段 JSON 名称兼容覆写。
 	JSONNameOverride string
+	// QueryAliases 可选查询或路径参数兼容别名列表。
+	QueryAliases []string
 	// Descriptor 原始 Protobuf 字段描述符。
 	Descriptor protoreflect.FieldDescriptor
 }
@@ -554,7 +594,18 @@ func cloneMethodSpec(src MethodSpec) MethodSpec {
 	out.HTTP.PrimaryAuth = cloneAuthSpec(src.HTTP.PrimaryAuth)
 	out.Auth = cloneAuthSpec(src.Auth)
 	out.RPC.Callers = slices.Clone(src.RPC.Callers)
-	out.InputFields = slices.Clone(src.InputFields)
-	out.OutputFields = slices.Clone(src.OutputFields)
+	out.InputFields = cloneFieldSpecs(src.InputFields)
+	out.OutputFields = cloneFieldSpecs(src.OutputFields)
+	return out
+}
+
+func cloneFieldSpecs(src []FieldSpec) []FieldSpec {
+	if src == nil {
+		return nil
+	}
+	out := slices.Clone(src)
+	for i := range out {
+		out[i].QueryAliases = slices.Clone(src[i].QueryAliases)
+	}
 	return out
 }

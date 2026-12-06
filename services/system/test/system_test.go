@@ -17,10 +17,10 @@ import (
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
+	"github.com/go-blade/api/events"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/database"
-	"github.com/go-blade/pkg/event"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -855,9 +855,9 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 
 	// ==================== 6. MQ 审计日志异步落库与分页查询 & RBAC 变更广播事件测试 ====================
 	t.Run("AuditLog_MQ_Persistence_And_RBAC_Broadcast", func(t *testing.T) {
-		rbacEventCh := make(chan event.RBACChangedEvent, 4)
-		require.NoError(t, svcCtx.MQBroker.Subscribe(event.TopicRBACChanged, func(ctx context.Context, msg mq.Message) error {
-			var ev event.RBACChangedEvent
+		rbacEventCh := make(chan events.RBACChangedEvent, 4)
+		require.NoError(t, svcCtx.MQBroker.Subscribe(events.TopicRBACChanged, func(ctx context.Context, msg mq.Message) error {
+			var ev events.RBACChangedEvent
 			if err := msg.DecodeJSON(&ev); err == nil {
 				rbacEventCh <- ev
 			}
@@ -885,7 +885,7 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		// 验证 RBAC 变更广播确实通过 blade_mq_outbox 本地事务发件箱表原子持久化并推进为已发送状态
 		var rbacOutboxCount int64
 		require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).
-			Where("topic = ? AND status = ?", event.TopicRBACChanged, mq.OutboxStatusSent).
+			Where("topic = ? AND status = ?", events.TopicRBACChanged, mq.OutboxStatusSent).
 			Count(&rbacOutboxCount).Error)
 		assert.GreaterOrEqual(t, rbacOutboxCount, int64(1))
 

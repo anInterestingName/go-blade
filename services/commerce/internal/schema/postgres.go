@@ -36,6 +36,7 @@ var postgresCommerceTables = []string{
 	"blade_commerce_order_item", "blade_commerce_product", "blade_commerce_product_asset",
 	"blade_commerce_payment_address", "blade_commerce_payment_binding", "blade_commerce_payment_credential", "blade_commerce_payment_discrepancy",
 	"blade_commerce_payment_merchant", "blade_commerce_payment_order", "blade_commerce_payment_refund",
+	"blade_commerce_promo_batch", "blade_commerce_promo_campaign", "blade_commerce_promo_code", "blade_commerce_promo_usage",
 	"blade_commerce_recharge_order", "blade_commerce_recharge_package",
 	"blade_commerce_request", "blade_commerce_service_binding", "blade_commerce_settlement", "blade_commerce_shop_policy", "blade_commerce_sku",
 }
@@ -98,6 +99,43 @@ func VerifyPostgreSQL(ctx context.Context, db *gorm.DB) error {
 		if postgresDefinitionChecksum(state) != m.Tables[name] {
 			return fmt.Errorf("PostgreSQL commerce schema drift: %s", name)
 		}
+	}
+	return VerifyPostgreSQLArchitectureRedlines(ctx, db)
+}
+
+// VerifyPostgreSQLArchitectureRedlines 校验当前 schema 中不存在外键、业务 CHECK、非内部触发器与生成列。
+func VerifyPostgreSQLArchitectureRedlines(ctx context.Context, db *gorm.DB) error {
+	if db == nil || db.Dialector.Name() != "postgres" {
+		return errors.New("PostgreSQL architecture redline check requires a PostgreSQL connection")
+	}
+	var counts struct {
+		Constraints int64 `gorm:"column:constraints"`
+		Triggers    int64 `gorm:"column:triggers"`
+		Generated   int64 `gorm:"column:generated"`
+	}
+	const query = `
+SELECT
+	(SELECT count(*)
+	 FROM pg_catalog.pg_constraint k
+	 JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+	 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	 WHERE n.nspname = current_schema() AND k.contype IN ('f', 'c')) AS constraints,
+	(SELECT count(*)
+	 FROM pg_catalog.pg_trigger t
+	 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+	 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	 WHERE n.nspname = current_schema() AND NOT t.tgisinternal) AS triggers,
+	(SELECT count(*)
+	 FROM pg_catalog.pg_attribute a
+	 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+	 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	 WHERE n.nspname = current_schema() AND a.attgenerated <> '' AND NOT a.attisdropped) AS generated`
+	if err := db.WithContext(ctx).Raw(query).Scan(&counts).Error; err != nil {
+		return err
+	}
+	if counts.Constraints != 0 || counts.Triggers != 0 || counts.Generated != 0 {
+		return fmt.Errorf("PostgreSQL architecture redline violation: fk/check=%d triggers=%d generated=%d",
+			counts.Constraints, counts.Triggers, counts.Generated)
 	}
 	return nil
 }

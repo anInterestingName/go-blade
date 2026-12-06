@@ -235,6 +235,9 @@ func validateHTTPMethod(
 	if !validTenantMode(httpOpts.GetTenantModeOverride()) {
 		errs = append(errs, fmt.Errorf("%s: invalid http.tenant_mode_override %v", prefix, httpOpts.GetTenantModeOverride()))
 	}
+	if !validErrorProfile(httpOpts.GetErrorProfile()) {
+		errs = append(errs, fmt.Errorf("%s: invalid http.error_profile %v", prefix, httpOpts.GetErrorProfile()))
+	}
 	if httpOpts.MaxBodyBytes != nil && httpOpts.GetMaxBodyBytes() < 0 {
 		errs = append(errs, fmt.Errorf("%s: http.max_body_bytes (%d) cannot be negative", prefix, httpOpts.GetMaxBodyBytes()))
 	}
@@ -302,6 +305,9 @@ func validateHTTPMethod(
 		}
 		if !validTenantMode(rawAdd.GetTenantModeOverride()) {
 			errs = append(errs, fmt.Errorf("%s: invalid tenant_mode_override %v", addPrefix, rawAdd.GetTenantModeOverride()))
+		}
+		if !validErrorProfile(rawAdd.GetErrorProfile()) {
+			errs = append(errs, fmt.Errorf("%s: invalid error_profile %v", addPrefix, rawAdd.GetErrorProfile()))
 		}
 		if rawAdd.GetCustomHandler() || rawAdd.GetRequestMode() != bladev1.RequestMode_REQUEST_MODE_UNSPECIFIED || rawAdd.GetResponseMode() != bladev1.ResponseMode_RESPONSE_MODE_UNSPECIFIED {
 			effCustom := method.HTTP.CustomHandler || rawAdd.GetCustomHandler()
@@ -584,6 +590,7 @@ func walkValidateMessage(
 	checkSelf := !validatedMessages[msg.FullName()]
 	snakeNames := make(map[string]protoreflect.Name, msg.Fields().Len())
 	camelNames := make(map[string]protoreflect.Name, msg.Fields().Len())
+	aliasNames := make(map[string]protoreflect.Name)
 
 	fields := msg.Fields()
 	for i := 0; i < fields.Len(); i++ {
@@ -621,6 +628,23 @@ func walkValidateMessage(
 						errs = append(errs, fmt.Errorf("%s: invalid json_name_override %q (must match ^[A-Za-z_][A-Za-z0-9_-]*$)", fieldCtx, override))
 					}
 				}
+				seenFieldAliases := make(map[string]struct{}, len(fOpts.GetQueryAliases()))
+				for _, alias := range fOpts.GetQueryAliases() {
+					if !jsonNameOverridePattern.MatchString(alias) {
+						errs = append(errs, fmt.Errorf("%s: invalid query_aliases entry %q (must match ^[A-Za-z_][A-Za-z0-9_-]*$)", fieldCtx, alias))
+						continue
+					}
+					if _, dup := seenFieldAliases[alias]; dup {
+						errs = append(errs, fmt.Errorf("%s: duplicate query_aliases entry %q", fieldCtx, alias))
+						continue
+					}
+					seenFieldAliases[alias] = struct{}{}
+					if prev, exists := aliasNames[alias]; exists && prev != fd.Name() {
+						errs = append(errs, fmt.Errorf("%s: query_aliases entry %q collides with field %s", fieldCtx, alias, prev))
+					} else {
+						aliasNames[alias] = fd.Name()
+					}
+				}
 			}
 
 			snakeName := string(fd.Name())
@@ -638,6 +662,12 @@ func walkValidateMessage(
 				errs = append(errs, fmt.Errorf("%s: CAMEL_CASE json name %q collides with field %s", fieldCtx, camelName, prev))
 			} else {
 				camelNames[camelName] = fd.Name()
+			}
+			if prev, exists := aliasNames[snakeName]; exists && prev != fd.Name() {
+				errs = append(errs, fmt.Errorf("%s: SNAKE_CASE query key %q collides with query_aliases of field %s", fieldCtx, snakeName, prev))
+			}
+			if prev, exists := aliasNames[camelName]; exists && prev != fd.Name() {
+				errs = append(errs, fmt.Errorf("%s: CAMEL_CASE query key %q collides with query_aliases of field %s", fieldCtx, camelName, prev))
 			}
 		}
 
@@ -724,7 +754,8 @@ func validTenantMode(v bladev1.TenantMode) bool {
 	case bladev1.TenantMode_TENANT_MODE_UNSPECIFIED,
 		bladev1.TenantMode_REQUIRED,
 		bladev1.TenantMode_COMMERCE_FIXED,
-		bladev1.TenantMode_OPTIONAL:
+		bladev1.TenantMode_OPTIONAL,
+		bladev1.TenantMode_PLATFORM_ONLY:
 		return true
 	default:
 		return false
@@ -736,7 +767,12 @@ func validErrorProfile(v bladev1.ErrorProfile) bool {
 	case bladev1.ErrorProfile_ERROR_PROFILE_UNSPECIFIED,
 		bladev1.ErrorProfile_STANDARD,
 		bladev1.ErrorProfile_COMMERCE,
-		bladev1.ErrorProfile_PAYMENT:
+		bladev1.ErrorProfile_PAYMENT,
+		bladev1.ErrorProfile_VPN_ACCOUNT,
+		bladev1.ErrorProfile_VPN_MANAGED,
+		bladev1.ErrorProfile_VPN_PANEL,
+		bladev1.ErrorProfile_VPN_PLAN,
+		bladev1.ErrorProfile_VPN_SUBSCRIPTION:
 		return true
 	default:
 		return false

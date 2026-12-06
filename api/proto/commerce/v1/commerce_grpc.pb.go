@@ -22,56 +22,57 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	CommerceService_ListCategories_FullMethodName           = "/commerce.v1.CommerceService/ListCategories"
-	CommerceService_SaveCategory_FullMethodName             = "/commerce.v1.CommerceService/SaveCategory"
-	CommerceService_DeleteCategory_FullMethodName           = "/commerce.v1.CommerceService/DeleteCategory"
-	CommerceService_ListProducts_FullMethodName             = "/commerce.v1.CommerceService/ListProducts"
-	CommerceService_GetProduct_FullMethodName               = "/commerce.v1.CommerceService/GetProduct"
-	CommerceService_SaveProduct_FullMethodName              = "/commerce.v1.CommerceService/SaveProduct"
-	CommerceService_SetProductStatus_FullMethodName         = "/commerce.v1.CommerceService/SetProductStatus"
-	CommerceService_DeleteProduct_FullMethodName            = "/commerce.v1.CommerceService/DeleteProduct"
-	CommerceService_ListSKUs_FullMethodName                 = "/commerce.v1.CommerceService/ListSKUs"
-	CommerceService_SaveSKU_FullMethodName                  = "/commerce.v1.CommerceService/SaveSKU"
-	CommerceService_DeleteSKU_FullMethodName                = "/commerce.v1.CommerceService/DeleteSKU"
-	CommerceService_ListFulfillmentProviders_FullMethodName = "/commerce.v1.CommerceService/ListFulfillmentProviders"
-	CommerceService_ListFulfillmentVersions_FullMethodName  = "/commerce.v1.CommerceService/ListFulfillmentVersions"
-	CommerceService_BindFile_FullMethodName                 = "/commerce.v1.CommerceService/BindFile"
-	CommerceService_ListCards_FullMethodName                = "/commerce.v1.CommerceService/ListCards"
-	CommerceService_ListCardBatches_FullMethodName          = "/commerce.v1.CommerceService/ListCardBatches"
-	CommerceService_PreviewCards_FullMethodName             = "/commerce.v1.CommerceService/PreviewCards"
-	CommerceService_ImportCards_FullMethodName              = "/commerce.v1.CommerceService/ImportCards"
-	CommerceService_SetCardStatus_FullMethodName            = "/commerce.v1.CommerceService/SetCardStatus"
-	CommerceService_ListAccounts_FullMethodName             = "/commerce.v1.CommerceService/ListAccounts"
-	CommerceService_AdjustPoints_FullMethodName             = "/commerce.v1.CommerceService/AdjustPoints"
-	CommerceService_ReverseEntry_FullMethodName             = "/commerce.v1.CommerceService/ReverseEntry"
-	CommerceService_SetAccountStatus_FullMethodName         = "/commerce.v1.CommerceService/SetAccountStatus"
-	CommerceService_ListEntries_FullMethodName              = "/commerce.v1.CommerceService/ListEntries"
-	CommerceService_ListOrders_FullMethodName               = "/commerce.v1.CommerceService/ListOrders"
-	CommerceService_ListOrderBuyerOptions_FullMethodName    = "/commerce.v1.CommerceService/ListOrderBuyerOptions"
-	CommerceService_GetOrder_FullMethodName                 = "/commerce.v1.CommerceService/GetOrder"
-	CommerceService_Reconcile_FullMethodName                = "/commerce.v1.CommerceService/Reconcile"
-	CommerceService_ListShopCategories_FullMethodName       = "/commerce.v1.CommerceService/ListShopCategories"
-	CommerceService_ListShopProducts_FullMethodName         = "/commerce.v1.CommerceService/ListShopProducts"
-	CommerceService_GetShopProduct_FullMethodName           = "/commerce.v1.CommerceService/GetShopProduct"
-	CommerceService_GetMyAsset_FullMethodName               = "/commerce.v1.CommerceService/GetMyAsset"
-	CommerceService_ListMyEntries_FullMethodName            = "/commerce.v1.CommerceService/ListMyEntries"
-	CommerceService_Redeem_FullMethodName                   = "/commerce.v1.CommerceService/Redeem"
-	CommerceService_PreviewShopPurchase_FullMethodName      = "/commerce.v1.CommerceService/PreviewShopPurchase"
-	CommerceService_ListMyOrders_FullMethodName             = "/commerce.v1.CommerceService/ListMyOrders"
-	CommerceService_GetMyOrder_FullMethodName               = "/commerce.v1.CommerceService/GetMyOrder"
-	CommerceService_GetMyDelivery_FullMethodName            = "/commerce.v1.CommerceService/GetMyDelivery"
-	CommerceService_MarkMyDeliveryUsed_FullMethodName       = "/commerce.v1.CommerceService/MarkMyDeliveryUsed"
-	CommerceService_GetMyDownload_FullMethodName            = "/commerce.v1.CommerceService/GetMyDownload"
-	CommerceService_SaveProductOneStop_FullMethodName       = "/commerce.v1.CommerceService/SaveProductOneStop"
-	CommerceService_DuplicateProduct_FullMethodName         = "/commerce.v1.CommerceService/DuplicateProduct"
-	CommerceService_GetShopPolicy_FullMethodName            = "/commerce.v1.CommerceService/GetShopPolicy"
-	CommerceService_SaveShopPolicy_FullMethodName           = "/commerce.v1.CommerceService/SaveShopPolicy"
-	CommerceService_GetBuyerShopPolicy_FullMethodName       = "/commerce.v1.CommerceService/GetBuyerShopPolicy"
-	CommerceService_UploadProductCover_FullMethodName       = "/commerce.v1.CommerceService/UploadProductCover"
-	CommerceService_GetShopCover_FullMethodName             = "/commerce.v1.CommerceService/GetShopCover"
-	CommerceService_BatchSetProductStatus_FullMethodName    = "/commerce.v1.CommerceService/BatchSetProductStatus"
-	CommerceService_BatchMoveProductCategory_FullMethodName = "/commerce.v1.CommerceService/BatchMoveProductCategory"
-	CommerceService_BatchDeleteProducts_FullMethodName      = "/commerce.v1.CommerceService/BatchDeleteProducts"
+	CommerceService_ListCategories_FullMethodName             = "/commerce.v1.CommerceService/ListCategories"
+	CommerceService_SaveCategory_FullMethodName               = "/commerce.v1.CommerceService/SaveCategory"
+	CommerceService_DeleteCategory_FullMethodName             = "/commerce.v1.CommerceService/DeleteCategory"
+	CommerceService_ListProducts_FullMethodName               = "/commerce.v1.CommerceService/ListProducts"
+	CommerceService_GetProduct_FullMethodName                 = "/commerce.v1.CommerceService/GetProduct"
+	CommerceService_SaveProduct_FullMethodName                = "/commerce.v1.CommerceService/SaveProduct"
+	CommerceService_SetProductStatus_FullMethodName           = "/commerce.v1.CommerceService/SetProductStatus"
+	CommerceService_DeleteProduct_FullMethodName              = "/commerce.v1.CommerceService/DeleteProduct"
+	CommerceService_ListSKUs_FullMethodName                   = "/commerce.v1.CommerceService/ListSKUs"
+	CommerceService_SaveSKU_FullMethodName                    = "/commerce.v1.CommerceService/SaveSKU"
+	CommerceService_DeleteSKU_FullMethodName                  = "/commerce.v1.CommerceService/DeleteSKU"
+	CommerceService_ListFulfillmentProviders_FullMethodName   = "/commerce.v1.CommerceService/ListFulfillmentProviders"
+	CommerceService_ListFulfillmentVersions_FullMethodName    = "/commerce.v1.CommerceService/ListFulfillmentVersions"
+	CommerceService_BindFile_FullMethodName                   = "/commerce.v1.CommerceService/BindFile"
+	CommerceService_ListCards_FullMethodName                  = "/commerce.v1.CommerceService/ListCards"
+	CommerceService_ListCardBatches_FullMethodName            = "/commerce.v1.CommerceService/ListCardBatches"
+	CommerceService_PreviewCards_FullMethodName               = "/commerce.v1.CommerceService/PreviewCards"
+	CommerceService_ImportCards_FullMethodName                = "/commerce.v1.CommerceService/ImportCards"
+	CommerceService_SetCardStatus_FullMethodName              = "/commerce.v1.CommerceService/SetCardStatus"
+	CommerceService_ListAccounts_FullMethodName               = "/commerce.v1.CommerceService/ListAccounts"
+	CommerceService_AdjustPoints_FullMethodName               = "/commerce.v1.CommerceService/AdjustPoints"
+	CommerceService_ReverseEntry_FullMethodName               = "/commerce.v1.CommerceService/ReverseEntry"
+	CommerceService_SetAccountStatus_FullMethodName           = "/commerce.v1.CommerceService/SetAccountStatus"
+	CommerceService_ListEntries_FullMethodName                = "/commerce.v1.CommerceService/ListEntries"
+	CommerceService_ListOrders_FullMethodName                 = "/commerce.v1.CommerceService/ListOrders"
+	CommerceService_ListOrderBuyerOptions_FullMethodName      = "/commerce.v1.CommerceService/ListOrderBuyerOptions"
+	CommerceService_GetOrder_FullMethodName                   = "/commerce.v1.CommerceService/GetOrder"
+	CommerceService_Reconcile_FullMethodName                  = "/commerce.v1.CommerceService/Reconcile"
+	CommerceService_ListShopCategories_FullMethodName         = "/commerce.v1.CommerceService/ListShopCategories"
+	CommerceService_ListShopProducts_FullMethodName           = "/commerce.v1.CommerceService/ListShopProducts"
+	CommerceService_GetShopProduct_FullMethodName             = "/commerce.v1.CommerceService/GetShopProduct"
+	CommerceService_GetMyAsset_FullMethodName                 = "/commerce.v1.CommerceService/GetMyAsset"
+	CommerceService_ListMyEntries_FullMethodName              = "/commerce.v1.CommerceService/ListMyEntries"
+	CommerceService_Redeem_FullMethodName                     = "/commerce.v1.CommerceService/Redeem"
+	CommerceService_PreviewShopPurchase_FullMethodName        = "/commerce.v1.CommerceService/PreviewShopPurchase"
+	CommerceService_ListMyOrders_FullMethodName               = "/commerce.v1.CommerceService/ListMyOrders"
+	CommerceService_GetMyOrder_FullMethodName                 = "/commerce.v1.CommerceService/GetMyOrder"
+	CommerceService_GetMyDelivery_FullMethodName              = "/commerce.v1.CommerceService/GetMyDelivery"
+	CommerceService_MarkMyDeliveryUsed_FullMethodName         = "/commerce.v1.CommerceService/MarkMyDeliveryUsed"
+	CommerceService_GetMyDownload_FullMethodName              = "/commerce.v1.CommerceService/GetMyDownload"
+	CommerceService_SaveProductOneStop_FullMethodName         = "/commerce.v1.CommerceService/SaveProductOneStop"
+	CommerceService_DuplicateProduct_FullMethodName           = "/commerce.v1.CommerceService/DuplicateProduct"
+	CommerceService_GetShopPolicy_FullMethodName              = "/commerce.v1.CommerceService/GetShopPolicy"
+	CommerceService_SaveShopPolicy_FullMethodName             = "/commerce.v1.CommerceService/SaveShopPolicy"
+	CommerceService_SaveShopStockDisplayPolicy_FullMethodName = "/commerce.v1.CommerceService/SaveShopStockDisplayPolicy"
+	CommerceService_GetBuyerShopPolicy_FullMethodName         = "/commerce.v1.CommerceService/GetBuyerShopPolicy"
+	CommerceService_UploadProductCover_FullMethodName         = "/commerce.v1.CommerceService/UploadProductCover"
+	CommerceService_GetShopCover_FullMethodName               = "/commerce.v1.CommerceService/GetShopCover"
+	CommerceService_BatchSetProductStatus_FullMethodName      = "/commerce.v1.CommerceService/BatchSetProductStatus"
+	CommerceService_BatchMoveProductCategory_FullMethodName   = "/commerce.v1.CommerceService/BatchMoveProductCategory"
+	CommerceService_BatchDeleteProducts_FullMethodName        = "/commerce.v1.CommerceService/BatchDeleteProducts"
 )
 
 // CommerceServiceClient is the client API for CommerceService service.
@@ -168,7 +169,9 @@ type CommerceServiceClient interface {
 	GetShopPolicy(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ShopPolicy, error)
 	// SaveShopPolicy 按版本保存租户级默认须知。
 	SaveShopPolicy(ctx context.Context, in *SaveShopPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error)
-	// GetBuyerShopPolicy 读取买家可见的生效默认须知。
+	// SaveShopStockDisplayPolicy 按版本保存租户级买家端库存展示策略。
+	SaveShopStockDisplayPolicy(ctx context.Context, in *SaveShopStockDisplayPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error)
+	// GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
 	GetBuyerShopPolicy(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ShopPolicy, error)
 	// UploadProductCover 上传并冻结封面用途。
 	UploadProductCover(ctx context.Context, in *UploadProductCoverRequest, opts ...grpc.CallOption) (*ProductCover, error)
@@ -630,6 +633,16 @@ func (c *commerceServiceClient) SaveShopPolicy(ctx context.Context, in *SaveShop
 	return out, nil
 }
 
+func (c *commerceServiceClient) SaveShopStockDisplayPolicy(ctx context.Context, in *SaveShopStockDisplayPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ShopPolicy)
+	err := c.cc.Invoke(ctx, CommerceService_SaveShopStockDisplayPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *commerceServiceClient) GetBuyerShopPolicy(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ShopPolicy, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ShopPolicy)
@@ -784,7 +797,9 @@ type CommerceServiceServer interface {
 	GetShopPolicy(context.Context, *Empty) (*ShopPolicy, error)
 	// SaveShopPolicy 按版本保存租户级默认须知。
 	SaveShopPolicy(context.Context, *SaveShopPolicyRequest) (*ShopPolicy, error)
-	// GetBuyerShopPolicy 读取买家可见的生效默认须知。
+	// SaveShopStockDisplayPolicy 按版本保存租户级买家端库存展示策略。
+	SaveShopStockDisplayPolicy(context.Context, *SaveShopStockDisplayPolicyRequest) (*ShopPolicy, error)
+	// GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
 	GetBuyerShopPolicy(context.Context, *Empty) (*ShopPolicy, error)
 	// UploadProductCover 上传并冻结封面用途。
 	UploadProductCover(context.Context, *UploadProductCoverRequest) (*ProductCover, error)
@@ -937,6 +952,9 @@ func (UnimplementedCommerceServiceServer) GetShopPolicy(context.Context, *Empty)
 }
 func (UnimplementedCommerceServiceServer) SaveShopPolicy(context.Context, *SaveShopPolicyRequest) (*ShopPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method SaveShopPolicy not implemented")
+}
+func (UnimplementedCommerceServiceServer) SaveShopStockDisplayPolicy(context.Context, *SaveShopStockDisplayPolicyRequest) (*ShopPolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveShopStockDisplayPolicy not implemented")
 }
 func (UnimplementedCommerceServiceServer) GetBuyerShopPolicy(context.Context, *Empty) (*ShopPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBuyerShopPolicy not implemented")
@@ -1769,6 +1787,24 @@ func _CommerceService_SaveShopPolicy_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommerceService_SaveShopStockDisplayPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveShopStockDisplayPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).SaveShopStockDisplayPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_SaveShopStockDisplayPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).SaveShopStockDisplayPolicy(ctx, req.(*SaveShopStockDisplayPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CommerceService_GetBuyerShopPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(Empty)
 	if err := dec(in); err != nil {
@@ -2059,6 +2095,10 @@ var CommerceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SaveShopPolicy",
 			Handler:    _CommerceService_SaveShopPolicy_Handler,
+		},
+		{
+			MethodName: "SaveShopStockDisplayPolicy",
+			Handler:    _CommerceService_SaveShopStockDisplayPolicy_Handler,
 		},
 		{
 			MethodName: "GetBuyerShopPolicy",

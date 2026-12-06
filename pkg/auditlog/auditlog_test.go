@@ -8,12 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-blade/pkg/event"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
@@ -72,6 +70,13 @@ func TestMaskPasswordResetJSON(t *testing.T) {
 	assert.JSONEq(t, `{"confirmPassword":"******","nested":{"confirm_password":"******","newPassword":"******","emailCode":"******","transaction":"******"}}`, MaskJSON(raw))
 }
 
+type chanRecorder chan Entry
+
+func (c chanRecorder) Record(_ context.Context, entry Entry) error {
+	c <- entry
+	return nil
+}
+
 func TestAuditMiddleware_Desensitization_And_BodyPreservation(t *testing.T) {
 	tpHolder, err := trace.InitTracer(trace.Config{
 		ServiceName: "test-audit-service",
@@ -81,21 +86,9 @@ func TestAuditMiddleware_Desensitization_And_BodyPreservation(t *testing.T) {
 	defer func() { _ = tpHolder.Shutdown(context.Background()) }()
 
 	memRecorder := NewMemoryRecorder(100)
-	bus := event.NewAsyncBus(event.WithWorkers(2), event.WithBufferSize(32))
-	defer func() { _ = bus.Close(context.Background()) }()
+	sinkCh := make(chanRecorder, 1)
 
-	var eventReceived Entry
-	var eventWg sync.WaitGroup
-	eventWg.Add(1)
-	bus.Subscribe(AuditEventTopic, func(ctx context.Context, msg event.Message) error {
-		defer eventWg.Done()
-		if e, ok := msg.Payload.(Entry); ok {
-			eventReceived = e
-		}
-		return nil
-	})
-
-	multiRec := NewMultiRecorder(memRecorder, NewEventRecorder(bus))
+	multiRec := NewMultiRecorder(memRecorder, sinkCh)
 	auditMW := AuditMiddleware("service-gateway", multiRec)
 
 	var downstreamDecoded map[string]any
@@ -133,7 +126,7 @@ func TestAuditMiddleware_Desensitization_And_BodyPreservation(t *testing.T) {
 	assert.Equal(t, "MyRawPassword999", downstreamDecoded["password"])
 	assert.Equal(t, "13812345678", downstreamDecoded["phone"])
 
-	// 2. 验证 MemoryRecorder 中的审计记录已脱敏且元数据完整
+	// 2. 验证未配置可信代理时忽略伪造的 X-Forwarded-For，记录直连对端 IP；配置可信网段后正常解析代理链路。
 	entries := memRecorder.Entries()
 	require.Len(t, entries, 1)
 	entry := entries[0]
@@ -145,25 +138,41 @@ func TestAuditMiddleware_Desensitization_And_BodyPreservation(t *testing.T) {
 	assert.Equal(t, "/blade-system/user/submit", entry.Path)
 	assert.Equal(t, "source=admin", entry.Query)
 	assert.Equal(t, http.StatusCreated, entry.StatusCode)
-	assert.Equal(t, "10.20.30.40", entry.ClientIP)
+	assert.Equal(t, "192.0.2.1", entry.ClientIP)
 	assert.Equal(t, expectedTraceID, entry.TraceID)
 	assert.NotContains(t, entry.RequestBody, "MyRawPassword999")
 	assert.Contains(t, entry.RequestBody, MaskedPlaceholder)
 	assert.Contains(t, entry.RequestBody, "138****5678")
 
-	// 3. 验证 EventRecorder 同步将审计记录投递到了事件总线
-	done := make(chan struct{})
-	go func() {
-		eventWg.Wait()
-		close(done)
-	}()
+	trustedRec := NewMemoryRecorder(10)
+	trustedMW := AuditMiddleware("service-gateway", trustedRec, WithTrustedProxyCIDRs("192.0.2.0/24"))(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	trustedReq := httptest.NewRequest(http.MethodPost, "/blade-system/user/submit", bytes.NewReader([]byte(`{"account":"a"}`)))
+	trustedReq.Header.Set("X-Forwarded-For", "10.20.30.40")
+	trustedMW(httptest.NewRecorder(), trustedReq)
+	require.Len(t, trustedRec.Entries(), 1)
+	assert.Equal(t, "10.20.30.40", trustedRec.Entries()[0].ClientIP)
+
+	// 验证 responseRecorder 透传 http.Flusher 与 http.ResponseController.Unwrap()。
+	flushedRec := NewMemoryRecorder(10)
+	flushedW := httptest.NewRecorder()
+	AuditMiddleware("service-gateway", flushedRec)(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		require.NoError(t, rc.Flush())
+		_ = rc.SetWriteDeadline(time.Now().Add(time.Second))
+		w.WriteHeader(http.StatusOK)
+	})(flushedW, httptest.NewRequest(http.MethodPost, "/sse-check", nil))
+	assert.True(t, flushedW.Flushed)
+
+	// 3. 验证 MultiRecorder 同步将审计记录分发至下游 Recorder
 	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for audit event from EventRecorder")
+	case eventReceived := <-sinkCh:
+		assert.Equal(t, entry.Path, eventReceived.Path)
+		assert.Equal(t, entry.TraceID, eventReceived.TraceID)
+	default:
+		t.Fatal("expected audit entry to be dispatched to secondary recorder")
 	}
-	assert.Equal(t, entry.Path, eventReceived.Path)
-	assert.Equal(t, entry.TraceID, eventReceived.TraceID)
 }
 
 func TestMaskIDCard_MaskString_And_RingBufferEviction(t *testing.T) {

@@ -13,16 +13,15 @@ import (
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/rpc"
-	"github.com/zeromicro/go-zero/rest"
+	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/tenant"
 )
 
 // Config 是 VPN 服务的独立启动配置。
 type Config struct {
-	rest.RestConf
+	pkgconfig.BaseServiceConfig
 	// Enabled 控制是否启动 VPN 服务。
 	Enabled bool `json:",optional"`
-	// Nacos 定位配置中心并注册服务实例。
-	Nacos pkgconfig.NacosConfig `json:",optional"`
 	// RpcServer 声明面向 Gateway 的 gRPC 监听。
 	RpcServer rpc.ServerConfig `json:",optional"`
 
@@ -47,18 +46,7 @@ type Config struct {
 }
 
 // RuntimeSettingsConfig 定义 VPN 服务调用 System 运行时设置契约的可选标识配置（身份统一由公共 RPC 机器 JWT 透传）。
-type RuntimeSettingsConfig struct {
-	// Caller 调用方唯一服务标识，未配置时默认使用 "service-vpn"。
-	Caller string `json:",optional"`
-}
-
-// ResolveCaller 返回规范化后的调用方服务标识。
-func (c RuntimeSettingsConfig) ResolveCaller() string {
-	if trimmed := strings.TrimSpace(c.Caller); trimmed != "" {
-		return trimmed
-	}
-	return "service-vpn"
-}
+type RuntimeSettingsConfig = settings.RuntimeSettingsConfig
 
 // CommerceFulfillmentConfig 定义 VPN 履约可服务的租户。
 type CommerceFulfillmentConfig struct {
@@ -109,9 +97,6 @@ func (c PanelStoreConfig) ApprovesOrigin(origin string) bool {
 	})
 }
 
-// GetNacos 返回统一配置入口和服务发现所需的 Nacos 配置。
-func (c Config) GetNacos() pkgconfig.NacosConfig { return c.Nacos }
-
 // Validate 校验启用 VPN 所需的监听、上游和凭据引用。
 func (c Config) Validate() error {
 	if !c.Enabled {
@@ -147,9 +132,7 @@ func (c Config) Validate() error {
 			return errors.New("VPN 商城履约需要账户写入、数据库面板、运行时设置及租户授权")
 		}
 		for _, tid := range f.TenantIDs {
-			if len(tid) == 0 || len(tid) > 12 || strings.ContainsFunc(tid, func(r rune) bool {
-				return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-')
-			}) {
+			if !tenant.IsValidTenantID(tid) {
 				return errors.New("VPN 商城履约租户无效")
 			}
 		}

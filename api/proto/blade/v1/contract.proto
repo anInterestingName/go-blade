@@ -51,6 +51,8 @@ enum TenantMode {
   COMMERCE_FIXED = 2;
   // OPTIONAL 允许未携带租户头（由默认租户兜底）。
   OPTIONAL = 3;
+  // PLATFORM_ONLY 仅允许平台默认租户（"000000"）访问。
+  PLATFORM_ONLY = 4;
 }
 
 // ErrorProfile 定义网关统一错误响应的领域错误映射配置。
@@ -63,6 +65,16 @@ enum ErrorProfile {
   COMMERCE = 2;
   // PAYMENT 使用支付域错误映射与安全文案收敛。
   PAYMENT = 3;
+  // VPN_ACCOUNT 使用 VPN 账户域错误映射。
+  VPN_ACCOUNT = 4;
+  // VPN_MANAGED 使用 VPN 托管变更域错误映射。
+  VPN_MANAGED = 5;
+  // VPN_PANEL 使用 VPN 面板管理域错误映射。
+  VPN_PANEL = 6;
+  // VPN_PLAN 使用 VPN 套餐与渠道域错误映射。
+  VPN_PLAN = 7;
+  // VPN_SUBSCRIPTION 使用 VPN 订阅域错误映射。
+  VPN_SUBSCRIPTION = 8;
 }
 
 // RequestMode 定义网关输入解码器的解析模式。
@@ -201,6 +213,14 @@ message HttpBinding {
   TenantMode tenant_mode_override = 19;
   // optional_auth 可选单绑定公开路由可选鉴权标记（true 表示匿名放行但携带令牌时强制校验）。
   optional bool optional_auth = 20;
+  // skip_audit 是否在网关跳过操作审计中间件（适用于高并发匿名回调，防止审计放大写入）。
+  optional bool skip_audit = 21;
+  // skip_error_log 是否在网关跳过异常日志采集中间件（适用于第三方回调，防止异常放大写入）。
+  optional bool skip_error_log = 22;
+  // error_profile 可选绑定级域错误映射配置（未指定时继承服务级默认配置）。
+  ErrorProfile error_profile = 23;
+  // before_invoke_hook 是否要求网关代码生成器为该方法生成 BeforeInvoke 前置钩子。
+  bool before_invoke_hook = 24;
 }
 
 // AuthPolicy 定义单个 RPC 方法的对外访问控制与服务端复核覆写策略。
@@ -261,6 +281,8 @@ message FieldOptions {
   bool id_string = 5;
   // json_name_override 可选单字段 JSON 名称兼容覆写。
   string json_name_override = 6;
+  // query_aliases 可选查询或路径参数兼容别名列表（仅在 QUERY / ID_LIST 解码阶段生效）。
+  repeated string query_aliases = 7;
 }
 
 extend google.protobuf.ServiceOptions {

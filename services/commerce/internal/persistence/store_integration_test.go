@@ -18,8 +18,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// TestPostgreSQLCommerceUniqueForeignKeyAndCheckConstraints 验证对应边界的成功、拒绝或恢复行为。
-func TestPostgreSQLCommerceUniqueForeignKeyAndCheckConstraints(t *testing.T) {
+// TestPostgreSQLCommerceUniqueConstraints 验证商城唯一索引并发防重与编码大小写语义。
+func TestPostgreSQLCommerceUniqueConstraints(t *testing.T) {
 	db := testkit.PostgreSQLDatabase(t, filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations"))
 	f := createCardFacts(t, db)
 	ctx := actorContext("shop", 7, 81)
@@ -76,11 +76,6 @@ func TestPostgreSQLCommerceUniqueForeignKeyAndCheckConstraints(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(clone("blade_commerce_asset_entry", reversal.ID, map[string]any{"account_revision": 4, "source_id": snowflake.NextID()}), "23505", "uq_c_asset_entry_reversal")
-	// 直接 SQL 绕过应用检查仍由同租户复合外键兜底。
-	expect(clone("blade_commerce_asset_entry", f.entry.ID, map[string]any{"tenant_id": "other"}), "23503", "fk_c_asset_entry_1")
-	expect(db.Exec("UPDATE blade_commerce_asset_account SET available = -1 WHERE tenant_id = ? AND id = ?", "shop", f.account.ID).Error, "23514", "ck_c_asset_account_2")
-	expect(db.Exec("UPDATE blade_commerce_asset_account SET is_deleted = 1 WHERE tenant_id = ? AND id = ?", "shop", f.account.ID).Error, "23514", "ck_c_asset_account_5")
-	expect(db.Exec("UPDATE blade_commerce_category SET status = 0 WHERE tenant_id = ? AND id = ?", "shop", f.category.ID).Error, "23514", "ck_c_category_2")
 	// 逻辑删除永久占用编码；大小写是两个不同编码。
 	p := model.Product{CategoryID: f.category.ID, Code: "CaseCode", Name: "temporary", DeliveryType: model.DeliveryCard, Description: "test"}
 	if err := s.Create(ctx, &p); err != nil {

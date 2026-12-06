@@ -22,15 +22,15 @@ type Notice struct {
 	// Content 公告正文内容
 	Content string `gorm:"column:content;type:text" json:"content"`
 	// Status 业务状态 (1: 正常, 2: 停用)
-	Status int `gorm:"column:status;type:smallint;default:1" json:"status"`
+	Status int `gorm:"column:status;type:smallint;not null;default:1" json:"status"`
 	// IsDeleted 逻辑删除标记 (0: 正常, 1: 已删除)
-	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
+	IsDeleted int `gorm:"column:is_deleted;type:smallint;not null;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人主键 ID
-	CreateUser snowflake.ID `gorm:"column:create_user" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建部门主键 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept;index" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0;index" json:"create_dept"`
 	// UpdateUser 更新人主键 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 更新时间

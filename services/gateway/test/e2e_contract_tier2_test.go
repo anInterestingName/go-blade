@@ -26,6 +26,7 @@ import (
 	fulfillmentv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/stretchr/testify/assert"
@@ -722,8 +723,22 @@ extend google.protobuf.ServiceOptions {
 		require.Equal(t, http.StatusOK, w.Code)
 		require.NotContains(t, w.Body.String(), secretVal)
 		require.NotContains(t, w.Body.String(), "credential_fields")
+
+		const v2PrivSecret = "never-leak-epay-v2-private-key-999"
+		const v2PubSecret = "never-leak-epay-v2-public-key-999"
+		wV2 := s.doHTTP(t, http.MethodPost, "/blade-commerce/payment/merchant/submit", adminTok, "000000", "application/json",
+			`{"channel":"EPAY_V2","merchant_ref":"m-epay-v2","name":"易支付V2","enabled":true,"revision":"0","gateway_url":"https://v2.example.test","allow_refund":true,"allow_user_refund":true,"credential_fields":{"private_key":"`+v2PrivSecret+`","public_key":"`+v2PubSecret+`"}}`)
+		require.Equal(t, http.StatusOK, wV2.Code)
+		require.Contains(t, wV2.Body.String(), `"channel":"EPAY_V2"`)
+		require.Contains(t, wV2.Body.String(), `"credential_configured":true`)
+		require.NotContains(t, wV2.Body.String(), v2PrivSecret)
+		require.NotContains(t, wV2.Body.String(), v2PubSecret)
+		require.NotContains(t, wV2.Body.String(), "credential_fields")
+
 		for _, entry := range s.svcCtx.AuditRecorder.Entries() {
 			require.NotContains(t, entry.RequestBody, secretVal)
+			require.NotContains(t, entry.RequestBody, v2PrivSecret)
+			require.NotContains(t, entry.RequestBody, v2PubSecret)
 		}
 	})
 
@@ -748,16 +763,20 @@ extend google.protobuf.ServiceOptions {
 
 	t.Run("F08_Neg_PaymentNotifyRejectsInvalidChannelMerchantOrGetNonEpay", func(t *testing.T) {
 		s := e2eContractNewStack(t)
-		wGetAlipay := s.doHTTP(t, http.MethodGet, "/blade-commerce/payment/notify/ALIPAY/1001?foo=bar", "", "", "", "")
-		require.Equal(t, http.StatusNotFound, wGetAlipay.Code)
+		for _, ch := range []string{"ALIPAY", "WECHAT", "ALLINPAY"} {
+			wGet := s.doHTTP(t, http.MethodGet, "/blade-commerce/payment/notify/"+ch+"/1001?foo=bar", "", "", "", "")
+			require.Equal(t, http.StatusNotFound, wGet.Code, "渠道 %s 的 GET 通知必须返回 404", ch)
+		}
 
-		wBadChan := s.doHTTP(t, http.MethodPost, "/blade-commerce/payment/notify/UNKNOWN/1001", "", "", "application/json", `{}`)
-		if wBadChan.Code == http.StatusOK {
-			env := s.decodeEnvelope(t, wBadChan)
-			require.Equal(t, false, env["success"])
-			require.Contains(t, []any{float64(http.StatusNotFound), float64(http.StatusUnauthorized)}, env["code"])
-		} else {
-			require.Contains(t, []int{http.StatusNotFound, http.StatusUnauthorized}, wBadChan.Code)
+		for _, badChan := range []string{"UNKNOWN", "EPAY_V3"} {
+			wBadChan := s.doHTTP(t, http.MethodPost, "/blade-commerce/payment/notify/"+badChan+"/1001", "", "", "application/json", `{}`)
+			if wBadChan.Code == http.StatusOK {
+				env := s.decodeEnvelope(t, wBadChan)
+				require.Equal(t, false, env["success"])
+				require.Contains(t, []any{float64(http.StatusNotFound), float64(http.StatusUnauthorized)}, env["code"])
+			} else {
+				require.Contains(t, []int{http.StatusNotFound, http.StatusUnauthorized}, wBadChan.Code)
+			}
 		}
 
 		wZeroMerchant := s.doHTTP(t, http.MethodPost, "/blade-commerce/payment/notify/ALIPAY/0", "", "", "application/json", `{}`)
@@ -767,6 +786,30 @@ extend google.protobuf.ServiceOptions {
 			require.Contains(t, []any{float64(http.StatusBadRequest), float64(http.StatusUnauthorized)}, env["code"])
 		} else {
 			require.Contains(t, []int{http.StatusBadRequest, http.StatusUnauthorized}, wZeroMerchant.Code)
+		}
+	})
+
+	t.Run("F08_Neg_ResolveManualRefundAuthAndStrictJSON", func(t *testing.T) {
+		s := e2eContractNewStack(t)
+		const path = "/blade-commerce/payment/refund/manual-resolve"
+		const validBody = `{"id":"9007199254745101","revision":"1","outcome":"CONFIRMED_SUCCEEDED","note":"人工核实已退款"}`
+
+		// 未登录 -> 401；无 commerce:payment:refund 精确权限的 viewer/buyer -> 403。
+		require.Equal(t, http.StatusUnauthorized, s.doHTTP(t, http.MethodPost, path, "", "000000", "application/json", validBody).Code)
+		viewerTok := s.mintToken(t, "000000", 1003, "12", "viewer", "viewer")
+		require.Equal(t, http.StatusForbidden, s.doHTTP(t, http.MethodPost, path, viewerTok, "000000", "application/json", validBody).Code)
+		buyerTok := s.mintToken(t, "000000", 1002, "11", "buyer", "buyer")
+		require.Equal(t, http.StatusForbidden, s.doHTTP(t, http.MethodPost, path, buyerTok, "000000", "application/json", validBody).Code)
+
+		// 超管提交非法 JSON_STRICT 载荷（缺必填、未知字段、数值 ID）必须在网关层被拒绝。
+		adminTok := s.mintToken(t, "000000", 1001, "10", "administrator", "admin")
+		for _, bad := range []string{
+			`{"id":"9007199254745101","revision":"1","outcome":"CONFIRMED_SUCCEEDED"}`,
+			`{"id":9007199254745101,"revision":"1","outcome":"CONFIRMED_SUCCEEDED","note":"num"}`,
+			`{"id":"9007199254745101","revision":"1","outcome":"CONFIRMED_SUCCEEDED","note":"x","extra":"bad"}`,
+		} {
+			w := s.doHTTP(t, http.MethodPost, path, adminTok, "000000", "application/json", bad)
+			require.Equal(t, false, s.decodeEnvelope(t, w)["success"], "ResolveManualRefund 非法 JSON 必须拒绝: %s", bad)
 		}
 	})
 
@@ -788,7 +831,7 @@ extend google.protobuf.ServiceOptions {
 		defer func() { _ = conn.Close() }()
 		client := fulfillmentv1.NewFulfillmentServiceClient(conn)
 		gwTok := s.machineIssuer.SignToken(t, "gateway", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("000000"))
-		gwCtx := pkgrpc.WithMachineBearerToken(tenant.WithTenant(ctx, "000000"), gwTok)
+		gwCtx := rpctest.WithMachineBearerToken(tenant.WithTenant(ctx, "000000"), gwTok)
 		_, callErr := client.SubmitFulfillment(gwCtx, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "f1"})
 		require.Error(t, callErr)
 		require.Equal(t, codes.PermissionDenied, status.Code(callErr))

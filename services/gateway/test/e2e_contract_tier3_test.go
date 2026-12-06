@@ -23,6 +23,7 @@ import (
 	"github.com/go-blade/pkg/excel"
 	"github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -97,6 +98,14 @@ func TestE2EContractTier3_CrossFeatureCombinations(t *testing.T) {
 				}
 			}
 		}
+
+		// 显式核对 ResolveManualRefund 在 OpenAPI 契约与网关注册链路中的权限与 RPC 映射。
+		manualResolveOp := oaDoc.Paths["/blade-commerce/payment/refund/manual-resolve"]["post"]
+		require.NotNil(t, manualResolveOp, "OpenAPI 缺少 POST /blade-commerce/payment/refund/manual-resolve")
+		require.Equal(t, "/commerce.v1.CommercePaymentService/ResolveManualRefund", manualResolveOp["x-rpc"])
+		require.Equal(t, "permission", manualResolveOp["x-access"])
+		require.Equal(t, []any{"commerce:payment:refund"}, manualResolveOp["x-permissions"])
+		require.Equal(t, true, manualResolveOp["x-exact-permission"])
 	})
 
 	// P02: REALTIME_RESOLVE (Gateway PermCache vs Server实时复核)
@@ -142,7 +151,7 @@ func TestE2EContractTier3_CrossFeatureCombinations(t *testing.T) {
 		defer func() { _ = conn.Close() }()
 		client := fulfillmentv1.NewFulfillmentServiceClient(conn)
 		gwTok := s.machineIssuer.SignToken(t, "gateway", "service-vpn", jwt.RPCMachineScope, "blade.rpc.vpn.fulfillment", jwt.RPCTenantScope("000000"))
-		gwCtx := pkgrpc.WithMachineBearerToken(tenant.WithTenant(ctx, "000000"), gwTok)
+		gwCtx := rpctest.WithMachineBearerToken(tenant.WithTenant(ctx, "000000"), gwTok)
 		_, gwErr := client.SubmitFulfillment(gwCtx, &fulfillmentv1.SubmitFulfillmentRequest{FulfillmentId: "gw-illegal"})
 		require.Equal(t, codes.PermissionDenied, status.Code(gwErr))
 
@@ -219,6 +228,17 @@ func TestE2EContractTier3_CrossFeatureCombinations(t *testing.T) {
 		wGet := s.doHTTP(t, http.MethodGet, "/blade-commerce/payment/notify/EPAY/9007199254745001?pid=1&trade_status=TRADE_SUCCESS&sign=ok", "", "", "", "")
 		require.Equal(t, http.StatusOK, wGet.Code)
 		require.Equal(t, "success", wGet.Body.String())
+
+		wGetV2 := s.doHTTP(t, http.MethodGet, "/blade-commerce/payment/notify/EPAY_V2/9007199254745001?pid=1&trade_status=TRADE_SUCCESS&timestamp=1764900000&sign_type=RSA&sign=ok", "", "", "", "")
+		require.Equal(t, http.StatusOK, wGetV2.Code)
+		require.Equal(t, "success", wGetV2.Body.String())
+		require.Equal(t, "no-store", wGetV2.Header().Get("Cache-Control"))
+
+		wPostV2 := s.doHTTP(t, http.MethodPost, "/blade-commerce/payment/notify/EPAY_V2/9007199254745001", "", "", "application/x-www-form-urlencoded",
+			"pid=1&trade_status=TRADE_SUCCESS&timestamp=1764900000&sign_type=RSA&sign=ok")
+		require.Equal(t, http.StatusOK, wPostV2.Code)
+		require.Equal(t, "success", wPostV2.Body.String())
+		require.Equal(t, "no-store", wPostV2.Header().Get("Cache-Control"))
 		require.Empty(t, s.svcCtx.AuditRecorder.Entries(), "支付回调不得放大写入审计日志")
 	})
 

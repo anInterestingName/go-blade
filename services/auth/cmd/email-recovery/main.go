@@ -19,6 +19,7 @@ import (
 
 func main() {
 	file := flag.String("f", "etc/auth.yaml", "服务端配置文件，凭据从安全环境注入")
+	mode := flag.String("config-mode", "local", "配置来源：nacos 或 local")
 	tenantID := flag.String("tenant", "", "已人工核验的租户编号")
 	userID := flag.Int64("user", 0, "已人工核验的用户标识")
 	reference := flag.String("reference", "", "身份核验工单号，不填写秘密或个人证件内容")
@@ -30,7 +31,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(tenant.WithTenant(context.Background(), *tenantID), 30*time.Second)
 	defer cancel()
 	var c config.Config
-	if pkgconfig.LoadConfig(ctx, *file, &c) != nil {
+	if pkgconfig.LoadServiceFromFile(ctx, *file, *mode, "auth", &c) != nil {
 		fmt.Fprintln(os.Stderr, "读取服务端配置失败")
 		os.Exit(1)
 	}

@@ -4,6 +4,7 @@ package ratelimit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -187,4 +188,43 @@ func TestDynamicLimiter_HotUpdateEnableDisableAndQuota(t *testing.T) {
 		ok, _ := limiter.Allow(ctx, "hot:key")
 		assert.True(t, ok)
 	}
+}
+
+func TestLimiter_RedisErrorDegradesGracefullyAndNotFake429(t *testing.T) {
+	mr := setupMiniredis(t)
+	limiter := NewLimiter(Config{Rate: 2, Window: time.Second})
+
+	// 关闭 miniredis 触发 Redis 异常，验证 Allow 降级至本地限流而非错误失败。
+	mr.Close()
+
+	mw := RateLimitMiddleware(limiter, nil)(func(w http.ResponseWriter, r *http.Request) {
+		response.OkJson(r.Context(), w, "ok")
+	})
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req.RemoteAddr = "198.51.100.9:1234"
+		req.Header.Set("X-Forwarded-For", "1.2.3.4")
+		rec := httptest.NewRecorder()
+		mw(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "Redis 异常时应降级本地限流放行配额内请求")
+	}
+
+	// 第 3 次超出本地配额，正常触发 429；伪造 X-Forwarded-For 不应绕过同一对端 IP 限制。
+	req3 := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req3.RemoteAddr = "198.51.100.9:1234"
+	req3.Header.Set("X-Forwarded-For", "5.6.7.8")
+	rec3 := httptest.NewRecorder()
+	mw(rec3, req3)
+	require.Equal(t, http.StatusTooManyRequests, rec3.Code)
+
+	// 若校验函数本身返回错误，中间件应返回 HTTP 503 而非伪装为 HTTP 429。
+	errMW := rateLimitMiddlewareWithCheck(func(context.Context, string) (bool, error) {
+		return false, errors.New("backend broken")
+	}, DefaultKeyExtractor)(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("handler should not be called on limiter error")
+	})
+	recErr := httptest.NewRecorder()
+	errMW(recErr, httptest.NewRequest(http.MethodGet, "/test", nil))
+	require.Equal(t, http.StatusServiceUnavailable, recErr.Code)
 }

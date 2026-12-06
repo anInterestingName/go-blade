@@ -13,8 +13,8 @@ import (
 	"github.com/glebarez/sqlite"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/config"
 	"github.com/go-blade/services/auth/internal/hydra"
@@ -237,7 +237,7 @@ func TestClientWebAllowlist(t *testing.T) {
 
 func sendCode(t *testing.T, s *AuthServer, ctx context.Context, email, purpose string) error {
 	t.Helper()
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

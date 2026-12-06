@@ -17,9 +17,9 @@ import (
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
+	"github.com/go-blade/api/events"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	"github.com/go-blade/pkg/database"
-	"github.com/go-blade/pkg/event"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -224,9 +224,9 @@ func exerciseNoticeWorkflow(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, saveResp2.Id, listAfterDel.Records[0].Id)
 
 	// 8. 验证5：Transactional Outbox 原子落盘与回滚防脏消息
-	noticeEventCh := make(chan event.NoticePublishedEvent, 4)
-	require.NoError(t, svcCtx.MQBroker.Subscribe(event.TopicNoticePublished, func(ctx context.Context, msg mq.Message) error {
-		var ev event.NoticePublishedEvent
+	noticeEventCh := make(chan events.NoticePublishedEvent, 4)
+	require.NoError(t, svcCtx.MQBroker.Subscribe(events.TopicNoticePublished, func(ctx context.Context, msg mq.Message) error {
+		var ev events.NoticePublishedEvent
 		if err := msg.DecodeJSON(&ev); err == nil {
 			noticeEventCh <- ev
 		}
@@ -242,7 +242,7 @@ func exerciseNoticeWorkflow(t *testing.T, db *gorm.DB) {
 
 	timeout := time.NewTimer(5 * time.Second)
 	defer timeout.Stop()
-	var published event.NoticePublishedEvent
+	var published events.NoticePublishedEvent
 	for published.ID.Int64() != outboxNotice.Id {
 		select {
 		case published = <-noticeEventCh:
@@ -255,7 +255,7 @@ func exerciseNoticeWorkflow(t *testing.T, db *gorm.DB) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		var sentOutboxCount int64
 		assert.NoError(c, db.Table(mq.OutboxRecord{}.TableName()).
-			Where("topic = ? AND status = ?", event.TopicNoticePublished, mq.OutboxStatusSent).
+			Where("topic = ? AND status = ?", events.TopicNoticePublished, mq.OutboxStatusSent).
 			Count(&sentOutboxCount).Error)
 		assert.GreaterOrEqual(c, sentOutboxCount, int64(3))
 	}, 5*time.Second, 20*time.Millisecond)
@@ -263,7 +263,7 @@ func exerciseNoticeWorkflow(t *testing.T, db *gorm.DB) {
 	// 验证当业务事务回滚时，blade_mq_outbox 中绝不残留脏消息
 	var beforeTotal int64
 	require.NoError(t, db.Table(mq.OutboxRecord{}.TableName()).Count(&beforeTotal).Error)
-	rollbackErr := mq.ExecuteInTx(ctx000000, db, event.TopicNoticePublished, event.NoticePublishedEvent{
+	rollbackErr := mq.ExecuteInTx(ctx000000, db, events.TopicNoticePublished, events.NoticePublishedEvent{
 		Title: "应该被回滚的脏公告",
 	}, func(tx *gorm.DB) error {
 		return errors.New("simulated business db failure")

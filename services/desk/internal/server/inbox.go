@@ -1,0 +1,752 @@
+// Package server 实现 DeskService 的个人定向收件箱、多运营消红点归档与订阅偏好管理契约。
+package server
+
+import (
+	"context"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/go-blade/api/events"
+	deskv1 "github.com/go-blade/api/proto/desk/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/mq"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/desk/internal/model"
+	"github.com/zeromicro/go-zero/core/logx"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	maxInboxBizTypeLen      = 32
+	maxInboxTitleLen        = 200
+	maxInboxSummaryLen      = 500
+	maxInboxActionURLLen    = 256
+	maxInboxHandledNameLen  = 100
+	maxInboxHandleResultLen = 32
+)
+
+// SendTargetedNotification 内部机器接口：剔除显式关闭站内订阅的接收人，幂等写入个人定向收件箱并写 Outbox 发布事件。
+func (s *DeskServer) SendTargetedNotification(
+	ctx context.Context,
+	req *deskv1.SendTargetedNotificationRequest,
+) (*deskv1.SendTargetedNotificationResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request cannot be empty")
+	}
+
+	tenantID, err := resolveMachineTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	eventType := strings.TrimSpace(req.EventType)
+	if !model.IsValidInboxEventType(eventType) {
+		return nil, status.Error(codes.InvalidArgument, "unsupported inbox event_type")
+	}
+	bizType := strings.TrimSpace(req.BizType)
+	if bizType == "" || utf8.RuneCountInString(bizType) > maxInboxBizTypeLen {
+		return nil, status.Error(codes.InvalidArgument, "biz_type is invalid")
+	}
+	if req.BizId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "biz_id must be greater than 0")
+	}
+	title := truncateRunes(strings.TrimSpace(req.Title), maxInboxTitleLen)
+	if title == "" {
+		return nil, status.Error(codes.InvalidArgument, "title cannot be empty")
+	}
+	summary := truncateRunes(strings.TrimSpace(req.Summary), maxInboxSummaryLen)
+	actionURL := truncateRunes(strings.TrimSpace(req.ActionUrl), maxInboxActionURLLen)
+
+	actionStatus := strings.TrimSpace(req.ActionStatus)
+	if actionStatus == "" {
+		if eventType == model.InboxEventPaymentRefundPending {
+			actionStatus = model.InboxActionStatusOpen
+		} else {
+			actionStatus = model.InboxActionStatusInfo
+		}
+	}
+	if actionStatus != model.InboxActionStatusOpen && actionStatus != model.InboxActionStatusInfo {
+		return nil, status.Error(codes.InvalidArgument, "action_status must be OPEN or INFO")
+	}
+
+	recipientIDs, err := deduplicatePositiveUserIDs(req.RecipientUserIds)
+	if err != nil {
+		return nil, err
+	}
+	if len(recipientIDs) == 0 {
+		return &deskv1.SendTargetedNotificationResponse{}, nil
+	}
+
+	var disabledUserIDs []int64
+	if err := s.svcCtx.DB.WithContext(dbCtx).
+		Model(&model.NotificationPreference{}).
+		Where("tenant_id = ? AND user_id IN ? AND event_type = ? AND is_deleted = 0 AND inbox_enabled = ?",
+			tenantID, recipientIDs, eventType, false).
+		Pluck("user_id", &disabledUserIDs).Error; err != nil {
+		logx.WithContext(dbCtx).Errorf("query notification preferences failed: %v", err)
+		return nil, status.Error(codes.Internal, "query notification preferences failed")
+	}
+	targetIDs := excludeUserIDs(recipientIDs, disabledUserIDs)
+	if len(targetIDs) == 0 {
+		return &deskv1.SendTargetedNotificationResponse{}, nil
+	}
+
+	now := time.Now().UTC()
+	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	deliveredRecipients := make([]events.InboxPushedRecipient, 0, len(targetIDs))
+	deliveredUserIDs := make([]int64, 0, len(targetIDs))
+	var pushedEvent events.InboxPushedEvent
+
+	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
+		for _, uid := range targetIDs {
+			item := model.InboxItem{
+				ID:              snowflake.NextID(),
+				RecipientUserID: snowflake.ID(uid),
+				EventType:       eventType,
+				BizType:         bizType,
+				BizID:           snowflake.ID(req.BizId),
+				Title:           title,
+				Summary:         summary,
+				ActionURL:       actionURL,
+				ActionStatus:    actionStatus,
+				HandledByName:   "",
+				HandleResult:    "",
+				IsRead:          false,
+				ChannelMask:     model.InboxChannelMaskInbox,
+				TenantID:        tenantID,
+				CreateUser:      0,
+				CreateDept:      0,
+				CreateTime:      now,
+				UpdateUser:      0,
+				UpdateTime:      now,
+				Status:          1,
+				IsDeleted:       0,
+			}
+			res := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{
+					{Name: "tenant_id"},
+					{Name: "recipient_user_id"},
+					{Name: "event_type"},
+					{Name: "biz_type"},
+					{Name: "biz_id"},
+				},
+				DoNothing: true,
+			}).Create(&item)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected > 0 {
+				deliveredRecipients = append(deliveredRecipients, events.InboxPushedRecipient{
+					ID:              events.ID(item.ID),
+					RecipientUserID: events.ID(uid),
+				})
+				deliveredUserIDs = append(deliveredUserIDs, uid)
+			}
+		}
+
+		if len(deliveredRecipients) == 0 {
+			return nil
+		}
+
+		pushedEvent = events.InboxPushedEvent{
+			TenantID:     tenantID,
+			EventType:    eventType,
+			BizType:      bizType,
+			BizID:        events.ID(req.BizId),
+			Title:        title,
+			Summary:      summary,
+			ActionURL:    actionURL,
+			ActionStatus: actionStatus,
+			CreateTime:   now.Format(time.RFC3339Nano),
+			Recipients:   deliveredRecipients,
+		}
+		if hasOutbox {
+			return mq.PublishInTx(dbCtx, tx, events.TopicInboxPushed, pushedEvent, mq.WithKey(tenantID))
+		}
+		return nil
+	})
+	if err != nil {
+		logx.WithContext(dbCtx).Errorf("send targeted notification failed: %v", err)
+		return nil, status.Error(codes.Internal, "send targeted notification failed")
+	}
+
+	if len(deliveredRecipients) > 0 {
+		s.dispatchOutboxOrDirect(dbCtx, hasOutbox, events.TopicInboxPushed, pushedEvent, tenantID)
+	}
+
+	return &deskv1.SendTargetedNotificationResponse{
+		DeliveredCount:   int32(len(deliveredUserIDs)),
+		DeliveredUserIds: deliveredUserIDs,
+	}, nil
+}
+
+// ResolveInboxByBiz 内部机器接口：按业务单据批量归档 OPEN 待办并清零未读，同事务写 Outbox 广播消红点事件。
+func (s *DeskServer) ResolveInboxByBiz(
+	ctx context.Context,
+	req *deskv1.ResolveInboxByBizRequest,
+) (*deskv1.ResolveInboxByBizResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request cannot be empty")
+	}
+
+	tenantID, err := resolveMachineTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	bizType := strings.TrimSpace(req.BizType)
+	if bizType == "" || utf8.RuneCountInString(bizType) > maxInboxBizTypeLen {
+		return nil, status.Error(codes.InvalidArgument, "biz_type is invalid")
+	}
+	if req.BizId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "biz_id must be greater than 0")
+	}
+
+	handledByName := truncateRunes(strings.TrimSpace(req.HandledByName), maxInboxHandledNameLen)
+	handleResult := truncateRunes(strings.TrimSpace(req.HandleResult), maxInboxHandleResultLen)
+	var handledBy *int64
+	updateUser := int64(0)
+	if req.HandledBy > 0 {
+		hb := req.HandledBy
+		handledBy = &hb
+		updateUser = hb
+	}
+
+	now := time.Now().UTC()
+	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	var resolvedCount int32
+	var affectedUserIDs []int64
+	var resolvedEvent events.InboxResolvedEvent
+
+	const resolveSQL = `
+UPDATE blade_desk_inbox
+SET action_status = ?,
+    handled_by = ?,
+    handled_by_name = ?,
+    handled_at = ?,
+    handle_result = ?,
+    is_read = ?,
+    read_time = COALESCE(read_time, ?),
+    update_user = ?,
+    update_time = ?
+WHERE tenant_id = ?
+  AND biz_type = ?
+  AND biz_id = ?
+  AND action_status = ?
+  AND is_deleted = 0
+RETURNING recipient_user_id`
+
+	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
+		var rawIDs []int64
+		if err := tx.Raw(
+			resolveSQL,
+			model.InboxActionStatusHandled,
+			handledBy,
+			handledByName,
+			now,
+			handleResult,
+			true,
+			now,
+			updateUser,
+			now,
+			tenantID,
+			bizType,
+			req.BizId,
+			model.InboxActionStatusOpen,
+		).Scan(&rawIDs).Error; err != nil {
+			return err
+		}
+
+		if len(rawIDs) == 0 {
+			return nil
+		}
+
+		resolvedCount = int32(len(rawIDs))
+		affectedUserIDs = deduplicateRawIDs(rawIDs)
+		eventIDs := make([]events.ID, 0, len(affectedUserIDs))
+		for _, uid := range affectedUserIDs {
+			eventIDs = append(eventIDs, events.ID(uid))
+		}
+
+		resolvedEvent = events.InboxResolvedEvent{
+			TenantID:        tenantID,
+			BizType:         bizType,
+			BizID:           events.ID(req.BizId),
+			HandledBy:       events.ID(updateUser),
+			HandledByName:   handledByName,
+			HandledAt:       now.Format(time.RFC3339Nano),
+			HandleResult:    handleResult,
+			AffectedUserIDs: eventIDs,
+		}
+		if hasOutbox {
+			return mq.PublishInTx(dbCtx, tx, events.TopicInboxResolved, resolvedEvent, mq.WithKey(tenantID))
+		}
+		return nil
+	})
+	if err != nil {
+		logx.WithContext(dbCtx).Errorf("resolve inbox by biz failed: %v", err)
+		return nil, status.Error(codes.Internal, "resolve inbox by biz failed")
+	}
+
+	if resolvedCount > 0 {
+		s.dispatchOutboxOrDirect(dbCtx, hasOutbox, events.TopicInboxResolved, resolvedEvent, tenantID)
+	}
+
+	return &deskv1.ResolveInboxByBizResponse{
+		ResolvedCount:   resolvedCount,
+		AffectedUserIds: affectedUserIDs,
+	}, nil
+}
+
+// ListMyInbox 分页查询当前登录用户的个人定向收件箱并返回未读与待办计数。
+func (s *DeskServer) ListMyInbox(
+	ctx context.Context,
+	req *deskv1.ListMyInboxRequest,
+) (*deskv1.ListMyInboxResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	tenantID, claims, err := requireInboxUserIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	var reqCurrent, reqSize int64
+	var actionStatus string
+	var unreadOnly bool
+	if req != nil {
+		reqCurrent, reqSize = req.Current, req.Size
+		actionStatus = strings.TrimSpace(req.ActionStatus)
+		if actionStatus != "" && !model.IsValidInboxActionStatus(actionStatus) {
+			return nil, status.Error(codes.InvalidArgument, "invalid action_status filter")
+		}
+		unreadOnly = req.UnreadOnly
+	}
+	current, size := database.NormalizePage(reqCurrent, reqSize, 10, 100)
+
+	query := s.svcCtx.DB.WithContext(dbCtx).
+		Model(&model.InboxItem{}).
+		Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0", tenantID, claims.UserID)
+	if actionStatus != "" {
+		query = query.Where("action_status = ?", actionStatus)
+	}
+	if unreadOnly {
+		query = query.Where("is_read = ?", false)
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		logx.WithContext(dbCtx).Errorf("count my inbox failed: %v", err)
+		return nil, status.Error(codes.Internal, "count my inbox failed")
+	}
+
+	var items []model.InboxItem
+	if total > 0 {
+		offset := int((current - 1) * size)
+		if err := query.Order("create_time desc, id desc").Offset(offset).Limit(int(size)).Find(&items).Error; err != nil {
+			logx.WithContext(dbCtx).Errorf("query my inbox failed: %v", err)
+			return nil, status.Error(codes.Internal, "query my inbox failed")
+		}
+	}
+
+	unreadCount, openActionCount, err := queryInboxSummary(dbCtx, s.svcCtx.DB, tenantID, claims.UserID)
+	if err != nil {
+		logx.WithContext(dbCtx).Errorf("query inbox summary failed: %v", err)
+		return nil, status.Error(codes.Internal, "query inbox summary failed")
+	}
+
+	records := make([]*deskv1.InboxItem, 0, len(items))
+	for _, item := range items {
+		records = append(records, toProtoInboxItem(item))
+	}
+
+	return &deskv1.ListMyInboxResponse{
+		Records:         records,
+		Total:           total,
+		Size:            size,
+		Current:         current,
+		UnreadCount:     unreadCount,
+		OpenActionCount: openActionCount,
+	}, nil
+}
+
+// GetMyInboxSummary 获取当前登录用户的个人定向收件箱未读数与待处理计数。
+func (s *DeskServer) GetMyInboxSummary(
+	ctx context.Context,
+	_ *deskv1.GetMyInboxSummaryRequest,
+) (*deskv1.GetMyInboxSummaryResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	tenantID, claims, err := requireInboxUserIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	unreadCount, openActionCount, err := queryInboxSummary(dbCtx, s.svcCtx.DB, tenantID, claims.UserID)
+	if err != nil {
+		logx.WithContext(dbCtx).Errorf("get inbox summary failed: %v", err)
+		return nil, status.Error(codes.Internal, "get inbox summary failed")
+	}
+
+	return &deskv1.GetMyInboxSummaryResponse{
+		UnreadCount:     unreadCount,
+		OpenActionCount: openActionCount,
+	}, nil
+}
+
+// MarkInboxRead 将当前登录用户本人收件箱中的单条或全部未读通知标记为已读。
+func (s *DeskServer) MarkInboxRead(
+	ctx context.Context,
+	req *deskv1.MarkInboxReadRequest,
+) (*deskv1.MarkInboxReadResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	tenantID, claims, err := requireInboxUserIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req == nil || (!req.MarkAll && req.Id <= 0) {
+		return nil, status.Error(codes.InvalidArgument, "id or mark_all must be specified")
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	now := time.Now().UTC()
+	var updatedCount int64
+	var unreadCount int64
+	var openActionCount int64
+
+	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
+		updates := map[string]any{
+			"is_read":     true,
+			"read_time":   now,
+			"update_user": snowflake.ID(claims.UserID),
+			"update_time": now,
+		}
+		if req.MarkAll {
+			res := tx.Model(&model.InboxItem{}).
+				Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = ?",
+					tenantID, claims.UserID, false).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			updatedCount = res.RowsAffected
+		} else {
+			res := tx.Model(&model.InboxItem{}).
+				Where("id = ? AND tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = ?",
+					req.Id, tenantID, claims.UserID, false).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			updatedCount = res.RowsAffected
+			if updatedCount == 0 {
+				var existsCount int64
+				if err := tx.Model(&model.InboxItem{}).
+					Where("id = ? AND tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0",
+						req.Id, tenantID, claims.UserID).
+					Count(&existsCount).Error; err != nil {
+					return err
+				}
+				if existsCount == 0 {
+					return status.Error(codes.NotFound, i18n.Text(ctx, "通知记录不存在", "Inbox item not found"))
+				}
+			}
+		}
+
+		var sumErr error
+		unreadCount, openActionCount, sumErr = queryInboxSummary(dbCtx, tx, tenantID, claims.UserID)
+		return sumErr
+	})
+	if err != nil {
+		if _, ok := status.FromError(err); ok {
+			return nil, err
+		}
+		logx.WithContext(dbCtx).Errorf("mark inbox read failed: %v", err)
+		return nil, status.Error(codes.Internal, "mark inbox read failed")
+	}
+
+	return &deskv1.MarkInboxReadResponse{
+		UpdatedCount:    updatedCount,
+		UnreadCount:     unreadCount,
+		OpenActionCount: openActionCount,
+	}, nil
+}
+
+// GetNotificationPreferences 读取当前登录用户的通知订阅偏好，缺省事件默认开启站内通知且关闭邮件通知。
+func (s *DeskServer) GetNotificationPreferences(
+	ctx context.Context,
+	_ *deskv1.GetNotificationPreferencesRequest,
+) (*deskv1.GetNotificationPreferencesResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	tenantID, claims, err := requireInboxUserIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	var saved []model.NotificationPreference
+	if err := s.svcCtx.DB.WithContext(dbCtx).
+		Where("tenant_id = ? AND user_id = ? AND is_deleted = 0", tenantID, claims.UserID).
+		Find(&saved).Error; err != nil {
+		logx.WithContext(dbCtx).Errorf("get notification preferences failed: %v", err)
+		return nil, status.Error(codes.Internal, "get notification preferences failed")
+	}
+
+	byEvent := make(map[string]model.NotificationPreference, len(saved))
+	for _, pref := range saved {
+		byEvent[pref.EventType] = pref
+	}
+
+	known := model.KnownInboxEventTypes()
+	records := make([]*deskv1.NotificationPreference, 0, len(known))
+	for _, eventType := range known {
+		if pref, ok := byEvent[eventType]; ok {
+			records = append(records, &deskv1.NotificationPreference{
+				EventType:    eventType,
+				InboxEnabled: pref.InboxEnabled,
+				EmailEnabled: pref.EmailEnabled,
+			})
+			continue
+		}
+		records = append(records, &deskv1.NotificationPreference{
+			EventType:    eventType,
+			InboxEnabled: true,
+			EmailEnabled: false,
+		})
+	}
+
+	return &deskv1.GetNotificationPreferencesResponse{
+		Records: records,
+	}, nil
+}
+
+// SaveNotificationPreference 保存当前登录用户的单类事件订阅偏好。
+func (s *DeskServer) SaveNotificationPreference(
+	ctx context.Context,
+	req *deskv1.SaveNotificationPreferenceRequest,
+) (*deskv1.SaveNotificationPreferenceResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	tenantID, claims, err := requireInboxUserIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request cannot be empty")
+	}
+	eventType := strings.TrimSpace(req.EventType)
+	if !model.IsValidInboxEventType(eventType) {
+		return nil, status.Error(codes.InvalidArgument, "unsupported inbox event_type")
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	now := time.Now().UTC()
+	pref := model.NotificationPreference{
+		ID:           snowflake.NextID(),
+		UserID:       snowflake.ID(claims.UserID),
+		EventType:    eventType,
+		InboxEnabled: req.InboxEnabled,
+		EmailEnabled: req.EmailEnabled,
+		TenantID:     tenantID,
+		CreateUser:   snowflake.ID(claims.UserID),
+		CreateDept:   snowflake.ID(claims.DeptID),
+		CreateTime:   now,
+		UpdateUser:   snowflake.ID(claims.UserID),
+		UpdateTime:   now,
+		Status:       1,
+		IsDeleted:    0,
+	}
+
+	if err := s.svcCtx.DB.WithContext(dbCtx).
+		Clauses(clause.OnConflict{
+			Columns: []clause.Column{
+				{Name: "tenant_id"},
+				{Name: "user_id"},
+				{Name: "event_type"},
+			},
+			DoUpdates: clause.Assignments(map[string]any{
+				"inbox_enabled": req.InboxEnabled,
+				"email_enabled": req.EmailEnabled,
+				"update_user":   snowflake.ID(claims.UserID),
+				"update_time":   now,
+			}),
+		}).
+		Create(&pref).Error; err != nil {
+		logx.WithContext(dbCtx).Errorf("save notification preference failed: %v", err)
+		return nil, status.Error(codes.Internal, "save notification preference failed")
+	}
+
+	return &deskv1.SaveNotificationPreferenceResponse{
+		Preference: &deskv1.NotificationPreference{
+			EventType:    eventType,
+			InboxEnabled: req.InboxEnabled,
+			EmailEnabled: req.EmailEnabled,
+		},
+	}, nil
+}
+
+func (s *DeskServer) dispatchOutboxOrDirect(ctx context.Context, hasOutbox bool, topic string, payload any, tenantID string) {
+	if hasOutbox {
+		s.flushOutboxOnce(ctx)
+		return
+	}
+	if s.svcCtx != nil && s.svcCtx.MQBroker != nil {
+		_ = s.svcCtx.MQBroker.Publish(ctx, topic, payload, mq.WithKey(tenantID))
+	}
+}
+
+func resolveMachineTenant(ctx context.Context, reqTenantID string) (string, error) {
+	ctxTenant, hasCtxTenant := tenant.ExplicitFromTenant(ctx)
+	cleanReq := strings.TrimSpace(reqTenantID)
+	if hasCtxTenant && cleanReq != "" && ctxTenant != cleanReq {
+		return "", status.Error(codes.PermissionDenied, i18n.Text(ctx, "租户标识不匹配", "Tenant mismatch"))
+	}
+	if cleanReq != "" {
+		return cleanReq, nil
+	}
+	if hasCtxTenant {
+		return ctxTenant, nil
+	}
+	return "", status.Error(codes.InvalidArgument, "tenant_id is required")
+}
+
+func requireInboxUserIdentity(ctx context.Context) (string, *jwt.BladeClaims, error) {
+	claims, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	return claims.TenantID, claims, nil
+}
+
+func queryInboxSummary(ctx context.Context, db *gorm.DB, tenantID string, userID int64) (int64, int64, error) {
+	type summaryRow struct {
+		UnreadCount     int64 `gorm:"column:unread_count"`
+		OpenActionCount int64 `gorm:"column:open_action_count"`
+	}
+	var row summaryRow
+	err := db.WithContext(ctx).
+		Model(&model.InboxItem{}).
+		Select(
+			"COALESCE(SUM(CASE WHEN is_read = ? THEN 1 ELSE 0 END), 0) AS unread_count, "+
+				"COALESCE(SUM(CASE WHEN action_status = ? THEN 1 ELSE 0 END), 0) AS open_action_count",
+			false,
+			model.InboxActionStatusOpen,
+		).
+		Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0", tenantID, userID).
+		Scan(&row).Error
+	return row.UnreadCount, row.OpenActionCount, err
+}
+
+func toProtoInboxItem(item model.InboxItem) *deskv1.InboxItem {
+	out := &deskv1.InboxItem{
+		Id:              item.ID.Int64(),
+		RecipientUserId: item.RecipientUserID.Int64(),
+		EventType:       item.EventType,
+		BizType:         item.BizType,
+		BizId:           item.BizID.Int64(),
+		Title:           item.Title,
+		Summary:         item.Summary,
+		ActionUrl:       item.ActionURL,
+		ActionStatus:    item.ActionStatus,
+		HandledByName:   item.HandledByName,
+		HandleResult:    item.HandleResult,
+		IsRead:          item.IsRead,
+		CreateTime:      item.CreateTime.UTC().Format(time.RFC3339Nano),
+	}
+	if item.HandledBy != nil {
+		out.HandledBy = item.HandledBy.Int64()
+	}
+	if item.HandledAt != nil && !item.HandledAt.IsZero() {
+		out.HandledAt = item.HandledAt.UTC().Format(time.RFC3339Nano)
+	}
+	if item.ReadTime != nil && !item.ReadTime.IsZero() {
+		out.ReadTime = item.ReadTime.UTC().Format(time.RFC3339Nano)
+	}
+	return out
+}
+
+func deduplicatePositiveUserIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, status.Error(codes.InvalidArgument, "recipient_user_ids must be positive")
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func deduplicateRawIDs(ids []int64) []int64 {
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func excludeUserIDs(all, excluded []int64) []int64 {
+	if len(excluded) == 0 {
+		return all
+	}
+	skip := make(map[int64]struct{}, len(excluded))
+	for _, id := range excluded {
+		skip[id] = struct{}{}
+	}
+	out := make([]int64, 0, len(all))
+	for _, id := range all {
+		if _, blocked := skip[id]; !blocked {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}

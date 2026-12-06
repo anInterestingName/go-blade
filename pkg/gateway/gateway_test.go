@@ -1583,3 +1583,85 @@ func TestPerBindingAuthOverridesInGovernance(t *testing.T) {
 	vpnCreateH(wExactPerm, authReq(http.MethodGet, "/blade-vpn/accounts/manage/create/users", "", "t1", 10, "ops", []string{"vpn:account:create"}))
 	require.Equal(t, http.StatusOK, wExactPerm.Code)
 }
+
+func TestQueryAliasesBindingErrorProfileAndHTTPStatusError(t *testing.T) {
+	b := newTestProtoFile("test/alias/v1/alias.proto", "test.alias.v1")
+	reqMsg := b.addMessage("QueryAliasReq",
+		fProto("tenant_id", 1, descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_TYPE_STRING, "", &bladev1.FieldOptions{
+			QueryAliases: []string{"tenantId"},
+		}),
+	)
+	respMsg := b.addMessage("QueryAliasResp",
+		fProto("tenant_id", 1, descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_TYPE_STRING, "", nil),
+	)
+	b.addService("AliasService", baseSvcOpts(bladev1.JsonNaming_SNAKE_CASE, bladev1.TenantMode_OPTIONAL),
+		mProto("Echo", ".test.alias.v1.QueryAliasReq", ".test.alias.v1.QueryAliasResp", &bladev1.MethodOptions{
+			Http: &bladev1.HttpBinding{
+				Method:       "GET",
+				Path:         "/blade-test/alias",
+				RequestMode:  bladev1.RequestMode_QUERY,
+				ResponseMode: bladev1.ResponseMode_PROTO_JSON,
+				ErrorProfile: bladev1.ErrorProfile_VPN_PLAN,
+			},
+			Auth: &bladev1.AuthPolicy{Access: bladev1.AccessLevel_PUBLIC},
+			Rpc:  &bladev1.RpcPolicy{Identity: bladev1.RpcIdentity_MACHINE},
+		}),
+	)
+
+	reg, err := contract.Load(b.build(t))
+	require.NoError(t, err)
+	route := findRoute(t, reg, http.MethodGet, "/blade-test/alias")
+
+	reqDesc := reg.Services()[0].Descriptor.Methods().ByName("Echo").Input()
+	respDesc := reg.Services()[0].Descriptor.Methods().ByName("Echo").Output()
+	_ = reqMsg
+	_ = respMsg
+
+	var seenProfile contract.ErrorProfile
+	h := (&gateway.Endpoint[*dynamicpb.Message, *dynamicpb.Message]{
+		Route:      route,
+		NewRequest: func() *dynamicpb.Message { return dynamicpb.NewMessage(reqDesc) },
+		BeforeInvoke: func(_ context.Context, r *http.Request, _ *dynamicpb.Message) error {
+			if r.URL.Query().Get("tenantId") == "deny" {
+				return gateway.NewHTTPStatusError(http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "无权访问"))
+			}
+			if r.URL.Query().Get("tenantId") == "err" {
+				return status.Error(codes.Unavailable, "down")
+			}
+			return nil
+		},
+		Call: func(_ context.Context, req *dynamicpb.Message, _ ...grpc.CallOption) (*dynamicpb.Message, error) {
+			out := dynamicpb.NewMessage(respDesc)
+			out.Set(respDesc.Fields().ByName("tenant_id"), req.Get(reqDesc.Fields().ByName("tenant_id")))
+			return out, nil
+		},
+		ErrorMapper: func(_ context.Context, profile contract.ErrorProfile, err error) error {
+			seenProfile = profile
+			return xerr.NewCodeError(xerr.ServiceUnavailable, "mapped:"+profile.String())
+		},
+	}).Handler()
+
+	// 1. 兼容别名 tenantId 可正确映射到 tenant_id
+	wOK := httptest.NewRecorder()
+	h(wOK, httptest.NewRequest(http.MethodGet, "/blade-test/alias?tenantId=100001", nil))
+	require.Equal(t, http.StatusOK, wOK.Code)
+	require.Contains(t, wOK.Body.String(), `"tenant_id":"100001"`)
+
+	// 2. 同时传入主参数与别名参数时拒绝
+	wDup := httptest.NewRecorder()
+	h(wDup, httptest.NewRequest(http.MethodGet, "/blade-test/alias?tenantId=100001&tenant_id=000000", nil))
+	require.Equal(t, http.StatusOK, wDup.Code)
+	require.Contains(t, wDup.Body.String(), `"code":400`)
+
+	// 3. NewHTTPStatusError 保留显式 HTTP 403 状态码
+	w403 := httptest.NewRecorder()
+	h(w403, httptest.NewRequest(http.MethodGet, "/blade-test/alias?tenantId=deny", nil))
+	require.Equal(t, http.StatusForbidden, w403.Code)
+	require.Contains(t, w403.Body.String(), "无权访问")
+
+	// 4. Binding 级 ErrorProfile 透传到 MapError
+	wMap := httptest.NewRecorder()
+	h(wMap, httptest.NewRequest(http.MethodGet, "/blade-test/alias?tenantId=err", nil))
+	require.Equal(t, contract.ErrorProfileVPNPlan, seenProfile)
+	require.Contains(t, wMap.Body.String(), "mapped:VPN_PLAN")
+}

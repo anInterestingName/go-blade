@@ -21,7 +21,7 @@ Telemetry:
   Name: service-gateway
   Endpoint: ""
   Sampler: 1.0
-  Batcher: jaeger
+  Batcher: otlphttp
 
 Auth:
   AccessSecret: blade-secret-key-for-test-32bytes

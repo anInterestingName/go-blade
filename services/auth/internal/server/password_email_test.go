@@ -13,12 +13,11 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/go-blade/services/auth/internal/handler"
 	"github.com/go-blade/services/auth/internal/hydra"
 	"github.com/go-blade/services/auth/internal/logic"
 	"github.com/go-blade/services/auth/internal/model"
@@ -42,7 +41,7 @@ func enableJointFixture(t *testing.T, s *AuthServer, ctx context.Context, sink *
 
 func beginJoint(t *testing.T, s *AuthServer, ctx context.Context, purpose, account, email, challenge string) *authv1.EmailCodeResponse {
 	t.Helper()
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{Purpose: purpose, Account: account, Email: email, Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1", LoginChallenge: challenge})
 	require.NoError(t, err)
@@ -53,7 +52,7 @@ func beginJoint(t *testing.T, s *AuthServer, ctx context.Context, purpose, accou
 
 func denyJoint(t *testing.T, s *AuthServer, ctx context.Context, account, email string) {
 	t.Helper()
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{Purpose: "enroll", Account: account, Email: email, Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1"})
 	require.Error(t, err)
@@ -85,7 +84,7 @@ func TestPasswordEmailRequired_LoginImmediatelyAfterEnrollment(t *testing.T) {
 	require.Len(t, sink.code, 6)
 	_, err = s.VerifyEmailCode(ctx, verify)
 	require.Error(t, err, "已消费的绑定码不能再次释放登录发送窗口")
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{
 		Purpose: "login", Account: "login@example.test", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1",
@@ -117,7 +116,7 @@ func TestPasswordEmailRequired_ConcurrentLoginAfterEnrollment(t *testing.T) {
 
 	requests := make([]*authv1.SendEmailCodeRequest, 0, 2)
 	for _, account := range []string{"alice", "login@example.test"} {
-		captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+		captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 		require.NoError(t, err)
 		requests = append(requests, &authv1.SendEmailCodeRequest{
 			Purpose: "login", Account: account, Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1",
@@ -168,7 +167,7 @@ func TestPasswordEmailRequired_EnrollmentPreservesNewerSendWindow(t *testing.T) 
 		Purpose: "enroll", Account: "alice", Password: "safe-password", Transaction: start.Transaction, Code: aliceCode,
 	})
 	require.NoError(t, err)
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{
 		Purpose: "login", Account: "alice", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1",
@@ -184,7 +183,7 @@ func TestPasswordEmailRequired_EnrollmentPreservesNewerSendWindow(t *testing.T) 
 func TestPasswordEmailRequired_UnboundLoginGuidance(t *testing.T) {
 	s, ctx, sink := jointFixture(t)
 	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Where("user_id = ?", 1).Delete(&model.EmailBinding{}).Error)
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{
 		Purpose: "login", Account: "alice", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1",
@@ -197,7 +196,7 @@ func TestPasswordEmailRequired_UnboundLoginGuidance(t *testing.T) {
 	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Model(&model.EmailFlow{}).Count(&count).Error)
 	require.Zero(t, count)
 	// 引导后的首次绑定可立即请求目标邮箱码，实际收件地址继续共享原有发送频控。
-	captcha, err = pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err = pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err = s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{
 		Purpose: "enroll", Account: "alice", Password: "safe-password", Email: "first@example.test", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1",
@@ -223,7 +222,7 @@ func TestPasswordEmailRequired_GuidanceRequiresPassword(t *testing.T) {
 			case "expired-recovery":
 				require.NoError(t, s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).Where("id = ?", 1).UpdateColumn("email_revision", 1).Error)
 			}
-			captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+			captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 			require.NoError(t, err)
 			out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{Purpose: "login", Account: account, Password: password, CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1"})
 			require.Error(t, err)
@@ -407,7 +406,7 @@ func TestEmailReadinessAndDeliveryFailure(t *testing.T) {
 	require.Error(t, err, "配置故障时不允许回退为密码登录")
 	s.svcCtx.Config.Email.HMACSecret = strings.Repeat("h", 32)
 	sink.fail = true
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{Purpose: "login", Account: "alice", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1"})
 	require.Error(t, err)
@@ -465,27 +464,24 @@ func TestEmailRecovery_AuthorizationExpiryAndAudit(t *testing.T) {
 	denyJoint(t, s, ctx, "bob", "expired@example.test")
 }
 
-// TestPasswordEmailRequired_DirectHTTP 验证 Auth 直连 HTTP 与 RPC 共用最终因素校验。
-func TestPasswordEmailRequired_DirectHTTP(t *testing.T) {
+// TestPasswordEmailRequired_LoginRPCEnforcesEmailFactor 验证 gRPC Login 入口强制执行邮件联合认证最终因素校验。
+func TestPasswordEmailRequired_LoginRPCEnforcesEmailFactor(t *testing.T) {
 	s, ctx, sink := jointFixture(t)
 	for _, withProof := range []bool{false, true} {
-		payload := map[string]string{"account": "alice", "password": "safe-password"}
+		req := &authv1.LoginRequest{Account: "alice", Password: "safe-password"}
 		if withProof {
 			out := beginJoint(t, s, ctx, "login", "alice", "", "")
-			payload["transaction"] = out.Transaction
-			payload["email_code"] = sink.code
+			req.Transaction = out.Transaction
+			req.EmailCode = sink.code
 		}
-		raw, err := json.Marshal(payload)
-		require.NoError(t, err)
-		r := httptest.NewRequest("POST", "/blade-auth/oauth/token", strings.NewReader(string(raw))).WithContext(ctx)
-		r.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		handler.TokenHandler(s.svcCtx)(w, r)
-		var response struct {
-			Success bool `json:"success"`
+		resp, err := s.Login(ctx, req)
+		if withProof {
+			require.NoError(t, err)
+			require.NotEmpty(t, resp.GetTokenResult().GetAccessToken())
+		} else {
+			require.Error(t, err)
+			require.Nil(t, resp)
 		}
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
-		require.Equal(t, withProof, response.Success, w.Body.String())
 	}
 }
 
@@ -495,7 +491,7 @@ func TestPasswordEmailRequired_AmbiguousIdentityAndAliasRate(t *testing.T) {
 		t.Run(account, func(t *testing.T) {
 			s, ctx, sink := jointFixture(t)
 			require.NoError(t, s.svcCtx.DB.WithContext(ctx).Create(&model.User{ID: 2, TenantID: "100001", Account: account, Status: 1}).Error)
-			captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+			captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 			require.NoError(t, err)
 			out, err := s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{Purpose: "login", Account: account, Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1"})
 			require.Error(t, err)
@@ -507,7 +503,7 @@ func TestPasswordEmailRequired_AmbiguousIdentityAndAliasRate(t *testing.T) {
 	}
 	s, ctx, _ := jointFixture(t)
 	beginJoint(t, s, ctx, "login", "alice", "", "")
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	_, err = s.SendEmailCode(ctx, &authv1.SendEmailCodeRequest{Purpose: "login", Account: "login@example.test", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.1"})
 	require.Error(t, err, "切换账号和邮箱不能重复向同一邮箱发送")

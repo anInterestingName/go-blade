@@ -28,7 +28,7 @@ JasperReports Library 适合“开发人员制作打印模板 + 后台稳定渲�
 | Go 契约与装配 | 当日检索 `api/proto`、OpenAPI、Gateway、services、部署文件及 `go.work`，未发现报表域服务或旧 `/blade-report/report/rest/*` 路由；日志上报路径里的 `report` 不属于报表引擎 | 38 必须先建契约和业务存储，不能只改页面地址 |
 | 既有需求 | [REQ-2026-002](../../../Saber/doc/requirements/REQ-2026-002-element-plus-migration-phase-2.md)、[详细设计](../../../Saber/doc/design/DESIGN-REQ-2026-002-element-plus-migration-phase-2.md) 的迁移范围是保留旧报表行为，不实现外部服务；文档记载当时列表接口 404、真实设计/预览待验收 | 这是历史记录，不是本次访问目标环境得到的结果，也不构成新引擎选型批准 |
 
-已核对工单 [37](../../.scratch/frontend-microservices-integration/draft-issues/37-report-engine-decision.md)、[38](../../.scratch/frontend-microservices-integration/draft-issues/38-report-list.md)、[39](../../.scratch/frontend-microservices-integration/draft-issues/39-report-designer.md)。37 的研究内容足以形成待决材料；38/39 的目标环境、存量模板数和代表模板、当前 Java 组件版本、许可证与导出字体均未知。
+已核对阶段调研项 37（报表引擎决策）、38（报表列表）与 39（报表设计器）。37 的研究内容足以形成待决材料；38/39 的目标环境、存量模板数和代表模板、当前 Java 组件版本、许可证与导出字体均未知。
 
 ## 3. 引擎比较
 

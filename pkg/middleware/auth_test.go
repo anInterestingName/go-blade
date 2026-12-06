@@ -1,7 +1,10 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -207,5 +210,52 @@ func TestCorsMiddleware(t *testing.T) {
 
 	if recGet.Code != http.StatusOK || recGet.Body.String() != "ok" {
 		t.Fatalf("expected GET to pass through, got %d: %s", recGet.Code, recGet.Body.String())
+	}
+}
+
+type wrappedValidator struct {
+	err error
+}
+
+func (v wrappedValidator) ValidateToken(context.Context, string) (*jwt.BladeClaims, error) {
+	return nil, v.err
+}
+
+func TestAuthMiddleware_WrappedSentinelErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{
+			name:     "wrapped ErrTokenExpired",
+			err:      fmt.Errorf("token check failed: %w", jwt.ErrTokenExpired),
+			wantCode: xerr.TokenExpired,
+		},
+		{
+			name:     "wrapped ErrTokenRevoked",
+			err:      errors.Join(errors.New("cache hit"), jwt.ErrTokenRevoked),
+			wantCode: xerr.Unauthorized,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mw := AuthMiddlewareWithValidator(wrappedValidator{err: tc.err})(func(w http.ResponseWriter, r *http.Request) {
+				t.Fatal("downstream must not run")
+			})
+			req := httptest.NewRequest(http.MethodGet, "/api/protected/data", nil)
+			req.Header.Set(HeaderBladeAuth, "Bearer dummy")
+			rec := httptest.NewRecorder()
+			mw(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("got HTTP %d, want 401", rec.Code)
+			}
+			var body response.Response[any]
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Code != tc.wantCode {
+				t.Fatalf("got biz code %d, want %d", body.Code, tc.wantCode)
+			}
+		})
 	}
 }

@@ -158,7 +158,7 @@ func TestPostgreSQLCustomRechargeEndToEnd(t *testing.T) {
 	first, second, _ := rechargeFixture(t)
 	buyer := userContext(t.Context(), "shop", 721, 8)
 	ops := database.WithDataScope(userContext(t.Context(), "shop", 722, 9), database.DataScope{Type: database.DataScopeAll})
-	m := enableMerchant(t, ops, first, "custom-merchant")
+	m := enableMerchantWithPolicy(t, ops, first, "custom-merchant", true, false)
 	_, err := first.Configuration.SavePaymentBinding(ops, &v1.SavePaymentBindingRequest{
 		MerchantId: m.Id, Method: channel.WeChat, Enabled: true, Revision: "0", Sort: 1,
 	})
@@ -388,8 +388,15 @@ func rechargeFixture(t *testing.T) (Service, Service, *paymentSettingsFixture) {
 }
 
 func enableMerchant(t *testing.T, ctx context.Context, s Service, ref string) *v1.PaymentMerchant {
+	return enableMerchantWithPolicy(t, ctx, s, ref, false, false)
+}
+
+func enableMerchantWithPolicy(t *testing.T, ctx context.Context, s Service, ref string, allowRefund, allowUserRefund bool) *v1.PaymentMerchant {
 	t.Helper()
-	req := &v1.SavePaymentMerchantRequest{Channel: channel.WeChat, Name: ref, MerchantRef: ref, AppRef: "fixture", Revision: "0"}
+	req := &v1.SavePaymentMerchantRequest{
+		Channel: channel.WeChat, Name: ref, MerchantRef: ref, AppRef: "fixture", Revision: "0",
+		AllowRefund: allowRefund, AllowUserRefund: allowUserRefund,
+	}
 	m, err := s.Configuration.SavePaymentMerchant(ctx, req)
 	require.NoError(t, err)
 	m, err = s.Configuration.ReplacePaymentCredential(ctx, &v1.ReplacePaymentCredentialRequest{

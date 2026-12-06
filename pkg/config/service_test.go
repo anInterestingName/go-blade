@@ -355,3 +355,36 @@ func TestServiceConfigNeverFallsBack(t *testing.T) {
 		t.Fatalf("显式离线模式应读取本地配置及其覆盖，err=%v", err)
 	}
 }
+
+// TestServiceConfig_HydraAdminURLEnvPrecedence 验证 Nacos 模式下 BLADE_HYDRA_ADMIN_URL 优先且保留旧环境变量兜底。
+func TestServiceConfig_HydraAdminURLEnvPrecedence(t *testing.T) {
+	remote := newMockNacosClient()
+	remote.configs["TEST:common.yaml"] = "Port: 8888\nAuth: {}\n"
+	remote.configs["TEST:explicit.yaml"] = "Name: test-api\nPort: 9000\n"
+	bootstrap := writeServiceConfig(t, serviceBootstrap)
+
+	type hydraCfg struct {
+		TestAppConfig
+		Auth struct {
+			HydraAdminURL string `json:"hydraAdminUrl,optional"`
+		} `json:"auth,optional"`
+	}
+
+	t.Setenv(EnvLegacyHydraAdminURL, "http://legacy-hydra:4445")
+	var legacyOnly hydraCfg
+	if err := loadService(t.Context(), bootstrap, "nacos", "test", &legacyOnly, WithClient(remote)); err != nil {
+		t.Fatalf("loadService failed: %v", err)
+	}
+	if legacyOnly.Auth.HydraAdminURL != "http://legacy-hydra:4445" {
+		t.Fatalf("expected legacy HYDRA_ADMIN_URL fallback, got %q", legacyOnly.Auth.HydraAdminURL)
+	}
+
+	t.Setenv(EnvHydraAdminURL, "http://preferred-hydra:4445")
+	var both hydraCfg
+	if err := loadService(t.Context(), bootstrap, "nacos", "test", &both, WithClient(remote)); err != nil {
+		t.Fatalf("loadService failed: %v", err)
+	}
+	if both.Auth.HydraAdminURL != "http://preferred-hydra:4445" {
+		t.Fatalf("expected BLADE_HYDRA_ADMIN_URL precedence, got %q", both.Auth.HydraAdminURL)
+	}
+}

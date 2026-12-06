@@ -4,6 +4,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -258,4 +259,225 @@ func TestSingleflight_CoalesceAndCallerTimeoutIsolation(t *testing.T) {
 	require.NoError(t, err2)
 	require.Equal(t, 42, val2)
 	require.Equal(t, int32(1), calls.Load())
+}
+
+// TestSingleflight_PanicRecovery_And_ConcurrentCancellation 验证 Singleflight 异步 goroutine Panic 恢复隔离及并发取消不阻塞后续回源。
+func TestSingleflight_PanicRecovery_And_ConcurrentCancellation(t *testing.T) {
+	sf := NewSingleflight[string](time.Second)
+
+	const callers = 12
+	var startWg sync.WaitGroup
+	startWg.Add(1)
+	var doneWg sync.WaitGroup
+	doneWg.Add(callers)
+
+	var panicRuns atomic.Int32
+	errs := make([]error, callers)
+
+	for i := 0; i < callers; i++ {
+		idx := i
+		go func() {
+			defer doneWg.Done()
+			startWg.Wait()
+			_, errs[idx] = sf.Do(context.Background(), "panic-key", func(context.Context) (string, error) {
+				panicRuns.Add(1)
+				time.Sleep(15 * time.Millisecond)
+				panic("simulated loader crash")
+			})
+		}()
+	}
+
+	startWg.Done()
+	doneWg.Wait()
+
+	require.Equal(t, int32(1), panicRuns.Load())
+	for i := 0; i < callers; i++ {
+		require.ErrorIs(t, errs[i], ErrSingleflightPanic)
+	}
+
+	// Panic 清理后同 key 必须可正常再次回源成功
+	val, err := sf.Do(context.Background(), "panic-key", func(context.Context) (string, error) {
+		return "recovered-ok", nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "recovered-ok", val)
+}
+
+// TestCache_GetOrLoad_PanicAndCallerCancelIsolation 验证 Cache.GetOrLoad 复用 Singleflight 后的 Panic 恢复与单调用方取消隔离。
+func TestCache_GetOrLoad_PanicAndCallerCancelIsolation(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	c := NewCache[testUser](Options{
+		Prefix:     "blade:test:sf:cancel:",
+		DefaultTTL: time.Minute,
+	})
+
+	// 1. Panic 不应崩溃进程，且后续调用可恢复缓存回填
+	_, panicErr := c.GetOrLoad(context.Background(), "k-panic", time.Minute, func(context.Context) (testUser, error) {
+		panic("boom")
+	})
+	require.ErrorIs(t, panicErr, ErrSingleflightPanic)
+
+	// 2. 一个调用方超时取消时，另一并发调用方仍能完成共享回源并写入缓存
+	release := make(chan struct{})
+	var calls atomic.Int32
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var err1, err2 error
+	var u2 testUser
+
+	go func() {
+		defer wg.Done()
+		_, err1 = c.GetOrLoad(shortCtx, "k-cancel", time.Minute, func(ctx context.Context) (testUser, error) {
+			calls.Add(1)
+			select {
+			case <-release:
+				return testUser{ID: 707, Name: "SharedAfterCancel"}, nil
+			case <-ctx.Done():
+				return testUser{}, ctx.Err()
+			}
+		})
+	}()
+
+	time.Sleep(5 * time.Millisecond)
+	go func() {
+		defer wg.Done()
+		u2, err2 = c.GetOrLoad(context.Background(), "k-cancel", time.Minute, func(ctx context.Context) (testUser, error) {
+			calls.Add(1)
+			return testUser{ID: 999, Name: "ShouldNotRun"}, nil
+		})
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	require.ErrorIs(t, err1, context.DeadlineExceeded)
+	require.NoError(t, err2)
+	require.Equal(t, int64(707), u2.ID)
+	require.Equal(t, int32(1), calls.Load())
+
+	cached, ok, err := c.Get(context.Background(), "k-cancel")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, int64(707), cached.ID)
+}
+
+type pagedScanStore struct {
+	mu       sync.Mutex
+	pages    map[uint64]scanPage
+	cursors  []uint64
+	patterns []string
+	counts   []int64
+	deleted  []string
+	delCalls int
+}
+
+type scanPage struct {
+	keys       []string
+	nextCursor uint64
+	err        error
+}
+
+func (s *pagedScanStore) GetCtx(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func (s *pagedScanStore) SetexCtx(context.Context, string, string, int) error {
+	return nil
+}
+
+func (s *pagedScanStore) DelCtx(_ context.Context, keys ...string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delCalls++
+	s.deleted = append(s.deleted, keys...)
+	return len(keys), nil
+}
+
+func (s *pagedScanStore) ScanCtx(_ context.Context, cursor uint64, match string, count int64) ([]string, uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cursors = append(s.cursors, cursor)
+	s.patterns = append(s.patterns, match)
+	s.counts = append(s.counts, count)
+	page, ok := s.pages[cursor]
+	if !ok {
+		return nil, 0, nil
+	}
+	return page.keys, page.nextCursor, page.err
+}
+
+// TestCache_DeleteByPrefix_MultiPageScan 验证 DeleteByPrefix 会持续消费 SCAN 游标直到 cursor == 0。
+func TestCache_DeleteByPrefix_MultiPageScan(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	ctx := context.Background()
+
+	store := &pagedScanStore{
+		pages: map[uint64]scanPage{
+			0:  {keys: []string{"blade:test:scan:a1", "blade:test:scan:a2"}, nextCursor: 17},
+			17: {keys: nil, nextCursor: 42}, // 中间空页也必须继续推进游标
+			42: {keys: []string{"blade:test:scan:a3"}, nextCursor: 0},
+		},
+	}
+
+	c := NewCache[string](Options{
+		Prefix: "blade:test:scan:",
+		Remote: store,
+	})
+	require.NoError(t, c.Set(ctx, "a1", "v1", time.Minute))
+	require.NoError(t, c.Set(ctx, "other", "keep", time.Minute))
+
+	require.NoError(t, c.DeleteByPrefix(ctx, "a"))
+
+	assert.Equal(t, []uint64{0, 17, 42}, store.cursors)
+	assert.Equal(t, []string{"blade:test:scan:a*", "blade:test:scan:a*", "blade:test:scan:a*"}, store.patterns)
+	assert.Equal(t, []int64{1000, 1000, 1000}, store.counts)
+	assert.Equal(t, 2, store.delCalls)
+	assert.ElementsMatch(t, []string{"blade:test:scan:a1", "blade:test:scan:a2", "blade:test:scan:a3"}, store.deleted)
+
+	_, okDeleted, err := c.Get(ctx, "a1")
+	require.NoError(t, err)
+	assert.False(t, okDeleted)
+
+	valKeep, okKeep, err := c.Get(ctx, "other")
+	require.NoError(t, err)
+	assert.True(t, okKeep)
+	assert.Equal(t, "keep", valKeep)
+}
+
+// TestCache_DeleteByPrefix_MiniredisLargeKeyset 验证在真实 miniredis 大批量键下不会漏删。
+func TestCache_DeleteByPrefix_MiniredisLargeKeyset(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+
+	rdsClient := zeroredis.MustNewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	})
+	pkgredis.SetRedis(rdsClient)
+	defer pkgredis.SetRedis(nil)
+
+	ctx := context.Background()
+	c := NewCache[int](Options{
+		Prefix:             "blade:test:bulk:",
+		DefaultTTL:         time.Minute,
+		DisableLocalMemory: true,
+	})
+
+	const total = 1500
+	for i := 0; i < total; i++ {
+		require.NoError(t, c.Set(ctx, fmt.Sprintf("tenantA:%d", i), i, time.Minute))
+	}
+	require.NoError(t, c.Set(ctx, "tenantB:keep", 999, time.Minute))
+
+	require.NoError(t, c.DeleteByPrefix(ctx, "tenantA:"))
+
+	for i := 0; i < total; i++ {
+		assert.False(t, mr.Exists(fmt.Sprintf("blade:test:bulk:tenantA:%d", i)), "key %d should be deleted", i)
+	}
+	assert.True(t, mr.Exists("blade:test:bulk:tenantB:keep"))
 }

@@ -65,9 +65,17 @@ func TestPayloadOmissionOnPanic(t *testing.T) {
 	}
 }
 
-// TestMaskSensitiveMaterial 验证敏感数组、卡密、CSV、摘要和下载URL字段整体脱敏。
+// TestMaskSensitiveMaterial 验证基础包不再硬编码商城专属字段名，且支持调用方按需注入脱敏字段配置。
 func TestMaskSensitiveMaterial(t *testing.T) {
-	masked := auditlog.MaskJSON([]byte(`{"contents":["private-array"],"card_content":"private-card","csv":"private-csv","preview_digest":"private-digest","download_url":"private-url"}`))
+	auditlog.ResetSensitiveKeys()
+	t.Cleanup(auditlog.ResetSensitiveKeys)
+
+	raw := []byte(`{"contents":["private-array"],"card_content":"private-card","csv":"private-csv","preview_digest":"private-digest","download_url":"private-url"}`)
+	unconfigured := auditlog.MaskJSON(raw)
+	require.Contains(t, unconfigured, "private-card")
+
+	auditlog.RegisterSensitiveKeys("contents", "card_content", "csv", "preview_digest", "download_url")
+	masked := auditlog.MaskJSON(raw)
 	require.NotContains(t, masked, "private-")
 	require.Contains(t, masked, "******")
 }

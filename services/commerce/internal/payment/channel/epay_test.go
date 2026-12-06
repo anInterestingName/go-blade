@@ -2,6 +2,8 @@
 package channel
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +16,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // TestEpayV1 验证金额序列化、服务端下单、原单查询与通知验签。
@@ -295,4 +300,324 @@ func TestEpayCircuitBreakerIsolation(t *testing.T) {
 	factory.epayMu.Unlock()
 	require.Equal(t, maxEpayClients, clientCount)
 	require.Same(t, factory.clients[Epay], factory.epayClient("overflow.example.com"))
+}
+
+// TestChannelCapabilities 验证 IsEpay、SupportsRefundQuery 与 Supports 能力矩阵。
+func TestChannelCapabilities(t *testing.T) {
+	require.True(t, IsEpay(Epay))
+	require.True(t, IsEpay(EpayV2))
+	require.False(t, IsEpay(Alipay))
+	require.False(t, IsEpay(WeChat))
+	require.False(t, IsEpay(Allinpay))
+	require.False(t, IsEpay("UNKNOWN"))
+
+	require.False(t, SupportsRefundQuery(Epay))
+	require.True(t, SupportsRefundQuery(EpayV2))
+	require.True(t, SupportsRefundQuery(Alipay))
+	require.True(t, SupportsRefundQuery(WeChat))
+	require.True(t, SupportsRefundQuery(Allinpay))
+	require.False(t, SupportsRefundQuery("UNKNOWN"))
+	require.False(t, SupportsRefundQuery(""))
+
+	for _, method := range []string{Alipay, WeChat} {
+		for _, terminal := range []string{Desktop, Mobile} {
+			require.True(t, Supports(Epay, method, terminal), "EPAY %s/%s", method, terminal)
+			require.True(t, Supports(EpayV2, method, terminal), "EPAY_V2 %s/%s", method, terminal)
+		}
+	}
+	require.False(t, Supports(EpayV2, "OTHER", Desktop))
+	require.False(t, Supports(EpayV2, Alipay, "APP"))
+}
+
+// TestEpayV1Refund 验证 V1 标准退款接口、白名单精确拒付、未知文案兜底、QueryRefund 不支持与密钥脱敏。
+func TestEpayV1Refund(t *testing.T) {
+	const secretKey = "epay-v1-super-secret-merchant-key"
+	var (
+		statusCode int
+		respBody   string
+		respErr    error
+		lastReq    *http.Request
+		lastForm   url.Values
+		calls      atomic.Int32
+	)
+	factory := newFactory(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		lastReq = r
+		rawBody, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		parsed, parseErr := url.ParseQuery(string(rawBody))
+		require.NoError(t, parseErr)
+		lastForm = parsed
+		if respErr != nil {
+			return nil, respErr
+		}
+		return &http.Response{
+			StatusCode: statusCode,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(respBody)),
+		}, nil
+	}))
+	adapter, err := factory.New(Merchant{
+		Provider: Epay, MerchantRef: "1234", AppRef: "app",
+		GatewayURL: "https://pay.example.com/epay/", Fields: map[string]string{"merchant_key": secretKey},
+	})
+	require.NoError(t, err)
+
+	// 1. 参数校验失败直接返回 ErrRequest，不触发出站请求。
+	for _, bad := range []RefundRequest{
+		{OrderNo: "", RefundNo: "REF_1", AmountFen: 100},
+		{OrderNo: "ORD_1", RefundNo: "bad refund", AmountFen: 100},
+		{OrderNo: "ORD_1", RefundNo: "REF_1", AmountFen: 0},
+		{OrderNo: "ORD_1", RefundNo: "REF_1", AmountFen: -1},
+	} {
+		res, err := adapter.Refund(t.Context(), bad)
+		require.ErrorIs(t, err, ErrRequest)
+		require.Equal(t, RefundUnknown, res.State)
+	}
+	require.Zero(t, calls.Load())
+
+	// 2. QueryRefund 继续显式返回 ErrUnsupported。
+	_, err = adapter.QueryRefund(t.Context(), RefundRequest{OrderNo: "ORD_1", RefundNo: "REF_1", AmountFen: 128})
+	require.ErrorIs(t, err, ErrUnsupported)
+
+	// 3. 成功路径（整型与字符串 code=="1"），验证 POST 路径、表单字段与 trade_no 可选透传。
+	for _, tc := range []struct {
+		name    string
+		tradeNo string
+		body    string
+	}{
+		{name: "int_code_with_trade_no", tradeNo: "T20261205001", body: `{"code":1,"msg":"退款成功"}`},
+		{name: "str_code_without_trade_no", tradeNo: "", body: `{"code":"1","msg":"ok"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statusCode, respBody, respErr = http.StatusOK, tc.body, nil
+			before := time.Now().UTC().Add(-time.Second)
+			res, err := adapter.Refund(t.Context(), RefundRequest{
+				OrderNo: "ORD_100", TradeNo: tc.tradeNo, RefundNo: "REF_100", AmountFen: 128, Reason: "用户申请",
+			})
+			require.NoError(t, err)
+			require.Equal(t, http.MethodPost, lastReq.Method)
+			require.Equal(t, "/epay/api.php", lastReq.URL.Path)
+			require.Equal(t, "refund", lastReq.URL.Query().Get("act"))
+			require.Empty(t, lastReq.URL.Query().Get("key"), "key 不得放入 URL 查询参数")
+			require.Equal(t, "application/x-www-form-urlencoded", lastReq.Header.Get("Content-Type"))
+			require.Equal(t, "1234", lastForm.Get("pid"))
+			require.Equal(t, secretKey, lastForm.Get("key"))
+			require.Equal(t, "ORD_100", lastForm.Get("out_trade_no"))
+			require.Equal(t, "1.28", lastForm.Get("money"))
+			if tc.tradeNo != "" {
+				require.Equal(t, tc.tradeNo, lastForm.Get("trade_no"))
+			} else {
+				require.False(t, lastForm.Has("trade_no"))
+			}
+			require.Equal(t, RefundSucceeded, res.State)
+			require.Equal(t, "ORD_100", res.OrderNo)
+			require.Equal(t, tc.tradeNo, res.TradeNo)
+			require.Equal(t, "REF_100", res.RefundNo)
+			require.Empty(t, res.ChannelNumber)
+			require.EqualValues(t, 128, res.AmountFen)
+			require.Equal(t, CNY, res.Currency)
+			require.False(t, res.RefundedAt.IsZero())
+			require.True(t, !res.RefundedAt.Before(before))
+		})
+	}
+
+	// 4. 确定性未执行拒绝白名单与凭据错误 -> RefundFailed。
+	deterministicRejects := []struct {
+		code string
+		msg  string
+	}{
+		{code: "-1", msg: "KEY校验失败"},
+		{code: "0", msg: "商户不存在"},
+		{code: "-1", msg: "未开启订单退款API"},
+		{code: "-1", msg: "商户未开启退款API"},
+		{code: "0", msg: "退款API未开启"},
+		{code: "-1", msg: "未开通退款功能"},
+		{code: "-1", msg: "该渠道不支持退款"},
+		{code: "-1", msg: "Refund API disabled!"},
+		{code: "-1", msg: "refund not enabled"},
+		{code: "-1", msg: "订单不存在"},
+		{code: "0", msg: "订单号不存在！"},
+		{code: "-1", msg: "未找到该订单"},
+		{code: "-1", msg: "查无此订单"},
+		{code: "-1", msg: "订单未支付"},
+		{code: "-1", msg: "该订单未付款"},
+		{code: "-1", msg: "Order not found"},
+		{code: "-1", msg: "order not paid"},
+		{code: "-1", msg: "退款金额不能大于订单金额"},
+		{code: "-1", msg: "退款金额超过可退金额"},
+		{code: "-1", msg: "退款金额有误"},
+		{code: "-1", msg: "金额超限"},
+		{code: "-1", msg: "refund amount exceeds order amount"},
+		{code: "-1", msg: "Invalid money"},
+	}
+	for _, tc := range deterministicRejects {
+		statusCode, respBody, respErr = http.StatusOK, fmt.Sprintf(`{"code":%s,"msg":%q}`, tc.code, tc.msg), nil
+		res, err := adapter.Refund(t.Context(), RefundRequest{
+			OrderNo: "ORD_100", TradeNo: "T1", RefundNo: "REF_100", AmountFen: 128,
+		})
+		require.NoError(t, err, tc.msg)
+		require.Equal(t, RefundFailed, res.State, tc.msg)
+		require.Equal(t, "ORD_100", res.OrderNo)
+		require.Equal(t, "T1", res.TradeNo)
+		require.Equal(t, "REF_100", res.RefundNo)
+	}
+
+	// 5. 未知文案、“已退款”、余额不足、5xx、超时与非法 JSON 一律返回 ErrUnknown，严禁误判为 RefundFailed。
+	ambiguousMsgs := []string{
+		"",
+		"系统繁忙",
+		"系统繁忙，请稍后重试",
+		"操作失败",
+		"退款失败",
+		"该订单已退款",
+		"已退款",
+		"该订单已退款，退款金额超过剩余可退金额",
+		"重复退款",
+		"退款处理中",
+		"商户余额不足",
+		"already refunded",
+		"上游通道异常",
+	}
+	for _, msg := range ambiguousMsgs {
+		statusCode, respBody, respErr = http.StatusOK, fmt.Sprintf(`{"code":-1,"msg":%q}`, msg), nil
+		res, err := adapter.Refund(t.Context(), RefundRequest{
+			OrderNo: "ORD_100", TradeNo: "T1", RefundNo: "REF_100", AmountFen: 128,
+		})
+		require.ErrorIs(t, err, ErrUnknown, msg)
+		require.Equal(t, RefundUnknown, res.State, msg)
+	}
+	for _, code := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusNotFound} {
+		// 使用独立工厂避免连续 5xx 触发熔断干扰后续用例。
+		isolated := newFactory(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(`{"code":-1,"msg":"订单不存在"}`))}, nil
+		}))
+		a, err := isolated.New(Merchant{
+			Provider: Epay, MerchantRef: "1234", AppRef: "app",
+			GatewayURL: "https://pay.example.com/epay", Fields: map[string]string{"merchant_key": secretKey},
+		})
+		require.NoError(t, err)
+		res, err := a.Refund(t.Context(), RefundRequest{OrderNo: "ORD_100", RefundNo: "REF_100", AmountFen: 128})
+		require.ErrorIs(t, err, ErrUnknown, "http status=%d", code)
+		require.Equal(t, RefundUnknown, res.State)
+	}
+	statusCode, respBody, respErr = http.StatusOK, "<html>not json</html>", nil
+	res, err := adapter.Refund(t.Context(), RefundRequest{OrderNo: "ORD_100", RefundNo: "REF_100", AmountFen: 128})
+	require.ErrorIs(t, err, ErrUnknown)
+	require.Equal(t, RefundUnknown, res.State)
+
+	// 6. 超时/网络故障与 Span 脱敏校验：不得将 merchant_key 或表单原文泄露到错误字符串或 OTel Span。
+	prevTP := otel.GetTracerProvider()
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		_ = tp.Shutdown(t.Context())
+	})
+	statusCode, respBody, respErr = 0, "", fmt.Errorf("dial timeout with key=%s", secretKey)
+	res, err = adapter.Refund(t.Context(), RefundRequest{OrderNo: "ORD_100", RefundNo: "REF_100", AmountFen: 128})
+	require.ErrorIs(t, err, ErrUnknown)
+	require.Equal(t, RefundUnknown, res.State)
+	require.NotContains(t, err.Error(), secretKey)
+
+	statusCode, respBody, respErr = http.StatusOK, `{"code":1,"msg":"ok"}`, nil
+	_, err = adapter.Refund(t.Context(), RefundRequest{OrderNo: "ORD_100", RefundNo: "REF_100", AmountFen: 128})
+	require.NoError(t, err)
+
+	statusCode, respBody, respErr = 0, "", context.DeadlineExceeded
+	_, err = adapter.Refund(t.Context(), RefundRequest{OrderNo: "ORD_100", RefundNo: "REF_100", AmountFen: 128})
+	require.ErrorIs(t, err, ErrUnknown)
+
+	ended := recorder.Ended()
+	require.NotEmpty(t, ended)
+	for _, span := range ended {
+		require.NotContains(t, span.Name(), secretKey)
+		require.NotContains(t, span.Status().Description, secretKey)
+		for _, attr := range span.Attributes() {
+			require.NotContains(t, attr.Value.Emit(), secretKey)
+		}
+		for _, ev := range span.Events() {
+			for _, attr := range ev.Attributes {
+				require.NotContains(t, attr.Value.Emit(), secretKey)
+			}
+		}
+	}
+	// 确认底层错误未通过错误文本外泄敏感内容。
+	require.False(t, errors.Is(err, context.DeadlineExceeded))
+}
+
+// TestEpayV1QueryPaymentRefunded 验证 act=order 对 status=2 与 TRADE_REFUND/REFUND/REFUND_SUCCESS 的已退态识别与严格核对。
+func TestEpayV1QueryPaymentRefunded(t *testing.T) {
+	var respBody string
+	factory := newFactory(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "order", r.URL.Query().Get("act"))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(respBody))}, nil
+	}))
+	adapter, err := factory.New(Merchant{
+		Provider: Epay, MerchantRef: "1234", AppRef: "app",
+		GatewayURL: "https://pay.example.com", Fields: map[string]string{"merchant_key": "secret"},
+	})
+	require.NoError(t, err)
+
+	refundedCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "status_int_2",
+			body: `{"code":1,"status":2,"pid":1234,"out_trade_no":"100","trade_no":"t-1","type":"wxpay","money":1.28,"endtime":"2026-12-01 11:00:00"}`,
+		},
+		{
+			name: "status_str_2",
+			body: `{"code":"1","status":"2","pid":"1234","out_trade_no":"100","trade_no":"t-1","type":"alipay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+		},
+		{
+			name: "trade_status_TRADE_REFUND",
+			body: `{"code":1,"status":1,"trade_status":"TRADE_REFUND","pid":1234,"out_trade_no":"100","trade_no":"t-1","type":"wxpay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+		},
+		{
+			name: "trade_status_REFUND",
+			body: `{"code":1,"status":1,"trade_status":"REFUND","pid":1234,"out_trade_no":"100","trade_no":"t-1","type":"alipay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+		},
+		{
+			name: "trade_status_REFUND_SUCCESS",
+			body: `{"code":1,"status":0,"trade_status":"REFUND_SUCCESS","pid":1234,"out_trade_no":"100","trade_no":"t-1","type":"wxpay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+		},
+	}
+	for _, tc := range refundedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			respBody = tc.body
+			got, err := adapter.QueryPayment(t.Context(), "100")
+			require.NoError(t, err)
+			require.Equal(t, PaymentPaid, got.State)
+			require.True(t, got.HasRefund)
+			require.Equal(t, "100", got.OrderNo)
+			require.Equal(t, "t-1", got.TradeNo)
+			require.Equal(t, "1234", got.MerchantRef)
+			require.EqualValues(t, 128, got.AmountFen)
+			require.Equal(t, CNY, got.Currency)
+		})
+	}
+
+	// 普通 status=1 不设置 HasRefund。
+	respBody = `{"code":1,"status":1,"trade_status":"TRADE_SUCCESS","pid":1234,"out_trade_no":"100","trade_no":"t-1","type":"wxpay","money":"1.28","endtime":"2026-12-01 11:00:00"}`
+	paid, err := adapter.QueryPayment(t.Context(), "100")
+	require.NoError(t, err)
+	require.Equal(t, PaymentPaid, paid.State)
+	require.False(t, paid.HasRefund)
+
+	// status=2 但身份、方式或金额非法时仍拒绝并返回 ErrMismatch。
+	for _, bad := range []string{
+		`{"code":1,"status":2,"pid":9999,"out_trade_no":"100","trade_no":"t-1","type":"wxpay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+		`{"code":1,"status":2,"pid":1234,"out_trade_no":"999","trade_no":"t-1","type":"wxpay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+		`{"code":1,"status":2,"pid":1234,"out_trade_no":"100","trade_no":"t-1","type":"qqpay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+		`{"code":1,"status":2,"pid":1234,"out_trade_no":"100","trade_no":"t-1","type":"wxpay","money":"0","endtime":"2026-12-01 11:00:00"}`,
+		`{"code":1,"status":2,"pid":1234,"out_trade_no":"100","trade_no":"","type":"wxpay","money":"1.28","endtime":"2026-12-01 11:00:00"}`,
+	} {
+		respBody = bad
+		_, err := adapter.QueryPayment(t.Context(), "100")
+		require.ErrorIs(t, err, ErrMismatch, bad)
+	}
 }

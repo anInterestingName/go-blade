@@ -88,9 +88,9 @@ func (s *Server) requireUserSetting(ctx context.Context, def settings.Definition
 func requestClaims(ctx context.Context) (*jwt.BladeClaims, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	tids, uids := md.Get(rpc.MetadataTenantID), md.Get(rpc.MetadataUserID)
-	claims := jwt.FromClaims(ctx)
-	if claims == nil || claims.UserID <= 0 || len(tids) != 1 || len(uids) != 1 ||
-		tids[0] != claims.TenantID || tids[0] != tenant.FromTenant(ctx) || uids[0] != strconv.FormatInt(claims.UserID, 10) {
+	claims, err := jwt.RequireTenantClaims(ctx)
+	if err != nil || len(tids) != 1 || len(uids) != 1 ||
+		tids[0] != claims.TenantID || uids[0] != strconv.FormatInt(claims.UserID, 10) {
 		return nil, status.Error(codes.Unauthenticated, "缺少明确身份")
 	}
 	return claims, nil

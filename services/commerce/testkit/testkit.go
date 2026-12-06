@@ -12,6 +12,7 @@ import (
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/services/commerce/internal/access"
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/inventory"
@@ -33,6 +34,7 @@ func embeddedContractAuth(operating string, system sv1.SystemServiceClient) (grp
 	reg, err := contract.Load(
 		cv1.File_api_proto_commerce_v1_commerce_proto,
 		cv1.File_api_proto_commerce_v1_payment_proto,
+		cv1.File_api_proto_commerce_v1_promo_proto,
 	)
 	if err != nil {
 		return nil, err
@@ -42,6 +44,7 @@ func embeddedContractAuth(operating string, system sv1.SystemServiceClient) (grp
 		Services: []string{
 			cv1.CommerceService_ServiceDesc.ServiceName,
 			cv1.CommercePaymentService_ServiceDesc.ServiceName,
+			cv1.CommercePromoService_ServiceDesc.ServiceName,
 		},
 		FixedTenant: operating,
 		Authorizer:  (access.BusinessPolicy{System: system}).ContractAuthorizer(),
@@ -49,10 +52,11 @@ func embeddedContractAuth(operating string, system sv1.SystemServiceClient) (grp
 	if err != nil {
 		return nil, err
 	}
-	// 共享嵌入式测试 gRPC 服务可能同时托管其他未迁移服务，仅拦截商城与支付方法。
+	// 共享嵌入式测试 gRPC 服务可能同时托管其他未迁移服务，仅拦截商城、支付与优惠码方法。
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if info == nil || (!strings.HasPrefix(info.FullMethod, "/commerce.v1.CommerceService/") &&
-			!strings.HasPrefix(info.FullMethod, "/commerce.v1.CommercePaymentService/")) {
+			!strings.HasPrefix(info.FullMethod, "/commerce.v1.CommercePaymentService/") &&
+			!strings.HasPrefix(info.FullMethod, "/commerce.v1.CommercePromoService/")) {
 			return handler(ctx, req)
 		}
 		return contractAuth(ctx, req, info, handler)
@@ -87,8 +91,8 @@ func NewEmbeddedCommerceWithFulfillment(
 	system sv1.SystemServiceClient,
 	key, hash string,
 	registrations map[string]FulfillmentProvider,
-	issuer *rpc.TestMachineIssuer,
-	rules []rpc.TestMachineRule,
+	issuer *rpctest.TestMachineIssuer,
+	rules []rpctest.TestMachineRule,
 	readers ...FulfillmentSettingsReader,
 ) (cv1.CommerceServiceServer, grpc.UnaryServerInterceptor, func(context.Context) (bool, error), error) {
 	t.Helper()

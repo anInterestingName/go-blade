@@ -111,6 +111,14 @@ func StopGRPC(ctx context.Context, server *grpc.Server) {
 	}
 }
 
+// MustNewRESTServer 创建禁用 go-zero 内置 trace.StartAgent 的 HTTP 服务端，
+// 避免与 pkg/trace.InitTracer 重复初始化或覆盖全局 OpenTelemetry TracerProvider，
+// 并防止 go-zero 将完整 OTLP URL（含协议头或路径）误传给 otlptracehttp.WithEndpoint。
+func MustNewRESTServer(conf rest.RestConf, opts ...rest.RunOption) *rest.Server {
+	conf.Telemetry.Disabled = true
+	return rest.MustNewServer(conf, opts...)
+}
+
 // ServeREST 使用 go-zero 的路由和超时装配，统一 HTTP/gRPC 服务的启动及停机编排。
 // 无 gRPC 监听的进程传入 nil server 和 nil listener。
 func ServeREST(ctx context.Context, manager *lifecycle.Manager, web *rest.Server, server *grpc.Server, listener net.Listener) error {

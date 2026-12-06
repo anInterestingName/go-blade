@@ -175,57 +175,46 @@ func handleGetPresignedURL(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
-// handleListAttaches 代理分页查询附件元数据列表。
-func handleListAttaches(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.ResourceClient },
-		errResourceUnavailable,
-		func(r *http.Request) (*resourcev1.ListAttachesRequest, error) {
-			origName := strings.TrimSpace(r.URL.Query().Get("originalName"))
-			if origName == "" {
-				origName = strings.TrimSpace(r.URL.Query().Get("original_name"))
-			}
-			if origName == "" {
-				origName = strings.TrimSpace(r.URL.Query().Get("name"))
-			}
-			return &resourcev1.ListAttachesRequest{
-				Current:      parseQueryInt64(r, "current", 1),
-				Size:         parseQueryInt64(r, "size", 10),
-				OriginalName: origName,
-				Extension:    strings.TrimSpace(r.URL.Query().Get("extension")),
-			}, nil
-		},
-		func(ctx context.Context, in *resourcev1.ListAttachesRequest, opts ...grpc.CallOption) (*resourcev1.ListAttachesResponse, error) {
-			return svcCtx.ResourceClient.ListAttaches(ctx, in, opts...)
-		},
-		func(rpcResp *resourcev1.ListAttachesResponse) *response.IPage[*AttachInfoVO] {
-			records := make([]*AttachInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, a := range rpcResp.GetRecords() {
-				if a == nil {
-					continue
-				}
-				records = append(records, &AttachInfoVO{
-					ID:              snowflake.ID(a.GetId()),
-					TenantID:        a.GetTenantId(),
-					Link:            a.GetLink(),
-					Domain:          a.GetDomain(),
-					Name:            a.GetName(),
-					OriginalName:    a.GetOriginalName(),
-					Extension:       a.GetExtension(),
-					Size:            a.GetAttachSize(),
-					AttachSize:      a.GetAttachSize(),
-					ContentType:     a.GetContentType(),
-					Status:          a.GetStatus(),
-					CreateUser:      snowflake.ID(a.GetCreateUser()),
-					CreateDept:      snowflake.ID(a.GetCreateDept()),
-					CreateTime:      a.GetCreateTime(),
-					StorageConfigID: snowflake.ID(a.GetStorageConfigId()),
-					StorageState:    a.GetStorageState(),
-				})
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// listAttachesBeforeInvoke 为查询附件列表补齐默认分页窗口并规整过滤条件。
+func listAttachesBeforeInvoke(_ context.Context, _ *http.Request, req *resourcev1.ListAttachesRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.OriginalName = strings.TrimSpace(req.OriginalName)
+	req.Extension = strings.TrimSpace(req.Extension)
+	return nil
+}
+
+// toListAttachesVO 将附件列表响应转换为兼容分页 VO。
+func toListAttachesVO(rpcResp *resourcev1.ListAttachesResponse) *response.IPage[*AttachInfoVO] {
+	records := make([]*AttachInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, a := range rpcResp.GetRecords() {
+		if a == nil {
+			continue
+		}
+		records = append(records, &AttachInfoVO{
+			ID:              snowflake.ID(a.GetId()),
+			TenantID:        a.GetTenantId(),
+			Link:            a.GetLink(),
+			Domain:          a.GetDomain(),
+			Name:            a.GetName(),
+			OriginalName:    a.GetOriginalName(),
+			Extension:       a.GetExtension(),
+			Size:            a.GetAttachSize(),
+			AttachSize:      a.GetAttachSize(),
+			ContentType:     a.GetContentType(),
+			Status:          a.GetStatus(),
+			CreateUser:      snowflake.ID(a.GetCreateUser()),
+			CreateDept:      snowflake.ID(a.GetCreateDept()),
+			CreateTime:      a.GetCreateTime(),
+			StorageConfigID: snowflake.ID(a.GetStorageConfigId()),
+			StorageState:    a.GetStorageState(),
+		})
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
 
 // toAttachDeleteVO 将批量删除附件的 RPC 响应适配为兼容 VO。
@@ -237,53 +226,45 @@ func toAttachDeleteVO(rpcResp *resourcev1.DeleteAttachesResponse) *AttachDeleteV
 	return result
 }
 
-// handleListOssConfigs 代理分页查询多租户 OSS 配置列表（SecretKey 自动掩码脱敏）。
-func handleListOssConfigs(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return HandleQueryToGRPC(
-		func() any { return svcCtx.ResourceClient },
-		errResourceUnavailable,
-		func(r *http.Request) (*resourcev1.ListOssConfigsRequest, error) {
-			ossCode := strings.TrimSpace(r.URL.Query().Get("ossCode"))
-			if ossCode == "" {
-				ossCode = strings.TrimSpace(r.URL.Query().Get("oss_code"))
-			}
-			return &resourcev1.ListOssConfigsRequest{
-				Current:  parseQueryInt64(r, "current", 1),
-				Size:     parseQueryInt64(r, "size", 10),
-				Category: strings.TrimSpace(r.URL.Query().Get("category")),
-				OssCode:  ossCode,
-			}, nil
-		},
-		func(ctx context.Context, in *resourcev1.ListOssConfigsRequest, opts ...grpc.CallOption) (*resourcev1.ListOssConfigsResponse, error) {
-			return svcCtx.ResourceClient.ListOssConfigs(ctx, in, opts...)
-		},
-		func(rpcResp *resourcev1.ListOssConfigsResponse) *response.IPage[*OssConfigInfoVO] {
-			records := make([]*OssConfigInfoVO, 0, len(rpcResp.GetRecords()))
-			for _, c := range rpcResp.GetRecords() {
-				if c == nil {
-					continue
-				}
-				vo := &OssConfigInfoVO{
-					ID:         snowflake.ID(c.GetId()),
-					TenantID:   c.GetTenantId(),
-					Category:   c.GetCategory(),
-					OssCode:    c.GetOssCode(),
-					Endpoint:   c.GetEndpoint(),
-					AccessKey:  c.GetAccessKey(),
-					SecretKey:  c.GetSecretKey(),
-					BucketName: c.GetBucketName(),
-					Region:     c.GetRegion(),
-					BaseDir:    c.GetBaseDir(),
-					Remark:     c.GetRemark(),
-					Status:     c.GetStatus(),
-					CreateTime: c.GetCreateTime(),
-				}
-				crypto.MaskStruct(vo)
-				records = append(records, vo)
-			}
-			return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
-		},
-	)
+// listOssConfigsBeforeInvoke 为查询多租户 OSS 配置补齐默认分页窗口并规整过滤条件。
+func listOssConfigsBeforeInvoke(_ context.Context, _ *http.Request, req *resourcev1.ListOssConfigsRequest) error {
+	if req.Current == 0 {
+		req.Current = 1
+	}
+	if req.Size == 0 {
+		req.Size = 10
+	}
+	req.Category = strings.TrimSpace(req.Category)
+	req.OssCode = strings.TrimSpace(req.OssCode)
+	return nil
+}
+
+// toListOssConfigsVO 将多租户 OSS 配置响应转换为脱敏分页 VO。
+func toListOssConfigsVO(rpcResp *resourcev1.ListOssConfigsResponse) *response.IPage[*OssConfigInfoVO] {
+	records := make([]*OssConfigInfoVO, 0, len(rpcResp.GetRecords()))
+	for _, c := range rpcResp.GetRecords() {
+		if c == nil {
+			continue
+		}
+		vo := &OssConfigInfoVO{
+			ID:         snowflake.ID(c.GetId()),
+			TenantID:   c.GetTenantId(),
+			Category:   c.GetCategory(),
+			OssCode:    c.GetOssCode(),
+			Endpoint:   c.GetEndpoint(),
+			AccessKey:  c.GetAccessKey(),
+			SecretKey:  c.GetSecretKey(),
+			BucketName: c.GetBucketName(),
+			Region:     c.GetRegion(),
+			BaseDir:    c.GetBaseDir(),
+			Remark:     c.GetRemark(),
+			Status:     c.GetStatus(),
+			CreateTime: c.GetCreateTime(),
+		}
+		crypto.MaskStruct(vo)
+		records = append(records, vo)
+	}
+	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
 
 // handleEnableOssConfig 代理启用指定的多租户 OSS 配置。
@@ -316,24 +297,11 @@ func handleEnableOssConfig(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	)
 }
 
-// handleBindAttachmentStorage 将显式核对请求通过泛型桥接转发给 Resource。
-func handleBindAttachmentStorage(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	type request struct {
-		ID              snowflake.ID  `json:"id"`
-		StorageConfigID *snowflake.ID `json:"storage_config_id"`
+// toBindAttachmentStorageVO 将存储绑定核对结果转换为兼容 VO。
+func toBindAttachmentStorageVO(out *resourcev1.BindAttachmentStorageResponse) map[string]any {
+	return map[string]any{
+		"id":                snowflake.ID(out.GetAttach().GetId()),
+		"storage_config_id": snowflake.ID(out.GetAttach().GetStorageConfigId()),
+		"storage_state":     out.GetAttach().GetStorageState(),
 	}
-	return HandleJSONToGRPC(func() any { return svcCtx.ResourceClient }, errResourceUnavailable,
-		func(ctx context.Context, req *request) (*resourcev1.BindAttachmentStorageRequest, error) {
-			if req.StorageConfigID == nil {
-				return nil, xerr.NewCodeError(xerr.RequestParamError, "必须显式指定原存储配置ID")
-			}
-			return &resourcev1.BindAttachmentStorageRequest{Id: req.ID.Int64(), StorageConfigId: req.StorageConfigID.Int64()}, nil
-		},
-		func(ctx context.Context, req *resourcev1.BindAttachmentStorageRequest, opts ...grpc.CallOption) (*resourcev1.BindAttachmentStorageResponse, error) {
-			return svcCtx.ResourceClient.BindAttachmentStorage(ctx, req, opts...)
-		},
-		func(out *resourcev1.BindAttachmentStorageResponse) map[string]any {
-			return map[string]any{"id": snowflake.ID(out.Attach.Id), "storage_config_id": snowflake.ID(out.Attach.StorageConfigId), "storage_state": out.Attach.StorageState}
-		},
-	)
 }

@@ -8,20 +8,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
-	"testing/fstest"
 
-	"github.com/glebarez/sqlite"
 	"github.com/go-blade/api/openapi"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
-	"github.com/go-blade/pkg/migration"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
-	"gorm.io/gorm"
 )
 
 // TestFrontendBatch2_ConcreteSchemas 验证工单 07-12 所有网关端点均定义了具体 Request/Response Schema。
@@ -81,11 +78,11 @@ func TestFrontendBatch2_ConcreteSchemas(t *testing.T) {
 	}
 
 	expectedSchemas := []string{
-		"DeptInfo", "SaveDeptRequest", "GetDeptTreeResponse", "GetDeptTreeResponseResponse",
-		"DictInfo", "SaveDictRequest", "ListDictsResponse", "ListDictsResponseResponse",
-		"PostInfo", "SavePostRequest", "ListPostsResponse", "ListPostsResponseResponse",
-		"RoleInfo", "SaveRoleRequest", "ListRolesResponse", "ListRolesResponseResponse",
-		"GetRoleMenuIdsResponse", "GetRoleMenuIdsResponseResponse",
+		"DeptInfo", "SaveDeptRequest", "GetDeptTreeResponse", "GetDeptTreeResponseVOResponse",
+		"DictInfo", "SaveDictRequest", "ListDictsResponse", "ListDictsResponseVOResponse",
+		"PostInfo", "SavePostRequest", "ListPostsResponse", "ListPostsResponseVOResponse",
+		"RoleInfo", "SaveRoleRequest", "ListRolesResponse", "ListRolesResponseVOResponse",
+		"GetRoleMenuIdsResponse", "GetRoleMenuIdsResponseVOResponse",
 		"GrantRoleMenusRequest", "GrantRoleMenusResponseResponse",
 		"GrantRoleDataScopeRequest", "GrantRoleDataScopeResponseResponse",
 	}
@@ -94,103 +91,38 @@ func TestFrontendBatch2_ConcreteSchemas(t *testing.T) {
 	}
 }
 
-// TestFrontendBatch2_Migration000007_PostNavigationAndDictSeeds 验证 000007 增量迁移幂等补齐岗位导航、按钮归属与字典种子。
-func TestFrontendBatch2_Migration000007_PostNavigationAndDictSeeds(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+// TestFrontendBatch2_PostgreSQLReferenceSeed_PostNavigationAndDicts 验证 PostgreSQL 000002_reference_seed 与 000003_dict_value_en 覆盖岗位导航、超管授权与字典种子。
+func TestFrontendBatch2_PostgreSQLReferenceSeed_PostNavigationAndDicts(t *testing.T) {
+	seedRaw, err := os.ReadFile("../../../deploy/sql/postgresql/migrations/000002_reference_seed.up.sql")
 	require.NoError(t, err)
-	sqlDB, err := db.DB()
+	seedSQL := string(seedRaw)
+
+	dictEnRaw, err := os.ReadFile("../../../deploy/sql/postgresql/migrations/000003_dict_value_en.up.sql")
 	require.NoError(t, err)
-	defer func() { _ = sqlDB.Close() }()
+	dictEnSQL := string(dictEnRaw)
 
-	mig01, err := os.ReadFile("../../../deploy/sql/migrations/000001_init_core_schema.up.sql")
-	require.NoError(t, err)
-	mig05, err := os.ReadFile("../../../deploy/sql/migrations/000005_add_rbac_read_permissions.up.sql")
-	require.NoError(t, err)
-	mig06, err := os.ReadFile("../../../deploy/sql/migrations/000006_add_param_navigation.up.sql")
-	require.NoError(t, err)
-	mig07, err := os.ReadFile("../../../deploy/sql/migrations/000007_add_post_navigation_and_dict_seed.up.sql")
-	require.NoError(t, err)
+	// 1. 校验岗位菜单及 post:add / post:delete 按钮归属到岗位菜单 1123598815738675207 下
+	assert.Contains(t, seedSQL, "(1123598815738675207, 1123598815738675200, 'post', '岗位管理', '', '/system/post', 'views/system/post', 'el-icon-Briefcase', 7, 1, '', 1, 0)")
+	assert.Contains(t, seedSQL, "(1123598815738675335, 1123598815738675207, 'gw_post_add', '岗位提交(网关权限)', 'button', '', '', '', 12, 2, 'post:add', 1, 0)")
+	assert.Contains(t, seedSQL, "(1123598815738675336, 1123598815738675207, 'gw_post_delete', '岗位删除(网关权限)', 'button', '', '', '', 13, 2, 'post:delete', 1, 0)")
 
-	fs := fstest.MapFS{
-		"000001_init_core_schema.up.sql":                  &fstest.MapFile{Data: mig01},
-		"000005_add_rbac_read_permissions.up.sql":         &fstest.MapFile{Data: mig05},
-		"000006_add_param_navigation.up.sql":              &fstest.MapFile{Data: mig06},
-		"000007_add_post_navigation_and_dict_seed.up.sql": &fstest.MapFile{Data: mig07},
-	}
-
-	require.NoError(t, db.Exec(`CREATE TABLE IF NOT EXISTS blade_role (
-		id bigint NOT NULL PRIMARY KEY,
-		tenant_id varchar(12) NOT NULL DEFAULT '000000',
-		role_name varchar(50) NOT NULL,
-		role_alias varchar(50) NOT NULL,
-		is_deleted smallint DEFAULT 0
-	)`).Error)
-
-	_, err = migration.NewRunner(db, fs).Up(t.Context())
-	require.NoError(t, err)
-
-	require.NoError(t, db.Exec(`INSERT INTO blade_role (id, tenant_id, role_name, role_alias, is_deleted) VALUES
-		(1123598816738675201, '000000', '超级管理员', 'administrator', 0),
-		(1123598816738675202, '000000', '普通用户', 'user', 0),
-		(2123598816738675201, '100001', '外部管理员', 'administrator', 0)`).Error)
-	require.NoError(t, db.Exec(`INSERT INTO blade_menu (id, parent_id, code, name, category, action) VALUES
-		(1123598815738675200, 0, 'system', '系统管理', 1, ''),
-		(1123598815738675203, 1123598815738675200, 'role', '角色管理', 1, ''),
-		(1123598815738675204, 1123598815738675200, 'menu', '菜单管理', 1, '')`).Error)
-
-	// 重放 000007 验证在已有角色与种子按钮场景下正确归属且不重复插入
-	_, err = migration.NewRunner(db, fstest.MapFS{
-		"000008_replay_07.up.sql": &fstest.MapFile{Data: mig07},
-	}).Up(t.Context())
-	require.NoError(t, err)
-
-	var postMenu struct {
-		ParentID  int64
-		Code      string
-		Path      string
-		Component string
-		Icon      string
-		Sort      int
-	}
-	require.NoError(t, db.Table("blade_menu").Where("id = ?", int64(1123598815738675207)).First(&postMenu).Error)
-	assert.Equal(t, int64(1123598815738675200), postMenu.ParentID)
-	assert.Equal(t, "post", postMenu.Code)
-	assert.Equal(t, "/system/post", postMenu.Path)
-	assert.Equal(t, "views/system/post", postMenu.Component)
-	assert.Equal(t, "el-icon-Briefcase", postMenu.Icon)
-	assert.Equal(t, 7, postMenu.Sort)
-
-	// 校验 post:add 和 post:delete 按钮已挂到岗位菜单 1123598815738675207 下
-	var postBtnCount int64
-	require.NoError(t, db.Table("blade_menu").
-		Where("id IN ? AND parent_id = ?", []int64{1123598815738675335, 1123598815738675336}, int64(1123598815738675207)).
-		Count(&postBtnCount).Error)
-	assert.EqualValues(t, 2, postBtnCount)
-
-	// 校验默认管理租户超管关联了新增菜单及按钮，而普通角色和外租户未隐式扩权
-	for _, mid := range []int64{
-		1123598815738675207,
-		1123598815738675335,
-		1123598815738675336,
-		1123598815738675343,
-		1123598815738675344,
+	// 2. 校验默认管理租户超管 1123598816738675201 关联新增菜单及按钮，且种子中不包含普通角色隐式扩权
+	for _, mid := range []string{
+		"1123598815738675207",
+		"1123598815738675335",
+		"1123598815738675336",
+		"1123598815738675343",
+		"1123598815738675344",
 	} {
-		var c int64
-		require.NoError(t, db.Table("blade_role_menu").
-			Where("role_id = ? AND menu_id = ?", int64(1123598816738675201), mid).
-			Count(&c).Error)
-		assert.EqualValues(t, 1, c, "administrator 缺少菜单关联 %d", mid)
+		assert.Contains(t, seedSQL, "1123598816738675201, "+mid+")", "administrator 缺少菜单关联 %s", mid)
+		assert.NotContains(t, seedSQL, "1123598816738675202, "+mid+")", "普通角色不应被授予菜单关联 %s", mid)
 	}
-	var nonAdminGrants int64
-	require.NoError(t, db.Table("blade_role_menu").Where("role_id <> ?", int64(1123598816738675201)).Count(&nonAdminGrants).Error)
-	assert.Zero(t, nonAdminGrants)
 
-	// 校验 post_category (1根 + 4子项 = 5) 与 data_scope_type (1根 + 5子项 = 6) 字典种子
-	var postCatCount, dsTypeCount int64
-	require.NoError(t, db.Table("blade_dict").Where("code = ?", "post_category").Count(&postCatCount).Error)
-	require.NoError(t, db.Table("blade_dict").Where("code = ?", "data_scope_type").Count(&dsTypeCount).Error)
-	assert.EqualValues(t, 5, postCatCount)
-	assert.EqualValues(t, 6, dsTypeCount)
+	// 3. 校验 post_category (1根 + 4子项 = 5) 与 data_scope_type (1根 + 5子项 = 6) 字典种子及英文标签
+	assert.Equal(t, 5, strings.Count(seedSQL, "'post_category'"))
+	assert.Equal(t, 6, strings.Count(seedSQL, "'data_scope_type'"))
+	assert.Contains(t, dictEnSQL, "'post_category'")
+	assert.Contains(t, dictEnSQL, "'data_scope_type'")
 }
 
 // TestGateway_Batch2_RoleMenuKeys_DataScope_And_TreeProtections 在真实 Gateway->gRPC->System 链上验证工单 07-12 核心闭环。

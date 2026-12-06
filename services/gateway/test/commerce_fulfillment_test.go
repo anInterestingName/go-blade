@@ -9,6 +9,7 @@ import (
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	ct "github.com/go-blade/services/commerce/testkit"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -37,16 +38,16 @@ func (memberDelivery) SubmitFulfillment(_ context.Context, r *fv1.SubmitFulfillm
 	return &fv1.FulfillmentResult{FulfillmentId: r.GetFulfillmentId(), Status: fv1.FulfillmentStatus_FULFILLMENT_STATUS_DELIVERED}, nil
 }
 
-func memberRegistration(t *testing.T) (map[string]ct.FulfillmentProvider, *rpc.TestMachineIssuer, []rpc.TestMachineRule) {
+func memberRegistration(t *testing.T) (map[string]ct.FulfillmentProvider, *rpctest.TestMachineIssuer, []rpctest.TestMachineRule) {
 	t.Helper()
-	rules := []rpc.TestMachineRule{{
+	rules := []rpctest.TestMachineRule{{
 		Target:   "member",
 		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
 		Scope:    "blade.rpc.member.fulfillment",
 		Callers:  []string{"commerce"},
 		Identity: "machine",
 	}}
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "member")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "member")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	server := rpc.NewServer(grpc.ChainUnaryInterceptor(issuer.ServerInterceptor(t, "member", rules)))

@@ -1,0 +1,130 @@
+// Package server 实现 SystemService gRPC 服务契约。
+package server
+
+import (
+	"context"
+	"time"
+
+	"github.com/go-blade/api/events"
+	settingsv1 "github.com/go-blade/api/proto/settings/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/mq"
+	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/translation"
+	"github.com/go-blade/services/system/internal/svc"
+	"github.com/zeromicro/go-zero/core/logx"
+	"gorm.io/gorm"
+)
+
+const maxPageSize = 500
+
+// SystemServer 实现 systemv1.SystemServiceServer 与 settingsv1.SettingsServiceServer 接口契约。
+type SystemServer struct {
+	systemv1.UnimplementedSystemServiceServer
+	settingsv1.UnimplementedSettingsServiceServer
+	svcCtx              *svc.ServiceContext
+	settingsReg         *settings.Registry
+	settingsCallers     map[string]pkgrpc.ServiceCallerPolicy
+	settingsRedis       settingRedisStore
+	settingsTTL         time.Duration
+	settingsInvAttempts int
+	settingsInvBackoff  time.Duration
+	settingsStore       managedSettingStore
+	settingsCache       *settingCache
+	userTranslations    *translation.Resolver[userRelationFields]
+	dictCache           *dictGroupCache
+}
+
+// NewSystemServer 构造 SystemServer 实例。
+func NewSystemServer(svcCtx *svc.ServiceContext, opts ...SystemServerOption) *SystemServer {
+	s := &SystemServer{
+		svcCtx: svcCtx,
+	}
+	s.initSettingsComponents(opts...)
+	s.userTranslations = newUserTranslations(s)
+	if svcCtx.Redis != nil {
+		s.dictCache = newDictGroupCache(svcCtx.Redis)
+	}
+	return s
+}
+
+// executeWithRBACOutbox 在同一本地数据库事务中执行 RBAC 写操作并将权限变更事件原子落盘至 `blade_mq_outbox`（若表存在），
+// 事务提交后立即推进一次 OutboxRelay 扫描投递；若测试环境未迁移 Outbox 表则回退至直接发布。
+func (s *SystemServer) executeWithRBACOutbox(
+	ctx context.Context,
+	action string,
+	roleIDs []int64,
+	userIDs []int64,
+	bizFn func(tx *gorm.DB) error,
+) error {
+	tenantID := tenant.FromTenant(ctx)
+	ev := events.RBACChangedEvent{
+		TenantID: rbacChangedTenant(tenantID, action),
+		Action:   action,
+		RoleIDs:  roleIDs,
+		UserIDs:  userIDs,
+	}
+
+	if s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{}) {
+		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, events.TopicRBACChanged, ev, bizFn, mq.WithKey(tenantID)); err != nil {
+			return err
+		}
+		s.flushOutboxOnce(ctx)
+		return nil
+	}
+
+	if err := s.svcCtx.DB.WithContext(ctx).Transaction(bizFn); err != nil {
+		return err
+	}
+	s.publishRBACChanged(ctx, action, roleIDs, userIDs)
+	return nil
+}
+
+func (s *SystemServer) flushOutboxOnce(ctx context.Context) {
+	if s == nil || s.svcCtx == nil {
+		return
+	}
+	s.svcCtx.FlushOutboxOnce(ctx)
+}
+
+// publishRBACChanged 向消息队列发布 RBAC 权限变更广播事件，通知所有网关实例实时失效权限缓存。
+func (s *SystemServer) publishRBACChanged(ctx context.Context, action string, roleIDs []int64, userIDs []int64) {
+	if s == nil || s.svcCtx == nil {
+		return
+	}
+	broker := s.svcCtx.MQBroker
+	if broker == nil {
+		return
+	}
+	tenantID := tenant.FromTenant(ctx)
+	ev := events.RBACChangedEvent{
+		TenantID: rbacChangedTenant(tenantID, action),
+		Action:   action,
+		RoleIDs:  roleIDs,
+		UserIDs:  userIDs,
+	}
+	if err := broker.Publish(ctx, events.TopicRBACChanged, ev, mq.WithKey(tenantID)); err != nil {
+		logx.WithContext(ctx).Errorf("[system-rbac] publish rbac changed event failed: %v", err)
+	}
+}
+
+func normalizePage(current, size int64) (int64, int64) {
+	return database.NormalizePage(current, size, 10, maxPageSize)
+}
+
+// isSuperAdmin 判断逗号分隔的角色字符串中是否包含超级管理员角色（administrator 或 admin）。
+func isSuperAdmin(roleNames string) bool {
+	return jwt.IsSuperAdminRole(roleNames)
+}
+
+// rbacChangedTenant 全局菜单变更失效全部租户权限，其余授权变更保持租户隔离。
+func rbacChangedTenant(tenantID, action string) string {
+	if action == "save_menu" || action == "delete_menus" {
+		return ""
+	}
+	return tenantID
+}

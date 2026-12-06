@@ -45,9 +45,11 @@ type vpnPlanMock struct {
 	listPlansErr    error
 	getPlanErr      error
 	listVersionsErr error
+	lastList        *v1.ListPlansRequest
 }
 
 func (m *vpnPlanMock) ListPlans(_ context.Context, in *v1.ListPlansRequest, _ ...grpc.CallOption) (*v1.ListPlansResponse, error) {
+	m.lastList = in
 	if m.listPlansErr != nil {
 		return nil, m.listPlansErr
 	}
@@ -55,6 +57,12 @@ func (m *vpnPlanMock) ListPlans(_ context.Context, in *v1.ListPlansRequest, _ ..
 		Current: in.GetCurrent(),
 		Size:    in.GetSize(),
 		Total:   1,
+		StatusCounts: &v1.PlanStatusCounts{
+			All:       4,
+			Published: 2,
+			HasDraft:  1,
+			Retired:   1,
+		},
 		Records: []*v1.PlanView{{
 			Id:       9223372036854775807,
 			Code:     "hk-30",
@@ -186,11 +194,14 @@ func TestVPNPlanRoutes_QueryErrorMappingAndVO(t *testing.T) {
 		return out.Code, decodeEnvelope(t, out), out.Body.String(), out.Header()
 	}
 
-	// 1. Happy paths: ListPlans & GetPlan VO 扁平字段（含 string ID/revision/quotaBytes）
-	code, env, raw, hdr := call("/list?current=1&size=10")
+	// 1. Happy paths: ListPlans & GetPlan VO 扁平字段（含 string ID/revision/quotaBytes 与筛选参数/statusCounts）
+	code, env, raw, hdr := call("/list?current=1&size=10&keyword=hk&status=published")
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "no-store", hdr.Get("Cache-Control"))
 	require.True(t, env.Success)
+	require.Equal(t, "hk", mock.lastList.GetKeyword())
+	require.Equal(t, "published", mock.lastList.GetStatus())
+	require.Contains(t, raw, `"statusCounts":{"all":4,"published":2,"hasDraft":1,"retired":1}`)
 	require.Contains(t, raw, `"id":"9223372036854775807"`)
 	require.Contains(t, raw, `"revision":"2"`)
 	require.Contains(t, raw, `"quotaBytes":"107374182400"`)

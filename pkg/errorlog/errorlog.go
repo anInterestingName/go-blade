@@ -4,11 +4,8 @@
 package errorlog
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
@@ -16,7 +13,9 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logpipeline"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
@@ -72,121 +71,40 @@ type Entry struct {
 }
 
 // Recorder 定义系统异常日志记录器接口。
-type Recorder interface {
-	// Record 记录一条系统异常日志。
-	Record(ctx context.Context, entry Entry) error
-}
+type Recorder = logpipeline.Recorder[Entry]
 
 // MemoryRecorder 线程安全的内存环形异常日志记录器，适用于进程内快速诊断与单元测试断言。
-type MemoryRecorder struct {
-	mu      sync.RWMutex
-	maxSize int
-	entries []Entry
-}
-
-// NewMemoryRecorder 创建指定容量的内存异常日志记录器。
-func NewMemoryRecorder(maxEntries ...int) *MemoryRecorder {
-	limit := DefaultMaxMemoryEntries
-	if len(maxEntries) > 0 && maxEntries[0] > 0 {
-		limit = maxEntries[0]
-	}
-	return &MemoryRecorder{
-		maxSize: limit,
-		entries: make([]Entry, 0, 32),
-	}
-}
-
-// Record 将异常日志追加至内存缓冲区（超出容量时淘汰最旧记录）。
-func (r *MemoryRecorder) Record(_ context.Context, entry Entry) error {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.entries) >= r.maxSize {
-		copy(r.entries, r.entries[1:])
-		r.entries[len(r.entries)-1] = entry
-		return nil
-	}
-	r.entries = append(r.entries, entry)
-	return nil
-}
-
-// Entries 返回当前内存中记录的所有异常日志副本。
-func (r *MemoryRecorder) Entries() []Entry {
-	if r == nil {
-		return nil
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	cp := make([]Entry, len(r.entries))
-	copy(cp, r.entries)
-	return cp
-}
+type MemoryRecorder = logpipeline.MemoryRecorder[Entry]
 
 // MQRecorder 将系统异常日志异步发布至 `pkg/mq` 消息队列的记录器实现。
-type MQRecorder struct {
-	broker mq.Broker
-	topic  string
-}
+type MQRecorder = logpipeline.MQRecorder[Entry]
 
-// NewMQRecorder 构造基于消息队列的异常日志记录器。
-func NewMQRecorder(broker mq.Broker, topic ...string) *MQRecorder {
-	if broker == nil {
-		broker = mq.DefaultBroker()
-	}
-	t := ErrorLogEventTopic
-	if len(topic) > 0 && strings.TrimSpace(topic[0]) != "" {
-		t = strings.TrimSpace(topic[0])
-	}
-	return &MQRecorder{
-		broker: broker,
-		topic:  t,
-	}
-}
+// MultiRecorder 组合多个异常日志记录器顺序写入。
+type MultiRecorder = logpipeline.MultiRecorder[Entry]
 
-// Record 将异常日志发布至消息队列主题。
-func (r *MQRecorder) Record(ctx context.Context, entry Entry) error {
-	if r == nil || r.broker == nil {
-		return nil
-	}
+func prepareErrorMQEntry(entry *Entry) string {
 	if entry.ID == 0 {
 		entry.ID = snowflake.NextID()
 	}
 	if entry.CreatedAt.IsZero() {
 		entry.CreatedAt = time.Now()
 	}
-	return r.broker.Publish(ctx, r.topic, entry, mq.WithKey(entry.TenantID))
+	return entry.TenantID
 }
 
-// MultiRecorder 组合多个异常日志记录器顺序写入。
-type MultiRecorder struct {
-	recorders []Recorder
+// NewMemoryRecorder 创建指定容量的内存异常日志记录器。
+func NewMemoryRecorder(maxEntries ...int) *MemoryRecorder {
+	return logpipeline.NewMemoryRecorder[Entry](DefaultMaxMemoryEntries, nil, maxEntries...)
+}
+
+// NewMQRecorder 构造基于消息队列的异常日志记录器。
+func NewMQRecorder(broker mq.Broker, topic ...string) *MQRecorder {
+	return logpipeline.NewMQRecorder(broker, ErrorLogEventTopic, prepareErrorMQEntry, topic...)
 }
 
 // NewMultiRecorder 构造多路组合异常日志记录器。
 func NewMultiRecorder(recorders ...Recorder) *MultiRecorder {
-	valid := make([]Recorder, 0, len(recorders))
-	for _, rec := range recorders {
-		if rec != nil {
-			valid = append(valid, rec)
-		}
-	}
-	return &MultiRecorder{recorders: valid}
-}
-
-// Record 依次向内部所有 Recorder 写入异常日志。
-func (m *MultiRecorder) Record(ctx context.Context, entry Entry) error {
-	if m == nil {
-		return nil
-	}
-	var firstErr error
-	for _, rec := range m.recorders {
-		if err := rec.Record(ctx, entry); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return logpipeline.NewMultiRecorder(recorders...)
 }
 
 type capturedErrorHolder struct {
@@ -221,32 +139,27 @@ func ensureResponseReporterHook() {
 	})
 }
 
-type statusCaptureWriter struct {
-	http.ResponseWriter
-	statusCode int
-	written    bool
+type errorLogOptions struct {
+	trustedCIDRs []string
+	maxBodyBytes int64
 }
 
-func (w *statusCaptureWriter) WriteHeader(code int) {
-	if !w.written {
-		w.statusCode = code
-		w.written = true
+// ErrorLogOption 定义 ErrorLogMiddleware 的可选行为配置。
+type ErrorLogOption func(*errorLogOptions)
+
+// WithTrustedProxyCIDRs 配置提取客户端真实 IP 时可采信 X-Forwarded-For 的反向代理网段。
+func WithTrustedProxyCIDRs(cidrs ...string) ErrorLogOption {
+	return func(o *errorLogOptions) {
+		o.trustedCIDRs = append(o.trustedCIDRs, cidrs...)
 	}
-	w.ResponseWriter.WriteHeader(code)
 }
 
-func (w *statusCaptureWriter) Write(b []byte) (int, error) {
-	if !w.written {
-		w.statusCode = http.StatusOK
-		w.written = true
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-// Flush 透传 http.Flusher 接口，保障 SSE 等流式接口不受中间件包装影响。
-func (w *statusCaptureWriter) Flush() {
-	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
+// WithMaxBodyBytes 配置异常采集采样请求正文的最大字节数（默认为 64 KiB）。
+func WithMaxBodyBytes(limit int64) ErrorLogOption {
+	return func(o *errorLogOptions) {
+		if limit > 0 {
+			o.maxBodyBytes = limit
+		}
 	}
 }
 
@@ -254,33 +167,34 @@ func (w *statusCaptureWriter) Flush() {
 // 1. 自动挂载 `response.SetServerErrorReporter` 捕获经 `ResultResponse` 脱敏收敛的内部 gRPC/DB 500 错误；
 // 2. 自动捕获 Handler 链中的未恢复 Panic，记录完整调用栈并向客户端返回标准脱敏 500 JSON 响应；
 // 3. 自动捕获任何直接写出 HTTP Status >= 500 的异常响应；
-// 4. 对请求体执行 `auditlog.MaskRequestBody` 脱敏或省略后写入 `Recorder`（如投递至 `"blade.log.error"`）。
-func ErrorLogMiddleware(serviceName string, recorder Recorder) func(http.HandlerFunc) http.HandlerFunc {
+// 4. 复用上下文中有界请求体副本并执行 `auditlog.MaskRequestBody` 脱敏或省略后写入 `Recorder`。
+func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogOption) func(http.HandlerFunc) http.HandlerFunc {
 	ensureResponseReporterHook()
 	if strings.TrimSpace(serviceName) == "" {
 		serviceName = "go-blade-http"
+	}
+	var cfg errorLogOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			var bodyBytes []byte
+			var bodyTruncated bool
 			contentType := strings.ToLower(r.Header.Get("Content-Type"))
 			isMultipart := strings.HasPrefix(contentType, "multipart/")
 			if r.Body != nil && !isMultipart && !auditlog.PayloadOmitted(r.Context()) {
-				if b, err := io.ReadAll(r.Body); err == nil {
-					bodyBytes = b
-				}
-				r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+				r, bodyBytes, bodyTruncated = httputil.CaptureRequestBody(r, cfg.maxBodyBytes)
 			}
 
 			holder := &capturedErrorHolder{}
 			ctx := context.WithValue(r.Context(), errorHolderCtxKey, holder)
 			r = r.WithContext(ctx)
 
-			sw := &statusCaptureWriter{
-				ResponseWriter: w,
-				statusCode:     http.StatusOK,
-			}
+			sw := httputil.NewStatusWriter(w)
 
 			defer func() {
 				if recPanic := recover(); recPanic != nil {
@@ -295,7 +209,7 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder) func(http.Handler
 					holder.mu.Unlock()
 
 					logx.WithContext(ctx).Errorf("[HTTP-PANIC] path=%s panic=%v\n%s", r.URL.Path, recPanic, stack)
-					if !sw.written {
+					if !sw.Written() {
 						response.FailJsonWithStatus(
 							ctx,
 							sw,
@@ -312,9 +226,9 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder) func(http.Handler
 				stack := holder.stack
 				holder.mu.Unlock()
 
-				if errMsg == "" && sw.statusCode >= http.StatusInternalServerError {
+				if errMsg == "" && sw.StatusCode() >= http.StatusInternalServerError {
 					errType = "http_5xx"
-					errMsg = fmt.Sprintf("HTTP status %d %s", sw.statusCode, http.StatusText(sw.statusCode))
+					errMsg = fmt.Sprintf("HTTP status %d %s", sw.StatusCode(), http.StatusText(sw.StatusCode()))
 				}
 
 				if errMsg == "" || recorder == nil {
@@ -341,11 +255,13 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder) func(http.Handler
 				maskedBody := ""
 				if isMultipart {
 					maskedBody = "[multipart/form-data]"
+				} else if bodyTruncated {
+					maskedBody = auditlog.OmittedRequestBody
 				} else if len(bodyBytes) > 0 {
 					maskedBody = auditlog.MaskRequestBody(bodyBytes)
 				}
 
-				statusCode := sw.statusCode
+				statusCode := sw.StatusCode()
 				if statusCode < http.StatusInternalServerError {
 					statusCode = xerr.ServerCommonError
 				}
@@ -371,7 +287,7 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder) func(http.Handler
 					ErrorType:   errType,
 					ErrorMsg:    errMsg,
 					StackTrace:  stack,
-					ClientIP:    extractIP(r),
+					ClientIP:    httputil.ExtractClientIP(r, cfg.trustedCIDRs...),
 					TraceID:     traceID,
 					CreatedAt:   time.Now(),
 				}
@@ -391,21 +307,4 @@ func truncateStack(s string) string {
 		return s
 	}
 	return s[:MaxStackTraceLen]
-}
-
-func extractIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
-		}
-	}
-	if xrip := strings.TrimSpace(r.Header.Get("X-Real-Ip")); xrip != "" {
-		return xrip
-	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
 }

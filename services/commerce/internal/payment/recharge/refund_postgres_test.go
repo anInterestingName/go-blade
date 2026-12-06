@@ -26,7 +26,7 @@ func TestPostgreSQLRechargeRefund(t *testing.T) {
 	buyer := userContext(t.Context(), "shop", 711, 8)
 	ops := database.WithDataScope(userContext(t.Context(), "shop", 712, 9), database.DataScope{Type: database.DataScopeAll})
 	limited := database.WithDataScope(ops, database.DataScope{Type: database.DataScopeDept, DeptID: 9})
-	m := enableMerchant(t, ops, first, "original-refund")
+	m := enableMerchantWithPolicy(t, ops, first, "original-refund", true, false)
 	bind := &v1.SavePaymentBindingRequest{MerchantId: m.Id, Method: channel.WeChat, Enabled: true, Revision: "0"}
 	binding, err := first.Configuration.SavePaymentBinding(ops, bind)
 	require.NoError(t, err)
@@ -85,7 +85,8 @@ func TestPostgreSQLRechargeRefund(t *testing.T) {
 	_, err = first.Configuration.SavePaymentBinding(ops, bind)
 	require.NoError(t, err)
 	_, err = first.Configuration.SavePaymentMerchant(ops, &v1.SavePaymentMerchantRequest{Id: m.Id, Name: m.Name,
-		Channel: m.Channel, MerchantRef: m.MerchantRef, AppRef: m.AppRef, Revision: m.Revision, Enabled: false})
+		Channel: m.Channel, MerchantRef: m.MerchantRef, AppRef: m.AppRef, Revision: m.Revision, Enabled: false,
+		AllowRefund: m.AllowRefund, AllowUserRefund: m.AllowUserRefund})
 	require.NoError(t, err)
 	settings.enabled.Store(false)
 
@@ -199,7 +200,7 @@ func TestPostgreSQLRechargeRefundBeforeCredit(t *testing.T) {
 	s, _, _ := rechargeFixture(t)
 	buyer := userContext(t.Context(), "shop", 721, 8)
 	ops := database.WithDataScope(userContext(t.Context(), "shop", 722, 9), database.DataScope{Type: database.DataScopeAll})
-	m := enableMerchant(t, ops, s, "before-credit")
+	m := enableMerchantWithPolicy(t, ops, s, "before-credit", true, false)
 	_, err := s.Configuration.SavePaymentBinding(ops, &v1.SavePaymentBindingRequest{
 		MerchantId: m.Id, Method: channel.WeChat, Enabled: true, Revision: "0",
 	})

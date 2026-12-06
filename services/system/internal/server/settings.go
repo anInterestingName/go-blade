@@ -28,7 +28,7 @@ import (
 // DefaultSettingsRegistry 返回 System 服务端默认登记的全部业务域受管设置声明集合。
 func DefaultSettingsRegistry() *settings.Registry {
 	definitions := append(vpnv1.SettingsDefinitions(), commercev1.SettingsDefinitions()...)
-	reg, err := settings.NewRegistry(append(definitions, commercev1.PaymentRechargeEnabled)...)
+	reg, err := settings.NewRegistry(append(definitions, commercev1.PaymentRechargeEnabled, commercev1.PromoRechargeEnabled)...)
 	if err != nil {
 		panic(err)
 	}

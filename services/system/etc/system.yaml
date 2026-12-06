@@ -12,7 +12,7 @@ Telemetry:
   Name: service-system
   Endpoint: ""
   Sampler: 1.0
-  Batcher: jaeger
+  Batcher: otlphttp
 
 RpcServer:
   ListenOn: 0.0.0.0:9002
@@ -47,3 +47,40 @@ MQ:
 #     - Caller: service-vpn
 #       Namespaces: [vpn]
 #       TenantIDs: ["000000"]
+
+# 邮件配置中心（支持 KeyringFile 或内联 Keyring，两者互斥；生产/测试环境严禁开启 AllowLocalDebugHost）。
+Mail:
+  AllowLocalDebugHost: false
+  CacheTTL: 30s
+  TestRateLimitPerMinute: 3
+  # KeyringFile: /run/secrets/system-mail-keyring.yaml
+  # Keyring:
+  #   Active: v1
+  #   Keys:
+  #     v1: "<32-byte-base64-key>"
+
+# 系统服务后台周期任务使用的独立 River Schema 与有界 PGX 连接池配置（Schema 由部署期 scripts/cmd/migrate 迁移）。
+River:
+  Schema: river_system
+  MaxConns: 8
+  MinConns: 1
+  MaxWorkers: 4
+
+# 事务发件箱（blade_mq_outbox）已发记录清理与死信/积压巡检（默认开启；绝不删除 status=0 待投递与 status=2 死信）。
+OutboxCleanup:
+  Enabled: true
+  IntervalSeconds: 3600
+  RetentionDays: 7
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+  AlertPendingAgeSeconds: 600
+
+# 审计/邮件/异常日志留存清理（合规审慎默认关闭，须按需显式设为 true 后生效）。
+LogRetentionCleanup:
+  Enabled: false
+  CronSpec: "0 30 3 * * *"
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+  APILogRetentionDays: 30
+  MailDeliveryLogRetentionDays: 30
+  ErrorLogRetentionDays: 90

@@ -18,6 +18,7 @@ import (
 	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	"github.com/zeromicro/go-zero/core/conf"
+	"github.com/zeromicro/go-zero/core/logx"
 	"gopkg.in/yaml.v3"
 )
 
@@ -124,6 +125,10 @@ const (
 	EnvJWTAccessSecret = "JWT_ACCESS_SECRET"
 	// EnvJWKSURL OIDC JWKS 公钥集合 URL 覆盖环境变量
 	EnvJWKSURL = "AUTH_JWKS_URL"
+	// EnvHydraAdminURL Ory Hydra Admin 内网地址覆盖环境变量
+	EnvHydraAdminURL = "BLADE_HYDRA_ADMIN_URL"
+	// EnvLegacyHydraAdminURL 已废弃的 Hydra Admin 内网地址环境变量（仅作为低优先级兼容回退）
+	EnvLegacyHydraAdminURL = "HYDRA_ADMIN_URL"
 	// EnvOTLPEndpoint OpenTelemetry 标准上报端点覆盖环境变量
 	EnvOTLPEndpoint = "OTEL_EXPORTER_OTLP_ENDPOINT"
 	// EnvUpstreamAuthTarget 网关下游 Auth gRPC 目标地址覆盖环境变量
@@ -136,6 +141,10 @@ const (
 	EnvUpstreamResourceTarget = "UPSTREAM_RESOURCE_TARGET"
 	// EnvUpstreamAITarget 网关下游 AI gRPC 目标地址覆盖环境变量
 	EnvUpstreamAITarget = "UPSTREAM_AI_TARGET"
+	// EnvUpstreamCommerceTarget 网关下游 Commerce gRPC 目标地址覆盖环境变量
+	EnvUpstreamCommerceTarget = "UPSTREAM_COMMERCE_TARGET"
+	// EnvUpstreamVPNTarget 网关下游 VPN gRPC 目标地址覆盖环境变量
+	EnvUpstreamVPNTarget = "UPSTREAM_VPN_TARGET"
 )
 
 // NacosClient 是配置中心客户端接口，便于单元测试与 Mock。
@@ -276,9 +285,9 @@ func (c *isolatedNacosClient) CloseClient() {
 	_ = os.RemoveAll(c.cacheDir)
 }
 
-// CreateNacosClient 根据 NacosConfig 构建标准的 nacos-sdk-go/v2 配置客户端。
-func CreateNacosClient(nc NacosConfig) (config_client.IConfigClient, error) {
-	var scs []constant.ServerConfig
+// BuildNacosServerConfigs 根据 NacosConfig 构建标准的 nacos-sdk-go/v2 服务端节点配置列表。
+func BuildNacosServerConfigs(nc NacosConfig) []constant.ServerConfig {
+	scs := make([]constant.ServerConfig, 0, len(nc.ServerConfigs))
 	for _, sc := range nc.ServerConfigs {
 		scheme := sc.Scheme
 		if scheme == "" {
@@ -288,14 +297,19 @@ func CreateNacosClient(nc NacosConfig) (config_client.IConfigClient, error) {
 		if contextPath == "" {
 			contextPath = "/nacos"
 		}
-		scs = append(scs, constant.ServerConfig{
-			IpAddr:      sc.IPAddr,
-			Port:        sc.Port,
-			Scheme:      scheme,
-			ContextPath: contextPath,
-		})
+		scs = append(scs, *constant.NewServerConfig(
+			sc.IPAddr,
+			sc.Port,
+			constant.WithScheme(scheme),
+			constant.WithContextPath(contextPath),
+		))
 	}
+	return scs
+}
 
+// BuildNacosClientConfig 根据 NacosConfig 构建统一的 nacos-sdk-go/v2 客户端配置（统一对齐默认超时、日志与临时目录），
+// 并允许调用方通过 extraOpts 追加差异化选项（如 WithUpdateCacheWhenEmpty 或严格快照隔离）。
+func BuildNacosClientConfig(nc NacosConfig, extraOpts ...constant.ClientOption) *constant.ClientConfig {
 	timeout := nc.ClientConfig.TimeoutMs
 	if timeout == 0 {
 		timeout = 5000
@@ -312,30 +326,49 @@ func CreateNacosClient(nc NacosConfig) (config_client.IConfigClient, error) {
 	if cacheDir == "" {
 		cacheDir = filepath.Join(os.TempDir(), "nacos", "cache")
 	}
+
+	opts := []constant.ClientOption{
+		constant.WithTimeoutMs(timeout),
+		constant.WithNotLoadCacheAtStart(true),
+		constant.WithLogDir(logDir),
+		constant.WithCacheDir(cacheDir),
+		constant.WithLogLevel(logLevel),
+	}
+	if nc.ClientConfig.NamespaceID != "" {
+		opts = append(opts, constant.WithNamespaceId(nc.ClientConfig.NamespaceID))
+	}
+	if nc.ClientConfig.Username != "" || nc.ClientConfig.Password != "" {
+		opts = append(opts,
+			constant.WithUsername(nc.ClientConfig.Username),
+			constant.WithPassword(nc.ClientConfig.Password),
+		)
+	}
+	opts = append(opts, extraOpts...)
+	return constant.NewClientConfig(opts...)
+}
+
+// CreateNacosClient 根据 NacosConfig 构建标准的 nacos-sdk-go/v2 配置客户端。
+func CreateNacosClient(nc NacosConfig) (config_client.IConfigClient, error) {
+	scs := BuildNacosServerConfigs(nc)
 	strict := nc.strictServiceName != ""
+	var extraOpts []constant.ClientOption
+	var tempCacheDir string
 	if strict {
 		var err error
-		cacheDir, err = os.MkdirTemp("", "blade-nacos-")
+		tempCacheDir, err = os.MkdirTemp("", "blade-nacos-")
 		if err != nil {
 			return nil, err
 		}
+		extraOpts = append(extraOpts,
+			constant.WithCacheDir(tempCacheDir),
+			constant.WithDisableUseSnapShot(true),
+		)
 	}
-
-	cc := constant.ClientConfig{
-		NamespaceId:         nc.ClientConfig.NamespaceID,
-		TimeoutMs:           timeout,
-		NotLoadCacheAtStart: true,
-		DisableUseSnapShot:  strict,
-		LogDir:              logDir,
-		CacheDir:            cacheDir,
-		LogLevel:            logLevel,
-		Username:            nc.ClientConfig.Username,
-		Password:            nc.ClientConfig.Password,
-	}
+	cc := BuildNacosClientConfig(nc, extraOpts...)
 
 	client, err := clients.NewConfigClient(
 		vo.NacosClientParam{
-			ClientConfig:  &cc,
+			ClientConfig:  cc,
 			ServerConfigs: scs,
 		},
 	)
@@ -343,32 +376,10 @@ func CreateNacosClient(nc NacosConfig) (config_client.IConfigClient, error) {
 		return client, err
 	}
 	if err != nil {
-		_ = os.RemoveAll(cacheDir)
+		_ = os.RemoveAll(tempCacheDir)
 		return nil, err
 	}
-	return &isolatedNacosClient{IConfigClient: client, cacheDir: cacheDir}, nil
-}
-
-// parseSharedDataIDs 解析并清理共享配置 DataID 列表，自动补全 .yaml 后缀并去重。
-func parseSharedDataIDs(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	seen := make(map[string]struct{}, len(parts))
-	var res []string
-	for _, p := range parts {
-		id := normalizeDataID(p)
-		if id == "" {
-			continue
-		}
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		res = append(res, id)
-	}
-	return res
+	return &isolatedNacosClient{IConfigClient: client, cacheDir: tempCacheDir}, nil
 }
 
 // normalizeDataID 规范化单个 DataID 字符串，若无 .yaml/.yml 后缀则自动追加 .yaml。
@@ -381,87 +392,6 @@ func normalizeDataID(raw string) string {
 		id += ".yaml"
 	}
 	return id
-}
-
-// DetectNacosConfigFromEnv 尝试从系统环境变量中探测 Nacos 配置。
-// 支持 NACOS_ADDR / NACOS_HOST / NACOS_PORT / NACOS_NAMESPACE / NACOS_GROUP / NACOS_DATA_ID / NACOS_SHARED_DATA_IDS 等。
-// 若未提供 DataID，可通过 fallbackServiceName 或 target 结构体中提取的服务名推导为 "${serviceName}.yaml"。
-func DetectNacosConfigFromEnv(fallbackServiceName string) (NacosConfig, bool) {
-	addr := strings.TrimSpace(os.Getenv(EnvNacosAddr))
-	host := strings.TrimSpace(os.Getenv(EnvNacosHost))
-	portStr := strings.TrimSpace(os.Getenv(EnvNacosPort))
-
-	if addr == "" && host == "" {
-		return NacosConfig{}, false
-	}
-
-	var ip string
-	var port uint64 = 8848
-
-	if addr != "" {
-		if strings.Contains(addr, ":") {
-			parts := strings.Split(addr, ":")
-			ip = parts[0]
-			if p, err := strconv.ParseUint(parts[1], 10, 64); err == nil && p > 0 {
-				port = p
-			}
-		} else {
-			ip = addr
-		}
-	} else {
-		ip = host
-	}
-
-	if portStr != "" {
-		if p, err := strconv.ParseUint(portStr, 10, 64); err == nil && p > 0 {
-			port = p
-		}
-	}
-
-	profile := ""
-	if rawEnv := strings.TrimSpace(os.Getenv(EnvAppEnv)); rawEnv != "" {
-		if parsed, err := ParseProfile(rawEnv); err == nil {
-			profile = parsed
-		}
-	}
-	ns := strings.TrimSpace(os.Getenv(EnvNacosNamespace))
-	if ns == "" {
-		ns = strings.TrimSpace(os.Getenv(EnvAppEnv))
-	}
-
-	group := strings.TrimSpace(os.Getenv(EnvNacosGroup))
-	if group == "" {
-		group = DefaultGroup
-	}
-
-	dataID := strings.TrimSpace(os.Getenv(EnvNacosDataID))
-	if dataID == "" && fallbackServiceName != "" {
-		dataID = normalizeDataID(fallbackServiceName)
-	} else if dataID != "" {
-		dataID = normalizeDataID(dataID)
-	}
-
-	sharedConfigs := parseSharedDataIDs(os.Getenv(EnvNacosSharedDataIDs))
-
-	nc := NacosConfig{
-		Profile: profile,
-		ServerConfigs: []ServerConfig{
-			{
-				IPAddr: ip,
-				Port:   port,
-			},
-		},
-		ClientConfig: ClientConfig{
-			NamespaceID: ns,
-			Username:    strings.TrimSpace(os.Getenv(EnvNacosUsername)),
-			Password:    strings.TrimSpace(os.Getenv(EnvNacosPassword)),
-		},
-		DataID:        dataID,
-		Group:         group,
-		SharedConfigs: sharedConfigs,
-	}
-
-	return nc, true
 }
 
 // inferServiceNameFromTarget 尝试反射获取 target 中 Name 字段的值，便于自动推导 DataID。
@@ -637,10 +567,16 @@ func ApplyEnvOverrides(target any) {
 
 	// 网关下游 gRPC Upstreams 目标地址覆盖
 	// 可选认证与报表集成仅在部署显式配置时启用，凭据不进入前端配置。
-	for envName, path := range map[string]string{"HYDRA_ADMIN_URL": "Auth.HydraAdminURL", "AUTH_CLIENT_SECRET_KEY": "Auth.ClientSecretKey", "EMAIL_HMAC_SECRET": "Email.HMACSecret", "SMTP_HOST": "Email.Host", "SMTP_USERNAME": "Email.Username", "SMTP_PASSWORD": "Email.Password", "SMTP_FROM": "Email.From", "REPORT_URL": "Report.URL", "REPORT_USERNAME": "Report.Username", "REPORT_PASSWORD": "Report.Password"} {
+	for envName, path := range map[string]string{"AUTH_CLIENT_SECRET_KEY": "Auth.ClientSecretKey", "EMAIL_HMAC_SECRET": "Email.HMACSecret", "SMTP_HOST": "Email.Host", "SMTP_USERNAME": "Email.Username", "SMTP_PASSWORD": "Email.Password", "SMTP_FROM": "Email.From", "REPORT_URL": "Report.URL", "REPORT_USERNAME": "Report.Username", "REPORT_PASSWORD": "Report.Password"} {
 		if value, ok := os.LookupEnv(envName); ok {
 			setStringByPath(root, path, value)
 		}
+	}
+	if value, ok := os.LookupEnv(EnvHydraAdminURL); ok {
+		setStringByPath(root, "Auth.HydraAdminURL", value)
+	} else if value, legacyOK := os.LookupEnv(EnvLegacyHydraAdminURL); legacyOK {
+		logx.Infof("[config][DEPRECATED] 环境变量 %s 已废弃，请迁移至 %s", EnvLegacyHydraAdminURL, EnvHydraAdminURL)
+		setStringByPath(root, "Auth.HydraAdminURL", value)
 	}
 	setBoolEnvByPath(root, "Email.Enabled", "EMAIL_LOGIN_ENABLED")
 	setBoolEnvByPath(root, "Auth.PasswordEmailRequired", "AUTH_PASSWORD_EMAIL_REQUIRED")
@@ -659,20 +595,21 @@ func ApplyEnvOverrides(target any) {
 			setStringSliceByPath(root, path, values)
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv(EnvUpstreamAuthTarget)); v != "" {
-		setStringByPath(root, "Upstreams.Auth.Target", v)
-	}
-	if v := strings.TrimSpace(os.Getenv(EnvUpstreamSystemTarget)); v != "" {
-		setStringByPath(root, "Upstreams.System.Target", v)
-	}
-	if v := strings.TrimSpace(os.Getenv(EnvUpstreamDeskTarget)); v != "" {
-		setStringByPath(root, "Upstreams.Desk.Target", v)
-	}
-	if v := strings.TrimSpace(os.Getenv(EnvUpstreamResourceTarget)); v != "" {
-		setStringByPath(root, "Upstreams.Resource.Target", v)
-	}
-	if v := strings.TrimSpace(os.Getenv(EnvUpstreamAITarget)); v != "" {
-		setStringByPath(root, "Upstreams.AI.Target", v)
+	for _, item := range []struct {
+		envName string
+		path    string
+	}{
+		{EnvUpstreamAuthTarget, "Upstreams.Auth.Target"},
+		{EnvUpstreamSystemTarget, "Upstreams.System.Target"},
+		{EnvUpstreamDeskTarget, "Upstreams.Desk.Target"},
+		{EnvUpstreamResourceTarget, "Upstreams.Resource.Target"},
+		{EnvUpstreamAITarget, "Upstreams.AI.Target"},
+		{EnvUpstreamCommerceTarget, "Upstreams.Commerce.Target"},
+		{EnvUpstreamVPNTarget, "Upstreams.VPN.Target"},
+	} {
+		if v := strings.TrimSpace(os.Getenv(item.envName)); v != "" {
+			setStringByPath(root, item.path, v)
+		}
 	}
 }
 
@@ -870,151 +807,6 @@ func normalizeYAMLMapValue(v any) any {
 		return out
 	}
 	return v
-}
-
-// deduceDataID 根据文件提示名（如 gateway -> gateway-api.yaml）尝试推导候选 DataID。
-func deduceCandidateDataIDs(serviceNameHint string) []string {
-	if serviceNameHint == "" {
-		return nil
-	}
-	primary := normalizeDataID(serviceNameHint)
-	candidates := []string{primary}
-	base := strings.TrimSuffix(strings.TrimSuffix(primary, ".yaml"), ".yml")
-	if !strings.HasSuffix(base, "-api") {
-		candidates = append(candidates, base+"-api.yaml")
-	}
-	return candidates
-}
-
-// LoadConfig 通用配置加载入口：
-// 1. 优先尝试从环境变量探测 Nacos 连接 (NACOS_HOST / NACOS_ADDR)，若探测成功直接向 Nacos 尝试拉取（含 SharedConfigs 公共配置合并）；
-// 2. 若未配置环境变量探测或从 Nacos 拉取失败，且 file 路径存在，则作为本地 YAML 配置加载；
-// 3. 若本地配置中声明了有效的 NacosConfig，则自动以 Nacos 远程配置（SharedConfigs + DataID 深度合并）无缝覆盖本地配置，并回填 Nacos 连接信息；
-// 4. 若 Nacos 探测成功且加载成功，将配置回填并直接返回。
-func LoadConfig(ctx context.Context, file string, target any, opts ...Option) error {
-	loader := NewLoader(opts...)
-	defer loader.Close()
-
-	// 1. 优先检查环境变量中是否有全局 Nacos 启动指引
-	var serviceNameHint string
-	if file != "" {
-		baseName := filepath.Base(file)
-		serviceNameHint = strings.TrimSuffix(baseName, filepath.Ext(baseName))
-	}
-
-	envNC, hasEnvNacos := DetectNacosConfigFromEnv("")
-	if hasEnvNacos {
-		explicitEnvDataID := strings.TrimSpace(os.Getenv(EnvNacosDataID)) != ""
-		var candidates []string
-		if explicitEnvDataID && envNC.DataID != "" {
-			candidates = []string{envNC.DataID}
-		} else {
-			if name := inferServiceNameFromTarget(target); name != "" {
-				candidates = append(candidates, normalizeDataID(name))
-			}
-			for _, c := range deduceCandidateDataIDs(serviceNameHint) {
-				candidates = append(candidates, c)
-			}
-		}
-
-		for _, candidateID := range candidates {
-			tryNC := envNC
-			tryNC.DataID = candidateID
-			if err := loader.LoadFromNacos(ctx, tryNC, target); err == nil {
-				return nil
-			}
-		}
-		if len(candidates) > 0 {
-			envNC.DataID = candidates[0]
-		}
-		// 若环境变量 Nacos 拉取失败，继续尝试本地文件回退
-	}
-
-	// 2. 本地文件优先解析 / 回退解析
-	var localLoaded bool
-	type nacosHolder interface {
-		GetNacos() NacosConfig
-	}
-
-	if file != "" {
-		if rawBytes, err := os.ReadFile(file); err == nil {
-			// 先使用 conf.LoadConfigFromYamlBytes 解析薄层引导配置（支持 go-zero 大小写无关匹配且免除业务必填字段阻塞）
-			type bootstrapEnvelope struct {
-				Name  string      `json:"name,optional"`
-				Nacos NacosConfig `json:"nacos,optional"`
-			}
-			var probe bootstrapEnvelope
-			_ = conf.LoadConfigFromYamlBytes(rawBytes, &probe)
-
-			nc := probe.Nacos
-			probeName := strings.TrimSpace(probe.Name)
-
-			if len(nc.ServerConfigs) > 0 {
-				if nc.DataID == "" {
-					if probeName != "" {
-						nc.DataID = normalizeDataID(probeName)
-					} else if name := inferServiceNameFromTarget(target); name != "" {
-						nc.DataID = normalizeDataID(name)
-					} else if serviceNameHint != "" {
-						nc.DataID = normalizeDataID(serviceNameHint)
-					}
-				} else {
-					nc.DataID = normalizeDataID(nc.DataID)
-				}
-
-				if nc.DataID != "" {
-					if err := loader.LoadFromNacos(ctx, nc, target); err != nil {
-						return fmt.Errorf("load from embedded nacos config failed: %w", err)
-					}
-					return nil
-				}
-			}
-
-			if err := conf.Load(file, target); err != nil {
-				return fmt.Errorf("load local config file %s failed: %w", file, err)
-			}
-			ApplyEnvOverrides(target)
-			localLoaded = true
-		}
-	}
-
-	// 3. 兼容调用方在传入 target 前已在结构体内存中预置 NacosConfig 的场景
-	if holder, ok := target.(nacosHolder); ok {
-		nc := holder.GetNacos()
-		if len(nc.ServerConfigs) > 0 {
-			if nc.DataID == "" {
-				name := inferServiceNameFromTarget(target)
-				if name != "" {
-					nc.DataID = normalizeDataID(name)
-				} else if serviceNameHint != "" {
-					nc.DataID = normalizeDataID(serviceNameHint)
-				}
-			} else {
-				nc.DataID = normalizeDataID(nc.DataID)
-			}
-			if nc.DataID != "" {
-				if err := loader.LoadFromNacos(ctx, nc, target); err != nil {
-					return fmt.Errorf("load from embedded nacos config failed: %w", err)
-				}
-				return nil
-			}
-		}
-	}
-
-	if localLoaded {
-		return nil
-	}
-
-	if hasEnvNacos {
-		return fmt.Errorf("load config failed: failed to load from nacos (%s, dataId: %s) and local file %q not found",
-			envNC.ServerConfigs[0].IPAddr, envNC.DataID, file)
-	}
-
-	if file == "" {
-		return fmt.Errorf("load config failed: no config file specified and no nacos environment found")
-	}
-
-	return fmt.Errorf("load config failed: config file %s not found", file)
 }
 
 // LoadFromNacos 从 Nacos 配置中心拉取配置内容（按 SharedConfigs -> DataID 顺序深度合并）并反序列化至 target 结构体中。

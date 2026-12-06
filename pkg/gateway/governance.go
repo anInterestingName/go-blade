@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/contract"
+	"github.com/go-blade/pkg/jwt"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
@@ -195,63 +196,20 @@ func checkContractPermissions(ctx context.Context, auth contract.AuthSpec) bool 
 	}
 
 	userPerms := pkgmiddleware.FromPermissions(ctx)
-	permSet := make(map[string]struct{}, len(userPerms))
-	for _, p := range userPerms {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			permSet[trimmed] = struct{}{}
-		}
-	}
 
 	// 当 exact_permission=false 时沿用标准超级管理员与全局通配符豁免；
 	// 当 exact_permission=true 时严禁任何超管或通配符绕过，必须精确匹配声明的权限码。
 	if !auth.ExactPermission {
-		if isSuperAdminRole(claims.RoleName) {
+		if jwt.IsSuperAdminRole(claims.RoleName) || jwt.HasGlobalWildcardPermission(userPerms) {
 			return true
 		}
-		if _, ok := permSet["*"]; ok {
-			return true
+		if auth.PermissionMode == contract.PermissionModeAny {
+			return jwt.HasAnyPermission(userPerms, auth.Permissions...)
 		}
-		if _, ok := permSet["*:*"]; ok {
-			return true
-		}
-		if _, ok := permSet["*:*:*"]; ok {
-			return true
-		}
+		return jwt.HasPermission(userPerms, auth.Permissions...)
 	}
 
-	if len(auth.Permissions) == 0 {
-		return false
-	}
-
-	switch auth.PermissionMode {
-	case contract.PermissionModeAny:
-		for _, req := range auth.Permissions {
-			if _, ok := permSet[strings.TrimSpace(req)]; ok {
-				return true
-			}
-		}
-		return false
-	default: // PermissionModeAll / Unspecified
-		for _, req := range auth.Permissions {
-			if _, ok := permSet[strings.TrimSpace(req)]; !ok {
-				return false
-			}
-		}
-		return true
-	}
-}
-
-func isSuperAdminRole(roleNames string) bool {
-	if strings.TrimSpace(roleNames) == "" {
-		return false
-	}
-	for _, item := range strings.Split(roleNames, ",") {
-		lower := strings.ToLower(strings.TrimSpace(item))
-		if lower == pkgmiddleware.SuperAdminRoleAdministrator || lower == pkgmiddleware.SuperAdminRoleAdmin {
-			return true
-		}
-	}
-	return false
+	return jwt.HasExactPermission(userPerms, auth.PermissionMode != contract.PermissionModeAny, auth.Permissions...)
 }
 
 func defaultVerifyTenant(ctx context.Context, r *http.Request, access contract.AccessLevel, mode contract.TenantMode) (context.Context, error) {

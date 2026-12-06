@@ -65,6 +65,16 @@ type protectedMethod struct {
 	method  contract.MethodSpec
 }
 
+// NewServiceContractAuthInterceptor 加载指定的 Protobuf 契约描述符并构建服务端契约分级鉴权拦截器。
+func NewServiceContractAuthInterceptor(opts ContractAuthOptions, files ...protoreflect.FileDescriptor) (grpc.UnaryServerInterceptor, error) {
+	reg, err := contract.Load(files...)
+	if err != nil {
+		return nil, err
+	}
+	opts.Registry = reg
+	return NewContractAuthInterceptor(opts)
+}
+
 // NewContractAuthInterceptor 构造基于契约注册表的服务端一元分级鉴权拦截器。
 func NewContractAuthInterceptor(opts ContractAuthOptions) (grpc.UnaryServerInterceptor, error) {
 	if opts.Registry == nil {
@@ -350,6 +360,9 @@ func authorizeRealtimeResolve(
 		return ctx, status.Error(codes.PermissionDenied, i18n.Text(ctx, "数据范围不可用", "The data scope could not be verified"))
 	}
 
+	if pm.method.Auth.PermissionMode != contract.PermissionModeAny {
+		nextCtx = ensureContractAuthRecord(nextCtx, tenantID, claims.UserID, targetUserID, targetDept, pm.method.Auth.Permissions)
+	}
 	return context.WithValue(nextCtx, targetDeptKey{}, targetDept), nil
 }
 

@@ -3,12 +3,12 @@ package fulfillment
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	v1 "github.com/go-blade/api/proto/fulfillment/v1"
+	"github.com/go-blade/pkg/snowflake"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -31,11 +31,11 @@ var (
 
 // ParseID 解析规范十进制雪花标识；无效标识返回零。
 func ParseID(raw string) int64 {
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+	id, err := snowflake.ParseStrictID(raw)
+	if err != nil {
 		return 0
 	}
-	return id
+	return id.Int64()
 }
 
 // Page 应用履约目录的默认分页并核验取值。

@@ -9,12 +9,13 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/job"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/persistence"
-	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/riverqueue/river"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -217,8 +218,31 @@ func (a Service) ListUserAccounts(ctx context.Context, request *v1.AccountListRe
 	}
 }
 
+const (
+	// UserAccountSyncRiverKind 是经营租户积分账户同步在 River（river_commerce）中的唯一作业 Kind。
+	UserAccountSyncRiverKind = "commerce_user_account_sync"
+	// UserAccountSyncTaskName 是经营租户积分账户同步在非 PostgreSQL 回退调度器中的任务名。
+	UserAccountSyncTaskName = "commerce-user-account-sync"
+	// DefaultUserAccountSyncInterval 是经营租户积分账户同步的默认周期（60 秒）。
+	DefaultUserAccountSyncInterval = 60 * time.Second
+	// UserAccountSyncTimeout 是单轮积分账户同步的默认执行超时预算。
+	UserAccountSyncTimeout = 2 * time.Minute
+)
+
+// UserAccountSyncArgs 定义经营租户积分账户同步周期作业的 River 参数载荷。
+type UserAccountSyncArgs struct{}
+
+// Kind 返回经营租户积分账户同步作业在 River 中的唯一 Kind 标识。
+func (UserAccountSyncArgs) Kind() string {
+	return UserAccountSyncRiverKind
+}
+
 // SyncUserAccounts 幂等补齐一个经营租户的积分记录，包括启动前已有用户。
+// 内部账户存在性预检自动启用 database.WithSkipTracing 空查询降噪，仅在存在真实新增或部门修正写入时保留完整 SQL 追踪。
 func (a Service) SyncUserAccounts(ctx context.Context) error {
+	if a.Directory.Client == nil || a.DB == nil || a.Tenant == "" {
+		return nil
+	}
 	ctx = tenant.WithTenant(ctx, a.Tenant)
 	query := &systemv1.ListCommerceUsersRequest{}
 	for {
@@ -229,12 +253,14 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		rows := make([]model.AssetAccount, 0, len(batch.GetUsers()))
-		for _, user := range batch.GetUsers() {
-			rows = append(rows, model.AssetAccount{OwnerID: snowflake.ID(user.GetId()), OwnerDeptID: snowflake.ID(user.GetDeptId())})
-		}
-		if err := persistence.New(a.DB, a.Tenant).EnsureUserAccounts(ctx, rows); err != nil {
-			return err
+		if len(batch.GetUsers()) > 0 {
+			rows := make([]model.AssetAccount, 0, len(batch.GetUsers()))
+			for _, user := range batch.GetUsers() {
+				rows = append(rows, model.AssetAccount{OwnerID: snowflake.ID(user.GetId()), OwnerDeptID: snowflake.ID(user.GetDeptId())})
+			}
+			if err := persistence.New(a.DB, a.Tenant).EnsureUserAccounts(ctx, rows); err != nil {
+				return err
+			}
 		}
 		if batch.GetNextAfterId() <= query.AfterId {
 			return nil
@@ -243,21 +269,44 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 	}
 }
 
-// RunUserAccountSync 周期性补齐积分记录，依赖恢复后自动重试。
-func (a Service) RunUserAccountSync(ctx context.Context) {
-	if a.Directory.Client == nil || !a.Directory.BackgroundSync {
-		return
+// UserAccountSyncReady 返回当前资产服务是否满足后台周期性用户账户同步的运行前提。
+func (a Service) UserAccountSyncReady() bool {
+	return a.Directory.Client != nil && a.Directory.BackgroundSync && a.DB != nil && a.Tenant != ""
+}
+
+// RegisterUserAccountSyncWorker 将纯 SyncUserAccounts 注册为 RiverRuntime 周期 Worker。
+// 支持 RunOnStart=true、UniqueOpts 防重与任务超时控制；运行前提未就绪时返回 (false, nil)。
+func (a Service) RegisterUserAccountSyncWorker(rt *job.RiverRuntime, interval time.Duration) (bool, error) {
+	if rt == nil || !a.UserAccountSyncReady() {
+		return false, nil
 	}
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for {
-		if err := a.SyncUserAccounts(ctx); err != nil && ctx.Err() == nil {
-			logx.WithContext(ctx).Error("商城积分账户同步失败，稍后重试")
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	if interval <= 0 {
+		interval = DefaultUserAccountSyncInterval
 	}
+	timeout := UserAccountSyncTimeout
+	if interval < timeout && interval >= 5*time.Second {
+		timeout = interval
+	}
+	uniquePeriod := interval
+	if uniquePeriod < time.Second {
+		uniquePeriod = time.Second
+	}
+	if err := job.AddRiverTask[UserAccountSyncArgs](rt, a.SyncUserAccounts, timeout); err != nil {
+		return false, err
+	}
+	if err := rt.AddPeriodicInterval(interval, func() (river.JobArgs, *river.InsertOpts) {
+		return UserAccountSyncArgs{}, &river.InsertOpts{
+			MaxAttempts: 3,
+			UniqueOpts: river.UniqueOpts{
+				ByPeriod: uniquePeriod,
+				ByQueue:  true,
+			},
+		}
+	}, &job.PeriodicJobOptions{
+		ID:         UserAccountSyncRiverKind,
+		RunOnStart: true,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }

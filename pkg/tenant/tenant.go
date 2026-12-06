@@ -3,6 +3,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -12,9 +13,20 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-type tenantKeyType struct{}
+type (
+	tenantKeyType      struct{}
+	crossTenantKeyType struct{}
+)
 
-var tenantCtxKey = tenantKeyType{}
+var (
+	tenantCtxKey      = tenantKeyType{}
+	crossTenantCtxKey = crossTenantKeyType{}
+
+	// ErrCrossTenantWrite 表示普通租户写入携带了与当前授权上下文不一致的租户编号。
+	ErrCrossTenantWrite = errors.New("tenant: cross-tenant write rejected")
+	// ErrTenantModification 表示普通更新路径试图修改记录的 tenant_id 归属。
+	ErrTenantModification = errors.New("tenant: modifying tenant_id is forbidden")
+)
 
 const (
 	// DefaultTenantID SpringBlade 默认系统顶级租户编号 ("000000")
@@ -24,6 +36,23 @@ const (
 	// TenantColumnName 数据库表中存储租户编号的统一列名 ("tenant_id")
 	TenantColumnName = "tenant_id"
 )
+
+// WithCrossTenant 显式授权当前上下文执行跨租户管理写入（仅限明确授权的跨租户管理路径使用）。
+func WithCrossTenant(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, crossTenantCtxKey, true)
+}
+
+// IsCrossTenant 判断当前上下文是否已显式开启跨租户授权。
+func IsCrossTenant(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(crossTenantCtxKey).(bool)
+	return v
+}
 
 // WithTenant 将指定的租户编号注入到 context.Context 中并返回衍生上下文。
 func WithTenant(ctx context.Context, tenantID string) context.Context {
@@ -59,14 +88,6 @@ func TenantMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		ctx := WithTenant(r.Context(), tenantID)
 		next(w, r.WithContext(ctx))
 	}
-}
-
-// TenantEntity 租户实体通用契约接口，标记支持多租户隔离的模型实体。
-type TenantEntity interface {
-	// GetTenantID 获取当前实体的租户标识
-	GetTenantID() string
-	// SetTenantID 为当前实体赋予租户标识
-	SetTenantID(tenantID string)
 }
 
 // TenantPlugin GORM 多租户隔离插件：自动在 CRUD 阶段附加 tenant_id 过滤或赋值条件。
@@ -158,7 +179,8 @@ func (p *TenantPlugin) queryCallback(db *gorm.DB) {
 	p.applyTenantWhere(db.Statement)
 }
 
-// createCallback 插入钩子：当插入单条或批量记录包含 tenant_id 时，若未显式赋值则自动注入上下文中的租户 ID。
+// createCallback 插入钩子：当插入单条或批量记录包含 tenant_id 时，若未显式赋值则自动注入上下文中的租户 ID；
+// 若普通写入携带与上下文不一致的非空 tenant_id，则显式拒绝（除非上下文通过 WithCrossTenant 授权）。
 func (p *TenantPlugin) createCallback(db *gorm.DB) {
 	stmt := db.Statement
 	if stmt == nil || stmt.Schema == nil || p.isTableIgnored(stmt.Table) {
@@ -171,6 +193,7 @@ func (p *TenantPlugin) createCallback(db *gorm.DB) {
 	}
 
 	tenantID := FromTenant(stmt.Context)
+	crossTenant := IsCrossTenant(stmt.Context)
 	val := stmt.ReflectValue
 
 	for val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface {
@@ -183,38 +206,148 @@ func (p *TenantPlugin) createCallback(db *gorm.DB) {
 	switch val.Kind() {
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < val.Len(); i++ {
-			elem := val.Index(i)
-			p.setTenantIfEmpty(stmt.Context, field, elem, tenantID)
+			if err := p.applyCreateTenant(stmt.Context, field, val.Index(i), tenantID, crossTenant); err != nil {
+				_ = db.AddError(err)
+				return
+			}
 		}
-	case reflect.Struct:
-		p.setTenantIfEmpty(stmt.Context, field, val, tenantID)
+	case reflect.Struct, reflect.Map:
+		if err := p.applyCreateTenant(stmt.Context, field, val, tenantID, crossTenant); err != nil {
+			_ = db.AddError(err)
+			return
+		}
 	}
 }
 
-// setTenantIfEmpty 若指定结构体实例中的 tenant_id 为空，则自动写入 tenantID。
-func (p *TenantPlugin) setTenantIfEmpty(ctx context.Context, field *schema.Field, val reflect.Value, tenantID string) {
+func (p *TenantPlugin) applyCreateTenant(ctx context.Context, field *schema.Field, val reflect.Value, tenantID string, crossTenant bool) error {
 	for val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface {
 		if val.IsNil() {
-			return
+			return nil
 		}
 		val = val.Elem()
 	}
-	if !val.IsValid() || val.Kind() != reflect.Struct {
+	if !val.IsValid() {
+		return nil
+	}
+	switch val.Kind() {
+	case reflect.Struct:
+		currentVal, isZero := field.ValueOf(ctx, val)
+		existing := ""
+		if !isZero && currentVal != nil {
+			if s, ok := currentVal.(string); ok {
+				existing = strings.TrimSpace(s)
+			}
+		}
+		if existing != "" {
+			if existing != tenantID && !crossTenant {
+				return ErrCrossTenantWrite
+			}
+			return nil
+		}
+		_ = field.Set(ctx, val, tenantID)
+		return nil
+	case reflect.Map:
+		if m, ok := val.Interface().(map[string]any); ok {
+			existing, foundKey := readMapTenantValue(m, field)
+			if existing != "" {
+				if existing != tenantID && !crossTenant {
+					return ErrCrossTenantWrite
+				}
+				return nil
+			}
+			if foundKey != "" {
+				m[foundKey] = tenantID
+			} else {
+				m[TenantColumnName] = tenantID
+			}
+		}
+	}
+	return nil
+}
+
+func readMapTenantValue(m map[string]any, field *schema.Field) (val string, key string) {
+	for k, v := range m {
+		if !isTenantColumnKey(field, k) {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s), k
+		}
+		return "", k
+	}
+	return "", ""
+}
+
+func isTenantColumnKey(field *schema.Field, key string) bool {
+	trimmed := strings.TrimSpace(key)
+	if strings.EqualFold(trimmed, TenantColumnName) {
+		return true
+	}
+	if field != nil && strings.EqualFold(trimmed, field.Name) {
+		return true
+	}
+	return false
+}
+
+// updateCallback 更新钩子：更新记录时限制仅能更新属于当前租户的数据，并禁止普通更新修改 tenant_id 列。
+func (p *TenantPlugin) updateCallback(db *gorm.DB) {
+	p.applyTenantWhere(db.Statement)
+	stmt := db.Statement
+	if stmt == nil || stmt.Schema == nil || p.isTableIgnored(stmt.Table) || !hasTenantColumn(stmt) || IsCrossTenant(stmt.Context) {
 		return
 	}
 
-	currentVal, isZero := field.ValueOf(ctx, val)
-	if isZero || currentVal == nil || currentVal == "" {
-		_ = field.Set(ctx, val, tenantID)
+	field := stmt.Schema.LookUpField(TenantColumnName)
+	if field == nil {
+		return
 	}
-}
 
-// updateCallback 更新钩子：更新记录时限制仅能更新属于当前租户的数据。
-func (p *TenantPlugin) updateCallback(db *gorm.DB) {
-	p.applyTenantWhere(db.Statement)
+	if d, ok := stmt.Dest.(map[string]any); ok {
+		for k := range d {
+			if isTenantColumnKey(field, k) {
+				_ = db.AddError(ErrTenantModification)
+				return
+			}
+		}
+	}
+
+	val := stmt.ReflectValue
+	for val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface {
+		if val.IsNil() {
+			break
+		}
+		val = val.Elem()
+	}
+	if val.IsValid() && val.Kind() == reflect.Struct {
+		currentVal, isZero := field.ValueOf(stmt.Context, val)
+		if !isZero && currentVal != nil {
+			if s, ok := currentVal.(string); ok {
+				trimmed := strings.TrimSpace(s)
+				if trimmed != "" && trimmed != FromTenant(stmt.Context) {
+					_ = db.AddError(ErrTenantModification)
+					return
+				}
+			}
+		}
+		stmt.Omit(TenantColumnName)
+	}
 }
 
 // deleteCallback 删除钩子：删除记录时限制仅能删除属于当前租户的数据。
 func (p *TenantPlugin) deleteCallback(db *gorm.DB) {
 	p.applyTenantWhere(db.Statement)
+}
+
+// IsValidTenantID 校验租户编号是否符合 SpringBlade 规范格式（1~12 位 ASCII 字母、数字、下划线或连字符）。
+func IsValidTenantID(tenantID string) bool {
+	if len(tenantID) == 0 || len(tenantID) > 12 {
+		return false
+	}
+	for i := 0; i < len(tenantID); i++ {
+		c := tenantID[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }

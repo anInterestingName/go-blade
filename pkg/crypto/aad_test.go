@@ -29,6 +29,9 @@ func TestAADAuthentication(t *testing.T) {
 	if _, e := EncryptAAD(nil, []byte("x"), aad); e == nil {
 		t.Fatal("missing key")
 	}
+	if e := SetGlobalKey("aad-test-explicit-global-key"); e != nil {
+		t.Fatal(e)
+	}
 	legacy, e := Encrypt("legacy-test")
 	if e != nil {
 		t.Fatal(e)

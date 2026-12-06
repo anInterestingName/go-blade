@@ -18,6 +18,7 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/config"
+	sysmail "github.com/go-blade/services/system/internal/mail"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/zeromicro/go-zero/core/logx"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
@@ -33,12 +34,19 @@ type ServiceContext struct {
 	MQBroker               mq.Broker
 	ParamCache             *cache.Cache[string]
 	OutboxRelay            *mq.OutboxRelay
+	outboxRunner           *mq.OutboxRelayRunner
 	RuntimeSettingCacheTTL time.Duration
 	RuntimeSettingCallers  map[string]pkgrpc.ServiceCallerPolicy
+	MailKeyring            *sysmail.Keyring
+	MailService            *sysmail.Service
 }
 
 // NewServiceContext 初始化 ServiceContext 实例并挂载审计日志 MQ 消费者。
 func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceContext {
+	if err := c.Validate(); err != nil {
+		panic(fmt.Sprintf("validate system config failed: %v", err))
+	}
+
 	var db *gorm.DB
 	if c.DB.Driver != "" || c.DB.DSN != "" {
 		var err error
@@ -62,6 +70,21 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		panic(fmt.Sprintf("init system runtime settings failed: %v", err))
 	}
 
+	mailKeyring, err := sysmail.LoadKeyringFromConfig(c.Mail)
+	if err != nil {
+		panic(fmt.Sprintf("init system mail keyring failed: %v", err))
+	}
+	var mailRedis sysmail.RedisStore
+	if rds != nil {
+		mailRedis = rds
+	}
+	mailService := sysmail.NewService(sysmail.ServiceOptions{
+		DB:      db,
+		Redis:   mailRedis,
+		Keyring: mailKeyring,
+		Config:  c.Mail,
+	})
+
 	mqCfg := c.MQ
 	if mqCfg.ServiceName == "" {
 		mqCfg.ServiceName = "service-system"
@@ -84,6 +107,8 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		ParamCache:             paramCache,
 		RuntimeSettingCacheTTL: settingCacheTTL,
 		RuntimeSettingCallers:  settingCallers,
+		MailKeyring:            mailKeyring,
+		MailService:            mailService,
 	}
 
 	svcCtx.RegisterAuditLogConsumer()
@@ -92,27 +117,41 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	return svcCtx
 }
 
+const systemOutboxLockKey = "blade:mq:outbox:relay:system:lock"
+
+func (s *ServiceContext) ensureOutboxRunner() *mq.OutboxRelayRunner {
+	if s == nil || s.DB == nil || s.MQBroker == nil {
+		return nil
+	}
+	if s.outboxRunner == nil {
+		s.outboxRunner = mq.NewOutboxRelayRunner(s.DB, s.MQBroker, systemOutboxLockKey)
+	}
+	return s.outboxRunner
+}
+
 // StartOutboxRelay 当 DB 与 MQBroker 均就绪时，初始化并启动 System 服务的本地事务发件箱后台投递协程。
 func (s *ServiceContext) StartOutboxRelay(ctx context.Context) {
-	if s == nil || s.DB == nil || s.MQBroker == nil {
+	runner := s.ensureOutboxRunner()
+	if runner == nil {
 		return
 	}
-	if s.OutboxRelay != nil {
-		s.OutboxRelay.Stop()
-	}
-	s.OutboxRelay = mq.NewOutboxRelay(s.DB, s.MQBroker, mq.OutboxRelayOptions{
-		PollInterval: 500 * time.Millisecond,
-		BatchSize:    50,
-		LockTTL:      3 * time.Second,
-		LockKey:      "blade:mq:outbox:relay:system:lock",
-	})
-	s.OutboxRelay.Start(ctx)
+	runner.Start(ctx)
+	s.OutboxRelay = runner.Relay()
 }
 
 // StopOutboxRelay 优雅停止 System 服务的后台 OutboxRelay 轮询协程。
 func (s *ServiceContext) StopOutboxRelay() {
-	if s != nil && s.OutboxRelay != nil {
-		s.OutboxRelay.Stop()
+	if s == nil || s.outboxRunner == nil {
+		return
+	}
+	s.outboxRunner.Stop()
+	s.OutboxRelay = nil
+}
+
+// FlushOutboxOnce 立即尝试投递 System 服务积压的事务发件箱消息。
+func (s *ServiceContext) FlushOutboxOnce(ctx context.Context) {
+	if runner := s.ensureOutboxRunner(); runner != nil {
+		runner.FlushOnce(ctx)
 	}
 }
 

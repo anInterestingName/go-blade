@@ -26,3 +26,35 @@ RuntimeSettings:
     - Caller: service-vpn
       Namespaces: [vpn]
       TenantIDs: ["000000"]
+
+# 邮件配置中心（生产环境强制禁用本地调试主机；密钥环须通过独立受保护文件 KeyringFile 或 BLADE_MAIL_KEYRING_FILE 注入）。
+Mail:
+  AllowLocalDebugHost: false
+  CacheTTL: 30s
+  TestRateLimitPerMinute: 3
+
+# 系统服务后台周期任务使用的独立 River Schema 与有界 PGX 连接池配置（Schema 由部署期 scripts/cmd/migrate 迁移）。
+River:
+  Schema: river_system
+  MaxConns: 8
+  MinConns: 1
+  MaxWorkers: 4
+
+# 事务发件箱（blade_mq_outbox）已发记录清理与死信/积压巡检（默认开启；绝不删除 status=0 待投递与 status=2 死信）。
+OutboxCleanup:
+  Enabled: true
+  IntervalSeconds: 3600
+  RetentionDays: 7
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+  AlertPendingAgeSeconds: 600
+
+# 审计/邮件/异常日志留存清理（生产环境默认严格关闭，未经客户合规审批确认前严禁开启自动清理）。
+LogRetentionCleanup:
+  Enabled: false
+  CronSpec: "0 30 3 * * *"
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+  APILogRetentionDays: 30
+  MailDeliveryLogRetentionDays: 30
+  ErrorLogRetentionDays: 90

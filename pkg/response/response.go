@@ -19,10 +19,39 @@ import (
 // ServerErrorReporter 定义当 ResultResponse 捕获到未预期的服务端内部系统异常（500 / gRPC Internal）时的上报钩子函数。
 type ServerErrorReporter func(ctx context.Context, errType string, rawErr error)
 
+// OutboundPolicyDeniedError 标记本地出站内网 RPC 策略缺失或未获授权错误，供响应层无耦合地识别并收敛为 503。
+type OutboundPolicyDeniedError interface {
+	error
+	OutboundPolicyDenied() bool
+}
+
 var (
-	errorReporterMu     sync.RWMutex
-	serverErrorReporter ServerErrorReporter
+	errorReporterMu            sync.RWMutex
+	serverErrorReporter        ServerErrorReporter
+	outboundPolicyMatcherMu    sync.RWMutex
+	outboundPolicyErrorMatcher func(error) bool
 )
+
+// SetOutboundPolicyErrorMatcher 注册外部出站策略错误判定器（可选，用于兼容仅以原始 gRPC Status 形式返回的调用链）。
+func SetOutboundPolicyErrorMatcher(matcher func(error) bool) {
+	outboundPolicyMatcherMu.Lock()
+	outboundPolicyErrorMatcher = matcher
+	outboundPolicyMatcherMu.Unlock()
+}
+
+func isOutboundPolicyDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	var policyErr OutboundPolicyDeniedError
+	if errors.As(err, &policyErr) && policyErr != nil && policyErr.OutboundPolicyDenied() {
+		return true
+	}
+	outboundPolicyMatcherMu.RLock()
+	matcher := outboundPolicyErrorMatcher
+	outboundPolicyMatcherMu.RUnlock()
+	return matcher != nil && matcher(err)
+}
 
 // SetServerErrorReporter 注册全局服务端内部异常上报器（供 pkg/errorlog 中间件挂载，将内部原始异常写入上下文或消息队列，避免直出前端）。
 func SetServerErrorReporter(reporter ServerErrorReporter) {
@@ -178,7 +207,7 @@ func mapGrpcCodeToHTTP(c codes.Code) int {
 func ResultResponse(ctx context.Context, w http.ResponseWriter, resp any, err error) {
 	// 自动从 Context 提取 Trace-ID 并写入 HTTP 响应头
 	if traceID := trace.TraceIDFromContext(ctx); traceID != "" {
-		w.Header().Set("X-Trace-Id", traceID)
+		w.Header().Set(trace.HeaderTraceID, traceID)
 	}
 
 	if err == nil {
@@ -193,13 +222,13 @@ func ResultResponse(ctx context.Context, w http.ResponseWriter, resp any, err er
 	if errors.As(err, &bizErr) && bizErr != nil {
 		errCode = bizErr.GetCode()
 		errMsg = bizErr.GetMsg()
+	} else if isOutboundPolicyDenied(err) {
+		logx.WithContext(ctx).Errorf("[gRPC-API-ERR] outbound rpc policy missing: %v", err)
+		notifyServerError(ctx, "rpc_outbound_policy_denied", err)
+		errCode, errMsg = xerr.ServiceUnavailable, ""
 	} else if gstatus, ok := status.FromError(err); ok {
 		if bizCode, bizMsg, isBiz := xerr.ParseGrpcBizError(gstatus.Message()); isBiz {
 			errCode, errMsg = bizCode, bizMsg
-		} else if gstatus.Code() == codes.Unimplemented && gstatus.Message() == "出站内网 RPC 未获授权" {
-			logx.WithContext(ctx).Errorf("[gRPC-API-ERR] outbound rpc policy missing (code=%s): %s", gstatus.Code(), gstatus.Message())
-			notifyServerError(ctx, "rpc_outbound_policy_denied", err)
-			errCode, errMsg = xerr.ServiceUnavailable, ""
 		} else {
 			errCode, errMsg = mapGrpcCodeToHTTP(gstatus.Code()), gstatus.Message()
 		}

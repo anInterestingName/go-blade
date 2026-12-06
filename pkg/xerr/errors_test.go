@@ -100,6 +100,19 @@ func TestToGrpcError_And_ParseGrpcBizError(t *testing.T) {
 		{VPNOperatorGrantDisabled, codes.FailedPrecondition},
 		{VPNSubscriptionLinkDisabled, codes.FailedPrecondition},
 		{VPNAccountManualWriteDisabled, codes.FailedPrecondition},
+		{MailUnavailable, codes.FailedPrecondition},
+		{MailChannelNotFound, codes.NotFound},
+		{MailChannelConflict, codes.Aborted},
+		{MailChannelDeleteForbidden, codes.FailedPrecondition},
+		{MailCredentialRequired, codes.InvalidArgument},
+		{MailKeyringUnavailable, codes.Unavailable},
+		{MailSSRFBlocked, codes.InvalidArgument},
+		{MailTemplateNotFound, codes.NotFound},
+		{MailTemplateInvalid, codes.InvalidArgument},
+		{MailTemplateConflict, codes.Aborted},
+		{MailHeaderInjection, codes.InvalidArgument},
+		{MailTestRateLimited, codes.ResourceExhausted},
+		{MailDeliveryFailed, codes.Unavailable},
 	}
 
 	for _, tc := range cases {
@@ -131,5 +144,30 @@ func TestToGrpcError_And_ParseGrpcBizError(t *testing.T) {
 	stRaw, _ := status.FromError(rawGrpc)
 	if stRaw.Code() != codes.Internal {
 		t.Fatalf("expected Internal for raw error, got %v", stRaw.Code())
+	}
+}
+
+// TestMailGRPCMapping 验证邮件中心全部业务码 48401..48413 均有中英文安全文案且可经 gRPC 无损还原。
+func TestMailGRPCMapping(t *testing.T) {
+	if MailUnavailable != 48401 || MailDeliveryFailed != 48413 {
+		t.Fatalf("mail error code range mismatch: [%d..%d]", MailUnavailable, MailDeliveryFailed)
+	}
+	for code := MailUnavailable; code <= MailDeliveryFailed; code++ {
+		zh := MapErrMsg(code)
+		if zh == "" || zh == MapErrMsg(-1) {
+			t.Fatalf("邮件业务码 %d 缺少中文安全文案", code)
+		}
+		en := MapErrMsgLocale("en", code)
+		if en == "" || en == MapErrMsgLocale("en", -1) || en == zh {
+			t.Fatalf("邮件业务码 %d 缺少英文安全文案", code)
+		}
+		grpcErr := ToGrpcError(NewCodeError(code, zh))
+		if status.Code(grpcErr) == codes.Internal {
+			t.Fatalf("邮件业务码 %d 未映射 gRPC 状态码", code)
+		}
+		gotCode, gotMsg, ok := ParseGrpcBizError(status.Convert(grpcErr).Message())
+		if !ok || gotCode != code || gotMsg != zh {
+			t.Fatalf("邮件业务码 %d gRPC 编解码还原失败: ok=%v code=%d msg=%q", code, ok, gotCode, gotMsg)
+		}
 	}
 }

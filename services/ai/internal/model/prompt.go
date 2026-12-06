@@ -44,9 +44,9 @@ type Prompt struct {
 	// CreateUser 创建人/数据所有者 ID
 	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0;index:idx_blade_ai_prompt_tenant_creator" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;default:0" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 修改人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;default:0" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 修改时间
@@ -101,9 +101,9 @@ type PromptVersion struct {
 	// CreateUser 创建人 ID
 	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;default:0" json:"create_user"`
 	// CreateDept 创建部门 ID
-	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;default:0" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 修改人 ID
-	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;default:0" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 修改时间

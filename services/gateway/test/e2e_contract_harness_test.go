@@ -32,6 +32,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
+	apiproto "github.com/go-blade/api/proto"
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	bladev1 "github.com/go-blade/api/proto/blade/v1"
@@ -49,6 +50,7 @@ import (
 	"github.com/go-blade/pkg/mq"
 	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -91,74 +93,76 @@ type e2eContractProtoInventory struct {
 }
 
 func e2eContractExpectedServices() []e2eContractProtoInventory {
-	return []e2eContractProtoInventory{
+	byPath := make(map[string]protoreflect.FileDescriptor, len(apiproto.AllProtoFiles()))
+	for _, fd := range apiproto.AllProtoFiles() {
+		byPath[fd.Path()] = fd
+	}
+	items := []e2eContractProtoInventory{
 		{
 			RelPath: "api/proto/commerce/v1/payment.proto", Package: "commerce.v1",
-			Service: "CommercePaymentService", ExpectedRPCs: 19, LogicalService: "commerce",
+			Service: "CommercePaymentService", ExpectedRPCs: 26, LogicalService: "commerce",
 			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "SNAKE_CASE",
-			Descriptor: commercev1.File_api_proto_commerce_v1_payment_proto,
+		},
+		{
+			RelPath: "api/proto/commerce/v1/promo.proto", Package: "commerce.v1",
+			Service: "CommercePromoService", ExpectedRPCs: 12, LogicalService: "commerce",
+			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "SNAKE_CASE",
 		},
 		{
 			RelPath: "api/proto/commerce/v1/commerce.proto", Package: "commerce.v1",
 			Service: "CommerceService", ExpectedRPCs: 50, LogicalService: "commerce",
 			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "SNAKE_CASE",
-			Descriptor: commercev1.File_api_proto_commerce_v1_commerce_proto,
 		},
 		{
 			RelPath: "api/proto/vpn/v1/vpn.proto", Package: "vpn.v1",
 			Service: "VPNService", ExpectedRPCs: 29, LogicalService: "vpn",
 			GatewayExposed: true, BackendAuth: "REALTIME_RESOLVE", JSONNaming: "CAMEL_CASE",
-			Descriptor: vpnv1.File_api_proto_vpn_v1_vpn_proto,
 		},
 		{
 			RelPath: "api/proto/fulfillment/v1/fulfillment.proto", Package: "fulfillment.v1",
 			Service: "FulfillmentService", ExpectedRPCs: 5, LogicalService: "vpn",
 			GatewayExposed: false, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "",
-			Descriptor: fulfillmentv1.File_api_proto_fulfillment_v1_fulfillment_proto,
 		},
 		{
 			RelPath: "api/proto/ai/v1/ai.proto", Package: "ai.v1",
 			Service: "AIService", ExpectedRPCs: 13, LogicalService: "ai",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "CAMEL_CASE",
-			Descriptor: aiv1.File_api_proto_ai_v1_ai_proto,
 		},
 		{
 			RelPath: "api/proto/desk/v1/desk.proto", Package: "desk.v1",
-			Service: "DeskService", ExpectedRPCs: 4, LogicalService: "desk",
+			Service: "DeskService", ExpectedRPCs: 11, LogicalService: "desk",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "SNAKE_CASE",
-			Descriptor: deskv1.File_api_proto_desk_v1_desk_proto,
 		},
 		{
 			RelPath: "api/proto/report/v1/report.proto", Package: "report.v1",
 			Service: "ReportService", ExpectedRPCs: 6, LogicalService: "desk",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "CAMEL_CASE",
-			Descriptor: reportv1.File_api_proto_report_v1_report_proto,
 		},
 		{
 			RelPath: "api/proto/settings/v1/settings.proto", Package: "settings.v1",
 			Service: "SettingsService", ExpectedRPCs: 3, LogicalService: "system",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "CAMEL_CASE",
-			Descriptor: settingsv1.File_api_proto_settings_v1_settings_proto,
 		},
 		{
 			RelPath: "api/proto/resource/v1/resource.proto", Package: "resource.v1",
 			Service: "ResourceService", ExpectedRPCs: 15, LogicalService: "resource",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "SNAKE_CASE",
-			Descriptor: resourcev1.File_api_proto_resource_v1_resource_proto,
 		},
 		{
 			RelPath: "api/proto/system/v1/system.proto", Package: "system.v1",
-			Service: "SystemService", ExpectedRPCs: 71, LogicalService: "system",
+			Service: "SystemService", ExpectedRPCs: 72, LogicalService: "system",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "CAMEL_CASE",
-			Descriptor: systemv1.File_api_proto_system_v1_system_proto,
 		},
 		{
 			RelPath: "api/proto/auth/v1/auth.proto", Package: "auth.v1",
 			Service: "AuthService", ExpectedRPCs: 29, LogicalService: "auth",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "SNAKE_CASE",
-			Descriptor: authv1.File_api_proto_auth_v1_auth_proto,
 		},
 	}
+	for i := range items {
+		items[i].Descriptor = byPath[items[i].RelPath]
+	}
+	return items
 }
 
 func e2eContractRepoRoot(t *testing.T) string {
@@ -382,8 +386,8 @@ func e2eContractAssertGenuineGateFailure(t *testing.T, out string, err error, co
 
 func e2eContractAllProtoMethods() map[string]bool {
 	out := make(map[string]bool)
-	for _, item := range e2eContractExpectedServices() {
-		svcs := item.Descriptor.Services()
+	for _, fd := range apiproto.AllProtoFiles() {
+		svcs := fd.Services()
 		for i := 0; i < svcs.Len(); i++ {
 			s := svcs.Get(i)
 			for j := 0; j < s.Methods().Len(); j++ {
@@ -593,7 +597,7 @@ type e2eContractStack struct {
 	fulfillmentSrv      *e2eContractFulfillmentServer
 	reportSrv           *e2eContractReportServer
 	fulfillmentAddr     string
-	machineIssuer       *pkgrpc.TestMachineIssuer
+	machineIssuer       *rpctest.TestMachineIssuer
 	businessAccessCalls atomic.Int64
 	outboundPolicyDeny  atomic.Bool
 	jwtSecret           string
@@ -702,14 +706,14 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 	}
 
 	// 启动独立履约服务监听端口，校验机器调用方白名单（仅允许 commerce，拒绝 gateway）。
-	fulfillRules := []pkgrpc.TestMachineRule{{
+	fulfillRules := []rpctest.TestMachineRule{{
 		Target:   "vpn",
 		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
 		Scope:    "blade.rpc.vpn.fulfillment",
 		Callers:  []string{"commerce"},
 		Identity: "machine",
 	}}
-	machineIssuer := pkgrpc.NewTestMachineIssuer(t, "commerce", "gateway", "vpn")
+	machineIssuer := rpctest.NewTestMachineIssuer(t, "commerce", "gateway", "vpn")
 	fulfillLis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	stack.fulfillmentAddr = fulfillLis.Addr().String()
@@ -753,19 +757,7 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 	stack.vpnSrv = e2eContractNewVPNServer()
 	stack.reportSrv = e2eContractNewReportServer()
 
-	fullReg, err := contract.Load(
-		authv1.File_api_proto_auth_v1_auth_proto,
-		systemv1.File_api_proto_system_v1_system_proto,
-		settingsv1.File_api_proto_settings_v1_settings_proto,
-		deskv1.File_api_proto_desk_v1_desk_proto,
-		reportv1.File_api_proto_report_v1_report_proto,
-		resourcev1.File_api_proto_resource_v1_resource_proto,
-		aiv1.File_api_proto_ai_v1_ai_proto,
-		vpnv1.File_api_proto_vpn_v1_vpn_proto,
-		fulfillmentv1.File_api_proto_fulfillment_v1_fulfillment_proto,
-		commercev1.File_api_proto_commerce_v1_commerce_proto,
-		commercev1.File_api_proto_commerce_v1_payment_proto,
-	)
+	fullReg, err := contract.Load(apiproto.AllProtoFiles()...)
 	require.NoError(t, err)
 
 	authContractIC, err := pkgrpc.NewContractAuthInterceptor(pkgrpc.ContractAuthOptions{
@@ -882,6 +874,7 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 	aiv1.RegisterAIServiceServer(grpcServer, aiServer)
 	commercev1.RegisterCommerceServiceServer(grpcServer, commerceServer)
 	commercev1.RegisterCommercePaymentServiceServer(grpcServer, stack.paymentSrv)
+	commercev1.RegisterCommercePromoServiceServer(grpcServer, &commercev1.UnimplementedCommercePromoServiceServer{})
 	vpnv1.RegisterVPNServiceServer(grpcServer, stack.vpnSrv)
 	stack.grpcServer = grpcServer
 
@@ -891,10 +884,6 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 	e2eContractSeedDatabase(t, db)
 
 	gwCfg := gwcfg.Config{
-		RestConf: rest.RestConf{
-			Host: "127.0.0.1",
-			Port: 0,
-		},
 		Redis: pkgredis.Config{
 			Host: mr.Addr(),
 			Type: zeroredis.NodeType,
@@ -921,6 +910,10 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 			Commerce: pkgrpc.ClientConfig{Target: stack.grpcAddr, DisableBreaker: true},
 			VPN:      pkgrpc.ClientConfig{Target: stack.grpcAddr, DisableBreaker: true},
 		},
+	}
+	gwCfg.RestConf = rest.RestConf{
+		Host: "127.0.0.1",
+		Port: 0,
 	}
 
 	svcCtx := gwsvc.NewServiceContext(gwCfg, broker)
@@ -954,6 +947,8 @@ func e2eContractSeedDatabase(t *testing.T, db *gorm.DB) {
 		"commerce:inventory:import", "commerce:inventory:view", "commerce:asset:adjust", "commerce:order:view",
 		"commerce:settings:view", "commerce:settings:edit",
 		commercev1.PermissionPaymentSettingsView, commercev1.PermissionPaymentSettingsEdit,
+		commercev1.PermissionPromoView, commercev1.PermissionPromoEdit,
+		commercev1.PermissionPromoCodeGenerate, commercev1.PermissionPromoCodeExport,
 		commercev1.PermissionMyRecharge, commercev1.PermissionRechargeView, commercev1.PermissionRechargeRefund,
 		commercev1.PermissionPaymentReconcileView, commercev1.PermissionPaymentReconcileResolve,
 		commercev1.PermissionShopView, commercev1.PermissionShopRedeem, commercev1.PermissionMyAssets,

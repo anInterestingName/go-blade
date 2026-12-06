@@ -16,7 +16,10 @@ import (
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
+	"github.com/go-blade/services/commerce/internal/payment/promo"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 const notificationBodyLimit = 1 << 20
@@ -25,6 +28,25 @@ func (s Service) systemSession(ctx context.Context) (context.Context, *domain.Se
 	ctx = tenant.WithTenant(ctx, s.Configuration.Tenant)
 	db := s.Configuration.DB.WithContext(database.WithSensitiveSQL(ctx))
 	return ctx, &domain.Session{DB: db, Tenant: s.Configuration.Tenant}
+}
+
+// pollSession 构造仅用于后台高频待办探测的只读会话：
+// 跳过 OpenTelemetry Tracing Span，且仅在原 GormLogger 级别高于 Warn（如 Info）时降级至 Warn，避免误抬高 Error 级配置。
+func (s Service) pollSession(ctx context.Context, session *domain.Session) *domain.Session {
+	base := session
+	if base == nil {
+		_, base = s.systemSession(ctx)
+	}
+	pollCtx := database.WithSkipTracing(database.WithSensitiveSQL(tenant.WithTenant(ctx, base.Tenant)))
+	sessCfg := &gorm.Session{Context: pollCtx}
+	if gl, ok := base.DB.Logger.(*database.GormLogger); ok && gl.LogLevel > gormlogger.Warn {
+		sessCfg.Logger = gl.LogMode(gormlogger.Warn)
+	}
+	return &domain.Session{
+		DB:     base.DB.Session(sessCfg),
+		Actor:  base.Actor,
+		Tenant: base.Tenant,
+	}
 }
 
 func (s Service) adapter(route configuration.Route) (channel.Adapter, error) {
@@ -40,7 +62,7 @@ func (s Service) adapter(route configuration.Route) (channel.Adapter, error) {
 // RPC 层在调用前校验已授权的 Gateway 机器身份和经营租户。
 func (s Service) Notify(ctx context.Context, req *v1.PaymentNotificationRequest) (*v1.PaymentNotificationReply, error) {
 	merchantID, err := domain.ID(req.GetMerchantId())
-	if err != nil || !slices.Contains([]string{channel.Alipay, channel.WeChat, channel.Allinpay, channel.Epay}, req.GetChannel()) {
+	if err != nil || !slices.Contains([]string{channel.Alipay, channel.WeChat, channel.Allinpay, channel.Epay, channel.EpayV2}, req.GetChannel()) {
 		return nil, domain.Invalid()
 	}
 	ctx, session := s.systemSession(ctx)
@@ -145,7 +167,7 @@ func confirmPaid(ctx context.Context, session *domain.Session, row orderRow, rou
 	}
 	err := session.Transaction(ctx, func(tx *domain.Session) error {
 		var credit orderRow
-		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "credit_state").Take(&credit).Error; err != nil {
+		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "credit_state", "promo_usage_id").Take(&credit).Error; err != nil {
 			return err
 		}
 		var existing orderRow
@@ -166,14 +188,21 @@ func confirmPaid(ctx context.Context, session *domain.Session, row orderRow, rou
 				return err
 			}
 		}
+		// 严格固定锁序 3→4→5：promo_usage → promo_campaign → promo_code。
+		// 若原预占已被释放，无条件推进为 LATE_COMMITTED，绝不阻断实收资金与积分入账。
+		if credit.PromoUsageID != nil {
+			if err := promo.CommitUsageOnPaid(ctx, tx, *credit.PromoUsageID, now); err != nil {
+				return err
+			}
+		}
 		values := map[string]any{}
-		if fact.HasRefund && (credit.CreditState == "PENDING" || credit.CreditState == "UNPAID") {
+		if fact.HasRefund && (credit.CreditState == "PENDING" || credit.CreditState == "UNPAID" || credit.CreditState == "CANCELLED") {
 			values = map[string]any{"credit_state": "REFUND_HELD", "next_credit_at": nil, "credit_failure_code": "CHANNEL_REFUND"}
 			// 渠道已退款的事实留给对账处理。暂停未记账积分。
 			if err := recordDiscrepancy(tx, row.Channel, row.MerchantID, row.PaymentID, "REFUND_MISMATCH", fact.TradeNo); err != nil {
 				return err
 			}
-		} else if credit.CreditState == "UNPAID" {
+		} else if credit.CreditState == "UNPAID" || credit.CreditState == "CANCELLED" {
 			values = map[string]any{"credit_state": "PENDING", "next_credit_at": now, "credit_failure_code": ""}
 		}
 		if len(values) == 0 {

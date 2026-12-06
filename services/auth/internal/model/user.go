@@ -38,15 +38,15 @@ type User struct {
 	// RoleID 拥有角色主键（多个以逗号拼接）
 	RoleID string `gorm:"column:role_id;type:varchar(255)" json:"role_id"`
 	// Status 账号状态（1: 正常, 2: 冻结/禁用）
-	Status int `gorm:"column:status;type:smallint;default:1" json:"status"`
+	Status int `gorm:"column:status;type:smallint;not null;default:1" json:"status"`
 	// IsDeleted 逻辑删除标记（0: 正常, 1: 已删除）
-	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
+	IsDeleted int `gorm:"column:is_deleted;type:smallint;not null;default:0;index" json:"is_deleted"`
 	// CreateUser 创建人 ID，匿名注册时为0。
-	CreateUser snowflake.ID `gorm:"column:create_user;default:0" json:"create_user"`
+	CreateUser snowflake.ID `gorm:"column:create_user;type:bigint;not null;default:0" json:"create_user"`
 	// CreateDept 创建时部门 ID，匿名注册或无部门时为0。
-	CreateDept snowflake.ID `gorm:"column:create_dept;default:0" json:"create_dept"`
+	CreateDept snowflake.ID `gorm:"column:create_dept;type:bigint;not null;default:0" json:"create_dept"`
 	// UpdateUser 最近修改人 ID，系统或匿名流程为0。
-	UpdateUser snowflake.ID `gorm:"column:update_user;default:0" json:"update_user"`
+	UpdateUser snowflake.ID `gorm:"column:update_user;type:bigint;not null;default:0" json:"update_user"`
 	// CreateTime 创建时间
 	CreateTime time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
 	// UpdateTime 最后更新时间

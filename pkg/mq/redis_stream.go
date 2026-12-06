@@ -106,12 +106,16 @@ func (ds *delayScheduler) loop() {
 	for {
 		select {
 		case <-ds.stopCh:
-			ds.drainMemoryDue(time.Now().UTC())
+			safeTick(context.Background(), "delay_scheduler", func() {
+				ds.drainMemoryDue(time.Now().UTC())
+			})
 			return
 		case <-ticker.C:
-			now := time.Now().UTC()
-			ds.drainMemoryDue(now)
-			ds.drainRedisDue(now)
+			safeTick(context.Background(), "delay_scheduler", func() {
+				now := time.Now().UTC()
+				ds.drainMemoryDue(now)
+				ds.drainRedisDue(now)
+			})
 		}
 	}
 }
@@ -184,10 +188,12 @@ func (ds *delayScheduler) deliverNow(msg Message) {
 	if ds.broker == nil {
 		return
 	}
-	ctx := context.Background()
-	if err := ds.broker.Publish(ctx, msg.Topic, msg.Payload, WithKey(msg.Key), WithHeaders(msg.Headers)); err != nil {
-		logx.Errorf("[mq] deliver delayed message id=%s topic=%s failed: %v", msg.ID, msg.Topic, err)
-	}
+	safeTick(context.Background(), "delay_scheduler", func() {
+		ctx := context.Background()
+		if err := ds.broker.Publish(ctx, msg.Topic, msg.Payload, WithKey(msg.Key), WithHeaders(msg.Headers)); err != nil {
+			logx.Errorf("[mq] deliver delayed message id=%s topic=%s failed: %v", msg.ID, msg.Topic, err)
+		}
+	})
 }
 
 // MemoryBroker 基于进程内并发安全通道实现的内存消息队列驱动。

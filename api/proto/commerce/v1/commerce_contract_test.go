@@ -37,8 +37,8 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 50 {
-		t.Fatalf("CommerceService RPC 数量异常: got %d want 50", methods.Len())
+	if methods.Len() != 51 {
+		t.Fatalf("CommerceService RPC 数量异常: got %d want 51", methods.Len())
 	}
 
 	seenHTTP := make(map[string]string, methods.Len())
@@ -293,7 +293,7 @@ func TestWriteRequestsExcludeServerOwnedIdentity(t *testing.T) {
 	for _, rpc := range []string{
 		"PreviewShopPurchase", "Redeem", "AdjustPoints", "ReverseEntry", "ImportCards",
 		"SaveCategory", "SaveProduct", "SaveSKU", "BindFile",
-		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "UploadProductCover", "GetShopCover",
+		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "SaveShopStockDisplayPolicy", "UploadProductCover", "GetShopCover",
 		"BatchSetProductStatus", "BatchMoveProductCategory", "BatchDeleteProducts",
 	} {
 		method := methods.ByName(protoreflect.Name(rpc))
@@ -301,5 +301,136 @@ func TestWriteRequestsExcludeServerOwnedIdentity(t *testing.T) {
 			t.Fatalf("未找到RPC定义：%s", rpc)
 		}
 		checkMessage(rpc, method.Input(), map[protoreflect.FullName]bool{})
+	}
+}
+
+func TestStockDisplayPolicyContract(t *testing.T) {
+	file := commercev1.File_api_proto_commerce_v1_commerce_proto
+	svcDesc := file.Services().ByName("CommerceService")
+	if svcDesc == nil {
+		t.Fatal("未找到 CommerceService 服务描述")
+	}
+
+	method := svcDesc.Methods().ByName("SaveShopStockDisplayPolicy")
+	if method == nil {
+		t.Fatal("未找到 SaveShopStockDisplayPolicy RPC 定义")
+	}
+	if method.Input().Name() != "SaveShopStockDisplayPolicyRequest" || method.Output().Name() != "ShopPolicy" {
+		t.Fatalf("SaveShopStockDisplayPolicy 输入输出类型不符合预期: %s -> %s", method.Input().Name(), method.Output().Name())
+	}
+	mOpts, ok := proto.GetExtension(method.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+	if !ok || mOpts == nil || mOpts.GetHttp() == nil || mOpts.GetAuth() == nil {
+		t.Fatal("SaveShopStockDisplayPolicy 缺少 blade.v1.method 契约选项")
+	}
+	httpOpts := mOpts.GetHttp()
+	if httpOpts.GetMethod() != "POST" ||
+		httpOpts.GetPath() != "/blade-commerce/settings/stock-display" ||
+		httpOpts.GetRequestMode() != bladev1.RequestMode_JSON_STRICT ||
+		httpOpts.GetResponseMode() != bladev1.ResponseMode_VO_ADAPTER ||
+		httpOpts.GetMaxBodyBytes() != 16384 ||
+		httpOpts.GetCustomHandler() {
+		t.Fatalf("SaveShopStockDisplayPolicy HTTP 契约不符合预期: %+v", httpOpts)
+	}
+	authOpts := mOpts.GetAuth()
+	if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION ||
+		len(authOpts.GetPermissions()) != 1 ||
+		authOpts.GetPermissions()[0] != commercev1.PermissionSettingsEdit ||
+		!authOpts.GetExactPermission() {
+		t.Fatalf("SaveShopStockDisplayPolicy 授权契约不符合预期: %+v", authOpts)
+	}
+
+	assertField := func(msgName string, num protoreflect.FieldNumber, name string, kind protoreflect.Kind) protoreflect.FieldDescriptor {
+		t.Helper()
+		msg := file.Messages().ByName(protoreflect.Name(msgName))
+		if msg == nil {
+			t.Fatalf("未找到消息 %s", msgName)
+		}
+		fd := msg.Fields().ByNumber(num)
+		if fd == nil {
+			t.Fatalf("%s 缺少字段编号 %d", msgName, num)
+		}
+		if string(fd.Name()) != name || fd.Kind() != kind {
+			t.Fatalf("%s 字段 #%d 不符合预期: got %s (%s) want %s (%s)", msgName, num, fd.Name(), fd.Kind(), name, kind)
+		}
+		return fd
+	}
+
+	assertField("ShopPolicy", 4, "stock_display_mode", protoreflect.StringKind)
+	assertField("ShopPolicy", 5, "low_stock_threshold", protoreflect.Int32Kind)
+
+	modeFD := assertField("SaveShopStockDisplayPolicyRequest", 1, "stock_display_mode", protoreflect.StringKind)
+	thresholdFD := assertField("SaveShopStockDisplayPolicyRequest", 2, "low_stock_threshold", protoreflect.Int32Kind)
+	lockFD := assertField("SaveShopStockDisplayPolicyRequest", 3, "lock_version", protoreflect.StringKind)
+
+	if opts, _ := proto.GetExtension(modeFD.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetRequired() {
+		t.Fatal("SaveShopStockDisplayPolicyRequest.stock_display_mode 必须标注 required=true")
+	}
+	if opts, _ := proto.GetExtension(thresholdFD.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetRequired() {
+		t.Fatal("SaveShopStockDisplayPolicyRequest.low_stock_threshold 必须标注 required=true")
+	}
+	if opts, _ := proto.GetExtension(lockFD.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetIdString() || opts.GetRequired() {
+		t.Fatal("SaveShopStockDisplayPolicyRequest.lock_version 必须标注 id_string=true 且非必填")
+	}
+
+	assertField("SKU", 17, "stock_status", protoreflect.StringKind)
+	assertField("SKU", 18, "stock_display_mode", protoreflect.StringKind)
+
+	marshaler := protojson.MarshalOptions{UseProtoNames: true}
+	req := &commercev1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode:  "level",
+		LowStockThreshold: 12,
+		LockVersion:       "9007199254740993",
+	}
+	reqRaw, err := marshaler.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqDecoded map[string]any
+	if err := json.Unmarshal(reqRaw, &reqDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if reqDecoded["stock_display_mode"] != "level" || reqDecoded["low_stock_threshold"] != float64(12) {
+		t.Fatalf("SaveShopStockDisplayPolicyRequest JSON 字段异常: %v", reqDecoded)
+	}
+	if lv, ok := reqDecoded["lock_version"].(string); !ok || lv != "9007199254740993" {
+		t.Fatalf("SaveShopStockDisplayPolicyRequest.lock_version 丢失字符串精度契约: %v", reqDecoded["lock_version"])
+	}
+
+	policy := &commercev1.ShopPolicy{
+		DefaultExchangeNotice:   "自定义须知",
+		LockVersion:             "9007199254740995",
+		EffectiveExchangeNotice: "自定义须知",
+		StockDisplayMode:        "level",
+		LowStockThreshold:       10,
+	}
+	policyRaw, err := marshaler.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policyRestored commercev1.ShopPolicy
+	if err := protojson.Unmarshal(policyRaw, &policyRestored); err != nil {
+		t.Fatal(err)
+	}
+	if policyRestored.GetStockDisplayMode() != "level" ||
+		policyRestored.GetLowStockThreshold() != 10 ||
+		policyRestored.GetLockVersion() != "9007199254740995" {
+		t.Fatalf("ShopPolicy 往返序列化结果异常: %+v", &policyRestored)
+	}
+
+	sku := &commercev1.SKU{
+		Id:               "9007199254740993",
+		StockStatus:      "LOW",
+		StockDisplayMode: "level",
+	}
+	skuRaw, err := marshaler.Marshal(sku)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skuDecoded map[string]any
+	if err := json.Unmarshal(skuRaw, &skuDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if skuDecoded["stock_status"] != "LOW" || skuDecoded["stock_display_mode"] != "level" {
+		t.Fatalf("SKU 新增库存展示 JSON 字段异常: %v", skuDecoded)
 	}
 }

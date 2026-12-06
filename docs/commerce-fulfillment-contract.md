@@ -32,7 +32,7 @@ VPN SKU 在买家目录中带有 `vpn_purchase_preview`。拥有 `commerce:shop:
 | `NotFound`（结果查询） | 调用方未观察到此记录。可能仍有并发提交，保持原履约 ID。 |
 | `AlreadyExists`、`InvalidArgument`、鉴权错误 | 保留原任务供排查。该错误本身不证明未交付。 |
 
-交付方遇到确定无法履约且无副作用的业务失败时，先持久化 `NOT_DELIVERED`，再返回该结果。暂时不可用时保留待处理或待核实结果，也可以返回相应 gRPC 错误，供商城持续回查。两种终态一经确认保持稳定。积分补偿沿用 [订阅规则](../.scratch/vpn/issues/06-subscription-policy.md) 和 [核对与补偿工单](../.scratch/vpn/issues/12-fulfillment-reconciliation.md)。
+交付方遇到确定无法履约且无副作用的业务失败时，先持久化 `NOT_DELIVERED`，再返回该结果。暂时不可用时保留待处理或待核实结果，也可以返回相应 gRPC 错误，供商城持续回查。两种终态一经确认保持稳定。积分补偿沿用 VPN 订阅规则与履约核对补偿机制。
 
 ## 确认未交付时原路退还积分
 
@@ -67,4 +67,4 @@ go test -tags=integration ./services/vpn/internal/server -run '^TestPostgreSQLVP
 
 - 商城目录和选品读取缓存。新上架、在售规格修改和新兑换执行权威检查。VPN 兑换在预检之后、积分写事务之前再次读取商城设置，禁用 RPC 重试。
 - 草稿绑定继续检查版本、租户和面板资格。VPN 通过 `vpn.subscription.commerce_fulfillment_enabled` 判断是否受理新履约。System 按机器身份、设置命名空间和租户授权。
-- VPN 对新履约读取到显式关闭后，持久化 `NOT_DELIVERED` 与 `commerce_fulfillment_disabled`，保留原 ID。重复提交回放原记录。设置读取故障返回 `Unavailable`，Commerce 保持待核实及原积分结算。 [积分补偿工单](../.scratch/vpn/issues/12-fulfillment-reconciliation.md)
+- VPN 对新履约读取到显式关闭后，持久化 `NOT_DELIVERED` 与 `commerce_fulfillment_disabled`，保留原 ID。重复提交回放原记录。设置读取故障返回 `Unavailable`，Commerce 保持待核实及原积分结算。

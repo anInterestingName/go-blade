@@ -10,15 +10,18 @@ import (
 )
 
 type commerceMock struct {
-	calls            int
-	last             any
-	err              error
-	myOrder          *v1.Order
-	productList      *v1.ProductList
-	shopProductList  *v1.ProductList
-	shopCategoryList *v1.CategoryList
-	productDetail    *v1.ProductDetail
-	batchResult      *v1.BatchProductMutationResult
+	calls             int
+	last              any
+	err               error
+	myOrder           *v1.Order
+	productList       *v1.ProductList
+	shopProductList   *v1.ProductList
+	shopCategoryList  *v1.CategoryList
+	productDetail     *v1.ProductDetail
+	shopProductDetail *v1.ProductDetail
+	shopPolicy        *v1.ShopPolicy
+	buyerShopPolicy   *v1.ShopPolicy
+	batchResult       *v1.BatchProductMutationResult
 }
 
 // SaveProductOneStop 记录一站式上货请求。
@@ -35,25 +38,62 @@ func (m *commerceMock) DuplicateProduct(_ context.Context, req *v1.DuplicateProd
 	return &v1.MutationResult{Id: "9007199254740993"}, m.err
 }
 
-// GetShopPolicy 返回管理端须知。
+// GetShopPolicy 返回管理端须知与库存展示策略。
 func (m *commerceMock) GetShopPolicy(_ context.Context, req *v1.Empty, _ ...grpc.CallOption) (*v1.ShopPolicy, error) {
 	m.calls++
 	m.last = req
-	return &v1.ShopPolicy{LockVersion: "0", EffectiveExchangeNotice: "默认须知"}, m.err
+	if m.shopPolicy != nil {
+		return m.shopPolicy, m.err
+	}
+	return &v1.ShopPolicy{
+		LockVersion:             "0",
+		EffectiveExchangeNotice: "默认须知",
+		StockDisplayMode:        "exact",
+		LowStockThreshold:       5,
+	}, m.err
 }
 
 // SaveShopPolicy 记录租户须知编辑。
 func (m *commerceMock) SaveShopPolicy(_ context.Context, req *v1.SaveShopPolicyRequest, _ ...grpc.CallOption) (*v1.ShopPolicy, error) {
 	m.calls++
 	m.last = req
-	return &v1.ShopPolicy{LockVersion: "1", EffectiveExchangeNotice: req.GetDefaultExchangeNotice()}, m.err
+	return &v1.ShopPolicy{
+		DefaultExchangeNotice:   req.GetDefaultExchangeNotice(),
+		LockVersion:             "1",
+		EffectiveExchangeNotice: req.GetDefaultExchangeNotice(),
+		StockDisplayMode:        "exact",
+		LowStockThreshold:       5,
+	}, m.err
 }
 
-// GetBuyerShopPolicy 返回买家端须知。
+// SaveShopStockDisplayPolicy 记录租户库存展示策略编辑。
+func (m *commerceMock) SaveShopStockDisplayPolicy(_ context.Context, req *v1.SaveShopStockDisplayPolicyRequest, _ ...grpc.CallOption) (*v1.ShopPolicy, error) {
+	m.calls++
+	m.last = req
+	if m.shopPolicy != nil {
+		return m.shopPolicy, m.err
+	}
+	return &v1.ShopPolicy{
+		DefaultExchangeNotice:   "默认须知",
+		LockVersion:             "1",
+		EffectiveExchangeNotice: "默认须知",
+		StockDisplayMode:        req.GetStockDisplayMode(),
+		LowStockThreshold:       req.GetLowStockThreshold(),
+	}, m.err
+}
+
+// GetBuyerShopPolicy 返回买家端生效须知与库存展示策略。
 func (m *commerceMock) GetBuyerShopPolicy(_ context.Context, req *v1.Empty, _ ...grpc.CallOption) (*v1.ShopPolicy, error) {
 	m.calls++
 	m.last = req
-	return &v1.ShopPolicy{EffectiveExchangeNotice: "默认须知"}, m.err
+	if m.buyerShopPolicy != nil {
+		return m.buyerShopPolicy, m.err
+	}
+	return &v1.ShopPolicy{
+		EffectiveExchangeNotice: "默认须知",
+		StockDisplayMode:        "exact",
+		LowStockThreshold:       5,
+	}, m.err
 }
 
 // UploadProductCover 记录封面内容并返回其引用。
@@ -307,6 +347,9 @@ func (m *commerceMock) ListShopProducts(ctx context.Context, r *v1.ProductListRe
 func (m *commerceMock) GetShopProduct(ctx context.Context, r *v1.IDRequest, _ ...grpc.CallOption) (*v1.ProductDetail, error) {
 	m.calls++
 	m.last = r
+	if m.shopProductDetail != nil {
+		return m.shopProductDetail, m.err
+	}
 	return &v1.ProductDetail{}, m.err
 }
 

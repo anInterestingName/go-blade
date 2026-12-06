@@ -121,7 +121,7 @@ message ListAttachesRequest {
   // 每页条数
   int64 size = 2;
   // 原始文件名模糊匹配
-  string original_name = 3;
+  string original_name = 3 [(blade.v1.field) = {query_aliases: ["originalName", "name"]}];
   // 扩展名精确过滤
   string extension = 4;
 }
@@ -169,7 +169,7 @@ message ListOssConfigsRequest {
   // 存储分类驱动过滤
   string category = 3;
   // 资源配置编码模糊过滤
-  string oss_code = 4;
+  string oss_code = 4 [(blade.v1.field).query_aliases = "ossCode"];
 }
 
 // ListOssConfigsResponse 分页查询多租户 OSS 配置响应。
@@ -366,9 +366,8 @@ service ResourceService {
       http: {
         method: "POST"
         path: "/blade-resource/attach/bind-storage"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
         audit_object_field: "id"
       }
       auth: {
@@ -449,9 +448,9 @@ service ResourceService {
       http: {
         method: "GET"
         path: "/blade-resource/attach/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION
@@ -485,9 +484,9 @@ service ResourceService {
       http: {
         method: "GET"
         path: "/blade-resource/oss/list"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
       }
       auth: {
         access: PERMISSION

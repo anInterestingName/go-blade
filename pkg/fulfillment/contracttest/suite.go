@@ -10,6 +10,7 @@ import (
 	v1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -42,14 +43,14 @@ type Fixture struct {
 // Run 使用真实 gRPC 连接与内存 RSA JWK 机器令牌验证目录、鉴权和持久履约语义。
 func Run(t *testing.T, f Fixture) {
 	t.Helper()
-	rules := []rpc.TestMachineRule{{
+	rules := []rpctest.TestMachineRule{{
 		Target:   "vpn",
 		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
 		Scope:    "blade.rpc.vpn.fulfillment",
 		Callers:  []string{"commerce"},
 		Identity: "machine",
 	}}
-	issuer := rpc.NewTestMachineIssuer(t, "commerce", "other-service", "vpn")
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "other-service", "vpn")
 	var loseResponse atomic.Bool
 	start := func() (v1.FulfillmentServiceClient, func()) {
 		t.Helper()
@@ -79,7 +80,7 @@ func Run(t *testing.T, f Fixture) {
 	callWithToken := func(tid, tok string) context.Context {
 		ctx := tenant.WithTenant(t.Context(), tid)
 		if tok != "" {
-			return rpc.WithMachineBearerToken(ctx, tok)
+			return rpctest.WithMachineBearerToken(ctx, tok)
 		}
 		return ctx
 	}

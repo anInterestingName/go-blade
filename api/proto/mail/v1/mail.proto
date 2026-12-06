@@ -1,0 +1,879 @@
+// Package mail.v1 定义邮件服务配置中心、格式模板管理与内部事务性发信契约。
+syntax = "proto3";
+
+package mail.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/mail/v1;mailv1";
+
+// MailProviderPreset 描述内置主流邮件服务商预设参数，供前后端共享。
+message MailProviderPreset {
+  // 预设编码（resend / qq_exmail / aliyun_dm / netease_qiye / aws_ses / resend_api / custom）。
+  string code = 1;
+  // 预设展示名称。
+  string label = 2;
+  // 驱动类型（SMTP | RESEND_API）。
+  string provider = 3;
+  // 默认 SMTP 主机名或 API Origin。
+  string host = 4;
+  // 默认端口（587 / 465 / 443）。
+  int32 port = 5;
+  // 默认传输加密方式（STARTTLS | IMPLICIT_TLS | HTTPS）。
+  string security_mode = 6;
+  // 预设配置说明与排查提示。
+  string hint = 7;
+}
+
+// MailEffectiveSummary 描述当前租户实际生效发信路径的只读安全摘要（永不含凭据）。
+message MailEffectiveSummary {
+  // 生效来源（CUSTOM | INHERIT_PLATFORM | ENV_FALLBACK | DISABLED | UNCONFIGURED）。
+  string source = 1;
+  // 当前生效路径是否可用于投递。
+  bool available = 2;
+  // 实际生效通道 ID（ENV_FALLBACK、未配置或跨租户继承隐藏时为 0）。
+  int64 channel_id = 3 [(blade.v1.field).id_string = true];
+  // 生效通道展示名称。
+  string channel_name = 4;
+  // 驱动类型（SMTP | RESEND_API，不可用时为空）。
+  string provider = 5;
+  // 发信主机名或 API Origin（非管理租户继承平台时不暴露平台配置细节）。
+  string host = 6;
+  // 发信端口（继承隐藏或不可用时为 0）。
+  int32 port = 7;
+  // 传输加密方式（STARTTLS | IMPLICIT_TLS | HTTPS）。
+  string security_mode = 8;
+  // 发件人邮箱地址。
+  string from_address = 9;
+  // 默认发件人显示名。
+  string from_name = 10;
+  // 是否为只读兜底或平台继承通道。
+  bool read_only = 11;
+  // 面向管理员的只读状态摘要说明。
+  string summary = 12;
+}
+
+// GetMailOverviewRequest 查询当前租户邮件配置总览请求。
+message GetMailOverviewRequest {}
+
+// MailOverview 返回当前租户发信策略、生效渠道摘要、密钥环状态与服务商预设清单。
+message MailOverview {
+  // 当前租户编号。
+  string tenant_id = 1;
+  // 是否为平台管理租户（"000000"），用于禁用 INHERIT_PLATFORM 选项。
+  bool is_platform_tenant = 2;
+  // 当前租户发信策略（INHERIT_PLATFORM | CUSTOM | DISABLED）。
+  string channel_mode = 3;
+  // 租户策略所在配置行的乐观并发版本号（首次保存为 0）。
+  int64 policy_revision = 4;
+  // 最终解析的生效来源（CUSTOM | INHERIT_PLATFORM | ENV_FALLBACK | DISABLED | UNCONFIGURED）。
+  string effective_source = 5;
+  // 当前租户邮件发信能力是否就绪。
+  bool ready = 6;
+  // 凭据加密密钥环是否已配置就绪。
+  bool keyring_ready = 7;
+  // 平台环境变量 SMTP_* 兜底是否已配置有效。
+  bool env_fallback_configured = 8;
+  // 当前生效通道只读安全摘要。
+  MailEffectiveSummary effective_summary = 9;
+  // 内置主流邮件服务商预设清单。
+  repeated MailProviderPreset presets = 10;
+}
+
+// UpdateMailPolicyRequest 更新当前租户邮件发信策略请求。
+message UpdateMailPolicyRequest {
+  // 目标发信策略（INHERIT_PLATFORM | CUSTOM | DISABLED）。
+  string channel_mode = 1 [(blade.v1.field).required = true];
+  // 期望的当前乐观并发版本号（首次保存传 0）。
+  int64 revision = 2;
+}
+
+// MailChannel 脱敏后的发信通道视图（永不返回凭据密文或明文）。
+message MailChannel {
+  // 通道雪花主键 ID。
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 通道名称。
+  string name = 2;
+  // 驱动类型（SMTP | RESEND_API）。
+  string provider = 3;
+  // 服务商预设标识。
+  string preset = 4;
+  // SMTP 主机名或 API Origin。
+  string host = 5;
+  // 端口（SMTP 默认 587/465，HTTPS 驱动固定 443）。
+  int32 port = 6;
+  // 传输加密模式（STARTTLS | IMPLICIT_TLS | HTTPS）。
+  string security_mode = 7;
+  // SMTP 登录账号（HTTP API 驱动可空）。
+  string username = 8;
+  // 发件人邮箱地址。
+  string from_address = 9;
+  // 默认发件人显示名。
+  string from_name = 10;
+  // 可选 Reply-To 邮箱地址。
+  string reply_to = 11;
+  // 备注说明。
+  string remark = 12;
+  // 是否为当前租户活跃启用通道。
+  bool is_active = 13;
+  // 是否已配置加密凭据。
+  bool credential_configured = 14;
+  // 当前关联生效的凭据版本号。
+  int64 credential_version = 15;
+  // 最近一次诊断时间（RFC3339，未诊断时为空）。
+  string last_tested_at = 16;
+  // 最近一次诊断是否通过（未诊断时未设置）。
+  optional bool last_test_ok = 17;
+  // 最近一次诊断脱敏摘要。
+  string last_test_summary = 18;
+  // 乐观并发版本号。
+  int64 revision = 19;
+  // 所属租户编号。
+  string tenant_id = 20;
+  // 创建时间（RFC3339）。
+  string create_time = 21;
+  // 最近修改时间（RFC3339）。
+  string update_time = 22;
+}
+
+// ListMailChannelsRequest 查询当前租户发信通道列表请求。
+message ListMailChannelsRequest {
+  // 可选驱动类型过滤（SMTP | RESEND_API）。
+  string provider = 1;
+}
+
+// ListMailChannelsResponse 返回当前租户脱敏发信通道列表。
+message ListMailChannelsResponse {
+  // 当前租户发信通道集合。
+  repeated MailChannel records = 1;
+}
+
+// SaveMailChannelRequest 新增或编辑发信通道请求（凭据只写不回显）。
+message SaveMailChannelRequest {
+  // 通道主键 ID（新增时传 0 或空串，编辑时必传）。
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 通道展示名称。
+  string name = 2 [(blade.v1.field).required = true];
+  // 驱动类型（SMTP | RESEND_API）。
+  string provider = 3 [(blade.v1.field).required = true];
+  // 服务商预设标识（缺省 custom）。
+  string preset = 4;
+  // SMTP 主机名或 API Origin。
+  string host = 5;
+  // 端口（SMTP 默认 587/465，RESEND_API 固定 443）。
+  int32 port = 6;
+  // 传输加密模式（STARTTLS | IMPLICIT_TLS | HTTPS）。
+  string security_mode = 7;
+  // SMTP 登录账号。
+  string username = 8;
+  // 只写认证凭据（SMTP 密码或 Resend API Key；新增必填，编辑留空或传 "******" 保留原密文）。
+  string secret = 9 [(blade.v1.field).write_only = true];
+  // 发件人邮箱地址。
+  string from_address = 10 [(blade.v1.field).required = true];
+  // 默认发件人显示名。
+  string from_name = 11;
+  // 可选 Reply-To 回复邮箱。
+  string reply_to = 12;
+  // 备注说明。
+  string remark = 13;
+  // 期望乐观并发版本号（新增传 0，编辑传当前版本）。
+  int64 revision = 14;
+}
+
+// MailChannelActionRequest 排他启用或停用指定通道请求。
+message MailChannelActionRequest {
+  // 目标通道主键 ID。
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 期望乐观并发版本号。
+  int64 revision = 2 [(blade.v1.field).required = true];
+}
+
+// DeleteMailChannelRequest 逻辑删除未启用通道请求。
+message DeleteMailChannelRequest {
+  // 目标通道主键 ID。
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 期望乐观并发版本号。
+  int64 revision = 2 [(blade.v1.field).required = true];
+}
+
+// DeleteMailChannelResponse 返回通道删除结果。
+message DeleteMailChannelResponse {
+  // 已删除的通道主键 ID。
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 是否成功删除。
+  bool deleted = 2;
+}
+
+// DiagnoseMailChannelRequest 四段连通性诊断与测试发信请求。
+message DiagnoseMailChannelRequest {
+  // 目标通道 ID（传 0 或空串时使用当前租户生效通道）。
+  int64 channel_id = 1 [(blade.v1.field).id_string = true];
+  // 测试收件邮箱（留空表示仅做连接与认证诊断，非空时执行测试发信）。
+  string test_recipient = 2;
+  // 可选测试邮件语言（zh-CN | en-US）。
+  string locale = 3;
+  // 可选测试场景编码（缺省 system.test_mail，供模板预览快捷试发使用）。
+  string scene_code = 4;
+}
+
+// MailDiagnosticStep 描述四段诊断中的单个步骤结果。
+message MailDiagnosticStep {
+  // 诊断阶段（CREDENTIAL | NETWORK_TLS | AUTH | TEST_DELIVERY）。
+  string stage = 1;
+  // 阶段结果（PASSED | FAILED | SKIPPED）。
+  string status = 2;
+  // 规范化错误码（如 SMTP_535 / HTTP_403 / SSRF_BLOCKED）。
+  string error_code = 3;
+  // 脱敏诊断说明（严禁包含凭据）。
+  string message = 4;
+  // 可选排查与配置建议。
+  string suggestion = 5;
+  // 当前阶段耗时（毫秒）。
+  int32 latency_ms = 6;
+}
+
+// DiagnoseMailChannelResponse 返回四段诊断明细与汇总状态。
+message DiagnoseMailChannelResponse {
+  // 被诊断通道 ID（ENV_FALLBACK 为 0）。
+  int64 channel_id = 1 [(blade.v1.field).id_string = true];
+  // 被诊断通道名称。
+  string channel_name = 2;
+  // 驱动类型（SMTP | RESEND_API）。
+  string provider = 3;
+  // 全部已执行阶段是否均通过。
+  bool ok = 4;
+  // 首个失败阶段名称（成功时为空）。
+  string failed_stage = 5;
+  // 脱敏诊断总摘要。
+  string summary = 6;
+  // 测试发信成功时上游返回的消息回执 ID。
+  string provider_message_id = 7;
+  // 诊断总耗时（毫秒）。
+  int32 total_latency_ms = 8;
+  // 诊断完成时间（RFC3339）。
+  string tested_at = 9;
+  // 按 CREDENTIAL / NETWORK_TLS / AUTH / TEST_DELIVERY 顺序排列的诊断步骤明细。
+  repeated MailDiagnosticStep steps = 10;
+}
+
+// GetMailBrandProfileRequest 查询当前租户品牌外观配置请求。
+message GetMailBrandProfileRequest {}
+
+// MailBrandProfile 表示当前租户生效的全局邮件品牌外观配置。
+message MailBrandProfile {
+  // 当前租户发信策略（INHERIT_PLATFORM | CUSTOM | DISABLED）。
+  string channel_mode = 1;
+  // 邮件品牌展示名称。
+  string brand_name = 2;
+  // 品牌 Logo HTTPS 地址（可空）。
+  string logo_url = 3;
+  // 品牌主题色（#RRGGBB）。
+  string primary_color = 4;
+  // 全局品牌发件人显示名。
+  string default_from_name = 5;
+  // 页脚版权或联系说明。
+  string footer_text = 6;
+  // 客服支持邮箱。
+  string support_email = 7;
+  // 帮助中心或官网 HTTPS URL。
+  string support_url = 8;
+  // 乐观并发版本号（未落库使用默认值时为 0）。
+  int64 revision = 9;
+  // 是否已有租户显式自定义记录。
+  bool is_customized = 10;
+  // 最近修改时间（RFC3339）。
+  string update_time = 11;
+}
+
+// SaveMailBrandProfileRequest 保存当前租户邮件品牌外观配置请求。
+message SaveMailBrandProfileRequest {
+  // 邮件品牌展示名称。
+  string brand_name = 1 [(blade.v1.field).required = true];
+  // 品牌 Logo HTTPS URL（允许空串）。
+  string logo_url = 2;
+  // 品牌主题色（#RRGGBB）。
+  string primary_color = 3 [(blade.v1.field).required = true];
+  // 全局品牌发件人显示名。
+  string default_from_name = 4;
+  // 页脚说明文案。
+  string footer_text = 5;
+  // 客服邮箱。
+  string support_email = 6;
+  // 帮助中心 HTTPS URL。
+  string support_url = 7;
+  // 期望乐观并发版本号（首次保存传 0）。
+  int64 revision = 8;
+}
+
+// MailTemplateStructured 描述结构化模板编辑模式的可视化文案字段。
+message MailTemplateStructured {
+  // 邮件主标题。
+  string heading = 1;
+  // 正文导语。
+  string intro = 2;
+  // 重点信息区标签（例如「一次性验证码」）。
+  string highlight_label = 3;
+  // 正文补充说明。
+  string body_note = 4;
+  // 底部安全提醒。
+  string security_notice = 5;
+}
+
+// MailTemplateVariable 描述单个场景允许使用的模板变量元信息。
+message MailTemplateVariable {
+  // 变量占位名称（不含花括号，如 code / expiresMinutes）。
+  string name = 1;
+  // 变量说明标签。
+  string label = 2;
+  // 是否为该场景必选变量。
+  bool required = 3;
+  // 沙箱预览使用的安全示例值。
+  string example = 4;
+}
+
+// MailTemplate 描述单个「场景 × 语言」生效模板视图（合并系统默认与租户覆盖）。
+message MailTemplate {
+  // 模板主键 ID（使用系统默认时为 0）。
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 场景编码（auth.login_code / auth.register_code / auth.bind_email_code / auth.reset_password_code / system.test_mail）。
+  string scene_code = 2;
+  // 场景展示名称。
+  string scene_name = 3;
+  // 语言标识（zh-CN | en-US）。
+  string locale = 4;
+  // 发送格式（HTML | TEXT）。
+  string format = 5;
+  // 编辑模式（STRUCTURED | CUSTOM_HTML）。
+  string edit_mode = 6;
+  // 邮件主题模板。
+  string subject = 7;
+  // 结构化文案字段。
+  MailTemplateStructured structured = 8;
+  // 受控 HTML 源码模板。
+  string custom_html = 9;
+  // 可选纯文本正文或降级正文覆写。
+  string custom_text = 10;
+  // 是否已由当前租户自定义覆盖。
+  bool is_customized = 11;
+  // 乐观并发版本号（系统默认时为 0）。
+  int64 revision = 12;
+  // 最近修改时间（RFC3339）。
+  string update_time = 13;
+  // 该场景允许的变量白名单与示例值元数据。
+  repeated MailTemplateVariable variables = 14;
+}
+
+// ListMailTemplatesRequest 查询当前租户场景模板列表请求。
+message ListMailTemplatesRequest {
+  // 可选场景编码过滤。
+  string scene_code = 1;
+  // 可选语言标识过滤（zh-CN | en-US）。
+  string locale = 2;
+}
+
+// ListMailTemplatesResponse 返回内置场景与语言组合的生效模板列表。
+message ListMailTemplatesResponse {
+  // 合并租户覆盖与系统默认后的模板集合。
+  repeated MailTemplate records = 1;
+}
+
+// SaveMailTemplateRequest 保存租户自定义场景模板请求。
+message SaveMailTemplateRequest {
+  // 场景编码。
+  string scene_code = 1 [(blade.v1.field).required = true];
+  // 语言标识（zh-CN | en-US）。
+  string locale = 2 [(blade.v1.field).required = true];
+  // 发送格式（HTML | TEXT）。
+  string format = 3 [(blade.v1.field).required = true];
+  // 编辑模式（STRUCTURED | CUSTOM_HTML）。
+  string edit_mode = 4 [(blade.v1.field).required = true];
+  // 邮件主题模板（禁止换行和控制字符）。
+  string subject = 5 [(blade.v1.field).required = true];
+  // 结构化文案字段。
+  MailTemplateStructured structured = 6;
+  // 受控 HTML 源码模板（CUSTOM_HTML 模式下使用）。
+  string custom_html = 7;
+  // 可选纯文本模板或 HTML 降级正文覆写。
+  string custom_text = 8;
+  // 期望乐观并发版本号（首次覆盖传 0）。
+  int64 revision = 9;
+}
+
+// PreviewMailTemplateRequest 实时渲染未保存模板草稿预览请求。
+message PreviewMailTemplateRequest {
+  // 场景编码。
+  string scene_code = 1 [(blade.v1.field).required = true];
+  // 语言标识（zh-CN | en-US）。
+  string locale = 2 [(blade.v1.field).required = true];
+  // 发送格式（HTML | TEXT）。
+  string format = 3 [(blade.v1.field).required = true];
+  // 编辑模式（STRUCTURED | CUSTOM_HTML）。
+  string edit_mode = 4 [(blade.v1.field).required = true];
+  // 邮件主题模板草稿。
+  string subject = 5 [(blade.v1.field).required = true];
+  // 结构化文案字段草稿。
+  MailTemplateStructured structured = 6;
+  // 受控 HTML 源码草稿。
+  string custom_html = 7;
+  // 可选纯文本草稿。
+  string custom_text = 8;
+  // 可选预览示例变量覆写（未传时使用服务端内置安全示例值）。
+  map<string, string> variables = 9;
+}
+
+// PreviewMailTemplateResponse 返回渲染与清洗后的安全预览结果。
+message PreviewMailTemplateResponse {
+  // 渲染后的邮件主题。
+  string subject = 1;
+  // 清洗并渲染后的安全 HTML 正文（TEXT 格式下为空）。
+  string html_body = 2;
+  // 渲染后的纯文本正文或降级正文。
+  string text_body = 3;
+  // 实际发送格式（HTML | TEXT）。
+  string format = 4;
+  // 缺失的必选变量列表（合法时为空）。
+  repeated string missing_required_variables = 5;
+  // 未授权的未知变量列表（合法时为空）。
+  repeated string unknown_variables = 6;
+}
+
+// ResetMailTemplateRequest 恢复指定场景与语言模板为系统默认请求。
+message ResetMailTemplateRequest {
+  // 场景编码。
+  string scene_code = 1 [(blade.v1.field).required = true];
+  // 语言标识（zh-CN | en-US）。
+  string locale = 2 [(blade.v1.field).required = true];
+  // 可选期望并发版本号。
+  int64 revision = 3;
+}
+
+// MailDeliveryLog 脱敏后的邮件投递日志记录（严禁包含验证码明文或敏感正文）。
+message MailDeliveryLog {
+  // 日志主键 ID。
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  // 实际发信通道 ID（0 表示 ENV_FALLBACK）。
+  int64 channel_id = 2 [(blade.v1.field).id_string = true];
+  // 通道名称快照。
+  string channel_name = 3;
+  // 驱动类型（SMTP | RESEND_API）。
+  string provider = 4;
+  // 场景编码。
+  string scene_code = 5;
+  // 语言标识。
+  string locale = 6;
+  // 实际发送格式（HTML | TEXT）。
+  string format = 7;
+  // 脱敏收件人（如 a***e@example.com）。
+  string recipient_masked = 8;
+  // 脱敏主题摘要（不包含验证码明文）。
+  string subject_preview = 9;
+  // 投递状态（SENT | FAILED）。
+  string send_status = 10;
+  // 失败阶段（TCP_CONNECT / TLS / AUTH / DATA / HTTP_API 等）。
+  string error_stage = 11;
+  // 规范化错误码（如 SMTP_535 / HTTP_403）。
+  string error_code = 12;
+  // 脱敏错误摘要说明。
+  string error_message = 13;
+  // 上游服务商回执消息 ID。
+  string provider_message_id = 14;
+  // 投递耗时（毫秒）。
+  int32 latency_ms = 15;
+  // 链路追踪 ID。
+  string trace_id = 16;
+  // 业务所属租户编号。
+  string tenant_id = 17;
+  // 投递记录创建时间（RFC3339）。
+  string create_time = 18;
+}
+
+// ListMailDeliveryLogsRequest 分页查询当前租户脱敏发信日志请求。
+message ListMailDeliveryLogsRequest {
+  // 当前页码（默认 1）。
+  int32 current = 1;
+  // 每页条数（默认 20）。
+  int32 size = 2;
+  // 可选场景编码精确过滤。
+  string scene_code = 3;
+  // 可选发送状态过滤（SENT | FAILED）。
+  string send_status = 4;
+  // 可选脱敏收件人关键字过滤。
+  string recipient_keyword = 5;
+  // 可选开始时间（RFC3339 或 YYYY-MM-DD HH:mm:ss）。
+  string start_time = 6;
+  // 可选结束时间（RFC3339 或 YYYY-MM-DD HH:mm:ss）。
+  string end_time = 7;
+}
+
+// ListMailDeliveryLogsResponse 分页返回当前租户脱敏发信日志。
+message ListMailDeliveryLogsResponse {
+  // 当前页脱敏日志记录。
+  repeated MailDeliveryLog records = 1;
+  // 满足条件的日志总条数。
+  int64 total = 2;
+  // 当前页码。
+  int32 current = 3;
+  // 每页条数。
+  int32 size = 4;
+}
+
+// SendMailRequest 内部机器直发事务性邮件请求（不经网关暴露）。
+message SendMailRequest {
+  // 业务目标租户编号。
+  string tenant_id = 1 [(blade.v1.field).required = true];
+  // 业务场景编码（如 auth.login_code / auth.reset_password_code）。
+  string scene_code = 2 [(blade.v1.field).required = true];
+  // 期望渲染语言（zh-CN | en-US，留空按上下文或中文默认）。
+  string locale = 3;
+  // 收件人邮箱地址。
+  string to = 4 [(blade.v1.field).required = true];
+  // 模板渲染变量键值表（仅在内存中渲染，ephemeral=true 时严禁落库）。
+  map<string, string> variables = 5;
+  // 是否为敏感短效邮件（如验证码）；为 true 时强制零敏感落库并固定脱敏主题摘要。
+  bool ephemeral = 6;
+}
+
+// SendMailResponse 内部机器直发邮件结果响应。
+message SendMailResponse {
+  // 上游邮局是否已受理本次投递。
+  bool accepted = 1;
+  // 实际投递使用的驱动类型（SMTP | RESEND_API）。
+  string provider = 2;
+  // 上游返回的消息回执 ID（若有）。
+  string provider_message_id = 3;
+  // 投递总耗时（毫秒）。
+  int32 latency_ms = 4;
+  // 对应的脱敏投递日志主键 ID。
+  int64 delivery_log_id = 5 [(blade.v1.field).id_string = true];
+}
+
+// GetRuntimeStatusRequest 内部机器探测租户邮件发信就绪态请求。
+message GetRuntimeStatusRequest {
+  // 目标租户编号。
+  string tenant_id = 1 [(blade.v1.field).required = true];
+}
+
+// GetRuntimeStatusResponse 返回指定租户当前邮件发信就绪态。
+message GetRuntimeStatusResponse {
+  // 当前租户是否具备可用发信通道。
+  bool available = 1;
+  // 当前租户发信策略（INHERIT_PLATFORM | CUSTOM | DISABLED）。
+  string channel_mode = 2;
+  // 最终解析的生效来源（CUSTOM | INHERIT_PLATFORM | ENV_FALLBACK | DISABLED | UNCONFIGURED）。
+  string effective_source = 3;
+  // 生效通道驱动类型（不可用时为空）。
+  string provider = 4;
+}
+
+// MailService 提供多租户邮件发信通道、诊断、品牌外观、格式模板、脱敏日志管理及内部事务发信服务。
+service MailService {
+  option (blade.v1.service) = {
+    logical_service: "system"
+    default_rpc_scope: "blade.rpc.system.mail-admin"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: CAMEL_CASE
+      no_store: true
+      omit_audit_payload: true
+      max_body_bytes: 1048576
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // GetMailOverview 查询当前租户邮件发信策略、生效摘要、密钥环状态及内置预设清单。
+  rpc GetMailOverview(GetMailOverviewRequest) returns (MailOverview) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/mail/overview"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // UpdateMailPolicy 更新当前租户邮件发信策略（INHERIT_PLATFORM / CUSTOM / DISABLED）。
+  rpc UpdateMailPolicy(UpdateMailPolicyRequest) returns (MailOverview) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/policy/save"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:channel:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ListMailChannels 查询当前租户的脱敏发信通道列表（绝不返回凭据密文或明文）。
+  rpc ListMailChannels(ListMailChannelsRequest) returns (ListMailChannelsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/mail/channels/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // SaveMailChannel 新增或修改发信通道并加密保存凭据（强制省略审计载荷且禁止缓存）。
+  rpc SaveMailChannel(SaveMailChannelRequest) returns (MailChannel) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/channel/save"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        no_store: true
+        omit_audit_payload: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:channel:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ActivateMailChannel 在事务内排他启用指定通道并停用同租户其他活跃通道。
+  rpc ActivateMailChannel(MailChannelActionRequest) returns (MailChannel) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/channel/activate"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:channel:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // DeactivateMailChannel 停用当前活跃的发信通道。
+  rpc DeactivateMailChannel(MailChannelActionRequest) returns (MailChannel) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/channel/deactivate"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:channel:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // DeleteMailChannel 逻辑删除非活跃发信通道并清理其加密凭据。
+  rpc DeleteMailChannel(DeleteMailChannelRequest) returns (DeleteMailChannelResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/channel/delete"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:channel:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // DiagnoseMailChannel 执行四段连通性诊断与可选测试发信（跳过重放保护并启用独立限流组）。
+  rpc DiagnoseMailChannel(DiagnoseMailChannelRequest) returns (DiagnoseMailChannelResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/channel/diagnose"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        idempotent_mode: BYPASS_REPLAY
+        rate_limit_group: "mail-diagnose"
+        audit_object_field: "channel_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:test"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 30000
+      }
+    };
+  }
+
+  // GetMailBrandProfile 查询当前租户全局邮件品牌外观配置。
+  rpc GetMailBrandProfile(GetMailBrandProfileRequest) returns (MailBrandProfile) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/mail/brand/detail"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // SaveMailBrandProfile 保存当前租户全局邮件品牌外观配置。
+  rpc SaveMailBrandProfile(SaveMailBrandProfileRequest) returns (MailBrandProfile) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/brand/save"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:channel:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ListMailTemplates 查询全部内置场景与语言的生效邮件模板列表。
+  rpc ListMailTemplates(ListMailTemplatesRequest) returns (ListMailTemplatesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/mail/templates/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // SaveMailTemplate 保存当前租户指定场景与语言的自定义邮件模板。
+  rpc SaveMailTemplate(SaveMailTemplateRequest) returns (MailTemplate) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/template/save"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "scene_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:template:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // PreviewMailTemplate 实时渲染并清洗未保存的邮件模板草稿预览。
+  rpc PreviewMailTemplate(PreviewMailTemplateRequest) returns (PreviewMailTemplateResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/template/preview"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "scene_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ResetMailTemplate 清除租户覆盖记录并恢复指定场景与语言模板为系统默认。
+  rpc ResetMailTemplate(ResetMailTemplateRequest) returns (MailTemplate) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-system/mail/template/reset"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "scene_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:template:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ListMailDeliveryLogs 分页查询当前租户脱敏邮件发送记录。
+  rpc ListMailDeliveryLogs(ListMailDeliveryLogsRequest) returns (ListMailDeliveryLogsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/mail/logs/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["system:mail:log:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // SendMail 内部机器直发事务性邮件接口（不暴露网关，仅允许 auth 等白名单服务调用）。
+  rpc SendMail(SendMailRequest) returns (SendMailResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["auth"]
+        scope: "blade.rpc.system.mail-dispatch"
+      }
+    };
+  }
+
+  // GetRuntimeStatus 内部机器探测租户邮件发信就绪态接口（不暴露网关，仅允许 auth 调用）。
+  rpc GetRuntimeStatus(GetRuntimeStatusRequest) returns (GetRuntimeStatusResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["auth"]
+        scope: "blade.rpc.system.mail-dispatch"
+        retryable: true
+      }
+    };
+  }
+}

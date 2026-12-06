@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// TestPaymentHTTPContract 验证充值 18 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
+// TestPaymentHTTPContract 验证充值 27 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
 func TestPaymentHTTPContract(t *testing.T) {
 	service := cv1.File_api_proto_commerce_v1_payment_proto.Services().ByName("CommercePaymentService")
 	if service == nil {
@@ -36,14 +36,15 @@ func TestPaymentHTTPContract(t *testing.T) {
 	}
 
 	methods := service.Methods()
-	if methods.Len() != 18 {
-		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 18", methods.Len())
+	if methods.Len() != 27 {
+		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 27", methods.Len())
 	}
 
 	expectedPerms := map[string]string{
 		"GetPaymentSettings":         cv1.PermissionPaymentSettingsView,
 		"SavePaymentSettings":        cv1.PermissionPaymentSettingsEdit,
 		"SavePaymentMerchant":        cv1.PermissionPaymentSettingsEdit,
+		"DeletePaymentMerchant":      cv1.PermissionPaymentSettingsEdit,
 		"ReplacePaymentCredential":   cv1.PermissionPaymentSettingsEdit,
 		"SavePaymentBinding":         cv1.PermissionPaymentSettingsEdit,
 		"SaveRechargePackage":        cv1.PermissionPaymentSettingsEdit,
@@ -53,9 +54,17 @@ func TestPaymentHTTPContract(t *testing.T) {
 		"CheckoutRecharge":           cv1.PermissionMyRecharge,
 		"ListMyRecharges":            cv1.PermissionMyRecharge,
 		"GetMyRecharge":              cv1.PermissionMyRecharge,
+		"CancelMyRecharge":           cv1.PermissionMyRecharge,
+		"ApplyMyRefund":              cv1.PermissionMyRecharge,
+		"CancelMyRefund":             cv1.PermissionMyRecharge,
 		"ListRecharges":              cv1.PermissionRechargeView,
 		"GetRecharge":                cv1.PermissionRechargeView,
+		"ListRefundReviews":          cv1.PermissionRechargeView,
+		"GetRefundReviewContext":     cv1.PermissionRechargeView,
 		"RefundRecharge":             cv1.PermissionRechargeRefund,
+		"ApproveRefundReview":        cv1.PermissionRechargeRefund,
+		"RejectRefundReview":         cv1.PermissionRechargeRefund,
+		"ResolveManualRefund":        cv1.PermissionRechargeRefund,
 		"ListRechargeDiscrepancies":  cv1.PermissionPaymentReconcileView,
 		"ResolveRechargeDiscrepancy": cv1.PermissionPaymentReconcileResolve,
 	}
@@ -103,6 +112,13 @@ func TestPaymentHTTPContract(t *testing.T) {
 			!authOpts.GetExactPermission() {
 			t.Fatalf("RPC %s 权限契约不符合预期: got %+v want %s (exact=true)", name, authOpts, wantPerm)
 		}
+		if name == "ApplyMyRefund" {
+			if !httpOpts.GetCustomHandler() ||
+				httpOpts.GetIdempotentMode() != bladev1.IdempotentMode_BYPASS_REPLAY ||
+				httpOpts.GetRateLimitGroup() != "payment-user-refund" {
+				t.Fatalf("ApplyMyRefund 限流与幂等契约不符合预期: %+v", httpOpts)
+			}
+		}
 	}
 
 	// 验证 CheckoutRechargeRequest.client_ip 与凭据 write_only 标注。
@@ -118,6 +134,126 @@ func TestPaymentHTTPContract(t *testing.T) {
 	clientIPOpts, _ := proto.GetExtension(clientIPField.Options(), bladev1.E_Field).(*bladev1.FieldOptions)
 	if clientIPOpts == nil || !clientIPOpts.GetServerInjected() {
 		t.Fatal("CheckoutRechargeRequest.client_ip 必须标注 server_injected=true")
+	}
+
+	// 验证 CheckoutRechargeRequest、RechargeOptions、RechargeOrder 的优惠码扩展字段与 CancelMyRecharge 路由。
+	if field := checkoutReq.Fields().ByName("promo_code"); field == nil || field.Number() != 11 {
+		t.Fatalf("CheckoutRechargeRequest.promo_code 字段号异常: %v", field)
+	}
+	expectedAmt := checkoutReq.Fields().ByName("expected_amount_fen")
+	if expectedAmt == nil || expectedAmt.Number() != 12 {
+		t.Fatalf("CheckoutRechargeRequest.expected_amount_fen 字段号异常: %v", expectedAmt)
+	}
+	expectedAmtOpts, _ := proto.GetExtension(expectedAmt.Options(), bladev1.E_Field).(*bladev1.FieldOptions)
+	if expectedAmtOpts == nil || !expectedAmtOpts.GetIdString() {
+		t.Fatal("CheckoutRechargeRequest.expected_amount_fen 必须标注 id_string=true")
+	}
+
+	optionsMsg := msgs.ByName("RechargeOptions")
+	if optionsMsg == nil {
+		t.Fatal("未找到 RechargeOptions")
+	}
+	if field := optionsMsg.Fields().ByName("promo_enabled"); field == nil || field.Number() != 5 || field.Kind() != protoreflect.BoolKind {
+		t.Fatalf("RechargeOptions.promo_enabled 定义异常: %v", field)
+	}
+
+	orderMsg := msgs.ByName("RechargeOrder")
+	if orderMsg == nil {
+		t.Fatal("未找到 RechargeOrder")
+	}
+	for name, num := range map[string]protoreflect.FieldNumber{
+		"original_amount_fen": 16,
+		"discount_amount_fen": 17,
+		"promo_bonus_points":  18,
+		"promo_code":          19,
+	} {
+		fd := orderMsg.Fields().ByName(protoreflect.Name(name))
+		if fd == nil || fd.Number() != num || fd.Kind() != protoreflect.StringKind {
+			t.Fatalf("RechargeOrder.%s 字段定义异常: got %v want string field #%d", name, fd, num)
+		}
+	}
+	if fd := orderMsg.Fields().ByName("user_refundable"); fd == nil || fd.Number() != 20 || fd.Kind() != protoreflect.BoolKind {
+		t.Fatalf("RechargeOrder.user_refundable 字段定义异常: %v", fd)
+	}
+	if fd := orderMsg.Fields().ByName("user_refund_disabled_reason"); fd == nil || fd.Number() != 21 || fd.Kind() != protoreflect.StringKind {
+		t.Fatalf("RechargeOrder.user_refund_disabled_reason 字段定义异常: %v", fd)
+	}
+	if fd := orderMsg.Fields().ByName("user_refund_ticket"); fd == nil || fd.Number() != 22 || fd.Kind() != protoreflect.MessageKind {
+		t.Fatalf("RechargeOrder.user_refund_ticket 字段定义异常: %v", fd)
+	}
+
+	cancelMethod := service.Methods().ByName("CancelMyRecharge")
+	if cancelMethod == nil {
+		t.Fatal("CommercePaymentService 缺少 CancelMyRecharge")
+	}
+	cancelOpts, _ := proto.GetExtension(cancelMethod.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+	if cancelOpts == nil || cancelOpts.GetHttp().GetMethod() != "POST" ||
+		cancelOpts.GetHttp().GetPath() != "/blade-commerce/me/recharge/cancel" ||
+		cancelOpts.GetHttp().GetRequestMode() != bladev1.RequestMode_JSON_STRICT {
+		t.Fatalf("CancelMyRecharge 契约选项不符合预期: %+v", cancelOpts)
+	}
+
+	resolveManualMethod := service.Methods().ByName("ResolveManualRefund")
+	if resolveManualMethod == nil {
+		t.Fatal("CommercePaymentService 缺少 ResolveManualRefund")
+	}
+	resolveManualOpts, _ := proto.GetExtension(resolveManualMethod.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+	if resolveManualOpts == nil || resolveManualOpts.GetHttp().GetMethod() != "POST" ||
+		resolveManualOpts.GetHttp().GetPath() != "/blade-commerce/payment/refund/manual-resolve" ||
+		resolveManualOpts.GetHttp().GetRequestMode() != bladev1.RequestMode_JSON_STRICT ||
+		resolveManualOpts.GetHttp().GetResponseMode() != bladev1.ResponseMode_PROTO_JSON ||
+		resolveManualOpts.GetHttp().GetAuditObjectField() != "id" {
+		t.Fatalf("ResolveManualRefund 契约选项不符合预期: %+v", resolveManualOpts)
+	}
+
+	resolveManualReq := msgs.ByName("ResolveManualRefundRequest")
+	if resolveManualReq == nil {
+		t.Fatal("未找到 ResolveManualRefundRequest")
+	}
+	for _, tc := range []struct {
+		name     protoreflect.Name
+		num      protoreflect.FieldNumber
+		required bool
+		idString bool
+	}{
+		{name: "id", num: 1, required: true, idString: true},
+		{name: "revision", num: 2, required: true, idString: true},
+		{name: "outcome", num: 3, required: true, idString: false},
+		{name: "note", num: 4, required: true, idString: false},
+		{name: "channel_refund_no", num: 5, required: false, idString: false},
+	} {
+		fd := resolveManualReq.Fields().ByName(tc.name)
+		if fd == nil || fd.Number() != tc.num || fd.Kind() != protoreflect.StringKind {
+			t.Fatalf("ResolveManualRefundRequest.%s 字段定义异常: got %v want string #%d", tc.name, fd, tc.num)
+		}
+		fOpts, _ := proto.GetExtension(fd.Options(), bladev1.E_Field).(*bladev1.FieldOptions)
+		if fOpts.GetRequired() != tc.required || fOpts.GetIdString() != tc.idString {
+			t.Fatalf("ResolveManualRefundRequest.%s 校验选项异常: got required=%v id_string=%v want required=%v id_string=%v",
+				tc.name, fOpts.GetRequired(), fOpts.GetIdString(), tc.required, tc.idString)
+		}
+	}
+
+	refundMsg := msgs.ByName("RechargeRefund")
+	if refundMsg == nil {
+		t.Fatal("未找到 RechargeRefund")
+	}
+	for name, num := range map[string]protoreflect.FieldNumber{
+		"manual_resolved_by":     22,
+		"manual_resolved_at":     23,
+		"manual_resolution_note": 24,
+	} {
+		fd := refundMsg.Fields().ByName(protoreflect.Name(name))
+		if fd == nil || fd.Number() != num || fd.Kind() != protoreflect.StringKind {
+			t.Fatalf("RechargeRefund.%s 字段定义异常: got %v want string #%d", name, fd, num)
+		}
+	}
+
+	reviewListMsg := msgs.ByName("RefundReviewList")
+	if reviewListMsg == nil {
+		t.Fatal("未找到 RefundReviewList")
+	}
+	if fd := reviewListMsg.Fields().ByName("manual_confirm_count"); fd == nil || fd.Number() != 6 || fd.Kind() != protoreflect.Int64Kind {
+		t.Fatalf("RefundReviewList.manual_confirm_count 字段定义异常: %v", fd)
 	}
 
 	for _, msgName := range []string{"SavePaymentMerchantRequest", "ReplacePaymentCredentialRequest"} {

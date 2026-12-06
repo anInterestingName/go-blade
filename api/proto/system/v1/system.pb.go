@@ -10676,6 +10676,120 @@ func (x *ResolveReferencedUserLabelsResponse) GetUsers() []*ReferencedUserLabel 
 	return nil
 }
 
+// ResolveNotificationRecipientsRequest 按租户与精确动作权限查询活跃通知接收人请求。
+type ResolveNotificationRecipientsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Permission    string                 `protobuf:"bytes,2,opt,name=permission,proto3" json:"permission,omitempty"`
+	TargetDeptId  int64                  `protobuf:"varint,3,opt,name=target_dept_id,json=targetDeptId,proto3" json:"target_dept_id,omitempty"`
+	TargetUserId  int64                  `protobuf:"varint,4,opt,name=target_user_id,json=targetUserId,proto3" json:"target_user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveNotificationRecipientsRequest) Reset() {
+	*x = ResolveNotificationRecipientsRequest{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[160]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveNotificationRecipientsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveNotificationRecipientsRequest) ProtoMessage() {}
+
+func (x *ResolveNotificationRecipientsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[160]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveNotificationRecipientsRequest.ProtoReflect.Descriptor instead.
+func (*ResolveNotificationRecipientsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{160}
+}
+
+func (x *ResolveNotificationRecipientsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ResolveNotificationRecipientsRequest) GetPermission() string {
+	if x != nil {
+		return x.Permission
+	}
+	return ""
+}
+
+func (x *ResolveNotificationRecipientsRequest) GetTargetDeptId() int64 {
+	if x != nil {
+		return x.TargetDeptId
+	}
+	return 0
+}
+
+func (x *ResolveNotificationRecipientsRequest) GetTargetUserId() int64 {
+	if x != nil {
+		return x.TargetUserId
+	}
+	return 0
+}
+
+// ResolveNotificationRecipientsResponse 返回去重且有序的活跃接收人用户 ID 列表。
+type ResolveNotificationRecipientsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserIds       []int64                `protobuf:"varint,1,rep,packed,name=user_ids,json=userIds,proto3" json:"user_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveNotificationRecipientsResponse) Reset() {
+	*x = ResolveNotificationRecipientsResponse{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[161]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveNotificationRecipientsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveNotificationRecipientsResponse) ProtoMessage() {}
+
+func (x *ResolveNotificationRecipientsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[161]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveNotificationRecipientsResponse.ProtoReflect.Descriptor instead.
+func (*ResolveNotificationRecipientsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{161}
+}
+
+func (x *ResolveNotificationRecipientsResponse) GetUserIds() []int64 {
+	if x != nil {
+		return x.UserIds
+	}
+	return nil
+}
+
 var File_api_proto_system_v1_system_proto protoreflect.FileDescriptor
 
 const file_api_proto_system_v1_system_proto_rawDesc = "" +
@@ -10754,16 +10868,19 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"dict_value\x18\x05 \x01(\tR\tdictValue\x12\x12\n" +
 	"\x04sort\x18\x06 \x01(\x05R\x04sort\x12\x16\n" +
 	"\x06remark\x18\a \x01(\tR\x06remark\x12\"\n" +
-	"\rdict_value_en\x18\b \x01(\tR\vdictValueEn\"/\n" +
-	"\x10GetTenantRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"B\n" +
+	"\rdict_value_en\x18\b \x01(\tR\vdictValueEn\"?\n" +
+	"\x10GetTenantRequest\x12+\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\btenantIdR\btenantId\"B\n" +
 	"\x11GetTenantResponse\x12-\n" +
-	"\x06tenant\x18\x01 \x01(\v2\x15.system.v1.TenantInfoR\x06tenant\"\x80\x01\n" +
+	"\x06tenant\x18\x01 \x01(\v2\x15.system.v1.TenantInfoR\x06tenant\"\xa2\x01\n" +
 	"\x12ListTenantsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x1b\n" +
-	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12\x1f\n" +
-	"\vtenant_name\x18\x04 \x01(\tR\n" +
+	"\x04size\x18\x02 \x01(\x03R\x04size\x12+\n" +
+	"\ttenant_id\x18\x03 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\btenantIdR\btenantId\x121\n" +
+	"\vtenant_name\x18\x04 \x01(\tB\x10\x9a\xb5\x18\f:\n" +
+	"tenantNameR\n" +
 	"tenantName\"\x8a\x01\n" +
 	"\x13ListTenantsResponse\x12/\n" +
 	"\arecords\x18\x01 \x03(\v2\x15.system.v1.TenantInfoR\arecords\x12\x14\n" +
@@ -10798,20 +10915,22 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\auser_id\x18\x01 \x01(\x03B\f\x9a\xb5\x18\b\b\x01(\x012\x02idR\x06userId\x129\n" +
 	"\x14include_translations\x18\x02 \x01(\bB\x06\x9a\xb5\x18\x02 \x01R\x13includeTranslations\"@\n" +
 	"\x15GetUserDetailResponse\x12'\n" +
-	"\x04user\x18\x01 \x01(\v2\x13.system.v1.UserInfoR\x04user\"\x84\x01\n" +
+	"\x04user\x18\x01 \x01(\v2\x13.system.v1.UserInfoR\x04user\"\x8f\x01\n" +
 	"\x14GetUserRoutesRequest\x12!\n" +
 	"\auser_id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04 \x01(\x01R\x06userId\x12!\n" +
-	"\brole_ids\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02 \x01R\aroleIds\x12&\n" +
-	"\vtop_menu_id\x18\x03 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\ttopMenuId\"^\n" +
+	"\brole_ids\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02 \x01R\aroleIds\x121\n" +
+	"\vtop_menu_id\x18\x03 \x01(\x03B\x11\x9a\xb5\x18\r(\x01:\ttopMenuIdR\ttopMenuId\"^\n" +
 	"\x15GetUserRoutesResponse\x12+\n" +
 	"\x06routes\x18\x01 \x03(\v2\x13.system.v1.MenuInfoR\x06routes\x12\x18\n" +
-	"\abuttons\x18\x02 \x03(\tR\abuttons\"\xd3\x01\n" +
+	"\abuttons\x18\x02 \x03(\tR\abuttons\"\xeb\x01\n" +
 	"\x10ListUsersRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x18\n" +
-	"\aaccount\x18\x03 \x01(\tR\aaccount\x12\x1b\n" +
-	"\treal_name\x18\x04 \x01(\tR\brealName\x12\x1f\n" +
-	"\adept_id\x18\x05 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x06deptId\x129\n" +
+	"\aaccount\x18\x03 \x01(\tR\aaccount\x12+\n" +
+	"\treal_name\x18\x04 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\brealNameR\brealName\x12'\n" +
+	"\adept_id\x18\x05 \x01(\x03B\x0e\x9a\xb5\x18\n" +
+	"(\x01:\x06deptIdR\x06deptId\x129\n" +
 	"\x14include_translations\x18\x06 \x01(\bB\x06\x9a\xb5\x18\x02 \x01R\x13includeTranslations\"\x86\x01\n" +
 	"\x11ListUsersResponse\x12-\n" +
 	"\arecords\x18\x01 \x03(\v2\x13.system.v1.UserInfoR\arecords\x12\x14\n" +
@@ -10837,9 +10956,10 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x12DeleteUsersRequest\x12\x1a\n" +
 	"\x03ids\x18\x01 \x03(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x03ids\"1\n" +
 	"\x13DeleteUsersResponse\x12\x1a\n" +
-	"\baffected\x18\x01 \x01(\x03R\baffected\"1\n" +
-	"\x12GetDeptTreeRequest\x12\x1b\n" +
-	"\tdept_name\x18\x01 \x01(\tR\bdeptName\">\n" +
+	"\baffected\x18\x01 \x01(\x03R\baffected\"A\n" +
+	"\x12GetDeptTreeRequest\x12+\n" +
+	"\tdept_name\x18\x01 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\bdeptNameR\bdeptName\">\n" +
 	"\x13GetDeptTreeResponse\x12'\n" +
 	"\x04tree\x18\x01 \x03(\v2\x13.system.v1.DeptInfoR\x04tree\"\xbc\x01\n" +
 	"\x0fSaveDeptRequest\x12\x16\n" +
@@ -10854,13 +10974,14 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x12DeleteDeptsRequest\x12\x1a\n" +
 	"\x03ids\x18\x01 \x03(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x03ids\"1\n" +
 	"\x13DeleteDeptsResponse\x12\x1a\n" +
-	"\baffected\x18\x01 \x01(\x03R\baffected\"|\n" +
+	"\baffected\x18\x01 \x01(\x03R\baffected\"\x9d\x01\n" +
 	"\x10ListRolesRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x1b\n" +
-	"\trole_name\x18\x03 \x01(\tR\broleName\x12\x1d\n" +
+	"\x04size\x18\x02 \x01(\x03R\x04size\x12+\n" +
+	"\trole_name\x18\x03 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\broleNameR\broleName\x12.\n" +
 	"\n" +
-	"role_alias\x18\x04 \x01(\tR\troleAlias\"\x86\x01\n" +
+	"role_alias\x18\x04 \x01(\tB\x0f\x9a\xb5\x18\v:\troleAliasR\troleAlias\"\x86\x01\n" +
 	"\x11ListRolesResponse\x12-\n" +
 	"\arecords\x18\x01 \x03(\v2\x13.system.v1.RoleInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
@@ -10891,9 +11012,9 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\brole_ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\aroleIds\x12!\n" +
 	"\bmenu_ids\x18\x02 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\amenuIds\"2\n" +
 	"\x16GrantRoleMenusResponse\x12\x18\n" +
-	"\asuccess\x18\x01 \x01(\bR\asuccess\":\n" +
-	"\x15GetRoleMenuIdsRequest\x12!\n" +
-	"\arole_id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x06roleId\";\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\"K\n" +
+	"\x15GetRoleMenuIdsRequest\x122\n" +
+	"\arole_id\x18\x01 \x01(\x03B\x19\x9a\xb5\x18\x15\b\x01(\x01:\x06roleId:\aroleIdsR\x06roleId\";\n" +
 	"\x16GetRoleMenuIdsResponse\x12!\n" +
 	"\bmenu_ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\amenuIds\"D\n" +
 	"\x12GetMenuTreeRequest\x12\x12\n" +
@@ -10918,14 +11039,14 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x12DeleteMenusRequest\x12\x1a\n" +
 	"\x03ids\x18\x01 \x03(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x03ids\"1\n" +
 	"\x13DeleteMenusResponse\x12\x1a\n" +
-	"\baffected\x18\x01 \x01(\x03R\baffected\"\xb7\x01\n" +
+	"\baffected\x18\x01 \x01(\x03R\baffected\"\xd2\x01\n" +
 	"\x10ListDictsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x12\n" +
-	"\x04code\x18\x03 \x01(\tR\x04code\x12\x1d\n" +
+	"\x04code\x18\x03 \x01(\tR\x04code\x12.\n" +
 	"\n" +
-	"dict_value\x18\x04 \x01(\tR\tdictValue\x12#\n" +
-	"\tparent_id\x18\x05 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\bparentId\x12\x1d\n" +
+	"dict_value\x18\x04 \x01(\tB\x0f\x9a\xb5\x18\v:\tdictValueR\tdictValue\x12-\n" +
+	"\tparent_id\x18\x05 \x01(\x03B\x10\x9a\xb5\x18\f(\x01:\bparentIdR\bparentId\x12\x1d\n" +
 	"\n" +
 	"exact_code\x18\x06 \x01(\bR\texactCode\"\x86\x01\n" +
 	"\x11ListDictsResponse\x12-\n" +
@@ -10968,16 +11089,17 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\tclient_ip\x18\f \x01(\tR\bclientIp\x12\x19\n" +
 	"\btrace_id\x18\r \x01(\tR\atraceId\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\x0e \x01(\tR\tcreatedAt\"\xc6\x01\n" +
+	"created_at\x18\x0e \x01(\tR\tcreatedAt\"\xe7\x01\n" +
 	"\x14ListAuditLogsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x18\n" +
 	"\aaccount\x18\x03 \x01(\tR\aaccount\x12\x16\n" +
 	"\x06method\x18\x04 \x01(\tR\x06method\x12\x12\n" +
-	"\x04path\x18\x05 \x01(\tR\x04path\x12\x1f\n" +
-	"\vstatus_code\x18\x06 \x01(\x05R\n" +
-	"statusCode\x12\x19\n" +
-	"\btrace_id\x18\a \x01(\tR\atraceId\"\x8e\x01\n" +
+	"\x04path\x18\x05 \x01(\tR\x04path\x121\n" +
+	"\vstatus_code\x18\x06 \x01(\x05B\x10\x9a\xb5\x18\f:\n" +
+	"statusCodeR\n" +
+	"statusCode\x12(\n" +
+	"\btrace_id\x18\a \x01(\tB\r\x9a\xb5\x18\t:\atraceIdR\atraceId\"\x8e\x01\n" +
 	"\x15ListAuditLogsResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.system.v1.AuditLogInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
@@ -10991,13 +11113,14 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\tparam_key\x18\x04 \x01(\tR\bparamKey\x12\x1f\n" +
 	"\vparam_value\x18\x05 \x01(\tR\n" +
 	"paramValue\x12\x16\n" +
-	"\x06remark\x18\x06 \x01(\tR\x06remark\"}\n" +
+	"\x06remark\x18\x06 \x01(\tR\x06remark\"\x9e\x01\n" +
 	"\x11ListParamsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x1d\n" +
+	"\x04size\x18\x02 \x01(\x03R\x04size\x12.\n" +
 	"\n" +
-	"param_name\x18\x03 \x01(\tR\tparamName\x12\x1b\n" +
-	"\tparam_key\x18\x04 \x01(\tR\bparamKey\"\x88\x01\n" +
+	"param_name\x18\x03 \x01(\tB\x0f\x9a\xb5\x18\v:\tparamNameR\tparamName\x12+\n" +
+	"\tparam_key\x18\x04 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\bparamKeyR\bparamKey\"\x88\x01\n" +
 	"\x12ListParamsResponse\x12.\n" +
 	"\arecords\x18\x01 \x03(\v2\x14.system.v1.ParamInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
@@ -11048,14 +11171,14 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\tclient_ip\x18\x0e \x01(\tR\bclientIp\x12\x19\n" +
 	"\btrace_id\x18\x0f \x01(\tR\atraceId\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\x10 \x01(\tR\tcreatedAt\"\xae\x01\n" +
+	"created_at\x18\x10 \x01(\tR\tcreatedAt\"\xd0\x01\n" +
 	"\x14ListErrorLogsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\x03R\x04size\x12!\n" +
-	"\fservice_name\x18\x03 \x01(\tR\vserviceName\x12\x16\n" +
+	"\x04size\x18\x02 \x01(\x03R\x04size\x124\n" +
+	"\fservice_name\x18\x03 \x01(\tB\x11\x9a\xb5\x18\r:\vserviceNameR\vserviceName\x12\x16\n" +
 	"\x06method\x18\x04 \x01(\tR\x06method\x12\x12\n" +
-	"\x04path\x18\x05 \x01(\tR\x04path\x12\x19\n" +
-	"\btrace_id\x18\x06 \x01(\tR\atraceId\"\x8e\x01\n" +
+	"\x04path\x18\x05 \x01(\tR\x04path\x12(\n" +
+	"\btrace_id\x18\x06 \x01(\tB\r\x9a\xb5\x18\t:\atraceIdR\atraceId\"\x8e\x01\n" +
 	"\x15ListErrorLogsResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.system.v1.ErrorLogInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
@@ -11069,12 +11192,14 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\tpost_name\x18\x05 \x01(\tR\bpostName\x12\x12\n" +
 	"\x04sort\x18\x06 \x01(\x05R\x04sort\x12\x16\n" +
 	"\x06remark\x18\a \x01(\tR\x06remark\x12\x16\n" +
-	"\x06status\x18\b \x01(\x05R\x06status\"\x96\x01\n" +
+	"\x06status\x18\b \x01(\x05R\x06status\"\xb6\x01\n" +
 	"\x10ListPostsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x1b\n" +
-	"\tpost_code\x18\x03 \x01(\tR\bpostCode\x12\x1b\n" +
-	"\tpost_name\x18\x04 \x01(\tR\bpostName\x12\x1a\n" +
+	"\x04size\x18\x02 \x01(\x03R\x04size\x12+\n" +
+	"\tpost_code\x18\x03 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\bpostCodeR\bpostCode\x12+\n" +
+	"\tpost_name\x18\x04 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\bpostNameR\bpostName\x12\x1a\n" +
 	"\bcategory\x18\x05 \x01(\x05R\bcategory\"\x86\x01\n" +
 	"\x11ListPostsResponse\x12-\n" +
 	"\arecords\x18\x01 \x03(\v2\x13.system.v1.PostInfoR\arecords\x12\x14\n" +
@@ -11112,19 +11237,21 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\fregion_level\x18\v \x01(\x05R\vregionLevel\x12\x12\n" +
 	"\x04sort\x18\f \x01(\x05R\x04sort\x12\x16\n" +
 	"\x06remark\x18\r \x01(\tR\x06remark\x121\n" +
-	"\bchildren\x18\x0e \x03(\v2\x15.system.v1.RegionInfoR\bchildren\"K\n" +
-	"\x14GetRegionTreeRequest\x12\x1f\n" +
-	"\vparent_code\x18\x01 \x01(\tR\n" +
+	"\bchildren\x18\x0e \x03(\v2\x15.system.v1.RegionInfoR\bchildren\"]\n" +
+	"\x14GetRegionTreeRequest\x121\n" +
+	"\vparent_code\x18\x01 \x01(\tB\x10\x9a\xb5\x18\f:\n" +
+	"parentCodeR\n" +
 	"parentCode\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"B\n" +
 	"\x15GetRegionTreeResponse\x12)\n" +
-	"\x04tree\x18\x01 \x03(\v2\x15.system.v1.RegionInfoR\x04tree\"\x80\x01\n" +
-	"\x12ListRegionsRequest\x12\x1f\n" +
-	"\vparent_code\x18\x01 \x01(\tR\n" +
+	"\x04tree\x18\x01 \x03(\v2\x15.system.v1.RegionInfoR\x04tree\"\xa5\x01\n" +
+	"\x12ListRegionsRequest\x121\n" +
+	"\vparent_code\x18\x01 \x01(\tB\x10\x9a\xb5\x18\f:\n" +
+	"parentCodeR\n" +
 	"parentCode\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12!\n" +
-	"\fregion_level\x18\x04 \x01(\x05R\vregionLevel\"F\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x124\n" +
+	"\fregion_level\x18\x04 \x01(\x05B\x11\x9a\xb5\x18\r:\vregionLevelR\vregionLevel\"F\n" +
 	"\x13ListRegionsResponse\x12/\n" +
 	"\arecords\x18\x01 \x03(\v2\x15.system.v1.RegionInfoR\arecords\"\xa7\x03\n" +
 	"\x11SaveRegionRequest\x12\x1a\n" +
@@ -11187,17 +11314,20 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"createUser\x12\x18\n" +
 	"\aaccount\x18\x0f \x01(\tR\aaccount\x12\x1f\n" +
 	"\vcreate_time\x18\x10 \x01(\tR\n" +
-	"createTime\"\xd9\x01\n" +
+	"createTime\"\xab\x02\n" +
 	"\x14ListUsualLogsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
-	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x1d\n" +
+	"\x04size\x18\x02 \x01(\x03R\x04size\x12.\n" +
 	"\n" +
-	"service_id\x18\x03 \x01(\tR\tserviceId\x12\x1f\n" +
-	"\vserver_host\x18\x04 \x01(\tR\n" +
-	"serverHost\x12\x1b\n" +
-	"\tlog_level\x18\x05 \x01(\tR\blogLevel\x12\x15\n" +
-	"\x06log_id\x18\x06 \x01(\tR\x05logId\x12\x1f\n" +
-	"\vrequest_uri\x18\a \x01(\tR\n" +
+	"service_id\x18\x03 \x01(\tB\x0f\x9a\xb5\x18\v:\tserviceIdR\tserviceId\x121\n" +
+	"\vserver_host\x18\x04 \x01(\tB\x10\x9a\xb5\x18\f:\n" +
+	"serverHostR\n" +
+	"serverHost\x12+\n" +
+	"\tlog_level\x18\x05 \x01(\tB\x0e\x9a\xb5\x18\n" +
+	":\blogLevelR\blogLevel\x12\"\n" +
+	"\x06log_id\x18\x06 \x01(\tB\v\x9a\xb5\x18\a:\x05logIdR\x05logId\x121\n" +
+	"\vrequest_uri\x18\a \x01(\tB\x10\x9a\xb5\x18\f:\n" +
+	"requestUriR\n" +
 	"requestUri\"\x8e\x01\n" +
 	"\x15ListUsualLogsResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.system.v1.UsualLogInfoR\arecords\x12\x14\n" +
@@ -11490,10 +11620,19 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
 	"\aaccount\x18\x03 \x01(\tR\aaccount\"[\n" +
 	"#ResolveReferencedUserLabelsResponse\x124\n" +
-	"\x05users\x18\x01 \x03(\v2\x1e.system.v1.ReferencedUserLabelR\x05users*r\n" +
+	"\x05users\x18\x01 \x03(\v2\x1e.system.v1.ReferencedUserLabelR\x05users\"\xbf\x01\n" +
+	"$ResolveNotificationRecipientsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1e\n" +
+	"\n" +
+	"permission\x18\x02 \x01(\tR\n" +
+	"permission\x12,\n" +
+	"\x0etarget_dept_id\x18\x03 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\ftargetDeptId\x12,\n" +
+	"\x0etarget_user_id\x18\x04 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\ftargetUserId\"J\n" +
+	"%ResolveNotificationRecipientsResponse\x12!\n" +
+	"\buser_ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\auserIds*r\n" +
 	"\x15ReferencedUserPurpose\x12'\n" +
 	"#REFERENCED_USER_PURPOSE_UNSPECIFIED\x10\x00\x120\n" +
-	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\x96Y\n" +
+	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\xe7Z\n" +
 	"\rSystemService\x12\xae\x01\n" +
 	"\x15ResolveBusinessAccess\x12'.system.v1.ResolveBusinessAccessRequest\x1a(.system.v1.ResolveBusinessAccessResponse\"B\x92\xb5\x18>\x1a<\b\x02\x12\bcommerce\x12\x03vpn\x12\agateway\x1a blade.rpc.system.business-access\x12\x9f\x04\n" +
 	"\x0eListVPNOptions\x12 .system.v1.ListVPNOptionsRequest\x1a!.system.v1.ListVPNOptionsResponse\"\xc7\x03\x92\xb5\x18\xc2\x03\n" +
@@ -11503,13 +11642,13 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x03GET\x12'/blade-vpn/accounts/manage/create/users \x05(\x030\x01\x82\x01\x12vpn:account:create\x1aB\n" +
 	"\x03GET\x12\x1f/blade-vpn/panel/tenant-options \x05(\x030\x01\x82\x01\x13vpn:panel:plan-view\x1aJ\n" +
 	"\x03GET\x12$/blade-vpn/subscriptions/grant/users \x05(\x030\x01\x82\x01\x16vpn:subscription:grant \x05(\x030\x018\x02@\x01H\x01P\x80 \x82\x01\x10vpn:account:bind\x12Y\b\x03\x12\x10vpn:account:bind\x12\x12vpn:account:create\x12\x13vpn:panel:plan-view\x12\x16vpn:subscription:grant\x18\x02 \x01\x12\x9c\x01\n" +
-	"\x1aGetDepartmentMonthlyReport\x12).system.v1.DepartmentMonthlyReportRequest\x1a*.system.v1.DepartmentMonthlyReportResponse\"'\x92\xb5\x18#\x1a!\b\x02\x12\x04desk\x1a\x17blade.rpc.system.report\x12\x9b\x01\n" +
-	"\tGetTenant\x12\x1b.system.v1.GetTenantRequest\x1a\x1c.system.v1.GetTenantResponse\"S\x92\xb5\x18O\n" +
-	"&\n" +
-	"\x03GET\x12\x19/blade-system/tenant/info \x05(\x030\x01\x12\x02\b\x02\x1a!\b\x04\x12\x04auth\x1a\x17blade.rpc.system.access\x12\x8b\x01\n" +
-	"\vListTenants\x12\x1d.system.v1.ListTenantsRequest\x1a\x1e.system.v1.ListTenantsResponse\"=\x92\xb5\x189\n" +
-	"&\n" +
-	"\x03GET\x12\x19/blade-system/tenant/list \x05(\x030\x01\x12\x0f\b\x03\x12\vtenant:list\x12\x97\x01\n" +
+	"\x1aGetDepartmentMonthlyReport\x12).system.v1.DepartmentMonthlyReportRequest\x1a*.system.v1.DepartmentMonthlyReportResponse\"'\x92\xb5\x18#\x1a!\b\x02\x12\x04desk\x1a\x17blade.rpc.system.report\x12\x9c\x01\n" +
+	"\tGetTenant\x12\x1b.system.v1.GetTenantRequest\x1a\x1c.system.v1.GetTenantResponse\"T\x92\xb5\x18P\n" +
+	"'\n" +
+	"\x03GET\x12\x19/blade-system/tenant/info \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x1a!\b\x04\x12\x04auth\x1a\x17blade.rpc.system.access\x12\x8c\x01\n" +
+	"\vListTenants\x12\x1d.system.v1.ListTenantsRequest\x1a\x1e.system.v1.ListTenantsResponse\">\x92\xb5\x18:\n" +
+	"'\n" +
+	"\x03GET\x12\x19/blade-system/tenant/list \x03(\x02\xc0\x01\x01\x12\x0f\b\x03\x12\vtenant:list\x12\x97\x01\n" +
 	"\n" +
 	"SaveTenant\x12\x1c.system.v1.SaveTenantRequest\x1a\x1d.system.v1.SaveTenantResponse\"L\x92\xb5\x18H\n" +
 	"6\n" +
@@ -11523,31 +11662,31 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x03GET\x12\x17/blade-system/user/info \x03(\x02\x12\x02\b\x02\x1a<\b\x04\x12\x02ai\x12\x04auth\x12\bcommerce\x12\x04desk\x12\x03vpn\x1a\x19blade.rpc.system.identity\x12\x9a\x01\n" +
 	"\rGetUserDetail\x12\x1f.system.v1.GetUserDetailRequest\x1a .system.v1.GetUserDetailResponse\"F\x92\xb5\x18B\n" +
 	"$\n" +
-	"\x03GET\x12\x19/blade-system/user/detail \x03(\x02\x12\x1a\b\x03\x12\tuser:list\x12\tuser:edit\x18\x02\x12\x84\x01\n" +
-	"\rGetUserRoutes\x12\x1f.system.v1.GetUserRoutesRequest\x1a .system.v1.GetUserRoutesResponse\"0\x92\xb5\x18,\n" +
-	"&\n" +
-	"\x03GET\x12\x19/blade-system/menu/routes \x05(\x030\x01\x12\x02\b\x02\x12\x81\x01\n" +
-	"\tListUsers\x12\x1b.system.v1.ListUsersRequest\x1a\x1c.system.v1.ListUsersResponse\"9\x92\xb5\x185\n" +
+	"\x03GET\x12\x19/blade-system/user/detail \x03(\x02\x12\x1a\b\x03\x12\tuser:list\x12\tuser:edit\x18\x02\x12\x82\x01\n" +
+	"\rGetUserRoutes\x12\x1f.system.v1.GetUserRoutesRequest\x1a .system.v1.GetUserRoutesResponse\".\x92\xb5\x18*\n" +
 	"$\n" +
-	"\x03GET\x12\x17/blade-system/user/list \x05(\x030\x01\x12\r\b\x03\x12\tuser:list\x12\x9a\x01\n" +
+	"\x03GET\x12\x19/blade-system/menu/routes \x03(\x02\x12\x02\b\x02\x12\x7f\n" +
+	"\tListUsers\x12\x1b.system.v1.ListUsersRequest\x1a\x1c.system.v1.ListUsersResponse\"7\x92\xb5\x183\n" +
+	"\"\n" +
+	"\x03GET\x12\x17/blade-system/user/list \x03(\x02\x12\r\b\x03\x12\tuser:list\x12\x9a\x01\n" +
 	"\bSaveUser\x12\x1a.system.v1.SaveUserRequest\x1a\x1b.system.v1.SaveUserResponse\"U\x92\xb5\x18Q\n" +
 	"4\n" +
 	"\x04POST\x12\x19/blade-system/user/submit \x05(\x030\x01b\x02idj\aaccount\x12\x19\b\x03\x12\buser:add\x12\tuser:edit\x18\x02\x12\x8a\x01\n" +
 	"\vDeleteUsers\x12\x1d.system.v1.DeleteUsersRequest\x1a\x1e.system.v1.DeleteUsersResponse\"<\x92\xb5\x188\n" +
 	"%\n" +
-	"\x04POST\x12\x19/blade-system/user/remove \x04(\x02\x12\x0f\b\x03\x12\vuser:delete\x12|\n" +
-	"\vGetDeptTree\x12\x1d.system.v1.GetDeptTreeRequest\x1a\x1e.system.v1.GetDeptTreeResponse\".\x92\xb5\x18*\n" +
-	"$\n" +
-	"\x03GET\x12\x17/blade-system/dept/tree \x05(\x030\x01\x12\x02\b\x02\x12\x8d\x01\n" +
+	"\x04POST\x12\x19/blade-system/user/remove \x04(\x02\x12\x0f\b\x03\x12\vuser:delete\x12}\n" +
+	"\vGetDeptTree\x12\x1d.system.v1.GetDeptTreeRequest\x1a\x1e.system.v1.GetDeptTreeResponse\"/\x92\xb5\x18+\n" +
+	"%\n" +
+	"\x03GET\x12\x17/blade-system/dept/tree \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x8d\x01\n" +
 	"\bSaveDept\x12\x1a.system.v1.SaveDeptRequest\x1a\x1b.system.v1.SaveDeptResponse\"H\x92\xb5\x18D\n" +
 	"4\n" +
 	"\x04POST\x12\x19/blade-system/dept/submit \x01(\x01b\x02idj\tdept_name\x12\f\b\x03\x12\bdept:add\x12\x8a\x01\n" +
 	"\vDeleteDepts\x12\x1d.system.v1.DeleteDeptsRequest\x1a\x1e.system.v1.DeleteDeptsResponse\"<\x92\xb5\x188\n" +
 	"%\n" +
-	"\x04POST\x12\x19/blade-system/dept/remove \x04(\x02\x12\x0f\b\x03\x12\vdept:delete\x12\x81\x01\n" +
-	"\tListRoles\x12\x1b.system.v1.ListRolesRequest\x1a\x1c.system.v1.ListRolesResponse\"9\x92\xb5\x185\n" +
-	"$\n" +
-	"\x03GET\x12\x17/blade-system/role/list \x05(\x030\x01\x12\r\b\x03\x12\trole:list\x12\x8d\x01\n" +
+	"\x04POST\x12\x19/blade-system/dept/remove \x04(\x02\x12\x0f\b\x03\x12\vdept:delete\x12\x82\x01\n" +
+	"\tListRoles\x12\x1b.system.v1.ListRolesRequest\x1a\x1c.system.v1.ListRolesResponse\":\x92\xb5\x186\n" +
+	"%\n" +
+	"\x03GET\x12\x17/blade-system/role/list \x03(\x02\xc0\x01\x01\x12\r\b\x03\x12\trole:list\x12\x8d\x01\n" +
 	"\bSaveRole\x12\x1a.system.v1.SaveRoleRequest\x1a\x1b.system.v1.SaveRoleResponse\"H\x92\xb5\x18D\n" +
 	"4\n" +
 	"\x04POST\x12\x19/blade-system/role/submit \x01(\x01b\x02idj\trole_name\x12\f\b\x03\x12\brole:add\x12\x8a\x01\n" +
@@ -11557,10 +11696,10 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x0eGrantRoleMenus\x12 .system.v1.GrantRoleMenusRequest\x1a!.system.v1.GrantRoleMenusResponse\"<\x92\xb5\x188\n" +
 	"&\n" +
 	"\x04POST\x12\x18/blade-system/role/grant \x05(\x030\x01\x12\x0e\b\x03\x12\n" +
-	"role:grant\x12\x96\x01\n" +
-	"\x0eGetRoleMenuIds\x12 .system.v1.GetRoleMenuIdsRequest\x1a!.system.v1.GetRoleMenuIdsResponse\"?\x92\xb5\x18;\n" +
-	")\n" +
-	"\x03GET\x12\x1c/blade-system/role/menu-keys \x05(\x030\x01\x12\x0e\b\x03\x12\n" +
+	"role:grant\x12\x97\x01\n" +
+	"\x0eGetRoleMenuIds\x12 .system.v1.GetRoleMenuIdsRequest\x1a!.system.v1.GetRoleMenuIdsResponse\"@\x92\xb5\x18<\n" +
+	"*\n" +
+	"\x03GET\x12\x1c/blade-system/role/menu-keys \x03(\x02\xc0\x01\x01\x12\x0e\b\x03\x12\n" +
 	"role:grant\x12\xb2\x01\n" +
 	"\x12GrantRoleDataScope\x12$.system.v1.GrantRoleDataScopeRequest\x1a%.system.v1.GrantRoleDataScopeResponse\"O\x92\xb5\x18K\n" +
 	"9\n" +
@@ -11574,23 +11713,23 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x04POST\x12\x19/blade-system/menu/submit \x01(\x01b\x02idj\x04name\x12\f\b\x03\x12\bmenu:add\x12\x8a\x01\n" +
 	"\vDeleteMenus\x12\x1d.system.v1.DeleteMenusRequest\x1a\x1e.system.v1.DeleteMenusResponse\"<\x92\xb5\x188\n" +
 	"%\n" +
-	"\x04POST\x12\x19/blade-system/menu/remove \x04(\x02\x12\x0f\b\x03\x12\vmenu:delete\x12v\n" +
-	"\tListDicts\x12\x1b.system.v1.ListDictsRequest\x1a\x1c.system.v1.ListDictsResponse\".\x92\xb5\x18*\n" +
-	"$\n" +
-	"\x03GET\x12\x17/blade-system/dict/list \x05(\x030\x01\x12\x02\b\x02\x12\x88\x01\n" +
+	"\x04POST\x12\x19/blade-system/menu/remove \x04(\x02\x12\x0f\b\x03\x12\vmenu:delete\x12w\n" +
+	"\tListDicts\x12\x1b.system.v1.ListDictsRequest\x1a\x1c.system.v1.ListDictsResponse\"/\x92\xb5\x18+\n" +
+	"%\n" +
+	"\x03GET\x12\x17/blade-system/dict/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x88\x01\n" +
 	"\bSaveDict\x12\x1a.system.v1.SaveDictRequest\x1a\x1b.system.v1.SaveDictResponse\"C\x92\xb5\x18?\n" +
 	"/\n" +
 	"\x04POST\x12\x19/blade-system/dict/submit \x02(\x01b\x02idj\x04code\x12\f\b\x03\x12\bdict:add\x12\x8a\x01\n" +
 	"\vDeleteDicts\x12\x1d.system.v1.DeleteDictsRequest\x1a\x1e.system.v1.DeleteDictsResponse\"<\x92\xb5\x188\n" +
 	"%\n" +
-	"\x04POST\x12\x19/blade-system/dict/remove \x04(\x02\x12\x0f\b\x03\x12\vdict:delete\x12\x93\x01\n" +
-	"\rListAuditLogs\x12\x1f.system.v1.ListAuditLogsRequest\x1a .system.v1.ListAuditLogsResponse\"?\x92\xb5\x18;\n" +
-	"'\n" +
-	"\x03GET\x12\x1a/blade-system/log/api/list \x05(\x030\x01\x12\x10\b\x03\x12\flog:api:list\x12\x86\x01\n" +
+	"\x04POST\x12\x19/blade-system/dict/remove \x04(\x02\x12\x0f\b\x03\x12\vdict:delete\x12\x94\x01\n" +
+	"\rListAuditLogs\x12\x1f.system.v1.ListAuditLogsRequest\x1a .system.v1.ListAuditLogsResponse\"@\x92\xb5\x18<\n" +
+	"(\n" +
+	"\x03GET\x12\x1a/blade-system/log/api/list \x03(\x02\xc0\x01\x01\x12\x10\b\x03\x12\flog:api:list\x12\x87\x01\n" +
 	"\n" +
-	"ListParams\x12\x1c.system.v1.ListParamsRequest\x1a\x1d.system.v1.ListParamsResponse\";\x92\xb5\x187\n" +
-	"%\n" +
-	"\x03GET\x12\x18/blade-system/param/list \x05(\x030\x01\x12\x0e\b\x03\x12\n" +
+	"ListParams\x12\x1c.system.v1.ListParamsRequest\x1a\x1d.system.v1.ListParamsResponse\"<\x92\xb5\x188\n" +
+	"&\n" +
+	"\x03GET\x12\x18/blade-system/param/list \x03(\x02\xc0\x01\x01\x12\x0e\b\x03\x12\n" +
 	"param:list\x12\x92\x01\n" +
 	"\tSaveParam\x12\x1b.system.v1.SaveParamRequest\x1a\x1c.system.v1.SaveParamResponse\"J\x92\xb5\x18F\n" +
 	"5\n" +
@@ -11604,25 +11743,25 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\rResetPassword\x12\x1f.system.v1.ResetPasswordRequest\x1a .system.v1.ResetPasswordResponse\"I\x92\xb5\x18E\n" +
 	"3\n" +
 	"\x04POST\x12!/blade-system/user/reset-password \x05(\x030\x01@\x01H\x01\x12\x0e\b\x03\x12\n" +
-	"user:reset\x12\x97\x01\n" +
-	"\rListErrorLogs\x12\x1f.system.v1.ListErrorLogsRequest\x1a .system.v1.ListErrorLogsResponse\"C\x92\xb5\x18?\n" +
-	")\n" +
-	"\x03GET\x12\x1c/blade-system/log/error/list \x05(\x030\x01\x12\x12\b\x03\x12\x0elog:error:list\x12v\n" +
-	"\tListPosts\x12\x1b.system.v1.ListPostsRequest\x1a\x1c.system.v1.ListPostsResponse\".\x92\xb5\x18*\n" +
-	"$\n" +
-	"\x03GET\x12\x17/blade-system/post/list \x05(\x030\x01\x12\x02\b\x02\x12\x8d\x01\n" +
+	"user:reset\x12\x98\x01\n" +
+	"\rListErrorLogs\x12\x1f.system.v1.ListErrorLogsRequest\x1a .system.v1.ListErrorLogsResponse\"D\x92\xb5\x18@\n" +
+	"*\n" +
+	"\x03GET\x12\x1c/blade-system/log/error/list \x03(\x02\xc0\x01\x01\x12\x12\b\x03\x12\x0elog:error:list\x12w\n" +
+	"\tListPosts\x12\x1b.system.v1.ListPostsRequest\x1a\x1c.system.v1.ListPostsResponse\"/\x92\xb5\x18+\n" +
+	"%\n" +
+	"\x03GET\x12\x17/blade-system/post/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x8d\x01\n" +
 	"\bSavePost\x12\x1a.system.v1.SavePostRequest\x1a\x1b.system.v1.SavePostResponse\"H\x92\xb5\x18D\n" +
 	"4\n" +
 	"\x04POST\x12\x19/blade-system/post/submit \x01(\x01b\x02idj\tpost_code\x12\f\b\x03\x12\bpost:add\x12\x8a\x01\n" +
 	"\vDeletePosts\x12\x1d.system.v1.DeletePostsRequest\x1a\x1e.system.v1.DeletePostsResponse\"<\x92\xb5\x188\n" +
 	"%\n" +
-	"\x04POST\x12\x19/blade-system/post/remove \x04(\x02\x12\x0f\b\x03\x12\vpost:delete\x12\x84\x01\n" +
-	"\rGetRegionTree\x12\x1f.system.v1.GetRegionTreeRequest\x1a .system.v1.GetRegionTreeResponse\"0\x92\xb5\x18,\n" +
-	"&\n" +
-	"\x03GET\x12\x19/blade-system/region/tree \x05(\x030\x01\x12\x02\b\x02\x12~\n" +
-	"\vListRegions\x12\x1d.system.v1.ListRegionsRequest\x1a\x1e.system.v1.ListRegionsResponse\"0\x92\xb5\x18,\n" +
-	"&\n" +
-	"\x03GET\x12\x19/blade-system/region/list \x05(\x030\x01\x12\x02\b\x02\x12\x94\x01\n" +
+	"\x04POST\x12\x19/blade-system/post/remove \x04(\x02\x12\x0f\b\x03\x12\vpost:delete\x12\x85\x01\n" +
+	"\rGetRegionTree\x12\x1f.system.v1.GetRegionTreeRequest\x1a .system.v1.GetRegionTreeResponse\"1\x92\xb5\x18-\n" +
+	"'\n" +
+	"\x03GET\x12\x19/blade-system/region/tree \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x7f\n" +
+	"\vListRegions\x12\x1d.system.v1.ListRegionsRequest\x1a\x1e.system.v1.ListRegionsResponse\"1\x92\xb5\x18-\n" +
+	"'\n" +
+	"\x03GET\x12\x19/blade-system/region/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x94\x01\n" +
 	"\n" +
 	"SaveRegion\x12\x1c.system.v1.SaveRegionRequest\x1a\x1d.system.v1.SaveRegionResponse\"I\x92\xb5\x18E\n" +
 	"3\n" +
@@ -11637,10 +11776,10 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x12ResolveUnlockUsers\x12$.system.v1.ResolveUnlockUsersRequest\x1a%.system.v1.ResolveUnlockUsersResponse\"J\x92\xb5\x18F\n" +
 	"'\n" +
 	"\x04POST\x12\x19/blade-system/user/unlock \x05(\x030\x01\x12\x1b\b\x03\x12\tuser:edit\x12\n" +
-	"user:reset\x18\x02\x12\x97\x01\n" +
-	"\rListUsualLogs\x12\x1f.system.v1.ListUsualLogsRequest\x1a .system.v1.ListUsualLogsResponse\"C\x92\xb5\x18?\n" +
-	")\n" +
-	"\x03GET\x12\x1c/blade-system/log/usual/list \x05(\x030\x01\x12\x12\b\x03\x12\x0elog:usual:list\x12\x91\x01\n" +
+	"user:reset\x18\x02\x12\x98\x01\n" +
+	"\rListUsualLogs\x12\x1f.system.v1.ListUsualLogsRequest\x1a .system.v1.ListUsualLogsResponse\"D\x92\xb5\x18@\n" +
+	"*\n" +
+	"\x03GET\x12\x1c/blade-system/log/usual/list \x03(\x02\xc0\x01\x01\x12\x12\b\x03\x12\x0elog:usual:list\x12\x91\x01\n" +
 	"\vGetUsualLog\x12\x1d.system.v1.GetUsualLogRequest\x1a\x1e.system.v1.GetUsualLogResponse\"C\x92\xb5\x18?\n" +
 	")\n" +
 	"\x03GET\x12\x1e/blade-system/log/usual/detail \x03(\x02\x12\x12\b\x03\x12\x0elog:usual:list\x12\x94\x01\n" +
@@ -11674,7 +11813,8 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"&\n" +
 	"\x03GET\x12\x1b/blade-system/menu/top-menu \x03(\x02\x12\x02\b\x02\x12\x94\x01\n" +
 	"\x11ListCommerceUsers\x12#.system.v1.ListCommerceUsersRequest\x1a$.system.v1.ListCommerceUsersResponse\"4\x92\xb5\x180\x1a.\b\x04\x12\bcommerce\x1a blade.rpc.system.commerce-roster\x12\xc1\x01\n" +
-	"\x1bResolveReferencedUserLabels\x12-.system.v1.ResolveReferencedUserLabelsRequest\x1a..system.v1.ResolveReferencedUserLabelsResponse\"C\x92\xb5\x18?\x1a=\b\x02\x12\bcommerce\x12\x03vpn\x12\agateway\x1a!blade.rpc.system.reference-labels\x12\xb2\x01\n" +
+	"\x1bResolveReferencedUserLabels\x12-.system.v1.ResolveReferencedUserLabelsRequest\x1a..system.v1.ResolveReferencedUserLabelsResponse\"C\x92\xb5\x18?\x1a=\b\x02\x12\bcommerce\x12\x03vpn\x12\agateway\x1a!blade.rpc.system.reference-labels\x12\xc6\x01\n" +
+	"\x1dResolveNotificationRecipients\x12/.system.v1.ResolveNotificationRecipientsRequest\x1a0.system.v1.ResolveNotificationRecipientsResponse\"B\x92\xb5\x18>\x1a<\b\x03\x12\bcommerce\x12\x04desk\x1a(blade.rpc.system.notification-recipients\x12\xb2\x01\n" +
 	"\x11ListTagCategories\x12#.system.v1.ListTagCategoriesRequest\x1a$.system.v1.ListTagCategoriesResponse\"R\x92\xb5\x18N\n" +
 	".\n" +
 	"\x03GET\x12\x1f/blade-system/tag-category/list \x05(\x030\x018\x02\x12\x1c\b\x03\x12\x18system:tag-category:view\x12\xbb\x01\n" +
@@ -11733,173 +11873,175 @@ func file_api_proto_system_v1_system_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_system_v1_system_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_proto_system_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 161)
+var file_api_proto_system_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 163)
 var file_api_proto_system_v1_system_proto_goTypes = []any{
-	(ReferencedUserPurpose)(0),                  // 0: system.v1.ReferencedUserPurpose
-	(*TenantInfo)(nil),                          // 1: system.v1.TenantInfo
-	(*UserInfo)(nil),                            // 2: system.v1.UserInfo
-	(*TranslationItem)(nil),                     // 3: system.v1.TranslationItem
-	(*TranslationField)(nil),                    // 4: system.v1.TranslationField
-	(*MenuInfo)(nil),                            // 5: system.v1.MenuInfo
-	(*DeptInfo)(nil),                            // 6: system.v1.DeptInfo
-	(*RoleInfo)(nil),                            // 7: system.v1.RoleInfo
-	(*DictInfo)(nil),                            // 8: system.v1.DictInfo
-	(*GetTenantRequest)(nil),                    // 9: system.v1.GetTenantRequest
-	(*GetTenantResponse)(nil),                   // 10: system.v1.GetTenantResponse
-	(*ListTenantsRequest)(nil),                  // 11: system.v1.ListTenantsRequest
-	(*ListTenantsResponse)(nil),                 // 12: system.v1.ListTenantsResponse
-	(*SaveTenantRequest)(nil),                   // 13: system.v1.SaveTenantRequest
-	(*SaveTenantResponse)(nil),                  // 14: system.v1.SaveTenantResponse
-	(*DeleteTenantsRequest)(nil),                // 15: system.v1.DeleteTenantsRequest
-	(*DeleteTenantsResponse)(nil),               // 16: system.v1.DeleteTenantsResponse
-	(*GetUserRequest)(nil),                      // 17: system.v1.GetUserRequest
-	(*GetUserResponse)(nil),                     // 18: system.v1.GetUserResponse
-	(*GetUserDetailRequest)(nil),                // 19: system.v1.GetUserDetailRequest
-	(*GetUserDetailResponse)(nil),               // 20: system.v1.GetUserDetailResponse
-	(*GetUserRoutesRequest)(nil),                // 21: system.v1.GetUserRoutesRequest
-	(*GetUserRoutesResponse)(nil),               // 22: system.v1.GetUserRoutesResponse
-	(*ListUsersRequest)(nil),                    // 23: system.v1.ListUsersRequest
-	(*ListUsersResponse)(nil),                   // 24: system.v1.ListUsersResponse
-	(*SaveUserRequest)(nil),                     // 25: system.v1.SaveUserRequest
-	(*SaveUserResponse)(nil),                    // 26: system.v1.SaveUserResponse
-	(*DeleteUsersRequest)(nil),                  // 27: system.v1.DeleteUsersRequest
-	(*DeleteUsersResponse)(nil),                 // 28: system.v1.DeleteUsersResponse
-	(*GetDeptTreeRequest)(nil),                  // 29: system.v1.GetDeptTreeRequest
-	(*GetDeptTreeResponse)(nil),                 // 30: system.v1.GetDeptTreeResponse
-	(*SaveDeptRequest)(nil),                     // 31: system.v1.SaveDeptRequest
-	(*SaveDeptResponse)(nil),                    // 32: system.v1.SaveDeptResponse
-	(*DeleteDeptsRequest)(nil),                  // 33: system.v1.DeleteDeptsRequest
-	(*DeleteDeptsResponse)(nil),                 // 34: system.v1.DeleteDeptsResponse
-	(*ListRolesRequest)(nil),                    // 35: system.v1.ListRolesRequest
-	(*ListRolesResponse)(nil),                   // 36: system.v1.ListRolesResponse
-	(*SaveRoleRequest)(nil),                     // 37: system.v1.SaveRoleRequest
-	(*GrantRoleDataScopeRequest)(nil),           // 38: system.v1.GrantRoleDataScopeRequest
-	(*GrantRoleDataScopeResponse)(nil),          // 39: system.v1.GrantRoleDataScopeResponse
-	(*SaveRoleResponse)(nil),                    // 40: system.v1.SaveRoleResponse
-	(*DeleteRolesRequest)(nil),                  // 41: system.v1.DeleteRolesRequest
-	(*DeleteRolesResponse)(nil),                 // 42: system.v1.DeleteRolesResponse
-	(*GrantRoleMenusRequest)(nil),               // 43: system.v1.GrantRoleMenusRequest
-	(*GrantRoleMenusResponse)(nil),              // 44: system.v1.GrantRoleMenusResponse
-	(*GetRoleMenuIdsRequest)(nil),               // 45: system.v1.GetRoleMenuIdsRequest
-	(*GetRoleMenuIdsResponse)(nil),              // 46: system.v1.GetRoleMenuIdsResponse
-	(*GetMenuTreeRequest)(nil),                  // 47: system.v1.GetMenuTreeRequest
-	(*GetMenuTreeResponse)(nil),                 // 48: system.v1.GetMenuTreeResponse
-	(*SaveMenuRequest)(nil),                     // 49: system.v1.SaveMenuRequest
-	(*SaveMenuResponse)(nil),                    // 50: system.v1.SaveMenuResponse
-	(*DeleteMenusRequest)(nil),                  // 51: system.v1.DeleteMenusRequest
-	(*DeleteMenusResponse)(nil),                 // 52: system.v1.DeleteMenusResponse
-	(*ListDictsRequest)(nil),                    // 53: system.v1.ListDictsRequest
-	(*ListDictsResponse)(nil),                   // 54: system.v1.ListDictsResponse
-	(*SaveDictRequest)(nil),                     // 55: system.v1.SaveDictRequest
-	(*SaveDictResponse)(nil),                    // 56: system.v1.SaveDictResponse
-	(*DeleteDictsRequest)(nil),                  // 57: system.v1.DeleteDictsRequest
-	(*DeleteDictsResponse)(nil),                 // 58: system.v1.DeleteDictsResponse
-	(*AuditLogInfo)(nil),                        // 59: system.v1.AuditLogInfo
-	(*ListAuditLogsRequest)(nil),                // 60: system.v1.ListAuditLogsRequest
-	(*ListAuditLogsResponse)(nil),               // 61: system.v1.ListAuditLogsResponse
-	(*ParamInfo)(nil),                           // 62: system.v1.ParamInfo
-	(*ListParamsRequest)(nil),                   // 63: system.v1.ListParamsRequest
-	(*ListParamsResponse)(nil),                  // 64: system.v1.ListParamsResponse
-	(*SaveParamRequest)(nil),                    // 65: system.v1.SaveParamRequest
-	(*SaveParamResponse)(nil),                   // 66: system.v1.SaveParamResponse
-	(*DeleteParamsRequest)(nil),                 // 67: system.v1.DeleteParamsRequest
-	(*DeleteParamsResponse)(nil),                // 68: system.v1.DeleteParamsResponse
-	(*UpdatePasswordRequest)(nil),               // 69: system.v1.UpdatePasswordRequest
-	(*UpdatePasswordResponse)(nil),              // 70: system.v1.UpdatePasswordResponse
-	(*ResetPasswordRequest)(nil),                // 71: system.v1.ResetPasswordRequest
-	(*ResetPasswordResponse)(nil),               // 72: system.v1.ResetPasswordResponse
-	(*ErrorLogInfo)(nil),                        // 73: system.v1.ErrorLogInfo
-	(*ListErrorLogsRequest)(nil),                // 74: system.v1.ListErrorLogsRequest
-	(*ListErrorLogsResponse)(nil),               // 75: system.v1.ListErrorLogsResponse
-	(*PostInfo)(nil),                            // 76: system.v1.PostInfo
-	(*ListPostsRequest)(nil),                    // 77: system.v1.ListPostsRequest
-	(*ListPostsResponse)(nil),                   // 78: system.v1.ListPostsResponse
-	(*SavePostRequest)(nil),                     // 79: system.v1.SavePostRequest
-	(*SavePostResponse)(nil),                    // 80: system.v1.SavePostResponse
-	(*DeletePostsRequest)(nil),                  // 81: system.v1.DeletePostsRequest
-	(*DeletePostsResponse)(nil),                 // 82: system.v1.DeletePostsResponse
-	(*RegionInfo)(nil),                          // 83: system.v1.RegionInfo
-	(*GetRegionTreeRequest)(nil),                // 84: system.v1.GetRegionTreeRequest
-	(*GetRegionTreeResponse)(nil),               // 85: system.v1.GetRegionTreeResponse
-	(*ListRegionsRequest)(nil),                  // 86: system.v1.ListRegionsRequest
-	(*ListRegionsResponse)(nil),                 // 87: system.v1.ListRegionsResponse
-	(*SaveRegionRequest)(nil),                   // 88: system.v1.SaveRegionRequest
-	(*SaveRegionResponse)(nil),                  // 89: system.v1.SaveRegionResponse
-	(*DeleteRegionsRequest)(nil),                // 90: system.v1.DeleteRegionsRequest
-	(*DeleteRegionsResponse)(nil),               // 91: system.v1.DeleteRegionsResponse
-	(*UpdateUserInfoRequest)(nil),               // 92: system.v1.UpdateUserInfoRequest
-	(*UpdateUserInfoResponse)(nil),              // 93: system.v1.UpdateUserInfoResponse
-	(*ResolveUnlockUsersRequest)(nil),           // 94: system.v1.ResolveUnlockUsersRequest
-	(*ResolveUnlockUsersResponse)(nil),          // 95: system.v1.ResolveUnlockUsersResponse
-	(*UsualLogInfo)(nil),                        // 96: system.v1.UsualLogInfo
-	(*ListUsualLogsRequest)(nil),                // 97: system.v1.ListUsualLogsRequest
-	(*ListUsualLogsResponse)(nil),               // 98: system.v1.ListUsualLogsResponse
-	(*GetUsualLogRequest)(nil),                  // 99: system.v1.GetUsualLogRequest
-	(*GetUsualLogResponse)(nil),                 // 100: system.v1.GetUsualLogResponse
-	(*ClientLogEntry)(nil),                      // 101: system.v1.ClientLogEntry
-	(*ReportUsualLogsRequest)(nil),              // 102: system.v1.ReportUsualLogsRequest
-	(*ReportUsualLogsResponse)(nil),             // 103: system.v1.ReportUsualLogsResponse
-	(*TopMenuInfo)(nil),                         // 104: system.v1.TopMenuInfo
-	(*ListTopMenusRequest)(nil),                 // 105: system.v1.ListTopMenusRequest
-	(*ListTopMenusResponse)(nil),                // 106: system.v1.ListTopMenusResponse
-	(*GetTopMenuDetailRequest)(nil),             // 107: system.v1.GetTopMenuDetailRequest
-	(*GetTopMenuDetailResponse)(nil),            // 108: system.v1.GetTopMenuDetailResponse
-	(*SaveTopMenuRequest)(nil),                  // 109: system.v1.SaveTopMenuRequest
-	(*SaveTopMenuResponse)(nil),                 // 110: system.v1.SaveTopMenuResponse
-	(*DeleteTopMenusRequest)(nil),               // 111: system.v1.DeleteTopMenusRequest
-	(*DeleteTopMenusResponse)(nil),              // 112: system.v1.DeleteTopMenusResponse
-	(*GetTopMenuGrantTreeRequest)(nil),          // 113: system.v1.GetTopMenuGrantTreeRequest
-	(*GetTopMenuGrantTreeResponse)(nil),         // 114: system.v1.GetTopMenuGrantTreeResponse
-	(*GetTopMenuMenuIdsRequest)(nil),            // 115: system.v1.GetTopMenuMenuIdsRequest
-	(*GetTopMenuMenuIdsResponse)(nil),           // 116: system.v1.GetTopMenuMenuIdsResponse
-	(*GrantTopMenusRequest)(nil),                // 117: system.v1.GrantTopMenusRequest
-	(*GrantTopMenusResponse)(nil),               // 118: system.v1.GrantTopMenusResponse
-	(*GetUserTopMenusRequest)(nil),              // 119: system.v1.GetUserTopMenusRequest
-	(*GetUserTopMenusResponse)(nil),             // 120: system.v1.GetUserTopMenusResponse
-	(*TagCategoryInfo)(nil),                     // 121: system.v1.TagCategoryInfo
-	(*ListTagCategoriesRequest)(nil),            // 122: system.v1.ListTagCategoriesRequest
-	(*ListTagCategoriesResponse)(nil),           // 123: system.v1.ListTagCategoriesResponse
-	(*GetTagCategoryDetailRequest)(nil),         // 124: system.v1.GetTagCategoryDetailRequest
-	(*GetTagCategoryDetailResponse)(nil),        // 125: system.v1.GetTagCategoryDetailResponse
-	(*CreateTagCategoryRequest)(nil),            // 126: system.v1.CreateTagCategoryRequest
-	(*UpdateTagCategoryRequest)(nil),            // 127: system.v1.UpdateTagCategoryRequest
-	(*ChangeTagCategoryStatusRequest)(nil),      // 128: system.v1.ChangeTagCategoryStatusRequest
-	(*RemoveTagCategoryRequest)(nil),            // 129: system.v1.RemoveTagCategoryRequest
-	(*TagMutationResponse)(nil),                 // 130: system.v1.TagMutationResponse
-	(*RemoveTagResultResponse)(nil),             // 131: system.v1.RemoveTagResultResponse
-	(*TagInfo)(nil),                             // 132: system.v1.TagInfo
-	(*TagOptionInfo)(nil),                       // 133: system.v1.TagOptionInfo
-	(*ListTagsRequest)(nil),                     // 134: system.v1.ListTagsRequest
-	(*ListTagsResponse)(nil),                    // 135: system.v1.ListTagsResponse
-	(*GetTagDetailRequest)(nil),                 // 136: system.v1.GetTagDetailRequest
-	(*GetTagDetailResponse)(nil),                // 137: system.v1.GetTagDetailResponse
-	(*GetTagTreeRequest)(nil),                   // 138: system.v1.GetTagTreeRequest
-	(*GetTagTreeResponse)(nil),                  // 139: system.v1.GetTagTreeResponse
-	(*GetTagOptionsRequest)(nil),                // 140: system.v1.GetTagOptionsRequest
-	(*GetTagOptionsResponse)(nil),               // 141: system.v1.GetTagOptionsResponse
-	(*CreateTagRequest)(nil),                    // 142: system.v1.CreateTagRequest
-	(*UpdateTagRequest)(nil),                    // 143: system.v1.UpdateTagRequest
-	(*ChangeTagStatusRequest)(nil),              // 144: system.v1.ChangeTagStatusRequest
-	(*RemoveTagRequest)(nil),                    // 145: system.v1.RemoveTagRequest
-	(*ListVPNOptionsRequest)(nil),               // 146: system.v1.ListVPNOptionsRequest
-	(*VPNUserOption)(nil),                       // 147: system.v1.VPNUserOption
-	(*VPNTenantOption)(nil),                     // 148: system.v1.VPNTenantOption
-	(*ListVPNOptionsResponse)(nil),              // 149: system.v1.ListVPNOptionsResponse
-	(*ResolveBusinessAccessRequest)(nil),        // 150: system.v1.ResolveBusinessAccessRequest
-	(*ResolveBusinessAccessResponse)(nil),       // 151: system.v1.ResolveBusinessAccessResponse
-	(*DepartmentMonthlyReportRequest)(nil),      // 152: system.v1.DepartmentMonthlyReportRequest
-	(*DepartmentMonthlyReportRow)(nil),          // 153: system.v1.DepartmentMonthlyReportRow
-	(*DepartmentMonthlyReportResponse)(nil),     // 154: system.v1.DepartmentMonthlyReportResponse
-	(*ListCommerceUsersRequest)(nil),            // 155: system.v1.ListCommerceUsersRequest
-	(*CommerceUser)(nil),                        // 156: system.v1.CommerceUser
-	(*ListCommerceUsersResponse)(nil),           // 157: system.v1.ListCommerceUsersResponse
-	(*ResolveReferencedUserLabelsRequest)(nil),  // 158: system.v1.ResolveReferencedUserLabelsRequest
-	(*ReferencedUserLabel)(nil),                 // 159: system.v1.ReferencedUserLabel
-	(*ResolveReferencedUserLabelsResponse)(nil), // 160: system.v1.ResolveReferencedUserLabelsResponse
-	nil, // 161: system.v1.UserInfo.TranslationsEntry
+	(ReferencedUserPurpose)(0),                    // 0: system.v1.ReferencedUserPurpose
+	(*TenantInfo)(nil),                            // 1: system.v1.TenantInfo
+	(*UserInfo)(nil),                              // 2: system.v1.UserInfo
+	(*TranslationItem)(nil),                       // 3: system.v1.TranslationItem
+	(*TranslationField)(nil),                      // 4: system.v1.TranslationField
+	(*MenuInfo)(nil),                              // 5: system.v1.MenuInfo
+	(*DeptInfo)(nil),                              // 6: system.v1.DeptInfo
+	(*RoleInfo)(nil),                              // 7: system.v1.RoleInfo
+	(*DictInfo)(nil),                              // 8: system.v1.DictInfo
+	(*GetTenantRequest)(nil),                      // 9: system.v1.GetTenantRequest
+	(*GetTenantResponse)(nil),                     // 10: system.v1.GetTenantResponse
+	(*ListTenantsRequest)(nil),                    // 11: system.v1.ListTenantsRequest
+	(*ListTenantsResponse)(nil),                   // 12: system.v1.ListTenantsResponse
+	(*SaveTenantRequest)(nil),                     // 13: system.v1.SaveTenantRequest
+	(*SaveTenantResponse)(nil),                    // 14: system.v1.SaveTenantResponse
+	(*DeleteTenantsRequest)(nil),                  // 15: system.v1.DeleteTenantsRequest
+	(*DeleteTenantsResponse)(nil),                 // 16: system.v1.DeleteTenantsResponse
+	(*GetUserRequest)(nil),                        // 17: system.v1.GetUserRequest
+	(*GetUserResponse)(nil),                       // 18: system.v1.GetUserResponse
+	(*GetUserDetailRequest)(nil),                  // 19: system.v1.GetUserDetailRequest
+	(*GetUserDetailResponse)(nil),                 // 20: system.v1.GetUserDetailResponse
+	(*GetUserRoutesRequest)(nil),                  // 21: system.v1.GetUserRoutesRequest
+	(*GetUserRoutesResponse)(nil),                 // 22: system.v1.GetUserRoutesResponse
+	(*ListUsersRequest)(nil),                      // 23: system.v1.ListUsersRequest
+	(*ListUsersResponse)(nil),                     // 24: system.v1.ListUsersResponse
+	(*SaveUserRequest)(nil),                       // 25: system.v1.SaveUserRequest
+	(*SaveUserResponse)(nil),                      // 26: system.v1.SaveUserResponse
+	(*DeleteUsersRequest)(nil),                    // 27: system.v1.DeleteUsersRequest
+	(*DeleteUsersResponse)(nil),                   // 28: system.v1.DeleteUsersResponse
+	(*GetDeptTreeRequest)(nil),                    // 29: system.v1.GetDeptTreeRequest
+	(*GetDeptTreeResponse)(nil),                   // 30: system.v1.GetDeptTreeResponse
+	(*SaveDeptRequest)(nil),                       // 31: system.v1.SaveDeptRequest
+	(*SaveDeptResponse)(nil),                      // 32: system.v1.SaveDeptResponse
+	(*DeleteDeptsRequest)(nil),                    // 33: system.v1.DeleteDeptsRequest
+	(*DeleteDeptsResponse)(nil),                   // 34: system.v1.DeleteDeptsResponse
+	(*ListRolesRequest)(nil),                      // 35: system.v1.ListRolesRequest
+	(*ListRolesResponse)(nil),                     // 36: system.v1.ListRolesResponse
+	(*SaveRoleRequest)(nil),                       // 37: system.v1.SaveRoleRequest
+	(*GrantRoleDataScopeRequest)(nil),             // 38: system.v1.GrantRoleDataScopeRequest
+	(*GrantRoleDataScopeResponse)(nil),            // 39: system.v1.GrantRoleDataScopeResponse
+	(*SaveRoleResponse)(nil),                      // 40: system.v1.SaveRoleResponse
+	(*DeleteRolesRequest)(nil),                    // 41: system.v1.DeleteRolesRequest
+	(*DeleteRolesResponse)(nil),                   // 42: system.v1.DeleteRolesResponse
+	(*GrantRoleMenusRequest)(nil),                 // 43: system.v1.GrantRoleMenusRequest
+	(*GrantRoleMenusResponse)(nil),                // 44: system.v1.GrantRoleMenusResponse
+	(*GetRoleMenuIdsRequest)(nil),                 // 45: system.v1.GetRoleMenuIdsRequest
+	(*GetRoleMenuIdsResponse)(nil),                // 46: system.v1.GetRoleMenuIdsResponse
+	(*GetMenuTreeRequest)(nil),                    // 47: system.v1.GetMenuTreeRequest
+	(*GetMenuTreeResponse)(nil),                   // 48: system.v1.GetMenuTreeResponse
+	(*SaveMenuRequest)(nil),                       // 49: system.v1.SaveMenuRequest
+	(*SaveMenuResponse)(nil),                      // 50: system.v1.SaveMenuResponse
+	(*DeleteMenusRequest)(nil),                    // 51: system.v1.DeleteMenusRequest
+	(*DeleteMenusResponse)(nil),                   // 52: system.v1.DeleteMenusResponse
+	(*ListDictsRequest)(nil),                      // 53: system.v1.ListDictsRequest
+	(*ListDictsResponse)(nil),                     // 54: system.v1.ListDictsResponse
+	(*SaveDictRequest)(nil),                       // 55: system.v1.SaveDictRequest
+	(*SaveDictResponse)(nil),                      // 56: system.v1.SaveDictResponse
+	(*DeleteDictsRequest)(nil),                    // 57: system.v1.DeleteDictsRequest
+	(*DeleteDictsResponse)(nil),                   // 58: system.v1.DeleteDictsResponse
+	(*AuditLogInfo)(nil),                          // 59: system.v1.AuditLogInfo
+	(*ListAuditLogsRequest)(nil),                  // 60: system.v1.ListAuditLogsRequest
+	(*ListAuditLogsResponse)(nil),                 // 61: system.v1.ListAuditLogsResponse
+	(*ParamInfo)(nil),                             // 62: system.v1.ParamInfo
+	(*ListParamsRequest)(nil),                     // 63: system.v1.ListParamsRequest
+	(*ListParamsResponse)(nil),                    // 64: system.v1.ListParamsResponse
+	(*SaveParamRequest)(nil),                      // 65: system.v1.SaveParamRequest
+	(*SaveParamResponse)(nil),                     // 66: system.v1.SaveParamResponse
+	(*DeleteParamsRequest)(nil),                   // 67: system.v1.DeleteParamsRequest
+	(*DeleteParamsResponse)(nil),                  // 68: system.v1.DeleteParamsResponse
+	(*UpdatePasswordRequest)(nil),                 // 69: system.v1.UpdatePasswordRequest
+	(*UpdatePasswordResponse)(nil),                // 70: system.v1.UpdatePasswordResponse
+	(*ResetPasswordRequest)(nil),                  // 71: system.v1.ResetPasswordRequest
+	(*ResetPasswordResponse)(nil),                 // 72: system.v1.ResetPasswordResponse
+	(*ErrorLogInfo)(nil),                          // 73: system.v1.ErrorLogInfo
+	(*ListErrorLogsRequest)(nil),                  // 74: system.v1.ListErrorLogsRequest
+	(*ListErrorLogsResponse)(nil),                 // 75: system.v1.ListErrorLogsResponse
+	(*PostInfo)(nil),                              // 76: system.v1.PostInfo
+	(*ListPostsRequest)(nil),                      // 77: system.v1.ListPostsRequest
+	(*ListPostsResponse)(nil),                     // 78: system.v1.ListPostsResponse
+	(*SavePostRequest)(nil),                       // 79: system.v1.SavePostRequest
+	(*SavePostResponse)(nil),                      // 80: system.v1.SavePostResponse
+	(*DeletePostsRequest)(nil),                    // 81: system.v1.DeletePostsRequest
+	(*DeletePostsResponse)(nil),                   // 82: system.v1.DeletePostsResponse
+	(*RegionInfo)(nil),                            // 83: system.v1.RegionInfo
+	(*GetRegionTreeRequest)(nil),                  // 84: system.v1.GetRegionTreeRequest
+	(*GetRegionTreeResponse)(nil),                 // 85: system.v1.GetRegionTreeResponse
+	(*ListRegionsRequest)(nil),                    // 86: system.v1.ListRegionsRequest
+	(*ListRegionsResponse)(nil),                   // 87: system.v1.ListRegionsResponse
+	(*SaveRegionRequest)(nil),                     // 88: system.v1.SaveRegionRequest
+	(*SaveRegionResponse)(nil),                    // 89: system.v1.SaveRegionResponse
+	(*DeleteRegionsRequest)(nil),                  // 90: system.v1.DeleteRegionsRequest
+	(*DeleteRegionsResponse)(nil),                 // 91: system.v1.DeleteRegionsResponse
+	(*UpdateUserInfoRequest)(nil),                 // 92: system.v1.UpdateUserInfoRequest
+	(*UpdateUserInfoResponse)(nil),                // 93: system.v1.UpdateUserInfoResponse
+	(*ResolveUnlockUsersRequest)(nil),             // 94: system.v1.ResolveUnlockUsersRequest
+	(*ResolveUnlockUsersResponse)(nil),            // 95: system.v1.ResolveUnlockUsersResponse
+	(*UsualLogInfo)(nil),                          // 96: system.v1.UsualLogInfo
+	(*ListUsualLogsRequest)(nil),                  // 97: system.v1.ListUsualLogsRequest
+	(*ListUsualLogsResponse)(nil),                 // 98: system.v1.ListUsualLogsResponse
+	(*GetUsualLogRequest)(nil),                    // 99: system.v1.GetUsualLogRequest
+	(*GetUsualLogResponse)(nil),                   // 100: system.v1.GetUsualLogResponse
+	(*ClientLogEntry)(nil),                        // 101: system.v1.ClientLogEntry
+	(*ReportUsualLogsRequest)(nil),                // 102: system.v1.ReportUsualLogsRequest
+	(*ReportUsualLogsResponse)(nil),               // 103: system.v1.ReportUsualLogsResponse
+	(*TopMenuInfo)(nil),                           // 104: system.v1.TopMenuInfo
+	(*ListTopMenusRequest)(nil),                   // 105: system.v1.ListTopMenusRequest
+	(*ListTopMenusResponse)(nil),                  // 106: system.v1.ListTopMenusResponse
+	(*GetTopMenuDetailRequest)(nil),               // 107: system.v1.GetTopMenuDetailRequest
+	(*GetTopMenuDetailResponse)(nil),              // 108: system.v1.GetTopMenuDetailResponse
+	(*SaveTopMenuRequest)(nil),                    // 109: system.v1.SaveTopMenuRequest
+	(*SaveTopMenuResponse)(nil),                   // 110: system.v1.SaveTopMenuResponse
+	(*DeleteTopMenusRequest)(nil),                 // 111: system.v1.DeleteTopMenusRequest
+	(*DeleteTopMenusResponse)(nil),                // 112: system.v1.DeleteTopMenusResponse
+	(*GetTopMenuGrantTreeRequest)(nil),            // 113: system.v1.GetTopMenuGrantTreeRequest
+	(*GetTopMenuGrantTreeResponse)(nil),           // 114: system.v1.GetTopMenuGrantTreeResponse
+	(*GetTopMenuMenuIdsRequest)(nil),              // 115: system.v1.GetTopMenuMenuIdsRequest
+	(*GetTopMenuMenuIdsResponse)(nil),             // 116: system.v1.GetTopMenuMenuIdsResponse
+	(*GrantTopMenusRequest)(nil),                  // 117: system.v1.GrantTopMenusRequest
+	(*GrantTopMenusResponse)(nil),                 // 118: system.v1.GrantTopMenusResponse
+	(*GetUserTopMenusRequest)(nil),                // 119: system.v1.GetUserTopMenusRequest
+	(*GetUserTopMenusResponse)(nil),               // 120: system.v1.GetUserTopMenusResponse
+	(*TagCategoryInfo)(nil),                       // 121: system.v1.TagCategoryInfo
+	(*ListTagCategoriesRequest)(nil),              // 122: system.v1.ListTagCategoriesRequest
+	(*ListTagCategoriesResponse)(nil),             // 123: system.v1.ListTagCategoriesResponse
+	(*GetTagCategoryDetailRequest)(nil),           // 124: system.v1.GetTagCategoryDetailRequest
+	(*GetTagCategoryDetailResponse)(nil),          // 125: system.v1.GetTagCategoryDetailResponse
+	(*CreateTagCategoryRequest)(nil),              // 126: system.v1.CreateTagCategoryRequest
+	(*UpdateTagCategoryRequest)(nil),              // 127: system.v1.UpdateTagCategoryRequest
+	(*ChangeTagCategoryStatusRequest)(nil),        // 128: system.v1.ChangeTagCategoryStatusRequest
+	(*RemoveTagCategoryRequest)(nil),              // 129: system.v1.RemoveTagCategoryRequest
+	(*TagMutationResponse)(nil),                   // 130: system.v1.TagMutationResponse
+	(*RemoveTagResultResponse)(nil),               // 131: system.v1.RemoveTagResultResponse
+	(*TagInfo)(nil),                               // 132: system.v1.TagInfo
+	(*TagOptionInfo)(nil),                         // 133: system.v1.TagOptionInfo
+	(*ListTagsRequest)(nil),                       // 134: system.v1.ListTagsRequest
+	(*ListTagsResponse)(nil),                      // 135: system.v1.ListTagsResponse
+	(*GetTagDetailRequest)(nil),                   // 136: system.v1.GetTagDetailRequest
+	(*GetTagDetailResponse)(nil),                  // 137: system.v1.GetTagDetailResponse
+	(*GetTagTreeRequest)(nil),                     // 138: system.v1.GetTagTreeRequest
+	(*GetTagTreeResponse)(nil),                    // 139: system.v1.GetTagTreeResponse
+	(*GetTagOptionsRequest)(nil),                  // 140: system.v1.GetTagOptionsRequest
+	(*GetTagOptionsResponse)(nil),                 // 141: system.v1.GetTagOptionsResponse
+	(*CreateTagRequest)(nil),                      // 142: system.v1.CreateTagRequest
+	(*UpdateTagRequest)(nil),                      // 143: system.v1.UpdateTagRequest
+	(*ChangeTagStatusRequest)(nil),                // 144: system.v1.ChangeTagStatusRequest
+	(*RemoveTagRequest)(nil),                      // 145: system.v1.RemoveTagRequest
+	(*ListVPNOptionsRequest)(nil),                 // 146: system.v1.ListVPNOptionsRequest
+	(*VPNUserOption)(nil),                         // 147: system.v1.VPNUserOption
+	(*VPNTenantOption)(nil),                       // 148: system.v1.VPNTenantOption
+	(*ListVPNOptionsResponse)(nil),                // 149: system.v1.ListVPNOptionsResponse
+	(*ResolveBusinessAccessRequest)(nil),          // 150: system.v1.ResolveBusinessAccessRequest
+	(*ResolveBusinessAccessResponse)(nil),         // 151: system.v1.ResolveBusinessAccessResponse
+	(*DepartmentMonthlyReportRequest)(nil),        // 152: system.v1.DepartmentMonthlyReportRequest
+	(*DepartmentMonthlyReportRow)(nil),            // 153: system.v1.DepartmentMonthlyReportRow
+	(*DepartmentMonthlyReportResponse)(nil),       // 154: system.v1.DepartmentMonthlyReportResponse
+	(*ListCommerceUsersRequest)(nil),              // 155: system.v1.ListCommerceUsersRequest
+	(*CommerceUser)(nil),                          // 156: system.v1.CommerceUser
+	(*ListCommerceUsersResponse)(nil),             // 157: system.v1.ListCommerceUsersResponse
+	(*ResolveReferencedUserLabelsRequest)(nil),    // 158: system.v1.ResolveReferencedUserLabelsRequest
+	(*ReferencedUserLabel)(nil),                   // 159: system.v1.ReferencedUserLabel
+	(*ResolveReferencedUserLabelsResponse)(nil),   // 160: system.v1.ResolveReferencedUserLabelsResponse
+	(*ResolveNotificationRecipientsRequest)(nil),  // 161: system.v1.ResolveNotificationRecipientsRequest
+	(*ResolveNotificationRecipientsResponse)(nil), // 162: system.v1.ResolveNotificationRecipientsResponse
+	nil, // 163: system.v1.UserInfo.TranslationsEntry
 }
 var file_api_proto_system_v1_system_proto_depIdxs = []int32{
-	161, // 0: system.v1.UserInfo.translations:type_name -> system.v1.UserInfo.TranslationsEntry
+	163, // 0: system.v1.UserInfo.translations:type_name -> system.v1.UserInfo.TranslationsEntry
 	3,   // 1: system.v1.TranslationField.items:type_name -> system.v1.TranslationItem
 	6,   // 2: system.v1.DeptInfo.children:type_name -> system.v1.DeptInfo
 	1,   // 3: system.v1.GetTenantResponse.tenant:type_name -> system.v1.TenantInfo
@@ -11998,93 +12140,95 @@ var file_api_proto_system_v1_system_proto_depIdxs = []int32{
 	119, // 96: system.v1.SystemService.GetUserTopMenus:input_type -> system.v1.GetUserTopMenusRequest
 	155, // 97: system.v1.SystemService.ListCommerceUsers:input_type -> system.v1.ListCommerceUsersRequest
 	158, // 98: system.v1.SystemService.ResolveReferencedUserLabels:input_type -> system.v1.ResolveReferencedUserLabelsRequest
-	122, // 99: system.v1.SystemService.ListTagCategories:input_type -> system.v1.ListTagCategoriesRequest
-	124, // 100: system.v1.SystemService.GetTagCategoryDetail:input_type -> system.v1.GetTagCategoryDetailRequest
-	126, // 101: system.v1.SystemService.CreateTagCategory:input_type -> system.v1.CreateTagCategoryRequest
-	127, // 102: system.v1.SystemService.UpdateTagCategory:input_type -> system.v1.UpdateTagCategoryRequest
-	128, // 103: system.v1.SystemService.ChangeTagCategoryStatus:input_type -> system.v1.ChangeTagCategoryStatusRequest
-	129, // 104: system.v1.SystemService.RemoveTagCategory:input_type -> system.v1.RemoveTagCategoryRequest
-	134, // 105: system.v1.SystemService.ListTags:input_type -> system.v1.ListTagsRequest
-	136, // 106: system.v1.SystemService.GetTagDetail:input_type -> system.v1.GetTagDetailRequest
-	138, // 107: system.v1.SystemService.GetTagTree:input_type -> system.v1.GetTagTreeRequest
-	140, // 108: system.v1.SystemService.GetTagOptions:input_type -> system.v1.GetTagOptionsRequest
-	142, // 109: system.v1.SystemService.CreateTag:input_type -> system.v1.CreateTagRequest
-	143, // 110: system.v1.SystemService.UpdateTag:input_type -> system.v1.UpdateTagRequest
-	144, // 111: system.v1.SystemService.ChangeTagStatus:input_type -> system.v1.ChangeTagStatusRequest
-	145, // 112: system.v1.SystemService.RemoveTag:input_type -> system.v1.RemoveTagRequest
-	151, // 113: system.v1.SystemService.ResolveBusinessAccess:output_type -> system.v1.ResolveBusinessAccessResponse
-	149, // 114: system.v1.SystemService.ListVPNOptions:output_type -> system.v1.ListVPNOptionsResponse
-	154, // 115: system.v1.SystemService.GetDepartmentMonthlyReport:output_type -> system.v1.DepartmentMonthlyReportResponse
-	10,  // 116: system.v1.SystemService.GetTenant:output_type -> system.v1.GetTenantResponse
-	12,  // 117: system.v1.SystemService.ListTenants:output_type -> system.v1.ListTenantsResponse
-	14,  // 118: system.v1.SystemService.SaveTenant:output_type -> system.v1.SaveTenantResponse
-	16,  // 119: system.v1.SystemService.DeleteTenants:output_type -> system.v1.DeleteTenantsResponse
-	18,  // 120: system.v1.SystemService.GetUser:output_type -> system.v1.GetUserResponse
-	20,  // 121: system.v1.SystemService.GetUserDetail:output_type -> system.v1.GetUserDetailResponse
-	22,  // 122: system.v1.SystemService.GetUserRoutes:output_type -> system.v1.GetUserRoutesResponse
-	24,  // 123: system.v1.SystemService.ListUsers:output_type -> system.v1.ListUsersResponse
-	26,  // 124: system.v1.SystemService.SaveUser:output_type -> system.v1.SaveUserResponse
-	28,  // 125: system.v1.SystemService.DeleteUsers:output_type -> system.v1.DeleteUsersResponse
-	30,  // 126: system.v1.SystemService.GetDeptTree:output_type -> system.v1.GetDeptTreeResponse
-	32,  // 127: system.v1.SystemService.SaveDept:output_type -> system.v1.SaveDeptResponse
-	34,  // 128: system.v1.SystemService.DeleteDepts:output_type -> system.v1.DeleteDeptsResponse
-	36,  // 129: system.v1.SystemService.ListRoles:output_type -> system.v1.ListRolesResponse
-	40,  // 130: system.v1.SystemService.SaveRole:output_type -> system.v1.SaveRoleResponse
-	42,  // 131: system.v1.SystemService.DeleteRoles:output_type -> system.v1.DeleteRolesResponse
-	44,  // 132: system.v1.SystemService.GrantRoleMenus:output_type -> system.v1.GrantRoleMenusResponse
-	46,  // 133: system.v1.SystemService.GetRoleMenuIds:output_type -> system.v1.GetRoleMenuIdsResponse
-	39,  // 134: system.v1.SystemService.GrantRoleDataScope:output_type -> system.v1.GrantRoleDataScopeResponse
-	48,  // 135: system.v1.SystemService.GetMenuTree:output_type -> system.v1.GetMenuTreeResponse
-	50,  // 136: system.v1.SystemService.SaveMenu:output_type -> system.v1.SaveMenuResponse
-	52,  // 137: system.v1.SystemService.DeleteMenus:output_type -> system.v1.DeleteMenusResponse
-	54,  // 138: system.v1.SystemService.ListDicts:output_type -> system.v1.ListDictsResponse
-	56,  // 139: system.v1.SystemService.SaveDict:output_type -> system.v1.SaveDictResponse
-	58,  // 140: system.v1.SystemService.DeleteDicts:output_type -> system.v1.DeleteDictsResponse
-	61,  // 141: system.v1.SystemService.ListAuditLogs:output_type -> system.v1.ListAuditLogsResponse
-	64,  // 142: system.v1.SystemService.ListParams:output_type -> system.v1.ListParamsResponse
-	66,  // 143: system.v1.SystemService.SaveParam:output_type -> system.v1.SaveParamResponse
-	68,  // 144: system.v1.SystemService.DeleteParams:output_type -> system.v1.DeleteParamsResponse
-	70,  // 145: system.v1.SystemService.UpdatePassword:output_type -> system.v1.UpdatePasswordResponse
-	72,  // 146: system.v1.SystemService.ResetPassword:output_type -> system.v1.ResetPasswordResponse
-	75,  // 147: system.v1.SystemService.ListErrorLogs:output_type -> system.v1.ListErrorLogsResponse
-	78,  // 148: system.v1.SystemService.ListPosts:output_type -> system.v1.ListPostsResponse
-	80,  // 149: system.v1.SystemService.SavePost:output_type -> system.v1.SavePostResponse
-	82,  // 150: system.v1.SystemService.DeletePosts:output_type -> system.v1.DeletePostsResponse
-	85,  // 151: system.v1.SystemService.GetRegionTree:output_type -> system.v1.GetRegionTreeResponse
-	87,  // 152: system.v1.SystemService.ListRegions:output_type -> system.v1.ListRegionsResponse
-	89,  // 153: system.v1.SystemService.SaveRegion:output_type -> system.v1.SaveRegionResponse
-	91,  // 154: system.v1.SystemService.DeleteRegions:output_type -> system.v1.DeleteRegionsResponse
-	93,  // 155: system.v1.SystemService.UpdateUserInfo:output_type -> system.v1.UpdateUserInfoResponse
-	95,  // 156: system.v1.SystemService.ResolveUnlockUsers:output_type -> system.v1.ResolveUnlockUsersResponse
-	98,  // 157: system.v1.SystemService.ListUsualLogs:output_type -> system.v1.ListUsualLogsResponse
-	100, // 158: system.v1.SystemService.GetUsualLog:output_type -> system.v1.GetUsualLogResponse
-	103, // 159: system.v1.SystemService.ReportUsualLogs:output_type -> system.v1.ReportUsualLogsResponse
-	106, // 160: system.v1.SystemService.ListTopMenus:output_type -> system.v1.ListTopMenusResponse
-	108, // 161: system.v1.SystemService.GetTopMenuDetail:output_type -> system.v1.GetTopMenuDetailResponse
-	110, // 162: system.v1.SystemService.SaveTopMenu:output_type -> system.v1.SaveTopMenuResponse
-	112, // 163: system.v1.SystemService.DeleteTopMenus:output_type -> system.v1.DeleteTopMenusResponse
-	114, // 164: system.v1.SystemService.GetTopMenuGrantTree:output_type -> system.v1.GetTopMenuGrantTreeResponse
-	116, // 165: system.v1.SystemService.GetTopMenuMenuIds:output_type -> system.v1.GetTopMenuMenuIdsResponse
-	118, // 166: system.v1.SystemService.GrantTopMenus:output_type -> system.v1.GrantTopMenusResponse
-	120, // 167: system.v1.SystemService.GetUserTopMenus:output_type -> system.v1.GetUserTopMenusResponse
-	157, // 168: system.v1.SystemService.ListCommerceUsers:output_type -> system.v1.ListCommerceUsersResponse
-	160, // 169: system.v1.SystemService.ResolveReferencedUserLabels:output_type -> system.v1.ResolveReferencedUserLabelsResponse
-	123, // 170: system.v1.SystemService.ListTagCategories:output_type -> system.v1.ListTagCategoriesResponse
-	125, // 171: system.v1.SystemService.GetTagCategoryDetail:output_type -> system.v1.GetTagCategoryDetailResponse
-	130, // 172: system.v1.SystemService.CreateTagCategory:output_type -> system.v1.TagMutationResponse
-	130, // 173: system.v1.SystemService.UpdateTagCategory:output_type -> system.v1.TagMutationResponse
-	130, // 174: system.v1.SystemService.ChangeTagCategoryStatus:output_type -> system.v1.TagMutationResponse
-	131, // 175: system.v1.SystemService.RemoveTagCategory:output_type -> system.v1.RemoveTagResultResponse
-	135, // 176: system.v1.SystemService.ListTags:output_type -> system.v1.ListTagsResponse
-	137, // 177: system.v1.SystemService.GetTagDetail:output_type -> system.v1.GetTagDetailResponse
-	139, // 178: system.v1.SystemService.GetTagTree:output_type -> system.v1.GetTagTreeResponse
-	141, // 179: system.v1.SystemService.GetTagOptions:output_type -> system.v1.GetTagOptionsResponse
-	130, // 180: system.v1.SystemService.CreateTag:output_type -> system.v1.TagMutationResponse
-	130, // 181: system.v1.SystemService.UpdateTag:output_type -> system.v1.TagMutationResponse
-	130, // 182: system.v1.SystemService.ChangeTagStatus:output_type -> system.v1.TagMutationResponse
-	131, // 183: system.v1.SystemService.RemoveTag:output_type -> system.v1.RemoveTagResultResponse
-	113, // [113:184] is the sub-list for method output_type
-	42,  // [42:113] is the sub-list for method input_type
+	161, // 99: system.v1.SystemService.ResolveNotificationRecipients:input_type -> system.v1.ResolveNotificationRecipientsRequest
+	122, // 100: system.v1.SystemService.ListTagCategories:input_type -> system.v1.ListTagCategoriesRequest
+	124, // 101: system.v1.SystemService.GetTagCategoryDetail:input_type -> system.v1.GetTagCategoryDetailRequest
+	126, // 102: system.v1.SystemService.CreateTagCategory:input_type -> system.v1.CreateTagCategoryRequest
+	127, // 103: system.v1.SystemService.UpdateTagCategory:input_type -> system.v1.UpdateTagCategoryRequest
+	128, // 104: system.v1.SystemService.ChangeTagCategoryStatus:input_type -> system.v1.ChangeTagCategoryStatusRequest
+	129, // 105: system.v1.SystemService.RemoveTagCategory:input_type -> system.v1.RemoveTagCategoryRequest
+	134, // 106: system.v1.SystemService.ListTags:input_type -> system.v1.ListTagsRequest
+	136, // 107: system.v1.SystemService.GetTagDetail:input_type -> system.v1.GetTagDetailRequest
+	138, // 108: system.v1.SystemService.GetTagTree:input_type -> system.v1.GetTagTreeRequest
+	140, // 109: system.v1.SystemService.GetTagOptions:input_type -> system.v1.GetTagOptionsRequest
+	142, // 110: system.v1.SystemService.CreateTag:input_type -> system.v1.CreateTagRequest
+	143, // 111: system.v1.SystemService.UpdateTag:input_type -> system.v1.UpdateTagRequest
+	144, // 112: system.v1.SystemService.ChangeTagStatus:input_type -> system.v1.ChangeTagStatusRequest
+	145, // 113: system.v1.SystemService.RemoveTag:input_type -> system.v1.RemoveTagRequest
+	151, // 114: system.v1.SystemService.ResolveBusinessAccess:output_type -> system.v1.ResolveBusinessAccessResponse
+	149, // 115: system.v1.SystemService.ListVPNOptions:output_type -> system.v1.ListVPNOptionsResponse
+	154, // 116: system.v1.SystemService.GetDepartmentMonthlyReport:output_type -> system.v1.DepartmentMonthlyReportResponse
+	10,  // 117: system.v1.SystemService.GetTenant:output_type -> system.v1.GetTenantResponse
+	12,  // 118: system.v1.SystemService.ListTenants:output_type -> system.v1.ListTenantsResponse
+	14,  // 119: system.v1.SystemService.SaveTenant:output_type -> system.v1.SaveTenantResponse
+	16,  // 120: system.v1.SystemService.DeleteTenants:output_type -> system.v1.DeleteTenantsResponse
+	18,  // 121: system.v1.SystemService.GetUser:output_type -> system.v1.GetUserResponse
+	20,  // 122: system.v1.SystemService.GetUserDetail:output_type -> system.v1.GetUserDetailResponse
+	22,  // 123: system.v1.SystemService.GetUserRoutes:output_type -> system.v1.GetUserRoutesResponse
+	24,  // 124: system.v1.SystemService.ListUsers:output_type -> system.v1.ListUsersResponse
+	26,  // 125: system.v1.SystemService.SaveUser:output_type -> system.v1.SaveUserResponse
+	28,  // 126: system.v1.SystemService.DeleteUsers:output_type -> system.v1.DeleteUsersResponse
+	30,  // 127: system.v1.SystemService.GetDeptTree:output_type -> system.v1.GetDeptTreeResponse
+	32,  // 128: system.v1.SystemService.SaveDept:output_type -> system.v1.SaveDeptResponse
+	34,  // 129: system.v1.SystemService.DeleteDepts:output_type -> system.v1.DeleteDeptsResponse
+	36,  // 130: system.v1.SystemService.ListRoles:output_type -> system.v1.ListRolesResponse
+	40,  // 131: system.v1.SystemService.SaveRole:output_type -> system.v1.SaveRoleResponse
+	42,  // 132: system.v1.SystemService.DeleteRoles:output_type -> system.v1.DeleteRolesResponse
+	44,  // 133: system.v1.SystemService.GrantRoleMenus:output_type -> system.v1.GrantRoleMenusResponse
+	46,  // 134: system.v1.SystemService.GetRoleMenuIds:output_type -> system.v1.GetRoleMenuIdsResponse
+	39,  // 135: system.v1.SystemService.GrantRoleDataScope:output_type -> system.v1.GrantRoleDataScopeResponse
+	48,  // 136: system.v1.SystemService.GetMenuTree:output_type -> system.v1.GetMenuTreeResponse
+	50,  // 137: system.v1.SystemService.SaveMenu:output_type -> system.v1.SaveMenuResponse
+	52,  // 138: system.v1.SystemService.DeleteMenus:output_type -> system.v1.DeleteMenusResponse
+	54,  // 139: system.v1.SystemService.ListDicts:output_type -> system.v1.ListDictsResponse
+	56,  // 140: system.v1.SystemService.SaveDict:output_type -> system.v1.SaveDictResponse
+	58,  // 141: system.v1.SystemService.DeleteDicts:output_type -> system.v1.DeleteDictsResponse
+	61,  // 142: system.v1.SystemService.ListAuditLogs:output_type -> system.v1.ListAuditLogsResponse
+	64,  // 143: system.v1.SystemService.ListParams:output_type -> system.v1.ListParamsResponse
+	66,  // 144: system.v1.SystemService.SaveParam:output_type -> system.v1.SaveParamResponse
+	68,  // 145: system.v1.SystemService.DeleteParams:output_type -> system.v1.DeleteParamsResponse
+	70,  // 146: system.v1.SystemService.UpdatePassword:output_type -> system.v1.UpdatePasswordResponse
+	72,  // 147: system.v1.SystemService.ResetPassword:output_type -> system.v1.ResetPasswordResponse
+	75,  // 148: system.v1.SystemService.ListErrorLogs:output_type -> system.v1.ListErrorLogsResponse
+	78,  // 149: system.v1.SystemService.ListPosts:output_type -> system.v1.ListPostsResponse
+	80,  // 150: system.v1.SystemService.SavePost:output_type -> system.v1.SavePostResponse
+	82,  // 151: system.v1.SystemService.DeletePosts:output_type -> system.v1.DeletePostsResponse
+	85,  // 152: system.v1.SystemService.GetRegionTree:output_type -> system.v1.GetRegionTreeResponse
+	87,  // 153: system.v1.SystemService.ListRegions:output_type -> system.v1.ListRegionsResponse
+	89,  // 154: system.v1.SystemService.SaveRegion:output_type -> system.v1.SaveRegionResponse
+	91,  // 155: system.v1.SystemService.DeleteRegions:output_type -> system.v1.DeleteRegionsResponse
+	93,  // 156: system.v1.SystemService.UpdateUserInfo:output_type -> system.v1.UpdateUserInfoResponse
+	95,  // 157: system.v1.SystemService.ResolveUnlockUsers:output_type -> system.v1.ResolveUnlockUsersResponse
+	98,  // 158: system.v1.SystemService.ListUsualLogs:output_type -> system.v1.ListUsualLogsResponse
+	100, // 159: system.v1.SystemService.GetUsualLog:output_type -> system.v1.GetUsualLogResponse
+	103, // 160: system.v1.SystemService.ReportUsualLogs:output_type -> system.v1.ReportUsualLogsResponse
+	106, // 161: system.v1.SystemService.ListTopMenus:output_type -> system.v1.ListTopMenusResponse
+	108, // 162: system.v1.SystemService.GetTopMenuDetail:output_type -> system.v1.GetTopMenuDetailResponse
+	110, // 163: system.v1.SystemService.SaveTopMenu:output_type -> system.v1.SaveTopMenuResponse
+	112, // 164: system.v1.SystemService.DeleteTopMenus:output_type -> system.v1.DeleteTopMenusResponse
+	114, // 165: system.v1.SystemService.GetTopMenuGrantTree:output_type -> system.v1.GetTopMenuGrantTreeResponse
+	116, // 166: system.v1.SystemService.GetTopMenuMenuIds:output_type -> system.v1.GetTopMenuMenuIdsResponse
+	118, // 167: system.v1.SystemService.GrantTopMenus:output_type -> system.v1.GrantTopMenusResponse
+	120, // 168: system.v1.SystemService.GetUserTopMenus:output_type -> system.v1.GetUserTopMenusResponse
+	157, // 169: system.v1.SystemService.ListCommerceUsers:output_type -> system.v1.ListCommerceUsersResponse
+	160, // 170: system.v1.SystemService.ResolveReferencedUserLabels:output_type -> system.v1.ResolveReferencedUserLabelsResponse
+	162, // 171: system.v1.SystemService.ResolveNotificationRecipients:output_type -> system.v1.ResolveNotificationRecipientsResponse
+	123, // 172: system.v1.SystemService.ListTagCategories:output_type -> system.v1.ListTagCategoriesResponse
+	125, // 173: system.v1.SystemService.GetTagCategoryDetail:output_type -> system.v1.GetTagCategoryDetailResponse
+	130, // 174: system.v1.SystemService.CreateTagCategory:output_type -> system.v1.TagMutationResponse
+	130, // 175: system.v1.SystemService.UpdateTagCategory:output_type -> system.v1.TagMutationResponse
+	130, // 176: system.v1.SystemService.ChangeTagCategoryStatus:output_type -> system.v1.TagMutationResponse
+	131, // 177: system.v1.SystemService.RemoveTagCategory:output_type -> system.v1.RemoveTagResultResponse
+	135, // 178: system.v1.SystemService.ListTags:output_type -> system.v1.ListTagsResponse
+	137, // 179: system.v1.SystemService.GetTagDetail:output_type -> system.v1.GetTagDetailResponse
+	139, // 180: system.v1.SystemService.GetTagTree:output_type -> system.v1.GetTagTreeResponse
+	141, // 181: system.v1.SystemService.GetTagOptions:output_type -> system.v1.GetTagOptionsResponse
+	130, // 182: system.v1.SystemService.CreateTag:output_type -> system.v1.TagMutationResponse
+	130, // 183: system.v1.SystemService.UpdateTag:output_type -> system.v1.TagMutationResponse
+	130, // 184: system.v1.SystemService.ChangeTagStatus:output_type -> system.v1.TagMutationResponse
+	131, // 185: system.v1.SystemService.RemoveTag:output_type -> system.v1.RemoveTagResultResponse
+	114, // [114:186] is the sub-list for method output_type
+	42,  // [42:114] is the sub-list for method input_type
 	42,  // [42:42] is the sub-list for extension type_name
 	42,  // [42:42] is the sub-list for extension extendee
 	0,   // [0:42] is the sub-list for field type_name
@@ -12102,7 +12246,7 @@ func file_api_proto_system_v1_system_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_system_v1_system_proto_rawDesc), len(file_api_proto_system_v1_system_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   161,
+			NumMessages:   163,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

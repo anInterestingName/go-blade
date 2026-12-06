@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     跨平台 Protobuf 桩代码生成脚本 (PowerShell)
 .DESCRIPTION
@@ -45,20 +45,20 @@ if (-not $ProtocCmd) {
 
 if (-not $GenGoCmd) {
     Write-Host "[提示] 未检测到 protoc-gen-go 插件，正在尝试自动安装..."
-    go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+    go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 }
 
 if (-not $GenGrpcCmd) {
     Write-Host "[提示] 未检测到 protoc-gen-go-grpc 插件，正在尝试自动安装..."
-    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
 }
 
 Write-Host "==> 工具链检查完毕:"
 protoc --version
-Write-Host "protoc-gen-go: $(Get-Command protoc-gen-go).Source"
-Write-Host "protoc-gen-go-grpc: $(Get-Command protoc-gen-go-grpc).Source"
+Write-Host "protoc-gen-go: $((Get-Command protoc-gen-go).Source)"
+Write-Host "protoc-gen-go-grpc: $((Get-Command protoc-gen-go-grpc).Source)"
 
-# 3. 编译 api/proto/auth/v1/auth.proto
+# 3. 递归编译 api/proto 下的所有 proto 文件
 $ProtoFiles = Get-ChildItem -Path "api/proto" -Filter "*.proto" -Recurse
 
 foreach ($file in $ProtoFiles) {

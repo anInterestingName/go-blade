@@ -14,8 +14,8 @@ import (
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -175,7 +175,7 @@ func TestGateway_Batch4A_Ticket41_AccountUnlock(t *testing.T) {
 	require.NoError(t, err)
 
 	issueCaptcha := func() (string, string) {
-		res, err := pkgredis.GenerateCaptcha(t.Context(), 5*time.Minute)
+		res, err := pkgcaptcha.GenerateCaptcha(t.Context(), 5*time.Minute)
 		require.NoError(t, err)
 		return res.Key, res.Code
 	}
@@ -285,7 +285,7 @@ func TestGateway_Batch4A_Ticket29_ControlledRegistration(t *testing.T) {
 	require.False(t, enabled)
 	require.Equal(t, "100001", defTenant)
 
-	cap1, err := pkgredis.GenerateCaptcha(t.Context(), 5*time.Minute)
+	cap1, err := pkgcaptcha.GenerateCaptcha(t.Context(), 5*time.Minute)
 	require.NoError(t, err)
 	ck1, cc1 := cap1.Key, cap1.Code
 	regDisabledReq := httptest.NewRequest(http.MethodPost, "/blade-auth/register", strings.NewReader(fmt.Sprintf(
@@ -328,7 +328,7 @@ func TestGateway_Batch4A_Ticket29_ControlledRegistration(t *testing.T) {
 	require.Equal(t, 40006, replayResp.Code)
 
 	// 4. 使用图形码获取注册专用邮件码，再原子完成注册与邮箱绑定。
-	cap2, err := pkgredis.GenerateCaptcha(t.Context(), 5*time.Minute)
+	cap2, err := pkgcaptcha.GenerateCaptcha(t.Context(), 5*time.Minute)
 	require.NoError(t, err)
 	ck2, cc2 := cap2.Key, cap2.Code
 	codeReq := httptest.NewRequest(http.MethodPost, "/blade-auth/register/email/send", strings.NewReader(fmt.Sprintf(`{"tenant_id":"100001","account":"guest01","email":"guest01@example.test","captcha_key":"%s","captcha_code":"%s"}`, ck2, cc2)))
@@ -360,7 +360,7 @@ func TestGateway_Batch4A_Ticket29_ControlledRegistration(t *testing.T) {
 	require.Equal(t, "LOGIN", regResp.Data.NextAction)
 
 	// 5. 使用新注册账号登录，验证仅获得普通角色 user，绝不获得 administrator
-	cap3, err := pkgredis.GenerateCaptcha(t.Context(), 5*time.Minute)
+	cap3, err := pkgcaptcha.GenerateCaptcha(t.Context(), 5*time.Minute)
 	require.NoError(t, err)
 	ck3, cc3 := cap3.Key, cap3.Code
 	loginResp, err := g.auth.Login(tenant.WithTenant(t.Context(), "100001"), &authv1.LoginRequest{

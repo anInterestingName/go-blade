@@ -49,6 +49,8 @@ const (
 	MetadataRequestID = "x-request-id"
 	// MetadataLang 是请求语言的 Metadata Key。
 	MetadataLang = "blade-lang"
+	// MetadataAuthorization 是携带认证凭证的 Metadata Key。
+	MetadataAuthorization = "authorization"
 	// DefaultRoundRobinServiceConfig 默认轮询负载均衡 ServiceConfig JSON 字符串
 	DefaultRoundRobinServiceConfig = `{"loadBalancingConfig": [{"round_robin":{}}]}`
 )

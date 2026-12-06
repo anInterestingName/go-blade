@@ -1,0 +1,755 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/go-blade/api/events"
+	commercev1 "github.com/go-blade/api/proto/commerce/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/mq"
+	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/system/internal/model"
+	"github.com/zeromicro/go-zero/core/logx"
+	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+)
+
+const vpnMenuGroupPath = "/vpn"
+
+// GetUser 查询用户详情及关联的权限信息。
+func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest) (*systemv1.GetUserResponse, error) {
+	if req == nil || req.UserId <= 0 {
+		return nil, status.Errorf(codes.InvalidArgument, "user_id must be greater than 0")
+	}
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if pkgrpc.MachineCaller(ctx) == "vpn" && jwt.FromClaims(ctx) == nil {
+		if !req.IdentityOnly {
+			return nil, status.Error(codes.PermissionDenied, "机器身份仅可核验买家归属")
+		}
+		var user model.User
+		err := s.svcCtx.DB.WithContext(ctx).Select("id", "tenant_id", "dept_id", "status").
+			Where("id = ? AND tenant_id = ? AND status = 1 AND is_deleted = 0", req.UserId, tenant.FromTenant(ctx)).Take(&user).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, status.Error(codes.NotFound, "买家不存在")
+		}
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "买家归属暂不可核验")
+		}
+		return &systemv1.GetUserResponse{User: &systemv1.UserInfo{Id: user.ID.Int64(), DeptId: user.DeptID.Int64(), TenantId: user.TenantID, Status: int32(user.Status)}}, nil
+	}
+
+	var user model.User
+	err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", req.UserId).First(&user).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
+		}
+		logx.WithContext(ctx).Errorf("query user failed: %v", err)
+		return nil, status.Error(codes.Internal, "query user failed")
+	}
+
+	if user.Status != 1 {
+		return nil, status.Error(codes.PermissionDenied, "账号已被冻结")
+	}
+
+	roleIDs := parseRoleIDList(user.RoleID)
+	var roles []string
+	var permissions []string
+	var dataScopeTypes []int32
+
+	if len(roleIDs) > 0 {
+		var roleModels []model.Role
+		if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id IN ? AND status = 1 AND is_deleted = 0", user.TenantID, roleIDs).Order("sort asc, id asc").Find(&roleModels).Error; err != nil {
+			logx.WithContext(ctx).Errorf("query roles failed: %v", err)
+			return nil, status.Error(codes.Internal, "query roles failed")
+		}
+		validRoleIDs := make([]int64, 0, len(roleModels))
+		for _, r := range roleModels {
+			validRoleIDs = append(validRoleIDs, r.ID.Int64())
+			dataScopeTypes = append(dataScopeTypes, int32(r.DataScopeType))
+			if alias := strings.TrimSpace(r.RoleAlias); alias != "" {
+				roles = append(roles, alias)
+			}
+		}
+		if req.IdentityOnly {
+			return &systemv1.GetUserResponse{User: toUserInfo(&user), Roles: roles, DataScopeTypes: dataScopeTypes}, nil
+		}
+
+		if len(validRoleIDs) > 0 {
+			var roleMenus []model.RoleMenu
+			if err := s.svcCtx.DB.WithContext(ctx).Where("role_id IN ?", validRoleIDs).Find(&roleMenus).Error; err != nil {
+				logx.WithContext(ctx).Errorf("query role_menu failed: %v", err)
+				return nil, status.Error(codes.Internal, "query role menus failed")
+			}
+
+			menuIDs := extractMenuIDs(roleMenus)
+			if len(menuIDs) > 0 {
+				var btnMenus []model.Menu
+				if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND category = 2 AND status = 1 AND is_deleted = 0", menuIDs).Order("sort asc, id asc").Find(&btnMenus).Error; err != nil {
+					logx.WithContext(ctx).Errorf("query button permissions failed: %v", err)
+					return nil, status.Error(codes.Internal, "query permissions failed")
+				}
+				seen := make(map[string]struct{}, len(btnMenus))
+				for _, m := range btnMenus {
+					act := strings.TrimSpace(m.Action)
+					if act != "" && (act != vpnv1.PermissionAccountBind || user.TenantID == tenant.DefaultTenantID) {
+						if _, exists := seen[act]; !exists {
+							seen[act] = struct{}{}
+							permissions = append(permissions, act)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return &systemv1.GetUserResponse{
+		User:           toUserInfo(&user),
+		Roles:          roles,
+		Permissions:    permissions,
+		DataScopeTypes: dataScopeTypes,
+	}, nil
+}
+
+// GetUserRoutes 获取当前用户的菜单树与按钮权限列表。
+func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserRoutesRequest) (*systemv1.GetUserRoutesResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if req == nil {
+		return &systemv1.GetUserRoutesResponse{}, nil
+	}
+
+	roleIDStr := ""
+	if req.UserId > 0 {
+		var user model.User
+		if err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", req.UserId).First(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return &systemv1.GetUserRoutesResponse{}, nil
+			}
+			logx.WithContext(ctx).Errorf("query user for routes failed: %v", err)
+			return nil, status.Error(codes.Internal, "query user routes failed")
+		}
+		if user.Status != 1 {
+			return nil, status.Error(codes.PermissionDenied, "账号已被冻结")
+		}
+		roleIDStr = user.RoleID
+	} else {
+		roleIDStr = strings.TrimSpace(req.RoleIds)
+	}
+
+	roleIDs := parseRoleIDList(roleIDStr)
+	if len(roleIDs) == 0 {
+		return &systemv1.GetUserRoutesResponse{}, nil
+	}
+
+	// 先过滤出当前租户下未删除的有效角色 ID，确保多租户角色边界严密
+	var validRoles []model.Role
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND status = 1 AND is_deleted = 0", roleIDs).Find(&validRoles).Error; err != nil {
+		logx.WithContext(ctx).Errorf("query valid roles for routes failed: %v", err)
+		return nil, status.Error(codes.Internal, "query valid roles failed")
+	}
+	validRoleIDs := make([]int64, 0, len(validRoles))
+	admin := false
+	for _, r := range validRoles {
+		validRoleIDs = append(validRoleIDs, r.ID.Int64())
+		admin = admin || isSuperAdmin(r.RoleAlias)
+	}
+	if len(validRoleIDs) == 0 {
+		return &systemv1.GetUserRoutesResponse{}, nil
+	}
+
+	var roleMenus []model.RoleMenu
+	if err := s.svcCtx.DB.WithContext(ctx).Where("role_id IN ?", validRoleIDs).Find(&roleMenus).Error; err != nil {
+		logx.WithContext(ctx).Errorf("query role_menu for routes failed: %v", err)
+		return nil, status.Error(codes.Internal, "query role menus failed")
+	}
+
+	menuIDs := extractMenuIDs(roleMenus)
+	if len(menuIDs) == 0 {
+		return &systemv1.GetUserRoutesResponse{}, nil
+	}
+
+	var menus []model.Menu
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND status = 1 AND is_deleted = 0", menuIDs).Order("sort asc, id asc").Find(&menus).Error; err != nil {
+		logx.WithContext(ctx).Errorf("query menus failed: %v", err)
+		return nil, status.Error(codes.Internal, "query menus failed")
+	}
+
+	var protoRoutes []*systemv1.MenuInfo
+	var buttons []string
+	seenBtn := make(map[string]struct{})
+	for _, m := range menus {
+		if m.Category == 2 {
+			act := strings.TrimSpace(m.Action)
+			if act != "" && (act != vpnv1.PermissionAccountBind || tenant.FromTenant(ctx) == tenant.DefaultTenantID) {
+				if _, exists := seenBtn[act]; !exists {
+					seenBtn[act] = struct{}{}
+					buttons = append(buttons, act)
+				}
+			}
+		}
+	}
+	for _, menu := range menus {
+		if menu.Category != 1 {
+			continue
+		}
+		if menu.Path == vpnMenuGroupPath && menu.ParentID == 0 && menu.Component == "Layout" && menu.Action == "" {
+			continue
+		}
+		if action := commercev1.SelfServiceMenuPermission(menu.Path); action != "" && !admin && !hasPermission(buttons, action) {
+			continue
+		}
+		if menu.Path == vpnv1.PanelMenuPath && (tenant.FromTenant(ctx) != tenant.DefaultTenantID || !slices.Contains(buttons, vpnv1.PermissionPanelView)) {
+			continue
+		}
+		if menu.Path == vpnv1.AccountMenuPath && !slices.Contains(buttons, vpnv1.PermissionAccountView) && !slices.Contains(buttons, vpnv1.PermissionAccountBind) &&
+			!slices.ContainsFunc(buttons, vpnv1.IsAccountManagementPermission) {
+			continue
+		}
+		if menu.Path == vpnv1.PlanMenuPath && !slices.Contains(buttons, vpnv1.PermissionPlanView) && !slices.Contains(buttons, vpnv1.PermissionPlanCreate) {
+			continue
+		}
+		if (menu.Path == vpnv1.SettingsMenuPath && !slices.Contains(buttons, vpnv1.PermissionSettingsView)) ||
+			(menu.Path == commercev1.SettingsMenuPath &&
+				!slices.Contains(buttons, commercev1.PermissionSettingsView) &&
+				!slices.Contains(buttons, commercev1.PermissionPaymentSettingsView)) {
+			continue
+		}
+		protoRoutes = append(protoRoutes, toMenuInfo(&menu))
+	}
+
+	protoRoutes, err := s.includeVPNMenuGroup(ctx, protoRoutes)
+	if err != nil {
+		return nil, err
+	}
+	if req.GetTopMenuId() > 0 {
+		filteredRoutes, err := s.filterRoutesByTopMenu(ctx, req.GetTopMenuId(), protoRoutes)
+		if err != nil {
+			return nil, err
+		}
+		protoRoutes = filteredRoutes
+	}
+
+	return &systemv1.GetUserRoutesResponse{
+		Routes:  protoRoutes,
+		Buttons: buttons,
+	}, nil
+}
+
+// includeVPNMenuGroup 为已通过权限过滤的 VPN 子菜单补齐导航目录。
+func (s *SystemServer) includeVPNMenuGroup(ctx context.Context, routes []*systemv1.MenuInfo) ([]*systemv1.MenuInfo, error) {
+	var parents []int64
+	for _, route := range routes {
+		if route.GetParentId() > 0 && strings.HasPrefix(route.GetPath(), vpnMenuGroupPath+"/") {
+			parents = append(parents, route.GetParentId())
+		}
+	}
+	if len(parents) == 0 {
+		return routes, nil
+	}
+
+	var group model.Menu
+	result := s.svcCtx.DB.WithContext(ctx).
+		Where("id IN ? AND path = ? AND parent_id = 0 AND component = 'Layout' AND category = 1 AND action = '' AND status = 1 AND is_deleted = 0", parents, vpnMenuGroupPath).
+		Limit(1).Find(&group)
+	if result.Error != nil {
+		logx.WithContext(ctx).Errorf("query VPN menu group failed: %v", result.Error)
+		return nil, status.Error(codes.Internal, "query VPN menu group failed")
+	}
+	if result.RowsAffected == 0 {
+		return routes, nil
+	}
+	routes = append(routes, toMenuInfo(&group))
+	slices.SortFunc(routes, func(a, b *systemv1.MenuInfo) int {
+		if order := cmp.Compare(a.GetSort(), b.GetSort()); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.GetId(), b.GetId())
+	})
+	return routes, nil
+}
+
+// ListUsers 分页查询系统用户列表。
+func (s *SystemServer) ListUsers(ctx context.Context, req *systemv1.ListUsersRequest) (*systemv1.ListUsersResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	current, size := normalizePage(req.GetCurrent(), req.GetSize())
+
+	actor, err := s.currentActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scopedCtx, scopeErr := s.resolveUserDataScopeForActor(ctx, actor)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+	query := s.svcCtx.DB.WithContext(scopedCtx).Model(&model.User{}).Where("tenant_id = ? AND is_deleted = 0", actor.GetUser().GetTenantId())
+	if acc := strings.TrimSpace(req.GetAccount()); acc != "" {
+		query = query.Where("account LIKE ?", "%"+acc+"%")
+	}
+	if rn := strings.TrimSpace(req.GetRealName()); rn != "" {
+		query = query.Where("real_name LIKE ?", "%"+rn+"%")
+	}
+	if req.GetDeptId() > 0 {
+		query = query.Where("dept_id = ?", req.GetDeptId())
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		logx.WithContext(ctx).Errorf("count users failed: %v", err)
+		return nil, status.Error(codes.Internal, "count users failed")
+	}
+
+	var users []model.User
+	offset := int((current - 1) * size)
+	if err := query.Order("id desc").Offset(offset).Limit(int(size)).Find(&users).Error; err != nil {
+		logx.WithContext(ctx).Errorf("list users failed: %v", err)
+		return nil, status.Error(codes.Internal, "list users failed")
+	}
+
+	records := make([]*systemv1.UserInfo, 0, len(users))
+	for i := range users {
+		records = append(records, toUserInfo(&users[i]))
+	}
+	if req.GetIncludeTranslations() {
+		if err := s.attachUserTranslations(scopedCtx, records); err != nil {
+			return nil, err
+		}
+	}
+
+	return &systemv1.ListUsersResponse{
+		Records: records,
+		Total:   total,
+		Size:    size,
+		Current: current,
+	}, nil
+}
+
+// SaveUser 新增或更新系统用户。
+func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserRequest) (*systemv1.SaveUserResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request cannot be nil")
+	}
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	actor, actorErr := s.currentActor(ctx)
+	if actorErr != nil {
+		return nil, actorErr
+	}
+	action := "user:add"
+	if req.Id > 0 {
+		action = "user:edit"
+	}
+	if !isSuperAdmin(strings.Join(actor.Roles, ",")) && !hasPermission(actor.Permissions, action) {
+		return nil, status.Error(codes.PermissionDenied, "无权维护用户")
+	}
+	roleIDs, err := s.validateUserRoles(ctx, req.Id, req.RoleId)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateUserRelations(ctx, req); err != nil {
+		return nil, err
+	}
+
+	if req.Id == 0 {
+		email, err := normalizeUserEmail(req.Email)
+		if err != nil {
+			return nil, err
+		}
+		account := strings.TrimSpace(req.Account)
+		if !s.svcCtx.Config.LegacyUserIdentity {
+			if email == "" {
+				return nil, status.Error(codes.InvalidArgument, "邮箱不能为空")
+			}
+			account = email
+		}
+		if account == "" {
+			return nil, status.Error(codes.InvalidArgument, "account cannot be empty")
+		}
+		if err := s.validateUserUniqueness(ctx, 0, account, email); err != nil {
+			return nil, err
+		}
+		scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+		if scopeErr != nil {
+			return nil, scopeErr
+		}
+		if err := validateUserDestination(scopedCtx, 0, 0, req.DeptId); err != nil {
+			return nil, err
+		}
+		var dupCount int64
+		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).Where("account = ? AND is_deleted = 0", account).Count(&dupCount).Error; err != nil {
+			logx.WithContext(ctx).Errorf("check duplicate user account failed: %v", err)
+			return nil, status.Error(codes.Internal, "check user account failed")
+		}
+		if dupCount > 0 {
+			return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.DataAlreadyExist, "该登录账号已存在，请勿重复创建"))
+		}
+		rawPwd := strings.TrimSpace(req.Password)
+		if rawPwd == "" {
+			rawPwd = s.resolveTenantInitPassword(ctx)
+		}
+		hashed, err := bcrypt.GenerateFromPassword([]byte(rawPwd), bcrypt.DefaultCost)
+		if err != nil {
+			logx.WithContext(ctx).Errorf("bcrypt password failed: %v", err)
+			return nil, status.Error(codes.Internal, "hash password failed")
+		}
+
+		userStatus := int(req.Status)
+		if userStatus == 0 {
+			userStatus = 1
+		}
+
+		user := model.User{
+			ID:       snowflake.ID(snowflake.GenID()),
+			Account:  account,
+			Password: string(hashed),
+			Name:     strings.TrimSpace(req.Name),
+			RealName: strings.TrimSpace(req.RealName),
+			Avatar:   strings.TrimSpace(req.Avatar),
+			Email:    email,
+			Phone:    strings.TrimSpace(req.Phone),
+			DeptID:   snowflake.ID(req.DeptId),
+			PostID:   strings.TrimSpace(req.PostId),
+			RoleID:   roleIDs,
+			Status:   userStatus,
+		}
+		if err := s.executeWithRBACOutbox(ctx, "save_user", nil, []int64{user.ID.Int64()}, func(tx *gorm.DB) error {
+			return tx.Create(&user).Error
+		}); err != nil {
+			logx.WithContext(ctx).Errorf("create user failed: %v", err)
+			if isUniqueConstraintErr(err) {
+				return nil, userUniqueWriteError(err)
+			}
+			return nil, status.Error(codes.Internal, "create user failed")
+		}
+		return &systemv1.SaveUserResponse{Id: user.ID.Int64()}, nil
+	}
+
+	var existing model.User
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", req.Id).First(&existing).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
+		}
+		logx.WithContext(ctx).Errorf("query user for update failed: %v", err)
+		return nil, status.Error(codes.Internal, "query user failed")
+	}
+	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+	if err := validateUserDestination(scopedCtx, req.Id, existing.DeptID.Int64(), req.DeptId); err != nil {
+		return nil, err
+	}
+	account := strings.TrimSpace(req.Account)
+	if !isSuperAdmin(jwt.FromClaims(scopedCtx).RoleName) && (strings.TrimSpace(req.Password) != "" || (account != "" && account != existing.Account)) {
+		return nil, status.Error(codes.PermissionDenied, "修改登录账号需管理员权限，改密请使用专用接口")
+	}
+
+	email, err := normalizeUserEmail(req.Email)
+	if err != nil {
+		return nil, err
+	}
+	if s.svcCtx.Config.LegacyUserIdentity {
+		if err := s.validateUserUniqueness(ctx, req.Id, account, email); err != nil {
+			return nil, err
+		}
+	} else {
+		if (account != "" && account != existing.Account) || (email != "" && email != existing.Email) {
+			return nil, status.Error(codes.FailedPrecondition, "请通过验证流程修改登录邮箱")
+		}
+		email = existing.Email
+	}
+	updates := map[string]any{
+		"name":      strings.TrimSpace(req.Name),
+		"real_name": strings.TrimSpace(req.RealName),
+		"phone":     strings.TrimSpace(req.Phone),
+		"dept_id":   snowflake.ID(req.DeptId),
+		"post_id":   strings.TrimSpace(req.PostId),
+		"role_id":   roleIDs,
+	}
+	if existing.Email != email {
+		updates["email"] = email
+		updates["email_revision"] = gorm.Expr("email_revision + 1")
+	}
+	if av := strings.TrimSpace(req.Avatar); av != "" {
+		updates["avatar"] = av
+	}
+	if acc := account; acc != "" && acc != existing.Account {
+		var dupCount int64
+		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).Where("account = ? AND id <> ? AND is_deleted = 0", acc, req.Id).Count(&dupCount).Error; err != nil {
+			logx.WithContext(ctx).Errorf("check duplicate user account on update failed: %v", err)
+			return nil, status.Error(codes.Internal, "check user account failed")
+		}
+		if dupCount > 0 {
+			return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.DataAlreadyExist, "该登录账号已存在，请勿重复使用"))
+		}
+		updates["account"] = acc
+	}
+	if req.Status > 0 {
+		updates["status"] = int(req.Status)
+	}
+	if rawPwd := strings.TrimSpace(req.Password); rawPwd != "" {
+		hashed, err := bcrypt.GenerateFromPassword([]byte(rawPwd), bcrypt.DefaultCost)
+		if err != nil {
+			logx.WithContext(ctx).Errorf("bcrypt password failed: %v", err)
+			return nil, status.Error(codes.Internal, "hash password failed")
+		}
+		updates["password"] = string(hashed)
+	}
+	if _, passwordChanged := updates["password"]; passwordChanged || (req.Status > 0 && int(req.Status) != existing.Status) || (strings.TrimSpace(req.Account) != "" && strings.TrimSpace(req.Account) != existing.Account) || existing.Email != email {
+		updates["security_revision"] = gorm.Expr("security_revision + 1")
+	}
+
+	if err := s.executeWithRBACOutbox(ctx, "save_user", nil, []int64{req.Id}, func(tx *gorm.DB) error {
+		result := tx.WithContext(scopedCtx).Model(&model.User{}).Where("id = ? AND is_deleted = 0 AND email_revision = ?", req.Id, existing.EmailRevision).Updates(updates)
+		if result.Error != nil {
+			return userUniqueWriteError(result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return status.Error(codes.PermissionDenied, "目标用户不在可操作范围内")
+		}
+		return nil
+	}); err != nil {
+		logx.WithContext(ctx).Errorf("update user failed: %v", err)
+		return nil, err
+	}
+
+	return &systemv1.SaveUserResponse{Id: req.Id}, nil
+}
+
+// DeleteUsers 批量逻辑删除系统用户。
+func (s *SystemServer) DeleteUsers(ctx context.Context, req *systemv1.DeleteUsersRequest) (*systemv1.DeleteUsersResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if req == nil || len(req.Ids) == 0 {
+		return &systemv1.DeleteUsersResponse{Affected: 0}, nil
+	}
+	if err := s.protectAdminUsers(ctx, req.Ids); err != nil {
+		return nil, err
+	}
+	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+
+	var affected int64
+	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.WithContext(scopedCtx).Model(&model.User{}).Where("id IN ? AND is_deleted = 0", req.Ids).Updates(map[string]any{"is_deleted": 1, "email_revision": gorm.Expr("email_revision + 1"), "security_revision": gorm.Expr("security_revision + 1")})
+		if res.Error != nil {
+			return res.Error
+		}
+		affected = res.RowsAffected
+		if affected > 0 && hasOutbox {
+			tenantID := tenant.FromTenant(ctx)
+			ev := events.RBACChangedEvent{TenantID: tenantID, Action: "delete_users", UserIDs: req.Ids}
+			return mq.PublishInTx(ctx, tx, events.TopicRBACChanged, ev, mq.WithKey(tenantID))
+		}
+		return nil
+	})
+	if err != nil {
+		logx.WithContext(ctx).Errorf("delete users failed: %v", err)
+		return nil, status.Error(codes.Internal, "delete users failed")
+	}
+	if affected > 0 {
+		if hasOutbox {
+			s.flushOutboxOnce(ctx)
+		} else {
+			s.publishRBACChanged(ctx, "delete_users", nil, req.Ids)
+		}
+	}
+	return &systemv1.DeleteUsersResponse{Affected: affected}, nil
+}
+
+// resolveTenantInitPassword 读取当前租户的系统动态参数 `account.initPassword`，未配置或为空时安全回退默认密码 `"123456"`。
+func (s *SystemServer) resolveTenantInitPassword(ctx context.Context) string {
+	const paramKey = "account.initPassword"
+	const fallbackPwd = "123456"
+	if s == nil || s.svcCtx == nil {
+		return fallbackPwd
+	}
+	cacheKey := tenant.FromTenant(ctx) + ":" + paramKey
+	if s.svcCtx.ParamCache != nil {
+		if val, hit, err := s.svcCtx.ParamCache.Get(ctx, cacheKey); err == nil && hit && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
+		}
+	}
+	if s.svcCtx.DB != nil && s.svcCtx.DB.Migrator().HasTable(&model.Param{}) {
+		var p model.Param
+		if err := s.svcCtx.DB.WithContext(ctx).
+			Where("param_key = ? AND is_deleted = 0", paramKey).
+			Order("id desc").
+			First(&p).Error; err == nil && strings.TrimSpace(p.ParamValue) != "" {
+			resolved := strings.TrimSpace(p.ParamValue)
+			if s.svcCtx.ParamCache != nil {
+				_ = s.svcCtx.ParamCache.Set(ctx, cacheKey, resolved, 0)
+			}
+			return resolved
+		}
+	}
+	return fallbackPwd
+}
+
+// UpdatePassword 校验旧密码并修改当前登录用户的密码。
+func (s *SystemServer) UpdatePassword(ctx context.Context, req *systemv1.UpdatePasswordRequest) (*systemv1.UpdatePasswordResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if req == nil {
+		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.RequestParamError, "请求参数不能为空"))
+	}
+
+	userID := req.GetUserId()
+	if claims := jwt.FromClaims(ctx); claims != nil && claims.UserID > 0 {
+		if userID <= 0 {
+			userID = claims.UserID
+		} else if userID != claims.UserID {
+			return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.Forbidden, "仅允许修改本人登录密码"))
+		}
+	}
+	if userID <= 0 {
+		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.RequestParamError, "用户标识不能为空"))
+	}
+
+	oldPwd := strings.TrimSpace(req.GetOldPassword())
+	newPwd := strings.TrimSpace(req.GetNewPassword())
+	if oldPwd == "" || newPwd == "" {
+		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.RequestParamError, "原密码与新密码不能为空"))
+	}
+	if len(newPwd) < 6 {
+		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.RequestParamError, "新密码长度不能少于 6 位"))
+	}
+
+	var user model.User
+	if err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", userID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, xerr.ToGrpcError(xerr.NewLocalizedCodeError(ctx, xerr.UserNotFound, "用户不存在", "User not found"))
+		}
+		logx.WithContext(ctx).Errorf("query user for update password failed: %v", err)
+		return nil, status.Error(codes.Internal, "query user failed")
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(oldPwd)); err != nil {
+		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.PasswordError, "原密码输入错误"))
+	}
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte(newPwd), bcrypt.DefaultCost)
+	if err != nil {
+		logx.WithContext(ctx).Errorf("bcrypt hash new password failed: %v", err)
+		return nil, status.Error(codes.Internal, "hash password failed")
+	}
+
+	updated := s.svcCtx.DB.WithContext(ctx).
+		Model(&model.User{}).
+		Where("id = ? AND is_deleted = 0 AND password = ?", userID, user.Password).
+		Updates(map[string]any{"password": string(hashed), "security_revision": gorm.Expr("security_revision + 1")})
+	if updated.Error != nil {
+		logx.WithContext(ctx).Errorf("update user password failed: %v", updated.Error)
+		return nil, status.Error(codes.Internal, "update password failed")
+	}
+	if updated.RowsAffected != 1 {
+		return nil, status.Error(codes.Aborted, "密码已变化，请重新认证")
+	}
+
+	return &systemv1.UpdatePasswordResponse{Success: true}, nil
+}
+
+// ResetPassword 管理员按当前租户 `account.initPassword` 动态参数（缺省 `"123456"`）批量重置用户密码。
+func (s *SystemServer) ResetPassword(ctx context.Context, req *systemv1.ResetPasswordRequest) (*systemv1.ResetPasswordResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if req == nil || len(req.GetUserIds()) == 0 {
+		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.RequestParamError, "待重置的用户 ID 列表不能为空"))
+	}
+	if err := s.protectAdminUsers(ctx, req.UserIds); err != nil {
+		return nil, err
+	}
+	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+
+	validIDs := make([]int64, 0, len(req.GetUserIds()))
+	for _, id := range req.GetUserIds() {
+		if id > 0 {
+			validIDs = append(validIDs, id)
+		}
+	}
+	if len(validIDs) == 0 {
+		return &systemv1.ResetPasswordResponse{Affected: 0}, nil
+	}
+
+	initPwd := s.resolveTenantInitPassword(ctx)
+	hashed, err := bcrypt.GenerateFromPassword([]byte(initPwd), bcrypt.DefaultCost)
+	if err != nil {
+		logx.WithContext(ctx).Errorf("bcrypt hash init password failed: %v", err)
+		return nil, status.Error(codes.Internal, "hash init password failed")
+	}
+
+	var affected int64
+	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	txErr := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.WithContext(scopedCtx).Model(&model.User{}).
+			Where("id IN ? AND is_deleted = 0", validIDs).
+			Updates(map[string]any{"password": string(hashed), "security_revision": gorm.Expr("security_revision + 1")})
+		if res.Error != nil {
+			return res.Error
+		}
+		affected = res.RowsAffected
+		if affected > 0 && hasOutbox {
+			tenantID := tenant.FromTenant(ctx)
+			ev := events.RBACChangedEvent{TenantID: tenantID, Action: "reset_password", UserIDs: validIDs}
+			return mq.PublishInTx(ctx, tx, events.TopicRBACChanged, ev, mq.WithKey(tenantID))
+		}
+		return nil
+	})
+	if txErr != nil {
+		logx.WithContext(ctx).Errorf("reset user passwords failed: %v", txErr)
+		return nil, status.Error(codes.Internal, "reset password failed")
+	}
+	if affected > 0 {
+		if hasOutbox {
+			s.flushOutboxOnce(ctx)
+		} else {
+			s.publishRBACChanged(ctx, "reset_password", nil, validIDs)
+		}
+	}
+
+	return &systemv1.ResetPasswordResponse{Affected: affected}, nil
+}
+
+func toUserInfo(u *model.User) *systemv1.UserInfo {
+	return &systemv1.UserInfo{
+		Id:       u.ID.Int64(),
+		TenantId: u.TenantID,
+		Account:  u.Account,
+		Name:     u.Name,
+		RealName: u.RealName,
+		Email:    u.Email,
+		Phone:    u.Phone,
+		DeptId:   u.DeptID.Int64(),
+		RoleId:   u.RoleID,
+		Status:   int32(u.Status),
+		PostId:   u.PostID,
+		Avatar:   u.Avatar,
+	}
+}

@@ -115,6 +115,12 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 		}
 	case *model.ShopPolicy:
 		e.LockVersion = 1
+		if e.StockDisplayMode == "" {
+			e.StockDisplayMode = "exact"
+		}
+		if e.LowStockThreshold <= 0 {
+			e.LowStockThreshold = 5
+		}
 	case *model.SKU:
 		e.LockVersion = 1
 		e.SaleRevision = 1
@@ -145,8 +151,19 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 		if tx.Dialector.Name() == "postgres" {
 			switch e := entity.(type) {
 			case *model.Delivery:
+				var omits []string
 				if e.BuyerUsedTime == nil {
-					return tx.Omit("buyer_used_time").Create(entity).Error
+					omits = append(omits, "buyer_used_time")
+				}
+				if e.FirstViewedAt == nil {
+					omits = append(omits, "first_viewed_at")
+				}
+				if len(omits) > 0 {
+					return tx.Omit(omits...).Create(entity).Error
+				}
+			case *model.Entitlement:
+				if e.FirstDownloadedAt == nil {
+					return tx.Omit("first_downloaded_at").Create(entity).Error
 				}
 			}
 		}
@@ -288,6 +305,7 @@ func (s *Store) UpdateCatalog(ctx context.Context, entity any) error {
 			updates["usage_button_text"] = e.UsageButtonText
 			updates["redeem_url"] = e.RedeemURL
 			updates["usage_guide"] = e.UsageGuide
+			updates["refundable"] = e.Refundable
 		case *model.SKU:
 			var old model.SKU
 			if err := t.GetCatalog(ctx, id, &old); err != nil {
@@ -360,7 +378,7 @@ func (s *Store) DeleteCatalog(ctx context.Context, entity any) error {
 			refs["blade_commerce_order_item"] = "product_id = ?"
 		case *model.SKU:
 			refs["blade_commerce_order_item"] = "sku_id = ?"
-			refs["blade_commerce_card"] = "sku_id = ?"
+			refs["blade_commerce_card"] = "sku_id = ? AND is_deleted = 0"
 			refs["blade_commerce_product_asset"] = "sku_id = ?"
 		}
 		for ref, condition := range refs {

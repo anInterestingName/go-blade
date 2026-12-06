@@ -59,6 +59,18 @@ func (s Service) CheckoutEnabled(ctx context.Context) (bool, error) {
 	return result.Value, settingError(err)
 }
 
+// PromoOptionsEnabled 以短缓存模式读取充值优惠码总开关，供买家收银台控制优惠码入口显隐（故障时 fail-closed 返回 false）。
+func (s Service) PromoOptionsEnabled(ctx context.Context) bool {
+	if s.Settings == nil {
+		return false
+	}
+	result, err := s.Settings.GetBool(ctx, v1.PromoRechargeEnabled, settings.ReadCached)
+	if err != nil {
+		return false
+	}
+	return result.Value
+}
+
 // GetPaymentSettings 返回当前租户可公开的配置及修订。
 func (s Service) GetPaymentSettings(ctx context.Context) (*v1.PaymentSettings, error) {
 	session, err := domain.Open(ctx, s.DB, s.Tenant)

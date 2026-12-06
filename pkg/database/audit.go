@@ -4,6 +4,7 @@ package database
 import (
 	"context"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/go-blade/pkg/jwt"
@@ -30,8 +31,28 @@ const (
 )
 
 // AuditPlugin GORM 自动审计插件：在数据创建与更新阶段，自动从上下文 BladeClaims 提取当前登录用户身份，
-// 填充 create_user、create_dept、update_user、create_time、update_time、is_deleted 与 status 等标准审计字段。
+// 填充 create_user、create_dept、update_user、create_time、update_time 与 is_deleted 等标准审计字段，
+// 并在更新阶段保护创建期只读元数据不被篡改。
 type AuditPlugin struct{}
+
+type skipAuditContextKey struct{}
+
+// WithSkipAudit 标记当前数据库上下文跳过更新审计自动覆盖，仅用于经授权的内部维护或历史补偿任务。
+func WithSkipAudit(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, skipAuditContextKey{}, true)
+}
+
+// ShouldSkipAudit 判断上下文是否显式声明跳过更新审计覆盖。
+func ShouldSkipAudit(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(skipAuditContextKey{}).(bool)
+	return v
+}
 
 // NewAuditPlugin 构造并返回一个 AuditPlugin 自动审计插件实例。
 func NewAuditPlugin() *AuditPlugin {
@@ -109,24 +130,26 @@ func (p *AuditPlugin) applyCreateAuditToStruct(
 	setTimeFieldIfZero(ctx, s.LookUpField(AuditColumnCreateTime), val, now)
 	setTimeFieldIfZero(ctx, s.LookUpField(AuditColumnUpdateTime), val, now)
 
-	// 初始化逻辑删除标记 is_deleted = 0；对于业务表的默认状态 status = 1（豁免 blade_mq_outbox 与 blade_ai_prompt，后者 0 代表初始草稿态）
+	// 初始化逻辑删除标记 is_deleted = 0；不再强行改写合法零值 status。
 	setIntFieldIfZero(ctx, s.LookUpField(AuditColumnIsDeleted), val, 0)
-	if s.Table != "blade_mq_outbox" && s.Table != "mq_outbox" && s.Table != "blade_ai_prompt" && s.Table != "ai_prompt" {
-		setIntFieldIfZero(ctx, s.LookUpField(AuditColumnStatus), val, 1)
-	}
 }
 
-// updateCallback 更新前置钩子：自动注入或刷新 update_user 与 update_time。
+// updateCallback 更新前置钩子：保护创建期只读元数据，并刷新 update_user 与 update_time。
 func (p *AuditPlugin) updateCallback(db *gorm.DB) {
 	stmt := db.Statement
 	if stmt == nil || stmt.Schema == nil {
+		return
+	}
+	if ShouldSkipAudit(stmt.Context) {
 		return
 	}
 
 	claims := jwt.FromClaims(stmt.Context)
 	now := time.Now()
 
-	// 1. 若更新目标结构体中包含对应字段且为零值，先尝试写入反射结构
+	// 1. 保护创建期只读元数据：禁止普通更新路径（含 Save、结构体 Updates 与 map Updates）篡改 create_user、create_dept、create_time。
+	protectImmutableCreateColumns(stmt)
+
 	val := stmt.ReflectValue
 	for val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface {
 		if val.IsNil() {
@@ -135,60 +158,57 @@ func (p *AuditPlugin) updateCallback(db *gorm.DB) {
 		val = val.Elem()
 	}
 
+	// 2. 当上下文存在有效用户身份时，无论结构体现有 UpdateUser 是否非零（如先查后 Save），一律刷新为当前操作人。
 	if fUpdateUser := stmt.Schema.LookUpField(AuditColumnUpdateUser); fUpdateUser != nil && claims != nil && claims.UserID > 0 {
-		shouldSet := true
+		converted := convertIntValueForField(fUpdateUser, claims.UserID)
 		if val.IsValid() && val.Kind() == reflect.Struct {
-			if _, isZero := fUpdateUser.ValueOf(stmt.Context, val); !isZero {
-				shouldSet = false
-			} else {
-				setIntFieldIfZero(stmt.Context, fUpdateUser, val, claims.UserID)
-			}
+			_ = fUpdateUser.Set(stmt.Context, val, converted)
 		}
-		if shouldSet && !hasDestUpdateColumn(stmt.Dest, AuditColumnUpdateUser, fUpdateUser.Name) {
-			stmt.SetColumn(AuditColumnUpdateUser, convertIntValueForField(fUpdateUser, claims.UserID), true)
-		}
+		setDestUpdateColumn(stmt, fUpdateUser, AuditColumnUpdateUser, converted)
 	}
 
+	// 3. 无条件刷新 update_time 为当前时间（而非仅在零值时填充）。
 	if fUpdateTime := stmt.Schema.LookUpField(AuditColumnUpdateTime); fUpdateTime != nil {
-		shouldSet := true
 		if val.IsValid() && val.Kind() == reflect.Struct {
-			if _, isZero := fUpdateTime.ValueOf(stmt.Context, val); !isZero {
-				shouldSet = false
-			} else {
-				setTimeFieldIfZero(stmt.Context, fUpdateTime, val, now)
-			}
+			_ = fUpdateTime.Set(stmt.Context, val, now)
 		}
-		if shouldSet && !hasDestUpdateColumn(stmt.Dest, AuditColumnUpdateTime, fUpdateTime.Name) {
-			stmt.SetColumn(AuditColumnUpdateTime, now, true)
+		setDestUpdateColumn(stmt, fUpdateTime, AuditColumnUpdateTime, now)
+	}
+}
+
+// protectImmutableCreateColumns 阻止普通更新路径覆盖 create_user、create_dept、create_time。
+func protectImmutableCreateColumns(stmt *gorm.Statement) {
+	immutableCols := []string{AuditColumnCreateUser, AuditColumnCreateDept, AuditColumnCreateTime}
+	stmt.Omit(immutableCols...)
+
+	if len(stmt.Selects) > 0 {
+		filtered := make([]string, 0, len(stmt.Selects))
+		for _, sel := range stmt.Selects {
+			if isImmutableCreateKey(stmt.Schema, sel) {
+				continue
+			}
+			filtered = append(filtered, sel)
+		}
+		stmt.Selects = filtered
+	}
+
+	if d, ok := stmt.Dest.(map[string]any); ok {
+		for k := range d {
+			if isImmutableCreateKey(stmt.Schema, k) {
+				delete(d, k)
+			}
 		}
 	}
 }
 
-// hasDestUpdateColumn 检查 stmt.Dest（如 map[string]any 或 struct）是否已显式指定了目标更新列。
-func hasDestUpdateColumn(dest any, colName, fieldName string) bool {
-	if dest == nil {
-		return false
-	}
-	switch d := dest.(type) {
-	case map[string]any:
-		if v, ok := d[colName]; ok && !isZeroAny(v) {
+func isImmutableCreateKey(s *schema.Schema, key string) bool {
+	trimmed := strings.TrimSpace(key)
+	for _, col := range []string{AuditColumnCreateUser, AuditColumnCreateDept, AuditColumnCreateTime} {
+		if strings.EqualFold(trimmed, col) {
 			return true
 		}
-		if v, ok := d[fieldName]; ok && !isZeroAny(v) {
-			return true
-		}
-		return false
-	default:
-		rv := reflect.ValueOf(dest)
-		for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
-			if rv.IsNil() {
-				return false
-			}
-			rv = rv.Elem()
-		}
-		if rv.Kind() == reflect.Struct {
-			f := rv.FieldByName(fieldName)
-			if f.IsValid() && !f.IsZero() {
+		if s != nil {
+			if f := s.LookUpField(col); f != nil && strings.EqualFold(trimmed, f.Name) {
 				return true
 			}
 		}
@@ -196,15 +216,16 @@ func hasDestUpdateColumn(dest any, colName, fieldName string) bool {
 	return false
 }
 
-func isZeroAny(v any) bool {
-	if v == nil {
-		return true
+// setDestUpdateColumn 将最新的更新审计值写入当前 Statement 的更新目标（map 直接覆写，其余走 SetColumn）。
+func setDestUpdateColumn(stmt *gorm.Statement, field *schema.Field, colName string, val any) {
+	if d, ok := stmt.Dest.(map[string]any); ok {
+		if field != nil && field.Name != "" && field.Name != colName {
+			delete(d, field.Name)
+		}
+		d[colName] = val
+		return
 	}
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
-		return true
-	}
-	return rv.IsZero()
+	stmt.SetColumn(colName, val, true)
 }
 
 // convertIntValueForField 将 int64 审计值转换为目标字段匹配的底层 Go 类型（兼容 snowflake.ID、int64、int 等）。

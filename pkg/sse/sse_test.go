@@ -124,3 +124,42 @@ func TestSlowConsumerDisconnect(t *testing.T) {
 	default:
 	}
 }
+
+// TestHub_ResyncPayloadConfigurable 验证默认及自定义 resync 事件载荷均能按配置下发。
+func TestHub_ResyncPayloadConfigurable(t *testing.T) {
+	defaultHub := NewHub()
+	require.Equal(t, DefaultResyncPayload, defaultHub.getResyncPayload())
+
+	customHub := NewHub(WithResyncPayload("消费过慢，请刷新列表"))
+	require.Equal(t, "消费过慢，请刷新列表", customHub.getResyncPayload())
+
+	req := httptest.NewRequest(http.MethodGet, "/stream", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		customHub.StreamHandler()(rec, req)
+	}()
+
+	require.Eventually(t, func() bool {
+		return customHub.ClientCount() == 1
+	}, time.Second, 5*time.Millisecond)
+
+	for i := 0; i < 40; i++ {
+		customHub.BroadcastToTenant("000000", Event{Event: "ping", Data: i})
+	}
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("slow consumer handler did not exit")
+	}
+
+	body := rec.Body.String()
+	assert.Contains(t, body, "event: resync")
+	assert.Contains(t, body, "data: 消费过慢，请刷新列表")
+}

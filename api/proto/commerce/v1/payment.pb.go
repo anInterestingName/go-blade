@@ -258,7 +258,7 @@ func (x *PaymentAddresses) GetRevision() string {
 type PaymentMerchant struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	// channel 为 ALIPAY、WECHAT、ALLINPAY 或 EPAY。
+	// channel 为 ALIPAY、WECHAT、ALLINPAY、EPAY 或 EPAY_V2。
 	Channel              string `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
 	MerchantRef          string `protobuf:"bytes,3,opt,name=merchant_ref,json=merchantRef,proto3" json:"merchant_ref,omitempty"`
 	AppRef               string `protobuf:"bytes,4,opt,name=app_ref,json=appRef,proto3" json:"app_ref,omitempty"`
@@ -274,9 +274,13 @@ type PaymentMerchant struct {
 	// identity_locked 为 true 表示商户已产生支付单或对账差异，商户号、应用标识与网关地址不可修改且不可删除。
 	IdentityLocked bool `protobuf:"varint,12,opt,name=identity_locked,json=identityLocked,proto3" json:"identity_locked,omitempty"`
 	// notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
-	NotifyUrl     string `protobuf:"bytes,13,opt,name=notify_url,json=notifyUrl,proto3" json:"notify_url,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	NotifyUrl string `protobuf:"bytes,13,opt,name=notify_url,json=notifyUrl,proto3" json:"notify_url,omitempty"`
+	// allow_refund 为 true 表示允许对该商户已支付订单发起原路退款（新建默认 false）。
+	AllowRefund bool `protobuf:"varint,14,opt,name=allow_refund,json=allowRefund,proto3" json:"allow_refund,omitempty"`
+	// allow_user_refund 为 true 表示允许买家自助申请充值退款（需同时开启 allow_refund）。
+	AllowUserRefund bool `protobuf:"varint,15,opt,name=allow_user_refund,json=allowUserRefund,proto3" json:"allow_user_refund,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PaymentMerchant) Reset() {
@@ -400,6 +404,20 @@ func (x *PaymentMerchant) GetNotifyUrl() string {
 	return ""
 }
 
+func (x *PaymentMerchant) GetAllowRefund() bool {
+	if x != nil {
+		return x.AllowRefund
+	}
+	return false
+}
+
+func (x *PaymentMerchant) GetAllowUserRefund() bool {
+	if x != nil {
+		return x.AllowUserRefund
+	}
+	return false
+}
+
 // SavePaymentMerchantRequest 创建商户或更新配置；渠道不可变，未产生交易前允许修改商户标识、应用标识与网关地址，notify_url 随时可修改。
 type SavePaymentMerchantRequest struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
@@ -412,12 +430,16 @@ type SavePaymentMerchantRequest struct {
 	Revision    string                 `protobuf:"bytes,7,opt,name=revision,proto3" json:"revision,omitempty"`
 	// credential_fields 可随商户表单原子保存。响应始终仅返回配置状态。
 	CredentialFields map[string]string `protobuf:"bytes,8,rep,name=credential_fields,json=credentialFields,proto3" json:"credential_fields,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// gateway_url 是易支付商户的上游 API 基地址，产生首笔交易后不可修改。
+	// gateway_url 是易支付（EPAY / EPAY_V2）商户的上游 API 基地址，产生首笔交易后不可修改。
 	GatewayUrl string `protobuf:"bytes,9,opt,name=gateway_url,json=gatewayUrl,proto3" json:"gateway_url,omitempty"`
 	// notify_url 为商户可选覆盖的 HTTPS 支付异步通知地址，空字符串表示沿用租户全局回调域名。
-	NotifyUrl     string `protobuf:"bytes,10,opt,name=notify_url,json=notifyUrl,proto3" json:"notify_url,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	NotifyUrl string `protobuf:"bytes,10,opt,name=notify_url,json=notifyUrl,proto3" json:"notify_url,omitempty"`
+	// allow_refund 为 true 表示允许对该商户已支付订单退款；新建缺省为 false。
+	AllowRefund bool `protobuf:"varint,11,opt,name=allow_refund,json=allowRefund,proto3" json:"allow_refund,omitempty"`
+	// allow_user_refund 为 true 表示允许买家自助提交充值退款申请；仅当 allow_refund=true 时可开启。
+	AllowUserRefund bool `protobuf:"varint,12,opt,name=allow_user_refund,json=allowUserRefund,proto3" json:"allow_user_refund,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SavePaymentMerchantRequest) Reset() {
@@ -518,6 +540,20 @@ func (x *SavePaymentMerchantRequest) GetNotifyUrl() string {
 		return x.NotifyUrl
 	}
 	return ""
+}
+
+func (x *SavePaymentMerchantRequest) GetAllowRefund() bool {
+	if x != nil {
+		return x.AllowRefund
+	}
+	return false
+}
+
+func (x *SavePaymentMerchantRequest) GetAllowUserRefund() bool {
+	if x != nil {
+		return x.AllowUserRefund
+	}
+	return false
 }
 
 // DeletePaymentMerchantRequest 按乐观锁版本删除尚未产生交易且未启用绑定的收款商户。
@@ -1420,11 +1456,13 @@ func (x *RechargeOptionsRequest) GetTerminal() string {
 }
 
 type RechargeOptions struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Packages      []*RechargePackage     `protobuf:"bytes,2,rep,name=packages,proto3" json:"packages,omitempty"`
-	Methods       []string               `protobuf:"bytes,3,rep,name=methods,proto3" json:"methods,omitempty"`
-	CustomPolicy  *CustomRechargePolicy  `protobuf:"bytes,4,opt,name=custom_policy,json=customPolicy,proto3" json:"custom_policy,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Enabled      bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Packages     []*RechargePackage     `protobuf:"bytes,2,rep,name=packages,proto3" json:"packages,omitempty"`
+	Methods      []string               `protobuf:"bytes,3,rep,name=methods,proto3" json:"methods,omitempty"`
+	CustomPolicy *CustomRechargePolicy  `protobuf:"bytes,4,opt,name=custom_policy,json=customPolicy,proto3" json:"custom_policy,omitempty"`
+	// promo_enabled 表示当前租户是否开启充值优惠码活动。
+	PromoEnabled  bool `protobuf:"varint,5,opt,name=promo_enabled,json=promoEnabled,proto3" json:"promo_enabled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1487,6 +1525,13 @@ func (x *RechargeOptions) GetCustomPolicy() *CustomRechargePolicy {
 	return nil
 }
 
+func (x *RechargeOptions) GetPromoEnabled() bool {
+	if x != nil {
+		return x.PromoEnabled
+	}
+	return false
+}
+
 type CheckoutRechargeRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	PackageId       string                 `protobuf:"bytes,1,opt,name=package_id,json=packageId,proto3" json:"package_id,omitempty"`
@@ -1502,8 +1547,12 @@ type CheckoutRechargeRequest struct {
 	AmountFen      string `protobuf:"bytes,8,opt,name=amount_fen,json=amountFen,proto3" json:"amount_fen,omitempty"`
 	PolicyRevision string `protobuf:"bytes,9,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
 	ExpectedPoints string `protobuf:"bytes,10,opt,name=expected_points,json=expectedPoints,proto3" json:"expected_points,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// promo_code 为可选充值优惠码（提交时须同时提供 expected_amount_fen 与 expected_points）。
+	PromoCode string `protobuf:"bytes,11,opt,name=promo_code,json=promoCode,proto3" json:"promo_code,omitempty"`
+	// expected_amount_fen 为买家确认的预期实付金额（人民币整数分十进制字符串）。
+	ExpectedAmountFen string `protobuf:"bytes,12,opt,name=expected_amount_fen,json=expectedAmountFen,proto3" json:"expected_amount_fen,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CheckoutRechargeRequest) Reset() {
@@ -1606,6 +1655,65 @@ func (x *CheckoutRechargeRequest) GetExpectedPoints() string {
 	return ""
 }
 
+func (x *CheckoutRechargeRequest) GetPromoCode() string {
+	if x != nil {
+		return x.PromoCode
+	}
+	return ""
+}
+
+func (x *CheckoutRechargeRequest) GetExpectedAmountFen() string {
+	if x != nil {
+		return x.ExpectedAmountFen
+	}
+	return ""
+}
+
+// CancelMyRechargeRequest 取消当前买家本租户下未支付的充值单并释放关联优惠码预占。
+type CancelMyRechargeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RechargeId    string                 `protobuf:"bytes,1,opt,name=recharge_id,json=rechargeId,proto3" json:"recharge_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelMyRechargeRequest) Reset() {
+	*x = CancelMyRechargeRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelMyRechargeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelMyRechargeRequest) ProtoMessage() {}
+
+func (x *CancelMyRechargeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelMyRechargeRequest.ProtoReflect.Descriptor instead.
+func (*CancelMyRechargeRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *CancelMyRechargeRequest) GetRechargeId() string {
+	if x != nil {
+		return x.RechargeId
+	}
+	return ""
+}
+
 type RechargeCheckout struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Order *RechargeOrder         `protobuf:"bytes,1,opt,name=order,proto3" json:"order,omitempty"`
@@ -1617,7 +1725,7 @@ type RechargeCheckout struct {
 
 func (x *RechargeCheckout) Reset() {
 	*x = RechargeCheckout{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1629,7 +1737,7 @@ func (x *RechargeCheckout) String() string {
 func (*RechargeCheckout) ProtoMessage() {}
 
 func (x *RechargeCheckout) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[19]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1642,7 +1750,7 @@ func (x *RechargeCheckout) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeCheckout.ProtoReflect.Descriptor instead.
 func (*RechargeCheckout) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RechargeCheckout) GetOrder() *RechargeOrder {
@@ -1671,7 +1779,7 @@ type PaymentInstruction struct {
 
 func (x *PaymentInstruction) Reset() {
 	*x = PaymentInstruction{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1683,7 +1791,7 @@ func (x *PaymentInstruction) String() string {
 func (*PaymentInstruction) ProtoMessage() {}
 
 func (x *PaymentInstruction) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[20]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1696,7 +1804,7 @@ func (x *PaymentInstruction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentInstruction.ProtoReflect.Descriptor instead.
 func (*PaymentInstruction) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *PaymentInstruction) GetKind() string {
@@ -1734,14 +1842,28 @@ type RechargeOrder struct {
 	// pricing_mode 为 PACKAGE 或 CUSTOM。
 	PricingMode string `protobuf:"bytes,14,opt,name=pricing_mode,json=pricingMode,proto3" json:"pricing_mode,omitempty"`
 	// bonus_points 为自定义充值满额加赠积分，无加赠或固定档位时为 "0"。
-	BonusPoints   string `protobuf:"bytes,15,opt,name=bonus_points,json=bonusPoints,proto3" json:"bonus_points,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	BonusPoints string `protobuf:"bytes,15,opt,name=bonus_points,json=bonusPoints,proto3" json:"bonus_points,omitempty"`
+	// original_amount_fen 为优惠前充值原价（人民币整数分十进制字符串）。
+	OriginalAmountFen string `protobuf:"bytes,16,opt,name=original_amount_fen,json=originalAmountFen,proto3" json:"original_amount_fen,omitempty"`
+	// discount_amount_fen 为优惠码现金立减金额（分），无现金减免时为 "0"。
+	DiscountAmountFen string `protobuf:"bytes,17,opt,name=discount_amount_fen,json=discountAmountFen,proto3" json:"discount_amount_fen,omitempty"`
+	// promo_bonus_points 为优惠码额外加赠积分，无加赠时为 "0"。
+	PromoBonusPoints string `protobuf:"bytes,18,opt,name=promo_bonus_points,json=promoBonusPoints,proto3" json:"promo_bonus_points,omitempty"`
+	// promo_code 为下单时锁定的优惠码展示快照，未使用优惠码时为空串。
+	PromoCode string `protobuf:"bytes,19,opt,name=promo_code,json=promoCode,proto3" json:"promo_code,omitempty"`
+	// user_refundable 为 true 表示买家当前可对该充值单自助发起退款申请。
+	UserRefundable bool `protobuf:"varint,20,opt,name=user_refundable,json=userRefundable,proto3" json:"user_refundable,omitempty"`
+	// user_refund_disabled_reason 为空或返回不可自助退款的通用原因码。
+	UserRefundDisabledReason string `protobuf:"bytes,21,opt,name=user_refund_disabled_reason,json=userRefundDisabledReason,proto3" json:"user_refund_disabled_reason,omitempty"`
+	// user_refund_ticket 为最近一笔面向买家展示的脱敏退款工单进度。
+	UserRefundTicket *UserRefundTicket `protobuf:"bytes,22,opt,name=user_refund_ticket,json=userRefundTicket,proto3" json:"user_refund_ticket,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *RechargeOrder) Reset() {
 	*x = RechargeOrder{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1753,7 +1875,7 @@ func (x *RechargeOrder) String() string {
 func (*RechargeOrder) ProtoMessage() {}
 
 func (x *RechargeOrder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[21]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1766,7 +1888,7 @@ func (x *RechargeOrder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeOrder.ProtoReflect.Descriptor instead.
 func (*RechargeOrder) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RechargeOrder) GetId() string {
@@ -1874,6 +1996,164 @@ func (x *RechargeOrder) GetBonusPoints() string {
 	return ""
 }
 
+func (x *RechargeOrder) GetOriginalAmountFen() string {
+	if x != nil {
+		return x.OriginalAmountFen
+	}
+	return ""
+}
+
+func (x *RechargeOrder) GetDiscountAmountFen() string {
+	if x != nil {
+		return x.DiscountAmountFen
+	}
+	return ""
+}
+
+func (x *RechargeOrder) GetPromoBonusPoints() string {
+	if x != nil {
+		return x.PromoBonusPoints
+	}
+	return ""
+}
+
+func (x *RechargeOrder) GetPromoCode() string {
+	if x != nil {
+		return x.PromoCode
+	}
+	return ""
+}
+
+func (x *RechargeOrder) GetUserRefundable() bool {
+	if x != nil {
+		return x.UserRefundable
+	}
+	return false
+}
+
+func (x *RechargeOrder) GetUserRefundDisabledReason() string {
+	if x != nil {
+		return x.UserRefundDisabledReason
+	}
+	return ""
+}
+
+func (x *RechargeOrder) GetUserRefundTicket() *UserRefundTicket {
+	if x != nil {
+		return x.UserRefundTicket
+	}
+	return nil
+}
+
+// UserRefundTicket 向买家返回脱敏后的充值退款工单进度，不含商户号、渠道及内部缺口明细。
+type UserRefundTicket struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	State         string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	ReviewNote    string                 `protobuf:"bytes,4,opt,name=review_note,json=reviewNote,proto3" json:"review_note,omitempty"`
+	Revision      string                 `protobuf:"bytes,5,opt,name=revision,proto3" json:"revision,omitempty"`
+	CreatedAt     string                 `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	ReviewedAt    string                 `protobuf:"bytes,7,opt,name=reviewed_at,json=reviewedAt,proto3" json:"reviewed_at,omitempty"`
+	RefundedAt    string                 `protobuf:"bytes,8,opt,name=refunded_at,json=refundedAt,proto3" json:"refunded_at,omitempty"`
+	CancelledAt   string                 `protobuf:"bytes,9,opt,name=cancelled_at,json=cancelledAt,proto3" json:"cancelled_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UserRefundTicket) Reset() {
+	*x = UserRefundTicket{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UserRefundTicket) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UserRefundTicket) ProtoMessage() {}
+
+func (x *UserRefundTicket) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UserRefundTicket.ProtoReflect.Descriptor instead.
+func (*UserRefundTicket) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *UserRefundTicket) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetReviewNote() string {
+	if x != nil {
+		return x.ReviewNote
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetReviewedAt() string {
+	if x != nil {
+		return x.ReviewedAt
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetRefundedAt() string {
+	if x != nil {
+		return x.RefundedAt
+	}
+	return ""
+}
+
+func (x *UserRefundTicket) GetCancelledAt() string {
+	if x != nil {
+		return x.CancelledAt
+	}
+	return ""
+}
+
 type RechargeListRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Current       int32                  `protobuf:"varint,1,opt,name=current,proto3" json:"current,omitempty"`
@@ -1884,7 +2164,7 @@ type RechargeListRequest struct {
 
 func (x *RechargeListRequest) Reset() {
 	*x = RechargeListRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1896,7 +2176,7 @@ func (x *RechargeListRequest) String() string {
 func (*RechargeListRequest) ProtoMessage() {}
 
 func (x *RechargeListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[22]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1909,7 +2189,7 @@ func (x *RechargeListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeListRequest.ProtoReflect.Descriptor instead.
 func (*RechargeListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RechargeListRequest) GetCurrent() int32 {
@@ -1938,7 +2218,7 @@ type RechargeList struct {
 
 func (x *RechargeList) Reset() {
 	*x = RechargeList{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1950,7 +2230,7 @@ func (x *RechargeList) String() string {
 func (*RechargeList) ProtoMessage() {}
 
 func (x *RechargeList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[23]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1963,7 +2243,7 @@ func (x *RechargeList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeList.ProtoReflect.Descriptor instead.
 func (*RechargeList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{23}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *RechargeList) GetRecords() []*RechargeOrder {
@@ -2007,7 +2287,7 @@ type AdminRechargeListRequest struct {
 
 func (x *AdminRechargeListRequest) Reset() {
 	*x = AdminRechargeListRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2019,7 +2299,7 @@ func (x *AdminRechargeListRequest) String() string {
 func (*AdminRechargeListRequest) ProtoMessage() {}
 
 func (x *AdminRechargeListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[24]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2032,7 +2312,7 @@ func (x *AdminRechargeListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminRechargeListRequest.ProtoReflect.Descriptor instead.
 func (*AdminRechargeListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *AdminRechargeListRequest) GetCurrent() int32 {
@@ -2080,13 +2360,19 @@ type AdminRechargeOrder struct {
 	ChannelTradeNo    string                 `protobuf:"bytes,6,opt,name=channel_trade_no,json=channelTradeNo,proto3" json:"channel_trade_no,omitempty"`
 	CreditFailureCode string                 `protobuf:"bytes,7,opt,name=credit_failure_code,json=creditFailureCode,proto3" json:"credit_failure_code,omitempty"`
 	Refunds           []*RechargeRefund      `protobuf:"bytes,8,rep,name=refunds,proto3" json:"refunds,omitempty"`
+	// merchant_allow_refund 表示对应服务商当前是否允许退款。
+	MerchantAllowRefund bool `protobuf:"varint,9,opt,name=merchant_allow_refund,json=merchantAllowRefund,proto3" json:"merchant_allow_refund,omitempty"`
+	// merchant_allow_user_refund 表示对应服务商当前是否允许买家自助申请退款。
+	MerchantAllowUserRefund bool `protobuf:"varint,10,opt,name=merchant_allow_user_refund,json=merchantAllowUserRefund,proto3" json:"merchant_allow_user_refund,omitempty"`
+	// refund_block_reason 为空或返回运营直接发起退款被阻断的原因码（如 MERCHANT_DISABLED）。
+	RefundBlockReason string `protobuf:"bytes,11,opt,name=refund_block_reason,json=refundBlockReason,proto3" json:"refund_block_reason,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AdminRechargeOrder) Reset() {
 	*x = AdminRechargeOrder{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2098,7 +2384,7 @@ func (x *AdminRechargeOrder) String() string {
 func (*AdminRechargeOrder) ProtoMessage() {}
 
 func (x *AdminRechargeOrder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[25]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2111,7 +2397,7 @@ func (x *AdminRechargeOrder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminRechargeOrder.ProtoReflect.Descriptor instead.
 func (*AdminRechargeOrder) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *AdminRechargeOrder) GetOrder() *RechargeOrder {
@@ -2170,6 +2456,27 @@ func (x *AdminRechargeOrder) GetRefunds() []*RechargeRefund {
 	return nil
 }
 
+func (x *AdminRechargeOrder) GetMerchantAllowRefund() bool {
+	if x != nil {
+		return x.MerchantAllowRefund
+	}
+	return false
+}
+
+func (x *AdminRechargeOrder) GetMerchantAllowUserRefund() bool {
+	if x != nil {
+		return x.MerchantAllowUserRefund
+	}
+	return false
+}
+
+func (x *AdminRechargeOrder) GetRefundBlockReason() string {
+	if x != nil {
+		return x.RefundBlockReason
+	}
+	return ""
+}
+
 type AdminRechargeList struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Records       []*AdminRechargeOrder  `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
@@ -2182,7 +2489,7 @@ type AdminRechargeList struct {
 
 func (x *AdminRechargeList) Reset() {
 	*x = AdminRechargeList{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2194,7 +2501,7 @@ func (x *AdminRechargeList) String() string {
 func (*AdminRechargeList) ProtoMessage() {}
 
 func (x *AdminRechargeList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[26]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2207,7 +2514,7 @@ func (x *AdminRechargeList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminRechargeList.ProtoReflect.Descriptor instead.
 func (*AdminRechargeList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *AdminRechargeList) GetRecords() []*AdminRechargeOrder {
@@ -2249,7 +2556,7 @@ type RefundRechargeRequest struct {
 
 func (x *RefundRechargeRequest) Reset() {
 	*x = RefundRechargeRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2261,7 +2568,7 @@ func (x *RefundRechargeRequest) String() string {
 func (*RefundRechargeRequest) ProtoMessage() {}
 
 func (x *RefundRechargeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[27]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2274,7 +2581,7 @@ func (x *RefundRechargeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefundRechargeRequest.ProtoReflect.Descriptor instead.
 func (*RefundRechargeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *RefundRechargeRequest) GetRechargeId() string {
@@ -2302,7 +2609,7 @@ type RechargeRefund struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	Id         string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	RechargeId string                 `protobuf:"bytes,2,opt,name=recharge_id,json=rechargeId,proto3" json:"recharge_id,omitempty"`
-	// state 为 NEEDS_REVIEW、PENDING、UNKNOWN、SUCCEEDED、RESTORE_PENDING 或 FAILED。
+	// state 为 PENDING_REVIEW、REJECTED、CANCELLED、NEEDS_REVIEW、PENDING、UNKNOWN、MANUAL_CONFIRM、RESTORE_PENDING、SUCCEEDED 或 FAILED。
 	State            string `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
 	AmountFen        string `protobuf:"bytes,4,opt,name=amount_fen,json=amountFen,proto3" json:"amount_fen,omitempty"`
 	HeldPoints       string `protobuf:"bytes,5,opt,name=held_points,json=heldPoints,proto3" json:"held_points,omitempty"`
@@ -2313,15 +2620,37 @@ type RechargeRefund struct {
 	FailureCode      string `protobuf:"bytes,10,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
 	RefundedAt       string `protobuf:"bytes,11,opt,name=refunded_at,json=refundedAt,proto3" json:"refunded_at,omitempty"`
 	// request_id 与 reason 供获授权的运营重试同一笔待核实退款。
-	RequestId     string `protobuf:"bytes,12,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Reason        string `protobuf:"bytes,13,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RequestId string `protobuf:"bytes,12,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Reason    string `protobuf:"bytes,13,opt,name=reason,proto3" json:"reason,omitempty"`
+	// initiator_type 为 ADMIN 或 USER，标识退款发起方。
+	InitiatorType string `protobuf:"bytes,14,opt,name=initiator_type,json=initiatorType,proto3" json:"initiator_type,omitempty"`
+	// hold_mode 为 NONE、POINTS 或 CREDIT_PAUSE，标识待审/处理期间的积分锁定方式。
+	HoldMode string `protobuf:"bytes,15,opt,name=hold_mode,json=holdMode,proto3" json:"hold_mode,omitempty"`
+	// revision 为乐观锁修订版本号（十进制字符串）。
+	Revision string `protobuf:"bytes,16,opt,name=revision,proto3" json:"revision,omitempty"`
+	// reviewed_by 为审批运营用户 ID（未审批为空）。
+	ReviewedBy string `protobuf:"bytes,17,opt,name=reviewed_by,json=reviewedBy,proto3" json:"reviewed_by,omitempty"`
+	// reviewed_at 为审批完成 UTC 时间（RFC3339Nano）。
+	ReviewedAt string `protobuf:"bytes,18,opt,name=reviewed_at,json=reviewedAt,proto3" json:"reviewed_at,omitempty"`
+	// review_note 为审批备注或驳回理由。
+	ReviewNote string `protobuf:"bytes,19,opt,name=review_note,json=reviewNote,proto3" json:"review_note,omitempty"`
+	// cancelled_at 为买家主动撤销 UTC 时间（RFC3339Nano）。
+	CancelledAt string `protobuf:"bytes,20,opt,name=cancelled_at,json=cancelledAt,proto3" json:"cancelled_at,omitempty"`
+	// created_at 为退款工单创建 UTC 时间（RFC3339Nano）。
+	CreatedAt string `protobuf:"bytes,21,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// manual_resolved_by 为人工核实结案运营用户 ID（未人工结案为空）。
+	ManualResolvedBy string `protobuf:"bytes,22,opt,name=manual_resolved_by,json=manualResolvedBy,proto3" json:"manual_resolved_by,omitempty"`
+	// manual_resolved_at 为人工核实结案 UTC 时间（RFC3339Nano）。
+	ManualResolvedAt string `protobuf:"bytes,23,opt,name=manual_resolved_at,json=manualResolvedAt,proto3" json:"manual_resolved_at,omitempty"`
+	// manual_resolution_note 为人工核实依据说明（1~500 字）。
+	ManualResolutionNote string `protobuf:"bytes,24,opt,name=manual_resolution_note,json=manualResolutionNote,proto3" json:"manual_resolution_note,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *RechargeRefund) Reset() {
 	*x = RechargeRefund{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2333,7 +2662,7 @@ func (x *RechargeRefund) String() string {
 func (*RechargeRefund) ProtoMessage() {}
 
 func (x *RechargeRefund) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[28]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2346,7 +2675,7 @@ func (x *RechargeRefund) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeRefund.ProtoReflect.Descriptor instead.
 func (*RechargeRefund) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *RechargeRefund) GetId() string {
@@ -2440,6 +2769,932 @@ func (x *RechargeRefund) GetReason() string {
 	return ""
 }
 
+func (x *RechargeRefund) GetInitiatorType() string {
+	if x != nil {
+		return x.InitiatorType
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetHoldMode() string {
+	if x != nil {
+		return x.HoldMode
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetReviewedBy() string {
+	if x != nil {
+		return x.ReviewedBy
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetReviewedAt() string {
+	if x != nil {
+		return x.ReviewedAt
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetReviewNote() string {
+	if x != nil {
+		return x.ReviewNote
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetCancelledAt() string {
+	if x != nil {
+		return x.CancelledAt
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetManualResolvedBy() string {
+	if x != nil {
+		return x.ManualResolvedBy
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetManualResolvedAt() string {
+	if x != nil {
+		return x.ManualResolvedAt
+	}
+	return ""
+}
+
+func (x *RechargeRefund) GetManualResolutionNote() string {
+	if x != nil {
+		return x.ManualResolutionNote
+	}
+	return ""
+}
+
+// ApplyMyRefundRequest 买家提交充值退款申请请求。
+type ApplyMyRefundRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RechargeId    string                 `protobuf:"bytes,1,opt,name=recharge_id,json=rechargeId,proto3" json:"recharge_id,omitempty"`
+	RequestId     string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApplyMyRefundRequest) Reset() {
+	*x = ApplyMyRefundRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyMyRefundRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyMyRefundRequest) ProtoMessage() {}
+
+func (x *ApplyMyRefundRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyMyRefundRequest.ProtoReflect.Descriptor instead.
+func (*ApplyMyRefundRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *ApplyMyRefundRequest) GetRechargeId() string {
+	if x != nil {
+		return x.RechargeId
+	}
+	return ""
+}
+
+func (x *ApplyMyRefundRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ApplyMyRefundRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// CancelMyRefundRequest 买家主动撤销待审退款申请请求。
+type CancelMyRefundRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision      string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelMyRefundRequest) Reset() {
+	*x = CancelMyRefundRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelMyRefundRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelMyRefundRequest) ProtoMessage() {}
+
+func (x *CancelMyRefundRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelMyRefundRequest.ProtoReflect.Descriptor instead.
+func (*CancelMyRefundRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *CancelMyRefundRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *CancelMyRefundRequest) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+// RefundReviewListRequest 运营分页查询充值退款审核队列请求。
+type RefundReviewListRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Current         int32                  `protobuf:"varint,1,opt,name=current,proto3" json:"current,omitempty"`
+	Size            int32                  `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	State           string                 `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
+	InitiatorType   string                 `protobuf:"bytes,4,opt,name=initiator_type,json=initiatorType,proto3" json:"initiator_type,omitempty"`
+	BuyerId         string                 `protobuf:"bytes,5,opt,name=buyer_id,json=buyerId,proto3" json:"buyer_id,omitempty"`
+	MerchantOrderNo string                 `protobuf:"bytes,6,opt,name=merchant_order_no,json=merchantOrderNo,proto3" json:"merchant_order_no,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *RefundReviewListRequest) Reset() {
+	*x = RefundReviewListRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefundReviewListRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefundReviewListRequest) ProtoMessage() {}
+
+func (x *RefundReviewListRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefundReviewListRequest.ProtoReflect.Descriptor instead.
+func (*RefundReviewListRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *RefundReviewListRequest) GetCurrent() int32 {
+	if x != nil {
+		return x.Current
+	}
+	return 0
+}
+
+func (x *RefundReviewListRequest) GetSize() int32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *RefundReviewListRequest) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *RefundReviewListRequest) GetInitiatorType() string {
+	if x != nil {
+		return x.InitiatorType
+	}
+	return ""
+}
+
+func (x *RefundReviewListRequest) GetBuyerId() string {
+	if x != nil {
+		return x.BuyerId
+	}
+	return ""
+}
+
+func (x *RefundReviewListRequest) GetMerchantOrderNo() string {
+	if x != nil {
+		return x.MerchantOrderNo
+	}
+	return ""
+}
+
+// RefundReviewRecord 描述审核队列单条退款工单与充值订单摘要。
+type RefundReviewRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Refund        *RechargeRefund        `protobuf:"bytes,1,opt,name=refund,proto3" json:"refund,omitempty"`
+	Recharge      *AdminRechargeOrder    `protobuf:"bytes,2,opt,name=recharge,proto3" json:"recharge,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefundReviewRecord) Reset() {
+	*x = RefundReviewRecord{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefundReviewRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefundReviewRecord) ProtoMessage() {}
+
+func (x *RefundReviewRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefundReviewRecord.ProtoReflect.Descriptor instead.
+func (*RefundReviewRecord) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *RefundReviewRecord) GetRefund() *RechargeRefund {
+	if x != nil {
+		return x.Refund
+	}
+	return nil
+}
+
+func (x *RefundReviewRecord) GetRecharge() *AdminRechargeOrder {
+	if x != nil {
+		return x.Recharge
+	}
+	return nil
+}
+
+// RefundReviewList 返回分页退款审核队列、当前可见待审核数量及待人工核实数量。
+type RefundReviewList struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Records            []*RefundReviewRecord  `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
+	Total              string                 `protobuf:"bytes,2,opt,name=total,proto3" json:"total,omitempty"`
+	Current            int32                  `protobuf:"varint,3,opt,name=current,proto3" json:"current,omitempty"`
+	Size               int32                  `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	PendingCount       int64                  `protobuf:"varint,5,opt,name=pending_count,json=pendingCount,proto3" json:"pending_count,omitempty"`
+	ManualConfirmCount int64                  `protobuf:"varint,6,opt,name=manual_confirm_count,json=manualConfirmCount,proto3" json:"manual_confirm_count,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *RefundReviewList) Reset() {
+	*x = RefundReviewList{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefundReviewList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefundReviewList) ProtoMessage() {}
+
+func (x *RefundReviewList) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefundReviewList.ProtoReflect.Descriptor instead.
+func (*RefundReviewList) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *RefundReviewList) GetRecords() []*RefundReviewRecord {
+	if x != nil {
+		return x.Records
+	}
+	return nil
+}
+
+func (x *RefundReviewList) GetTotal() string {
+	if x != nil {
+		return x.Total
+	}
+	return ""
+}
+
+func (x *RefundReviewList) GetCurrent() int32 {
+	if x != nil {
+		return x.Current
+	}
+	return 0
+}
+
+func (x *RefundReviewList) GetSize() int32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *RefundReviewList) GetPendingCount() int64 {
+	if x != nil {
+		return x.PendingCount
+	}
+	return 0
+}
+
+func (x *RefundReviewList) GetManualConfirmCount() int64 {
+	if x != nil {
+		return x.ManualConfirmCount
+	}
+	return 0
+}
+
+// RefundReviewAccountSnapshot 描述审核抽屉中的买家积分账户余额与缺口快照。
+type RefundReviewAccountSnapshot struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	AccountStatus   int32                  `protobuf:"varint,1,opt,name=account_status,json=accountStatus,proto3" json:"account_status,omitempty"`
+	AvailablePoints string                 `protobuf:"bytes,2,opt,name=available_points,json=availablePoints,proto3" json:"available_points,omitempty"`
+	RequiredPoints  string                 `protobuf:"bytes,3,opt,name=required_points,json=requiredPoints,proto3" json:"required_points,omitempty"`
+	HeldPoints      string                 `protobuf:"bytes,4,opt,name=held_points,json=heldPoints,proto3" json:"held_points,omitempty"`
+	ShortfallPoints string                 `protobuf:"bytes,5,opt,name=shortfall_points,json=shortfallPoints,proto3" json:"shortfall_points,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *RefundReviewAccountSnapshot) Reset() {
+	*x = RefundReviewAccountSnapshot{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefundReviewAccountSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefundReviewAccountSnapshot) ProtoMessage() {}
+
+func (x *RefundReviewAccountSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefundReviewAccountSnapshot.ProtoReflect.Descriptor instead.
+func (*RefundReviewAccountSnapshot) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *RefundReviewAccountSnapshot) GetAccountStatus() int32 {
+	if x != nil {
+		return x.AccountStatus
+	}
+	return 0
+}
+
+func (x *RefundReviewAccountSnapshot) GetAvailablePoints() string {
+	if x != nil {
+		return x.AvailablePoints
+	}
+	return ""
+}
+
+func (x *RefundReviewAccountSnapshot) GetRequiredPoints() string {
+	if x != nil {
+		return x.RequiredPoints
+	}
+	return ""
+}
+
+func (x *RefundReviewAccountSnapshot) GetHeldPoints() string {
+	if x != nil {
+		return x.HeldPoints
+	}
+	return ""
+}
+
+func (x *RefundReviewAccountSnapshot) GetShortfallPoints() string {
+	if x != nil {
+		return x.ShortfallPoints
+	}
+	return ""
+}
+
+// RefundReviewPostPaidOrder 描述充值支付后买家发起的兑换订单及消费留痕摘要（不含卡密明文）。
+type RefundReviewPostPaidOrder struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	OrderId           string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	OrderNo           string                 `protobuf:"bytes,2,opt,name=order_no,json=orderNo,proto3" json:"order_no,omitempty"`
+	ProductName       string                 `protobuf:"bytes,3,opt,name=product_name,json=productName,proto3" json:"product_name,omitempty"`
+	SkuName           string                 `protobuf:"bytes,4,opt,name=sku_name,json=skuName,proto3" json:"sku_name,omitempty"`
+	DeliveryType      string                 `protobuf:"bytes,5,opt,name=delivery_type,json=deliveryType,proto3" json:"delivery_type,omitempty"`
+	Quantity          int32                  `protobuf:"varint,6,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	TotalPoints       string                 `protobuf:"bytes,7,opt,name=total_points,json=totalPoints,proto3" json:"total_points,omitempty"`
+	CompletedTime     string                 `protobuf:"bytes,8,opt,name=completed_time,json=completedTime,proto3" json:"completed_time,omitempty"`
+	SettlementStatus  string                 `protobuf:"bytes,9,opt,name=settlement_status,json=settlementStatus,proto3" json:"settlement_status,omitempty"`
+	FulfillmentStatus string                 `protobuf:"bytes,10,opt,name=fulfillment_status,json=fulfillmentStatus,proto3" json:"fulfillment_status,omitempty"`
+	Refundable        bool                   `protobuf:"varint,11,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	FirstViewedAt     string                 `protobuf:"bytes,12,opt,name=first_viewed_at,json=firstViewedAt,proto3" json:"first_viewed_at,omitempty"`
+	ViewedCardCount   int32                  `protobuf:"varint,13,opt,name=viewed_card_count,json=viewedCardCount,proto3" json:"viewed_card_count,omitempty"`
+	FirstDownloadedAt string                 `protobuf:"bytes,14,opt,name=first_downloaded_at,json=firstDownloadedAt,proto3" json:"first_downloaded_at,omitempty"`
+	DownloadCount     int32                  `protobuf:"varint,15,opt,name=download_count,json=downloadCount,proto3" json:"download_count,omitempty"`
+	EntitlementStatus int32                  `protobuf:"varint,16,opt,name=entitlement_status,json=entitlementStatus,proto3" json:"entitlement_status,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *RefundReviewPostPaidOrder) Reset() {
+	*x = RefundReviewPostPaidOrder{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefundReviewPostPaidOrder) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefundReviewPostPaidOrder) ProtoMessage() {}
+
+func (x *RefundReviewPostPaidOrder) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefundReviewPostPaidOrder.ProtoReflect.Descriptor instead.
+func (*RefundReviewPostPaidOrder) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *RefundReviewPostPaidOrder) GetOrderId() string {
+	if x != nil {
+		return x.OrderId
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetOrderNo() string {
+	if x != nil {
+		return x.OrderNo
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetProductName() string {
+	if x != nil {
+		return x.ProductName
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetSkuName() string {
+	if x != nil {
+		return x.SkuName
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetDeliveryType() string {
+	if x != nil {
+		return x.DeliveryType
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetQuantity() int32 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+func (x *RefundReviewPostPaidOrder) GetTotalPoints() string {
+	if x != nil {
+		return x.TotalPoints
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetCompletedTime() string {
+	if x != nil {
+		return x.CompletedTime
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetSettlementStatus() string {
+	if x != nil {
+		return x.SettlementStatus
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetFulfillmentStatus() string {
+	if x != nil {
+		return x.FulfillmentStatus
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetRefundable() bool {
+	if x != nil {
+		return x.Refundable
+	}
+	return false
+}
+
+func (x *RefundReviewPostPaidOrder) GetFirstViewedAt() string {
+	if x != nil {
+		return x.FirstViewedAt
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetViewedCardCount() int32 {
+	if x != nil {
+		return x.ViewedCardCount
+	}
+	return 0
+}
+
+func (x *RefundReviewPostPaidOrder) GetFirstDownloadedAt() string {
+	if x != nil {
+		return x.FirstDownloadedAt
+	}
+	return ""
+}
+
+func (x *RefundReviewPostPaidOrder) GetDownloadCount() int32 {
+	if x != nil {
+		return x.DownloadCount
+	}
+	return 0
+}
+
+func (x *RefundReviewPostPaidOrder) GetEntitlementStatus() int32 {
+	if x != nil {
+		return x.EntitlementStatus
+	}
+	return 0
+}
+
+// RefundReviewContext 聚合运营审核抽屉一屏所需充值、积分缺口与充值后消费留痕。
+type RefundReviewContext struct {
+	state          protoimpl.MessageState       `protogen:"open.v1"`
+	Refund         *RechargeRefund              `protobuf:"bytes,1,opt,name=refund,proto3" json:"refund,omitempty"`
+	Recharge       *AdminRechargeOrder          `protobuf:"bytes,2,opt,name=recharge,proto3" json:"recharge,omitempty"`
+	Account        *RefundReviewAccountSnapshot `protobuf:"bytes,3,opt,name=account,proto3" json:"account,omitempty"`
+	PostPaidOrders []*RefundReviewPostPaidOrder `protobuf:"bytes,4,rep,name=post_paid_orders,json=postPaidOrders,proto3" json:"post_paid_orders,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RefundReviewContext) Reset() {
+	*x = RefundReviewContext{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefundReviewContext) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefundReviewContext) ProtoMessage() {}
+
+func (x *RefundReviewContext) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefundReviewContext.ProtoReflect.Descriptor instead.
+func (*RefundReviewContext) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *RefundReviewContext) GetRefund() *RechargeRefund {
+	if x != nil {
+		return x.Refund
+	}
+	return nil
+}
+
+func (x *RefundReviewContext) GetRecharge() *AdminRechargeOrder {
+	if x != nil {
+		return x.Recharge
+	}
+	return nil
+}
+
+func (x *RefundReviewContext) GetAccount() *RefundReviewAccountSnapshot {
+	if x != nil {
+		return x.Account
+	}
+	return nil
+}
+
+func (x *RefundReviewContext) GetPostPaidOrders() []*RefundReviewPostPaidOrder {
+	if x != nil {
+		return x.PostPaidOrders
+	}
+	return nil
+}
+
+// ApproveRefundReviewRequest 运营审核通过充值退款申请请求。
+type ApproveRefundReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision      string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Note          string                 `protobuf:"bytes,3,opt,name=note,proto3" json:"note,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApproveRefundReviewRequest) Reset() {
+	*x = ApproveRefundReviewRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApproveRefundReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApproveRefundReviewRequest) ProtoMessage() {}
+
+func (x *ApproveRefundReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApproveRefundReviewRequest.ProtoReflect.Descriptor instead.
+func (*ApproveRefundReviewRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *ApproveRefundReviewRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ApproveRefundReviewRequest) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *ApproveRefundReviewRequest) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+// RejectRefundReviewRequest 运营驳回充值退款申请请求。
+type RejectRefundReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision      string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RejectRefundReviewRequest) Reset() {
+	*x = RejectRefundReviewRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RejectRefundReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RejectRefundReviewRequest) ProtoMessage() {}
+
+func (x *RejectRefundReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RejectRefundReviewRequest.ProtoReflect.Descriptor instead.
+func (*RejectRefundReviewRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *RejectRefundReviewRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *RejectRefundReviewRequest) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *RejectRefundReviewRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// ResolveManualRefundRequest 运营人工核实易支付 V1 异常退款后提交最终结案结论请求。
+type ResolveManualRefundRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// outcome 为 CONFIRMED_SUCCEEDED 或 CONFIRMED_FAILED。
+	Outcome string `protobuf:"bytes,3,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Note    string `protobuf:"bytes,4,opt,name=note,proto3" json:"note,omitempty"`
+	// channel_refund_no 仅在 CONFIRMED_SUCCEEDED 时可选填写。
+	ChannelRefundNo string `protobuf:"bytes,5,opt,name=channel_refund_no,json=channelRefundNo,proto3" json:"channel_refund_no,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ResolveManualRefundRequest) Reset() {
+	*x = ResolveManualRefundRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveManualRefundRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveManualRefundRequest) ProtoMessage() {}
+
+func (x *ResolveManualRefundRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveManualRefundRequest.ProtoReflect.Descriptor instead.
+func (*ResolveManualRefundRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *ResolveManualRefundRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ResolveManualRefundRequest) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *ResolveManualRefundRequest) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+func (x *ResolveManualRefundRequest) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+func (x *ResolveManualRefundRequest) GetChannelRefundNo() string {
+	if x != nil {
+		return x.ChannelRefundNo
+	}
+	return ""
+}
+
 type RechargeDiscrepancyListRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Current       int32                  `protobuf:"varint,1,opt,name=current,proto3" json:"current,omitempty"`
@@ -2452,7 +3707,7 @@ type RechargeDiscrepancyListRequest struct {
 
 func (x *RechargeDiscrepancyListRequest) Reset() {
 	*x = RechargeDiscrepancyListRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2464,7 +3719,7 @@ func (x *RechargeDiscrepancyListRequest) String() string {
 func (*RechargeDiscrepancyListRequest) ProtoMessage() {}
 
 func (x *RechargeDiscrepancyListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[29]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2477,7 +3732,7 @@ func (x *RechargeDiscrepancyListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeDiscrepancyListRequest.ProtoReflect.Descriptor instead.
 func (*RechargeDiscrepancyListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{29}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *RechargeDiscrepancyListRequest) GetCurrent() int32 {
@@ -2520,7 +3775,7 @@ type RechargeDiscrepancyList struct {
 
 func (x *RechargeDiscrepancyList) Reset() {
 	*x = RechargeDiscrepancyList{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2532,7 +3787,7 @@ func (x *RechargeDiscrepancyList) String() string {
 func (*RechargeDiscrepancyList) ProtoMessage() {}
 
 func (x *RechargeDiscrepancyList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[30]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2545,7 +3800,7 @@ func (x *RechargeDiscrepancyList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeDiscrepancyList.ProtoReflect.Descriptor instead.
 func (*RechargeDiscrepancyList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{30}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *RechargeDiscrepancyList) GetRecords() []*RechargeDiscrepancy {
@@ -2592,7 +3847,7 @@ type RechargeDiscrepancy struct {
 
 func (x *RechargeDiscrepancy) Reset() {
 	*x = RechargeDiscrepancy{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2604,7 +3859,7 @@ func (x *RechargeDiscrepancy) String() string {
 func (*RechargeDiscrepancy) ProtoMessage() {}
 
 func (x *RechargeDiscrepancy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[31]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2617,7 +3872,7 @@ func (x *RechargeDiscrepancy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RechargeDiscrepancy.ProtoReflect.Descriptor instead.
 func (*RechargeDiscrepancy) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{31}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *RechargeDiscrepancy) GetId() string {
@@ -2686,7 +3941,7 @@ type ResolveRechargeDiscrepancyRequest struct {
 
 func (x *ResolveRechargeDiscrepancyRequest) Reset() {
 	*x = ResolveRechargeDiscrepancyRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2698,7 +3953,7 @@ func (x *ResolveRechargeDiscrepancyRequest) String() string {
 func (*ResolveRechargeDiscrepancyRequest) ProtoMessage() {}
 
 func (x *ResolveRechargeDiscrepancyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[32]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2711,7 +3966,7 @@ func (x *ResolveRechargeDiscrepancyRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ResolveRechargeDiscrepancyRequest.ProtoReflect.Descriptor instead.
 func (*ResolveRechargeDiscrepancyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{32}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ResolveRechargeDiscrepancyRequest) GetId() string {
@@ -2744,7 +3999,7 @@ type PaymentNotificationRequest struct {
 
 func (x *PaymentNotificationRequest) Reset() {
 	*x = PaymentNotificationRequest{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2756,7 +4011,7 @@ func (x *PaymentNotificationRequest) String() string {
 func (*PaymentNotificationRequest) ProtoMessage() {}
 
 func (x *PaymentNotificationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[33]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2769,7 +4024,7 @@ func (x *PaymentNotificationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentNotificationRequest.ProtoReflect.Descriptor instead.
 func (*PaymentNotificationRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{33}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *PaymentNotificationRequest) GetChannel() string {
@@ -2817,7 +4072,7 @@ type PaymentNotificationHeader struct {
 
 func (x *PaymentNotificationHeader) Reset() {
 	*x = PaymentNotificationHeader{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[34]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2829,7 +4084,7 @@ func (x *PaymentNotificationHeader) String() string {
 func (*PaymentNotificationHeader) ProtoMessage() {}
 
 func (x *PaymentNotificationHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[34]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2842,7 +4097,7 @@ func (x *PaymentNotificationHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentNotificationHeader.ProtoReflect.Descriptor instead.
 func (*PaymentNotificationHeader) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{34}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *PaymentNotificationHeader) GetName() string {
@@ -2871,7 +4126,7 @@ type PaymentNotificationReply struct {
 
 func (x *PaymentNotificationReply) Reset() {
 	*x = PaymentNotificationReply{}
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[35]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2883,7 +4138,7 @@ func (x *PaymentNotificationReply) String() string {
 func (*PaymentNotificationReply) ProtoMessage() {}
 
 func (x *PaymentNotificationReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[35]
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2896,7 +4151,7 @@ func (x *PaymentNotificationReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentNotificationReply.ProtoReflect.Descriptor instead.
 func (*PaymentNotificationReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{35}
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *PaymentNotificationReply) GetStatus() int32 {
@@ -2943,7 +4198,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\rnotify_origin\x18\x01 \x01(\tR\fnotifyOrigin\x12\x1d\n" +
 	"\n" +
 	"return_url\x18\x02 \x01(\tR\treturnUrl\x12\x1a\n" +
-	"\brevision\x18\x03 \x01(\tR\brevision\"\xb7\x03\n" +
+	"\brevision\x18\x03 \x01(\tR\brevision\"\x86\x04\n" +
 	"\x0fPaymentMerchant\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x18\n" +
 	"\achannel\x18\x02 \x01(\tR\achannel\x12!\n" +
@@ -2961,7 +4216,9 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"wapEnabled\x12'\n" +
 	"\x0fidentity_locked\x18\f \x01(\bR\x0eidentityLocked\x12\x1d\n" +
 	"\n" +
-	"notify_url\x18\r \x01(\tR\tnotifyUrl\"\xf5\x03\n" +
+	"notify_url\x18\r \x01(\tR\tnotifyUrl\x12!\n" +
+	"\fallow_refund\x18\x0e \x01(\bR\vallowRefund\x12*\n" +
+	"\x11allow_user_refund\x18\x0f \x01(\bR\x0fallowUserRefund\"\xc4\x04\n" +
 	"\x1aSavePaymentMerchantRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12 \n" +
 	"\achannel\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\achannel\x12)\n" +
@@ -2975,7 +4232,9 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"gatewayUrl\x12\x1d\n" +
 	"\n" +
 	"notify_url\x18\n" +
-	" \x01(\tR\tnotifyUrl\x1aC\n" +
+	" \x01(\tR\tnotifyUrl\x12!\n" +
+	"\fallow_refund\x18\v \x01(\bR\vallowRefund\x12*\n" +
+	"\x11allow_user_refund\x18\f \x01(\bR\x0fallowUserRefund\x1aC\n" +
 	"\x15CredentialFieldsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"^\n" +
@@ -3056,12 +4315,13 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x16\n" +
 	"\x06detail\x18\x03 \x01(\tR\x06detail\"4\n" +
 	"\x16RechargeOptionsRequest\x12\x1a\n" +
-	"\bterminal\x18\x01 \x01(\tR\bterminal\"\xc7\x01\n" +
+	"\bterminal\x18\x01 \x01(\tR\bterminal\"\xec\x01\n" +
 	"\x0fRechargeOptions\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x128\n" +
 	"\bpackages\x18\x02 \x03(\v2\x1c.commerce.v1.RechargePackageR\bpackages\x12\x18\n" +
 	"\amethods\x18\x03 \x03(\tR\amethods\x12F\n" +
-	"\rcustom_policy\x18\x04 \x01(\v2!.commerce.v1.CustomRechargePolicyR\fcustomPolicy\"\xa7\x03\n" +
+	"\rcustom_policy\x18\x04 \x01(\v2!.commerce.v1.CustomRechargePolicyR\fcustomPolicy\x12#\n" +
+	"\rpromo_enabled\x18\x05 \x01(\bR\fpromoEnabled\"\xfe\x03\n" +
 	"\x17CheckoutRechargeRequest\x12%\n" +
 	"\n" +
 	"package_id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\tpackageId\x121\n" +
@@ -3076,13 +4336,19 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"amount_fen\x18\b \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\tamountFen\x12/\n" +
 	"\x0fpolicy_revision\x18\t \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x0epolicyRevision\x12/\n" +
 	"\x0fexpected_points\x18\n" +
-	" \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x0eexpectedPoints\"\x87\x01\n" +
+	" \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x0eexpectedPoints\x12\x1d\n" +
+	"\n" +
+	"promo_code\x18\v \x01(\tR\tpromoCode\x126\n" +
+	"\x13expected_amount_fen\x18\f \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x11expectedAmountFen\"D\n" +
+	"\x17CancelMyRechargeRequest\x12)\n" +
+	"\vrecharge_id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\n" +
+	"rechargeId\"\x87\x01\n" +
 	"\x10RechargeCheckout\x120\n" +
 	"\x05order\x18\x01 \x01(\v2\x1a.commerce.v1.RechargeOrderR\x05order\x12A\n" +
 	"\vinstruction\x18\x02 \x01(\v2\x1f.commerce.v1.PaymentInstructionR\vinstruction\">\n" +
 	"\x12PaymentInstruction\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"\xdd\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xbf\x06\n" +
 	"\rRechargeOrder\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fpackage_name\x18\x02 \x01(\tR\vpackageName\x12\x1d\n" +
@@ -3102,7 +4368,29 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"expires_at\x18\f \x01(\tR\texpiresAt\x12\x17\n" +
 	"\apaid_at\x18\r \x01(\tR\x06paidAt\x12!\n" +
 	"\fpricing_mode\x18\x0e \x01(\tR\vpricingMode\x12!\n" +
-	"\fbonus_points\x18\x0f \x01(\tR\vbonusPoints\"C\n" +
+	"\fbonus_points\x18\x0f \x01(\tR\vbonusPoints\x12.\n" +
+	"\x13original_amount_fen\x18\x10 \x01(\tR\x11originalAmountFen\x12.\n" +
+	"\x13discount_amount_fen\x18\x11 \x01(\tR\x11discountAmountFen\x12,\n" +
+	"\x12promo_bonus_points\x18\x12 \x01(\tR\x10promoBonusPoints\x12\x1d\n" +
+	"\n" +
+	"promo_code\x18\x13 \x01(\tR\tpromoCode\x12'\n" +
+	"\x0fuser_refundable\x18\x14 \x01(\bR\x0euserRefundable\x12=\n" +
+	"\x1buser_refund_disabled_reason\x18\x15 \x01(\tR\x18userRefundDisabledReason\x12K\n" +
+	"\x12user_refund_ticket\x18\x16 \x01(\v2\x1d.commerce.v1.UserRefundTicketR\x10userRefundTicket\"\x91\x02\n" +
+	"\x10UserRefundTicket\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1f\n" +
+	"\vreview_note\x18\x04 \x01(\tR\n" +
+	"reviewNote\x12\x1a\n" +
+	"\brevision\x18\x05 \x01(\tR\brevision\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x06 \x01(\tR\tcreatedAt\x12\x1f\n" +
+	"\vreviewed_at\x18\a \x01(\tR\n" +
+	"reviewedAt\x12\x1f\n" +
+	"\vrefunded_at\x18\b \x01(\tR\n" +
+	"refundedAt\x12!\n" +
+	"\fcancelled_at\x18\t \x01(\tR\vcancelledAt\"C\n" +
 	"\x13RechargeListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\"\x88\x01\n" +
@@ -3116,7 +4404,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12!\n" +
 	"\bbuyer_id\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\abuyerId\x12#\n" +
 	"\rpayment_state\x18\x04 \x01(\tR\fpaymentState\x12*\n" +
-	"\x11merchant_order_no\x18\x05 \x01(\tR\x0fmerchantOrderNo\"\xd9\x02\n" +
+	"\x11merchant_order_no\x18\x05 \x01(\tR\x0fmerchantOrderNo\"\xfa\x03\n" +
 	"\x12AdminRechargeOrder\x120\n" +
 	"\x05order\x18\x01 \x01(\v2\x1a.commerce.v1.RechargeOrderR\x05order\x12\x19\n" +
 	"\bbuyer_id\x18\x02 \x01(\tR\abuyerId\x12\x1f\n" +
@@ -3126,7 +4414,11 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x11merchant_order_no\x18\x05 \x01(\tR\x0fmerchantOrderNo\x12(\n" +
 	"\x10channel_trade_no\x18\x06 \x01(\tR\x0echannelTradeNo\x12.\n" +
 	"\x13credit_failure_code\x18\a \x01(\tR\x11creditFailureCode\x125\n" +
-	"\arefunds\x18\b \x03(\v2\x1b.commerce.v1.RechargeRefundR\arefunds\"\x92\x01\n" +
+	"\arefunds\x18\b \x03(\v2\x1b.commerce.v1.RechargeRefundR\arefunds\x122\n" +
+	"\x15merchant_allow_refund\x18\t \x01(\bR\x13merchantAllowRefund\x12;\n" +
+	"\x1amerchant_allow_user_refund\x18\n" +
+	" \x01(\bR\x17merchantAllowUserRefund\x12.\n" +
+	"\x13refund_block_reason\x18\v \x01(\tR\x11refundBlockReason\"\x92\x01\n" +
 	"\x11AdminRechargeList\x129\n" +
 	"\arecords\x18\x01 \x03(\v2\x1f.commerce.v1.AdminRechargeOrderR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\tR\x05total\x12\x18\n" +
@@ -3137,7 +4429,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"rechargeId\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x02 \x01(\tR\trequestId\x12\x1e\n" +
-	"\x06reason\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x06reason\"\xba\x03\n" +
+	"\x06reason\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x06reason\"\xd1\x06\n" +
 	"\x0eRechargeRefund\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vrecharge_id\x18\x02 \x01(\tR\n" +
@@ -3157,7 +4449,94 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"refundedAt\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\f \x01(\tR\trequestId\x12\x16\n" +
-	"\x06reason\x18\r \x01(\tR\x06reason\"\x8d\x01\n" +
+	"\x06reason\x18\r \x01(\tR\x06reason\x12%\n" +
+	"\x0einitiator_type\x18\x0e \x01(\tR\rinitiatorType\x12\x1b\n" +
+	"\thold_mode\x18\x0f \x01(\tR\bholdMode\x12\x1a\n" +
+	"\brevision\x18\x10 \x01(\tR\brevision\x12\x1f\n" +
+	"\vreviewed_by\x18\x11 \x01(\tR\n" +
+	"reviewedBy\x12\x1f\n" +
+	"\vreviewed_at\x18\x12 \x01(\tR\n" +
+	"reviewedAt\x12\x1f\n" +
+	"\vreview_note\x18\x13 \x01(\tR\n" +
+	"reviewNote\x12!\n" +
+	"\fcancelled_at\x18\x14 \x01(\tR\vcancelledAt\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x15 \x01(\tR\tcreatedAt\x12,\n" +
+	"\x12manual_resolved_by\x18\x16 \x01(\tR\x10manualResolvedBy\x12,\n" +
+	"\x12manual_resolved_at\x18\x17 \x01(\tR\x10manualResolvedAt\x124\n" +
+	"\x16manual_resolution_note\x18\x18 \x01(\tR\x14manualResolutionNote\"\x80\x01\n" +
+	"\x14ApplyMyRefundRequest\x12)\n" +
+	"\vrecharge_id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\n" +
+	"rechargeId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tR\trequestId\x12\x1e\n" +
+	"\x06reason\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x06reason\"W\n" +
+	"\x15CancelMyRefundRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12$\n" +
+	"\brevision\x18\x02 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\brevision\"\xd3\x01\n" +
+	"\x17RefundReviewListRequest\x12\x18\n" +
+	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
+	"\x04size\x18\x02 \x01(\x05R\x04size\x12\x14\n" +
+	"\x05state\x18\x03 \x01(\tR\x05state\x12%\n" +
+	"\x0einitiator_type\x18\x04 \x01(\tR\rinitiatorType\x12!\n" +
+	"\bbuyer_id\x18\x05 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\abuyerId\x12*\n" +
+	"\x11merchant_order_no\x18\x06 \x01(\tR\x0fmerchantOrderNo\"\x86\x01\n" +
+	"\x12RefundReviewRecord\x123\n" +
+	"\x06refund\x18\x01 \x01(\v2\x1b.commerce.v1.RechargeRefundR\x06refund\x12;\n" +
+	"\brecharge\x18\x02 \x01(\v2\x1f.commerce.v1.AdminRechargeOrderR\brecharge\"\xe8\x01\n" +
+	"\x10RefundReviewList\x129\n" +
+	"\arecords\x18\x01 \x03(\v2\x1f.commerce.v1.RefundReviewRecordR\arecords\x12\x14\n" +
+	"\x05total\x18\x02 \x01(\tR\x05total\x12\x18\n" +
+	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
+	"\x04size\x18\x04 \x01(\x05R\x04size\x12#\n" +
+	"\rpending_count\x18\x05 \x01(\x03R\fpendingCount\x120\n" +
+	"\x14manual_confirm_count\x18\x06 \x01(\x03R\x12manualConfirmCount\"\xe4\x01\n" +
+	"\x1bRefundReviewAccountSnapshot\x12%\n" +
+	"\x0eaccount_status\x18\x01 \x01(\x05R\raccountStatus\x12)\n" +
+	"\x10available_points\x18\x02 \x01(\tR\x0favailablePoints\x12'\n" +
+	"\x0frequired_points\x18\x03 \x01(\tR\x0erequiredPoints\x12\x1f\n" +
+	"\vheld_points\x18\x04 \x01(\tR\n" +
+	"heldPoints\x12)\n" +
+	"\x10shortfall_points\x18\x05 \x01(\tR\x0fshortfallPoints\"\xf0\x04\n" +
+	"\x19RefundReviewPostPaidOrder\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x19\n" +
+	"\border_no\x18\x02 \x01(\tR\aorderNo\x12!\n" +
+	"\fproduct_name\x18\x03 \x01(\tR\vproductName\x12\x19\n" +
+	"\bsku_name\x18\x04 \x01(\tR\askuName\x12#\n" +
+	"\rdelivery_type\x18\x05 \x01(\tR\fdeliveryType\x12\x1a\n" +
+	"\bquantity\x18\x06 \x01(\x05R\bquantity\x12!\n" +
+	"\ftotal_points\x18\a \x01(\tR\vtotalPoints\x12%\n" +
+	"\x0ecompleted_time\x18\b \x01(\tR\rcompletedTime\x12+\n" +
+	"\x11settlement_status\x18\t \x01(\tR\x10settlementStatus\x12-\n" +
+	"\x12fulfillment_status\x18\n" +
+	" \x01(\tR\x11fulfillmentStatus\x12\x1e\n" +
+	"\n" +
+	"refundable\x18\v \x01(\bR\n" +
+	"refundable\x12&\n" +
+	"\x0ffirst_viewed_at\x18\f \x01(\tR\rfirstViewedAt\x12*\n" +
+	"\x11viewed_card_count\x18\r \x01(\x05R\x0fviewedCardCount\x12.\n" +
+	"\x13first_downloaded_at\x18\x0e \x01(\tR\x11firstDownloadedAt\x12%\n" +
+	"\x0edownload_count\x18\x0f \x01(\x05R\rdownloadCount\x12-\n" +
+	"\x12entitlement_status\x18\x10 \x01(\x05R\x11entitlementStatus\"\x9d\x02\n" +
+	"\x13RefundReviewContext\x123\n" +
+	"\x06refund\x18\x01 \x01(\v2\x1b.commerce.v1.RechargeRefundR\x06refund\x12;\n" +
+	"\brecharge\x18\x02 \x01(\v2\x1f.commerce.v1.AdminRechargeOrderR\brecharge\x12B\n" +
+	"\aaccount\x18\x03 \x01(\v2(.commerce.v1.RefundReviewAccountSnapshotR\aaccount\x12P\n" +
+	"\x10post_paid_orders\x18\x04 \x03(\v2&.commerce.v1.RefundReviewPostPaidOrderR\x0epostPaidOrders\"p\n" +
+	"\x1aApproveRefundReviewRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12$\n" +
+	"\brevision\x18\x02 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\brevision\x12\x12\n" +
+	"\x04note\x18\x03 \x01(\tR\x04note\"{\n" +
+	"\x19RejectRefundReviewRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12$\n" +
+	"\brevision\x18\x02 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\brevision\x12\x1e\n" +
+	"\x06reason\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x06reason\"\xc6\x01\n" +
+	"\x1aResolveManualRefundRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12$\n" +
+	"\brevision\x18\x02 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\brevision\x12 \n" +
+	"\aoutcome\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\aoutcome\x12\x1a\n" +
+	"\x04note\x18\x04 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x04note\x12*\n" +
+	"\x11channel_refund_no\x18\x05 \x01(\tR\x0fchannelRefundNo\"\x8d\x01\n" +
 	"\x1eRechargeDiscrepancyListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12\x14\n" +
@@ -3201,7 +4580,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x18PaymentNotificationReply\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12!\n" +
 	"\fcontent_type\x18\x02 \x01(\tR\vcontentType\x12\x12\n" +
-	"\x04body\x18\x03 \x01(\fR\x04body2\xd1\x1d\n" +
+	"\x04body\x18\x03 \x01(\fR\x04body2\xcd)\n" +
 	"\x16CommercePaymentService\x12\x9f\x01\n" +
 	"\x12GetPaymentSettings\x12\x12.commerce.v1.Empty\x1a\x1c.commerce.v1.PaymentSettings\"W\x92\xb5\x18S\n" +
 	"+\n" +
@@ -3241,7 +4620,10 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x03GET\x12 /blade-commerce/me/recharge/list \x03(\x01\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\x9b\x01\n" +
 	"\rGetMyRecharge\x12\x16.commerce.v1.IDRequest\x1a\x1d.commerce.v1.RechargeCheckout\"S\x92\xb5\x18O\n" +
 	"1\n" +
-	"\x03GET\x12\"/blade-commerce/me/recharge/detail \x03(\x01b\x02id\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\xb4\x01\n" +
+	"\x03GET\x12\"/blade-commerce/me/recharge/detail \x03(\x01b\x02id\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\xb3\x01\n" +
+	"\x10CancelMyRecharge\x12$.commerce.v1.CancelMyRechargeRequest\x1a\x1a.commerce.v1.RechargeOrder\"]\x92\xb5\x18Y\n" +
+	";\n" +
+	"\x04POST\x12\"/blade-commerce/me/recharge/cancel \x01(\x01b\vrecharge_id\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\xb4\x01\n" +
 	"\rListRecharges\x12%.commerce.v1.AdminRechargeListRequest\x1a\x1e.commerce.v1.AdminRechargeList\"\\\x92\xb5\x18X\n" +
 	"0\n" +
 	"\x03GET\x12%/blade-commerce/payment/recharge/list \x03(\x01\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xaa\x01\n" +
@@ -3250,17 +4632,38 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x03GET\x12'/blade-commerce/payment/recharge/detail \x03(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xbc\x01\n" +
 	"\x0eRefundRecharge\x12\".commerce.v1.RefundRechargeRequest\x1a\x1b.commerce.v1.RechargeRefund\"i\x92\xb5\x18e\n" +
 	"D\n" +
-	"\x04POST\x12'/blade-commerce/payment/recharge/refund \x05(\x030\x01X\x02b\vrecharge_id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xd3\x01\n" +
+	"\x04POST\x12'/blade-commerce/payment/recharge/refund \x05(\x030\x01X\x02b\vrecharge_id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xc9\x01\n" +
+	"\rApplyMyRefund\x12!.commerce.v1.ApplyMyRefundRequest\x1a\x1d.commerce.v1.UserRefundTicket\"v\x92\xb5\x18r\n" +
+	"T\n" +
+	"\x04POST\x12\"/blade-commerce/me/recharge/refund \x05(\x030\x01X\x02b\vrecharge_idr\x13payment-user-refund\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\xb0\x01\n" +
+	"\x0eCancelMyRefund\x12\".commerce.v1.CancelMyRefundRequest\x1a\x1d.commerce.v1.UserRefundTicket\"[\x92\xb5\x18W\n" +
+	"9\n" +
+	"\x04POST\x12)/blade-commerce/me/recharge/refund/cancel \x01(\x01b\x02id\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\xbb\x01\n" +
+	"\x11ListRefundReviews\x12$.commerce.v1.RefundReviewListRequest\x1a\x1d.commerce.v1.RefundReviewList\"a\x92\xb5\x18]\n" +
+	"5\n" +
+	"\x03GET\x12*/blade-commerce/payment/refund/review/list \x03(\x01\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xbb\x01\n" +
+	"\x16GetRefundReviewContext\x12\x16.commerce.v1.IDRequest\x1a .commerce.v1.RefundReviewContext\"g\x92\xb5\x18c\n" +
+	";\n" +
+	"\x03GET\x12,/blade-commerce/payment/refund/review/detail \x03(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xbf\x01\n" +
+	"\x13ApproveRefundReview\x12'.commerce.v1.ApproveRefundReviewRequest\x1a\x1b.commerce.v1.RechargeRefund\"b\x92\xb5\x18^\n" +
+	"=\n" +
+	"\x04POST\x12-/blade-commerce/payment/refund/review/approve \x01(\x01b\x02id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xbc\x01\n" +
+	"\x12RejectRefundReview\x12&.commerce.v1.RejectRefundReviewRequest\x1a\x1b.commerce.v1.RechargeRefund\"a\x92\xb5\x18]\n" +
+	"<\n" +
+	"\x04POST\x12,/blade-commerce/payment/refund/review/reject \x01(\x01b\x02id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xbf\x01\n" +
+	"\x13ResolveManualRefund\x12'.commerce.v1.ResolveManualRefundRequest\x1a\x1b.commerce.v1.RechargeRefund\"b\x92\xb5\x18^\n" +
+	"=\n" +
+	"\x04POST\x12-/blade-commerce/payment/refund/manual-resolve \x01(\x01b\x02id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xd3\x01\n" +
 	"\x19ListRechargeDiscrepancies\x12+.commerce.v1.RechargeDiscrepancyListRequest\x1a$.commerce.v1.RechargeDiscrepancyList\"c\x92\xb5\x18_\n" +
 	"6\n" +
 	"\x03GET\x12+/blade-commerce/payment/reconciliation/list \x03(\x01\x12%\b\x03\x12\x1fcommerce:payment:reconcile:view \x01\x12\xde\x01\n" +
 	"\x1aResolveRechargeDiscrepancy\x12..commerce.v1.ResolveRechargeDiscrepancyRequest\x1a .commerce.v1.RechargeDiscrepancy\"n\x92\xb5\x18j\n" +
 	">\n" +
-	"\x04POST\x12./blade-commerce/payment/reconciliation/resolve \x01(\x01b\x02id\x12(\b\x03\x12\"commerce:payment:reconcile:resolve \x01\x12\x9a\x02\n" +
-	"\rNotifyPayment\x12'.commerce.v1.PaymentNotificationRequest\x1a%.commerce.v1.PaymentNotificationReply\"\xb8\x01\x92\xb5\x18\xb3\x01\n" +
-	"\x9d\x01\n" +
+	"\x04POST\x12./blade-commerce/payment/reconciliation/resolve \x01(\x01b\x02id\x12(\b\x03\x12\"commerce:payment:reconcile:resolve \x01\x12\xa2\x02\n" +
+	"\rNotifyPayment\x12'.commerce.v1.PaymentNotificationRequest\x1a%.commerce.v1.PaymentNotificationReply\"\xc0\x01\x92\xb5\x18\xbb\x01\n" +
+	"\xa5\x01\n" +
 	"\x04POST\x126/blade-commerce/payment/notify/{channel}/{merchant_id}\x1aC\n" +
-	"\x03GET\x126/blade-commerce/payment/notify/{channel}/{merchant_id} \x05(\x030\x01 \x05(\x030\x01P\x80\x80@r\x0epayment-notify\x12\x04\b\x01(\x02\x1a\v\b\x03\x12\agateway\x1a@\x8a\xb5\x18<\n" +
+	"\x03GET\x126/blade-commerce/payment/notify/{channel}/{merchant_id} \x05(\x030\x01 \x05(\x030\x01P\x80\x80@X\x02r\x0epayment-notify\xa8\x01\x01\xb0\x01\x01\x12\x04\b\x01(\x02\x1a\v\b\x03\x12\agateway\x1a@\x8a\xb5\x18<\n" +
 	"\bcommerce\x12\x19blade.rpc.commerce.access\x18\x02 \x01(\x012\x0f\b\x01\x10\x01\x18\x01 \x80\x80\x80\x02(\x020\x03B6Z4github.com/go-blade/api/proto/commerce/v1;commercev1b\x06proto3"
 
 var (
@@ -3275,7 +4678,7 @@ func file_api_proto_commerce_v1_payment_proto_rawDescGZIP() []byte {
 	return file_api_proto_commerce_v1_payment_proto_rawDescData
 }
 
-var file_api_proto_commerce_v1_payment_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_api_proto_commerce_v1_payment_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
 var file_api_proto_commerce_v1_payment_proto_goTypes = []any{
 	(*PaymentSettings)(nil),                   // 0: commerce.v1.PaymentSettings
 	(*SavePaymentSettingsRequest)(nil),        // 1: commerce.v1.SavePaymentSettingsRequest
@@ -3296,27 +4699,40 @@ var file_api_proto_commerce_v1_payment_proto_goTypes = []any{
 	(*RechargeOptionsRequest)(nil),            // 16: commerce.v1.RechargeOptionsRequest
 	(*RechargeOptions)(nil),                   // 17: commerce.v1.RechargeOptions
 	(*CheckoutRechargeRequest)(nil),           // 18: commerce.v1.CheckoutRechargeRequest
-	(*RechargeCheckout)(nil),                  // 19: commerce.v1.RechargeCheckout
-	(*PaymentInstruction)(nil),                // 20: commerce.v1.PaymentInstruction
-	(*RechargeOrder)(nil),                     // 21: commerce.v1.RechargeOrder
-	(*RechargeListRequest)(nil),               // 22: commerce.v1.RechargeListRequest
-	(*RechargeList)(nil),                      // 23: commerce.v1.RechargeList
-	(*AdminRechargeListRequest)(nil),          // 24: commerce.v1.AdminRechargeListRequest
-	(*AdminRechargeOrder)(nil),                // 25: commerce.v1.AdminRechargeOrder
-	(*AdminRechargeList)(nil),                 // 26: commerce.v1.AdminRechargeList
-	(*RefundRechargeRequest)(nil),             // 27: commerce.v1.RefundRechargeRequest
-	(*RechargeRefund)(nil),                    // 28: commerce.v1.RechargeRefund
-	(*RechargeDiscrepancyListRequest)(nil),    // 29: commerce.v1.RechargeDiscrepancyListRequest
-	(*RechargeDiscrepancyList)(nil),           // 30: commerce.v1.RechargeDiscrepancyList
-	(*RechargeDiscrepancy)(nil),               // 31: commerce.v1.RechargeDiscrepancy
-	(*ResolveRechargeDiscrepancyRequest)(nil), // 32: commerce.v1.ResolveRechargeDiscrepancyRequest
-	(*PaymentNotificationRequest)(nil),        // 33: commerce.v1.PaymentNotificationRequest
-	(*PaymentNotificationHeader)(nil),         // 34: commerce.v1.PaymentNotificationHeader
-	(*PaymentNotificationReply)(nil),          // 35: commerce.v1.PaymentNotificationReply
-	nil,                                       // 36: commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
-	nil,                                       // 37: commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
-	(*Empty)(nil),                             // 38: commerce.v1.Empty
-	(*IDRequest)(nil),                         // 39: commerce.v1.IDRequest
+	(*CancelMyRechargeRequest)(nil),           // 19: commerce.v1.CancelMyRechargeRequest
+	(*RechargeCheckout)(nil),                  // 20: commerce.v1.RechargeCheckout
+	(*PaymentInstruction)(nil),                // 21: commerce.v1.PaymentInstruction
+	(*RechargeOrder)(nil),                     // 22: commerce.v1.RechargeOrder
+	(*UserRefundTicket)(nil),                  // 23: commerce.v1.UserRefundTicket
+	(*RechargeListRequest)(nil),               // 24: commerce.v1.RechargeListRequest
+	(*RechargeList)(nil),                      // 25: commerce.v1.RechargeList
+	(*AdminRechargeListRequest)(nil),          // 26: commerce.v1.AdminRechargeListRequest
+	(*AdminRechargeOrder)(nil),                // 27: commerce.v1.AdminRechargeOrder
+	(*AdminRechargeList)(nil),                 // 28: commerce.v1.AdminRechargeList
+	(*RefundRechargeRequest)(nil),             // 29: commerce.v1.RefundRechargeRequest
+	(*RechargeRefund)(nil),                    // 30: commerce.v1.RechargeRefund
+	(*ApplyMyRefundRequest)(nil),              // 31: commerce.v1.ApplyMyRefundRequest
+	(*CancelMyRefundRequest)(nil),             // 32: commerce.v1.CancelMyRefundRequest
+	(*RefundReviewListRequest)(nil),           // 33: commerce.v1.RefundReviewListRequest
+	(*RefundReviewRecord)(nil),                // 34: commerce.v1.RefundReviewRecord
+	(*RefundReviewList)(nil),                  // 35: commerce.v1.RefundReviewList
+	(*RefundReviewAccountSnapshot)(nil),       // 36: commerce.v1.RefundReviewAccountSnapshot
+	(*RefundReviewPostPaidOrder)(nil),         // 37: commerce.v1.RefundReviewPostPaidOrder
+	(*RefundReviewContext)(nil),               // 38: commerce.v1.RefundReviewContext
+	(*ApproveRefundReviewRequest)(nil),        // 39: commerce.v1.ApproveRefundReviewRequest
+	(*RejectRefundReviewRequest)(nil),         // 40: commerce.v1.RejectRefundReviewRequest
+	(*ResolveManualRefundRequest)(nil),        // 41: commerce.v1.ResolveManualRefundRequest
+	(*RechargeDiscrepancyListRequest)(nil),    // 42: commerce.v1.RechargeDiscrepancyListRequest
+	(*RechargeDiscrepancyList)(nil),           // 43: commerce.v1.RechargeDiscrepancyList
+	(*RechargeDiscrepancy)(nil),               // 44: commerce.v1.RechargeDiscrepancy
+	(*ResolveRechargeDiscrepancyRequest)(nil), // 45: commerce.v1.ResolveRechargeDiscrepancyRequest
+	(*PaymentNotificationRequest)(nil),        // 46: commerce.v1.PaymentNotificationRequest
+	(*PaymentNotificationHeader)(nil),         // 47: commerce.v1.PaymentNotificationHeader
+	(*PaymentNotificationReply)(nil),          // 48: commerce.v1.PaymentNotificationReply
+	nil,                                       // 49: commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
+	nil,                                       // 50: commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
+	(*Empty)(nil),                             // 51: commerce.v1.Empty
+	(*IDRequest)(nil),                         // 52: commerce.v1.IDRequest
 }
 var file_api_proto_commerce_v1_payment_proto_depIdxs = []int32{
 	3,  // 0: commerce.v1.PaymentSettings.merchants:type_name -> commerce.v1.PaymentMerchant
@@ -3325,62 +4741,86 @@ var file_api_proto_commerce_v1_payment_proto_depIdxs = []int32{
 	2,  // 3: commerce.v1.PaymentSettings.addresses:type_name -> commerce.v1.PaymentAddresses
 	12, // 4: commerce.v1.PaymentSettings.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
 	2,  // 5: commerce.v1.SavePaymentSettingsRequest.addresses:type_name -> commerce.v1.PaymentAddresses
-	36, // 6: commerce.v1.SavePaymentMerchantRequest.credential_fields:type_name -> commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
-	37, // 7: commerce.v1.ReplacePaymentCredentialRequest.credential_fields:type_name -> commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
+	49, // 6: commerce.v1.SavePaymentMerchantRequest.credential_fields:type_name -> commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
+	50, // 7: commerce.v1.ReplacePaymentCredentialRequest.credential_fields:type_name -> commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
 	15, // 8: commerce.v1.PaymentMerchantDiagnostic.checks:type_name -> commerce.v1.DiagnosticCheck
 	10, // 9: commerce.v1.RechargeOptions.packages:type_name -> commerce.v1.RechargePackage
 	12, // 10: commerce.v1.RechargeOptions.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
-	21, // 11: commerce.v1.RechargeCheckout.order:type_name -> commerce.v1.RechargeOrder
-	20, // 12: commerce.v1.RechargeCheckout.instruction:type_name -> commerce.v1.PaymentInstruction
-	21, // 13: commerce.v1.RechargeList.records:type_name -> commerce.v1.RechargeOrder
-	21, // 14: commerce.v1.AdminRechargeOrder.order:type_name -> commerce.v1.RechargeOrder
-	28, // 15: commerce.v1.AdminRechargeOrder.refunds:type_name -> commerce.v1.RechargeRefund
-	25, // 16: commerce.v1.AdminRechargeList.records:type_name -> commerce.v1.AdminRechargeOrder
-	31, // 17: commerce.v1.RechargeDiscrepancyList.records:type_name -> commerce.v1.RechargeDiscrepancy
-	34, // 18: commerce.v1.PaymentNotificationRequest.headers:type_name -> commerce.v1.PaymentNotificationHeader
-	38, // 19: commerce.v1.CommercePaymentService.GetPaymentSettings:input_type -> commerce.v1.Empty
-	1,  // 20: commerce.v1.CommercePaymentService.SavePaymentSettings:input_type -> commerce.v1.SavePaymentSettingsRequest
-	4,  // 21: commerce.v1.CommercePaymentService.SavePaymentMerchant:input_type -> commerce.v1.SavePaymentMerchantRequest
-	5,  // 22: commerce.v1.CommercePaymentService.DeletePaymentMerchant:input_type -> commerce.v1.DeletePaymentMerchantRequest
-	7,  // 23: commerce.v1.CommercePaymentService.ReplacePaymentCredential:input_type -> commerce.v1.ReplacePaymentCredentialRequest
-	9,  // 24: commerce.v1.CommercePaymentService.SavePaymentBinding:input_type -> commerce.v1.SavePaymentBindingRequest
-	11, // 25: commerce.v1.CommercePaymentService.SaveRechargePackage:input_type -> commerce.v1.SaveRechargePackageRequest
-	13, // 26: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:input_type -> commerce.v1.SaveCustomRechargePolicyRequest
-	39, // 27: commerce.v1.CommercePaymentService.TestPaymentMerchant:input_type -> commerce.v1.IDRequest
-	16, // 28: commerce.v1.CommercePaymentService.ListRechargeOptions:input_type -> commerce.v1.RechargeOptionsRequest
-	18, // 29: commerce.v1.CommercePaymentService.CheckoutRecharge:input_type -> commerce.v1.CheckoutRechargeRequest
-	22, // 30: commerce.v1.CommercePaymentService.ListMyRecharges:input_type -> commerce.v1.RechargeListRequest
-	39, // 31: commerce.v1.CommercePaymentService.GetMyRecharge:input_type -> commerce.v1.IDRequest
-	24, // 32: commerce.v1.CommercePaymentService.ListRecharges:input_type -> commerce.v1.AdminRechargeListRequest
-	39, // 33: commerce.v1.CommercePaymentService.GetRecharge:input_type -> commerce.v1.IDRequest
-	27, // 34: commerce.v1.CommercePaymentService.RefundRecharge:input_type -> commerce.v1.RefundRechargeRequest
-	29, // 35: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:input_type -> commerce.v1.RechargeDiscrepancyListRequest
-	32, // 36: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:input_type -> commerce.v1.ResolveRechargeDiscrepancyRequest
-	33, // 37: commerce.v1.CommercePaymentService.NotifyPayment:input_type -> commerce.v1.PaymentNotificationRequest
-	0,  // 38: commerce.v1.CommercePaymentService.GetPaymentSettings:output_type -> commerce.v1.PaymentSettings
-	0,  // 39: commerce.v1.CommercePaymentService.SavePaymentSettings:output_type -> commerce.v1.PaymentSettings
-	3,  // 40: commerce.v1.CommercePaymentService.SavePaymentMerchant:output_type -> commerce.v1.PaymentMerchant
-	6,  // 41: commerce.v1.CommercePaymentService.DeletePaymentMerchant:output_type -> commerce.v1.DeletePaymentMerchantReply
-	3,  // 42: commerce.v1.CommercePaymentService.ReplacePaymentCredential:output_type -> commerce.v1.PaymentMerchant
-	8,  // 43: commerce.v1.CommercePaymentService.SavePaymentBinding:output_type -> commerce.v1.PaymentBinding
-	10, // 44: commerce.v1.CommercePaymentService.SaveRechargePackage:output_type -> commerce.v1.RechargePackage
-	12, // 45: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:output_type -> commerce.v1.CustomRechargePolicy
-	14, // 46: commerce.v1.CommercePaymentService.TestPaymentMerchant:output_type -> commerce.v1.PaymentMerchantDiagnostic
-	17, // 47: commerce.v1.CommercePaymentService.ListRechargeOptions:output_type -> commerce.v1.RechargeOptions
-	19, // 48: commerce.v1.CommercePaymentService.CheckoutRecharge:output_type -> commerce.v1.RechargeCheckout
-	23, // 49: commerce.v1.CommercePaymentService.ListMyRecharges:output_type -> commerce.v1.RechargeList
-	19, // 50: commerce.v1.CommercePaymentService.GetMyRecharge:output_type -> commerce.v1.RechargeCheckout
-	26, // 51: commerce.v1.CommercePaymentService.ListRecharges:output_type -> commerce.v1.AdminRechargeList
-	25, // 52: commerce.v1.CommercePaymentService.GetRecharge:output_type -> commerce.v1.AdminRechargeOrder
-	28, // 53: commerce.v1.CommercePaymentService.RefundRecharge:output_type -> commerce.v1.RechargeRefund
-	30, // 54: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:output_type -> commerce.v1.RechargeDiscrepancyList
-	31, // 55: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:output_type -> commerce.v1.RechargeDiscrepancy
-	35, // 56: commerce.v1.CommercePaymentService.NotifyPayment:output_type -> commerce.v1.PaymentNotificationReply
-	38, // [38:57] is the sub-list for method output_type
-	19, // [19:38] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	22, // 11: commerce.v1.RechargeCheckout.order:type_name -> commerce.v1.RechargeOrder
+	21, // 12: commerce.v1.RechargeCheckout.instruction:type_name -> commerce.v1.PaymentInstruction
+	23, // 13: commerce.v1.RechargeOrder.user_refund_ticket:type_name -> commerce.v1.UserRefundTicket
+	22, // 14: commerce.v1.RechargeList.records:type_name -> commerce.v1.RechargeOrder
+	22, // 15: commerce.v1.AdminRechargeOrder.order:type_name -> commerce.v1.RechargeOrder
+	30, // 16: commerce.v1.AdminRechargeOrder.refunds:type_name -> commerce.v1.RechargeRefund
+	27, // 17: commerce.v1.AdminRechargeList.records:type_name -> commerce.v1.AdminRechargeOrder
+	30, // 18: commerce.v1.RefundReviewRecord.refund:type_name -> commerce.v1.RechargeRefund
+	27, // 19: commerce.v1.RefundReviewRecord.recharge:type_name -> commerce.v1.AdminRechargeOrder
+	34, // 20: commerce.v1.RefundReviewList.records:type_name -> commerce.v1.RefundReviewRecord
+	30, // 21: commerce.v1.RefundReviewContext.refund:type_name -> commerce.v1.RechargeRefund
+	27, // 22: commerce.v1.RefundReviewContext.recharge:type_name -> commerce.v1.AdminRechargeOrder
+	36, // 23: commerce.v1.RefundReviewContext.account:type_name -> commerce.v1.RefundReviewAccountSnapshot
+	37, // 24: commerce.v1.RefundReviewContext.post_paid_orders:type_name -> commerce.v1.RefundReviewPostPaidOrder
+	44, // 25: commerce.v1.RechargeDiscrepancyList.records:type_name -> commerce.v1.RechargeDiscrepancy
+	47, // 26: commerce.v1.PaymentNotificationRequest.headers:type_name -> commerce.v1.PaymentNotificationHeader
+	51, // 27: commerce.v1.CommercePaymentService.GetPaymentSettings:input_type -> commerce.v1.Empty
+	1,  // 28: commerce.v1.CommercePaymentService.SavePaymentSettings:input_type -> commerce.v1.SavePaymentSettingsRequest
+	4,  // 29: commerce.v1.CommercePaymentService.SavePaymentMerchant:input_type -> commerce.v1.SavePaymentMerchantRequest
+	5,  // 30: commerce.v1.CommercePaymentService.DeletePaymentMerchant:input_type -> commerce.v1.DeletePaymentMerchantRequest
+	7,  // 31: commerce.v1.CommercePaymentService.ReplacePaymentCredential:input_type -> commerce.v1.ReplacePaymentCredentialRequest
+	9,  // 32: commerce.v1.CommercePaymentService.SavePaymentBinding:input_type -> commerce.v1.SavePaymentBindingRequest
+	11, // 33: commerce.v1.CommercePaymentService.SaveRechargePackage:input_type -> commerce.v1.SaveRechargePackageRequest
+	13, // 34: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:input_type -> commerce.v1.SaveCustomRechargePolicyRequest
+	52, // 35: commerce.v1.CommercePaymentService.TestPaymentMerchant:input_type -> commerce.v1.IDRequest
+	16, // 36: commerce.v1.CommercePaymentService.ListRechargeOptions:input_type -> commerce.v1.RechargeOptionsRequest
+	18, // 37: commerce.v1.CommercePaymentService.CheckoutRecharge:input_type -> commerce.v1.CheckoutRechargeRequest
+	24, // 38: commerce.v1.CommercePaymentService.ListMyRecharges:input_type -> commerce.v1.RechargeListRequest
+	52, // 39: commerce.v1.CommercePaymentService.GetMyRecharge:input_type -> commerce.v1.IDRequest
+	19, // 40: commerce.v1.CommercePaymentService.CancelMyRecharge:input_type -> commerce.v1.CancelMyRechargeRequest
+	26, // 41: commerce.v1.CommercePaymentService.ListRecharges:input_type -> commerce.v1.AdminRechargeListRequest
+	52, // 42: commerce.v1.CommercePaymentService.GetRecharge:input_type -> commerce.v1.IDRequest
+	29, // 43: commerce.v1.CommercePaymentService.RefundRecharge:input_type -> commerce.v1.RefundRechargeRequest
+	31, // 44: commerce.v1.CommercePaymentService.ApplyMyRefund:input_type -> commerce.v1.ApplyMyRefundRequest
+	32, // 45: commerce.v1.CommercePaymentService.CancelMyRefund:input_type -> commerce.v1.CancelMyRefundRequest
+	33, // 46: commerce.v1.CommercePaymentService.ListRefundReviews:input_type -> commerce.v1.RefundReviewListRequest
+	52, // 47: commerce.v1.CommercePaymentService.GetRefundReviewContext:input_type -> commerce.v1.IDRequest
+	39, // 48: commerce.v1.CommercePaymentService.ApproveRefundReview:input_type -> commerce.v1.ApproveRefundReviewRequest
+	40, // 49: commerce.v1.CommercePaymentService.RejectRefundReview:input_type -> commerce.v1.RejectRefundReviewRequest
+	41, // 50: commerce.v1.CommercePaymentService.ResolveManualRefund:input_type -> commerce.v1.ResolveManualRefundRequest
+	42, // 51: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:input_type -> commerce.v1.RechargeDiscrepancyListRequest
+	45, // 52: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:input_type -> commerce.v1.ResolveRechargeDiscrepancyRequest
+	46, // 53: commerce.v1.CommercePaymentService.NotifyPayment:input_type -> commerce.v1.PaymentNotificationRequest
+	0,  // 54: commerce.v1.CommercePaymentService.GetPaymentSettings:output_type -> commerce.v1.PaymentSettings
+	0,  // 55: commerce.v1.CommercePaymentService.SavePaymentSettings:output_type -> commerce.v1.PaymentSettings
+	3,  // 56: commerce.v1.CommercePaymentService.SavePaymentMerchant:output_type -> commerce.v1.PaymentMerchant
+	6,  // 57: commerce.v1.CommercePaymentService.DeletePaymentMerchant:output_type -> commerce.v1.DeletePaymentMerchantReply
+	3,  // 58: commerce.v1.CommercePaymentService.ReplacePaymentCredential:output_type -> commerce.v1.PaymentMerchant
+	8,  // 59: commerce.v1.CommercePaymentService.SavePaymentBinding:output_type -> commerce.v1.PaymentBinding
+	10, // 60: commerce.v1.CommercePaymentService.SaveRechargePackage:output_type -> commerce.v1.RechargePackage
+	12, // 61: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:output_type -> commerce.v1.CustomRechargePolicy
+	14, // 62: commerce.v1.CommercePaymentService.TestPaymentMerchant:output_type -> commerce.v1.PaymentMerchantDiagnostic
+	17, // 63: commerce.v1.CommercePaymentService.ListRechargeOptions:output_type -> commerce.v1.RechargeOptions
+	20, // 64: commerce.v1.CommercePaymentService.CheckoutRecharge:output_type -> commerce.v1.RechargeCheckout
+	25, // 65: commerce.v1.CommercePaymentService.ListMyRecharges:output_type -> commerce.v1.RechargeList
+	20, // 66: commerce.v1.CommercePaymentService.GetMyRecharge:output_type -> commerce.v1.RechargeCheckout
+	22, // 67: commerce.v1.CommercePaymentService.CancelMyRecharge:output_type -> commerce.v1.RechargeOrder
+	28, // 68: commerce.v1.CommercePaymentService.ListRecharges:output_type -> commerce.v1.AdminRechargeList
+	27, // 69: commerce.v1.CommercePaymentService.GetRecharge:output_type -> commerce.v1.AdminRechargeOrder
+	30, // 70: commerce.v1.CommercePaymentService.RefundRecharge:output_type -> commerce.v1.RechargeRefund
+	23, // 71: commerce.v1.CommercePaymentService.ApplyMyRefund:output_type -> commerce.v1.UserRefundTicket
+	23, // 72: commerce.v1.CommercePaymentService.CancelMyRefund:output_type -> commerce.v1.UserRefundTicket
+	35, // 73: commerce.v1.CommercePaymentService.ListRefundReviews:output_type -> commerce.v1.RefundReviewList
+	38, // 74: commerce.v1.CommercePaymentService.GetRefundReviewContext:output_type -> commerce.v1.RefundReviewContext
+	30, // 75: commerce.v1.CommercePaymentService.ApproveRefundReview:output_type -> commerce.v1.RechargeRefund
+	30, // 76: commerce.v1.CommercePaymentService.RejectRefundReview:output_type -> commerce.v1.RechargeRefund
+	30, // 77: commerce.v1.CommercePaymentService.ResolveManualRefund:output_type -> commerce.v1.RechargeRefund
+	43, // 78: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:output_type -> commerce.v1.RechargeDiscrepancyList
+	44, // 79: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:output_type -> commerce.v1.RechargeDiscrepancy
+	48, // 80: commerce.v1.CommercePaymentService.NotifyPayment:output_type -> commerce.v1.PaymentNotificationReply
+	54, // [54:81] is the sub-list for method output_type
+	27, // [27:54] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_commerce_v1_payment_proto_init() }
@@ -3395,7 +4835,7 @@ func file_api_proto_commerce_v1_payment_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_commerce_v1_payment_proto_rawDesc), len(file_api_proto_commerce_v1_payment_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   38,
+			NumMessages:   51,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

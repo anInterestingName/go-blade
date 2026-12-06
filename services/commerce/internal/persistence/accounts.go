@@ -32,11 +32,13 @@ func (s *Store) EnsureUserAccounts(ctx context.Context, users []model.AssetAccou
 	}
 	ctx = database.WithDataScope(database.WithSensitiveSQL(ctx), database.DataScope{Type: database.DataScopeAll})
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		q := func() *gorm.DB {
-			return tx.Table((model.AssetAccount{}).TableName()).Where("tenant_id = ? AND asset_type = ? AND is_deleted = 0", s.operatingTenant, model.AssetPoints)
+		q := func(db *gorm.DB) *gorm.DB {
+			return db.Table((model.AssetAccount{}).TableName()).Where("tenant_id = ? AND asset_type = ? AND is_deleted = 0", s.operatingTenant, model.AssetPoints)
 		}
 		var existing []model.AssetAccount
-		if err := q().Select("owner_id", "owner_dept_id", "lock_version").Where("owner_id IN ?", ownerIDs).Find(&existing).Error; err != nil {
+		// 周期性同步大部分轮次无新增或部门变更，先以 SkipTracing 探测已有账户避免空查询 Span 刷屏，
+		// 仅在存在真实部门修正或新开户写入时沿用正常追踪上下文。
+		if err := q(tx.WithContext(database.WithSkipTracing(ctx))).Select("owner_id", "owner_dept_id", "lock_version").Where("owner_id IN ?", ownerIDs).Find(&existing).Error; err != nil {
 			return err
 		}
 		byOwner := make(map[snowflake.ID]model.AssetAccount, len(existing))
@@ -47,7 +49,7 @@ func (s *Store) EnsureUserAccounts(ctx context.Context, users []model.AssetAccou
 		for _, user := range users {
 			if row, ok := byOwner[user.OwnerID]; ok {
 				if row.LockVersion == 0 && row.OwnerDeptID != user.OwnerDeptID {
-					err := q().Where("owner_id = ? AND lock_version = 0 AND owner_dept_id = ?", user.OwnerID, row.OwnerDeptID).Updates(map[string]any{"owner_dept_id": user.OwnerDeptID, "update_time": now, "update_user": 0}).Error
+					err := q(tx).Where("owner_id = ? AND lock_version = 0 AND owner_dept_id = ?", user.OwnerID, row.OwnerDeptID).Updates(map[string]any{"owner_dept_id": user.OwnerDeptID, "update_time": now, "update_user": 0}).Error
 					if err != nil {
 						return err
 					}

@@ -12,9 +12,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/breaker"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
@@ -31,15 +31,15 @@ var (
 )
 
 // BreakerState 定义出站 HTTP 熔断器的三态枚举。
-type BreakerState int
+type BreakerState = breaker.State
 
 const (
 	// StateClosed 闭合正常态
-	StateClosed BreakerState = iota
+	StateClosed = breaker.StateClosed
 	// StateOpen 熔断打开态（快速失败）
-	StateOpen
+	StateOpen = breaker.StateOpen
 	// StateHalfOpen 半开探测态
-	StateHalfOpen
+	StateHalfOpen = breaker.StateHalfOpen
 )
 
 // Config 定义出站 HTTP 客户端的超时、重试与熔断治理配置。
@@ -48,7 +48,7 @@ type Config struct {
 	ServiceName string `json:"serviceName,optional"`
 	// Timeout 单次 HTTP 请求超时时间（默认 10s）
 	Timeout time.Duration `json:"timeout,optional"`
-	// MaxRetries 瞬态故障或 5xx 响应时的最大重试次数（默认 2 次，0 表示不重试）
+	// MaxRetries 瞬态故障或 5xx 响应时的最大重试次数（默认 0 表示不重试，负值按 0 处理）
 	MaxRetries int `json:"maxRetries,optional"`
 	// RetryBackoff 首次重试的基础退避时间（默认 50ms，按指数退避增长）
 	RetryBackoff time.Duration `json:"retryBackoff,optional"`
@@ -81,102 +81,19 @@ func (c *Config) applyDefaults() {
 	}
 }
 
-// httpBreaker 并发安全的出站 HTTP 三态熔断器（仅对网络错误与 5xx 状态码计数，豁免 4xx 业务状态码）。
-type httpBreaker struct {
-	mu               sync.Mutex
-	state            BreakerState
-	failures         int
-	failureThreshold int
-	cooldown         time.Duration
-	openedAt         time.Time
-	halfOpenInFlight bool
-}
-
-func newHTTPBreaker(threshold int, cooldown time.Duration) *httpBreaker {
-	if threshold <= 0 {
-		threshold = 5
-	}
-	if cooldown <= 0 {
-		cooldown = 10 * time.Second
-	}
-	return &httpBreaker{
-		state:            StateClosed,
-		failureThreshold: threshold,
-		cooldown:         cooldown,
-	}
-}
-
-func (b *httpBreaker) Allow() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	switch b.state {
-	case StateClosed:
-		return nil
-	case StateOpen:
-		if time.Since(b.openedAt) >= b.cooldown {
-			b.state = StateHalfOpen
-			b.halfOpenInFlight = true
-			return nil
-		}
-		return ErrCircuitOpen
-	case StateHalfOpen:
-		if b.halfOpenInFlight {
-			return ErrCircuitOpen
-		}
-		b.halfOpenInFlight = true
-		return nil
-	default:
-		return nil
-	}
-}
-
-func (b *httpBreaker) Record(statusCode int, err error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	// 仅网络故障、超时或 HTTP >= 500 视为系统故障；2xx/3xx/4xx 视为下游服务存活
-	isSystemFailure := err != nil || statusCode >= http.StatusInternalServerError
-	if !isSystemFailure {
-		b.failures = 0
-		b.state = StateClosed
-		b.halfOpenInFlight = false
-		return
-	}
-
-	if b.state == StateHalfOpen {
-		b.state = StateOpen
-		b.openedAt = time.Now()
-		b.halfOpenInFlight = false
-		return
-	}
-
-	b.failures++
-	if b.failures >= b.failureThreshold {
-		b.state = StateOpen
-		b.openedAt = time.Now()
-	}
-}
-
 // State 返回当前熔断器状态（若处于 StateOpen 且冷却时间已满，则自动演进为 StateHalfOpen）。
 func (c *Client) State() BreakerState {
 	if c == nil || c.breaker == nil {
 		return StateClosed
 	}
-	c.breaker.mu.Lock()
-	defer c.breaker.mu.Unlock()
-	if c.breaker.state == StateOpen && time.Since(c.breaker.openedAt) >= c.breaker.cooldown {
-		c.breaker.state = StateHalfOpen
-		c.breaker.halfOpenInFlight = false
-	}
-	return c.breaker.state
+	return c.breaker.State()
 }
 
 // Client 封装支持全链路追踪、Prometheus 指标、重试与熔断治理的出站 HTTP 客户端。
 type Client struct {
 	cfg        Config
 	httpClient *http.Client
-	breaker    *httpBreaker
+	breaker    *breaker.Breaker
 }
 
 // NewClient 根据 Config（及可选自定义底层 *http.Client）创建治理型 HTTP Client。
@@ -189,9 +106,13 @@ func NewClient(cfg Config, rawClient ...*http.Client) *Client {
 		hc = &http.Client{Timeout: cfg.Timeout}
 	}
 
-	var brk *httpBreaker
+	var brk *breaker.Breaker
 	if !cfg.DisableBreaker {
-		brk = newHTTPBreaker(cfg.FailureThreshold, cfg.Cooldown)
+		brk = breaker.New(breaker.Config{
+			FailureThreshold: cfg.FailureThreshold,
+			OpenTimeout:      cfg.Cooldown,
+			HalfOpenMaxCalls: 1,
+		})
 	}
 
 	return &Client{
@@ -216,7 +137,7 @@ func (c *Client) DoWithRoute(req *http.Request, route string) (*http.Response, e
 	}
 	if c.breaker != nil {
 		if err := c.breaker.Allow(); err != nil {
-			return nil, err
+			return nil, ErrCircuitOpen
 		}
 	}
 
@@ -254,17 +175,20 @@ func (c *Client) DoWithRoute(req *http.Request, route string) (*http.Response, e
 	var lastErr error
 	startTime := time.Now()
 
+retryLoop:
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
 			wait := c.cfg.RetryBackoff * time.Duration(1<<(attempt-1))
 			if wait > 2*time.Second {
 				wait = 2 * time.Second
 			}
+			timer := time.NewTimer(wait)
 			select {
-			case <-time.After(wait):
+			case <-timer.C:
 			case <-ctx.Done():
+				timer.Stop()
 				lastErr = ctx.Err()
-				break
+				break retryLoop
 			}
 		}
 
@@ -294,6 +218,7 @@ func (c *Client) DoWithRoute(req *http.Request, route string) (*http.Response, e
 				_, _ = io.Copy(io.Discard, lastResp.Body)
 				_ = lastResp.Body.Close()
 			}
+			lastResp = nil
 			continue
 		}
 		break
@@ -310,7 +235,8 @@ func (c *Client) DoWithRoute(req *http.Request, route string) (*http.Response, e
 	metrics.RecordHTTP(c.cfg.ServiceName, req.Method, metricPath, statusStr, duration)
 
 	if c.breaker != nil {
-		c.breaker.Record(statusCode, lastErr)
+		// 仅网络故障、超时或 HTTP >= 500 视为系统故障；2xx/3xx/4xx 视为下游服务存活
+		c.breaker.Record(lastErr != nil || statusCode >= http.StatusInternalServerError)
 	}
 
 	span.SetAttributes(

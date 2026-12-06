@@ -6,16 +6,37 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/xerr"
 )
 
 const (
-	// SuperAdminRoleAdministrator SpringBlade 默认超级管理员角色别名 ("administrator")
-	SuperAdminRoleAdministrator = "administrator"
-	// SuperAdminRoleAdmin 常用超级管理员角色简写 ("admin")
-	SuperAdminRoleAdmin = "admin"
+	// SuperAdminRoleAdministrator SpringBlade 默认超级管理员角色别名 ("administrator")。
+	SuperAdminRoleAdministrator = jwt.SuperAdminRoleAdministrator
+	// SuperAdminRoleAdmin 常用超级管理员角色简写 ("admin")。
+	SuperAdminRoleAdmin = jwt.SuperAdminRoleAdmin
 )
+
+// IsSuperAdminRole 判断给定的逗号分隔角色字符串中是否包含超级管理员角色（administrator 或 admin）。
+func IsSuperAdminRole(roleNames string) bool {
+	return jwt.IsSuperAdminRole(roleNames)
+}
+
+// HasGlobalWildcardPermission 判断权限码集合中是否包含全局通配权限码（"*"、"*/*"、"*:*" 或 "*:*:*"）。
+func HasGlobalWildcardPermission(userPerms []string) bool {
+	return jwt.HasGlobalWildcardPermission(userPerms)
+}
+
+// HasPermission 判断用户权限码集合是否覆盖全部所需权限 required，支持全局通配权限码。
+func HasPermission(userPerms []string, required ...string) bool {
+	return jwt.HasPermission(userPerms, required...)
+}
+
+// HasAnyPermission 判断用户权限码集合是否覆盖任意一个所需权限 required，支持全局通配权限码。
+func HasAnyPermission(userPerms []string, required ...string) bool {
+	return jwt.HasAnyPermission(userPerms, required...)
+}
 
 type permissionsCtxKeyType struct{}
 
@@ -47,79 +68,9 @@ func FromPermissions(ctx context.Context) []string {
 	return nil
 }
 
-// isSuperAdminRole 判断给定的逗号分隔角色字符串中是否包含超级管理员角色（administrator 或 admin）。
-func isSuperAdminRole(roleNames string) bool {
-	for _, r := range splitNormalized(roleNames) {
-		lower := strings.ToLower(r)
-		if lower == SuperAdminRoleAdministrator || lower == SuperAdminRoleAdmin {
-			return true
-		}
-	}
-	return false
-}
-
-// splitNormalized 按逗号切分并去除首尾空白。
-func splitNormalized(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	res := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if t := strings.TrimSpace(p); t != "" {
-			res = append(res, t)
-		}
-	}
-	return res
-}
-
-// RequireRoles 构造接口级角色校验 HTTP 中间件。
-// 检查当前请求上下文 FromClaims(r.Context()).RoleName（支持逗号分隔的多个角色名，如 "admin,user"）：
-// 若包含超级管理员角色（"administrator" 或 "admin"）或匹配任意 allowedRoles 则放行；
-// 否则返回 HTTP 403 Forbidden 与 xerr.Forbidden 统一 JSON 响应。
-func RequireRoles(allowedRoles ...string) func(http.HandlerFunc) http.HandlerFunc {
-	allowedSet := make(map[string]struct{}, len(allowedRoles))
-	for _, role := range allowedRoles {
-		for _, item := range splitNormalized(role) {
-			allowedSet[strings.ToLower(item)] = struct{}{}
-		}
-	}
-
-	return func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			claims := FromClaims(r.Context())
-			if claims == nil {
-				response.FailJsonWithStatus(r.Context(), w, http.StatusForbidden, xerr.Forbidden, "权限不足，拒绝访问")
-				return
-			}
-
-			// 超级管理员角色直接放行
-			if isSuperAdminRole(claims.RoleName) {
-				next(w, r)
-				return
-			}
-
-			// 若未配置任何目标角色限制，默认已登录即可放行
-			if len(allowedSet) == 0 {
-				next(w, r)
-				return
-			}
-
-			for _, userRole := range splitNormalized(claims.RoleName) {
-				if _, ok := allowedSet[strings.ToLower(userRole)]; ok {
-					next(w, r)
-					return
-				}
-			}
-
-			response.FailJsonWithStatus(r.Context(), w, http.StatusForbidden, xerr.Forbidden, "权限不足，拒绝访问")
-		}
-	}
-}
-
 // RequirePermissions 构造接口级权限码校验 HTTP 中间件。
 // 检查当前请求上下文中的权限码集合 FromPermissions(r.Context())（或超级管理员角色 administrator / admin）：
-// 当具备全部 requiredPerms（或拥有 "*" 通配权限 / 超级管理员身份）时放行，否则返回 HTTP 403 Forbidden。
+// 当具备全部 requiredPerms（或拥有全局通配权限 "*"、"*/*"、"*:*"、"*:*:*" / 超级管理员身份）时放行，否则返回 HTTP 403 Forbidden。
 func RequirePermissions(requiredPerms ...string) func(http.HandlerFunc) http.HandlerFunc {
 	normalizedRequired := make([]string, 0, len(requiredPerms))
 	for _, perm := range requiredPerms {
@@ -134,7 +85,7 @@ func RequirePermissions(requiredPerms ...string) func(http.HandlerFunc) http.Han
 			claims := FromClaims(ctx)
 
 			// 超级管理员角色直接豁免权限码检查
-			if claims != nil && isSuperAdminRole(claims.RoleName) {
+			if claims != nil && jwt.IsSuperAdminRole(claims.RoleName) {
 				next(w, r)
 				return
 			}
@@ -144,32 +95,9 @@ func RequirePermissions(requiredPerms ...string) func(http.HandlerFunc) http.Han
 				return
 			}
 
-			userPerms := FromPermissions(ctx)
-			if len(userPerms) == 0 {
+			if !jwt.HasPermission(FromPermissions(ctx), normalizedRequired...) {
 				response.FailJsonWithStatus(ctx, w, http.StatusForbidden, xerr.Forbidden, "权限不足，拒绝访问")
 				return
-			}
-
-			permSet := make(map[string]struct{}, len(userPerms))
-			for _, p := range userPerms {
-				permSet[strings.TrimSpace(p)] = struct{}{}
-			}
-
-			// 支持 "*:*:*" 或 "*" 全局通配权限码
-			if _, hasAll := permSet["*"]; hasAll {
-				next(w, r)
-				return
-			}
-			if _, hasAll := permSet["*:*:*"]; hasAll {
-				next(w, r)
-				return
-			}
-
-			for _, reqPerm := range normalizedRequired {
-				if _, ok := permSet[reqPerm]; !ok {
-					response.FailJsonWithStatus(ctx, w, http.StatusForbidden, xerr.Forbidden, "权限不足，拒绝访问")
-					return
-				}
 			}
 
 			next(w, r)

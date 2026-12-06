@@ -24,7 +24,7 @@ func TestOptionalComponents_ConfigPrecedence(t *testing.T) {
 		Redis redis.Config `json:"redis,optional"`
 		MQ    mq.Config    `json:"mq,optional"`
 	}
-	require.NoError(t, LoadConfig(context.Background(), path, &cfg))
+	require.NoError(t, LoadServiceFromFile(context.Background(), path, "local", "app", &cfg))
 	require.False(t, cfg.Redis.IsEnabled())
 	require.False(t, cfg.MQ.IsEnabled())
 	t.Setenv(EnvRedisEnabled, "true")

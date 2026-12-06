@@ -2,8 +2,13 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	pkgconfig "github.com/go-blade/pkg/config"
+	"github.com/stretchr/testify/require"
 )
 
 // TestPanelOrigin 验证用户信息、明文协议、路径、查询和重定向片段不进入上游配置。
@@ -125,11 +130,42 @@ func TestVPNRuntimeSettingsConfig(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Settings.ResolveCaller() != "service-vpn" {
-		t.Fatalf("expected default caller service-vpn, got %q", cfg.Settings.ResolveCaller())
+	if cfg.Settings.ResolveCaller("service-vpn") != "service-vpn" {
+		t.Fatalf("expected default caller service-vpn, got %q", cfg.Settings.ResolveCaller("service-vpn"))
 	}
 	cfg.Settings.Caller = "custom-vpn"
-	if cfg.Settings.ResolveCaller() != "custom-vpn" {
-		t.Fatalf("expected custom caller, got %q", cfg.Settings.ResolveCaller())
+	if cfg.Settings.ResolveCaller("service-vpn") != "custom-vpn" {
+		t.Fatalf("expected custom caller, got %q", cfg.Settings.ResolveCaller("service-vpn"))
+	}
+}
+
+// TestConfig_LoadAllEnvironmentYAMLs 验证嵌入式 BaseServiceConfig 能无损反序列化 VPN 全套环境 YAML。
+func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
+	t.Setenv(pkgconfig.EnvDatabaseDSN, "postgres://blade:secret@127.0.0.1:5432/blade?sslmode=disable")
+	root := filepath.Join("..", "..", "..", "..", "deploy", "nacos")
+	for _, tc := range []struct {
+		env, profile, bootstrap string
+	}{
+		{"compose", "dev", "bootstrap-dev.yaml"},
+		{"dev", "dev", "bootstrap-dev.yaml"},
+		{"prod", "prod", "bootstrap-prod.yaml"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			commonRaw, err := os.ReadFile(filepath.Join(root, tc.env, "blade-common-"+tc.profile+".yaml"))
+			require.NoError(t, err)
+			svcRaw, err := os.ReadFile(filepath.Join(root, tc.env, "vpn-api-"+tc.profile+".yaml"))
+			require.NoError(t, err)
+			client := pkgconfig.NewMemoryNacosClient(map[string]string{
+				"DEFAULT_GROUP:blade-common-" + tc.profile + ".yaml": string(commonRaw),
+				"DEFAULT_GROUP:vpn-api-" + tc.profile + ".yaml":      string(svcRaw),
+			})
+			var cfg Config
+			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "vpn", &cfg, pkgconfig.WithClient(client))
+			require.NoError(t, err)
+			require.Equal(t, "vpn-api", cfg.Name)
+			require.Contains(t, []string{"0.0.0.0:9007", "127.0.0.1:9007"}, cfg.RpcServer.ListenOn)
+			require.Equal(t, "nacos:///service-system", cfg.Upstreams.System.Target)
+			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
+		})
 	}
 }

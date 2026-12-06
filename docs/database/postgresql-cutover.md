@@ -35,6 +35,6 @@ go run ./services/commerce/cmd/db-copy -target-database blade_stage -batch cutov
 
 ## 隔离演练与目标环境门槛
 
-仓库内的 `scripts/integration.go` 负责数据库建库、重复迁移、Gateway 路径、Redis/MQ、MinIO、双 Gateway 和正常停机验收。隔离搬迁脚本另测 MySQL 备份与恢复、只读源角色、无效日期、业务孤儿、事务撤销、重复提交保护和逐表对账。它还用一笔合成公告验证目标开始写入后，需先重放该笔变更才能恢复全表等价。 [隔离搬迁脚本](../../.scratch/postgresql-migration/rehearse_copy.py)
+仓库内的 `scripts/integration.go` 负责数据库建库、重复迁移、Gateway 路径、Redis/MQ、MinIO、双 Gateway 和正常停机验收。演练期隔离搬迁脚本另测 MySQL 备份与恢复、只读源角色、无效日期、业务孤儿、事务撤销、重复提交保护和逐表对账，并用一笔合成公告验证目标开始写入后需先重放该笔变更才能恢复全表等价（演练脚本仅留存于本地归档目录）。
 
 目标环境验收需要代表性数据规模和实际启用拓扑，记录两引擎的相同请求、并发度、数据量、连接池、机器规格、运行时间、错误率、p95/p99、吞吐、CPU、内存、连接和锁等待。登录、目录列表、积分兑换和订阅写入分别测量。停写至目标恢复写入的时间、故障点至可服务的时间，以及可证明完整恢复的数据位点，都以该环境演练记录为准。生产观察与源库保留期限由发布记录确认。

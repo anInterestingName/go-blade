@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/lock"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -126,7 +126,7 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (*types.RegisterResp, e
 	}
 	pass, err := true, error(nil)
 	if req.Transaction == "" {
-		pass, err = pkgredis.VerifyCaptcha(l.ctx, captchaKey, captchaCode, true)
+		pass, err = pkgcaptcha.VerifyCaptcha(l.ctx, captchaKey, captchaCode, true)
 	}
 	if err != nil {
 		l.Errorf("VerifyCaptcha on register failed: %v", err)
@@ -146,7 +146,7 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (*types.RegisterResp, e
 		return nil, xerr.NewLocalizedCodeError(l.ctx, xerr.Forbidden, "当前租户未开放自助注册", "Self-registration is disabled for this tenant")
 	}
 	emailLogic := NewEmailLogic(l.svcCtx)
-	if err := emailLogic.emailReady(l.ctx); err != nil {
+	if err := emailLogic.emailReady(tenant.WithTenant(l.ctx, cfg.DefaultTenantID)); err != nil {
 		return nil, err
 	}
 	email, err := normalizeEmail(req.Email)

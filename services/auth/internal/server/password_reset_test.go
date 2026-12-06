@@ -11,9 +11,9 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/mail"
 	"github.com/go-blade/services/auth/internal/model"
@@ -119,7 +119,7 @@ func resetFixture(t *testing.T) (*AuthServer, *gorm.DB, context.Context, resetIn
 
 func resetCaptcha(t *testing.T, ctx context.Context, email string) *authv1.SendPasswordResetCodeRequest {
 	t.Helper()
-	captcha, err := pkgredis.GenerateCaptcha(ctx, time.Minute)
+	captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 	require.NoError(t, err)
 	return &authv1.SendPasswordResetCodeRequest{Email: email, CaptchaKey: captcha.Key, CaptchaCode: captcha.Code, ClientIp: "192.0.2.48"}
 }

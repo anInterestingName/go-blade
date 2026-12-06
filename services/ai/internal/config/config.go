@@ -3,11 +3,8 @@ package config
 
 import (
 	pkgconfig "github.com/go-blade/pkg/config"
-	"github.com/go-blade/pkg/database"
-	"github.com/go-blade/pkg/mq"
-	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
-	"github.com/zeromicro/go-zero/rest"
+	"github.com/go-blade/pkg/serviceboot"
 )
 
 // PromptConfig 定义提示词模板长度与变量上限配置。
@@ -30,19 +27,10 @@ type UpstreamConfig struct {
 
 // Config 包含 AI 微服务运行所需的全部配置。
 type Config struct {
-	rest.RestConf
-	RpcServer pkgrpc.ServerConfig   `json:"rpcServer,optional"`
-	Nacos     pkgconfig.NacosConfig `json:"nacos,optional"`
-	Redis     pkgredis.Config       `json:"redis,optional"`
-	DB        database.Config       `json:"db,optional"`
-	MQ        mq.Config             `json:"mq,optional"`
-	Upstreams UpstreamConfig        `json:"upstreams,optional"`
-	Prompt    PromptConfig          `json:"prompt,optional"`
-}
-
-// GetNacos 返回 Nacos 配置中心与服务注册配置，实现 pkgconfig 的 nacosHolder 接口。
-func (c Config) GetNacos() pkgconfig.NacosConfig {
-	return c.Nacos
+	pkgconfig.BaseServiceConfig
+	serviceboot.RPCServiceConfig
+	Upstreams UpstreamConfig `json:"upstreams,optional"`
+	Prompt    PromptConfig   `json:"prompt,optional"`
 }
 
 // ConfigureNacosUpstreams 使用逻辑服务名配置 System 访问。

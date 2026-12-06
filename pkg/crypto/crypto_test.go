@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"os"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -86,4 +87,75 @@ func TestMaskStruct_AllRules(t *testing.T) {
 	assert.Equal(t, "110101********8888", list[0].IDCard)
 	assert.Equal(t, "6222********0123", list[0].BankCard)
 	assert.Equal(t, "******", list[0].Secret)
+}
+
+func TestMaskPhone_And_MaskIDCard(t *testing.T) {
+	assert.Equal(t, "", MaskPhone(""))
+	assert.Equal(t, "138****5678", MaskPhone("13812345678"))
+	assert.Equal(t, MaskedPlaceholder, MaskPhone("12"))
+	assert.Equal(t, "1****4", MaskPhone("1234"))
+	assert.Equal(t, "", MaskIDCard("   "))
+	assert.Equal(t, "110101********1234", MaskIDCard("110101199003071234"))
+	assert.Equal(t, "1****5", MaskIDCard("12345"))
+}
+
+func TestInitDefaultKey_TightenedByEnvironment(t *testing.T) {
+	t.Cleanup(func() {
+		initDefaultKey(os.Getenv)
+	})
+
+	// 1. 生产或测试环境未配置 BLADE_CRYPTO_MASTER_KEY 时拒绝加载硬编码默认密钥
+	for _, env := range []string{"prod", "PROD", "test"} {
+		t.Run("fail_closed_"+env, func(t *testing.T) {
+			initDefaultKey(func(key string) string {
+				if key == "APP_ENV" {
+					return env
+				}
+				return ""
+			})
+
+			_, err := Encrypt("secret-payload")
+			require.ErrorIs(t, err, ErrCipherNotInitialized)
+
+			_, err = Decrypt(CipherPrefix + "AAAA")
+			require.ErrorIs(t, err, ErrCipherNotInitialized)
+
+			_, err = EncryptedString("secret-payload").Value()
+			require.ErrorIs(t, err, ErrCipherNotInitialized)
+
+			assert.Panics(t, func() {
+				_ = BlindIndex("13800138000")
+			})
+		})
+	}
+
+	// 2. 生产环境通过 BLADE_CRYPTO_MASTER_KEY 注入独立主密钥时正常工作，且密文与开发兜底密钥隔离
+	initDefaultKey(func(key string) string {
+		switch key {
+		case "APP_ENV":
+			return "prod"
+		case EnvMasterKey:
+			return "prod-explicit-master-secret-2026"
+		default:
+			return ""
+		}
+	})
+	prodCipher, err := Encrypt("hello-prod")
+	require.NoError(t, err)
+	prodPlain, err := Decrypt(prodCipher)
+	require.NoError(t, err)
+	assert.Equal(t, "hello-prod", prodPlain)
+	prodIdx := BlindIndex("13800138000")
+	assert.Len(t, prodIdx, 64)
+
+	// 3. dev 环境下兼容默认密钥，且与显式 prod 密钥产生的盲索引/密文不同
+	initDefaultKey(func(key string) string {
+		if key == "APP_ENV" {
+			return "dev"
+		}
+		return ""
+	})
+	_, err = Decrypt(prodCipher)
+	require.Error(t, err)
+	assert.NotEqual(t, prodIdx, BlindIndex("13800138000"))
 }

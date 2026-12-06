@@ -27,6 +27,7 @@ import (
 	pkghealth "github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -276,7 +277,7 @@ func TestAuthContractAuth_MachineCallerEnforced(t *testing.T) {
 		"PrivateKey":  string(srvKeyPEM),
 	})
 	require.NoError(t, err)
-	pkgrpc.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "auth", true, sharedJSON, credJSON)
+	rpctest.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "auth", true, sharedJSON, credJSON)
 
 	authInterceptor, err := NewAuthContractAuthInterceptor()
 	require.NoError(t, err)

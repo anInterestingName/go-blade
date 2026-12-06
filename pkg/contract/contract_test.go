@@ -1311,3 +1311,78 @@ func TestLoad_PerBindingAuthOverridesFailClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_PlatformTenantErrorProfileBeforeInvokeAndQueryAliases(t *testing.T) {
+	fb := newTestFile("test/ext/v1/ext.proto", "test.ext.v1")
+	fb.addMessage(
+		"QueryReq",
+		fieldProto("tenant_id", 1, descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_TYPE_STRING, "", &bladev1.FieldOptions{
+			QueryAliases: []string{"tenantId"},
+		}),
+	)
+	fb.addMessage("EmptyResp")
+	fb.addService(
+		"ExtService",
+		validBaseServiceOpts(),
+		methodProto("List", ".test.ext.v1.QueryReq", ".test.ext.v1.EmptyResp", &bladev1.MethodOptions{
+			Http: &bladev1.HttpBinding{
+				Method:           "GET",
+				Path:             "/blade-ext/list",
+				RequestMode:      bladev1.RequestMode_QUERY,
+				ResponseMode:     bladev1.ResponseMode_PROTO_JSON,
+				ErrorProfile:     bladev1.ErrorProfile_VPN_PLAN,
+				BeforeInvokeHook: true,
+			},
+			Auth: &bladev1.AuthPolicy{
+				Access:     bladev1.AccessLevel_AUTHENTICATED,
+				TenantMode: bladev1.TenantMode_PLATFORM_ONLY,
+			},
+		}),
+	)
+	reg, err := contract.Load(fb.build(t))
+	require.NoError(t, err)
+
+	routes := reg.HTTPRoutes()
+	require.Len(t, routes, 1)
+	require.Equal(t, contract.TenantModePlatformOnly, routes[0].EffectiveAuth().TenantMode)
+	require.Equal(t, contract.ErrorProfileVPNPlan, routes[0].Binding.ErrorProfile)
+	require.True(t, routes[0].Binding.BeforeInvokeHook)
+	require.Equal(t, []string{"tenantId"}, routes[0].Method.InputFields[0].QueryAliases)
+
+	t.Run("duplicate query alias rejected", func(t *testing.T) {
+		bad := newTestFile("test/bad/v1/dup_alias.proto", "test.bad.v1")
+		bad.addMessage(
+			"Req",
+			fieldProto("tenant_id", 1, descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_TYPE_STRING, "", &bladev1.FieldOptions{
+				QueryAliases: []string{"tenantId", "tenantId"},
+			}),
+		)
+		bad.addMessage("Resp")
+		bad.addService("S", validBaseServiceOpts(), methodProto("M", ".test.bad.v1.Req", ".test.bad.v1.Resp", &bladev1.MethodOptions{
+			Http: &bladev1.HttpBinding{Method: "GET", Path: "/bad", RequestMode: bladev1.RequestMode_QUERY},
+			Auth: &bladev1.AuthPolicy{Access: bladev1.AccessLevel_AUTHENTICATED},
+		}))
+		_, err := contract.Load(bad.build(t))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "duplicate query_aliases")
+	})
+
+	t.Run("cross-field query alias collision rejected", func(t *testing.T) {
+		bad := newTestFile("test/bad/v1/col_alias.proto", "test.bad.v1")
+		bad.addMessage(
+			"Req",
+			fieldProto("tenant_id", 1, descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_TYPE_STRING, "", &bladev1.FieldOptions{
+				QueryAliases: []string{"name"},
+			}),
+			fieldProto("name", 2, descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_TYPE_STRING, "", nil),
+		)
+		bad.addMessage("Resp")
+		bad.addService("S", validBaseServiceOpts(), methodProto("M", ".test.bad.v1.Req", ".test.bad.v1.Resp", &bladev1.MethodOptions{
+			Http: &bladev1.HttpBinding{Method: "GET", Path: "/bad", RequestMode: bladev1.RequestMode_QUERY},
+			Auth: &bladev1.AuthPolicy{Access: bladev1.AccessLevel_AUTHENTICATED},
+		}))
+		_, err := contract.Load(bad.build(t))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "collides with query_aliases")
+	})
+}

@@ -46,7 +46,7 @@ func openOrderTestDB(t *testing.T) *gorm.DB {
 			quantity INTEGER NOT NULL, total_points INTEGER NOT NULL DEFAULT 0, sale_revision INTEGER NOT NULL DEFAULT 1,
 			delivery_type TEXT NOT NULL, product_asset_id INTEGER, asset_display_name TEXT,
 			usage_button_text TEXT NOT NULL DEFAULT '', redeem_url TEXT NOT NULL DEFAULT '', usage_guide TEXT NOT NULL DEFAULT '',
-			exchange_notice TEXT NOT NULL DEFAULT '',
+			exchange_notice TEXT NOT NULL DEFAULT '', refundable BOOLEAN NOT NULL DEFAULT 0,
 			tenant_id TEXT NOT NULL,
 			create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL,
 			update_user INTEGER NOT NULL DEFAULT 0, update_time DATETIME NOT NULL
@@ -73,6 +73,7 @@ func openOrderTestDB(t *testing.T) *gorm.DB {
 		`CREATE TABLE blade_commerce_delivery (
 			id INTEGER PRIMARY KEY, order_item_id INTEGER NOT NULL, unit_no INTEGER NOT NULL,
 			delivery_type TEXT NOT NULL, card_id INTEGER, entitlement_id INTEGER, buyer_used_time DATETIME,
+			first_viewed_at DATETIME,
 			tenant_id TEXT NOT NULL, create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL
 		)`,
 	} {

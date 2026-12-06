@@ -7,15 +7,26 @@ import (
 
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/auditlog"
-	"github.com/go-blade/pkg/response"
-	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
+
+type vpnPanelStatusCountsVO struct {
+	All       int64 `json:"all"`
+	Connected int64 `json:"connected"`
+	Alert     int64 `json:"alert"`
+	Disabled  int64 `json:"disabled"`
+}
+
+type vpnPanelPageVO struct {
+	Records      []vpnPanelConfigView    `json:"records"`
+	Total        int64                   `json:"total"`
+	Size         int64                   `json:"size"`
+	Current      int64                   `json:"current"`
+	Pages        int64                   `json:"pages"`
+	StatusCounts *vpnPanelStatusCountsVO `json:"statusCounts,omitempty"`
+}
 
 const vpnPanelPath = "/blade-vpn/panel"
 
@@ -58,90 +69,70 @@ type vpnPanelConfigView struct {
 	Probe          *vpnPanelStatus `json:"probe,omitempty"`
 }
 
-func handleListPanels(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPanelView, true, "无 VPN 面板操作权限",
-		HandleQueryToGRPC(nil, "", vpnPanelListRequest,
-			vpnPanelRPC(s, false, v1.VPNServiceClient.ListPanels), func(out *v1.ListPanelsResponse) *response.IPage[vpnPanelConfigView] {
-				rows := make([]vpnPanelConfigView, 0, len(out.GetRecords()))
-				for _, row := range out.GetRecords() {
-					rows = append(rows, vpnPanelConfigVO(row))
-				}
-				return response.NewIPage(rows, out.GetTotal(), int64(out.GetCurrent()), int64(out.GetSize()))
-			}))
+func listPanelsBeforeInvoke(_ context.Context, r *http.Request, req *v1.ListPanelsRequest) error {
+	current, size, err := vpnPlanPageApply(r, req.GetCurrent(), req.GetSize())
+	if err != nil {
+		return err
+	}
+	req.Current = current
+	req.Size = size
+	return nil
 }
 
-func handleGetPanel(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPanelView, true, "无 VPN 面板操作权限",
-		HandleQueryToGRPC(nil, "", vpnPanelDetailRequest,
-			vpnPanelRPC(s, false, v1.VPNServiceClient.GetPanel), vpnPanelConfigVO))
+func vpnPanelsPageVO(out *v1.ListPanelsResponse) any {
+	rows := make([]vpnPanelConfigView, 0, len(out.GetRecords()))
+	for _, row := range out.GetRecords() {
+		rows = append(rows, vpnPanelConfigViewFromProto(row))
+	}
+	size := int64(out.GetSize())
+	var pages int64
+	if size > 0 {
+		pages = (out.GetTotal() + size - 1) / size
+	}
+	page := &vpnPanelPageVO{
+		Records: rows,
+		Total:   out.GetTotal(),
+		Size:    size,
+		Current: int64(out.GetCurrent()),
+		Pages:   pages,
+	}
+	if sc := out.GetStatusCounts(); sc != nil {
+		page.StatusCounts = &vpnPanelStatusCountsVO{
+			All:       sc.GetAll(),
+			Connected: sc.GetConnected(),
+			Alert:     sc.GetAlert(),
+			Disabled:  sc.GetDisabled(),
+		}
+	}
+	return page
+}
+
+func panelIDBeforeInvoke(_ context.Context, _ *http.Request, req *v1.PanelIDRequest) error {
+	if req.GetId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "面板 ID 无效")
+	}
+	return nil
 }
 
 func handleSavePanel(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPanelEdit, true, "无 VPN 面板操作权限",
+	return requireVPNPermission(s, "", true, "无 VPN 面板操作权限",
 		HandleJSONToGRPC(nil, "", vpnPanelSaveRequest,
-			vpnPanelRPC(s, true, v1.VPNServiceClient.SavePanel), vpnPanelConfigVO,
+			callVPNRPC(s, true, vpnPanelRPCErrOpts, v1.VPNServiceClient.SavePanel), vpnPanelConfigViewFromProto,
 			func(_ http.ResponseWriter, r *http.Request, out *v1.PanelView) error {
 				auditlog.SetOperationMetadata(r.Context(), strconv.FormatInt(out.GetId(), 10), "")
 				return nil
 			}))
 }
 
-func handleDeletePanel(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPanelEdit, true, "无 VPN 面板操作权限",
-		HandleJSONToGRPC(nil, "", vpnPanelDeleteRequest,
-			vpnPanelRPC(s, true, v1.VPNServiceClient.DeletePanel), vpnPanelConfigVO))
+func deletePanelBeforeInvoke(_ context.Context, _ *http.Request, req *v1.PanelRevisionRequest) error {
+	if req.GetId() <= 0 || req.GetRevision() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "面板 ID 或修订无效")
+	}
+	return nil
 }
 
-func handleProbePanel(s *svc.ServiceContext) http.HandlerFunc {
-	return requireVPNPermission(s, v1.PermissionPanelProbe, true, "无 VPN 面板操作权限",
-		HandleJSONToGRPC(nil, "",
-			func(ctx context.Context, in *vpnPanelID) (*v1.PanelIDRequest, error) {
-				if in.ID <= 0 {
-					return nil, xerr.NewCodeError(xerr.RequestParamError, "面板 ID 无效")
-				}
-				auditlog.SetOperationMetadata(ctx, strconv.FormatInt(in.ID.Int64(), 10), "")
-				return &v1.PanelIDRequest{Id: in.ID.Int64()}, nil
-			}, vpnPanelRPC(s, true, v1.VPNServiceClient.ProbePanel), vpnPanelConfigVO))
-}
-
-func vpnPanelRPC[Req, Resp any](s *svc.ServiceContext, write bool, call func(v1.VPNServiceClient, context.Context, *Req, ...grpc.CallOption) (*Resp, error)) func(context.Context, *Req, ...grpc.CallOption) (*Resp, error) {
-	return func(ctx context.Context, req *Req, opts ...grpc.CallOption) (*Resp, error) {
-		if write {
-			opts = append(opts, rpc.WithoutRetry())
-		}
-		out, err := call(s.VPNClient, ctx, req, opts...)
-		switch status.Code(err) {
-		case codes.Unavailable, codes.DeadlineExceeded:
-			return nil, xerr.NewCodeError(xerr.ServiceUnavailable, "VPN 面板管理暂不可用")
-		case codes.AlreadyExists, codes.Aborted, codes.FailedPrecondition:
-			return nil, xerr.NewCodeError(xerr.RequestParamError, status.Convert(err).Message())
-		case codes.Internal, codes.Unknown, codes.DataLoss:
-			return nil, status.Error(codes.Internal, "VPN 面板管理内部错误")
-		default:
-			return out, err
-		}
-	}
-}
-
-func vpnPanelListRequest(r *http.Request) (*v1.ListPanelsRequest, error) {
-	query, err := vpnQuery(r, "current", "size")
-	if err != nil {
-		return nil, err
-	}
-	current, size, err := vpnPlanPage(query.Get("current"), query.Get("size"))
-	return &v1.ListPanelsRequest{Current: current, Size: size}, err
-}
-
-func vpnPanelDetailRequest(r *http.Request) (*v1.PanelIDRequest, error) {
-	query, err := vpnQuery(r, "id")
-	if err != nil {
-		return nil, err
-	}
-	id, err := strconv.ParseInt(query.Get("id"), 10, 64)
-	if err != nil || id <= 0 {
-		return nil, xerr.NewCodeError(xerr.RequestParamError, "面板 ID 无效")
-	}
-	return &v1.PanelIDRequest{Id: id}, nil
+func vpnPanelConfigVO(in *v1.PanelView) any {
+	return vpnPanelConfigViewFromProto(in)
 }
 
 func vpnPanelDeleteRequest(ctx context.Context, in *vpnPanelRevision) (*v1.PanelRevisionRequest, error) {
@@ -169,7 +160,7 @@ func vpnPanelSaveRequest(ctx context.Context, in *vpnPanelSave) (*v1.SavePanelRe
 		Origin: in.Origin, Username: in.Username, Password: in.Password, Enabled: *in.Enabled, CreateProtocol: in.CreateProtocol}, nil
 }
 
-func vpnPanelConfigVO(in *v1.PanelView) vpnPanelConfigView {
+func vpnPanelConfigViewFromProto(in *v1.PanelView) vpnPanelConfigView {
 	view := vpnPanelConfigView{
 		ID: snowflake.ID(in.GetId()), Revision: strconv.FormatInt(in.GetRevision(), 10), Key: in.GetKey(),
 		Name: in.GetName(), Origin: in.GetOrigin(), MaskedUsername: in.GetMaskedUsername(),

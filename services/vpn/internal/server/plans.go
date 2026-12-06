@@ -13,6 +13,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"google.golang.org/grpc/codes"
@@ -44,8 +45,9 @@ type catalogPlan struct {
 	UpdateTime         time.Time
 	Status             int16
 	IsDeleted          int16
-	Published          *catalogVersion `gorm:"foreignKey:PublishedVersionID;references:ID"`
-	Draft              *catalogVersion `gorm:"foreignKey:DraftVersionID;references:ID"`
+	// 仅用于 GORM Preload 关联查询拼装，不在数据库创建任何外键约束。
+	Published *catalogVersion `gorm:"foreignKey:PublishedVersionID;references:ID"`
+	Draft     *catalogVersion `gorm:"foreignKey:DraftVersionID;references:ID"`
 }
 
 // TableName 返回套餐目录表名。
@@ -79,7 +81,15 @@ func (s *Server) planAccess(ctx context.Context, permission string) (*gorm.DB, *
 	if s.db == nil || s.inventoryOff {
 		return nil, nil, status.Error(codes.Unavailable, "VPN 套餐目录未启用")
 	}
-	policy, err := s.access.ResolveBusinessAccess(ctx, &systemv1.ResolveBusinessAccessRequest{Permission: permission})
+	req := &systemv1.ResolveBusinessAccessRequest{Permission: permission}
+	if policy, ok := rpc.ResolvedBusinessAccess(ctx, req); ok {
+		if !policy.GetAllowed() || !policy.GetAllData() || policy.GetUserId() != claims.UserID {
+			return nil, nil, status.Error(codes.PermissionDenied, "无套餐操作权限")
+		}
+		ctx = database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
+		return s.db.WithContext(ctx), policy, nil
+	}
+	policy, err := s.access.ResolveBusinessAccess(ctx, req)
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.PermissionDenied, codes.Unauthenticated:
@@ -103,19 +113,14 @@ func planWithVersions(db *gorm.DB, tid string) *gorm.DB {
 }
 
 func catalogPage(current, size int32) (int, int, error) {
-	if current == 0 {
-		current = 1
-	}
-	if size == 0 {
-		size = 10
-	}
-	if current < 1 || current > 100000 || size < 1 || size > 50 {
+	c, s, err := database.ValidatePageWithDefault(int64(current), int64(size), 10, 50)
+	if err != nil || c > 100000 {
 		return 0, 0, status.Error(codes.InvalidArgument, "分页参数无效")
 	}
-	return int(current), int(size), nil
+	return int(c), int(s), nil
 }
 
-// ListPlans 返回当前租户的套餐目录。
+// ListPlans 返回当前租户的套餐目录，支持关键字与状态筛选及全量状态计数。
 func (s *Server) ListPlans(ctx context.Context, req *v1.ListPlansRequest) (*v1.ListPlansResponse, error) {
 	db, _, err := s.planAccess(ctx, v1.PermissionPlanView)
 	if err != nil {
@@ -125,14 +130,63 @@ func (s *Server) ListPlans(ctx context.Context, req *v1.ListPlansRequest) (*v1.L
 	if err != nil {
 		return nil, err
 	}
+	keyword := strings.TrimSpace(req.GetKeyword())
+	if utf8.RuneCountInString(keyword) > 100 {
+		return nil, status.Error(codes.InvalidArgument, "搜索关键字过长")
+	}
+	filterStatus := strings.TrimSpace(req.GetStatus())
+	switch filterStatus {
+	case "", "all", "published", "has_draft", "retired":
+	default:
+		return nil, status.Error(codes.InvalidArgument, "套餐状态筛选无效")
+	}
 	tid := tenant.FromTenant(ctx)
 	out := &v1.ListPlansResponse{Current: int32(current), Size: int32(size)}
 	var plans []catalogPlan
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := planRows(tx, tid).Count(&out.Total).Error; err != nil {
+		baseQ := planRows(tx, tid)
+		if keyword != "" {
+			like := "%" + strings.ToLower(keyword) + "%"
+			baseQ = baseQ.Where(
+				"(LOWER(code) LIKE ? OR EXISTS (SELECT 1 FROM blade_vpn_plan_version v WHERE v.tenant_id = blade_vpn_plan.tenant_id AND (v.id = blade_vpn_plan.published_version_id OR v.id = blade_vpn_plan.draft_version_id) AND LOWER(v.name) LIKE ?))",
+				like, like,
+			)
+		}
+		var counts struct {
+			AllCount       int64 `gorm:"column:all_count"`
+			PublishedCount int64 `gorm:"column:published_count"`
+			HasDraftCount  int64 `gorm:"column:has_draft_count"`
+			RetiredCount   int64 `gorm:"column:retired_count"`
+		}
+		if err := baseQ.Session(&gorm.Session{}).Select(
+			"COUNT(*) AS all_count, "+
+				"COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS published_count, "+
+				"COALESCE(SUM(CASE WHEN draft_version_id IS NOT NULL AND status <> ? THEN 1 ELSE 0 END), 0) AS has_draft_count, "+
+				"COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS retired_count",
+			planPublished, planRetired, planRetired,
+		).Scan(&counts).Error; err != nil {
 			return err
 		}
-		return planWithVersions(tx, tid).Order("id DESC").Limit(size).Offset((current - 1) * size).Find(&plans).Error
+		out.StatusCounts = &v1.PlanStatusCounts{
+			All:       counts.AllCount,
+			Published: counts.PublishedCount,
+			HasDraft:  counts.HasDraftCount,
+			Retired:   counts.RetiredCount,
+		}
+		listQ := baseQ.Session(&gorm.Session{})
+		switch filterStatus {
+		case "published":
+			listQ = listQ.Where("status = ?", planPublished)
+		case "has_draft":
+			listQ = listQ.Where("draft_version_id IS NOT NULL AND status <> ?", planRetired)
+		case "retired":
+			listQ = listQ.Where("status = ?", planRetired)
+		}
+		if err := listQ.Count(&out.Total).Error; err != nil {
+			return err
+		}
+		return listQ.Preload("Published", "tenant_id = ?", tid).Preload("Draft", "tenant_id = ?", tid).
+			Order("id DESC").Limit(size).Offset((current - 1) * size).Find(&plans).Error
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, planDBError(err)

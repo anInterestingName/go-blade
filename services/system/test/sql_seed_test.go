@@ -1,10 +1,11 @@
-// Package test 提供系统管理微服务与部署 SQL 脚本（Schema 与 Seed Data）的自动化校验测试。
+// Package test 提供系统管理微服务与 PostgreSQL 部署脚本（Schema 与 Seed Data）的自动化校验测试。
 package test
 
 import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -13,20 +14,41 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// TestDeploySQL_SchemaAndSeedValidation 校验 deploy/sql/01_schema.sql 与 deploy/sql/02_seed_data.sql 的表结构、种子数据完整性及 admin 账号 bcrypt 密码哈希。
+// TestDeploySQL_SchemaAndSeedValidation 校验 PostgreSQL 权威迁移脚本与开发种子的表结构、种子数据完整性及 admin 账号 bcrypt 密码哈希。
 func TestDeploySQL_SchemaAndSeedValidation(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "..", "deploy", "sql", "01_schema.sql")
-	seedPath := filepath.Join("..", "..", "..", "deploy", "sql", "02_seed_data.sql")
+	migDir := filepath.Join("..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	refSeedPath := filepath.Join(migDir, "000002_reference_seed.up.sql")
+	devSeedPath := filepath.Join("..", "..", "..", "deploy", "sql", "postgresql", "seed", "development.sql")
 
-	schemaBytes, err := os.ReadFile(schemaPath)
-	require.NoError(t, err, "读取 01_schema.sql 失败")
-	schemaSQL := string(schemaBytes)
+	entries, err := os.ReadDir(migDir)
+	require.NoError(t, err, "读取 PostgreSQL 迁移目录失败")
+	var migFiles []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".up.sql") {
+			migFiles = append(migFiles, entry.Name())
+		}
+	}
+	sort.Strings(migFiles)
+	require.NotEmpty(t, migFiles, "PostgreSQL 迁移目录为空")
 
-	seedBytes, err := os.ReadFile(seedPath)
-	require.NoError(t, err, "读取 02_seed_data.sql 失败")
-	seedSQL := string(seedBytes)
+	var allMigrations strings.Builder
+	for _, name := range migFiles {
+		raw, readErr := os.ReadFile(filepath.Join(migDir, name))
+		require.NoError(t, readErr, "读取迁移脚本失败: %s", name)
+		allMigrations.Write(raw)
+		allMigrations.WriteByte('\n')
+	}
+	schemaSQL := allMigrations.String()
 
-	// 1. 校验 01_schema.sql 中 9 张核心表的建表语句及关键列定义
+	refSeedBytes, err := os.ReadFile(refSeedPath)
+	require.NoError(t, err, "读取 000002_reference_seed.up.sql 失败")
+	refSeedSQL := string(refSeedBytes)
+
+	devSeedBytes, err := os.ReadFile(devSeedPath)
+	require.NoError(t, err, "读取 development.sql 失败")
+	devSeedSQL := string(devSeedBytes)
+
+	// 1. 校验 PostgreSQL 权威迁移中核心表的建表语句及关键列定义
 	expectedTablesAndColumns := map[string][]string{
 		"blade_tenant": {
 			"id", "tenant_id", "tenant_name", "linkman", "contact_number", "address",
@@ -68,7 +90,7 @@ func TestDeploySQL_SchemaAndSeedValidation(t *testing.T) {
 			"status", "retry_count", "max_retries", "next_retry_at", "error_msg", "created_at", "updated_at",
 		},
 		"blade_param": {
-			"id", "tenant_id", "param_name", "param_key", "param_value", "remark", "lock_version", "managed_key",
+			"id", "tenant_id", "param_name", "param_key", "param_value", "remark", "lock_version",
 			"create_user", "create_dept", "create_time", "update_user", "update_time", "status", "is_deleted",
 		},
 		"blade_setting_audit": {
@@ -128,32 +150,40 @@ func TestDeploySQL_SchemaAndSeedValidation(t *testing.T) {
 	}
 
 	for table, cols := range expectedTablesAndColumns {
-		createStmt := "CREATE TABLE IF NOT EXISTS `" + table + "`"
-		assert.Contains(t, schemaSQL, createStmt, "01_schema.sql 缺少表定义: %s", table)
+		block := extractPGTableBlock(schemaSQL, table)
+		require.NotEmpty(t, block, "PostgreSQL 迁移缺少表定义: %s", table)
 		for _, col := range cols {
-			assert.Contains(t, schemaSQL, "`"+col+"`", "表 %s 缺少列定义: %s", table, col)
+			colPattern := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(col) + `\s+`)
+			assert.True(t, colPattern.MatchString(block), "表 %s 缺少列定义: %s", table, col)
 		}
 	}
 
-	// 2. 校验 02_seed_data.sql 中核心业务表的 INSERT 语句完整性
-	seedTables := []string{
+	// 2. 校验参考种子（000002）与开发种子（development.sql）的核心业务表 INSERT 语句完整性
+	refSeedTables := []string{
 		"blade_tenant",
 		"blade_role",
-		"blade_dept",
-		"blade_user",
 		"blade_menu",
 		"blade_role_menu",
 		"blade_dict",
-		"blade_notice",
 		"blade_param",
-		"blade_post",
 		"blade_region",
 	}
-	for _, table := range seedTables {
-		assert.Contains(t, seedSQL, "INSERT IGNORE INTO `"+table+"`", "02_seed_data.sql 缺少表 %s 的种子数据 INSERT 语句", table)
+	for _, table := range refSeedTables {
+		assert.Contains(t, refSeedSQL, "INSERT INTO "+table+" ", "000002_reference_seed.up.sql 缺少表 %s 的种子数据 INSERT 语句", table)
 	}
 
-	// 3. 校验网关 requireWritePerm 所需的权限码及规范权限码在 02_seed_data.sql 中均已覆盖
+	devSeedTables := []string{
+		"blade_dept",
+		"blade_user",
+		"blade_post",
+		"blade_notice",
+		"blade_param",
+	}
+	for _, table := range devSeedTables {
+		assert.Contains(t, devSeedSQL, "INSERT INTO "+table+" ", "development.sql 缺少表 %s 的开发种子 INSERT 语句", table)
+	}
+
+	// 3. 校验网关 requireWritePerm 所需的权限码及规范权限码在 PostgreSQL 迁移种子中均已覆盖
 	requiredActions := []string{
 		"user:add", "user:delete", "user:reset",
 		"dept:add", "dept:delete",
@@ -177,18 +207,33 @@ func TestDeploySQL_SchemaAndSeedValidation(t *testing.T) {
 		"vpn:settings:view", "vpn:settings:edit",
 	}
 	for _, act := range requiredActions {
-		assert.Contains(t, seedSQL, "'"+act+"'", "02_seed_data.sql 缺少按钮权限码: %s", act)
+		assert.Contains(t, schemaSQL, "'"+act+"'", "PostgreSQL 迁移缺少按钮权限码: %s", act)
 	}
 
-	// 4. 提取 02_seed_data.sql 中 admin 用户的 bcrypt 哈希字符串，使用 bcrypt.CompareHashAndPassword 校验明文 "admin123"
+	// 4. 提取 development.sql 中 admin 用户的 bcrypt 哈希字符串，校验明文 "admin123"
 	reBcrypt := regexp.MustCompile(`\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}`)
-	matches := reBcrypt.FindAllString(seedSQL, -1)
-	require.NotEmpty(t, matches, "未能在 02_seed_data.sql 中提取到合法的 bcrypt 哈希字符串")
+	matches := reBcrypt.FindAllString(devSeedSQL, -1)
+	require.NotEmpty(t, matches, "未能在 development.sql 中提取到合法的 bcrypt 哈希字符串")
 
 	adminHash := strings.TrimSpace(matches[0])
 	err = bcrypt.CompareHashAndPassword([]byte(adminHash), []byte("admin123"))
 	if err != nil {
 		genHash, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
-		t.Fatalf("02_seed_data.sql 中 admin 密码哈希 (%s) 与 'admin123' 不匹配: %v (可用哈希示例: %s)", adminHash, err, string(genHash))
+		t.Fatalf("development.sql 中 admin 密码哈希 (%s) 与 'admin123' 不匹配: %v (可用哈希示例: %s)", adminHash, err, string(genHash))
 	}
+}
+
+// extractPGTableBlock 从合并后的 PostgreSQL DDL 中提取指定表的 CREATE TABLE (...) 主体，确保列校验精确落在对应表内。
+func extractPGTableBlock(sqlText, table string) string {
+	marker := "CREATE TABLE " + table + " ("
+	start := strings.Index(sqlText, marker)
+	if start < 0 {
+		return ""
+	}
+	rest := sqlText[start:]
+	end := strings.Index(rest, "\n);")
+	if end < 0 {
+		return rest
+	}
+	return rest[:end+3]
 }

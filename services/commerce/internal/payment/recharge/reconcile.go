@@ -4,7 +4,6 @@ package recharge
 import (
 	"context"
 	"errors"
-	"hash/fnv"
 	"strings"
 	"time"
 
@@ -13,89 +12,82 @@ import (
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
-	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/riverqueue/river"
 	"gorm.io/gorm"
 )
 
 var billZone = time.FixedZone("UTC+08", 8*60*60)
 
-const reconciliationInterval = time.Hour
-const reconciliationLockTTL = 55 * time.Minute
-const reconcilePageSize = 100
+const (
+	// PaymentReconcileRiverKind 是商城支付对账周期任务在 River（river_commerce）中的唯一作业 Kind。
+	PaymentReconcileRiverKind = "commerce_payment_reconcile"
+	// PaymentReconcileTaskName 是商城支付对账任务在非 PostgreSQL 回退调度器中的任务名。
+	PaymentReconcileTaskName = "commerce-payment-reconcile"
+	// DefaultReconciliationInterval 是商城支付对账的默认执行周期（1 小时）。
+	DefaultReconciliationInterval = time.Hour
+	// PaymentReconcileTimeout 是单轮支付对账的默认执行超时预算（12 分钟）。
+	PaymentReconcileTimeout = 12 * time.Minute
 
-// RunReconciliation 周期性核对已出账交易和滞留任务。
-func (s Service) RunReconciliation(ctx context.Context) {
-	if s.Configuration.DB == nil || s.Configuration.Tenant == "" || s.Configuration.Keys == nil {
-		return
-	}
-	scheduler := job.NewScheduler()
-	name := "commerce.payment.reconcile." + s.Configuration.Tenant
-	if err := scheduler.RegisterInterval(name, reconciliationInterval, s.reconcileOnce,
-		job.WithTimeout(12*time.Minute), job.WithDistributedLock(true, reconciliationLockTTL), job.WithUnlockOnFinish(false)); err != nil {
-		logx.WithContext(ctx).Errorw("充值对账调度无法注册", logx.Field("reason", errorCategory(err)))
-		return
-	}
-	ticker := time.NewTicker(reconciliationInterval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		if err := scheduler.RunOnce(ctx, name); err != nil && ctx.Err() == nil {
-			logx.WithContext(ctx).Errorw("部分充值对账未完成，将在下轮重试", logx.Field("reason", errorCategory(err)))
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	reconcilePageSize = 100
+)
+
+// PaymentReconcileArgs 定义商城支付对账周期作业的 River 参数载荷。
+type PaymentReconcileArgs struct{}
+
+// Kind 返回商城支付对账作业在 River 中的唯一 Kind 标识。
+func (PaymentReconcileArgs) Kind() string {
+	return PaymentReconcileRiverKind
 }
 
-func reconcileLockKey(tenantID string) int64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte("commerce.payment.reconcile:"))
-	_, _ = h.Write([]byte(tenantID))
-	return int64(h.Sum64())
+// ReconcileReady 返回当前支付服务是否满足后台支付对账的运行前提。
+func (s Service) ReconcileReady() bool {
+	return s.Configuration.DB != nil && s.Configuration.Tenant != "" && s.Configuration.Keys != nil
 }
 
-func acquireReconcileAdvisoryLock(ctx context.Context, db *gorm.DB, tenantID string) (func(), bool, error) {
-	if db == nil || db.Dialector == nil || db.Dialector.Name() != "postgres" {
-		return func() {}, true, nil
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, false, err
-	}
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	key := reconcileLockKey(tenantID)
-	var locked bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&locked); err != nil {
-		_ = conn.Close()
-		return nil, false, err
-	}
-	if !locked {
-		_ = conn.Close()
-		return nil, false, nil
-	}
-	return func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
-		_ = conn.Close()
-	}, true, nil
-}
-
-func (s Service) reconcileOnce(ctx context.Context) error {
-	release, acquired, err := acquireReconcileAdvisoryLock(ctx, s.Configuration.DB, s.Configuration.Tenant)
-	if err != nil {
-		return err
-	}
-	if !acquired {
+// ReconcileOnce 执行一轮无状态、可幂等重入的已出账交易与滞留任务对账。
+// 多副本互斥与周期重试交由 RiverRuntime（river_commerce）统一调度；运行前提未就绪时安全跳过。
+func (s Service) ReconcileOnce(ctx context.Context) error {
+	if !s.ReconcileReady() {
 		return nil
 	}
-	defer release()
 	return s.reconcile(ctx)
+}
+
+// RegisterPaymentReconcileWorker 将纯支付对账逻辑 ReconcileOnce 注册为 RiverRuntime 周期 Worker。
+// 支持 RunOnStart=true、12 分钟超时预算与 UniqueOpts 防重；运行前提未就绪时返回 (false, nil)。
+func (s Service) RegisterPaymentReconcileWorker(rt *job.RiverRuntime, interval time.Duration) (bool, error) {
+	if rt == nil || !s.ReconcileReady() {
+		return false, nil
+	}
+	if interval <= 0 {
+		interval = DefaultReconciliationInterval
+	}
+	timeout := PaymentReconcileTimeout
+	if interval < timeout && interval >= 5*time.Second {
+		timeout = interval
+	}
+	uniquePeriod := interval
+	if uniquePeriod < time.Second {
+		uniquePeriod = time.Second
+	}
+	if err := job.AddRiverTask[PaymentReconcileArgs](rt, s.ReconcileOnce, timeout); err != nil {
+		return false, err
+	}
+	if err := rt.AddPeriodicInterval(interval, func() (river.JobArgs, *river.InsertOpts) {
+		return PaymentReconcileArgs{}, &river.InsertOpts{
+			MaxAttempts: 3,
+			UniqueOpts: river.UniqueOpts{
+				ByPeriod: uniquePeriod,
+				ByQueue:  true,
+			},
+		}
+	}, &job.PeriodicJobOptions{
+		ID:         PaymentReconcileRiverKind,
+		RunOnStart: true,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s Service) reconcile(ctx context.Context) error {
@@ -136,7 +128,7 @@ func (s Service) reconcile(ctx context.Context) error {
 			adapter, e = s.adapter(route)
 			if e == nil {
 				switch route.Channel {
-				case channel.Allinpay, channel.Epay:
+				case channel.Allinpay, channel.Epay, channel.EpayV2:
 					e = reconcileTransactions(ctx, session, route, adapter, since)
 				default:
 					e = errors.Join(reconcileBill(ctx, session, route, adapter, day),
@@ -160,12 +152,14 @@ func flagStalled(session *domain.Session, cutoff time.Time) error {
 		}
 	}
 	var refunds []struct {
-		refundRow
-		Channel string
+		MerchantID       snowflake.ID
+		PaymentID        snowflake.ID
+		MerchantRefundNo string
+		Channel          string
 	}
 	if err := session.DB.Table("blade_commerce_payment_refund AS f").
 		Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id AND p.merchant_id = f.merchant_id").
-		Where("f.tenant_id = ? AND f.create_time <= ? AND f.state NOT IN ('FAILED','SUCCEEDED')", session.Tenant, cutoff).
+		Where("f.tenant_id = ? AND f.create_time <= ? AND f.state IN ('NEEDS_REVIEW','PENDING','UNKNOWN','MANUAL_CONFIRM','RESTORE_PENDING')", session.Tenant, cutoff).
 		Select("f.merchant_id, f.payment_id, f.merchant_refund_no, p.channel").Find(&refunds).Error; err != nil {
 		return err
 	}
@@ -230,6 +224,9 @@ func reconcileTransactions(ctx context.Context, session *domain.Session, route c
 }
 
 func reconcileRefundFacts(ctx context.Context, session *domain.Session, route configuration.Route, adapter channel.Adapter, since time.Time) error {
+	if !channel.SupportsRefundQuery(route.Channel) {
+		return nil
+	}
 	var errs error
 	var lastID snowflake.ID
 	for {
@@ -237,9 +234,13 @@ func reconcileRefundFacts(ctx context.Context, session *domain.Session, route co
 			return errors.Join(errs, ctx.Err())
 		}
 		var rows []struct {
-			refundRow
-			MerchantOrderNo, ChannelTradeNo string
-			AmountFen                       int64
+			ID               snowflake.ID
+			PaymentID        snowflake.ID
+			MerchantRefundNo string
+			ChannelRefundNo  string
+			MerchantOrderNo  string
+			ChannelTradeNo   string
+			AmountFen        int64
 		}
 		if err := session.DB.Table("blade_commerce_payment_refund AS f").
 			Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id AND p.merchant_id = f.merchant_id").

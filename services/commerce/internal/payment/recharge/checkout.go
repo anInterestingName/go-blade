@@ -14,6 +14,7 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/asset"
@@ -21,6 +22,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
+	"github.com/go-blade/services/commerce/internal/payment/promo"
 	"gorm.io/gorm"
 )
 
@@ -30,12 +32,26 @@ const maxActiveUnpaidPerBuyer = 10
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 
+// RefundNotifier 定义退款审核与人工核实状态变更后的跨服务定向通知与消红点回调契约。
+type RefundNotifier interface {
+	// NotifyRefundPending 在买家提交充值退款申请进入待审核后通知租户运营。
+	NotifyRefundPending(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund)
+	// NotifyRefundResolved 在运营审批闭环或买家撤销后归档运营待办，并在审批结果时通知买家本人。
+	NotifyRefundResolved(ctx context.Context, refundID, rechargeID, buyerID snowflake.ID, amountFen, points int64, handleResult string, handledBy int64, handledByName, reviewNote string)
+	// NotifyManualConfirmRequired 在易支付 V1 退款结果未确认进入 MANUAL_CONFIRM 后向租户运营投递待人工核实通知。
+	NotifyManualConfirmRequired(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund)
+	// NotifyManualRefundResolved 在运营人工核实结案后消除全员待核实红点，并向买家投递最终退款结果通知。
+	NotifyManualRefundResolved(ctx context.Context, refundID, rechargeID, buyerID snowflake.ID, amountFen, points int64, outcome string, handledBy int64, handledByName string)
+}
+
 // Service 使用已授权的商城会话和原商户处理充值。
 type Service struct {
 	// Configuration 提供经营租户、数据库和支付路由。
 	Configuration configuration.Service
 	// NewAdapter 为模拟渠道测试提供替换入口，运行时默认使用实际适配器。
 	NewAdapter func(channel.Merchant) (channel.Adapter, error)
+	// RefundNotifier 为可选的跨服务定向通知回调（由 Wave 3 接入 System/Desk）。
+	RefundNotifier RefundNotifier
 }
 
 // ValidateURLs 检查部署端配置的回调源站和可选回跳地址。
@@ -58,6 +74,27 @@ func (s Service) open(ctx context.Context) (*domain.Session, error) {
 	return domain.Open(ctx, s.Configuration.DB, s.Configuration.Tenant)
 }
 
+func (s Service) requirePromoEnabled(ctx context.Context) error {
+	if s.Configuration.Settings == nil {
+		return domain.Fail(xerr.SettingsUnavailable)
+	}
+	res, err := s.Configuration.Settings.GetBool(ctx, v1.PromoRechargeEnabled, settings.ReadAuthoritative)
+	if err != nil {
+		switch {
+		case errors.Is(err, settings.ErrPermissionDenied):
+			return domain.Fail(xerr.Forbidden)
+		case errors.Is(err, settings.ErrUnauthenticated):
+			return domain.Fail(xerr.Unauthorized)
+		default:
+			return domain.Fail(xerr.SettingsUnavailable)
+		}
+	}
+	if !res.Value {
+		return domain.Fail(xerr.CommercePromoUnavailable)
+	}
+	return nil
+}
+
 // Checkout 先保存成交快照，再以稳定商户单号提交原渠道。
 func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) (*v1.RechargeCheckout, error) {
 	session, err := s.open(ctx)
@@ -74,17 +111,35 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 	if pricingMode == "" {
 		pricingMode = PricingModePackage
 	}
+	rawPromoCode := strings.TrimSpace(req.GetPromoCode())
+	hasPromo := rawPromoCode != ""
 	var (
-		packageID       snowflake.ID
-		packageRevision int64
-		customAmountFen int64
-		policyRevision  int64
-		expectedPoints  int64
-		hash            []byte
+		packageID         snowflake.ID
+		packageRevision   int64
+		customAmountFen   int64
+		policyRevision    int64
+		expectedPoints    int64
+		expectedAmountFen int64
+		normalizedPromo   string
+		promoNormErr      error
+		hash              []byte
 	)
+
+	if hasPromo {
+		var amtErr, ptsErr error
+		expectedAmountFen, amtErr = domain.ParsePositive(req.GetExpectedAmountFen())
+		expectedPoints, ptsErr = domain.ParsePositive(req.GetExpectedPoints())
+		if amtErr != nil || ptsErr != nil {
+			return nil, domain.Invalid()
+		}
+		normalizedPromo, promoNormErr = promo.NormalizeCode(rawPromoCode)
+	} else if req.GetExpectedAmountFen() != "" {
+		return nil, domain.Invalid()
+	}
+
 	switch pricingMode {
 	case PricingModePackage:
-		if req.GetAmountFen() != "" || req.GetPolicyRevision() != "" || req.GetExpectedPoints() != "" {
+		if req.GetAmountFen() != "" || req.GetPolicyRevision() != "" || (!hasPromo && req.GetExpectedPoints() != "") {
 			return nil, domain.Invalid()
 		}
 		var idErr, revErr error
@@ -93,7 +148,18 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		if idErr != nil || revErr != nil {
 			return nil, domain.Invalid()
 		}
-		hash, _ = hex.DecodeString(domain.Digest(packageID.String(), strconv.FormatInt(packageRevision, 10), method, terminal))
+		if hasPromo {
+			hashKeyPromo := normalizedPromo
+			if promoNormErr != nil {
+				hashKeyPromo = rawPromoCode
+			}
+			hash, _ = hex.DecodeString(domain.Digest(
+				packageID.String(), strconv.FormatInt(packageRevision, 10), method, terminal,
+				hashKeyPromo, strconv.FormatInt(expectedAmountFen, 10), strconv.FormatInt(expectedPoints, 10),
+			))
+		} else {
+			hash, _ = hex.DecodeString(domain.Digest(packageID.String(), strconv.FormatInt(packageRevision, 10), method, terminal))
+		}
 	case PricingModeCustom:
 		if req.GetPackageId() != "" || req.GetPackageRevision() != "" {
 			return nil, domain.Invalid()
@@ -101,15 +167,30 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		var amtErr, revErr, ptsErr error
 		customAmountFen, amtErr = domain.ParsePositive(req.GetAmountFen())
 		policyRevision, revErr = domain.ParsePositive(req.GetPolicyRevision())
-		expectedPoints, ptsErr = domain.ParsePositive(req.GetExpectedPoints())
+		if !hasPromo {
+			expectedPoints, ptsErr = domain.ParsePositive(req.GetExpectedPoints())
+		}
 		if amtErr != nil || revErr != nil || ptsErr != nil {
 			return nil, domain.Invalid()
 		}
-		hash, _ = hex.DecodeString(domain.Digest(PricingModeCustom, strconv.FormatInt(customAmountFen, 10),
-			strconv.FormatInt(policyRevision, 10), strconv.FormatInt(expectedPoints, 10), method, terminal))
+		if hasPromo {
+			hashKeyPromo := normalizedPromo
+			if promoNormErr != nil {
+				hashKeyPromo = rawPromoCode
+			}
+			hash, _ = hex.DecodeString(domain.Digest(
+				PricingModeCustom, strconv.FormatInt(customAmountFen, 10),
+				strconv.FormatInt(policyRevision, 10), strconv.FormatInt(expectedPoints, 10), method, terminal,
+				hashKeyPromo, strconv.FormatInt(expectedAmountFen, 10),
+			))
+		} else {
+			hash, _ = hex.DecodeString(domain.Digest(PricingModeCustom, strconv.FormatInt(customAmountFen, 10),
+				strconv.FormatInt(policyRevision, 10), strconv.FormatInt(expectedPoints, 10), method, terminal))
+		}
 	default:
 		return nil, domain.Invalid()
 	}
+
 	if row, err := replay(session, requestID, hash); row != nil || err != nil {
 		if err != nil {
 			return nil, err
@@ -124,6 +205,14 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 	if !enabled {
 		return nil, domain.Fail(xerr.CommerceRechargeUnavailable)
 	}
+	if hasPromo {
+		if err := s.requirePromoEnabled(ctx); err != nil {
+			return nil, err
+		}
+		if promoNormErr != nil {
+			return nil, domain.Fail(xerr.CommercePromoInvalid)
+		}
+	}
 
 	var rechargeID snowflake.ID
 	var paymentID snowflake.ID
@@ -132,6 +221,7 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
 		adapter = nil
 		owner, dept := snowflake.ID(tx.Actor.UserID), snowflake.ID(tx.Actor.DeptID)
+		// 严格固定锁序 1：blade_commerce_asset_account。
 		account, err := asset.LockAccount(ctx, tx, owner, dept, true)
 		if err != nil {
 			return err
@@ -157,15 +247,26 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		if activeUnpaid >= maxActiveUnpaidPerBuyer {
 			return domain.Fail(xerr.CommerceConflict)
 		}
+
+		// 严格固定锁序 2 & 3：blade_commerce_promo_campaign → blade_commerce_promo_code。
+		var lockedPromo promo.LockedPromo
+		if hasPromo {
+			lockedPromo, err = promo.LockForCheckout(tx, normalizedPromo)
+			if err != nil {
+				return err
+			}
+		}
+
 		addresses, err := s.Configuration.Addresses(ctx, tx)
 		if err != nil {
 			return err
 		}
 
+		// 严格固定锁序 4：blade_commerce_recharge_package / blade_commerce_custom_recharge_policy。
 		var (
-			amount          int64
-			points          int64
-			bonusPoints     int64
+			originalAmount  int64
+			basePoints      int64
+			tierBonusPoints int64
 			packageName     string
 			orderPackageID  any
 			orderPackageRev int64
@@ -180,11 +281,11 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 				}
 				return err
 			}
-			amount, err = domain.ParsePositive(pkg.AmountFen)
+			originalAmount, err = domain.ParsePositive(pkg.AmountFen)
 			if err != nil {
 				return err
 			}
-			points, err = domain.ParsePositive(pkg.Points)
+			basePoints, err = domain.ParsePositive(pkg.Points)
 			if err != nil {
 				return err
 			}
@@ -211,12 +312,12 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			if err != nil {
 				return err
 			}
-			if quote.TotalPoints != expectedPoints {
+			if !hasPromo && quote.TotalPoints != expectedPoints {
 				return domain.Fail(xerr.CommerceSaleChanged)
 			}
-			amount = customAmountFen
-			points = quote.TotalPoints
-			bonusPoints = quote.BonusPoints
+			originalAmount = customAmountFen
+			basePoints = quote.BasePoints
+			tierBonusPoints = quote.BonusPoints
 			packageName = customPackageDisplayName
 			orderPackageID = nil
 			orderPackageRev = 0
@@ -236,15 +337,69 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			clear(route.Fields)
 			return domain.Fail(xerr.CommerceRechargeUnavailable)
 		}
+
+		now := domain.Now()
+		rechargeID, paymentID = snowflake.NextID(), snowflake.NextID()
+
+		payableAmount := originalAmount
+		discountAmount := int64(0)
+		finalPoints := basePoints + tierBonusPoints
+		orderBonusPoints := tierBonusPoints
+		promoBonusPoints := int64(0)
+		var promoUsageID any = nil
+		promoCodeSnapshot := ""
+
+		if hasPromo {
+			campUsed, codeUsed, hasActiveReserve, countErr := promo.CountBuyerUsage(tx, lockedPromo.Campaign.ID, lockedPromo.Code.ID, owner)
+			if countErr != nil {
+				clear(route.Fields)
+				return countErr
+			}
+			pricingRes, evalErr := promo.EvaluatePricing(promo.PricingInput{
+				Campaign:             lockedPromo.Campaign,
+				Code:                 lockedPromo.Code,
+				BatchState:           lockedPromo.BatchState,
+				Now:                  now,
+				PricingMode:          pricingMode,
+				Channel:              route.Channel,
+				OriginalAmountFen:    originalAmount,
+				BasePoints:           basePoints,
+				TierBonusPoints:      tierBonusPoints,
+				UserCampaignUsed:     campUsed,
+				UserCodeUsed:         codeUsed,
+				HasActiveReservation: hasActiveReserve,
+			})
+			if evalErr != nil {
+				clear(route.Fields)
+				return evalErr
+			}
+			// 报价防漂移校验：实付或总积分与买家确认值不一致时绝不静默按原价建单，立即返回 48206。
+			if pricingRes.PayableAmountFen != expectedAmountFen || pricingRes.FinalPoints != expectedPoints {
+				clear(route.Fields)
+				return domain.Fail(xerr.CommerceSaleChanged)
+			}
+
+			usageID, reserveErr := promo.ReserveUsage(tx, lockedPromo, owner, rechargeID, pricingRes, now)
+			if reserveErr != nil {
+				clear(route.Fields)
+				return reserveErr
+			}
+			payableAmount = pricingRes.PayableAmountFen
+			discountAmount = pricingRes.DiscountAmountFen
+			finalPoints = pricingRes.FinalPoints
+			orderBonusPoints = pricingRes.TierBonusPoints
+			promoBonusPoints = pricingRes.PromoBonusPoints
+			promoUsageID = usageID
+			promoCodeSnapshot = lockedPromo.Code.DisplayCode
+		}
+
 		adapter, err = s.adapter(route)
 		if err != nil {
 			return domain.Fail(xerr.CommerceUnavailable)
 		}
-		now := domain.Now()
-		rechargeID, paymentID = snowflake.NextID(), snowflake.NextID()
 		request = channel.CheckoutRequest{
 			OrderNo: paymentID.String(), Method: method, Terminal: terminal,
-			Subject: "积分充值", AmountFen: amount, ExpiresAt: now.Add(checkoutTTL),
+			Subject: "积分充值", AmountFen: payableAmount, ExpiresAt: now.Add(checkoutTTL),
 			NotifyURL: notifyURL,
 			ReturnURL: returnTo(addresses.ReturnUrl, rechargeID),
 			ClientIP:  req.GetClientIp(),
@@ -254,7 +409,9 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			"request_id": requestID, "request_hash": hash, "pricing_mode": pricingMode,
 			"package_id": orderPackageID, "package_revision": orderPackageRev,
 			"custom_policy_revision": orderPolicyRev, "package_name": packageName,
-			"amount_fen": amount, "currency": channel.CNY, "points": points, "bonus_points": bonusPoints,
+			"amount_fen": payableAmount, "original_amount_fen": originalAmount, "discount_amount_fen": discountAmount,
+			"currency": channel.CNY, "points": finalPoints, "bonus_points": orderBonusPoints, "promo_bonus_points": promoBonusPoints,
+			"promo_usage_id": promoUsageID, "promo_code_snapshot": promoCodeSnapshot,
 			"credit_state": "UNPAID", "tenant_id": tx.Tenant,
 			"create_user": owner, "create_dept": dept, "create_time": now, "update_user": owner, "update_time": now,
 		}

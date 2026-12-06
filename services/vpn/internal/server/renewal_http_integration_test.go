@@ -25,6 +25,7 @@ import (
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	ct "github.com/go-blade/services/commerce/testkit"
@@ -115,14 +116,14 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 		})
 		checkErr(t, err)
 	}
-	fulfillmentRules := []rpc.TestMachineRule{{
+	fulfillmentRules := []rpctest.TestMachineRule{{
 		Target:   "vpn",
 		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
 		Scope:    "blade.rpc.vpn.fulfillment",
 		Callers:  []string{"commerce"},
 		Identity: "machine",
 	}}
-	machineIssuer := rpc.NewTestMachineIssuer(t, "commerce", "vpn")
+	machineIssuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
 	vpnTarget := renewalTestRPC(t, func(server *grpc.Server) {
 		v1.RegisterVPNServiceServer(server, vpn)
 		fv1.RegisterFulfillmentServiceServer(server, NewFulfillment(vpn, system, []string{"shop"}))

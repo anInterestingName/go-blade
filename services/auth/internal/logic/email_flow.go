@@ -13,10 +13,10 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
-	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -139,20 +139,34 @@ func (s *EmailLogic) storeFlow(ctx context.Context, db *gorm.DB, row *model.Emai
 	return db.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "slot"}}, DoUpdates: clause.AssignmentColumns([]string{"key", "email", "revision", "password_digest", "digest", "expires_at", "attempts"})}).Create(row).Error
 }
 
+func flowMailPurpose(flowPurpose string) string {
+	switch flowPurpose {
+	case "login":
+		return mail.PurposeLogin
+	case "enroll", "bind", "bind_source", "bind_target":
+		return mail.PurposeBindEmail
+	case passwordResetPurpose:
+		return mail.PurposePasswordReset
+	default:
+		return flowPurpose
+	}
+}
+
 func (s *EmailLogic) deliverFlow(ctx context.Context, row *model.EmailFlow, to, code string) error {
 	failure := func(cleanup context.Context) {
 		cleanup = tenant.WithTenant(cleanup, row.TenantID)
 		_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(row.Key)).Where("tenant_id = ?", row.TenantID).Delete(&model.EmailFlow{}).Error
 		logx.WithContext(cleanup).Error("email verification delivery failed")
 	}
-	delivery := mail.Delivery{To: to, Code: code, Failed: failure}
+	deliveryCtx := tenant.WithTenant(ctx, row.TenantID)
+	delivery := mail.Delivery{To: to, Code: code, Purpose: flowMailPurpose(row.Purpose), Failed: failure}
 	if s.svcCtx.MailQueue != nil {
-		if s.svcCtx.MailQueue.Submit(ctx, delivery) == nil {
+		if s.svcCtx.MailQueue.Submit(deliveryCtx, delivery) == nil {
 			return nil
 		}
 	} else {
-		send, cancel := context.WithTimeout(ctx, mail.DeliveryTimeout)
-		err := s.svcCtx.MailSender.Send(send, to, code)
+		send, cancel := context.WithTimeout(deliveryCtx, mail.DeliveryTimeout)
+		err := mail.SendWithPurpose(send, s.mailSender(), to, code, delivery.Purpose)
 		cancel()
 		if err == nil {
 			return nil
@@ -174,7 +188,7 @@ func (s *EmailLogic) sendFlow(ctx context.Context, req *authv1.SendEmailCodeRequ
 	if req.Transaction != "" && (len(req.Transaction) != 64 || req.Purpose == "bind") {
 		return nil, flowInvalid(ctx)
 	}
-	pass, err := pkgredis.VerifyCaptcha(ctx, req.CaptchaKey, req.CaptchaCode, true)
+	pass, err := pkgcaptcha.VerifyCaptcha(ctx, req.CaptchaKey, req.CaptchaCode, true)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "图形验证码服务不可用")
 	}
@@ -186,9 +200,9 @@ func (s *EmailLogic) sendFlow(ctx context.Context, req *authv1.SendEmailCodeRequ
 		identifier = req.Email
 	}
 	if req.Purpose == "bind" {
-		c := jwt.FromClaims(ctx)
-		if c == nil || c.TenantID != tenant.FromTenant(ctx) {
-			return nil, status.Error(codes.Unauthenticated, i18n.Text(ctx, "缺少登录身份", "Sign in to continue"))
+		c, err := jwt.RequireTenantClaims(ctx)
+		if err != nil {
+			return nil, err
 		}
 		var u model.User
 		if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ?", c.TenantID, c.UserID).First(&u).Error; err != nil {

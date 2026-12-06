@@ -4,17 +4,30 @@ package servicefulfillment
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/glebarez/sqlite"
+	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/config"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -134,4 +147,348 @@ func TestWorkerIdlePollDoesNotLogErrorOrCreateSpan(t *testing.T) {
 	if strings.Contains(logged, "blade_commerce_fulfillment_task") {
 		t.Fatalf("real SQL table name leaked in error log: %s", logged)
 	}
+}
+
+type stubFulfillmentUpstream struct {
+	fv1.FulfillmentServiceClient
+	submitFn func(context.Context, *fv1.SubmitFulfillmentRequest) (*fv1.FulfillmentResult, error)
+	getFn    func(context.Context, *fv1.GetFulfillmentRequest) (*fv1.FulfillmentResult, error)
+}
+
+func (s stubFulfillmentUpstream) SubmitFulfillment(ctx context.Context, in *fv1.SubmitFulfillmentRequest, _ ...grpc.CallOption) (*fv1.FulfillmentResult, error) {
+	if s.submitFn != nil {
+		return s.submitFn(ctx, in)
+	}
+	return nil, status.Error(codes.Unavailable, "downstream unavailable")
+}
+
+func (s stubFulfillmentUpstream) GetFulfillment(ctx context.Context, in *fv1.GetFulfillmentRequest, _ ...grpc.CallOption) (*fv1.FulfillmentResult, error) {
+	if s.getFn != nil {
+		return s.getFn(ctx, in)
+	}
+	return nil, status.Error(codes.Unavailable, "downstream unavailable")
+}
+
+type fulfillmentUnitSQLStateErr struct {
+	state string
+	msg   string
+}
+
+func (e fulfillmentUnitSQLStateErr) Error() string    { return e.msg }
+func (e fulfillmentUnitSQLStateErr) SQLState() string { return e.state }
+
+type fulfillmentUnitNetErr struct {
+	timeout bool
+	msg     string
+}
+
+func (e fulfillmentUnitNetErr) Error() string   { return e.msg }
+func (e fulfillmentUnitNetErr) Timeout() bool   { return e.timeout }
+func (e fulfillmentUnitNetErr) Temporary() bool { return false }
+
+func openFulfillmentTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger: database.NewGormLogger(0, gormlogger.Error),
+	})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = pool.Close() })
+
+	ddl := `CREATE TABLE blade_commerce_fulfillment_task (
+		id INTEGER PRIMARY KEY,
+		order_id INTEGER NOT NULL,
+		buyer_id INTEGER NOT NULL,
+		provider_code TEXT NOT NULL,
+		version_id TEXT NOT NULL,
+		quantity INTEGER NOT NULL,
+		display_json TEXT NOT NULL,
+		state INTEGER NOT NULL DEFAULT 0,
+		resource_id TEXT NOT NULL DEFAULT '',
+		failure_code TEXT NOT NULL DEFAULT '',
+		next_attempt DATETIME,
+		lease_token INTEGER NOT NULL DEFAULT 0,
+		tenant_id TEXT NOT NULL,
+		create_time DATETIME NOT NULL,
+		update_time DATETIME NOT NULL
+	)`
+	require.NoError(t, db.Exec(ddl).Error)
+	return db
+}
+
+// TestFulfillmentRetryBackoffSchedule 验证履约渐进退避阶梯与上限 15m 边界值。
+func TestFulfillmentRetryBackoffSchedule(t *testing.T) {
+	cases := []struct {
+		name    string
+		elapsed time.Duration
+		want    time.Duration
+	}{
+		{name: "negative", elapsed: -10 * time.Second, want: 5 * time.Second},
+		{name: "zero", elapsed: 0, want: 5 * time.Second},
+		{name: "under_1m", elapsed: 59 * time.Second, want: 5 * time.Second},
+		{name: "at_1m", elapsed: time.Minute, want: 15 * time.Second},
+		{name: "under_5m", elapsed: 4*time.Minute + 59*time.Second, want: 15 * time.Second},
+		{name: "at_5m", elapsed: 5 * time.Minute, want: time.Minute},
+		{name: "under_15m", elapsed: 14*time.Minute + 59*time.Second, want: time.Minute},
+		{name: "at_15m", elapsed: 15 * time.Minute, want: 5 * time.Minute},
+		{name: "under_30m", elapsed: 29*time.Minute + 59*time.Second, want: 5 * time.Minute},
+		{name: "at_30m", elapsed: 30 * time.Minute, want: 15 * time.Minute},
+		{name: "over_2h", elapsed: 2 * time.Hour, want: 15 * time.Minute},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, fulfillmentRetryBackoff(tc.elapsed))
+		})
+	}
+}
+
+// TestFulfillmentErrorCategorySanitization 验证履约错误分类仅输出安全枚举或错误码，不泄露敏感原文。
+func TestFulfillmentErrorCategorySanitization(t *testing.T) {
+	require.Equal(t, "none", fulfillmentErrorCategory(nil))
+	require.Equal(t, "context_deadline_exceeded", fulfillmentErrorCategory(fmt.Errorf("secret=abc: %w", context.DeadlineExceeded)))
+	require.Equal(t, "context_canceled", fulfillmentErrorCategory(context.Canceled))
+	require.Equal(t, "db_not_found", fulfillmentErrorCategory(gorm.ErrRecordNotFound))
+	require.Equal(t, "biz_code_409003", fulfillmentErrorCategory(xerr.NewCodeError(409003, "sensitive payload")))
+	require.Equal(t, "grpc_unavailable", fulfillmentErrorCategory(status.Error(codes.Unavailable, "Authorization: Bearer secret")))
+	require.Equal(t, "db_duplicate_key", fulfillmentErrorCategory(fulfillmentUnitSQLStateErr{state: "23505", msg: "secret"}))
+	require.Equal(t, "db_sqlstate_57014", fulfillmentErrorCategory(fulfillmentUnitSQLStateErr{state: "57014", msg: "SELECT secret"}))
+	require.Equal(t, "db_error", fulfillmentErrorCategory(fulfillmentUnitSQLStateErr{state: "bad", msg: "raw"}))
+	require.Equal(t, "network_timeout", fulfillmentErrorCategory(fulfillmentUnitNetErr{timeout: true, msg: "secret"}))
+	require.Equal(t, "network_error", fulfillmentErrorCategory(fulfillmentUnitNetErr{timeout: false, msg: "secret"}))
+
+	cat := fulfillmentErrorCategory(errors.New("raw_secret_token=TOP_SECRET_123 blade_commerce_fulfillment_task"))
+	require.Equal(t, "internal_error", cat)
+	require.NotContains(t, cat, "TOP_SECRET_123")
+	require.NotContains(t, cat, "blade_commerce_fulfillment_task")
+}
+
+// TestWorkerDispatchBackoffAndStructuredLogs 验证不同滞留时长下 next_attempt 按阶梯递增、上限 15m、滞留超 30m 告警、与 Processing NextCheckAt 互不冲突且日志含 task_id 与原因分类。
+func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
+	var output bytes.Buffer
+	prevLog := logx.Reset()
+	logx.SetWriter(logx.NewWriter(&output))
+	defer logx.SetWriter(prevLog)
+
+	db := openFulfillmentTestDB(t)
+	now := domain.Now()
+
+	failingUpstream := stubFulfillmentUpstream{
+		submitFn: func(context.Context, *fv1.SubmitFulfillmentRequest) (*fv1.FulfillmentResult, error) {
+			return nil, status.Error(codes.Unavailable, "Bearer TOP_SECRET_FULFILLMENT_TOKEN")
+		},
+	}
+	providers := Providers{
+		"membership": {
+			Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}},
+			Client: fulfillment.NewClient(failingUpstream, []string{"shop"}),
+		},
+	}
+	worker := Worker{DB: db, Tenant: "shop", Providers: providers}
+
+	tiers := []struct {
+		name        string
+		taskID      snowflake.ID
+		orderID     snowflake.ID
+		age         time.Duration
+		wantBackoff time.Duration
+		wantAlert   bool
+	}{
+		{name: "age_10s_backoff_5s", taskID: 50001, orderID: 60001, age: 10 * time.Second, wantBackoff: 5 * time.Second},
+		{name: "age_2m_backoff_15s", taskID: 50002, orderID: 60002, age: 2 * time.Minute, wantBackoff: 15 * time.Second},
+		{name: "age_8m_backoff_1m", taskID: 50003, orderID: 60003, age: 8 * time.Minute, wantBackoff: time.Minute},
+		{name: "age_20m_backoff_5m", taskID: 50004, orderID: 60004, age: 20 * time.Minute, wantBackoff: 5 * time.Minute},
+		{name: "age_45m_backoff_15m_alert", taskID: 50005, orderID: 60005, age: 45 * time.Minute, wantBackoff: 15 * time.Minute, wantAlert: true},
+		{name: "age_3h_capped_15m_alert", taskID: 50006, orderID: 60006, age: 3 * time.Hour, wantBackoff: 15 * time.Minute, wantAlert: true},
+	}
+
+	for _, tc := range tiers {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Exec("DELETE FROM blade_commerce_fulfillment_task").Error)
+			due := now.Add(-time.Second)
+			created := now.Add(-tc.age)
+			task := model.FulfillmentTask{
+				ID:           tc.taskID,
+				OrderID:      tc.orderID,
+				BuyerID:      701,
+				ProviderCode: "membership",
+				VersionID:    "ver-1",
+				Quantity:     1,
+				DisplayJSON:  `{}`,
+				TenantID:     "shop",
+				NextAttempt:  &due,
+				CreateTime:   created,
+				UpdateTime:   created,
+			}
+			require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
+
+			output.Reset()
+			before := domain.Now()
+			found, err := worker.DispatchOne(context.Background())
+			after := domain.Now()
+			require.NoError(t, err)
+			require.True(t, found)
+
+			var saved model.FulfillmentTask
+			require.NoError(t, db.Table(task.TableName()).Where("id = ?", tc.taskID).Take(&saved).Error)
+			require.Equal(t, int32(fulfillment.Uncertain), saved.State)
+			require.NotNil(t, saved.NextAttempt)
+
+			deltaMin := before.Add(tc.wantBackoff).Add(-2 * time.Second)
+			deltaMax := after.Add(tc.wantBackoff).Add(2 * time.Second)
+			require.False(t, saved.NextAttempt.Before(deltaMin), "next_attempt=%v 早于预期下界 %v", saved.NextAttempt, deltaMin)
+			require.False(t, saved.NextAttempt.After(deltaMax), "next_attempt=%v 晚于预期上界 %v", saved.NextAttempt, deltaMax)
+
+			logged := output.String()
+			require.Contains(t, logged, fmt.Sprintf(`"task_id":"%s"`, tc.taskID.String()))
+			require.Contains(t, logged, fmt.Sprintf(`"order_id":"%s"`, tc.orderID.String()))
+			require.Contains(t, logged, `"provider_code":"membership"`)
+			require.Contains(t, logged, `"stage":"submit_fulfillment"`)
+			require.Contains(t, logged, `"reason":"grpc_unavailable"`)
+			require.Contains(t, logged, `"ctx_err":"none"`)
+			require.NotContains(t, logged, "TOP_SECRET_FULFILLMENT_TOKEN")
+
+			if tc.wantAlert {
+				require.Contains(t, logged, "[ALERT] 商城持久履约任务持续未决超过滞留阈值")
+				require.Contains(t, logged, `"next_retry_seconds":900`)
+			} else {
+				require.NotContains(t, logged, "[ALERT]")
+			}
+		})
+	}
+
+	// 验证滞留超过 45 分钟的任务在下游恢复并返回 Processing(NextCheckAt) 时，尊重上游指定回查时间，与失败退避互不冲突。
+	t.Run("Processing上游NextCheckAt不被失败退避覆盖", func(t *testing.T) {
+		require.NoError(t, db.Exec("DELETE FROM blade_commerce_fulfillment_task").Error)
+		targetCheck := domain.Now().Add(20 * time.Second).Truncate(time.Second)
+		processingUpstream := stubFulfillmentUpstream{
+			submitFn: func(_ context.Context, req *fv1.SubmitFulfillmentRequest) (*fv1.FulfillmentResult, error) {
+				return &fv1.FulfillmentResult{
+					FulfillmentId: req.GetFulfillmentId(),
+					Status:        fulfillment.Processing,
+					NextCheckAt:   targetCheck.Unix(),
+				}, nil
+			},
+		}
+		procWorker := Worker{
+			DB:     db,
+			Tenant: "shop",
+			Providers: Providers{
+				"membership": {
+					Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}},
+					Client: fulfillment.NewClient(processingUpstream, []string{"shop"}),
+				},
+			},
+		}
+		due := domain.Now().Add(-time.Second)
+		staleCreated := domain.Now().Add(-45 * time.Minute)
+		task := model.FulfillmentTask{
+			ID:           50007,
+			OrderID:      60007,
+			BuyerID:      701,
+			ProviderCode: "membership",
+			VersionID:    "ver-1",
+			Quantity:     1,
+			DisplayJSON:  `{}`,
+			TenantID:     "shop",
+			NextAttempt:  &due,
+			CreateTime:   staleCreated,
+			UpdateTime:   staleCreated,
+		}
+		require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
+
+		output.Reset()
+		found, err := procWorker.DispatchOne(context.Background())
+		require.NoError(t, err)
+		require.True(t, found)
+
+		var saved model.FulfillmentTask
+		require.NoError(t, db.Table(task.TableName()).Where("id = ?", task.ID).Take(&saved).Error)
+		require.Equal(t, int32(fulfillment.Processing), saved.State)
+		require.NotNil(t, saved.NextAttempt)
+		require.Equal(t, targetCheck.Unix(), saved.NextAttempt.Unix())
+		require.NotContains(t, output.String(), "[ALERT]")
+	})
+
+	// 验证 dispatch 遇到 ctx 取消/超时时日志准确输出 ctx_err 状态。
+	t.Run("dispatch超时记录ctx_err状态", func(t *testing.T) {
+		require.NoError(t, db.Exec("DELETE FROM blade_commerce_fulfillment_task").Error)
+		deadlineUpstream := stubFulfillmentUpstream{
+			submitFn: func(callCtx context.Context, _ *fv1.SubmitFulfillmentRequest) (*fv1.FulfillmentResult, error) {
+				<-callCtx.Done()
+				return nil, callCtx.Err()
+			},
+		}
+		timeoutWorker := Worker{
+			DB:     db,
+			Tenant: "shop",
+			Providers: Providers{
+				"membership": {
+					Config: config.FulfillmentProvider{Name: "会员", TenantIDs: []string{"shop"}},
+					Client: fulfillment.NewClient(deadlineUpstream, []string{"shop"}),
+				},
+			},
+		}
+		due := domain.Now().Add(-time.Second)
+		task := model.FulfillmentTask{
+			ID:           50008,
+			OrderID:      60008,
+			BuyerID:      701,
+			ProviderCode: "membership",
+			VersionID:    "ver-1",
+			Quantity:     1,
+			DisplayJSON:  `{}`,
+			TenantID:     "shop",
+			NextAttempt:  &due,
+			CreateTime:   due,
+			UpdateTime:   due,
+		}
+		require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
+
+		output.Reset()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		found, err := timeoutWorker.DispatchOne(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.True(t, found)
+
+		logged := output.String()
+		require.Contains(t, logged, `"task_id":"50008"`)
+		require.Contains(t, logged, `"order_id":"60008"`)
+		require.Contains(t, logged, `"provider_code":"membership"`)
+		require.Contains(t, logged, `"ctx_err":"context_deadline_exceeded"`)
+	})
+
+	// 验证未注册交付方（resolve_provider 失败）时仍记录 task_id、order_id、provider_code 与安全错误分类。
+	t.Run("未注册交付方记录resolve_provider失败分类", func(t *testing.T) {
+		require.NoError(t, db.Exec("DELETE FROM blade_commerce_fulfillment_task").Error)
+		due := domain.Now().Add(-time.Second)
+		task := model.FulfillmentTask{
+			ID:           50009,
+			OrderID:      60009,
+			BuyerID:      701,
+			ProviderCode: "unknown_provider",
+			VersionID:    "ver-1",
+			Quantity:     1,
+			DisplayJSON:  `{}`,
+			TenantID:     "shop",
+			NextAttempt:  &due,
+			CreateTime:   due,
+			UpdateTime:   due,
+		}
+		require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
+
+		output.Reset()
+		found, err := worker.DispatchOne(context.Background())
+		require.NoError(t, err)
+		require.True(t, found)
+
+		logged := output.String()
+		require.Contains(t, logged, `"task_id":"50009"`)
+		require.Contains(t, logged, `"order_id":"60009"`)
+		require.Contains(t, logged, `"provider_code":"unknown_provider"`)
+		require.Contains(t, logged, `"stage":"resolve_provider"`)
+		require.Contains(t, logged, `"reason":"biz_code_`)
+	})
 }

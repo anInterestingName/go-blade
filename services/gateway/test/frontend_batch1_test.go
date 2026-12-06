@@ -10,28 +10,57 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/glebarez/sqlite"
 	"github.com/go-blade/api/openapi"
-	"github.com/go-blade/pkg/migration"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
-// applyFrontendParamNavigation 为内存服务链应用与正式部署相同的参数导航迁移。
+// applyFrontendParamNavigation 为内存服务链幂等注入与 PostgreSQL 000002_reference_seed 一致的参数导航种子。
 func applyFrontendParamNavigation(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	script, err := os.ReadFile("../../../deploy/sql/migrations/000006_add_param_navigation.up.sql")
-	require.NoError(t, err)
-	_, err = migration.NewRunner(db, fstest.MapFS{"000006_add_param_navigation.up.sql": &fstest.MapFile{Data: script}}).Up(t.Context())
-	require.NoError(t, err)
+	require.NoError(t, db.Exec(`INSERT INTO blade_menu (id, parent_id, code, name, path, component, icon, sort, category, action, status, is_deleted) VALUES
+		(1123598815738675206, 1123598815738675200, 'param', '参数管理', '/system/param', 'views/system/param', 'el-icon-setting', 6, 1, '', 1, 0),
+		(1123598815738675347, 1123598815738675206, 'rbac_param_list', '参数查询', '', '', '', 0, 2, 'param:list', 1, 0),
+		(1123598815738675327, 1123598815738675206, 'gw_param_add', '参数提交(网关权限)', '', '', '', 7, 2, 'param:add', 1, 0),
+		(1123598815738675328, 1123598815738675206, 'gw_param_delete', '参数删除(网关权限)', '', '', '', 8, 2, 'param:delete', 1, 0)
+		ON CONFLICT (id) DO NOTHING`).Error)
+	for _, grant := range []struct {
+		id     int64
+		menuID int64
+	}{
+		{1123598817738675100, 1123598815738675206},
+		{1123598817738675101, 1123598815738675347},
+		{1123598817738675102, 1123598815738675327},
+		{1123598817738675103, 1123598815738675328},
+		{1123598817738675104, 1123598815738675200},
+	} {
+		require.NoError(t, db.Exec(`INSERT INTO blade_role_menu (id, role_id, menu_id)
+			SELECT ?, r.id, ? FROM blade_role r
+			WHERE r.id = 1123598816738675201 AND r.tenant_id = '000000' AND r.role_alias = 'administrator' AND r.is_deleted = 0
+			  AND EXISTS (SELECT 1 FROM blade_menu WHERE id = ?)
+			  AND NOT EXISTS (SELECT 1 FROM blade_role_menu WHERE role_id = r.id AND menu_id = ?)
+			  AND NOT EXISTS (SELECT 1 FROM blade_role_menu WHERE id = ?)`,
+			grant.id, grant.menuID, grant.menuID, grant.menuID, grant.id).Error)
+	}
 }
 
-// TestFrontendBatch1_ParamNavigationMigration 验证参数菜单迁移可重复执行且只补默认超管关联。
-func TestFrontendBatch1_ParamNavigationMigration(t *testing.T) {
+// TestFrontendBatch1_ParamNavigationSeed 验证 PostgreSQL 000002_reference_seed 与内存注入助手仅补齐默认超管参数导航，不向普通或其他租户扩权。
+func TestFrontendBatch1_ParamNavigationSeed(t *testing.T) {
+	seedRaw, err := os.ReadFile("../../../deploy/sql/postgresql/migrations/000002_reference_seed.up.sql")
+	require.NoError(t, err)
+	seedSQL := string(seedRaw)
+	require.Contains(t, seedSQL, "(1123598815738675206, 1123598815738675200, 'param', '参数管理', '', '/system/param', 'views/system/param', 'el-icon-setting', 6, 1, '', 1, 0)")
+	require.Contains(t, seedSQL, "(1123598815738675347, 1123598815738675206, 'rbac_param_list', '参数查询', '', '', '', '', 0, 2, 'param:list', 1, 0)")
+	require.Contains(t, seedSQL, "(1123598815738675327, 1123598815738675206, 'gw_param_add', '参数提交(网关权限)', 'button', '', '', '', 7, 2, 'param:add', 1, 0)")
+	require.Contains(t, seedSQL, "(1123598815738675328, 1123598815738675206, 'gw_param_delete', '参数删除(网关权限)', 'button', '', '', '', 8, 2, 'param:delete', 1, 0)")
+	for _, menuID := range []string{"1123598815738675206", "1123598815738675347", "1123598815738675327", "1123598815738675328"} {
+		require.Contains(t, seedSQL, "1123598816738675201, "+menuID)
+	}
+
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	defer func() {
@@ -39,10 +68,32 @@ func TestFrontendBatch1_ParamNavigationMigration(t *testing.T) {
 		require.NoError(t, closeErr)
 		require.NoError(t, sqlDB.Close())
 	}()
-	core, err := os.ReadFile("../../../deploy/sql/migrations/000001_init_core_schema.up.sql")
-	require.NoError(t, err)
-	_, err = migration.NewRunner(db, fstest.MapFS{"000001_init_core_schema.up.sql": &fstest.MapFile{Data: core}}).Up(t.Context())
-	require.NoError(t, err)
+	require.NoError(t, db.Exec(`CREATE TABLE blade_role (
+		id bigint NOT NULL PRIMARY KEY,
+		tenant_id varchar(12) NOT NULL DEFAULT '000000',
+		role_name varchar(50) NOT NULL,
+		role_alias varchar(50) NOT NULL,
+		is_deleted smallint DEFAULT 0
+	)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE blade_menu (
+		id bigint NOT NULL PRIMARY KEY,
+		parent_id bigint DEFAULT 0,
+		code varchar(100) NOT NULL,
+		name varchar(100) NOT NULL,
+		path varchar(255) DEFAULT '',
+		component varchar(255) DEFAULT '',
+		icon varchar(100) DEFAULT '',
+		sort integer DEFAULT 0,
+		category integer DEFAULT 1,
+		action varchar(255) DEFAULT '',
+		status smallint DEFAULT 1,
+		is_deleted smallint DEFAULT 0
+	)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE blade_role_menu (
+		id bigint NOT NULL PRIMARY KEY,
+		role_id bigint NOT NULL,
+		menu_id bigint NOT NULL
+	)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO blade_role (id, tenant_id, role_name, role_alias) VALUES
 		(1123598816738675201, '000000', '默认超管', 'administrator'),
 		(1123598816738675202, '000000', '普通角色', 'user'),
@@ -50,11 +101,7 @@ func TestFrontendBatch1_ParamNavigationMigration(t *testing.T) {
 	require.NoError(t, db.Exec(`INSERT INTO blade_menu (id, parent_id, code, name, category) VALUES
 		(1123598815738675200, 0, 'system', '系统管理', 1)`).Error)
 	applyFrontendParamNavigation(t, db)
-	// 单次 Runner 幂等跳过之外，再以新版本重放相同SQL，验证脚本本身不会重复插入。
-	script, err := os.ReadFile("../../../deploy/sql/migrations/000006_add_param_navigation.up.sql")
-	require.NoError(t, err)
-	_, err = migration.NewRunner(db, fstest.MapFS{"000007_repeat_fixture.up.sql": &fstest.MapFile{Data: script}}).Up(t.Context())
-	require.NoError(t, err)
+	applyFrontendParamNavigation(t, db)
 	var menu struct {
 		Path      string
 		Component string
@@ -66,7 +113,7 @@ func TestFrontendBatch1_ParamNavigationMigration(t *testing.T) {
 	require.NoError(t, db.Table("blade_role_menu").Where("role_id = ?", int64(1123598816738675201)).Count(&grants).Error)
 	require.EqualValues(t, 5, grants)
 	require.NoError(t, db.Table("blade_role_menu").Where("role_id <> ?", int64(1123598816738675201)).Count(&grants).Error)
-	require.Zero(t, grants, "迁移不得向普通或其他租户角色隐式扩权")
+	require.Zero(t, grants, "参数导航注入不得向普通或其他租户角色隐式扩权")
 }
 
 // TestFrontendBatch1_ConcreteSchemas 验证首批 API 的可消费 DTO 与后端实际响应边界。

@@ -40,9 +40,9 @@ func (s *SystemServer) ResolveBusinessAccess(ctx context.Context, req *v1.Resolv
 	createAccount := req.Permission == vpnv1.PermissionAccountCreate
 	grantSubscription := req.Permission == vpnv1.PermissionSubscriptionGrant
 	panelBindingAction := req.Permission == vpnv1.PermissionPanelPlanView || req.Permission == vpnv1.PermissionPanelPlanEdit
-	vpnAction := vpnv1.IsVPNPermission(req.Permission)
-	if !commerceAction(req.Permission) && !vpnAction ||
-		req.TargetUserId < 0 || (req.TargetUserId > 0 && !bindAccount && !createAccount && !grantSubscription && req.Permission != commercev1.PermissionAssetAdjust) ||
+	perm := strings.TrimSpace(req.Permission)
+	if perm == "" || perm != req.Permission || strings.ContainsAny(perm, "* \t\r\n") ||
+		req.TargetUserId < 0 || (vpnv1.IsVPNPermission(perm) && req.TargetUserId > 0 && !bindAccount && !createAccount && !grantSubscription) ||
 		((createAccount || grantSubscription) && req.TargetUserId == 0) ||
 		(req.TargetTenantId != "" && !bindAccount && !panelBindingAction) ||
 		(((bindAccount && !bindLookup) || panelBindingAction) && req.TargetTenantId == "") ||
@@ -64,24 +64,11 @@ func (s *SystemServer) ResolveBusinessAccess(ctx context.Context, req *v1.Resolv
 func validateBusinessIdentity(ctx context.Context) error {
 	md, _ := metadata.FromIncomingContext(ctx)
 	tids, uids := md.Get(rpc.MetadataTenantID), md.Get(rpc.MetadataUserID)
-	c := jwt.FromClaims(ctx)
-	if len(tids) != 1 || len(uids) != 1 || tids[0] == "" || c == nil || c.UserID <= 0 || c.TenantID != tids[0] || tenant.FromTenant(ctx) != tids[0] || strconv.FormatInt(c.UserID, 10) != uids[0] {
+	c, err := jwt.RequireTenantClaims(ctx)
+	if err != nil || len(tids) != 1 || len(uids) != 1 || c.TenantID != tids[0] || strconv.FormatInt(c.UserID, 10) != uids[0] {
 		return status.Error(codes.Unauthenticated, "缺少明确身份")
 	}
 	return nil
-}
-
-func commerceAction(action string) bool {
-	switch action {
-	case commercev1.PermissionCatalogView, commercev1.PermissionCatalogEdit, commercev1.PermissionCatalogDelete,
-		commercev1.PermissionCatalogPublish, commercev1.PermissionCatalogFile,
-		commercev1.PermissionInventoryView, commercev1.PermissionInventoryImport, commercev1.PermissionInventoryEdit,
-		commercev1.PermissionAssetView, commercev1.PermissionAssetAdjust, commercev1.PermissionAssetReverse,
-		commercev1.PermissionAssetFreeze, commercev1.PermissionOrderView, commercev1.PermissionReconcileView:
-		return true
-	}
-	return commerceSelfServiceAction(action) || commercev1.IsSettingsPermission(action) ||
-		commercev1.IsPaymentSettingsPermission(action) || commercePaymentOperationAction(action)
 }
 
 func commercePaymentOperationAction(action string) bool {
@@ -98,6 +85,21 @@ func commerceSelfServiceAction(action string) bool {
 	switch action {
 	case commercev1.PermissionShopView, commercev1.PermissionShopRedeem, commercev1.PermissionMyAssets,
 		commercev1.PermissionMyOrders, commercev1.PermissionMyDelivery, commercev1.PermissionMyRecharge:
+		return true
+	default:
+		return false
+	}
+}
+
+func commerceLegacyWildcardAction(action string) bool {
+	switch action {
+	case commercev1.PermissionCatalogView, commercev1.PermissionCatalogEdit, commercev1.PermissionCatalogDelete,
+		commercev1.PermissionCatalogPublish, commercev1.PermissionCatalogFile,
+		commercev1.PermissionInventoryView, commercev1.PermissionInventoryImport, commercev1.PermissionInventoryEdit,
+		commercev1.PermissionAssetView, commercev1.PermissionAssetAdjust, commercev1.PermissionAssetReverse,
+		commercev1.PermissionAssetFreeze, commercev1.PermissionOrderView, commercev1.PermissionReconcileView,
+		commercev1.PermissionShopView, commercev1.PermissionShopRedeem, commercev1.PermissionMyAssets,
+		commercev1.PermissionMyOrders, commercev1.PermissionMyDelivery:
 		return true
 	default:
 		return false
@@ -169,17 +171,14 @@ func (s *SystemServer) resolveBusinessAccess(ctx context.Context, req *v1.Resolv
 		}
 		return out, nil
 	default:
-		exact := req.Permission == vpnv1.PermissionAccountView || vpnv1.IsAccountManagementPermission(req.Permission) ||
-			vpnv1.IsSubscriptionPermission(req.Permission) || vpnv1.IsSettingsPermission(req.Permission) || commercev1.IsSettingsPermission(req.Permission) ||
-			commercev1.IsPaymentSettingsPermission(req.Permission) || req.Permission == commercev1.PermissionMyRecharge ||
-			commercePaymentOperationAction(req.Permission)
+		exact := !commerceLegacyWildcardAction(req.Permission)
 		if (exact && !slices.Contains(actor.Permissions, req.Permission)) ||
 			(!exact && !isSuperAdmin(strings.Join(actor.Roles, ",")) && !hasPermission(actor.Permissions, req.Permission)) {
 			return nil, status.Error(codes.PermissionDenied, "无操作权限")
 		}
 	}
-	if commercev1.IsPaymentSettingsPermission(req.Permission) {
-		// 支付配置是整租户共享配置，范围由当前租户的精确动作授权确定。
+	if commercev1.IsPaymentSettingsPermission(req.Permission) || commercev1.IsPromoPermission(req.Permission) {
+		// 支付配置与充值优惠码运营是整租户共享配置，范围由当前租户的精确动作授权确定。
 		out.AllData = true
 		return out, nil
 	}

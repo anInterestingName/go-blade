@@ -62,6 +62,41 @@ func RestoreRechargeRefund(ctx context.Context, s *domain.Session, refundID, hol
 	})
 }
 
+// ReleaseRechargeRefund 为买家撤销或运营驳回的充值退款申请释放原占用积分。
+func ReleaseRechargeRefund(ctx context.Context, s *domain.Session, refundID, holdID, accountID, buyerID snowflake.ID, points int64, reason string) (*model.AssetEntry, error) {
+	if s.Actor.UserID <= 0 || jwt.FromClaims(ctx) == nil || tenant.FromTenant(ctx) != s.Tenant || s.Tenant == "" ||
+		refundID <= 0 || holdID <= 0 || accountID <= 0 || buyerID <= 0 || points <= 0 {
+		return nil, domain.Invalid()
+	}
+	if reason == "" {
+		reason = "充值退款申请关闭，释放占用积分"
+	}
+	account, err := lockRechargeAccount(s, accountID, buyerID)
+	if err != nil {
+		return nil, err
+	}
+	var hold model.AssetEntry
+	if err := s.Table("asset_entry").Where("id = ? AND account_id = ? AND source_type = 'REFUND_HOLD' AND source_id = ? AND delta = ?",
+		holdID, accountID, refundID, -points).Take(&hold).Error; err != nil {
+		return nil, err
+	}
+	entry := model.AssetEntry{
+		ID:           snowflake.NextID(),
+		Delta:        points,
+		SourceType:   "REFUND_RELEASE",
+		SourceID:     refundID,
+		ReversalOfID: &hold.ID,
+		Reason:       reason,
+		TenantID:     s.Tenant,
+		CreateUser:   snowflake.ID(s.Actor.UserID),
+		CreateDept:   snowflake.ID(s.Actor.DeptID),
+		CreateTime:   domain.Now(),
+	}
+	return change(ctx, s, account, entry, func(_ context.Context, e *model.AssetEntry) error {
+		return s.DB.Create(e).Error
+	})
+}
+
 func lockRechargeAccount(s *domain.Session, accountID, buyerID snowflake.ID) (*model.AssetAccount, error) {
 	var account model.AssetAccount
 	err := domain.Lock(s.Live("asset_account").Where("id = ? AND owner_id = ? AND asset_type = ?", accountID, buyerID, model.AssetPoints)).

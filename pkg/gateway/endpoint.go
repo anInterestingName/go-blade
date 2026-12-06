@@ -185,6 +185,31 @@ func (e *Endpoint[Req, Resp]) newRequest() Req {
 	return zero
 }
 
+// NewHTTPStatusError 将业务错误包装为携带显式 HTTP 状态码的错误，供 BeforeInvoke 执行条件权限拦截时保留状态码。
+func NewHTTPStatusError(status int, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &httpStatusError{status: status, err: err}
+}
+
+type httpStatusError struct {
+	status int
+	err    error
+}
+
+func (e *httpStatusError) Error() string {
+	return e.err.Error()
+}
+
+func (e *httpStatusError) Unwrap() error {
+	return e.err
+}
+
+func (e *httpStatusError) HTTPStatus() int {
+	return e.status
+}
+
 func writeMappedError(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -193,8 +218,24 @@ func writeMappedError(
 	override ErrorMapper,
 	err error,
 ) {
+	var hs interface {
+		HTTPStatus() int
+	}
+	if errors.As(err, &hs) && hs.HTTPStatus() > 0 {
+		code := hs.HTTPStatus()
+		msg := err.Error()
+		var ce *xerr.CodeError
+		if errors.As(err, &ce) && ce != nil {
+			code = ce.GetCode()
+			msg = ce.GetMsg()
+		}
+		response.FailJsonWithStatus(ctx, w, hs.HTTPStatus(), code, msg)
+		return
+	}
 	profile := contract.ErrorProfileStandard
-	if route.Method != nil && route.Method.HTTP.ErrorProfile != contract.ErrorProfileUnspecified {
+	if route.Binding.ErrorProfile != contract.ErrorProfileUnspecified {
+		profile = route.Binding.ErrorProfile
+	} else if route.Method != nil && route.Method.HTTP.ErrorProfile != contract.ErrorProfileUnspecified {
 		profile = route.Method.HTTP.ErrorProfile
 	}
 	mapped := err

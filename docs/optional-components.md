@@ -16,7 +16,7 @@
 | 文件存储 | Resource 使用 local；未启动 Resource 时相关接口返回不可用 | 显式配置 MinIO / S3 |
 | 追踪 | Endpoint 为空，仅生成本地 TraceID，不启动导出器 | 配置 Endpoint 后向收集器上报 |
 | Metrics | 本地指标端点，无 Prometheus 服务依赖 | 外部 Prometheus 主动抓取 |
-| 定时任务与分布式锁 | 只保证单进程范围 | 需要跨副本互斥的任务须配置共享 Redis |
+| 定时任务与分布式锁 | 周期后台任务基于 PostgreSQL 原生 River（`river_auth` / `river_commerce` / `river_system` / `river_desk`）运行，无需 Redis 即可实现多副本自动选主、防重入队与失败重试；通用 `pkg/lock` 互斥锁与兼容内存 `Scheduler` 仅限单进程范围 | 需要跨副本共享 `pkg/lock` 互斥锁（如 `OutboxRelay` 转发互斥）时配置共享 Redis |
 
 ## 配置规则
 
@@ -70,4 +70,4 @@ docker compose -p blade-minimal -f deploy/docker-compose/minimal.yml up --build 
 
 未启用和启用后故障是两种状态。未启用的依赖不会出现在就绪检查中；启用的 Redis 或已配置 RPC 依赖故障会导致就绪失败，MQ/Redis 初始化错误不再悄悄切换为其他驱动。MQ 关闭前已产生的待发 Outbox 保留不动，重新启用后恢复处理，不补发关闭期间从未生成的事件。
 
-无 Redis 的最小模式适合每种服务单副本：验证码、刷新令牌消费、吊销黑名单、锁和限流状态都只存在本进程，重启后不保留。扩展 Auth/Gateway 副本前应启用共享 Redis；缓存、锁和安全状态不能一概视为具有相同降级保证。本地日志的持久保留由 logx 文件输出或外部日志采集决定。
+无 Redis 的最小模式中，基于 PostgreSQL 原生 River 的周期后台任务（如会话/邮箱流水清理、支付对账、发件箱与日志留存清理）仍可跨副本自动选主防重；但验证码、刷新令牌消费、吊销黑名单、通用分布式锁（`pkg/lock`）和限流状态都只存在本进程，重启后不保留。扩展 Auth/Gateway 副本前应启用共享 Redis；缓存、锁和安全状态不能一概视为具有相同降级保证。本地日志的持久保留由 logx 文件输出或外部日志采集决定。

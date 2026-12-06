@@ -15,7 +15,6 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
-	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -131,24 +130,15 @@ func (s *SystemServer) requireTagPermission(ctx context.Context, requiredPerm st
 	if !isSuperAdmin(strings.Join(actor.Roles, ",")) && !hasPermission(actor.Permissions, requiredPerm) {
 		return "", 0, status.Error(codes.PermissionDenied, "无权执行当前标签操作")
 	}
-	claims := jwt.FromClaims(ctx)
-	tenantID := strings.TrimSpace(tenant.FromTenant(ctx))
-	if claims == nil || claims.UserID <= 0 || tenantID == "" {
+	claims, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
 		return "", 0, status.Error(codes.Unauthenticated, "缺少有效租户或用户上下文")
 	}
-	return tenantID, claims.UserID, nil
+	return claims.TenantID, claims.UserID, nil
 }
 
 func isUniqueConstraintErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	if database.ClassifyError(err) == database.ErrorDuplicateKey {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique constraint failed") ||
-		strings.Contains(msg, "unique failed")
+	return database.ClassifyError(err) == database.ErrorDuplicateKey
 }
 
 func toTagCategoryInfo(c *model.TagCategory, tagCount int64) *systemv1.TagCategoryInfo {

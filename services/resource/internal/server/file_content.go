@@ -13,6 +13,7 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -47,9 +48,8 @@ func (s *ResourceServer) GetFile(ctx context.Context, req *resourcev1.GetFileReq
 		}
 		ctx = tenant.WithTenant(ctx, parts[0])
 	} else {
-		claims := jwt.FromClaims(ctx)
-		if claims == nil || claims.UserID <= 0 || claims.TenantID != tenant.FromTenant(ctx) {
-			return nil, status.Error(codes.Unauthenticated, "读取资源需要登录")
+		if _, err := jwt.RequireTenantClaims(ctx); err != nil {
+			return nil, err
 		}
 	}
 	attach, err := s.findAttachment(ctx, key)
@@ -75,7 +75,7 @@ func (s *ResourceServer) GetFile(ctx context.Context, req *resourcev1.GetFileReq
 			return nil, status.Error(codes.InvalidArgument, "该存储驱动不支持本地签名读取")
 		}
 		if err := local.VerifyGetSignature(ctx, key, req.Expires, req.Signature); err != nil {
-			return nil, mapOssErrorToGRPC(err)
+			return nil, xerr.ToGrpcError(err)
 		}
 	}
 
@@ -84,7 +84,7 @@ func (s *ResourceServer) GetFile(ctx context.Context, req *resourcev1.GetFileReq
 		if attach.Purpose == commercePrivate {
 			return nil, status.Error(codes.Unavailable, "资料对象暂不可用，请稍后重试")
 		}
-		return nil, mapOssErrorToGRPC(err)
+		return nil, xerr.ToGrpcError(err)
 	}
 	defer reader.Close()
 	content, err := io.ReadAll(io.LimitReader(reader, oss.DefaultMaxFileSize+1))

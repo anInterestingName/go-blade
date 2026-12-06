@@ -59,7 +59,7 @@ func commerceOneStopRPC(ctx context.Context, r *commerceSaveOneStopRequest) (*v1
 	out := &v1.SaveProductOneStopRequest{
 		Id: p.Id, CategoryId: p.CategoryId, Code: p.Code, Name: p.Name, DeliveryType: p.DeliveryType, Description: p.Description,
 		CoverAttachId: p.CoverAttachId, Sort: p.Sort, LockVersion: p.LockVersion, UsageButtonText: p.UsageButtonText,
-		RedeemUrl: p.RedeemUrl, UsageGuide: p.UsageGuide, Highlights: p.Highlights, NoticeMode: p.NoticeMode, ExchangeNotice: p.ExchangeNotice,
+		RedeemUrl: p.RedeemUrl, UsageGuide: p.UsageGuide, Highlights: p.Highlights, NoticeMode: p.NoticeMode, ExchangeNotice: p.ExchangeNotice, Refundable: p.Refundable,
 		PointsPrice: r.PointsPrice, ProviderCode: r.ProviderCode, EntitlementVersionId: r.EntitlementVersionID,
 		AttachId: r.AttachID.raw(), InitialCards: r.InitialCards, Publish: r.Publish, SkuName: r.SKUName,
 	}
@@ -117,14 +117,26 @@ type commercePolicyVO struct {
 	DefaultExchangeNotice string `json:"default_exchange_notice"`   // DefaultExchangeNotice 是租户配置的正文。
 	LockVersion           string `json:"lock_version"`              // LockVersion 是租户配置版本。
 	EffectiveNotice       string `json:"effective_exchange_notice"` // EffectiveNotice 是买家可见正文。
+	StockDisplayMode      string `json:"stock_display_mode"`        // StockDisplayMode 是买家端卡密库存展示模式。
+	LowStockThreshold     int32  `json:"low_stock_threshold"`       // LowStockThreshold 是买家端卡密低库存阈值。
 }
 
 func commercePolicyView(r *v1.ShopPolicy) any {
-	return commercePolicyVO{r.GetDefaultExchangeNotice(), r.GetLockVersion(), r.GetEffectiveExchangeNotice()}
+	return commercePolicyVO{
+		DefaultExchangeNotice: r.GetDefaultExchangeNotice(),
+		LockVersion:           r.GetLockVersion(),
+		EffectiveNotice:       r.GetEffectiveExchangeNotice(),
+		StockDisplayMode:      r.GetStockDisplayMode(),
+		LowStockThreshold:     r.GetLowStockThreshold(),
+	}
 }
 
 func commerceBuyerPolicyView(r *v1.ShopPolicy) any {
-	return map[string]string{"effective_exchange_notice": r.GetEffectiveExchangeNotice()}
+	return map[string]any{
+		"effective_exchange_notice": r.GetEffectiveExchangeNotice(),
+		"stock_display_mode":        r.GetStockDisplayMode(),
+		"low_stock_threshold":       r.GetLowStockThreshold(),
+	}
 }
 
 func handleSaveProductOneStop(s *svc.ServiceContext) http.HandlerFunc {

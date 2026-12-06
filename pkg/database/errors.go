@@ -2,6 +2,7 @@ package database
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -39,6 +40,14 @@ func ClassifyError(err error) ErrorKind {
 			return ErrorSerialization
 		case "55P03":
 			return ErrorLockUnavailable
+		}
+	}
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "unique constraint failed") ||
+			strings.Contains(lower, "violates unique constraint") ||
+			strings.Contains(lower, "unique failed") {
+			return ErrorDuplicateKey
 		}
 	}
 	return ErrorOther

@@ -12,7 +12,7 @@ Telemetry:
   Name: service-resource
   Endpoint: ""
   Sampler: 1.0
-  Batcher: jaeger
+  Batcher: otlphttp
 
 RpcServer:
   ListenOn: 0.0.0.0:9004

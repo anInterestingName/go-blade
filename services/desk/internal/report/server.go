@@ -14,7 +14,9 @@ import (
 
 	reportv1 "github.com/go-blade/api/proto/report/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
+	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"google.golang.org/grpc/codes"
@@ -36,9 +38,8 @@ type Server struct {
 }
 
 func (s *Server) actor(ctx context.Context, action string) (*jwt.BladeClaims, error) {
-	c := jwt.FromClaims(ctx)
-	if c == nil || c.UserID <= 0 || c.TenantID != tenant.FromTenant(ctx) {
-		return nil, status.Error(codes.Unauthenticated, "缺少有效身份")
+	if _, err := jwt.RequireTenantClaims(ctx); err != nil {
+		return nil, err
 	}
 	if !s.Enabled {
 		return nil, status.Error(codes.FailedPrecondition, "报表功能未启用")
@@ -46,23 +47,11 @@ func (s *Server) actor(ctx context.Context, action string) (*jwt.BladeClaims, er
 	if s.DB == nil || s.System == nil {
 		return nil, status.Error(codes.Unavailable, "报表目录依赖未配置")
 	}
-	actor, err := s.System.GetUser(ctx, &systemv1.GetUserRequest{UserId: c.UserID})
+	verified, err := pkgrpc.AuthorizeRealtimeUser(ctx, s.System, "report:"+action, "缺少报表操作权限")
 	if err != nil {
 		return nil, err
 	}
-	if actor == nil || actor.User == nil || actor.User.TenantId != c.TenantID || actor.User.Status != 1 {
-		return nil, status.Error(codes.PermissionDenied, "账号不可用")
-	}
-	allowed := slices.Contains(actor.Roles, "admin") || slices.Contains(actor.Roles, "administrator")
-	for _, p := range actor.Permissions {
-		if p == "report:"+action || p == "*" || p == "*:*:*" {
-			allowed = true
-		}
-	}
-	if !allowed {
-		return nil, status.Error(codes.PermissionDenied, "缺少报表操作权限")
-	}
-	return c, nil
+	return verified.Claims, nil
 }
 func info(row Record) *reportv1.ReportInfo {
 	return &reportv1.ReportInfo{Id: row.ID.Int64(), Name: row.Name, Revision: row.Revision, State: row.State, OperationKey: row.OperationKey}
@@ -87,16 +76,7 @@ func (s *Server) ListReports(ctx context.Context, req *reportv1.ListReportsReque
 	if req == nil {
 		req = &reportv1.ListReportsRequest{}
 	}
-	page, size := req.Current, req.Size
-	if page < 1 {
-		page = 1
-	}
-	if size < 1 {
-		size = 10
-	}
-	if size > 100 {
-		size = 100
-	}
+	page, size := database.NormalizePage(req.Current, req.Size, 10, 100)
 	if page > 1000000 {
 		return nil, status.Error(codes.InvalidArgument, "页码过大")
 	}

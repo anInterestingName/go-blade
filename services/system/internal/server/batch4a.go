@@ -52,8 +52,8 @@ func (s *SystemServer) UpdateUserInfo(ctx context.Context, req *systemv1.UpdateU
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "请求参数不能为空", "Request parameters are required"))
 	}
 
-	claims := jwt.FromClaims(ctx)
-	if claims == nil || claims.UserID <= 0 || claims.TenantID != tenant.FromTenant(ctx) {
+	claims, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
 		return nil, status.Error(codes.Unauthenticated, i18n.Text(ctx, "缺少有效用户身份", "Sign in to continue"))
 	}
 	if req.GetUserId() > 0 && req.GetUserId() != claims.UserID {
@@ -362,8 +362,8 @@ func (s *SystemServer) ReportUsualLogs(ctx context.Context, req *systemv1.Report
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
-	claims := jwt.FromClaims(ctx)
-	if claims == nil || claims.UserID <= 0 || claims.TenantID != tenant.FromTenant(ctx) {
+	claims, err := jwt.RequireTenantClaims(ctx)
+	if err != nil {
 		return nil, status.Error(codes.Unauthenticated, "上报日志需要有效登录身份")
 	}
 	if req == nil || len(req.GetLogs()) == 0 {

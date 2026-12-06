@@ -49,11 +49,6 @@ func InitSnowflake(nodeID int64) error {
 	return nil
 }
 
-// InitDefaultNode 初始化全局默认雪花算法生成节点（InitSnowflake 的语义别名）。
-func InitDefaultNode(nodeID int64) error {
-	return InitSnowflake(nodeID)
-}
-
 // AllocateNodeID 为指定服务动态分配 0~1023 范围内的雪花算法 NodeID。
 // 当全局 Redis 客户端已初始化且可用时，通过 Redis INCR 原子递增取模分配；
 // 当 Redis 未初始化或调用出错时，自动降级为基于本机指纹（Hostname + 网卡 IP + 进程 PID + serviceName）的 FNV-1a 哈希取模值。
@@ -81,7 +76,7 @@ func AllocateNodeID(ctx context.Context, serviceName string) int64 {
 // 优先使用 Redis 原子自增分配；若 Redis 不可用则自动降级为本机进程指纹哈希，绝不阻塞微服务启动。
 func InitAutoNode(ctx context.Context, serviceName string) (int64, error) {
 	nodeID := AllocateNodeID(ctx, serviceName)
-	if err := InitDefaultNode(nodeID); err != nil {
+	if err := InitSnowflake(nodeID); err != nil {
 		return 0, err
 	}
 	return nodeID, nil

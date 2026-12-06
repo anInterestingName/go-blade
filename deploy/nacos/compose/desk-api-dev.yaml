@@ -13,3 +13,19 @@ Report:
 RpcServer:
   ListenOn: 0.0.0.0:9003
   Timeout: 5000
+
+# 协同工作台后台周期任务使用的独立 River Schema 与有界 PGX 连接池配置（仅在启用后台周期任务时按需开启连接池）。
+River:
+  Schema: river_desk
+  MaxConns: 8
+  MinConns: 1
+  MaxWorkers: 4
+
+# 事务发件箱（blade_mq_outbox）清理与死信巡检：与 system 共享数据库时保持关闭避免重复扫描，独立库部署时可显式开启。
+OutboxCleanup:
+  Enabled: false
+  IntervalSeconds: 3600
+  RetentionDays: 7
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+  AlertPendingAgeSeconds: 600

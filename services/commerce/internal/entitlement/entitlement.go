@@ -197,5 +197,20 @@ func (e Service) Download(ctx context.Context, rawID string) (*v1.DownloadResult
 	if err != nil || res.GetUrl() == "" || res.GetExpiresIn() != 60 {
 		return nil, domain.Fail(xerr.CommerceFileUnavailable)
 	}
+	now := domain.Now()
+	q := s.Live("entitlement").
+		Where("id = ? AND buyer_id = ? AND status = 1", ent.ID, s.Actor.UserID).
+		Updates(map[string]any{
+			"download_count":      gorm.Expr("download_count + 1"),
+			"first_downloaded_at": gorm.Expr("COALESCE(first_downloaded_at, ?)", now),
+			"update_user":         s.Actor.UserID,
+			"update_time":         now,
+		})
+	if q.Error != nil {
+		return nil, q.Error
+	}
+	if q.RowsAffected != 1 {
+		return nil, domain.Fail(xerr.CommerceFileUnavailable)
+	}
 	return &v1.DownloadResult{Url: res.Url, ExpiresIn: 60, DisplayName: binding.DisplayName}, nil
 }

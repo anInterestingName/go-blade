@@ -4,6 +4,7 @@
     [switch]$Cover,
     [switch]$Fuzz,
     [string]$FuzzTime = "2s",
+    [Alias("Timeout")]
     [string]$TestTimeout = "3m",
     [string]$ReportDir = "dist/test-results"
 )
@@ -15,7 +16,7 @@ New-Item -ItemType Directory -Force -Path $ReportPath | Out-Null
 $CoveragePackages = "github.com/go-blade/pkg/...,github.com/go-blade/services/auth/internal/...,github.com/go-blade/services/system/internal/...,github.com/go-blade/services/desk/internal/...,github.com/go-blade/services/resource/internal/...,github.com/go-blade/services/ai/internal/...,github.com/go-blade/services/commerce/internal/...,github.com/go-blade/services/gateway/internal/...,github.com/go-blade/services/vpn/internal/..."
 
 $AllModules = @(
-    @{ Name = "api";      Path = "api";               RunTests = $false },
+    @{ Name = "api";      Path = "api";               RunTests = $true  },
     @{ Name = "pkg";      Path = "pkg";               RunTests = $true  },
     @{ Name = "auth";     Path = "services/auth";     RunTests = $true  },
     @{ Name = "gateway";  Path = "services/gateway";  RunTests = $true  },
@@ -54,38 +55,17 @@ if ($gofmtFiles) {
     exit 1
 }
 Write-Host "gofmt passed." -ForegroundColor Green
-go vet ./scripts/coverage.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go vet ./scripts/integration.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go vet ./scripts/publish-nacos.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go vet ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go vet ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go vet ./scripts/sync-rpc-policies.go ./scripts/sync-rpc-policies_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go vet ./scripts/gen-gateway.go ./scripts/gen-gateway_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go vet ./scripts/gen-openapi.go ./scripts/gen-openapi_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/coverage.go ./scripts/coverage_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/integration.go ./scripts/integration_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/publish-nacos.go ./scripts/publish-nacos_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/rpc-bootstrap.go ./scripts/rpc-bootstrap_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/fulfillment-config.go ./scripts/fulfillment-config_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/sync-rpc-policies.go ./scripts/sync-rpc-policies_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/gen-gateway.go ./scripts/gen-gateway_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-go test ./scripts/gen-openapi.go ./scripts/gen-openapi_test.go
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "`n==> Running go vet and go test in scripts..." -ForegroundColor Cyan
+Push-Location scripts
+try {
+    go vet ./...
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    go test -count=1 ./...
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally {
+    Pop-Location
+}
+Write-Host "scripts checks passed." -ForegroundColor Green
 
 # 2. Protobuf 契约生成物同步检查
 if (Test-Path "api/proto") {
