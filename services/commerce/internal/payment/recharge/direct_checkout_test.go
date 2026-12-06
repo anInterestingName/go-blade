@@ -180,6 +180,57 @@ func setupDirectCheckoutFixture(t *testing.T) (Service, *gorm.DB, *directPaySett
 			update_user INTEGER NOT NULL DEFAULT 0,
 			update_time DATETIME NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_payment_policy (
+			id INTEGER PRIMARY KEY,
+			balance_pay_enabled BOOLEAN NOT NULL DEFAULT 1,
+			balance_pay_sort INTEGER NOT NULL DEFAULT 0,
+			combo_pay_enabled BOOLEAN NOT NULL DEFAULT 1,
+			default_method TEXT NOT NULL DEFAULT 'AUTO',
+			revision INTEGER NOT NULL DEFAULT 1,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL DEFAULT 1,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_recharge_package (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			amount_fen INTEGER NOT NULL,
+			points INTEGER NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			badge TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL DEFAULT 1,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL DEFAULT 1,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_custom_recharge_policy (
+			id INTEGER PRIMARY KEY,
+			points_per_yuan INTEGER NOT NULL,
+			min_amount_fen INTEGER NOT NULL,
+			max_amount_fen INTEGER NOT NULL,
+			integer_yuan_only BOOLEAN NOT NULL DEFAULT 1,
+			apply_tier_bonus BOOLEAN NOT NULL DEFAULT 1,
+			quick_amounts_fen TEXT NOT NULL DEFAULT '[2000,5000,20000]',
+			revision INTEGER NOT NULL DEFAULT 1,
+			tenant_id TEXT NOT NULL UNIQUE,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL DEFAULT 1,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
 	}
 	for _, ddl := range extraDDLs {
 		require.NoError(t, db.Exec(ddl).Error)
@@ -780,4 +831,55 @@ func TestCheckoutDirectPurchase_VPNConfirmationAndStockGuards(t *testing.T) {
 		RequestId:             "vpn-direct-req-0003",
 	})
 	assertCommerceCode(t, err, xerr.CommerceVPNPlanConflict)
+}
+
+// TestCheckoutDirectPurchase_ComboPayPolicyGuard 验证关闭组合抵扣时拦截余额组合单（48238）并允许纯在线直付。
+func TestCheckoutDirectPurchase_ComboPayPolicyGuard(t *testing.T) {
+	svc, db, _, _ := setupDirectCheckoutFixture(t)
+	adminCtx := directPayBuyerCtx(1)
+	buyerCtx := directPayBuyerCtx(902)
+
+	_, skuID := seedCardSKU(t, db, "组合策略测试卡密", 1000, 1, 5)
+	seedAssetAccount(t, db, 902, 400, model.AccountActive)
+
+	_, err := svc.Configuration.SavePaymentSettings(adminCtx, &v1.SavePaymentSettingsRequest{
+		Scope: "PLATFORM_POLICY",
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: true,
+			BalancePaySort:    0,
+			ComboPayEnabled:   false,
+			DefaultMethod:     "AUTO",
+			Revision:          "0",
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. use_balance=true 触发 48238 拦截。
+	_, err = svc.CheckoutDirectPurchase(buyerCtx, &v1.CheckoutDirectPurchaseRequest{
+		SkuId:                 skuID.String(),
+		Quantity:              1,
+		SaleRevision:          "1",
+		UseBalance:            true,
+		ExpectedBalancePoints: "400",
+		ExpectedCashAmountFen: "600",
+		Method:                channel.Alipay,
+		Terminal:              channel.Desktop,
+		RequestId:             "combo-policy-block-0001",
+	})
+	assertCommerceCode(t, err, xerr.CommerceComboPayDisabled)
+
+	// 2. use_balance=false 纯在线直付不受影响，正常建单。
+	pureOut, err := svc.CheckoutDirectPurchase(buyerCtx, &v1.CheckoutDirectPurchaseRequest{
+		SkuId:                 skuID.String(),
+		Quantity:              1,
+		SaleRevision:          "1",
+		UseBalance:            false,
+		ExpectedCashAmountFen: "1000",
+		Method:                channel.Alipay,
+		Terminal:              channel.Desktop,
+		RequestId:             "combo-policy-pure-0001",
+	})
+	require.NoError(t, err)
+	require.False(t, pureOut.Intent.UseBalance)
+	require.Equal(t, "1000", pureOut.Intent.CashAmountFen)
 }

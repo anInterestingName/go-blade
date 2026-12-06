@@ -145,7 +145,7 @@ func TestPostgreSQLRechargeSkipLockedSkipsLockedRows(t *testing.T) {
 	})
 	require.NoError(t, err)
 	pkg, err := first.Configuration.SaveRechargePackage(adminCtx, &v1.SaveRechargePackageRequest{
-		Name: "skip-pkg", AmountFen: "500", Points: "100", Enabled: true, Revision: "0",
+		Name: "skip-pkg", AmountFen: "500", Points: "500", Enabled: true, Revision: "0",
 	})
 	require.NoError(t, err)
 
@@ -264,7 +264,7 @@ func TestPostgreSQLRechargePaymentQueueConcurrentSkipLocked(t *testing.T) {
 	})
 	require.NoError(t, err)
 	pkg, err := first.Configuration.SaveRechargePackage(adminCtx, &v1.SaveRechargePackageRequest{
-		Name: "pay-pkg", AmountFen: "500", Points: "100", Enabled: true, Revision: "0",
+		Name: "pay-pkg", AmountFen: "500", Points: "500", Enabled: true, Revision: "0",
 	})
 	require.NoError(t, err)
 
@@ -385,7 +385,7 @@ func TestPostgreSQLRechargeCreditQueueConcurrentSkipLocked(t *testing.T) {
 	})
 	require.NoError(t, err)
 	pkg, err := first.Configuration.SaveRechargePackage(adminCtx, &v1.SaveRechargePackageRequest{
-		Name: "cred-pkg", AmountFen: "500", Points: "100", Enabled: true, Revision: "0",
+		Name: "cred-pkg", AmountFen: "500", Points: "500", Enabled: true, Revision: "0",
 	})
 	require.NoError(t, err)
 
@@ -490,7 +490,7 @@ func TestPostgreSQLRechargeCreditQueueConcurrentSkipLocked(t *testing.T) {
 	for accID, n := range accountCounts {
 		var available int64
 		require.NoError(t, db.Raw("SELECT available FROM blade_commerce_asset_account WHERE id = ?", accID).Scan(&available).Error)
-		require.Equal(t, n*100, available, "账户 %s 积分余额不匹配", accID.String())
+		require.Equal(t, n*500, available, "账户 %s 积分余额不匹配", accID.String())
 	}
 
 	// 验证冻结账户单已推迟重试并标记 ACCOUNT_FROZEN。
@@ -535,7 +535,7 @@ func TestPostgreSQLRechargeRefundQueueConcurrentSkipLocked(t *testing.T) {
 	require.NoError(t, err)
 
 	pkg, err := first.Configuration.SaveRechargePackage(adminCtx, &v1.SaveRechargePackageRequest{
-		Name: "ref-pkg", AmountFen: "500", Points: "100", Enabled: true, Revision: "0",
+		Name: "ref-pkg", AmountFen: "500", Points: "500", Enabled: true, Revision: "0",
 	})
 	require.NoError(t, err)
 

@@ -325,7 +325,7 @@ func formatFenYuan(amountFen int64) string {
 
 func buildPendingRefundSummary(amountFen, points int64) string {
 	if amountFen > 0 || points > 0 {
-		return fmt.Sprintf("买家已提交充值退款申请（充值 ¥%s，对应 %d 积分），请及时核对处理。", formatFenYuan(amountFen), points)
+		return fmt.Sprintf("买家已提交充值退款申请（实付 ¥%s，对应余额 ¥%s），请及时核对处理。", formatFenYuan(amountFen), formatFenYuan(points))
 	}
 	return "买家已提交充值退款申请，请及时核对处理。"
 }
@@ -333,7 +333,7 @@ func buildPendingRefundSummary(amountFen, points int64) string {
 func buildBuyerRefundResultMessage(handleResult string, amountFen, points int64, reviewNote string) (string, string) {
 	amountText := ""
 	if amountFen > 0 || points > 0 {
-		amountText = fmt.Sprintf("（充值 ¥%s，对应 %d 积分）", formatFenYuan(amountFen), points)
+		amountText = fmt.Sprintf("（实付 ¥%s，对应余额 ¥%s）", formatFenYuan(amountFen), formatFenYuan(points))
 	}
 	if handleResult == "APPROVED" {
 		return "充值退款申请已审核通过", fmt.Sprintf("您的充值退款申请%s已审核通过，正在原路退回。", amountText)
@@ -347,7 +347,7 @@ func buildBuyerRefundResultMessage(handleResult string, amountFen, points int64,
 
 func buildManualConfirmSummary(amountFen, points int64) string {
 	if amountFen > 0 || points > 0 {
-		return fmt.Sprintf("易支付退款（充值 ¥%s，对应 %d 积分）单次提交后渠道未返回确定结果，请登录易支付商户后台核实实际退款状态并完成人工结案。", formatFenYuan(amountFen), points)
+		return fmt.Sprintf("易支付退款（实付 ¥%s，对应余额 ¥%s）单次提交后渠道未返回确定结果，请登录易支付商户后台核实实际退款状态并完成人工结案。", formatFenYuan(amountFen), formatFenYuan(points))
 	}
 	return "易支付退款单次提交后渠道未返回确定结果，请登录易支付商户后台核实实际退款状态并完成人工结案。"
 }
@@ -355,12 +355,12 @@ func buildManualConfirmSummary(amountFen, points int64) string {
 func buildBuyerManualRefundResultMessage(outcome string, amountFen, points int64) (string, string) {
 	amountText := ""
 	if amountFen > 0 || points > 0 {
-		amountText = fmt.Sprintf("（充值 ¥%s，对应 %d 积分）", formatFenYuan(amountFen), points)
+		amountText = fmt.Sprintf("（实付 ¥%s，对应余额 ¥%s）", formatFenYuan(amountFen), formatFenYuan(points))
 	}
 	if outcome == "CONFIRMED_SUCCEEDED" {
 		return "充值退款已确认到账", fmt.Sprintf("您的充值退款%s已确认原路退回，请留意收款账户变动。", amountText)
 	}
-	return "充值退款未成功，积分已退回账户", fmt.Sprintf("您的充值退款%s未成功，原占用积分已退回或恢复到账，如有疑问请联系客服。", amountText)
+	return "充值退款未成功，余额已退回账户", fmt.Sprintf("您的充值退款%s未成功，原冻结余额已退回或恢复到账，如有疑问请联系客服。", amountText)
 }
 
 // RefundNotifyCompensateReady 返回当前支付服务是否满足退款待审核通知补偿的运行前提。
@@ -475,14 +475,14 @@ func (s Service) compensatePendingRefundNotifications(ctx context.Context, sessi
 	}
 }
 
-// DeskDirectPurchaseNotifier 通过 Desk 机器 RPC 向直付兜底买家推送站内通知与 SSE 事件。
+// DeskDirectPurchaseNotifier 通过 Desk 机器 RPC 向未成交转余额买家推送站内通知与 SSE 事件。
 type DeskDirectPurchaseNotifier struct {
 	Tenant  string
 	Desk    DeskInboxClient
 	Timeout time.Duration
 }
 
-// NewDeskDirectPurchaseNotifier 构造直付兜底买家定向通知器；Desk 客户端缺失时返回 nil。
+// NewDeskDirectPurchaseNotifier 构造未成交转余额买家定向通知器；Desk 客户端缺失时返回 nil。
 func NewDeskDirectPurchaseNotifier(tenantID string, desk DeskInboxClient) DirectPurchaseNotifier {
 	cleanTenant := strings.TrimSpace(tenantID)
 	if cleanTenant == "" || desk == nil {
@@ -516,13 +516,13 @@ func (n DeskDirectPurchaseNotifier) NotifyDirectPurchaseFallback(ctx context.Con
 		EventType:        inboxEventDirectPurchaseFallback,
 		BizType:          inboxBizTypeDirectFallback,
 		BizId:            outcome.DirectID.Int64(),
-		Title:            "直付商品暂未自动成交，实付款项已转入余额",
+		Title:            fmt.Sprintf("下单未成交，实付 ¥%s 已转入您的余额", formatFenYuan(outcome.CashAmountFen)),
 		Summary:          buildDirectFallbackSummary(outcome),
 		ActionUrl:        "/commerce/my-orders?view=direct&id=" + outcome.DirectID.String(),
 		ActionStatus:     inboxActionStatusInfo,
 	})
 	if err != nil {
-		logx.WithContext(callCtx).Errorw("投递直付兜底转余额通知失败",
+		logx.WithContext(callCtx).Errorw("投递未成交已转余额通知失败",
 			logx.Field("direct_purchase_id", outcome.DirectID.String()),
 			logx.Field("fallback_reason", outcome.FallbackReason),
 			logx.Field("reason", errorCategory(err)))
@@ -532,9 +532,9 @@ func (n DeskDirectPurchaseNotifier) NotifyDirectPurchaseFallback(ctx context.Con
 func buildDirectFallbackSummary(outcome DirectFulfillOutcome) string {
 	product := strings.TrimSpace(outcome.ProductName)
 	if product == "" {
-		product = "商品直付"
+		product = "商品购买"
 	}
-	return fmt.Sprintf("商品「%s」实付 ¥%s 未完成自动成交（%s），款项已安全保留在您的账户余额，可重新购买或申请原路退款。",
+	return fmt.Sprintf("商品「%s」下单未成交，实付 ¥%s 已转入您的余额（%s），可前往重新购买或申请原路退款。",
 		product, formatFenYuan(outcome.CashAmountFen), directFallbackReasonText(outcome.FallbackReason))
 }
 

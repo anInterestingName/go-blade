@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,11 +112,14 @@ func (s Service) GetPaymentSettings(ctx context.Context) (*v1.PaymentSettings, e
 	if err := s.populateReadiness(ctx, session, view); err != nil {
 		return nil, err
 	}
+	if err := s.populatePlatformPolicy(ctx, session, view); err != nil {
+		return nil, err
+	}
 	view.DirectPayReadinessIssues = computeDirectPayReadinessIssues(view)
 	return view, nil
 }
 
-// SavePaymentSettings 按 scope（RECHARGE / DIRECT_PAY / ADDRESSES）正交更新支付设置，互不覆盖。
+// SavePaymentSettings 按 scope（RECHARGE / DIRECT_PAY / PLATFORM_POLICY / ADDRESSES）正交更新支付设置，互不覆盖。
 func (s Service) SavePaymentSettings(ctx context.Context, r *v1.SavePaymentSettingsRequest) (*v1.PaymentSettings, error) {
 	session, err := domain.Open(ctx, s.DB, s.Tenant)
 	if err != nil {
@@ -130,7 +134,7 @@ func (s Service) SavePaymentSettings(ctx context.Context, r *v1.SavePaymentSetti
 		if r.GetAddresses() != nil {
 			return s.savePaymentAddresses(ctx, session, r)
 		}
-		if r.DirectPayEnabled || r.DirectPayRevision != "" {
+		if r.DirectPayEnabled || r.DirectPayRevision != "" || r.GetPlatformPolicy() != nil {
 			return nil, domain.Invalid()
 		}
 		return s.saveRechargeSwitch(ctx, session, r)
@@ -140,18 +144,45 @@ func (s Service) SavePaymentSettings(ctx context.Context, r *v1.SavePaymentSetti
 		}
 		return s.savePaymentAddresses(ctx, session, r)
 	case "RECHARGE":
-		if r.GetAddresses() != nil || r.DirectPayEnabled || r.DirectPayRevision != "" {
+		if r.GetAddresses() != nil || r.DirectPayEnabled || r.DirectPayRevision != "" || r.GetPlatformPolicy() != nil {
 			return nil, domain.Invalid()
 		}
 		return s.saveRechargeSwitch(ctx, session, r)
 	case "DIRECT_PAY":
-		if r.GetAddresses() != nil || r.Enabled || r.Revision != "" {
+		if r.GetAddresses() != nil || r.Enabled || r.Revision != "" || r.GetPlatformPolicy() != nil {
 			return nil, domain.Invalid()
 		}
 		return s.saveDirectPaySwitch(ctx, session, r)
+	case "PLATFORM_POLICY":
+		if r.GetPlatformPolicy() == nil || r.GetAddresses() != nil || r.Enabled || r.Revision != "" || r.DirectPayEnabled || r.DirectPayRevision != "" {
+			return nil, domain.Invalid()
+		}
+		return s.savePlatformPolicySettings(ctx, session, r.GetPlatformPolicy())
 	default:
 		return nil, domain.Invalid()
 	}
+}
+
+func (s Service) populatePlatformPolicy(ctx context.Context, session *domain.Session, view *v1.PaymentSettings) error {
+	policy, err := s.PlatformPolicy(ctx, session)
+	if err != nil {
+		return err
+	}
+	view.PlatformPolicy = policy
+	return nil
+}
+
+func (s Service) savePlatformPolicySettings(ctx context.Context, session *domain.Session, policy *v1.PaymentPlatformPolicy) (*v1.PaymentSettings, error) {
+	if s.Settings == nil {
+		return nil, domain.Fail(xerr.SettingsUnavailable)
+	}
+	if _, _, err := s.readManagedSwitchPair(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := s.SavePlatformPolicy(ctx, session, policy); err != nil {
+		return nil, err
+	}
+	return s.GetPaymentSettings(ctx)
 }
 
 func (s Service) readManagedSwitchPair(ctx context.Context) (settings.BoolResult, settings.BoolResult, error) {
@@ -182,7 +213,7 @@ func (s Service) readManagedSwitchPair(ctx context.Context) (settings.BoolResult
 }
 
 func (s Service) savePaymentAddresses(ctx context.Context, session *domain.Session, r *v1.SavePaymentSettingsRequest) (*v1.PaymentSettings, error) {
-	if r.Enabled || r.Revision != "" || r.DirectPayEnabled || r.DirectPayRevision != "" {
+	if r.Enabled || r.Revision != "" || r.DirectPayEnabled || r.DirectPayRevision != "" || r.GetPlatformPolicy() != nil {
 		return nil, domain.Invalid()
 	}
 	if s.Settings == nil {
@@ -219,6 +250,9 @@ func (s Service) saveRechargeSwitch(ctx context.Context, session *domain.Session
 	if err := s.populateReadiness(ctx, session, view); err != nil {
 		return nil, err
 	}
+	if err := s.populatePlatformPolicy(ctx, session, view); err != nil {
+		return nil, err
+	}
 	view.DirectPayReadinessIssues = computeDirectPayReadinessIssues(view)
 	if r.Enabled && len(view.ReadinessIssues) != 0 {
 		return nil, domain.Fail(xerr.CommerceRechargeUnavailable)
@@ -249,6 +283,9 @@ func (s Service) saveDirectPaySwitch(ctx context.Context, session *domain.Sessio
 		return nil, err
 	}
 	if err := s.populateReadiness(ctx, session, view); err != nil {
+		return nil, err
+	}
+	if err := s.populatePlatformPolicy(ctx, session, view); err != nil {
 		return nil, err
 	}
 	view.DirectPayReadinessIssues = computeDirectPayReadinessIssues(view)
@@ -299,7 +336,7 @@ func computeDirectPayReadinessIssues(view *v1.PaymentSettings) []string {
 	return issues
 }
 
-// ListDirectPayOptions 列出当前租户商品在线直付可用性、按 sort 升序的支付方式及固定汇率边界。
+// ListDirectPayOptions 列出当前租户商品在线直付可用性、统一支付策略、按 sort 升序的支付方式及固定汇率边界。
 func (s Service) ListDirectPayOptions(ctx context.Context, r *v1.RechargeOptionsRequest) (*v1.DirectPayOptions, error) {
 	terminal := r.GetTerminal()
 	if !validTerminal(terminal) {
@@ -309,56 +346,84 @@ func (s Service) ListDirectPayOptions(ctx context.Context, r *v1.RechargeOptions
 	if err != nil {
 		return nil, err
 	}
+	policy, err := s.PlatformPolicy(ctx, session)
+	if err != nil {
+		return nil, err
+	}
 	enabled, err := s.DirectPayEnabled(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := &v1.DirectPayOptions{
-		Enabled:       enabled,
-		Methods:       []string{},
-		MinAmountFen:  decimal(model.DirectPayMinCashAmountFen),
-		MaxAmountFen:  decimal(model.DirectPayMaxCashAmountFen),
-		PointsPerYuan: decimal(model.DirectPayPointsPerYuan),
-	}
-	if !enabled {
-		return out, nil
-	}
-	addresses, err := s.Addresses(ctx, session)
-	if err != nil {
-		return nil, err
+		Enabled:           enabled,
+		Methods:           []string{},
+		MinAmountFen:      decimal(model.DirectPayMinCashAmountFen),
+		MaxAmountFen:      decimal(model.DirectPayMaxCashAmountFen),
+		PointsPerYuan:     decimal(model.DirectPayPointsPerYuan),
+		BalancePayEnabled: policy.BalancePayEnabled,
+		ComboPayEnabled:   policy.ComboPayEnabled,
+		DefaultMethod:     policy.DefaultMethod,
+		OrderedMethods:    make([]*v1.CheckoutPaymentMethod, 0, 3),
 	}
 	var bindings []bindingRecord
-	if err := session.Live("payment_binding").Where("status = ?", statusEnabled).Order("sort ASC, method ASC").Find(&bindings).Error; err != nil {
+	if err := session.Live("payment_binding").Order("sort ASC, method ASC").Find(&bindings).Error; err != nil {
 		return nil, err
 	}
-	for _, binding := range bindings {
-		method := binding.Method
-		if !validMethod(method) || s.Supports == nil || !s.Supports(binding.Channel, method, terminal) {
-			continue
-		}
-		merchant, err := loadMerchant(session, binding.MerchantID, lockNone)
-		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && merchant.Status != statusEnabled) {
-			continue
-		}
+	var addresses *v1.PaymentAddresses
+	if enabled {
+		addresses, err = s.Addresses(ctx, session)
 		if err != nil {
 			return nil, err
 		}
-		if ResolveMerchantNotifyURL(addresses.NotifyOrigin, merchant.NotifyURL, merchant.Channel, merchant.ID.String()) == "" {
+	}
+	out.OrderedMethods = append(out.OrderedMethods, &v1.CheckoutPaymentMethod{
+		Method:  DefaultMethodBalance,
+		Sort:    policy.BalancePaySort,
+		Enabled: policy.BalancePayEnabled,
+	})
+	for _, binding := range bindings {
+		method := binding.Method
+		if !validMethod(method) {
 			continue
 		}
-		fields, err := s.merchantFeatures(session, merchant)
-		switch {
-		case err == nil:
-			if channel.SupportsMerchant(merchant.Channel, method, terminal, fields) {
-				out.Methods = append(out.Methods, method)
+		methodReady := false
+		if enabled && binding.Status == statusEnabled && s.Supports != nil && s.Supports(binding.Channel, method, terminal) {
+			merchant, mErr := loadMerchant(session, binding.MerchantID, lockNone)
+			if mErr != nil && !errors.Is(mErr, gorm.ErrRecordNotFound) {
+				return nil, mErr
 			}
-			clear(fields)
-		case errors.Is(err, errNoRoute):
-		default:
-			return nil, err
+			if mErr == nil && merchant.Status == statusEnabled &&
+				ResolveMerchantNotifyURL(addresses.NotifyOrigin, merchant.NotifyURL, merchant.Channel, merchant.ID.String()) != "" {
+				fields, fErr := s.merchantFeatures(session, merchant)
+				switch {
+				case fErr == nil:
+					if channel.SupportsMerchant(merchant.Channel, method, terminal, fields) {
+						methodReady = true
+						out.Methods = append(out.Methods, method)
+					}
+					clear(fields)
+				case errors.Is(fErr, errNoRoute):
+				default:
+					return nil, fErr
+				}
+			}
 		}
+		out.OrderedMethods = append(out.OrderedMethods, &v1.CheckoutPaymentMethod{
+			Method:  method,
+			Sort:    binding.Sort,
+			Enabled: methodReady,
+		})
 	}
-	if strings.TrimSpace(addresses.NotifyOrigin) == "" && len(out.Methods) == 0 {
+	slices.SortStableFunc(out.OrderedMethods, func(a, b *v1.CheckoutPaymentMethod) int {
+		if a.Sort != b.Sort {
+			if a.Sort < b.Sort {
+				return -1
+			}
+			return 1
+		}
+		return checkoutMethodRank(a.Method) - checkoutMethodRank(b.Method)
+	})
+	if enabled && strings.TrimSpace(addresses.NotifyOrigin) == "" && len(out.Methods) == 0 {
 		out.Enabled = false
 	}
 	return out, nil

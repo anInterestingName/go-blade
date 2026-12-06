@@ -550,4 +550,36 @@ func TestDeskRefundNotifierManualConfirmAndCompensation(t *testing.T) {
 	failBuyer := desk.sent[2]
 	require.Equal(t, inboxBizTypeRefundManual, failBuyer.GetBizType())
 	require.Contains(t, failBuyer.GetTitle(), "未成功")
+	require.NotContains(t, failBuyer.GetTitle()+failBuyer.GetSummary(), "积分")
+}
+
+// TestDeskDirectPurchaseNotifierFallbackCopy 验证未成交已转余额买家通知采用通俗元计价与无研发词条文案。
+func TestDeskDirectPurchaseNotifierFallbackCopy(t *testing.T) {
+	desk := &stubDeskInbox{}
+	notifier := NewDeskDirectPurchaseNotifier("shop", desk)
+	require.NotNil(t, notifier)
+
+	dpID := snowflake.NextID()
+	notifier.NotifyDirectPurchaseFallback(t.Context(), DirectFulfillOutcome{
+		DirectID:       dpID,
+		BuyerID:        808,
+		ProductName:    "高速月卡",
+		CashAmountFen:  1980,
+		FallbackReason: "OUT_OF_STOCK",
+	})
+
+	require.Len(t, desk.sent, 1)
+	msg := desk.sent[0]
+	require.Equal(t, inboxEventDirectPurchaseFallback, msg.GetEventType())
+	require.Equal(t, inboxBizTypeDirectFallback, msg.GetBizType())
+	require.Equal(t, dpID.Int64(), msg.GetBizId())
+	require.Equal(t, []int64{808}, msg.GetRecipientUserIds())
+	require.Equal(t, "下单未成交，实付 ¥19.80 已转入您的余额", msg.GetTitle())
+	require.Contains(t, msg.GetSummary(), "下单未成交，实付 ¥19.80 已转入您的余额")
+	require.Contains(t, msg.GetSummary(), "商品库存不足")
+	require.Equal(t, "/commerce/my-orders?view=direct&id="+dpID.String(), msg.GetActionUrl())
+	require.Equal(t, inboxActionStatusInfo, msg.GetActionStatus())
+	for _, banned := range []string{"兜底", "积分", "兑换"} {
+		require.NotContains(t, msg.GetTitle()+msg.GetSummary(), banned)
+	}
 }

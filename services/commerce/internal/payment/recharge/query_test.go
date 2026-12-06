@@ -3,10 +3,12 @@ package recharge
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
@@ -16,6 +18,9 @@ import (
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestRechargeQuerySceneIsolationAndDirectLinks(t *testing.T) {
@@ -129,10 +134,208 @@ func TestRechargeQuerySceneIsolationAndDirectLinks(t *testing.T) {
 	_, err = svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, OrderScene: "INVALID_SCENE"})
 	assertCommerceCode(t, err, xerr.RequestParamError)
 
+	// 2.1 direct_purchase_state 服务端精确过滤与分页（FALLBACK_CREDITED）。
+	recDPFallback2, dpFallback2 := seedRecharge(model.OrderSceneDirectPurchase, model.DirectPurchaseStateFallbackCredited, nil, 4)
+	fallbackAll, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{
+		Current: 1, Size: 20, DirectPurchaseState: model.DirectPurchaseStateFallbackCredited,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "2", fallbackAll.Total)
+	require.Len(t, fallbackAll.Records, 2)
+	require.Equal(t, recDPFallback2.String(), fallbackAll.Records[0].Order.Id)
+	require.Equal(t, dpFallback2.String(), fallbackAll.Records[0].Order.DirectPurchaseId)
+	require.Equal(t, recDPFallback.String(), fallbackAll.Records[1].Order.Id)
+
+	fallbackPage2, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{
+		Current: 2, Size: 1, OrderScene: model.OrderSceneDirectPurchase, DirectPurchaseState: model.DirectPurchaseStateFallbackCredited,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "2", fallbackPage2.Total)
+	require.Len(t, fallbackPage2.Records, 1)
+	require.Equal(t, recDPFallback.String(), fallbackPage2.Records[0].Order.Id)
+
+	_, err = svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, DirectPurchaseState: "UNKNOWN"})
+	assertCommerceCode(t, err, xerr.RequestParamError)
+
 	// 3. 运营端 GetAdmin 同样填充 order_scene、direct_purchase_id、direct_order_id。
 	detail, err := svc.GetAdmin(opsCtx, recDPDone.String())
 	require.NoError(t, err)
 	require.Equal(t, model.OrderSceneDirectPurchase, detail.Order.OrderScene)
 	require.Equal(t, dpDone.String(), detail.Order.DirectPurchaseId)
 	require.Equal(t, directOrderID.String(), detail.Order.DirectOrderId)
+}
+
+type mockRechargeBuyerDirectory struct {
+	users []*systemv1.ReferencedUserLabel
+	err   error
+	calls [][]string
+}
+
+func (m *mockRechargeBuyerDirectory) ResolveReferencedUserLabels(_ context.Context, req *systemv1.ResolveReferencedUserLabelsRequest, _ ...grpc.CallOption) (*systemv1.ResolveReferencedUserLabelsResponse, error) {
+	if req.GetPurpose() != systemv1.ReferencedUserPurpose_REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER {
+		return nil, status.Error(codes.PermissionDenied, "unexpected purpose")
+	}
+	m.calls = append(m.calls, req.GetUserIds())
+	if m.err != nil {
+		return nil, m.err
+	}
+	kw := strings.TrimSpace(req.GetKeyword())
+	var out []*systemv1.ReferencedUserLabel
+	for _, u := range m.users {
+		if len(req.UserIds) > 0 {
+			matched := false
+			for _, id := range req.UserIds {
+				if u.GetId() == id {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if kw != "" && !strings.HasPrefix(u.GetName(), kw) && !strings.HasPrefix(u.GetAccount(), kw) {
+			continue
+		}
+		out = append(out, u)
+	}
+	return &systemv1.ResolveReferencedUserLabelsResponse{Users: out}, nil
+}
+
+func TestAdminRechargeBuyerKeywordAndLabels(t *testing.T) {
+	svc, db, _, _ := setupDirectCheckoutFixture(t)
+	var merchant struct {
+		ID snowflake.ID `gorm:"column:id"`
+	}
+	require.NoError(t, db.Table("blade_commerce_payment_merchant").Select("id").Take(&merchant).Error)
+
+	now := domain.Now()
+	seedBuyerRecharge := func(buyerID snowflake.ID, sec int) snowflake.ID {
+		accID := snowflake.NextID()
+		require.NoError(t, db.Table("blade_commerce_asset_account").Create(&model.AssetAccount{
+			ID: accID, OwnerID: buyerID, OwnerDeptID: 10, AssetType: model.AssetPoints,
+			Available: 500, LockVersion: 1, StateRevision: 1, TenantID: "shop",
+			CreateUser: buyerID, CreateDept: 10, CreateTime: now, UpdateUser: buyerID, UpdateTime: now, Status: model.AccountActive,
+		}).Error)
+		recID := snowflake.NextID()
+		payID := snowflake.NextID()
+		ts := now.Add(time.Duration(sec) * time.Second)
+		require.NoError(t, db.Table("blade_commerce_recharge_order").Create(map[string]any{
+			"id": recID, "buyer_id": buyerID, "buyer_dept_id": 10, "account_id": accID,
+			"request_id": fmt.Sprintf("req-b-%d", recID), "request_hash": make([]byte, 32),
+			"package_id": nil, "package_revision": 0, "package_name": "测试档位",
+			"pricing_mode": PricingModePackage, "original_amount_fen": 500, "amount_fen": 500,
+			"currency": channel.CNY, "points": 500, "credit_state": "CREDITED",
+			"order_scene": model.OrderSceneRecharge, "tenant_id": "shop",
+			"create_user": buyerID, "create_dept": 10, "create_time": ts, "update_user": buyerID, "update_time": ts,
+			"status": 1, "is_deleted": 0,
+		}).Error)
+		require.NoError(t, db.Table("blade_commerce_payment_order").Create(map[string]any{
+			"id": payID, "recharge_id": recID, "merchant_id": merchant.ID, "channel": channel.Alipay,
+			"merchant_revision": 1, "credential_version": 1, "method": channel.Alipay, "terminal": channel.Desktop,
+			"merchant_order_no": payID.String(), "channel_trade_no": "tr-" + payID.String(), "state": "PAID",
+			"paid_at": ts, "expires_at": ts.Add(15 * time.Minute), "tenant_id": "shop",
+			"create_time": ts, "update_time": ts,
+		}).Error)
+		return recID
+	}
+
+	rec1 := seedBuyerRecharge(701, 1)
+	rec2 := seedBuyerRecharge(702, 2)
+
+	opsCtx := jwt.WithClaims(
+		database.WithDataScope(tenant.WithTenant(context.Background(), "shop"), database.DataScope{Type: database.DataScopeAll}),
+		&jwt.BladeClaims{TenantID: "shop", UserID: 1, DeptID: 10},
+	)
+
+	// 1. BuyerClient 为空时，ListAdmin 与 GetAdmin 优雅降级为空串；精确雪花 ID 仍可直接检索。
+	noClientPage, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, BuyerKeyword: "701"})
+	require.NoError(t, err)
+	require.Equal(t, "1", noClientPage.Total)
+	require.Equal(t, rec1.String(), noClientPage.Records[0].Order.Id)
+	require.Empty(t, noClientPage.Records[0].BuyerName)
+	require.Empty(t, noClientPage.Records[0].BuyerAccount)
+
+	noClientDetail, err := svc.GetAdmin(opsCtx, rec2.String())
+	require.NoError(t, err)
+	require.Empty(t, noClientDetail.BuyerName)
+	require.Empty(t, noClientDetail.BuyerAccount)
+
+	// 2. 注入 BuyerClient 后：列表与详情附着买家显示名称与账号摘要。
+	dir := &mockRechargeBuyerDirectory{
+		users: []*systemv1.ReferencedUserLabel{
+			{Id: "701", Account: "linxm", Name: "林晓明"},
+			{Id: "702", Account: "chensy", Name: "陈思远"},
+		},
+	}
+	svc.BuyerClient = dir
+
+	allPage, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Equal(t, "2", allPage.Total)
+	require.Equal(t, "陈思远", allPage.Records[0].BuyerName)
+	require.Equal(t, "chensy", allPage.Records[0].BuyerAccount)
+	require.Equal(t, "林晓明", allPage.Records[1].BuyerName)
+	require.Equal(t, "linxm", allPage.Records[1].BuyerAccount)
+
+	detail, err := svc.GetAdmin(opsCtx, rec1.String())
+	require.NoError(t, err)
+	require.Equal(t, "林晓明", detail.BuyerName)
+	require.Equal(t, "linxm", detail.BuyerAccount)
+
+	// 3. 非 ID 关键词按批次检索并复用到结果附着；0 匹配直接返回空页。
+	dir.calls = nil
+	kwPage, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, BuyerKeyword: "陈思"})
+	require.NoError(t, err)
+	require.Equal(t, "1", kwPage.Total)
+	require.Len(t, kwPage.Records, 1)
+	require.Equal(t, rec2.String(), kwPage.Records[0].Order.Id)
+	require.Equal(t, "陈思远", kwPage.Records[0].BuyerName)
+	require.Equal(t, "chensy", kwPage.Records[0].BuyerAccount)
+	require.Len(t, dir.calls, 1)
+
+	emptyPage, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, BuyerKeyword: "不存在的用户"})
+	require.NoError(t, err)
+	require.Equal(t, "0", emptyPage.Total)
+	require.Empty(t, emptyPage.Records)
+
+	// 4. RPC 异常时：无关键词列表与详情优雅降级为空串；关键词搜索返回可用性错误。
+	dir.err = status.Error(codes.Unavailable, "system down")
+	degradedList, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Equal(t, "2", degradedList.Total)
+	require.Empty(t, degradedList.Records[0].BuyerName)
+	require.Empty(t, degradedList.Records[0].BuyerAccount)
+
+	degradedDetail, err := svc.GetAdmin(opsCtx, rec1.String())
+	require.NoError(t, err)
+	require.Empty(t, degradedDetail.BuyerName)
+	require.Empty(t, degradedDetail.BuyerAccount)
+
+	_, err = svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, BuyerKeyword: "陈思"})
+	require.Error(t, err)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+
+	// 5. 纯数字关键词兼顾精确 buyer_id 与账号/昵称前缀匹配，并在 System 不可用时降级为精确 ID。
+	degradedNumeric, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, BuyerKeyword: "701"})
+	require.NoError(t, err)
+	require.Equal(t, "1", degradedNumeric.Total)
+	require.Len(t, degradedNumeric.Records, 1)
+	require.Equal(t, rec1.String(), degradedNumeric.Records[0].Order.Id)
+
+	dir.err = nil
+	dir.users = []*systemv1.ReferencedUserLabel{
+		{Id: "701", Account: "linxm", Name: "林晓明"},
+		{Id: "702", Account: "70100", Name: "陈思远"},
+	}
+	numericBoth, err := svc.ListAdmin(opsCtx, &v1.AdminRechargeListRequest{Current: 1, Size: 20, BuyerKeyword: "701"})
+	require.NoError(t, err)
+	require.Equal(t, "2", numericBoth.Total)
+	require.Len(t, numericBoth.Records, 2)
+	require.Equal(t, rec2.String(), numericBoth.Records[0].Order.Id)
+	require.Equal(t, "陈思远", numericBoth.Records[0].BuyerName)
+	require.Equal(t, "70100", numericBoth.Records[0].BuyerAccount)
+	require.Equal(t, rec1.String(), numericBoth.Records[1].Order.Id)
+	require.Equal(t, "林晓明", numericBoth.Records[1].BuyerName)
+	require.Equal(t, "linxm", numericBoth.Records[1].BuyerAccount)
 }

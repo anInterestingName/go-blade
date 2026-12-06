@@ -1081,6 +1081,8 @@ message EntryListRequest {
   string source_type = 4;
   // 是否展开纯直付 0 净变动过账流水（默认 false 折叠；仅本人余额明细使用）
   bool include_direct_pass_through = 5;
+  // 可选收支方向筛选：""（全部）、"INCOME"（入账 delta > 0）或 "EXPENSE"（出账 delta < 0）
+  string direction = 6;
 }
 
 // EntryList 返回账本分页。
@@ -1196,6 +1198,10 @@ message Order {
   string direct_purchase_id = 28;
   // 关联收款单ID（仅运营端或本人直付兜底场景按需返回）
   string recharge_id = 29;
+  // 成交商品ID
+  string product_id = 30;
+  // 成交规格ID
+  string sku_id = 31;
 }
 
 // OrderItem 返回不可变成交快照。
@@ -1275,7 +1281,7 @@ message OrderListRequest {
   string from_time = 5;
   // 可选UTC结束不包含
   string to_time = 6;
-  // 可选履约状态筛选（DISPATCH_PENDING/PROCESSING/UNCERTAIN/DELIVERED/NOT_DELIVERED）
+  // 可选履约状态筛选（DISPATCH_PENDING/PROCESSING/UNCERTAIN/IN_PROGRESS/DELIVERED/NOT_DELIVERED）
   string fulfillment_status = 7;
   // 仅后台可选买家关键词（账号前缀、昵称前缀、完整邮箱或精确ID）
   string buyer_keyword = 8;

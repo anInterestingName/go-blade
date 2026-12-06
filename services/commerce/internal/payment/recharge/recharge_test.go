@@ -1037,14 +1037,14 @@ func TestCalculateCustomQuote(t *testing.T) {
 		assertBizCode(err, xerr.RequestParamError)
 	}
 
-	// 允许小数元时支持精确整数分向下取整；若基础积分为 0 则拒绝。
+	// 允许小数元时按固定 1:1 比例计价（199 分 -> 199 积分），忽略历史浮动 points_per_yuan。
 	fracPolicy := &v1.CustomRechargePolicy{
 		Enabled: true, PointsPerYuan: "1", MinAmountFen: "100", MaxAmountFen: "50000",
 		IntegerYuanOnly: false, ApplyTierBonus: false, Revision: "1",
 	}
 	q, err := CalculateCustomQuote(199, fracPolicy, nil)
 	require.NoError(t, err)
-	require.Equal(t, CustomQuote{BasePoints: 1, BonusPoints: 0, TotalPoints: 1}, q)
+	require.Equal(t, CustomQuote{BasePoints: 199, BonusPoints: 0, TotalPoints: 199}, q)
 
 	// 多档位满额阶梯加赠：命中最高比例（即使更高门槛档位加赠率更低）。
 	pkgs := []*v1.RechargePackage{
@@ -1088,16 +1088,16 @@ func TestCalculateCustomQuote(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, CustomQuote{BasePoints: 10000, BonusPoints: 3334, TotalPoints: 13334}, q)
 
-	// 大额防 int64 溢出与 maxCustomTotalPoints 边界拦截。
+	// 大额防 int64 溢出与 maxCustomTotalPoints 边界拦截（固定 1:1 比例，100_000_000 分 -> 100_000_000 基础积分）。
 	bigPolicy := &v1.CustomRechargePolicy{
 		Enabled: true, PointsPerYuan: "10000000", MinAmountFen: "100", MaxAmountFen: "100000000",
 		IntegerYuanOnly: true, ApplyTierBonus: true, Revision: "1",
 	}
 	q, err = CalculateCustomQuote(100_000_000, bigPolicy, []*v1.RechargePackage{
-		{Id: "21", AmountFen: "100", Points: "15000000", Enabled: true}, // +50%
+		{Id: "21", AmountFen: "100", Points: "150", Enabled: true}, // +50%
 	})
 	require.NoError(t, err)
-	require.Equal(t, CustomQuote{BasePoints: 10_000_000_000_000, BonusPoints: 5_000_000_000_000, TotalPoints: 15_000_000_000_000}, q)
+	require.Equal(t, CustomQuote{BasePoints: 100_000_000, BonusPoints: 50_000_000, TotalPoints: 150_000_000}, q)
 
 	// 超过 maxCustomTotalPoints (10^16) 拒绝。
 	_, err = CalculateCustomQuote(100_000_000, bigPolicy, []*v1.RechargePackage{

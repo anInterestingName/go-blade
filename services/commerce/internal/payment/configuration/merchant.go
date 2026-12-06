@@ -118,6 +118,23 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 
 	var view *v1.PaymentMerchant
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
+		var policyRow *paymentPolicyRecord
+		var affectedMethods []string
+		if !r.Enabled {
+			// 停用商户可能使已绑定的支付方式不可用，严格按 payment_policy -> payment_binding -> payment_merchant 锁序收敛默认方式。
+			var lockErr error
+			policyRow, lockErr = lockPolicyIfPresent(tx)
+			if lockErr != nil {
+				return lockErr
+			}
+			var bindings []bindingRecord
+			if err := applyLock(tx.Live("payment_binding").Where("merchant_id = ?", *id).Order("method ASC"), lockUpdate).Find(&bindings).Error; err != nil {
+				return err
+			}
+			for _, binding := range bindings {
+				affectedMethods = append(affectedMethods, binding.Method)
+			}
+		}
 		row, err := loadMerchant(tx, *id, lockUpdate)
 		if err != nil {
 			return err
@@ -187,6 +204,11 @@ func (s Service) SavePaymentMerchant(ctx context.Context, r *v1.SavePaymentMerch
 		}
 		if err := updateConfig(tx, "payment_merchant", row.ID, expected, updates); err != nil {
 			return err
+		}
+		if !r.Enabled && len(affectedMethods) > 0 {
+			if err := fallbackPolicyDefaultMethod(tx, policyRow, affectedMethods...); err != nil {
+				return err
+			}
 		}
 		row.MerchantRef, row.AppRef, row.GatewayURL = candidate.MerchantRef, candidate.AppRef, candidate.GatewayURL
 		row.Name, row.Status, row.NotifyURL, row.Revision = r.Name, statusFor(r.Enabled), notifyURL, next

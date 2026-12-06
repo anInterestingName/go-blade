@@ -379,12 +379,15 @@ func TestStockDisplayPolicyContract(t *testing.T) {
 
 	assertField("Entry", 13, "order_id", protoreflect.StringKind)
 	assertField("EntryListRequest", 5, "include_direct_pass_through", protoreflect.BoolKind)
+	assertField("EntryListRequest", 6, "direction", protoreflect.StringKind)
 	assertField("Order", 24, "balance_points", protoreflect.StringKind)
 	assertField("Order", 25, "cash_points", protoreflect.StringKind)
 	assertField("Order", 26, "cash_amount_fen", protoreflect.StringKind)
 	assertField("Order", 27, "cash_method", protoreflect.StringKind)
 	assertField("Order", 28, "direct_purchase_id", protoreflect.StringKind)
 	assertField("Order", 29, "recharge_id", protoreflect.StringKind)
+	assertField("Order", 30, "product_id", protoreflect.StringKind)
+	assertField("Order", 31, "sku_id", protoreflect.StringKind)
 	assertField("OrderListRequest", 9, "settlement_method", protoreflect.StringKind)
 
 	marshaler := protojson.MarshalOptions{UseProtoNames: true}

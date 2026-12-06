@@ -38,6 +38,11 @@ type DirectPayChecker interface {
 	DirectPayAvailable(context.Context) (bool, error)
 }
 
+// BalancePayChecker 查询当前租户统一支付平台是否允许使用站内余额购买商品。
+type BalancePayChecker interface {
+	BalancePayAllowed(context.Context) (bool, error)
+}
+
 // Service 持有目录依赖，所有写操作在本地事务内检查CAS。
 type Service struct {
 	// DB 是商城连接池。
@@ -50,6 +55,8 @@ type Service struct {
 	Providers servicefulfillment.Providers
 	// DirectPay 可选检查当前租户直付可用性，未装配时按未开启直付处理。
 	DirectPay DirectPayChecker
+	// BalancePay 可选检查当前租户站内余额支付开关，未装配时向后兼容默认允许。
+	BalancePay BalancePayChecker
 }
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -746,6 +753,20 @@ func (c Service) directPayAvailable(ctx context.Context) (bool, error) {
 	return ok, nil
 }
 
+func (c Service) balancePayAllowed(ctx context.Context) (bool, error) {
+	if c.BalancePay == nil {
+		return true, nil
+	}
+	allowed, err := c.BalancePay.BalancePayAllowed(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, err
+	}
+	return allowed, nil
+}
+
 func redeemableProductPredicate(tenant string, available int64, ignoreBalance bool, sales []string) (string, []any) {
 	args := []any{tenant}
 	priceClause := "sku.points_price > 0"
@@ -928,9 +949,20 @@ func (c Service) ListProducts(ctx context.Context, r *v1.ProductListRequest, buy
 		if err != nil {
 			return nil, err
 		}
+		balancePayEnabled, err := c.balancePayAllowed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !directPayOK && !balancePayEnabled {
+			return out, nil
+		}
 		available, active, err := buyerPointsBalance(s)
 		if err != nil {
 			return nil, err
+		}
+		if !balancePayEnabled {
+			// 余额支付禁用时强制将有效可用余额归零，防止仍按积分余额放行非直付商品。
+			available = 0
 		}
 		if !active || (!directPayOK && available <= 0) {
 			return out, nil

@@ -39,6 +39,24 @@ func (f *directPayPaymentFixture) SavePaymentSettings(_ context.Context, req *v1
 	if f.err != nil {
 		return nil, f.err
 	}
+	policy := req.GetPlatformPolicy()
+	if policy == nil {
+		policy = &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: true,
+			BalancePaySort:    0,
+			ComboPayEnabled:   true,
+			DefaultMethod:     "AUTO",
+			Revision:          "0",
+		}
+	} else {
+		policy = &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: policy.GetBalancePayEnabled(),
+			BalancePaySort:    policy.GetBalancePaySort(),
+			ComboPayEnabled:   policy.GetComboPayEnabled(),
+			DefaultMethod:     policy.GetDefaultMethod(),
+			Revision:          "2",
+		}
+	}
 	return &v1.PaymentSettings{
 		Enabled:                  req.GetEnabled(),
 		Revision:                 "2",
@@ -46,6 +64,7 @@ func (f *directPayPaymentFixture) SavePaymentSettings(_ context.Context, req *v1
 		DirectPayRevision:        "3",
 		DirectPayReadinessIssues: []string{},
 		Addresses:                req.GetAddresses(),
+		PlatformPolicy:           policy,
 	}, nil
 }
 
@@ -55,11 +74,19 @@ func (f *directPayPaymentFixture) GetDirectPayOptions(_ context.Context, req *v1
 		return nil, f.err
 	}
 	return &v1.DirectPayOptions{
-		Enabled:       true,
-		Methods:       []string{"ALIPAY", "WECHAT"},
-		MinAmountFen:  "1",
-		MaxAmountFen:  "100000000",
-		PointsPerYuan: "100",
+		Enabled:           true,
+		Methods:           []string{"ALIPAY", "WECHAT"},
+		MinAmountFen:      "1",
+		MaxAmountFen:      "100000000",
+		PointsPerYuan:     "100",
+		BalancePayEnabled: true,
+		ComboPayEnabled:   true,
+		DefaultMethod:     "BALANCE",
+		OrderedMethods: []*v1.CheckoutPaymentMethod{
+			{Method: "BALANCE", Sort: 0, Enabled: true},
+			{Method: "ALIPAY", Sort: 1, Enabled: true},
+			{Method: "WECHAT", Sort: 2, Enabled: true},
+		},
 	}, nil
 }
 
@@ -155,6 +182,8 @@ func (f *directPayPaymentFixture) ListRecharges(_ context.Context, req *v1.Admin
 	}
 	return &v1.AdminRechargeList{
 		Records: []*v1.AdminRechargeOrder{{
+			BuyerName:    "林晓明",
+			BuyerAccount: "linxm",
 			Order: &v1.RechargeOrder{
 				Id:               "8001",
 				OrderScene:       "DIRECT_PURCHASE",
@@ -220,6 +249,10 @@ func TestDirectPayGatewayRoutesAuthValidationAndBeforeInvoke(t *testing.T) {
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	require.Equal(t, "DESKTOP", client.lastOptionsReq.GetTerminal())
 	require.Contains(t, w.Body.String(), `"points_per_yuan":"100"`)
+	require.Contains(t, w.Body.String(), `"balance_pay_enabled":true`)
+	require.Contains(t, w.Body.String(), `"combo_pay_enabled":true`)
+	require.Contains(t, w.Body.String(), `"default_method":"BALANCE"`)
+	require.Contains(t, w.Body.String(), `"ordered_methods":[{"method":"BALANCE","sort":0,"enabled":true},{"method":"ALIPAY","sort":1,"enabled":true},{"method":"WECHAT","sort":2,"enabled":true}]`)
 
 	req := httptest.NewRequest(http.MethodPost, commerceDirectPayPath+"/checkout", strings.NewReader(checkoutBody))
 	req.Header.Set("Content-Type", "application/json")
@@ -305,18 +338,20 @@ func TestDirectPayGatewayRoutesAuthValidationAndBeforeInvoke(t *testing.T) {
 }
 
 func TestDirectPayErrorPassthroughAndAnyPermissionRefund(t *testing.T) {
-	server, svcCtx, _, identity := commerceHTTP(t)
+	server, svcCtx, mock, identity := commerceHTTP(t)
 	client := &directPayPaymentFixture{}
 	svcCtx.CommercePaymentClient = client
 	identity.action = v1.PermissionShopRedeem
 
-	// 1. ErrorProfile_PAYMENT 透传 48233-48236 且脱敏内部诊断信息。
+	// 1. ErrorProfile_PAYMENT 透传 48233-48238 且脱敏内部诊断信息。
 	const checkoutBody = `{"sku_id":"23","quantity":1,"sale_revision":"5","use_balance":false,"expected_balance_points":"0","expected_cash_amount_fen":"1000","method":"WECHAT","terminal":"DESKTOP","request_id":"direct_pay_err_00001"}`
 	for _, code := range []int{
 		xerr.CommerceDirectPayUnavailable,
 		xerr.CommerceBalanceSufficient,
 		xerr.CommerceDirectPayAmountInvalid,
 		xerr.CommerceDirectOrderRefundBlocked,
+		xerr.CommerceBalancePayDisabled,
+		xerr.CommerceComboPayDisabled,
 	} {
 		client.err = xerr.ToGrpcError(xerr.NewCodeError(code, "internal secret trace"))
 		w := commerceDo(server, http.MethodPost, commerceDirectPayPath+"/checkout", checkoutBody, "buyer", "")
@@ -330,6 +365,20 @@ func TestDirectPayErrorPassthroughAndAnyPermissionRefund(t *testing.T) {
 		require.Equal(t, xerr.MapErrMsg(code), out.Msg)
 		require.NotContains(t, w.Body.String(), "internal secret trace")
 	}
+
+	// 1b. ErrorProfile_COMMERCE (Redeem) 透传 48237 且脱敏内部诊断信息。
+	mock.err = xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceBalancePayDisabled, "internal redeem secret"))
+	redeemW := commerceDo(server, http.MethodPost, "/blade-commerce/shop/redeem", `{"sku_id":"23","quantity":1,"sale_revision":"5","request_id":"redeem_balance_disabled_01"}`, "buyer", "")
+	require.Equal(t, http.StatusOK, redeemW.Code)
+	var redeemOut struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	require.NoError(t, json.Unmarshal(redeemW.Body.Bytes(), &redeemOut))
+	require.Equal(t, xerr.CommerceBalancePayDisabled, redeemOut.Code)
+	require.Equal(t, xerr.MapErrMsg(xerr.CommerceBalancePayDisabled), redeemOut.Msg)
+	require.NotContains(t, redeemW.Body.String(), "internal redeem secret")
+	mock.err = nil
 
 	// 2. ApplyMyRefund 与 CancelMyRefund 同时放行 commerce:shop:redeem 与 commerce:me:recharge，拒绝无关权限。
 	client.err = nil
@@ -371,9 +420,26 @@ func TestDirectPayPaymentSettingsOrthogonalSaveAndExtendedDTOs(t *testing.T) {
 	require.Equal(t, "RECHARGE", client.lastSettingsReq.GetScope())
 	require.True(t, client.lastSettingsReq.GetEnabled())
 
+	w = commerceDo(server, http.MethodPost, commercePaymentPath+"/settings", `{"scope":"PLATFORM_POLICY","platform_policy":{"balance_pay_enabled":false,"balance_pay_sort":2,"combo_pay_enabled":false,"default_method":"WECHAT","revision":"1"}}`, "staff", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "PLATFORM_POLICY", client.lastSettingsReq.GetScope())
+	require.NotNil(t, client.lastSettingsReq.GetPlatformPolicy())
+	require.False(t, client.lastSettingsReq.GetPlatformPolicy().GetBalancePayEnabled())
+	require.EqualValues(t, 2, client.lastSettingsReq.GetPlatformPolicy().GetBalancePaySort())
+	require.False(t, client.lastSettingsReq.GetPlatformPolicy().GetComboPayEnabled())
+	require.Equal(t, "WECHAT", client.lastSettingsReq.GetPlatformPolicy().GetDefaultMethod())
+	require.Equal(t, "1", client.lastSettingsReq.GetPlatformPolicy().GetRevision())
+	require.Contains(t, w.Body.String(), `"platform_policy":{"balance_pay_enabled":false,"balance_pay_sort":2,"combo_pay_enabled":false,"default_method":"WECHAT","revision":"2"}`)
+
 	for _, bad := range []string{
 		`{"scope":"DIRECT_PAY","enabled":true,"direct_pay_enabled":true,"direct_pay_revision":"1"}`,
+		`{"scope":"DIRECT_PAY","direct_pay_enabled":true,"direct_pay_revision":"1","platform_policy":{"balance_pay_enabled":true,"balance_pay_sort":0,"combo_pay_enabled":true,"default_method":"AUTO","revision":"0"}}`,
 		`{"scope":"RECHARGE","enabled":true,"direct_pay_enabled":true}`,
+		`{"scope":"PLATFORM_POLICY","enabled":true,"platform_policy":{"balance_pay_enabled":true,"balance_pay_sort":0,"combo_pay_enabled":true,"default_method":"AUTO","revision":"0"}}`,
+		`{"scope":"PLATFORM_POLICY","platform_policy":{"balance_pay_enabled":true,"balance_pay_sort":-1,"combo_pay_enabled":true,"default_method":"AUTO","revision":"0"}}`,
+		`{"scope":"PLATFORM_POLICY","platform_policy":{"balance_pay_sort":0,"combo_pay_enabled":true,"default_method":"AUTO","revision":"0"}}`,
+		`{"scope":"PLATFORM_POLICY","platform_policy":{"balance_pay_enabled":true,"balance_pay_sort":0,"combo_pay_enabled":true,"default_method":"AUTO","revision":"0","extra":"1"}}`,
+		`{"scope":"PLATFORM_POLICY","platform_policy":{"balance_pay_enabled":true,"balance_pay_sort":0,"combo_pay_enabled":true,"default_method":null,"revision":"0"}}`,
 		`{"scope":"UNKNOWN","direct_pay_enabled":true}`,
 		`{"enabled":true,"direct_pay_enabled":true}`,
 	} {
@@ -389,6 +455,8 @@ func TestDirectPayPaymentSettingsOrthogonalSaveAndExtendedDTOs(t *testing.T) {
 		Id:               "7001",
 		OrderNo:          "CD202612060001",
 		BuyerId:          "7",
+		ProductId:        "2001",
+		SkuId:            "3001",
 		TotalPoints:      "1000",
 		SettlementMethod: "MIXED",
 		BalancePoints:    "400",
@@ -408,11 +476,14 @@ func TestDirectPayPaymentSettingsOrthogonalSaveAndExtendedDTOs(t *testing.T) {
 	}
 
 	identity.action = v1.PermissionMyOrders
-	w = commerceDo(server, http.MethodGet, "/blade-commerce/me/orders?current=1&size=20&settlement_method=MIXED", "", "buyer", "")
+	w = commerceDo(server, http.MethodGet, "/blade-commerce/me/orders?current=1&size=20&settlement_method=MIXED&fulfillment_status=IN_PROGRESS", "", "buyer", "")
 	require.Equal(t, http.StatusOK, w.Code)
 	lastOrderReq, ok := mock.last.(*v1.OrderListRequest)
 	require.True(t, ok)
 	require.Equal(t, "MIXED", lastOrderReq.GetSettlementMethod())
+	require.Equal(t, "IN_PROGRESS", lastOrderReq.GetFulfillmentStatus())
+	require.Contains(t, w.Body.String(), `"product_id":"2001"`)
+	require.Contains(t, w.Body.String(), `"sku_id":"3001"`)
 	require.Contains(t, w.Body.String(), `"balance_points":"400"`)
 	require.Contains(t, w.Body.String(), `"cash_amount_fen":"600"`)
 	require.Contains(t, w.Body.String(), `"cash_method":"WECHAT"`)
@@ -424,24 +495,35 @@ func TestDirectPayPaymentSettingsOrthogonalSaveAndExtendedDTOs(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"success":false`)
 
 	identity.action = v1.PermissionMyAssets
-	w = commerceDo(server, http.MethodGet, "/blade-commerce/me/entries?current=1&size=20&include_direct_pass_through=true", "", "buyer", "")
+	w = commerceDo(server, http.MethodGet, "/blade-commerce/me/entries?current=1&size=20&include_direct_pass_through=true&direction=INCOME", "", "buyer", "")
 	require.Equal(t, http.StatusOK, w.Code)
 	lastEntryReq, ok := mock.last.(*v1.EntryListRequest)
 	require.True(t, ok)
 	require.True(t, lastEntryReq.GetIncludeDirectPassThrough())
+	require.Equal(t, "INCOME", lastEntryReq.GetDirection())
 	require.Contains(t, w.Body.String(), `"order_id":"7001"`)
 
 	w = commerceDo(server, http.MethodGet, "/blade-commerce/me/entries?current=1&size=20&include_direct_pass_through=invalid", "", "buyer", "")
 	require.Contains(t, w.Body.String(), `"code":400`)
 	require.Contains(t, w.Body.String(), `"success":false`)
 
+	identity.action = v1.PermissionAssetView
+	w = commerceDo(server, http.MethodGet, "/blade-commerce/asset/entry/list?current=1&size=20&direction=EXPENSE", "", "staff", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	lastEntryReq, ok = mock.last.(*v1.EntryListRequest)
+	require.True(t, ok)
+	require.Equal(t, "EXPENSE", lastEntryReq.GetDirection())
+
 	identity.action = v1.PermissionRechargeView
-	w = commerceDo(server, http.MethodGet, commercePaymentPath+"/recharge/list?current=1&size=20&order_scene=DIRECT_PURCHASE", "", "staff", "")
+	w = commerceDo(server, http.MethodGet, commercePaymentPath+"/recharge/list?current=1&size=20&order_scene=DIRECT_PURCHASE&buyer_keyword=linxm", "", "staff", "")
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "DIRECT_PURCHASE", client.lastAdminListReq.GetOrderScene())
+	require.Equal(t, "linxm", client.lastAdminListReq.GetBuyerKeyword())
 	require.Contains(t, w.Body.String(), `"order_scene":"DIRECT_PURCHASE"`)
 	require.Contains(t, w.Body.String(), `"direct_order_id":"7001"`)
 	require.Contains(t, w.Body.String(), `"direct_purchase_id":"9001"`)
+	require.Contains(t, w.Body.String(), `"buyer_name":"林晓明"`)
+	require.Contains(t, w.Body.String(), `"buyer_account":"linxm"`)
 
 	// 3. 验证 OpenAPI YAML 包含全部 5 个直付端点与扩展字段。
 	var doc struct {
@@ -458,8 +540,18 @@ func TestDirectPayPaymentSettingsOrthogonalSaveAndExtendedDTOs(t *testing.T) {
 	require.Contains(t, doc.Paths["/blade-commerce/me/direct-purchases"], "get")
 	require.Contains(t, doc.Paths["/blade-commerce/me/direct-purchases/detail"], "get")
 	require.Contains(t, doc.Paths["/blade-commerce/me/direct-purchases/cancel"], "post")
+	require.Contains(t, doc.Paths["/blade-commerce/payment/methods/order"], "post")
 	require.Contains(t, doc.Components.Schemas["Order"].Properties, "balance_points")
+	require.Contains(t, doc.Components.Schemas["Order"].Properties, "product_id")
+	require.Contains(t, doc.Components.Schemas["Order"].Properties, "sku_id")
 	require.Contains(t, doc.Components.Schemas["Entry"].Properties, "order_id")
 	require.Contains(t, doc.Components.Schemas["RechargeOrder"].Properties, "order_scene")
+	require.Contains(t, doc.Components.Schemas["AdminRechargeOrder"].Properties, "buyer_name")
+	require.Contains(t, doc.Components.Schemas["AdminRechargeOrder"].Properties, "buyer_account")
 	require.Contains(t, doc.Components.Schemas["PaymentSettings"].Properties, "direct_pay_enabled")
+	require.Contains(t, doc.Components.Schemas["PaymentSettings"].Properties, "platform_policy")
+	require.Contains(t, doc.Components.Schemas["DirectPayOptions"].Properties, "balance_pay_enabled")
+	require.Contains(t, doc.Components.Schemas["DirectPayOptions"].Properties, "combo_pay_enabled")
+	require.Contains(t, doc.Components.Schemas["DirectPayOptions"].Properties, "default_method")
+	require.Contains(t, doc.Components.Schemas["DirectPayOptions"].Properties, "ordered_methods")
 }

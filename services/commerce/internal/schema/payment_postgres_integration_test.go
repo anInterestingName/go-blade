@@ -83,8 +83,8 @@ func TestPostgreSQLPaymentActionMenu(t *testing.T) {
 	db := newPostgresFixture(t).admin
 	require.NoError(t, ApplyPostgreSQL(t.Context(), db, dir))
 	for permission, parentPath := range map[string]string{
-		cv1.PermissionPaymentSettingsView:     "/commerce/settings",
-		cv1.PermissionPaymentSettingsEdit:     "/commerce/settings",
+		cv1.PermissionPaymentSettingsView:     "/commerce/payment-settings",
+		cv1.PermissionPaymentSettingsEdit:     "/commerce/payment-settings",
 		cv1.PermissionMyRecharge:              "/commerce/my-assets",
 		cv1.PermissionRechargeView:            "/commerce/orders",
 		cv1.PermissionRechargeRefund:          "/commerce/orders",
@@ -107,15 +107,20 @@ func TestPostgreSQLPaymentActionMenu(t *testing.T) {
 		require.Zero(t, grants)
 	}
 
-	var retiredStatus, retiredDeleted int
-	err := db.Raw(`SELECT status, is_deleted FROM blade_menu WHERE id = 1123598815738681408`).Row().Scan(&retiredStatus, &retiredDeleted)
+	var restoredStatus, restoredDeleted int
+	var restoredParent int64
+	err := db.Raw(`SELECT parent_id, status, is_deleted FROM blade_menu WHERE id = 1123598815738681408`).
+		Row().Scan(&restoredParent, &restoredStatus, &restoredDeleted)
 	require.NoError(t, err)
-	require.Zero(t, retiredStatus)
-	require.Equal(t, 1, retiredDeleted)
+	require.EqualValues(t, 1123598815738681430, restoredParent)
+	require.Equal(t, 1, restoredStatus)
+	require.Zero(t, restoredDeleted)
 
-	var retiredRoleGrants, retiredTopMenuLinks int
-	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE menu_id = 1123598815738681408`).Row().Scan(&retiredRoleGrants))
-	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM blade_top_menu_setting WHERE menu_id = 1123598815738681408`).Row().Scan(&retiredTopMenuLinks))
+	var restoredRoleGrants, restoredTopMenuLinks int
+	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE menu_id = 1123598815738681408`).Row().Scan(&restoredRoleGrants))
+	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM blade_top_menu_setting WHERE menu_id = 1123598815738681408`).Row().Scan(&restoredTopMenuLinks))
+	require.Zero(t, restoredRoleGrants)
+	require.Zero(t, restoredTopMenuLinks)
 	var promoCode, promoPath, promoComponent string
 	var promoCategory, promoStatus, promoDeleted int
 	err = db.Raw(`SELECT code, path, component, category, status, is_deleted FROM blade_menu WHERE id = 1123598815738681420`).
@@ -165,16 +170,17 @@ func TestPostgreSQLSettingsMenuMerge(t *testing.T) {
 		(990000000000000011, '000000', 1123598815738675100, 1123598815738681408),
 		(990000000000000012, '000000', 1123598815738675100, 1123598815738681327)`)
 
-	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
-	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
-
-	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	through016 := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000016" {
+			through016[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied016, err := migration.NewRunner(upgrade, through016).Up(ctx)
 	require.NoError(t, err)
-	initialized, err := inspectPostgreSQL(ctx, fresh)
-	require.NoError(t, err)
-	require.Equal(t, initialized, upgraded)
+	require.Contains(t, applied016, "000016")
 
-	// 验证菜单树结构：1401/1402 迁回 1327，1408 逻辑下线
+	// 验证 000016 阶段菜单树结构：1401/1402 迁回 1327，1408 逻辑下线
 	for _, menuID := range []int64{1123598815738681401, 1123598815738681402} {
 		var parentID int64
 		var status, isDeleted int
@@ -207,7 +213,7 @@ func TestPostgreSQLSettingsMenuMerge(t *testing.T) {
 		return count
 	}
 
-	// 验证角色 A (900001)：获得 1327，保留 1401/1402，绝不越权获得 1328/1329，无 1408
+	// 验证 000016 阶段角色 A (900001)：获得 1327，保留 1401/1402，绝不越权获得 1328/1329，无 1408
 	require.Equal(t, 1, countRoleMenu(900001, 1123598815738681327))
 	require.Equal(t, 1, countRoleMenu(900001, 1123598815738681401))
 	require.Equal(t, 1, countRoleMenu(900001, 1123598815738681402))
@@ -215,14 +221,14 @@ func TestPostgreSQLSettingsMenuMerge(t *testing.T) {
 	require.Zero(t, countRoleMenu(900001, 1123598815738681329))
 	require.Zero(t, countRoleMenu(900001, 1123598815738681408))
 
-	// 验证角色 B (900002)：不重复插入 1327，保留 1328/1401，无 1329/1408
+	// 验证 000016 阶段角色 B (900002)：不重复插入 1327，保留 1328/1401，无 1329/1408
 	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681327))
 	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681328))
 	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681401))
 	require.Zero(t, countRoleMenu(900002, 1123598815738681329))
 	require.Zero(t, countRoleMenu(900002, 1123598815738681408))
 
-	// 验证全局 1408 零残留且无关 top_menu_setting 保留
+	// 验证 000016 阶段全局 1408 零残留且无关 top_menu_setting 保留
 	var globalRole1408, globalTop1408, preservedTop1327 int
 	require.NoError(t, upgrade.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE menu_id = 1123598815738681408`).Row().Scan(&globalRole1408))
 	require.NoError(t, upgrade.Raw(`SELECT COUNT(*) FROM blade_top_menu_setting WHERE menu_id = 1123598815738681408`).Row().Scan(&globalTop1408))
@@ -231,10 +237,42 @@ func TestPostgreSQLSettingsMenuMerge(t *testing.T) {
 	require.Zero(t, globalTop1408)
 	require.Equal(t, 1, preservedTop1327)
 
+	// 继续执行完整迁移至最新版本（000028），验证双栏重组与 1408 恢复终态及与空库初始化一致性
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
+
+	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	require.NoError(t, err)
+	initialized, err := inspectPostgreSQL(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, initialized, upgraded)
+
+	for _, menuID := range []int64{1123598815738681401, 1123598815738681402} {
+		var parentID int64
+		err = upgrade.Raw(`SELECT parent_id FROM blade_menu WHERE id = ? AND is_deleted = 0`, menuID).Row().Scan(&parentID)
+		require.NoError(t, err)
+		require.EqualValues(t, 1123598815738681408, parentID)
+	}
+	var final1408Parent int64
+	var final1408Status, final1408Deleted int
+	err = upgrade.Raw(`SELECT parent_id, status, is_deleted FROM blade_menu WHERE id = 1123598815738681408`).
+		Row().Scan(&final1408Parent, &final1408Status, &final1408Deleted)
+	require.NoError(t, err)
+	require.EqualValues(t, 1123598815738681430, final1408Parent)
+	require.Equal(t, 1, final1408Status)
+	require.Zero(t, final1408Deleted)
+
+	require.Equal(t, 1, countRoleMenu(900001, 1123598815738681408))
+	require.Equal(t, 1, countRoleMenu(900001, 1123598815738681430))
+	require.Zero(t, countRoleMenu(900001, 1123598815738681328))
+	require.Zero(t, countRoleMenu(900001, 1123598815738681329))
+	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681408))
+	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681430))
+
 	// 验证重复执行 ApplyPostgreSQL 幂等
 	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
-	require.Equal(t, 1, countRoleMenu(900001, 1123598815738681327))
-	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681327))
+	require.Equal(t, 1, countRoleMenu(900001, 1123598815738681408))
+	require.Equal(t, 1, countRoleMenu(900002, 1123598815738681408))
 }
 
 // TestPostgreSQLPaymentMerchantCRUDUpgrade 验证从 000016 升级至 000017 与空库初始化一致且触发器分阶段锁定生效。
@@ -954,10 +992,10 @@ func TestPostgreSQLCommerceDirectPayUpgrade(t *testing.T) {
 		Row().Scan(&scene))
 	require.Equal(t, "RECHARGE", scene)
 
-	// 验证 8 条默认商城菜单及权限按钮已同步为“余额/购买”心智且 code/path/action 保持不变。
+	// 验证默认商城菜单及权限按钮已随最新迁移（含 000028 双栏重组）同步且 code/path/action 保持不变。
 	expectedMenus := map[int64]string{
 		1123598815738681000: "在线商城",
-		1123598815738681003: "余额管理",
+		1123598815738681003: "用户余额",
 		1123598815738681200: "商城选购",
 		1123598815738681201: "我的余额",
 		1123598815738681108: "查看余额账户",
@@ -987,6 +1025,98 @@ func TestPostgreSQLCommerceDirectPayUpgrade(t *testing.T) {
 	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_asset_entry
 		(id,account_id,account_revision,delta,before_value,after_value,source_type,source_id,reason,tenant_id,create_time)
 		VALUES (996,980,3,100,600,700,'DIRECT_PAY',982,'重复直付入账','shop',LOCALTIMESTAMP)`).Error, "23505")
+}
+
+// TestPostgreSQLUnifiedPaymentUXUpgrade 验证 000027 升级至 000028 的策略表、双栏菜单、多租户顶部导航、自定义菜单保护与存量金额零换算。
+func TestPostgreSQLUnifiedPaymentUXUpgrade(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	upgrade := newPostgresFixture(t).admin
+	fresh := newPostgresFixture(t).admin
+
+	files, err := migration.NewRunner(upgrade, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000027" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(upgrade, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000027")
+
+	// 写入存量金额、自定义菜单名称、支付角色授权及多租户顶部菜单挂载
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_category (id,name,tenant_id,create_time,update_time)
+		VALUES (95001,'直充类目','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_product (id,category_id,code,name,delivery_type,description,tenant_id,create_time,update_time)
+		VALUES (95002,95001,'ux-p','测试商品','CARD','','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_sku (id,product_id,code,name,points_price,tenant_id,create_time,update_time)
+		VALUES (95003,95002,'ux-s1','月卡',1980,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_asset_account (id,owner_id,asset_type,available,lock_version,tenant_id,create_time,update_time)
+		VALUES (95004,101,'POINTS',5000,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_order (id,order_no,buyer_id,buyer_dept_id,settlement_method,unit,total_points,completed_time,tenant_id,create_time,update_time)
+		VALUES (95005,'P95005',101,10,'POINTS','POINT',1980,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+
+	// 自定义某买家菜单名称，升级后不应被覆盖
+	postgresMustExec(t, upgrade, `UPDATE blade_menu SET name = '会员商店' WHERE id = 1123598815738681200`)
+	// 角色 950101 持有 1401/1402（来自 000016 升级后场景）；角色 950102 仅持有 1001
+	postgresMustExec(t, upgrade, `INSERT INTO blade_role_menu (id, role_id, menu_id) VALUES
+		(995000000000000001, 950101, 1123598815738681327),
+		(995000000000000002, 950101, 1123598815738681401),
+		(995000000000000003, 950101, 1123598815738681402),
+		(995000000000000004, 950102, 1123598815738681001)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_top_menu_setting (id, tenant_id, top_menu_id, menu_id) VALUES
+		(995000000000000011, 'shop', 950201, 1123598815738681000)`)
+
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
+
+	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	require.NoError(t, err)
+	initialized, err := inspectPostgreSQL(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, initialized, upgraded)
+	require.NoError(t, VerifyPostgreSQLArchitectureRedlines(ctx, upgrade))
+	require.NoError(t, VerifyPostgreSQLArchitectureRedlines(ctx, fresh))
+
+	// 1. 存量金额零换算验证
+	var skuPrice, avail, orderPts int64
+	require.NoError(t, upgrade.Raw(`SELECT points_price FROM blade_commerce_sku WHERE id = 95003`).Row().Scan(&skuPrice))
+	require.NoError(t, upgrade.Raw(`SELECT available FROM blade_commerce_asset_account WHERE id = 95004`).Row().Scan(&avail))
+	require.NoError(t, upgrade.Raw(`SELECT total_points FROM blade_commerce_order WHERE id = 95005`).Row().Scan(&orderPts))
+	require.EqualValues(t, 1980, skuPrice)
+	require.EqualValues(t, 5000, avail)
+	require.EqualValues(t, 1980, orderPts)
+
+	// 2. 自定义菜单保护与默认清理验证
+	var customShopName, userBalName, buttonName string
+	require.NoError(t, upgrade.Raw(`SELECT name FROM blade_menu WHERE id = 1123598815738681200`).Row().Scan(&customShopName))
+	require.NoError(t, upgrade.Raw(`SELECT name FROM blade_menu WHERE id = 1123598815738681003`).Row().Scan(&userBalName))
+	require.NoError(t, upgrade.Raw(`SELECT name FROM blade_menu WHERE id = 1123598815738681211`).Row().Scan(&buttonName))
+	require.Equal(t, "会员商店", customShopName)
+	require.Equal(t, "用户余额", userBalName)
+	require.Equal(t, "下单购买", buttonName)
+
+	// 3. 角色与多租户顶部菜单幂等回填验证
+	var cnt int
+	require.NoError(t, upgrade.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE role_id = 950101 AND menu_id = 1123598815738681408`).Row().Scan(&cnt))
+	require.Equal(t, 1, cnt)
+	require.NoError(t, upgrade.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE role_id = 950101 AND menu_id = 1123598815738681430`).Row().Scan(&cnt))
+	require.Equal(t, 1, cnt)
+	require.NoError(t, upgrade.Raw(`SELECT COUNT(*) FROM blade_role_menu WHERE role_id = 950102 AND menu_id = 1123598815738681430`).Row().Scan(&cnt))
+	require.Equal(t, 1, cnt)
+	require.NoError(t, upgrade.Raw(`SELECT COUNT(*) FROM blade_top_menu_setting WHERE tenant_id = 'shop' AND top_menu_id = 950201 AND menu_id = 1123598815738681430`).Row().Scan(&cnt))
+	require.Equal(t, 1, cnt)
+
+	// 4. blade_commerce_payment_policy 部分唯一索引验证（软删除后允许重建）
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_policy (id, tenant_id, create_time, update_time)
+		VALUES (950301, 'shop', LOCALTIMESTAMP, LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_payment_policy (id, tenant_id, create_time, update_time)
+		VALUES (950302, 'shop', LOCALTIMESTAMP, LOCALTIMESTAMP)`).Error, "23505")
+	postgresMustExec(t, upgrade, `UPDATE blade_commerce_payment_policy SET is_deleted = 1 WHERE id = 950301`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_payment_policy (id, tenant_id, create_time, update_time)
+		VALUES (950302, 'shop', LOCALTIMESTAMP, LOCALTIMESTAMP)`)
 }
 
 func assertOneInsert(t *testing.T, db *gorm.DB, statement string, first, second []any) {

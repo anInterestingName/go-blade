@@ -113,7 +113,7 @@ func mapBizCodeToGrpc(code int) codes.Code {
 		CommerceReversalForbidden, CommerceKeyUnavailable, CommerceFileUnavailable, CommerceDeleteForbidden, CommerceVPNPlanConflict, CommerceRechargeUnavailable,
 		CommercePromoUnavailable, CommercePromoIneligible, CommercePromoExhausted, CommercePromoReserveLimit,
 		CommerceRefundDisabled, CommerceUserRefundDisabled, CommerceRefundWindowExpired, CommerceRefundLimitReached,
-		CommerceDirectPayUnavailable, CommerceDirectOrderRefundBlocked:
+		CommerceDirectPayUnavailable, CommerceDirectOrderRefundBlocked, CommerceBalancePayDisabled, CommerceComboPayDisabled:
 		return codes.FailedPrecondition
 	case CommercePromoRateLimited:
 		return codes.ResourceExhausted
@@ -375,6 +375,8 @@ var codeMsgMap = map[int]string{
 	CommerceBalanceSufficient:        "当前可用余额已足够全额支付，请直接使用余额购买",
 	CommerceDirectPayAmountInvalid:   "直付实付金额须在 ¥0.01 至 ¥1,000,000.00 之间",
 	CommerceDirectOrderRefundBlocked: "该笔直付订单已自动成交，请勿直接申请充值退款",
+	CommerceBalancePayDisabled:       "当前已关闭站内余额支付，请使用其他支付方式",
+	CommerceComboPayDisabled:         "当前已关闭余额组合抵扣，请使用全额在线支付",
 
 	MailUnavailable:            "当前邮件服务未配置或已停用",
 	MailChannelNotFound:        "邮件通道不存在",

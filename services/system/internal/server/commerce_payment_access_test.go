@@ -197,25 +197,40 @@ func TestCommercePaymentSwitch(t *testing.T) {
 	require.False(t, valid, "权限错误不得伪装成业务状态 %d", code)
 }
 
-// TestGetUserRoutesCommerceSettingsReachability 验证统一商城设置入口对通用查看权、支付查看权及无查看权角色的路由可达性边界。
+// TestGetUserRoutesCommerceSettingsReachability 验证双栏商城分组装配、设置/支付入口分离及无权限角色的路由可达性边界。
 func TestGetUserRoutesCommerceSettingsReachability(t *testing.T) {
-	setupRoutes := func(t *testing.T, menuIDs ...int64) *systemv1.GetUserRoutesResponse {
+	setupRoutes := func(t *testing.T, topMenuID int64, menuIDs ...int64) *systemv1.GetUserRoutesResponse {
 		t.Helper()
 		s, db, ctx := securityServer(t)
+		require.NoError(t, db.AutoMigrate(&model.TopMenu{}, &model.TopMenuSetting{}))
 		require.NoError(t, db.Create(&[]model.Menu{
-			{ID: 1000, Code: "commerce", Name: "商城", Path: "/commerce", Component: "Layout", Sort: 1, Category: 1, Status: 1},
-			{ID: 1327, ParentID: 1000, Code: "commerceSettings", Name: "商城设置", Path: commercev1.SettingsMenuPath, Component: "views/commerce/settings", Sort: 7, Category: 1, Status: 1},
+			{ID: 1000, Code: "commerce", Name: "在线商城", Path: "/commerce", Component: "Layout", Sort: 1, Category: 1, Status: 1},
+			{ID: 1430, Code: "commerceOps", Name: "商城运营", Path: "/commerce-ops", Component: "Layout", Sort: 2, Category: 1, Status: 1},
+			{ID: 1200, ParentID: 1000, Code: "shop", Name: "商城选购", Path: "/commerce/shop", Component: "views/commerce/shop", Sort: 1, Category: 1, Status: 1},
+			{ID: 1210, ParentID: 1200, Code: "commerce_shop_view", Name: "浏览商城商品", Sort: 1, Category: 2, Action: commercev1.PermissionShopView, Status: 1},
+			{ID: 1202, ParentID: 1000, Code: "my-orders", Name: "我的订单", Path: "/commerce/my-orders", Component: "views/commerce/my-orders", Sort: 2, Category: 1, Status: 1},
+			{ID: 1213, ParentID: 1202, Code: "commerce_me_orders", Name: "查阅本人订单", Sort: 1, Category: 2, Action: commercev1.PermissionMyOrders, Status: 1},
+			{ID: 1201, ParentID: 1000, Code: "my-assets", Name: "我的余额", Path: "/commerce/my-assets", Component: "views/commerce/my-assets", Sort: 3, Category: 1, Status: 1},
+			{ID: 1212, ParentID: 1201, Code: "commerce_me_assets", Name: "查阅本人余额", Sort: 1, Category: 2, Action: commercev1.PermissionMyAssets, Status: 1},
+			{ID: 1408, ParentID: 1430, Code: "commercePaymentSettings", Name: "统一支付平台", Path: commercev1.PaymentSettingsMenuPath, Component: "views/commerce/payment-settings", Sort: 5, Category: 1, Status: 1},
+			{ID: 1401, ParentID: 1408, Code: "commerce_payment_settings_view", Name: "查看统一支付平台", Sort: 1, Category: 2, Action: commercev1.PermissionPaymentSettingsView, Status: 1},
+			{ID: 1402, ParentID: 1408, Code: "commerce_payment_settings_edit", Name: "管理统一支付平台", Sort: 2, Category: 2, Action: commercev1.PermissionPaymentSettingsEdit, Status: 1},
+			{ID: 1327, ParentID: 1430, Code: "commerceSettings", Name: "商城设置", Path: commercev1.SettingsMenuPath, Component: "views/commerce/settings", Sort: 8, Category: 1, Status: 1},
 			{ID: 1328, ParentID: 1327, Code: "commerce_settings_view", Name: "查看商城设置", Sort: 1, Category: 2, Action: commercev1.PermissionSettingsView, Status: 1},
 			{ID: 1329, ParentID: 1327, Code: "commerce_settings_edit", Name: "修改商城设置", Sort: 2, Category: 2, Action: commercev1.PermissionSettingsEdit, Status: 1},
-			{ID: 1401, ParentID: 1327, Code: "commerce_payment_settings_view", Name: "查看支付设置", Sort: 3, Category: 2, Action: commercev1.PermissionPaymentSettingsView, Status: 1},
-			{ID: 1402, ParentID: 1327, Code: "commerce_payment_settings_edit", Name: "配置支付与充值档位", Sort: 4, Category: 2, Action: commercev1.PermissionPaymentSettingsEdit, Status: 1},
+			{ID: 1499, ParentID: 1408, Code: "commerce_wildcard", Name: "通配符权限", Sort: 9, Category: 2, Action: "*", Status: 1},
+		}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&model.TopMenu{ID: 300, Code: "commerce_top", Name: "商城", Status: 1}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&[]model.TopMenuSetting{
+			{ID: 301, TopMenuID: 300, MenuID: 1000},
+			{ID: 302, TopMenuID: 300, MenuID: 1430},
 		}).Error)
 		var grants []model.RoleMenu
 		for idx, menuID := range menuIDs {
 			grants = append(grants, model.RoleMenu{ID: snowflake.ID(2000 + idx), RoleID: 20, MenuID: snowflake.ID(menuID)})
 		}
 		require.NoError(t, db.Create(&grants).Error)
-		resp, err := s.GetUserRoutes(ctx, &systemv1.GetUserRoutesRequest{UserId: 2})
+		resp, err := s.GetUserRoutes(ctx, &systemv1.GetUserRoutesRequest{UserId: 2, TopMenuId: topMenuID})
 		require.NoError(t, err)
 		return resp
 	}
@@ -228,29 +243,67 @@ func TestGetUserRoutesCommerceSettingsReachability(t *testing.T) {
 		return paths
 	}
 
-	t.Run("payment-view-only role reaches /commerce/settings without general view button", func(t *testing.T) {
-		resp := setupRoutes(t, 1000, 1327, 1401)
-		require.Contains(t, routePaths(resp), commercev1.SettingsMenuPath)
-		require.Contains(t, resp.GetButtons(), commercev1.PermissionPaymentSettingsView)
-		require.NotContains(t, resp.GetButtons(), commercev1.PermissionSettingsView)
+	t.Run("buyer-only role receives /commerce and buyer leaves without /commerce-ops", func(t *testing.T) {
+		resp := setupRoutes(t, 0, 1000, 1430, 1200, 1210, 1202, 1213, 1201, 1212)
+		paths := routePaths(resp)
+		require.Equal(t, []string{"/commerce", "/commerce/shop", "/commerce/my-orders", "/commerce/my-assets"}, paths)
+		require.NotContains(t, paths, "/commerce-ops")
+		require.NotContains(t, paths, commercev1.SettingsMenuPath)
+		require.NotContains(t, paths, commercev1.PaymentSettingsMenuPath)
+
+		// 未显式授予父级目录 1000 时，也应按可见买家叶子自动补全 /commerce。
+		respWithoutGroupGrant := setupRoutes(t, 300, 1200, 1210)
+		require.Equal(t, []string{"/commerce", "/commerce/shop"}, routePaths(respWithoutGroupGrant))
 	})
 
-	t.Run("general-view-only role reaches /commerce/settings without payment view button", func(t *testing.T) {
-		resp := setupRoutes(t, 1000, 1327, 1328)
-		require.Contains(t, routePaths(resp), commercev1.SettingsMenuPath)
+	t.Run("payment-view-only role receives /commerce-ops and /commerce/payment-settings without /commerce/settings", func(t *testing.T) {
+		resp := setupRoutes(t, 0, 1000, 1430, 1408, 1401, 1327)
+		paths := routePaths(resp)
+		require.Equal(t, []string{"/commerce-ops", commercev1.PaymentSettingsMenuPath}, paths)
+		require.NotContains(t, paths, "/commerce")
+		require.NotContains(t, paths, commercev1.SettingsMenuPath)
+		require.Contains(t, resp.GetButtons(), commercev1.PermissionPaymentSettingsView)
+		require.NotContains(t, resp.GetButtons(), commercev1.PermissionSettingsView)
+
+		// 未显式授予父级目录 1430 且经 TopMenu 过滤时，仍按需补齐 /commerce-ops。
+		respTop := setupRoutes(t, 300, 1408, 1401)
+		require.Equal(t, []string{"/commerce-ops", commercev1.PaymentSettingsMenuPath}, routePaths(respTop))
+	})
+
+	t.Run("general-settings-view-only role receives /commerce-ops and /commerce/settings without /commerce/payment-settings", func(t *testing.T) {
+		resp := setupRoutes(t, 0, 1000, 1430, 1327, 1328, 1408)
+		paths := routePaths(resp)
+		require.Equal(t, []string{"/commerce-ops", commercev1.SettingsMenuPath}, paths)
+		require.NotContains(t, paths, "/commerce")
+		require.NotContains(t, paths, commercev1.PaymentSettingsMenuPath)
 		require.Contains(t, resp.GetButtons(), commercev1.PermissionSettingsView)
 		require.NotContains(t, resp.GetButtons(), commercev1.PermissionPaymentSettingsView)
 	})
 
-	t.Run("role without either view permission omits /commerce/settings route", func(t *testing.T) {
-		respNoButtons := setupRoutes(t, 1000, 1327)
-		require.NotContains(t, routePaths(respNoButtons), commercev1.SettingsMenuPath)
+	t.Run("role without view permissions cannot reach either settings route or empty groups", func(t *testing.T) {
+		respNoButtons := setupRoutes(t, 0, 1000, 1430, 1327, 1408)
+		require.Empty(t, respNoButtons.GetRoutes())
 		require.Empty(t, respNoButtons.GetButtons())
 
-		respEditOnly := setupRoutes(t, 1000, 1327, 1402)
-		require.NotContains(t, routePaths(respEditOnly), commercev1.SettingsMenuPath)
-		require.Contains(t, respEditOnly.GetButtons(), commercev1.PermissionPaymentSettingsEdit)
-		require.NotContains(t, respEditOnly.GetButtons(), commercev1.PermissionSettingsView)
-		require.NotContains(t, respEditOnly.GetButtons(), commercev1.PermissionPaymentSettingsView)
+		respEditOnly := setupRoutes(t, 0, 1000, 1430, 1327, 1408, 1329, 1402)
+		require.Empty(t, respEditOnly.GetRoutes())
+		require.ElementsMatch(t, []string{
+			commercev1.PermissionSettingsEdit,
+			commercev1.PermissionPaymentSettingsEdit,
+		}, respEditOnly.GetButtons())
+
+		respWildcard := setupRoutes(t, 0, 1000, 1430, 1327, 1408, 1499)
+		require.Empty(t, respWildcard.GetRoutes())
+	})
+
+	t.Run("dual-role sorts /commerce before /commerce-ops and keeps top menu boundary", func(t *testing.T) {
+		resp := setupRoutes(t, 300, 1408, 1401, 1327, 1328, 1200, 1210)
+		require.Equal(t, []string{
+			"/commerce",
+			"/commerce/shop",
+			"/commerce-ops",
+			commercev1.PaymentSettingsMenuPath,
+			commercev1.SettingsMenuPath,
+		}, routePaths(resp))
 	})
 }

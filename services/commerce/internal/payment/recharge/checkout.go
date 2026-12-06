@@ -13,6 +13,7 @@ import (
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
@@ -23,6 +24,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/payment/promo"
+	"google.golang.org/grpc"
 	"gorm.io/gorm"
 )
 
@@ -44,6 +46,11 @@ type RefundNotifier interface {
 	NotifyManualRefundResolved(ctx context.Context, refundID, rechargeID, buyerID snowflake.ID, amountFen, points int64, outcome string, handledBy int64, handledByName string)
 }
 
+// BuyerLabelClient 定义 System 的业务引用买家名称读取契约。
+type BuyerLabelClient interface {
+	ResolveReferencedUserLabels(context.Context, *systemv1.ResolveReferencedUserLabelsRequest, ...grpc.CallOption) (*systemv1.ResolveReferencedUserLabelsResponse, error)
+}
+
 // Service 使用已授权的商城会话和原商户处理充值。
 type Service struct {
 	// Configuration 提供经营租户、数据库和支付路由。
@@ -56,6 +63,8 @@ type Service struct {
 	DirectFulfiller DirectFulfiller
 	// DirectPurchaseNotifier 为直付兜底转余额后的买家定向通知器。
 	DirectPurchaseNotifier DirectPurchaseNotifier
+	// BuyerClient 提供已授权收款记录关联的买家显示名称与账号摘要。
+	BuyerClient BuyerLabelClient
 }
 
 // ValidateURLs 检查部署端配置的回调源站和可选回跳地址。

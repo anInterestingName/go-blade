@@ -34,6 +34,15 @@ func (s stubDirectPayChecker) DirectPayAvailable(context.Context) (bool, error) 
 	return s.available, s.err
 }
 
+type stubBalancePayChecker struct {
+	allowed bool
+	err     error
+}
+
+func (s stubBalancePayChecker) BalancePayAllowed(context.Context) (bool, error) {
+	return s.allowed, s.err
+}
+
 type stubFulfillmentClient struct{}
 
 type stubVPNSalesSettings struct{}
@@ -227,4 +236,31 @@ func TestListProductsOnlyRedeemableDirectPay(t *testing.T) {
 	resFrozen, err := svcDirect.ListProducts(ctx, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true}, true)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, resFrozen.Total)
+
+	// 场景 D：余额支付禁用（BalancePay=false）时，即使账户余额充足且活跃，非直付态也必须返回空列表；开启直付时仅放行直付可购商品。
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_asset_account").Where("id = ?", 8001).Updates(map[string]any{
+		"status":    model.AccountActive,
+		"available": 1000,
+	}).Error)
+	svcNoBalNoDirect := Service{
+		DB:         db,
+		Tenant:     "shop",
+		Providers:  providers,
+		DirectPay:  stubDirectPayChecker{available: false},
+		BalancePay: stubBalancePayChecker{allowed: false},
+	}
+	resNoBalNoDirect, err := svcNoBalNoDirect.ListProducts(ctx, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, resNoBalNoDirect.Total)
+
+	svcNoBalWithDirect := Service{
+		DB:         db,
+		Tenant:     "shop",
+		Providers:  providers,
+		DirectPay:  stubDirectPayChecker{available: true},
+		BalancePay: stubBalancePayChecker{allowed: false},
+	}
+	resNoBalWithDirect, err := svcNoBalWithDirect.ListProducts(ctx, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, resNoBalWithDirect.Total)
 }

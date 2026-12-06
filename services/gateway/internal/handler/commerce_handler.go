@@ -185,7 +185,7 @@ func commerceSafeError(err error) error {
 	}
 	st, ok := status.FromError(err)
 	if ok {
-		if code, _, biz := xerr.ParseGrpcBizError(st.Message()); biz && code >= xerr.CommerceUnavailable && code <= xerr.CommerceDirectOrderRefundBlocked {
+		if code, _, biz := xerr.ParseGrpcBizError(st.Message()); biz && code >= xerr.CommerceUnavailable && code <= xerr.CommerceComboPayDisabled {
 			return xerr.NewCodeError(code, xerr.MapErrMsg(code))
 		}
 		switch st.Code() {

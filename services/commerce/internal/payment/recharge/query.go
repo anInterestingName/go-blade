@@ -5,13 +5,25 @@ import (
 	"context"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/zeromicro/go-zero/core/logx"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
+)
+
+const (
+	buyerBatchSize  = 100
+	buyerMatchLimit = 500
 )
 
 var merchantOrderPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -133,11 +145,16 @@ func (s Service) GetAdmin(ctx context.Context, rawID string) (*v1.AdminRechargeO
 	if err != nil {
 		return nil, err
 	}
-	return row.adminView(records[row.PaymentID]), nil
+	out := row.adminView(records[row.PaymentID])
+	s.attachBuyerLabels(ctx, []*v1.AdminRechargeOrder{out}, nil)
+	return out, nil
 }
 
 // ListAdmin 根据订单创建时的买家及部门应用运营数据范围。
 func (s Service) ListAdmin(ctx context.Context, req *v1.AdminRechargeListRequest) (*v1.AdminRechargeList, error) {
+	if utf8.RuneCountInString(req.GetBuyerKeyword()) > 254 {
+		return nil, domain.Invalid()
+	}
 	session, err := s.open(ctx)
 	if err != nil {
 		return nil, err
@@ -162,6 +179,12 @@ func (s Service) ListAdmin(ctx context.Context, req *v1.AdminRechargeListRequest
 			return nil, domain.Invalid()
 		}
 	}
+	if dpState := req.GetDirectPurchaseState(); dpState != "" {
+		if !validDirectIntentState(dpState) {
+			return nil, domain.Invalid()
+		}
+		query = query.Where("r.order_scene = ? AND dp.intent_state = ?", model.OrderSceneDirectPurchase, dpState)
+	}
 	if state := req.GetPaymentState(); state != "" {
 		switch state {
 		case "CREATED", "UNKNOWN", "PENDING", "PAID", "CLOSED":
@@ -176,6 +199,45 @@ func (s Service) ListAdmin(ctx context.Context, req *v1.AdminRechargeListRequest
 		}
 		query = query.Where("p.merchant_order_no = ?", number)
 	}
+	var prefetched []*systemv1.ReferencedUserLabel
+	if kw := strings.TrimSpace(req.GetBuyerKeyword()); kw != "" {
+		exactID, idErr := domain.ID(kw)
+		var buyerIDs []snowflake.ID
+		seenIDs := make(map[snowflake.ID]struct{})
+		if idErr == nil {
+			seenIDs[exactID] = struct{}{}
+			buyerIDs = append(buyerIDs, exactID)
+		}
+		if idErr != nil || s.BuyerClient != nil {
+			found, findErr := s.findBuyers(ctx, query, kw, buyerMatchLimit)
+			if findErr != nil {
+				if idErr == nil && status.Code(findErr) == codes.Unavailable {
+					logx.WithContext(ctx).Errorf("收款记录纯数字买家关键词匹配降级为精确ID code=%s", status.Code(findErr))
+				} else {
+					return nil, findErr
+				}
+			} else {
+				prefetched = found
+				for _, user := range prefetched {
+					if id, err := domain.ID(user.GetId()); err == nil {
+						if _, ok := seenIDs[id]; !ok {
+							seenIDs[id] = struct{}{}
+							buyerIDs = append(buyerIDs, id)
+						}
+					}
+				}
+			}
+		}
+		if len(buyerIDs) == 0 {
+			return &v1.AdminRechargeList{
+				Records: []*v1.AdminRechargeOrder{},
+				Total:   "0",
+				Current: current,
+				Size:    size,
+			}, nil
+		}
+		query = query.Where("r.buyer_id IN ?", buyerIDs)
+	}
 	rows, total, err := orderPage(query, current, size)
 	if err != nil {
 		return nil, err
@@ -188,7 +250,129 @@ func (s Service) ListAdmin(ctx context.Context, req *v1.AdminRechargeListRequest
 	for _, row := range rows {
 		out.Records = append(out.Records, row.adminView(records[row.PaymentID]))
 	}
+	s.attachBuyerLabels(ctx, out.Records, prefetched)
 	return out, nil
+}
+
+func (s Service) lookupBuyerLabels(ctx context.Context, ids []string, keyword string) ([]*systemv1.ReferencedUserLabel, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if s.BuyerClient == nil {
+		return nil, status.Error(codes.Unavailable, "买家名称暂不可用")
+	}
+	call, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	out, err := s.BuyerClient.ResolveReferencedUserLabels(call, &systemv1.ResolveReferencedUserLabelsRequest{
+		Purpose: systemv1.ReferencedUserPurpose_REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER,
+		UserIds: ids,
+		Keyword: keyword,
+	}, rpc.WithoutRetry())
+	if err != nil {
+		return nil, err
+	}
+	return out.GetUsers(), nil
+}
+
+func (s Service) findBuyers(ctx context.Context, query *gorm.DB, keyword string, limit int) ([]*systemv1.ReferencedUserLabel, error) {
+	dbCtx := ctx
+	if query.Statement != nil && query.Statement.Context != nil {
+		dbCtx = query.Statement.Context
+	}
+	dbCtx, dbCancel := context.WithTimeout(dbCtx, 1500*time.Millisecond)
+	defer dbCancel()
+	rpcCtx, rpcCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer rpcCancel()
+
+	var users []*systemv1.ReferencedUserLabel
+	var after snowflake.ID
+	for len(users) < limit {
+		var ids []snowflake.ID
+		err := query.Session(&gorm.Session{}).
+			WithContext(dbCtx).
+			Select("DISTINCT r.buyer_id").
+			Where("r.buyer_id > ?", after).
+			Order("r.buyer_id ASC").
+			Limit(buyerBatchSize).
+			Scan(&ids).Error
+		if err != nil {
+			if dbCtx.Err() != nil {
+				return nil, status.Error(codes.Unavailable, "买家查询暂不可用")
+			}
+			return nil, err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		raw := make([]string, 0, len(ids))
+		for _, id := range ids {
+			raw = append(raw, id.String())
+		}
+		batch, err := s.lookupBuyerLabels(rpcCtx, raw, keyword)
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "买家名称暂不可用")
+		}
+		users = append(users, batch...)
+		if len(ids) < buyerBatchSize {
+			break
+		}
+		after = ids[len(ids)-1]
+	}
+	if len(users) > limit {
+		users = users[:limit]
+	}
+	return users, nil
+}
+
+func (s Service) attachBuyerLabels(ctx context.Context, rows []*v1.AdminRechargeOrder, known []*systemv1.ReferencedUserLabel) {
+	if len(rows) == 0 {
+		return
+	}
+	users := make(map[string]*systemv1.ReferencedUserLabel, len(known))
+	for _, user := range known {
+		users[user.GetId()] = user
+	}
+	if s.BuyerClient != nil {
+		seen := make(map[string]struct{}, len(rows))
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row == nil {
+				continue
+			}
+			id := row.GetBuyerId()
+			if _, ok := users[id]; ok {
+				continue
+			}
+			if _, err := domain.ID(id); err != nil {
+				continue
+			}
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+		for start := 0; start < len(ids); start += buyerBatchSize {
+			end := start + buyerBatchSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			found, err := s.lookupBuyerLabels(ctx, ids[start:end], "")
+			if err != nil {
+				logx.WithContext(ctx).Errorf("收款记录买家名称查询失败 code=%s", status.Code(err))
+				break
+			}
+			for _, user := range found {
+				users[user.GetId()] = user
+			}
+		}
+	}
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		user := users[row.GetBuyerId()]
+		row.BuyerName, row.BuyerAccount = user.GetName(), user.GetAccount()
+	}
 }
 
 func adminQuery(ctx context.Context, session *domain.Session) *gorm.DB {

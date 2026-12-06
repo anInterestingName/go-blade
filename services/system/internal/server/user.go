@@ -26,7 +26,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const vpnMenuGroupPath = "/vpn"
+const (
+	vpnMenuGroupPath         = "/vpn"
+	commerceMenuGroupPath    = "/commerce"
+	commerceOpsMenuGroupPath = "/commerce-ops"
+)
 
 // GetUser 查询用户详情及关联的权限信息。
 func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest) (*systemv1.GetUserResponse, error) {
@@ -211,6 +215,9 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 		if menu.Path == vpnMenuGroupPath && menu.ParentID == 0 && menu.Component == "Layout" && menu.Action == "" {
 			continue
 		}
+		if isCommerceMenuGroupPath(menu.Path) && menu.ParentID == 0 && menu.Component == "Layout" && menu.Action == "" {
+			continue
+		}
 		if action := commercev1.SelfServiceMenuPermission(menu.Path); action != "" && !admin && !hasPermission(buttons, action) {
 			continue
 		}
@@ -225,15 +232,18 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 			continue
 		}
 		if (menu.Path == vpnv1.SettingsMenuPath && !slices.Contains(buttons, vpnv1.PermissionSettingsView)) ||
-			(menu.Path == commercev1.SettingsMenuPath &&
-				!slices.Contains(buttons, commercev1.PermissionSettingsView) &&
-				!slices.Contains(buttons, commercev1.PermissionPaymentSettingsView)) {
+			(menu.Path == commercev1.SettingsMenuPath && !slices.Contains(buttons, commercev1.PermissionSettingsView)) ||
+			(menu.Path == commercev1.PaymentSettingsMenuPath && !slices.Contains(buttons, commercev1.PermissionPaymentSettingsView)) {
 			continue
 		}
 		protoRoutes = append(protoRoutes, toMenuInfo(&menu))
 	}
 
 	protoRoutes, err := s.includeVPNMenuGroup(ctx, protoRoutes)
+	if err != nil {
+		return nil, err
+	}
+	protoRoutes, err = s.includeCommerceMenuGroups(ctx, protoRoutes)
 	if err != nil {
 		return nil, err
 	}
@@ -275,12 +285,69 @@ func (s *SystemServer) includeVPNMenuGroup(ctx context.Context, routes []*system
 		return routes, nil
 	}
 	routes = append(routes, toMenuInfo(&group))
+	sortMenuInfos(routes)
+	return routes, nil
+}
+
+func isCommerceMenuGroupPath(path string) bool {
+	return path == commerceMenuGroupPath || path == commerceOpsMenuGroupPath
+}
+
+func sortMenuInfos(routes []*systemv1.MenuInfo) {
 	slices.SortFunc(routes, func(a, b *systemv1.MenuInfo) int {
 		if order := cmp.Compare(a.GetSort(), b.GetSort()); order != 0 {
 			return order
 		}
 		return cmp.Compare(a.GetId(), b.GetId())
 	})
+}
+
+// includeCommerceMenuGroups 为已通过权限过滤的商城与商城运营子菜单按需补齐顶级导航目录，避免暴露空分组。
+func (s *SystemServer) includeCommerceMenuGroups(ctx context.Context, routes []*systemv1.MenuInfo) ([]*systemv1.MenuInfo, error) {
+	seenParent := make(map[int64]struct{})
+	seenRoute := make(map[int64]struct{}, len(routes))
+	parents := make([]int64, 0, 2)
+	for _, route := range routes {
+		if route == nil {
+			continue
+		}
+		seenRoute[route.GetId()] = struct{}{}
+		pid := route.GetParentId()
+		if pid > 0 {
+			if _, ok := seenParent[pid]; !ok {
+				seenParent[pid] = struct{}{}
+				parents = append(parents, pid)
+			}
+		}
+	}
+	if len(parents) == 0 {
+		return routes, nil
+	}
+
+	var groups []model.Menu
+	if err := s.svcCtx.DB.WithContext(ctx).
+		Where(
+			"id IN ? AND path IN ? AND parent_id = 0 AND component = 'Layout' AND category = 1 AND (action = '' OR action IS NULL) AND status = 1 AND is_deleted = 0",
+			parents,
+			[]string{commerceMenuGroupPath, commerceOpsMenuGroupPath},
+		).
+		Order("sort asc, id asc").
+		Find(&groups).Error; err != nil {
+		logx.WithContext(ctx).Errorf("query commerce menu groups failed: %v", err)
+		return nil, status.Error(codes.Internal, "query commerce menu groups failed")
+	}
+	if len(groups) == 0 {
+		return routes, nil
+	}
+	for i := range groups {
+		gid := groups[i].ID.Int64()
+		if _, exists := seenRoute[gid]; exists {
+			continue
+		}
+		seenRoute[gid] = struct{}{}
+		routes = append(routes, toMenuInfo(&groups[i]))
+	}
+	sortMenuInfos(routes)
 	return routes, nil
 }
 

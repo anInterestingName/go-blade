@@ -17,6 +17,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/entitlement"
 	"github.com/go-blade/services/commerce/internal/inventory"
 	"github.com/go-blade/services/commerce/internal/order"
+	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/reconciliation"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"google.golang.org/grpc/codes"
@@ -49,12 +50,36 @@ func New(db *gorm.DB, tenant string, keys *inventory.Keyring, resource entitleme
 	return NewWithProviders(db, tenant, keys, resource, policy, nil)
 }
 
+type platformBalancePayChecker struct {
+	cfg configuration.Service
+}
+
+func (c platformBalancePayChecker) BalancePayAllowed(ctx context.Context) (bool, error) {
+	session, err := domain.Open(ctx, c.cfg.DB, c.cfg.Tenant)
+	if err != nil {
+		return false, err
+	}
+	policy, err := c.cfg.PlatformPolicy(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	return policy.GetBalancePayEnabled(), nil
+}
+
 // NewWithProviders 装配可选的业务服务交付方。
 func NewWithProviders(db *gorm.DB, tenant string, keys *inventory.Keyring, resource entitlement.Resource, policy Policy, providers servicefulfillment.Providers) *Server {
 	f := entitlement.Service{DB: db, Tenant: tenant, Resource: resource}
 	i := inventory.Service{DB: db, Tenant: tenant, Keys: keys}
-	c := catalog.Service{DB: db, Tenant: tenant, Files: f, Providers: providers}
-	return &Server{db: db, tenant: tenant, policy: policy, catalog: c, asset: asset.Service{DB: db, Tenant: tenant}, inventory: i, order: order.Service{DB: db, Tenant: tenant, Inventory: i, Catalog: c}, files: f, reconcile: reconciliation.Service{DB: db, Tenant: tenant}}
+	bp := platformBalancePayChecker{cfg: configuration.Service{DB: db, Tenant: tenant}}
+	c := catalog.Service{DB: db, Tenant: tenant, Files: f, Providers: providers, BalancePay: bp}
+	ord := order.Service{
+		DB:         db,
+		Tenant:     tenant,
+		Inventory:  i,
+		Catalog:    c,
+		BalancePay: bp,
+	}
+	return &Server{db: db, tenant: tenant, policy: policy, catalog: c, asset: asset.Service{DB: db, Tenant: tenant}, inventory: i, order: ord, files: f, reconcile: reconciliation.Service{DB: db, Tenant: tenant}}
 }
 
 // WithUserDirectory 装配后台积分用户目录，须在注册 RPC 前调用。
@@ -66,6 +91,14 @@ func (s *Server) WithUserDirectory(directory asset.UserDirectory) *Server {
 // WithBuyerDirectory 装配订单名称专用目录，须在注册 RPC 前调用。
 func (s *Server) WithBuyerDirectory(directory order.BuyerDirectory) *Server {
 	s.order.Directory = directory
+	return s
+}
+
+// WithBalancePayChecker 装配统一支付平台站内余额支付策略检查器，须在注册 RPC 前调用。
+func (s *Server) WithBalancePayChecker(checker order.BalancePayChecker) *Server {
+	s.order.BalancePay = checker
+	s.catalog.BalancePay = checker
+	s.order.Catalog.BalancePay = checker
 	return s
 }
 

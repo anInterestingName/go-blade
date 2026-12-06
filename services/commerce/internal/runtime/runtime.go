@@ -93,6 +93,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 		RefundNotifier:         s.RefundNotifier,
 		DirectFulfiller:        s.DirectFulfiller,
 		DirectPurchaseNotifier: s.DirectPurchaseNotifier,
+		BuyerClient:            s.BuyerDirectory.Client,
 	}
 	commercev1.RegisterCommercePaymentServiceServer(grpcServer, server.NewPaymentServer(commerce, payments))
 	promos := promo.Service{DB: s.DB, Tenant: s.Config.OperatingTenantID, Settings: s.Payment.Settings, Config: s.Payment}

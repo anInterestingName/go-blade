@@ -431,8 +431,8 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 		EventType:        model.InboxEventDirectPurchaseFallback,
 		BizType:          model.InboxBizTypeDirectPurchaseFallback,
 		BizId:            fallbackID,
-		Title:            "直付商品未成交，实付现金已转入余额",
-		Summary:          "商品库存已售罄，实付金额已自动转入您的可用余额。",
+		Title:            "下单未成交，实付 ¥10.00 已转入您的余额",
+		Summary:          "商品「月卡」下单未成交，实付 ¥10.00 已转入您的余额（商品库存不足），可前往重新购买或申请原路退款。",
 		ActionUrl:        "/commerce/my-orders?view=direct",
 	})
 	require.NoError(t, err)

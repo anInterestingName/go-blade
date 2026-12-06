@@ -39,6 +39,7 @@ type paymentClientFixture struct {
 	merchant           *v1.SavePaymentMerchantRequest
 	deleted            *v1.DeletePaymentMerchantRequest
 	binding            *v1.SavePaymentBindingRequest
+	reorder            *v1.ReorderPaymentMethodsRequest
 	pkg                *v1.SaveRechargePackageRequest
 	customPolicy       *v1.SaveCustomRechargePolicyRequest
 	testedID           string
@@ -356,9 +357,38 @@ func (f *paymentClientFixture) ReplacePaymentCredential(_ context.Context, in *v
 	return &v1.PaymentMerchant{Id: in.Id, AppRef: "fixture", Revision: "2", CredentialConfigured: true}, f.err
 }
 
-// GetPaymentSettings 验证默认开关和空列表的响应字段完整。
+// GetPaymentSettings 验证默认开关、统一支付平台策略和空列表的响应字段完整。
 func (f *paymentClientFixture) GetPaymentSettings(context.Context, *v1.Empty, ...grpc.CallOption) (*v1.PaymentSettings, error) {
-	return &v1.PaymentSettings{Revision: "0"}, nil
+	return &v1.PaymentSettings{
+		Revision: "0",
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: true,
+			BalancePaySort:    0,
+			ComboPayEnabled:   true,
+			DefaultMethod:     "AUTO",
+			Revision:          "0",
+		},
+	}, nil
+}
+
+// ReorderPaymentMethods 捕获支付方式原子重排请求并返回排序后策略与绑定。
+func (f *paymentClientFixture) ReorderPaymentMethods(_ context.Context, req *v1.ReorderPaymentMethodsRequest, _ ...grpc.CallOption) (*v1.ReorderPaymentMethodsReply, error) {
+	f.reorder = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &v1.ReorderPaymentMethodsReply{
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: true,
+			BalancePaySort:    1,
+			ComboPayEnabled:   true,
+			DefaultMethod:     "AUTO",
+			Revision:          "2",
+		},
+		Bindings: []*v1.PaymentBinding{
+			{Method: "WECHAT", MerchantId: "101", Enabled: true, Revision: "2", Sort: 0},
+		},
+	}, nil
 }
 
 // TestPaymentSettingsGateway 校验买家、通配、租户和严格敏感请求边界。
@@ -410,6 +440,40 @@ func TestPaymentSettingsGateway(t *testing.T) {
 	w = commerceDo(server, http.MethodGet, commercePaymentPath+"/settings", "", "buyer", "")
 	require.Contains(t, w.Body.String(), `"enabled":false`)
 	require.Contains(t, w.Body.String(), `"merchants":[]`)
+	require.Contains(t, w.Body.String(), `"platform_policy":{"balance_pay_enabled":true,"balance_pay_sort":0,"combo_pay_enabled":true,"default_method":"AUTO","revision":"0"}`)
+
+	// ReorderPaymentMethods：校验精确权限、严格 JSON 解码、响应透传与 48205 冲突映射。
+	const reorderPath = commercePaymentPath + "/methods/order"
+	const reorderBody = `{"items":[{"method":"WECHAT","sort":0,"revision":"1"},{"method":"BALANCE","sort":1,"revision":"1"}]}`
+	require.Equal(t, http.StatusUnauthorized, commerceDo(server, http.MethodPost, reorderPath, reorderBody, "", "").Code)
+	for _, wrong := range []string{"*", "*:*:*", v1.PermissionPaymentSettingsView} {
+		identity.action = wrong
+		require.Equal(t, http.StatusForbidden, commerceDo(server, http.MethodPost, reorderPath, reorderBody, "buyer", "").Code)
+	}
+	identity.action = v1.PermissionPaymentSettingsEdit
+	for _, bad := range []string{
+		`{"items":[{"sort":0,"revision":"1"}]}`,
+		`{"items":[{"method":"WECHAT","sort":0,"revision":1}]}`,
+		`{"items":[{"method":"WECHAT","sort":0,"revision":"1"}],"extra":"1"}`,
+	} {
+		client.reorder = nil
+		w = commerceDo(server, http.MethodPost, reorderPath, bad, "buyer", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.Nil(t, client.reorder)
+	}
+	client.err = nil
+	w = commerceDo(server, http.MethodPost, reorderPath, reorderBody, "buyer", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.NotNil(t, client.reorder)
+	require.Len(t, client.reorder.GetItems(), 2)
+	require.Contains(t, w.Body.String(), `"balance_pay_sort":1`)
+	require.Contains(t, w.Body.String(), `"method":"WECHAT"`)
+
+	client.err = xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceConflict, "internal lock conflict"))
+	w = commerceDo(server, http.MethodPost, reorderPath, reorderBody, "buyer", "")
+	require.Contains(t, w.Body.String(), `"code":48205`)
+	require.NotContains(t, w.Body.String(), "internal lock conflict")
 }
 
 // TestRechargeIdempotentReplayPassthrough 验证充值下单与退款携带相同 Idempotency-Key 重复提交时透传到 Commerce 层重放，不被网关拦截为 409。

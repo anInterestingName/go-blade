@@ -90,6 +90,16 @@ func (s *PaymentServer) SavePaymentBinding(ctx context.Context, req *v1.SavePaym
 	return result, domain.PublicError(err)
 }
 
+// ReorderPaymentMethods 实时校验精确权限并在单事务内原子重排统一支付方式展示顺序。
+func (s *PaymentServer) ReorderPaymentMethods(ctx context.Context, req *v1.ReorderPaymentMethodsRequest) (*v1.ReorderPaymentMethodsReply, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.ReorderPaymentMethods(ctx, req)
+	return result, domain.PublicError(err)
+}
+
 // SaveRechargePackage 实时校验精确权限并保存当前租户充值档位。
 func (s *PaymentServer) SaveRechargePackage(ctx context.Context, req *v1.SaveRechargePackageRequest) (*v1.RechargePackage, error) {
 	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionPaymentSettingsEdit, "")
@@ -305,6 +315,9 @@ func (s *PaymentServer) ListRecharges(ctx context.Context, req *v1.AdminRecharge
 		return nil, err
 	}
 	result, err := s.recharge.ListAdmin(ctx, req)
+	if status.Code(err) == codes.Unavailable {
+		return nil, err
+	}
 	return result, domain.PublicError(err)
 }
 

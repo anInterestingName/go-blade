@@ -509,6 +509,10 @@ components:
           type: boolean
         refund_block_reason:
           type: string
+        buyer_name:
+          type: string
+        buyer_account:
+          type: string
     AdminRechargeOrderResponse:
       type: object
       required: [code, success, msg, data]
@@ -1544,6 +1548,17 @@ components:
           type: string
         confirmation:
           type: string
+    CheckoutPaymentMethod:
+      type: object
+      additionalProperties: false
+      properties:
+        method:
+          type: string
+        sort:
+          type: integer
+          format: int32
+        enabled:
+          type: boolean
     CheckoutRechargeRequest:
       type: object
       required: [method, terminal]
@@ -1783,6 +1798,26 @@ components:
           type: string
           nullable: true
         return_url:
+          type: string
+          nullable: true
+        revision:
+          type: string
+          nullable: true
+    CommerceV1_PaymentPlatformPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        balance_pay_enabled:
+          type: boolean
+          nullable: true
+        balance_pay_sort:
+          type: integer
+          format: int32
+          nullable: true
+        combo_pay_enabled:
+          type: boolean
+          nullable: true
+        default_method:
           type: string
           nullable: true
         revision:
@@ -2761,6 +2796,16 @@ components:
           type: string
         points_per_yuan:
           type: string
+        balance_pay_enabled:
+          type: boolean
+        combo_pay_enabled:
+          type: boolean
+        default_method:
+          type: string
+        ordered_methods:
+          type: array
+          items:
+            $ref: '#/components/schemas/CheckoutPaymentMethod'
     DirectPayOptionsResponse:
       type: object
       required: [code, success, msg, data]
@@ -6246,6 +6291,10 @@ components:
           type: string
         recharge_id:
           type: string
+        product_id:
+          type: string
+        sku_id:
+          type: string
     OrderBuyerOptions:
       type: object
       additionalProperties: false
@@ -6752,6 +6801,20 @@ components:
           allOf:
             - $ref: '#/components/schemas/PaymentMerchant'
           nullable: true
+    PaymentMethodOrderItem:
+      type: object
+      additionalProperties: false
+      required: [method]
+      properties:
+        method:
+          type: string
+        sort:
+          type: integer
+          format: int32
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     PaymentNotificationHeader:
       type: object
       additionalProperties: false
@@ -6809,6 +6872,21 @@ components:
         body:
           type: string
           format: byte
+    PaymentPlatformPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        balance_pay_enabled:
+          type: boolean
+        balance_pay_sort:
+          type: integer
+          format: int32
+        combo_pay_enabled:
+          type: boolean
+        default_method:
+          type: string
+        revision:
+          type: string
     PaymentSettings:
       type: object
       additionalProperties: false
@@ -6847,6 +6925,8 @@ components:
           type: array
           items:
             type: string
+        platform_policy:
+          $ref: '#/components/schemas/PaymentPlatformPolicy'
     PaymentSettingsResponse:
       type: object
       required: [code, success, msg, data]
@@ -8968,6 +9048,39 @@ components:
           allOf:
             - $ref: '#/components/schemas/RemoveTagResultResponse'
           nullable: true
+    ReorderPaymentMethodsReply:
+      type: object
+      additionalProperties: false
+      properties:
+        platform_policy:
+          $ref: '#/components/schemas/PaymentPlatformPolicy'
+        bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentBinding'
+    ReorderPaymentMethodsReplyResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ReorderPaymentMethodsReply'
+          nullable: true
+    ReorderPaymentMethodsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentMethodOrderItem'
     ReplacePaymentCredentialRequest:
       type: object
       additionalProperties: false
@@ -9951,6 +10064,8 @@ components:
           type: boolean
         direct_pay_revision:
           type: string
+        platform_policy:
+          $ref: '#/components/schemas/CommerceV1_PaymentPlatformPolicy'
     SavePlanDraftRequest:
       type: object
       properties:
@@ -13305,6 +13420,11 @@ paths:
           required: false
           schema:
             type: boolean
+        - name: direction
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: 统一响应
@@ -15049,6 +15169,45 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/payment/methods/order:
+    post:
+      operationId: CommercePaymentService_ReorderPaymentMethods
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.ReorderPaymentMethods
+      x-rpc: /commerce.v1.CommercePaymentService/ReorderPaymentMethods
+      x-access: permission
+      x-permissions: ['commerce:payment:settings:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReorderPaymentMethodsRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReorderPaymentMethodsReplyResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/payment/notify/{channel}/{merchant_id}:
     get:
       operationId: CommercePaymentService_NotifyPayment_GET
@@ -15260,6 +15419,16 @@ paths:
           schema:
             type: string
         - name: order_scene
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: buyer_keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: direct_purchase_state
           in: query
           required: false
           schema:

@@ -59,11 +59,17 @@ func (d BuyerDirectory) attach(ctx context.Context, rows []*v1.Order, known []*s
 	for _, user := range known {
 		users[user.GetId()] = user
 	}
-	if d.Client != nil && len(known) == 0 {
+	if d.Client != nil {
 		seen := make(map[string]struct{}, len(rows))
 		ids := make([]string, 0, len(rows))
 		for _, row := range rows {
+			if row == nil {
+				continue
+			}
 			id := row.GetBuyerId()
+			if _, ok := users[id]; ok {
+				continue
+			}
 			if _, err := domain.ID(id); err != nil {
 				continue
 			}
@@ -72,12 +78,14 @@ func (d BuyerDirectory) attach(ctx context.Context, rows []*v1.Order, known []*s
 				ids = append(ids, id)
 			}
 		}
-		found, err := d.lookup(ctx, ids, "")
-		if err != nil {
-			logx.WithContext(ctx).Errorf("订单兑换人名称查询失败 code=%s", status.Code(err))
-		}
-		for _, user := range found {
-			users[user.GetId()] = user
+		if len(ids) > 0 {
+			found, err := d.lookup(ctx, ids, "")
+			if err != nil {
+				logx.WithContext(ctx).Errorf("订单兑换人名称查询失败 code=%s", status.Code(err))
+			}
+			for _, user := range found {
+				users[user.GetId()] = user
+			}
 		}
 	}
 	for _, row := range rows {
@@ -113,13 +121,35 @@ func (o Service) BuyerOptions(ctx context.Context, keyword string) (*v1.OrderBuy
 		return out, nil
 	}
 	q := VisibleOrders(ctx, s, false)
-	if id, err := domain.ID(keyword); err == nil {
-		q = q.Where("buyer_id = ?", id)
-		keyword = ""
+	var users []*systemv1.ReferencedUserLabel
+	seenUsers := make(map[string]struct{})
+	appendUsers := func(items []*systemv1.ReferencedUserLabel) {
+		for _, user := range items {
+			id := user.GetId()
+			if id == "" {
+				continue
+			}
+			if _, ok := seenUsers[id]; ok {
+				continue
+			}
+			seenUsers[id] = struct{}{}
+			users = append(users, user)
+		}
 	}
-	users, err := o.findBuyers(ctx, q, keyword, buyerOptionLimit)
+	if id, idErr := domain.ID(keyword); idErr == nil {
+		exactUsers, exactErr := o.findBuyers(ctx, q.Session(&gorm.Session{}).Where("buyer_id = ?", id), "", 1)
+		if exactErr != nil {
+			return nil, exactErr
+		}
+		appendUsers(exactUsers)
+	}
+	matchedUsers, err := o.findBuyers(ctx, q, keyword, buyerOptionLimit)
 	if err != nil {
 		return nil, err
+	}
+	appendUsers(matchedUsers)
+	if len(users) > buyerOptionLimit {
+		users = users[:buyerOptionLimit]
 	}
 	for _, user := range users {
 		label := buyerLabel(user)

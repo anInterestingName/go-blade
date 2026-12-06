@@ -1160,6 +1160,10 @@ type commerceOrderVO struct {
 	RenewedExpiresAt int64 `json:"renewed_expires_at,omitempty"`
 	// Reservation 表示 VPN 已确认的预约时段。
 	Reservation *commerceReservationVO `json:"reservation,omitempty"`
+	// ProductID 表示成交商品ID摘要。
+	ProductID commerceID `json:"product_id,omitempty"`
+	// SKUID 表示成交规格ID摘要。
+	SKUID commerceID `json:"sku_id,omitempty"`
 	// ProductName 表示成交商品名摘要。
 	ProductName string `json:"product_name,omitempty"`
 	// SKUName 表示成交规格名摘要。
@@ -1200,7 +1204,7 @@ type commerceReservationVO struct {
 }
 
 func commerceOrderView(r *v1.Order) commerceOrderVO {
-	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable(), BalancePoints: r.GetBalancePoints(), CashPoints: r.GetCashPoints(), CashAmountFen: r.GetCashAmountFen(), CashMethod: r.GetCashMethod(), DirectPurchaseID: commerceViewID(r.GetDirectPurchaseId()), RechargeID: commerceViewID(r.GetRechargeId())}
+	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductID: commerceViewID(r.GetProductId()), SKUID: commerceViewID(r.GetSkuId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable(), BalancePoints: r.GetBalancePoints(), CashPoints: r.GetCashPoints(), CashAmountFen: r.GetCashAmountFen(), CashMethod: r.GetCashMethod(), DirectPurchaseID: commerceViewID(r.GetDirectPurchaseId()), RechargeID: commerceViewID(r.GetRechargeId())}
 	if period := r.GetReservation(); period != nil {
 		out.Reservation = &commerceReservationVO{StartsAt: period.GetStartsAt(), ExpiresAt: period.GetExpiresAt()}
 	}
@@ -1655,7 +1659,7 @@ func handleListShopProducts(s *svc.ServiceContext) http.HandlerFunc {
 
 func handleListMyEntries(s *svc.ServiceContext) http.HandlerFunc {
 	return HandleQueryToGRPC(func() any { return s.CommerceClient }, "商城服务暂不可用", func(r *http.Request) (*v1.EntryListRequest, error) {
-		if err := commerceQuery(r, "current", "size", "source_type", "include_direct_pass_through"); err != nil {
+		if err := commerceQuery(r, "current", "size", "source_type", "include_direct_pass_through", "direction"); err != nil {
 			return nil, err
 		}
 		current, err := commerceQueryInt(r, "current", 1)
@@ -1670,7 +1674,7 @@ func handleListMyEntries(s *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			return nil, err
 		}
-		return &v1.EntryListRequest{Current: current, Size: size, SourceType: r.URL.Query().Get("source_type"), IncludeDirectPassThrough: includeDirectPassThrough}, nil
+		return &v1.EntryListRequest{Current: current, Size: size, SourceType: r.URL.Query().Get("source_type"), IncludeDirectPassThrough: includeDirectPassThrough, Direction: r.URL.Query().Get("direction")}, nil
 	}, commerceCall(func(ctx context.Context, r *v1.EntryListRequest, opts ...grpc.CallOption) (*v1.EntryList, error) {
 		return s.CommerceClient.ListMyEntries(ctx, r, opts...)
 	}), commerceEntryListView)

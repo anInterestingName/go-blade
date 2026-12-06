@@ -163,7 +163,7 @@ func exerciseCommerceBridge(t *testing.T, systemDB, commerceDB *gorm.DB) {
 	routeList := func(uid int64) []any {
 		return success(call(uid, "GET", "/blade-system/menu/routes", nil, ""))["routes"].([]any)
 	}
-	require.Len(t, routeList(7), 1, "只勾选页面而未授予查看权限，不能进入商品兑换")
+	require.Empty(t, routeList(7), "只勾选页面而未授予查看权限，不能进入商品兑换且不暴露空商城目录")
 	selfRoutes := routeList(8)
 	require.Len(t, selfRoutes, 2)
 	require.Equal(t, "Layout", selfRoutes[0].(map[string]any)["component"])
@@ -238,7 +238,7 @@ func exerciseCommerceBridge(t *testing.T, systemDB, commerceDB *gorm.DB) {
 	require.Equal(t, false, call(8, "GET", "/blade-commerce/shop/product?id="+copied["id"].(string), nil, "")["success"])
 	require.NoError(t, systemDB.Exec("UPDATE blade_menu SET status=0 WHERE id=820").Error)
 	require.Equal(t, false, call(8, "GET", "/blade-commerce/shop/products", nil, "")["success"])
-	require.Len(t, routeList(8), 1, "已停用的查看权限应同时关闭动态入口")
+	require.Empty(t, routeList(8), "已停用的查看权限应同时关闭动态入口且不暴露空商城目录")
 	adminOrder := success(call(7, "GET", "/blade-commerce/order/detail?id="+orderID, nil, ""))
 	expectedLabels := map[string]any{"buyer_id": map[string]any{"items": []any{map[string]any{"value": "8", "label": "test"}}}}
 	require.Equal(t, expectedLabels, adminOrder["order"].(map[string]any)["translations"])

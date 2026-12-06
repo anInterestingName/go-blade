@@ -171,9 +171,13 @@ func TestOrderListSummaryAndFulfillmentStatusFilter(t *testing.T) {
 		byNo[rec.OrderNo] = rec
 	}
 	require.Equal(t, "测试卡密", byNo["ORD-CARD-DELIVERED"].ProductName)
+	require.Equal(t, "200", byNo["ORD-CARD-DELIVERED"].ProductId)
+	require.Equal(t, "300", byNo["ORD-CARD-DELIVERED"].SkuId)
 	require.Equal(t, int32(2), byNo["ORD-CARD-DELIVERED"].Quantity)
 	require.Equal(t, "CARD", byNo["ORD-CARD-DELIVERED"].DeliveryType)
 	require.Equal(t, "测试套餐", byNo["ORD-SVC-PENDING"].ProductName)
+	require.Equal(t, "200", byNo["ORD-SVC-PENDING"].ProductId)
+	require.Equal(t, "300", byNo["ORD-SVC-PENDING"].SkuId)
 	require.Equal(t, "30天/150GiB", byNo["ORD-SVC-PENDING"].SkuName)
 
 	// 按 5 种状态分别过滤
@@ -193,9 +197,25 @@ func TestOrderListSummaryAndFulfillmentStatusFilter(t *testing.T) {
 			gotNos = append(gotNos, r.OrderNo)
 			require.Equal(t, statusName, r.FulfillmentStatus)
 			require.NotEmpty(t, r.ProductName)
+			require.Equal(t, "200", r.ProductId)
+			require.Equal(t, "300", r.SkuId)
 		}
 		require.Equal(t, wantNos, gotNos, statusName)
 	}
+
+	// IN_PROGRESS 聚合过滤：匹配 DISPATCH_PENDING + PROCESSING + UNCERTAIN（不含 DELIVERED / NOT_DELIVERED / 无履约任务）
+	inProgressRes, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20, FulfillmentStatus: "IN_PROGRESS"}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, inProgressRes.Total)
+	inProgressNos := make([]string, 0, len(inProgressRes.Records))
+	for _, r := range inProgressRes.Records {
+		inProgressNos = append(inProgressNos, r.OrderNo)
+		require.Equal(t, "200", r.ProductId)
+		require.Equal(t, "300", r.SkuId)
+	}
+	require.Equal(t, []string{"ORD-SVC-UNCERTAIN", "ORD-SVC-PROC", "ORD-SVC-PENDING"}, inProgressNos)
+	require.NotNil(t, inProgressRes.StatusCounts)
+	require.EqualValues(t, 6, inProgressRes.StatusCounts.All)
 
 	// 非法状态与买家传 buyer_keyword 均应拒绝
 	_, err = svc.List(ctx, &v1.OrderListRequest{FulfillmentStatus: "UNKNOWN_STATUS"}, true)
@@ -339,12 +359,16 @@ func TestOrderListStatusCountsDirectoryAndAdminDetails(t *testing.T) {
 	adminDetail, err := svc.Get(ctx, "102", false)
 	require.NoError(t, err)
 	require.Equal(t, "9008", adminDetail.AccountId)
+	require.Equal(t, "200", adminDetail.Order.ProductId)
+	require.Equal(t, "300", adminDetail.Order.SkuId)
 	require.Equal(t, "林晓明", adminDetail.Order.BuyerName)
 	require.Equal(t, "PANEL_QUOTA_EXCEEDED", adminDetail.Order.FailureCode)
 
 	buyerDetail, err := svc.Get(ctx, "102", true)
 	require.NoError(t, err)
 	require.Empty(t, buyerDetail.AccountId)
+	require.Equal(t, "200", buyerDetail.Order.ProductId)
+	require.Equal(t, "300", buyerDetail.Order.SkuId)
 	require.Empty(t, buyerDetail.Order.BuyerName)
 	require.Empty(t, buyerDetail.Order.FailureCode)
 
@@ -358,6 +382,27 @@ func TestOrderListStatusCountsDirectoryAndAdminDetails(t *testing.T) {
 	degradedDetail, err := svc.Get(ctx, "102", false)
 	require.NoError(t, err)
 	require.Empty(t, degradedDetail.Order.Translations)
+
+	// 纯数字 buyer_keyword 同时匹配精确 buyer_id 与账号/昵称前缀，并在目录不可用时降级为精确 ID
+	degradedNumericList, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20, BuyerKeyword: "8"}, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, degradedNumericList.Total)
+
+	dir.err = nil
+	dir.users = []*systemv1.ReferencedUserLabel{
+		{Id: "8", Account: "linxm", Name: "林晓明"},
+		{Id: "9", Account: "8", Name: "陈思远"},
+	}
+	numericList, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20, BuyerKeyword: "8"}, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, numericList.Total)
+	require.Equal(t, "陈思远", numericList.Records[0].BuyerName)
+	require.Equal(t, "林晓明", numericList.Records[1].BuyerName)
+
+	numericOptions, err := svc.BuyerOptions(ctx, "8")
+	require.NoError(t, err)
+	require.Len(t, numericOptions.Records, 2)
+	require.Equal(t, []string{"8", "9"}, []string{numericOptions.Records[0].Value, numericOptions.Records[1].Value})
 }
 
 func TestOrderSettlementMethodFilterAndPaymentBreakdown(t *testing.T) {

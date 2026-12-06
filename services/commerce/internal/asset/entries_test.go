@@ -11,6 +11,7 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -171,4 +172,28 @@ func TestListEntriesDirectPayPassThroughFoldingAndOrderID(t *testing.T) {
 	directOnly, err := svc.ListEntries(ctx, &v1.EntryListRequest{Current: 1, Size: 20, SourceType: model.SourceDirectPay}, false)
 	require.NoError(t, err)
 	require.EqualValues(t, 3, directOnly.Total)
+
+	// 5. 支持按 direction = INCOME / EXPENSE 筛选（兼容折叠规则），并拒绝非法 direction。
+	incomeList, err := svc.ListEntries(ctx, &v1.EntryListRequest{Current: 1, Size: 20, Direction: "INCOME"}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, incomeList.Total)
+	incomeIDs := make([]string, 0, len(incomeList.Records))
+	for _, rec := range incomeList.Records {
+		incomeIDs = append(incomeIDs, rec.Id)
+	}
+	require.Equal(t, []string{"4007", "4005", "4001"}, incomeIDs)
+
+	expenseList, err := svc.ListEntries(ctx, &v1.EntryListRequest{Current: 1, Size: 20, Direction: "EXPENSE"}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, expenseList.Total)
+	expenseIDs := make([]string, 0, len(expenseList.Records))
+	for _, rec := range expenseList.Records {
+		expenseIDs = append(expenseIDs, rec.Id)
+	}
+	require.Equal(t, []string{"4006", "4002"}, expenseIDs)
+
+	_, err = svc.ListEntries(ctx, &v1.EntryListRequest{Current: 1, Size: 20, Direction: "INVALID"}, true)
+	var ce *xerr.CodeError
+	require.ErrorAs(t, err, &ce)
+	require.Equal(t, xerr.RequestParamError, ce.Code)
 }

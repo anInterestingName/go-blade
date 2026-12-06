@@ -27,10 +27,9 @@ func CalculateCustomQuote(amountFen int64, policy *v1.CustomRechargePolicy, enab
 	if policy == nil || !policy.Enabled {
 		return CustomQuote{}, domain.Fail(xerr.CommerceSaleChanged)
 	}
-	pointsPerYuan, rateErr := domain.ParsePositive(policy.GetPointsPerYuan())
 	minAmountFen, minErr := domain.ParsePositive(policy.GetMinAmountFen())
 	maxAmountFen, maxErr := domain.ParsePositive(policy.GetMaxAmountFen())
-	if rateErr != nil || minErr != nil || maxErr != nil ||
+	if minErr != nil || maxErr != nil ||
 		amountFen <= 0 || amountFen < minAmountFen || amountFen > maxAmountFen {
 		return CustomQuote{}, domain.Invalid()
 	}
@@ -40,7 +39,8 @@ func CalculateCustomQuote(amountFen int64, policy *v1.CustomRechargePolicy, enab
 
 	hundred := big.NewInt(100)
 	maxPoints := big.NewInt(maxPackagePoints)
-	rateBig := big.NewInt(pointsPerYuan)
+	// P0-3：计价引擎始终按固定 1:1 比例（defaultCustomPointsPerYuan=100）计算 baseBig 与 tierBase。
+	rateBig := big.NewInt(defaultCustomPointsPerYuan)
 
 	baseBig := new(big.Int).Mul(big.NewInt(amountFen), rateBig)
 	baseBig.Quo(baseBig, hundred)

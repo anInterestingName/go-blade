@@ -26,8 +26,16 @@ import (
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"github.com/go-blade/services/commerce/internal/settlement"
+	"github.com/zeromicro/go-zero/core/logx"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+// BalancePayChecker 查询当前租户统一支付平台是否允许使用站内余额购买商品。
+type BalancePayChecker interface {
+	BalancePayAllowed(context.Context) (bool, error)
+}
 
 // Service 编排一个同库兑换事务，无Redis或MQ结算依赖。
 type Service struct {
@@ -41,6 +49,8 @@ type Service struct {
 	Catalog catalog.Service
 	// Directory 提供已授权订单关联的兑换人名称。
 	Directory BuyerDirectory
+	// BalancePay 校验统一支付平台是否允许使用站内余额购买；未注入时向后兼容默认允许。
+	BalancePay BalancePayChecker
 }
 
 // Redeem 先回放永久成功请求，再按商品、SKU、账户、卡密锁序原子兑换。
@@ -78,6 +88,15 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 			return nil, err
 		}
 		return o.Get(ctx, replay.ResultID.String(), true)
+	}
+	if o.BalancePay != nil {
+		allowed, err := o.BalancePay.BalancePayAllowed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, domain.Fail(xerr.CommerceBalancePayDisabled)
+		}
 	}
 	checked, err := o.Catalog.VerifyPurchase(ctx, s, skuID, rev, r.Quantity)
 	if err == nil {
@@ -253,6 +272,12 @@ func applyOrderItemSummary(dst *v1.Order, item model.OrderItem) {
 	if dst == nil {
 		return
 	}
+	if item.ProductID > 0 {
+		dst.ProductId = item.ProductID.String()
+	}
+	if item.SKUID > 0 {
+		dst.SkuId = item.SKUID.String()
+	}
 	dst.ProductName = item.ProductName
 	dst.SkuName = item.SKUName
 	dst.Quantity = item.Quantity
@@ -416,7 +441,7 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 	if r == nil || (buyer && (r.BuyerId != "" || r.BuyerKeyword != "")) || len(r.OrderNo) > 32 || utf8.RuneCountInString(r.BuyerKeyword) > 254 {
 		return nil, domain.Invalid()
 	}
-	if r.FulfillmentStatus != "" && !servicefulfillment.IsValidTaskStatus(r.FulfillmentStatus) {
+	if r.FulfillmentStatus != "" && r.FulfillmentStatus != "IN_PROGRESS" && !servicefulfillment.IsValidTaskStatus(r.FulfillmentStatus) {
 		return nil, domain.Invalid()
 	}
 	switch r.SettlementMethod {
@@ -461,21 +486,34 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 	}
 	var prefetched []*systemv1.ReferencedUserLabel
 	if kw := strings.TrimSpace(r.BuyerKeyword); kw != "" {
-		if id, idErr := domain.ID(kw); idErr == nil {
-			q = q.Where("buyer_id = ?", id)
-		} else {
-			prefetched, err = o.findBuyers(ctx, q, kw, 500)
-			if err != nil {
-				return nil, err
-			}
-			buyerIDs := make([]int64, 0, len(prefetched))
-			for _, user := range prefetched {
-				if id, idErr := domain.ID(user.GetId()); idErr == nil {
-					buyerIDs = append(buyerIDs, id.Int64())
+		exactID, idErr := domain.ID(kw)
+		var buyerIDs []int64
+		seenIDs := make(map[int64]struct{})
+		if idErr == nil {
+			seenIDs[exactID.Int64()] = struct{}{}
+			buyerIDs = append(buyerIDs, exactID.Int64())
+		}
+		if idErr != nil || o.Directory.Client != nil {
+			found, findErr := o.findBuyers(ctx, q, kw, 500)
+			if findErr != nil {
+				if idErr == nil && status.Code(findErr) == codes.Unavailable {
+					logx.WithContext(ctx).Errorf("订单纯数字买家关键词匹配降级为精确ID code=%s", status.Code(findErr))
+				} else {
+					return nil, findErr
+				}
+			} else {
+				prefetched = found
+				for _, user := range prefetched {
+					if id, err := domain.ID(user.GetId()); err == nil {
+						if _, ok := seenIDs[id.Int64()]; !ok {
+							seenIDs[id.Int64()] = struct{}{}
+							buyerIDs = append(buyerIDs, id.Int64())
+						}
+					}
 				}
 			}
-			q = q.Where("buyer_id IN ?", buyerIDs)
 		}
+		q = q.Where("buyer_id IN ?", buyerIDs)
 	}
 	type statusCountRow struct {
 		Total           int64 `gorm:"column:total"`
@@ -524,6 +562,11 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 				"EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state NOT IN ?)",
 				s.Tenant, servicefulfillment.KnownTaskStates(),
 			)
+		case "IN_PROGRESS":
+			q = q.Where(
+				"EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state NOT IN ?)",
+				s.Tenant, []int32{int32(pkgfulfillment.Delivered), int32(pkgfulfillment.NotDelivered)},
+			)
 		default:
 			targetState, _ := servicefulfillment.ParseTaskStatus(r.FulfillmentStatus)
 			q = q.Where(
@@ -568,7 +611,7 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 		return nil, err
 	}
 	var items []model.OrderItem
-	if err := s.Table("order_item").Select("id", "order_id", "product_name", "sku_name", "quantity", "delivery_type", "refundable").Where("order_id IN ?", ids).Find(&items).Error; err != nil {
+	if err := s.Table("order_item").Select("id", "order_id", "product_id", "sku_id", "product_name", "sku_name", "quantity", "delivery_type", "refundable").Where("order_id IN ?", ids).Find(&items).Error; err != nil {
 		return nil, err
 	}
 	itemByOrder := make(map[snowflake.ID]model.OrderItem, len(items))

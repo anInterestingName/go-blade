@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// TestPaymentHTTPContract 验证支付 32 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
+// TestPaymentHTTPContract 验证支付 33 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
 func TestPaymentHTTPContract(t *testing.T) {
 	service := cv1.File_api_proto_commerce_v1_payment_proto.Services().ByName("CommercePaymentService")
 	if service == nil {
@@ -36,8 +36,8 @@ func TestPaymentHTTPContract(t *testing.T) {
 	}
 
 	methods := service.Methods()
-	if methods.Len() != 32 {
-		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 32", methods.Len())
+	if methods.Len() != 33 {
+		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 33", methods.Len())
 	}
 
 	expectedPerms := map[string][]string{
@@ -47,6 +47,7 @@ func TestPaymentHTTPContract(t *testing.T) {
 		"DeletePaymentMerchant":      {cv1.PermissionPaymentSettingsEdit},
 		"ReplacePaymentCredential":   {cv1.PermissionPaymentSettingsEdit},
 		"SavePaymentBinding":         {cv1.PermissionPaymentSettingsEdit},
+		"ReorderPaymentMethods":      {cv1.PermissionPaymentSettingsEdit},
 		"SaveRechargePackage":        {cv1.PermissionPaymentSettingsEdit},
 		"SaveCustomRechargePolicy":   {cv1.PermissionPaymentSettingsEdit},
 		"TestPaymentMerchant":        {cv1.PermissionPaymentSettingsEdit},
@@ -306,6 +307,9 @@ func TestPaymentHTTPContract(t *testing.T) {
 	assertPaymentField("RechargeOrder", 24, "direct_order_id", protoreflect.StringKind)
 	assertPaymentField("RechargeOrder", 25, "direct_purchase_id", protoreflect.StringKind)
 	assertPaymentField("AdminRechargeListRequest", 6, "order_scene", protoreflect.StringKind)
+	assertPaymentField("AdminRechargeListRequest", 7, "buyer_keyword", protoreflect.StringKind)
+	assertPaymentField("AdminRechargeOrder", 12, "buyer_name", protoreflect.StringKind)
+	assertPaymentField("AdminRechargeOrder", 13, "buyer_account", protoreflect.StringKind)
 
 	directCheckoutReq := msgs.ByName("CheckoutDirectPurchaseRequest")
 	if directCheckoutReq == nil {
@@ -333,5 +337,42 @@ func TestPaymentHTTPContract(t *testing.T) {
 	}
 	if cv1.PaymentDirectPayEnabled.Key != "commerce.payment.direct_pay_enabled" {
 		t.Fatalf("PaymentDirectPayEnabled.Key 异常: %s", cv1.PaymentDirectPayEnabled.Key)
+	}
+	if cv1.PaymentSettingsMenuPath != "/commerce/payment-settings" {
+		t.Fatalf("PaymentSettingsMenuPath 异常: %s", cv1.PaymentSettingsMenuPath)
+	}
+
+	// 验证统一支付平台策略、排序 RPC 与 DirectPayOptions 扩展字段。
+	assertPaymentField("PaymentSettings", 13, "platform_policy", protoreflect.MessageKind)
+	assertPaymentField("SavePaymentSettingsRequest", 7, "platform_policy", protoreflect.MessageKind)
+	assertPaymentField("DirectPayOptions", 6, "balance_pay_enabled", protoreflect.BoolKind)
+	assertPaymentField("DirectPayOptions", 7, "combo_pay_enabled", protoreflect.BoolKind)
+	assertPaymentField("DirectPayOptions", 8, "default_method", protoreflect.StringKind)
+	assertPaymentField("DirectPayOptions", 9, "ordered_methods", protoreflect.MessageKind)
+	assertPaymentField("PaymentPlatformPolicy", 1, "balance_pay_enabled", protoreflect.BoolKind)
+	assertPaymentField("PaymentPlatformPolicy", 2, "balance_pay_sort", protoreflect.Int32Kind)
+	assertPaymentField("PaymentPlatformPolicy", 3, "combo_pay_enabled", protoreflect.BoolKind)
+	assertPaymentField("PaymentPlatformPolicy", 4, "default_method", protoreflect.StringKind)
+	assertPaymentField("PaymentPlatformPolicy", 5, "revision", protoreflect.StringKind)
+	assertPaymentField("CheckoutPaymentMethod", 1, "method", protoreflect.StringKind)
+	assertPaymentField("CheckoutPaymentMethod", 2, "sort", protoreflect.Int32Kind)
+	assertPaymentField("CheckoutPaymentMethod", 3, "enabled", protoreflect.BoolKind)
+	assertPaymentField("PaymentMethodOrderItem", 1, "method", protoreflect.StringKind)
+	assertPaymentField("PaymentMethodOrderItem", 2, "sort", protoreflect.Int32Kind)
+	assertPaymentField("PaymentMethodOrderItem", 3, "revision", protoreflect.StringKind)
+	assertPaymentField("ReorderPaymentMethodsRequest", 1, "items", protoreflect.MessageKind)
+	assertPaymentField("ReorderPaymentMethodsReply", 1, "platform_policy", protoreflect.MessageKind)
+	assertPaymentField("ReorderPaymentMethodsReply", 2, "bindings", protoreflect.MessageKind)
+
+	reorderMethod := service.Methods().ByName("ReorderPaymentMethods")
+	if reorderMethod == nil {
+		t.Fatal("CommercePaymentService 缺少 ReorderPaymentMethods")
+	}
+	reorderOpts, _ := proto.GetExtension(reorderMethod.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+	if reorderOpts == nil || reorderOpts.GetHttp().GetMethod() != "POST" ||
+		reorderOpts.GetHttp().GetPath() != "/blade-commerce/payment/methods/order" ||
+		reorderOpts.GetHttp().GetRequestMode() != bladev1.RequestMode_JSON_STRICT ||
+		reorderOpts.GetHttp().GetResponseMode() != bladev1.ResponseMode_PROTO_JSON {
+		t.Fatalf("ReorderPaymentMethods 契约选项不符合预期: %+v", reorderOpts)
 	}
 }

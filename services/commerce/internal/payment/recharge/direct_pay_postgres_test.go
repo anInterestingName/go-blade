@@ -114,6 +114,10 @@ func (s *pgDirectSettingsStub) GetBool(context.Context, settings.Definition, set
 	return settings.BoolResult{Value: s.enabled.Load(), Version: 1}, nil
 }
 
+func (s *pgDirectSettingsStub) GetManagedBool(ctx context.Context, def settings.Definition, mode settings.ReadMode) (settings.BoolResult, error) {
+	return s.GetBool(ctx, def, mode)
+}
+
 type pgDirectChannelAdapter struct {
 	channel.Adapter
 	mu         sync.Mutex
@@ -685,4 +689,117 @@ func TestPostgreSQLDirectPayMixedBalanceExhaustionAndEpayLatePaid(t *testing.T) 
 	require.NoError(t, err)
 	require.Empty(t, recResult.Records)
 	require.False(t, recResult.Truncated)
+}
+
+type pgBalancePayChecker struct {
+	cfg configuration.Service
+}
+
+func (c pgBalancePayChecker) BalancePayAllowed(ctx context.Context) (bool, error) {
+	session, err := domain.Open(ctx, c.cfg.DB, c.cfg.Tenant)
+	if err != nil {
+		return false, err
+	}
+	policy, err := c.cfg.PlatformPolicy(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	return policy.BalancePayEnabled, nil
+}
+
+func TestPostgreSQLPlatformPolicyGuardBlocksRedeemAndComboCheckout(t *testing.T) {
+	first, _, ordSvc, astSvc, _, _, skuID, saleRev := setupPGDirectServices(t)
+	ordSvc.BalancePay = pgBalancePayChecker{cfg: first.Configuration}
+	shopCtx := tenant.WithTenant(t.Context(), "shop")
+	db := first.Configuration.DB.WithContext(shopCtx)
+	ops := database.WithDataScope(pgUserCtx(t.Context(), "shop", 700, 10), database.DataScope{Type: database.DataScopeAll})
+	catSvc := ordSvc.Catalog
+
+	merchant := enablePGMerchant(t, ops, first, channel.Alipay, "ali-policy-guard", "")
+	_, err := first.Configuration.SavePaymentBinding(ops, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: merchant.Id, Enabled: true, Revision: "0", Sort: 1,
+	})
+	require.NoError(t, err)
+	adapter := &pgDirectChannelAdapter{provider: channel.Alipay, merchantID: merchant.Id, appRef: merchant.AppRef, merchant: "ali-policy-guard", queryState: channel.PaymentPending}
+	first.NewAdapter = func(channel.Merchant) (channel.Adapter, error) { return adapter, nil }
+
+	buyer := pgUserCtx(t.Context(), "shop", 815, 10)
+	_, err = astSvc.Adjust(ops, &v1.AdjustPointsRequest{
+		OwnerId: "815", AssetType: "POINTS", Delta: "500", Reason: "initial", RequestId: "pg-policy-init-815",
+	}, 10)
+	require.NoError(t, err)
+
+	// 1. 关闭余额支付：Redeem 必须被 48237 拦截且不落订单、不扣余额。
+	saved, err := first.Configuration.SavePaymentSettings(ops, &v1.SavePaymentSettingsRequest{
+		Scope: "PLATFORM_POLICY",
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: false,
+			BalancePaySort:    0,
+			ComboPayEnabled:   true,
+			DefaultMethod:     configuration.DefaultMethodAlipay,
+			Revision:          "0",
+		},
+	})
+	require.NoError(t, err)
+	_, err = ordSvc.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: skuID.String(), Quantity: 1, SaleRevision: saleRev, SettlementMethod: model.AssetPoints, RequestId: "pg-policy-redeem-blocked",
+	})
+	assertPGCode(t, err, xerr.CommerceBalancePayDisabled)
+
+	var orderCount int64
+	require.NoError(t, db.Table("blade_commerce_order").Where("tenant_id = 'shop' AND buyer_id = 815").Count(&orderCount).Error)
+	require.Zero(t, orderCount)
+	bal, err := astSvc.MyAsset(buyer)
+	require.NoError(t, err)
+	require.Equal(t, "500", bal.Available)
+
+	// 2. 开启余额支付但关闭组合支付：use_balance=true 被 48238 拦截，use_balance=false 正常放行。
+	_, err = first.Configuration.SavePaymentSettings(ops, &v1.SavePaymentSettingsRequest{
+		Scope: "PLATFORM_POLICY",
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: true,
+			BalancePaySort:    0,
+			ComboPayEnabled:   false,
+			DefaultMethod:     configuration.DefaultMethodBalance,
+			Revision:          saved.PlatformPolicy.Revision,
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = first.CheckoutDirectPurchaseWithCatalog(buyer, pgDirectCatalogAdapter{catalog: catSvc}, &v1.CheckoutDirectPurchaseRequest{
+		SkuId: skuID.String(), Quantity: 1, SaleRevision: saleRev,
+		UseBalance: true, ExpectedBalancePoints: "200", ExpectedCashAmountFen: "300",
+		Method: channel.Alipay, Terminal: channel.Desktop, RequestId: "pg-policy-combo-blocked",
+	})
+	assertPGCode(t, err, xerr.CommerceComboPayDisabled)
+	var dpBlocked int64
+	require.NoError(t, db.Table("blade_commerce_direct_purchase").Where("tenant_id = 'shop' AND buyer_id = 815").Count(&dpBlocked).Error)
+	require.Zero(t, dpBlocked)
+
+	pureDirect, err := first.CheckoutDirectPurchaseWithCatalog(buyer, pgDirectCatalogAdapter{catalog: catSvc}, &v1.CheckoutDirectPurchaseRequest{
+		SkuId: skuID.String(), Quantity: 1, SaleRevision: saleRev,
+		UseBalance: false, ExpectedBalancePoints: "0", ExpectedCashAmountFen: "500",
+		Method: channel.Alipay, Terminal: channel.Desktop, RequestId: "pg-policy-pure-direct-ok",
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.DirectPurchaseStateUnpaid, pureDirect.Intent.IntentState)
+
+	options, err := first.Configuration.ListDirectPayOptions(buyer, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, options.BalancePayEnabled)
+	require.False(t, options.ComboPayEnabled)
+	require.Equal(t, configuration.DefaultMethodBalance, options.DefaultMethod)
+	require.Len(t, options.OrderedMethods, 2)
+	require.Equal(t, configuration.DefaultMethodBalance, options.OrderedMethods[0].Method)
+	require.Equal(t, channel.Alipay, options.OrderedMethods[1].Method)
+
+	// 3. 余额支付恢复开启后，Redeem 正常成交并扣减余额。
+	redeemed, err := ordSvc.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: skuID.String(), Quantity: 1, SaleRevision: saleRev, SettlementMethod: model.AssetPoints, RequestId: "pg-policy-redeem-ok",
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.AssetPoints, redeemed.Order.SettlementMethod)
+	balAfter, err := astSvc.MyAsset(buyer)
+	require.NoError(t, err)
+	require.Equal(t, "0", balAfter.Available)
 }

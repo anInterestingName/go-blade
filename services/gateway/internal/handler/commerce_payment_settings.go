@@ -26,12 +26,32 @@ const commerceMyRechargePath = "/blade-commerce/me/recharge"
 
 type paymentToggleInput struct {
 	commerceStrictRequest
-	Enabled           *bool                `json:"enabled"`             // Enabled 是充值总开关。
-	Revision          string               `json:"revision"`            // Revision 是充值开关读取时的版本。
-	Addresses         *paymentAddressInput `json:"addresses"`           // Addresses 是通知源站与回跳地址配置。
-	Scope             string               `json:"scope"`               // Scope 为保存范围：RECHARGE、DIRECT_PAY 或 ADDRESSES。
-	DirectPayEnabled  *bool                `json:"direct_pay_enabled"`  // DirectPayEnabled 是商品在线直付总开关。
-	DirectPayRevision string               `json:"direct_pay_revision"` // DirectPayRevision 是直付开关读取时的版本。
+	Enabled           *bool                       `json:"enabled"`             // Enabled 是充值总开关。
+	Revision          string                      `json:"revision"`            // Revision 是充值开关读取时的版本。
+	Addresses         *paymentAddressInput        `json:"addresses"`           // Addresses 是通知源站与回跳地址配置。
+	Scope             string                      `json:"scope"`               // Scope 为保存范围：RECHARGE、DIRECT_PAY、PLATFORM_POLICY 或 ADDRESSES。
+	DirectPayEnabled  *bool                       `json:"direct_pay_enabled"`  // DirectPayEnabled 是商品在线直付总开关。
+	DirectPayRevision string                      `json:"direct_pay_revision"` // DirectPayRevision 是直付开关读取时的版本。
+	PlatformPolicy    *paymentPlatformPolicyInput `json:"platform_policy"`     // PlatformPolicy 是统一支付平台策略配置。
+}
+
+type paymentPlatformPolicyInput struct {
+	BalancePayEnabled *bool  `json:"balance_pay_enabled"`
+	BalancePaySort    *int32 `json:"balance_pay_sort"`
+	ComboPayEnabled   *bool  `json:"combo_pay_enabled"`
+	DefaultMethod     string `json:"default_method"`
+	Revision          string `json:"revision"`
+}
+
+// UnmarshalJSON 对统一支付平台策略嵌套对象执行严格 JSON 校验，拒绝未知字段、大小写别名、重复键与 null 值。
+func (p *paymentPlatformPolicyInput) UnmarshalJSON(raw []byte) error {
+	type plainPlatformPolicyInput paymentPlatformPolicyInput
+	var decoded plainPlatformPolicyInput
+	if err := unmarshalStrictStruct(raw, &decoded); err != nil {
+		return err
+	}
+	*p = paymentPlatformPolicyInput(decoded)
+	return nil
 }
 
 type paymentAddressInput struct {
@@ -84,31 +104,49 @@ func handleSavePaymentSettings(s *svc.ServiceContext) http.HandlerFunc {
 		switch in.Scope {
 		case "":
 			if addr := in.Addresses; addr != nil {
-				if in.Enabled != nil || in.Revision != "" || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+				if in.Enabled != nil || in.Revision != "" || in.DirectPayEnabled != nil || in.DirectPayRevision != "" || in.PlatformPolicy != nil {
 					return nil, commerceInvalid()
 				}
 				return &v1.SavePaymentSettingsRequest{Addresses: &v1.PaymentAddresses{NotifyOrigin: addr.NotifyOrigin, ReturnUrl: addr.ReturnURL, Revision: addr.Revision}}, nil
 			}
-			if in.Enabled == nil || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+			if in.Enabled == nil || in.DirectPayEnabled != nil || in.DirectPayRevision != "" || in.PlatformPolicy != nil {
 				return nil, commerceInvalid()
 			}
 			return &v1.SavePaymentSettingsRequest{Enabled: *in.Enabled, Revision: in.Revision}, nil
 		case "ADDRESSES":
 			addr := in.Addresses
-			if addr == nil || in.Enabled != nil || in.Revision != "" || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+			if addr == nil || in.Enabled != nil || in.Revision != "" || in.DirectPayEnabled != nil || in.DirectPayRevision != "" || in.PlatformPolicy != nil {
 				return nil, commerceInvalid()
 			}
 			return &v1.SavePaymentSettingsRequest{Scope: in.Scope, Addresses: &v1.PaymentAddresses{NotifyOrigin: addr.NotifyOrigin, ReturnUrl: addr.ReturnURL, Revision: addr.Revision}}, nil
 		case "RECHARGE":
-			if in.Enabled == nil || in.Addresses != nil || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+			if in.Enabled == nil || in.Addresses != nil || in.DirectPayEnabled != nil || in.DirectPayRevision != "" || in.PlatformPolicy != nil {
 				return nil, commerceInvalid()
 			}
 			return &v1.SavePaymentSettingsRequest{Scope: in.Scope, Enabled: *in.Enabled, Revision: in.Revision}, nil
 		case "DIRECT_PAY":
-			if in.DirectPayEnabled == nil || in.Addresses != nil || in.Enabled != nil || in.Revision != "" {
+			if in.DirectPayEnabled == nil || in.Addresses != nil || in.Enabled != nil || in.Revision != "" || in.PlatformPolicy != nil {
 				return nil, commerceInvalid()
 			}
 			return &v1.SavePaymentSettingsRequest{Scope: in.Scope, DirectPayEnabled: *in.DirectPayEnabled, DirectPayRevision: in.DirectPayRevision}, nil
+		case "PLATFORM_POLICY":
+			policy := in.PlatformPolicy
+			if policy == nil || in.Addresses != nil || in.Enabled != nil || in.Revision != "" || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+				return nil, commerceInvalid()
+			}
+			if policy.BalancePayEnabled == nil || policy.BalancePaySort == nil || policy.ComboPayEnabled == nil || *policy.BalancePaySort < 0 {
+				return nil, commerceInvalid()
+			}
+			return &v1.SavePaymentSettingsRequest{
+				Scope: in.Scope,
+				PlatformPolicy: &v1.PaymentPlatformPolicy{
+					BalancePayEnabled: *policy.BalancePayEnabled,
+					BalancePaySort:    *policy.BalancePaySort,
+					ComboPayEnabled:   *policy.ComboPayEnabled,
+					DefaultMethod:     policy.DefaultMethod,
+					Revision:          policy.Revision,
+				},
+			}, nil
 		default:
 			return nil, commerceInvalid()
 		}
@@ -172,7 +210,7 @@ func paymentSafeError(err error) error {
 				xerr.CommercePromoRateLimited, xerr.CommerceRefundDisabled, xerr.CommerceUserRefundDisabled,
 				xerr.CommerceRefundWindowExpired, xerr.CommerceRefundLimitReached, xerr.CommerceRefundAlreadyHandled,
 				xerr.CommerceDirectPayUnavailable, xerr.CommerceBalanceSufficient, xerr.CommerceDirectPayAmountInvalid,
-				xerr.CommerceDirectOrderRefundBlocked:
+				xerr.CommerceDirectOrderRefundBlocked, xerr.CommerceBalancePayDisabled, xerr.CommerceComboPayDisabled:
 				return xerr.NewCode(code)
 			}
 		}

@@ -3,7 +3,7 @@ package commercev1
 
 import settingsv1 "github.com/go-blade/api/proto/settings/v1"
 
-// PaymentRechargeEnabled 控制当前租户是否接受新的积分充值。
+// PaymentRechargeEnabled 控制当前租户是否接受新的余额充值。
 var PaymentRechargeEnabled = settingsv1.Definition{
 	Key:              "commerce.payment.recharge_enabled",
 	Namespace:        SettingsNamespace,
@@ -13,8 +13,8 @@ var PaymentRechargeEnabled = settingsv1.Definition{
 	DefaultReadMode:  settingsv1.ReadMode_READ_MODE_AUTHORITATIVE,
 	ViewPermission:   PermissionPaymentSettingsView,
 	EditPermission:   PermissionPaymentSettingsEdit,
-	DisplayName:      "允许积分充值",
-	Description:      "开启后，买家可使用已启用的方式创建充值订单。关闭时继续处理在途交易。",
+	DisplayName:      "允许余额充值",
+	Description:      "开启后，买家可使用已启用的方式创建余额充值订单。关闭时继续处理在途交易。",
 }
 
 // PaymentDirectPayEnabled 控制当前租户是否允许买家在商城在线直付购买商品（含余额组合抵扣）。
@@ -45,7 +45,7 @@ var PromoRechargeEnabled = settingsv1.Definition{
 	ViewPermission:  PermissionPromoView,
 	EditPermission:  PermissionPromoEdit,
 	DisplayName:     "允许充值优惠码",
-	Description:     "开启后，买家可在积分充值时试算并使用有效优惠码。关闭时拦截新试算与新带码下单，不影响已建单与在途回调。",
+	Description:     "开启后，买家可在余额充值时试算并使用有效优惠码。关闭时拦截新试算与新带码下单，不影响已建单与在途回调。",
 }
 
 // IsPaymentSettingsPermission 判断是否为租户共有的支付配置操作。

@@ -12,12 +12,12 @@ const (
 	InboxEventPaymentRefundPending = "PAYMENT_REFUND_PENDING"
 	// InboxEventPaymentRefundResult 表示发往买家的充值退款审批结果通知事件类型。
 	InboxEventPaymentRefundResult = "PAYMENT_REFUND_RESULT"
-	// InboxEventDirectPurchaseFallback 表示发往买家的商品直付未成交兜底转余额通知事件类型。
+	// InboxEventDirectPurchaseFallback 表示发往买家的下单未成交已转余额通知事件类型。
 	InboxEventDirectPurchaseFallback = "DIRECT_PURCHASE_FALLBACK"
 
 	// InboxBizTypePaymentRefund 表示关联业务单据类型为充值退款单。
 	InboxBizTypePaymentRefund = "PAYMENT_REFUND"
-	// InboxBizTypeDirectPurchaseFallback 表示关联业务单据类型为直付兜底转余额意图单。
+	// InboxBizTypeDirectPurchaseFallback 表示关联业务单据类型为未成交已转余额订单。
 	InboxBizTypeDirectPurchaseFallback = "DIRECT_PURCHASE_FALLBACK"
 
 	// InboxActionStatusOpen 表示待协同处理的待办通知状态。

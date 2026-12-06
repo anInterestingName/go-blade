@@ -124,6 +124,15 @@ func (s Service) CheckoutDirectPurchaseWithCatalog(
 	if !enabled {
 		return nil, domain.Fail(xerr.CommerceDirectPayUnavailable)
 	}
+	if parsed.useBalance {
+		policy, err := s.Configuration.PlatformPolicy(ctx, session)
+		if err != nil {
+			return nil, err
+		}
+		if !policy.GetComboPayEnabled() {
+			return nil, domain.Fail(xerr.CommerceComboPayDisabled)
+		}
+	}
 
 	addresses, err := s.Configuration.Addresses(ctx, session)
 	if err != nil {

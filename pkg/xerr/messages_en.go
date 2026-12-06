@@ -100,6 +100,8 @@ var codeMsgMapEN = map[int]string{
 	CommerceBalanceSufficient:        "Your available balance already covers the full order amount. Pay with balance instead.",
 	CommerceDirectPayAmountInvalid:   "Direct payment cash amount must be between ¥0.01 and ¥1,000,000.00",
 	CommerceDirectOrderRefundBlocked: "This direct purchase order has already been fulfilled and cannot be refunded via recharge refund",
+	CommerceBalancePayDisabled:       "Balance payment is currently disabled. Please choose another payment method.",
+	CommerceComboPayDisabled:         "Combined balance and online payment is currently disabled.",
 
 	MailUnavailable:            "Email service is not configured or has been disabled",
 	MailChannelNotFound:        "Mail channel not found",

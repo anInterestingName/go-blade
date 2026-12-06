@@ -196,7 +196,7 @@ func TestIntegration_MailCenterPostgreSQLAndMultiReplicaCache(t *testing.T) {
 	require.NoError(t, err)
 	upTo23 := fstest.MapFS{}
 	for _, e := range allEntries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".up.sql") || strings.HasPrefix(e.Name(), "000024_") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".up.sql") || e.Name() >= "000024_" {
 			continue
 		}
 		raw, readErr := os.ReadFile(filepath.Join(migDir, e.Name()))

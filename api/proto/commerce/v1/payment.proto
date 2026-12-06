@@ -121,6 +121,21 @@ service CommercePaymentService {
       }
     };
   }
+  rpc ReorderPaymentMethods(ReorderPaymentMethodsRequest) returns (ReorderPaymentMethodsReply) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/payment/methods/order"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:payment:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
   rpc SaveRechargePackage(SaveRechargePackageRequest) returns (RechargePackage) {
     option (blade.v1.method) = {
       http: {
@@ -571,6 +586,7 @@ message PaymentSettings {
   bool direct_pay_enabled = 10;
   string direct_pay_revision = 11;
   repeated string direct_pay_readiness_issues = 12;
+  PaymentPlatformPolicy platform_policy = 13;
 }
 
 message SavePaymentSettingsRequest {
@@ -578,10 +594,48 @@ message SavePaymentSettingsRequest {
   string revision = 2;
   // 设置地址时仅修改地址，并使用 addresses.revision。
   PaymentAddresses addresses = 3;
-  // scope 为可选保存范围："RECHARGE"、"DIRECT_PAY" 或 "ADDRESSES"；空值兼容保存充值开关与地址。
+  // scope 为可选保存范围："RECHARGE"、"DIRECT_PAY"、"PLATFORM_POLICY" 或 "ADDRESSES"；空值兼容保存充值开关与地址。
   string scope = 4;
   bool direct_pay_enabled = 5;
   string direct_pay_revision = 6;
+  PaymentPlatformPolicy platform_policy = 7;
+}
+
+// PaymentPlatformPolicy 描述当前租户统一支付平台的站内余额支付、组合抵扣及默认方式策略。
+message PaymentPlatformPolicy {
+  bool balance_pay_enabled = 1;
+  int32 balance_pay_sort = 2;
+  bool combo_pay_enabled = 3;
+  // default_method 为 AUTO、BALANCE、WECHAT 或 ALIPAY。
+  string default_method = 4;
+  string revision = 5;
+}
+
+// CheckoutPaymentMethod 描述买家收银台按配置排序渲染的单个支付方式选项。
+message CheckoutPaymentMethod {
+  // method 为 BALANCE、WECHAT 或 ALIPAY。
+  string method = 1;
+  int32 sort = 2;
+  bool enabled = 3;
+}
+
+// PaymentMethodOrderItem 提交单个支付方式的新排序权重与乐观锁版本。
+message PaymentMethodOrderItem {
+  // method 为 BALANCE、WECHAT 或 ALIPAY。
+  string method = 1 [(blade.v1.field).required = true];
+  int32 sort = 2;
+  string revision = 3 [(blade.v1.field).id_string = true];
+}
+
+// ReorderPaymentMethodsRequest 在单事务内原子重排余额与在线支付方式展示顺序。
+message ReorderPaymentMethodsRequest {
+  repeated PaymentMethodOrderItem items = 1;
+}
+
+// ReorderPaymentMethodsReply 返回原子重排后的统一支付平台策略及渠道绑定快照。
+message ReorderPaymentMethodsReply {
+  PaymentPlatformPolicy platform_policy = 1;
+  repeated PaymentBinding bindings = 2;
 }
 
 // PaymentAddresses 保存公网通知源站和用户支付结果地址。
@@ -865,6 +919,10 @@ message AdminRechargeListRequest {
   string merchant_order_no = 5;
   // order_scene 为可选业务场景筛选：""（全部）、"RECHARGE" 或 "DIRECT_PURCHASE"。
   string order_scene = 6;
+  // buyer_keyword 为可选买家关键词筛选（账号前缀、昵称前缀、完整邮箱或精确ID）。
+  string buyer_keyword = 7;
+  // direct_purchase_state 为可选直付意图状态筛选（如 "FALLBACK_CREDITED"）。
+  string direct_purchase_state = 8;
 }
 
 message AdminRechargeOrder {
@@ -882,6 +940,10 @@ message AdminRechargeOrder {
   bool merchant_allow_user_refund = 10;
   // refund_block_reason 为空或返回运营直接发起退款被阻断的原因码（如 MERCHANT_DISABLED）。
   string refund_block_reason = 11;
+  // buyer_name 为买家显示名称（System 不可用时优雅降级为空串）。
+  string buyer_name = 12;
+  // buyer_account 为买家账号摘要（System 不可用时优雅降级为空串）。
+  string buyer_account = 13;
 }
 
 message AdminRechargeList {
@@ -1098,6 +1160,10 @@ message DirectPayOptions {
   string min_amount_fen = 3;
   string max_amount_fen = 4;
   string points_per_yuan = 5;
+  bool balance_pay_enabled = 6;
+  bool combo_pay_enabled = 7;
+  string default_method = 8;
+  repeated CheckoutPaymentMethod ordered_methods = 9;
 }
 
 // CheckoutDirectPurchaseRequest 提交商品在线直付或余额组合支付下单请求。

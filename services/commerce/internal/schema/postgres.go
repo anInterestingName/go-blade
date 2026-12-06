@@ -35,7 +35,7 @@ var postgresCommerceTables = []string{
 	"blade_commerce_direct_purchase", "blade_commerce_entitlement", "blade_commerce_fulfillment_task", "blade_commerce_order",
 	"blade_commerce_order_item", "blade_commerce_product", "blade_commerce_product_asset",
 	"blade_commerce_payment_address", "blade_commerce_payment_binding", "blade_commerce_payment_credential", "blade_commerce_payment_discrepancy",
-	"blade_commerce_payment_merchant", "blade_commerce_payment_order", "blade_commerce_payment_refund",
+	"blade_commerce_payment_merchant", "blade_commerce_payment_order", "blade_commerce_payment_policy", "blade_commerce_payment_refund",
 	"blade_commerce_promo_batch", "blade_commerce_promo_campaign", "blade_commerce_promo_code", "blade_commerce_promo_usage",
 	"blade_commerce_recharge_order", "blade_commerce_recharge_package",
 	"blade_commerce_request", "blade_commerce_service_binding", "blade_commerce_settlement", "blade_commerce_shop_policy", "blade_commerce_sku",

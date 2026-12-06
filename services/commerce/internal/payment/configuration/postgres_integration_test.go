@@ -196,11 +196,11 @@ func TestPostgreSQLPaymentConfiguration(t *testing.T) {
 	}
 	policyStart := make(chan struct{})
 	policyResults := make(chan policyAttempt, 2)
-	for i, svc := range []Service{first, second} {
+	for _, svc := range []Service{first, second} {
 		go func() {
 			<-policyStart
 			v, e := svc.SaveCustomRechargePolicy(ctx, &v1.SaveCustomRechargePolicyRequest{
-				Enabled: true, PointsPerYuan: strconv.Itoa(100 + i*10), MinAmountFen: "500", MaxAmountFen: "500000",
+				Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "500000",
 				IntegerYuanOnly: true, ApplyTierBonus: true, QuickAmountsFen: []string{"5000"}, Revision: policy.Revision,
 			})
 			policyResults <- policyAttempt{v, e}
@@ -470,4 +470,176 @@ func (f *settingsFixture) UpdateManagedBool(_ context.Context, _ settings.Defini
 	}
 	f.result = settings.BoolResult{Value: value, Version: version + 1}
 	return f.result, nil
+}
+
+// TestPostgreSQLPlatformPolicyConcurrency 在真实 PostgreSQL 18 验证统一支付策略首次并发创建与相反锁序并发重排零死锁。
+func TestPostgreSQLPlatformPolicyConcurrency(t *testing.T) {
+	firstDB, secondDB := paymentConfigurationDB(t)
+	keys, err := newKeyring("k1", map[string]string{"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))})
+	require.NoError(t, err)
+	shared := &settingsFixture{}
+	first := Service{
+		DB: firstDB, Tenant: "shop", Keys: keys, Settings: shared, DefaultNotifyOrigin: "https://gateway.example.test",
+		Supports: channel.Supports, ValidateCredentials: func(_, _, _ string, _ map[string]string) error { return nil },
+	}
+	second := first
+	second.DB = secondDB
+	ctx := paymentContext(t.Context(), "shop", 7)
+
+	// 1. 准备微信与支付宝绑定
+	wx := createEnabledMerchant(t, ctx, first, channel.WeChat, "pg-wx")
+	ali := createEnabledMerchant(t, ctx, first, channel.Alipay, "pg-ali")
+	wxBinding, err := first.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.WeChat, MerchantId: wx.Id, Enabled: true, Revision: "0", Sort: 0,
+	})
+	require.NoError(t, err)
+	aliBinding, err := first.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: ali.Id, Enabled: true, Revision: "0", Sort: 1,
+	})
+	require.NoError(t, err)
+
+	// 2. 双副本并发首次创建 payment_policy，仅一方成功、另一方收到 48205 冲突
+	type saveAttempt struct {
+		view *v1.PaymentSettings
+		err  error
+	}
+	startSave := make(chan struct{})
+	saveResults := make(chan saveAttempt, 2)
+	for i, svc := range []Service{first, second} {
+		go func() {
+			<-startSave
+			v, e := svc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+				Scope: "PLATFORM_POLICY",
+				PlatformPolicy: &v1.PaymentPlatformPolicy{
+					BalancePayEnabled: i == 0,
+					BalancePaySort:    2,
+					ComboPayEnabled:   true,
+					DefaultMethod:     DefaultMethodAuto,
+					Revision:          "0",
+				},
+			})
+			saveResults <- saveAttempt{v, e}
+		}()
+	}
+	close(startSave)
+	var saveSuccess int
+	for range 2 {
+		res := <-saveResults
+		if res.err == nil {
+			saveSuccess++
+			require.Equal(t, "1", res.view.PlatformPolicy.Revision)
+		} else {
+			require.Equal(t, xerr.CommerceConflict, paymentCode(t, res.err))
+		}
+	}
+	require.Equal(t, 1, saveSuccess)
+
+	// 3. 双副本以相反输入次序并发 ReorderPaymentMethods，验证零死锁与原子版本控制
+	current, err := second.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	type reorderAttempt struct {
+		reply *v1.ReorderPaymentMethodsReply
+		err   error
+	}
+	orders := [][]*v1.PaymentMethodOrderItem{
+		{
+			{Method: DefaultMethodWeChat, Sort: 0, Revision: wxBinding.Revision},
+			{Method: DefaultMethodBalance, Sort: 1, Revision: current.PlatformPolicy.Revision},
+			{Method: DefaultMethodAlipay, Sort: 2, Revision: aliBinding.Revision},
+		},
+		{
+			{Method: DefaultMethodAlipay, Sort: 0, Revision: aliBinding.Revision},
+			{Method: DefaultMethodWeChat, Sort: 1, Revision: wxBinding.Revision},
+			{Method: DefaultMethodBalance, Sort: 2, Revision: current.PlatformPolicy.Revision},
+		},
+	}
+	startReorder := make(chan struct{})
+	reorderResults := make(chan reorderAttempt, 2)
+	for idx, svc := range []Service{first, second} {
+		items := orders[idx]
+		go func() {
+			<-startReorder
+			rep, e := svc.ReorderPaymentMethods(ctx, &v1.ReorderPaymentMethodsRequest{Items: items})
+			reorderResults <- reorderAttempt{rep, e}
+		}()
+	}
+	close(startReorder)
+	var reorderSuccess int
+	for range 2 {
+		res := <-reorderResults
+		if res.err == nil {
+			reorderSuccess++
+			require.Equal(t, "2", res.reply.PlatformPolicy.Revision)
+		} else {
+			require.Equal(t, xerr.CommerceConflict, paymentCode(t, res.err))
+		}
+	}
+	require.Equal(t, 1, reorderSuccess)
+
+	// 4. SavePaymentSettings(PLATFORM_POLICY) 与 ReorderPaymentMethods 并发争用同一策略版本，零死锁且仅一方胜出
+	afterReorder, err := first.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	expectedRev := afterReorder.PlatformPolicy.Revision
+	require.Equal(t, "2", expectedRev)
+	var latestWXRev, latestALiRev string
+	for _, b := range afterReorder.Bindings {
+		switch b.Method {
+		case DefaultMethodWeChat:
+			latestWXRev = b.Revision
+		case DefaultMethodAlipay:
+			latestALiRev = b.Revision
+		}
+	}
+
+	type crossAttempt struct {
+		rev string
+		err error
+	}
+	startCross := make(chan struct{})
+	crossResults := make(chan crossAttempt, 2)
+	go func() {
+		<-startCross
+		v, e := first.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+			Scope: "PLATFORM_POLICY",
+			PlatformPolicy: &v1.PaymentPlatformPolicy{
+				BalancePayEnabled: true,
+				BalancePaySort:    0,
+				ComboPayEnabled:   false,
+				DefaultMethod:     DefaultMethodBalance,
+				Revision:          expectedRev,
+			},
+		})
+		rev := ""
+		if v != nil && v.PlatformPolicy != nil {
+			rev = v.PlatformPolicy.Revision
+		}
+		crossResults <- crossAttempt{rev, e}
+	}()
+	go func() {
+		<-startCross
+		rep, e := second.ReorderPaymentMethods(ctx, &v1.ReorderPaymentMethodsRequest{
+			Items: []*v1.PaymentMethodOrderItem{
+				{Method: DefaultMethodAlipay, Sort: 0, Revision: latestALiRev},
+				{Method: DefaultMethodWeChat, Sort: 1, Revision: latestWXRev},
+				{Method: DefaultMethodBalance, Sort: 2, Revision: expectedRev},
+			},
+		})
+		rev := ""
+		if rep != nil && rep.PlatformPolicy != nil {
+			rev = rep.PlatformPolicy.Revision
+		}
+		crossResults <- crossAttempt{rev, e}
+	}()
+	close(startCross)
+	var crossSuccess int
+	for range 2 {
+		res := <-crossResults
+		if res.err == nil {
+			crossSuccess++
+			require.Equal(t, "3", res.rev)
+		} else {
+			require.Equal(t, xerr.CommerceConflict, paymentCode(t, res.err))
+		}
+	}
+	require.Equal(t, 1, crossSuccess)
 }

@@ -38,7 +38,7 @@ func (s Service) SaveRechargePackage(ctx context.Context, r *v1.SaveRechargePack
 	expected, revisionErr := revision(r.GetRevision())
 	badge := strings.TrimSpace(r.GetBadge())
 	if r == nil || amountErr != nil || pointsErr != nil || revisionErr != nil ||
-		amount > maxPackageAmountFen || points > maxPackagePoints || r.Sort < 0 ||
+		amount > maxPackageAmountFen || points > maxPackagePoints || points < amount || r.Sort < 0 ||
 		!validText(r.Name, 100, false) || !validText(badge, maxPackageBadgeRunes, true) || len(badge) > maxPackageBadgeBytes {
 		return nil, domain.Invalid()
 	}

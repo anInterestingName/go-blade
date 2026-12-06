@@ -71,6 +71,15 @@ func (s Service) SavePaymentBinding(ctx context.Context, r *v1.SavePaymentBindin
 	}
 	var row bindingRecord
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
+		var policyRow *paymentPolicyRecord
+		if !r.Enabled {
+			// 严格遵循 payment_policy -> payment_binding -> payment_merchant 全局锁序，防止与策略/重排事务死锁。
+			var lockErr error
+			policyRow, lockErr = lockPolicyIfPresent(tx)
+			if lockErr != nil {
+				return lockErr
+			}
+		}
 		existing, loadErr := loadBinding(tx, r.Method, lockUpdate)
 		row = existing
 		create := errors.Is(loadErr, gorm.ErrRecordNotFound)
@@ -107,13 +116,19 @@ func (s Service) SavePaymentBinding(ctx context.Context, r *v1.SavePaymentBindin
 		status := statusFor(r.Enabled)
 		if create {
 			row = bindingRecord{ConfigRecord: newConfigRecord(tx, status), Method: r.Method, MerchantID: merchantID, Channel: merchant.Channel, Sort: r.Sort}
-			return tx.DB.Table("blade_commerce_payment_binding").Create(&row).Error
+			if err := tx.DB.Table("blade_commerce_payment_binding").Create(&row).Error; err != nil {
+				return err
+			}
+		} else {
+			values := map[string]any{"merchant_id": merchantID, "channel": merchant.Channel, "sort": r.Sort, "revision": next, "status": status}
+			if err := updateConfig(tx, "payment_binding", row.ID, expected, values); err != nil {
+				return err
+			}
+			row.MerchantID, row.Channel, row.Sort, row.Revision, row.Status = merchantID, merchant.Channel, r.Sort, next, status
 		}
-		values := map[string]any{"merchant_id": merchantID, "channel": merchant.Channel, "sort": r.Sort, "revision": next, "status": status}
-		if err := updateConfig(tx, "payment_binding", row.ID, expected, values); err != nil {
-			return err
+		if !r.Enabled {
+			return fallbackPolicyDefaultMethod(tx, policyRow, r.Method)
 		}
-		row.MerchantID, row.Channel, row.Sort, row.Revision, row.Status = merchantID, merchant.Channel, r.Sort, next, status
 		return nil
 	})
 	if err != nil {

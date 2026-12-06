@@ -80,7 +80,7 @@ func TestPostgreSQLRechargeCheckout(t *testing.T) {
 	_, err = first.Checkout(ctx, req2)
 	assertCode(t, err, xerr.CommerceRequestConflict)
 
-	pkg.Id, pkg.Revision, pkg.AmountFen, pkg.Points, pkg.Enabled = offer.Id, offer.Revision, "9900", "12", false
+	pkg.Id, pkg.Revision, pkg.AmountFen, pkg.Points, pkg.Enabled = offer.Id, offer.Revision, "9900", "9900", false
 	changed, err := first.Configuration.SaveRechargePackage(ctx, pkg)
 	require.NoError(t, err)
 	_, err = first.Checkout(ctx, &v1.CheckoutRechargeRequest{PackageId: offer.Id, PackageRevision: offer.Revision, Method: channel.WeChat, Terminal: channel.Desktop, RequestId: "checkout-fixture-stale"})
@@ -257,9 +257,9 @@ func TestPostgreSQLCustomRechargeEndToEnd(t *testing.T) {
 	})
 	assertCode(t, err, xerr.CommerceSaleChanged)
 
-	// 策略版本变更也返回 48206。
+	// 策略版本变更也返回 48206（固定 100 分比例，调整上限使策略版本递增）。
 	_, err = first.Configuration.SaveCustomRechargePolicy(ops, &v1.SaveCustomRechargePolicyRequest{
-		Enabled: true, PointsPerYuan: "110", MinAmountFen: "500", MaxAmountFen: "500000",
+		Enabled: true, PointsPerYuan: "100", MinAmountFen: "500", MaxAmountFen: "600000",
 		IntegerYuanOnly: true, ApplyTierBonus: true, QuickAmountsFen: []string{"5000"}, Revision: policy.Revision,
 	})
 	require.NoError(t, err)

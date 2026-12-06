@@ -325,7 +325,8 @@ func (a Service) ListAccounts(ctx context.Context, r *v1.AccountListRequest) (*v
 // ListEntries 本人入口拒绝账户参数，后台通过账户所有者范围过滤。
 func (a Service) ListEntries(ctx context.Context, r *v1.EntryListRequest, buyer bool) (*v1.EntryList, error) {
 	sources := []string{"", "MANUAL", "REVERSAL", "REDEMPTION", "RECHARGE", model.SourceDirectPay, "REFUND_HOLD", "REFUND_RELEASE"}
-	if r == nil || (buyer && r.AccountId != "") || !slices.Contains(sources, r.SourceType) {
+	directions := []string{"", "INCOME", "EXPENSE"}
+	if r == nil || (buyer && r.AccountId != "") || !slices.Contains(sources, r.SourceType) || !slices.Contains(directions, r.Direction) {
 		return nil, domain.Invalid()
 	}
 	page, size, err := domain.Page(r.Current, r.Size)
@@ -352,6 +353,12 @@ func (a Service) ListEntries(ctx context.Context, r *v1.EntryListRequest, buyer 
 	}
 	if r.SourceType != "" {
 		q = q.Where("source_type = ?", r.SourceType)
+	}
+	switch r.Direction {
+	case "INCOME":
+		q = q.Where("delta > 0")
+	case "EXPENSE":
+		q = q.Where("delta < 0")
 	}
 	if buyer && !r.IncludeDirectPassThrough {
 		q = q.Where(`NOT (

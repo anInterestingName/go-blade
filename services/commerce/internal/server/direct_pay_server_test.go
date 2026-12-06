@@ -8,6 +8,7 @@ import (
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/payment/recharge"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -123,6 +125,93 @@ func initPaymentServerTables(t *testing.T, db *gorm.DB) {
 			create_time DATETIME NOT NULL,
 			update_time DATETIME NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_payment_address (
+			id INTEGER PRIMARY KEY,
+			notify_origin TEXT NOT NULL,
+			return_url TEXT NOT NULL,
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_recharge_package (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			amount_fen INTEGER NOT NULL,
+			points INTEGER NOT NULL,
+			sort INTEGER NOT NULL,
+			badge TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_custom_recharge_policy (
+			id INTEGER PRIMARY KEY,
+			points_per_yuan INTEGER NOT NULL,
+			min_amount_fen INTEGER NOT NULL,
+			max_amount_fen INTEGER NOT NULL,
+			integer_yuan_only INTEGER NOT NULL DEFAULT 1,
+			apply_tier_bonus INTEGER NOT NULL DEFAULT 1,
+			quick_amounts_fen TEXT NOT NULL DEFAULT '[2000,5000,20000]',
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL UNIQUE,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_payment_discrepancy (
+			id INTEGER PRIMARY KEY,
+			merchant_id INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_payment_binding (
+			id INTEGER PRIMARY KEY,
+			method TEXT NOT NULL,
+			merchant_id INTEGER NOT NULL,
+			channel TEXT NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			revision INTEGER NOT NULL,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_payment_policy (
+			id INTEGER PRIMARY KEY,
+			balance_pay_enabled INTEGER NOT NULL DEFAULT 1,
+			balance_pay_sort INTEGER NOT NULL DEFAULT 0,
+			combo_pay_enabled INTEGER NOT NULL DEFAULT 1,
+			default_method TEXT NOT NULL DEFAULT 'AUTO',
+			revision INTEGER NOT NULL DEFAULT 1,
+			tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0,
+			create_dept INTEGER NOT NULL DEFAULT 0,
+			create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0,
+			update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL DEFAULT 1,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_payment_policy_tenant ON blade_commerce_payment_policy (tenant_id) WHERE is_deleted = 0`,
 		`CREATE TABLE IF NOT EXISTS blade_commerce_payment_refund (
 			id INTEGER PRIMARY KEY,
 			payment_id INTEGER NOT NULL,
@@ -324,4 +413,141 @@ func TestPaymentServer_DirectPurchaseDetailInlineAndRefundAnyPermission(t *testi
 		RechargeId: recNormID.String(), RequestId: "srv-apply-norm-0001", Reason: "越权普通充值",
 	})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
+func TestPaymentServer_PlatformPolicyGuardWiring(t *testing.T) {
+	db := sqliteDB(t)
+	initPaymentServerTables(t, db)
+
+	keys, err := configuration.NewKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))),
+	})
+	require.NoError(t, err)
+
+	allPerms := multiPermPolicy{allow: map[string]bool{
+		v1.PermissionShopRedeem:          true,
+		v1.PermissionPaymentSettingsEdit: true,
+		v1.PermissionPaymentSettingsView: true,
+	}}
+	commerceSvc := New(db, "shop", nil, &testResource{version: "v1"}, allPerms)
+	settingsStub := &viewsDirectPaySettingsStub{directPayEnabled: true}
+	rechargeSvc := recharge.Service{
+		Configuration: configuration.Service{DB: db, Tenant: "shop", Keys: keys, Settings: settingsStub},
+	}
+	paymentSvc := NewPaymentServer(commerceSvc, rechargeSvc)
+	ctx := actor(8)
+
+	// 1. 关闭余额支付 -> Server.Redeem 经由 platformBalancePayChecker 返回 48237。
+	saved, err := paymentSvc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope: "PLATFORM_POLICY",
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: false,
+			BalancePaySort:    0,
+			ComboPayEnabled:   true,
+			DefaultMethod:     configuration.DefaultMethodAuto,
+			Revision:          "0",
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = commerceSvc.Redeem(ctx, &v1.RedeemRequest{
+		SkuId: snowflake.NextID().String(), Quantity: 1, SaleRevision: "1", SettlementMethod: model.AssetPoints, RequestId: "srv-policy-redeem-blocked",
+	})
+	wantCode(t, err, xerr.CommerceBalancePayDisabled)
+
+	// 2. 开启余额支付但关闭组合支付 -> PaymentServer.CheckoutDirectPurchase 返回 48238。
+	_, err = paymentSvc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope: "PLATFORM_POLICY",
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: true,
+			BalancePaySort:    0,
+			ComboPayEnabled:   false,
+			DefaultMethod:     configuration.DefaultMethodBalance,
+			Revision:          saved.PlatformPolicy.Revision,
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = paymentSvc.CheckoutDirectPurchase(ctx, &v1.CheckoutDirectPurchaseRequest{
+		SkuId: snowflake.NextID().String(), Quantity: 1, SaleRevision: "1",
+		UseBalance: true, ExpectedBalancePoints: "100", ExpectedCashAmountFen: "400",
+		Method: channel.Alipay, Terminal: channel.Desktop, RequestId: "srv-policy-combo-blocked",
+	})
+	wantCode(t, err, xerr.CommerceComboPayDisabled)
+}
+
+type failingBuyerLabelClient struct{}
+
+func (failingBuyerLabelClient) ResolveReferencedUserLabels(context.Context, *systemv1.ResolveReferencedUserLabelsRequest, ...grpc.CallOption) (*systemv1.ResolveReferencedUserLabelsResponse, error) {
+	return nil, status.Error(codes.Unavailable, "system unavailable")
+}
+
+func TestPaymentServer_ListRechargesPropagatesUnavailableAndCatalogBalancePolicy(t *testing.T) {
+	db := sqliteDB(t)
+	initPaymentServerTables(t, db)
+
+	keys, err := configuration.NewKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))),
+	})
+	require.NoError(t, err)
+
+	commerceSvc := service(t, db)
+	settingsStub := &viewsDirectPaySettingsStub{directPayEnabled: false}
+	rechargeSvc := recharge.Service{
+		Configuration: configuration.Service{DB: db, Tenant: "shop", Keys: keys, Settings: settingsStub},
+		BuyerClient:   failingBuyerLabelClient{},
+	}
+	paymentSvc := NewPaymentServer(commerceSvc, rechargeSvc)
+	admin, buyer := actor(7), actor(8)
+
+	// 1. L1：ListRecharges 在下游不可用时透传 codes.Unavailable。
+	now := domain.Now()
+	recID, payID := snowflake.NextID(), snowflake.NextID()
+	require.NoError(t, db.Table("blade_commerce_recharge_order").Create(map[string]any{
+		"id": recID, "buyer_id": 8, "buyer_dept_id": 10, "account_id": 9008,
+		"request_id": "srv-l1-unavail-001", "request_hash": make([]byte, 32),
+		"package_id": nil, "package_revision": 0, "package_name": "测试档位",
+		"pricing_mode": "CUSTOM", "original_amount_fen": 300, "amount_fen": 300,
+		"currency": channel.CNY, "points": 300, "credit_state": "CREDITED",
+		"order_scene": model.OrderSceneRecharge, "tenant_id": "shop",
+		"create_user": 8, "create_dept": 10, "create_time": now, "update_user": 8, "update_time": now, "status": 1, "is_deleted": 0,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_order").Create(map[string]any{
+		"id": payID, "recharge_id": recID, "merchant_id": 1, "channel": channel.Alipay,
+		"merchant_revision": 1, "credential_version": 1, "method": channel.Alipay, "terminal": channel.Desktop,
+		"merchant_order_no": payID.String(), "state": "PAID", "paid_at": now,
+		"expires_at": now.Add(15 * time.Minute), "tenant_id": "shop", "create_time": now, "update_time": now,
+	}).Error)
+
+	_, err = paymentSvc.ListRecharges(admin, &v1.AdminRechargeListRequest{
+		Current: 1, Size: 20, BuyerKeyword: "alice",
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+
+	// 2. M1：New 装配的 platformBalancePayChecker 同步生效于 ListShopProducts(only_redeemable=true)。
+	cat, err := commerceSvc.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "策略过滤", Status: 1})
+	require.NoError(t, err)
+	_, err = commerceSvc.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "余额禁用不可买", DeliveryType: model.DeliveryCard,
+		PointsPrice: "100", InitialCards: []string{"card-m1"}, Publish: true,
+	})
+	require.NoError(t, err)
+	fund(t, commerceSvc, 8, "500", "srv_m1_fund_00001")
+
+	resAllowed, err := commerceSvc.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, resAllowed.Total)
+
+	_, err = paymentSvc.SavePaymentSettings(admin, &v1.SavePaymentSettingsRequest{
+		Scope: "PLATFORM_POLICY",
+		PlatformPolicy: &v1.PaymentPlatformPolicy{
+			BalancePayEnabled: false, BalancePaySort: 0, ComboPayEnabled: true,
+			DefaultMethod: configuration.DefaultMethodAuto, Revision: "0",
+		},
+	})
+	require.NoError(t, err)
+
+	resBlocked, err := commerceSvc.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true})
+	require.NoError(t, err)
+	require.EqualValues(t, 0, resBlocked.Total)
 }

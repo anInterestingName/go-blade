@@ -104,6 +104,7 @@ var ServiceTables = map[string][]string{
 		"blade_commerce_payment_discrepancy",
 		"blade_commerce_payment_merchant",
 		"blade_commerce_payment_order",
+		"blade_commerce_payment_policy",
 		"blade_commerce_payment_refund",
 		"blade_commerce_product",
 		"blade_commerce_product_asset",

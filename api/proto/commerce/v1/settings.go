@@ -8,6 +8,8 @@ const (
 	SettingsNamespace = "commerce"
 	// SettingsMenuPath 是 Saber 商城设置页面的菜单路径。
 	SettingsMenuPath = "/commerce/settings"
+	// PaymentSettingsMenuPath 是 Saber 统一支付平台页面的菜单路径。
+	PaymentSettingsMenuPath = "/commerce/payment-settings"
 )
 
 // FulfillmentVPNSalesEnabled 控制授权租户的 VPN 交付方销售资格，缺省停售。
@@ -21,7 +23,7 @@ var FulfillmentVPNSalesEnabled = settingsv1.Definition{
 	ViewPermission:   PermissionSettingsView,
 	EditPermission:   PermissionSettingsEdit,
 	DisplayName:      "允许销售 VPN 商品",
-	Description:      "关闭后，买家端将隐藏 VPN 商品并暂停新兑换；已支付订单会继续完成开通，草稿仍可编辑。",
+	Description:      "关闭后，买家端将隐藏 VPN 商品并暂停新购买；已支付订单会继续完成开通，草稿仍可编辑。",
 }
 
 // SettingsDefinitions 返回商城业务域的受管配置定义。

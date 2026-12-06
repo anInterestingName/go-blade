@@ -74,4 +74,8 @@ const (
 	CommerceDirectPayAmountInvalid = 48235
 	// CommerceDirectOrderRefundBlocked 表示已成交直付商品订单禁止直接走充值自助退款。
 	CommerceDirectOrderRefundBlocked = 48236
+	// CommerceBalancePayDisabled 表示租户统一支付平台已关闭站内余额支付。
+	CommerceBalancePayDisabled = 48237
+	// CommerceComboPayDisabled 表示租户统一支付平台已关闭余额+在线组合抵扣。
+	CommerceComboPayDisabled = 48238
 )

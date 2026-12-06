@@ -67,8 +67,9 @@ func customPolicyView(row customPolicyRecord) (*v1.CustomRechargePolicy, error) 
 		quick = append(quick, decimal(amount))
 	}
 	return &v1.CustomRechargePolicy{
-		Enabled:         row.Status == statusEnabled,
-		PointsPerYuan:   decimal(row.PointsPerYuan),
+		Enabled: row.Status == statusEnabled,
+		// P0-3：屏蔽库内历史浮动汇率，读路径统一锁死为 1 元 = 100 积分（1:1）。
+		PointsPerYuan:   decimal(defaultCustomPointsPerYuan),
 		MinAmountFen:    decimal(row.MinAmountFen),
 		MaxAmountFen:    decimal(row.MaxAmountFen),
 		IntegerYuanOnly: row.IntegerYuanOnly,
@@ -114,7 +115,7 @@ func (s Service) SaveCustomRechargePolicy(ctx context.Context, r *v1.SaveCustomR
 	minAmountFen, minErr := domain.ParsePositive(r.GetMinAmountFen())
 	maxAmountFen, maxErr := domain.ParsePositive(r.GetMaxAmountFen())
 	if revErr != nil || rateErr != nil || minErr != nil || maxErr != nil ||
-		pointsPerYuan < minCustomPointsPerYuan || pointsPerYuan > maxCustomPointsPerYuan ||
+		pointsPerYuan != defaultCustomPointsPerYuan ||
 		minAmountFen < minCustomAmountFen || maxAmountFen < minAmountFen || maxAmountFen > maxCustomAmountFen {
 		return nil, domain.Invalid()
 	}
