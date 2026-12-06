@@ -178,6 +178,16 @@ func TestCommerceAllRoutes(t *testing.T) {
 				body = `{"category_id":"9007199254740993","items":[{"id":"9007199254740993","lock_version":"1"}]}`
 			case "BatchDeleteProducts":
 				body = `{"items":[{"id":"9007199254740993","lock_version":"1"}]}`
+			case "LookupCardByContent":
+				body = `{"card_content":"SAMPLE-CODE-001"}`
+			case "BatchSetCardStatus":
+				body = `{"ids":["9007199254740993"],"status":3}`
+			case "BatchDeleteCards":
+				body = `{"ids":["9007199254740993"]}`
+			case "BatchOperateCardsByScope":
+				body = `{"batch_id":"9007199254740993","action":"disable_available"}`
+			case "TransferCards":
+				body = `{"ids":["9007199254740993"],"target_sku_id":"9007199254740994"}`
 			}
 			send := func(token string) *httptest.ResponseRecorder {
 				if route.RPC == "UploadProductCover" {
@@ -1215,4 +1225,411 @@ func TestCommerceStockDisplayPolicyAndBuyerMasking(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"stock_status":"OUT_OF_STOCK"`)
 	require.Contains(t, w.Body.String(), `"stock_status":"SUFFICIENT"`)
 	require.NotContains(t, w.Body.String(), `"stock_display_mode"`)
+}
+
+// TestCommerceCardDeliveryV2CatalogAndOrderViews 验证 CardFormat、SKU 一对一交付覆盖、product-level refundable 与订单格式快照。
+func TestCommerceCardDeliveryV2CatalogAndOrderViews(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionCatalogEdit
+
+	formatJSON := `{"mode":"structured","delimiter":"----","fields":[{"label":"账号","required":true,"sensitive":false},{"label":"密码","required":true,"sensitive":true}]}`
+
+	// 1. SaveProduct 透传 card_format，并拒绝嵌套 null / 未知字段。
+	before := mock.calls
+	for _, bad := range []string{
+		`{"category_id":"101","code":"c1","name":"卡密","delivery_type":"CARD","card_format":null}`,
+		`{"category_id":"101","code":"c1","name":"卡密","delivery_type":"CARD","card_format":{"mode":"structured","delimiter":"----","fields":null}}`,
+		`{"category_id":"101","code":"c1","name":"卡密","delivery_type":"CARD","card_format":{"mode":"structured","delimiter":"----","fields":[{"label":"账号","required":true,"extra":1}]}}`,
+	} {
+		w := commerceDo(server, "POST", "/blade-commerce/product/submit", bad, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "bad=%s", bad)
+		require.Equal(t, before, mock.calls)
+	}
+
+	w := commerceDo(server, "POST", "/blade-commerce/product/submit",
+		fmt.Sprintf(`{"category_id":"101","code":"c1","name":"卡密","delivery_type":"CARD","refundable":true,"card_format":%s}`, formatJSON), "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	saveProdReq, ok := mock.last.(*cv1.SaveProductRequest)
+	require.True(t, ok)
+	require.True(t, saveProdReq.GetRefundable())
+	require.NotNil(t, saveProdReq.GetCardFormat())
+	require.Equal(t, "structured", saveProdReq.GetCardFormat().GetMode())
+	require.Equal(t, "----", saveProdReq.GetCardFormat().GetDelimiter())
+	require.Len(t, saveProdReq.GetCardFormat().GetFields(), 2)
+	require.True(t, saveProdReq.GetCardFormat().GetFields()[1].GetSensitive())
+
+	// 2. SaveSKU 透传 8 个交付/格式覆盖字段，且严禁出现 refundable 字段。
+	before = mock.calls
+	w = commerceDo(server, "POST", "/blade-commerce/product/sku/submit",
+		`{"product_id":"201","code":"sku1","name":"月卡","points_price":"100","status":1,"refundable":true}`, "staff", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Equal(t, before, mock.calls)
+
+	w = commerceDo(server, "POST", "/blade-commerce/product/sku/submit",
+		fmt.Sprintf(`{"product_id":"201","code":"sku1","name":"月卡","points_price":"100","status":1,"usage_button_text":"去兑换","redeem_url":"https://redeem.example.com/{code}","usage_guide_mode":"custom","usage_guide":"规格说明","notice_mode":"prepend","exchange_notice":"前缀须知","card_format_mode":"custom","card_format":%s}`, formatJSON), "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	saveSKUReq, ok := mock.last.(*cv1.SaveSKURequest)
+	require.True(t, ok)
+	require.Equal(t, "去兑换", saveSKUReq.GetUsageButtonText())
+	require.Equal(t, "https://redeem.example.com/{code}", saveSKUReq.GetRedeemUrl())
+	require.Equal(t, "custom", saveSKUReq.GetUsageGuideMode())
+	require.Equal(t, "规格说明", saveSKUReq.GetUsageGuide())
+	require.Equal(t, "prepend", saveSKUReq.GetNoticeMode())
+	require.Equal(t, "前缀须知", saveSKUReq.GetExchangeNotice())
+	require.Equal(t, "custom", saveSKUReq.GetCardFormatMode())
+	require.NotNil(t, saveSKUReq.GetCardFormat())
+	require.Len(t, saveSKUReq.GetCardFormat().GetFields(), 2)
+
+	// 3. SaveProductOneStop 透传商品级 card_format 与多规格一对一字段，且禁止 sku 内传 refundable 或嵌套非法字段。
+	before = mock.calls
+	for _, badOneStop := range []string{
+		`{"category_id":"101","name":"卡密","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","refundable":true}]}`,
+		`{"category_id":"101","name":"卡密","delivery_type":"CARD","card_format":{"mode":"structured","delimiter":"----","fields":[null]},"skus":[{"name":"月卡","points_price":"100"}]}`,
+		`{"category_id":"101","name":"卡密","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","card_format":null}]}`,
+	} {
+		w = commerceDo(server, "POST", "/blade-commerce/product/onestop-submit", badOneStop, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "badOneStop=%s", badOneStop)
+		require.Equal(t, before, mock.calls)
+	}
+
+	w = commerceDo(server, "POST", "/blade-commerce/product/onestop-submit",
+		fmt.Sprintf(`{"category_id":"101","name":"多规格卡密","delivery_type":"CARD","refundable":true,"card_format":{"mode":"plain"},"skus":[{"name":"标准","points_price":"100","usage_button_text":"激活","redeem_url":"https://a.example/{code}","usage_guide_mode":"custom","usage_guide":"指引","notice_mode":"override","exchange_notice":"覆盖须知","card_format_mode":"custom","card_format":%s}]}`, formatJSON), "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	oneStopReq, ok := mock.last.(*cv1.SaveProductOneStopRequest)
+	require.True(t, ok)
+	require.True(t, oneStopReq.GetRefundable())
+	require.NotNil(t, oneStopReq.GetCardFormat())
+	require.Equal(t, "plain", oneStopReq.GetCardFormat().GetMode())
+	require.Len(t, oneStopReq.GetSkus(), 1)
+	require.Equal(t, "custom", oneStopReq.GetSkus()[0].GetCardFormatMode())
+	require.Equal(t, "override", oneStopReq.GetSkus()[0].GetNoticeMode())
+	require.Equal(t, "----", oneStopReq.GetSkus()[0].GetCardFormat().GetDelimiter())
+
+	// 4. GetProduct / GetShopProduct / ListSKUs 输出 card_format 与 effective_* 视图且 SKU 无 refundable。
+	protoFormat := &cv1.CardFormat{
+		Mode:      "structured",
+		Delimiter: "----",
+		Fields: []*cv1.CardFormatField{
+			{Label: "账号", Required: true, Sensitive: false},
+			{Label: "密码", Required: true, Sensitive: true},
+		},
+	}
+	skuVO := &cv1.SKU{
+		Id:                       "301",
+		ProductId:                "201",
+		Code:                     "sku1",
+		Name:                     "月卡",
+		PointsPrice:              "100",
+		SaleRevision:             "1",
+		LockVersion:              "1",
+		Status:                   1,
+		UsageButtonText:          "去兑换",
+		RedeemUrl:                "https://redeem.example.com/{code}",
+		UsageGuideMode:           "custom",
+		UsageGuide:               "规格说明",
+		NoticeMode:               "prepend",
+		ExchangeNotice:           "前缀须知",
+		CardFormatMode:           "custom",
+		CardFormat:               protoFormat,
+		EffectiveUsageButtonText: "去兑换",
+		EffectiveRedeemUrl:       "https://redeem.example.com/{code}",
+		EffectiveUsageGuide:      "规格说明",
+		EffectiveExchangeNotice:  "前缀须知\n默认须知",
+		EffectiveCardFormat:      protoFormat,
+	}
+	mock.productDetail = &cv1.ProductDetail{
+		Product: &cv1.Product{
+			Id: "201", CategoryId: "101", Code: "c1", Name: "卡密", DeliveryType: "CARD", Status: 2, LockVersion: "1",
+			Refundable: true, CardFormat: &cv1.CardFormat{Mode: "plain"},
+		},
+		Skus: []*cv1.SKU{skuVO},
+	}
+	identity.action = cv1.PermissionCatalogView
+	w = commerceDo(server, "GET", "/blade-commerce/product/detail?id=201", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	var detailResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Product map[string]any   `json:"product"`
+			Skus    []map[string]any `json:"skus"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &detailResp))
+	require.True(t, detailResp.Success)
+	require.Equal(t, true, detailResp.Data.Product["refundable"])
+	require.NotNil(t, detailResp.Data.Product["card_format"])
+	require.Len(t, detailResp.Data.Skus, 1)
+	_, skuHasRefundable := detailResp.Data.Skus[0]["refundable"]
+	require.False(t, skuHasRefundable, "SKU DTO 严禁包含 refundable 字段")
+	require.Equal(t, "custom", detailResp.Data.Skus[0]["card_format_mode"])
+	require.Equal(t, "https://redeem.example.com/{code}", detailResp.Data.Skus[0]["effective_redeem_url"])
+	require.NotNil(t, detailResp.Data.Skus[0]["effective_card_format"])
+
+	// 5. GetMyOrder 输出 OrderItem.card_format 快照。
+	identity.action = cv1.PermissionMyOrders
+	mock.orderDetail = &cv1.OrderDetail{
+		Order: &cv1.Order{Id: "9007199254740993", OrderNo: "CM001", BuyerId: "7", TotalPoints: "100", Status: 1, DeliveryType: "CARD"},
+		Item: &cv1.OrderItem{
+			Id: "9007199254740994", ProductName: "卡密", SkuName: "月卡", SkuCode: "sku1",
+			PointsPrice: "100", Quantity: 1, DeliveryType: "CARD", CardFormat: protoFormat,
+		},
+	}
+	w = commerceDo(server, "GET", "/blade-commerce/me/order?id=9007199254740993", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"card_format":{"mode":"structured","delimiter":"----"`)
+}
+
+// TestCommerceInventoryWorkbenchV2RoutesAndSecurity 验证库存工作台 v2 全部接口、参数白名单、脱敏计数、盲索引零明文日志与 OpenAPI 契约。
+func TestCommerceInventoryWorkbenchV2RoutesAndSecurity(t *testing.T) {
+	server, s, mock, identity := commerceHTTP(t)
+
+	// 1. ListInventorySKUOptions 查询白名单与响应 KPI 零值序列化。
+	identity.action = cv1.PermissionInventoryView
+	before := mock.calls
+	w := commerceDo(server, "GET", "/blade-commerce/inventory/sku-options?extra=1", "", "staff", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Equal(t, before, mock.calls)
+
+	mock.skuOptions = &cv1.InventorySKUOptions{
+		TotalAvailable: 0, TotalSold: 5, TotalDisabled: 2, AlertSkuCount: 1, TotalSkus: 1,
+		LowStockThreshold: 5, ZeroStockSkus: 1, LowStockSkus: 0,
+		Records: []*cv1.InventorySKUOption{
+			{
+				ProductId: "201", ProductCode: "p1", ProductName: "卡密商品", ProductStatus: 2,
+				SkuId: "301", SkuCode: "s1", SkuName: "月卡", SkuStatus: 1, PointsPrice: "100",
+				EffectiveRedeemUrl:       "https://redeem.example/{code}",
+				EffectiveUsageButtonText: "立即激活",
+				EffectiveCardFormat: &cv1.CardFormat{
+					Mode:      "structured",
+					Delimiter: "|",
+					Fields:    []*cv1.CardFormatField{{Label: "卡号", Required: true}, {Label: "密码", Required: true, Sensitive: true}},
+				},
+				AvailableCount: 0, SoldCount: 5, DisabledCount: 2,
+				StockStatus: "OUT_OF_STOCK", HasCustomDelivery: true, HasCustomFormat: false,
+			},
+		},
+	}
+	w = commerceDo(server, "GET", "/blade-commerce/inventory/sku-options?only_alert=true&product_id=201", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	optReq, ok := mock.last.(*cv1.InventorySKUOptionsRequest)
+	require.True(t, ok)
+	require.True(t, optReq.GetOnlyAlert())
+	require.Equal(t, "201", optReq.GetProductId())
+	require.Contains(t, w.Body.String(), `"zero_stock_skus":1`)
+	require.Contains(t, w.Body.String(), `"low_stock_skus":0`)
+	require.Contains(t, w.Body.String(), `"has_custom_delivery":true`)
+	require.Contains(t, w.Body.String(), `"has_custom_format":false`)
+	require.Contains(t, w.Body.String(), `"effective_card_format":{"mode":"structured","delimiter":"|"`)
+
+	// 2. ListCards 新筛选项、关联字段与 status_counts 分布计数。
+	mock.cardList = &cv1.CardList{
+		Current: 1, Size: 20, Total: 1,
+		StatusCounts: &cv1.CardStatusCounts{All: 3, Available: 1, Sold: 1, Disabled: 1},
+		Records: []*cv1.CardSummary{
+			{
+				Id: "501", SkuId: "301", BatchId: "401", MaskedContent: "******", Status: 2, OrderItemId: "601",
+				ProductId: "201", ProductName: "卡密商品", SkuName: "月卡", SkuCode: "s1",
+				BatchSourceName: "批次A", OrderId: "701", OrderNo: "CM202612060001",
+				CreateTime: "2026-12-06T00:00:00Z", SoldTime: "2026-12-06T01:00:00Z",
+			},
+		},
+	}
+	w = commerceDo(server, "GET", "/blade-commerce/inventory/card/list?current=1&size=20&product_id=201&order_no=CM202612060001&from_time=2026-12-06T00:00:00Z&to_time=2026-12-07T00:00:00Z", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	cardListReq, ok := mock.last.(*cv1.InventoryListRequest)
+	require.True(t, ok)
+	require.Equal(t, "201", cardListReq.GetProductId())
+	require.Equal(t, "CM202612060001", cardListReq.GetOrderNo())
+	require.Equal(t, "2026-12-06T00:00:00Z", cardListReq.GetFromTime())
+	require.Equal(t, "2026-12-07T00:00:00Z", cardListReq.GetToTime())
+	require.Contains(t, w.Body.String(), `"status_counts":{"all":3,"available":1,"sold":1,"disabled":1}`)
+	require.Contains(t, w.Body.String(), `"batch_source_name":"批次A"`)
+	require.Contains(t, w.Body.String(), `"order_no":"CM202612060001"`)
+
+	// 3. ListCardBatches 支持 product_id 过滤并透出可用/已售/停用计数。
+	mock.batchList = &cv1.BatchList{
+		Current: 1, Size: 20, Total: 1,
+		Records: []*cv1.BatchSummary{
+			{
+				Id: "401", SkuId: "301", SourceName: "批次A", CardCount: 10, CreateTime: "2026-12-06T00:00:00Z",
+				ProductId: "201", ProductName: "卡密商品", SkuName: "月卡", SkuCode: "s1",
+				AvailableCount: 7, SoldCount: 2, DisabledCount: 1,
+			},
+		},
+	}
+	w = commerceDo(server, "GET", "/blade-commerce/inventory/batch/list?current=1&size=20&product_id=201&sku_id=301", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	batchReq, ok := mock.last.(*cv1.InventoryListRequest)
+	require.True(t, ok)
+	require.Equal(t, "201", batchReq.GetProductId())
+	require.Equal(t, "301", batchReq.GetSkuId())
+	require.Contains(t, w.Body.String(), `"available_count":7`)
+	require.Contains(t, w.Body.String(), `"sold_count":2`)
+	require.Contains(t, w.Body.String(), `"disabled_count":1`)
+
+	// 4. PreviewCards & ImportCards 透传 skip_duplicates 与 strict_format（含省略 nil 与显式 false）。
+	identity.action = cv1.PermissionInventoryImport
+	mock.cardPreview = &cv1.CardPreview{
+		Valid: true, Count: 5, PreviewDigest: "digest-hex", Errors: []*cv1.ImportIssue{},
+		AcceptedCount: 3, SkippedDuplicateCount: 1, SkippedExistsCount: 1, RelaxedFallbackCount: 2,
+	}
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/preview",
+		`{"sku_id":"301","contents":["AAA----111"],"source_name":"货源1","skip_duplicates":true,"strict_format":false}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	prevReq, ok := mock.last.(*cv1.PreviewCardsRequest)
+	require.True(t, ok)
+	require.True(t, prevReq.GetSkipDuplicates())
+	require.NotNil(t, prevReq.StrictFormat)
+	require.False(t, *prevReq.StrictFormat)
+	require.Contains(t, w.Body.String(), `"accepted_count":3`)
+	require.Contains(t, w.Body.String(), `"skipped_duplicate_count":1`)
+	require.Contains(t, w.Body.String(), `"skipped_exists_count":1`)
+	require.Contains(t, w.Body.String(), `"relaxed_fallback_count":2`)
+
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/import",
+		`{"sku_id":"301","contents":["AAA----111"],"source_name":"货源1","preview_digest":"digest-hex","request_id":"import_v2_request_0001","skip_duplicates":true}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	impReq, ok := mock.last.(*cv1.ImportCardsRequest)
+	require.True(t, ok)
+	require.True(t, impReq.GetSkipDuplicates())
+	require.Nil(t, impReq.StrictFormat)
+
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/import",
+		`{"sku_id":"301","contents":["AAA----111"],"source_name":"货源1","preview_digest":"digest-hex","request_id":"import_v2_request_0002","skip_duplicates":true,"strict_format":false}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	impReq2, ok := mock.last.(*cv1.ImportCardsRequest)
+	require.True(t, ok)
+	require.NotNil(t, impReq2.StrictFormat)
+	require.False(t, *impReq2.StrictFormat)
+
+	// 5. LookupCardByContent: 仅 POST JSON、严禁 GET、卡密原文严禁进入响应/审计/异常日志。
+	identity.action = cv1.PermissionInventoryView
+	const secretCard = "SYNTHETIC-SECRET-CARD-99887766"
+	w = commerceDo(server, "GET", "/blade-commerce/inventory/card/lookup?card_content="+secretCard, "", "staff", "")
+	require.Equal(t, 405, w.Code)
+
+	before = mock.calls
+	for _, badLookup := range []string{
+		`{}`,
+		`{"card_content":null}`,
+		fmt.Sprintf(`{"card_content":%q,"extra":1}`, secretCard),
+		fmt.Sprintf(`{"card_content":%q,"sku_id":"bad"}`, secretCard),
+	} {
+		w = commerceDo(server, "POST", "/blade-commerce/inventory/card/lookup", badLookup, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.NotContains(t, w.Body.String(), secretCard)
+		require.Equal(t, before, mock.calls)
+	}
+
+	mock.lookupResult = &cv1.LookupCardResult{
+		Records: []*cv1.CardSummary{
+			{Id: "501", SkuId: "301", BatchId: "401", MaskedContent: "******", Status: 1, ProductId: "201", ProductName: "卡密商品"},
+		},
+	}
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/lookup?card_content="+secretCard,
+		fmt.Sprintf(`{"card_content":%q,"product_id":"201","sku_id":"301"}`, secretCard), "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.NotContains(t, w.Body.String(), secretCard)
+	require.Contains(t, w.Body.String(), `"masked_content":"******"`)
+	lookupReq, ok := mock.last.(*cv1.LookupCardByContentRequest)
+	require.True(t, ok)
+	require.Equal(t, secretCard, lookupReq.GetCardContent())
+	require.Equal(t, "201", lookupReq.GetProductId())
+	require.Equal(t, "301", lookupReq.GetSkuId())
+
+	// 模拟下游内部错误与 503 不可用，验证错误响应、AuditRecorder 与 ErrorRecorder 均零明文泄露。
+	mock.err = status.Error(codes.Internal, "DB fail for "+secretCard)
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/lookup?card_content="+secretCard,
+		fmt.Sprintf(`{"card_content":%q,"sku_id":"301"}`, secretCard), "staff", "")
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.NotContains(t, w.Body.String(), secretCard)
+	mock.err = nil
+
+	s.CommerceClient = (*commerceMock)(nil)
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/lookup?card_content="+secretCard,
+		fmt.Sprintf(`{"card_content":%q,"sku_id":"301"}`, secretCard), "staff", "")
+	require.Equal(t, 503, w.Code)
+	require.NotContains(t, w.Body.String(), secretCard)
+	s.CommerceClient = mock
+
+	auditBytes, err := json.Marshal(s.AuditRecorder.Entries())
+	require.NoError(t, err)
+	require.NotEmpty(t, s.AuditRecorder.Entries())
+	require.NotContains(t, string(auditBytes), secretCard)
+	errorBytes, err := json.Marshal(s.ErrorRecorder.Entries())
+	require.NoError(t, err)
+	require.NotEmpty(t, s.ErrorRecorder.Entries())
+	require.NotContains(t, string(errorBytes), secretCard)
+
+	// 6. 批量卡密操作与跨规格转移接口权限、入参校验与输出空数组保底。
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/batch-status", `{"ids":["501"],"status":3}`, "staff", "")
+	require.Equal(t, 403, w.Code)
+
+	identity.action = cv1.PermissionInventoryEdit
+	mock.batchCardResult = &cv1.BatchCardOperationResult{
+		SucceededCount:   1,
+		SkippedCount:     1,
+		SkippedSoldCount: 1,
+		SucceededIds:     []string{"501"},
+		SkippedIds:       []string{"502"},
+		Failures:         []*cv1.BatchCardFailure{{Id: "502", Code: "SOLD_PROTECTED", Message: "已售卡密受履约不可变保护，已跳过"}},
+	}
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/batch-status", `{"ids":["501","502"],"status":3}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"succeeded_count":1`)
+	require.Contains(t, w.Body.String(), `"skipped_sold_count":1`)
+	require.Contains(t, w.Body.String(), `"failures":[{"id":"502","code":"SOLD_PROTECTED"`)
+
+	mock.batchCardResult = &cv1.BatchCardOperationResult{SucceededCount: 1, SucceededIds: []string{"501"}}
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/batch-delete", `{"ids":["501"]}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"skipped_ids":[]`)
+	require.Contains(t, w.Body.String(), `"failures":[]`)
+
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/scope-action", `{"batch_id":"401","action":"disable_available"}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	scopeReq, ok := mock.last.(*cv1.BatchOperateCardsByScopeRequest)
+	require.True(t, ok)
+	require.Equal(t, "401", scopeReq.GetBatchId())
+	require.Equal(t, "disable_available", scopeReq.GetAction())
+
+	mock.batchCardResult = &cv1.BatchCardOperationResult{
+		SucceededCount: 2, SucceededIds: []string{"501", "503"},
+		TransferBatchId: "801", TargetSkuId: "302", SourceName: "调拨批次",
+	}
+	w = commerceDo(server, "POST", "/blade-commerce/inventory/card/transfer", `{"ids":["501","503"],"target_sku_id":"302","source_name":"调拨批次"}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"transfer_batch_id":"801"`)
+	require.Contains(t, w.Body.String(), `"target_sku_id":"302"`)
+	require.Contains(t, w.Body.String(), `"source_name":"调拨批次"`)
+
+	// 7. OpenAPI 契约同步校验。
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Permissions []string `yaml:"x-permissions"`
+		} `yaml:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]map[string]any `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	require.NoError(t, yaml.Unmarshal(openapi.SpecYAML, &doc))
+	require.Equal(t, []string{"commerce:inventory:view"}, doc.Paths["/blade-commerce/inventory/sku-options"]["get"].Permissions)
+	require.Equal(t, []string{"commerce:inventory:view"}, doc.Paths["/blade-commerce/inventory/card/lookup"]["post"].Permissions)
+	require.Equal(t, []string{"commerce:inventory:edit"}, doc.Paths["/blade-commerce/inventory/card/batch-status"]["post"].Permissions)
+	require.Equal(t, []string{"commerce:inventory:edit"}, doc.Paths["/blade-commerce/inventory/card/batch-delete"]["post"].Permissions)
+	require.Equal(t, []string{"commerce:inventory:edit"}, doc.Paths["/blade-commerce/inventory/card/scope-action"]["post"].Permissions)
+	require.Equal(t, []string{"commerce:inventory:edit"}, doc.Paths["/blade-commerce/inventory/card/transfer"]["post"].Permissions)
+
+	require.Contains(t, doc.Components.Schemas, "CardFormat")
+	require.Contains(t, doc.Components.Schemas["Product"].Properties, "card_format")
+	require.Contains(t, doc.Components.Schemas["OrderItem"].Properties, "card_format")
+	require.NotContains(t, doc.Components.Schemas["SKU"].Properties, "refundable")
+	require.NotContains(t, doc.Components.Schemas["SaveSKURequest"].Properties, "refundable")
+	require.NotContains(t, doc.Components.Schemas["OneStopSKUInput"].Properties, "refundable")
+	require.Equal(t, true, doc.Components.Schemas["LookupCardByContentRequest"].Properties["card_content"]["writeOnly"])
 }

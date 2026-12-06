@@ -68,6 +68,7 @@ func openOrderTestDB(t *testing.T) *gorm.DB {
 			delivery_type TEXT NOT NULL, product_asset_id INTEGER, asset_display_name TEXT,
 			usage_button_text TEXT NOT NULL DEFAULT '', redeem_url TEXT NOT NULL DEFAULT '', usage_guide TEXT NOT NULL DEFAULT '',
 			exchange_notice TEXT NOT NULL DEFAULT '', refundable BOOLEAN NOT NULL DEFAULT 0,
+			card_format_json TEXT NOT NULL DEFAULT '',
 			tenant_id TEXT NOT NULL,
 			create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL,
 			update_user INTEGER NOT NULL DEFAULT 0, update_time DATETIME NOT NULL

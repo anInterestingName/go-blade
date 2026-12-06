@@ -474,6 +474,134 @@ func (x *SaveCategoryRequest) GetLockVersion() string {
 	return ""
 }
 
+// CardFormatField 定义结构化卡密的单个分段字段。
+type CardFormatField struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 字段显示名称（1至32字符）
+	Label string `protobuf:"bytes,1,opt,name=label,proto3" json:"label,omitempty"`
+	// 是否必填分段
+	Required bool `protobuf:"varint,2,opt,name=required,proto3" json:"required,omitempty"`
+	// 买家防肩窥遮罩时是否隐藏该段
+	Sensitive     bool `protobuf:"varint,3,opt,name=sensitive,proto3" json:"sensitive,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CardFormatField) Reset() {
+	*x = CardFormatField{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CardFormatField) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CardFormatField) ProtoMessage() {}
+
+func (x *CardFormatField) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CardFormatField.ProtoReflect.Descriptor instead.
+func (*CardFormatField) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *CardFormatField) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *CardFormatField) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *CardFormatField) GetSensitive() bool {
+	if x != nil {
+		return x.Sensitive
+	}
+	return false
+}
+
+// CardFormat 定义卡密交付格式模板。
+type CardFormat struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 模式："plain"（单行原样）或 "structured"（多段分隔）
+	Mode string `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	// 分隔符（structured 时必填，去除控制字符后 1至16 字节）
+	Delimiter string `protobuf:"bytes,2,opt,name=delimiter,proto3" json:"delimiter,omitempty"`
+	// 分段字段定义（structured 时 2至8 项）
+	Fields        []*CardFormatField `protobuf:"bytes,3,rep,name=fields,proto3" json:"fields,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CardFormat) Reset() {
+	*x = CardFormat{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CardFormat) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CardFormat) ProtoMessage() {}
+
+func (x *CardFormat) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CardFormat.ProtoReflect.Descriptor instead.
+func (*CardFormat) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *CardFormat) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *CardFormat) GetDelimiter() string {
+	if x != nil {
+		return x.Delimiter
+	}
+	return ""
+}
+
+func (x *CardFormat) GetFields() []*CardFormatField {
+	if x != nil {
+		return x.Fields
+	}
+	return nil
+}
+
 // Product 返回商品安全字段。
 type Product struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -533,14 +661,16 @@ type Product struct {
 	// 简短只读履约摘要（仅管理端列表返回）
 	BoundSummary string `protobuf:"bytes,30,opt,name=bound_summary,json=boundSummary,proto3" json:"bound_summary,omitempty"`
 	// 是否支持退换（新建与存量默认 false）
-	Refundable    bool `protobuf:"varint,31,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	Refundable bool `protobuf:"varint,31,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	// 商品默认卡密格式模板（仅CARD有效）
+	CardFormat    *CardFormat `protobuf:"bytes,32,opt,name=card_format,json=cardFormat,proto3" json:"card_format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Product) Reset() {
 	*x = Product{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[7]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -552,7 +682,7 @@ func (x *Product) String() string {
 func (*Product) ProtoMessage() {}
 
 func (x *Product) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[7]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -565,7 +695,7 @@ func (x *Product) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Product.ProtoReflect.Descriptor instead.
 func (*Product) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Product) GetId() string {
@@ -785,6 +915,13 @@ func (x *Product) GetRefundable() bool {
 	return false
 }
 
+func (x *Product) GetCardFormat() *CardFormat {
+	if x != nil {
+		return x.CardFormat
+	}
+	return nil
+}
+
 // ProductListRequest 查询商品分页。
 type ProductListRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -814,7 +951,7 @@ type ProductListRequest struct {
 
 func (x *ProductListRequest) Reset() {
 	*x = ProductListRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[8]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -826,7 +963,7 @@ func (x *ProductListRequest) String() string {
 func (*ProductListRequest) ProtoMessage() {}
 
 func (x *ProductListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[8]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -839,7 +976,7 @@ func (x *ProductListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProductListRequest.ProtoReflect.Descriptor instead.
 func (*ProductListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ProductListRequest) GetCurrent() int32 {
@@ -933,7 +1070,7 @@ type ProductStatusCounts struct {
 
 func (x *ProductStatusCounts) Reset() {
 	*x = ProductStatusCounts{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[9]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -945,7 +1082,7 @@ func (x *ProductStatusCounts) String() string {
 func (*ProductStatusCounts) ProtoMessage() {}
 
 func (x *ProductStatusCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[9]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -958,7 +1095,7 @@ func (x *ProductStatusCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProductStatusCounts.ProtoReflect.Descriptor instead.
 func (*ProductStatusCounts) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ProductStatusCounts) GetAll() int64 {
@@ -1022,7 +1159,7 @@ type ProductList struct {
 
 func (x *ProductList) Reset() {
 	*x = ProductList{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[10]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1034,7 +1171,7 @@ func (x *ProductList) String() string {
 func (*ProductList) ProtoMessage() {}
 
 func (x *ProductList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[10]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1047,7 +1184,7 @@ func (x *ProductList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProductList.ProtoReflect.Descriptor instead.
 func (*ProductList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ProductList) GetRecords() []*Product {
@@ -1116,14 +1253,16 @@ type SaveProductRequest struct {
 	NoticeMode     string   `protobuf:"bytes,14,opt,name=notice_mode,json=noticeMode,proto3" json:"notice_mode,omitempty"`
 	ExchangeNotice string   `protobuf:"bytes,15,opt,name=exchange_notice,json=exchangeNotice,proto3" json:"exchange_notice,omitempty"`
 	// 是否支持退换（默认 false）
-	Refundable    bool `protobuf:"varint,16,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	Refundable bool `protobuf:"varint,16,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	// 商品默认卡密格式模板（仅CARD允许）
+	CardFormat    *CardFormat `protobuf:"bytes,17,opt,name=card_format,json=cardFormat,proto3" json:"card_format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SaveProductRequest) Reset() {
 	*x = SaveProductRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[11]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1135,7 +1274,7 @@ func (x *SaveProductRequest) String() string {
 func (*SaveProductRequest) ProtoMessage() {}
 
 func (x *SaveProductRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[11]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1148,7 +1287,7 @@ func (x *SaveProductRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveProductRequest.ProtoReflect.Descriptor instead.
 func (*SaveProductRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SaveProductRequest) GetId() string {
@@ -1263,6 +1402,13 @@ func (x *SaveProductRequest) GetRefundable() bool {
 	return false
 }
 
+func (x *SaveProductRequest) GetCardFormat() *CardFormat {
+	if x != nil {
+		return x.CardFormat
+	}
+	return nil
+}
+
 // OneStopSKUInput 描述统一单/多规格一站式保存中的单条规格输入。
 type OneStopSKUInput struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1287,14 +1433,30 @@ type OneStopSKUInput struct {
 	// FILE 私有附件ID
 	AttachId string `protobuf:"bytes,10,opt,name=attach_id,json=attachId,proto3" json:"attach_id,omitempty"`
 	// CARD 可选首批卡密内容（敏感）
-	InitialCards  []string `protobuf:"bytes,11,rep,name=initial_cards,json=initialCards,proto3" json:"initial_cards,omitempty"`
+	InitialCards []string `protobuf:"bytes,11,rep,name=initial_cards,json=initialCards,proto3" json:"initial_cards,omitempty"`
+	// 规格专属卡密使用按钮文案（仅CARD允许；留空继承商品默认）
+	UsageButtonText string `protobuf:"bytes,12,opt,name=usage_button_text,json=usageButtonText,proto3" json:"usage_button_text,omitempty"`
+	// 规格专属卡密外部兑换链接模板（仅CARD允许；留空继承商品默认）
+	RedeemUrl string `protobuf:"bytes,13,opt,name=redeem_url,json=redeemUrl,proto3" json:"redeem_url,omitempty"`
+	// 规格使用说明模式："inherit"（继承）或 "custom"（独立）
+	UsageGuideMode string `protobuf:"bytes,14,opt,name=usage_guide_mode,json=usageGuideMode,proto3" json:"usage_guide_mode,omitempty"`
+	// 规格独立使用说明（仅 custom 模式有效）
+	UsageGuide string `protobuf:"bytes,15,opt,name=usage_guide,json=usageGuide,proto3" json:"usage_guide,omitempty"`
+	// 规格兑换须知模式："inherit" | "prepend" | "override"
+	NoticeMode string `protobuf:"bytes,16,opt,name=notice_mode,json=noticeMode,proto3" json:"notice_mode,omitempty"`
+	// 规格独立或前置追加的兑换须知正文
+	ExchangeNotice string `protobuf:"bytes,17,opt,name=exchange_notice,json=exchangeNotice,proto3" json:"exchange_notice,omitempty"`
+	// 规格卡密格式模式："inherit"（继承）或 "custom"（独立）
+	CardFormatMode string `protobuf:"bytes,18,opt,name=card_format_mode,json=cardFormatMode,proto3" json:"card_format_mode,omitempty"`
+	// 规格独立卡密格式模板（仅CARD且 custom 模式有效）
+	CardFormat    *CardFormat `protobuf:"bytes,19,opt,name=card_format,json=cardFormat,proto3" json:"card_format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OneStopSKUInput) Reset() {
 	*x = OneStopSKUInput{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[12]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1306,7 +1468,7 @@ func (x *OneStopSKUInput) String() string {
 func (*OneStopSKUInput) ProtoMessage() {}
 
 func (x *OneStopSKUInput) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[12]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1319,7 +1481,7 @@ func (x *OneStopSKUInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OneStopSKUInput.ProtoReflect.Descriptor instead.
 func (*OneStopSKUInput) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *OneStopSKUInput) GetId() string {
@@ -1399,6 +1561,62 @@ func (x *OneStopSKUInput) GetInitialCards() []string {
 	return nil
 }
 
+func (x *OneStopSKUInput) GetUsageButtonText() string {
+	if x != nil {
+		return x.UsageButtonText
+	}
+	return ""
+}
+
+func (x *OneStopSKUInput) GetRedeemUrl() string {
+	if x != nil {
+		return x.RedeemUrl
+	}
+	return ""
+}
+
+func (x *OneStopSKUInput) GetUsageGuideMode() string {
+	if x != nil {
+		return x.UsageGuideMode
+	}
+	return ""
+}
+
+func (x *OneStopSKUInput) GetUsageGuide() string {
+	if x != nil {
+		return x.UsageGuide
+	}
+	return ""
+}
+
+func (x *OneStopSKUInput) GetNoticeMode() string {
+	if x != nil {
+		return x.NoticeMode
+	}
+	return ""
+}
+
+func (x *OneStopSKUInput) GetExchangeNotice() string {
+	if x != nil {
+		return x.ExchangeNotice
+	}
+	return ""
+}
+
+func (x *OneStopSKUInput) GetCardFormatMode() string {
+	if x != nil {
+		return x.CardFormatMode
+	}
+	return ""
+}
+
+func (x *OneStopSKUInput) GetCardFormat() *CardFormat {
+	if x != nil {
+		return x.CardFormat
+	}
+	return nil
+}
+
 // SaveProductOneStopRequest 同时维护商品、默认规格和可选首批库存。
 type SaveProductOneStopRequest struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
@@ -1430,14 +1648,16 @@ type SaveProductOneStopRequest struct {
 	// 待 CAS 逻辑删除的无引用规格列表
 	RemovedSkus []*DeleteRequest `protobuf:"bytes,24,rep,name=removed_skus,json=removedSkus,proto3" json:"removed_skus,omitempty"`
 	// 是否支持退换（默认 false）
-	Refundable    bool `protobuf:"varint,25,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	Refundable bool `protobuf:"varint,25,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	// 商品默认卡密格式模板（仅CARD允许）
+	CardFormat    *CardFormat `protobuf:"bytes,26,opt,name=card_format,json=cardFormat,proto3" json:"card_format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SaveProductOneStopRequest) Reset() {
 	*x = SaveProductOneStopRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[13]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1449,7 +1669,7 @@ func (x *SaveProductOneStopRequest) String() string {
 func (*SaveProductOneStopRequest) ProtoMessage() {}
 
 func (x *SaveProductOneStopRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[13]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1462,7 +1682,7 @@ func (x *SaveProductOneStopRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveProductOneStopRequest.ProtoReflect.Descriptor instead.
 func (*SaveProductOneStopRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SaveProductOneStopRequest) GetId() string {
@@ -1640,6 +1860,13 @@ func (x *SaveProductOneStopRequest) GetRefundable() bool {
 	return false
 }
 
+func (x *SaveProductOneStopRequest) GetCardFormat() *CardFormat {
+	if x != nil {
+		return x.CardFormat
+	}
+	return nil
+}
+
 // DuplicateProductRequest 将源商品和首个有效规格复制为新草稿。
 type DuplicateProductRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1652,7 +1879,7 @@ type DuplicateProductRequest struct {
 
 func (x *DuplicateProductRequest) Reset() {
 	*x = DuplicateProductRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[14]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1664,7 +1891,7 @@ func (x *DuplicateProductRequest) String() string {
 func (*DuplicateProductRequest) ProtoMessage() {}
 
 func (x *DuplicateProductRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[14]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1677,7 +1904,7 @@ func (x *DuplicateProductRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DuplicateProductRequest.ProtoReflect.Descriptor instead.
 func (*DuplicateProductRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *DuplicateProductRequest) GetId() string {
@@ -1717,7 +1944,7 @@ type ShopPolicy struct {
 
 func (x *ShopPolicy) Reset() {
 	*x = ShopPolicy{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[15]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1729,7 +1956,7 @@ func (x *ShopPolicy) String() string {
 func (*ShopPolicy) ProtoMessage() {}
 
 func (x *ShopPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[15]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1742,7 +1969,7 @@ func (x *ShopPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShopPolicy.ProtoReflect.Descriptor instead.
 func (*ShopPolicy) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ShopPolicy) GetDefaultExchangeNotice() string {
@@ -1791,7 +2018,7 @@ type SaveShopPolicyRequest struct {
 
 func (x *SaveShopPolicyRequest) Reset() {
 	*x = SaveShopPolicyRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[16]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1803,7 +2030,7 @@ func (x *SaveShopPolicyRequest) String() string {
 func (*SaveShopPolicyRequest) ProtoMessage() {}
 
 func (x *SaveShopPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[16]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1816,7 +2043,7 @@ func (x *SaveShopPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveShopPolicyRequest.ProtoReflect.Descriptor instead.
 func (*SaveShopPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *SaveShopPolicyRequest) GetDefaultExchangeNotice() string {
@@ -1848,7 +2075,7 @@ type SaveShopStockDisplayPolicyRequest struct {
 
 func (x *SaveShopStockDisplayPolicyRequest) Reset() {
 	*x = SaveShopStockDisplayPolicyRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[17]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1860,7 +2087,7 @@ func (x *SaveShopStockDisplayPolicyRequest) String() string {
 func (*SaveShopStockDisplayPolicyRequest) ProtoMessage() {}
 
 func (x *SaveShopStockDisplayPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[17]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1873,7 +2100,7 @@ func (x *SaveShopStockDisplayPolicyRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use SaveShopStockDisplayPolicyRequest.ProtoReflect.Descriptor instead.
 func (*SaveShopStockDisplayPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *SaveShopStockDisplayPolicyRequest) GetStockDisplayMode() string {
@@ -1908,7 +2135,7 @@ type UploadProductCoverRequest struct {
 
 func (x *UploadProductCoverRequest) Reset() {
 	*x = UploadProductCoverRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[18]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1920,7 +2147,7 @@ func (x *UploadProductCoverRequest) String() string {
 func (*UploadProductCoverRequest) ProtoMessage() {}
 
 func (x *UploadProductCoverRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[18]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1933,7 +2160,7 @@ func (x *UploadProductCoverRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadProductCoverRequest.ProtoReflect.Descriptor instead.
 func (*UploadProductCoverRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *UploadProductCoverRequest) GetFilename() string {
@@ -1961,7 +2188,7 @@ type ProductCover struct {
 
 func (x *ProductCover) Reset() {
 	*x = ProductCover{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[19]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1973,7 +2200,7 @@ func (x *ProductCover) String() string {
 func (*ProductCover) ProtoMessage() {}
 
 func (x *ProductCover) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[19]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1986,7 +2213,7 @@ func (x *ProductCover) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProductCover.ProtoReflect.Descriptor instead.
 func (*ProductCover) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ProductCover) GetAttachId() string {
@@ -2014,7 +2241,7 @@ type ShopCover struct {
 
 func (x *ShopCover) Reset() {
 	*x = ShopCover{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[20]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2026,7 +2253,7 @@ func (x *ShopCover) String() string {
 func (*ShopCover) ProtoMessage() {}
 
 func (x *ShopCover) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[20]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2039,7 +2266,7 @@ func (x *ShopCover) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShopCover.ProtoReflect.Descriptor instead.
 func (*ShopCover) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ShopCover) GetContentType() string {
@@ -2071,7 +2298,7 @@ type SetProductStatusRequest struct {
 
 func (x *SetProductStatusRequest) Reset() {
 	*x = SetProductStatusRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[21]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2083,7 +2310,7 @@ func (x *SetProductStatusRequest) String() string {
 func (*SetProductStatusRequest) ProtoMessage() {}
 
 func (x *SetProductStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[21]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2096,7 +2323,7 @@ func (x *SetProductStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetProductStatusRequest.ProtoReflect.Descriptor instead.
 func (*SetProductStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *SetProductStatusRequest) GetId() string {
@@ -2133,7 +2360,7 @@ type BatchVersionedItem struct {
 
 func (x *BatchVersionedItem) Reset() {
 	*x = BatchVersionedItem{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[22]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2145,7 +2372,7 @@ func (x *BatchVersionedItem) String() string {
 func (*BatchVersionedItem) ProtoMessage() {}
 
 func (x *BatchVersionedItem) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[22]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2158,7 +2385,7 @@ func (x *BatchVersionedItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchVersionedItem.ProtoReflect.Descriptor instead.
 func (*BatchVersionedItem) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *BatchVersionedItem) GetId() string {
@@ -2188,7 +2415,7 @@ type BatchSetProductStatusRequest struct {
 
 func (x *BatchSetProductStatusRequest) Reset() {
 	*x = BatchSetProductStatusRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[23]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2200,7 +2427,7 @@ func (x *BatchSetProductStatusRequest) String() string {
 func (*BatchSetProductStatusRequest) ProtoMessage() {}
 
 func (x *BatchSetProductStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[23]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2213,7 +2440,7 @@ func (x *BatchSetProductStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchSetProductStatusRequest.ProtoReflect.Descriptor instead.
 func (*BatchSetProductStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{23}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *BatchSetProductStatusRequest) GetStatus() int32 {
@@ -2243,7 +2470,7 @@ type BatchMoveProductCategoryRequest struct {
 
 func (x *BatchMoveProductCategoryRequest) Reset() {
 	*x = BatchMoveProductCategoryRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[24]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2255,7 +2482,7 @@ func (x *BatchMoveProductCategoryRequest) String() string {
 func (*BatchMoveProductCategoryRequest) ProtoMessage() {}
 
 func (x *BatchMoveProductCategoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[24]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2268,7 +2495,7 @@ func (x *BatchMoveProductCategoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchMoveProductCategoryRequest.ProtoReflect.Descriptor instead.
 func (*BatchMoveProductCategoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *BatchMoveProductCategoryRequest) GetCategoryId() string {
@@ -2296,7 +2523,7 @@ type BatchDeleteProductsRequest struct {
 
 func (x *BatchDeleteProductsRequest) Reset() {
 	*x = BatchDeleteProductsRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[25]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2308,7 +2535,7 @@ func (x *BatchDeleteProductsRequest) String() string {
 func (*BatchDeleteProductsRequest) ProtoMessage() {}
 
 func (x *BatchDeleteProductsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[25]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2321,7 +2548,7 @@ func (x *BatchDeleteProductsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchDeleteProductsRequest.ProtoReflect.Descriptor instead.
 func (*BatchDeleteProductsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *BatchDeleteProductsRequest) GetItems() []*BatchVersionedItem {
@@ -2346,7 +2573,7 @@ type BatchProductFailure struct {
 
 func (x *BatchProductFailure) Reset() {
 	*x = BatchProductFailure{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[26]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2358,7 +2585,7 @@ func (x *BatchProductFailure) String() string {
 func (*BatchProductFailure) ProtoMessage() {}
 
 func (x *BatchProductFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[26]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2371,7 +2598,7 @@ func (x *BatchProductFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchProductFailure.ProtoReflect.Descriptor instead.
 func (*BatchProductFailure) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *BatchProductFailure) GetId() string {
@@ -2412,7 +2639,7 @@ type BatchProductMutationResult struct {
 
 func (x *BatchProductMutationResult) Reset() {
 	*x = BatchProductMutationResult{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[27]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2424,7 +2651,7 @@ func (x *BatchProductMutationResult) String() string {
 func (*BatchProductMutationResult) ProtoMessage() {}
 
 func (x *BatchProductMutationResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[27]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2437,7 +2664,7 @@ func (x *BatchProductMutationResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchProductMutationResult.ProtoReflect.Descriptor instead.
 func (*BatchProductMutationResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *BatchProductMutationResult) GetSucceededCount() int32 {
@@ -2507,13 +2734,39 @@ type SKU struct {
 	StockStatus string `protobuf:"bytes,17,opt,name=stock_status,json=stockStatus,proto3" json:"stock_status,omitempty"`
 	// 买家端生效的库存展示模式：exact 或 level（仅买家端 CARD SKU 返回）
 	StockDisplayMode string `protobuf:"bytes,18,opt,name=stock_display_mode,json=stockDisplayMode,proto3" json:"stock_display_mode,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// 规格专属卡密使用按钮文案（留空继承商品默认）
+	UsageButtonText string `protobuf:"bytes,19,opt,name=usage_button_text,json=usageButtonText,proto3" json:"usage_button_text,omitempty"`
+	// 规格专属卡密外部兑换链接模板（留空继承商品默认）
+	RedeemUrl string `protobuf:"bytes,20,opt,name=redeem_url,json=redeemUrl,proto3" json:"redeem_url,omitempty"`
+	// 规格使用说明模式："inherit" | "custom"
+	UsageGuideMode string `protobuf:"bytes,21,opt,name=usage_guide_mode,json=usageGuideMode,proto3" json:"usage_guide_mode,omitempty"`
+	// 规格独立使用说明
+	UsageGuide string `protobuf:"bytes,22,opt,name=usage_guide,json=usageGuide,proto3" json:"usage_guide,omitempty"`
+	// 规格兑换须知模式："inherit" | "prepend" | "override"
+	NoticeMode string `protobuf:"bytes,23,opt,name=notice_mode,json=noticeMode,proto3" json:"notice_mode,omitempty"`
+	// 规格独立或前置追加兑换须知
+	ExchangeNotice string `protobuf:"bytes,24,opt,name=exchange_notice,json=exchangeNotice,proto3" json:"exchange_notice,omitempty"`
+	// 规格卡密格式模式："inherit" | "custom"
+	CardFormatMode string `protobuf:"bytes,25,opt,name=card_format_mode,json=cardFormatMode,proto3" json:"card_format_mode,omitempty"`
+	// 规格独立卡密格式模板
+	CardFormat *CardFormat `protobuf:"bytes,26,opt,name=card_format,json=cardFormat,proto3" json:"card_format,omitempty"`
+	// 生效的卡密使用按钮文案
+	EffectiveUsageButtonText string `protobuf:"bytes,27,opt,name=effective_usage_button_text,json=effectiveUsageButtonText,proto3" json:"effective_usage_button_text,omitempty"`
+	// 生效的卡密外部兑换链接模板
+	EffectiveRedeemUrl string `protobuf:"bytes,28,opt,name=effective_redeem_url,json=effectiveRedeemUrl,proto3" json:"effective_redeem_url,omitempty"`
+	// 生效的全品类使用指引说明
+	EffectiveUsageGuide string `protobuf:"bytes,29,opt,name=effective_usage_guide,json=effectiveUsageGuide,proto3" json:"effective_usage_guide,omitempty"`
+	// 生效的兑换须知（已按商品与规格规则合并）
+	EffectiveExchangeNotice string `protobuf:"bytes,30,opt,name=effective_exchange_notice,json=effectiveExchangeNotice,proto3" json:"effective_exchange_notice,omitempty"`
+	// 生效的卡密格式模板
+	EffectiveCardFormat *CardFormat `protobuf:"bytes,31,opt,name=effective_card_format,json=effectiveCardFormat,proto3" json:"effective_card_format,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SKU) Reset() {
 	*x = SKU{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[28]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2525,7 +2778,7 @@ func (x *SKU) String() string {
 func (*SKU) ProtoMessage() {}
 
 func (x *SKU) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[28]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2538,7 +2791,7 @@ func (x *SKU) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SKU.ProtoReflect.Descriptor instead.
 func (*SKU) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SKU) GetId() string {
@@ -2667,6 +2920,97 @@ func (x *SKU) GetStockDisplayMode() string {
 	return ""
 }
 
+func (x *SKU) GetUsageButtonText() string {
+	if x != nil {
+		return x.UsageButtonText
+	}
+	return ""
+}
+
+func (x *SKU) GetRedeemUrl() string {
+	if x != nil {
+		return x.RedeemUrl
+	}
+	return ""
+}
+
+func (x *SKU) GetUsageGuideMode() string {
+	if x != nil {
+		return x.UsageGuideMode
+	}
+	return ""
+}
+
+func (x *SKU) GetUsageGuide() string {
+	if x != nil {
+		return x.UsageGuide
+	}
+	return ""
+}
+
+func (x *SKU) GetNoticeMode() string {
+	if x != nil {
+		return x.NoticeMode
+	}
+	return ""
+}
+
+func (x *SKU) GetExchangeNotice() string {
+	if x != nil {
+		return x.ExchangeNotice
+	}
+	return ""
+}
+
+func (x *SKU) GetCardFormatMode() string {
+	if x != nil {
+		return x.CardFormatMode
+	}
+	return ""
+}
+
+func (x *SKU) GetCardFormat() *CardFormat {
+	if x != nil {
+		return x.CardFormat
+	}
+	return nil
+}
+
+func (x *SKU) GetEffectiveUsageButtonText() string {
+	if x != nil {
+		return x.EffectiveUsageButtonText
+	}
+	return ""
+}
+
+func (x *SKU) GetEffectiveRedeemUrl() string {
+	if x != nil {
+		return x.EffectiveRedeemUrl
+	}
+	return ""
+}
+
+func (x *SKU) GetEffectiveUsageGuide() string {
+	if x != nil {
+		return x.EffectiveUsageGuide
+	}
+	return ""
+}
+
+func (x *SKU) GetEffectiveExchangeNotice() string {
+	if x != nil {
+		return x.EffectiveExchangeNotice
+	}
+	return ""
+}
+
+func (x *SKU) GetEffectiveCardFormat() *CardFormat {
+	if x != nil {
+		return x.EffectiveCardFormat
+	}
+	return nil
+}
+
 // SKUList 返回商品下有效规格。
 type SKUList struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2678,7 +3022,7 @@ type SKUList struct {
 
 func (x *SKUList) Reset() {
 	*x = SKUList{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[29]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2690,7 +3034,7 @@ func (x *SKUList) String() string {
 func (*SKUList) ProtoMessage() {}
 
 func (x *SKUList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[29]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2703,7 +3047,7 @@ func (x *SKUList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SKUList.ProtoReflect.Descriptor instead.
 func (*SKUList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{29}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *SKUList) GetRecords() []*SKU {
@@ -2736,13 +3080,29 @@ type SaveSKURequest struct {
 	ProviderCode string `protobuf:"bytes,9,opt,name=provider_code,json=providerCode,proto3" json:"provider_code,omitempty"`
 	// SERVICE 必填的交付方版本引用。
 	EntitlementVersionId string `protobuf:"bytes,10,opt,name=entitlement_version_id,json=entitlementVersionId,proto3" json:"entitlement_version_id,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// 规格专属卡密使用按钮文案（仅CARD允许；留空继承商品默认）
+	UsageButtonText string `protobuf:"bytes,11,opt,name=usage_button_text,json=usageButtonText,proto3" json:"usage_button_text,omitempty"`
+	// 规格专属卡密外部兑换链接模板（仅CARD允许；留空继承商品默认）
+	RedeemUrl string `protobuf:"bytes,12,opt,name=redeem_url,json=redeemUrl,proto3" json:"redeem_url,omitempty"`
+	// 规格使用说明模式："inherit" | "custom"
+	UsageGuideMode string `protobuf:"bytes,13,opt,name=usage_guide_mode,json=usageGuideMode,proto3" json:"usage_guide_mode,omitempty"`
+	// 规格独立使用说明
+	UsageGuide string `protobuf:"bytes,14,opt,name=usage_guide,json=usageGuide,proto3" json:"usage_guide,omitempty"`
+	// 规格兑换须知模式："inherit" | "prepend" | "override"
+	NoticeMode string `protobuf:"bytes,15,opt,name=notice_mode,json=noticeMode,proto3" json:"notice_mode,omitempty"`
+	// 规格独立或前置追加兑换须知
+	ExchangeNotice string `protobuf:"bytes,16,opt,name=exchange_notice,json=exchangeNotice,proto3" json:"exchange_notice,omitempty"`
+	// 规格卡密格式模式："inherit" | "custom"
+	CardFormatMode string `protobuf:"bytes,17,opt,name=card_format_mode,json=cardFormatMode,proto3" json:"card_format_mode,omitempty"`
+	// 规格独立卡密格式模板（仅CARD且 custom 模式有效）
+	CardFormat    *CardFormat `protobuf:"bytes,18,opt,name=card_format,json=cardFormat,proto3" json:"card_format,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SaveSKURequest) Reset() {
 	*x = SaveSKURequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[30]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2754,7 +3114,7 @@ func (x *SaveSKURequest) String() string {
 func (*SaveSKURequest) ProtoMessage() {}
 
 func (x *SaveSKURequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[30]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2767,7 +3127,7 @@ func (x *SaveSKURequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveSKURequest.ProtoReflect.Descriptor instead.
 func (*SaveSKURequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{30}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SaveSKURequest) GetId() string {
@@ -2840,6 +3200,62 @@ func (x *SaveSKURequest) GetEntitlementVersionId() string {
 	return ""
 }
 
+func (x *SaveSKURequest) GetUsageButtonText() string {
+	if x != nil {
+		return x.UsageButtonText
+	}
+	return ""
+}
+
+func (x *SaveSKURequest) GetRedeemUrl() string {
+	if x != nil {
+		return x.RedeemUrl
+	}
+	return ""
+}
+
+func (x *SaveSKURequest) GetUsageGuideMode() string {
+	if x != nil {
+		return x.UsageGuideMode
+	}
+	return ""
+}
+
+func (x *SaveSKURequest) GetUsageGuide() string {
+	if x != nil {
+		return x.UsageGuide
+	}
+	return ""
+}
+
+func (x *SaveSKURequest) GetNoticeMode() string {
+	if x != nil {
+		return x.NoticeMode
+	}
+	return ""
+}
+
+func (x *SaveSKURequest) GetExchangeNotice() string {
+	if x != nil {
+		return x.ExchangeNotice
+	}
+	return ""
+}
+
+func (x *SaveSKURequest) GetCardFormatMode() string {
+	if x != nil {
+		return x.CardFormatMode
+	}
+	return ""
+}
+
+func (x *SaveSKURequest) GetCardFormat() *CardFormat {
+	if x != nil {
+		return x.CardFormat
+	}
+	return nil
+}
+
 // FulfillmentProviders 返回当前租户可以选择的交付方。
 type FulfillmentProviders struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2850,7 +3266,7 @@ type FulfillmentProviders struct {
 
 func (x *FulfillmentProviders) Reset() {
 	*x = FulfillmentProviders{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[31]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2862,7 +3278,7 @@ func (x *FulfillmentProviders) String() string {
 func (*FulfillmentProviders) ProtoMessage() {}
 
 func (x *FulfillmentProviders) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[31]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2875,7 +3291,7 @@ func (x *FulfillmentProviders) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FulfillmentProviders.ProtoReflect.Descriptor instead.
 func (*FulfillmentProviders) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{31}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *FulfillmentProviders) GetRecords() []*FulfillmentProvider {
@@ -2897,7 +3313,7 @@ type FulfillmentProvider struct {
 
 func (x *FulfillmentProvider) Reset() {
 	*x = FulfillmentProvider{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[32]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2909,7 +3325,7 @@ func (x *FulfillmentProvider) String() string {
 func (*FulfillmentProvider) ProtoMessage() {}
 
 func (x *FulfillmentProvider) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[32]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2922,7 +3338,7 @@ func (x *FulfillmentProvider) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FulfillmentProvider.ProtoReflect.Descriptor instead.
 func (*FulfillmentProvider) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{32}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *FulfillmentProvider) GetCode() string {
@@ -2958,7 +3374,7 @@ type FulfillmentVersionsRequest struct {
 
 func (x *FulfillmentVersionsRequest) Reset() {
 	*x = FulfillmentVersionsRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[33]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2970,7 +3386,7 @@ func (x *FulfillmentVersionsRequest) String() string {
 func (*FulfillmentVersionsRequest) ProtoMessage() {}
 
 func (x *FulfillmentVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[33]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2983,7 +3399,7 @@ func (x *FulfillmentVersionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FulfillmentVersionsRequest.ProtoReflect.Descriptor instead.
 func (*FulfillmentVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{33}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *FulfillmentVersionsRequest) GetProviderCode() string {
@@ -3020,7 +3436,7 @@ type ProductDetail struct {
 
 func (x *ProductDetail) Reset() {
 	*x = ProductDetail{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[34]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3032,7 +3448,7 @@ func (x *ProductDetail) String() string {
 func (*ProductDetail) ProtoMessage() {}
 
 func (x *ProductDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[34]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3045,7 +3461,7 @@ func (x *ProductDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProductDetail.ProtoReflect.Descriptor instead.
 func (*ProductDetail) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{34}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ProductDetail) GetProduct() *Product {
@@ -3077,7 +3493,7 @@ type BindFileRequest struct {
 
 func (x *BindFileRequest) Reset() {
 	*x = BindFileRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[35]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3089,7 +3505,7 @@ func (x *BindFileRequest) String() string {
 func (*BindFileRequest) ProtoMessage() {}
 
 func (x *BindFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[35]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3102,7 +3518,7 @@ func (x *BindFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BindFileRequest.ProtoReflect.Descriptor instead.
 func (*BindFileRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{35}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *BindFileRequest) GetSkuId() string {
@@ -3147,7 +3563,7 @@ type FileBinding struct {
 
 func (x *FileBinding) Reset() {
 	*x = FileBinding{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[36]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3159,7 +3575,7 @@ func (x *FileBinding) String() string {
 func (*FileBinding) ProtoMessage() {}
 
 func (x *FileBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[36]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3172,7 +3588,7 @@ func (x *FileBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileBinding.ProtoReflect.Descriptor instead.
 func (*FileBinding) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{36}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *FileBinding) GetId() string {
@@ -3229,14 +3645,22 @@ type InventoryListRequest struct {
 	// 可选批次
 	BatchId string `protobuf:"bytes,4,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
 	// 0不筛选；1可售2已售3停用
-	Status        int32 `protobuf:"varint,5,opt,name=status,proto3" json:"status,omitempty"`
+	Status int32 `protobuf:"varint,5,opt,name=status,proto3" json:"status,omitempty"`
+	// 可选商品ID
+	ProductId string `protobuf:"bytes,6,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 可选精确订单号筛选
+	OrderNo string `protobuf:"bytes,7,opt,name=order_no,json=orderNo,proto3" json:"order_no,omitempty"`
+	// 可选UTC起始包含时间（RFC3339）
+	FromTime string `protobuf:"bytes,8,opt,name=from_time,json=fromTime,proto3" json:"from_time,omitempty"`
+	// 可选UTC结束不包含时间（RFC3339）
+	ToTime        string `protobuf:"bytes,9,opt,name=to_time,json=toTime,proto3" json:"to_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InventoryListRequest) Reset() {
 	*x = InventoryListRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[37]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3248,7 +3672,7 @@ func (x *InventoryListRequest) String() string {
 func (*InventoryListRequest) ProtoMessage() {}
 
 func (x *InventoryListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[37]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3261,7 +3685,7 @@ func (x *InventoryListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryListRequest.ProtoReflect.Descriptor instead.
 func (*InventoryListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{37}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *InventoryListRequest) GetCurrent() int32 {
@@ -3299,6 +3723,34 @@ func (x *InventoryListRequest) GetStatus() int32 {
 	return 0
 }
 
+func (x *InventoryListRequest) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *InventoryListRequest) GetOrderNo() string {
+	if x != nil {
+		return x.OrderNo
+	}
+	return ""
+}
+
+func (x *InventoryListRequest) GetFromTime() string {
+	if x != nil {
+		return x.FromTime
+	}
+	return ""
+}
+
+func (x *InventoryListRequest) GetToTime() string {
+	if x != nil {
+		return x.ToTime
+	}
+	return ""
+}
+
 // CardSummary 不返回可逆卡密材料。
 type CardSummary struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3313,14 +3765,32 @@ type CardSummary struct {
 	// 1可售2已售3停用
 	Status int32 `protobuf:"varint,5,opt,name=status,proto3" json:"status,omitempty"`
 	// 已售项或空
-	OrderItemId   string `protobuf:"bytes,6,opt,name=order_item_id,json=orderItemId,proto3" json:"order_item_id,omitempty"`
+	OrderItemId string `protobuf:"bytes,6,opt,name=order_item_id,json=orderItemId,proto3" json:"order_item_id,omitempty"`
+	// 所属商品ID
+	ProductId string `protobuf:"bytes,7,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 所属商品名称
+	ProductName string `protobuf:"bytes,8,opt,name=product_name,json=productName,proto3" json:"product_name,omitempty"`
+	// 所属规格名称
+	SkuName string `protobuf:"bytes,9,opt,name=sku_name,json=skuName,proto3" json:"sku_name,omitempty"`
+	// 所属规格编码
+	SkuCode string `protobuf:"bytes,10,opt,name=sku_code,json=skuCode,proto3" json:"sku_code,omitempty"`
+	// 批次来源标签
+	BatchSourceName string `protobuf:"bytes,11,opt,name=batch_source_name,json=batchSourceName,proto3" json:"batch_source_name,omitempty"`
+	// 关联订单ID（已售时返回；未售为空）
+	OrderId string `protobuf:"bytes,12,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	// 关联订单号（已售时返回；未售为空）
+	OrderNo string `protobuf:"bytes,13,opt,name=order_no,json=orderNo,proto3" json:"order_no,omitempty"`
+	// 入库创建时间（UTC RFC3339毫秒）
+	CreateTime string `protobuf:"bytes,14,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 售出时间（UTC RFC3339毫秒；未售为空）
+	SoldTime      string `protobuf:"bytes,15,opt,name=sold_time,json=soldTime,proto3" json:"sold_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CardSummary) Reset() {
 	*x = CardSummary{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[38]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3332,7 +3802,7 @@ func (x *CardSummary) String() string {
 func (*CardSummary) ProtoMessage() {}
 
 func (x *CardSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[38]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3345,7 +3815,7 @@ func (x *CardSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CardSummary.ProtoReflect.Descriptor instead.
 func (*CardSummary) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{38}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *CardSummary) GetId() string {
@@ -3390,6 +3860,142 @@ func (x *CardSummary) GetOrderItemId() string {
 	return ""
 }
 
+func (x *CardSummary) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *CardSummary) GetProductName() string {
+	if x != nil {
+		return x.ProductName
+	}
+	return ""
+}
+
+func (x *CardSummary) GetSkuName() string {
+	if x != nil {
+		return x.SkuName
+	}
+	return ""
+}
+
+func (x *CardSummary) GetSkuCode() string {
+	if x != nil {
+		return x.SkuCode
+	}
+	return ""
+}
+
+func (x *CardSummary) GetBatchSourceName() string {
+	if x != nil {
+		return x.BatchSourceName
+	}
+	return ""
+}
+
+func (x *CardSummary) GetOrderId() string {
+	if x != nil {
+		return x.OrderId
+	}
+	return ""
+}
+
+func (x *CardSummary) GetOrderNo() string {
+	if x != nil {
+		return x.OrderNo
+	}
+	return ""
+}
+
+func (x *CardSummary) GetCreateTime() string {
+	if x != nil {
+		return x.CreateTime
+	}
+	return ""
+}
+
+func (x *CardSummary) GetSoldTime() string {
+	if x != nil {
+		return x.SoldTime
+	}
+	return ""
+}
+
+// CardStatusCounts 返回当前筛选范围（不含 status 本身）下的卡密各状态计数。
+type CardStatusCounts struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 全部未删除卡密数
+	All int64 `protobuf:"varint,1,opt,name=all,proto3" json:"all,omitempty"`
+	// 可售卡密数（status=1）
+	Available int64 `protobuf:"varint,2,opt,name=available,proto3" json:"available,omitempty"`
+	// 已售卡密数（status=2）
+	Sold int64 `protobuf:"varint,3,opt,name=sold,proto3" json:"sold,omitempty"`
+	// 已停用卡密数（status=3）
+	Disabled      int64 `protobuf:"varint,4,opt,name=disabled,proto3" json:"disabled,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CardStatusCounts) Reset() {
+	*x = CardStatusCounts{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CardStatusCounts) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CardStatusCounts) ProtoMessage() {}
+
+func (x *CardStatusCounts) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CardStatusCounts.ProtoReflect.Descriptor instead.
+func (*CardStatusCounts) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *CardStatusCounts) GetAll() int64 {
+	if x != nil {
+		return x.All
+	}
+	return 0
+}
+
+func (x *CardStatusCounts) GetAvailable() int64 {
+	if x != nil {
+		return x.Available
+	}
+	return 0
+}
+
+func (x *CardStatusCounts) GetSold() int64 {
+	if x != nil {
+		return x.Sold
+	}
+	return 0
+}
+
+func (x *CardStatusCounts) GetDisabled() int64 {
+	if x != nil {
+		return x.Disabled
+	}
+	return 0
+}
+
 // CardList 返回掩码库存分页。
 type CardList struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3400,14 +4006,16 @@ type CardList struct {
 	// 页码
 	Current int32 `protobuf:"varint,3,opt,name=current,proto3" json:"current,omitempty"`
 	// 页容量
-	Size          int32 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	Size int32 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	// 各状态分布计数（不含 status 自身过滤）
+	StatusCounts  *CardStatusCounts `protobuf:"bytes,5,opt,name=status_counts,json=statusCounts,proto3" json:"status_counts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CardList) Reset() {
 	*x = CardList{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[39]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3419,7 +4027,7 @@ func (x *CardList) String() string {
 func (*CardList) ProtoMessage() {}
 
 func (x *CardList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[39]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3432,7 +4040,7 @@ func (x *CardList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CardList.ProtoReflect.Descriptor instead.
 func (*CardList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{39}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *CardList) GetRecords() []*CardSummary {
@@ -3463,6 +4071,13 @@ func (x *CardList) GetSize() int32 {
 	return 0
 }
 
+func (x *CardList) GetStatusCounts() *CardStatusCounts {
+	if x != nil {
+		return x.StatusCounts
+	}
+	return nil
+}
+
 // BatchSummary 返回导入批次统计。
 type BatchSummary struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3475,14 +4090,28 @@ type BatchSummary struct {
 	// 成功条数
 	CardCount int32 `protobuf:"varint,4,opt,name=card_count,json=cardCount,proto3" json:"card_count,omitempty"`
 	// UTC RFC3339毫秒
-	CreateTime    string `protobuf:"bytes,5,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	CreateTime string `protobuf:"bytes,5,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 所属商品ID
+	ProductId string `protobuf:"bytes,6,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 所属商品名称
+	ProductName string `protobuf:"bytes,7,opt,name=product_name,json=productName,proto3" json:"product_name,omitempty"`
+	// 所属规格名称
+	SkuName string `protobuf:"bytes,8,opt,name=sku_name,json=skuName,proto3" json:"sku_name,omitempty"`
+	// 所属规格编码
+	SkuCode string `protobuf:"bytes,9,opt,name=sku_code,json=skuCode,proto3" json:"sku_code,omitempty"`
+	// 当前批次可售卡密数
+	AvailableCount int64 `protobuf:"varint,10,opt,name=available_count,json=availableCount,proto3" json:"available_count,omitempty"`
+	// 当前批次已售卡密数
+	SoldCount int64 `protobuf:"varint,11,opt,name=sold_count,json=soldCount,proto3" json:"sold_count,omitempty"`
+	// 当前批次已停用卡密数
+	DisabledCount int64 `protobuf:"varint,12,opt,name=disabled_count,json=disabledCount,proto3" json:"disabled_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BatchSummary) Reset() {
 	*x = BatchSummary{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[40]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3494,7 +4123,7 @@ func (x *BatchSummary) String() string {
 func (*BatchSummary) ProtoMessage() {}
 
 func (x *BatchSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[40]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3507,7 +4136,7 @@ func (x *BatchSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchSummary.ProtoReflect.Descriptor instead.
 func (*BatchSummary) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{40}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *BatchSummary) GetId() string {
@@ -3545,6 +4174,55 @@ func (x *BatchSummary) GetCreateTime() string {
 	return ""
 }
 
+func (x *BatchSummary) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *BatchSummary) GetProductName() string {
+	if x != nil {
+		return x.ProductName
+	}
+	return ""
+}
+
+func (x *BatchSummary) GetSkuName() string {
+	if x != nil {
+		return x.SkuName
+	}
+	return ""
+}
+
+func (x *BatchSummary) GetSkuCode() string {
+	if x != nil {
+		return x.SkuCode
+	}
+	return ""
+}
+
+func (x *BatchSummary) GetAvailableCount() int64 {
+	if x != nil {
+		return x.AvailableCount
+	}
+	return 0
+}
+
+func (x *BatchSummary) GetSoldCount() int64 {
+	if x != nil {
+		return x.SoldCount
+	}
+	return 0
+}
+
+func (x *BatchSummary) GetDisabledCount() int64 {
+	if x != nil {
+		return x.DisabledCount
+	}
+	return 0
+}
+
 // BatchList 返回导入批次分页。
 type BatchList struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3562,7 +4240,7 @@ type BatchList struct {
 
 func (x *BatchList) Reset() {
 	*x = BatchList{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[41]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3574,7 +4252,7 @@ func (x *BatchList) String() string {
 func (*BatchList) ProtoMessage() {}
 
 func (x *BatchList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[41]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3587,7 +4265,7 @@ func (x *BatchList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchList.ProtoReflect.Descriptor instead.
 func (*BatchList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{41}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *BatchList) GetRecords() []*BatchSummary {
@@ -3626,14 +4304,18 @@ type PreviewCardsRequest struct {
 	// 1至5000行；规范化后每行1至512字节；敏感
 	Contents []string `protobuf:"bytes,2,rep,name=contents,proto3" json:"contents,omitempty"`
 	// 1至100字符标签
-	SourceName    string `protobuf:"bytes,3,opt,name=source_name,json=sourceName,proto3" json:"source_name,omitempty"`
+	SourceName string `protobuf:"bytes,3,opt,name=source_name,json=sourceName,proto3" json:"source_name,omitempty"`
+	// 是否自动跳过批内重复及同SKU在库已存在卡密（默认 false）
+	SkipDuplicates bool `protobuf:"varint,4,opt,name=skip_duplicates,json=skipDuplicates,proto3" json:"skip_duplicates,omitempty"`
+	// 是否严格校验结构化格式（缺省或 true 拦截非标行，false 宽松放行并统计）
+	StrictFormat  *bool `protobuf:"varint,5,opt,name=strict_format,json=strictFormat,proto3,oneof" json:"strict_format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PreviewCardsRequest) Reset() {
 	*x = PreviewCardsRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[42]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3645,7 +4327,7 @@ func (x *PreviewCardsRequest) String() string {
 func (*PreviewCardsRequest) ProtoMessage() {}
 
 func (x *PreviewCardsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[42]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3658,7 +4340,7 @@ func (x *PreviewCardsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PreviewCardsRequest.ProtoReflect.Descriptor instead.
 func (*PreviewCardsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{42}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *PreviewCardsRequest) GetSkuId() string {
@@ -3682,12 +4364,26 @@ func (x *PreviewCardsRequest) GetSourceName() string {
 	return ""
 }
 
+func (x *PreviewCardsRequest) GetSkipDuplicates() bool {
+	if x != nil {
+		return x.SkipDuplicates
+	}
+	return false
+}
+
+func (x *PreviewCardsRequest) GetStrictFormat() bool {
+	if x != nil && x.StrictFormat != nil {
+		return *x.StrictFormat
+	}
+	return false
+}
+
 // ImportIssue 返回行号与固定原因，不回显内容。
 type ImportIssue struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 从1开始
 	Row int32 `protobuf:"varint,1,opt,name=row,proto3" json:"row,omitempty"`
-	// EMPTY/INVALID/DUPLICATE/EXISTS
+	// EMPTY/INVALID/DUPLICATE/EXISTS/FORMAT_MISMATCH
 	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
 	// 安全固定提示
 	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
@@ -3697,7 +4393,7 @@ type ImportIssue struct {
 
 func (x *ImportIssue) Reset() {
 	*x = ImportIssue{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[43]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3709,7 +4405,7 @@ func (x *ImportIssue) String() string {
 func (*ImportIssue) ProtoMessage() {}
 
 func (x *ImportIssue) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[43]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3722,7 +4418,7 @@ func (x *ImportIssue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportIssue.ProtoReflect.Descriptor instead.
 func (*ImportIssue) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{43}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ImportIssue) GetRow() int32 {
@@ -3758,14 +4454,22 @@ type CardPreview struct {
 	// 最多100条错误及总计
 	Errors []*ImportIssue `protobuf:"bytes,4,rep,name=errors,proto3" json:"errors,omitempty"`
 	// 完整错误总数
-	ErrorCount    int32 `protobuf:"varint,5,opt,name=error_count,json=errorCount,proto3" json:"error_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ErrorCount int32 `protobuf:"varint,5,opt,name=error_count,json=errorCount,proto3" json:"error_count,omitempty"`
+	// 过滤跳过后可确认入库条数
+	AcceptedCount int32 `protobuf:"varint,6,opt,name=accepted_count,json=acceptedCount,proto3" json:"accepted_count,omitempty"`
+	// 开启跳重时被过滤的批内重复条数
+	SkippedDuplicateCount int32 `protobuf:"varint,7,opt,name=skipped_duplicate_count,json=skippedDuplicateCount,proto3" json:"skipped_duplicate_count,omitempty"`
+	// 开启跳重时被过滤的库中已存在条数
+	SkippedExistsCount int32 `protobuf:"varint,8,opt,name=skipped_exists_count,json=skippedExistsCount,proto3" json:"skipped_exists_count,omitempty"`
+	// 宽松模式下放行的非标格式条数
+	RelaxedFallbackCount int32 `protobuf:"varint,9,opt,name=relaxed_fallback_count,json=relaxedFallbackCount,proto3" json:"relaxed_fallback_count,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *CardPreview) Reset() {
 	*x = CardPreview{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[44]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3777,7 +4481,7 @@ func (x *CardPreview) String() string {
 func (*CardPreview) ProtoMessage() {}
 
 func (x *CardPreview) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[44]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3790,7 +4494,7 @@ func (x *CardPreview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CardPreview.ProtoReflect.Descriptor instead.
 func (*CardPreview) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{44}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *CardPreview) GetValid() bool {
@@ -3828,6 +4532,34 @@ func (x *CardPreview) GetErrorCount() int32 {
 	return 0
 }
 
+func (x *CardPreview) GetAcceptedCount() int32 {
+	if x != nil {
+		return x.AcceptedCount
+	}
+	return 0
+}
+
+func (x *CardPreview) GetSkippedDuplicateCount() int32 {
+	if x != nil {
+		return x.SkippedDuplicateCount
+	}
+	return 0
+}
+
+func (x *CardPreview) GetSkippedExistsCount() int32 {
+	if x != nil {
+		return x.SkippedExistsCount
+	}
+	return 0
+}
+
+func (x *CardPreview) GetRelaxedFallbackCount() int32 {
+	if x != nil {
+		return x.RelaxedFallbackCount
+	}
+	return 0
+}
+
 // ImportCardsRequest 重新验证整批并原子导入。
 type ImportCardsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3840,14 +4572,18 @@ type ImportCardsRequest struct {
 	// 预览摘要
 	PreviewDigest string `protobuf:"bytes,4,opt,name=preview_digest,json=previewDigest,proto3" json:"preview_digest,omitempty"`
 	// 确认请求号
-	RequestId     string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	RequestId string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// 与预览一致的是否跳重开关
+	SkipDuplicates bool `protobuf:"varint,6,opt,name=skip_duplicates,json=skipDuplicates,proto3" json:"skip_duplicates,omitempty"`
+	// 与预览一致的是否严格格式校验开关（缺省视为 true）
+	StrictFormat  *bool `protobuf:"varint,7,opt,name=strict_format,json=strictFormat,proto3,oneof" json:"strict_format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ImportCardsRequest) Reset() {
 	*x = ImportCardsRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[45]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3859,7 +4595,7 @@ func (x *ImportCardsRequest) String() string {
 func (*ImportCardsRequest) ProtoMessage() {}
 
 func (x *ImportCardsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[45]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3872,7 +4608,7 @@ func (x *ImportCardsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportCardsRequest.ProtoReflect.Descriptor instead.
 func (*ImportCardsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{45}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ImportCardsRequest) GetSkuId() string {
@@ -3910,6 +4646,20 @@ func (x *ImportCardsRequest) GetRequestId() string {
 	return ""
 }
 
+func (x *ImportCardsRequest) GetSkipDuplicates() bool {
+	if x != nil {
+		return x.SkipDuplicates
+	}
+	return false
+}
+
+func (x *ImportCardsRequest) GetStrictFormat() bool {
+	if x != nil && x.StrictFormat != nil {
+		return *x.StrictFormat
+	}
+	return false
+}
+
 // SetCardStatusRequest 仅在可售和停用间切换。
 type SetCardStatusRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3923,7 +4673,7 @@ type SetCardStatusRequest struct {
 
 func (x *SetCardStatusRequest) Reset() {
 	*x = SetCardStatusRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[46]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3935,7 +4685,7 @@ func (x *SetCardStatusRequest) String() string {
 func (*SetCardStatusRequest) ProtoMessage() {}
 
 func (x *SetCardStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[46]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3948,7 +4698,7 @@ func (x *SetCardStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCardStatusRequest.ProtoReflect.Descriptor instead.
 func (*SetCardStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{46}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *SetCardStatusRequest) GetId() string {
@@ -3963,6 +4713,908 @@ func (x *SetCardStatusRequest) GetStatus() int32 {
 		return x.Status
 	}
 	return 0
+}
+
+// InventorySKUOptionsRequest 查询当前租户授权范围内的CARD商品与规格库存聚合选项。
+type InventorySKUOptionsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 可选：仅返回缺货或低库存启用规格
+	OnlyAlert bool `protobuf:"varint,1,opt,name=only_alert,json=onlyAlert,proto3" json:"only_alert,omitempty"`
+	// 可选按商品ID筛选
+	ProductId     string `protobuf:"bytes,2,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InventorySKUOptionsRequest) Reset() {
+	*x = InventorySKUOptionsRequest{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InventorySKUOptionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InventorySKUOptionsRequest) ProtoMessage() {}
+
+func (x *InventorySKUOptionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InventorySKUOptionsRequest.ProtoReflect.Descriptor instead.
+func (*InventorySKUOptionsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *InventorySKUOptionsRequest) GetOnlyAlert() bool {
+	if x != nil {
+		return x.OnlyAlert
+	}
+	return false
+}
+
+func (x *InventorySKUOptionsRequest) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+// InventorySKUOption 聚合单条CARD规格的目录信息、生效交付摘要与实时库存计数。
+type InventorySKUOption struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 商品ID
+	ProductId string `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 商品编码
+	ProductCode string `protobuf:"bytes,2,opt,name=product_code,json=productCode,proto3" json:"product_code,omitempty"`
+	// 商品名称
+	ProductName string `protobuf:"bytes,3,opt,name=product_name,json=productName,proto3" json:"product_name,omitempty"`
+	// 商品状态（1草稿2上架3下架）
+	ProductStatus int32 `protobuf:"varint,4,opt,name=product_status,json=productStatus,proto3" json:"product_status,omitempty"`
+	// 规格ID
+	SkuId string `protobuf:"bytes,5,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	// 规格编码
+	SkuCode string `protobuf:"bytes,6,opt,name=sku_code,json=skuCode,proto3" json:"sku_code,omitempty"`
+	// 规格名称
+	SkuName string `protobuf:"bytes,7,opt,name=sku_name,json=skuName,proto3" json:"sku_name,omitempty"`
+	// 规格状态（1启用2停用）
+	SkuStatus int32 `protobuf:"varint,8,opt,name=sku_status,json=skuStatus,proto3" json:"sku_status,omitempty"`
+	// 规格积分单价
+	PointsPrice string `protobuf:"bytes,9,opt,name=points_price,json=pointsPrice,proto3" json:"points_price,omitempty"`
+	// 规格生效兑换链接模板
+	EffectiveRedeemUrl string `protobuf:"bytes,10,opt,name=effective_redeem_url,json=effectiveRedeemUrl,proto3" json:"effective_redeem_url,omitempty"`
+	// 规格生效主按钮文案
+	EffectiveUsageButtonText string `protobuf:"bytes,11,opt,name=effective_usage_button_text,json=effectiveUsageButtonText,proto3" json:"effective_usage_button_text,omitempty"`
+	// 规格生效卡密格式模板
+	EffectiveCardFormat *CardFormat `protobuf:"bytes,12,opt,name=effective_card_format,json=effectiveCardFormat,proto3" json:"effective_card_format,omitempty"`
+	// 可售卡密数量（status=1）
+	AvailableCount int64 `protobuf:"varint,13,opt,name=available_count,json=availableCount,proto3" json:"available_count,omitempty"`
+	// 已售卡密数量（status=2）
+	SoldCount int64 `protobuf:"varint,14,opt,name=sold_count,json=soldCount,proto3" json:"sold_count,omitempty"`
+	// 已停用卡密数量（status=3）
+	DisabledCount int64 `protobuf:"varint,15,opt,name=disabled_count,json=disabledCount,proto3" json:"disabled_count,omitempty"`
+	// 库存状态档位：SUFFICIENT、LOW 或 OUT_OF_STOCK
+	StockStatus string `protobuf:"bytes,16,opt,name=stock_status,json=stockStatus,proto3" json:"stock_status,omitempty"`
+	// 是否配置了SKU级独立交付覆盖
+	HasCustomDelivery bool `protobuf:"varint,17,opt,name=has_custom_delivery,json=hasCustomDelivery,proto3" json:"has_custom_delivery,omitempty"`
+	// 是否配置了SKU级独立卡密格式模板
+	HasCustomFormat bool `protobuf:"varint,18,opt,name=has_custom_format,json=hasCustomFormat,proto3" json:"has_custom_format,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *InventorySKUOption) Reset() {
+	*x = InventorySKUOption{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InventorySKUOption) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InventorySKUOption) ProtoMessage() {}
+
+func (x *InventorySKUOption) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InventorySKUOption.ProtoReflect.Descriptor instead.
+func (*InventorySKUOption) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *InventorySKUOption) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetProductCode() string {
+	if x != nil {
+		return x.ProductCode
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetProductName() string {
+	if x != nil {
+		return x.ProductName
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetProductStatus() int32 {
+	if x != nil {
+		return x.ProductStatus
+	}
+	return 0
+}
+
+func (x *InventorySKUOption) GetSkuId() string {
+	if x != nil {
+		return x.SkuId
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetSkuCode() string {
+	if x != nil {
+		return x.SkuCode
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetSkuName() string {
+	if x != nil {
+		return x.SkuName
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetSkuStatus() int32 {
+	if x != nil {
+		return x.SkuStatus
+	}
+	return 0
+}
+
+func (x *InventorySKUOption) GetPointsPrice() string {
+	if x != nil {
+		return x.PointsPrice
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetEffectiveRedeemUrl() string {
+	if x != nil {
+		return x.EffectiveRedeemUrl
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetEffectiveUsageButtonText() string {
+	if x != nil {
+		return x.EffectiveUsageButtonText
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetEffectiveCardFormat() *CardFormat {
+	if x != nil {
+		return x.EffectiveCardFormat
+	}
+	return nil
+}
+
+func (x *InventorySKUOption) GetAvailableCount() int64 {
+	if x != nil {
+		return x.AvailableCount
+	}
+	return 0
+}
+
+func (x *InventorySKUOption) GetSoldCount() int64 {
+	if x != nil {
+		return x.SoldCount
+	}
+	return 0
+}
+
+func (x *InventorySKUOption) GetDisabledCount() int64 {
+	if x != nil {
+		return x.DisabledCount
+	}
+	return 0
+}
+
+func (x *InventorySKUOption) GetStockStatus() string {
+	if x != nil {
+		return x.StockStatus
+	}
+	return ""
+}
+
+func (x *InventorySKUOption) GetHasCustomDelivery() bool {
+	if x != nil {
+		return x.HasCustomDelivery
+	}
+	return false
+}
+
+func (x *InventorySKUOption) GetHasCustomFormat() bool {
+	if x != nil {
+		return x.HasCustomFormat
+	}
+	return false
+}
+
+// InventorySKUOptions 返回租户内CARD规格聚合选项及总览KPI统计。
+type InventorySKUOptions struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 规格列表
+	Records []*InventorySKUOption `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
+	// 全部授权CARD规格可售总量
+	TotalAvailable int64 `protobuf:"varint,2,opt,name=total_available,json=totalAvailable,proto3" json:"total_available,omitempty"`
+	// 全部授权CARD规格已售总量
+	TotalSold int64 `protobuf:"varint,3,opt,name=total_sold,json=totalSold,proto3" json:"total_sold,omitempty"`
+	// 全部授权CARD规格已停用总量
+	TotalDisabled int64 `protobuf:"varint,4,opt,name=total_disabled,json=totalDisabled,proto3" json:"total_disabled,omitempty"`
+	// 缺货或低库存启用规格数
+	AlertSkuCount int64 `protobuf:"varint,5,opt,name=alert_sku_count,json=alertSkuCount,proto3" json:"alert_sku_count,omitempty"`
+	// 授权CARD规格总数
+	TotalSkus int64 `protobuf:"varint,6,opt,name=total_skus,json=totalSkus,proto3" json:"total_skus,omitempty"`
+	// 当前租户低库存阈值
+	LowStockThreshold int32 `protobuf:"varint,7,opt,name=low_stock_threshold,json=lowStockThreshold,proto3" json:"low_stock_threshold,omitempty"`
+	// 缺货启用规格数（available_count=0）
+	ZeroStockSkus int64 `protobuf:"varint,8,opt,name=zero_stock_skus,json=zeroStockSkus,proto3" json:"zero_stock_skus,omitempty"`
+	// 低库存启用规格数（0 < available_count <= low_stock_threshold）
+	LowStockSkus  int64 `protobuf:"varint,9,opt,name=low_stock_skus,json=lowStockSkus,proto3" json:"low_stock_skus,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InventorySKUOptions) Reset() {
+	*x = InventorySKUOptions{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InventorySKUOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InventorySKUOptions) ProtoMessage() {}
+
+func (x *InventorySKUOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InventorySKUOptions.ProtoReflect.Descriptor instead.
+func (*InventorySKUOptions) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *InventorySKUOptions) GetRecords() []*InventorySKUOption {
+	if x != nil {
+		return x.Records
+	}
+	return nil
+}
+
+func (x *InventorySKUOptions) GetTotalAvailable() int64 {
+	if x != nil {
+		return x.TotalAvailable
+	}
+	return 0
+}
+
+func (x *InventorySKUOptions) GetTotalSold() int64 {
+	if x != nil {
+		return x.TotalSold
+	}
+	return 0
+}
+
+func (x *InventorySKUOptions) GetTotalDisabled() int64 {
+	if x != nil {
+		return x.TotalDisabled
+	}
+	return 0
+}
+
+func (x *InventorySKUOptions) GetAlertSkuCount() int64 {
+	if x != nil {
+		return x.AlertSkuCount
+	}
+	return 0
+}
+
+func (x *InventorySKUOptions) GetTotalSkus() int64 {
+	if x != nil {
+		return x.TotalSkus
+	}
+	return 0
+}
+
+func (x *InventorySKUOptions) GetLowStockThreshold() int32 {
+	if x != nil {
+		return x.LowStockThreshold
+	}
+	return 0
+}
+
+func (x *InventorySKUOptions) GetZeroStockSkus() int64 {
+	if x != nil {
+		return x.ZeroStockSkus
+	}
+	return 0
+}
+
+func (x *InventorySKUOptions) GetLowStockSkus() int64 {
+	if x != nil {
+		return x.LowStockSkus
+	}
+	return 0
+}
+
+// LookupCardByContentRequest 仅在服务端内存计算HMAC盲索引反查卡密，严禁落盘明文。
+type LookupCardByContentRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 待查询卡密原文（1至512字节；敏感只写）
+	CardContent string `protobuf:"bytes,1,opt,name=card_content,json=cardContent,proto3" json:"card_content,omitempty"`
+	// 可选商品ID缩小候选范围
+	ProductId string `protobuf:"bytes,2,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 可选规格ID精准单次哈希查询
+	SkuId         string `protobuf:"bytes,3,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupCardByContentRequest) Reset() {
+	*x = LookupCardByContentRequest{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupCardByContentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupCardByContentRequest) ProtoMessage() {}
+
+func (x *LookupCardByContentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupCardByContentRequest.ProtoReflect.Descriptor instead.
+func (*LookupCardByContentRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *LookupCardByContentRequest) GetCardContent() string {
+	if x != nil {
+		return x.CardContent
+	}
+	return ""
+}
+
+func (x *LookupCardByContentRequest) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *LookupCardByContentRequest) GetSkuId() string {
+	if x != nil {
+		return x.SkuId
+	}
+	return ""
+}
+
+// LookupCardResult 返回盲索引命中的卡密摘要列表（零明文）。
+type LookupCardResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 命中的卡密记录（仅含is_deleted=0活跃记录，masked_content固定******）
+	Records       []*CardSummary `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupCardResult) Reset() {
+	*x = LookupCardResult{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupCardResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupCardResult) ProtoMessage() {}
+
+func (x *LookupCardResult) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupCardResult.ProtoReflect.Descriptor instead.
+func (*LookupCardResult) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *LookupCardResult) GetRecords() []*CardSummary {
+	if x != nil {
+		return x.Records
+	}
+	return nil
+}
+
+// BatchSetCardStatusRequest 勾选批量停用或启用未售卡密（1至200条）。
+type BatchSetCardStatusRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 目标卡密ID列表（1至200条，不可重复）
+	Ids []string `protobuf:"bytes,1,rep,name=ids,proto3" json:"ids,omitempty"`
+	// 目标状态：1可售 或 3停用
+	Status        int32 `protobuf:"varint,2,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchSetCardStatusRequest) Reset() {
+	*x = BatchSetCardStatusRequest{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchSetCardStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchSetCardStatusRequest) ProtoMessage() {}
+
+func (x *BatchSetCardStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchSetCardStatusRequest.ProtoReflect.Descriptor instead.
+func (*BatchSetCardStatusRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *BatchSetCardStatusRequest) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+func (x *BatchSetCardStatusRequest) GetStatus() int32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+// BatchDeleteCardsRequest 勾选批量逻辑删除未售卡密（1至200条；已售卡密硬性拦截）。
+type BatchDeleteCardsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 目标卡密ID列表（1至200条，不可重复）
+	Ids           []string `protobuf:"bytes,1,rep,name=ids,proto3" json:"ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchDeleteCardsRequest) Reset() {
+	*x = BatchDeleteCardsRequest{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchDeleteCardsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchDeleteCardsRequest) ProtoMessage() {}
+
+func (x *BatchDeleteCardsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchDeleteCardsRequest.ProtoReflect.Descriptor instead.
+func (*BatchDeleteCardsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *BatchDeleteCardsRequest) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+// BatchOperateCardsByScopeRequest 按批次或规格范围整批处置未售卡密（自动跳过已售卡密）。
+type BatchOperateCardsByScopeRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 按批次操作时传批次ID（与 sku_id 二选一）
+	BatchId string `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
+	// 按规格操作时传规格ID（与 batch_id 二选一）
+	SkuId string `protobuf:"bytes,2,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	// 操作动作："disable_available" | "enable_disabled" | "delete_unsold" | "delete_disabled"
+	Action        string `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchOperateCardsByScopeRequest) Reset() {
+	*x = BatchOperateCardsByScopeRequest{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchOperateCardsByScopeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchOperateCardsByScopeRequest) ProtoMessage() {}
+
+func (x *BatchOperateCardsByScopeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchOperateCardsByScopeRequest.ProtoReflect.Descriptor instead.
+func (*BatchOperateCardsByScopeRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *BatchOperateCardsByScopeRequest) GetBatchId() string {
+	if x != nil {
+		return x.BatchId
+	}
+	return ""
+}
+
+func (x *BatchOperateCardsByScopeRequest) GetSkuId() string {
+	if x != nil {
+		return x.SkuId
+	}
+	return ""
+}
+
+func (x *BatchOperateCardsByScopeRequest) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+// TransferCardsRequest 将1至200条未售卡密在事务内解密重加密转移至目标CARD规格。
+type TransferCardsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 待转移卡密ID列表（1至200条，不可重复）
+	Ids []string `protobuf:"bytes,1,rep,name=ids,proto3" json:"ids,omitempty"`
+	// 目标CARD规格ID
+	TargetSkuId string `protobuf:"bytes,2,opt,name=target_sku_id,json=targetSkuId,proto3" json:"target_sku_id,omitempty"`
+	// 可选转移批次备注（1至100字符；留空由服务端生成默认转移备注）
+	SourceName    string `protobuf:"bytes,3,opt,name=source_name,json=sourceName,proto3" json:"source_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferCardsRequest) Reset() {
+	*x = TransferCardsRequest{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferCardsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferCardsRequest) ProtoMessage() {}
+
+func (x *TransferCardsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferCardsRequest.ProtoReflect.Descriptor instead.
+func (*TransferCardsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *TransferCardsRequest) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+func (x *TransferCardsRequest) GetTargetSkuId() string {
+	if x != nil {
+		return x.TargetSkuId
+	}
+	return ""
+}
+
+func (x *TransferCardsRequest) GetSourceName() string {
+	if x != nil {
+		return x.SourceName
+	}
+	return ""
+}
+
+// BatchCardFailure 描述批量卡密操作中单条被跳过或拒绝的安全业务原因。
+type BatchCardFailure struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 卡密ID
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// 安全原因编码
+	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	// 安全脱敏说明
+	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchCardFailure) Reset() {
+	*x = BatchCardFailure{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchCardFailure) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchCardFailure) ProtoMessage() {}
+
+func (x *BatchCardFailure) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchCardFailure.ProtoReflect.Descriptor instead.
+func (*BatchCardFailure) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *BatchCardFailure) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *BatchCardFailure) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *BatchCardFailure) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+// BatchCardOperationResult 返回勾选或整批卡密操作的结果统计与安全明细。
+type BatchCardOperationResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 实际变更成功条数
+	SucceededCount int32 `protobuf:"varint,1,opt,name=succeeded_count,json=succeededCount,proto3" json:"succeeded_count,omitempty"`
+	// 跳过条数
+	SkippedCount int32 `protobuf:"varint,2,opt,name=skipped_count,json=skippedCount,proto3" json:"skipped_count,omitempty"`
+	// 其中因已售履约不可变保护而跳过的条数
+	SkippedSoldCount int32 `protobuf:"varint,3,opt,name=skipped_sold_count,json=skippedSoldCount,proto3" json:"skipped_sold_count,omitempty"`
+	// 失败/拒绝条数
+	FailedCount int32 `protobuf:"varint,4,opt,name=failed_count,json=failedCount,proto3" json:"failed_count,omitempty"`
+	// 成功处理的卡密ID列表
+	SucceededIds []string `protobuf:"bytes,5,rep,name=succeeded_ids,json=succeededIds,proto3" json:"succeeded_ids,omitempty"`
+	// 跨规格转移时生成的新审计批次ID（非转移操作为空串）
+	TransferBatchId string `protobuf:"bytes,6,opt,name=transfer_batch_id,json=transferBatchId,proto3" json:"transfer_batch_id,omitempty"`
+	// 跳过或失败明细（不含卡密明文）
+	Failures []*BatchCardFailure `protobuf:"bytes,7,rep,name=failures,proto3" json:"failures,omitempty"`
+	// 跳过的卡密ID列表
+	SkippedIds []string `protobuf:"bytes,8,rep,name=skipped_ids,json=skippedIds,proto3" json:"skipped_ids,omitempty"`
+	// 跨规格转移的目标规格ID（非转移操作为空串）
+	TargetSkuId string `protobuf:"bytes,9,opt,name=target_sku_id,json=targetSkuId,proto3" json:"target_sku_id,omitempty"`
+	// 跨规格转移批次来源备注（非转移操作为空串）
+	SourceName    string `protobuf:"bytes,10,opt,name=source_name,json=sourceName,proto3" json:"source_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchCardOperationResult) Reset() {
+	*x = BatchCardOperationResult{}
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchCardOperationResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchCardOperationResult) ProtoMessage() {}
+
+func (x *BatchCardOperationResult) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchCardOperationResult.ProtoReflect.Descriptor instead.
+func (*BatchCardOperationResult) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *BatchCardOperationResult) GetSucceededCount() int32 {
+	if x != nil {
+		return x.SucceededCount
+	}
+	return 0
+}
+
+func (x *BatchCardOperationResult) GetSkippedCount() int32 {
+	if x != nil {
+		return x.SkippedCount
+	}
+	return 0
+}
+
+func (x *BatchCardOperationResult) GetSkippedSoldCount() int32 {
+	if x != nil {
+		return x.SkippedSoldCount
+	}
+	return 0
+}
+
+func (x *BatchCardOperationResult) GetFailedCount() int32 {
+	if x != nil {
+		return x.FailedCount
+	}
+	return 0
+}
+
+func (x *BatchCardOperationResult) GetSucceededIds() []string {
+	if x != nil {
+		return x.SucceededIds
+	}
+	return nil
+}
+
+func (x *BatchCardOperationResult) GetTransferBatchId() string {
+	if x != nil {
+		return x.TransferBatchId
+	}
+	return ""
+}
+
+func (x *BatchCardOperationResult) GetFailures() []*BatchCardFailure {
+	if x != nil {
+		return x.Failures
+	}
+	return nil
+}
+
+func (x *BatchCardOperationResult) GetSkippedIds() []string {
+	if x != nil {
+		return x.SkippedIds
+	}
+	return nil
+}
+
+func (x *BatchCardOperationResult) GetTargetSkuId() string {
+	if x != nil {
+		return x.TargetSkuId
+	}
+	return ""
+}
+
+func (x *BatchCardOperationResult) GetSourceName() string {
+	if x != nil {
+		return x.SourceName
+	}
+	return ""
 }
 
 // Account 返回安全积分账户。
@@ -3994,7 +5646,7 @@ type Account struct {
 
 func (x *Account) Reset() {
 	*x = Account{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[47]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4006,7 +5658,7 @@ func (x *Account) String() string {
 func (*Account) ProtoMessage() {}
 
 func (x *Account) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[47]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4019,7 +5671,7 @@ func (x *Account) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Account.ProtoReflect.Descriptor instead.
 func (*Account) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{47}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *Account) GetId() string {
@@ -4111,7 +5763,7 @@ type AccountListRequest struct {
 
 func (x *AccountListRequest) Reset() {
 	*x = AccountListRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[48]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4123,7 +5775,7 @@ func (x *AccountListRequest) String() string {
 func (*AccountListRequest) ProtoMessage() {}
 
 func (x *AccountListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[48]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4136,7 +5788,7 @@ func (x *AccountListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountListRequest.ProtoReflect.Descriptor instead.
 func (*AccountListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{48}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *AccountListRequest) GetCurrent() int32 {
@@ -4191,7 +5843,7 @@ type AccountList struct {
 
 func (x *AccountList) Reset() {
 	*x = AccountList{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[49]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4203,7 +5855,7 @@ func (x *AccountList) String() string {
 func (*AccountList) ProtoMessage() {}
 
 func (x *AccountList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[49]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4216,7 +5868,7 @@ func (x *AccountList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountList.ProtoReflect.Descriptor instead.
 func (*AccountList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{49}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *AccountList) GetRecords() []*Account {
@@ -4266,7 +5918,7 @@ type AdjustPointsRequest struct {
 
 func (x *AdjustPointsRequest) Reset() {
 	*x = AdjustPointsRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[50]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4278,7 +5930,7 @@ func (x *AdjustPointsRequest) String() string {
 func (*AdjustPointsRequest) ProtoMessage() {}
 
 func (x *AdjustPointsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[50]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4291,7 +5943,7 @@ func (x *AdjustPointsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdjustPointsRequest.ProtoReflect.Descriptor instead.
 func (*AdjustPointsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{50}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *AdjustPointsRequest) GetOwnerId() string {
@@ -4344,7 +5996,7 @@ type ReverseEntryRequest struct {
 
 func (x *ReverseEntryRequest) Reset() {
 	*x = ReverseEntryRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[51]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4356,7 +6008,7 @@ func (x *ReverseEntryRequest) String() string {
 func (*ReverseEntryRequest) ProtoMessage() {}
 
 func (x *ReverseEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[51]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4369,7 +6021,7 @@ func (x *ReverseEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReverseEntryRequest.ProtoReflect.Descriptor instead.
 func (*ReverseEntryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{51}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ReverseEntryRequest) GetEntryId() string {
@@ -4408,7 +6060,7 @@ type SetAccountStatusRequest struct {
 
 func (x *SetAccountStatusRequest) Reset() {
 	*x = SetAccountStatusRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[52]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4420,7 +6072,7 @@ func (x *SetAccountStatusRequest) String() string {
 func (*SetAccountStatusRequest) ProtoMessage() {}
 
 func (x *SetAccountStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[52]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4433,7 +6085,7 @@ func (x *SetAccountStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAccountStatusRequest.ProtoReflect.Descriptor instead.
 func (*SetAccountStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{52}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *SetAccountStatusRequest) GetId() string {
@@ -4492,7 +6144,7 @@ type Entry struct {
 
 func (x *Entry) Reset() {
 	*x = Entry{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[53]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4504,7 +6156,7 @@ func (x *Entry) String() string {
 func (*Entry) ProtoMessage() {}
 
 func (x *Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[53]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4517,7 +6169,7 @@ func (x *Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Entry.ProtoReflect.Descriptor instead.
 func (*Entry) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{53}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *Entry) GetId() string {
@@ -4630,7 +6282,7 @@ type EntryListRequest struct {
 
 func (x *EntryListRequest) Reset() {
 	*x = EntryListRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[54]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4642,7 +6294,7 @@ func (x *EntryListRequest) String() string {
 func (*EntryListRequest) ProtoMessage() {}
 
 func (x *EntryListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[54]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4655,7 +6307,7 @@ func (x *EntryListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EntryListRequest.ProtoReflect.Descriptor instead.
 func (*EntryListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{54}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *EntryListRequest) GetCurrent() int32 {
@@ -4710,7 +6362,7 @@ type EntryList struct {
 
 func (x *EntryList) Reset() {
 	*x = EntryList{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[55]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4722,7 +6374,7 @@ func (x *EntryList) String() string {
 func (*EntryList) ProtoMessage() {}
 
 func (x *EntryList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[55]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4735,7 +6387,7 @@ func (x *EntryList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EntryList.ProtoReflect.Descriptor instead.
 func (*EntryList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{55}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *EntryList) GetRecords() []*Entry {
@@ -4787,7 +6439,7 @@ type RedeemRequest struct {
 
 func (x *RedeemRequest) Reset() {
 	*x = RedeemRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[56]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4799,7 +6451,7 @@ func (x *RedeemRequest) String() string {
 func (*RedeemRequest) ProtoMessage() {}
 
 func (x *RedeemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[56]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4812,7 +6464,7 @@ func (x *RedeemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RedeemRequest.ProtoReflect.Descriptor instead.
 func (*RedeemRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{56}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *RedeemRequest) GetSkuId() string {
@@ -4867,7 +6519,7 @@ type ShopPurchasePreviewRequest struct {
 
 func (x *ShopPurchasePreviewRequest) Reset() {
 	*x = ShopPurchasePreviewRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[57]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4879,7 +6531,7 @@ func (x *ShopPurchasePreviewRequest) String() string {
 func (*ShopPurchasePreviewRequest) ProtoMessage() {}
 
 func (x *ShopPurchasePreviewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[57]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4892,7 +6544,7 @@ func (x *ShopPurchasePreviewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShopPurchasePreviewRequest.ProtoReflect.Descriptor instead.
 func (*ShopPurchasePreviewRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{57}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *ShopPurchasePreviewRequest) GetSkuId() string {
@@ -4927,7 +6579,7 @@ type ShopPurchasePreview struct {
 
 func (x *ShopPurchasePreview) Reset() {
 	*x = ShopPurchasePreview{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[58]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4939,7 +6591,7 @@ func (x *ShopPurchasePreview) String() string {
 func (*ShopPurchasePreview) ProtoMessage() {}
 
 func (x *ShopPurchasePreview) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[58]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4952,7 +6604,7 @@ func (x *ShopPurchasePreview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShopPurchasePreview.ProtoReflect.Descriptor instead.
 func (*ShopPurchasePreview) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{58}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ShopPurchasePreview) GetPointsPrice() string {
@@ -5120,7 +6772,7 @@ type Order struct {
 
 func (x *Order) Reset() {
 	*x = Order{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[59]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5132,7 +6784,7 @@ func (x *Order) String() string {
 func (*Order) ProtoMessage() {}
 
 func (x *Order) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[59]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5145,7 +6797,7 @@ func (x *Order) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Order.ProtoReflect.Descriptor instead.
 func (*Order) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{59}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *Order) GetId() string {
@@ -5380,14 +7032,16 @@ type OrderItem struct {
 	UsageGuide     string `protobuf:"bytes,12,opt,name=usage_guide,json=usageGuide,proto3" json:"usage_guide,omitempty"`
 	ExchangeNotice string `protobuf:"bytes,13,opt,name=exchange_notice,json=exchangeNotice,proto3" json:"exchange_notice,omitempty"`
 	// 成交快照：商品是否支持退换
-	Refundable    bool `protobuf:"varint,14,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	Refundable bool `protobuf:"varint,14,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	// 成交快照：下单时生效的卡密格式模板
+	CardFormat    *CardFormat `protobuf:"bytes,15,opt,name=card_format,json=cardFormat,proto3" json:"card_format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OrderItem) Reset() {
 	*x = OrderItem{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[60]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5399,7 +7053,7 @@ func (x *OrderItem) String() string {
 func (*OrderItem) ProtoMessage() {}
 
 func (x *OrderItem) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[60]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5412,7 +7066,7 @@ func (x *OrderItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderItem.ProtoReflect.Descriptor instead.
 func (*OrderItem) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{60}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *OrderItem) GetId() string {
@@ -5513,6 +7167,13 @@ func (x *OrderItem) GetRefundable() bool {
 	return false
 }
 
+func (x *OrderItem) GetCardFormat() *CardFormat {
+	if x != nil {
+		return x.CardFormat
+	}
+	return nil
+}
+
 // OrderDetail 不含明文卡密和下载URL。
 type OrderDetail struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -5540,7 +7201,7 @@ type OrderDetail struct {
 
 func (x *OrderDetail) Reset() {
 	*x = OrderDetail{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[61]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5552,7 +7213,7 @@ func (x *OrderDetail) String() string {
 func (*OrderDetail) ProtoMessage() {}
 
 func (x *OrderDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[61]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5565,7 +7226,7 @@ func (x *OrderDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderDetail.ProtoReflect.Descriptor instead.
 func (*OrderDetail) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{61}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *OrderDetail) GetOrder() *Order {
@@ -5644,7 +7305,7 @@ type ServiceFulfillment struct {
 
 func (x *ServiceFulfillment) Reset() {
 	*x = ServiceFulfillment{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[62]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5656,7 +7317,7 @@ func (x *ServiceFulfillment) String() string {
 func (*ServiceFulfillment) ProtoMessage() {}
 
 func (x *ServiceFulfillment) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[62]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5669,7 +7330,7 @@ func (x *ServiceFulfillment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceFulfillment.ProtoReflect.Descriptor instead.
 func (*ServiceFulfillment) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{62}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *ServiceFulfillment) GetId() string {
@@ -5727,7 +7388,7 @@ type OrderListRequest struct {
 
 func (x *OrderListRequest) Reset() {
 	*x = OrderListRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[63]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5739,7 +7400,7 @@ func (x *OrderListRequest) String() string {
 func (*OrderListRequest) ProtoMessage() {}
 
 func (x *OrderListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[63]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5752,7 +7413,7 @@ func (x *OrderListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderListRequest.ProtoReflect.Descriptor instead.
 func (*OrderListRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{63}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *OrderListRequest) GetCurrent() int32 {
@@ -5833,7 +7494,7 @@ type OrderStatusCounts struct {
 
 func (x *OrderStatusCounts) Reset() {
 	*x = OrderStatusCounts{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[64]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5845,7 +7506,7 @@ func (x *OrderStatusCounts) String() string {
 func (*OrderStatusCounts) ProtoMessage() {}
 
 func (x *OrderStatusCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[64]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5858,7 +7519,7 @@ func (x *OrderStatusCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderStatusCounts.ProtoReflect.Descriptor instead.
 func (*OrderStatusCounts) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{64}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *OrderStatusCounts) GetAll() int64 {
@@ -5913,7 +7574,7 @@ type OrderBuyerOptionsRequest struct {
 
 func (x *OrderBuyerOptionsRequest) Reset() {
 	*x = OrderBuyerOptionsRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[65]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5925,7 +7586,7 @@ func (x *OrderBuyerOptionsRequest) String() string {
 func (*OrderBuyerOptionsRequest) ProtoMessage() {}
 
 func (x *OrderBuyerOptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[65]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5938,7 +7599,7 @@ func (x *OrderBuyerOptionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderBuyerOptionsRequest.ProtoReflect.Descriptor instead.
 func (*OrderBuyerOptionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{65}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *OrderBuyerOptionsRequest) GetKeyword() string {
@@ -5958,7 +7619,7 @@ type OrderBuyerOptions struct {
 
 func (x *OrderBuyerOptions) Reset() {
 	*x = OrderBuyerOptions{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[66]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5970,7 +7631,7 @@ func (x *OrderBuyerOptions) String() string {
 func (*OrderBuyerOptions) ProtoMessage() {}
 
 func (x *OrderBuyerOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[66]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5983,7 +7644,7 @@ func (x *OrderBuyerOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderBuyerOptions.ProtoReflect.Descriptor instead.
 func (*OrderBuyerOptions) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{66}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *OrderBuyerOptions) GetRecords() []*v11.TranslationItem {
@@ -6012,7 +7673,7 @@ type OrderList struct {
 
 func (x *OrderList) Reset() {
 	*x = OrderList{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[67]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6024,7 +7685,7 @@ func (x *OrderList) String() string {
 func (*OrderList) ProtoMessage() {}
 
 func (x *OrderList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[67]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6037,7 +7698,7 @@ func (x *OrderList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderList.ProtoReflect.Descriptor instead.
 func (*OrderList) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{67}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *OrderList) GetRecords() []*Order {
@@ -6096,7 +7757,7 @@ type DeliveryUnit struct {
 
 func (x *DeliveryUnit) Reset() {
 	*x = DeliveryUnit{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[68]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6108,7 +7769,7 @@ func (x *DeliveryUnit) String() string {
 func (*DeliveryUnit) ProtoMessage() {}
 
 func (x *DeliveryUnit) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[68]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6121,7 +7782,7 @@ func (x *DeliveryUnit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeliveryUnit.ProtoReflect.Descriptor instead.
 func (*DeliveryUnit) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{68}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *DeliveryUnit) GetUnitNo() int32 {
@@ -6181,7 +7842,7 @@ type MarkDeliveryUsedRequest struct {
 
 func (x *MarkDeliveryUsedRequest) Reset() {
 	*x = MarkDeliveryUsedRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[69]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6193,7 +7854,7 @@ func (x *MarkDeliveryUsedRequest) String() string {
 func (*MarkDeliveryUsedRequest) ProtoMessage() {}
 
 func (x *MarkDeliveryUsedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[69]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6206,7 +7867,7 @@ func (x *MarkDeliveryUsedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarkDeliveryUsedRequest.ProtoReflect.Descriptor instead.
 func (*MarkDeliveryUsedRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{69}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *MarkDeliveryUsedRequest) GetOrderId() string {
@@ -6247,7 +7908,7 @@ type DeliveryUsageResult struct {
 
 func (x *DeliveryUsageResult) Reset() {
 	*x = DeliveryUsageResult{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[70]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6259,7 +7920,7 @@ func (x *DeliveryUsageResult) String() string {
 func (*DeliveryUsageResult) ProtoMessage() {}
 
 func (x *DeliveryUsageResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[70]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6272,7 +7933,7 @@ func (x *DeliveryUsageResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeliveryUsageResult.ProtoReflect.Descriptor instead.
 func (*DeliveryUsageResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{70}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *DeliveryUsageResult) GetOrderId() string {
@@ -6316,7 +7977,7 @@ type MyDelivery struct {
 
 func (x *MyDelivery) Reset() {
 	*x = MyDelivery{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[71]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6328,7 +7989,7 @@ func (x *MyDelivery) String() string {
 func (*MyDelivery) ProtoMessage() {}
 
 func (x *MyDelivery) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[71]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6341,7 +8002,7 @@ func (x *MyDelivery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MyDelivery.ProtoReflect.Descriptor instead.
 func (*MyDelivery) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{71}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *MyDelivery) GetOrderId() string {
@@ -6373,7 +8034,7 @@ type DownloadResult struct {
 
 func (x *DownloadResult) Reset() {
 	*x = DownloadResult{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[72]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6385,7 +8046,7 @@ func (x *DownloadResult) String() string {
 func (*DownloadResult) ProtoMessage() {}
 
 func (x *DownloadResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[72]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6398,7 +8059,7 @@ func (x *DownloadResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadResult.ProtoReflect.Descriptor instead.
 func (*DownloadResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{72}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *DownloadResult) GetUrl() string {
@@ -6441,7 +8102,7 @@ type ReconcileRequest struct {
 
 func (x *ReconcileRequest) Reset() {
 	*x = ReconcileRequest{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[73]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6453,7 +8114,7 @@ func (x *ReconcileRequest) String() string {
 func (*ReconcileRequest) ProtoMessage() {}
 
 func (x *ReconcileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[73]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6466,7 +8127,7 @@ func (x *ReconcileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileRequest.ProtoReflect.Descriptor instead.
 func (*ReconcileRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{73}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *ReconcileRequest) GetFromTime() string {
@@ -6519,7 +8180,7 @@ type ReconcileFinding struct {
 
 func (x *ReconcileFinding) Reset() {
 	*x = ReconcileFinding{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[74]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6531,7 +8192,7 @@ func (x *ReconcileFinding) String() string {
 func (*ReconcileFinding) ProtoMessage() {}
 
 func (x *ReconcileFinding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[74]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6544,7 +8205,7 @@ func (x *ReconcileFinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileFinding.ProtoReflect.Descriptor instead.
 func (*ReconcileFinding) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{74}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *ReconcileFinding) GetKind() string {
@@ -6587,7 +8248,7 @@ type ReconcileResult struct {
 
 func (x *ReconcileResult) Reset() {
 	*x = ReconcileResult{}
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[75]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6599,7 +8260,7 @@ func (x *ReconcileResult) String() string {
 func (*ReconcileResult) ProtoMessage() {}
 
 func (x *ReconcileResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[75]
+	mi := &file_api_proto_commerce_v1_commerce_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6612,7 +8273,7 @@ func (x *ReconcileResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileResult.ProtoReflect.Descriptor instead.
 func (*ReconcileResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{75}
+	return file_api_proto_commerce_v1_commerce_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *ReconcileResult) GetRecords() []*ReconcileFinding {
@@ -6682,7 +8343,16 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x12\n" +
 	"\x04sort\x18\x04 \x01(\x05R\x04sort\x12\x16\n" +
 	"\x06status\x18\x05 \x01(\x05R\x06status\x12)\n" +
-	"\flock_version\x18\x06 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\"\xed\b\n" +
+	"\flock_version\x18\x06 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\"a\n" +
+	"\x0fCardFormatField\x12\x14\n" +
+	"\x05label\x18\x01 \x01(\tR\x05label\x12\x1a\n" +
+	"\brequired\x18\x02 \x01(\bR\brequired\x12\x1c\n" +
+	"\tsensitive\x18\x03 \x01(\bR\tsensitive\"t\n" +
+	"\n" +
+	"CardFormat\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x1c\n" +
+	"\tdelimiter\x18\x02 \x01(\tR\tdelimiter\x124\n" +
+	"\x06fields\x18\x03 \x03(\v2\x1c.commerce.v1.CardFormatFieldR\x06fields\"\xa7\t\n" +
 	"\aProduct\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vcategory_id\x18\x02 \x01(\tR\n" +
@@ -6723,7 +8393,9 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\rbound_summary\x18\x1e \x01(\tR\fboundSummary\x12\x1e\n" +
 	"\n" +
 	"refundable\x18\x1f \x01(\bR\n" +
-	"refundable\"\xd4\x02\n" +
+	"refundable\x128\n" +
+	"\vcard_format\x18  \x01(\v2\x17.commerce.v1.CardFormatR\n" +
+	"cardFormat\"\xd4\x02\n" +
 	"\x12ProductListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12'\n" +
@@ -6751,7 +8423,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x04 \x01(\x05R\x04size\x12E\n" +
-	"\rstatus_counts\x18\x05 \x01(\v2 .commerce.v1.ProductStatusCountsR\fstatusCounts\"\xa9\x04\n" +
+	"\rstatus_counts\x18\x05 \x01(\v2 .commerce.v1.ProductStatusCountsR\fstatusCounts\"\xe3\x04\n" +
 	"\x12SaveProductRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12'\n" +
 	"\vcategory_id\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\n" +
@@ -6777,7 +8449,9 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x0fexchange_notice\x18\x0f \x01(\tR\x0eexchangeNotice\x12\x1e\n" +
 	"\n" +
 	"refundable\x18\x10 \x01(\bR\n" +
-	"refundable\"\x80\x03\n" +
+	"refundable\x128\n" +
+	"\vcard_format\x18\x11 \x01(\v2\x17.commerce.v1.CardFormatR\n" +
+	"cardFormat\"\xc4\x05\n" +
 	"\x0fOneStopSKUInput\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12)\n" +
 	"\flock_version\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\x12\x12\n" +
@@ -6790,7 +8464,19 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x16entitlement_version_id\x18\t \x01(\tR\x14entitlementVersionId\x12#\n" +
 	"\tattach_id\x18\n" +
 	" \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\battachId\x12+\n" +
-	"\rinitial_cards\x18\v \x03(\tB\x06\x9a\xb5\x18\x02\x18\x01R\finitialCards\"\xae\a\n" +
+	"\rinitial_cards\x18\v \x03(\tB\x06\x9a\xb5\x18\x02\x18\x01R\finitialCards\x12*\n" +
+	"\x11usage_button_text\x18\f \x01(\tR\x0fusageButtonText\x12\x1d\n" +
+	"\n" +
+	"redeem_url\x18\r \x01(\tR\tredeemUrl\x12(\n" +
+	"\x10usage_guide_mode\x18\x0e \x01(\tR\x0eusageGuideMode\x12\x1f\n" +
+	"\vusage_guide\x18\x0f \x01(\tR\n" +
+	"usageGuide\x12\x1f\n" +
+	"\vnotice_mode\x18\x10 \x01(\tR\n" +
+	"noticeMode\x12'\n" +
+	"\x0fexchange_notice\x18\x11 \x01(\tR\x0eexchangeNotice\x12(\n" +
+	"\x10card_format_mode\x18\x12 \x01(\tR\x0ecardFormatMode\x128\n" +
+	"\vcard_format\x18\x13 \x01(\v2\x17.commerce.v1.CardFormatR\n" +
+	"cardFormat\"\xe8\a\n" +
 	"\x19SaveProductOneStopRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12'\n" +
 	"\vcategory_id\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\n" +
@@ -6825,7 +8511,9 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\fremoved_skus\x18\x18 \x03(\v2\x1a.commerce.v1.DeleteRequestR\vremovedSkus\x12\x1e\n" +
 	"\n" +
 	"refundable\x18\x19 \x01(\bR\n" +
-	"refundable\"y\n" +
+	"refundable\x128\n" +
+	"\vcard_format\x18\x1a \x01(\v2\x17.commerce.v1.CardFormatR\n" +
+	"cardFormat\"y\n" +
 	"\x17DuplicateProductRequest\x12\x18\n" +
 	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12)\n" +
 	"\flock_version\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\x12\x19\n" +
@@ -6877,7 +8565,8 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x0fsucceeded_count\x18\x01 \x01(\x05R\x0esucceededCount\x12!\n" +
 	"\ffailed_count\x18\x02 \x01(\x05R\vfailedCount\x12#\n" +
 	"\rsucceeded_ids\x18\x03 \x03(\tR\fsucceededIds\x12<\n" +
-	"\bfailures\x18\x04 \x03(\v2 .commerce.v1.BatchProductFailureR\bfailures\"\x91\x05\n" +
+	"\bfailures\x18\x04 \x03(\v2 .commerce.v1.BatchProductFailureR\bfailures\"\x83\n" +
+	"\n" +
 	"\x03SKU\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -6900,9 +8589,26 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x14vpn_purchase_preview\x18\x0f \x01(\bR\x12vpnPurchasePreview\x12,\n" +
 	"\x12product_asset_name\x18\x10 \x01(\tR\x10productAssetName\x12!\n" +
 	"\fstock_status\x18\x11 \x01(\tR\vstockStatus\x12,\n" +
-	"\x12stock_display_mode\x18\x12 \x01(\tR\x10stockDisplayMode\"5\n" +
+	"\x12stock_display_mode\x18\x12 \x01(\tR\x10stockDisplayMode\x12*\n" +
+	"\x11usage_button_text\x18\x13 \x01(\tR\x0fusageButtonText\x12\x1d\n" +
+	"\n" +
+	"redeem_url\x18\x14 \x01(\tR\tredeemUrl\x12(\n" +
+	"\x10usage_guide_mode\x18\x15 \x01(\tR\x0eusageGuideMode\x12\x1f\n" +
+	"\vusage_guide\x18\x16 \x01(\tR\n" +
+	"usageGuide\x12\x1f\n" +
+	"\vnotice_mode\x18\x17 \x01(\tR\n" +
+	"noticeMode\x12'\n" +
+	"\x0fexchange_notice\x18\x18 \x01(\tR\x0eexchangeNotice\x12(\n" +
+	"\x10card_format_mode\x18\x19 \x01(\tR\x0ecardFormatMode\x128\n" +
+	"\vcard_format\x18\x1a \x01(\v2\x17.commerce.v1.CardFormatR\n" +
+	"cardFormat\x12=\n" +
+	"\x1beffective_usage_button_text\x18\x1b \x01(\tR\x18effectiveUsageButtonText\x120\n" +
+	"\x14effective_redeem_url\x18\x1c \x01(\tR\x12effectiveRedeemUrl\x122\n" +
+	"\x15effective_usage_guide\x18\x1d \x01(\tR\x13effectiveUsageGuide\x12:\n" +
+	"\x19effective_exchange_notice\x18\x1e \x01(\tR\x17effectiveExchangeNotice\x12K\n" +
+	"\x15effective_card_format\x18\x1f \x01(\v2\x17.commerce.v1.CardFormatR\x13effectiveCardFormat\"5\n" +
 	"\aSKUList\x12*\n" +
-	"\arecords\x18\x01 \x03(\v2\x10.commerce.v1.SKUR\arecords\"\xd4\x02\n" +
+	"\arecords\x18\x01 \x03(\v2\x10.commerce.v1.SKUR\arecords\"\x98\x05\n" +
 	"\x0eSaveSKURequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12%\n" +
 	"\n" +
@@ -6915,7 +8621,19 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\flock_version\x18\b \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\vlockVersion\x12#\n" +
 	"\rprovider_code\x18\t \x01(\tR\fproviderCode\x124\n" +
 	"\x16entitlement_version_id\x18\n" +
-	" \x01(\tR\x14entitlementVersionId\"R\n" +
+	" \x01(\tR\x14entitlementVersionId\x12*\n" +
+	"\x11usage_button_text\x18\v \x01(\tR\x0fusageButtonText\x12\x1d\n" +
+	"\n" +
+	"redeem_url\x18\f \x01(\tR\tredeemUrl\x12(\n" +
+	"\x10usage_guide_mode\x18\r \x01(\tR\x0eusageGuideMode\x12\x1f\n" +
+	"\vusage_guide\x18\x0e \x01(\tR\n" +
+	"usageGuide\x12\x1f\n" +
+	"\vnotice_mode\x18\x0f \x01(\tR\n" +
+	"noticeMode\x12'\n" +
+	"\x0fexchange_notice\x18\x10 \x01(\tR\x0eexchangeNotice\x12(\n" +
+	"\x10card_format_mode\x18\x11 \x01(\tR\x0ecardFormatMode\x128\n" +
+	"\vcard_format\x18\x12 \x01(\v2\x17.commerce.v1.CardFormatR\n" +
+	"cardFormat\"R\n" +
 	"\x14FulfillmentProviders\x12:\n" +
 	"\arecords\x18\x01 \x03(\v2 .commerce.v1.FulfillmentProviderR\arecords\"b\n" +
 	"\x13FulfillmentProvider\x12\x12\n" +
@@ -6939,25 +8657,48 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12!\n" +
 	"\fdisplay_name\x18\x04 \x01(\tR\vdisplayName\x12#\n" +
 	"\rsale_revision\x18\x05 \x01(\tR\fsaleRevision\x12!\n" +
-	"\flock_version\x18\x06 \x01(\tR\vlockVersion\"\x9e\x01\n" +
+	"\flock_version\x18\x06 \x01(\tR\vlockVersion\"\x96\x02\n" +
 	"\x14InventoryListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12\x1d\n" +
 	"\x06sku_id\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x05skuId\x12!\n" +
 	"\bbatch_id\x18\x04 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\abatchId\x12\x16\n" +
-	"\x06status\x18\x05 \x01(\x05R\x06status\"\xb2\x01\n" +
+	"\x06status\x18\x05 \x01(\x05R\x06status\x12%\n" +
+	"\n" +
+	"product_id\x18\x06 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\tproductId\x12\x19\n" +
+	"\border_no\x18\a \x01(\tR\aorderNo\x12\x1b\n" +
+	"\tfrom_time\x18\b \x01(\tR\bfromTime\x12\x17\n" +
+	"\ato_time\x18\t \x01(\tR\x06toTime\"\xca\x03\n" +
 	"\vCardSummary\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x15\n" +
 	"\x06sku_id\x18\x02 \x01(\tR\x05skuId\x12\x19\n" +
 	"\bbatch_id\x18\x03 \x01(\tR\abatchId\x12%\n" +
 	"\x0emasked_content\x18\x04 \x01(\tR\rmaskedContent\x12\x16\n" +
 	"\x06status\x18\x05 \x01(\x05R\x06status\x12\"\n" +
-	"\rorder_item_id\x18\x06 \x01(\tR\vorderItemId\"\x82\x01\n" +
+	"\rorder_item_id\x18\x06 \x01(\tR\vorderItemId\x12\x1d\n" +
+	"\n" +
+	"product_id\x18\a \x01(\tR\tproductId\x12!\n" +
+	"\fproduct_name\x18\b \x01(\tR\vproductName\x12\x19\n" +
+	"\bsku_name\x18\t \x01(\tR\askuName\x12\x19\n" +
+	"\bsku_code\x18\n" +
+	" \x01(\tR\askuCode\x12*\n" +
+	"\x11batch_source_name\x18\v \x01(\tR\x0fbatchSourceName\x12\x19\n" +
+	"\border_id\x18\f \x01(\tR\aorderId\x12\x19\n" +
+	"\border_no\x18\r \x01(\tR\aorderNo\x12\x1f\n" +
+	"\vcreate_time\x18\x0e \x01(\tR\n" +
+	"createTime\x12\x1b\n" +
+	"\tsold_time\x18\x0f \x01(\tR\bsoldTime\"r\n" +
+	"\x10CardStatusCounts\x12\x10\n" +
+	"\x03all\x18\x01 \x01(\x03R\x03all\x12\x1c\n" +
+	"\tavailable\x18\x02 \x01(\x03R\tavailable\x12\x12\n" +
+	"\x04sold\x18\x03 \x01(\x03R\x04sold\x12\x1a\n" +
+	"\bdisabled\x18\x04 \x01(\x03R\bdisabled\"\xc6\x01\n" +
 	"\bCardList\x122\n" +
 	"\arecords\x18\x01 \x03(\v2\x18.commerce.v1.CardSummaryR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
-	"\x04size\x18\x04 \x01(\x05R\x04size\"\x96\x01\n" +
+	"\x04size\x18\x04 \x01(\x05R\x04size\x12B\n" +
+	"\rstatus_counts\x18\x05 \x01(\v2\x1d.commerce.v1.CardStatusCountsR\fstatusCounts\"\xfd\x02\n" +
 	"\fBatchSummary\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x15\n" +
 	"\x06sku_id\x18\x02 \x01(\tR\x05skuId\x12\x1f\n" +
@@ -6966,28 +8707,45 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\n" +
 	"card_count\x18\x04 \x01(\x05R\tcardCount\x12\x1f\n" +
 	"\vcreate_time\x18\x05 \x01(\tR\n" +
-	"createTime\"\x84\x01\n" +
+	"createTime\x12\x1d\n" +
+	"\n" +
+	"product_id\x18\x06 \x01(\tR\tproductId\x12!\n" +
+	"\fproduct_name\x18\a \x01(\tR\vproductName\x12\x19\n" +
+	"\bsku_name\x18\b \x01(\tR\askuName\x12\x19\n" +
+	"\bsku_code\x18\t \x01(\tR\askuCode\x12'\n" +
+	"\x0favailable_count\x18\n" +
+	" \x01(\x03R\x0eavailableCount\x12\x1d\n" +
+	"\n" +
+	"sold_count\x18\v \x01(\x03R\tsoldCount\x12%\n" +
+	"\x0edisabled_count\x18\f \x01(\x03R\rdisabledCount\"\x84\x01\n" +
 	"\tBatchList\x123\n" +
 	"\arecords\x18\x01 \x03(\v2\x19.commerce.v1.BatchSummaryR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
-	"\x04size\x18\x04 \x01(\x05R\x04size\"y\n" +
+	"\x04size\x18\x04 \x01(\x05R\x04size\"\xde\x01\n" +
 	"\x13PreviewCardsRequest\x12\x1d\n" +
 	"\x06sku_id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x05skuId\x12\"\n" +
 	"\bcontents\x18\x02 \x03(\tB\x06\x9a\xb5\x18\x02\x18\x01R\bcontents\x12\x1f\n" +
 	"\vsource_name\x18\x03 \x01(\tR\n" +
-	"sourceName\"M\n" +
+	"sourceName\x12'\n" +
+	"\x0fskip_duplicates\x18\x04 \x01(\bR\x0eskipDuplicates\x12(\n" +
+	"\rstrict_format\x18\x05 \x01(\bH\x00R\fstrictFormat\x88\x01\x01B\x10\n" +
+	"\x0e_strict_format\"M\n" +
 	"\vImportIssue\x12\x10\n" +
 	"\x03row\x18\x01 \x01(\x05R\x03row\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xb3\x01\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\xfa\x02\n" +
 	"\vCardPreview\x12\x14\n" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\x05R\x05count\x12%\n" +
 	"\x0epreview_digest\x18\x03 \x01(\tR\rpreviewDigest\x120\n" +
 	"\x06errors\x18\x04 \x03(\v2\x18.commerce.v1.ImportIssueR\x06errors\x12\x1f\n" +
 	"\verror_count\x18\x05 \x01(\x05R\n" +
-	"errorCount\"\xca\x01\n" +
+	"errorCount\x12%\n" +
+	"\x0eaccepted_count\x18\x06 \x01(\x05R\racceptedCount\x126\n" +
+	"\x17skipped_duplicate_count\x18\a \x01(\x05R\x15skippedDuplicateCount\x120\n" +
+	"\x14skipped_exists_count\x18\b \x01(\x05R\x12skippedExistsCount\x124\n" +
+	"\x16relaxed_fallback_count\x18\t \x01(\x05R\x14relaxedFallbackCount\"\xaf\x02\n" +
 	"\x12ImportCardsRequest\x12\x1f\n" +
 	"\x06sku_id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x05skuId\x12$\n" +
 	"\bcontents\x18\x02 \x03(\tB\b\x9a\xb5\x18\x04\b\x01\x18\x01R\bcontents\x12\x1f\n" +
@@ -6995,10 +8753,92 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"sourceName\x12-\n" +
 	"\x0epreview_digest\x18\x04 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\rpreviewDigest\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x05 \x01(\tR\trequestId\"F\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\x12'\n" +
+	"\x0fskip_duplicates\x18\x06 \x01(\bR\x0eskipDuplicates\x12(\n" +
+	"\rstrict_format\x18\a \x01(\bH\x00R\fstrictFormat\x88\x01\x01B\x10\n" +
+	"\x0e_strict_format\"F\n" +
 	"\x14SetCardStatusRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\x05R\x06status\"\xba\x02\n" +
+	"\x06status\x18\x02 \x01(\x05R\x06status\"b\n" +
+	"\x1aInventorySKUOptionsRequest\x12\x1d\n" +
+	"\n" +
+	"only_alert\x18\x01 \x01(\bR\tonlyAlert\x12%\n" +
+	"\n" +
+	"product_id\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\tproductId\"\xdb\x05\n" +
+	"\x12InventorySKUOption\x12\x1d\n" +
+	"\n" +
+	"product_id\x18\x01 \x01(\tR\tproductId\x12!\n" +
+	"\fproduct_code\x18\x02 \x01(\tR\vproductCode\x12!\n" +
+	"\fproduct_name\x18\x03 \x01(\tR\vproductName\x12%\n" +
+	"\x0eproduct_status\x18\x04 \x01(\x05R\rproductStatus\x12\x15\n" +
+	"\x06sku_id\x18\x05 \x01(\tR\x05skuId\x12\x19\n" +
+	"\bsku_code\x18\x06 \x01(\tR\askuCode\x12\x19\n" +
+	"\bsku_name\x18\a \x01(\tR\askuName\x12\x1d\n" +
+	"\n" +
+	"sku_status\x18\b \x01(\x05R\tskuStatus\x12!\n" +
+	"\fpoints_price\x18\t \x01(\tR\vpointsPrice\x120\n" +
+	"\x14effective_redeem_url\x18\n" +
+	" \x01(\tR\x12effectiveRedeemUrl\x12=\n" +
+	"\x1beffective_usage_button_text\x18\v \x01(\tR\x18effectiveUsageButtonText\x12K\n" +
+	"\x15effective_card_format\x18\f \x01(\v2\x17.commerce.v1.CardFormatR\x13effectiveCardFormat\x12'\n" +
+	"\x0favailable_count\x18\r \x01(\x03R\x0eavailableCount\x12\x1d\n" +
+	"\n" +
+	"sold_count\x18\x0e \x01(\x03R\tsoldCount\x12%\n" +
+	"\x0edisabled_count\x18\x0f \x01(\x03R\rdisabledCount\x12!\n" +
+	"\fstock_status\x18\x10 \x01(\tR\vstockStatus\x12.\n" +
+	"\x13has_custom_delivery\x18\x11 \x01(\bR\x11hasCustomDelivery\x12*\n" +
+	"\x11has_custom_format\x18\x12 \x01(\bR\x0fhasCustomFormat\"\x84\x03\n" +
+	"\x13InventorySKUOptions\x129\n" +
+	"\arecords\x18\x01 \x03(\v2\x1f.commerce.v1.InventorySKUOptionR\arecords\x12'\n" +
+	"\x0ftotal_available\x18\x02 \x01(\x03R\x0etotalAvailable\x12\x1d\n" +
+	"\n" +
+	"total_sold\x18\x03 \x01(\x03R\ttotalSold\x12%\n" +
+	"\x0etotal_disabled\x18\x04 \x01(\x03R\rtotalDisabled\x12&\n" +
+	"\x0falert_sku_count\x18\x05 \x01(\x03R\ralertSkuCount\x12\x1d\n" +
+	"\n" +
+	"total_skus\x18\x06 \x01(\x03R\ttotalSkus\x12.\n" +
+	"\x13low_stock_threshold\x18\a \x01(\x05R\x11lowStockThreshold\x12&\n" +
+	"\x0fzero_stock_skus\x18\b \x01(\x03R\rzeroStockSkus\x12$\n" +
+	"\x0elow_stock_skus\x18\t \x01(\x03R\flowStockSkus\"\x8f\x01\n" +
+	"\x1aLookupCardByContentRequest\x12+\n" +
+	"\fcard_content\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01\x18\x01R\vcardContent\x12%\n" +
+	"\n" +
+	"product_id\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\tproductId\x12\x1d\n" +
+	"\x06sku_id\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x05skuId\"F\n" +
+	"\x10LookupCardResult\x122\n" +
+	"\arecords\x18\x01 \x03(\v2\x18.commerce.v1.CardSummaryR\arecords\"W\n" +
+	"\x19BatchSetCardStatusRequest\x12\x1a\n" +
+	"\x03ids\x18\x01 \x03(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x03ids\x12\x1e\n" +
+	"\x06status\x18\x02 \x01(\x05B\x06\x9a\xb5\x18\x02\b\x01R\x06status\"5\n" +
+	"\x17BatchDeleteCardsRequest\x12\x1a\n" +
+	"\x03ids\x18\x01 \x03(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x03ids\"\x83\x01\n" +
+	"\x1fBatchOperateCardsByScopeRequest\x12!\n" +
+	"\bbatch_id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\abatchId\x12\x1d\n" +
+	"\x06sku_id\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x05skuId\x12\x1e\n" +
+	"\x06action\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x06action\"\x81\x01\n" +
+	"\x14TransferCardsRequest\x12\x1a\n" +
+	"\x03ids\x18\x01 \x03(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x03ids\x12,\n" +
+	"\rtarget_sku_id\x18\x02 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\vtargetSkuId\x12\x1f\n" +
+	"\vsource_name\x18\x03 \x01(\tR\n" +
+	"sourceName\"P\n" +
+	"\x10BatchCardFailure\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\xab\x03\n" +
+	"\x18BatchCardOperationResult\x12'\n" +
+	"\x0fsucceeded_count\x18\x01 \x01(\x05R\x0esucceededCount\x12#\n" +
+	"\rskipped_count\x18\x02 \x01(\x05R\fskippedCount\x12,\n" +
+	"\x12skipped_sold_count\x18\x03 \x01(\x05R\x10skippedSoldCount\x12!\n" +
+	"\ffailed_count\x18\x04 \x01(\x05R\vfailedCount\x12#\n" +
+	"\rsucceeded_ids\x18\x05 \x03(\tR\fsucceededIds\x12*\n" +
+	"\x11transfer_batch_id\x18\x06 \x01(\tR\x0ftransferBatchId\x129\n" +
+	"\bfailures\x18\a \x03(\v2\x1d.commerce.v1.BatchCardFailureR\bfailures\x12\x1f\n" +
+	"\vskipped_ids\x18\b \x03(\tR\n" +
+	"skippedIds\x12\"\n" +
+	"\rtarget_sku_id\x18\t \x01(\tR\vtargetSkuId\x12\x1f\n" +
+	"\vsource_name\x18\n" +
+	" \x01(\tR\n" +
+	"sourceName\"\xba\x02\n" +
 	"\aAccount\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\bowner_id\x18\x02 \x01(\tR\aownerId\x12\x1d\n" +
@@ -7142,7 +8982,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"rechargeId\x1a\\\n" +
 	"\x11TranslationsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x121\n" +
-	"\x05value\x18\x02 \x01(\v2\x1b.system.v1.TranslationFieldR\x05value:\x028\x01\"\xe5\x03\n" +
+	"\x05value\x18\x02 \x01(\v2\x1b.system.v1.TranslationFieldR\x05value:\x028\x01\"\x9f\x04\n" +
 	"\tOrderItem\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fproduct_name\x18\x02 \x01(\tR\vproductName\x12\x19\n" +
@@ -7162,7 +9002,9 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x0fexchange_notice\x18\r \x01(\tR\x0eexchangeNotice\x12\x1e\n" +
 	"\n" +
 	"refundable\x18\x0e \x01(\bR\n" +
-	"refundable\"\x8f\x03\n" +
+	"refundable\x128\n" +
+	"\vcard_format\x18\x0f \x01(\v2\x17.commerce.v1.CardFormatR\n" +
+	"cardFormat\"\x8f\x03\n" +
 	"\vOrderDetail\x12(\n" +
 	"\x05order\x18\x01 \x01(\v2\x12.commerce.v1.OrderR\x05order\x12*\n" +
 	"\x04item\x18\x02 \x01(\v2\x16.commerce.v1.OrderItemR\x04item\x12#\n" +
@@ -7252,7 +9094,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"checked_at\x18\x03 \x01(\tR\tcheckedAt\x12\x1f\n" +
 	"\vnext_cursor\x18\x04 \x01(\tR\n" +
 	"nextCursor\x12#\n" +
-	"\rscanned_roots\x18\x05 \x01(\x05R\fscannedRoots2\xecA\n" +
+	"\rscanned_roots\x18\x05 \x01(\x05R\fscannedRoots2\x85K\n" +
 	"\x0fCommerceService\x12\x8a\x01\n" +
 	"\x0eListCategories\x12\x12.commerce.v1.Empty\x1a\x19.commerce.v1.CategoryList\"I\x92\xb5\x18E\n" +
 	"(\n" +
@@ -7311,7 +9153,26 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x04POST\x12 /blade-commerce/inventory/import \x05(\x030\x01X\x02b\x06sku_id\x12\x1d\b\x03\x12\x19commerce:inventory:import\x12\xa9\x01\n" +
 	"\rSetCardStatus\x12!.commerce.v1.SetCardStatusRequest\x1a\x1b.commerce.v1.MutationResult\"X\x92\xb5\x18T\n" +
 	"5\n" +
-	"\x04POST\x12%/blade-commerce/inventory/card/status \x01(\x02b\x02id\x12\x1b\b\x03\x12\x17commerce:inventory:edit\x12\xa1\x01\n" +
+	"\x04POST\x12%/blade-commerce/inventory/card/status \x01(\x02b\x02id\x12\x1b\b\x03\x12\x17commerce:inventory:edit\x12\xc5\x01\n" +
+	"\x17ListInventorySKUOptions\x12'.commerce.v1.InventorySKUOptionsRequest\x1a .commerce.v1.InventorySKUOptions\"_\x92\xb5\x18[\n" +
+	"<\n" +
+	"\x03GET\x12%/blade-commerce/inventory/sku-options \x03(\x02b\n" +
+	"product_id\x12\x1b\b\x03\x12\x17commerce:inventory:view\x12\xbd\x01\n" +
+	"\x13LookupCardByContent\x12'.commerce.v1.LookupCardByContentRequest\x1a\x1d.commerce.v1.LookupCardResult\"^\x92\xb5\x18Z\n" +
+	";\n" +
+	"\x04POST\x12%/blade-commerce/inventory/card/lookup \x01(\x02X\x02b\x06sku_id\x12\x1b\b\x03\x12\x17commerce:inventory:view\x12\xbf\x01\n" +
+	"\x12BatchSetCardStatus\x12&.commerce.v1.BatchSetCardStatusRequest\x1a%.commerce.v1.BatchCardOperationResult\"Z\x92\xb5\x18V\n" +
+	"7\n" +
+	"\x04POST\x12+/blade-commerce/inventory/card/batch-status \x01(\x02\x12\x1b\b\x03\x12\x17commerce:inventory:edit\x12\xbb\x01\n" +
+	"\x10BatchDeleteCards\x12$.commerce.v1.BatchDeleteCardsRequest\x1a%.commerce.v1.BatchCardOperationResult\"Z\x92\xb5\x18V\n" +
+	"7\n" +
+	"\x04POST\x12+/blade-commerce/inventory/card/batch-delete \x01(\x02\x12\x1b\b\x03\x12\x17commerce:inventory:edit\x12\xcb\x01\n" +
+	"\x18BatchOperateCardsByScope\x12,.commerce.v1.BatchOperateCardsByScopeRequest\x1a%.commerce.v1.BatchCardOperationResult\"Z\x92\xb5\x18V\n" +
+	"7\n" +
+	"\x04POST\x12+/blade-commerce/inventory/card/scope-action \x01(\x02\x12\x1b\b\x03\x12\x17commerce:inventory:edit\x12\xc0\x01\n" +
+	"\rTransferCards\x12!.commerce.v1.TransferCardsRequest\x1a%.commerce.v1.BatchCardOperationResult\"e\x92\xb5\x18a\n" +
+	"B\n" +
+	"\x04POST\x12'/blade-commerce/inventory/card/transfer \x01(\x02b\rtarget_sku_id\x12\x1b\b\x03\x12\x17commerce:inventory:edit\x12\xa1\x01\n" +
 	"\fListAccounts\x12\x1f.commerce.v1.AccountListRequest\x1a\x18.commerce.v1.AccountList\"V\x92\xb5\x18R\n" +
 	"7\n" +
 	"\x03GET\x12\"/blade-commerce/asset/account/list \x03(\x02b\bowner_id\x12\x17\b\x03\x12\x13commerce:asset:view\x12\xa7\x01\n" +
@@ -7427,7 +9288,7 @@ func file_api_proto_commerce_v1_commerce_proto_rawDescGZIP() []byte {
 	return file_api_proto_commerce_v1_commerce_proto_rawDescData
 }
 
-var file_api_proto_commerce_v1_commerce_proto_msgTypes = make([]protoimpl.MessageInfo, 77)
+var file_api_proto_commerce_v1_commerce_proto_msgTypes = make([]protoimpl.MessageInfo, 91)
 var file_api_proto_commerce_v1_commerce_proto_goTypes = []any{
 	(*Empty)(nil),                              // 0: commerce.v1.Empty
 	(*IDRequest)(nil),                          // 1: commerce.v1.IDRequest
@@ -7436,223 +9297,263 @@ var file_api_proto_commerce_v1_commerce_proto_goTypes = []any{
 	(*Category)(nil),                           // 4: commerce.v1.Category
 	(*CategoryList)(nil),                       // 5: commerce.v1.CategoryList
 	(*SaveCategoryRequest)(nil),                // 6: commerce.v1.SaveCategoryRequest
-	(*Product)(nil),                            // 7: commerce.v1.Product
-	(*ProductListRequest)(nil),                 // 8: commerce.v1.ProductListRequest
-	(*ProductStatusCounts)(nil),                // 9: commerce.v1.ProductStatusCounts
-	(*ProductList)(nil),                        // 10: commerce.v1.ProductList
-	(*SaveProductRequest)(nil),                 // 11: commerce.v1.SaveProductRequest
-	(*OneStopSKUInput)(nil),                    // 12: commerce.v1.OneStopSKUInput
-	(*SaveProductOneStopRequest)(nil),          // 13: commerce.v1.SaveProductOneStopRequest
-	(*DuplicateProductRequest)(nil),            // 14: commerce.v1.DuplicateProductRequest
-	(*ShopPolicy)(nil),                         // 15: commerce.v1.ShopPolicy
-	(*SaveShopPolicyRequest)(nil),              // 16: commerce.v1.SaveShopPolicyRequest
-	(*SaveShopStockDisplayPolicyRequest)(nil),  // 17: commerce.v1.SaveShopStockDisplayPolicyRequest
-	(*UploadProductCoverRequest)(nil),          // 18: commerce.v1.UploadProductCoverRequest
-	(*ProductCover)(nil),                       // 19: commerce.v1.ProductCover
-	(*ShopCover)(nil),                          // 20: commerce.v1.ShopCover
-	(*SetProductStatusRequest)(nil),            // 21: commerce.v1.SetProductStatusRequest
-	(*BatchVersionedItem)(nil),                 // 22: commerce.v1.BatchVersionedItem
-	(*BatchSetProductStatusRequest)(nil),       // 23: commerce.v1.BatchSetProductStatusRequest
-	(*BatchMoveProductCategoryRequest)(nil),    // 24: commerce.v1.BatchMoveProductCategoryRequest
-	(*BatchDeleteProductsRequest)(nil),         // 25: commerce.v1.BatchDeleteProductsRequest
-	(*BatchProductFailure)(nil),                // 26: commerce.v1.BatchProductFailure
-	(*BatchProductMutationResult)(nil),         // 27: commerce.v1.BatchProductMutationResult
-	(*SKU)(nil),                                // 28: commerce.v1.SKU
-	(*SKUList)(nil),                            // 29: commerce.v1.SKUList
-	(*SaveSKURequest)(nil),                     // 30: commerce.v1.SaveSKURequest
-	(*FulfillmentProviders)(nil),               // 31: commerce.v1.FulfillmentProviders
-	(*FulfillmentProvider)(nil),                // 32: commerce.v1.FulfillmentProvider
-	(*FulfillmentVersionsRequest)(nil),         // 33: commerce.v1.FulfillmentVersionsRequest
-	(*ProductDetail)(nil),                      // 34: commerce.v1.ProductDetail
-	(*BindFileRequest)(nil),                    // 35: commerce.v1.BindFileRequest
-	(*FileBinding)(nil),                        // 36: commerce.v1.FileBinding
-	(*InventoryListRequest)(nil),               // 37: commerce.v1.InventoryListRequest
-	(*CardSummary)(nil),                        // 38: commerce.v1.CardSummary
-	(*CardList)(nil),                           // 39: commerce.v1.CardList
-	(*BatchSummary)(nil),                       // 40: commerce.v1.BatchSummary
-	(*BatchList)(nil),                          // 41: commerce.v1.BatchList
-	(*PreviewCardsRequest)(nil),                // 42: commerce.v1.PreviewCardsRequest
-	(*ImportIssue)(nil),                        // 43: commerce.v1.ImportIssue
-	(*CardPreview)(nil),                        // 44: commerce.v1.CardPreview
-	(*ImportCardsRequest)(nil),                 // 45: commerce.v1.ImportCardsRequest
-	(*SetCardStatusRequest)(nil),               // 46: commerce.v1.SetCardStatusRequest
-	(*Account)(nil),                            // 47: commerce.v1.Account
-	(*AccountListRequest)(nil),                 // 48: commerce.v1.AccountListRequest
-	(*AccountList)(nil),                        // 49: commerce.v1.AccountList
-	(*AdjustPointsRequest)(nil),                // 50: commerce.v1.AdjustPointsRequest
-	(*ReverseEntryRequest)(nil),                // 51: commerce.v1.ReverseEntryRequest
-	(*SetAccountStatusRequest)(nil),            // 52: commerce.v1.SetAccountStatusRequest
-	(*Entry)(nil),                              // 53: commerce.v1.Entry
-	(*EntryListRequest)(nil),                   // 54: commerce.v1.EntryListRequest
-	(*EntryList)(nil),                          // 55: commerce.v1.EntryList
-	(*RedeemRequest)(nil),                      // 56: commerce.v1.RedeemRequest
-	(*ShopPurchasePreviewRequest)(nil),         // 57: commerce.v1.ShopPurchasePreviewRequest
-	(*ShopPurchasePreview)(nil),                // 58: commerce.v1.ShopPurchasePreview
-	(*Order)(nil),                              // 59: commerce.v1.Order
-	(*OrderItem)(nil),                          // 60: commerce.v1.OrderItem
-	(*OrderDetail)(nil),                        // 61: commerce.v1.OrderDetail
-	(*ServiceFulfillment)(nil),                 // 62: commerce.v1.ServiceFulfillment
-	(*OrderListRequest)(nil),                   // 63: commerce.v1.OrderListRequest
-	(*OrderStatusCounts)(nil),                  // 64: commerce.v1.OrderStatusCounts
-	(*OrderBuyerOptionsRequest)(nil),           // 65: commerce.v1.OrderBuyerOptionsRequest
-	(*OrderBuyerOptions)(nil),                  // 66: commerce.v1.OrderBuyerOptions
-	(*OrderList)(nil),                          // 67: commerce.v1.OrderList
-	(*DeliveryUnit)(nil),                       // 68: commerce.v1.DeliveryUnit
-	(*MarkDeliveryUsedRequest)(nil),            // 69: commerce.v1.MarkDeliveryUsedRequest
-	(*DeliveryUsageResult)(nil),                // 70: commerce.v1.DeliveryUsageResult
-	(*MyDelivery)(nil),                         // 71: commerce.v1.MyDelivery
-	(*DownloadResult)(nil),                     // 72: commerce.v1.DownloadResult
-	(*ReconcileRequest)(nil),                   // 73: commerce.v1.ReconcileRequest
-	(*ReconcileFinding)(nil),                   // 74: commerce.v1.ReconcileFinding
-	(*ReconcileResult)(nil),                    // 75: commerce.v1.ReconcileResult
-	nil,                                        // 76: commerce.v1.Order.TranslationsEntry
-	(*v1.EntitlementVersion)(nil),              // 77: fulfillment.v1.EntitlementVersion
-	(*v1.Reservation)(nil),                     // 78: fulfillment.v1.Reservation
-	(*v11.TranslationItem)(nil),                // 79: system.v1.TranslationItem
-	(*v11.TranslationField)(nil),               // 80: system.v1.TranslationField
-	(*v1.ListEntitlementVersionsResponse)(nil), // 81: fulfillment.v1.ListEntitlementVersionsResponse
+	(*CardFormatField)(nil),                    // 7: commerce.v1.CardFormatField
+	(*CardFormat)(nil),                         // 8: commerce.v1.CardFormat
+	(*Product)(nil),                            // 9: commerce.v1.Product
+	(*ProductListRequest)(nil),                 // 10: commerce.v1.ProductListRequest
+	(*ProductStatusCounts)(nil),                // 11: commerce.v1.ProductStatusCounts
+	(*ProductList)(nil),                        // 12: commerce.v1.ProductList
+	(*SaveProductRequest)(nil),                 // 13: commerce.v1.SaveProductRequest
+	(*OneStopSKUInput)(nil),                    // 14: commerce.v1.OneStopSKUInput
+	(*SaveProductOneStopRequest)(nil),          // 15: commerce.v1.SaveProductOneStopRequest
+	(*DuplicateProductRequest)(nil),            // 16: commerce.v1.DuplicateProductRequest
+	(*ShopPolicy)(nil),                         // 17: commerce.v1.ShopPolicy
+	(*SaveShopPolicyRequest)(nil),              // 18: commerce.v1.SaveShopPolicyRequest
+	(*SaveShopStockDisplayPolicyRequest)(nil),  // 19: commerce.v1.SaveShopStockDisplayPolicyRequest
+	(*UploadProductCoverRequest)(nil),          // 20: commerce.v1.UploadProductCoverRequest
+	(*ProductCover)(nil),                       // 21: commerce.v1.ProductCover
+	(*ShopCover)(nil),                          // 22: commerce.v1.ShopCover
+	(*SetProductStatusRequest)(nil),            // 23: commerce.v1.SetProductStatusRequest
+	(*BatchVersionedItem)(nil),                 // 24: commerce.v1.BatchVersionedItem
+	(*BatchSetProductStatusRequest)(nil),       // 25: commerce.v1.BatchSetProductStatusRequest
+	(*BatchMoveProductCategoryRequest)(nil),    // 26: commerce.v1.BatchMoveProductCategoryRequest
+	(*BatchDeleteProductsRequest)(nil),         // 27: commerce.v1.BatchDeleteProductsRequest
+	(*BatchProductFailure)(nil),                // 28: commerce.v1.BatchProductFailure
+	(*BatchProductMutationResult)(nil),         // 29: commerce.v1.BatchProductMutationResult
+	(*SKU)(nil),                                // 30: commerce.v1.SKU
+	(*SKUList)(nil),                            // 31: commerce.v1.SKUList
+	(*SaveSKURequest)(nil),                     // 32: commerce.v1.SaveSKURequest
+	(*FulfillmentProviders)(nil),               // 33: commerce.v1.FulfillmentProviders
+	(*FulfillmentProvider)(nil),                // 34: commerce.v1.FulfillmentProvider
+	(*FulfillmentVersionsRequest)(nil),         // 35: commerce.v1.FulfillmentVersionsRequest
+	(*ProductDetail)(nil),                      // 36: commerce.v1.ProductDetail
+	(*BindFileRequest)(nil),                    // 37: commerce.v1.BindFileRequest
+	(*FileBinding)(nil),                        // 38: commerce.v1.FileBinding
+	(*InventoryListRequest)(nil),               // 39: commerce.v1.InventoryListRequest
+	(*CardSummary)(nil),                        // 40: commerce.v1.CardSummary
+	(*CardStatusCounts)(nil),                   // 41: commerce.v1.CardStatusCounts
+	(*CardList)(nil),                           // 42: commerce.v1.CardList
+	(*BatchSummary)(nil),                       // 43: commerce.v1.BatchSummary
+	(*BatchList)(nil),                          // 44: commerce.v1.BatchList
+	(*PreviewCardsRequest)(nil),                // 45: commerce.v1.PreviewCardsRequest
+	(*ImportIssue)(nil),                        // 46: commerce.v1.ImportIssue
+	(*CardPreview)(nil),                        // 47: commerce.v1.CardPreview
+	(*ImportCardsRequest)(nil),                 // 48: commerce.v1.ImportCardsRequest
+	(*SetCardStatusRequest)(nil),               // 49: commerce.v1.SetCardStatusRequest
+	(*InventorySKUOptionsRequest)(nil),         // 50: commerce.v1.InventorySKUOptionsRequest
+	(*InventorySKUOption)(nil),                 // 51: commerce.v1.InventorySKUOption
+	(*InventorySKUOptions)(nil),                // 52: commerce.v1.InventorySKUOptions
+	(*LookupCardByContentRequest)(nil),         // 53: commerce.v1.LookupCardByContentRequest
+	(*LookupCardResult)(nil),                   // 54: commerce.v1.LookupCardResult
+	(*BatchSetCardStatusRequest)(nil),          // 55: commerce.v1.BatchSetCardStatusRequest
+	(*BatchDeleteCardsRequest)(nil),            // 56: commerce.v1.BatchDeleteCardsRequest
+	(*BatchOperateCardsByScopeRequest)(nil),    // 57: commerce.v1.BatchOperateCardsByScopeRequest
+	(*TransferCardsRequest)(nil),               // 58: commerce.v1.TransferCardsRequest
+	(*BatchCardFailure)(nil),                   // 59: commerce.v1.BatchCardFailure
+	(*BatchCardOperationResult)(nil),           // 60: commerce.v1.BatchCardOperationResult
+	(*Account)(nil),                            // 61: commerce.v1.Account
+	(*AccountListRequest)(nil),                 // 62: commerce.v1.AccountListRequest
+	(*AccountList)(nil),                        // 63: commerce.v1.AccountList
+	(*AdjustPointsRequest)(nil),                // 64: commerce.v1.AdjustPointsRequest
+	(*ReverseEntryRequest)(nil),                // 65: commerce.v1.ReverseEntryRequest
+	(*SetAccountStatusRequest)(nil),            // 66: commerce.v1.SetAccountStatusRequest
+	(*Entry)(nil),                              // 67: commerce.v1.Entry
+	(*EntryListRequest)(nil),                   // 68: commerce.v1.EntryListRequest
+	(*EntryList)(nil),                          // 69: commerce.v1.EntryList
+	(*RedeemRequest)(nil),                      // 70: commerce.v1.RedeemRequest
+	(*ShopPurchasePreviewRequest)(nil),         // 71: commerce.v1.ShopPurchasePreviewRequest
+	(*ShopPurchasePreview)(nil),                // 72: commerce.v1.ShopPurchasePreview
+	(*Order)(nil),                              // 73: commerce.v1.Order
+	(*OrderItem)(nil),                          // 74: commerce.v1.OrderItem
+	(*OrderDetail)(nil),                        // 75: commerce.v1.OrderDetail
+	(*ServiceFulfillment)(nil),                 // 76: commerce.v1.ServiceFulfillment
+	(*OrderListRequest)(nil),                   // 77: commerce.v1.OrderListRequest
+	(*OrderStatusCounts)(nil),                  // 78: commerce.v1.OrderStatusCounts
+	(*OrderBuyerOptionsRequest)(nil),           // 79: commerce.v1.OrderBuyerOptionsRequest
+	(*OrderBuyerOptions)(nil),                  // 80: commerce.v1.OrderBuyerOptions
+	(*OrderList)(nil),                          // 81: commerce.v1.OrderList
+	(*DeliveryUnit)(nil),                       // 82: commerce.v1.DeliveryUnit
+	(*MarkDeliveryUsedRequest)(nil),            // 83: commerce.v1.MarkDeliveryUsedRequest
+	(*DeliveryUsageResult)(nil),                // 84: commerce.v1.DeliveryUsageResult
+	(*MyDelivery)(nil),                         // 85: commerce.v1.MyDelivery
+	(*DownloadResult)(nil),                     // 86: commerce.v1.DownloadResult
+	(*ReconcileRequest)(nil),                   // 87: commerce.v1.ReconcileRequest
+	(*ReconcileFinding)(nil),                   // 88: commerce.v1.ReconcileFinding
+	(*ReconcileResult)(nil),                    // 89: commerce.v1.ReconcileResult
+	nil,                                        // 90: commerce.v1.Order.TranslationsEntry
+	(*v1.EntitlementVersion)(nil),              // 91: fulfillment.v1.EntitlementVersion
+	(*v1.Reservation)(nil),                     // 92: fulfillment.v1.Reservation
+	(*v11.TranslationItem)(nil),                // 93: system.v1.TranslationItem
+	(*v11.TranslationField)(nil),               // 94: system.v1.TranslationField
+	(*v1.ListEntitlementVersionsResponse)(nil), // 95: fulfillment.v1.ListEntitlementVersionsResponse
 }
 var file_api_proto_commerce_v1_commerce_proto_depIdxs = []int32{
-	4,  // 0: commerce.v1.CategoryList.records:type_name -> commerce.v1.Category
-	28, // 1: commerce.v1.Product.service_skus:type_name -> commerce.v1.SKU
-	28, // 2: commerce.v1.Product.skus:type_name -> commerce.v1.SKU
-	7,  // 3: commerce.v1.ProductList.records:type_name -> commerce.v1.Product
-	9,  // 4: commerce.v1.ProductList.status_counts:type_name -> commerce.v1.ProductStatusCounts
-	12, // 5: commerce.v1.SaveProductOneStopRequest.skus:type_name -> commerce.v1.OneStopSKUInput
-	3,  // 6: commerce.v1.SaveProductOneStopRequest.removed_skus:type_name -> commerce.v1.DeleteRequest
-	22, // 7: commerce.v1.BatchSetProductStatusRequest.items:type_name -> commerce.v1.BatchVersionedItem
-	22, // 8: commerce.v1.BatchMoveProductCategoryRequest.items:type_name -> commerce.v1.BatchVersionedItem
-	22, // 9: commerce.v1.BatchDeleteProductsRequest.items:type_name -> commerce.v1.BatchVersionedItem
-	26, // 10: commerce.v1.BatchProductMutationResult.failures:type_name -> commerce.v1.BatchProductFailure
-	77, // 11: commerce.v1.SKU.entitlement_version:type_name -> fulfillment.v1.EntitlementVersion
-	28, // 12: commerce.v1.SKUList.records:type_name -> commerce.v1.SKU
-	32, // 13: commerce.v1.FulfillmentProviders.records:type_name -> commerce.v1.FulfillmentProvider
-	7,  // 14: commerce.v1.ProductDetail.product:type_name -> commerce.v1.Product
-	28, // 15: commerce.v1.ProductDetail.skus:type_name -> commerce.v1.SKU
-	38, // 16: commerce.v1.CardList.records:type_name -> commerce.v1.CardSummary
-	40, // 17: commerce.v1.BatchList.records:type_name -> commerce.v1.BatchSummary
-	43, // 18: commerce.v1.CardPreview.errors:type_name -> commerce.v1.ImportIssue
-	47, // 19: commerce.v1.AccountList.records:type_name -> commerce.v1.Account
-	53, // 20: commerce.v1.EntryList.records:type_name -> commerce.v1.Entry
-	76, // 21: commerce.v1.Order.translations:type_name -> commerce.v1.Order.TranslationsEntry
-	78, // 22: commerce.v1.Order.reservation:type_name -> fulfillment.v1.Reservation
-	59, // 23: commerce.v1.OrderDetail.order:type_name -> commerce.v1.Order
-	60, // 24: commerce.v1.OrderDetail.item:type_name -> commerce.v1.OrderItem
-	62, // 25: commerce.v1.OrderDetail.fulfillment:type_name -> commerce.v1.ServiceFulfillment
-	77, // 26: commerce.v1.ServiceFulfillment.entitlement_version:type_name -> fulfillment.v1.EntitlementVersion
-	79, // 27: commerce.v1.OrderBuyerOptions.records:type_name -> system.v1.TranslationItem
-	59, // 28: commerce.v1.OrderList.records:type_name -> commerce.v1.Order
-	64, // 29: commerce.v1.OrderList.status_counts:type_name -> commerce.v1.OrderStatusCounts
-	68, // 30: commerce.v1.MyDelivery.records:type_name -> commerce.v1.DeliveryUnit
-	74, // 31: commerce.v1.ReconcileResult.records:type_name -> commerce.v1.ReconcileFinding
-	80, // 32: commerce.v1.Order.TranslationsEntry.value:type_name -> system.v1.TranslationField
-	0,  // 33: commerce.v1.CommerceService.ListCategories:input_type -> commerce.v1.Empty
-	6,  // 34: commerce.v1.CommerceService.SaveCategory:input_type -> commerce.v1.SaveCategoryRequest
-	3,  // 35: commerce.v1.CommerceService.DeleteCategory:input_type -> commerce.v1.DeleteRequest
-	8,  // 36: commerce.v1.CommerceService.ListProducts:input_type -> commerce.v1.ProductListRequest
-	1,  // 37: commerce.v1.CommerceService.GetProduct:input_type -> commerce.v1.IDRequest
-	11, // 38: commerce.v1.CommerceService.SaveProduct:input_type -> commerce.v1.SaveProductRequest
-	21, // 39: commerce.v1.CommerceService.SetProductStatus:input_type -> commerce.v1.SetProductStatusRequest
-	3,  // 40: commerce.v1.CommerceService.DeleteProduct:input_type -> commerce.v1.DeleteRequest
-	1,  // 41: commerce.v1.CommerceService.ListSKUs:input_type -> commerce.v1.IDRequest
-	30, // 42: commerce.v1.CommerceService.SaveSKU:input_type -> commerce.v1.SaveSKURequest
-	3,  // 43: commerce.v1.CommerceService.DeleteSKU:input_type -> commerce.v1.DeleteRequest
-	0,  // 44: commerce.v1.CommerceService.ListFulfillmentProviders:input_type -> commerce.v1.Empty
-	33, // 45: commerce.v1.CommerceService.ListFulfillmentVersions:input_type -> commerce.v1.FulfillmentVersionsRequest
-	35, // 46: commerce.v1.CommerceService.BindFile:input_type -> commerce.v1.BindFileRequest
-	37, // 47: commerce.v1.CommerceService.ListCards:input_type -> commerce.v1.InventoryListRequest
-	37, // 48: commerce.v1.CommerceService.ListCardBatches:input_type -> commerce.v1.InventoryListRequest
-	42, // 49: commerce.v1.CommerceService.PreviewCards:input_type -> commerce.v1.PreviewCardsRequest
-	45, // 50: commerce.v1.CommerceService.ImportCards:input_type -> commerce.v1.ImportCardsRequest
-	46, // 51: commerce.v1.CommerceService.SetCardStatus:input_type -> commerce.v1.SetCardStatusRequest
-	48, // 52: commerce.v1.CommerceService.ListAccounts:input_type -> commerce.v1.AccountListRequest
-	50, // 53: commerce.v1.CommerceService.AdjustPoints:input_type -> commerce.v1.AdjustPointsRequest
-	51, // 54: commerce.v1.CommerceService.ReverseEntry:input_type -> commerce.v1.ReverseEntryRequest
-	52, // 55: commerce.v1.CommerceService.SetAccountStatus:input_type -> commerce.v1.SetAccountStatusRequest
-	54, // 56: commerce.v1.CommerceService.ListEntries:input_type -> commerce.v1.EntryListRequest
-	63, // 57: commerce.v1.CommerceService.ListOrders:input_type -> commerce.v1.OrderListRequest
-	65, // 58: commerce.v1.CommerceService.ListOrderBuyerOptions:input_type -> commerce.v1.OrderBuyerOptionsRequest
-	1,  // 59: commerce.v1.CommerceService.GetOrder:input_type -> commerce.v1.IDRequest
-	73, // 60: commerce.v1.CommerceService.Reconcile:input_type -> commerce.v1.ReconcileRequest
-	0,  // 61: commerce.v1.CommerceService.ListShopCategories:input_type -> commerce.v1.Empty
-	8,  // 62: commerce.v1.CommerceService.ListShopProducts:input_type -> commerce.v1.ProductListRequest
-	1,  // 63: commerce.v1.CommerceService.GetShopProduct:input_type -> commerce.v1.IDRequest
-	0,  // 64: commerce.v1.CommerceService.GetMyAsset:input_type -> commerce.v1.Empty
-	54, // 65: commerce.v1.CommerceService.ListMyEntries:input_type -> commerce.v1.EntryListRequest
-	56, // 66: commerce.v1.CommerceService.Redeem:input_type -> commerce.v1.RedeemRequest
-	57, // 67: commerce.v1.CommerceService.PreviewShopPurchase:input_type -> commerce.v1.ShopPurchasePreviewRequest
-	63, // 68: commerce.v1.CommerceService.ListMyOrders:input_type -> commerce.v1.OrderListRequest
-	1,  // 69: commerce.v1.CommerceService.GetMyOrder:input_type -> commerce.v1.IDRequest
-	1,  // 70: commerce.v1.CommerceService.GetMyDelivery:input_type -> commerce.v1.IDRequest
-	69, // 71: commerce.v1.CommerceService.MarkMyDeliveryUsed:input_type -> commerce.v1.MarkDeliveryUsedRequest
-	1,  // 72: commerce.v1.CommerceService.GetMyDownload:input_type -> commerce.v1.IDRequest
-	13, // 73: commerce.v1.CommerceService.SaveProductOneStop:input_type -> commerce.v1.SaveProductOneStopRequest
-	14, // 74: commerce.v1.CommerceService.DuplicateProduct:input_type -> commerce.v1.DuplicateProductRequest
-	0,  // 75: commerce.v1.CommerceService.GetShopPolicy:input_type -> commerce.v1.Empty
-	16, // 76: commerce.v1.CommerceService.SaveShopPolicy:input_type -> commerce.v1.SaveShopPolicyRequest
-	17, // 77: commerce.v1.CommerceService.SaveShopStockDisplayPolicy:input_type -> commerce.v1.SaveShopStockDisplayPolicyRequest
-	0,  // 78: commerce.v1.CommerceService.GetBuyerShopPolicy:input_type -> commerce.v1.Empty
-	18, // 79: commerce.v1.CommerceService.UploadProductCover:input_type -> commerce.v1.UploadProductCoverRequest
-	1,  // 80: commerce.v1.CommerceService.GetShopCover:input_type -> commerce.v1.IDRequest
-	23, // 81: commerce.v1.CommerceService.BatchSetProductStatus:input_type -> commerce.v1.BatchSetProductStatusRequest
-	24, // 82: commerce.v1.CommerceService.BatchMoveProductCategory:input_type -> commerce.v1.BatchMoveProductCategoryRequest
-	25, // 83: commerce.v1.CommerceService.BatchDeleteProducts:input_type -> commerce.v1.BatchDeleteProductsRequest
-	5,  // 84: commerce.v1.CommerceService.ListCategories:output_type -> commerce.v1.CategoryList
-	2,  // 85: commerce.v1.CommerceService.SaveCategory:output_type -> commerce.v1.MutationResult
-	2,  // 86: commerce.v1.CommerceService.DeleteCategory:output_type -> commerce.v1.MutationResult
-	10, // 87: commerce.v1.CommerceService.ListProducts:output_type -> commerce.v1.ProductList
-	34, // 88: commerce.v1.CommerceService.GetProduct:output_type -> commerce.v1.ProductDetail
-	2,  // 89: commerce.v1.CommerceService.SaveProduct:output_type -> commerce.v1.MutationResult
-	2,  // 90: commerce.v1.CommerceService.SetProductStatus:output_type -> commerce.v1.MutationResult
-	2,  // 91: commerce.v1.CommerceService.DeleteProduct:output_type -> commerce.v1.MutationResult
-	29, // 92: commerce.v1.CommerceService.ListSKUs:output_type -> commerce.v1.SKUList
-	2,  // 93: commerce.v1.CommerceService.SaveSKU:output_type -> commerce.v1.MutationResult
-	2,  // 94: commerce.v1.CommerceService.DeleteSKU:output_type -> commerce.v1.MutationResult
-	31, // 95: commerce.v1.CommerceService.ListFulfillmentProviders:output_type -> commerce.v1.FulfillmentProviders
-	81, // 96: commerce.v1.CommerceService.ListFulfillmentVersions:output_type -> fulfillment.v1.ListEntitlementVersionsResponse
-	36, // 97: commerce.v1.CommerceService.BindFile:output_type -> commerce.v1.FileBinding
-	39, // 98: commerce.v1.CommerceService.ListCards:output_type -> commerce.v1.CardList
-	41, // 99: commerce.v1.CommerceService.ListCardBatches:output_type -> commerce.v1.BatchList
-	44, // 100: commerce.v1.CommerceService.PreviewCards:output_type -> commerce.v1.CardPreview
-	40, // 101: commerce.v1.CommerceService.ImportCards:output_type -> commerce.v1.BatchSummary
-	2,  // 102: commerce.v1.CommerceService.SetCardStatus:output_type -> commerce.v1.MutationResult
-	49, // 103: commerce.v1.CommerceService.ListAccounts:output_type -> commerce.v1.AccountList
-	53, // 104: commerce.v1.CommerceService.AdjustPoints:output_type -> commerce.v1.Entry
-	53, // 105: commerce.v1.CommerceService.ReverseEntry:output_type -> commerce.v1.Entry
-	2,  // 106: commerce.v1.CommerceService.SetAccountStatus:output_type -> commerce.v1.MutationResult
-	55, // 107: commerce.v1.CommerceService.ListEntries:output_type -> commerce.v1.EntryList
-	67, // 108: commerce.v1.CommerceService.ListOrders:output_type -> commerce.v1.OrderList
-	66, // 109: commerce.v1.CommerceService.ListOrderBuyerOptions:output_type -> commerce.v1.OrderBuyerOptions
-	61, // 110: commerce.v1.CommerceService.GetOrder:output_type -> commerce.v1.OrderDetail
-	75, // 111: commerce.v1.CommerceService.Reconcile:output_type -> commerce.v1.ReconcileResult
-	5,  // 112: commerce.v1.CommerceService.ListShopCategories:output_type -> commerce.v1.CategoryList
-	10, // 113: commerce.v1.CommerceService.ListShopProducts:output_type -> commerce.v1.ProductList
-	34, // 114: commerce.v1.CommerceService.GetShopProduct:output_type -> commerce.v1.ProductDetail
-	47, // 115: commerce.v1.CommerceService.GetMyAsset:output_type -> commerce.v1.Account
-	55, // 116: commerce.v1.CommerceService.ListMyEntries:output_type -> commerce.v1.EntryList
-	61, // 117: commerce.v1.CommerceService.Redeem:output_type -> commerce.v1.OrderDetail
-	58, // 118: commerce.v1.CommerceService.PreviewShopPurchase:output_type -> commerce.v1.ShopPurchasePreview
-	67, // 119: commerce.v1.CommerceService.ListMyOrders:output_type -> commerce.v1.OrderList
-	61, // 120: commerce.v1.CommerceService.GetMyOrder:output_type -> commerce.v1.OrderDetail
-	71, // 121: commerce.v1.CommerceService.GetMyDelivery:output_type -> commerce.v1.MyDelivery
-	70, // 122: commerce.v1.CommerceService.MarkMyDeliveryUsed:output_type -> commerce.v1.DeliveryUsageResult
-	72, // 123: commerce.v1.CommerceService.GetMyDownload:output_type -> commerce.v1.DownloadResult
-	2,  // 124: commerce.v1.CommerceService.SaveProductOneStop:output_type -> commerce.v1.MutationResult
-	2,  // 125: commerce.v1.CommerceService.DuplicateProduct:output_type -> commerce.v1.MutationResult
-	15, // 126: commerce.v1.CommerceService.GetShopPolicy:output_type -> commerce.v1.ShopPolicy
-	15, // 127: commerce.v1.CommerceService.SaveShopPolicy:output_type -> commerce.v1.ShopPolicy
-	15, // 128: commerce.v1.CommerceService.SaveShopStockDisplayPolicy:output_type -> commerce.v1.ShopPolicy
-	15, // 129: commerce.v1.CommerceService.GetBuyerShopPolicy:output_type -> commerce.v1.ShopPolicy
-	19, // 130: commerce.v1.CommerceService.UploadProductCover:output_type -> commerce.v1.ProductCover
-	20, // 131: commerce.v1.CommerceService.GetShopCover:output_type -> commerce.v1.ShopCover
-	27, // 132: commerce.v1.CommerceService.BatchSetProductStatus:output_type -> commerce.v1.BatchProductMutationResult
-	27, // 133: commerce.v1.CommerceService.BatchMoveProductCategory:output_type -> commerce.v1.BatchProductMutationResult
-	27, // 134: commerce.v1.CommerceService.BatchDeleteProducts:output_type -> commerce.v1.BatchProductMutationResult
-	84, // [84:135] is the sub-list for method output_type
-	33, // [33:84] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	4,   // 0: commerce.v1.CategoryList.records:type_name -> commerce.v1.Category
+	7,   // 1: commerce.v1.CardFormat.fields:type_name -> commerce.v1.CardFormatField
+	30,  // 2: commerce.v1.Product.service_skus:type_name -> commerce.v1.SKU
+	30,  // 3: commerce.v1.Product.skus:type_name -> commerce.v1.SKU
+	8,   // 4: commerce.v1.Product.card_format:type_name -> commerce.v1.CardFormat
+	9,   // 5: commerce.v1.ProductList.records:type_name -> commerce.v1.Product
+	11,  // 6: commerce.v1.ProductList.status_counts:type_name -> commerce.v1.ProductStatusCounts
+	8,   // 7: commerce.v1.SaveProductRequest.card_format:type_name -> commerce.v1.CardFormat
+	8,   // 8: commerce.v1.OneStopSKUInput.card_format:type_name -> commerce.v1.CardFormat
+	14,  // 9: commerce.v1.SaveProductOneStopRequest.skus:type_name -> commerce.v1.OneStopSKUInput
+	3,   // 10: commerce.v1.SaveProductOneStopRequest.removed_skus:type_name -> commerce.v1.DeleteRequest
+	8,   // 11: commerce.v1.SaveProductOneStopRequest.card_format:type_name -> commerce.v1.CardFormat
+	24,  // 12: commerce.v1.BatchSetProductStatusRequest.items:type_name -> commerce.v1.BatchVersionedItem
+	24,  // 13: commerce.v1.BatchMoveProductCategoryRequest.items:type_name -> commerce.v1.BatchVersionedItem
+	24,  // 14: commerce.v1.BatchDeleteProductsRequest.items:type_name -> commerce.v1.BatchVersionedItem
+	28,  // 15: commerce.v1.BatchProductMutationResult.failures:type_name -> commerce.v1.BatchProductFailure
+	91,  // 16: commerce.v1.SKU.entitlement_version:type_name -> fulfillment.v1.EntitlementVersion
+	8,   // 17: commerce.v1.SKU.card_format:type_name -> commerce.v1.CardFormat
+	8,   // 18: commerce.v1.SKU.effective_card_format:type_name -> commerce.v1.CardFormat
+	30,  // 19: commerce.v1.SKUList.records:type_name -> commerce.v1.SKU
+	8,   // 20: commerce.v1.SaveSKURequest.card_format:type_name -> commerce.v1.CardFormat
+	34,  // 21: commerce.v1.FulfillmentProviders.records:type_name -> commerce.v1.FulfillmentProvider
+	9,   // 22: commerce.v1.ProductDetail.product:type_name -> commerce.v1.Product
+	30,  // 23: commerce.v1.ProductDetail.skus:type_name -> commerce.v1.SKU
+	40,  // 24: commerce.v1.CardList.records:type_name -> commerce.v1.CardSummary
+	41,  // 25: commerce.v1.CardList.status_counts:type_name -> commerce.v1.CardStatusCounts
+	43,  // 26: commerce.v1.BatchList.records:type_name -> commerce.v1.BatchSummary
+	46,  // 27: commerce.v1.CardPreview.errors:type_name -> commerce.v1.ImportIssue
+	8,   // 28: commerce.v1.InventorySKUOption.effective_card_format:type_name -> commerce.v1.CardFormat
+	51,  // 29: commerce.v1.InventorySKUOptions.records:type_name -> commerce.v1.InventorySKUOption
+	40,  // 30: commerce.v1.LookupCardResult.records:type_name -> commerce.v1.CardSummary
+	59,  // 31: commerce.v1.BatchCardOperationResult.failures:type_name -> commerce.v1.BatchCardFailure
+	61,  // 32: commerce.v1.AccountList.records:type_name -> commerce.v1.Account
+	67,  // 33: commerce.v1.EntryList.records:type_name -> commerce.v1.Entry
+	90,  // 34: commerce.v1.Order.translations:type_name -> commerce.v1.Order.TranslationsEntry
+	92,  // 35: commerce.v1.Order.reservation:type_name -> fulfillment.v1.Reservation
+	8,   // 36: commerce.v1.OrderItem.card_format:type_name -> commerce.v1.CardFormat
+	73,  // 37: commerce.v1.OrderDetail.order:type_name -> commerce.v1.Order
+	74,  // 38: commerce.v1.OrderDetail.item:type_name -> commerce.v1.OrderItem
+	76,  // 39: commerce.v1.OrderDetail.fulfillment:type_name -> commerce.v1.ServiceFulfillment
+	91,  // 40: commerce.v1.ServiceFulfillment.entitlement_version:type_name -> fulfillment.v1.EntitlementVersion
+	93,  // 41: commerce.v1.OrderBuyerOptions.records:type_name -> system.v1.TranslationItem
+	73,  // 42: commerce.v1.OrderList.records:type_name -> commerce.v1.Order
+	78,  // 43: commerce.v1.OrderList.status_counts:type_name -> commerce.v1.OrderStatusCounts
+	82,  // 44: commerce.v1.MyDelivery.records:type_name -> commerce.v1.DeliveryUnit
+	88,  // 45: commerce.v1.ReconcileResult.records:type_name -> commerce.v1.ReconcileFinding
+	94,  // 46: commerce.v1.Order.TranslationsEntry.value:type_name -> system.v1.TranslationField
+	0,   // 47: commerce.v1.CommerceService.ListCategories:input_type -> commerce.v1.Empty
+	6,   // 48: commerce.v1.CommerceService.SaveCategory:input_type -> commerce.v1.SaveCategoryRequest
+	3,   // 49: commerce.v1.CommerceService.DeleteCategory:input_type -> commerce.v1.DeleteRequest
+	10,  // 50: commerce.v1.CommerceService.ListProducts:input_type -> commerce.v1.ProductListRequest
+	1,   // 51: commerce.v1.CommerceService.GetProduct:input_type -> commerce.v1.IDRequest
+	13,  // 52: commerce.v1.CommerceService.SaveProduct:input_type -> commerce.v1.SaveProductRequest
+	23,  // 53: commerce.v1.CommerceService.SetProductStatus:input_type -> commerce.v1.SetProductStatusRequest
+	3,   // 54: commerce.v1.CommerceService.DeleteProduct:input_type -> commerce.v1.DeleteRequest
+	1,   // 55: commerce.v1.CommerceService.ListSKUs:input_type -> commerce.v1.IDRequest
+	32,  // 56: commerce.v1.CommerceService.SaveSKU:input_type -> commerce.v1.SaveSKURequest
+	3,   // 57: commerce.v1.CommerceService.DeleteSKU:input_type -> commerce.v1.DeleteRequest
+	0,   // 58: commerce.v1.CommerceService.ListFulfillmentProviders:input_type -> commerce.v1.Empty
+	35,  // 59: commerce.v1.CommerceService.ListFulfillmentVersions:input_type -> commerce.v1.FulfillmentVersionsRequest
+	37,  // 60: commerce.v1.CommerceService.BindFile:input_type -> commerce.v1.BindFileRequest
+	39,  // 61: commerce.v1.CommerceService.ListCards:input_type -> commerce.v1.InventoryListRequest
+	39,  // 62: commerce.v1.CommerceService.ListCardBatches:input_type -> commerce.v1.InventoryListRequest
+	45,  // 63: commerce.v1.CommerceService.PreviewCards:input_type -> commerce.v1.PreviewCardsRequest
+	48,  // 64: commerce.v1.CommerceService.ImportCards:input_type -> commerce.v1.ImportCardsRequest
+	49,  // 65: commerce.v1.CommerceService.SetCardStatus:input_type -> commerce.v1.SetCardStatusRequest
+	50,  // 66: commerce.v1.CommerceService.ListInventorySKUOptions:input_type -> commerce.v1.InventorySKUOptionsRequest
+	53,  // 67: commerce.v1.CommerceService.LookupCardByContent:input_type -> commerce.v1.LookupCardByContentRequest
+	55,  // 68: commerce.v1.CommerceService.BatchSetCardStatus:input_type -> commerce.v1.BatchSetCardStatusRequest
+	56,  // 69: commerce.v1.CommerceService.BatchDeleteCards:input_type -> commerce.v1.BatchDeleteCardsRequest
+	57,  // 70: commerce.v1.CommerceService.BatchOperateCardsByScope:input_type -> commerce.v1.BatchOperateCardsByScopeRequest
+	58,  // 71: commerce.v1.CommerceService.TransferCards:input_type -> commerce.v1.TransferCardsRequest
+	62,  // 72: commerce.v1.CommerceService.ListAccounts:input_type -> commerce.v1.AccountListRequest
+	64,  // 73: commerce.v1.CommerceService.AdjustPoints:input_type -> commerce.v1.AdjustPointsRequest
+	65,  // 74: commerce.v1.CommerceService.ReverseEntry:input_type -> commerce.v1.ReverseEntryRequest
+	66,  // 75: commerce.v1.CommerceService.SetAccountStatus:input_type -> commerce.v1.SetAccountStatusRequest
+	68,  // 76: commerce.v1.CommerceService.ListEntries:input_type -> commerce.v1.EntryListRequest
+	77,  // 77: commerce.v1.CommerceService.ListOrders:input_type -> commerce.v1.OrderListRequest
+	79,  // 78: commerce.v1.CommerceService.ListOrderBuyerOptions:input_type -> commerce.v1.OrderBuyerOptionsRequest
+	1,   // 79: commerce.v1.CommerceService.GetOrder:input_type -> commerce.v1.IDRequest
+	87,  // 80: commerce.v1.CommerceService.Reconcile:input_type -> commerce.v1.ReconcileRequest
+	0,   // 81: commerce.v1.CommerceService.ListShopCategories:input_type -> commerce.v1.Empty
+	10,  // 82: commerce.v1.CommerceService.ListShopProducts:input_type -> commerce.v1.ProductListRequest
+	1,   // 83: commerce.v1.CommerceService.GetShopProduct:input_type -> commerce.v1.IDRequest
+	0,   // 84: commerce.v1.CommerceService.GetMyAsset:input_type -> commerce.v1.Empty
+	68,  // 85: commerce.v1.CommerceService.ListMyEntries:input_type -> commerce.v1.EntryListRequest
+	70,  // 86: commerce.v1.CommerceService.Redeem:input_type -> commerce.v1.RedeemRequest
+	71,  // 87: commerce.v1.CommerceService.PreviewShopPurchase:input_type -> commerce.v1.ShopPurchasePreviewRequest
+	77,  // 88: commerce.v1.CommerceService.ListMyOrders:input_type -> commerce.v1.OrderListRequest
+	1,   // 89: commerce.v1.CommerceService.GetMyOrder:input_type -> commerce.v1.IDRequest
+	1,   // 90: commerce.v1.CommerceService.GetMyDelivery:input_type -> commerce.v1.IDRequest
+	83,  // 91: commerce.v1.CommerceService.MarkMyDeliveryUsed:input_type -> commerce.v1.MarkDeliveryUsedRequest
+	1,   // 92: commerce.v1.CommerceService.GetMyDownload:input_type -> commerce.v1.IDRequest
+	15,  // 93: commerce.v1.CommerceService.SaveProductOneStop:input_type -> commerce.v1.SaveProductOneStopRequest
+	16,  // 94: commerce.v1.CommerceService.DuplicateProduct:input_type -> commerce.v1.DuplicateProductRequest
+	0,   // 95: commerce.v1.CommerceService.GetShopPolicy:input_type -> commerce.v1.Empty
+	18,  // 96: commerce.v1.CommerceService.SaveShopPolicy:input_type -> commerce.v1.SaveShopPolicyRequest
+	19,  // 97: commerce.v1.CommerceService.SaveShopStockDisplayPolicy:input_type -> commerce.v1.SaveShopStockDisplayPolicyRequest
+	0,   // 98: commerce.v1.CommerceService.GetBuyerShopPolicy:input_type -> commerce.v1.Empty
+	20,  // 99: commerce.v1.CommerceService.UploadProductCover:input_type -> commerce.v1.UploadProductCoverRequest
+	1,   // 100: commerce.v1.CommerceService.GetShopCover:input_type -> commerce.v1.IDRequest
+	25,  // 101: commerce.v1.CommerceService.BatchSetProductStatus:input_type -> commerce.v1.BatchSetProductStatusRequest
+	26,  // 102: commerce.v1.CommerceService.BatchMoveProductCategory:input_type -> commerce.v1.BatchMoveProductCategoryRequest
+	27,  // 103: commerce.v1.CommerceService.BatchDeleteProducts:input_type -> commerce.v1.BatchDeleteProductsRequest
+	5,   // 104: commerce.v1.CommerceService.ListCategories:output_type -> commerce.v1.CategoryList
+	2,   // 105: commerce.v1.CommerceService.SaveCategory:output_type -> commerce.v1.MutationResult
+	2,   // 106: commerce.v1.CommerceService.DeleteCategory:output_type -> commerce.v1.MutationResult
+	12,  // 107: commerce.v1.CommerceService.ListProducts:output_type -> commerce.v1.ProductList
+	36,  // 108: commerce.v1.CommerceService.GetProduct:output_type -> commerce.v1.ProductDetail
+	2,   // 109: commerce.v1.CommerceService.SaveProduct:output_type -> commerce.v1.MutationResult
+	2,   // 110: commerce.v1.CommerceService.SetProductStatus:output_type -> commerce.v1.MutationResult
+	2,   // 111: commerce.v1.CommerceService.DeleteProduct:output_type -> commerce.v1.MutationResult
+	31,  // 112: commerce.v1.CommerceService.ListSKUs:output_type -> commerce.v1.SKUList
+	2,   // 113: commerce.v1.CommerceService.SaveSKU:output_type -> commerce.v1.MutationResult
+	2,   // 114: commerce.v1.CommerceService.DeleteSKU:output_type -> commerce.v1.MutationResult
+	33,  // 115: commerce.v1.CommerceService.ListFulfillmentProviders:output_type -> commerce.v1.FulfillmentProviders
+	95,  // 116: commerce.v1.CommerceService.ListFulfillmentVersions:output_type -> fulfillment.v1.ListEntitlementVersionsResponse
+	38,  // 117: commerce.v1.CommerceService.BindFile:output_type -> commerce.v1.FileBinding
+	42,  // 118: commerce.v1.CommerceService.ListCards:output_type -> commerce.v1.CardList
+	44,  // 119: commerce.v1.CommerceService.ListCardBatches:output_type -> commerce.v1.BatchList
+	47,  // 120: commerce.v1.CommerceService.PreviewCards:output_type -> commerce.v1.CardPreview
+	43,  // 121: commerce.v1.CommerceService.ImportCards:output_type -> commerce.v1.BatchSummary
+	2,   // 122: commerce.v1.CommerceService.SetCardStatus:output_type -> commerce.v1.MutationResult
+	52,  // 123: commerce.v1.CommerceService.ListInventorySKUOptions:output_type -> commerce.v1.InventorySKUOptions
+	54,  // 124: commerce.v1.CommerceService.LookupCardByContent:output_type -> commerce.v1.LookupCardResult
+	60,  // 125: commerce.v1.CommerceService.BatchSetCardStatus:output_type -> commerce.v1.BatchCardOperationResult
+	60,  // 126: commerce.v1.CommerceService.BatchDeleteCards:output_type -> commerce.v1.BatchCardOperationResult
+	60,  // 127: commerce.v1.CommerceService.BatchOperateCardsByScope:output_type -> commerce.v1.BatchCardOperationResult
+	60,  // 128: commerce.v1.CommerceService.TransferCards:output_type -> commerce.v1.BatchCardOperationResult
+	63,  // 129: commerce.v1.CommerceService.ListAccounts:output_type -> commerce.v1.AccountList
+	67,  // 130: commerce.v1.CommerceService.AdjustPoints:output_type -> commerce.v1.Entry
+	67,  // 131: commerce.v1.CommerceService.ReverseEntry:output_type -> commerce.v1.Entry
+	2,   // 132: commerce.v1.CommerceService.SetAccountStatus:output_type -> commerce.v1.MutationResult
+	69,  // 133: commerce.v1.CommerceService.ListEntries:output_type -> commerce.v1.EntryList
+	81,  // 134: commerce.v1.CommerceService.ListOrders:output_type -> commerce.v1.OrderList
+	80,  // 135: commerce.v1.CommerceService.ListOrderBuyerOptions:output_type -> commerce.v1.OrderBuyerOptions
+	75,  // 136: commerce.v1.CommerceService.GetOrder:output_type -> commerce.v1.OrderDetail
+	89,  // 137: commerce.v1.CommerceService.Reconcile:output_type -> commerce.v1.ReconcileResult
+	5,   // 138: commerce.v1.CommerceService.ListShopCategories:output_type -> commerce.v1.CategoryList
+	12,  // 139: commerce.v1.CommerceService.ListShopProducts:output_type -> commerce.v1.ProductList
+	36,  // 140: commerce.v1.CommerceService.GetShopProduct:output_type -> commerce.v1.ProductDetail
+	61,  // 141: commerce.v1.CommerceService.GetMyAsset:output_type -> commerce.v1.Account
+	69,  // 142: commerce.v1.CommerceService.ListMyEntries:output_type -> commerce.v1.EntryList
+	75,  // 143: commerce.v1.CommerceService.Redeem:output_type -> commerce.v1.OrderDetail
+	72,  // 144: commerce.v1.CommerceService.PreviewShopPurchase:output_type -> commerce.v1.ShopPurchasePreview
+	81,  // 145: commerce.v1.CommerceService.ListMyOrders:output_type -> commerce.v1.OrderList
+	75,  // 146: commerce.v1.CommerceService.GetMyOrder:output_type -> commerce.v1.OrderDetail
+	85,  // 147: commerce.v1.CommerceService.GetMyDelivery:output_type -> commerce.v1.MyDelivery
+	84,  // 148: commerce.v1.CommerceService.MarkMyDeliveryUsed:output_type -> commerce.v1.DeliveryUsageResult
+	86,  // 149: commerce.v1.CommerceService.GetMyDownload:output_type -> commerce.v1.DownloadResult
+	2,   // 150: commerce.v1.CommerceService.SaveProductOneStop:output_type -> commerce.v1.MutationResult
+	2,   // 151: commerce.v1.CommerceService.DuplicateProduct:output_type -> commerce.v1.MutationResult
+	17,  // 152: commerce.v1.CommerceService.GetShopPolicy:output_type -> commerce.v1.ShopPolicy
+	17,  // 153: commerce.v1.CommerceService.SaveShopPolicy:output_type -> commerce.v1.ShopPolicy
+	17,  // 154: commerce.v1.CommerceService.SaveShopStockDisplayPolicy:output_type -> commerce.v1.ShopPolicy
+	17,  // 155: commerce.v1.CommerceService.GetBuyerShopPolicy:output_type -> commerce.v1.ShopPolicy
+	21,  // 156: commerce.v1.CommerceService.UploadProductCover:output_type -> commerce.v1.ProductCover
+	22,  // 157: commerce.v1.CommerceService.GetShopCover:output_type -> commerce.v1.ShopCover
+	29,  // 158: commerce.v1.CommerceService.BatchSetProductStatus:output_type -> commerce.v1.BatchProductMutationResult
+	29,  // 159: commerce.v1.CommerceService.BatchMoveProductCategory:output_type -> commerce.v1.BatchProductMutationResult
+	29,  // 160: commerce.v1.CommerceService.BatchDeleteProducts:output_type -> commerce.v1.BatchProductMutationResult
+	104, // [104:161] is the sub-list for method output_type
+	47,  // [47:104] is the sub-list for method input_type
+	47,  // [47:47] is the sub-list for extension type_name
+	47,  // [47:47] is the sub-list for extension extendee
+	0,   // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_commerce_v1_commerce_proto_init() }
@@ -7660,13 +9561,15 @@ func file_api_proto_commerce_v1_commerce_proto_init() {
 	if File_api_proto_commerce_v1_commerce_proto != nil {
 		return
 	}
+	file_api_proto_commerce_v1_commerce_proto_msgTypes[45].OneofWrappers = []any{}
+	file_api_proto_commerce_v1_commerce_proto_msgTypes[48].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_commerce_v1_commerce_proto_rawDesc), len(file_api_proto_commerce_v1_commerce_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   77,
+			NumMessages:   91,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

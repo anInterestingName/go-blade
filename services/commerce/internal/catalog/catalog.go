@@ -257,10 +257,26 @@ func productFields(ctx context.Context, r *v1.SaveProductRequest) (model.Product
 	if e != nil {
 		return model.Product{}, e
 	}
+	var cardFormatJSON string
+	if r.DeliveryType != model.DeliveryCard {
+		if hasNonEmptyCardFormatProto(r.CardFormat) {
+			return model.Product{}, domain.Invalid()
+		}
+	} else {
+		spec, err := CardFormatFromProto(r.CardFormat)
+		if err != nil {
+			return model.Product{}, err
+		}
+		cardFormatJSON, err = MarshalCardFormatJSON(spec)
+		if err != nil {
+			return model.Product{}, err
+		}
+	}
 	return model.Product{CategoryID: category, Code: r.Code, Name: strings.TrimSpace(r.Name),
 		DeliveryType: r.DeliveryType, Description: r.Description, CoverAttachID: cover, Sort: r.Sort,
 		UsageButtonText: usageBtn, RedeemURL: usageURL, UsageGuide: usageGuide,
-		Highlights: highlights, NoticeMode: mode, ExchangeNotice: notice, Refundable: r.Refundable}, nil
+		Highlights: highlights, NoticeMode: mode, ExchangeNotice: notice, Refundable: r.Refundable,
+		CardFormatJSON: cardFormatJSON}, nil
 }
 
 func (c Service) validateProductCover(ctx context.Context, id *snowflake.ID) error {
@@ -332,6 +348,9 @@ func (c Service) SaveProduct(ctx context.Context, r *v1.SaveProductRequest) (*v1
 		row.Code, row.DeliveryType = fields.Code, fields.DeliveryType
 		row.UsageButtonText, row.RedeemURL, row.UsageGuide = fields.UsageButtonText, fields.RedeemURL, fields.UsageGuide
 		row.Refundable = fields.Refundable
+		if row.ID == 0 || r.CardFormat != nil {
+			row.CardFormatJSON = fields.CardFormatJSON
+		}
 		// 旧版提交缺少新版字段时保留现有设置。
 		if row.ID == 0 || r.NoticeMode != "" || r.ExchangeNotice != "" || r.Highlights != nil {
 			row.Highlights, row.NoticeMode, row.ExchangeNotice = fields.Highlights, fields.NoticeMode, fields.ExchangeNotice
@@ -396,6 +415,19 @@ func (c Service) SaveSKU(ctx context.Context, r *v1.SaveSKURequest) (*v1.Mutatio
 	if e := domain.CatalogScope(ctx, s.Live("product")).Where("id = ?", product).Take(&before).Error; e != nil {
 		return nil, e
 	}
+	skuDelivery, e := validateSKUDeliveryFields(before.DeliveryType, skuDeliveryInput{
+		usageButtonText: r.UsageButtonText,
+		redeemURL:       r.RedeemUrl,
+		usageGuideMode:  r.UsageGuideMode,
+		usageGuide:      r.UsageGuide,
+		noticeMode:      r.NoticeMode,
+		exchangeNotice:  r.ExchangeNotice,
+		cardFormatMode:  r.CardFormatMode,
+		cardFormat:      r.CardFormat,
+	})
+	if e != nil {
+		return nil, e
+	}
 	sale := before.Status == 2 && r.Status == 1
 	binding, e := c.prepareBinding(ctx, before.DeliveryType, r.ProviderCode, r.EntitlementVersionId, sale)
 	if e != nil {
@@ -440,6 +472,10 @@ func (c Service) SaveSKU(ctx context.Context, r *v1.SaveSKURequest) (*v1.Mutatio
 			}
 		}
 		row.ProductID, row.Code, row.Name, row.PointsPrice, row.Sort = product, r.Code, strings.TrimSpace(r.Name), price, r.Sort
+		row.UsageButtonText, row.RedeemURL = skuDelivery.usageButtonText, skuDelivery.redeemURL
+		row.UsageGuideMode, row.UsageGuide = skuDelivery.usageGuideMode, skuDelivery.usageGuide
+		row.NoticeMode, row.ExchangeNotice = skuDelivery.noticeMode, skuDelivery.exchangeNotice
+		row.CardFormatMode, row.CardFormatJSON = skuDelivery.cardFormatMode, skuDelivery.cardFormatJSON
 		if row.ID == 0 {
 			if e := tx.Insert(ctx, &row); e != nil {
 				return e
@@ -655,6 +691,13 @@ func (c Service) ListCategories(ctx context.Context, buyer bool) (*v1.CategoryLi
 func productVO(r model.Product) *v1.Product {
 	p := &v1.Product{Id: r.ID.String(), CategoryId: r.CategoryID.String(), Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType, Description: r.Description, Sort: r.Sort, Status: int32(r.Status), LockVersion: strconv.FormatInt(r.LockVersion, 10), UsageButtonText: r.UsageButtonText, RedeemUrl: r.RedeemURL, UsageGuide: r.UsageGuide, Refundable: r.Refundable}
 	p.Highlights, p.NoticeMode, p.ExchangeNotice = r.Highlights, r.NoticeMode, r.ExchangeNotice
+	if r.DeliveryType == model.DeliveryCard || r.CardFormatJSON != "" {
+		spec, err := ParseCardFormatJSON(r.CardFormatJSON)
+		if err != nil {
+			spec = CardFormatSpec{Mode: model.CardFormatPlain}
+		}
+		p.CardFormat = spec.ToProto()
+	}
 	if r.CoverAttachID != nil {
 		p.CoverAttachId = r.CoverAttachID.String()
 		p.CoverUrl = CoverURL(*r.CoverAttachID)
@@ -1022,16 +1065,18 @@ func (c Service) GetProduct(ctx context.Context, idRaw string, buyer bool) (*v1.
 		return nil, domain.Invalid()
 	}
 	out := &v1.ProductDetail{Product: productVO(p), Skus: []*v1.SKU{}}
-	var policy *v1.ShopPolicy
+	policy, e := readShopPolicy(ctx, s)
+	if e != nil {
+		return nil, e
+	}
 	if buyer {
-		policy, e = readShopPolicy(ctx, s)
-		if e != nil {
-			return nil, e
-		}
 		out.Product.EffectiveExchangeNotice = mergeNotice(policy.EffectiveExchangeNotice, p.NoticeMode, p.ExchangeNotice)
 	}
 	for _, sku := range skus {
-		v := skuVO(sku)
+		v, err := buildSKUVO(p, sku, policy.GetEffectiveExchangeNotice())
+		if err != nil {
+			return nil, err
+		}
 		if p.DeliveryType == model.DeliveryCard {
 			var count int64
 			if e := s.Live("card").Where("sku_id = ? AND status = 1", sku.ID).Count(&count).Error; e != nil {
@@ -1073,8 +1118,54 @@ func (c Service) GetProduct(ctx context.Context, idRaw string, buyer bool) (*v1.
 	return out, nil
 }
 
-func skuVO(sku model.SKU) *v1.SKU {
-	return &v1.SKU{Id: sku.ID.String(), ProductId: sku.ProductID.String(), Code: sku.Code, Name: sku.Name,
-		PointsPrice: strconv.FormatInt(sku.PointsPrice, 10), SaleRevision: strconv.FormatInt(sku.SaleRevision, 10),
-		LockVersion: strconv.FormatInt(sku.LockVersion, 10), Status: int32(sku.Status), Sort: sku.Sort}
+func buildSKUVO(product model.Product, sku model.SKU, tenantDefaultNotice string) (*v1.SKU, error) {
+	guideMode := sku.UsageGuideMode
+	if guideMode == "" {
+		guideMode = model.SKUUsageGuideInherit
+	}
+	noticeMode := sku.NoticeMode
+	if noticeMode == "" {
+		noticeMode = model.SKUNoticeInherit
+	}
+	formatMode := sku.CardFormatMode
+	if formatMode == "" {
+		formatMode = model.SKUCardFormatInherit
+	}
+	v := &v1.SKU{
+		Id:              sku.ID.String(),
+		ProductId:       sku.ProductID.String(),
+		Code:            sku.Code,
+		Name:            sku.Name,
+		PointsPrice:     strconv.FormatInt(sku.PointsPrice, 10),
+		SaleRevision:    strconv.FormatInt(sku.SaleRevision, 10),
+		LockVersion:     strconv.FormatInt(sku.LockVersion, 10),
+		Status:          int32(sku.Status),
+		Sort:            sku.Sort,
+		UsageButtonText: sku.UsageButtonText,
+		RedeemUrl:       sku.RedeemURL,
+		UsageGuideMode:  guideMode,
+		UsageGuide:      sku.UsageGuide,
+		NoticeMode:      noticeMode,
+		ExchangeNotice:  sku.ExchangeNotice,
+		CardFormatMode:  formatMode,
+	}
+	if product.DeliveryType == model.DeliveryCard && formatMode == model.SKUCardFormatCustom {
+		spec, err := ParseCardFormatJSON(sku.CardFormatJSON)
+		if err != nil {
+			spec = CardFormatSpec{Mode: model.CardFormatPlain}
+		}
+		v.CardFormat = spec.ToProto()
+	}
+	resolved, err := ResolveSKUDelivery(product, sku, tenantDefaultNotice)
+	if err != nil {
+		return nil, err
+	}
+	v.EffectiveUsageGuide = resolved.UsageGuide
+	v.EffectiveExchangeNotice = resolved.ExchangeNotice
+	if product.DeliveryType == model.DeliveryCard {
+		v.EffectiveUsageButtonText = resolved.UsageButtonText
+		v.EffectiveRedeemUrl = resolved.RedeemURL
+		v.EffectiveCardFormat = resolved.CardFormat.ToProto()
+	}
+	return v, nil
 }

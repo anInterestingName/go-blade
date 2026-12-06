@@ -71,6 +71,8 @@ type Product struct {
 	ExchangeNotice string `gorm:"column:exchange_notice;type:text;not null" json:"exchange_notice"`
 	// Refundable 表示商品是否支持退换（新建与存量默认 false）。
 	Refundable bool `gorm:"column:refundable;type:boolean;not null;default:false" json:"refundable"`
+	// CardFormatJSON 表示商品默认卡密格式模板 JSON；空串表示单行原样 plain。
+	CardFormatJSON string `gorm:"column:card_format_json;type:text;not null" json:"card_format_json"`
 	// LockVersion 表示编辑并发版本。
 	LockVersion int64 `gorm:"column:lock_version;type:bigint;not null" json:"lock_version"`
 	// TenantID 表示授权租户。
@@ -112,6 +114,22 @@ type SKU struct {
 	LockVersion int64 `gorm:"column:lock_version;type:bigint;not null" json:"lock_version"`
 	// Sort 表示展示顺序。
 	Sort int32 `gorm:"column:sort;type:int;not null" json:"sort"`
+	// UsageButtonText 表示规格专属卡密主使用按钮文案；空串表示继承商品默认。
+	UsageButtonText string `gorm:"column:usage_button_text;type:varchar(40);not null" json:"usage_button_text"`
+	// RedeemURL 表示规格专属卡密外部兑换链接模板；空串表示继承商品默认。
+	RedeemURL string `gorm:"column:redeem_url;type:varchar(500);not null" json:"redeem_url"`
+	// UsageGuideMode 表示规格使用说明模式：inherit 或 custom。
+	UsageGuideMode string `gorm:"column:usage_guide_mode;type:varchar(16);not null;default:inherit" json:"usage_guide_mode"`
+	// UsageGuide 表示规格独立使用说明（仅 custom 模式有效）。
+	UsageGuide string `gorm:"column:usage_guide;type:text;not null" json:"usage_guide"`
+	// NoticeMode 表示规格兑换须知模式：inherit、prepend 或 override。
+	NoticeMode string `gorm:"column:notice_mode;type:varchar(16);not null;default:inherit" json:"notice_mode"`
+	// ExchangeNotice 表示规格独立或前置追加的兑换须知正文。
+	ExchangeNotice string `gorm:"column:exchange_notice;type:text;not null" json:"exchange_notice"`
+	// CardFormatMode 表示规格卡密格式模式：inherit 或 custom。
+	CardFormatMode string `gorm:"column:card_format_mode;type:varchar(16);not null;default:inherit" json:"card_format_mode"`
+	// CardFormatJSON 表示规格独立卡密格式模板 JSON（仅 custom 模式有效）。
+	CardFormatJSON string `gorm:"column:card_format_json;type:text;not null" json:"card_format_json"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示创建人。
@@ -332,6 +350,8 @@ type OrderItem struct {
 	ExchangeNotice string `gorm:"column:exchange_notice;type:text;not null" json:"exchange_notice"`
 	// Refundable 表示成交时的商品是否支持退换快照。
 	Refundable bool `gorm:"column:refundable;type:boolean;not null;default:false" json:"refundable"`
+	// CardFormatJSON 表示成交快照：下单时生效的卡密格式模板 JSON（空串表示单行原样 plain）。
+	CardFormatJSON string `gorm:"column:card_format_json;type:text;not null" json:"card_format_json"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示事实记录主体。

@@ -213,8 +213,11 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	}
 	if err := registerCommerceServiceContractRoutes(server, contractRuntime, func() commercev1.CommerceServiceClient { return svcCtx.CommerceClient }, CommerceServiceHooks{
 		AdjustPoints:                 handleAdjustPoints(svcCtx),
+		BatchDeleteCardsToVO:         func(r *commercev1.BatchCardOperationResult) any { return commerceBatchCardOperationResultView(r) },
 		BatchDeleteProducts:          handleBatchDeleteProducts(svcCtx),
 		BatchMoveProductCategory:     handleBatchMoveProductCategory(svcCtx),
+		BatchOperateCardsByScopeToVO: func(r *commercev1.BatchCardOperationResult) any { return commerceBatchCardOperationResultView(r) },
+		BatchSetCardStatusToVO:       func(r *commercev1.BatchCardOperationResult) any { return commerceBatchCardOperationResultView(r) },
 		BatchSetProductStatus:        handleBatchSetProductStatus(svcCtx),
 		BindFileToVO:                 func(r *commercev1.FileBinding) any { return commerceFileBindingView(r) },
 		DeleteCategoryToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
@@ -241,6 +244,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		ListFulfillmentVersionsToVO: func(r *fulfillmentv1.ListEntitlementVersionsResponse) any {
 			return commerceFulfillmentVersionsView(r)
 		},
+		ListInventorySKUOptionsToVO:    func(r *commercev1.InventorySKUOptions) any { return commerceInventorySKUOptionsView(r) },
 		ListMyEntries:                  handleListMyEntries(svcCtx),
 		ListMyOrders:                   handleListMyOrders(svcCtx),
 		ListOrderBuyerOptionsToVO:      func(r *commercev1.OrderBuyerOptions) any { return commerceOrderBuyerOptionsView(r) },
@@ -249,6 +253,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		ListSKUsToVO:                   func(r *commercev1.SKUList) any { return commerceSKUListView(r) },
 		ListShopCategoriesToVO:         func(r *commercev1.CategoryList) any { return commerceCategoryListView(r) },
 		ListShopProducts:               handleListShopProducts(svcCtx),
+		LookupCardByContentToVO:        func(r *commercev1.LookupCardResult) any { return commerceLookupCardResultView(r) },
 		MarkMyDeliveryUsedToVO:         func(r *commercev1.DeliveryUsageResult) any { return commerceDeliveryUsageResultView(r) },
 		PreviewCardsToVO:               func(r *commercev1.CardPreview) any { return commerceCardPreviewView(r) },
 		PreviewShopPurchase:            handlePreviewShopPurchase(svcCtx),
@@ -264,6 +269,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		SetAccountStatusToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
 		SetCardStatusToVO:              func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
 		SetProductStatusToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
+		TransferCardsToVO:              func(r *commercev1.BatchCardOperationResult) any { return commerceBatchCardOperationResultView(r) },
 		UploadProductCover:             handleUploadProductCover(svcCtx),
 	}); err != nil {
 		panic(err)

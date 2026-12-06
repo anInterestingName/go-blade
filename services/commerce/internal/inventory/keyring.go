@@ -70,13 +70,45 @@ func (k *Keyring) Hash(tenant string, sku snowflake.ID, content string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// Digest 计算完整规范化预览的不可伪造摘要。
+// Digest 计算完整规范化预览的不可伪造摘要（默认不跳重、严格校验模式）。
 func (k *Keyring) Digest(tenant string, sku snowflake.ID, source string, contents []string) string {
+	return k.DigestWithOptions(tenant, sku, source, false, true, contents)
+}
+
+// DigestWithOptions 计算绑定跳重开关、严格校验开关与最终入库行序列的不可伪造预览摘要。
+func (k *Keyring) DigestWithOptions(tenant string, sku snowflake.ID, source string, skipDuplicates, strictFormat bool, contents []string) string {
 	if k == nil {
 		return ""
 	}
+	skipFlag, strictFlag := "0", "0"
+	if skipDuplicates {
+		skipFlag = "1"
+	}
+	if strictFormat {
+		strictFlag = "1"
+	}
 	m := hmac.New(sha256.New, k.hashKey)
-	m.Write(framed("card-batch-v1", tenant, sku.String(), source))
+	m.Write(framed("card-batch-v2", tenant, sku.String(), source, skipFlag, strictFlag))
+	for _, c := range contents {
+		m.Write(framed(c))
+	}
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// RequestDigest 计算导入请求的不可伪造幂等参数摘要（与数据库实时状态解耦以支持安全重放）。
+func (k *Keyring) RequestDigest(tenant string, sku snowflake.ID, source, previewDigest string, skipDuplicates, strictFormat bool, contents []string) string {
+	if k == nil {
+		return ""
+	}
+	skipFlag, strictFlag := "0", "0"
+	if skipDuplicates {
+		skipFlag = "1"
+	}
+	if strictFormat {
+		strictFlag = "1"
+	}
+	m := hmac.New(sha256.New, k.hashKey)
+	m.Write(framed("card-import-req-v2", tenant, sku.String(), source, previewDigest, skipFlag, strictFlag))
 	for _, c := range contents {
 		m.Write(framed(c))
 	}

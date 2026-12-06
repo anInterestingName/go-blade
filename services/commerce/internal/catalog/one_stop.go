@@ -41,6 +41,7 @@ type parsedOneStopSKU struct {
 	entitlementVersionID string
 	attachID             *snowflake.ID
 	initialCards         []string
+	delivery             validatedSKUDelivery
 }
 
 type parsedSKURemoval struct {
@@ -71,7 +72,7 @@ func (c Service) saveProductOneStopSingle(ctx context.Context, r *v1.SaveProduct
 		CategoryId: r.CategoryId, Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType,
 		Description: r.Description, CoverAttachId: r.CoverAttachId, Sort: r.Sort, UsageButtonText: r.UsageButtonText,
 		RedeemUrl: r.RedeemUrl, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice,
-		Refundable: r.Refundable,
+		Refundable: r.Refundable, CardFormat: r.CardFormat,
 	})
 	if err != nil {
 		return nil, err
@@ -167,7 +168,7 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 		CategoryId: r.CategoryId, Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType,
 		Description: r.Description, CoverAttachId: r.CoverAttachId, Sort: r.Sort, UsageButtonText: r.UsageButtonText,
 		RedeemUrl: r.RedeemUrl, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice,
-		Refundable: r.Refundable,
+		Refundable: r.Refundable, CardFormat: r.CardFormat,
 	})
 	if err != nil {
 		return nil, err
@@ -248,6 +249,19 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 			}
 			newSKUCount++
 		}
+		skuDelivery, err := validateSKUDeliveryFields(fields.DeliveryType, skuDeliveryInput{
+			usageButtonText: item.UsageButtonText,
+			redeemURL:       item.RedeemUrl,
+			usageGuideMode:  item.UsageGuideMode,
+			usageGuide:      item.UsageGuide,
+			noticeMode:      item.NoticeMode,
+			exchangeNotice:  item.ExchangeNotice,
+			cardFormatMode:  item.CardFormatMode,
+			cardFormat:      item.CardFormat,
+		})
+		if err != nil {
+			return nil, err
+		}
 		parsedSKUs = append(parsedSKUs, parsedOneStopSKU{
 			id:                   skuID,
 			lockVersion:          item.LockVersion,
@@ -260,6 +274,7 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 			entitlementVersionID: item.EntitlementVersionId,
 			attachID:             attachID,
 			initialCards:         item.InitialCards,
+			delivery:             skuDelivery,
 		})
 	}
 	if needsInventory && inventory == nil {
@@ -583,6 +598,14 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 				row.PointsPrice = item.pointsPrice
 				row.Status = item.status
 				row.Sort = item.sort
+				row.UsageButtonText = item.delivery.usageButtonText
+				row.RedeemURL = item.delivery.redeemURL
+				row.UsageGuideMode = item.delivery.usageGuideMode
+				row.UsageGuide = item.delivery.usageGuide
+				row.NoticeMode = item.delivery.noticeMode
+				row.ExchangeNotice = item.delivery.exchangeNotice
+				row.CardFormatMode = item.delivery.cardFormatMode
+				row.CardFormatJSON = item.delivery.cardFormatJSON
 				if err := store.UpdateCatalog(ctx, &row); err != nil {
 					return err
 				}
@@ -603,11 +626,19 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 					}
 				}
 				row = model.SKU{
-					ProductID:   p.ID,
-					Code:        skuCode,
-					Name:        item.name,
-					PointsPrice: item.pointsPrice,
-					Sort:        item.sort,
+					ProductID:       p.ID,
+					Code:            skuCode,
+					Name:            item.name,
+					PointsPrice:     item.pointsPrice,
+					Sort:            item.sort,
+					UsageButtonText: item.delivery.usageButtonText,
+					RedeemURL:       item.delivery.redeemURL,
+					UsageGuideMode:  item.delivery.usageGuideMode,
+					UsageGuide:      item.delivery.usageGuide,
+					NoticeMode:      item.delivery.noticeMode,
+					ExchangeNotice:  item.delivery.exchangeNotice,
+					CardFormatMode:  item.delivery.cardFormatMode,
+					CardFormatJSON:  item.delivery.cardFormatJSON,
 				}
 				if err := tx.Insert(ctx, &row); err != nil {
 					return err
@@ -996,7 +1027,8 @@ func (c Service) DuplicateProduct(ctx context.Context, r *v1.DuplicateProductReq
 		draft := model.Product{CategoryID: original.CategoryID, Code: generated.Code, Name: generated.Name,
 			DeliveryType: original.DeliveryType, Description: original.Description, CoverAttachID: original.CoverAttachID,
 			Sort: original.Sort, UsageGuide: original.UsageGuide, UsageButtonText: original.UsageButtonText, RedeemURL: original.RedeemURL,
-			Highlights: original.Highlights, NoticeMode: original.NoticeMode, ExchangeNotice: original.ExchangeNotice, Refundable: original.Refundable}
+			Highlights: original.Highlights, NoticeMode: original.NoticeMode, ExchangeNotice: original.ExchangeNotice, Refundable: original.Refundable,
+			CardFormatJSON: original.CardFormatJSON}
 		if err := tx.Insert(ctx, &draft); err != nil {
 			return err
 		}
@@ -1038,11 +1070,19 @@ func (c Service) DuplicateProduct(ctx context.Context, r *v1.DuplicateProductReq
 				return err
 			}
 			copied := model.SKU{
-				ProductID:   draft.ID,
-				Code:        skuCode,
-				Name:        src.Name,
-				PointsPrice: src.PointsPrice,
-				Sort:        src.Sort,
+				ProductID:       draft.ID,
+				Code:            skuCode,
+				Name:            src.Name,
+				PointsPrice:     src.PointsPrice,
+				Sort:            src.Sort,
+				UsageButtonText: src.UsageButtonText,
+				RedeemURL:       src.RedeemURL,
+				UsageGuideMode:  src.UsageGuideMode,
+				UsageGuide:      src.UsageGuide,
+				NoticeMode:      src.NoticeMode,
+				ExchangeNotice:  src.ExchangeNotice,
+				CardFormatMode:  src.CardFormatMode,
+				CardFormatJSON:  src.CardFormatJSON,
 			}
 			if err := tx.Insert(ctx, &copied); err != nil {
 				return err

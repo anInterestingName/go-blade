@@ -126,6 +126,15 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 	case *model.SKU:
 		e.LockVersion = 1
 		e.SaleRevision = 1
+		if e.UsageGuideMode == "" {
+			e.UsageGuideMode = model.SKUUsageGuideInherit
+		}
+		if e.NoticeMode == "" {
+			e.NoticeMode = model.SKUNoticeInherit
+		}
+		if e.CardFormatMode == "" {
+			e.CardFormatMode = model.SKUCardFormatInherit
+		}
 	case *model.AssetAccount:
 		e.LockVersion = 0
 		e.StateRevision = 1
@@ -447,6 +456,7 @@ func (s *Store) UpdateCatalog(ctx context.Context, entity any) error {
 			updates["redeem_url"] = e.RedeemURL
 			updates["usage_guide"] = e.UsageGuide
 			updates["refundable"] = e.Refundable
+			updates["card_format_json"] = e.CardFormatJSON
 		case *model.SKU:
 			var old model.SKU
 			if err := t.GetCatalog(ctx, id, &old); err != nil {
@@ -459,6 +469,14 @@ func (s *Store) UpdateCatalog(ctx context.Context, entity any) error {
 			updates["points_price"] = e.PointsPrice
 			updates["sort"] = e.Sort
 			updates["status"] = e.Status
+			updates["usage_button_text"] = e.UsageButtonText
+			updates["redeem_url"] = e.RedeemURL
+			updates["usage_guide_mode"] = e.UsageGuideMode
+			updates["usage_guide"] = e.UsageGuide
+			updates["notice_mode"] = e.NoticeMode
+			updates["exchange_notice"] = e.ExchangeNotice
+			updates["card_format_mode"] = e.CardFormatMode
+			updates["card_format_json"] = e.CardFormatJSON
 		}
 		q, err := t.catalogQuery(ctx, table)
 		if err != nil {

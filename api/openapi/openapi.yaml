@@ -763,6 +763,77 @@ components:
           format: int64
         license:
           type: string
+    BatchCardFailure:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        code:
+          type: string
+        message:
+          type: string
+    BatchCardOperationResult:
+      type: object
+      additionalProperties: false
+      properties:
+        succeeded_count:
+          type: integer
+          format: int32
+        skipped_count:
+          type: integer
+          format: int32
+        skipped_sold_count:
+          type: integer
+          format: int32
+        failed_count:
+          type: integer
+          format: int32
+        succeeded_ids:
+          type: array
+          items:
+            type: string
+        transfer_batch_id:
+          type: string
+        failures:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchCardFailure'
+        skipped_ids:
+          type: array
+          items:
+            type: string
+        target_sku_id:
+          type: string
+        source_name:
+          type: string
+    BatchCardOperationResultVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/BatchCardOperationResult'
+          nullable: true
+    BatchDeleteCardsRequest:
+      type: object
+      additionalProperties: false
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     BatchDeleteProductsRequest:
       type: object
       required: [items]
@@ -815,6 +886,21 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BatchVersionedItem'
+    BatchOperateCardsByScopeRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        batch_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        sku_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        action:
+          type: string
     BatchProductFailure:
       type: object
       additionalProperties: false
@@ -859,6 +945,20 @@ components:
           allOf:
             - $ref: '#/components/schemas/BatchProductMutationResult'
           nullable: true
+    BatchSetCardStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [ids, status]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        status:
+          type: integer
+          format: int32
     BatchSetProductStatusRequest:
       type: object
       required: [status, items]
@@ -885,6 +985,23 @@ components:
           format: int32
         create_time:
           type: string
+        product_id:
+          type: string
+        product_name:
+          type: string
+        sku_name:
+          type: string
+        sku_code:
+          type: string
+        available_count:
+          type: string
+          format: int64
+        sold_count:
+          type: string
+          format: int64
+        disabled_count:
+          type: string
+          format: int64
     BatchSummaryResponse:
       type: object
       required: [code, success, msg, data]
@@ -1113,6 +1230,50 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    CardFormat:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+        delimiter:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardFormatField'
+    CardFormatField:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+        required:
+          type: boolean
+        sensitive:
+          type: boolean
+    CardFormatField_StrictRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+        required:
+          type: boolean
+        sensitive:
+          type: boolean
+    CardFormat_StrictRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+        delimiter:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardFormatField_StrictRequest'
     CardList:
       type: object
       additionalProperties: false
@@ -1130,6 +1291,8 @@ components:
         size:
           type: integer
           format: int32
+        status_counts:
+          $ref: '#/components/schemas/CardStatusCounts'
     CardListVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -1164,6 +1327,18 @@ components:
         error_count:
           type: integer
           format: int32
+        accepted_count:
+          type: integer
+          format: int32
+        skipped_duplicate_count:
+          type: integer
+          format: int32
+        skipped_exists_count:
+          type: integer
+          format: int32
+        relaxed_fallback_count:
+          type: integer
+          format: int32
     CardPreviewVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -1180,6 +1355,22 @@ components:
           allOf:
             - $ref: '#/components/schemas/CardPreview'
           nullable: true
+    CardStatusCounts:
+      type: object
+      additionalProperties: false
+      properties:
+        all:
+          type: string
+          format: int64
+        available:
+          type: string
+          format: int64
+        sold:
+          type: string
+          format: int64
+        disabled:
+          type: string
+          format: int64
     CardSummary:
       type: object
       additionalProperties: false
@@ -1196,6 +1387,24 @@ components:
           type: integer
           format: int32
         order_item_id:
+          type: string
+        product_id:
+          type: string
+        product_name:
+          type: string
+        sku_name:
+          type: string
+        sku_code:
+          type: string
+        batch_source_name:
+          type: string
+        order_id:
+          type: string
+        order_no:
+          type: string
+        create_time:
+          type: string
+        sold_time:
           type: string
     Category:
       type: object
@@ -1524,6 +1733,34 @@ components:
         refreshTokenSeconds:
           type: integer
           format: int32
+    CommerceV1_CardFormat:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          nullable: true
+        delimiter:
+          type: string
+          nullable: true
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/CommerceV1_CardFormatField'
+          nullable: true
+    CommerceV1_CardFormatField:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+          nullable: true
+        required:
+          type: boolean
+          nullable: true
+        sensitive:
+          type: boolean
+          nullable: true
     CommerceV1_DeleteRequest:
       type: object
       additionalProperties: false
@@ -3974,6 +4211,10 @@ components:
           type: string
         request_id:
           type: string
+        skip_duplicates:
+          type: boolean
+        strict_format:
+          type: boolean
     ImportIssue:
       type: object
       additionalProperties: false
@@ -4029,6 +4270,99 @@ components:
           type: string
         create_time:
           type: string
+    InventorySKUOption:
+      type: object
+      additionalProperties: false
+      properties:
+        product_id:
+          type: string
+        product_code:
+          type: string
+        product_name:
+          type: string
+        product_status:
+          type: integer
+          format: int32
+        sku_id:
+          type: string
+        sku_code:
+          type: string
+        sku_name:
+          type: string
+        sku_status:
+          type: integer
+          format: int32
+        points_price:
+          type: string
+        effective_redeem_url:
+          type: string
+        effective_usage_button_text:
+          type: string
+        effective_card_format:
+          $ref: '#/components/schemas/CardFormat'
+        available_count:
+          type: string
+          format: int64
+        sold_count:
+          type: string
+          format: int64
+        disabled_count:
+          type: string
+          format: int64
+        stock_status:
+          type: string
+        has_custom_delivery:
+          type: boolean
+        has_custom_format:
+          type: boolean
+    InventorySKUOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventorySKUOption'
+        total_available:
+          type: string
+          format: int64
+        total_sold:
+          type: string
+          format: int64
+        total_disabled:
+          type: string
+          format: int64
+        alert_sku_count:
+          type: string
+          format: int64
+        total_skus:
+          type: string
+          format: int64
+        low_stock_threshold:
+          type: integer
+          format: int32
+        zero_stock_skus:
+          type: string
+          format: int64
+        low_stock_skus:
+          type: string
+          format: int64
+    InventorySKUOptionsVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/InventorySKUOptions'
+          nullable: true
     ListAccountOperationsResponse:
       type: object
       additionalProperties: false
@@ -5169,6 +5503,46 @@ components:
           allOf:
             - $ref: '#/components/schemas/LoginResponse'
           nullable: true
+    LookupCardByContentRequest:
+      type: object
+      additionalProperties: false
+      required: [card_content]
+      properties:
+        card_content:
+          type: string
+          writeOnly: true
+        product_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        sku_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    LookupCardResult:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardSummary'
+    LookupCardResultVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/LookupCardResult'
+          nullable: true
     MailBrandProfile:
       type: object
       additionalProperties: false
@@ -5779,6 +6153,31 @@ components:
             type: string
           writeOnly: true
           nullable: true
+        usage_button_text:
+          type: string
+          nullable: true
+        redeem_url:
+          type: string
+          nullable: true
+        usage_guide_mode:
+          type: string
+          nullable: true
+        usage_guide:
+          type: string
+          nullable: true
+        notice_mode:
+          type: string
+          nullable: true
+        exchange_notice:
+          type: string
+          nullable: true
+        card_format_mode:
+          type: string
+          nullable: true
+        card_format:
+          allOf:
+            - $ref: '#/components/schemas/CommerceV1_CardFormat'
+          nullable: true
     Order:
       type: object
       additionalProperties: false
@@ -5958,6 +6357,8 @@ components:
           type: string
         refundable:
           type: boolean
+        card_format:
+          $ref: '#/components/schemas/CardFormat'
     OrderList:
       type: object
       additionalProperties: false
@@ -6610,6 +7011,10 @@ components:
           writeOnly: true
         source_name:
           type: string
+        skip_duplicates:
+          type: boolean
+        strict_format:
+          type: boolean
     PreviewMailTemplateRequest:
       type: object
       additionalProperties: false
@@ -6818,6 +7223,8 @@ components:
           type: string
         refundable:
           type: boolean
+        card_format:
+          $ref: '#/components/schemas/CardFormat'
     ProductCover:
       type: object
       additionalProperties: false
@@ -8917,6 +9324,32 @@ components:
           type: string
         stock_display_mode:
           type: string
+        usage_button_text:
+          type: string
+        redeem_url:
+          type: string
+        usage_guide_mode:
+          type: string
+        usage_guide:
+          type: string
+        notice_mode:
+          type: string
+        exchange_notice:
+          type: string
+        card_format_mode:
+          type: string
+        card_format:
+          $ref: '#/components/schemas/CardFormat'
+        effective_usage_button_text:
+          type: string
+        effective_redeem_url:
+          type: string
+        effective_usage_guide:
+          type: string
+        effective_exchange_notice:
+          type: string
+        effective_card_format:
+          $ref: '#/components/schemas/CardFormat'
     SKUList:
       type: object
       additionalProperties: false
@@ -9647,6 +10080,8 @@ components:
             $ref: '#/components/schemas/CommerceV1_DeleteRequest'
         refundable:
           type: boolean
+        card_format:
+          $ref: '#/components/schemas/CommerceV1_CardFormat'
     SaveProductRequest:
       type: object
       additionalProperties: false
@@ -9694,6 +10129,8 @@ components:
           type: string
         refundable:
           type: boolean
+        card_format:
+          $ref: '#/components/schemas/CardFormat_StrictRequest'
     SavePromoCampaignRequest:
       type: object
       additionalProperties: false
@@ -9947,6 +10384,22 @@ components:
           type: string
         entitlement_version_id:
           type: string
+        usage_button_text:
+          type: string
+        redeem_url:
+          type: string
+        usage_guide_mode:
+          type: string
+        usage_guide:
+          type: string
+        notice_mode:
+          type: string
+        exchange_notice:
+          type: string
+        card_format_mode:
+          type: string
+        card_format:
+          $ref: '#/components/schemas/CardFormat_StrictRequest'
     SaveShopPolicyRequest:
       type: object
       additionalProperties: false
@@ -10679,6 +11132,23 @@ components:
         sort:
           type: integer
           format: int32
+    TransferCardsRequest:
+      type: object
+      additionalProperties: false
+      required: [ids, target_sku_id]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        target_sku_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        source_name:
+          type: string
     TranslationField:
       type: object
       additionalProperties: false
@@ -13046,6 +13516,84 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/inventory/card/batch-delete:
+    post:
+      operationId: CommerceService_BatchDeleteCards
+      tags: [CommerceService]
+      summary: CommerceService.BatchDeleteCards
+      x-rpc: /commerce.v1.CommerceService/BatchDeleteCards
+      x-access: permission
+      x-permissions: ['commerce:inventory:edit']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchDeleteCardsRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchCardOperationResultVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/inventory/card/batch-status:
+    post:
+      operationId: CommerceService_BatchSetCardStatus
+      tags: [CommerceService]
+      summary: CommerceService.BatchSetCardStatus
+      x-rpc: /commerce.v1.CommerceService/BatchSetCardStatus
+      x-access: permission
+      x-permissions: ['commerce:inventory:edit']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchSetCardStatusRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchCardOperationResultVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/inventory/card/list:
     get:
       operationId: CommerceService_ListCards
@@ -13091,6 +13639,28 @@ paths:
           schema:
             type: integer
             format: int32
+        - name: product_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: order_no
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: from_time
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: to_time
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: 统一响应
@@ -13103,6 +13673,84 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CardListVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/inventory/card/lookup:
+    post:
+      operationId: CommerceService_LookupCardByContent
+      tags: [CommerceService]
+      summary: CommerceService.LookupCardByContent
+      x-rpc: /commerce.v1.CommerceService/LookupCardByContent
+      x-access: permission
+      x-permissions: ['commerce:inventory:view']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LookupCardByContentRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LookupCardResultVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/inventory/card/scope-action:
+    post:
+      operationId: CommerceService_BatchOperateCardsByScope
+      tags: [CommerceService]
+      summary: CommerceService.BatchOperateCardsByScope
+      x-rpc: /commerce.v1.CommerceService/BatchOperateCardsByScope
+      x-access: permission
+      x-permissions: ['commerce:inventory:edit']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchOperateCardsByScopeRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchCardOperationResultVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -13142,6 +13790,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MutationResultVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/inventory/card/transfer:
+    post:
+      operationId: CommerceService_TransferCards
+      tags: [CommerceService]
+      summary: CommerceService.TransferCards
+      x-rpc: /commerce.v1.CommerceService/TransferCards
+      x-access: permission
+      x-permissions: ['commerce:inventory:edit']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferCardsRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchCardOperationResultVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -13224,6 +13911,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CardPreviewVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/inventory/sku-options:
+    get:
+      operationId: CommerceService_ListInventorySKUOptions
+      tags: [CommerceService]
+      summary: CommerceService.ListInventorySKUOptions
+      x-rpc: /commerce.v1.CommerceService/ListInventorySKUOptions
+      x-access: permission
+      x-permissions: ['commerce:inventory:view']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: only_alert
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: product_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventorySKUOptionsVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":

@@ -211,6 +211,66 @@ func (s *Server) SetCardStatus(ctx context.Context, r *v1.SetCardStatusRequest) 
 	return result, domain.PublicError(err)
 }
 
+// ListInventorySKUOptions 聚合返回当前租户授权范围内的 CARD 商品规格与库存分布。
+func (s *Server) ListInventorySKUOptions(ctx context.Context, r *v1.InventorySKUOptionsRequest) (*v1.InventorySKUOptions, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionInventoryView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.inventory.ListSKUOptions(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// LookupCardByContent 通过 HMAC 盲索引定位活跃卡密摘要，严禁返回或记录明文。
+func (s *Server) LookupCardByContent(ctx context.Context, r *v1.LookupCardByContentRequest) (*v1.LookupCardResult, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionInventoryView, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.inventory.LookupByContent(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// BatchSetCardStatus 勾选批量停用或启用未售卡密。
+func (s *Server) BatchSetCardStatus(ctx context.Context, r *v1.BatchSetCardStatusRequest) (*v1.BatchCardOperationResult, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionInventoryEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.inventory.BatchSetStatus(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// BatchDeleteCards 勾选批量逻辑删除未售卡密。
+func (s *Server) BatchDeleteCards(ctx context.Context, r *v1.BatchDeleteCardsRequest) (*v1.BatchCardOperationResult, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionInventoryEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.inventory.BatchDelete(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// BatchOperateCardsByScope 按批次或规格范围整批停用、启用或清理未售/已停用卡密。
+func (s *Server) BatchOperateCardsByScope(ctx context.Context, r *v1.BatchOperateCardsByScopeRequest) (*v1.BatchCardOperationResult, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionInventoryEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.inventory.BatchOperateByScope(ctx, r)
+	return result, domain.PublicError(err)
+}
+
+// TransferCards 将未售卡密在事务内解密重加密转移至目标规格。
+func (s *Server) TransferCards(ctx context.Context, r *v1.TransferCardsRequest) (*v1.BatchCardOperationResult, error) {
+	ctx, _, err := s.authorize(ctx, v1.PermissionInventoryEdit, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.inventory.Transfer(ctx, r)
+	return result, domain.PublicError(err)
+}
+
 // ListAccounts 执行对应后台授权领域操作并返回安全契约。
 func (s *Server) ListAccounts(ctx context.Context, r *v1.AccountListRequest) (*v1.AccountList, error) {
 	ctx, _, err := s.authorize(ctx, v1.PermissionAssetView, "")

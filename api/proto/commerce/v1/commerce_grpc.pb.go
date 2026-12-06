@@ -41,6 +41,12 @@ const (
 	CommerceService_PreviewCards_FullMethodName               = "/commerce.v1.CommerceService/PreviewCards"
 	CommerceService_ImportCards_FullMethodName                = "/commerce.v1.CommerceService/ImportCards"
 	CommerceService_SetCardStatus_FullMethodName              = "/commerce.v1.CommerceService/SetCardStatus"
+	CommerceService_ListInventorySKUOptions_FullMethodName    = "/commerce.v1.CommerceService/ListInventorySKUOptions"
+	CommerceService_LookupCardByContent_FullMethodName        = "/commerce.v1.CommerceService/LookupCardByContent"
+	CommerceService_BatchSetCardStatus_FullMethodName         = "/commerce.v1.CommerceService/BatchSetCardStatus"
+	CommerceService_BatchDeleteCards_FullMethodName           = "/commerce.v1.CommerceService/BatchDeleteCards"
+	CommerceService_BatchOperateCardsByScope_FullMethodName   = "/commerce.v1.CommerceService/BatchOperateCardsByScope"
+	CommerceService_TransferCards_FullMethodName              = "/commerce.v1.CommerceService/TransferCards"
 	CommerceService_ListAccounts_FullMethodName               = "/commerce.v1.CommerceService/ListAccounts"
 	CommerceService_AdjustPoints_FullMethodName               = "/commerce.v1.CommerceService/AdjustPoints"
 	CommerceService_ReverseEntry_FullMethodName               = "/commerce.v1.CommerceService/ReverseEntry"
@@ -119,6 +125,18 @@ type CommerceServiceClient interface {
 	ImportCards(ctx context.Context, in *ImportCardsRequest, opts ...grpc.CallOption) (*BatchSummary, error)
 	// SetCardStatus 对应POST /blade-commerce/inventory/card/status，commerce:inventory:edit。
 	SetCardStatus(ctx context.Context, in *SetCardStatusRequest, opts ...grpc.CallOption) (*MutationResult, error)
+	// ListInventorySKUOptions 对应GET /blade-commerce/inventory/sku-options，commerce:inventory:view。
+	ListInventorySKUOptions(ctx context.Context, in *InventorySKUOptionsRequest, opts ...grpc.CallOption) (*InventorySKUOptions, error)
+	// LookupCardByContent 对应POST /blade-commerce/inventory/card/lookup，commerce:inventory:view。
+	LookupCardByContent(ctx context.Context, in *LookupCardByContentRequest, opts ...grpc.CallOption) (*LookupCardResult, error)
+	// BatchSetCardStatus 对应POST /blade-commerce/inventory/card/batch-status，commerce:inventory:edit。
+	BatchSetCardStatus(ctx context.Context, in *BatchSetCardStatusRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error)
+	// BatchDeleteCards 对应POST /blade-commerce/inventory/card/batch-delete，commerce:inventory:edit。
+	BatchDeleteCards(ctx context.Context, in *BatchDeleteCardsRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error)
+	// BatchOperateCardsByScope 对应POST /blade-commerce/inventory/card/scope-action，commerce:inventory:edit。
+	BatchOperateCardsByScope(ctx context.Context, in *BatchOperateCardsByScopeRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error)
+	// TransferCards 对应POST /blade-commerce/inventory/card/transfer，commerce:inventory:edit。
+	TransferCards(ctx context.Context, in *TransferCardsRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error)
 	// ListAccounts 对应GET /blade-commerce/asset/account/list，commerce:asset:view。
 	ListAccounts(ctx context.Context, in *AccountListRequest, opts ...grpc.CallOption) (*AccountList, error)
 	// AdjustPoints 对应POST /blade-commerce/asset/adjust，commerce:asset:adjust。
@@ -377,6 +395,66 @@ func (c *commerceServiceClient) SetCardStatus(ctx context.Context, in *SetCardSt
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(MutationResult)
 	err := c.cc.Invoke(ctx, CommerceService_SetCardStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commerceServiceClient) ListInventorySKUOptions(ctx context.Context, in *InventorySKUOptionsRequest, opts ...grpc.CallOption) (*InventorySKUOptions, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InventorySKUOptions)
+	err := c.cc.Invoke(ctx, CommerceService_ListInventorySKUOptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commerceServiceClient) LookupCardByContent(ctx context.Context, in *LookupCardByContentRequest, opts ...grpc.CallOption) (*LookupCardResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LookupCardResult)
+	err := c.cc.Invoke(ctx, CommerceService_LookupCardByContent_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commerceServiceClient) BatchSetCardStatus(ctx context.Context, in *BatchSetCardStatusRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchCardOperationResult)
+	err := c.cc.Invoke(ctx, CommerceService_BatchSetCardStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commerceServiceClient) BatchDeleteCards(ctx context.Context, in *BatchDeleteCardsRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchCardOperationResult)
+	err := c.cc.Invoke(ctx, CommerceService_BatchDeleteCards_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commerceServiceClient) BatchOperateCardsByScope(ctx context.Context, in *BatchOperateCardsByScopeRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchCardOperationResult)
+	err := c.cc.Invoke(ctx, CommerceService_BatchOperateCardsByScope_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commerceServiceClient) TransferCards(ctx context.Context, in *TransferCardsRequest, opts ...grpc.CallOption) (*BatchCardOperationResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchCardOperationResult)
+	err := c.cc.Invoke(ctx, CommerceService_TransferCards_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -747,6 +825,18 @@ type CommerceServiceServer interface {
 	ImportCards(context.Context, *ImportCardsRequest) (*BatchSummary, error)
 	// SetCardStatus 对应POST /blade-commerce/inventory/card/status，commerce:inventory:edit。
 	SetCardStatus(context.Context, *SetCardStatusRequest) (*MutationResult, error)
+	// ListInventorySKUOptions 对应GET /blade-commerce/inventory/sku-options，commerce:inventory:view。
+	ListInventorySKUOptions(context.Context, *InventorySKUOptionsRequest) (*InventorySKUOptions, error)
+	// LookupCardByContent 对应POST /blade-commerce/inventory/card/lookup，commerce:inventory:view。
+	LookupCardByContent(context.Context, *LookupCardByContentRequest) (*LookupCardResult, error)
+	// BatchSetCardStatus 对应POST /blade-commerce/inventory/card/batch-status，commerce:inventory:edit。
+	BatchSetCardStatus(context.Context, *BatchSetCardStatusRequest) (*BatchCardOperationResult, error)
+	// BatchDeleteCards 对应POST /blade-commerce/inventory/card/batch-delete，commerce:inventory:edit。
+	BatchDeleteCards(context.Context, *BatchDeleteCardsRequest) (*BatchCardOperationResult, error)
+	// BatchOperateCardsByScope 对应POST /blade-commerce/inventory/card/scope-action，commerce:inventory:edit。
+	BatchOperateCardsByScope(context.Context, *BatchOperateCardsByScopeRequest) (*BatchCardOperationResult, error)
+	// TransferCards 对应POST /blade-commerce/inventory/card/transfer，commerce:inventory:edit。
+	TransferCards(context.Context, *TransferCardsRequest) (*BatchCardOperationResult, error)
 	// ListAccounts 对应GET /blade-commerce/asset/account/list，commerce:asset:view。
 	ListAccounts(context.Context, *AccountListRequest) (*AccountList, error)
 	// AdjustPoints 对应POST /blade-commerce/asset/adjust，commerce:asset:adjust。
@@ -877,6 +967,24 @@ func (UnimplementedCommerceServiceServer) ImportCards(context.Context, *ImportCa
 }
 func (UnimplementedCommerceServiceServer) SetCardStatus(context.Context, *SetCardStatusRequest) (*MutationResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetCardStatus not implemented")
+}
+func (UnimplementedCommerceServiceServer) ListInventorySKUOptions(context.Context, *InventorySKUOptionsRequest) (*InventorySKUOptions, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListInventorySKUOptions not implemented")
+}
+func (UnimplementedCommerceServiceServer) LookupCardByContent(context.Context, *LookupCardByContentRequest) (*LookupCardResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method LookupCardByContent not implemented")
+}
+func (UnimplementedCommerceServiceServer) BatchSetCardStatus(context.Context, *BatchSetCardStatusRequest) (*BatchCardOperationResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchSetCardStatus not implemented")
+}
+func (UnimplementedCommerceServiceServer) BatchDeleteCards(context.Context, *BatchDeleteCardsRequest) (*BatchCardOperationResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchDeleteCards not implemented")
+}
+func (UnimplementedCommerceServiceServer) BatchOperateCardsByScope(context.Context, *BatchOperateCardsByScopeRequest) (*BatchCardOperationResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchOperateCardsByScope not implemented")
+}
+func (UnimplementedCommerceServiceServer) TransferCards(context.Context, *TransferCardsRequest) (*BatchCardOperationResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method TransferCards not implemented")
 }
 func (UnimplementedCommerceServiceServer) ListAccounts(context.Context, *AccountListRequest) (*AccountList, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListAccounts not implemented")
@@ -1333,6 +1441,114 @@ func _CommerceService_SetCardStatus_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(CommerceServiceServer).SetCardStatus(ctx, req.(*SetCardStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommerceService_ListInventorySKUOptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InventorySKUOptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).ListInventorySKUOptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_ListInventorySKUOptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).ListInventorySKUOptions(ctx, req.(*InventorySKUOptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommerceService_LookupCardByContent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LookupCardByContentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).LookupCardByContent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_LookupCardByContent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).LookupCardByContent(ctx, req.(*LookupCardByContentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommerceService_BatchSetCardStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchSetCardStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).BatchSetCardStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_BatchSetCardStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).BatchSetCardStatus(ctx, req.(*BatchSetCardStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommerceService_BatchDeleteCards_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchDeleteCardsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).BatchDeleteCards(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_BatchDeleteCards_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).BatchDeleteCards(ctx, req.(*BatchDeleteCardsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommerceService_BatchOperateCardsByScope_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchOperateCardsByScopeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).BatchOperateCardsByScope(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_BatchOperateCardsByScope_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).BatchOperateCardsByScope(ctx, req.(*BatchOperateCardsByScopeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommerceService_TransferCards_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransferCardsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).TransferCards(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_TransferCards_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).TransferCards(ctx, req.(*TransferCardsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1995,6 +2211,30 @@ var CommerceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetCardStatus",
 			Handler:    _CommerceService_SetCardStatus_Handler,
+		},
+		{
+			MethodName: "ListInventorySKUOptions",
+			Handler:    _CommerceService_ListInventorySKUOptions_Handler,
+		},
+		{
+			MethodName: "LookupCardByContent",
+			Handler:    _CommerceService_LookupCardByContent_Handler,
+		},
+		{
+			MethodName: "BatchSetCardStatus",
+			Handler:    _CommerceService_BatchSetCardStatus_Handler,
+		},
+		{
+			MethodName: "BatchDeleteCards",
+			Handler:    _CommerceService_BatchDeleteCards_Handler,
+		},
+		{
+			MethodName: "BatchOperateCardsByScope",
+			Handler:    _CommerceService_BatchOperateCardsByScope_Handler,
+		},
+		{
+			MethodName: "TransferCards",
+			Handler:    _CommerceService_TransferCards_Handler,
 		},
 		{
 			MethodName: "ListAccounts",

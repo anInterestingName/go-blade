@@ -519,3 +519,45 @@ func TestFulfillDirectPurchase_FallbackMatrixAndFrozenRetry(t *testing.T) {
 	require.True(t, outUnfrozen.Completed)
 	_ = time.Now()
 }
+
+func TestFulfillDirectPurchase_CardSKUDeliverySnapshot(t *testing.T) {
+	svc, db, keys := setupDirectFulfillOrderService(t)
+	ctx := tenant.WithTenant(context.Background(), "shop")
+
+	recID, _, _, prodID, skuID := seedDirectFulfillScenario(t, db, keys, model.DeliveryCard, 800, 1, false, 0, 0, 1)
+	prodFormat := `{"mode":"structured","delimiter":"----","fields":[{"label":"卡号","required":true,"sensitive":false},{"label":"卡密","required":true,"sensitive":true}]}`
+	skuFormat := `{"mode":"structured","delimiter":"|","fields":[{"label":"账号","required":true,"sensitive":false},{"label":"密码","required":true,"sensitive":true}]}`
+	require.NoError(t, db.Table("blade_commerce_product").Where("id = ?", prodID).Updates(map[string]any{
+		"usage_button_text": "SPU按钮",
+		"redeem_url":        "https://spu.example.com/{code}",
+		"usage_guide":       "SPU说明",
+		"notice_mode":       "override",
+		"exchange_notice":   "SPU须知",
+		"card_format_json":  prodFormat,
+		"refundable":        true,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_sku").Where("id = ?", skuID).Updates(map[string]any{
+		"usage_button_text": "SKU定制按钮",
+		"redeem_url":        "https://sku.example.com/{code}",
+		"usage_guide_mode":  model.SKUUsageGuideCustom,
+		"usage_guide":       "SKU定制使用步骤",
+		"notice_mode":       model.SKUNoticePrepend,
+		"exchange_notice":   "SKU前置提示",
+		"card_format_mode":  model.SKUCardFormatCustom,
+		"card_format_json":  skuFormat,
+	}).Error)
+
+	out, err := svc.FulfillDirectPurchase(ctx, nil, recID)
+	require.NoError(t, err)
+	require.True(t, out.Completed)
+
+	var item model.OrderItem
+	require.NoError(t, db.Table("blade_commerce_order_item").Where("order_id = ?", out.OrderID).Take(&item).Error)
+	require.Equal(t, "SKU定制按钮", item.UsageButtonText)
+	require.Equal(t, "https://sku.example.com/{code}", item.RedeemURL)
+	require.Equal(t, "SKU定制使用步骤", item.UsageGuide)
+	require.Contains(t, item.ExchangeNotice, "SKU前置提示")
+	require.Contains(t, item.ExchangeNotice, "SPU须知")
+	require.Equal(t, skuFormat, item.CardFormatJSON)
+	require.True(t, item.Refundable)
+}

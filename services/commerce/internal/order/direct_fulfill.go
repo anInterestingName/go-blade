@@ -344,7 +344,7 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 		if err := buyerTx.Insert(buyerCtx, &ord); err != nil {
 			return err
 		}
-		notice, err := catalog.EffectiveExchangeNotice(buyerCtx, &buyerTx, *product)
+		resolved, err := catalog.ResolveSKUDeliveryWithSession(buyerCtx, &buyerTx, *product, *sku)
 		if err != nil {
 			return err
 		}
@@ -360,13 +360,14 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			PointsPrice:    sku.PointsPrice,
 			Quantity:       dp.Quantity,
 			TotalPoints:    dp.TotalPoints,
-			UsageGuide:     product.UsageGuide,
-			ExchangeNotice: notice,
-			Refundable:     product.Refundable,
+			UsageGuide:     resolved.UsageGuide,
+			ExchangeNotice: resolved.ExchangeNotice,
+			Refundable:     resolved.Refundable,
 		}
 		if product.DeliveryType == model.DeliveryCard {
-			item.UsageButtonText = product.UsageButtonText
-			item.RedeemURL = product.RedeemURL
+			item.UsageButtonText = resolved.UsageButtonText
+			item.RedeemURL = resolved.RedeemURL
+			item.CardFormatJSON = resolved.CardFormatJSON
 		} else if product.DeliveryType == model.DeliveryFile {
 			item.ProductAssetID = &fileAsset.ID
 			item.AssetDisplayName = &fileAsset.DisplayName
