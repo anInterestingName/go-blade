@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func panelUser(w http.ResponseWriter, username, state, note string, quota any, nextPlan any, includePlan bool, expires ...int64) {
@@ -244,5 +245,99 @@ func TestVPNSudoPanelAccounts(t *testing.T) {
 	}
 	if _, err := client.FindCreatedAccount(t.Context(), "no_marker", "", "vless", AccountChange{}); !errors.Is(err, ErrWriteConflict) {
 		t.Fatalf("空标记应拒绝认领: %v", err)
+	}
+}
+
+// TestWriteAccountUnauthorizedInvalidatesTokenAndMarksNotSent 验证写请求遇 401 时失效缓存令牌并标记未发送可重试。
+func TestWriteAccountUnauthorizedInvalidatesTokenAndMarksNotSent(t *testing.T) {
+	const marker = "retry-marker"
+	var logins, puts, posts atomic.Int32
+	var rejectAuth atomic.Bool
+	rejectAuth.Store(true)
+	now := time.Unix(1700000000, 0)
+
+	client := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/admin/token" {
+			n := logins.Add(1)
+			emitToken(w, "admin", now.Add(time.Duration(n)*5*time.Minute).Unix())
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/narrow_win":
+			panelUser(w, "narrow_win", "active", "", nil, nil, true)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/user/narrow_win":
+			puts.Add(1)
+			if rejectAuth.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			panelUser(w, "narrow_win", "disabled", "", nil, nil, true)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/user":
+			posts.Add(1)
+			if rejectAuth.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			panelUser(w, "created_retry", "active", marker, nil, nil, true)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/user_forbidden":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			t.Errorf("意外请求: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	client.now = func() time.Time { return now }
+
+	// 1. GET 成功但紧随其后的 PUT 遇到 401：应失效令牌并同时包含 ErrWriteRejected 与 ErrWriteNotSent。
+	disable := false
+	_, err := client.ChangeAccount(t.Context(), "narrow_win", testRemoteVersion, AccountChange{Enabled: &disable})
+	if !errors.Is(err, ErrWriteRejected) || !errors.Is(err, ErrWriteNotSent) {
+		t.Fatalf("PUT 401 应返回 ErrWriteRejected + ErrWriteNotSent，实际: %v", err)
+	}
+	if puts.Load() != 1 || logins.Load() != 1 {
+		t.Fatalf("预期 puts=1 logins=1，实际 puts=%d logins=%d", puts.Load(), logins.Load())
+	}
+
+	// 2. 令牌已失效且仍在登录冷却期内：CreateAccount 不会拿旧令牌发 POST，仍返回 ErrWriteNotSent。
+	_, err = client.CreateAccount(t.Context(), "created_retry", marker, "vless", AccountChange{})
+	if !errors.Is(err, ErrWriteRejected) || !errors.Is(err, ErrWriteNotSent) {
+		t.Fatalf("冷却期内未重登应返回 ErrWriteRejected + ErrWriteNotSent，实际: %v", err)
+	}
+	if posts.Load() != 0 {
+		t.Fatalf("旧令牌未清缓存导致继续发送了 POST: posts=%d", posts.Load())
+	}
+
+	// 3. 冷却期过后重新登录获取新令牌，PUT 与 POST 均应恢复成功。
+	now = now.Add(loginInterval + time.Second)
+	rejectAuth.Store(false)
+	out, err := client.ChangeAccount(t.Context(), "narrow_win", testRemoteVersion, AccountChange{Enabled: &disable})
+	if err != nil || out.Status != "disabled" {
+		t.Fatalf("刷新令牌后 ChangeAccount 重试失败: %v %v", out, err)
+	}
+	if logins.Load() != 2 || puts.Load() != 2 {
+		t.Fatalf("预期刷新后 logins=2 puts=2，实际 logins=%d puts=%d", logins.Load(), puts.Load())
+	}
+
+	// 4. 冷却期后再遇 CreateAccount 401 同样清缓存并可重试成功。
+	now = now.Add(loginInterval + time.Second)
+	rejectAuth.Store(true)
+	_, err = client.CreateAccount(t.Context(), "created_retry", marker, "vless", AccountChange{})
+	if !errors.Is(err, ErrWriteRejected) || !errors.Is(err, ErrWriteNotSent) {
+		t.Fatalf("POST 401 应返回 ErrWriteRejected + ErrWriteNotSent，实际: %v", err)
+	}
+	now = now.Add(loginInterval + time.Second)
+	rejectAuth.Store(false)
+	created, err := client.CreateAccount(t.Context(), "created_retry", marker, "vless", AccountChange{})
+	if err != nil || created.Username != "created_retry" {
+		t.Fatalf("刷新令牌后 CreateAccount 重试失败: %v %v", created, err)
+	}
+
+	// 5. 403/400 等非 401 拒绝仍仅返回 ErrWriteRejected（不包含 ErrWriteNotSent），且不失效令牌。
+	if _, err := client.writeAccount(t.Context(), http.MethodPost, "/api/user_forbidden", "/api/user", map[string]string{}); !errors.Is(err, ErrWriteRejected) || errors.Is(err, ErrWriteNotSent) {
+		t.Fatalf("403 应保持永久拒绝而不标记未发送，实际: %v", err)
+	}
+	if client.token == nil {
+		t.Fatal("403 不应清空已缓存的管理员令牌")
 	}
 }

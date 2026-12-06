@@ -317,7 +317,9 @@ func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding)
 			id, panel, err := s.resolvePanel(remoteCtx, key)
 			batch.id, batch.err = id, err
 			if err == nil {
-				batch.remote, batch.err = panel.Accounts(remoteCtx, batch.names)
+				panelCtx, panelCancel := s.panelAccountsContext(remoteCtx, len(batch.names))
+				defer panelCancel()
+				batch.remote, batch.err = panel.Accounts(panelCtx, batch.names)
 			}
 		})
 	}
@@ -401,12 +403,37 @@ func (s *Server) GetAccount(ctx context.Context, req *v1.AccountIDRequest) (*v1.
 	return view, nil
 }
 
+const (
+	panelAccountBatchSize    = 50
+	defaultPanelBatchTimeout = 2600 * time.Millisecond
+	panelBatchTimeoutSlack   = 200 * time.Millisecond
+	maxPanelAccountsTimeout  = 10 * time.Second
+)
+
 func accountSnapshotContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if deadline, ok := ctx.Deadline(); ok {
 		// 给本地记录投影和 RPC 返回留出时间，以便上游超时时仍可返回本地结果。
 		return context.WithDeadline(ctx, deadline.Add(-100*time.Millisecond))
 	}
 	return context.WithCancel(ctx)
+}
+
+func (s *Server) panelAccountsContext(ctx context.Context, userCount int) (context.Context, context.CancelFunc) {
+	perBatch := defaultPanelBatchTimeout
+	if s.panels != nil && s.panels.config.Timeout > 0 {
+		perBatch = s.panels.config.Timeout
+	}
+	batches := max((userCount+panelAccountBatchSize-1)/panelAccountBatchSize, 1)
+	budget := time.Duration(batches) * perBatch
+	minBudget := perBatch + panelBatchTimeoutSlack
+	if budget < minBudget {
+		budget = minBudget
+	}
+	maxBudget := max(maxPanelAccountsTimeout, minBudget)
+	if budget > maxBudget {
+		budget = maxBudget
+	}
+	return context.WithTimeout(ctx, budget)
 }
 
 // GetAccountUsage 检查本地归属与数据范围，再查询近期用量总计。
