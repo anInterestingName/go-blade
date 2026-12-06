@@ -30,6 +30,15 @@ func enableRegistrationFixture(t *testing.T, s *AuthServer, sink *inbox) (*AuthS
 	t.Helper()
 	ctx := tenant.WithTenant(t.Context(), "100001")
 	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", Status: 1}).Error)
+	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Create(&model.Role{
+		ID:        1001,
+		TenantID:  "100001",
+		RoleName:  "普通用户",
+		RoleAlias: "user",
+		Sort:      10,
+		Status:    1,
+		IsDeleted: 0,
+	}).Error)
 	s.svcCtx.Config.Auth.RegisterEnabled = true
 	s.svcCtx.Config.Auth.PasswordEmailRequired = true
 	return s, ctx, sink
@@ -255,4 +264,73 @@ func TestRegistrationAvailability(t *testing.T) {
 	var count int64
 	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Model(&model.EmailCode{}).Count(&count).Error)
 	require.Zero(t, count)
+}
+
+// TestRegistrationStrictUserRoleOnly 验证自注册仅匹配启用状态的 role_alias="user" 角色，禁止兜底其他角色或允许无角色注册。
+func TestRegistrationStrictUserRoleOnly(t *testing.T) {
+	registerCandidate := func(t *testing.T, s *AuthServer, ctx context.Context, sink *inbox, email string) error {
+		t.Helper()
+		start := registrationStart(t, s, ctx, "", email)
+		_, err := s.Register(ctx, &authv1.RegisterRequest{
+			Email:           email,
+			EmailCode:       sink.code,
+			Transaction:     start.Transaction,
+			Password:        "Secret1234",
+			ConfirmPassword: "Secret1234",
+		})
+		return err
+	}
+
+	t.Run("rejects_when_only_non_user_roles_exist", func(t *testing.T) {
+		s, db, _, _, _, sink := authFixture(t)
+		require.NoError(t, db.AutoMigrate(&model.Tenant{}, &model.Param{}, &model.EmailFlow{}, &model.EmailRecovery{}))
+		ctx := tenant.WithTenant(t.Context(), "100001")
+		require.NoError(t, db.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", Status: 1}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 201, TenantID: "100001", RoleName: "运维", RoleAlias: "ops", Sort: 1, Status: 1, IsDeleted: 0}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 202, TenantID: "100001", RoleName: "超管", RoleAlias: "administrator", Sort: 2, Status: 1, IsDeleted: 0}).Error)
+		s.svcCtx.Config.Auth.RegisterEnabled = true
+
+		err := registerCandidate(t, s, ctx, sink, "no-user-role@example.test")
+		require.Error(t, err)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		var count int64
+		require.NoError(t, db.WithContext(ctx).Model(&model.User{}).Where("email = ?", "no-user-role@example.test").Count(&count).Error)
+		require.Zero(t, count)
+	})
+
+	t.Run("rejects_disabled_or_deleted_user_role", func(t *testing.T) {
+		s, db, _, _, _, sink := authFixture(t)
+		require.NoError(t, db.AutoMigrate(&model.Tenant{}, &model.Param{}, &model.EmailFlow{}, &model.EmailRecovery{}))
+		ctx := tenant.WithTenant(t.Context(), "100001")
+		require.NoError(t, db.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", Status: 1}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 301, TenantID: "100001", RoleName: "停用普通用户", RoleAlias: "user", Sort: 1, Status: 2, IsDeleted: 0}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 302, TenantID: "100001", RoleName: "已删普通用户", RoleAlias: "user", Sort: 2, Status: 1, IsDeleted: 1}).Error)
+		s.svcCtx.Config.Auth.RegisterEnabled = true
+
+		err := registerCandidate(t, s, ctx, sink, "inactive-user-role@example.test")
+		require.Error(t, err)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		var count int64
+		require.NoError(t, db.WithContext(ctx).Model(&model.User{}).Where("email = ?", "inactive-user-role@example.test").Count(&count).Error)
+		require.Zero(t, count)
+	})
+
+	t.Run("binds_active_user_role_even_with_higher_sort", func(t *testing.T) {
+		s, db, _, _, _, sink := authFixture(t)
+		require.NoError(t, db.AutoMigrate(&model.Tenant{}, &model.Param{}, &model.EmailFlow{}, &model.EmailRecovery{}))
+		ctx := tenant.WithTenant(t.Context(), "100001")
+		require.NoError(t, db.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", Status: 1}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 401, TenantID: "100001", RoleName: "审计员", RoleAlias: "auditor", Sort: 1, Status: 1, IsDeleted: 0}).Error)
+		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 402, TenantID: "100001", RoleName: "普通用户", RoleAlias: "user", Sort: 99, Status: 1, IsDeleted: 0}).Error)
+		s.svcCtx.Config.Auth.RegisterEnabled = true
+
+		err := registerCandidate(t, s, ctx, sink, "active-user-role@example.test")
+		require.NoError(t, err)
+
+		var created model.User
+		require.NoError(t, db.WithContext(ctx).Where("email = ?", "active-user-role@example.test").First(&created).Error)
+		require.Equal(t, "402", created.RoleID)
+	})
 }

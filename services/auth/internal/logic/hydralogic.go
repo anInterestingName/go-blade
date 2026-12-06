@@ -3,6 +3,7 @@ package logic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -98,6 +99,21 @@ func (l *HydraLogic) GetLoginChallenge(req *types.GetLoginChallengeReq) (*types.
 	return resp, nil
 }
 
+const maxHydraRememberForSeconds int64 = 86400
+
+func validateHydraRemember(remember bool, rememberFor int64) (bool, int64, error) {
+	if rememberFor < 0 || rememberFor > maxHydraRememberForSeconds {
+		return false, 0, xerr.NewCodeError(xerr.RequestParamError, "记住时长必须在 1 至 86400 秒之间")
+	}
+	if !remember {
+		return false, 0, nil
+	}
+	if rememberFor <= 0 {
+		return false, 0, xerr.NewCodeError(xerr.RequestParamError, "启用记住会话时记住时长必须大于 0 且不超过 86400 秒")
+	}
+	return true, rememberFor, nil
+}
+
 // AcceptLoginChallenge 校验验证码、多租户用户状态与密码，通过后将 BladeClaims 写入 Hydra AcceptLogin 的 context 并返回 redirect_to。
 func (l *HydraLogic) AcceptLoginChallenge(req *types.AcceptLoginChallengeReq) (*types.ChallengeRedirectResp, error) {
 	if req == nil {
@@ -107,6 +123,14 @@ func (l *HydraLogic) AcceptLoginChallenge(req *types.AcceptLoginChallengeReq) (*
 	challenge := strings.TrimSpace(req.LoginChallenge)
 	if challenge == "" {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "login_challenge 不能为空")
+	}
+	remember, rememberFor, err := validateHydraRemember(req.Remember, req.RememberFor)
+	if err != nil {
+		return nil, err
+	}
+	if l.svcCtx != nil && l.svcCtx.Config.Auth.PasswordEmailRequired {
+		remember = false
+		rememberFor = 0
 	}
 
 	cli, err := l.ensureHydraClient()
@@ -146,8 +170,8 @@ func (l *HydraLogic) AcceptLoginChallenge(req *types.AcceptLoginChallengeReq) (*
 
 	redirectResp, err := cli.AcceptLoginRequest(l.ctx, challenge, hydra.AcceptLoginBody{
 		Subject:     subject,
-		Remember:    req.Remember && !l.svcCtx.Config.Auth.PasswordEmailRequired,
-		RememberFor: req.RememberFor,
+		Remember:    remember,
+		RememberFor: rememberFor,
 		Context:     claimsContext,
 	})
 	if err != nil {
@@ -214,8 +238,9 @@ func (l *HydraLogic) AcceptConsentChallenge(req *types.AcceptConsentChallengeReq
 			return nil, xerr.NewCodeError(xerr.RequestParamError, "授权范围超出原始请求")
 		}
 	}
-	if req.RememberFor < 0 || req.RememberFor > 86400 {
-		return nil, xerr.NewCodeError(xerr.RequestParamError, "记住授权时长必须在一天以内")
+	remember, rememberFor, err := validateHydraRemember(req.Remember, req.RememberFor)
+	if err != nil {
+		return nil, err
 	}
 
 	accessTokenClaims := make(map[string]any, len(claimsMap)+1)
@@ -229,8 +254,8 @@ func (l *HydraLogic) AcceptConsentChallenge(req *types.AcceptConsentChallengeReq
 	redirectResp, err := cli.AcceptConsentRequest(l.ctx, challenge, hydra.AcceptConsentBody{
 		GrantScope:               grantScope,
 		GrantAccessTokenAudience: consentReq.RequestedAccessTokenAudience,
-		Remember:                 req.Remember,
-		RememberFor:              req.RememberFor,
+		Remember:                 remember,
+		RememberFor:              rememberFor,
 		Session: &hydra.ConsentSession{
 			AccessToken: accessTokenClaims,
 			IDToken:     idTokenClaims,
@@ -258,19 +283,27 @@ func (l *HydraLogic) AcceptLogoutChallenge(req *types.AcceptLogoutChallengeReq) 
 
 	revoked := false
 	if accessToken != "" {
-		var claims *jwt.BladeClaims
-		if l.svcCtx != nil && l.svcCtx.JWTHandler != nil {
-			claims, _ = l.svcCtx.JWTHandler.ParseTokenCtx(l.ctx, accessToken)
+		var (
+			claims *jwt.BladeClaims
+			err    error
+		)
+		if l.svcCtx != nil && l.svcCtx.TokenValidator != nil {
+			claims, err = l.svcCtx.TokenValidator.ValidateToken(l.ctx, accessToken)
+		} else if l.svcCtx != nil && l.svcCtx.JWTHandler != nil {
+			claims, err = l.svcCtx.JWTHandler.ParseTokenCtx(l.ctx, accessToken)
+		} else {
+			err = jwt.ErrTokenInvalid
 		}
-		if err := jwt.RevokeTokenWithClaims(l.ctx, accessToken, claims); err == nil {
+		if err == nil {
+			if rErr := jwt.RevokeTokenWithClaims(l.ctx, accessToken, claims); rErr == nil {
+				revoked = true
+			}
+		} else if errors.Is(err, jwt.ErrTokenRevoked) {
 			revoked = true
 		}
 	}
-	if refreshToken != "" {
-		if l.svcCtx != nil && l.svcCtx.JWTHandler != nil {
-			_ = l.svcCtx.JWTHandler.RevokeRefreshToken(l.ctx, refreshToken)
-		}
-		if err := jwt.RevokeToken(l.ctx, refreshToken, 0); err == nil {
+	if refreshToken != "" && l.svcCtx != nil && l.svcCtx.JWTHandler != nil {
+		if err := l.svcCtx.JWTHandler.RevokeRefreshToken(l.ctx, refreshToken); err == nil || errors.Is(err, jwt.ErrTokenRevoked) {
 			revoked = true
 		}
 	}

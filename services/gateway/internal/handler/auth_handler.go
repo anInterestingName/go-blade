@@ -4,6 +4,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -274,22 +275,28 @@ func handleAcceptLogoutChallenge(svcCtx *svc.ServiceContext) http.HandlerFunc {
 
 		revoked := false
 		if accessToken != "" {
-			var claims *jwt.BladeClaims
+			var (
+				claims *jwt.BladeClaims
+				err    error
+			)
 			if svcCtx != nil && svcCtx.TokenValidator != nil {
-				claims, _ = svcCtx.TokenValidator.ValidateToken(ctx, accessToken)
+				claims, err = svcCtx.TokenValidator.ValidateToken(ctx, accessToken)
 			} else if svcCtx != nil && svcCtx.JWTHandler != nil {
-				claims, _ = svcCtx.JWTHandler.ParseTokenCtx(ctx, accessToken)
+				claims, err = svcCtx.JWTHandler.ParseTokenCtx(ctx, accessToken)
+			} else {
+				err = jwt.ErrTokenInvalid
 			}
-			if err := jwt.RevokeTokenWithClaims(ctx, accessToken, claims); err == nil {
+			if err == nil {
+				if rErr := jwt.RevokeTokenWithClaims(ctx, accessToken, claims); rErr == nil {
+					revoked = true
+				}
+			} else if errors.Is(err, jwt.ErrTokenRevoked) {
 				revoked = true
 			}
 		}
 
-		if refreshToken != "" {
-			if svcCtx != nil && svcCtx.JWTHandler != nil {
-				_ = svcCtx.JWTHandler.RevokeRefreshToken(ctx, refreshToken)
-			}
-			if err := jwt.RevokeToken(ctx, refreshToken, 0); err == nil {
+		if refreshToken != "" && svcCtx != nil && svcCtx.JWTHandler != nil {
+			if err := svcCtx.JWTHandler.RevokeRefreshToken(ctx, refreshToken); err == nil || errors.Is(err, jwt.ErrTokenRevoked) {
 				revoked = true
 			}
 		}

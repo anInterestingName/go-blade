@@ -48,9 +48,10 @@ const (
 	// DefaultRevokeTTL 当无法提取有效剩余过期时间时默认使用的黑名单保留时长
 	DefaultRevokeTTL = 2 * time.Hour
 
-	defaultMemBlacklistMaxEntries = 10000
-	memBlacklistSweepThreshold    = 256
-	memBlacklistSweepInterval     = 64
+	defaultMemBlacklistMaxEntries  = 10000
+	defaultMemRefreshJTIMaxEntries = 10000
+	memBlacklistSweepThreshold     = 256
+	memBlacklistSweepInterval      = 64
 )
 
 var (
@@ -106,51 +107,41 @@ func RevokeToken(ctx context.Context, tokenString string, ttl time.Duration) err
 	return nil
 }
 
-func recordMemBlacklist(key string, ttl time.Duration) {
+func putBoundedExpiryEntry(entries map[string]time.Time, key string, exp time.Time, maxSize int, writeOps *uint64) {
 	now := time.Now()
-	exp := now.Add(ttl)
-
-	blacklistMu.Lock()
-	defer blacklistMu.Unlock()
-
-	if memBlacklist == nil {
-		memBlacklist = make(map[string]time.Time)
-	}
-
-	maxSize := memBlacklistMaxSize
 	if maxSize <= 0 {
 		maxSize = defaultMemBlacklistMaxEntries
 	}
 
-	memBlacklistWriteOps++
-	needSweep := len(memBlacklist) <= memBlacklistSweepThreshold ||
-		memBlacklistWriteOps%memBlacklistSweepInterval == 0 ||
-		len(memBlacklist) >= maxSize
+	*writeOps++
+	needSweep := len(entries) <= memBlacklistSweepThreshold ||
+		*writeOps%memBlacklistSweepInterval == 0 ||
+		len(entries) >= maxSize
 	if needSweep {
-		for k, v := range memBlacklist {
+		for k, v := range entries {
 			if !now.Before(v) {
-				delete(memBlacklist, k)
+				delete(entries, k)
 			}
 		}
 	}
 
-	if _, exists := memBlacklist[key]; !exists {
-		for len(memBlacklist) >= maxSize {
+	if _, exists := entries[key]; !exists {
+		for len(entries) >= maxSize {
 			if !needSweep {
-				for k, v := range memBlacklist {
+				for k, v := range entries {
 					if !now.Before(v) {
-						delete(memBlacklist, k)
+						delete(entries, k)
 					}
 				}
 				needSweep = true
-				if len(memBlacklist) < maxSize {
+				if len(entries) < maxSize {
 					break
 				}
 			}
 			var oldestKey string
 			var oldestExp time.Time
 			first := true
-			for k, v := range memBlacklist {
+			for k, v := range entries {
 				if first || v.Before(oldestExp) {
 					oldestKey = k
 					oldestExp = v
@@ -160,11 +151,23 @@ func recordMemBlacklist(key string, ttl time.Duration) {
 			if first {
 				break
 			}
-			delete(memBlacklist, oldestKey)
+			delete(entries, oldestKey)
 		}
 	}
 
-	memBlacklist[key] = exp
+	entries[key] = exp
+}
+
+func recordMemBlacklist(key string, ttl time.Duration) {
+	exp := time.Now().Add(ttl)
+
+	blacklistMu.Lock()
+	defer blacklistMu.Unlock()
+
+	if memBlacklist == nil {
+		memBlacklist = make(map[string]time.Time)
+	}
+	putBoundedExpiryEntry(memBlacklist, key, exp, memBlacklistMaxSize, &memBlacklistWriteOps)
 }
 
 // RevokeTokenWithClaims 根据解析出的 BladeClaims.ExpiresAt 自动计算剩余有效期并调用 RevokeToken 加入黑名单。
@@ -374,8 +377,10 @@ type JWTHandler struct {
 	Issuer string
 	// mu 保护本地刷新令牌 JTI 状态表
 	mu sync.Mutex
-	// activeRefreshJTI 维护单机内存态有效 Refresh Token JTI（当 Redis 不可用时兜底防重放）
-	activeRefreshJTI map[string]time.Time
+	// activeRefreshJTI 维护单机内存态有效 Refresh Token JTI（仅在无 Redis 回退模式启用）
+	activeRefreshJTI   map[string]time.Time
+	refreshJTIMaxSize  int
+	refreshJTIWriteOps uint64
 }
 
 // NewJWTHandler 创建并初始化一个 JWTHandler 处理器实例。
@@ -388,11 +393,12 @@ func NewJWTHandler(secretKey string, accessExpire, refreshExpire time.Duration, 
 		issuer = "blade"
 	}
 	return &JWTHandler{
-		SecretKey:        []byte(secretKey),
-		AccessExpire:     accessExpire,
-		RefreshExpire:    refreshExpire,
-		Issuer:           issuer,
-		activeRefreshJTI: make(map[string]time.Time),
+		SecretKey:         []byte(secretKey),
+		AccessExpire:      accessExpire,
+		RefreshExpire:     refreshExpire,
+		Issuer:            issuer,
+		activeRefreshJTI:  make(map[string]time.Time),
+		refreshJTIMaxSize: defaultMemRefreshJTIMaxEntries,
 	}, nil
 }
 
@@ -413,12 +419,13 @@ func (h *JWTHandler) storeRefreshJTI(ctx context.Context, jti string, userID int
 		if err := rds.SetexCtx(ctx, RefreshTokenKeyPrefix+jti, strconv.FormatInt(userID, 10), sec); err != nil {
 			return err
 		}
+		return nil
 	}
 	h.mu.Lock()
 	if h.activeRefreshJTI == nil {
 		h.activeRefreshJTI = make(map[string]time.Time)
 	}
-	h.activeRefreshJTI[jti] = time.Now().Add(ttl)
+	putBoundedExpiryEntry(h.activeRefreshJTI, jti, time.Now().Add(ttl), h.refreshJTIMaxSize, &h.refreshJTIWriteOps)
 	h.mu.Unlock()
 	return nil
 }
@@ -429,15 +436,13 @@ func (h *JWTHandler) consumeRefreshJTI(ctx context.Context, jti string) bool {
 	}
 	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
 		res, evalErr := rds.EvalCtx(ctx, consumeRefreshLuaScript, []string{RefreshTokenKeyPrefix + jti})
-		if evalErr == nil {
-			if v, ok := res.(int64); ok && v == 1 {
-				h.mu.Lock()
-				delete(h.activeRefreshJTI, jti)
-				h.mu.Unlock()
-				return true
-			}
+		if evalErr != nil {
 			return false
 		}
+		if v, ok := res.(int64); ok && v == 1 {
+			return true
+		}
+		return false
 	}
 
 	h.mu.Lock()
@@ -452,11 +457,13 @@ func (h *JWTHandler) consumeRefreshJTI(ctx context.Context, jti string) bool {
 
 // RevokeRefreshToken 主动撤销指定的刷新令牌，使其立即失效并写入吊销黑名单。
 func (h *JWTHandler) RevokeRefreshToken(ctx context.Context, refreshTokenStr string) error {
-	claims, err := h.ParseRefreshToken(refreshTokenStr)
+	claims, err := h.ParseRefreshTokenCtx(ctx, refreshTokenStr)
 	if err != nil {
 		return err
 	}
-	_ = RevokeTokenWithClaims(ctx, refreshTokenStr, claims)
+	if err := RevokeTokenWithClaims(ctx, refreshTokenStr, claims); err != nil {
+		return err
+	}
 	if claims.ID == "" {
 		return nil
 	}
@@ -681,7 +688,12 @@ func (h *JWTHandler) ParseTokenCtx(ctx context.Context, tokenStr string) (*Blade
 
 // ParseRefreshToken 校验并解析客户端传入的长效刷新令牌 (Refresh Token)。
 func (h *JWTHandler) ParseRefreshToken(refreshTokenStr string) (*BladeClaims, error) {
-	if IsTokenRevoked(context.Background(), refreshTokenStr) {
+	return h.ParseRefreshTokenCtx(context.Background(), refreshTokenStr)
+}
+
+// ParseRefreshTokenCtx 携带上下文校验并解析客户端传入的长效刷新令牌 (Refresh Token)。
+func (h *JWTHandler) ParseRefreshTokenCtx(ctx context.Context, refreshTokenStr string) (*BladeClaims, error) {
+	if IsTokenRevoked(ctx, refreshTokenStr) {
 		return nil, ErrTokenRevoked
 	}
 	claims, err := h.parseTokenRaw(refreshTokenStr)
@@ -707,10 +719,7 @@ func (h *JWTHandler) RefreshTokenCtx(ctx context.Context, refreshTokenStr string
 // RefreshTokenWithPayloadCtx 原子消费刷新令牌，并允许调用方重新加载当前身份后签发令牌。
 // resolve 在旧刷新令牌消费成功后执行；返回错误时不会签发新令牌。
 func (h *JWTHandler) RefreshTokenWithPayloadCtx(ctx context.Context, refreshTokenStr string, resolve func(context.Context, *BladeClaims) (TokenPayload, error)) (*TokenResult, error) {
-	if IsTokenRevoked(ctx, refreshTokenStr) {
-		return nil, ErrTokenRevoked
-	}
-	claims, err := h.ParseRefreshToken(refreshTokenStr)
+	claims, err := h.ParseRefreshTokenCtx(ctx, refreshTokenStr)
 	if err != nil {
 		return nil, err
 	}

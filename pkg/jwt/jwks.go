@@ -17,7 +17,10 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/sync/singleflight"
 )
+
+const defaultJWKSRefreshCooldown = 30 * time.Second
 
 var (
 	// ErrJWKSKeyNotFound 未能从 JWKS 中找到对应 kid 的公钥
@@ -43,15 +46,18 @@ type JSONWebKeySet struct {
 
 // JWKSValidator 支持动态拉取或注入 JWKS 公钥并校验 Token 的校验器接口。
 type JWKSValidator struct {
-	jwksURL    string
-	httpClient *http.Client
-	mu         sync.RWMutex
-	keys       map[string]*rsa.PublicKey
-	updatedAt  time.Time
-	cacheTTL   time.Duration
-	issuer     string
-	audience   string
-	strict     bool
+	jwksURL         string
+	httpClient      *http.Client
+	mu              sync.RWMutex
+	keys            map[string]*rsa.PublicKey
+	updatedAt       time.Time
+	lastRefreshAt   time.Time
+	cacheTTL        time.Duration
+	refreshCooldown time.Duration
+	refreshGroup    singleflight.Group
+	issuer          string
+	audience        string
+	strict          bool
 }
 
 // NewJWKSAccessValidator 创建严格校验发行者、API 受众和 Blade 访问令牌身份的验签器。
@@ -96,11 +102,22 @@ func NewJWKSValidator(jwksURL string, cacheTTL time.Duration) *JWKSValidator {
 		cacheTTL = time.Hour
 	}
 	return &JWKSValidator{
-		jwksURL:    jwksURL,
-		cacheTTL:   cacheTTL,
-		httpClient: &http.Client{Timeout: 10 * time.Second},
-		keys:       make(map[string]*rsa.PublicKey),
+		jwksURL:         jwksURL,
+		cacheTTL:        cacheTTL,
+		refreshCooldown: defaultJWKSRefreshCooldown,
+		httpClient:      &http.Client{Timeout: 10 * time.Second},
+		keys:            make(map[string]*rsa.PublicKey),
 	}
+}
+
+// SetRefreshCooldown 设置未知 kid 触发远程 JWKS 刷新的最小冷却间隔（<=0 表示关闭冷却）。
+func (v *JWKSValidator) SetRefreshCooldown(cooldown time.Duration) {
+	if cooldown < 0 {
+		cooldown = 0
+	}
+	v.mu.Lock()
+	v.refreshCooldown = cooldown
+	v.mu.Unlock()
 }
 
 // SetRSAPublicKey 手动设置某个 kid 对应的 RSA 公钥（通常用于单元测试或预置静态公钥）。
@@ -110,51 +127,75 @@ func (v *JWKSValidator) SetRSAPublicKey(kid string, pubKey *rsa.PublicKey) {
 	v.keys[kid] = pubKey
 }
 
-// RefreshKeys 强制刷新 JWKS 公钥集合。
+// RefreshKeys 强制刷新 JWKS 公钥集合（并发调用通过 singleflight 归并）。
 func (v *JWKSValidator) RefreshKeys(ctx context.Context) error {
 	if v.jwksURL == "" {
 		return errors.New("jwks url is empty")
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.jwksURL, nil)
-	if err != nil {
-		return err
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 
-	resp, err := v.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to fetch jwks: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch jwks returned non-200 code: %d", resp.StatusCode)
-	}
-
-	var jwks JSONWebKeySet
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&jwks); err != nil {
-		return fmt.Errorf("failed to decode jwks json: %w", err)
-	}
-
-	newKeys := make(map[string]*rsa.PublicKey)
-	for _, k := range jwks.Keys {
-		if v.strict && ((k.Use != "" && k.Use != "sig") || (k.Alg != "" && k.Alg != "RS256")) {
-			continue
+	_, err, _ := v.refreshGroup.Do("refresh", func() (any, error) {
+		fetchCtx := context.Background()
+		if ctx != nil {
+			fetchCtx = context.WithoutCancel(ctx)
 		}
-		if k.Kty == "RSA" && k.N != "" && k.E != "" {
-			pub, err := parseRSAPublicKey(k.N, k.E)
-			if err == nil {
-				newKeys[k.Kid] = pub
+		fetchCtx, cancel := context.WithTimeout(fetchCtx, 10*time.Second)
+		defer cancel()
+
+		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, v.jwksURL, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		resp, err := v.httpClient.Do(req)
+		if err != nil {
+			v.mu.Lock()
+			v.lastRefreshAt = time.Now()
+			v.mu.Unlock()
+			return nil, fmt.Errorf("failed to fetch jwks: %w", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			v.mu.Lock()
+			v.lastRefreshAt = time.Now()
+			v.mu.Unlock()
+			return nil, fmt.Errorf("fetch jwks returned non-200 code: %d", resp.StatusCode)
+		}
+
+		var jwks JSONWebKeySet
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&jwks); err != nil {
+			v.mu.Lock()
+			v.lastRefreshAt = time.Now()
+			v.mu.Unlock()
+			return nil, fmt.Errorf("failed to decode jwks json: %w", err)
+		}
+
+		newKeys := make(map[string]*rsa.PublicKey)
+		for _, k := range jwks.Keys {
+			if v.strict && ((k.Use != "" && k.Use != "sig") || (k.Alg != "" && k.Alg != "RS256")) {
+				continue
+			}
+			if k.Kty == "RSA" && k.N != "" && k.E != "" {
+				pub, err := parseRSAPublicKey(k.N, k.E)
+				if err == nil {
+					newKeys[k.Kid] = pub
+				}
 			}
 		}
-	}
 
-	v.mu.Lock()
-	v.keys = newKeys
-	v.updatedAt = time.Now()
-	v.mu.Unlock()
+		now := time.Now()
+		v.mu.Lock()
+		v.keys = newKeys
+		v.updatedAt = now
+		v.lastRefreshAt = now
+		v.mu.Unlock()
 
-	return nil
+		return nil, nil
+	})
+	return err
 }
 
 func (v *JWKSValidator) strictKey(ctx context.Context, token *jwt.Token) (any, error) {
@@ -165,15 +206,20 @@ func (v *JWKSValidator) strictKey(ctx context.Context, token *jwt.Token) (any, e
 	return v.GetKey(ctx, kid)
 }
 
-// GetKey 根据 kid 获取对应的 RSA 公钥，必要时自动拉取刷新。
+// GetKey 根据 kid 获取对应的 RSA 公钥，必要时自动拉取刷新（未知 kid 受冷却期限制）。
 func (v *JWKSValidator) GetKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.RLock()
 	key, exists := v.keys[kid]
 	expired := time.Since(v.updatedAt) > v.cacheTTL
+	inCooldown := v.refreshCooldown > 0 && !v.lastRefreshAt.IsZero() && time.Since(v.lastRefreshAt) < v.refreshCooldown
 	v.mu.RUnlock()
 
 	if exists && !expired {
 		return key, nil
+	}
+
+	if !exists && inCooldown {
+		return nil, ErrJWKSKeyNotFound
 	}
 
 	// 尝试刷新

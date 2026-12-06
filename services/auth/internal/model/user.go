@@ -84,6 +84,8 @@ type Role struct {
 	RoleAlias string `gorm:"column:role_alias;type:varchar(50);not null" json:"role_alias"`
 	// Sort 排序权重
 	Sort int `gorm:"column:sort;type:int;default:0" json:"sort"`
+	// Status 角色业务状态（1: 正常, 2: 停用）
+	Status int `gorm:"column:status;type:smallint;default:1" json:"status"`
 	// IsDeleted 逻辑删除标记（0: 正常, 1: 已删除）
 	IsDeleted int `gorm:"column:is_deleted;type:smallint;default:0;index" json:"is_deleted"`
 }

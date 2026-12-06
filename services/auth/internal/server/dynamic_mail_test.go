@@ -297,6 +297,15 @@ func TestDynamicMailSceneWiringAllAuthFlows(t *testing.T) {
 
 	t.Run("registration and password reset", func(t *testing.T) {
 		s, ctx, fakeMail := dynamicMailFixture(t, true)
+		require.NoError(t, s.svcCtx.DB.WithContext(ctx).Create(&model.Role{
+			ID:        1001,
+			TenantID:  "100001",
+			RoleName:  "普通用户",
+			RoleAlias: "user",
+			Sort:      10,
+			Status:    1,
+			IsDeleted: 0,
+		}).Error)
 		s.svcCtx.Config.Auth.RegisterEnabled = true
 		enCtx := i18n.WithLocale(ctx, i18n.LocaleEN)
 
