@@ -5821,7 +5821,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x04 \x01(\x05R\x04size\"9\n" +
 	"\x1dCancelMyDirectPurchaseRequest\x12\x18\n" +
-	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id2\xf82\n" +
+	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id2\xaf3\n" +
 	"\x16CommercePaymentService\x12\x9f\x01\n" +
 	"\x12GetPaymentSettings\x12\x12.commerce.v1.Empty\x1a\x1c.commerce.v1.PaymentSettings\"W\x92\xb5\x18S\n" +
 	"+\n" +
@@ -5882,13 +5882,13 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x04POST\x12\"/blade-commerce/me/recharge/refund \x05(\x030\x01X\x02b\vrecharge_idr\x13payment-user-refund\x122\b\x03\x12\x14commerce:me:recharge\x12\x14commerce:shop:redeem\x18\x02 \x01\x12\xc8\x01\n" +
 	"\x0eCancelMyRefund\x12\".commerce.v1.CancelMyRefundRequest\x1a\x1d.commerce.v1.UserRefundTicket\"s\x92\xb5\x18o\n" +
 	"9\n" +
-	"\x04POST\x12)/blade-commerce/me/recharge/refund/cancel \x01(\x01b\x02id\x122\b\x03\x12\x14commerce:me:recharge\x12\x14commerce:shop:redeem\x18\x02 \x01\x12\xbb\x01\n" +
-	"\x11ListRefundReviews\x12$.commerce.v1.RefundReviewListRequest\x1a\x1d.commerce.v1.RefundReviewList\"a\x92\xb5\x18]\n" +
+	"\x04POST\x12)/blade-commerce/me/recharge/refund/cancel \x01(\x01b\x02id\x122\b\x03\x12\x14commerce:me:recharge\x12\x14commerce:shop:redeem\x18\x02 \x01\x12\xd6\x01\n" +
+	"\x11ListRefundReviews\x12$.commerce.v1.RefundReviewListRequest\x1a\x1d.commerce.v1.RefundReviewList\"|\x92\xb5\x18x\n" +
 	"5\n" +
-	"\x03GET\x12*/blade-commerce/payment/refund/review/list \x03(\x01\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xbb\x01\n" +
-	"\x16GetRefundReviewContext\x12\x16.commerce.v1.IDRequest\x1a .commerce.v1.RefundReviewContext\"g\x92\xb5\x18c\n" +
+	"\x03GET\x12*/blade-commerce/payment/refund/review/list \x03(\x01\x12?\b\x03\x12\x1ecommerce:payment:recharge:view\x12\x17commerce:payment:refund\x18\x02 \x01\x12\xd7\x01\n" +
+	"\x16GetRefundReviewContext\x12\x16.commerce.v1.IDRequest\x1a .commerce.v1.RefundReviewContext\"\x82\x01\x92\xb5\x18~\n" +
 	";\n" +
-	"\x03GET\x12,/blade-commerce/payment/refund/review/detail \x03(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xbf\x01\n" +
+	"\x03GET\x12,/blade-commerce/payment/refund/review/detail \x03(\x01b\x02id\x12?\b\x03\x12\x1ecommerce:payment:recharge:view\x12\x17commerce:payment:refund\x18\x02 \x01\x12\xbf\x01\n" +
 	"\x13ApproveRefundReview\x12'.commerce.v1.ApproveRefundReviewRequest\x1a\x1b.commerce.v1.RechargeRefund\"b\x92\xb5\x18^\n" +
 	"=\n" +
 	"\x04POST\x12-/blade-commerce/payment/refund/review/approve \x01(\x01b\x02id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xbc\x01\n" +

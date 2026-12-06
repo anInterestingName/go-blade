@@ -139,3 +139,51 @@ func (s *Server) authorize(ctx context.Context, permission, targetRaw string) (c
 	}
 	return next, dept, nil
 }
+
+// authorizeAny 校验多选一权限：优先遍历全部权限命中契约拦截器缓存快路径，再顺序回退实时授权。
+func (s *Server) authorizeAny(ctx context.Context, targetRaw string, permissions ...string) (context.Context, snowflake.ID, error) {
+	if _, err := domain.Open(ctx, s.db, s.tenant); err != nil {
+		return ctx, 0, domain.PublicError(err)
+	}
+	target, e := domain.OptionalID(targetRaw)
+	if e != nil {
+		return ctx, 0, domain.PublicError(e)
+	}
+	id := snowflake.ID(0)
+	if target != nil {
+		id = *target
+	}
+	if len(permissions) == 0 {
+		return ctx, 0, domain.PublicError(domain.Fail(xerr.Forbidden))
+	}
+	for _, permission := range permissions {
+		if access.HasContractPermission(ctx, permission, id) {
+			return ctx, rpc.TargetDeptFromContext(ctx), nil
+		}
+	}
+	var firstOtherErr error
+	var lastDeniedErr error
+	for _, permission := range permissions {
+		next, dept, err := s.authorize(ctx, permission, targetRaw)
+		if err == nil {
+			return next, dept, nil
+		}
+		switch status.Code(err) {
+		case codes.Unauthenticated:
+			return ctx, 0, err
+		case codes.PermissionDenied:
+			lastDeniedErr = err
+		default:
+			if firstOtherErr == nil {
+				firstOtherErr = err
+			}
+		}
+	}
+	if firstOtherErr != nil {
+		return ctx, 0, firstOtherErr
+	}
+	if lastDeniedErr != nil {
+		return ctx, 0, lastDeniedErr
+	}
+	return ctx, 0, domain.PublicError(domain.Fail(xerr.Forbidden))
+}

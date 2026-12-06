@@ -259,6 +259,8 @@ func attachDirectPurchaseRefundState(
 			ID:                      row.RechargeID,
 			AccountID:               row.AccountID,
 			PaymentID:               row.PaymentID,
+			OrderScene:              model.OrderSceneDirectPurchase,
+			DirectIntentState:       row.IntentState,
 			PaymentState:            row.PaymentState,
 			CreditState:             row.CreditState,
 			CreditFailureCode:       row.CreditFailureCode,

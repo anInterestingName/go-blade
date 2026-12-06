@@ -2,16 +2,23 @@
 package server
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/access"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/payment/recharge"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TestProductRefundableSnapshotAndConsumptionTracking 验证商品 refundable 默认/编辑/下单不可变快照，以及卡密查看与资料下载原子留痕。
@@ -173,9 +180,107 @@ func TestProductRefundableSnapshotAndConsumptionTracking(t *testing.T) {
 	require.EqualValues(t, 2, afterSecondDL.DownloadCount)
 }
 
-// TestPaymentServerRefundReviewAuthorization 验证退款审核新增 6 个 RPC 的精确权限校验。
+type stubSystemReviewAccessClient struct {
+	allowAction string
+	calls       []string
+}
+
+func (c *stubSystemReviewAccessClient) ResolveBusinessAccess(_ context.Context, req *systemv1.ResolveBusinessAccessRequest, _ ...grpc.CallOption) (*systemv1.ResolveBusinessAccessResponse, error) {
+	c.calls = append(c.calls, req.GetPermission())
+	if req.GetPermission() != c.allowAction {
+		return nil, status.Error(codes.PermissionDenied, "无操作权限")
+	}
+	return &systemv1.ResolveBusinessAccessResponse{
+		Allowed: true,
+		UserId:  7,
+		DeptId:  81,
+		AllData: true,
+	}, nil
+}
+
+// TestPaymentServerRefundReviewAuthorization 验证退款审核新增 6 个 RPC 的精确权限校验与 ANY 快路径。
 func TestPaymentServerRefundReviewAuthorization(t *testing.T) {
 	db := sqliteDB(t)
+	ddls := []string{
+		`CREATE TABLE blade_commerce_recharge_order (
+			id INTEGER PRIMARY KEY,
+			buyer_id INTEGER NOT NULL DEFAULT 0,
+			buyer_dept_id INTEGER NOT NULL DEFAULT 0,
+			account_id INTEGER NOT NULL DEFAULT 0,
+			pricing_mode TEXT NOT NULL DEFAULT 'PACKAGE',
+			package_name TEXT NOT NULL DEFAULT '',
+			amount_fen INTEGER NOT NULL DEFAULT 0,
+			original_amount_fen INTEGER NOT NULL DEFAULT 0,
+			discount_amount_fen INTEGER NOT NULL DEFAULT 0,
+			currency TEXT NOT NULL DEFAULT 'CNY',
+			points INTEGER NOT NULL DEFAULT 0,
+			bonus_points INTEGER NOT NULL DEFAULT 0,
+			promo_bonus_points INTEGER NOT NULL DEFAULT 0,
+			promo_code_snapshot TEXT NOT NULL DEFAULT '',
+			order_scene TEXT NOT NULL DEFAULT 'RECHARGE',
+			credit_state TEXT NOT NULL DEFAULT 'UNPAID',
+			credit_failure_code TEXT NOT NULL DEFAULT '',
+			credit_entry_id INTEGER,
+			tenant_id TEXT NOT NULL,
+			create_time DATETIME NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_order (
+			id INTEGER PRIMARY KEY,
+			recharge_id INTEGER NOT NULL,
+			merchant_id INTEGER NOT NULL,
+			channel TEXT NOT NULL DEFAULT '',
+			credential_version INTEGER NOT NULL DEFAULT 1,
+			method TEXT NOT NULL DEFAULT '',
+			terminal TEXT NOT NULL DEFAULT '',
+			merchant_order_no TEXT NOT NULL DEFAULT '',
+			channel_trade_no TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT 'PENDING',
+			expires_at DATETIME NOT NULL,
+			paid_at DATETIME,
+			checkout_kind TEXT NOT NULL DEFAULT '',
+			checkout_value TEXT NOT NULL DEFAULT '',
+			tenant_id TEXT NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_payment_merchant (
+			id INTEGER PRIMARY KEY,
+			allow_refund BOOLEAN NOT NULL DEFAULT 0,
+			allow_user_refund BOOLEAN NOT NULL DEFAULT 0,
+			tenant_id TEXT NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE blade_commerce_payment_refund (
+			id INTEGER PRIMARY KEY,
+			payment_id INTEGER NOT NULL,
+			merchant_id INTEGER NOT NULL,
+			hold_entry_id INTEGER,
+			release_entry_id INTEGER,
+			request_id TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+			failure_code TEXT NOT NULL DEFAULT '',
+			merchant_refund_no TEXT NOT NULL DEFAULT '',
+			channel_refund_no TEXT NOT NULL DEFAULT '',
+			initiator_type TEXT NOT NULL DEFAULT 'USER',
+			hold_mode TEXT NOT NULL DEFAULT 'NONE',
+			revision INTEGER NOT NULL DEFAULT 1,
+			reviewed_by INTEGER,
+			reviewed_at DATETIME,
+			review_note TEXT NOT NULL DEFAULT '',
+			manual_resolved_by INTEGER,
+			manual_resolved_at DATETIME,
+			manual_resolution_note TEXT NOT NULL DEFAULT '',
+			cancelled_at DATETIME,
+			refunded_at DATETIME,
+			next_check_at DATETIME,
+			tenant_id TEXT NOT NULL,
+			create_time DATETIME NOT NULL
+		)`,
+	}
+	for _, ddl := range ddls {
+		require.NoError(t, db.Exec(ddl).Error)
+	}
+
 	denyAll := &recordingPaymentPolicy{allowAction: v1.PermissionCatalogView}
 	commerceSvc := New(db, "shop", nil, &testResource{version: "v1"}, denyAll)
 	paymentSvc := NewPaymentServer(commerceSvc, recharge.Service{
@@ -190,12 +295,14 @@ func TestPaymentServerRefundReviewAuthorization(t *testing.T) {
 	require.Equal(t, v1.PermissionShopRedeem, denyAll.seenAction)
 	wantCode(t, err, xerr.Forbidden)
 
+	denyAll.seenActions = nil
 	_, err = paymentSvc.ListRefundReviews(actor(7), &v1.RefundReviewListRequest{})
-	require.Equal(t, v1.PermissionRechargeView, denyAll.seenAction)
+	require.Equal(t, []string{v1.PermissionRechargeView, v1.PermissionRechargeRefund}, denyAll.seenActions)
 	wantCode(t, err, xerr.Forbidden)
 
+	denyAll.seenActions = nil
 	_, err = paymentSvc.GetRefundReviewContext(actor(7), &v1.IDRequest{Id: "1"})
-	require.Equal(t, v1.PermissionRechargeView, denyAll.seenAction)
+	require.Equal(t, []string{v1.PermissionRechargeView, v1.PermissionRechargeRefund}, denyAll.seenActions)
 	wantCode(t, err, xerr.Forbidden)
 
 	_, err = paymentSvc.ApproveRefundReview(actor(7), &v1.ApproveRefundReviewRequest{Id: "1", Revision: "1"})
@@ -205,4 +312,56 @@ func TestPaymentServerRefundReviewAuthorization(t *testing.T) {
 	_, err = paymentSvc.RejectRefundReview(actor(7), &v1.RejectRefundReviewRequest{Id: "1", Revision: "1", Reason: "no"})
 	require.Equal(t, v1.PermissionRechargeRefund, denyAll.seenAction)
 	wantCode(t, err, xerr.Forbidden)
+
+	// 1. 仅持 commerce:payment:refund 时可查询退款审核队列与详情（回退授权路径）。
+	refundOnly := &recordingPaymentPolicy{allowAction: v1.PermissionRechargeRefund}
+	paymentRefundOnly := NewPaymentServer(New(db, "shop", nil, &testResource{version: "v1"}, refundOnly), recharge.Service{
+		Configuration: configuration.Service{DB: db, Tenant: "shop"},
+	})
+	listRes, err := paymentRefundOnly.ListRefundReviews(actor(7), &v1.RefundReviewListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Equal(t, "0", listRes.Total)
+	require.Equal(t, []string{v1.PermissionRechargeView, v1.PermissionRechargeRefund}, refundOnly.seenActions)
+
+	refundOnly.seenActions = nil
+	_, err = paymentRefundOnly.GetRefundReviewContext(actor(7), &v1.IDRequest{Id: "1001"})
+	wantCode(t, err, xerr.CommerceNotFound)
+	require.Equal(t, []string{v1.PermissionRechargeView, v1.PermissionRechargeRefund}, refundOnly.seenActions)
+
+	// 2. 仅持 commerce:payment:recharge:view 时也可查询审核队列与详情，但审批/驳回仍拒绝。
+	viewOnly := &recordingPaymentPolicy{allowAction: v1.PermissionRechargeView}
+	paymentViewOnly := NewPaymentServer(New(db, "shop", nil, &testResource{version: "v1"}, viewOnly), recharge.Service{
+		Configuration: configuration.Service{DB: db, Tenant: "shop"},
+	})
+	listRes, err = paymentViewOnly.ListRefundReviews(actor(7), &v1.RefundReviewListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Equal(t, "0", listRes.Total)
+	require.Equal(t, []string{v1.PermissionRechargeView}, viewOnly.seenActions)
+
+	_, err = paymentViewOnly.ApproveRefundReview(actor(7), &v1.ApproveRefundReviewRequest{Id: "1", Revision: "1"})
+	wantCode(t, err, xerr.Forbidden)
+	_, err = paymentViewOnly.RejectRefundReview(actor(7), &v1.RejectRefundReviewRequest{Id: "1", Revision: "1", Reason: "no"})
+	wantCode(t, err, xerr.Forbidden)
+
+	// 3. 契约拦截器已通过 PermissionModeAny 缓存第二个权限时，authorizeAny 优先遍历全部缓存快路径，零回退 RPC。
+	sysClient := &stubSystemReviewAccessClient{allowAction: v1.PermissionRechargeRefund}
+	authzCtx, _, err := access.BusinessPolicy{System: sysClient}.ContractAuthorizer().Authorize(
+		actor(7),
+		[]string{v1.PermissionRechargeView, v1.PermissionRechargeRefund},
+		contract.PermissionModeAny,
+		0,
+	)
+	require.NoError(t, err)
+	require.Equal(t, []string{v1.PermissionRechargeView, v1.PermissionRechargeRefund}, sysClient.calls)
+
+	noFallback := &recordingPaymentPolicy{allowAction: "never-called"}
+	paymentFast := NewPaymentServer(New(db, "shop", nil, &testResource{version: "v1"}, noFallback), recharge.Service{
+		Configuration: configuration.Service{DB: db, Tenant: "shop"},
+	})
+	listRes, err = paymentFast.ListRefundReviews(authzCtx, &v1.RefundReviewListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Equal(t, "0", listRes.Total)
+	_, err = paymentFast.GetRefundReviewContext(authzCtx, &v1.IDRequest{Id: "1001"})
+	wantCode(t, err, xerr.CommerceNotFound)
+	require.Empty(t, noFallback.seenActions, "命中 HasContractPermission 缓存快路径后不得额外触发 policy.Authorize")
 }

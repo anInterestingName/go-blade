@@ -141,6 +141,14 @@ func unitReviewServiceWithNotifier(t *testing.T, notifier RefundNotifier) (Servi
 			create_dept INTEGER NOT NULL DEFAULT 0,
 			create_time DATETIME NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS blade_commerce_direct_purchase (
+			id INTEGER PRIMARY KEY,
+			recharge_id INTEGER NOT NULL,
+			order_id INTEGER,
+			intent_state TEXT NOT NULL DEFAULT 'UNPAID',
+			tenant_id TEXT NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0
+		)`,
 	}
 	for _, ddl := range ddls {
 		require.NoError(t, db.Exec(ddl).Error)

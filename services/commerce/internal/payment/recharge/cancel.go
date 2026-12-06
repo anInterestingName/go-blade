@@ -7,6 +7,7 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/promo"
 )
@@ -23,7 +24,7 @@ func (s Service) CancelMine(ctx context.Context, rawID string) (*v1.RechargeOrde
 	}
 
 	var row orderRow
-	if err := orderQuery(session).Where("r.id = ? AND r.buyer_id = ?", rechargeID, session.Actor.UserID).Take(&row).Error; err != nil {
+	if err := orderQuery(session).Where("r.id = ? AND r.buyer_id = ? AND r.order_scene = ?", rechargeID, session.Actor.UserID, model.OrderSceneRecharge).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	switch row.PaymentState {
@@ -58,7 +59,7 @@ func (s Service) CancelMine(ctx context.Context, rawID string) (*v1.RechargeOrde
 	}
 	if fact.State == channel.PaymentPaid {
 		sysCtx, sysSession := s.systemSession(ctx)
-		_ = confirmPaid(sysCtx, sysSession, row, route, fact)
+		_ = s.confirmPaidAndTrigger(sysCtx, sysSession, row, route, fact)
 		return nil, domain.Fail(xerr.CommerceConflict)
 	}
 	// 对支持上游关单的渠道（非易支付 V1；易支付 V2 尝试关单，若网关降级返回 PaymentPending 则返回 48205 冲突）执行上游关单。
@@ -77,7 +78,7 @@ func (s Service) CancelMine(ctx context.Context, rawID string) (*v1.RechargeOrde
 	}
 
 	var updated orderRow
-	if err := orderQuery(session).Where("r.id = ? AND r.buyer_id = ?", rechargeID, session.Actor.UserID).Take(&updated).Error; err != nil {
+	if err := orderQuery(session).Where("r.id = ? AND r.buyer_id = ? AND r.order_scene = ?", rechargeID, session.Actor.UserID, model.OrderSceneRecharge).Take(&updated).Error; err != nil {
 		return nil, err
 	}
 	return updated.view(), nil

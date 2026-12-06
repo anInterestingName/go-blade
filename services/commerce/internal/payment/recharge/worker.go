@@ -623,6 +623,7 @@ func (s Service) checkClaimedPayment(ctx context.Context, session *domain.Sessio
 
 func closePaymentAndReleasePromo(ctx context.Context, session *domain.Session, rechargeID, paymentID snowflake.ID, lease time.Time) error {
 	return session.Transaction(ctx, func(tx *domain.Session) error {
+		// 严格遵循全局锁序：recharge_order -> direct_purchase -> payment_order。
 		var order struct {
 			ID           snowflake.ID
 			CreditState  string
@@ -631,6 +632,20 @@ func closePaymentAndReleasePromo(ctx context.Context, session *domain.Session, r
 		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", rechargeID)).
 			Select("id, credit_state, promo_usage_id").Take(&order).Error; err != nil {
 			return err
+		}
+		var dp struct {
+			ID          snowflake.ID `gorm:"column:id"`
+			IntentState string       `gorm:"column:intent_state"`
+		}
+		hasDirectPurchase := false
+		if isPostgresSession(tx) || tx.DB.Migrator().HasTable(&model.DirectPurchase{}) {
+			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ?", order.ID)).
+				Select("id, intent_state").Take(&dp).Error
+			if dpErr == nil {
+				hasDirectPurchase = true
+			} else if !errors.Is(dpErr, gorm.ErrRecordNotFound) {
+				return dpErr
+			}
 		}
 		var payment struct {
 			ID          snowflake.ID
@@ -657,6 +672,13 @@ func closePaymentAndReleasePromo(ctx context.Context, session *domain.Session, r
 		if order.CreditState == "UNPAID" {
 			if err := tx.Live("recharge_order").Where("id = ?", order.ID).Updates(tx.Updates(map[string]any{
 				"credit_state": "CANCELLED",
+			})).Error; err != nil {
+				return err
+			}
+		}
+		if hasDirectPurchase && dp.IntentState == model.DirectPurchaseStateUnpaid {
+			if err := tx.Live("direct_purchase").Where("id = ?", dp.ID).Updates(tx.Updates(map[string]any{
+				"intent_state": model.DirectPurchaseStateClosed,
 			})).Error; err != nil {
 				return err
 			}

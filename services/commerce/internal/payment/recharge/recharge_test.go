@@ -465,6 +465,7 @@ func unitSQLiteService(t *testing.T) (Service, *gorm.DB) {
 			promo_bonus_points INTEGER NOT NULL DEFAULT 0,
 			promo_usage_id INTEGER,
 			promo_code_snapshot TEXT NOT NULL DEFAULT '',
+			order_scene TEXT NOT NULL DEFAULT 'RECHARGE',
 			credit_state TEXT NOT NULL DEFAULT 'UNPAID',
 			credit_entry_id INTEGER,
 			credit_failure_code TEXT NOT NULL DEFAULT '',

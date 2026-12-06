@@ -185,9 +185,25 @@ func confirmPaidInternal(ctx context.Context, session *domain.Session, row order
 	}
 	var isDirect bool
 	err := session.Transaction(ctx, func(tx *domain.Session) error {
+		// 严格遵循全局锁序：recharge_order -> direct_purchase -> payment_order -> promo_*。
 		var credit orderRow
 		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "credit_state", "promo_usage_id").Take(&credit).Error; err != nil {
 			return err
+		}
+		var dp struct {
+			ID          snowflake.ID `gorm:"column:id"`
+			IntentState string       `gorm:"column:intent_state"`
+		}
+		hasDirect := false
+		if isPostgresSession(tx) || tx.DB.Migrator().HasTable(&model.DirectPurchase{}) {
+			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ?", row.ID)).
+				Select("id, intent_state").Take(&dp).Error
+			if dpErr == nil {
+				hasDirect = true
+				isDirect = true
+			} else if !errors.Is(dpErr, gorm.ErrRecordNotFound) {
+				return dpErr
+			}
 		}
 		var existing orderRow
 		q := tx.Table("payment_order").Where("id = ? AND recharge_id = ? AND merchant_id = ?", row.PaymentID, row.ID, route.MerchantID).
@@ -229,24 +245,21 @@ func confirmPaidInternal(ctx context.Context, session *domain.Session, row order
 				return err
 			}
 		}
-		if !fact.HasRefund && (isPostgresSession(tx) || tx.DB.Migrator().HasTable(&model.DirectPurchase{})) {
-			var dp struct {
-				ID          snowflake.ID `gorm:"column:id"`
-				IntentState string       `gorm:"column:intent_state"`
-			}
-			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ?", row.ID)).
-				Select("id, intent_state").Take(&dp).Error
-			if dpErr == nil {
-				isDirect = true
-				if dp.IntentState == model.DirectPurchaseStateUnpaid || dp.IntentState == model.DirectPurchaseStateClosed {
+		if hasDirect {
+			if fact.HasRefund {
+				if dp.IntentState == model.DirectPurchaseStateUnpaid {
 					if err := tx.Live("direct_purchase").Where("id = ?", dp.ID).Updates(tx.Updates(map[string]any{
-						"intent_state": model.DirectPurchaseStatePaidPendingFulfill,
+						"intent_state": model.DirectPurchaseStateClosed,
 					})).Error; err != nil {
 						return err
 					}
 				}
-			} else if !errors.Is(dpErr, gorm.ErrRecordNotFound) {
-				return dpErr
+			} else if dp.IntentState == model.DirectPurchaseStateUnpaid || dp.IntentState == model.DirectPurchaseStateClosed {
+				if err := tx.Live("direct_purchase").Where("id = ?", dp.ID).Updates(tx.Updates(map[string]any{
+					"intent_state": model.DirectPurchaseStatePaidPendingFulfill,
+				})).Error; err != nil {
+					return err
+				}
 			}
 		}
 		return nil

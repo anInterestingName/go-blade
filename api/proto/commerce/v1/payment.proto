@@ -358,7 +358,8 @@ service CommercePaymentService {
       }
       auth: {
         access: PERMISSION
-        permissions: ["commerce:payment:recharge:view"]
+        permissions: ["commerce:payment:recharge:view", "commerce:payment:refund"]
+        permission_mode: ANY
         exact_permission: true
       }
     };
@@ -374,7 +375,8 @@ service CommercePaymentService {
       }
       auth: {
         access: PERMISSION
-        permissions: ["commerce:payment:recharge:view"]
+        permissions: ["commerce:payment:recharge:view", "commerce:payment:refund"]
+        permission_mode: ANY
         exact_permission: true
       }
     };
