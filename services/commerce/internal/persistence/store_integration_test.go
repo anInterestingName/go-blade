@@ -49,7 +49,7 @@ func TestPostgreSQLCommerceUniqueConstraints(t *testing.T) {
 		index       string
 	}{
 		{"account", "blade_commerce_asset_account", f.account.ID, nil, "uq_c_asset_account_owner"},
-		{"card hash", "blade_commerce_card", f.card.ID, nil, "uq_c_card_hash"},
+		{"card hash", "blade_commerce_card", f.card.ID, nil, "uq_c_card_hash_live"},
 		{"entry revision", "blade_commerce_asset_entry", f.entry.ID, map[string]any{"source_id": snowflake.NextID()}, "uq_c_asset_entry_revision"},
 		{"entry source", "blade_commerce_asset_entry", f.entry.ID, map[string]any{"account_revision": 2}, "uq_c_asset_entry_source"},
 		{"request", "blade_commerce_request", f.request.ID, nil, "uq_c_request_key"},

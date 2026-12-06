@@ -212,7 +212,10 @@ func (c Service) addBuyerSKUs(s *domain.Session, products []model.Product, views
 	for _, row := range skus {
 		product := productByID[row.ProductID]
 		view := viewByID[row.ProductID]
-		v := skuVO(row)
+		v, err := buildSKUVO(product, row, policy.GetEffectiveExchangeNotice())
+		if err != nil {
+			return err
+		}
 
 		switch product.DeliveryType {
 		case model.DeliveryCard:

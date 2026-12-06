@@ -34,6 +34,94 @@ func (r *commerceDeleteRequest) rpc(ctx context.Context) (*v1.DeleteRequest, err
 	return &v1.DeleteRequest{Id: r.ID.raw(), LockVersion: r.LockVersion}, nil
 }
 
+type commerceCardFormatFieldRequest struct {
+	// Label 是结构化卡密字段显示名称。
+	Label string `json:"label"`
+	// Required 表示该分段是否必填。
+	Required bool `json:"required"`
+	// Sensitive 表示买家防肩窥遮罩时是否隐藏该段。
+	Sensitive bool `json:"sensitive"`
+}
+
+// UnmarshalJSON 对卡密格式字段元素执行严格 JSON 校验。
+func (r *commerceCardFormatFieldRequest) UnmarshalJSON(raw []byte) error {
+	type alias commerceCardFormatFieldRequest
+	return unmarshalStrictStruct(raw, (*alias)(r))
+}
+
+type commerceCardFormatRequest struct {
+	// Mode 表示卡密格式模式（plain 或 structured）。
+	Mode string `json:"mode"`
+	// Delimiter 表示结构化卡密分隔符。
+	Delimiter string `json:"delimiter"`
+	// Fields 表示结构化卡密分段定义列表。
+	Fields []commerceCardFormatFieldRequest `json:"fields"`
+}
+
+// UnmarshalJSON 对卡密格式模板执行严格 JSON 校验。
+func (r *commerceCardFormatRequest) UnmarshalJSON(raw []byte) error {
+	type alias commerceCardFormatRequest
+	return unmarshalStrictStruct(raw, (*alias)(r))
+}
+
+func (r *commerceCardFormatRequest) rpc() *v1.CardFormat {
+	if r == nil {
+		return nil
+	}
+	fields := make([]*v1.CardFormatField, 0, len(r.Fields))
+	for _, f := range r.Fields {
+		fields = append(fields, &v1.CardFormatField{
+			Label:     f.Label,
+			Required:  f.Required,
+			Sensitive: f.Sensitive,
+		})
+	}
+	return &v1.CardFormat{
+		Mode:      r.Mode,
+		Delimiter: r.Delimiter,
+		Fields:    fields,
+	}
+}
+
+type commerceCardFormatFieldVO struct {
+	// Label 是结构化卡密字段显示名称。
+	Label string `json:"label"`
+	// Required 表示该分段是否必填。
+	Required bool `json:"required"`
+	// Sensitive 表示买家防肩窥遮罩时是否隐藏该段。
+	Sensitive bool `json:"sensitive"`
+}
+
+type commerceCardFormatVO struct {
+	// Mode 表示卡密格式模式（plain 或 structured）。
+	Mode string `json:"mode"`
+	// Delimiter 表示结构化卡密分隔符。
+	Delimiter string `json:"delimiter,omitempty"`
+	// Fields 表示结构化卡密分段定义列表。
+	Fields []commerceCardFormatFieldVO `json:"fields,omitempty"`
+}
+
+func commerceCardFormatView(r *v1.CardFormat) *commerceCardFormatVO {
+	if r == nil {
+		return nil
+	}
+	out := &commerceCardFormatVO{
+		Mode:      r.GetMode(),
+		Delimiter: r.GetDelimiter(),
+	}
+	if len(r.GetFields()) > 0 {
+		out.Fields = make([]commerceCardFormatFieldVO, 0, len(r.GetFields()))
+		for _, f := range r.GetFields() {
+			out.Fields = append(out.Fields, commerceCardFormatFieldVO{
+				Label:     f.GetLabel(),
+				Required:  f.GetRequired(),
+				Sensitive: f.GetSensitive(),
+			})
+		}
+	}
+	return out
+}
+
 type commerceSaveProductRequest struct {
 	commerceStrictRequest
 	// ID 对应契约字段id。
@@ -68,11 +156,13 @@ type commerceSaveProductRequest struct {
 	ExchangeNotice string `json:"exchange_notice"`
 	// Refundable 对应是否支持退换。
 	Refundable bool `json:"refundable"`
+	// CardFormat 对应商品默认卡密格式模板。
+	CardFormat *commerceCardFormatRequest `json:"card_format"`
 }
 
 func (r *commerceSaveProductRequest) rpc(ctx context.Context) (*v1.SaveProductRequest, error) {
 	auditlog.SetOperationMetadata(ctx, r.ID.raw(), "")
-	return &v1.SaveProductRequest{Id: r.ID.raw(), CategoryId: r.CategoryID.raw(), Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType, Description: r.Description, CoverAttachId: r.CoverAttachID.raw(), Sort: r.Sort, LockVersion: r.LockVersion, UsageButtonText: r.UsageButtonText, RedeemUrl: r.RedeemURL, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice, Refundable: r.Refundable}, nil
+	return &v1.SaveProductRequest{Id: r.ID.raw(), CategoryId: r.CategoryID.raw(), Code: r.Code, Name: r.Name, DeliveryType: r.DeliveryType, Description: r.Description, CoverAttachId: r.CoverAttachID.raw(), Sort: r.Sort, LockVersion: r.LockVersion, UsageButtonText: r.UsageButtonText, RedeemUrl: r.RedeemURL, UsageGuide: r.UsageGuide, Highlights: r.Highlights, NoticeMode: r.NoticeMode, ExchangeNotice: r.ExchangeNotice, Refundable: r.Refundable, CardFormat: r.CardFormat.rpc()}, nil
 }
 
 type commerceImportCardsRequest struct {
@@ -87,6 +177,10 @@ type commerceImportCardsRequest struct {
 	PreviewDigest string `json:"preview_digest"`
 	// RequestID 对应契约字段request_id。
 	RequestID string `json:"request_id"`
+	// SkipDuplicates 对应契约字段skip_duplicates。
+	SkipDuplicates bool `json:"skip_duplicates"`
+	// StrictFormat 对应契约字段strict_format。
+	StrictFormat *bool `json:"strict_format"`
 }
 
 func (r *commerceImportCardsRequest) rpc(ctx context.Context) (*v1.ImportCardsRequest, error) {
@@ -95,7 +189,7 @@ func (r *commerceImportCardsRequest) rpc(ctx context.Context) (*v1.ImportCardsRe
 		return nil, err
 	}
 	auditlog.SetOperationMetadata(ctx, r.SKUID.raw(), key)
-	return &v1.ImportCardsRequest{SkuId: r.SKUID.raw(), Contents: r.Contents, SourceName: r.SourceName, PreviewDigest: r.PreviewDigest, RequestId: key}, nil
+	return &v1.ImportCardsRequest{SkuId: r.SKUID.raw(), Contents: r.Contents, SourceName: r.SourceName, PreviewDigest: r.PreviewDigest, RequestId: key, SkipDuplicates: r.SkipDuplicates, StrictFormat: r.StrictFormat}, nil
 }
 
 type commerceAdjustPointsRequest struct {
@@ -321,6 +415,8 @@ type commerceProductVO struct {
 	BoundSummary string `json:"bound_summary,omitempty"`
 	// Refundable 表示商品是否支持退换。
 	Refundable bool `json:"refundable"`
+	// CardFormat 表示商品默认卡密格式模板（仅 CARD 有效）。
+	CardFormat *commerceCardFormatVO `json:"card_format,omitempty"`
 }
 
 type commerceProductStatusCountsVO struct {
@@ -357,6 +453,7 @@ func commerceProductViewWithHealth(r *v1.Product, includeHealth bool) commercePr
 	out := commerceProductVO{ID: commerceViewID(r.GetId()), CategoryID: commerceViewID(r.GetCategoryId()), Code: r.GetCode(), Name: r.GetName(), DeliveryType: r.GetDeliveryType(), Description: r.GetDescription(), CoverAttachID: commerceViewID(r.GetCoverAttachId()), Sort: r.GetSort(), Status: r.GetStatus(), LockVersion: r.GetLockVersion(), SKUCount: r.GetSkuCount(), MinPointsPrice: r.GetMinPointsPrice(), MaxPointsPrice: r.GetMaxPointsPrice(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), Refundable: r.GetRefundable()}
 	out.CoverURL, out.Highlights, out.NoticeMode = r.GetCoverUrl(), append([]string{}, r.GetHighlights()...), r.GetNoticeMode()
 	out.ExchangeNotice, out.EffectiveExchangeNotice = r.GetExchangeNotice(), r.GetEffectiveExchangeNotice()
+	out.CardFormat = commerceCardFormatView(r.GetCardFormat())
 	for _, sku := range r.GetServiceSkus() {
 		out.ServiceSKUs = append(out.ServiceSKUs, commerceSKUView(sku))
 	}
@@ -466,26 +563,65 @@ type commerceSKUVO struct {
 	EntitlementVersion *commerceEntitlementVO `json:"entitlement_version,omitempty"`
 	// Redeemable 表示业务服务 SKU 当前是否允许销售。
 	Redeemable *bool `json:"redeemable,omitempty"`
+	// UsageButtonText 表示规格专属卡密使用按钮文案（留空继承商品默认）。
+	UsageButtonText string `json:"usage_button_text,omitempty"`
+	// RedeemURL 表示规格专属卡密外部兑换链接模板（留空继承商品默认）。
+	RedeemURL string `json:"redeem_url,omitempty"`
+	// UsageGuideMode 表示规格使用说明模式（inherit 或 custom）。
+	UsageGuideMode string `json:"usage_guide_mode,omitempty"`
+	// UsageGuide 表示规格独立使用说明。
+	UsageGuide string `json:"usage_guide,omitempty"`
+	// NoticeMode 表示规格兑换须知模式（inherit、prepend 或 override）。
+	NoticeMode string `json:"notice_mode,omitempty"`
+	// ExchangeNotice 表示规格独立或前置追加兑换须知。
+	ExchangeNotice string `json:"exchange_notice,omitempty"`
+	// CardFormatMode 表示规格卡密格式模式（inherit 或 custom）。
+	CardFormatMode string `json:"card_format_mode,omitempty"`
+	// CardFormat 表示规格独立卡密格式模板。
+	CardFormat *commerceCardFormatVO `json:"card_format,omitempty"`
+	// EffectiveUsageButtonText 表示生效的卡密使用按钮文案。
+	EffectiveUsageButtonText string `json:"effective_usage_button_text,omitempty"`
+	// EffectiveRedeemURL 表示生效的卡密外部兑换链接模板。
+	EffectiveRedeemURL string `json:"effective_redeem_url,omitempty"`
+	// EffectiveUsageGuide 表示生效的全品类使用指引说明。
+	EffectiveUsageGuide string `json:"effective_usage_guide,omitempty"`
+	// EffectiveExchangeNotice 表示生效的兑换须知（已按商品与规格规则合并）。
+	EffectiveExchangeNotice string `json:"effective_exchange_notice,omitempty"`
+	// EffectiveCardFormat 表示生效的卡密格式模板。
+	EffectiveCardFormat *commerceCardFormatVO `json:"effective_card_format,omitempty"`
 }
 
 func commerceSKUView(r *v1.SKU) commerceSKUVO {
 	out := commerceSKUVO{
-		ID:                 commerceViewID(r.GetId()),
-		ProductID:          commerceViewID(r.GetProductId()),
-		Code:               r.GetCode(),
-		Name:               r.GetName(),
-		PointsPrice:        r.GetPointsPrice(),
-		SaleRevision:       r.GetSaleRevision(),
-		LockVersion:        r.GetLockVersion(),
-		Status:             r.GetStatus(),
-		Sort:               r.GetSort(),
-		ProductAssetID:     commerceViewID(r.GetProductAssetId()),
-		ProductAssetName:   r.GetProductAssetName(),
-		AvailableStock:     r.GetAvailableStock(),
-		StockStatus:        r.GetStockStatus(),
-		StockDisplayMode:   r.GetStockDisplayMode(),
-		ProviderCode:       r.GetProviderCode(),
-		VPNPurchasePreview: r.GetVpnPurchasePreview(),
+		ID:                       commerceViewID(r.GetId()),
+		ProductID:                commerceViewID(r.GetProductId()),
+		Code:                     r.GetCode(),
+		Name:                     r.GetName(),
+		PointsPrice:              r.GetPointsPrice(),
+		SaleRevision:             r.GetSaleRevision(),
+		LockVersion:              r.GetLockVersion(),
+		Status:                   r.GetStatus(),
+		Sort:                     r.GetSort(),
+		ProductAssetID:           commerceViewID(r.GetProductAssetId()),
+		ProductAssetName:         r.GetProductAssetName(),
+		AvailableStock:           r.GetAvailableStock(),
+		StockStatus:              r.GetStockStatus(),
+		StockDisplayMode:         r.GetStockDisplayMode(),
+		ProviderCode:             r.GetProviderCode(),
+		VPNPurchasePreview:       r.GetVpnPurchasePreview(),
+		UsageButtonText:          r.GetUsageButtonText(),
+		RedeemURL:                r.GetRedeemUrl(),
+		UsageGuideMode:           r.GetUsageGuideMode(),
+		UsageGuide:               r.GetUsageGuide(),
+		NoticeMode:               r.GetNoticeMode(),
+		ExchangeNotice:           r.GetExchangeNotice(),
+		CardFormatMode:           r.GetCardFormatMode(),
+		CardFormat:               commerceCardFormatView(r.GetCardFormat()),
+		EffectiveUsageButtonText: r.GetEffectiveUsageButtonText(),
+		EffectiveRedeemURL:       r.GetEffectiveRedeemUrl(),
+		EffectiveUsageGuide:      r.GetEffectiveUsageGuide(),
+		EffectiveExchangeNotice:  r.GetEffectiveExchangeNotice(),
+		EffectiveCardFormat:      commerceCardFormatView(r.GetEffectiveCardFormat()),
 	}
 	if version := r.GetEntitlementVersion(); version != nil {
 		view := commerceEntitlementView(version)
@@ -555,17 +691,99 @@ type commerceCardSummaryVO struct {
 	Status int32 `json:"status"`
 	// OrderItemID 对应安全字段order_item_id。
 	OrderItemID commerceID `json:"order_item_id"`
+	// ProductID 对应安全字段product_id。
+	ProductID commerceID `json:"product_id"`
+	// ProductName 对应安全字段product_name。
+	ProductName string `json:"product_name"`
+	// SKUName 对应安全字段sku_name。
+	SKUName string `json:"sku_name"`
+	// SKUCode 对应安全字段sku_code。
+	SKUCode string `json:"sku_code"`
+	// BatchSourceName 对应安全字段batch_source_name。
+	BatchSourceName string `json:"batch_source_name"`
+	// OrderID 对应安全字段order_id。
+	OrderID commerceID `json:"order_id"`
+	// OrderNo 对应安全字段order_no。
+	OrderNo string `json:"order_no"`
+	// CreateTime 对应安全字段create_time。
+	CreateTime string `json:"create_time"`
+	// SoldTime 对应安全字段sold_time。
+	SoldTime string `json:"sold_time"`
 }
 
 func commerceCardSummaryView(r *v1.CardSummary) commerceCardSummaryVO {
-	return commerceCardSummaryVO{ID: commerceViewID(r.GetId()), SKUID: commerceViewID(r.GetSkuId()), BatchID: commerceViewID(r.GetBatchId()), MaskedContent: r.GetMaskedContent(), Status: r.GetStatus(), OrderItemID: commerceViewID(r.GetOrderItemId())}
+	return commerceCardSummaryVO{
+		ID:              commerceViewID(r.GetId()),
+		SKUID:           commerceViewID(r.GetSkuId()),
+		BatchID:         commerceViewID(r.GetBatchId()),
+		MaskedContent:   r.GetMaskedContent(),
+		Status:          r.GetStatus(),
+		OrderItemID:     commerceViewID(r.GetOrderItemId()),
+		ProductID:       commerceViewID(r.GetProductId()),
+		ProductName:     r.GetProductName(),
+		SKUName:         r.GetSkuName(),
+		SKUCode:         r.GetSkuCode(),
+		BatchSourceName: r.GetBatchSourceName(),
+		OrderID:         commerceViewID(r.GetOrderId()),
+		OrderNo:         r.GetOrderNo(),
+		CreateTime:      r.GetCreateTime(),
+		SoldTime:        r.GetSoldTime(),
+	}
 }
-func commerceCardListView(r *v1.CardList) *response.IPage[commerceCardSummaryVO] {
+
+type commerceCardStatusCountsVO struct {
+	// All 表示当前筛选范围内的全部未删除卡密数。
+	All int64 `json:"all"`
+	// Available 表示可售卡密数（status=1）。
+	Available int64 `json:"available"`
+	// Sold 表示已售卡密数（status=2）。
+	Sold int64 `json:"sold"`
+	// Disabled 表示已停用卡密数（status=3）。
+	Disabled int64 `json:"disabled"`
+}
+
+type commerceCardPageVO struct {
+	// Records 是当前页卡密列表。
+	Records []commerceCardSummaryVO `json:"records"`
+	// Total 是总条数。
+	Total int64 `json:"total"`
+	// Size 是页容量。
+	Size int64 `json:"size"`
+	// Current 是当前页码。
+	Current int64 `json:"current"`
+	// Pages 是总页数。
+	Pages int64 `json:"pages"`
+	// StatusCounts 是各状态分布计数。
+	StatusCounts *commerceCardStatusCountsVO `json:"status_counts,omitempty"`
+}
+
+func commerceCardListView(r *v1.CardList) *commerceCardPageVO {
 	records := make([]commerceCardSummaryVO, 0, len(r.GetRecords()))
 	for _, v := range r.GetRecords() {
 		records = append(records, commerceCardSummaryView(v))
 	}
-	return response.NewIPage(records, r.GetTotal(), int64(r.GetCurrent()), int64(r.GetSize()))
+	size := int64(r.GetSize())
+	total := r.GetTotal()
+	var pages int64
+	if size > 0 {
+		pages = (total + size - 1) / size
+	}
+	out := &commerceCardPageVO{
+		Records: records,
+		Total:   total,
+		Size:    size,
+		Current: int64(r.GetCurrent()),
+		Pages:   pages,
+	}
+	if sc := r.GetStatusCounts(); sc != nil {
+		out.StatusCounts = &commerceCardStatusCountsVO{
+			All:       sc.GetAll(),
+			Available: sc.GetAvailable(),
+			Sold:      sc.GetSold(),
+			Disabled:  sc.GetDisabled(),
+		}
+	}
+	return out
 }
 
 type commerceBatchSummaryVO struct {
@@ -579,10 +797,37 @@ type commerceBatchSummaryVO struct {
 	CardCount int32 `json:"card_count"`
 	// CreateTime 对应安全字段create_time。
 	CreateTime string `json:"create_time"`
+	// ProductID 对应安全字段product_id。
+	ProductID commerceID `json:"product_id"`
+	// ProductName 对应安全字段product_name。
+	ProductName string `json:"product_name"`
+	// SKUName 对应安全字段sku_name。
+	SKUName string `json:"sku_name"`
+	// SKUCode 对应安全字段sku_code。
+	SKUCode string `json:"sku_code"`
+	// AvailableCount 对应安全字段available_count。
+	AvailableCount int64 `json:"available_count"`
+	// SoldCount 对应安全字段sold_count。
+	SoldCount int64 `json:"sold_count"`
+	// DisabledCount 对应安全字段disabled_count。
+	DisabledCount int64 `json:"disabled_count"`
 }
 
 func commerceBatchSummaryView(r *v1.BatchSummary) commerceBatchSummaryVO {
-	return commerceBatchSummaryVO{ID: commerceViewID(r.GetId()), SKUID: commerceViewID(r.GetSkuId()), SourceName: r.GetSourceName(), CardCount: r.GetCardCount(), CreateTime: r.GetCreateTime()}
+	return commerceBatchSummaryVO{
+		ID:             commerceViewID(r.GetId()),
+		SKUID:          commerceViewID(r.GetSkuId()),
+		SourceName:     r.GetSourceName(),
+		CardCount:      r.GetCardCount(),
+		CreateTime:     r.GetCreateTime(),
+		ProductID:      commerceViewID(r.GetProductId()),
+		ProductName:    r.GetProductName(),
+		SKUName:        r.GetSkuName(),
+		SKUCode:        r.GetSkuCode(),
+		AvailableCount: r.GetAvailableCount(),
+		SoldCount:      r.GetSoldCount(),
+		DisabledCount:  r.GetDisabledCount(),
+	}
 }
 func commerceBatchListView(r *v1.BatchList) *response.IPage[commerceBatchSummaryVO] {
 	records := make([]commerceBatchSummaryVO, 0, len(r.GetRecords()))
@@ -616,6 +861,14 @@ type commerceCardPreviewVO struct {
 	Errors []commerceImportIssueVO `json:"errors"`
 	// ErrorCount 对应安全字段error_count。
 	ErrorCount int32 `json:"error_count"`
+	// AcceptedCount 对应安全字段accepted_count。
+	AcceptedCount int32 `json:"accepted_count"`
+	// SkippedDuplicateCount 对应安全字段skipped_duplicate_count。
+	SkippedDuplicateCount int32 `json:"skipped_duplicate_count"`
+	// SkippedExistsCount 对应安全字段skipped_exists_count。
+	SkippedExistsCount int32 `json:"skipped_exists_count"`
+	// RelaxedFallbackCount 对应安全字段relaxed_fallback_count。
+	RelaxedFallbackCount int32 `json:"relaxed_fallback_count"`
 }
 
 func commerceCardPreviewView(r *v1.CardPreview) commerceCardPreviewVO {
@@ -623,7 +876,190 @@ func commerceCardPreviewView(r *v1.CardPreview) commerceCardPreviewVO {
 	for _, v := range r.GetErrors() {
 		errors = append(errors, commerceImportIssueView(v))
 	}
-	return commerceCardPreviewVO{Valid: r.GetValid(), Count: r.GetCount(), PreviewDigest: r.GetPreviewDigest(), Errors: errors, ErrorCount: r.GetErrorCount()}
+	return commerceCardPreviewVO{
+		Valid:                 r.GetValid(),
+		Count:                 r.GetCount(),
+		PreviewDigest:         r.GetPreviewDigest(),
+		Errors:                errors,
+		ErrorCount:            r.GetErrorCount(),
+		AcceptedCount:         r.GetAcceptedCount(),
+		SkippedDuplicateCount: r.GetSkippedDuplicateCount(),
+		SkippedExistsCount:    r.GetSkippedExistsCount(),
+		RelaxedFallbackCount:  r.GetRelaxedFallbackCount(),
+	}
+}
+
+type commerceInventorySKUOptionVO struct {
+	// ProductID 对应安全字段product_id。
+	ProductID commerceID `json:"product_id"`
+	// ProductCode 对应安全字段product_code。
+	ProductCode string `json:"product_code"`
+	// ProductName 对应安全字段product_name。
+	ProductName string `json:"product_name"`
+	// ProductStatus 对应安全字段product_status。
+	ProductStatus int32 `json:"product_status"`
+	// SKUID 对应安全字段sku_id。
+	SKUID commerceID `json:"sku_id"`
+	// SKUCode 对应安全字段sku_code。
+	SKUCode string `json:"sku_code"`
+	// SKUName 对应安全字段sku_name。
+	SKUName string `json:"sku_name"`
+	// SKUStatus 对应安全字段sku_status。
+	SKUStatus int32 `json:"sku_status"`
+	// PointsPrice 对应安全字段points_price。
+	PointsPrice string `json:"points_price"`
+	// EffectiveRedeemURL 对应安全字段effective_redeem_url。
+	EffectiveRedeemURL string `json:"effective_redeem_url"`
+	// EffectiveUsageButtonText 对应安全字段effective_usage_button_text。
+	EffectiveUsageButtonText string `json:"effective_usage_button_text"`
+	// EffectiveCardFormat 对应安全字段effective_card_format。
+	EffectiveCardFormat *commerceCardFormatVO `json:"effective_card_format,omitempty"`
+	// AvailableCount 对应安全字段available_count。
+	AvailableCount int64 `json:"available_count"`
+	// SoldCount 对应安全字段sold_count。
+	SoldCount int64 `json:"sold_count"`
+	// DisabledCount 对应安全字段disabled_count。
+	DisabledCount int64 `json:"disabled_count"`
+	// StockStatus 对应安全字段stock_status。
+	StockStatus string `json:"stock_status"`
+	// HasCustomDelivery 对应安全字段has_custom_delivery。
+	HasCustomDelivery bool `json:"has_custom_delivery"`
+	// HasCustomFormat 对应安全字段has_custom_format。
+	HasCustomFormat bool `json:"has_custom_format"`
+}
+
+type commerceInventorySKUOptionsVO struct {
+	// Records 对应安全字段records。
+	Records []commerceInventorySKUOptionVO `json:"records"`
+	// TotalAvailable 对应安全字段total_available。
+	TotalAvailable int64 `json:"total_available"`
+	// TotalSold 对应安全字段total_sold。
+	TotalSold int64 `json:"total_sold"`
+	// TotalDisabled 对应安全字段total_disabled。
+	TotalDisabled int64 `json:"total_disabled"`
+	// AlertSKUCount 对应安全字段alert_sku_count。
+	AlertSKUCount int64 `json:"alert_sku_count"`
+	// TotalSKUs 对应安全字段total_skus。
+	TotalSKUs int64 `json:"total_skus"`
+	// LowStockThreshold 对应安全字段low_stock_threshold。
+	LowStockThreshold int32 `json:"low_stock_threshold"`
+	// ZeroStockSKUs 对应安全字段zero_stock_skus。
+	ZeroStockSKUs int64 `json:"zero_stock_skus"`
+	// LowStockSKUs 对应安全字段low_stock_skus。
+	LowStockSKUs int64 `json:"low_stock_skus"`
+}
+
+func commerceInventorySKUOptionsView(r *v1.InventorySKUOptions) commerceInventorySKUOptionsVO {
+	records := make([]commerceInventorySKUOptionVO, 0, len(r.GetRecords()))
+	for _, v := range r.GetRecords() {
+		records = append(records, commerceInventorySKUOptionVO{
+			ProductID:                commerceViewID(v.GetProductId()),
+			ProductCode:              v.GetProductCode(),
+			ProductName:              v.GetProductName(),
+			ProductStatus:            v.GetProductStatus(),
+			SKUID:                    commerceViewID(v.GetSkuId()),
+			SKUCode:                  v.GetSkuCode(),
+			SKUName:                  v.GetSkuName(),
+			SKUStatus:                v.GetSkuStatus(),
+			PointsPrice:              v.GetPointsPrice(),
+			EffectiveRedeemURL:       v.GetEffectiveRedeemUrl(),
+			EffectiveUsageButtonText: v.GetEffectiveUsageButtonText(),
+			EffectiveCardFormat:      commerceCardFormatView(v.GetEffectiveCardFormat()),
+			AvailableCount:           v.GetAvailableCount(),
+			SoldCount:                v.GetSoldCount(),
+			DisabledCount:            v.GetDisabledCount(),
+			StockStatus:              v.GetStockStatus(),
+			HasCustomDelivery:        v.GetHasCustomDelivery(),
+			HasCustomFormat:          v.GetHasCustomFormat(),
+		})
+	}
+	return commerceInventorySKUOptionsVO{
+		Records:           records,
+		TotalAvailable:    r.GetTotalAvailable(),
+		TotalSold:         r.GetTotalSold(),
+		TotalDisabled:     r.GetTotalDisabled(),
+		AlertSKUCount:     r.GetAlertSkuCount(),
+		TotalSKUs:         r.GetTotalSkus(),
+		LowStockThreshold: r.GetLowStockThreshold(),
+		ZeroStockSKUs:     r.GetZeroStockSkus(),
+		LowStockSKUs:      r.GetLowStockSkus(),
+	}
+}
+
+type commerceLookupCardResultVO struct {
+	// Records 对应安全字段records。
+	Records []commerceCardSummaryVO `json:"records"`
+}
+
+func commerceLookupCardResultView(r *v1.LookupCardResult) commerceLookupCardResultVO {
+	records := make([]commerceCardSummaryVO, 0, len(r.GetRecords()))
+	for _, v := range r.GetRecords() {
+		records = append(records, commerceCardSummaryView(v))
+	}
+	return commerceLookupCardResultVO{Records: records}
+}
+
+type commerceBatchCardFailureVO struct {
+	// ID 对应卡密雪花 ID。
+	ID commerceID `json:"id"`
+	// Code 对应安全原因编码。
+	Code string `json:"code"`
+	// Message 对应脱敏失败说明。
+	Message string `json:"message"`
+}
+
+type commerceBatchCardOperationResultVO struct {
+	// SucceededCount 表示实际变更成功条数。
+	SucceededCount int32 `json:"succeeded_count"`
+	// SkippedCount 表示跳过条数。
+	SkippedCount int32 `json:"skipped_count"`
+	// SkippedSoldCount 表示因已售保护而跳过的条数。
+	SkippedSoldCount int32 `json:"skipped_sold_count"`
+	// FailedCount 表示失败或拒绝条数。
+	FailedCount int32 `json:"failed_count"`
+	// SucceededIDs 表示成功处理的卡密 ID 列表。
+	SucceededIDs []commerceID `json:"succeeded_ids"`
+	// SkippedIDs 表示跳过的卡密 ID 列表。
+	SkippedIDs []commerceID `json:"skipped_ids"`
+	// TransferBatchID 表示跨规格转移生成的新审计批次 ID。
+	TransferBatchID commerceID `json:"transfer_batch_id,omitempty"`
+	// TargetSKUID 表示跨规格转移的目标规格 ID。
+	TargetSKUID commerceID `json:"target_sku_id,omitempty"`
+	// SourceName 表示跨规格转移批次来源备注。
+	SourceName string `json:"source_name,omitempty"`
+	// Failures 表示跳过或失败明细（不含卡密明文）。
+	Failures []commerceBatchCardFailureVO `json:"failures"`
+}
+
+func commerceBatchCardOperationResultView(r *v1.BatchCardOperationResult) commerceBatchCardOperationResultVO {
+	succeededIDs := make([]commerceID, 0, len(r.GetSucceededIds()))
+	for _, id := range r.GetSucceededIds() {
+		succeededIDs = append(succeededIDs, commerceViewID(id))
+	}
+	skippedIDs := make([]commerceID, 0, len(r.GetSkippedIds()))
+	for _, id := range r.GetSkippedIds() {
+		skippedIDs = append(skippedIDs, commerceViewID(id))
+	}
+	failures := make([]commerceBatchCardFailureVO, 0, len(r.GetFailures()))
+	for _, f := range r.GetFailures() {
+		failures = append(failures, commerceBatchCardFailureVO{
+			ID:      commerceViewID(f.GetId()),
+			Code:    f.GetCode(),
+			Message: f.GetMessage(),
+		})
+	}
+	return commerceBatchCardOperationResultVO{
+		SucceededCount:   r.GetSucceededCount(),
+		SkippedCount:     r.GetSkippedCount(),
+		SkippedSoldCount: r.GetSkippedSoldCount(),
+		FailedCount:      r.GetFailedCount(),
+		SucceededIDs:     succeededIDs,
+		SkippedIDs:       skippedIDs,
+		TransferBatchID:  commerceViewID(r.GetTransferBatchId()),
+		TargetSKUID:      commerceViewID(r.GetTargetSkuId()),
+		SourceName:       r.GetSourceName(),
+		Failures:         failures,
+	}
 }
 
 type commerceAccountVO struct {
@@ -800,10 +1236,12 @@ type commerceOrderItemVO struct {
 	ExchangeNotice string `json:"exchange_notice"`
 	// Refundable 表示成交时的商品是否支持退换快照。
 	Refundable bool `json:"refundable"`
+	// CardFormat 是下单时生效的卡密格式模板快照。
+	CardFormat *commerceCardFormatVO `json:"card_format,omitempty"`
 }
 
 func commerceOrderItemView(r *v1.OrderItem) commerceOrderItemVO {
-	return commerceOrderItemVO{ID: commerceViewID(r.GetId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), SKUCode: r.GetSkuCode(), PointsPrice: r.GetPointsPrice(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), ProductAssetID: commerceViewID(r.GetProductAssetId()), AssetDisplayName: r.GetAssetDisplayName(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), ExchangeNotice: r.GetExchangeNotice(), Refundable: r.GetRefundable()}
+	return commerceOrderItemVO{ID: commerceViewID(r.GetId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), SKUCode: r.GetSkuCode(), PointsPrice: r.GetPointsPrice(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), ProductAssetID: commerceViewID(r.GetProductAssetId()), AssetDisplayName: r.GetAssetDisplayName(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), ExchangeNotice: r.GetExchangeNotice(), Refundable: r.GetRefundable(), CardFormat: commerceCardFormatView(r.GetCardFormat())}
 }
 
 type commerceOrderDetailVO struct {
@@ -1123,10 +1561,14 @@ func commerceBatchProductMutationResultView(r *v1.BatchProductMutationResult) co
 
 func handleListCardBatches(s *svc.ServiceContext) http.HandlerFunc {
 	return HandleQueryToGRPC(func() any { return s.CommerceClient }, "商城服务暂不可用", func(r *http.Request) (*v1.InventoryListRequest, error) {
-		if err := commerceQuery(r, "current", "size", "sku_id"); err != nil {
+		if err := commerceQuery(r, "current", "size", "product_id", "sku_id"); err != nil {
 			return nil, err
 		}
-		auditlog.SetOperationMetadata(r.Context(), commerceSafeObject(r.URL.Query().Get("sku_id")), "")
+		objID := commerceSafeObject(r.URL.Query().Get("sku_id"))
+		if objID == "" {
+			objID = commerceSafeObject(r.URL.Query().Get("product_id"))
+		}
+		auditlog.SetOperationMetadata(r.Context(), objID, "")
 		current, err := commerceQueryInt(r, "current", 1)
 		if err != nil {
 			return nil, err
@@ -1135,7 +1577,7 @@ func handleListCardBatches(s *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			return nil, err
 		}
-		return &v1.InventoryListRequest{Current: current, Size: size, SkuId: r.URL.Query().Get("sku_id")}, nil
+		return &v1.InventoryListRequest{Current: current, Size: size, ProductId: r.URL.Query().Get("product_id"), SkuId: r.URL.Query().Get("sku_id")}, nil
 	}, commerceCall(func(ctx context.Context, r *v1.InventoryListRequest, opts ...grpc.CallOption) (*v1.BatchList, error) {
 		return s.CommerceClient.ListCardBatches(ctx, r, opts...)
 	}), commerceBatchListView)

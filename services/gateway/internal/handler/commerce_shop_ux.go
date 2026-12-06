@@ -19,17 +19,25 @@ import (
 )
 
 type commerceOneStopSKURequest struct {
-	ID                   commerceID `json:"id"`
-	LockVersion          string     `json:"lock_version"`
-	Code                 string     `json:"code"`
-	Name                 string     `json:"name"`
-	PointsPrice          string     `json:"points_price"`
-	Status               int32      `json:"status"`
-	Sort                 int32      `json:"sort"`
-	ProviderCode         string     `json:"provider_code"`
-	EntitlementVersionID string     `json:"entitlement_version_id"`
-	AttachID             commerceID `json:"attach_id"`
-	InitialCards         []string   `json:"initial_cards"`
+	ID                   commerceID                 `json:"id"`
+	LockVersion          string                     `json:"lock_version"`
+	Code                 string                     `json:"code"`
+	Name                 string                     `json:"name"`
+	PointsPrice          string                     `json:"points_price"`
+	Status               int32                      `json:"status"`
+	Sort                 int32                      `json:"sort"`
+	ProviderCode         string                     `json:"provider_code"`
+	EntitlementVersionID string                     `json:"entitlement_version_id"`
+	AttachID             commerceID                 `json:"attach_id"`
+	InitialCards         []string                   `json:"initial_cards"`
+	UsageButtonText      string                     `json:"usage_button_text"`
+	RedeemURL            string                     `json:"redeem_url"`
+	UsageGuideMode       string                     `json:"usage_guide_mode"`
+	UsageGuide           string                     `json:"usage_guide"`
+	NoticeMode           string                     `json:"notice_mode"`
+	ExchangeNotice       string                     `json:"exchange_notice"`
+	CardFormatMode       string                     `json:"card_format_mode"`
+	CardFormat           *commerceCardFormatRequest `json:"card_format"`
 }
 
 // UnmarshalJSON 对一站式多规格元素执行严格 JSON 校验。
@@ -59,7 +67,7 @@ func commerceOneStopRPC(ctx context.Context, r *commerceSaveOneStopRequest) (*v1
 	out := &v1.SaveProductOneStopRequest{
 		Id: p.Id, CategoryId: p.CategoryId, Code: p.Code, Name: p.Name, DeliveryType: p.DeliveryType, Description: p.Description,
 		CoverAttachId: p.CoverAttachId, Sort: p.Sort, LockVersion: p.LockVersion, UsageButtonText: p.UsageButtonText,
-		RedeemUrl: p.RedeemUrl, UsageGuide: p.UsageGuide, Highlights: p.Highlights, NoticeMode: p.NoticeMode, ExchangeNotice: p.ExchangeNotice, Refundable: p.Refundable,
+		RedeemUrl: p.RedeemUrl, UsageGuide: p.UsageGuide, Highlights: p.Highlights, NoticeMode: p.NoticeMode, ExchangeNotice: p.ExchangeNotice, Refundable: p.Refundable, CardFormat: p.CardFormat,
 		PointsPrice: r.PointsPrice, ProviderCode: r.ProviderCode, EntitlementVersionId: r.EntitlementVersionID,
 		AttachId: r.AttachID.raw(), InitialCards: r.InitialCards, Publish: r.Publish, SkuName: r.SKUName,
 	}
@@ -98,6 +106,14 @@ func commerceOneStopRPC(ctx context.Context, r *commerceSaveOneStopRequest) (*v1
 			EntitlementVersionId: item.EntitlementVersionID,
 			AttachId:             item.AttachID.raw(),
 			InitialCards:         item.InitialCards,
+			UsageButtonText:      item.UsageButtonText,
+			RedeemUrl:            item.RedeemURL,
+			UsageGuideMode:       item.UsageGuideMode,
+			UsageGuide:           item.UsageGuide,
+			NoticeMode:           item.NoticeMode,
+			ExchangeNotice:       item.ExchangeNotice,
+			CardFormatMode:       item.CardFormatMode,
+			CardFormat:           item.CardFormat.rpc(),
 		})
 	}
 	out.RemovedSkus = make([]*v1.DeleteRequest, 0, len(r.RemovedSKUs))

@@ -1,4 +1,4 @@
-// Package inventory 实现整批校验、幂等导入、掩码查询和同事务库存选择。
+// Package inventory 实现整批校验、幂等导入、掩码查询、批量管控与同事务库存选择。
 package inventory
 
 import (
@@ -20,6 +20,13 @@ import (
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/persistence"
 	"gorm.io/gorm"
+)
+
+const (
+	// maxImportRows 是单次预览/导入允许的最大卡密行数。
+	maxImportRows = 5000
+	// queryChunkSize 是 SQL IN 查询的分块大小，兼顾 PostgreSQL 与 SQLite 参数上限。
+	queryChunkSize = 500
 )
 
 // Service 持有库存连接与不可临时生成的密钥环。
@@ -44,7 +51,7 @@ func ReadCSV(ctx context.Context, r io.Reader) ([]string, error) {
 		return nil, domain.Fail(xerr.CommerceImportInvalid)
 	}
 	result, e := excel.Import[csvRow](ctx, strings.NewReader(string(data)))
-	if e != nil || result.HasErrors() || len(result.Records) < 1 || len(result.Records) > 5000 {
+	if e != nil || result.HasErrors() || len(result.Records) < 1 || len(result.Records) > maxImportRows {
 		return nil, domain.Fail(xerr.CommerceImportInvalid)
 	}
 	rows := make([]string, 0, len(result.Records))
@@ -54,8 +61,26 @@ func ReadCSV(ctx context.Context, r io.Reader) ([]string, error) {
 	return rows, nil
 }
 
+func normalizeSourceName(raw string) (string, error) {
+	if !utf8.ValidString(raw) || strings.ContainsAny(raw, "/\\") || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return "", domain.Invalid()
+	}
+	source := strings.TrimSpace(raw)
+	if source == "" || utf8.RuneCountInString(source) > 100 {
+		return "", domain.Invalid()
+	}
+	return source, nil
+}
+
+func resolveStrictFormat(flag *bool) bool {
+	if flag == nil {
+		return true
+	}
+	return *flag
+}
+
 func normalize(ctx context.Context, contents []string) ([]string, *v1.CardPreview, error) {
-	if len(contents) == 0 || len(contents) > 5000 {
+	if len(contents) == 0 || len(contents) > maxImportRows {
 		return nil, nil, domain.Fail(xerr.CommerceImportInvalid)
 	}
 	out := &v1.CardPreview{Valid: true, Count: int32(len(contents)), Errors: []*v1.ImportIssue{}}
@@ -86,44 +111,149 @@ func issue(p *v1.CardPreview, row int, code string) {
 	p.Valid = false
 	p.ErrorCount++
 	if len(p.Errors) < 100 {
-		p.Errors = append(p.Errors, &v1.ImportIssue{Row: int32(row + 1), Code: code, Message: "此行校验失败，请检查内容或重复记录"})
+		msg := "此行校验失败，请检查内容或重复记录"
+		if code == "FORMAT_MISMATCH" {
+			msg = "此行卡密格式与规格模板不匹配，请检查分隔符或必填分段"
+		}
+		p.Errors = append(p.Errors, &v1.ImportIssue{Row: int32(row + 1), Code: code, Message: msg})
 	}
 }
 
-func (i Service) validate(ctx context.Context, s *domain.Session, sku snowflake.ID, contents []string, source string, existing bool) ([]string, *v1.CardPreview, error) {
+func (i Service) validateImport(
+	ctx context.Context,
+	s *domain.Session,
+	sku snowflake.ID,
+	contents []string,
+	source string,
+	cardFormat catalog.CardFormatSpec,
+	skipDuplicates bool,
+	strictFormat bool,
+	checkExisting bool,
+) ([]string, *v1.CardPreview, error) {
 	if i.Keys == nil {
 		return nil, nil, domain.Fail(xerr.CommerceKeyUnavailable)
 	}
-	if !utf8.ValidString(source) || strings.TrimSpace(source) == "" || utf8.RuneCountInString(source) > 100 || strings.ContainsAny(source, "/\\") || strings.IndexFunc(source, unicode.IsControl) >= 0 {
-		return nil, nil, domain.Invalid()
+	if _, err := normalizeSourceName(source); err != nil {
+		return nil, nil, err
 	}
-	n, p, e := normalize(ctx, contents)
-	if e != nil {
-		return nil, nil, e
+	if len(contents) == 0 || len(contents) > maxImportRows {
+		return nil, nil, domain.Fail(xerr.CommerceImportInvalid)
 	}
-	if existing && p.Valid {
-		hashes := make([]string, len(n))
-		for j, v := range n {
-			hashes[j] = i.Keys.Hash(s.Tenant, sku, v)
+
+	out := &v1.CardPreview{
+		Valid:  true,
+		Count:  int32(len(contents)),
+		Errors: []*v1.ImportIssue{},
+	}
+	normalized := make([]string, len(contents))
+	rowIssues := make([]string, len(contents))
+	seen := make(map[string]bool, len(contents))
+
+	for idx, raw := range contents {
+		v := strings.Trim(raw, " \t\r\n")
+		normalized[idx] = v
+		if v == "" {
+			rowIssues[idx] = "EMPTY"
+			issue(out, idx, "EMPTY")
+			continue
 		}
-		var cards []struct{ ContentHash string }
-		if e := s.Table("card").Select("content_hash").Where("sku_id = ? AND content_hash IN ?", sku, hashes).Find(&cards).Error; e != nil {
-			return nil, nil, e
+		if !utf8.ValidString(v) || len(v) > 512 || strings.IndexFunc(v, unicode.IsControl) >= 0 {
+			rowIssues[idx] = "INVALID"
+			issue(out, idx, "INVALID")
+			continue
 		}
-		used := map[string]bool{}
-		for _, c := range cards {
-			used[c.ContentHash] = true
+		if e := validator.ValidateStruct(ctx, csvRow{Content: v}); e != nil {
+			rowIssues[idx] = "INVALID"
+			issue(out, idx, "INVALID")
+			continue
 		}
-		for j, h := range hashes {
-			if used[h] {
-				issue(p, j, "EXISTS")
+		if seen[v] {
+			if skipDuplicates {
+				rowIssues[idx] = "SKIP_DUPLICATE"
+				out.SkippedDuplicateCount++
+			} else {
+				rowIssues[idx] = "DUPLICATE"
+				issue(out, idx, "DUPLICATE")
+			}
+			continue
+		}
+		seen[v] = true
+	}
+
+	if checkExisting {
+		hashes := make([]string, len(contents))
+		uniqueHashes := make([]string, 0, len(contents))
+		seenHash := make(map[string]bool, len(contents))
+		for idx, v := range normalized {
+			if rowIssues[idx] != "" {
+				continue
+			}
+			h := i.Keys.Hash(s.Tenant, sku, v)
+			hashes[idx] = h
+			if !seenHash[h] {
+				seenHash[h] = true
+				uniqueHashes = append(uniqueHashes, h)
+			}
+		}
+		existingSet := make(map[string]bool, len(uniqueHashes))
+		for start := 0; start < len(uniqueHashes); start += queryChunkSize {
+			end := min(start+queryChunkSize, len(uniqueHashes))
+			var cards []struct {
+				ContentHash string `gorm:"column:content_hash"`
+			}
+			if e := s.Live("card").Select("content_hash").Where("sku_id = ? AND content_hash IN ?", sku, uniqueHashes[start:end]).Find(&cards).Error; e != nil {
+				return nil, nil, e
+			}
+			for _, c := range cards {
+				existingSet[c.ContentHash] = true
+			}
+		}
+		for idx, h := range hashes {
+			if rowIssues[idx] != "" || h == "" {
+				continue
+			}
+			if existingSet[h] {
+				if skipDuplicates {
+					rowIssues[idx] = "SKIP_EXISTS"
+					out.SkippedExistsCount++
+				} else {
+					rowIssues[idx] = "EXISTS"
+					issue(out, idx, "EXISTS")
+				}
 			}
 		}
 	}
-	if p.Valid {
-		p.PreviewDigest = i.Keys.Digest(s.Tenant, sku, source, n)
+
+	accepted := make([]string, 0, len(contents))
+	for idx, v := range normalized {
+		if rowIssues[idx] != "" {
+			continue
+		}
+		if ok, code := catalog.ValidateCardLine(v, cardFormat); !ok {
+			if strictFormat {
+				rowIssues[idx] = code
+				issue(out, idx, code)
+				continue
+			}
+			out.RelaxedFallbackCount++
+		}
+		accepted = append(accepted, v)
 	}
-	return n, p, nil
+
+	if len(accepted) == 0 {
+		out.Valid = false
+		out.AcceptedCount = 0
+		out.PreviewDigest = ""
+		return accepted, out, nil
+	}
+	if out.Valid {
+		out.AcceptedCount = int32(len(accepted))
+		out.PreviewDigest = i.Keys.DigestWithOptions(s.Tenant, sku, source, skipDuplicates, strictFormat, accepted)
+	} else {
+		out.AcceptedCount = 0
+		out.PreviewDigest = ""
+	}
+	return accepted, out, nil
 }
 
 // Preview 在内存校验所有行，预览只有摘要和安全行号，不保留明文。
@@ -135,27 +265,42 @@ func (i Service) Preview(ctx context.Context, r *v1.PreviewCardsRequest) (*v1.Ca
 	if e != nil {
 		return nil, e
 	}
+	source, e := normalizeSourceName(r.SourceName)
+	if e != nil {
+		return nil, e
+	}
 	s, e := domain.Open(ctx, i.DB, i.Tenant)
 	if e != nil {
 		return nil, e
 	}
+	strictFormat := resolveStrictFormat(r.StrictFormat)
 	var result *v1.CardPreview
 	e = s.Transaction(ctx, func(tx *domain.Session) error {
-		p, _, e := catalog.Parent(ctx, tx, id, true)
+		p, skuRow, e := catalog.Parent(ctx, tx, id, true)
 		if e != nil {
 			return e
 		}
 		if p.DeliveryType != model.DeliveryCard {
 			return domain.Invalid()
 		}
-		_, result, e = i.validate(ctx, tx, id, r.Contents, r.SourceName, true)
+		resolved, e := catalog.ResolveSKUDelivery(*p, *skuRow, "")
+		if e != nil {
+			return e
+		}
+		_, result, e = i.validateImport(ctx, tx, id, r.Contents, source, resolved.CardFormat, r.SkipDuplicates, strictFormat, true)
 		return e
 	})
 	return result, e
 }
 
 func batchVO(b model.CardBatch) *v1.BatchSummary {
-	return &v1.BatchSummary{Id: b.ID.String(), SkuId: b.SKUID.String(), SourceName: b.SourceName, CardCount: b.CardCount, CreateTime: b.CreateTime.UTC().Format(time.RFC3339Nano)}
+	return &v1.BatchSummary{
+		Id:         b.ID.String(),
+		SkuId:      b.SKUID.String(),
+		SourceName: b.SourceName,
+		CardCount:  b.CardCount,
+		CreateTime: b.CreateTime.UTC().Format(time.RFC3339Nano),
+	}
 }
 
 // Import 先回放成功请求，再重新校验并整批原子插入。
@@ -163,30 +308,60 @@ func (i Service) Import(ctx context.Context, r *v1.ImportCardsRequest) (*v1.Batc
 	if r == nil {
 		return nil, domain.Invalid()
 	}
+	if i.Keys == nil {
+		return nil, domain.Fail(xerr.CommerceKeyUnavailable)
+	}
 	sku, e := domain.ID(r.SkuId)
 	if e != nil {
+		return nil, e
+	}
+	source, e := normalizeSourceName(r.SourceName)
+	if e != nil {
+		return nil, e
+	}
+	if len(r.Contents) == 0 || len(r.Contents) > maxImportRows || strings.TrimSpace(r.PreviewDigest) == "" {
+		return nil, domain.Fail(xerr.CommerceImportInvalid)
+	}
+	if e := domain.RequestID(r.RequestId); e != nil {
 		return nil, e
 	}
 	s, e := domain.Open(ctx, i.DB, i.Tenant)
 	if e != nil {
 		return nil, e
 	}
-	n, pre, e := i.validate(ctx, s, sku, r.Contents, r.SourceName, false)
-	if e != nil {
-		return nil, e
+	strictFormat := resolveStrictFormat(r.StrictFormat)
+	rawNorm := make([]string, len(r.Contents))
+	for idx, raw := range r.Contents {
+		rawNorm[idx] = strings.Trim(raw, " \t\r\n")
 	}
-	if !pre.Valid || !hmac.Equal([]byte(pre.PreviewDigest), []byte(r.PreviewDigest)) {
-		return nil, domain.Fail(xerr.CommerceImportInvalid)
+	cmdDigest := i.Keys.RequestDigest(s.Tenant, sku, source, r.PreviewDigest, r.SkipDuplicates, strictFormat, rawNorm)
+	if replay, err := s.Replay(ctx, "IMPORT_CARDS", r.RequestId, cmdDigest); replay != nil || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		return loadEnrichedBatch(ctx, s, replay.ResultID)
 	}
-	id, e := s.Command(ctx, "IMPORT_CARDS", r.RequestId, pre.PreviewDigest, "BATCH", func(tx *domain.Session, id snowflake.ID) error {
-		p, _, e := catalog.Parent(ctx, tx, sku, true)
+
+	id, e := s.Command(ctx, "IMPORT_CARDS", r.RequestId, cmdDigest, "BATCH", func(tx *domain.Session, id snowflake.ID) error {
+		p, skuRow, e := catalog.Parent(ctx, tx, sku, true)
 		if e != nil {
 			return e
 		}
 		if p.DeliveryType != model.DeliveryCard {
 			return domain.Invalid()
 		}
-		return i.writeBatch(ctx, tx, p.ID, sku, id, r.RequestId, r.SourceName, n)
+		resolved, e := catalog.ResolveSKUDelivery(*p, *skuRow, "")
+		if e != nil {
+			return e
+		}
+		rows, checked, e := i.validateImport(ctx, tx, sku, r.Contents, source, resolved.CardFormat, r.SkipDuplicates, strictFormat, true)
+		if e != nil {
+			return e
+		}
+		if !checked.Valid || len(rows) == 0 || !hmac.Equal([]byte(checked.PreviewDigest), []byte(r.PreviewDigest)) {
+			return domain.Fail(xerr.CommerceImportInvalid)
+		}
+		return i.persistBatch(ctx, tx, p.ID, sku, id, r.RequestId, source, checked.PreviewDigest, rows)
 	})
 	if domain.Duplicate(e) {
 		e = domain.Fail(xerr.CommerceImportInvalid)
@@ -194,16 +369,12 @@ func (i Service) Import(ctx context.Context, r *v1.ImportCardsRequest) (*v1.Batc
 	if e != nil {
 		return nil, e
 	}
-	var b model.CardBatch
-	if e := domain.CatalogScope(ctx, s.Live("card_batch")).Where("id = ?", id).Take(&b).Error; e != nil {
-		return nil, e
-	}
-	return batchVO(b), nil
+	return loadEnrichedBatch(ctx, s, id)
 }
 
 // ImportInitial 写入一站式操作的库存。调用者持有商品和规格锁，任一错误使整个写事务回滚。
 func (i Service) ImportInitial(ctx context.Context, tx *domain.Session, product, sku snowflake.ID, contents []string) error {
-	if len(contents) > 5000 {
+	if len(contents) > maxImportRows {
 		return domain.Fail(xerr.CommerceImportInvalid)
 	}
 	rows := make([]string, 0, len(contents))
@@ -219,18 +390,25 @@ func (i Service) ImportInitial(ctx context.Context, tx *domain.Session, product,
 		return nil
 	}
 	id := snowflake.NextID()
-	return i.writeBatch(ctx, tx, product, sku, id, id.String(), "商品上货", rows)
-}
-
-func (i Service) writeBatch(ctx context.Context, tx *domain.Session, product, sku, id snowflake.ID, requestID, source string, contents []string) error {
-	rows, checked, err := i.validate(ctx, tx, sku, contents, source, true)
+	checkedRows, checked, err := i.validateImport(ctx, tx, sku, rows, "商品上货", catalog.CardFormatSpec{Mode: model.CardFormatPlain}, false, false, true)
 	if err != nil {
 		return err
 	}
-	if !checked.Valid {
+	if !checked.Valid || len(checkedRows) == 0 {
 		return domain.Fail(xerr.CommerceImportInvalid)
 	}
-	batch := model.CardBatch{ID: id, SKUID: sku, RequestID: requestID, SourceName: source, ContentDigest: checked.PreviewDigest, CardCount: int32(len(rows))}
+	return i.persistBatch(ctx, tx, product, sku, id, id.String(), "商品上货", checked.PreviewDigest, checkedRows)
+}
+
+func (i Service) persistBatch(ctx context.Context, tx *domain.Session, product, sku, id snowflake.ID, requestID, source, contentDigest string, rows []string) error {
+	batch := model.CardBatch{
+		ID:            id,
+		SKUID:         sku,
+		RequestID:     requestID,
+		SourceName:    source,
+		ContentDigest: contentDigest,
+		CardCount:     int32(len(rows)),
+	}
 	if err := tx.Insert(ctx, &batch); err != nil {
 		return err
 	}
@@ -320,97 +498,4 @@ func (i Service) SetStatus(ctx context.Context, r *v1.SetCardStatusRequest) (*v1
 		return nil, e
 	}
 	return &v1.MutationResult{Id: id.String()}, nil
-}
-
-func filters(q *gorm.DB, r *v1.InventoryListRequest) (*gorm.DB, error) {
-	if r.SkuId != "" {
-		id, e := domain.ID(r.SkuId)
-		if e != nil {
-			return nil, e
-		}
-		q = q.Where("sku_id = ?", id)
-	}
-	if r.BatchId != "" {
-		id, e := domain.ID(r.BatchId)
-		if e != nil {
-			return nil, e
-		}
-		q = q.Where("batch_id = ?", id)
-	}
-	if r.Status > 0 {
-		q = q.Where("status = ?", r.Status)
-	}
-	return q, nil
-}
-
-func visibleInventory(ctx context.Context, s *domain.Session, table string) *gorm.DB {
-	products := domain.CatalogScope(ctx, s.Live("product")).Select("id")
-	skus := s.Live("sku").Select("id").Where("product_id IN (?)", products)
-	return domain.CatalogScope(ctx, s.Live(table)).Where("sku_id IN (?)", skus)
-}
-
-// ListCards 只查询掩码投影，不返回密文、摘要或密钥版本。
-func (i Service) ListCards(ctx context.Context, r *v1.InventoryListRequest) (*v1.CardList, error) {
-	if r == nil || r.Status < 0 || r.Status > 3 {
-		return nil, domain.Invalid()
-	}
-	page, size, e := domain.Page(r.Current, r.Size)
-	if e != nil {
-		return nil, e
-	}
-	s, e := domain.Open(ctx, i.DB, i.Tenant)
-	if e != nil {
-		return nil, e
-	}
-	q, e := filters(visibleInventory(ctx, s, "card"), r)
-	if e != nil {
-		return nil, e
-	}
-	out := &v1.CardList{Current: page, Size: size, Records: []*v1.CardSummary{}}
-	if e := q.Count(&out.Total).Error; e != nil {
-		return nil, e
-	}
-	var rows []model.Card
-	if e := q.Select("id,sku_id,batch_id,status,order_item_id").Order("id").Offset(int(page-1) * int(size)).Limit(int(size)).Find(&rows).Error; e != nil {
-		return nil, e
-	}
-	for _, r := range rows {
-		v := &v1.CardSummary{Id: r.ID.String(), SkuId: r.SKUID.String(), BatchId: r.BatchID.String(), Status: int32(r.Status), MaskedContent: "******"}
-		if r.OrderItemID != nil {
-			v.OrderItemId = r.OrderItemID.String()
-		}
-		out.Records = append(out.Records, v)
-	}
-	return out, nil
-}
-
-// ListBatches 返回授权范围内的来源和条数，禁止库存专属过滤参数。
-func (i Service) ListBatches(ctx context.Context, r *v1.InventoryListRequest) (*v1.BatchList, error) {
-	if r == nil || r.BatchId != "" || r.Status != 0 {
-		return nil, domain.Invalid()
-	}
-	page, size, e := domain.Page(r.Current, r.Size)
-	if e != nil {
-		return nil, e
-	}
-	s, e := domain.Open(ctx, i.DB, i.Tenant)
-	if e != nil {
-		return nil, e
-	}
-	q, e := filters(visibleInventory(ctx, s, "card_batch"), r)
-	if e != nil {
-		return nil, e
-	}
-	out := &v1.BatchList{Current: page, Size: size, Records: []*v1.BatchSummary{}}
-	if e := q.Count(&out.Total).Error; e != nil {
-		return nil, e
-	}
-	var rows []model.CardBatch
-	if e := q.Order("create_time DESC,id DESC").Offset(int(page-1) * int(size)).Limit(int(size)).Find(&rows).Error; e != nil {
-		return nil, e
-	}
-	for _, r := range rows {
-		out.Records = append(out.Records, batchVO(r))
-	}
-	return out, nil
 }

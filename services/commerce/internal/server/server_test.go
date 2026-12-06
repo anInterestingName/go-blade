@@ -108,9 +108,10 @@ func sqliteDB(t *testing.T) *gorm.DB {
 		}
 		must(t, db.Exec("CREATE TABLE "+stmt.Schema.Table+" ("+strings.Join(columns, ",")+")").Error)
 	}
-	for _, idx := range []struct{ table, cols string }{{"request", "tenant_id,actor_id,operation,request_id"}, {"product", "tenant_id,code"}, {"sku", "tenant_id,code"}, {"asset_account", "tenant_id,owner_id,asset_type"}, {"asset_entry", "tenant_id,reversal_of_id"}, {"card", "tenant_id,sku_id,content_hash"}, {"service_binding", "tenant_id,sku_id"}, {"fulfillment_task", "tenant_id,order_id"}} {
+	for _, idx := range []struct{ table, cols string }{{"request", "tenant_id,actor_id,operation,request_id"}, {"product", "tenant_id,code"}, {"sku", "tenant_id,code"}, {"asset_account", "tenant_id,owner_id,asset_type"}, {"asset_entry", "tenant_id,reversal_of_id"}, {"service_binding", "tenant_id,sku_id"}, {"fulfillment_task", "tenant_id,order_id"}} {
 		must(t, db.Exec("CREATE UNIQUE INDEX test_"+idx.table+" ON blade_commerce_"+idx.table+" ("+idx.cols+")").Error)
 	}
+	must(t, db.Exec("CREATE UNIQUE INDEX test_card ON blade_commerce_card (tenant_id,sku_id,content_hash) WHERE is_deleted = 0").Error)
 	must(t, db.Exec("CREATE UNIQUE INDEX test_shop_policy ON blade_commerce_shop_policy (tenant_id) WHERE is_deleted = 0").Error)
 	return db
 }

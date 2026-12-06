@@ -150,14 +150,15 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 		if err := tx.Insert(writeCtx, &ord); err != nil {
 			return err
 		}
-		notice, err := catalog.EffectiveExchangeNotice(writeCtx, tx, *p)
+		resolved, err := catalog.ResolveSKUDeliveryWithSession(writeCtx, tx, *p, *sku)
 		if err != nil {
 			return err
 		}
-		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: p.UsageGuide, ExchangeNotice: notice, Refundable: p.Refundable}
+		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: resolved.UsageGuide, ExchangeNotice: resolved.ExchangeNotice, Refundable: resolved.Refundable}
 		if p.DeliveryType == model.DeliveryCard {
-			item.UsageButtonText = p.UsageButtonText
-			item.RedeemURL = p.RedeemURL
+			item.UsageButtonText = resolved.UsageButtonText
+			item.RedeemURL = resolved.RedeemURL
+			item.CardFormatJSON = resolved.CardFormatJSON
 		} else if p.DeliveryType == model.DeliveryFile {
 			item.ProductAssetID = &binding.ID
 			item.AssetDisplayName = &binding.DisplayName
@@ -223,7 +224,7 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 	}
 	var item model.OrderItem
 	if err := s.Table("order_item").
-		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,usage_button_text,redeem_url,usage_guide,exchange_notice,refundable").
+		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,usage_button_text,redeem_url,usage_guide,exchange_notice,refundable,card_format_json").
 		Where("order_id = ?", id).Take(&item).Error; err != nil {
 		return nil, err
 	}
@@ -232,6 +233,13 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 		return nil, err
 	}
 	v := &v1.OrderItem{Id: item.ID.String(), ProductName: item.ProductName, SkuName: item.SKUName, SkuCode: item.SKUCode, PointsPrice: strconv.FormatInt(item.PointsPrice, 10), Quantity: item.Quantity, DeliveryType: item.DeliveryType, UsageButtonText: item.UsageButtonText, RedeemUrl: item.RedeemURL, UsageGuide: item.UsageGuide, ExchangeNotice: item.ExchangeNotice, Refundable: item.Refundable}
+	if item.DeliveryType == model.DeliveryCard || item.CardFormatJSON != "" {
+		spec, err := catalog.ParseCardFormatJSON(item.CardFormatJSON)
+		if err != nil {
+			spec = catalog.CardFormatSpec{Mode: model.CardFormatPlain}
+		}
+		v.CardFormat = spec.ToProto()
+	}
 	if item.ProductAssetID != nil {
 		v.ProductAssetId = item.ProductAssetID.String()
 	}

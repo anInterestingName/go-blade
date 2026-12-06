@@ -36,4 +36,22 @@ const (
 	DeliveryFile = "FILE"
 	// DeliveryService 是业务服务履约类型。
 	DeliveryService = "SERVICE"
+	// SKUUsageGuideInherit 表示规格继承商品使用说明。
+	SKUUsageGuideInherit = "inherit"
+	// SKUUsageGuideCustom 表示规格独立配置使用说明。
+	SKUUsageGuideCustom = "custom"
+	// SKUNoticeInherit 表示规格继承商品兑换须知。
+	SKUNoticeInherit = "inherit"
+	// SKUNoticePrepend 表示规格在商品生效须知前追加自定义须知。
+	SKUNoticePrepend = "prepend"
+	// SKUNoticeOverride 表示规格完全覆盖兑换须知。
+	SKUNoticeOverride = "override"
+	// SKUCardFormatInherit 表示规格继承商品卡密格式模板。
+	SKUCardFormatInherit = "inherit"
+	// SKUCardFormatCustom 表示规格独立配置卡密格式模板。
+	SKUCardFormatCustom = "custom"
+	// CardFormatPlain 表示单行原样卡密格式。
+	CardFormatPlain = "plain"
+	// CardFormatStructured 表示多段分隔结构化卡密格式。
+	CardFormatStructured = "structured"
 )

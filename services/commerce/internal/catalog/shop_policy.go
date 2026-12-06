@@ -145,6 +145,9 @@ func mergeNotice(defaultNotice, mode, custom string) string {
 		return custom
 	case "prepend":
 		if custom != "" {
+			if defaultNotice == "" {
+				return custom
+			}
 			return custom + "\n\n" + defaultNotice
 		}
 	}

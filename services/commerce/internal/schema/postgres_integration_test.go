@@ -74,6 +74,59 @@ func TestPostgreSQLShopUXUpgrade(t *testing.T) {
 	require.NoError(t, ApplyPostgreSQL(ctx, db, dir))
 }
 
+// TestPostgreSQLCardDeliveryV2Upgrade 验证存量 000025 升级至 000026 的列默认值、红线合规与软删除重导索引。
+func TestPostgreSQLCardDeliveryV2Upgrade(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	ctx := t.Context()
+	fixture := newPostgresFixture(t)
+	db := fixture.admin
+	files, err := migration.NewRunner(db, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000025" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(db, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000025")
+
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_category (id,name,tenant_id,create_time,update_time)
+		VALUES (92001,'卡密升级类目','000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_product (id,category_id,code,name,delivery_type,description,tenant_id,create_time,update_time)
+		VALUES (92002,92001,'card-v2-p','卡密商品','CARD','','000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_sku (id,product_id,code,name,points_price,tenant_id,create_time,update_time)
+		VALUES (92003,92002,'card-v2-s1','美区','100','000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_card_batch (id,sku_id,request_id,source_name,content_digest,card_count,tenant_id,create_time,update_time)
+		VALUES (92004,92003,'req-92004','legacy-batch','0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',1,'000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_card (id,sku_id,batch_id,ciphertext,key_version,content_hash,tenant_id,create_time,update_time,status,is_deleted)
+		VALUES (92005,92003,92004,'\x0102'::bytea,'v1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','000000',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`)
+
+	require.NoError(t, ApplyPostgreSQL(ctx, db, dir))
+	require.NoError(t, VerifyPostgreSQLArchitectureRedlines(ctx, db))
+
+	var productFmt string
+	err = db.Raw(`SELECT card_format_json FROM blade_commerce_product WHERE id = 92002`).Row().Scan(&productFmt)
+	require.NoError(t, err)
+	require.Equal(t, "", productFmt)
+
+	var btn, urlStr, guideMode, guide, noticeMode, notice, fmtMode, fmtJSON string
+	err = db.Raw(`SELECT usage_button_text, redeem_url, usage_guide_mode, usage_guide, notice_mode, exchange_notice, card_format_mode, card_format_json
+		FROM blade_commerce_sku WHERE id = 92003`).Row().Scan(&btn, &urlStr, &guideMode, &guide, &noticeMode, &notice, &fmtMode, &fmtJSON)
+	require.NoError(t, err)
+	require.Equal(t, []string{"", "", "inherit", "", "inherit", "", "inherit", ""}, []string{btn, urlStr, guideMode, guide, noticeMode, notice, fmtMode, fmtJSON})
+
+	// 同一未删除卡密哈希仍不可重复插入
+	require.Error(t, db.Exec(`INSERT INTO blade_commerce_card (id,sku_id,batch_id,ciphertext,key_version,content_hash,tenant_id,create_time,update_time,status,is_deleted)
+		VALUES (92006,92003,92004,'\x0102'::bytea,'v1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','000000',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`).Error)
+
+	// 逻辑删除未售卡密后，允许重新导入相同 content_hash
+	postgresMustExec(t, db, `UPDATE blade_commerce_card SET is_deleted = 1, update_time = LOCALTIMESTAMP WHERE id = 92005`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_card (id,sku_id,batch_id,ciphertext,key_version,content_hash,tenant_id,create_time,update_time,status,is_deleted)
+		VALUES (92006,92003,92004,'\x0304'::bytea,'v1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','000000',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`)
+}
+
 // TestPostgreSQLCommerceMigrationAndReadiness 验证部署、权限分离和真实结构漂移检测。
 func TestPostgreSQLCommerceMigrationAndReadiness(t *testing.T) {
 	fixture := newPostgresFixture(t)

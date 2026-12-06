@@ -37,8 +37,8 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 51 {
-		t.Fatalf("CommerceService RPC 数量异常: got %d want 51", methods.Len())
+	if methods.Len() != 57 {
+		t.Fatalf("CommerceService RPC 数量异常: got %d want 57", methods.Len())
 	}
 
 	seenHTTP := make(map[string]string, methods.Len())
@@ -90,6 +90,7 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 		{"SaveProductOneStopRequest", "initial_cards"},
 		{"PreviewCardsRequest", "contents"},
 		{"ImportCardsRequest", "contents"},
+		{"LookupCardByContentRequest", "card_content"},
 		{"UploadProductCoverRequest", "content"},
 	} {
 		msg := commercev1.File_api_proto_commerce_v1_commerce_proto.Messages().ByName(protoreflect.Name(tc.msg))
@@ -295,6 +296,7 @@ func TestWriteRequestsExcludeServerOwnedIdentity(t *testing.T) {
 		"SaveCategory", "SaveProduct", "SaveSKU", "BindFile",
 		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "SaveShopStockDisplayPolicy", "UploadProductCover", "GetShopCover",
 		"BatchSetProductStatus", "BatchMoveProductCategory", "BatchDeleteProducts",
+		"LookupCardByContent", "BatchSetCardStatus", "BatchDeleteCards", "BatchOperateCardsByScope", "TransferCards",
 	} {
 		method := methods.ByName(protoreflect.Name(rpc))
 		if method == nil {
@@ -432,5 +434,185 @@ func TestStockDisplayPolicyContract(t *testing.T) {
 	}
 	if skuDecoded["stock_status"] != "LOW" || skuDecoded["stock_display_mode"] != "level" {
 		t.Fatalf("SKU 新增库存展示 JSON 字段异常: %v", skuDecoded)
+	}
+}
+
+func TestCardDeliveryV2Contract(t *testing.T) {
+	file := commercev1.File_api_proto_commerce_v1_commerce_proto
+	svcDesc := file.Services().ByName("CommerceService")
+	if svcDesc == nil {
+		t.Fatal("未找到 CommerceService 服务描述")
+	}
+
+	assertField := func(msgName string, num protoreflect.FieldNumber, name string, kind protoreflect.Kind) protoreflect.FieldDescriptor {
+		t.Helper()
+		msg := file.Messages().ByName(protoreflect.Name(msgName))
+		if msg == nil {
+			t.Fatalf("未找到消息 %s", msgName)
+		}
+		fd := msg.Fields().ByNumber(num)
+		if fd == nil {
+			t.Fatalf("%s 缺少字段编号 %d", msgName, num)
+		}
+		if string(fd.Name()) != name || fd.Kind() != kind {
+			t.Fatalf("%s 字段 #%d 不符合预期: got %s (%s) want %s (%s)", msgName, num, fd.Name(), fd.Kind(), name, kind)
+		}
+		return fd
+	}
+
+	// 验证 refundable 严格保留在商品级，SKU 相关契约不得包含 refundable。
+	for _, skuMsgName := range []string{"SKU", "SaveSKURequest", "OneStopSKUInput"} {
+		msg := file.Messages().ByName(protoreflect.Name(skuMsgName))
+		if msg == nil {
+			t.Fatalf("未找到消息 %s", skuMsgName)
+		}
+		if msg.Fields().ByName("refundable") != nil {
+			t.Fatalf("%s 不得包含 SKU 级 refundable 覆写字段", skuMsgName)
+		}
+	}
+
+	assertField("CardFormatField", 1, "label", protoreflect.StringKind)
+	assertField("CardFormatField", 2, "required", protoreflect.BoolKind)
+	assertField("CardFormatField", 3, "sensitive", protoreflect.BoolKind)
+	assertField("CardFormat", 1, "mode", protoreflect.StringKind)
+	assertField("CardFormat", 2, "delimiter", protoreflect.StringKind)
+	assertField("CardFormat", 3, "fields", protoreflect.MessageKind)
+
+	assertField("Product", 32, "card_format", protoreflect.MessageKind)
+	assertField("SaveProductRequest", 17, "card_format", protoreflect.MessageKind)
+	assertField("SaveProductOneStopRequest", 26, "card_format", protoreflect.MessageKind)
+	assertField("OrderItem", 15, "card_format", protoreflect.MessageKind)
+
+	for _, tc := range []struct {
+		msg   string
+		start protoreflect.FieldNumber
+	}{
+		{"OneStopSKUInput", 12},
+		{"SaveSKURequest", 11},
+		{"SKU", 19},
+	} {
+		assertField(tc.msg, tc.start, "usage_button_text", protoreflect.StringKind)
+		assertField(tc.msg, tc.start+1, "redeem_url", protoreflect.StringKind)
+		assertField(tc.msg, tc.start+2, "usage_guide_mode", protoreflect.StringKind)
+		assertField(tc.msg, tc.start+3, "usage_guide", protoreflect.StringKind)
+		assertField(tc.msg, tc.start+4, "notice_mode", protoreflect.StringKind)
+		assertField(tc.msg, tc.start+5, "exchange_notice", protoreflect.StringKind)
+		assertField(tc.msg, tc.start+6, "card_format_mode", protoreflect.StringKind)
+		assertField(tc.msg, tc.start+7, "card_format", protoreflect.MessageKind)
+	}
+	assertField("SKU", 27, "effective_usage_button_text", protoreflect.StringKind)
+	assertField("SKU", 28, "effective_redeem_url", protoreflect.StringKind)
+	assertField("SKU", 29, "effective_usage_guide", protoreflect.StringKind)
+	assertField("SKU", 30, "effective_exchange_notice", protoreflect.StringKind)
+	assertField("SKU", 31, "effective_card_format", protoreflect.MessageKind)
+
+	assertField("InventoryListRequest", 6, "product_id", protoreflect.StringKind)
+	assertField("InventoryListRequest", 7, "order_no", protoreflect.StringKind)
+	assertField("InventoryListRequest", 8, "from_time", protoreflect.StringKind)
+	assertField("InventoryListRequest", 9, "to_time", protoreflect.StringKind)
+
+	assertField("CardSummary", 7, "product_id", protoreflect.StringKind)
+	assertField("CardSummary", 8, "product_name", protoreflect.StringKind)
+	assertField("CardSummary", 9, "sku_name", protoreflect.StringKind)
+	assertField("CardSummary", 10, "sku_code", protoreflect.StringKind)
+	assertField("CardSummary", 11, "batch_source_name", protoreflect.StringKind)
+	assertField("CardSummary", 12, "order_id", protoreflect.StringKind)
+	assertField("CardSummary", 13, "order_no", protoreflect.StringKind)
+	assertField("CardSummary", 14, "create_time", protoreflect.StringKind)
+	assertField("CardSummary", 15, "sold_time", protoreflect.StringKind)
+
+	assertField("CardStatusCounts", 1, "all", protoreflect.Int64Kind)
+	assertField("CardStatusCounts", 2, "available", protoreflect.Int64Kind)
+	assertField("CardStatusCounts", 3, "sold", protoreflect.Int64Kind)
+	assertField("CardStatusCounts", 4, "disabled", protoreflect.Int64Kind)
+	assertField("CardList", 5, "status_counts", protoreflect.MessageKind)
+
+	assertField("BatchSummary", 6, "product_id", protoreflect.StringKind)
+	assertField("BatchSummary", 7, "product_name", protoreflect.StringKind)
+	assertField("BatchSummary", 8, "sku_name", protoreflect.StringKind)
+	assertField("BatchSummary", 9, "sku_code", protoreflect.StringKind)
+	assertField("BatchSummary", 10, "available_count", protoreflect.Int64Kind)
+	assertField("BatchSummary", 11, "sold_count", protoreflect.Int64Kind)
+	assertField("BatchSummary", 12, "disabled_count", protoreflect.Int64Kind)
+
+	assertField("PreviewCardsRequest", 4, "skip_duplicates", protoreflect.BoolKind)
+	strictPreviewFD := assertField("PreviewCardsRequest", 5, "strict_format", protoreflect.BoolKind)
+	if !strictPreviewFD.HasPresence() {
+		t.Fatal("PreviewCardsRequest.strict_format 必须为 optional bool 以支持缺省默认 true")
+	}
+	assertField("CardPreview", 6, "accepted_count", protoreflect.Int32Kind)
+	assertField("CardPreview", 7, "skipped_duplicate_count", protoreflect.Int32Kind)
+	assertField("CardPreview", 8, "skipped_exists_count", protoreflect.Int32Kind)
+	assertField("CardPreview", 9, "relaxed_fallback_count", protoreflect.Int32Kind)
+	assertField("ImportCardsRequest", 6, "skip_duplicates", protoreflect.BoolKind)
+	strictImportFD := assertField("ImportCardsRequest", 7, "strict_format", protoreflect.BoolKind)
+	if !strictImportFD.HasPresence() {
+		t.Fatal("ImportCardsRequest.strict_format 必须为 optional bool 以支持缺省默认 true")
+	}
+
+	for _, rpcSpec := range []struct {
+		name       string
+		httpMethod string
+		path       string
+		reqMode    bladev1.RequestMode
+		perm       string
+		idempotent bladev1.IdempotentMode
+	}{
+		{"ListInventorySKUOptions", "GET", "/blade-commerce/inventory/sku-options", bladev1.RequestMode_QUERY, commercev1.PermissionInventoryView, bladev1.IdempotentMode_IDEMPOTENT_MODE_UNSPECIFIED},
+		{"LookupCardByContent", "POST", "/blade-commerce/inventory/card/lookup", bladev1.RequestMode_JSON_STRICT, commercev1.PermissionInventoryView, bladev1.IdempotentMode_BYPASS_REPLAY},
+		{"BatchSetCardStatus", "POST", "/blade-commerce/inventory/card/batch-status", bladev1.RequestMode_JSON_STRICT, commercev1.PermissionInventoryEdit, bladev1.IdempotentMode_IDEMPOTENT_MODE_UNSPECIFIED},
+		{"BatchDeleteCards", "POST", "/blade-commerce/inventory/card/batch-delete", bladev1.RequestMode_JSON_STRICT, commercev1.PermissionInventoryEdit, bladev1.IdempotentMode_IDEMPOTENT_MODE_UNSPECIFIED},
+		{"BatchOperateCardsByScope", "POST", "/blade-commerce/inventory/card/scope-action", bladev1.RequestMode_JSON_STRICT, commercev1.PermissionInventoryEdit, bladev1.IdempotentMode_IDEMPOTENT_MODE_UNSPECIFIED},
+		{"TransferCards", "POST", "/blade-commerce/inventory/card/transfer", bladev1.RequestMode_JSON_STRICT, commercev1.PermissionInventoryEdit, bladev1.IdempotentMode_IDEMPOTENT_MODE_UNSPECIFIED},
+	} {
+		m := svcDesc.Methods().ByName(protoreflect.Name(rpcSpec.name))
+		if m == nil {
+			t.Fatalf("未找到 RPC %s", rpcSpec.name)
+		}
+		mOpts, _ := proto.GetExtension(m.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+		if mOpts == nil || mOpts.GetHttp() == nil || mOpts.GetAuth() == nil {
+			t.Fatalf("RPC %s 缺少契约选项", rpcSpec.name)
+		}
+		h := mOpts.GetHttp()
+		if h.GetMethod() != rpcSpec.httpMethod || h.GetPath() != rpcSpec.path || h.GetRequestMode() != rpcSpec.reqMode || h.GetResponseMode() != bladev1.ResponseMode_VO_ADAPTER || h.GetIdempotentMode() != rpcSpec.idempotent {
+			t.Fatalf("RPC %s HTTP 契约不符合预期: %+v", rpcSpec.name, h)
+		}
+		a := mOpts.GetAuth()
+		if len(a.GetPermissions()) != 1 || a.GetPermissions()[0] != rpcSpec.perm {
+			t.Fatalf("RPC %s 权限不符合预期: %+v", rpcSpec.name, a)
+		}
+	}
+
+	assertField("InventorySKUOption", 18, "has_custom_format", protoreflect.BoolKind)
+	assertField("InventorySKUOptions", 8, "zero_stock_skus", protoreflect.Int64Kind)
+	assertField("InventorySKUOptions", 9, "low_stock_skus", protoreflect.Int64Kind)
+	assertField("BatchCardOperationResult", 8, "skipped_ids", protoreflect.StringKind)
+	assertField("BatchCardOperationResult", 9, "target_sku_id", protoreflect.StringKind)
+	assertField("BatchCardOperationResult", 10, "source_name", protoreflect.StringKind)
+
+	marshaler := protojson.MarshalOptions{UseProtoNames: true}
+	batchRes := &commercev1.BatchCardOperationResult{
+		SucceededCount:   2,
+		SkippedCount:     1,
+		SkippedSoldCount: 1,
+		SucceededIds:     []string{"9007199254740993", "9007199254740995"},
+		SkippedIds:       []string{"9007199254740997"},
+		TransferBatchId:  "9007199254740999",
+		TargetSkuId:      "9007199254741001",
+		SourceName:       "跨规格转移-20261206",
+		Failures: []*commercev1.BatchCardFailure{
+			{Id: "9007199254740997", Code: "ALREADY_SOLD", Message: "已售卡密不可变更"},
+		},
+	}
+	raw, err := marshaler.Marshal(batchRes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["transfer_batch_id"] != "9007199254740999" || decoded["target_sku_id"] != "9007199254741001" {
+		t.Fatalf("BatchCardOperationResult ID 字段丢失字符串精度: %v", decoded)
 	}
 }

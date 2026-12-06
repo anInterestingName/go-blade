@@ -6,7 +6,7 @@
   "tables": {
     "blade_commerce_asset_account": "7697a34e43713d5e26a59c2f2e0803b18a1b66f997f5614b829da948c019da5b",
     "blade_commerce_asset_entry": "1a1b8b8315e9f127ff5f7d5143cc9a30d7bd60a8243822bf6d16c69e03bb597c",
-    "blade_commerce_card": "0567bf8c23235dd6086e4fb0b4e616a68c92b36005797bcaa145d0d0f04a49d6",
+    "blade_commerce_card": "738882bab1c209502b2d688185d74f9f1dd858b8ba74dec25b79905a1b3c5ec6",
     "blade_commerce_card_batch": "cf9f8f70ee20f2fc34c1b243e17163d6a4f3d8e832734b40a1f8930bef79634d",
     "blade_commerce_category": "52c0b8626350f2f9d0c02e9fead04169fd42bb75b004a5ad885c9f60e46311df",
     "blade_commerce_custom_recharge_policy": "f4e55a22f48786c26aaa37978bace2286bf4cf0293aad786f3a2dc94e2f6b446",
@@ -14,7 +14,7 @@
     "blade_commerce_entitlement": "81d7d864fb462f93f3490ffd47de200f1e000f4862bade4727c67a2817fb7102",
     "blade_commerce_fulfillment_task": "233d546e3532f87b74a401e2c92da2cfbd04150262ab76cbc8c5c06be05c564b",
     "blade_commerce_order": "052f932731b4a09345bae92435f4ea7bcf26b2b435615467cbc9374aafbadd01",
-    "blade_commerce_order_item": "54edb8fc6417c58e80615b6e44a243bdae92e7f6b0d8d0bd21ace1c2c8d902e4",
+    "blade_commerce_order_item": "bc74da8e8e85dbe882099c3bc98e989bbe13823d0f15a76191dc8d1bbca86c34",
     "blade_commerce_payment_address": "8e7918131f487e52d403dcfbf1bfad64ac0ff233e0b08d7fe91e530e3a9e56d0",
     "blade_commerce_payment_binding": "c1b755e7c677c9d4aeb6dfd2adc62451d3e65dad25ee2430d214c035604acfef",
     "blade_commerce_payment_credential": "5218526f27c158d6977e4169855f95deca1c4a09b812c744f72df1dac65f917c",
@@ -22,7 +22,7 @@
     "blade_commerce_payment_merchant": "0cbff2ee59d993818ca8e29ad62638d8d4e55f45acc9138bd0afd5b9659f7f30",
     "blade_commerce_payment_order": "0489ec5e4d721e015978d6bcd21c054e440cc64cbd5b28baa6508f9be33db555",
     "blade_commerce_payment_refund": "aef2c3608ab647e73c6b6e67451ace6acbfabf35b11f76f14a32f8c1b4d5c3d8",
-    "blade_commerce_product": "1acfb4b13579592a98553e167fa6c291ed51ddc444f23900b5e02a15cb673cbd",
+    "blade_commerce_product": "8584da579e8cb07e449e50f257ab078184f7d463c432aa62381617ada75a6b7a",
     "blade_commerce_product_asset": "08edcf6d1943138ec5d6e57a96e10e11fdc07da280dd31d278461b762d8b4c4e",
     "blade_commerce_promo_batch": "30ec6747d2fc5444a9e1e61660144fc51b4e202373bea3d165fa964e9f739fae",
     "blade_commerce_promo_campaign": "f36873e55c94b0b7e09ad17e954bffbafbd9c4893ce581f2bdde1130753a4b1c",
@@ -34,6 +34,6 @@
     "blade_commerce_service_binding": "dfa4739463605b2bf0048dbdcb17144adf989f052486981071ae56091fe7f128",
     "blade_commerce_settlement": "d071b9360a0fe1a33d082dbd8f99906ca7087d8c513236224cc148f6c73eea17",
     "blade_commerce_shop_policy": "0fb35aefbb590557108806ccc086d7eb54d01e560aa3030a99c7a543317ac967",
-    "blade_commerce_sku": "422172559c8096caf6e8b2cad88f5522c632f703eaf2a8bf1db9992f0e6a7af5"
+    "blade_commerce_sku": "ffe30cdba7302d6e5420b1beb3424aaeb0a6ba59200d2def0ed81061602a7a78"
   }
 }

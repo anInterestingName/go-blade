@@ -79,6 +79,26 @@ message SaveCategoryRequest {
   string lock_version = 6 [(blade.v1.field).id_string = true];
 }
 
+// CardFormatField 定义结构化卡密的单个分段字段。
+message CardFormatField {
+  // 字段显示名称（1至32字符）
+  string label = 1;
+  // 是否必填分段
+  bool required = 2;
+  // 买家防肩窥遮罩时是否隐藏该段
+  bool sensitive = 3;
+}
+
+// CardFormat 定义卡密交付格式模板。
+message CardFormat {
+  // 模式："plain"（单行原样）或 "structured"（多段分隔）
+  string mode = 1;
+  // 分隔符（structured 时必填，去除控制字符后 1至16 字节）
+  string delimiter = 2;
+  // 分段字段定义（structured 时 2至8 项）
+  repeated CardFormatField fields = 3;
+}
+
 // Product 返回商品安全字段。
 message Product {
   // 商品ID
@@ -138,6 +158,8 @@ message Product {
   string bound_summary = 30;
   // 是否支持退换（新建与存量默认 false）
   bool refundable = 31;
+  // 商品默认卡密格式模板（仅CARD有效）
+  CardFormat card_format = 32;
 }
 
 // ProductListRequest 查询商品分页。
@@ -225,6 +247,8 @@ message SaveProductRequest {
   string exchange_notice = 15;
   // 是否支持退换（默认 false）
   bool refundable = 16;
+  // 商品默认卡密格式模板（仅CARD允许）
+  CardFormat card_format = 17;
 }
 
 // OneStopSKUInput 描述统一单/多规格一站式保存中的单条规格输入。
@@ -251,6 +275,22 @@ message OneStopSKUInput {
   string attach_id = 10 [(blade.v1.field).id_string = true];
   // CARD 可选首批卡密内容（敏感）
   repeated string initial_cards = 11 [(blade.v1.field).write_only = true];
+  // 规格专属卡密使用按钮文案（仅CARD允许；留空继承商品默认）
+  string usage_button_text = 12;
+  // 规格专属卡密外部兑换链接模板（仅CARD允许；留空继承商品默认）
+  string redeem_url = 13;
+  // 规格使用说明模式："inherit"（继承）或 "custom"（独立）
+  string usage_guide_mode = 14;
+  // 规格独立使用说明（仅 custom 模式有效）
+  string usage_guide = 15;
+  // 规格兑换须知模式："inherit" | "prepend" | "override"
+  string notice_mode = 16;
+  // 规格独立或前置追加的兑换须知正文
+  string exchange_notice = 17;
+  // 规格卡密格式模式："inherit"（继承）或 "custom"（独立）
+  string card_format_mode = 18;
+  // 规格独立卡密格式模板（仅CARD且 custom 模式有效）
+  CardFormat card_format = 19;
 }
 
 // SaveProductOneStopRequest 同时维护商品、默认规格和可选首批库存。
@@ -284,6 +324,8 @@ message SaveProductOneStopRequest {
   repeated DeleteRequest removed_skus = 24;
   // 是否支持退换（默认 false）
   bool refundable = 25;
+  // 商品默认卡密格式模板（仅CARD允许）
+  CardFormat card_format = 26;
 }
 
 // DuplicateProductRequest 将源商品和首个有效规格复制为新草稿。
@@ -438,6 +480,32 @@ message SKU {
   string stock_status = 17;
   // 买家端生效的库存展示模式：exact 或 level（仅买家端 CARD SKU 返回）
   string stock_display_mode = 18;
+  // 规格专属卡密使用按钮文案（留空继承商品默认）
+  string usage_button_text = 19;
+  // 规格专属卡密外部兑换链接模板（留空继承商品默认）
+  string redeem_url = 20;
+  // 规格使用说明模式："inherit" | "custom"
+  string usage_guide_mode = 21;
+  // 规格独立使用说明
+  string usage_guide = 22;
+  // 规格兑换须知模式："inherit" | "prepend" | "override"
+  string notice_mode = 23;
+  // 规格独立或前置追加兑换须知
+  string exchange_notice = 24;
+  // 规格卡密格式模式："inherit" | "custom"
+  string card_format_mode = 25;
+  // 规格独立卡密格式模板
+  CardFormat card_format = 26;
+  // 生效的卡密使用按钮文案
+  string effective_usage_button_text = 27;
+  // 生效的卡密外部兑换链接模板
+  string effective_redeem_url = 28;
+  // 生效的全品类使用指引说明
+  string effective_usage_guide = 29;
+  // 生效的兑换须知（已按商品与规格规则合并）
+  string effective_exchange_notice = 30;
+  // 生效的卡密格式模板
+  CardFormat effective_card_format = 31;
 }
 
 // SKUList 返回商品下有效规格。
@@ -468,6 +536,22 @@ message SaveSKURequest {
   string provider_code = 9;
   // SERVICE 必填的交付方版本引用。
   string entitlement_version_id = 10;
+  // 规格专属卡密使用按钮文案（仅CARD允许；留空继承商品默认）
+  string usage_button_text = 11;
+  // 规格专属卡密外部兑换链接模板（仅CARD允许；留空继承商品默认）
+  string redeem_url = 12;
+  // 规格使用说明模式："inherit" | "custom"
+  string usage_guide_mode = 13;
+  // 规格独立使用说明
+  string usage_guide = 14;
+  // 规格兑换须知模式："inherit" | "prepend" | "override"
+  string notice_mode = 15;
+  // 规格独立或前置追加兑换须知
+  string exchange_notice = 16;
+  // 规格卡密格式模式："inherit" | "custom"
+  string card_format_mode = 17;
+  // 规格独立卡密格式模板（仅CARD且 custom 模式有效）
+  CardFormat card_format = 18;
 }
 
 // FulfillmentProviders 返回当前租户可以选择的交付方。
@@ -535,6 +619,14 @@ message InventoryListRequest {
   string batch_id = 4 [(blade.v1.field).id_string = true];
   // 0不筛选；1可售2已售3停用
   int32 status = 5;
+  // 可选商品ID
+  string product_id = 6 [(blade.v1.field).id_string = true];
+  // 可选精确订单号筛选
+  string order_no = 7;
+  // 可选UTC起始包含时间（RFC3339）
+  string from_time = 8;
+  // 可选UTC结束不包含时间（RFC3339）
+  string to_time = 9;
 }
 
 // CardSummary 不返回可逆卡密材料。
@@ -551,6 +643,36 @@ message CardSummary {
   int32 status = 5;
   // 已售项或空
   string order_item_id = 6;
+  // 所属商品ID
+  string product_id = 7;
+  // 所属商品名称
+  string product_name = 8;
+  // 所属规格名称
+  string sku_name = 9;
+  // 所属规格编码
+  string sku_code = 10;
+  // 批次来源标签
+  string batch_source_name = 11;
+  // 关联订单ID（已售时返回；未售为空）
+  string order_id = 12;
+  // 关联订单号（已售时返回；未售为空）
+  string order_no = 13;
+  // 入库创建时间（UTC RFC3339毫秒）
+  string create_time = 14;
+  // 售出时间（UTC RFC3339毫秒；未售为空）
+  string sold_time = 15;
+}
+
+// CardStatusCounts 返回当前筛选范围（不含 status 本身）下的卡密各状态计数。
+message CardStatusCounts {
+  // 全部未删除卡密数
+  int64 all = 1;
+  // 可售卡密数（status=1）
+  int64 available = 2;
+  // 已售卡密数（status=2）
+  int64 sold = 3;
+  // 已停用卡密数（status=3）
+  int64 disabled = 4;
 }
 
 // CardList 返回掩码库存分页。
@@ -563,6 +685,8 @@ message CardList {
   int32 current = 3;
   // 页容量
   int32 size = 4;
+  // 各状态分布计数（不含 status 自身过滤）
+  CardStatusCounts status_counts = 5;
 }
 
 // BatchSummary 返回导入批次统计。
@@ -577,6 +701,20 @@ message BatchSummary {
   int32 card_count = 4;
   // UTC RFC3339毫秒
   string create_time = 5;
+  // 所属商品ID
+  string product_id = 6;
+  // 所属商品名称
+  string product_name = 7;
+  // 所属规格名称
+  string sku_name = 8;
+  // 所属规格编码
+  string sku_code = 9;
+  // 当前批次可售卡密数
+  int64 available_count = 10;
+  // 当前批次已售卡密数
+  int64 sold_count = 11;
+  // 当前批次已停用卡密数
+  int64 disabled_count = 12;
 }
 
 // BatchList 返回导入批次分页。
@@ -599,13 +737,17 @@ message PreviewCardsRequest {
   repeated string contents = 2 [(blade.v1.field).write_only = true];
   // 1至100字符标签
   string source_name = 3;
+  // 是否自动跳过批内重复及同SKU在库已存在卡密（默认 false）
+  bool skip_duplicates = 4;
+  // 是否严格校验结构化格式（缺省或 true 拦截非标行，false 宽松放行并统计）
+  optional bool strict_format = 5;
 }
 
 // ImportIssue 返回行号与固定原因，不回显内容。
 message ImportIssue {
   // 从1开始
   int32 row = 1;
-  // EMPTY/INVALID/DUPLICATE/EXISTS
+  // EMPTY/INVALID/DUPLICATE/EXISTS/FORMAT_MISMATCH
   string code = 2;
   // 安全固定提示
   string message = 3;
@@ -623,6 +765,14 @@ message CardPreview {
   repeated ImportIssue errors = 4;
   // 完整错误总数
   int32 error_count = 5;
+  // 过滤跳过后可确认入库条数
+  int32 accepted_count = 6;
+  // 开启跳重时被过滤的批内重复条数
+  int32 skipped_duplicate_count = 7;
+  // 开启跳重时被过滤的库中已存在条数
+  int32 skipped_exists_count = 8;
+  // 宽松模式下放行的非标格式条数
+  int32 relaxed_fallback_count = 9;
 }
 
 // ImportCardsRequest 重新验证整批并原子导入。
@@ -637,6 +787,10 @@ message ImportCardsRequest {
   string preview_digest = 4 [(blade.v1.field).required = true];
   // 确认请求号
   string request_id = 5;
+  // 与预览一致的是否跳重开关
+  bool skip_duplicates = 6;
+  // 与预览一致的是否严格格式校验开关（缺省视为 true）
+  optional bool strict_format = 7;
 }
 
 // SetCardStatusRequest 仅在可售和停用间切换。
@@ -645,6 +799,160 @@ message SetCardStatusRequest {
   string id = 1 [(blade.v1.field).id_string = true];
   // 1可售或3停用
   int32 status = 2;
+}
+
+// InventorySKUOptionsRequest 查询当前租户授权范围内的CARD商品与规格库存聚合选项。
+message InventorySKUOptionsRequest {
+  // 可选：仅返回缺货或低库存启用规格
+  bool only_alert = 1;
+  // 可选按商品ID筛选
+  string product_id = 2 [(blade.v1.field).id_string = true];
+}
+
+// InventorySKUOption 聚合单条CARD规格的目录信息、生效交付摘要与实时库存计数。
+message InventorySKUOption {
+  // 商品ID
+  string product_id = 1;
+  // 商品编码
+  string product_code = 2;
+  // 商品名称
+  string product_name = 3;
+  // 商品状态（1草稿2上架3下架）
+  int32 product_status = 4;
+  // 规格ID
+  string sku_id = 5;
+  // 规格编码
+  string sku_code = 6;
+  // 规格名称
+  string sku_name = 7;
+  // 规格状态（1启用2停用）
+  int32 sku_status = 8;
+  // 规格积分单价
+  string points_price = 9;
+  // 规格生效兑换链接模板
+  string effective_redeem_url = 10;
+  // 规格生效主按钮文案
+  string effective_usage_button_text = 11;
+  // 规格生效卡密格式模板
+  CardFormat effective_card_format = 12;
+  // 可售卡密数量（status=1）
+  int64 available_count = 13;
+  // 已售卡密数量（status=2）
+  int64 sold_count = 14;
+  // 已停用卡密数量（status=3）
+  int64 disabled_count = 15;
+  // 库存状态档位：SUFFICIENT、LOW 或 OUT_OF_STOCK
+  string stock_status = 16;
+  // 是否配置了SKU级独立交付覆盖
+  bool has_custom_delivery = 17;
+  // 是否配置了SKU级独立卡密格式模板
+  bool has_custom_format = 18;
+}
+
+// InventorySKUOptions 返回租户内CARD规格聚合选项及总览KPI统计。
+message InventorySKUOptions {
+  // 规格列表
+  repeated InventorySKUOption records = 1;
+  // 全部授权CARD规格可售总量
+  int64 total_available = 2;
+  // 全部授权CARD规格已售总量
+  int64 total_sold = 3;
+  // 全部授权CARD规格已停用总量
+  int64 total_disabled = 4;
+  // 缺货或低库存启用规格数
+  int64 alert_sku_count = 5;
+  // 授权CARD规格总数
+  int64 total_skus = 6;
+  // 当前租户低库存阈值
+  int32 low_stock_threshold = 7;
+  // 缺货启用规格数（available_count=0）
+  int64 zero_stock_skus = 8;
+  // 低库存启用规格数（0 < available_count <= low_stock_threshold）
+  int64 low_stock_skus = 9;
+}
+
+// LookupCardByContentRequest 仅在服务端内存计算HMAC盲索引反查卡密，严禁落盘明文。
+message LookupCardByContentRequest {
+  // 待查询卡密原文（1至512字节；敏感只写）
+  string card_content = 1 [(blade.v1.field) = {required: true, write_only: true}];
+  // 可选商品ID缩小候选范围
+  string product_id = 2 [(blade.v1.field).id_string = true];
+  // 可选规格ID精准单次哈希查询
+  string sku_id = 3 [(blade.v1.field).id_string = true];
+}
+
+// LookupCardResult 返回盲索引命中的卡密摘要列表（零明文）。
+message LookupCardResult {
+  // 命中的卡密记录（仅含is_deleted=0活跃记录，masked_content固定******）
+  repeated CardSummary records = 1;
+}
+
+// BatchSetCardStatusRequest 勾选批量停用或启用未售卡密（1至200条）。
+message BatchSetCardStatusRequest {
+  // 目标卡密ID列表（1至200条，不可重复）
+  repeated string ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 目标状态：1可售 或 3停用
+  int32 status = 2 [(blade.v1.field).required = true];
+}
+
+// BatchDeleteCardsRequest 勾选批量逻辑删除未售卡密（1至200条；已售卡密硬性拦截）。
+message BatchDeleteCardsRequest {
+  // 目标卡密ID列表（1至200条，不可重复）
+  repeated string ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// BatchOperateCardsByScopeRequest 按批次或规格范围整批处置未售卡密（自动跳过已售卡密）。
+message BatchOperateCardsByScopeRequest {
+  // 按批次操作时传批次ID（与 sku_id 二选一）
+  string batch_id = 1 [(blade.v1.field).id_string = true];
+  // 按规格操作时传规格ID（与 batch_id 二选一）
+  string sku_id = 2 [(blade.v1.field).id_string = true];
+  // 操作动作："disable_available" | "enable_disabled" | "delete_unsold" | "delete_disabled"
+  string action = 3 [(blade.v1.field).required = true];
+}
+
+// TransferCardsRequest 将1至200条未售卡密在事务内解密重加密转移至目标CARD规格。
+message TransferCardsRequest {
+  // 待转移卡密ID列表（1至200条，不可重复）
+  repeated string ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 目标CARD规格ID
+  string target_sku_id = 2 [(blade.v1.field) = {required: true, id_string: true}];
+  // 可选转移批次备注（1至100字符；留空由服务端生成默认转移备注）
+  string source_name = 3;
+}
+
+// BatchCardFailure 描述批量卡密操作中单条被跳过或拒绝的安全业务原因。
+message BatchCardFailure {
+  // 卡密ID
+  string id = 1;
+  // 安全原因编码
+  string code = 2;
+  // 安全脱敏说明
+  string message = 3;
+}
+
+// BatchCardOperationResult 返回勾选或整批卡密操作的结果统计与安全明细。
+message BatchCardOperationResult {
+  // 实际变更成功条数
+  int32 succeeded_count = 1;
+  // 跳过条数
+  int32 skipped_count = 2;
+  // 其中因已售履约不可变保护而跳过的条数
+  int32 skipped_sold_count = 3;
+  // 失败/拒绝条数
+  int32 failed_count = 4;
+  // 成功处理的卡密ID列表
+  repeated string succeeded_ids = 5;
+  // 跨规格转移时生成的新审计批次ID（非转移操作为空串）
+  string transfer_batch_id = 6;
+  // 跳过或失败明细（不含卡密明文）
+  repeated BatchCardFailure failures = 7;
+  // 跳过的卡密ID列表
+  repeated string skipped_ids = 8;
+  // 跨规格转移的目标规格ID（非转移操作为空串）
+  string target_sku_id = 9;
+  // 跨规格转移批次来源备注（非转移操作为空串）
+  string source_name = 10;
 }
 
 // Account 返回安全积分账户。
@@ -903,6 +1211,8 @@ message OrderItem {
   string exchange_notice = 13;
   // 成交快照：商品是否支持退换
   bool refundable = 14;
+  // 成交快照：下单时生效的卡密格式模板
+  CardFormat card_format = 15;
 }
 
 // OrderDetail 不含明文卡密和下载URL。
@@ -1399,6 +1709,100 @@ service CommerceService {
         request_mode: JSON_STRICT
         response_mode: VO_ADAPTER
         audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:edit"]
+      }
+    };
+  }
+  // ListInventorySKUOptions 对应GET /blade-commerce/inventory/sku-options，commerce:inventory:view。
+  rpc ListInventorySKUOptions(InventorySKUOptionsRequest) returns (InventorySKUOptions) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/inventory/sku-options"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "product_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:view"]
+      }
+    };
+  }
+  // LookupCardByContent 对应POST /blade-commerce/inventory/card/lookup，commerce:inventory:view。
+  rpc LookupCardByContent(LookupCardByContentRequest) returns (LookupCardResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/card/lookup"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "sku_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:view"]
+      }
+    };
+  }
+  // BatchSetCardStatus 对应POST /blade-commerce/inventory/card/batch-status，commerce:inventory:edit。
+  rpc BatchSetCardStatus(BatchSetCardStatusRequest) returns (BatchCardOperationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/card/batch-status"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:edit"]
+      }
+    };
+  }
+  // BatchDeleteCards 对应POST /blade-commerce/inventory/card/batch-delete，commerce:inventory:edit。
+  rpc BatchDeleteCards(BatchDeleteCardsRequest) returns (BatchCardOperationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/card/batch-delete"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:edit"]
+      }
+    };
+  }
+  // BatchOperateCardsByScope 对应POST /blade-commerce/inventory/card/scope-action，commerce:inventory:edit。
+  rpc BatchOperateCardsByScope(BatchOperateCardsByScopeRequest) returns (BatchCardOperationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/card/scope-action"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:inventory:edit"]
+      }
+    };
+  }
+  // TransferCards 对应POST /blade-commerce/inventory/card/transfer，commerce:inventory:edit。
+  rpc TransferCards(TransferCardsRequest) returns (BatchCardOperationResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/inventory/card/transfer"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "target_sku_id"
       }
       auth: {
         access: PERMISSION

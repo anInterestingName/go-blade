@@ -331,3 +331,120 @@ func exerciseFacts(t *testing.T, db *gorm.DB) {
 		t.Fatalf("expected SKU with only soft-deleted card to delete cleanly, got %v", err)
 	}
 }
+
+// TestCatalogCardDeliveryV2Whitelist 验证商品模板、SKU 8个交付覆盖列及订单项格式快照的持久化白名单与默认值。
+func TestCatalogCardDeliveryV2Whitelist(t *testing.T) {
+	db := sqliteStore(t)
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+
+	cat := model.Category{Name: "卡密类目"}
+	if err := s.Create(ctx, &cat); err != nil {
+		t.Fatal(err)
+	}
+	prod := model.Product{
+		CategoryID:     cat.ID,
+		Code:           "v2-prod",
+		Name:           "V2商品",
+		DeliveryType:   model.DeliveryCard,
+		CardFormatJSON: `{"mode":"structured","delimiter":"----","fields":[{"label":"账号","required":true,"sensitive":false},{"label":"密码","required":true,"sensitive":true}]}`,
+		Refundable:     true,
+	}
+	if err := s.Create(ctx, &prod); err != nil {
+		t.Fatal(err)
+	}
+
+	sku := model.SKU{
+		ProductID:   prod.ID,
+		Code:        "v2-sku",
+		Name:        "默认继承规格",
+		PointsPrice: 10,
+	}
+	if err := s.Create(ctx, &sku); err != nil {
+		t.Fatal(err)
+	}
+	if sku.UsageGuideMode != model.SKUUsageGuideInherit || sku.NoticeMode != model.SKUNoticeInherit || sku.CardFormatMode != model.SKUCardFormatInherit {
+		t.Fatalf("expected default inherit modes, got %+v", sku)
+	}
+
+	var loadedSKU model.SKU
+	if err := s.GetCatalog(ctx, sku.ID, &loadedSKU); err != nil {
+		t.Fatal(err)
+	}
+	loadedSKU.UsageButtonText = "规格按钮"
+	loadedSKU.RedeemURL = "https://sku.example.com/{code}"
+	loadedSKU.UsageGuideMode = model.SKUUsageGuideCustom
+	loadedSKU.UsageGuide = "规格步骤"
+	loadedSKU.NoticeMode = model.SKUNoticePrepend
+	loadedSKU.ExchangeNotice = "规格前置须知"
+	loadedSKU.CardFormatMode = model.SKUCardFormatCustom
+	loadedSKU.CardFormatJSON = `{"mode":"structured","delimiter":"|","fields":[{"label":"卡号","required":true,"sensitive":false},{"label":"卡密","required":true,"sensitive":true}]}`
+	if err := s.UpdateCatalog(actorContext("shop", 8, 82), &loadedSKU); err != nil {
+		t.Fatal(err)
+	}
+
+	var updatedSKU model.SKU
+	if err := s.GetCatalog(ctx, sku.ID, &updatedSKU); err != nil {
+		t.Fatal(err)
+	}
+	if updatedSKU.UsageButtonText != "规格按钮" ||
+		updatedSKU.RedeemURL != "https://sku.example.com/{code}" ||
+		updatedSKU.UsageGuideMode != model.SKUUsageGuideCustom ||
+		updatedSKU.UsageGuide != "规格步骤" ||
+		updatedSKU.NoticeMode != model.SKUNoticePrepend ||
+		updatedSKU.ExchangeNotice != "规格前置须知" ||
+		updatedSKU.CardFormatMode != model.SKUCardFormatCustom ||
+		updatedSKU.CardFormatJSON != loadedSKU.CardFormatJSON {
+		t.Fatalf("unexpected updated SKU delivery fields: %+v", updatedSKU)
+	}
+
+	prod.CardFormatJSON = ""
+	prod.LockVersion = 1
+	if err := s.UpdateCatalog(actorContext("shop", 8, 82), &prod); err != nil {
+		t.Fatal(err)
+	}
+	var updatedProd model.Product
+	if err := s.GetCatalog(ctx, prod.ID, &updatedProd); err != nil {
+		t.Fatal(err)
+	}
+	if updatedProd.CardFormatJSON != "" {
+		t.Fatalf("expected cleared product card_format_json, got %q", updatedProd.CardFormatJSON)
+	}
+
+	ord := model.Order{
+		OrderNo:          snowflake.NextID().String(),
+		BuyerID:          17,
+		BuyerDeptID:      81,
+		SettlementMethod: model.AssetPoints,
+		Unit:             model.UnitPoint,
+		TotalPoints:      10,
+		CompletedTime:    time.Now().UTC().Truncate(time.Millisecond),
+	}
+	if err := s.Create(ctx, &ord); err != nil {
+		t.Fatal(err)
+	}
+	item := model.OrderItem{
+		OrderID:        ord.ID,
+		ProductID:      prod.ID,
+		SKUID:          sku.ID,
+		ProductName:    prod.Name,
+		SKUName:        updatedSKU.Name,
+		SKUCode:        updatedSKU.Code,
+		SaleRevision:   1,
+		DeliveryType:   model.DeliveryCard,
+		PointsPrice:    10,
+		Quantity:       1,
+		TotalPoints:    10,
+		CardFormatJSON: updatedSKU.CardFormatJSON,
+	}
+	if err := s.Create(ctx, &item); err != nil {
+		t.Fatal(err)
+	}
+	var persistedFormat string
+	if err := db.WithContext(ctx).Table("blade_commerce_order_item").Select("card_format_json").Where("tenant_id = ? AND id = ?", "shop", item.ID).Scan(&persistedFormat).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persistedFormat != updatedSKU.CardFormatJSON {
+		t.Fatalf("expected persisted order_item.card_format_json %q, got %q", updatedSKU.CardFormatJSON, persistedFormat)
+	}
+}

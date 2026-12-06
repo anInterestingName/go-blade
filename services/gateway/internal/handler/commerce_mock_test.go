@@ -14,11 +14,19 @@ type commerceMock struct {
 	last              any
 	err               error
 	myOrder           *v1.Order
+	orderDetail       *v1.OrderDetail
 	productList       *v1.ProductList
 	shopProductList   *v1.ProductList
 	shopCategoryList  *v1.CategoryList
 	productDetail     *v1.ProductDetail
 	shopProductDetail *v1.ProductDetail
+	skuList           *v1.SKUList
+	cardList          *v1.CardList
+	batchList         *v1.BatchList
+	cardPreview       *v1.CardPreview
+	skuOptions        *v1.InventorySKUOptions
+	lookupResult      *v1.LookupCardResult
+	batchCardResult   *v1.BatchCardOperationResult
 	shopPolicy        *v1.ShopPolicy
 	buyerShopPolicy   *v1.ShopPolicy
 	batchResult       *v1.BatchProductMutationResult
@@ -208,6 +216,9 @@ func (m *commerceMock) DeleteProduct(ctx context.Context, r *v1.DeleteRequest, _
 func (m *commerceMock) ListSKUs(ctx context.Context, r *v1.IDRequest, _ ...grpc.CallOption) (*v1.SKUList, error) {
 	m.calls++
 	m.last = r
+	if m.skuList != nil {
+		return m.skuList, m.err
+	}
 	return &v1.SKUList{}, m.err
 }
 
@@ -236,6 +247,9 @@ func (m *commerceMock) BindFile(ctx context.Context, r *v1.BindFileRequest, _ ..
 func (m *commerceMock) ListCards(ctx context.Context, r *v1.InventoryListRequest, _ ...grpc.CallOption) (*v1.CardList, error) {
 	m.calls++
 	m.last = r
+	if m.cardList != nil {
+		return m.cardList, m.err
+	}
 	return &v1.CardList{}, m.err
 }
 
@@ -243,6 +257,9 @@ func (m *commerceMock) ListCards(ctx context.Context, r *v1.InventoryListRequest
 func (m *commerceMock) ListCardBatches(ctx context.Context, r *v1.InventoryListRequest, _ ...grpc.CallOption) (*v1.BatchList, error) {
 	m.calls++
 	m.last = r
+	if m.batchList != nil {
+		return m.batchList, m.err
+	}
 	return &v1.BatchList{}, m.err
 }
 
@@ -250,6 +267,9 @@ func (m *commerceMock) ListCardBatches(ctx context.Context, r *v1.InventoryListR
 func (m *commerceMock) PreviewCards(ctx context.Context, r *v1.PreviewCardsRequest, _ ...grpc.CallOption) (*v1.CardPreview, error) {
 	m.calls++
 	m.last = r
+	if m.cardPreview != nil {
+		return m.cardPreview, m.err
+	}
 	return &v1.CardPreview{}, m.err
 }
 
@@ -265,6 +285,66 @@ func (m *commerceMock) SetCardStatus(ctx context.Context, r *v1.SetCardStatusReq
 	m.calls++
 	m.last = r
 	return &v1.MutationResult{}, m.err
+}
+
+// ListInventorySKUOptions 记录库存规格聚合查询请求。
+func (m *commerceMock) ListInventorySKUOptions(ctx context.Context, r *v1.InventorySKUOptionsRequest, _ ...grpc.CallOption) (*v1.InventorySKUOptions, error) {
+	m.calls++
+	m.last = r
+	if m.skuOptions != nil {
+		return m.skuOptions, m.err
+	}
+	return &v1.InventorySKUOptions{}, m.err
+}
+
+// LookupCardByContent 记录卡密盲索引查询请求。
+func (m *commerceMock) LookupCardByContent(ctx context.Context, r *v1.LookupCardByContentRequest, _ ...grpc.CallOption) (*v1.LookupCardResult, error) {
+	m.calls++
+	m.last = r
+	if m.lookupResult != nil {
+		return m.lookupResult, m.err
+	}
+	return &v1.LookupCardResult{}, m.err
+}
+
+// BatchSetCardStatus 记录批量卡密状态变更请求。
+func (m *commerceMock) BatchSetCardStatus(ctx context.Context, r *v1.BatchSetCardStatusRequest, _ ...grpc.CallOption) (*v1.BatchCardOperationResult, error) {
+	m.calls++
+	m.last = r
+	if m.batchCardResult != nil {
+		return m.batchCardResult, m.err
+	}
+	return &v1.BatchCardOperationResult{}, m.err
+}
+
+// BatchDeleteCards 记录批量逻辑删除卡密请求。
+func (m *commerceMock) BatchDeleteCards(ctx context.Context, r *v1.BatchDeleteCardsRequest, _ ...grpc.CallOption) (*v1.BatchCardOperationResult, error) {
+	m.calls++
+	m.last = r
+	if m.batchCardResult != nil {
+		return m.batchCardResult, m.err
+	}
+	return &v1.BatchCardOperationResult{}, m.err
+}
+
+// BatchOperateCardsByScope 记录按批次或规格范围处置卡密请求。
+func (m *commerceMock) BatchOperateCardsByScope(ctx context.Context, r *v1.BatchOperateCardsByScopeRequest, _ ...grpc.CallOption) (*v1.BatchCardOperationResult, error) {
+	m.calls++
+	m.last = r
+	if m.batchCardResult != nil {
+		return m.batchCardResult, m.err
+	}
+	return &v1.BatchCardOperationResult{}, m.err
+}
+
+// TransferCards 记录跨规格转移卡密请求。
+func (m *commerceMock) TransferCards(ctx context.Context, r *v1.TransferCardsRequest, _ ...grpc.CallOption) (*v1.BatchCardOperationResult, error) {
+	m.calls++
+	m.last = r
+	if m.batchCardResult != nil {
+		return m.batchCardResult, m.err
+	}
+	return &v1.BatchCardOperationResult{}, m.err
 }
 
 // ListAccounts 记录已通过HTTP边界的请求。
@@ -313,6 +393,9 @@ func (m *commerceMock) ListOrders(ctx context.Context, r *v1.OrderListRequest, _
 func (m *commerceMock) GetOrder(ctx context.Context, r *v1.IDRequest, _ ...grpc.CallOption) (*v1.OrderDetail, error) {
 	m.calls++
 	m.last = r
+	if m.orderDetail != nil {
+		return m.orderDetail, m.err
+	}
 	return &v1.OrderDetail{}, m.err
 }
 
@@ -388,6 +471,9 @@ func (m *commerceMock) ListMyOrders(ctx context.Context, r *v1.OrderListRequest,
 func (m *commerceMock) GetMyOrder(ctx context.Context, r *v1.IDRequest, _ ...grpc.CallOption) (*v1.OrderDetail, error) {
 	m.calls++
 	m.last = r
+	if m.orderDetail != nil {
+		return m.orderDetail, m.err
+	}
 	return &v1.OrderDetail{Order: m.myOrder}, m.err
 }
 
