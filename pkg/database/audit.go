@@ -79,7 +79,7 @@ func (p *AuditPlugin) createCallback(db *gorm.DB) {
 	}
 
 	claims := jwt.FromClaims(stmt.Context)
-	now := time.Now()
+	now := time.Now().UTC()
 
 	val := stmt.ReflectValue
 	for val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface {
@@ -145,7 +145,7 @@ func (p *AuditPlugin) updateCallback(db *gorm.DB) {
 	}
 
 	claims := jwt.FromClaims(stmt.Context)
-	now := time.Now()
+	now := time.Now().UTC()
 
 	// 1. 保护创建期只读元数据：禁止普通更新路径（含 Save、结构体 Updates 与 map Updates）篡改 create_user、create_dept、create_time。
 	protectImmutableCreateColumns(stmt)

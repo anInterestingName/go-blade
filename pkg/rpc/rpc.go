@@ -259,11 +259,16 @@ func ClientUnaryInterceptor() grpc.UnaryClientInterceptor {
 		}
 
 		outgoing, ok := metadata.FromOutgoingContext(ctx)
-		if !ok {
+		if ok {
+			outgoing = outgoing.Copy()
+		} else {
 			outgoing = metadata.MD{}
 		}
 		outgoing.Set(MetadataLang, i18n.FromLocale(ctx))
-		ctx = metadata.AppendToOutgoingContext(metadata.NewOutgoingContext(ctx, outgoing), kvPairs...)
+		for i := 0; i+1 < len(kvPairs); i += 2 {
+			outgoing.Set(kvPairs[i], kvPairs[i+1])
+		}
+		ctx = metadata.NewOutgoingContext(ctx, outgoing)
 
 		// 3. 调用下游
 		return invoker(ctx, method, req, reply, cc, opts...)
@@ -293,10 +298,17 @@ func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 	}
 
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		recorded := false
 		if breaker != nil {
 			if err := breaker.Allow(); err != nil {
 				return err
 			}
+			// 兜底覆盖 panic 等非正常退出路径，防止半开探测名额永久卡死。
+			defer func() {
+				if !recorded {
+					breaker.RecordFailure()
+				}
+			}()
 		}
 
 		var lastErr error
@@ -336,6 +348,7 @@ func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 
 		if breaker != nil {
 			breaker.RecordResult(lastErr)
+			recorded = true
 		}
 		return lastErr
 	}

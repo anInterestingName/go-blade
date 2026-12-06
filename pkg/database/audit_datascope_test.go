@@ -405,3 +405,107 @@ func TestAuditPlugin_UpdateRefreshesAndProtectsImmutableMetadata(t *testing.T) {
 		t.Fatalf("expected WithSkipAudit to preserve update_user=1001 and update_time=%v, got %+v", prevUpdateTime, afterSkip)
 	}
 }
+
+func TestAuditPlugin_CST8TimezoneAlwaysPersistsUTC(t *testing.T) {
+	origLocal := time.Local
+	time.Local = time.FixedZone("CST", 8*3600)
+	t.Cleanup(func() {
+		time.Local = origLocal
+	})
+
+	cfg := Config{TablePrefix: "blade_"}
+	cfg.applyDefaults()
+	gormCfg := newGormConfig(cfg, nil)
+	if gormCfg.NowFunc == nil {
+		t.Fatal("expected InitGorm config to set NowFunc")
+	}
+	if loc := gormCfg.NowFunc().Location(); loc != time.UTC {
+		t.Fatalf("expected gorm NowFunc to return UTC, got %v", loc)
+	}
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), gormCfg)
+	if err != nil {
+		t.Fatalf("failed to open sqlite memory db: %v", err)
+	}
+	if err := db.Use(tenant.NewTenantPlugin()); err != nil {
+		t.Fatalf("failed to register TenantPlugin: %v", err)
+	}
+	if err := db.Use(NewAuditPlugin()); err != nil {
+		t.Fatalf("failed to register AuditPlugin: %v", err)
+	}
+
+	type cstTenantDoc struct {
+		TenantEntity
+		Title string `gorm:"column:title"`
+	}
+	if err := db.AutoMigrate(&cstTenantDoc{}); err != nil {
+		t.Fatalf("auto migrate cstTenantDoc failed: %v", err)
+	}
+
+	ctx := jwt.WithClaims(tenant.WithTenant(context.Background(), "100001"), &jwt.BladeClaims{
+		TenantID: "100001",
+		UserID:   1001,
+		DeptID:   2001,
+	})
+
+	beforeUTC := time.Now().UTC()
+	doc := cstTenantDoc{
+		TenantEntity: TenantEntity{
+			BaseEntity: BaseEntity{
+				ID: snowflake.ID(6001),
+			},
+		},
+		Title: "CST8-Create",
+	}
+	if err := db.WithContext(ctx).Create(&doc).Error; err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	afterUTC := time.Now().UTC()
+
+	assertUTCWallClock := func(label string, ts time.Time) {
+		t.Helper()
+		if ts.Location() != time.UTC {
+			t.Fatalf("%s expected UTC location, got %v (%v)", label, ts.Location(), ts)
+		}
+		// 模拟 PostgreSQL TIMESTAMP WITHOUT TIME ZONE 剥离偏移后再按 UTC 读回的场景：
+		// 若写入的是 CST(+8) 本地时间，剥离偏移后按 UTC 解释会超前 8 小时。
+		stripped := time.Date(ts.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), time.UTC)
+		if stripped.Before(beforeUTC.Add(-time.Second)) || stripped.After(afterUTC.Add(time.Second)) {
+			t.Fatalf("%s wall clock drifted from UTC window [%v, %v]: got %v", label, beforeUTC, afterUTC, stripped)
+		}
+	}
+
+	assertUTCWallClock("Create.CreateTime", doc.CreateTime)
+	assertUTCWallClock("Create.UpdateTime", doc.UpdateTime)
+
+	time.Sleep(5 * time.Millisecond)
+	beforeSaveUTC := time.Now().UTC()
+	doc.Title = "CST8-Save"
+	if err := db.WithContext(ctx).Save(&doc).Error; err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+	afterSaveUTC := time.Now().UTC()
+	if doc.UpdateTime.Location() != time.UTC {
+		t.Fatalf("Save.UpdateTime expected UTC location, got %v", doc.UpdateTime.Location())
+	}
+	strippedSave := time.Date(doc.UpdateTime.Year(), doc.UpdateTime.Month(), doc.UpdateTime.Day(), doc.UpdateTime.Hour(), doc.UpdateTime.Minute(), doc.UpdateTime.Second(), doc.UpdateTime.Nanosecond(), time.UTC)
+	if strippedSave.Before(beforeSaveUTC.Add(-time.Second)) || strippedSave.After(afterSaveUTC.Add(time.Second)) {
+		t.Fatalf("Save.UpdateTime wall clock drifted from UTC window [%v, %v]: got %v", beforeSaveUTC, afterSaveUTC, strippedSave)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	beforeUpdatesUTC := time.Now().UTC()
+	if err := db.WithContext(ctx).Model(&cstTenantDoc{}).Where("id = ?", doc.ID).Update("title", "CST8-Update").Error; err != nil {
+		t.Fatalf("update failed: %v", err)
+	}
+	afterUpdatesUTC := time.Now().UTC()
+
+	var reloaded cstTenantDoc
+	if err := db.WithContext(ctx).First(&reloaded, doc.ID).Error; err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	strippedReloaded := time.Date(reloaded.UpdateTime.Year(), reloaded.UpdateTime.Month(), reloaded.UpdateTime.Day(), reloaded.UpdateTime.Hour(), reloaded.UpdateTime.Minute(), reloaded.UpdateTime.Second(), reloaded.UpdateTime.Nanosecond(), time.UTC)
+	if strippedReloaded.Before(beforeUpdatesUTC.Add(-time.Second)) || strippedReloaded.After(afterUpdatesUTC.Add(time.Second)) {
+		t.Fatalf("Update.UpdateTime wall clock drifted from UTC window [%v, %v]: got %v", beforeUpdatesUTC, afterUpdatesUTC, strippedReloaded)
+	}
+}

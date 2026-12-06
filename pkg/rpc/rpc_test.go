@@ -555,3 +555,99 @@ func TestClientResilienceInterceptor_TransientRetryAndTimeout(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.DeadlineExceeded, status.Code(err))
 }
+
+// TestClientUnaryInterceptor_OverwritesPresetIdentityMetadata 验证存在预设 outgoing metadata 时采用覆写而非重复追加。
+func TestClientUnaryInterceptor_OverwritesPresetIdentityMetadata(t *testing.T) {
+	interceptor := ClientUnaryInterceptor()
+	preset := metadata.Pairs(
+		MetadataTenantID, "stale-tenant",
+		MetadataUserID, "9999",
+		MetadataDeptID, "8888",
+		MetadataRoleID, "old-role",
+		MetadataRoleName, "OldRole",
+		MetadataAccount, "old-account",
+		MetadataUserName, "OldUser",
+		MetadataNickName, "OldNick",
+		MetadataRequestID, "stale-req-id",
+		MetadataLang, "en-US",
+		"x-custom-passthrough", "keep-me",
+	)
+	ctx := metadata.NewOutgoingContext(context.Background(), preset)
+	ctx = tenant.WithTenant(ctx, "100001")
+	ctx = jwt.WithClaims(ctx, &jwt.BladeClaims{
+		TenantID: "100001",
+		UserID:   42,
+		DeptID:   77,
+		RoleID:   "1,2",
+		RoleName: "admin",
+		Account:  "new-account",
+		UserName: "NewUser",
+		NickName: "NewNick",
+	})
+	ctx = context.WithValue(ctx, MetadataRequestID, "fresh-req-id")
+	ctx = i18n.WithLocale(ctx, i18n.LocaleZH)
+
+	err := interceptor(ctx, "/test.TestService/Echo", nil, nil, nil, func(outCtx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+		md, ok := metadata.FromOutgoingContext(outCtx)
+		require.True(t, ok)
+		assert.Equal(t, []string{"100001"}, md.Get(MetadataTenantID))
+		assert.Equal(t, []string{"42"}, md.Get(MetadataUserID))
+		assert.Equal(t, []string{"77"}, md.Get(MetadataDeptID))
+		assert.Equal(t, []string{"1%2C2"}, md.Get(MetadataRoleID))
+		assert.Equal(t, []string{"admin"}, md.Get(MetadataRoleName))
+		assert.Equal(t, []string{"new-account"}, md.Get(MetadataAccount))
+		assert.Equal(t, []string{"NewUser"}, md.Get(MetadataUserName))
+		assert.Equal(t, []string{"NewNick"}, md.Get(MetadataNickName))
+		assert.Equal(t, []string{"fresh-req-id"}, md.Get(MetadataRequestID))
+		assert.Equal(t, []string{i18n.LocaleZH}, md.Get(MetadataLang))
+		assert.Equal(t, []string{"keep-me"}, md.Get("x-custom-passthrough"))
+		return nil
+	})
+	require.NoError(t, err)
+	// 验证不会原地污染调用方持有的 preset MD
+	assert.Equal(t, []string{"stale-tenant"}, preset.Get(MetadataTenantID))
+}
+
+// TestClientResilienceInterceptor_HalfOpenPanicReleasesSlot 验证半开探测触发 panic 时 defer 必录失败，防止熔断器永久卡死在半开状态。
+func TestClientResilienceInterceptor_HalfOpenPanicReleasesSlot(t *testing.T) {
+	breaker := NewCircuitBreaker(BreakerConfig{
+		FailureThreshold: 1,
+		OpenTimeout:      25 * time.Millisecond,
+		HalfOpenMaxCalls: 1,
+	})
+	interceptor := ClientResilienceInterceptor(ClientConfig{
+		Breaker: breaker,
+	})
+
+	// 1. 先触发一次系统故障进入 Open
+	err := interceptor(context.Background(), "/test.Service/Call", nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
+		return status.Error(codes.Unavailable, "boom")
+	})
+	require.Error(t, err)
+	require.Equal(t, StateOpen, breaker.State())
+
+	// 2. 等待进入 HalfOpen 后在探测调用中触发 panic
+	time.Sleep(40 * time.Millisecond)
+	require.Equal(t, StateHalfOpen, breaker.State())
+
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		_ = interceptor(context.Background(), "/test.Service/Call", nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
+			panic("simulated invoker panic")
+		})
+	}()
+	require.Equal(t, "simulated invoker panic", recovered)
+	require.Equal(t, StateOpen, breaker.State(), "panic during half-open probe must record failure and transition back to Open")
+
+	// 3. 再次等待冷却期后，应能正常放行探测并恢复至 Closed
+	time.Sleep(40 * time.Millisecond)
+	require.Equal(t, StateHalfOpen, breaker.State())
+	err = interceptor(context.Background(), "/test.Service/Call", nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, StateClosed, breaker.State())
+}

@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -156,4 +157,85 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+type failingReadCloser struct {
+	err error
+}
+
+func (f failingReadCloser) Read([]byte) (int, error) { return 0, f.err }
+func (f failingReadCloser) Close() error             { return nil }
+
+// TestClient_HalfOpenBreaker_BodyReadFailureAndPanicReleaseSlot 验证半开状态下遇到
+// io.ReadAll 失败或下游 panic 时 defer 必录失败，熔断器能够回退 Open 并在冷却后恢复。
+func TestClient_HalfOpenBreaker_BodyReadFailureAndPanicReleaseSlot(t *testing.T) {
+	var shouldPanic atomic.Bool
+	var shouldFail atomic.Bool
+	shouldFail.Store(true)
+
+	cli := NewClient(Config{
+		ServiceName:      "half-open-guard",
+		MaxRetries:       0,
+		FailureThreshold: 1,
+		Cooldown:         25 * time.Millisecond,
+	}, &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if shouldPanic.Load() {
+				panic("simulated transport panic")
+			}
+			if shouldFail.Load() {
+				return &http.Response{
+					StatusCode: http.StatusInternalServerError,
+					Body:       io.NopCloser(strings.NewReader("err")),
+					Header:     make(http.Header),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+
+	// 1. 触发一次 500 故障使熔断器进入 Open
+	reqTrip, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/trip", nil)
+	resp, err := cli.Do(reqTrip)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, StateOpen, cli.State())
+
+	// 2. 冷却进入 HalfOpen 后，构造 io.ReadAll 失败的请求体：不得永久卡死 HalfOpen
+	time.Sleep(40 * time.Millisecond)
+	require.Equal(t, StateHalfOpen, cli.State())
+	reqBadBody, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1/bad-body", failingReadCloser{err: errors.New("read failed")})
+	_, err = cli.Do(reqBadBody)
+	require.ErrorContains(t, err, "read outbound request body failed")
+	require.Equal(t, StateOpen, cli.State(), "io.ReadAll failure in HalfOpen must record breaker failure and return to Open")
+
+	// 3. 再次冷却进入 HalfOpen 后，在 Transport 中触发 panic：不得永久卡死 HalfOpen
+	time.Sleep(40 * time.Millisecond)
+	require.Equal(t, StateHalfOpen, cli.State())
+	shouldPanic.Store(true)
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		reqPanic, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/panic", nil)
+		_, _ = cli.Do(reqPanic)
+	}()
+	require.Equal(t, "simulated transport panic", recovered)
+	require.Equal(t, StateOpen, cli.State(), "panic in HalfOpen must record breaker failure and return to Open")
+
+	// 4. 恢复正常响应并等待冷却后，探测请求必须成功放行并恢复 Closed
+	shouldPanic.Store(false)
+	shouldFail.Store(false)
+	time.Sleep(40 * time.Millisecond)
+	require.Equal(t, StateHalfOpen, cli.State())
+	reqOK, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/ok", nil)
+	respOK, err := cli.Do(reqOK)
+	require.NoError(t, err)
+	_ = respOK.Body.Close()
+	require.Equal(t, StateClosed, cli.State())
 }

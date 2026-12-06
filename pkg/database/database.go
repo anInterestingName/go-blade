@@ -98,6 +98,21 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func newGormConfig(c Config, logger gormlogger.Interface) *gorm.Config {
+	return &gorm.Config{
+		Logger: logger,
+		NamingStrategy: schema.NamingStrategy{
+			TablePrefix:   c.TablePrefix,
+			SingularTable: true, // 不自动添加复数 s
+		},
+		DisableForeignKeyConstraintWhenMigrating: true,
+		// 统一使用 UTC，防止 GORM autoCreateTime/autoUpdateTime 在 AuditPlugin 之后写入本地时区时间。
+		NowFunc: func() time.Time {
+			return time.Now().UTC()
+		},
+	}
+}
+
 // InitGorm 初始化 GORM 数据库连接实例，挂载链路日志适配器并按需挂载租户隔离插件。
 func InitGorm(c Config) (_ *gorm.DB, err error) {
 	if err := c.Validate(); err != nil {
@@ -117,14 +132,7 @@ func InitGorm(c Config) (_ *gorm.DB, err error) {
 
 	customLogger := NewGormLogger(c.SlowThreshold, logLevel)
 
-	db, err := gorm.Open(postgres.Open(strings.TrimSpace(c.DSN)), &gorm.Config{
-		Logger: customLogger.LogMode(gormlogger.Silent),
-		NamingStrategy: schema.NamingStrategy{
-			TablePrefix:   c.TablePrefix,
-			SingularTable: true, // 不自动添加复数 s
-		},
-		DisableForeignKeyConstraintWhenMigrating: true,
-	})
+	db, err := gorm.Open(postgres.Open(strings.TrimSpace(c.DSN)), newGormConfig(c, customLogger.LogMode(gormlogger.Silent)))
 	if err != nil {
 		return nil, errors.New("failed to initialize PostgreSQL database; check DSN, TLS and connectivity")
 	}

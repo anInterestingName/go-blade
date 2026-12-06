@@ -3,6 +3,7 @@ package mq
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -390,4 +391,68 @@ func TestRedisStreamBroker_AutoLazyInitRedis(t *testing.T) {
 	require.NotNil(t, cli)
 	require.NoError(t, broker.Publish(context.Background(), "blade.auto.lazy", "hello-redis"))
 	assert.True(t, mr.Exists(RedisStreamKeyPrefix+"blade.auto.lazy"))
+}
+
+// TestMemoryBroker_ConcurrentPublishAndClose_NoPanicOrDeadlock 验证高频并发 Publish 与 Close 竞态下
+// 不会触发 send on closed channel panic，阻塞发送者通过 stopCh 立即解除阻塞并返回 ErrBrokerClosed。
+func TestMemoryBroker_ConcurrentPublishAndClose_NoPanicOrDeadlock(t *testing.T) {
+	pkgredis.SetRedis(nil)
+
+	for round := 0; round < 15; round++ {
+		broker := NewMemoryBroker(Config{
+			ServiceName: "test-close-race",
+			BufferSize:  1,
+		})
+
+		gate := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseConsumer := func() {
+			releaseOnce.Do(func() { close(gate) })
+		}
+
+		require.NoError(t, broker.Subscribe("blade.race.topic", func(ctx context.Context, msg Message) error {
+			<-gate
+			return nil
+		}, WithGroup("g1")))
+
+		const publishers = 16
+		var pubWG sync.WaitGroup
+		pubWG.Add(publishers)
+		start := make(chan struct{})
+
+		for i := 0; i < publishers; i++ {
+			go func(id int) {
+				defer pubWG.Done()
+				<-start
+				for j := 0; j < 20; j++ {
+					err := broker.Publish(context.Background(), "blade.race.topic", id*100+j)
+					if err != nil {
+						assert.ErrorIs(t, err, ErrBrokerClosed)
+						return
+					}
+				}
+			}(i)
+		}
+
+		close(start)
+		time.Sleep(2 * time.Millisecond)
+
+		var closeWG sync.WaitGroup
+		closeWG.Add(2)
+		for i := 0; i < 2; i++ {
+			go func() {
+				defer closeWG.Done()
+				closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				assert.NoError(t, broker.Close(closeCtx))
+			}()
+		}
+
+		// 放行消费者排空已入队消息，确保 pubWG 与 wg 均正常完成
+		releaseConsumer()
+		pubWG.Wait()
+		closeWG.Wait()
+
+		require.ErrorIs(t, broker.Publish(context.Background(), "blade.race.topic", "after-close"), ErrBrokerClosed)
+	}
 }
