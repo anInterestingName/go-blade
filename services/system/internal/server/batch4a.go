@@ -768,9 +768,24 @@ func (s *SystemServer) GetTopMenuGrantTree(ctx context.Context, _ *systemv1.GetT
 			Find(&menus).Error; err != nil {
 			return nil, status.Error(codes.Internal, "查询菜单树失败")
 		}
+		isPlatformTenant := tenant.FromTenant(ctx) == tenant.DefaultTenantID
+		var excludedMenus, emptyBaseMenus map[int64]bool
+		if !isPlatformTenant {
+			var exErr error
+			excludedMenus, emptyBaseMenus, exErr = s.loadPlatformExclusiveMenuFilter(ctx)
+			if exErr != nil {
+				return nil, exErr
+			}
+		}
 		out := make([]*systemv1.MenuInfo, 0, len(menus))
 		for i := range menus {
+			if !isPlatformTenant && (excludedMenus[menus[i].ID.Int64()] || emptyBaseMenus[menus[i].ID.Int64()] || isPlatformExclusiveMenuItem(menus[i])) {
+				continue
+			}
 			out = append(out, toMenuInfo(&menus[i]))
+		}
+		if !isPlatformTenant {
+			out = pruneEmptyBaseMenuGroup(out)
 		}
 		return &systemv1.GetTopMenuGrantTreeResponse{Menu: out}, nil
 	}

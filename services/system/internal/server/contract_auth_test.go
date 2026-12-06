@@ -30,6 +30,7 @@ import (
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/system/internal/model"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -680,4 +681,157 @@ func generateSystemTestTLSBundle(t *testing.T, dnsOrIP string) (caPEM []byte, ca
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(srvKey)})
 	return caPEM, caKey, certPEM, keyPEM
+}
+
+func TestSystemContractAuthPlatformOnlyMethods(t *testing.T) {
+	ic, err := NewSystemContractAuthInterceptor()
+	require.NoError(t, err)
+
+	tenantUserCtx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+		pkgrpc.MetadataTenantID, "100001",
+		pkgrpc.MetadataUserID, "1001",
+		pkgrpc.MetadataRoleID, "3003",
+		pkgrpc.MetadataRoleName, "administrator",
+	))
+	platformUserCtx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+		pkgrpc.MetadataTenantID, tenant.DefaultTenantID,
+		pkgrpc.MetadataUserID, "1001",
+		pkgrpc.MetadataRoleID, "3003",
+		pkgrpc.MetadataRoleName, "administrator",
+	))
+
+	platformOnlyMethods := []string{
+		systemv1.SystemService_ListTenants_FullMethodName,
+		systemv1.SystemService_SaveTenant_FullMethodName,
+		systemv1.SystemService_DeleteTenants_FullMethodName,
+		systemv1.SystemService_SaveMenu_FullMethodName,
+		systemv1.SystemService_DeleteMenus_FullMethodName,
+		systemv1.SystemService_SaveDict_FullMethodName,
+		systemv1.SystemService_DeleteDicts_FullMethodName,
+		systemv1.SystemService_SaveRegion_FullMethodName,
+		systemv1.SystemService_DeleteRegions_FullMethodName,
+	}
+	for _, m := range platformOnlyMethods {
+		_, err := ic(tenantUserCtx, nil, &grpc.UnaryServerInfo{FullMethod: m}, func(ctx context.Context, req any) (any, error) {
+			return "ok", nil
+		})
+		require.Equal(t, codes.PermissionDenied, status.Code(err), m)
+
+		_, err = ic(platformUserCtx, nil, &grpc.UnaryServerInfo{FullMethod: m}, func(ctx context.Context, req any) (any, error) {
+			return "ok", nil
+		})
+		require.NoError(t, err, m)
+	}
+
+	// 保持普通租户可读的字典、区划与本租户详情接口继续放行。
+	for _, m := range []string{
+		systemv1.SystemService_GetTenant_FullMethodName,
+		systemv1.SystemService_ListDicts_FullMethodName,
+		systemv1.SystemService_GetRegionTree_FullMethodName,
+		systemv1.SystemService_ListRegions_FullMethodName,
+	} {
+		_, err := ic(tenantUserCtx, nil, &grpc.UnaryServerInfo{FullMethod: m}, func(ctx context.Context, req any) (any, error) {
+			return "ok", nil
+		})
+		require.NoError(t, err, m)
+	}
+}
+
+func TestSystemServer_GetTenantGatewayCrossTenantBoundary(t *testing.T) {
+	realSys, db, _ := securityServer(t)
+	require.NoError(t, db.AutoMigrate(&model.Tenant{}))
+	ctx000 := tenant.WithTenant(t.Context(), tenant.DefaultTenantID)
+	require.NoError(t, db.WithContext(ctx000).Create(&[]model.Tenant{
+		{ID: 1, TenantID: tenant.DefaultTenantID, TenantName: "管理租户", Status: 1},
+		{ID: 2, TenantID: "100001", TenantName: "业务租户", Status: 1},
+	}).Error)
+	require.NoError(t, db.WithContext(ctx000).Create(&model.Role{ID: 100, RoleName: "平台超管", RoleAlias: "administrator", DataScopeType: 1}).Error)
+	require.NoError(t, db.WithContext(ctx000).Create(&model.User{ID: 101, Account: "padmin", RoleID: "100", Status: 1}).Error)
+
+	caCertPEM, _, srvCertPEM, srvKeyPEM := generateSystemTestTLSBundle(t, "service-system")
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	jwksCaPEM, _, jwksSrvCertPEM, jwksSrvKeyPEM := generateSystemTestTLSBundle(t, "127.0.0.1")
+	combinedCA := append(append([]byte{}, caCertPEM...), jwksCaPEM...)
+	jwksPair, err := tls.X509KeyPair(jwksSrvCertPEM, jwksSrvKeyPEM)
+	require.NoError(t, err)
+
+	jwksSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(jwt.JSONWebKeySet{
+			Keys: []jwt.JSONWebKey{{
+				Kid: "gt-k1", Kty: "RSA", Use: "sig", Alg: "RS256",
+				N: base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
+				E: base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
+			}},
+		})
+	}))
+	jwksSrv.TLS = &tls.Config{Certificates: []tls.Certificate{jwksPair}}
+	jwksSrv.StartTLS()
+	defer jwksSrv.Close()
+
+	reg, err := contract.Load(
+		systemv1.File_api_proto_system_v1_system_proto,
+		settingsv1.File_api_proto_settings_v1_settings_proto,
+		mailv1.File_api_proto_mail_v1_mail_proto,
+	)
+	require.NoError(t, err)
+	rules, err := reg.CompileRPCPolicies(nil)
+	require.NoError(t, err)
+
+	issuer := jwksSrv.URL + "/"
+	sharedJSON, err := json.Marshal(map[string]any{
+		"CA":       string(combinedCA),
+		"Issuer":   issuer,
+		"Policies": rules,
+		"Clients":  map[string]string{"gateway": "client-gateway"},
+	})
+	require.NoError(t, err)
+	credJSON, err := json.Marshal(map[string]string{"Certificate": string(srvCertPEM), "PrivateKey": string(srvKeyPEM)})
+	require.NoError(t, err)
+	rpctest.ConfigureTestNacosSecurity(t, pkgconfig.ProfileProd, "system", true, sharedJSON, credJSON)
+
+	ic, err := NewSystemContractAuthInterceptor()
+	require.NoError(t, err)
+	grpcServer := pkgrpc.NewServer(grpc.ChainUnaryInterceptor(ic))
+	systemv1.RegisterSystemServiceServer(grpcServer, realSys)
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer lis.Close()
+	go func() { _ = grpcServer.Serve(lis) }()
+	defer grpcServer.Stop()
+
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(combinedCA))
+	conn, err := pkgrpc.Dial(lis.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: "service-system",
+	})))
+	require.NoError(t, err)
+	defer conn.Close()
+	client := systemv1.NewSystemServiceClient(conn)
+
+	now := time.Now()
+	gwTok := signSystemRS256JWT(t, rsaKey, "gt-k1", map[string]any{
+		"iss": issuer, "sub": "client-gateway", "aud": []string{"service-system"},
+		"iat": now.Add(-10 * time.Second).Unix(), "exp": now.Add(2 * time.Minute).Unix(),
+		"client_id": "client-gateway", "scp": []string{jwt.RPCMachineScope, "blade.rpc.system.access", jwt.RPCTenantScope("000000"), jwt.RPCTenantScope("100001")},
+	})
+	callCtx := func(tid string, uid int64) context.Context {
+		c := jwt.WithClaims(tenant.WithTenant(t.Context(), tid), &jwt.BladeClaims{TenantID: tid, UserID: uid, RoleName: "administrator"})
+		return metadata.AppendToOutgoingContext(c, "authorization", "Bearer "+gwTok)
+	}
+
+	// 1. 100001 租户通过 gateway 跨租户读取 000000 必须被拒绝
+	_, err = client.GetTenant(callCtx("100001", 1), &systemv1.GetTenantRequest{TenantId: tenant.DefaultTenantID})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 2. 100001 租户读取本租户正常放行
+	ownResp, err := client.GetTenant(callCtx("100001", 1), &systemv1.GetTenantRequest{TenantId: "100001"})
+	require.NoError(t, err)
+	require.Equal(t, "100001", ownResp.GetTenant().GetTenantId())
+
+	// 3. 000000 平台管理员通过 gateway 跨租户读取 100001 正常放行
+	crossResp, err := client.GetTenant(callCtx(tenant.DefaultTenantID, 101), &systemv1.GetTenantRequest{TenantId: "100001"})
+	require.NoError(t, err)
+	require.Equal(t, "100001", crossResp.GetTenant().GetTenantId())
 }

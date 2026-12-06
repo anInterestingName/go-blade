@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
@@ -80,6 +81,9 @@ func (s *SystemServer) SaveRegion(ctx context.Context, req *systemv1.SaveRegionR
 	}
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if tenant.FromTenant(ctx) != tenant.DefaultTenantID {
+		return nil, status.Error(codes.PermissionDenied, "仅平台租户可维护行政区划")
 	}
 
 	code := strings.TrimSpace(req.GetCode())
@@ -179,6 +183,9 @@ func (s *SystemServer) SaveRegion(ctx context.Context, req *systemv1.SaveRegionR
 func (s *SystemServer) DeleteRegions(ctx context.Context, req *systemv1.DeleteRegionsRequest) (*systemv1.DeleteRegionsResponse, error) {
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if tenant.FromTenant(ctx) != tenant.DefaultTenantID {
+		return nil, status.Error(codes.PermissionDenied, "仅平台租户可删除行政区划")
 	}
 	if req == nil || len(req.GetCodes()) == 0 {
 		return &systemv1.DeleteRegionsResponse{Affected: 0}, nil

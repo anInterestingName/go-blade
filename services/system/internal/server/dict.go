@@ -8,6 +8,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -124,6 +125,9 @@ func (s *SystemServer) SaveDict(ctx context.Context, req *systemv1.SaveDictReque
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
+	if tenant.FromTenant(ctx) != tenant.DefaultTenantID {
+		return nil, status.Error(codes.PermissionDenied, "仅平台租户可维护全局字典")
+	}
 	if req.ParentId < 0 {
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "父字典ID无效", "Invalid parent dictionary ID"))
 	}
@@ -198,6 +202,9 @@ func (s *SystemServer) SaveDict(ctx context.Context, req *systemv1.SaveDictReque
 func (s *SystemServer) DeleteDicts(ctx context.Context, req *systemv1.DeleteDictsRequest) (*systemv1.DeleteDictsResponse, error) {
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
+	}
+	if tenant.FromTenant(ctx) != tenant.DefaultTenantID {
+		return nil, status.Error(codes.PermissionDenied, "仅平台租户可删除全局字典")
 	}
 	if req == nil || len(req.Ids) == 0 {
 		return &systemv1.DeleteDictsResponse{Affected: 0}, nil

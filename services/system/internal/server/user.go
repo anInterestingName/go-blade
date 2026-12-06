@@ -107,8 +107,19 @@ func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest
 					logx.WithContext(ctx).Errorf("query button permissions failed: %v", err)
 					return nil, status.Error(codes.Internal, "query permissions failed")
 				}
+				var excludedMenus map[int64]bool
+				if user.TenantID != tenant.DefaultTenantID {
+					var exErr error
+					excludedMenus, exErr = s.loadPlatformExclusiveMenuIDs(ctx)
+					if exErr != nil {
+						return nil, exErr
+					}
+				}
 				seen := make(map[string]struct{}, len(btnMenus))
 				for _, m := range btnMenus {
+					if user.TenantID != tenant.DefaultTenantID && (excludedMenus[m.ID.Int64()] || isPlatformExclusiveMenuItem(m)) {
+						continue
+					}
 					act := strings.TrimSpace(m.Action)
 					if act != "" && (act != vpnv1.PermissionAccountBind || user.TenantID == tenant.DefaultTenantID) {
 						if _, exists := seen[act]; !exists {
@@ -194,13 +205,26 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 		return nil, status.Error(codes.Internal, "query menus failed")
 	}
 
+	isPlatformTenant := tenant.FromTenant(ctx) == tenant.DefaultTenantID
+	var excludedMenus map[int64]bool
+	if !isPlatformTenant {
+		var exErr error
+		excludedMenus, exErr = s.loadPlatformExclusiveMenuIDs(ctx)
+		if exErr != nil {
+			return nil, exErr
+		}
+	}
+
 	var protoRoutes []*systemv1.MenuInfo
 	var buttons []string
 	seenBtn := make(map[string]struct{})
 	for _, m := range menus {
 		if m.Category == 2 {
+			if !isPlatformTenant && (excludedMenus[m.ID.Int64()] || isPlatformExclusiveMenuItem(m)) {
+				continue
+			}
 			act := strings.TrimSpace(m.Action)
-			if act != "" && (act != vpnv1.PermissionAccountBind || tenant.FromTenant(ctx) == tenant.DefaultTenantID) {
+			if act != "" && (act != vpnv1.PermissionAccountBind || isPlatformTenant) {
 				if _, exists := seenBtn[act]; !exists {
 					seenBtn[act] = struct{}{}
 					buttons = append(buttons, act)
@@ -212,6 +236,9 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 		if menu.Category != 1 {
 			continue
 		}
+		if !isPlatformTenant && (excludedMenus[menu.ID.Int64()] || isPlatformExclusiveMenuItem(menu)) {
+			continue
+		}
 		if menu.Path == vpnMenuGroupPath && menu.ParentID == 0 && menu.Component == "Layout" && menu.Action == "" {
 			continue
 		}
@@ -221,7 +248,7 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 		if action := commercev1.SelfServiceMenuPermission(menu.Path); action != "" && !admin && !hasPermission(buttons, action) {
 			continue
 		}
-		if menu.Path == vpnv1.PanelMenuPath && (tenant.FromTenant(ctx) != tenant.DefaultTenantID || !slices.Contains(buttons, vpnv1.PermissionPanelView)) {
+		if menu.Path == vpnv1.PanelMenuPath && (!isPlatformTenant || !slices.Contains(buttons, vpnv1.PermissionPanelView)) {
 			continue
 		}
 		if menu.Path == vpnv1.AccountMenuPath && !slices.Contains(buttons, vpnv1.PermissionAccountView) && !slices.Contains(buttons, vpnv1.PermissionAccountBind) &&
@@ -237,6 +264,9 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 			continue
 		}
 		protoRoutes = append(protoRoutes, toMenuInfo(&menu))
+	}
+	if !isPlatformTenant {
+		protoRoutes = pruneEmptyBaseMenuGroup(protoRoutes)
 	}
 
 	protoRoutes, err := s.includeVPNMenuGroup(ctx, protoRoutes)
@@ -516,6 +546,9 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		}
 		logx.WithContext(ctx).Errorf("query user for update failed: %v", err)
 		return nil, status.Error(codes.Internal, "query user failed")
+	}
+	if err := s.protectAdminUsersWithActor(ctx, actor, []int64{existing.ID.Int64()}); err != nil {
+		return nil, err
 	}
 	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
 	if scopeErr != nil {

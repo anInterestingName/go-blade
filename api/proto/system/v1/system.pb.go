@@ -11632,7 +11632,7 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\buser_ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\auserIds*r\n" +
 	"\x15ReferencedUserPurpose\x12'\n" +
 	"#REFERENCED_USER_PURPOSE_UNSPECIFIED\x10\x00\x120\n" +
-	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\xe7Z\n" +
+	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\xf9Z\n" +
 	"\rSystemService\x12\xae\x01\n" +
 	"\x15ResolveBusinessAccess\x12'.system.v1.ResolveBusinessAccessRequest\x1a(.system.v1.ResolveBusinessAccessResponse\"B\x92\xb5\x18>\x1a<\b\x02\x12\bcommerce\x12\x03vpn\x12\agateway\x1a blade.rpc.system.business-access\x12\x9f\x04\n" +
 	"\x0eListVPNOptions\x12 .system.v1.ListVPNOptionsRequest\x1a!.system.v1.ListVPNOptionsResponse\"\xc7\x03\x92\xb5\x18\xc2\x03\n" +
@@ -11645,18 +11645,18 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x1aGetDepartmentMonthlyReport\x12).system.v1.DepartmentMonthlyReportRequest\x1a*.system.v1.DepartmentMonthlyReportResponse\"'\x92\xb5\x18#\x1a!\b\x02\x12\x04desk\x1a\x17blade.rpc.system.report\x12\x9c\x01\n" +
 	"\tGetTenant\x12\x1b.system.v1.GetTenantRequest\x1a\x1c.system.v1.GetTenantResponse\"T\x92\xb5\x18P\n" +
 	"'\n" +
-	"\x03GET\x12\x19/blade-system/tenant/info \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x1a!\b\x04\x12\x04auth\x1a\x17blade.rpc.system.access\x12\x8c\x01\n" +
-	"\vListTenants\x12\x1d.system.v1.ListTenantsRequest\x1a\x1e.system.v1.ListTenantsResponse\">\x92\xb5\x18:\n" +
+	"\x03GET\x12\x19/blade-system/tenant/info \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x1a!\b\x04\x12\x04auth\x1a\x17blade.rpc.system.access\x12\x8e\x01\n" +
+	"\vListTenants\x12\x1d.system.v1.ListTenantsRequest\x1a\x1e.system.v1.ListTenantsResponse\"@\x92\xb5\x18<\n" +
 	"'\n" +
-	"\x03GET\x12\x19/blade-system/tenant/list \x03(\x02\xc0\x01\x01\x12\x0f\b\x03\x12\vtenant:list\x12\x97\x01\n" +
+	"\x03GET\x12\x19/blade-system/tenant/list \x03(\x02\xc0\x01\x01\x12\x11\b\x03\x12\vtenant:list0\x04\x12\x99\x01\n" +
 	"\n" +
-	"SaveTenant\x12\x1c.system.v1.SaveTenantRequest\x1a\x1d.system.v1.SaveTenantResponse\"L\x92\xb5\x18H\n" +
+	"SaveTenant\x12\x1c.system.v1.SaveTenantRequest\x1a\x1d.system.v1.SaveTenantResponse\"N\x92\xb5\x18J\n" +
 	"6\n" +
-	"\x04POST\x12\x1b/blade-system/tenant/submit \x01(\x01b\x02idj\ttenant_id\x12\x0e\b\x03\x12\n" +
-	"tenant:add\x12\x94\x01\n" +
-	"\rDeleteTenants\x12\x1f.system.v1.DeleteTenantsRequest\x1a .system.v1.DeleteTenantsResponse\"@\x92\xb5\x18<\n" +
+	"\x04POST\x12\x1b/blade-system/tenant/submit \x01(\x01b\x02idj\ttenant_id\x12\x10\b\x03\x12\n" +
+	"tenant:add0\x04\x12\x96\x01\n" +
+	"\rDeleteTenants\x12\x1f.system.v1.DeleteTenantsRequest\x1a .system.v1.DeleteTenantsResponse\"B\x92\xb5\x18>\n" +
 	"'\n" +
-	"\x04POST\x12\x1b/blade-system/tenant/remove \x04(\x02\x12\x11\b\x03\x12\rtenant:delete\x12\xac\x01\n" +
+	"\x04POST\x12\x1b/blade-system/tenant/remove \x04(\x02\x12\x13\b\x03\x12\rtenant:delete0\x04\x12\xac\x01\n" +
 	"\aGetUser\x12\x19.system.v1.GetUserRequest\x1a\x1a.system.v1.GetUserResponse\"j\x92\xb5\x18f\n" +
 	"\"\n" +
 	"\x03GET\x12\x17/blade-system/user/info \x03(\x02\x12\x02\b\x02\x1a<\b\x04\x12\x02ai\x12\x04auth\x12\bcommerce\x12\x04desk\x12\x03vpn\x1a\x19blade.rpc.system.identity\x12\x9a\x01\n" +
@@ -11707,22 +11707,22 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"role:grant\x12\x85\x01\n" +
 	"\vGetMenuTree\x12\x1d.system.v1.GetMenuTreeRequest\x1a\x1e.system.v1.GetMenuTreeResponse\"7\x92\xb5\x183\n" +
 	"\"\n" +
-	"\x03GET\x12\x17/blade-system/menu/tree \x03(\x02\x12\r\b\x03\x12\tmenu:list\x12\x88\x01\n" +
-	"\bSaveMenu\x12\x1a.system.v1.SaveMenuRequest\x1a\x1b.system.v1.SaveMenuResponse\"C\x92\xb5\x18?\n" +
+	"\x03GET\x12\x17/blade-system/menu/tree \x03(\x02\x12\r\b\x03\x12\tmenu:list\x12\x8a\x01\n" +
+	"\bSaveMenu\x12\x1a.system.v1.SaveMenuRequest\x1a\x1b.system.v1.SaveMenuResponse\"E\x92\xb5\x18A\n" +
 	"/\n" +
-	"\x04POST\x12\x19/blade-system/menu/submit \x01(\x01b\x02idj\x04name\x12\f\b\x03\x12\bmenu:add\x12\x8a\x01\n" +
-	"\vDeleteMenus\x12\x1d.system.v1.DeleteMenusRequest\x1a\x1e.system.v1.DeleteMenusResponse\"<\x92\xb5\x188\n" +
+	"\x04POST\x12\x19/blade-system/menu/submit \x01(\x01b\x02idj\x04name\x12\x0e\b\x03\x12\bmenu:add0\x04\x12\x8c\x01\n" +
+	"\vDeleteMenus\x12\x1d.system.v1.DeleteMenusRequest\x1a\x1e.system.v1.DeleteMenusResponse\">\x92\xb5\x18:\n" +
 	"%\n" +
-	"\x04POST\x12\x19/blade-system/menu/remove \x04(\x02\x12\x0f\b\x03\x12\vmenu:delete\x12w\n" +
+	"\x04POST\x12\x19/blade-system/menu/remove \x04(\x02\x12\x11\b\x03\x12\vmenu:delete0\x04\x12w\n" +
 	"\tListDicts\x12\x1b.system.v1.ListDictsRequest\x1a\x1c.system.v1.ListDictsResponse\"/\x92\xb5\x18+\n" +
 	"%\n" +
-	"\x03GET\x12\x17/blade-system/dict/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x88\x01\n" +
-	"\bSaveDict\x12\x1a.system.v1.SaveDictRequest\x1a\x1b.system.v1.SaveDictResponse\"C\x92\xb5\x18?\n" +
+	"\x03GET\x12\x17/blade-system/dict/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x8a\x01\n" +
+	"\bSaveDict\x12\x1a.system.v1.SaveDictRequest\x1a\x1b.system.v1.SaveDictResponse\"E\x92\xb5\x18A\n" +
 	"/\n" +
-	"\x04POST\x12\x19/blade-system/dict/submit \x02(\x01b\x02idj\x04code\x12\f\b\x03\x12\bdict:add\x12\x8a\x01\n" +
-	"\vDeleteDicts\x12\x1d.system.v1.DeleteDictsRequest\x1a\x1e.system.v1.DeleteDictsResponse\"<\x92\xb5\x188\n" +
+	"\x04POST\x12\x19/blade-system/dict/submit \x02(\x01b\x02idj\x04code\x12\x0e\b\x03\x12\bdict:add0\x04\x12\x8c\x01\n" +
+	"\vDeleteDicts\x12\x1d.system.v1.DeleteDictsRequest\x1a\x1e.system.v1.DeleteDictsResponse\">\x92\xb5\x18:\n" +
 	"%\n" +
-	"\x04POST\x12\x19/blade-system/dict/remove \x04(\x02\x12\x0f\b\x03\x12\vdict:delete\x12\x94\x01\n" +
+	"\x04POST\x12\x19/blade-system/dict/remove \x04(\x02\x12\x11\b\x03\x12\vdict:delete0\x04\x12\x94\x01\n" +
 	"\rListAuditLogs\x12\x1f.system.v1.ListAuditLogsRequest\x1a .system.v1.ListAuditLogsResponse\"@\x92\xb5\x18<\n" +
 	"(\n" +
 	"\x03GET\x12\x1a/blade-system/log/api/list \x03(\x02\xc0\x01\x01\x12\x10\b\x03\x12\flog:api:list\x12\x87\x01\n" +
@@ -11761,15 +11761,15 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x03GET\x12\x19/blade-system/region/tree \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x7f\n" +
 	"\vListRegions\x12\x1d.system.v1.ListRegionsRequest\x1a\x1e.system.v1.ListRegionsResponse\"1\x92\xb5\x18-\n" +
 	"'\n" +
-	"\x03GET\x12\x19/blade-system/region/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x94\x01\n" +
+	"\x03GET\x12\x19/blade-system/region/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x96\x01\n" +
 	"\n" +
-	"SaveRegion\x12\x1c.system.v1.SaveRegionRequest\x1a\x1d.system.v1.SaveRegionResponse\"I\x92\xb5\x18E\n" +
+	"SaveRegion\x12\x1c.system.v1.SaveRegionRequest\x1a\x1d.system.v1.SaveRegionResponse\"K\x92\xb5\x18G\n" +
 	"3\n" +
-	"\x04POST\x12\x1b/blade-system/region/submit \x01(\x01b\x04codej\x04name\x12\x0e\b\x03\x12\n" +
-	"region:add\x12\x96\x01\n" +
-	"\rDeleteRegions\x12\x1f.system.v1.DeleteRegionsRequest\x1a .system.v1.DeleteRegionsResponse\"B\x92\xb5\x18>\n" +
+	"\x04POST\x12\x1b/blade-system/region/submit \x01(\x01b\x04codej\x04name\x12\x10\b\x03\x12\n" +
+	"region:add0\x04\x12\x98\x01\n" +
+	"\rDeleteRegions\x12\x1f.system.v1.DeleteRegionsRequest\x1a .system.v1.DeleteRegionsResponse\"D\x92\xb5\x18@\n" +
 	")\n" +
-	"\x04POST\x12\x1b/blade-system/region/remove \x05(\x030\x01\x12\x11\b\x03\x12\rregion:delete\x12\x96\x01\n" +
+	"\x04POST\x12\x1b/blade-system/region/remove \x05(\x030\x01\x12\x13\b\x03\x12\rregion:delete0\x04\x12\x96\x01\n" +
 	"\x0eUpdateUserInfo\x12 .system.v1.UpdateUserInfoRequest\x1a!.system.v1.UpdateUserInfoResponse\"?\x92\xb5\x18;\n" +
 	"5\n" +
 	"\x04POST\x12\x1e/blade-system/user/update-info \x05(\x030\x01b\auser_id\x12\x02\b\x02\x12\xad\x01\n" +

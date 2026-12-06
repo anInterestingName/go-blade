@@ -72,8 +72,11 @@ func runBrowserSessionServices(t *testing.T, db *gorm.DB, rds *zeroredis.Redis) 
 	system, err := systemtestkit.NewEmbeddedSystemServer(db, nil)
 	require.NoError(t, err)
 	require.NoError(t, db.Exec("INSERT INTO blade_tenant (id,tenant_id,tenant_name,status,is_deleted,security_revision) VALUES (1,'100001','验收租户',1,0,0)").Error)
+	require.NoError(t, db.Exec("INSERT INTO blade_role (id,tenant_id,role_name,role_alias,data_scope_type,is_deleted) VALUES (8,'000000','平台管理员','administrator',1,0)").Error)
+	require.NoError(t, db.Exec("INSERT INTO blade_user (id,tenant_id,account,password,name,role_id,status,is_deleted) VALUES (800,'000000','platform_admin','fixture','平台管理员','8',1,0)").Error)
 	require.NoError(t, db.Exec("INSERT INTO blade_role (id,tenant_id,role_name,role_alias,data_scope_type,is_deleted) VALUES (9,'100001','管理员','administrator',1,0)").Error)
 	require.NoError(t, db.Exec("INSERT INTO blade_user (id,tenant_id,account,password,name,role_id,status,is_deleted) VALUES (900,'100001','session_admin','fixture','管理员','9',1,0)").Error)
+	platformCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), tenant.DefaultTenantID), &jwt.BladeClaims{TenantID: tenant.DefaultTenantID, UserID: 800, RoleID: "8", RoleName: "administrator"})
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 900, RoleID: "9", RoleName: "administrator"})
 	login := func(t *testing.T, account string) *authv1.BrowserSessionResponse {
 		t.Helper()
@@ -106,9 +109,11 @@ func runBrowserSessionServices(t *testing.T, db *gorm.DB, rds *zeroredis.Redis) 
 			case "delete":
 				_, err = system.DeleteUsers(ctx, &systemv1.DeleteUsersRequest{Ids: []int64{userID}})
 			case "tenant-disable-enable":
-				_, err = system.SaveTenant(ctx, &systemv1.SaveTenantRequest{Id: 1, TenantId: "100001", TenantName: "验收租户", Status: 2})
+				_, denyErr := system.SaveTenant(ctx, &systemv1.SaveTenantRequest{Id: 1, TenantId: "100001", TenantName: "验收租户", Status: 2})
+				require.Equal(t, codes.PermissionDenied, status.Code(denyErr))
+				_, err = system.SaveTenant(platformCtx, &systemv1.SaveTenantRequest{Id: 1, TenantId: "100001", TenantName: "验收租户", Status: 2})
 				require.NoError(t, err)
-				_, err = system.SaveTenant(ctx, &systemv1.SaveTenantRequest{Id: 1, TenantId: "100001", TenantName: "验收租户", Status: 1})
+				_, err = system.SaveTenant(platformCtx, &systemv1.SaveTenantRequest{Id: 1, TenantId: "100001", TenantName: "验收租户", Status: 1})
 			case "email":
 				_, err = system.SaveUser(ctx, &systemv1.SaveUserRequest{Id: userID, Account: account, Name: "验收用户", Email: "changed@example.test", Status: 1})
 			}

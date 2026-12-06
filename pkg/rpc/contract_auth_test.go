@@ -1218,3 +1218,72 @@ func TestContractAuthInternalOnlyMethodOnGatewayExposedService(t *testing.T) {
 		}
 	})
 }
+
+func TestContractAuthPlatformOnlyEnforcement(t *testing.T) {
+	fb := newContractTestFile("test/v1/platform_only.proto", "test.v1")
+	fb.addMessage("EmptyReq")
+	fb.addMessage("EmptyResp")
+	fb.addService("PlatformContractService",
+		&bladev1.ServiceOptions{
+			LogicalService:     "system",
+			DefaultRpcScope:    "blade.rpc.system.access",
+			DefaultRpcIdentity: bladev1.RpcIdentity_USER,
+			GatewayExposed:     true,
+			BackendAuthMode:    bladev1.BackendAuthMode_GATEWAY_DELEGATED,
+			DefaultHttpProfile: &bladev1.HttpProfile{
+				TenantMode: bladev1.TenantMode_REQUIRED,
+			},
+		},
+		contractTestMethod("MachinePlatformOp", ".test.v1.EmptyReq", ".test.v1.EmptyResp", &bladev1.MethodOptions{
+			Auth: &bladev1.AuthPolicy{
+				Access:     bladev1.AccessLevel_PUBLIC,
+				TenantMode: bladev1.TenantMode_PLATFORM_ONLY,
+			},
+			Rpc: &bladev1.RpcPolicy{
+				Identity: bladev1.RpcIdentity_MACHINE,
+				Callers:  []string{"gateway"},
+			},
+		}),
+		contractTestMethod("UserPlatformOp", ".test.v1.EmptyReq", ".test.v1.EmptyResp", &bladev1.MethodOptions{
+			Auth: &bladev1.AuthPolicy{
+				Access:      bladev1.AccessLevel_PERMISSION,
+				Permissions: []string{"tenant:add"},
+				TenantMode:  bladev1.TenantMode_PLATFORM_ONLY,
+			},
+			Rpc: &bladev1.RpcPolicy{
+				Identity: bladev1.RpcIdentity_USER,
+				Callers:  []string{"gateway"},
+			},
+		}),
+	)
+
+	reg, err := contract.Load(fb.build(t))
+	require.NoError(t, err)
+	ic, err := NewContractAuthInterceptor(ContractAuthOptions{
+		Registry: reg,
+		Services: []string{"test.v1.PlatformContractService"},
+	})
+	require.NoError(t, err)
+
+	okHandler := func(ctx context.Context, req any) (any, error) { return "ok", nil }
+
+	t.Run("machine call enforces platform tenant", func(t *testing.T) {
+		denyCtx := context.WithValue(metadata.NewIncomingContext(t.Context(), metadata.Pairs(MetadataTenantID, "100001")), machineCallerKey{}, "gateway")
+		_, err := ic(denyCtx, nil, &grpc.UnaryServerInfo{FullMethod: "/test.v1.PlatformContractService/MachinePlatformOp"}, okHandler)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		allowCtx := context.WithValue(metadata.NewIncomingContext(t.Context(), metadata.Pairs(MetadataTenantID, "000000")), machineCallerKey{}, "gateway")
+		_, err = ic(allowCtx, nil, &grpc.UnaryServerInfo{FullMethod: "/test.v1.PlatformContractService/MachinePlatformOp"}, okHandler)
+		require.NoError(t, err)
+	})
+
+	t.Run("user call enforces platform tenant", func(t *testing.T) {
+		denyCtx := context.WithValue(metadata.NewIncomingContext(t.Context(), metadata.Pairs(MetadataTenantID, "100001", MetadataUserID, "1")), machineCallerKey{}, "gateway")
+		_, err := ic(denyCtx, nil, &grpc.UnaryServerInfo{FullMethod: "/test.v1.PlatformContractService/UserPlatformOp"}, okHandler)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		allowCtx := context.WithValue(metadata.NewIncomingContext(t.Context(), metadata.Pairs(MetadataTenantID, "000000", MetadataUserID, "1")), machineCallerKey{}, "gateway")
+		_, err = ic(allowCtx, nil, &grpc.UnaryServerInfo{FullMethod: "/test.v1.PlatformContractService/UserPlatformOp"}, okHandler)
+		require.NoError(t, err)
+	})
+}
