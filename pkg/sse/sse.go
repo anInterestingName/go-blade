@@ -24,17 +24,22 @@ type Event struct {
 	Data any `json:"data"`
 }
 
+var (
+	sseHeaderReplacer  = strings.NewReplacer("\r", "", "\n", "", "\x00", "")
+	ssePayloadReplacer = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+)
+
 // Format 将 Event 编码为符合 W3C Server-Sent Events 协议规范的文本字节流。
 func (e Event) Format() []byte {
 	var b strings.Builder
 	if e.ID != "" {
 		b.WriteString("id: ")
-		b.WriteString(strings.ReplaceAll(e.ID, "\n", ""))
+		b.WriteString(sseHeaderReplacer.Replace(e.ID))
 		b.WriteString("\n")
 	}
 	if e.Event != "" {
 		b.WriteString("event: ")
-		b.WriteString(strings.ReplaceAll(e.Event, "\n", ""))
+		b.WriteString(sseHeaderReplacer.Replace(e.Event))
 		b.WriteString("\n")
 	}
 
@@ -53,6 +58,7 @@ func (e Event) Format() []byte {
 		}
 	}
 
+	payloadStr = ssePayloadReplacer.Replace(payloadStr)
 	for _, line := range strings.Split(payloadStr, "\n") {
 		b.WriteString("data: ")
 		b.WriteString(line)

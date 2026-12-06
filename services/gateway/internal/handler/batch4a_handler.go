@@ -12,6 +12,7 @@ import (
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/httputil"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/ratelimit"
 	"github.com/go-blade/pkg/response"
@@ -366,12 +367,7 @@ func handleReportUsualLogs(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			})
 		}
 
-		clientIP := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-		if clientIP != "" {
-			clientIP = strings.TrimSpace(strings.Split(clientIP, ",")[0])
-		} else {
-			clientIP = strings.TrimSpace(r.RemoteAddr)
-		}
+		clientIP := httputil.ExtractClientIP(r, svcCtx.Config.TrustedProxyCIDRs...)
 
 		rpcResp, err := svcCtx.SystemClient.ReportUsualLogs(ctx, &systemv1.ReportUsualLogsRequest{
 			Logs:      entries,

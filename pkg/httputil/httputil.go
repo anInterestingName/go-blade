@@ -91,20 +91,30 @@ func ExtractClientIP(r *http.Request, trustedCIDRs ...string) string {
 	if !ipInNetworks(peer, networks) {
 		return peer.String()
 	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		chain := strings.Split(xff, ",")
-		if len(chain) > maxForwardedForHops {
-			return peer.String()
-		}
-		current := peer
-		for i := len(chain) - 1; i >= 0 && ipInNetworks(current, networks); i-- {
-			next := net.ParseIP(strings.TrimSpace(chain[i]))
-			if next == nil {
-				return peer.String()
+	if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
+		chain := make([]string, 0, len(xffValues))
+		for _, raw := range xffValues {
+			if strings.TrimSpace(raw) == "" {
+				continue
 			}
-			current = next
+			for _, part := range strings.Split(raw, ",") {
+				chain = append(chain, strings.TrimSpace(part))
+				if len(chain) > maxForwardedForHops {
+					return peer.String()
+				}
+			}
 		}
-		return current.String()
+		if len(chain) > 0 {
+			current := peer
+			for i := len(chain) - 1; i >= 0 && ipInNetworks(current, networks); i-- {
+				next := net.ParseIP(chain[i])
+				if next == nil {
+					return peer.String()
+				}
+				current = next
+			}
+			return current.String()
+		}
 	}
 	if xrip := strings.TrimSpace(r.Header.Get("X-Real-Ip")); xrip != "" {
 		if realIP := net.ParseIP(xrip); realIP != nil {

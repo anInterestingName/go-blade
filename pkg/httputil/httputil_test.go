@@ -109,6 +109,68 @@ func TestExtractClientIP_TrustBoundary(t *testing.T) {
 	}
 }
 
+func TestExtractClientIP_MultiLineXFF(t *testing.T) {
+	cases := []struct {
+		name  string
+		peer  string
+		xffs  []string
+		xrip  string
+		cidrs []string
+		want  string
+	}{
+		{
+			name:  "spoofed first header ignored when second header has trusted proxy chain",
+			peer:  "10.0.0.2:99",
+			xffs:  []string{"203.0.113.7", "198.51.100.1, 10.0.0.3"},
+			cidrs: []string{"10.0.0.0/24"},
+			want:  "198.51.100.1",
+		},
+		{
+			name:  "one IP per XFF header line walks right to left",
+			peer:  "10.0.0.2:99",
+			xffs:  []string{"203.0.113.9", "198.51.100.42", "10.0.0.3"},
+			cidrs: []string{"10.0.0.0/24"},
+			want:  "198.51.100.42",
+		},
+		{
+			name:  "hop limit applies across multiple XFF header lines",
+			peer:  "10.0.0.2:99",
+			xffs:  []string{strings.Repeat("10.0.0.5, ", 10) + "10.0.0.5", strings.Repeat("10.0.0.6, ", 9) + "10.0.0.6"},
+			cidrs: []string{"10.0.0.0/24"},
+			want:  "10.0.0.2",
+		},
+		{
+			name:  "blank XFF header lines fall back to X-Real-Ip",
+			peer:  "10.0.0.2:99",
+			xffs:  []string{"", "   "},
+			xrip:  "198.51.100.55",
+			cidrs: []string{"10.0.0.0/24"},
+			want:  "198.51.100.55",
+		},
+		{
+			name:  "blank XFF header line alongside valid line is skipped",
+			peer:  "10.0.0.2:99",
+			xffs:  []string{"   ", "198.51.100.77, 10.0.0.3"},
+			cidrs: []string{"10.0.0.0/24"},
+			want:  "198.51.100.77",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			req.RemoteAddr = tc.peer
+			for _, xff := range tc.xffs {
+				req.Header.Add("X-Forwarded-For", xff)
+			}
+			if tc.xrip != "" {
+				req.Header.Set("X-Real-Ip", tc.xrip)
+			}
+			assert.Equal(t, tc.want, ExtractClientIP(req, tc.cidrs...))
+		})
+	}
+}
+
 type countReadCloser struct {
 	io.Reader
 	reads int
