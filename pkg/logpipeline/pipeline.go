@@ -4,14 +4,30 @@ package logpipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/mq"
+	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/trace"
 	"github.com/zeromicro/go-zero/core/logx"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
-const defaultCapacityFallback = 500
+const (
+	defaultCapacityFallback    = 500
+	defaultAsyncBufferSize     = 1024
+	defaultAsyncWorkers        = 2
+	defaultAsyncPublishTimeout = 2 * time.Second
+)
+
+var (
+	errAsyncRecorderClosed    = errors.New("async mq recorder is closed")
+	errAsyncRecorderQueueFull = errors.New("async mq recorder buffer is full")
+)
 
 // Recorder 定义泛型日志记录器契约接口。
 type Recorder[T any] interface {
@@ -107,6 +123,251 @@ func (r *MQRecorder[T]) Record(ctx context.Context, entry T) error {
 		partitionKey = r.prepare(&entry)
 	}
 	return r.broker.Publish(ctx, r.topic, entry, mq.WithKey(partitionKey))
+}
+
+// AsyncMQOptions 定义有界异步消息队列日志记录器的运行配置参数。
+type AsyncMQOptions[T any] struct {
+	// BufferSize 有界异步缓冲通道容量（默认 1024）。
+	BufferSize int
+	// Workers 后台异步消费并投递至消息队列的并发协程数（默认 2）。
+	Workers int
+	// PublishTimeout 单次向消息队列 Broker 发布消息的超时预算（默认 2 秒）。
+	PublishTimeout time.Duration
+	// Fallback 队列满、记录器已关闭或后台发布超时/失败时的降级记录器（如脱敏本地 LogRecorder）。
+	Fallback Recorder[T]
+	// ServiceName 用于上报 blade_mq_publish_total 指标的低基数服务名标签。
+	ServiceName string
+	// Metrics 可选 Prometheus 指标收集器（默认使用 metrics.DefaultCollector()）。
+	Metrics *metrics.Collector
+}
+
+type asyncContextSnapshot struct {
+	tenantID    string
+	hasTenant   bool
+	traceID     string
+	spanContext oteltrace.SpanContext
+}
+
+func captureAsyncContext(ctx context.Context) asyncContextSnapshot {
+	if ctx == nil {
+		return asyncContextSnapshot{}
+	}
+	tenantID, hasTenant := tenant.ExplicitFromTenant(ctx)
+	return asyncContextSnapshot{
+		tenantID:    tenantID,
+		hasTenant:   hasTenant,
+		traceID:     trace.TraceIDFromContext(ctx),
+		spanContext: oteltrace.SpanContextFromContext(ctx),
+	}
+}
+
+func (s asyncContextSnapshot) detach(base context.Context) context.Context {
+	if base == nil {
+		base = context.Background()
+	}
+	detached := base
+	if s.hasTenant {
+		detached = tenant.WithTenant(detached, s.tenantID)
+	}
+	if s.traceID != "" {
+		detached = trace.WithTraceID(detached, s.traceID)
+	}
+	if s.spanContext.IsValid() {
+		detached = oteltrace.ContextWithSpanContext(detached, s.spanContext)
+	}
+	return detached
+}
+
+type asyncMQItem[T any] struct {
+	entry        T
+	partitionKey string
+	ctxSnap      asyncContextSnapshot
+}
+
+// AsyncMQRecorder 基于有界通道与后台协程池将日志条目异步投递至 pkg/mq 的泛型记录器。
+// 入队操作非阻塞，当缓冲满、记录器已关闭或后台投递失败时自动降级到 Fallback 并上报 MQ 发布指标。
+type AsyncMQRecorder[T any] struct {
+	broker         mq.Broker
+	topic          string
+	prepare        func(*T) string
+	fallback       Recorder[T]
+	publishTimeout time.Duration
+	serviceName    string
+	metrics        *metrics.Collector
+
+	mu     sync.RWMutex
+	closed bool
+	ch     chan asyncMQItem[T]
+	done   chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// NewAsyncMQRecorder 构造基于有界异步缓冲与 pkg/mq.Broker 的泛型日志记录器。
+// 若传入的 broker 为 nil，则默认使用 mq.DefaultBroker()；支持通过 opts 配置缓冲容量、协程数、发布超时、降级记录器与监控指标。
+func NewAsyncMQRecorder[T any](broker mq.Broker, defaultTopic string, prepare func(*T) string, opts ...AsyncMQOptions[T]) *AsyncMQRecorder[T] {
+	if broker == nil {
+		broker = mq.DefaultBroker()
+	}
+	var cfg AsyncMQOptions[T]
+	for _, opt := range opts {
+		if opt.BufferSize > 0 {
+			cfg.BufferSize = opt.BufferSize
+		}
+		if opt.Workers > 0 {
+			cfg.Workers = opt.Workers
+		}
+		if opt.PublishTimeout > 0 {
+			cfg.PublishTimeout = opt.PublishTimeout
+		}
+		if opt.Fallback != nil {
+			cfg.Fallback = opt.Fallback
+		}
+		if strings.TrimSpace(opt.ServiceName) != "" {
+			cfg.ServiceName = strings.TrimSpace(opt.ServiceName)
+		}
+		if opt.Metrics != nil {
+			cfg.Metrics = opt.Metrics
+		}
+	}
+	if cfg.BufferSize <= 0 {
+		cfg.BufferSize = defaultAsyncBufferSize
+	}
+	if cfg.Workers <= 0 {
+		cfg.Workers = defaultAsyncWorkers
+	}
+	if cfg.PublishTimeout <= 0 {
+		cfg.PublishTimeout = defaultAsyncPublishTimeout
+	}
+	if cfg.Metrics == nil {
+		cfg.Metrics = metrics.DefaultCollector()
+	}
+
+	baseCtx, cancel := context.WithCancel(context.Background())
+	r := &AsyncMQRecorder[T]{
+		broker:         broker,
+		topic:          strings.TrimSpace(defaultTopic),
+		prepare:        prepare,
+		fallback:       cfg.Fallback,
+		publishTimeout: cfg.PublishTimeout,
+		serviceName:    cfg.ServiceName,
+		metrics:        cfg.Metrics,
+		ch:             make(chan asyncMQItem[T], cfg.BufferSize),
+		done:           make(chan struct{}),
+		ctx:            baseCtx,
+		cancel:         cancel,
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < cfg.Workers; i++ {
+		wg.Add(1)
+		go r.worker(&wg)
+	}
+	go func() {
+		wg.Wait()
+		close(r.done)
+	}()
+	return r
+}
+
+// Record 提取脱离请求取消生命周期的租户与链路快照并执行非阻塞入队。
+// 当队列已满或记录器已关闭时，立即触发 Fallback 降级记录并上报 dropped 指标。
+func (r *AsyncMQRecorder[T]) Record(ctx context.Context, entry T) error {
+	if r == nil {
+		return nil
+	}
+	var partitionKey string
+	if r.prepare != nil {
+		partitionKey = r.prepare(&entry)
+	}
+	snap := captureAsyncContext(ctx)
+
+	r.mu.RLock()
+	if r.closed || r.broker == nil {
+		r.mu.RUnlock()
+		r.recordMetric(metrics.MQPublishResultDropped)
+		return r.runFallback(snap.detach(context.Background()), entry, errAsyncRecorderClosed)
+	}
+	select {
+	case r.ch <- asyncMQItem[T]{entry: entry, partitionKey: partitionKey, ctxSnap: snap}:
+		r.mu.RUnlock()
+		return nil
+	default:
+		r.mu.RUnlock()
+		r.recordMetric(metrics.MQPublishResultDropped)
+		return r.runFallback(snap.detach(context.Background()), entry, errAsyncRecorderQueueFull)
+	}
+}
+
+// Close 幂等关闭入队通道并在 ctx 超时预算内排空已缓冲条目；超时后取消在途发布并返回 ctx.Err()。
+func (r *AsyncMQRecorder[T]) Close(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	r.mu.Lock()
+	if !r.closed {
+		r.closed = true
+		close(r.ch)
+	}
+	r.mu.Unlock()
+
+	select {
+	case <-r.done:
+		r.cancel()
+		return nil
+	default:
+	}
+
+	select {
+	case <-r.done:
+		r.cancel()
+		return nil
+	case <-ctx.Done():
+		r.cancel()
+		return ctx.Err()
+	}
+}
+
+func (r *AsyncMQRecorder[T]) worker(wg *sync.WaitGroup) {
+	defer wg.Done()
+	for item := range r.ch {
+		itemCtx := item.ctxSnap.detach(r.ctx)
+		pubCtx, cancel := context.WithTimeout(itemCtx, r.publishTimeout)
+		err := r.broker.Publish(pubCtx, r.topic, item.entry, mq.WithKey(item.partitionKey))
+		cancel()
+		if err == nil {
+			r.recordMetric(metrics.MQPublishResultOK)
+			continue
+		}
+
+		fallbackCtx := item.ctxSnap.detach(context.Background())
+		logx.WithContext(fallbackCtx).Errorf("[logpipeline] async mq publish failed (topic=%s, service=%s): %v", r.topic, r.serviceName, err)
+		if r.fallback != nil {
+			r.recordMetric(metrics.MQPublishResultFallback)
+			if fbErr := r.fallback.Record(fallbackCtx, item.entry); fbErr != nil {
+				logx.WithContext(fallbackCtx).Errorf("[logpipeline] async mq fallback record failed (topic=%s, service=%s): %v", r.topic, r.serviceName, fbErr)
+			}
+			continue
+		}
+		r.recordMetric(metrics.MQPublishResultError)
+	}
+}
+
+func (r *AsyncMQRecorder[T]) runFallback(ctx context.Context, entry T, cause error) error {
+	if r.fallback != nil {
+		return r.fallback.Record(ctx, entry)
+	}
+	return cause
+}
+
+func (r *AsyncMQRecorder[T]) recordMetric(result string) {
+	if r.metrics != nil {
+		r.metrics.RecordMQPublish(r.serviceName, r.topic, result)
+	}
 }
 
 // LogRecorder 将日志条目序列化后直接写入结构化 logx 的泛型本地记录器。

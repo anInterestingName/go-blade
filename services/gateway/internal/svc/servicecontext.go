@@ -108,7 +108,9 @@ type ServiceContext struct {
 	AIClient aiv1.AIServiceClient
 	aiConn   *grpc.ClientConn
 
-	closeOnce sync.Once
+	logDrainHooks []func(context.Context) error
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 // NewServiceContext 根据网关配置初始化各服务依赖（支持可选注入自定义 mq.Broker）。
@@ -175,14 +177,25 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 
 	memRecorder := auditlog.NewMemoryRecorder()
 	var auditSink auditlog.Recorder = auditlog.NewLogRecorder()
+	var logDrainHooks []func(context.Context) error
 	if broker != nil {
-		auditSink = auditlog.NewMQRecorder(broker, auditlog.AuditEventTopic)
+		asyncAudit := auditlog.NewAsyncMQRecorder(broker, auditlog.AsyncMQOptions{
+			Fallback:    auditlog.NewLogRecorder(),
+			ServiceName: mqCfg.ServiceName,
+		})
+		auditSink = asyncAudit
+		logDrainHooks = append(logDrainHooks, asyncAudit.Close)
 	}
 	auditPipeline := auditlog.NewMultiRecorder(memRecorder, auditSink)
 	memErrRecorder := errorlog.NewMemoryRecorder()
 	var errorSink errorlog.Recorder = errorlog.NewLogRecorder()
 	if broker != nil {
-		errorSink = errorlog.NewMQRecorder(broker, errorlog.ErrorLogEventTopic)
+		asyncErr := errorlog.NewAsyncMQRecorder(broker, errorlog.AsyncMQOptions{
+			Fallback:    errorlog.NewLogRecorder(),
+			ServiceName: mqCfg.ServiceName,
+		})
+		errorSink = asyncErr
+		logDrainHooks = append(logDrainHooks, asyncErr.Close)
 	}
 	errPipeline := errorlog.NewMultiRecorder(memErrRecorder, errorSink)
 	var sseHub *sse.Hub
@@ -210,6 +223,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		AuditPipeline:  auditPipeline,
 		ErrorRecorder:  memErrRecorder,
 		ErrorPipeline:  errPipeline,
+		logDrainHooks:  logDrainHooks,
 	}
 
 	svcCtx.RegisterRBACCacheInvalidationSubscriber()
@@ -515,12 +529,57 @@ func (s *ServiceContext) StopConfigHotReload() {
 	}
 }
 
+// DrainLogPipelines 幂等排空网关异步审计与异常日志缓冲管线，确保在途条目在消息队列关闭前完成投递或降级。
+func (s *ServiceContext) DrainLogPipelines(ctx context.Context) error {
+	if s == nil || len(s.logDrainHooks) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	for _, hook := range s.logDrainHooks {
+		if hook == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(fn func(context.Context) error) {
+			defer wg.Done()
+			if err := fn(ctx); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+			}
+		}(hook)
+	}
+	wg.Wait()
+	return firstErr
+}
+
 // Close 幂等且优雅地释放网关持有的外部连接、配置监听器与消息队列资源。
 func (s *ServiceContext) Close() {
+	_ = s.CloseWithContext(context.Background())
+}
+
+// CloseWithContext 在给定上下文超时预算内幂等且优雅地排空日志管线并释放网关持有的外部连接、配置监听器与消息队列资源。
+func (s *ServiceContext) CloseWithContext(ctx context.Context) error {
 	if s == nil {
-		return
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	s.closeOnce.Do(func() {
+		if err := s.DrainLogPipelines(ctx); err != nil {
+			logx.WithContext(ctx).Errorf("[gateway] drain log pipelines failed: %v", err)
+			s.closeErr = err
+		}
 		if s.vpnConn != nil {
 			_ = s.vpnConn.Close()
 		}
@@ -529,7 +588,12 @@ func (s *ServiceContext) Close() {
 		}
 		s.StopConfigHotReload()
 		if s.MQBroker != nil {
-			_ = s.MQBroker.Close(context.Background())
+			if err := s.MQBroker.Close(ctx); err != nil {
+				logx.WithContext(ctx).Errorf("[gateway] close mq broker failed: %v", err)
+				if s.closeErr == nil {
+					s.closeErr = err
+				}
+			}
 		}
 		if s.authConn != nil {
 			_ = s.authConn.Close()
@@ -547,4 +611,5 @@ func (s *ServiceContext) Close() {
 			_ = s.aiConn.Close()
 		}
 	})
+	return s.closeErr
 }

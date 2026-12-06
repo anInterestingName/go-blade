@@ -122,3 +122,46 @@ func TestErrorLogMiddleware_FlushUnwrapAndTrustedClientIP(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, "198.51.100.77", entries[0].ClientIP)
 }
+
+func TestNewAsyncMQRecorder(t *testing.T) {
+	broker := mq.NewMemoryBroker(mq.Config{
+		Driver:      mq.DriverMemory,
+		ServiceName: "error-async-test",
+	})
+	defer func() { _ = broker.Close(context.Background()) }()
+
+	received := make(chan Entry, 2)
+	require.NoError(t, broker.Subscribe(ErrorLogEventTopic, func(_ context.Context, msg mq.Message) error {
+		var e Entry
+		if err := msg.DecodeJSON(&e); err == nil {
+			received <- e
+		}
+		return nil
+	}))
+
+	rec := NewAsyncMQRecorder(broker, AsyncMQOptions{
+		BufferSize:  8,
+		Workers:     1,
+		Fallback:    NewLogRecorder(),
+		ServiceName: "service-gateway",
+	})
+	ctx := tenant.WithTenant(context.Background(), "100001")
+	require.NoError(t, rec.Record(ctx, Entry{
+		TenantID:  "100001",
+		Method:    http.MethodPost,
+		Path:      "/blade-desk/crash",
+		ErrorType: "panic",
+		ErrorMsg:  "boom",
+	}))
+	require.NoError(t, rec.Close(context.Background()))
+
+	select {
+	case got := <-received:
+		assert.NotZero(t, got.ID)
+		assert.False(t, got.CreatedAt.IsZero())
+		assert.Equal(t, "100001", got.TenantID)
+		assert.Equal(t, "panic", got.ErrorType)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async error entry")
+	}
+}

@@ -162,6 +162,122 @@ func TestMetrics_JobGoldenSignals_RegistrationNormalizationAndExport(t *testing.
 	assert.Contains(t, globalBody, `blade_job_backlog_items{queue="email_flow",service="auth",state="expired"} 7`)
 }
 
+func TestMetrics_MQMetrics_RegistrationNormalizationAndExport(t *testing.T) {
+	c := NewCollector()
+
+	// 1. 发布计数枚举：ok / error / dropped / fallback，以及 .dlq 主题保留
+	c.RecordMQPublish("service-gateway", "blade.audit.api", MQPublishResultOK)
+	c.RecordMQPublish("service-gateway", "blade.audit.api", MQPublishResultError)
+	c.RecordMQPublish("service-gateway", "blade.audit.api", MQPublishResultDropped)
+	c.RecordMQPublish("service-gateway", "blade.audit.api", MQPublishResultFallback)
+	c.RecordMQPublish("service-system", "blade.log.error.dlq", MQPublishResultOK)
+
+	// 2. 消费计数与耗时：queue / broadcast / memory 与 ok / retry / dlq / panic / reclaimed
+	c.RecordMQConsume("service-system", "blade.audit.api", MQConsumeModeQueue, MQConsumeResultOK, 12*time.Millisecond)
+	c.RecordMQConsume("service-system", "blade.audit.api", MQConsumeModeQueue, MQConsumeResultRetry, 8*time.Millisecond)
+	c.RecordMQConsume("service-system", "blade.audit.api", MQConsumeModeQueue, MQConsumeResultDLQ, 5*time.Millisecond)
+	c.RecordMQConsume("service-system", "blade.audit.api", MQConsumeModeQueue, MQConsumeResultPanic, 3*time.Millisecond)
+	c.RecordMQConsume("service-system", "blade.audit.api", MQConsumeModeQueue, MQConsumeResultReclaimed, -1)
+	c.RecordMQConsume("service-gateway", "blade.rbac.changed", MQConsumeModeBroadcast, MQConsumeResultOK, 2*time.Millisecond)
+	c.RecordMQConsume("service-desk", "blade.notice", MQConsumeModeMemory, MQConsumeResultOK, 1*time.Millisecond)
+
+	// 3. Stream 积压长度与 Pending 数：length / pending
+	c.SetMQStreamBacklog("service-system", "blade.audit.api", MQStreamStateLength, 128)
+	c.SetMQStreamBacklog("service-system", "blade.audit.api", MQStreamStatePending, 4)
+
+	// 4. 空标签、负数与高基数非法枚举必须安全归一化，严禁泄露动态值
+	c.RecordMQPublish("  ", "", "msg_id_1782390182301")
+	c.RecordMQConsume("", " ", "tenant_100001", "trace_abc", -5*time.Millisecond)
+	c.SetMQStreamBacklog("", "", "user_999", -10)
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	c.Handler()(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+
+	assert.Contains(t, body, `blade_mq_publish_total{result="ok",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_publish_total{result="error",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_publish_total{result="dropped",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_publish_total{result="fallback",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_publish_total{result="ok",service="service-system",topic="blade.log.error.dlq"} 1`)
+
+	assert.Contains(t, body, `blade_mq_consume_total{mode="queue",result="ok",service="service-system",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_total{mode="queue",result="retry",service="service-system",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_total{mode="queue",result="dlq",service="service-system",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_total{mode="queue",result="panic",service="service-system",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_total{mode="queue",result="reclaimed",service="service-system",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_total{mode="broadcast",result="ok",service="service-gateway",topic="blade.rbac.changed"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_total{mode="memory",result="ok",service="service-desk",topic="blade.notice"} 1`)
+
+	// reclaimed 传入 -1 不计入直方图，仅 ok/retry/dlq/panic 共 4 次计入 queue 耗时
+	assert.Contains(t, body, `blade_mq_consume_duration_seconds_count{mode="queue",service="service-system",topic="blade.audit.api"} 4`)
+	assert.Contains(t, body, `blade_mq_consume_duration_seconds_count{mode="broadcast",service="service-gateway",topic="blade.rbac.changed"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_duration_seconds_count{mode="memory",service="service-desk",topic="blade.notice"} 1`)
+
+	assert.Contains(t, body, `blade_mq_stream_backlog{service="service-system",state="length",topic="blade.audit.api"} 128`)
+	assert.Contains(t, body, `blade_mq_stream_backlog{service="service-system",state="pending",topic="blade.audit.api"} 4`)
+
+	// 验证空标签兜底与非法枚举归一化，且禁止高基数动态值进入序列
+	assert.Contains(t, body, `blade_mq_publish_total{result="error",service="unknown",topic="unknown"} 1`)
+	assert.Contains(t, body, `blade_mq_consume_total{mode="unknown",result="unknown",service="unknown",topic="unknown"} 1`)
+	assert.Contains(t, body, `blade_mq_stream_backlog{service="unknown",state="unknown",topic="unknown"} 0`)
+	assert.NotContains(t, body, "msg_id_1782390182301")
+	assert.NotContains(t, body, "tenant_100001")
+	assert.NotContains(t, body, "trace_abc")
+	assert.NotContains(t, body, "user_999")
+
+	// 验证指标元数据的标签名严格限制在低基数白名单内
+	families, err := c.Registry.Gather()
+	require.NoError(t, err)
+	forbiddenLabels := map[string]bool{
+		"msg_id": true, "tenant_id": true, "trace_id": true, "user_id": true,
+	}
+	expectedMQMetrics := map[string][]string{
+		"blade_mq_publish_total":            {"service", "topic", "result"},
+		"blade_mq_consume_total":            {"service", "topic", "mode", "result"},
+		"blade_mq_consume_duration_seconds": {"service", "topic", "mode"},
+		"blade_mq_stream_backlog":           {"service", "topic", "state"},
+	}
+	seenMQMetrics := make(map[string]bool)
+	for _, fam := range families {
+		wantLabels, isMQ := expectedMQMetrics[fam.GetName()]
+		if !isMQ {
+			continue
+		}
+		seenMQMetrics[fam.GetName()] = true
+		for _, m := range fam.GetMetric() {
+			gotLabels := make([]string, 0, len(m.GetLabel()))
+			for _, lp := range m.GetLabel() {
+				assert.False(t, forbiddenLabels[lp.GetName()], "禁止写入高基数标签 %s", lp.GetName())
+				gotLabels = append(gotLabels, lp.GetName())
+			}
+			assert.ElementsMatch(t, wantLabels, gotLabels)
+		}
+	}
+	assert.Len(t, seenMQMetrics, len(expectedMQMetrics))
+
+	// 验证 nil Collector 安全与包级全局辅助函数
+	var nilCollector *Collector
+	assert.NotPanics(t, func() {
+		nilCollector.RecordMQPublish("svc", "topic", MQPublishResultOK)
+		nilCollector.RecordMQConsume("svc", "topic", MQConsumeModeQueue, MQConsumeResultOK, time.Millisecond)
+		nilCollector.SetMQStreamBacklog("svc", "topic", MQStreamStateLength, 1)
+	})
+
+	RecordMQPublish("service-auth", "blade.auth.event", MQPublishResultOK)
+	RecordMQConsume("service-auth", "blade.auth.event", MQConsumeModeQueue, MQConsumeResultOK, 6*time.Millisecond)
+	SetMQStreamBacklog("service-auth", "blade.auth.event", MQStreamStateLength, 10)
+
+	globalRec := httptest.NewRecorder()
+	MetricsHandler()(globalRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	globalBody := globalRec.Body.String()
+	assert.Contains(t, globalBody, `blade_mq_publish_total{result="ok",service="service-auth",topic="blade.auth.event"} 1`)
+	assert.Contains(t, globalBody, `blade_mq_consume_total{mode="queue",result="ok",service="service-auth",topic="blade.auth.event"} 1`)
+	assert.Contains(t, globalBody, `blade_mq_stream_backlog{service="service-auth",state="length",topic="blade.auth.event"} 10`)
+}
+
 func TestNormalizePath_AntiHighCardinality(t *testing.T) {
 	ResetPathNormalizers()
 	t.Cleanup(ResetPathNormalizers)

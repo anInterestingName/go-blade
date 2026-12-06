@@ -8,11 +8,26 @@ Auth:
   RefreshExpire: 604800
   Issuer: blade
 
+# 默认保持最小关闭态；启用 Compose 共享 Redis Streams 时取消注释并按部署拓扑调整 Host/Driver
 Redis:
   Enabled: false
+  # Host: redis:6379
+  # Type: node          # 可选 node | cluster（cluster 支持逗号分隔多节点或单 Seed）
+  # TLS: false          # true 时强制 TLS 1.2+
+  # PingTimeout: 2s
 
 MQ:
   Enabled: false
+  # Driver: redis       # 跨容器多副本推荐显式使用 redis（不可用时 fail-closed，不静默回退 memory）
+  # Workers: 4
+  # BufferSize: 1024
+  # StreamMaxLen: 50000 # 达到 80% 阈值（40000）按分钟节流输出脱敏容量告警
+  # BlockTimeout: 200ms
+  # DelayPollInterval: 50ms
+  # PendingIdleTimeout: 30s
+  # ReclaimInterval: 5s
+  # ReclaimBatchSize: 16
+  # MaxDeliveries: 6    # 0 表示按 MaxRetries+3 自动推导
 
 DB:
   Driver: postgres

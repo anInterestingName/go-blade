@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
@@ -150,7 +151,8 @@ func WithDelay(duration time.Duration) PublishOption {
 type SubscribeOptions struct {
 	// Group 消费者组名称（默认 "blade-default-group"）
 	Group string
-	// Broadcast 是否启用全实例广播模式（启用后每个服务实例拥有独立消费组，接收全量消息副本）
+	// Broadcast 是否启用全实例广播模式（启用后每个运行实例都会接收全量消息副本；
+	// Memory 驱动通过独立消费组扇出，Redis Streams 驱动通过无消费组 XREAD 游标读取）。
 	Broadcast bool
 	// MaxRetries 消费返回错误或 Panic 时的最大重试次数（默认 3 次，0 表示不重试）
 	MaxRetries int
@@ -158,6 +160,10 @@ type SubscribeOptions struct {
 	RetryBackoff time.Duration
 	// DisableDLQ 消费重试耗尽后是否禁用死信队列 (<topic>.dlq) 自动转发
 	DisableDLQ bool
+
+	serviceName string
+	consumeMode string
+	collector   *metrics.Collector
 }
 
 // SubscribeOption 定义订阅消息的函数式配置项。
@@ -227,14 +233,24 @@ type Config struct {
 	Workers int `json:"workers,optional"`
 	// BufferSize 内存缓冲队列容量（默认 1024）
 	BufferSize int `json:"bufferSize,optional"`
-	// StreamMaxLen Redis Streams 单个流的最大近似保留长度（默认 10000）
+	// StreamMaxLen Redis Streams 单个流的最大近似保留长度（默认 50000）
 	StreamMaxLen int64 `json:"streamMaxLen,optional"`
 	// BlockTimeout 流拉取单次阻塞轮询时间（默认 200ms）
 	BlockTimeout time.Duration `json:"blockTimeout,optional"`
 	// DelayPollInterval 分布式延迟队列到期扫描周期（默认 50ms）
 	DelayPollInterval time.Duration `json:"delayPollInterval,optional"`
+	// PendingIdleTimeout Queue 模式下 PEL 消息空闲多久后允许被其他健康消费者认领（默认 30s）
+	PendingIdleTimeout time.Duration `json:"pendingIdleTimeout,optional"`
+	// ReclaimInterval Queue 模式下周期扫描回收超时 PEL 消息的间隔（默认 5s）
+	ReclaimInterval time.Duration `json:"reclaimInterval,optional"`
+	// ReclaimBatchSize Queue 模式下单次 XAutoClaim 认领的最大消息条数（默认 16）
+	ReclaimBatchSize int `json:"reclaimBatchSize,optional"`
+	// MaxDeliveries 单条消息在 PEL 中的最大投递次数上限（<= 0 时按 MaxRetries+3 自动推导，防止毒丸消息无限重领）
+	MaxDeliveries int `json:"maxDeliveries,optional"`
 	// Kafka 外部 Kafka 驱动配置（保留用于配置解析与扩展驱动读取）
 	Kafka KafkaConfig `json:"kafka,optional"`
+	// Metrics 可选的 Prometheus 指标采集器；为 nil 时默认使用 metrics.DefaultCollector()
+	Metrics *metrics.Collector `json:"-"`
 }
 
 // KafkaConfig 定义外部 Kafka 消息队列驱动的连接与策略配置边界。
@@ -295,13 +311,22 @@ func (c *Config) applyDefaults() {
 		c.BufferSize = 1024
 	}
 	if c.StreamMaxLen <= 0 {
-		c.StreamMaxLen = 10000
+		c.StreamMaxLen = 50000
 	}
 	if c.BlockTimeout <= 0 {
 		c.BlockTimeout = 200 * time.Millisecond
 	}
 	if c.DelayPollInterval <= 0 {
 		c.DelayPollInterval = 50 * time.Millisecond
+	}
+	if c.PendingIdleTimeout <= 0 {
+		c.PendingIdleTimeout = 30 * time.Second
+	}
+	if c.ReclaimInterval <= 0 {
+		c.ReclaimInterval = 5 * time.Second
+	}
+	if c.ReclaimBatchSize <= 0 {
+		c.ReclaimBatchSize = 16
 	}
 	c.Kafka.applyDefaults(c.ServiceName)
 }
@@ -517,13 +542,15 @@ func ExtractMessageContext(baseCtx context.Context, msg Message) (context.Contex
 // BuildSubscribeOptions 解析并补全 SubscribeOptions 的默认值。
 // 当启用 Broadcast 模式时，自动在消费组名后追加唯一实例标识以确保每个订阅者拥有独立消费流。
 func BuildSubscribeOptions(serviceName string, opts ...SubscribeOption) SubscribeOptions {
+	cleanSvc := strings.TrimSpace(serviceName)
 	subOpts := SubscribeOptions{
 		Group:        DefaultGroup,
 		MaxRetries:   3,
 		RetryBackoff: 20 * time.Millisecond,
+		serviceName:  cleanSvc,
 	}
-	if s := strings.TrimSpace(serviceName); s != "" && s != "go-blade" {
-		subOpts.Group = s + "-group"
+	if cleanSvc != "" && cleanSvc != "go-blade" {
+		subOpts.Group = cleanSvc + "-group"
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -539,8 +566,58 @@ func BuildSubscribeOptions(serviceName string, opts ...SubscribeOption) Subscrib
 	return subOpts
 }
 
+type consumeOutcome uint8
+
+const (
+	// consumeOutcomeSuccess Handler 执行成功，允许安全 ACK。
+	consumeOutcomeSuccess consumeOutcome = iota
+	// consumeOutcomeDeadLettered 重试耗尽且已禁用 DLQ 或已成功转发至死信队列，允许安全 ACK。
+	consumeOutcomeDeadLettered
+	// consumeOutcomeAborted 因停机或上下文取消中断，严禁 ACK。
+	consumeOutcomeAborted
+	// consumeOutcomeDLQFailed 重试耗尽但死信转发失败，严禁 ACK。
+	consumeOutcomeDLQFailed
+)
+
+func (o consumeOutcome) shouldAck() bool {
+	return o == consumeOutcomeSuccess || o == consumeOutcomeDeadLettered
+}
+
 // ExecuteHandlerWithRetry 执行消费者 Handler，内置 Panic 捕获恢复、指数退避重试与死信队列 (<topic>.dlq) 自动转发。
 func ExecuteHandlerWithRetry(ctx context.Context, broker Broker, msg Message, subOpts SubscribeOptions, handler HandlerFunc) error {
+	_, err := executeHandlerWithOutcome(ctx, broker, msg, subOpts, handler)
+	return err
+}
+
+func resolveCollector(c *metrics.Collector) *metrics.Collector {
+	if c != nil {
+		return c
+	}
+	return metrics.DefaultCollector()
+}
+
+func resolveConsumeMode(broker Broker, subOpts SubscribeOptions) string {
+	if subOpts.consumeMode != "" {
+		return subOpts.consumeMode
+	}
+	if subOpts.Broadcast {
+		return metrics.MQConsumeModeBroadcast
+	}
+	if _, ok := broker.(*MemoryBroker); ok {
+		return metrics.MQConsumeModeMemory
+	}
+	return metrics.MQConsumeModeQueue
+}
+
+func executeHandlerWithOutcome(ctx context.Context, broker Broker, msg Message, subOpts SubscribeOptions, handler HandlerFunc) (consumeOutcome, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	consumeStart := time.Now()
+	collector := resolveCollector(subOpts.collector)
+	serviceName := subOpts.serviceName
+	mode := resolveConsumeMode(broker, subOpts)
+
 	msgCtx, span := ExtractMessageContext(ctx, msg)
 	defer span.End()
 
@@ -562,6 +639,9 @@ func ExecuteHandlerWithRetry(ctx context.Context, broker Broker, msg Message, su
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return consumeOutcomeAborted, ctx.Err()
+		}
 		if attempt > 0 {
 			wait := backoff * time.Duration(1<<(attempt-1))
 			if wait > time.Second {
@@ -570,13 +650,24 @@ func ExecuteHandlerWithRetry(ctx context.Context, broker Broker, msg Message, su
 			select {
 			case <-time.After(wait):
 			case <-msgCtx.Done():
-				return msgCtx.Err()
+				return consumeOutcomeAborted, msgCtx.Err()
 			}
 		}
 
-		lastErr = invokeConsumerSafely(msgCtx, msg, handler)
+		attemptStart := time.Now()
+		var panicked bool
+		lastErr, panicked = invokeConsumerSafely(msgCtx, msg, handler)
 		if lastErr == nil {
-			return nil
+			collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultOK, time.Since(attemptStart))
+			return consumeOutcomeSuccess, nil
+		}
+		if ctx.Err() != nil {
+			return consumeOutcomeAborted, lastErr
+		}
+		if panicked {
+			collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultPanic, time.Since(attemptStart))
+		} else if attempt < maxAttempts-1 {
+			collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultRetry, time.Since(attemptStart))
 		}
 		logx.WithContext(msgCtx).Errorf("[mq] consume topic=%s msg_id=%s attempt=%d/%d failed: %v",
 			msg.Topic, msg.ID, attempt+1, maxAttempts, lastErr)
@@ -584,28 +675,44 @@ func ExecuteHandlerWithRetry(ctx context.Context, broker Broker, msg Message, su
 
 	// 若重试耗尽且未禁用 DLQ，且当前 Topic 本身不是死信队列，则自动转发至 <topic>.dlq
 	if !subOpts.DisableDLQ && broker != nil && !strings.HasSuffix(msg.Topic, DLQTopicSuffix) {
-		dlqTopic := msg.Topic + DLQTopicSuffix
-		dlqHeaders := make(map[string]string, len(msg.Headers)+3)
-		for k, v := range msg.Headers {
-			dlqHeaders[k] = v
+		if pubErr := publishToDLQ(msgCtx, broker, msg, subOpts.MaxRetries, lastErr.Error()); pubErr != nil {
+			if ctx.Err() != nil {
+				return consumeOutcomeAborted, lastErr
+			}
+			return consumeOutcomeDLQFailed, lastErr
 		}
-		dlqHeaders[HeaderOriginalTopic] = msg.Topic
-		dlqHeaders[HeaderDeadReason] = lastErr.Error()
-		dlqHeaders[HeaderRetryCount] = fmt.Sprintf("%d", subOpts.MaxRetries)
-
-		if pubErr := broker.Publish(msgCtx, dlqTopic, msg.Payload, WithKey(msg.Key), WithHeaders(dlqHeaders)); pubErr != nil {
-			logx.WithContext(msgCtx).Errorf("[mq] forward message %s to DLQ %s failed: %v", msg.ID, dlqTopic, pubErr)
-		}
+		collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultDLQ, time.Since(consumeStart))
 	}
 
-	return lastErr
+	return consumeOutcomeDeadLettered, lastErr
 }
 
-func invokeConsumerSafely(ctx context.Context, msg Message, handler HandlerFunc) (err error) {
+func publishToDLQ(msgCtx context.Context, broker Broker, msg Message, retryCount int, reason string) error {
+	if broker == nil || strings.HasSuffix(msg.Topic, DLQTopicSuffix) {
+		return nil
+	}
+	dlqTopic := msg.Topic + DLQTopicSuffix
+	dlqHeaders := make(map[string]string, len(msg.Headers)+3)
+	for k, v := range msg.Headers {
+		dlqHeaders[k] = v
+	}
+	dlqHeaders[HeaderOriginalTopic] = msg.Topic
+	dlqHeaders[HeaderDeadReason] = reason
+	dlqHeaders[HeaderRetryCount] = fmt.Sprintf("%d", retryCount)
+
+	if pubErr := broker.Publish(msgCtx, dlqTopic, msg.Payload, WithKey(msg.Key), WithHeaders(dlqHeaders)); pubErr != nil {
+		logx.WithContext(msgCtx).Errorf("[mq] forward message %s to DLQ %s failed: %v", msg.ID, dlqTopic, pubErr)
+		return pubErr
+	}
+	return nil
+}
+
+func invokeConsumerSafely(ctx context.Context, msg Message, handler HandlerFunc) (err error, panicked bool) {
 	defer func() {
 		if r := recover(); r != nil {
+			panicked = true
 			err = fmt.Errorf("consumer panic: %v", r)
 		}
 	}()
-	return handler(ctx, msg)
+	return handler(ctx, msg), false
 }

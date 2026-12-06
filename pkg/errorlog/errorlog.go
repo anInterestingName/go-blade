@@ -79,6 +79,12 @@ type MemoryRecorder = logpipeline.MemoryRecorder[Entry]
 // MQRecorder 将系统异常日志异步发布至 `pkg/mq` 消息队列的记录器实现。
 type MQRecorder = logpipeline.MQRecorder[Entry]
 
+// AsyncMQOptions 定义有界异步异常日志消息队列记录器的可选配置。
+type AsyncMQOptions = logpipeline.AsyncMQOptions[Entry]
+
+// AsyncMQRecorder 使用有界异步缓冲通道将系统异常日志投递至 pkg/mq 的记录器实现。
+type AsyncMQRecorder = logpipeline.AsyncMQRecorder[Entry]
+
 // MultiRecorder 组合多个异常日志记录器顺序写入。
 type MultiRecorder = logpipeline.MultiRecorder[Entry]
 
@@ -100,6 +106,12 @@ func NewMemoryRecorder(maxEntries ...int) *MemoryRecorder {
 // NewMQRecorder 构造基于消息队列的异常日志记录器。
 func NewMQRecorder(broker mq.Broker, topic ...string) *MQRecorder {
 	return logpipeline.NewMQRecorder(broker, ErrorLogEventTopic, prepareErrorMQEntry, topic...)
+}
+
+// NewAsyncMQRecorder 创建一个基于有界异步缓冲与 pkg/mq.Broker 的系统异常日志记录器。
+// 若传入的 broker 为 nil，则默认使用 mq.DefaultBroker()；默认主题为 ErrorLogEventTopic ("blade.log.error")。
+func NewAsyncMQRecorder(broker mq.Broker, opts ...AsyncMQOptions) *AsyncMQRecorder {
+	return logpipeline.NewAsyncMQRecorder(broker, ErrorLogEventTopic, prepareErrorMQEntry, opts...)
 }
 
 // NewMultiRecorder 构造多路组合异常日志记录器。

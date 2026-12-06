@@ -29,22 +29,31 @@ MQ:
 
 关闭开关优先于保留的 Host、Driver 等配置。MQ 关闭时不会调用驱动工厂，即便 Driver 不存在也不影响启动。直接调用 `mq.NewBroker` 创建关闭的 MQ 会返回 `mq.ErrDisabled`；启动装配使用 `mq.NewOptionalBroker`，关闭时返回 nil。
 
-启用 Redis Streams：各个参与发布和消费的进程都应配置同一 Redis，并显式启用 MQ。
+启用 Redis Streams：各个参与发布和消费的进程都应配置同一 Redis（支持 `Type: node` 与 `Type: cluster` 逗号多地址/单 Seed，以及 `TLS: true` 强制 TLS 1.2+），并显式启用 MQ。
 
 ```yaml
 Redis:
   Enabled: true
   Host: 127.0.0.1:6379
+  Type: node
+  TLS: false
 MQ:
   Enabled: true
   Driver: redis
+  StreamMaxLen: 50000
+  PendingIdleTimeout: 30s
+  ReclaimInterval: 5s
+  ReclaimBatchSize: 16
+  MaxDeliveries: 6
 ```
+
+`WithBroadcast()` 在 Redis Streams 下采用无消费组 `XREAD` + `XRevRangeN` 流尾定锚实现，零消费组元数据残留且不重放历史消息；Queue 模式通过 `XAUTOCLAIM` 定期回收超过 `PendingIdleTimeout` 的崩溃消费者 PEL 消息，并在达到 `MaxDeliveries`（`0` 时按 `MaxRetries+3` 自动推导）后直转 `<topic>.dlq`。网关审计与异常日志使用有界异步缓冲 `AsyncMQRecorder`（默认 `BufferSize: 1024`、`Workers: 2`、`PublishTimeout: 2s`）非阻塞入队，拥塞或异常时降级至本地脱敏 `LogRecorder`，并在停机 `PhaseBackgroundWorker` 阶段优雅排空；当 `XLEN >= StreamMaxLen * 80%` 时按每分钟节流输出脱敏告警日志。
 
 生产环境通过 Nacos 的 `Redis.Enabled`、`MQ.Enabled` 配置；只有显式本地模式支持 `REDIS_ENABLED`、`MQ_ENABLED` 环境变量优先于 YAML。组件开关修改后需重启；已有的白名单、限流热更新保持独立。
 
 MQ 未指定 Enabled 时保持原有驱动选择。Redis 未指定 Enabled 时沿用地址配置。普通本地 YAML 中可关闭 Redis、MQ 和追踪。Nacos 模式下各服务从同一环境的配置集中加载这些开关。
 
-`memory` 仍是显式可选的单进程队列驱动，不能连接独立微服务。`auto` 保留兼容用途；独立进程间通信应使用 `redis`，它在未初始化 Redis 时返回错误，不回退为内存队列。Kafka 当前只有 transport 抽象和内存模拟，尚不能作为真实跨进程部署选型。
+`memory` 仍是显式可选的单进程队列驱动，不能连接独立微服务。`auto` 保留兼容用途；独立进程间通信应使用 `redis`，它在未初始化 Redis 时返回错误，不回退为内存队列。`kafka`（`DriverKafka`）保留驱动注册契约与 KRaft 编排模板，未通过 `mq.RegisterDriver` 注册真实客户端驱动时 Fail-Closed 返回 `mq.ErrUnsupportedDriver`。
 
 ## 最小启动
 

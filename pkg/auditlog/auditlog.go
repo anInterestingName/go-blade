@@ -286,6 +286,12 @@ type MemoryRecorder = logpipeline.MemoryRecorder[Entry]
 // MQRecorder 将 API 操作审计日志通过 pkg/mq 分布式消息队列异步投递的记录器实现。
 type MQRecorder = logpipeline.MQRecorder[Entry]
 
+// AsyncMQOptions 定义有界异步审计日志消息队列记录器的可选配置。
+type AsyncMQOptions = logpipeline.AsyncMQOptions[Entry]
+
+// AsyncMQRecorder 使用有界异步缓冲通道将 API 操作审计日志投递至 pkg/mq 的记录器实现。
+type AsyncMQRecorder = logpipeline.AsyncMQRecorder[Entry]
+
 // MultiRecorder 组合多个 Recorder，支持同时写入内存审计缓存并投递异步领域事件。
 type MultiRecorder = logpipeline.MultiRecorder[Entry]
 
@@ -312,6 +318,12 @@ func NewMemoryRecorder(maxEntries ...int) *MemoryRecorder {
 // 若传入的 broker 为 nil，则默认使用 mq.DefaultBroker()；默认主题为 AuditEventTopic ("blade.audit.api")。
 func NewMQRecorder(broker mq.Broker, topic ...string) *MQRecorder {
 	return logpipeline.NewMQRecorder(broker, AuditEventTopic, prepareAuditMQEntry, topic...)
+}
+
+// NewAsyncMQRecorder 创建一个基于有界异步缓冲与 pkg/mq.Broker 的审计日志记录器。
+// 若传入的 broker 为 nil，则默认使用 mq.DefaultBroker()；默认主题为 AuditEventTopic ("blade.audit.api")。
+func NewAsyncMQRecorder(broker mq.Broker, opts ...AsyncMQOptions) *AsyncMQRecorder {
+	return logpipeline.NewAsyncMQRecorder(broker, AuditEventTopic, prepareAuditMQEntry, opts...)
 }
 
 // NewMultiRecorder 构造一个多路审计记录器。

@@ -77,13 +77,24 @@ func main() {
 	if err := serviceboot.RegisterAddress(context.Background(), lc, nacosRegistry, serviceName, address, c.Nacos, nil); err != nil {
 		panic(err)
 	}
+	registerLifecycleHooks(lc, svcCtx, tpHolder)
+
+	if err := serviceboot.ServeREST(context.Background(), lc, server, nil, nil); err != nil {
+		logx.Errorf("服务停止: %v", err)
+	}
+}
+
+func registerLifecycleHooks(lc *lifecycle.Manager, svcCtx *svc.ServiceContext, tpHolder *trace.TracerProviderHolder) {
+	// 同阶段 LIFO 执行：先注册 log-pipelines-drain，后注册 config-listener-stop，确保先停热更新再排空异步日志缓冲。
+	lc.Register("log-pipelines-drain", lifecycle.PhaseBackgroundWorker, func(ctx context.Context) error {
+		return svcCtx.DrainLogPipelines(ctx)
+	})
 	lc.Register("config-listener-stop", lifecycle.PhaseBackgroundWorker, func(ctx context.Context) error {
 		svcCtx.StopConfigHotReload()
 		return nil
 	})
 	lc.Register("gateway-mq-close", lifecycle.PhaseMessageQueue, func(ctx context.Context) error {
-		svcCtx.Close()
-		return nil
+		return svcCtx.CloseWithContext(ctx)
 	})
 	lc.Register("tracer-shutdown", lifecycle.PhaseObservability, func(ctx context.Context) error {
 		if tpHolder != nil {
@@ -91,8 +102,4 @@ func main() {
 		}
 		return nil
 	})
-
-	if err := serviceboot.ServeREST(context.Background(), lc, server, nil, nil); err != nil {
-		logx.Errorf("服务停止: %v", err)
-	}
 }

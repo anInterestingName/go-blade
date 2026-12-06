@@ -17,6 +17,7 @@ Auth:
   Issuer: blade
 
 # Redis 缓存、分布式锁、限流器、Token 黑名单与 Redis Streams 消息队列公共配置
+# Type 支持 node（单节点）与 cluster（逗号分隔多节点或单 Seed）；TLS: true 强制 TLS 1.2+
 Redis:
   Enabled: true
   Host: 127.0.0.1:6379
@@ -37,11 +38,17 @@ DB:
   EnableAudit: true
 
 # 分布式消息队列公共配置（auto 模式优先采用 Redis Streams，无 Redis 时自适应回退内存驱动）
+# 队列模式支持 XAUTOCLAIM 崩溃回收与 MaxDeliveries 毒丸保护；广播模式采用无消费组 XREAD（零孤儿组与零历史重放）
 MQ:
   Enabled: true
   Driver: auto
   Workers: 4
   BufferSize: 1024
-  StreamMaxLen: 10000
+  StreamMaxLen: 50000
   BlockTimeout: 200ms
   DelayPollInterval: 50ms
+  PendingIdleTimeout: 30s
+  ReclaimInterval: 5s
+  ReclaimBatchSize: 16
+  # MaxDeliveries 为 0 时按 MaxRetries+3 自动推导；显式设置 6 可与默认 MaxRetries=3 对齐
+  MaxDeliveries: 6

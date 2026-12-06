@@ -234,7 +234,11 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 
 		id := entry.ID
 		if id == 0 {
-			id = snowflake.NextID()
+			if messageID, err := strconv.ParseInt(msg.ID, 10, 64); err == nil && messageID > 0 {
+				id = snowflake.ID(messageID)
+			} else {
+				id = snowflake.NextID()
+			}
 		}
 		tenantID := strings.TrimSpace(entry.TenantID)
 		if tenantID == "" {
@@ -265,7 +269,9 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 		}
 
 		writeCtx := tenant.WithTenant(ctx, tenantID)
-		if err := s.DB.WithContext(writeCtx).Create(&record).Error; err != nil {
+		if err := s.DB.WithContext(writeCtx).
+			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+			Create(&record).Error; err != nil {
 			logx.WithContext(ctx).Errorf("[system-errorlog] persist error log %d failed: %v", record.ID, err)
 			return err
 		}

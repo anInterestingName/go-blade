@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/stretchr/testify/assert"
@@ -229,4 +230,45 @@ func FuzzMaskJSON(f *testing.F) {
 			}
 		})
 	})
+}
+
+func TestNewAsyncMQRecorder(t *testing.T) {
+	broker := mq.NewMemoryBroker(mq.Config{
+		Driver:      mq.DriverMemory,
+		ServiceName: "audit-async-test",
+	})
+	defer func() { _ = broker.Close(context.Background()) }()
+
+	received := make(chan Entry, 2)
+	require.NoError(t, broker.Subscribe(AuditEventTopic, func(_ context.Context, msg mq.Message) error {
+		var e Entry
+		if err := msg.DecodeJSON(&e); err == nil {
+			received <- e
+		}
+		return nil
+	}))
+
+	rec := NewAsyncMQRecorder(broker, AsyncMQOptions{
+		BufferSize:  8,
+		Workers:     1,
+		Fallback:    NewLogRecorder(),
+		ServiceName: "service-gateway",
+	})
+	ctx := tenant.WithTenant(context.Background(), "100001")
+	require.NoError(t, rec.Record(ctx, Entry{
+		TenantID: "100001",
+		Method:   http.MethodPost,
+		Path:     "/blade-system/user/submit",
+	}))
+	require.NoError(t, rec.Close(context.Background()))
+
+	select {
+	case got := <-received:
+		assert.NotZero(t, got.ID)
+		assert.False(t, got.CreatedAt.IsZero())
+		assert.Equal(t, "100001", got.TenantID)
+		assert.Equal(t, "/blade-system/user/submit", got.Path)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async audit entry")
+	}
 }

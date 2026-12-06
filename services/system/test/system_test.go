@@ -3,7 +3,9 @@ package test
 
 import (
 	"context"
+	"encoding/json"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/errorlog"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -1335,5 +1338,140 @@ func TestSystemService_Batch2_TreeCycle_DeleteProtection_MenuKeys_And_DataScope(
 		require.NoError(t, db.WithContext(ctxAdmin).First(&updatedRole, targetRole.Id).Error)
 		assert.Equal(t, int(database.DataScopeDept), updatedRole.DataScopeType)
 		assert.Equal(t, "", updatedRole.DataScopeDeptIDs)
+	})
+}
+
+type captureErrorLogBroker struct {
+	handlers map[string]mq.HandlerFunc
+}
+
+func (b *captureErrorLogBroker) Publish(context.Context, string, any, ...mq.PublishOption) error {
+	return nil
+}
+
+func (b *captureErrorLogBroker) Subscribe(topic string, handler mq.HandlerFunc, _ ...mq.SubscribeOption) error {
+	if b.handlers == nil {
+		b.handlers = make(map[string]mq.HandlerFunc)
+	}
+	b.handlers[topic] = handler
+	return nil
+}
+
+func (b *captureErrorLogBroker) Close(context.Context) error {
+	return nil
+}
+
+// TestSystemService_ErrorLogConsumer_Idempotency 验证 RegisterErrorLogConsumer 在重复投递相同异常日志 ID
+// 及 entry.ID == 0 时从 msg.ID 解析雪花 ID 场景下均具备幂等落库能力，且不会因主键冲突报错转发至 .dlq。
+func TestSystemService_ErrorLogConsumer_Idempotency(t *testing.T) {
+	t.Run("RealBroker_DuplicateEntryID_IdempotentAndNoDLQ", func(t *testing.T) {
+		db, err := gorm.Open(sqlite.Open("file:system_errorlog_idem_real?mode=memory&cache=shared"), &gorm.Config{})
+		require.NoError(t, err)
+		require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+		require.NoError(t, db.Use(database.NewAuditPlugin()))
+		require.NoError(t, db.AutoMigrate(&model.ErrorLog{}))
+
+		svcCtx := svc.NewServiceContext(config.Config{LegacyUserIdentity: true})
+		svcCtx.DB = db
+		defer func() {
+			if svcCtx.MQBroker != nil {
+				_ = svcCtx.MQBroker.Close(context.Background())
+			}
+		}()
+
+		var dlqCount atomic.Int32
+		require.NoError(t, svcCtx.MQBroker.Subscribe(errorlog.ErrorLogEventTopic+mq.DLQTopicSuffix, func(ctx context.Context, msg mq.Message) error {
+			dlqCount.Add(1)
+			return nil
+		}))
+
+		ctx := tenant.WithTenant(context.Background(), "000000")
+		duplicateID := snowflake.NextID()
+		entry := errorlog.Entry{
+			ID:          duplicateID,
+			TenantID:    "000000",
+			ServiceName: "service-gateway",
+			UserID:      888001,
+			Account:     "admin",
+			Method:      "POST",
+			Path:        "/blade-system/user/submit",
+			StatusCode:  500,
+			ErrorType:   "internal_error",
+			ErrorMsg:    "simulated internal failure",
+			ClientIP:    "127.0.0.1",
+			TraceID:     "trace-err-idem-001",
+			CreatedAt:   time.Now().UTC().Truncate(time.Millisecond),
+		}
+
+		// 重复投递相同 ID 的异常日志两次
+		require.NoError(t, svcCtx.MQBroker.Publish(ctx, errorlog.ErrorLogEventTopic, entry))
+		require.NoError(t, svcCtx.MQBroker.Publish(ctx, errorlog.ErrorLogEventTopic, entry))
+
+		require.Eventually(t, func() bool {
+			var count int64
+			if qErr := db.WithContext(ctx).Model(&model.ErrorLog{}).Where("id = ?", duplicateID).Count(&count).Error; qErr != nil {
+				return false
+			}
+			return count == 1
+		}, 2*time.Second, 15*time.Millisecond)
+
+		// 等待短暂窗口确保第二次投递也已被消费处理完毕且未触发重复写入或进 DLQ
+		time.Sleep(100 * time.Millisecond)
+
+		var total int64
+		require.NoError(t, db.WithContext(ctx).Model(&model.ErrorLog{}).Where("id = ?", duplicateID).Count(&total).Error)
+		assert.Equal(t, int64(1), total, "相同 ID 异常日志重复投递应幂等仅落库 1 条")
+		assert.Zero(t, dlqCount.Load(), "幂等命中冲突时不应报错并转发至 .dlq")
+
+		var stored model.ErrorLog
+		require.NoError(t, db.WithContext(ctx).First(&stored, duplicateID).Error)
+		assert.Equal(t, "trace-err-idem-001", stored.TraceID)
+		assert.Equal(t, "internal_error", stored.ErrorType)
+	})
+
+	t.Run("MsgIDFallback_DuplicateDelivery_Idempotent", func(t *testing.T) {
+		db, err := gorm.Open(sqlite.Open("file:system_errorlog_idem_msgid?mode=memory&cache=shared"), &gorm.Config{})
+		require.NoError(t, err)
+		require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+		require.NoError(t, db.Use(database.NewAuditPlugin()))
+		require.NoError(t, db.AutoMigrate(&model.ErrorLog{}))
+
+		spyBroker := &captureErrorLogBroker{}
+		svcCtx := svc.NewServiceContext(config.Config{LegacyUserIdentity: true}, spyBroker)
+		svcCtx.DB = db
+
+		handler, ok := spyBroker.handlers[errorlog.ErrorLogEventTopic]
+		require.True(t, ok, "应已注册 blade.log.error 消费者")
+
+		payload, err := json.Marshal(errorlog.Entry{
+			ID:          0, // 显式为 0，验证兜底解析 msg.ID
+			TenantID:    "100001",
+			ServiceName: "service-gateway",
+			Method:      "GET",
+			Path:        "/blade-system/menu/routes",
+			StatusCode:  500,
+			ErrorType:   "panic",
+			ErrorMsg:    "panic recovered",
+			TraceID:     "trace-err-msgid-002",
+			CreatedAt:   time.Now().UTC().Truncate(time.Millisecond),
+		})
+		require.NoError(t, err)
+
+		const expectedID = int64(1782390182301001)
+		msg := mq.Message{
+			ID:       "1782390182301001",
+			Topic:    errorlog.ErrorLogEventTopic,
+			Payload:  payload,
+			TenantID: "100001",
+			TraceID:  "trace-err-msgid-002",
+		}
+
+		ctx := tenant.WithTenant(context.Background(), "100001")
+		require.NoError(t, handler(ctx, msg))
+		require.NoError(t, handler(ctx, msg))
+
+		var total int64
+		require.NoError(t, db.WithContext(ctx).Model(&model.ErrorLog{}).Where("id = ?", expectedID).Count(&total).Error)
+		assert.Equal(t, int64(1), total, "entry.ID == 0 时按 msg.ID 解析并重复投递应仅落库 1 条")
 	})
 }

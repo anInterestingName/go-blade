@@ -12,8 +12,10 @@ import (
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 )
 
@@ -287,4 +289,105 @@ func TestTransactionalOutbox_CommitAndRollback(t *testing.T) {
 	var rec OutboxRecord
 	require.NoError(t, db.First(&rec).Error)
 	assert.Equal(t, OutboxStatusSent, rec.Status)
+}
+
+func TestRedisStreamBroker_RefreshClientOnRedisSwitchAndIdempotentClose(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	mr1 := miniredis.RunT(t)
+	_, err := pkgredis.InitRedis(pkgredis.Config{Host: mr1.Addr(), Type: zeroredis.NodeType})
+	require.NoError(t, err)
+
+	broker, err := NewRedisStreamBroker(Config{
+		Driver:            DriverRedis,
+		ServiceName:       "service-switch-test",
+		BlockTimeout:      20 * time.Millisecond,
+		DelayPollInterval: time.Hour,
+	})
+	require.NoError(t, err)
+
+	receivedCh := make(chan string, 8)
+	require.NoError(t, broker.Subscribe("blade.stream.switch", func(ctx context.Context, msg Message) error {
+		receivedCh <- string(msg.Payload)
+		return nil
+	}, WithGroup("switch-group")))
+
+	require.NoError(t, broker.Publish(context.Background(), "blade.stream.switch", "from-mr1"))
+	select {
+	case got := <-receivedCh:
+		assert.Equal(t, "from-mr1", got)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for message from first miniredis")
+	}
+
+	firstCli := broker.resolveRedisClient()
+	require.NotNil(t, firstCli)
+
+	// 切换到新的 miniredis 实例，应自动关闭旧客户端并重建 UniversalClient
+	mr2 := miniredis.RunT(t)
+	_, err = pkgredis.InitRedis(pkgredis.Config{Host: mr2.Addr(), Type: zeroredis.NodeType})
+	require.NoError(t, err)
+
+	secondCli := broker.resolveRedisClient()
+	require.NotNil(t, secondCli)
+	assert.NotSame(t, firstCli, secondCli, "切换 Redis 实例后应重建 UniversalClient")
+	assert.Error(t, firstCli.Ping(context.Background()).Err(), "旧自管客户端应已被关闭")
+
+	require.NoError(t, broker.Publish(context.Background(), "blade.stream.switch", "from-mr2"))
+	select {
+	case got := <-receivedCh:
+		assert.Equal(t, "from-mr2", got)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for message from second miniredis")
+	}
+
+	// 验证 SetRedis 传入 cluster 类型时，resolveRedisClient 也通过 NewUniversalClient 返回 *redis.ClusterClient
+	pkgredis.SetRedis(&zeroredis.Redis{
+		Addr: "127.0.0.1:7001,127.0.0.1:7002",
+		Type: zeroredis.ClusterType,
+	})
+	clusterCli := broker.resolveRedisClient()
+	require.NotNil(t, clusterCli)
+	_, isCluster := clusterCli.(*redis.ClusterClient)
+	assert.True(t, isCluster, "cluster 配置下应通过 pkgredis.NewUniversalClient 返回 ClusterClient")
+
+	// 验证 SetRedis(nil) 会安全清理自管客户端并返回 nil
+	pkgredis.SetRedis(nil)
+	assert.Nil(t, broker.resolveRedisClient())
+
+	// 切回有效实例后再验证幂等 Close
+	_, err = pkgredis.InitRedis(pkgredis.Config{Host: mr2.Addr(), Type: zeroredis.NodeType})
+	require.NoError(t, err)
+	require.NotNil(t, broker.resolveRedisClient())
+
+	require.NoError(t, broker.Close(context.Background()))
+	require.NoError(t, broker.Close(context.Background()))
+	assert.Nil(t, broker.resolveRedisClient(), "关闭后不应再新建客户端")
+}
+
+func TestRedisStreamBroker_AutoLazyInitRedis(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	broker, err := NewRedisStreamBroker(Config{
+		Driver:            DriverAuto,
+		ServiceName:       "service-auto-lazy",
+		BlockTimeout:      20 * time.Millisecond,
+		DelayPollInterval: time.Hour,
+	})
+	require.NoError(t, err)
+	defer func() { _ = broker.Close(context.Background()) }()
+
+	// 未初始化 Redis 时 resolveRedisClient 返回 nil 并使用内存回退
+	assert.Nil(t, broker.resolveRedisClient())
+
+	mr := miniredis.RunT(t)
+	_, err = pkgredis.InitRedis(pkgredis.Config{Host: mr.Addr(), Type: zeroredis.NodeType})
+	require.NoError(t, err)
+
+	cli := broker.resolveRedisClient()
+	require.NotNil(t, cli)
+	require.NoError(t, broker.Publish(context.Background(), "blade.auto.lazy", "hello-redis"))
+	assert.True(t, mr.Exists(RedisStreamKeyPrefix+"blade.auto.lazy"))
 }

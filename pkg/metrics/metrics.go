@@ -24,6 +24,38 @@ const (
 	JobResultDiscarded = "discarded"
 	// JobResultSkipped 表示后台任务因分布式锁已被占用等原因主动跳过本次执行。
 	JobResultSkipped = "skipped"
+
+	// MQPublishResultOK 表示消息队列消息发布成功。
+	MQPublishResultOK = "ok"
+	// MQPublishResultError 表示消息队列消息发布失败。
+	MQPublishResultError = "error"
+	// MQPublishResultDropped 表示有界异步缓冲满或已关闭导致消息被丢弃。
+	MQPublishResultDropped = "dropped"
+	// MQPublishResultFallback 表示消息发布失败或异步缓冲拥塞后降级写入兜底记录器。
+	MQPublishResultFallback = "fallback"
+
+	// MQConsumeModeQueue 表示消息队列集群竞争消费模式（Queue/Consumer Group）。
+	MQConsumeModeQueue = "queue"
+	// MQConsumeModeBroadcast 表示消息队列全实例广播消费模式（Broadcast）。
+	MQConsumeModeBroadcast = "broadcast"
+	// MQConsumeModeMemory 表示消息队列进程内内存消费模式（Memory）。
+	MQConsumeModeMemory = "memory"
+
+	// MQConsumeResultOK 表示消息队列单次消费处理成功。
+	MQConsumeResultOK = "ok"
+	// MQConsumeResultRetry 表示消息队列单次消费失败并触发重试。
+	MQConsumeResultRetry = "retry"
+	// MQConsumeResultDLQ 表示消息队列消费重试耗尽或超限后转发至死信队列（DLQ）。
+	MQConsumeResultDLQ = "dlq"
+	// MQConsumeResultPanic 表示消息队列消费处理过程中发生未捕获 Panic。
+	MQConsumeResultPanic = "panic"
+	// MQConsumeResultReclaimed 表示消息从崩溃或超时消费者的 Pending 列表中被回收认领。
+	MQConsumeResultReclaimed = "reclaimed"
+
+	// MQStreamStateLength 表示 Redis Stream 当前总消息长度（XLEN）。
+	MQStreamStateLength = "length"
+	// MQStreamStatePending 表示 Redis Stream 消费组中未 ACK 的挂起消息数（XPENDING）。
+	MQStreamStatePending = "pending"
 )
 
 // defaultJobDurationBuckets 定义覆盖 5ms 至 5min 的后台任务执行耗时分桶。
@@ -59,6 +91,14 @@ type Collector struct {
 	JobInFlight *prometheus.GaugeVec
 	// JobBacklogItems 后台队列或发件箱积压/死信条目数（标签：service, queue, state）。
 	JobBacklogItems *prometheus.GaugeVec
+	// MQPublishTotal 消息队列发布总数计数器（标签：service, topic, result）。
+	MQPublishTotal *prometheus.CounterVec
+	// MQConsumeTotal 消息队列消费结果总数计数器（标签：service, topic, mode, result）。
+	MQConsumeTotal *prometheus.CounterVec
+	// MQConsumeDurationSeconds 消息队列单次消费处理耗时直方图（标签：service, topic, mode）。
+	MQConsumeDurationSeconds *prometheus.HistogramVec
+	// MQStreamBacklog Redis Stream 积压长度或 Pending 条目数（标签：service, topic, state）。
+	MQStreamBacklog *prometheus.GaugeVec
 }
 
 var (
@@ -178,9 +218,43 @@ func NewCollector() *Collector {
 		[]string{"service", "queue", "state"},
 	)
 
+	mqPublishTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_mq_publish_total",
+			Help: "Total number of message queue publish attempts by service, topic and result.",
+		},
+		[]string{"service", "topic", "result"},
+	)
+
+	mqConsumeTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_mq_consume_total",
+			Help: "Total number of message queue consumption outcomes by service, topic, mode and result.",
+		},
+		[]string{"service", "topic", "mode", "result"},
+	)
+
+	mqConsumeDuration := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "blade_mq_consume_duration_seconds",
+			Help:    "Message queue consumption latency distributions in seconds by service, topic and mode.",
+			Buckets: prometheus.DefBuckets,
+		},
+		[]string{"service", "topic", "mode"},
+	)
+
+	mqStreamBacklog := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "blade_mq_stream_backlog",
+			Help: "Current Redis Stream length or pending entries count by service, topic and state.",
+		},
+		[]string{"service", "topic", "state"},
+	)
+
 	reg.MustRegister(
 		httpReqs, httpDur, grpcReqs, grpcDur, dbQueries, dbDur, settingsReads, settingsInvalidations,
 		jobRuns, jobDur, jobLastSuccess, jobInFlight, jobBacklog,
+		mqPublishTotal, mqConsumeTotal, mqConsumeDuration, mqStreamBacklog,
 	)
 
 	return &Collector{
@@ -198,6 +272,10 @@ func NewCollector() *Collector {
 		JobLastSuccessTimestampSeconds: jobLastSuccess,
 		JobInFlight:                    jobInFlight,
 		JobBacklogItems:                jobBacklog,
+		MQPublishTotal:                 mqPublishTotal,
+		MQConsumeTotal:                 mqConsumeTotal,
+		MQConsumeDurationSeconds:       mqConsumeDuration,
+		MQStreamBacklog:                mqStreamBacklog,
 	}
 }
 
@@ -442,6 +520,123 @@ func (c *Collector) SetJobBacklog(service, queue, state string, count float64) {
 // SetJobBacklog 向全局默认 Collector 设置指定服务、队列与状态维度的积压/死信条目数。
 func SetJobBacklog(service, queue, state string, count float64) {
 	DefaultCollector().SetJobBacklog(service, queue, state, count)
+}
+
+func normalizeMQPublishResult(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MQPublishResultOK:
+		return MQPublishResultOK
+	case MQPublishResultError:
+		return MQPublishResultError
+	case MQPublishResultDropped:
+		return MQPublishResultDropped
+	case MQPublishResultFallback:
+		return MQPublishResultFallback
+	default:
+		return MQPublishResultError
+	}
+}
+
+func normalizeMQConsumeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MQConsumeModeQueue:
+		return MQConsumeModeQueue
+	case MQConsumeModeBroadcast:
+		return MQConsumeModeBroadcast
+	case MQConsumeModeMemory:
+		return MQConsumeModeMemory
+	default:
+		return "unknown"
+	}
+}
+
+func normalizeMQConsumeResult(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MQConsumeResultOK:
+		return MQConsumeResultOK
+	case MQConsumeResultRetry:
+		return MQConsumeResultRetry
+	case MQConsumeResultDLQ:
+		return MQConsumeResultDLQ
+	case MQConsumeResultPanic:
+		return MQConsumeResultPanic
+	case MQConsumeResultReclaimed:
+		return MQConsumeResultReclaimed
+	default:
+		return "unknown"
+	}
+}
+
+func normalizeMQStreamState(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MQStreamStateLength:
+		return MQStreamStateLength
+	case MQStreamStatePending:
+		return MQStreamStatePending
+	default:
+		return "unknown"
+	}
+}
+
+// RecordMQPublish 在当前 Collector 中记录一次消息队列发布结果计数。
+// result 严格归一化至 ok / error / dropped / fallback 四项低基数枚举，空 service 或 topic 兜底为 unknown。
+func (c *Collector) RecordMQPublish(service, topic, result string) {
+	if c == nil || c.MQPublishTotal == nil {
+		return
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	tp := normalizeLowCardinalityLabel(topic)
+	res := normalizeMQPublishResult(result)
+	c.MQPublishTotal.WithLabelValues(svc, tp, res).Inc()
+}
+
+// RecordMQPublish 向全局默认 Collector 记录一次消息队列发布结果计数。
+func RecordMQPublish(service, topic, result string) {
+	DefaultCollector().RecordMQPublish(service, topic, result)
+}
+
+// RecordMQConsume 在当前 Collector 中记录一次消息队列消费结果计数与耗时直方图。
+// mode 严格归一化至 queue / broadcast / memory（未识别值兜底为 unknown）；
+// result 严格归一化至 ok / retry / dlq / panic / reclaimed（未识别值兜底为 unknown）；
+// 当 duration >= 0 时同步记录 blade_mq_consume_duration_seconds。
+func (c *Collector) RecordMQConsume(service, topic, mode, result string, duration time.Duration) {
+	if c == nil || c.MQConsumeTotal == nil {
+		return
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	tp := normalizeLowCardinalityLabel(topic)
+	md := normalizeMQConsumeMode(mode)
+	res := normalizeMQConsumeResult(result)
+
+	c.MQConsumeTotal.WithLabelValues(svc, tp, md, res).Inc()
+	if duration >= 0 && c.MQConsumeDurationSeconds != nil {
+		c.MQConsumeDurationSeconds.WithLabelValues(svc, tp, md).Observe(duration.Seconds())
+	}
+}
+
+// RecordMQConsume 向全局默认 Collector 记录一次消息队列消费结果计数与耗时指标。
+func RecordMQConsume(service, topic, mode, result string, duration time.Duration) {
+	DefaultCollector().RecordMQConsume(service, topic, mode, result, duration)
+}
+
+// SetMQStreamBacklog 在当前 Collector 中设置 Redis Stream 积压长度或 Pending 条目数。
+// state 严格归一化至 length / pending（未识别值兜底为 unknown），负数计数自动归零。
+func (c *Collector) SetMQStreamBacklog(service, topic, state string, count float64) {
+	if c == nil || c.MQStreamBacklog == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	tp := normalizeLowCardinalityLabel(topic)
+	st := normalizeMQStreamState(state)
+	c.MQStreamBacklog.WithLabelValues(svc, tp, st).Set(count)
+}
+
+// SetMQStreamBacklog 向全局默认 Collector 设置 Redis Stream 积压长度或 Pending 条目数。
+func SetMQStreamBacklog(service, topic, state string, count float64) {
+	DefaultCollector().SetMQStreamBacklog(service, topic, state, count)
 }
 
 // PathNormalizer 定义针对特定业务路径前缀的自定义归一化函数。
