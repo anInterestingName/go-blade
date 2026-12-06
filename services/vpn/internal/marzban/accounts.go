@@ -67,40 +67,80 @@ func (c *Client) Account(ctx context.Context, username string) (AccountSnapshot,
 	return out, nil
 }
 
-// Accounts 一次查询当前本地授权页中的账户，忽略上游总数和额外账户。
+const (
+	accountBatchSize      = 50
+	maxAccountBatchURLLen = 2400
+)
+
+// Accounts 分批查询当前本地授权页中的账户，忽略上游总数和额外账户。
 func (c *Client) Accounts(ctx context.Context, usernames []string) (map[string]AccountSnapshot, error) {
 	out := make(map[string]AccountSnapshot, len(usernames))
 	if len(usernames) == 0 {
 		return out, nil
 	}
-	q := url.Values{"limit": {strconv.Itoa(len(usernames))}}
-	wanted := make(map[string]bool, len(usernames))
+	batches, err := accountUsernameBatches(usernames)
+	if err != nil {
+		return nil, err
+	}
+	for _, batch := range batches {
+		if ctx.Err() != nil {
+			return nil, ErrUnavailable
+		}
+		q := url.Values{"limit": {strconv.Itoa(len(batch))}}
+		wanted := make(map[string]bool, len(batch))
+		for _, username := range batch {
+			q.Add("username", username)
+			wanted[username] = true
+		}
+		var body struct {
+			Users []AccountSnapshot `json:"users"`
+		}
+		if err := c.get(ctx, "/api/users?"+q.Encode(), "/api/users", &body); err != nil {
+			return nil, err
+		}
+		if body.Users == nil {
+			return nil, ErrResponse
+		}
+		for _, account := range body.Users {
+			if !wanted[account.Username] {
+				continue
+			}
+			if _, exists := out[account.Username]; exists || !account.normalize() {
+				return nil, ErrResponse
+			}
+			out[account.Username] = account
+		}
+	}
+	return out, nil
+}
+
+func accountUsernameBatches(usernames []string) ([][]string, error) {
+	const baseURLLen = len("/api/users?limit=50")
+	seen := make(map[string]struct{}, len(usernames))
+	batches := make([][]string, 0, (len(usernames)+accountBatchSize-1)/accountBatchSize)
+	var batch []string
+	queryLen := 0
 	for _, username := range usernames {
 		if !ValidUsername(username) {
 			return nil, ErrResponse
 		}
-		q.Add("username", username)
-		wanted[username] = true
-	}
-	var body struct {
-		Users []AccountSnapshot `json:"users"`
-	}
-	if err := c.get(ctx, "/api/users?"+q.Encode(), "/api/users", &body); err != nil {
-		return nil, err
-	}
-	if body.Users == nil {
-		return nil, ErrResponse
-	}
-	for _, account := range body.Users {
-		if !wanted[account.Username] {
+		if _, dup := seen[username]; dup {
 			continue
 		}
-		if _, exists := out[account.Username]; exists || !account.normalize() {
-			return nil, ErrResponse
+		seen[username] = struct{}{}
+		paramLen := len("&username=") + len(url.QueryEscape(username))
+		if len(batch) >= accountBatchSize || (len(batch) > 0 && baseURLLen+queryLen+paramLen > maxAccountBatchURLLen) {
+			batches = append(batches, batch)
+			batch = nil
+			queryLen = 0
 		}
-		out[account.Username] = account
+		batch = append(batch, username)
+		queryLen += paramLen
 	}
-	return out, nil
+	if len(batch) > 0 {
+		batches = append(batches, batch)
+	}
+	return batches, nil
 }
 
 // SearchUsernames 读取一批可见的面板用户名，并按用户名再次匹配关键词。

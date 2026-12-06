@@ -14,7 +14,7 @@ var (
 	ErrUnsafeChange = errors.New("当前面板配置无法安全修改")
 	// ErrWriteRejected 表示写请求未发送或面板已明确拒绝。
 	ErrWriteRejected = errors.New("面板拒绝写入")
-	// ErrWriteNotSent 表示获取令牌失败，尚未向面板发送写请求。
+	// ErrWriteNotSent 表示获取或校验写入凭据失败，写请求未生效。
 	ErrWriteNotSent = errors.New("获取写入凭据失败")
 	// ErrWriteConflict 表示创建目标名已占用且需要核对归属。
 	ErrWriteConflict = errors.New("同名面板账户已存在")
@@ -201,7 +201,10 @@ func (c *Client) writeAccount(ctx context.Context, method, path, route string, b
 		return result, nil
 	case http.StatusConflict:
 		return result, ErrWriteConflict
-	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
+	case http.StatusUnauthorized:
+		_ = c.invalidate(ctx, token)
+		return result, errors.Join(ErrWriteRejected, ErrWriteNotSent)
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
 		return result, ErrWriteRejected
 	default:
 		return result, ErrUnavailable

@@ -1,10 +1,13 @@
 package marzban
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -103,4 +106,142 @@ func TestSearchUsernames(t *testing.T) {
 	if _, _, err := client.SearchUsernames(t.Context(), "fixture_", 4); !errors.Is(err, ErrResponse) {
 		t.Fatalf("缺少总数的响应应拒绝: %v", err)
 	}
+}
+
+// TestAccountsBatchingAndURLLimit 验证大面板分批查询、去重、URL 长度上限及失败不返回部分结果。
+func TestAccountsBatchingAndURLLimit(t *testing.T) {
+	t.Run("分批汇总与去重", func(t *testing.T) {
+		var batchSizes []int
+		client := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/admin/token":
+				emitToken(w, "admin", 0)
+			case "/api/users":
+				if len(r.URL.RequestURI()) >= 2560 {
+					t.Errorf("单批 URL 超过 2.5 KiB: %d", len(r.URL.RequestURI()))
+				}
+				names := r.URL.Query()["username"]
+				if len(names) > accountBatchSize {
+					t.Errorf("单批数量超过 %d: %d", accountBatchSize, len(names))
+				}
+				if r.URL.Query().Get("limit") != strconv.Itoa(len(names)) {
+					t.Errorf("limit=%s 与批大小 %d 不一致", r.URL.Query().Get("limit"), len(names))
+				}
+				batchSizes = append(batchSizes, len(names))
+				users := make([]map[string]any, 0, len(names)+1)
+				for _, name := range names {
+					users = append(users, map[string]any{
+						"username":     name,
+						"status":       "active",
+						"used_traffic": 12,
+						"data_limit":   100,
+						"expire":       1800000000,
+						"created_at":   testRemoteVersion,
+					})
+				}
+				// 额外返回非本批请求的用户，验证不会干扰分批合并。
+				extra := "not_in_local_page"
+				if len(names) > 0 && names[0] != "user_000" {
+					extra = "user_000"
+				}
+				users = append(users, map[string]any{
+					"username":     extra,
+					"status":       "active",
+					"used_traffic": 99,
+					"created_at":   testRemoteVersion,
+				})
+				_ = json.NewEncoder(w).Encode(map[string]any{"total": 500, "users": users})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+
+		input := make([]string, 0, 125)
+		for i := range 123 {
+			input = append(input, fmt.Sprintf("user_%03d", i))
+		}
+		input = append(input, "user_000", "user_122") // 跨批重复用户名应去重
+
+		got, err := client.Accounts(t.Context(), input)
+		if err != nil {
+			t.Fatalf("分批查询失败: %v", err)
+		}
+		if len(got) != 123 {
+			t.Fatalf("汇总账户数 = %d, want 123", len(got))
+		}
+		if !reflect.DeepEqual(batchSizes, []int{50, 50, 23}) {
+			t.Fatalf("批大小序列 = %v, want [50 50 23]", batchSizes)
+		}
+		if got["user_000"].UsedBytes == nil || *got["user_000"].UsedBytes != 12 {
+			t.Fatalf("额外返回用户覆盖了首批结果: %+v", got["user_000"])
+		}
+	})
+
+	t.Run("长编码用户名收紧单批URL小于2.5KiB", func(t *testing.T) {
+		var calls int
+		client := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/admin/token" {
+				emitToken(w, "admin", 0)
+				return
+			}
+			calls++
+			if len(r.URL.RequestURI()) >= 2560 {
+				t.Errorf("URL 超出 2.5 KiB: %d", len(r.URL.RequestURI()))
+			}
+			names := r.URL.Query()["username"]
+			users := make([]map[string]any, 0, len(names))
+			for _, name := range names {
+				users = append(users, map[string]any{
+					"username": name, "status": "active", "used_traffic": 1, "created_at": testRemoteVersion,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total": 50, "users": users})
+		})
+
+		heavy := make([]string, 0, 50)
+		prefix := "a" + strings.Repeat("@", 28)
+		for i := range 50 {
+			heavy = append(heavy, fmt.Sprintf("%s_%02d", prefix, i))
+		}
+		got, err := client.Accounts(t.Context(), heavy)
+		if err != nil || len(got) != 50 {
+			t.Fatalf("URL 长度受限分批失败: len=%d err=%v", len(got), err)
+		}
+		if calls < 2 {
+			t.Fatalf("长编码用户名应拆分多批以保证单 URL < 2.5 KiB, calls=%d", calls)
+		}
+	})
+
+	t.Run("任一批次失败返回错误不漏标missing", func(t *testing.T) {
+		var calls atomic.Int32
+		client := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/admin/token" {
+				emitToken(w, "admin", 0)
+				return
+			}
+			if calls.Add(1) == 2 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			names := r.URL.Query()["username"]
+			users := make([]map[string]any, 0, len(names))
+			for _, name := range names {
+				users = append(users, map[string]any{
+					"username": name, "status": "active", "used_traffic": 1, "created_at": testRemoteVersion,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total": 80, "users": users})
+		})
+
+		input := make([]string, 0, 80)
+		for i := range 80 {
+			input = append(input, fmt.Sprintf("fail_%03d", i))
+		}
+		if _, err := client.Accounts(t.Context(), input); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("第二批 502 应返回 ErrUnavailable，实际: %v", err)
+		}
+		if _, err := client.Accounts(t.Context(), []string{"valid_user", "bad/user"}); !errors.Is(err, ErrResponse) {
+			t.Fatalf("非法用户名应直接返回 ErrResponse，实际: %v", err)
+		}
+	})
 }
