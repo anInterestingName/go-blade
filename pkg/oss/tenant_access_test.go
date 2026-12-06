@@ -25,7 +25,7 @@ func TestProvider_CrossTenantObjectAccessDenied(t *testing.T) {
 				}
 			}))
 			t.Cleanup(s3.Close)
-			p, err := oss.NewProvider(oss.Config{Driver: driver, BaseDir: t.TempDir(), Endpoint: s3.URL, BucketName: "test", AccessKey: "test", SecretKey: "test-secret"})
+			p, err := oss.NewProvider(oss.Config{Driver: driver, BaseDir: t.TempDir(), Endpoint: s3.URL, BucketName: "test", AccessKey: "test", SecretKey: "test-secret", AllowPrivateEndpoint: true})
 			require.NoError(t, err)
 			owner := tenant.WithTenant(context.Background(), "100001")
 			other := tenant.WithTenant(context.Background(), "100002")

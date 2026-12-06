@@ -33,7 +33,7 @@ func TestFileContent_PersistedReadAndSignedTenantBoundary(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
 	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
-	c := config.Config{OSS: oss.Config{Driver: oss.DriverLocal, BaseDir: t.TempDir(), SecretKey: "test-only-object-signing"}}
+	c := config.Config{CryptoMasterKey: "test-resource-crypto-master-key", OSS: oss.Config{Driver: oss.DriverLocal, BaseDir: t.TempDir(), SecretKey: "test-only-object-signing"}}
 	disabled := false
 	c.MQ.Enabled = &disabled
 	service := svc.NewServiceContext(c)

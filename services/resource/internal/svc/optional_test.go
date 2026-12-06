@@ -17,6 +17,7 @@ func TestOptionalComponents_Disabled(t *testing.T) {
 	broker := mq.NewMemoryBroker(mq.Config{})
 	t.Cleanup(func() { _ = broker.Close(t.Context()) })
 	ctx := NewServiceContext(config.Config{
+		CryptoMasterKey: "test-resource-crypto-master-key",
 		RPCServiceConfig: serviceboot.RPCServiceConfig{
 			Redis: redis.Config{Enabled: &enabled, Host: "unreachable.invalid:6379"},
 			MQ:    mq.Config{Enabled: &enabled, Driver: "invalid"},
@@ -29,6 +30,9 @@ func TestOptionalComponents_Disabled(t *testing.T) {
 func TestOptionalComponents_InvalidEnabledDriver(t *testing.T) {
 	enabled := true
 	require.Panics(t, func() {
-		NewServiceContext(config.Config{RPCServiceConfig: serviceboot.RPCServiceConfig{MQ: mq.Config{Enabled: &enabled, Driver: "invalid"}}})
+		NewServiceContext(config.Config{
+			CryptoMasterKey:  "test-resource-crypto-master-key",
+			RPCServiceConfig: serviceboot.RPCServiceConfig{MQ: mq.Config{Enabled: &enabled, Driver: "invalid"}},
+		})
 	})
 }

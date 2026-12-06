@@ -4,6 +4,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"path"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ResourceServer 实现 resourcev1.ResourceServiceServer 接口契约。
@@ -58,83 +60,112 @@ func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileReq
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "文件名不能为空", "File name is required"))
 	}
 
-	var result *resourcev1.PutFileResponse
-	upload := func(db *gorm.DB) error {
-		provider, identity, err := s.uploadStorage(ctx, db, req.GetOssCode())
-		if err != nil {
-			return err
-		}
-
-		size := req.GetSize()
-		if size <= 0 {
-			size = int64(len(req.GetContent()))
-		}
-
-		ossFile, err := provider.PutObject(
-			ctx,
-			originalFilename,
-			bytes.NewReader(req.GetContent()),
-			size,
-			req.GetContentType(),
-		)
-		if err != nil {
-			return xerr.ToGrpcError(err)
-		}
-
-		if _, local := provider.(*oss.LocalProvider); local {
-			ossFile.Link = fileContentLink(ossFile.Name)
-		}
-		ext := strings.TrimPrefix(strings.ToLower(path.Ext(ossFile.OriginalName)), ".")
-		attach := model.Attach{
-			ID:                 snowflake.NextID(),
-			StorageConfigID:    identity.StorageConfigID,
-			StorageFingerprint: identity.StorageFingerprint,
-			TenantID:           tenant.FromTenant(ctx),
-			Link:               ossFile.Link,
-			Domain:             ossFile.Domain,
-			Name:               ossFile.Name,
-			OriginalName:       ossFile.OriginalName,
-			Extension:          ext,
-			AttachSize:         ossFile.Size,
-			ContentType:        ossFile.ContentType,
-			Status:             1,
-		}
-		if purpose == publicCover {
-			actor := jwt.FromClaims(ctx)
-			attach.Purpose = purpose
-			attach.ContentType = req.GetContentType()
-			attach.Link, attach.Domain = "", ""
-			attach.CreateUser, attach.UpdateUser = snowflake.ID(actor.UserID), snowflake.ID(actor.UserID)
-			attach.CreateDept = snowflake.ID(actor.DeptID)
-			attach.CreateTime = time.Now().UTC().Truncate(time.Millisecond)
-			attach.UpdateTime = attach.CreateTime
-		}
-
-		if db != nil {
-			if err := db.WithContext(ctx).Create(&attach).Error; err != nil {
-				logx.WithContext(ctx).Errorf("save attach metadata failed: %v", err)
-				if cleanupErr := provider.DeleteObject(ctx, ossFile.Name); cleanupErr != nil {
-					logx.WithContext(ctx).Errorf("upload compensation failed for object %s: %v", ossFile.Name, cleanupErr)
-					return status.Error(codes.Internal, "附件登记失败且对象清理失败，请联系管理员核对孤立对象")
-				}
-				return status.Error(codes.Internal, "附件登记失败，上传对象已清理，请重试")
-			}
-		} else {
-			attach.CreateTime = time.Now()
-		}
-		result = &resourcev1.PutFileResponse{Attach: toProtoAttach(attach)}
-		return nil
-	}
-	var err error
-	if s.svcCtx.DB != nil {
-		err = s.svcCtx.DB.WithContext(ctx).Transaction(upload)
-	} else {
-		err = upload(nil)
-	}
+	provider, identity, err := s.uploadStorage(ctx, s.svcCtx.DB, req.GetOssCode())
 	if err != nil {
 		return nil, err
 	}
-	return result, nil
+
+	size := req.GetSize()
+	if size <= 0 {
+		size = int64(len(req.GetContent()))
+	}
+
+	ossFile, err := provider.PutObject(
+		ctx,
+		originalFilename,
+		bytes.NewReader(req.GetContent()),
+		size,
+		req.GetContentType(),
+	)
+	if err != nil {
+		return nil, xerr.ToGrpcError(err)
+	}
+
+	if _, local := provider.(*oss.LocalProvider); local {
+		ossFile.Link = fileContentLink(ossFile.Name)
+	}
+	ext := strings.TrimPrefix(strings.ToLower(path.Ext(ossFile.OriginalName)), ".")
+	attach := model.Attach{
+		ID:                 snowflake.NextID(),
+		StorageConfigID:    identity.StorageConfigID,
+		StorageFingerprint: identity.StorageFingerprint,
+		TenantID:           tenant.FromTenant(ctx),
+		Link:               ossFile.Link,
+		Domain:             ossFile.Domain,
+		Name:               ossFile.Name,
+		OriginalName:       ossFile.OriginalName,
+		Extension:          ext,
+		AttachSize:         ossFile.Size,
+		ContentType:        ossFile.ContentType,
+		Status:             1,
+	}
+	if purpose == publicCover {
+		actor := jwt.FromClaims(ctx)
+		attach.Purpose = purpose
+		attach.ContentType = req.GetContentType()
+		attach.Link, attach.Domain = "", ""
+		attach.CreateUser, attach.UpdateUser = snowflake.ID(actor.UserID), snowflake.ID(actor.UserID)
+		attach.CreateDept = snowflake.ID(actor.DeptID)
+		attach.CreateTime = time.Now().UTC().Truncate(time.Millisecond)
+		attach.UpdateTime = attach.CreateTime
+	}
+
+	if s.svcCtx.DB == nil {
+		attach.CreateTime = time.Now()
+		return &resourcev1.PutFileResponse{Attach: toProtoAttach(attach)}, nil
+	}
+
+	txErr := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if identity.StorageConfigID > 0 {
+			var row model.OssConfig
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), identity.StorageConfigID).
+				First(&row).Error; err != nil {
+				return status.Error(codes.FailedPrecondition, "目标存储配置已变更或不可用，请重试")
+			}
+			if storageFingerprint(modelStorageConfig(row, s.svcCtx.Config.OSS)) != identity.StorageFingerprint {
+				return status.Error(codes.FailedPrecondition, "目标存储位置已变更，请重试")
+			}
+			if trimmedCode := strings.TrimSpace(req.GetOssCode()); trimmedCode != "" {
+				if row.OssCode != trimmedCode {
+					return status.Error(codes.FailedPrecondition, "目标存储配置已变更，请重试")
+				}
+			} else if row.Status != 2 {
+				return status.Error(codes.FailedPrecondition, "默认存储配置已切换，请重试")
+			}
+		} else {
+			if storageFingerprint(s.svcCtx.Config.OSS) != identity.StorageFingerprint {
+				return status.Error(codes.FailedPrecondition, "默认存储配置已变更，请重试")
+			}
+			if strings.TrimSpace(req.GetOssCode()) == "" {
+				var active model.OssConfig
+				err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+					Where("tenant_id = ? AND status = 2 AND is_deleted = 0", tenant.FromTenant(ctx)).
+					First(&active).Error
+				if err == nil {
+					return status.Error(codes.FailedPrecondition, "默认存储配置已切换，请重试")
+				}
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return status.Error(codes.Unavailable, "存储配置校验失败")
+				}
+			}
+		}
+		return tx.WithContext(ctx).Create(&attach).Error
+	})
+	if txErr != nil {
+		logx.WithContext(ctx).Errorf("save attach metadata failed: %v", txErr)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if cleanupErr := provider.DeleteObject(cleanupCtx, ossFile.Name); cleanupErr != nil {
+			logx.WithContext(ctx).Errorf("upload compensation failed for object %s: %v", ossFile.Name, cleanupErr)
+			return nil, status.Error(codes.Internal, "附件登记失败且对象清理失败，请联系管理员核对孤立对象")
+		}
+		if st, ok := status.FromError(txErr); ok && st.Code() == codes.FailedPrecondition {
+			return nil, txErr
+		}
+		return nil, status.Error(codes.Internal, "附件登记失败，上传对象已清理，请重试")
+	}
+	return &resourcev1.PutFileResponse{Attach: toProtoAttach(attach)}, nil
 
 }
 
@@ -154,8 +185,11 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 	}
 
 	expires := oss.DefaultPresignExpires
-	if req.GetExpires() > 0 {
-		expires = time.Duration(req.GetExpires()) * time.Second
+	if expSec := req.GetExpires(); expSec != 0 {
+		if expSec < 1 || expSec > oss.MaxPresignExpiresSeconds {
+			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "预签名有效期必须在 1 至 604800 秒之间", "Presigned URL expiration must be between 1 and 604800 seconds"))
+		}
+		expires = time.Duration(expSec) * time.Second
 	}
 
 	switch method {

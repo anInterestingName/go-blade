@@ -30,7 +30,7 @@ func TestPostgreSQLResourceStorage(t *testing.T) {
 		start, results := make(chan struct{}), make(chan error, 2)
 		for i, server := range []*ResourceServer{s, replica} {
 			config, err := s.SaveOssConfig(ctx, &v1.SaveOssConfigRequest{
-				Category: "local", OssCode: []string{"first", "second"}[i], BaseDir: t.TempDir(), SecretKey: "fixture-key",
+				Category: "local", OssCode: []string{"first", "second"}[i], BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "pg-"+[]string{"first", "second"}[i]), SecretKey: "fixture-key",
 			})
 			require.NoError(t, err)
 			go func() {

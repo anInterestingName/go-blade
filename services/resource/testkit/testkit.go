@@ -20,6 +20,7 @@ func NewEmbeddedResourceServer(db *gorm.DB, broker mq.Broker) (resourcev1.Resour
 		}
 	}
 	c := config.Config{
+		CryptoMasterKey: "testkit-resource-crypto-master-key",
 		OSS: oss.Config{
 			Driver: oss.DriverMemory,
 		},

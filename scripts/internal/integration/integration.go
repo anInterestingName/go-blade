@@ -318,6 +318,9 @@ func postgresDSN(credentials, address string) string {
 
 func runtimeConfig(service string, minimal bool) string {
 	config := fmt.Sprintf("Name: test-%s\nHost: 0.0.0.0\nPort: 8080\nMode: test\nTimeout: 10000\nAuth:\n  AccessSecret: integration-secret-for-five-services\n  AccessExpire: 3600\n  RefreshExpire: 86400\n  Issuer: blade\nRedis:\n  Enabled: %t\n  Host: redis:6379\n  Type: node\nDB:\n  Driver: postgres\n  DSN: %s\nMQ:\n  Enabled: %t\n  Driver: redis\n  ServiceName: test-%s\nOSS:\n  Driver: memory\n  BucketName: blade-test\n", service, !minimal, postgresDSN("blade_runtime:blade-local-runtime", "postgres:5432"), !minimal, service)
+	if service == "resource" {
+		config += "  AllowedEndpointHosts:\n    - minio:9000\nCryptoMasterKey: integration-resource-crypto-master-key\n"
+	}
 	if service == "gateway" {
 		config = strings.Replace(config, "Auth:\n", "Auth:\n  Whitelist:\n    - /blade-auth/oauth/captcha\n    - /blade-auth/oauth/token\n    - /blade-auth/oauth/refresh-token\n", 1)
 		config += "Upstreams:\n  Auth:\n    Target: auth:9000\n  System:\n    Target: system:9000\n  Desk:\n    Target: desk:9000\n  Resource:\n    Target: resource:9000\n  AI:\n    Target: ai:9000\n"
