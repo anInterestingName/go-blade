@@ -24,12 +24,13 @@ import (
 // ServiceContext 认证服务的上下文依赖结构体。
 type ServiceContext struct {
 	// SessionClock 为浏览器会话边界测试注入时钟；生产缺省使用 time.Now。
-	SessionClock func() time.Time
-	Config       config.Config
-	JWTHandler   *jwt.JWTHandler
-	Redis        *redis.Redis
-	DB           *gorm.DB
-	HydraClient  hydra.AdminClient
+	SessionClock   func() time.Time
+	Config         config.Config
+	JWTHandler     *jwt.JWTHandler
+	TokenValidator jwt.TokenValidator
+	Redis          *redis.Redis
+	DB             *gorm.DB
+	HydraClient    hydra.AdminClient
 	// ClientAdmin 提供协议客户端管理能力，与登录 challenge 适配分离。
 	ClientAdmin hydra.ClientAdmin
 	// SystemClient 每次客户端管理操作实时复核账号和权限。
@@ -82,12 +83,20 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		hydraClient = hydra.NewHTTPAdminClient(c.Auth.HydraAdminURL)
 	}
 
+	var validators []jwt.TokenValidator
+	if c.Auth.JWKSURL != "" {
+		validators = append(validators, jwt.NewJWKSAccessValidator(c.Auth.JWKSURL, c.Auth.JWKSIssuer, c.Auth.JWKSAudience, time.Hour))
+	}
+	validators = append(validators, jwtHandler)
+	tokenValidator := jwt.NewCompositeValidator(validators...)
+
 	result := &ServiceContext{
-		Config:      c,
-		JWTHandler:  jwtHandler,
-		Redis:       rds,
-		DB:          db,
-		HydraClient: hydraClient,
+		Config:         c,
+		JWTHandler:     jwtHandler,
+		TokenValidator: tokenValidator,
+		Redis:          rds,
+		DB:             db,
+		HydraClient:    hydraClient,
 	}
 	if c.Auth.HydraAdminURL != "" {
 		result.ClientAdmin = hydra.NewHTTPAdminClient(c.Auth.HydraAdminURL)

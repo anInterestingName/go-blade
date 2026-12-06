@@ -86,6 +86,9 @@ type AuthConfig struct {
 	AccessExpire          int64
 	RefreshExpire         int64
 	Issuer                string
+	JWKSURL               string `json:"jwksUrl,optional"`
+	JWKSIssuer            string `json:"jwksIssuer,optional"`
+	JWKSAudience          string `json:"jwksAudience,optional"`
 	HydraAdminURL         string `json:",optional"`
 	MaxLoginAttempts      int    `json:"maxLoginAttempts,optional"`
 	LoginLockDuration     int64  `json:"loginLockDuration,optional"`

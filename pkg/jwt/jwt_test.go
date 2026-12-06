@@ -318,3 +318,160 @@ func TestTokenBlacklist_MemoryFallbackLazyExpireAndBoundedEviction(t *testing.T)
 		t.Fatal("expected longer-lived entries to remain in memBlacklist")
 	}
 }
+
+func TestRefreshJTI_RedisModeNoLocalWriteAndFailClosed(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("start miniredis failed: %v", err)
+	}
+	defer mr.Close()
+
+	rds := zeroredis.MustNewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	})
+	pkgredis.SetRedis(rds)
+	defer pkgredis.SetRedis(nil)
+
+	handler, err := NewJWTHandler("refresh-jti-redis-secret", time.Hour, 24*time.Hour, "blade")
+	if err != nil {
+		t.Fatalf("new jwt handler failed: %v", err)
+	}
+
+	ctx := context.Background()
+	res, err := handler.GenerateTokenCtx(ctx, TokenPayload{
+		TenantID: "000000",
+		UserID:   1001,
+		Account:  "redis_user",
+	})
+	if err != nil {
+		t.Fatalf("generate token failed: %v", err)
+	}
+
+	// Redis 模式下 storeRefreshJTI 不得双写本地 activeRefreshJTI。
+	handler.mu.Lock()
+	localLen := len(handler.activeRefreshJTI)
+	handler.mu.Unlock()
+	if localLen != 0 {
+		t.Fatalf("expected activeRefreshJTI to stay empty in Redis mode, got %d entries", localLen)
+	}
+
+	refreshed, err := handler.RefreshTokenCtx(ctx, res.RefreshToken)
+	if err != nil {
+		t.Fatalf("first refresh failed: %v", err)
+	}
+	if _, err := handler.RefreshTokenCtx(ctx, res.RefreshToken); err != ErrRefreshTokenRevoked {
+		t.Fatalf("expected ErrRefreshTokenRevoked on replay, got: %v", err)
+	}
+
+	// 即使本地存在残留记录，Redis 已启用但 EvalCtx 失败时必须 Fail-Closed 拒绝刷新。
+	refreshClaims, err := handler.ParseRefreshTokenCtx(ctx, refreshed.RefreshToken)
+	if err != nil {
+		t.Fatalf("parse refresh token failed: %v", err)
+	}
+	handler.mu.Lock()
+	handler.activeRefreshJTI[refreshClaims.ID] = time.Now().Add(time.Hour)
+	handler.mu.Unlock()
+
+	mr.Close()
+
+	if _, err := handler.RefreshTokenCtx(ctx, refreshed.RefreshToken); err != ErrRefreshTokenRevoked {
+		t.Fatalf("expected fail-closed ErrRefreshTokenRevoked when Redis fails, got: %v", err)
+	}
+}
+
+func TestRefreshJTI_MemoryFallbackLazyExpireAndBoundedEviction(t *testing.T) {
+	pkgredis.SetRedis(nil)
+
+	handler, err := NewJWTHandler("refresh-jti-mem-secret", time.Hour, 24*time.Hour, "blade")
+	if err != nil {
+		t.Fatalf("new jwt handler failed: %v", err)
+	}
+	handler.refreshJTIMaxSize = 3
+
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if err := handler.storeRefreshJTI(ctx, fmt.Sprintf("short-jti-%d", i), 1, 15*time.Millisecond); err != nil {
+			t.Fatalf("storeRefreshJTI short failed: %v", err)
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	if err := handler.storeRefreshJTI(ctx, "fresh-jti-1", 1, time.Minute); err != nil {
+		t.Fatalf("storeRefreshJTI fresh-jti-1 failed: %v", err)
+	}
+	handler.mu.Lock()
+	gotLen := len(handler.activeRefreshJTI)
+	handler.mu.Unlock()
+	if gotLen != 1 {
+		t.Fatalf("expected expired JTI entries to be lazily purged leaving 1 entry, got %d", gotLen)
+	}
+
+	if err := handler.storeRefreshJTI(ctx, "fresh-jti-soon", 1, 2*time.Second); err != nil {
+		t.Fatalf("storeRefreshJTI fresh-jti-soon failed: %v", err)
+	}
+	if err := handler.storeRefreshJTI(ctx, "fresh-jti-later", 1, 10*time.Minute); err != nil {
+		t.Fatalf("storeRefreshJTI fresh-jti-later failed: %v", err)
+	}
+	if err := handler.storeRefreshJTI(ctx, "fresh-jti-newest", 1, 20*time.Minute); err != nil {
+		t.Fatalf("storeRefreshJTI fresh-jti-newest failed: %v", err)
+	}
+
+	handler.mu.Lock()
+	gotLen = len(handler.activeRefreshJTI)
+	handler.mu.Unlock()
+	if gotLen != 3 {
+		t.Fatalf("expected bounded activeRefreshJTI size 3, got %d", gotLen)
+	}
+	if handler.consumeRefreshJTI(ctx, "fresh-jti-soon") {
+		t.Fatal("expected earliest-expiring JTI fresh-jti-soon to be evicted")
+	}
+	for _, id := range []string{"fresh-jti-1", "fresh-jti-later", "fresh-jti-newest"} {
+		if !handler.consumeRefreshJTI(ctx, id) {
+			t.Fatalf("expected JTI %s to remain consumable", id)
+		}
+	}
+}
+
+func TestRevokeRefreshToken_PreservesRefreshTTLAndParseRefreshTokenCtx(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("start miniredis failed: %v", err)
+	}
+	defer mr.Close()
+
+	rds := zeroredis.MustNewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	})
+	pkgredis.SetRedis(rds)
+	defer pkgredis.SetRedis(nil)
+
+	handler, err := NewJWTHandler("refresh-ttl-secret", 10*time.Minute, 24*time.Hour, "blade")
+	if err != nil {
+		t.Fatalf("new jwt handler failed: %v", err)
+	}
+
+	ctx := context.Background()
+	res, err := handler.GenerateTokenCtx(ctx, TokenPayload{
+		TenantID: "000000",
+		UserID:   2002,
+		Account:  "ttl_user",
+	})
+	if err != nil {
+		t.Fatalf("generate token failed: %v", err)
+	}
+
+	if err := handler.RevokeRefreshToken(ctx, res.RefreshToken); err != nil {
+		t.Fatalf("RevokeRefreshToken failed: %v", err)
+	}
+
+	ttl := mr.TTL(tokenBlacklistKey(res.RefreshToken))
+	if ttl <= DefaultRevokeTTL || ttl > 24*time.Hour {
+		t.Fatalf("expected blacklist TTL near 24h (>%v), got %v", DefaultRevokeTTL, ttl)
+	}
+
+	if _, err := handler.ParseRefreshTokenCtx(ctx, res.RefreshToken); err != ErrTokenRevoked {
+		t.Fatalf("expected ErrTokenRevoked from ParseRefreshTokenCtx, got: %v", err)
+	}
+}

@@ -134,6 +134,8 @@ func TestMachineTokenCache(t *testing.T) {
 	_, err = source.Token(t.Context(), other)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, issuer.requests.Load())
+	// 关闭测试夹具冷却窗口，验证同一秒内发生 JWKS 轮换时可立即拉取新公钥。
+	issuer.validator.SetRefreshCooldown(0)
 	issuer.generation.Store(1)
 	freshSource, err := jwt.NewMachineTokenSource(
 		jwt.MachineTokenSourceConfig{

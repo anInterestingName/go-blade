@@ -9,6 +9,8 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,4 +138,90 @@ func TestJWKSValidator_RemoteFetch(t *testing.T) {
 	// 3) RefreshToken 必须被拦截返回 ErrTokenTypeMismatch
 	_, err = composite.ValidateToken(context.Background(), hmacRes.RefreshToken)
 	assert.ErrorIs(t, err, ErrTokenTypeMismatch)
+}
+
+func TestJWKSValidator_SingleflightAndCooldown(t *testing.T) {
+	privKey1, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	privKey2, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	var (
+		mu       sync.RWMutex
+		curKid   = "key-1"
+		curKey   = &privKey1.PublicKey
+		fetches  atomic.Int32
+		gateOnce sync.Once
+	)
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		gateOnce.Do(func() {
+			close(fetchStarted)
+			<-releaseFetch
+		})
+		mu.RLock()
+		kid := curKid
+		pub := curKey
+		mu.RUnlock()
+
+		nStr := base64.RawURLEncoding.EncodeToString(pub.N.Bytes())
+		eStr := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes())
+		_ = json.NewEncoder(w).Encode(JSONWebKeySet{
+			Keys: []JSONWebKey{{
+				Kty: "RSA", Kid: kid, Use: "sig", Alg: "RS256", N: nStr, E: eStr,
+			}},
+		})
+	}))
+	defer server.Close()
+
+	validator := NewJWKSValidator(server.URL, time.Hour)
+	validator.SetRefreshCooldown(30 * time.Second)
+
+	// 1. 并发缺失同一 kid 时，singleflight 必须合并为单次远程拉取。
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pub, gErr := validator.GetKey(context.Background(), "key-1")
+			if gErr == nil && pub == nil {
+				gErr = ErrJWKSKeyNotFound
+			}
+			errs <- gErr
+		}()
+	}
+	<-fetchStarted
+	close(releaseFetch)
+	wg.Wait()
+	close(errs)
+
+	for gErr := range errs {
+		require.NoError(t, gErr)
+	}
+	require.Equal(t, int32(1), fetches.Load(), "concurrent GetKey should coalesce via singleflight")
+
+	// 2. 冷却期内查询未知 kid 直接返回 ErrJWKSKeyNotFound，不穿透 Hydra。
+	for i := 0; i < 10; i++ {
+		_, gErr := validator.GetKey(context.Background(), "unknown-kid-flood")
+		require.ErrorIs(t, gErr, ErrJWKSKeyNotFound)
+	}
+	require.Equal(t, int32(1), fetches.Load(), "unknown kid lookups within cooldown must not hit Hydra")
+
+	// 3. 调整冷却期并轮换密钥，过冷却期后应触发新一轮拉取。
+	validator.SetRefreshCooldown(20 * time.Millisecond)
+	mu.Lock()
+	curKid = "key-2"
+	curKey = &privKey2.PublicKey
+	mu.Unlock()
+
+	time.Sleep(30 * time.Millisecond)
+	pub2, err := validator.GetKey(context.Background(), "key-2")
+	require.NoError(t, err)
+	require.Equal(t, privKey2.PublicKey.N, pub2.N)
+	require.Equal(t, int32(2), fetches.Load())
 }

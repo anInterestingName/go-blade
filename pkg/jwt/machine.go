@@ -54,6 +54,14 @@ func NewMachineValidator(jwksURL, issuer string, client *http.Client) *MachineVa
 	}
 }
 
+// SetRefreshCooldown 调整底层 JWKSValidator 对未知 kid 触发远程刷新的冷却间隔（<=0 表示关闭冷却）。
+func (v *MachineValidator) SetRefreshCooldown(cooldown time.Duration) {
+	if v == nil || v.keys == nil {
+		return
+	}
+	v.keys.SetRefreshCooldown(cooldown)
+}
+
 // Validate 验证 Hydra 机器 JWT 的签名、签发方、受众、限时及不可变客户端身份。
 func (v *MachineValidator) Validate(ctx context.Context, raw, audience string) (*MachineClaims, error) {
 	if v.issuer == "" || audience == "" || raw == "" || len(raw) > 16384 {

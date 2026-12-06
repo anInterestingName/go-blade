@@ -283,31 +283,23 @@ func (l *RegisterLogic) queryRegisterParam(tenantID string) (bool, bool) {
 
 func (l *RegisterLogic) resolveDefaultUserRoleID(dbCtx context.Context) (string, error) {
 	if l.svcCtx == nil || l.svcCtx.DB == nil || !l.svcCtx.DB.Migrator().HasTable(&model.Role{}) {
-		return "", nil
+		return "", xerr.NewLocalizedCodeError(l.ctx, xerr.Forbidden, "当前租户未配置默认注册角色，暂不允许自助注册", "Self-registration is unavailable because no default user role is configured")
 	}
 	var roles []model.Role
 	if err := l.svcCtx.DB.WithContext(dbCtx).
-		Where("is_deleted = 0").
+		Where("is_deleted = 0 AND status = 1").
 		Order("sort asc, id asc").
 		Find(&roles).Error; err != nil {
 		l.Errorf("Query tenant roles for register failed: %v", err)
 		return "", xerr.NewErrMsg("查询默认角色失败")
 	}
-	// 优先选择 role_alias = 'user' 的非超管角色
+	// 仅允许绑定启用状态且 role_alias = 'user' 的普通角色，禁止回落其他高权或自定义角色。
 	for _, r := range roles {
-		alias := strings.ToLower(strings.TrimSpace(r.RoleAlias))
-		if alias == "user" {
+		if strings.EqualFold(strings.TrimSpace(r.RoleAlias), "user") {
 			return strconv.FormatInt(r.ID.Int64(), 10), nil
 		}
 	}
-	// 次选任意非 administrator/admin 的普通角色
-	for _, r := range roles {
-		alias := strings.ToLower(strings.TrimSpace(r.RoleAlias))
-		if alias != "" && alias != "administrator" && alias != "admin" {
-			return strconv.FormatInt(r.ID.Int64(), 10), nil
-		}
-	}
-	return "", nil
+	return "", xerr.NewLocalizedCodeError(l.ctx, xerr.Forbidden, "当前租户未配置默认注册角色，暂不允许自助注册", "Self-registration is unavailable because no default user role is configured")
 }
 
 func isValidRegisterPassword(password, account string, minLen, maxLen int) bool {
