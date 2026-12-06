@@ -209,6 +209,7 @@ func checkOrder(ctx context.Context, s *domain.Session, out *v1.ReconcileResult,
 		return err
 	}
 	entryBad := false
+	entryLoaded := err == nil
 	if err != nil {
 		if restricted(ctx) {
 			out.Truncated = true
@@ -218,7 +219,16 @@ func checkOrder(ctx context.Context, s *domain.Session, out *v1.ReconcileResult,
 	} else {
 		entryBad = entry.Delta != -o.TotalPoints || entry.SourceType != "REDEMPTION" || entry.SourceID != o.ID
 	}
-	if entryBad || st.Method != "POINTS" || st.Unit != "POINT" || st.Amount != o.TotalPoints || item.TotalPoints != o.TotalPoints || item.PointsPrice <= 0 || item.Quantity < 1 || item.PointsPrice > math.MaxInt64/int64(item.Quantity) || item.TotalPoints != item.PointsPrice*int64(item.Quantity) {
+	methodValid := validOrderSettlementFields(o)
+	directBad := false
+	if o.SettlementMethod == model.SettlementDirectPay || o.SettlementMethod == model.SettlementMixed {
+		var dpErr error
+		directBad, dpErr = checkDirectOrderSettlement(ctx, s, out, o, entry, entryLoaded)
+		if dpErr != nil {
+			return dpErr
+		}
+	}
+	if !methodValid || entryBad || directBad || st.Method != "POINTS" || st.Unit != "POINT" || st.Amount != o.TotalPoints || item.TotalPoints != o.TotalPoints || item.PointsPrice <= 0 || item.Quantity < 1 || item.PointsPrice > math.MaxInt64/int64(item.Quantity) || item.TotalPoints != item.PointsPrice*int64(item.Quantity) {
 		finding(out, "ORDER_SETTLEMENT", o.ID)
 	}
 	if item.DeliveryType == model.DeliveryService {
@@ -286,4 +296,110 @@ func checkOrder(ctx context.Context, s *domain.Session, out *v1.ReconcileResult,
 		finding(out, "CARD_DELIVERY", o.ID)
 	}
 	return nil
+}
+
+func validOrderSettlementFields(o model.Order) bool {
+	if o.TotalPoints <= 0 || o.BalancePoints < 0 || o.CashPoints < 0 || o.CashAmountFen < 0 {
+		return false
+	}
+	if o.BalancePoints > o.TotalPoints || o.TotalPoints-o.BalancePoints != o.CashPoints || o.CashPoints != o.CashAmountFen {
+		return false
+	}
+	switch o.SettlementMethod {
+	case model.AssetPoints, model.SettlementBalance:
+		return o.CashPoints == 0 && o.CashMethod == "" && o.DirectPurchaseID == nil
+	case model.SettlementDirectPay:
+		return o.BalancePoints == 0 &&
+			o.CashPoints > 0 &&
+			(o.CashMethod == "ALIPAY" || o.CashMethod == "WECHAT") &&
+			o.DirectPurchaseID != nil && *o.DirectPurchaseID > 0
+	case model.SettlementMixed:
+		return o.BalancePoints > 0 &&
+			o.CashPoints > 0 &&
+			(o.CashMethod == "ALIPAY" || o.CashMethod == "WECHAT") &&
+			o.DirectPurchaseID != nil && *o.DirectPurchaseID > 0
+	default:
+		return false
+	}
+}
+
+func checkDirectOrderSettlement(
+	ctx context.Context,
+	s *domain.Session,
+	out *v1.ReconcileResult,
+	o model.Order,
+	redemptionEntry model.AssetEntry,
+	redemptionLoaded bool,
+) (bool, error) {
+	if o.DirectPurchaseID == nil || *o.DirectPurchaseID <= 0 {
+		return true, nil
+	}
+	var dp model.DirectPurchase
+	err := s.Live("direct_purchase").Where("id = ?", *o.DirectPurchaseID).Take(&dp).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return true, nil
+		}
+		return false, err
+	}
+	if dp.BuyerID != o.BuyerID ||
+		dp.IntentState != model.DirectPurchaseStateCompleted ||
+		dp.OrderID == nil || *dp.OrderID != o.ID ||
+		dp.TotalPoints != o.TotalPoints ||
+		dp.ExpectedBalancePoints != o.BalancePoints ||
+		dp.CashPoints != o.CashPoints ||
+		dp.CashAmountFen != o.CashAmountFen ||
+		dp.CashMethod != o.CashMethod {
+		return true, nil
+	}
+	var rec struct {
+		ID            snowflake.ID  `gorm:"column:id"`
+		BuyerID       snowflake.ID  `gorm:"column:buyer_id"`
+		AccountID     snowflake.ID  `gorm:"column:account_id"`
+		Points        int64         `gorm:"column:points"`
+		AmountFen     int64         `gorm:"column:amount_fen"`
+		CreditState   string        `gorm:"column:credit_state"`
+		CreditEntryID *snowflake.ID `gorm:"column:credit_entry_id"`
+		OrderScene    string        `gorm:"column:order_scene"`
+	}
+	err = s.Live("recharge_order").
+		Select("id, buyer_id, account_id, points, amount_fen, credit_state, credit_entry_id, order_scene").
+		Where("id = ?", dp.RechargeID).
+		Take(&rec).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return true, nil
+		}
+		return false, err
+	}
+	if rec.BuyerID != o.BuyerID ||
+		rec.OrderScene != model.OrderSceneDirectPurchase ||
+		rec.Points != o.CashPoints ||
+		rec.AmountFen != o.CashAmountFen ||
+		rec.CreditState != "CREDITED" ||
+		rec.CreditEntryID == nil || *rec.CreditEntryID <= 0 {
+		return true, nil
+	}
+	var dpEntry model.AssetEntry
+	err = s.Table("asset_entry").
+		Where("id = ? AND account_id IN (?)", *rec.CreditEntryID, domain.Scope(ctx, s.Live("asset_account"), "owner_dept_id", "owner_id").Select("id").Where("owner_id = ?", o.BuyerID)).
+		Take(&dpEntry).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, err
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if restricted(ctx) {
+			out.Truncated = true
+			return false, nil
+		}
+		return true, nil
+	}
+	if dpEntry.AccountID != rec.AccountID ||
+		dpEntry.SourceType != model.SourceDirectPay ||
+		dpEntry.SourceID != rec.ID ||
+		dpEntry.Delta != o.CashPoints ||
+		(redemptionLoaded && dpEntry.AccountID != redemptionEntry.AccountID) {
+		return true, nil
+	}
+	return false, nil
 }

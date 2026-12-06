@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// TestPaymentHTTPContract 验证充值 27 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
+// TestPaymentHTTPContract 验证支付 32 个 RPC 的 Protobuf 契约扩展、权限、字段边界和公开通知配置。
 func TestPaymentHTTPContract(t *testing.T) {
 	service := cv1.File_api_proto_commerce_v1_payment_proto.Services().ByName("CommercePaymentService")
 	if service == nil {
@@ -36,37 +36,42 @@ func TestPaymentHTTPContract(t *testing.T) {
 	}
 
 	methods := service.Methods()
-	if methods.Len() != 27 {
-		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 27", methods.Len())
+	if methods.Len() != 32 {
+		t.Fatalf("CommercePaymentService RPC 数量异常: got %d want 32", methods.Len())
 	}
 
-	expectedPerms := map[string]string{
-		"GetPaymentSettings":         cv1.PermissionPaymentSettingsView,
-		"SavePaymentSettings":        cv1.PermissionPaymentSettingsEdit,
-		"SavePaymentMerchant":        cv1.PermissionPaymentSettingsEdit,
-		"DeletePaymentMerchant":      cv1.PermissionPaymentSettingsEdit,
-		"ReplacePaymentCredential":   cv1.PermissionPaymentSettingsEdit,
-		"SavePaymentBinding":         cv1.PermissionPaymentSettingsEdit,
-		"SaveRechargePackage":        cv1.PermissionPaymentSettingsEdit,
-		"SaveCustomRechargePolicy":   cv1.PermissionPaymentSettingsEdit,
-		"TestPaymentMerchant":        cv1.PermissionPaymentSettingsEdit,
-		"ListRechargeOptions":        cv1.PermissionMyRecharge,
-		"CheckoutRecharge":           cv1.PermissionMyRecharge,
-		"ListMyRecharges":            cv1.PermissionMyRecharge,
-		"GetMyRecharge":              cv1.PermissionMyRecharge,
-		"CancelMyRecharge":           cv1.PermissionMyRecharge,
-		"ApplyMyRefund":              cv1.PermissionMyRecharge,
-		"CancelMyRefund":             cv1.PermissionMyRecharge,
-		"ListRecharges":              cv1.PermissionRechargeView,
-		"GetRecharge":                cv1.PermissionRechargeView,
-		"ListRefundReviews":          cv1.PermissionRechargeView,
-		"GetRefundReviewContext":     cv1.PermissionRechargeView,
-		"RefundRecharge":             cv1.PermissionRechargeRefund,
-		"ApproveRefundReview":        cv1.PermissionRechargeRefund,
-		"RejectRefundReview":         cv1.PermissionRechargeRefund,
-		"ResolveManualRefund":        cv1.PermissionRechargeRefund,
-		"ListRechargeDiscrepancies":  cv1.PermissionPaymentReconcileView,
-		"ResolveRechargeDiscrepancy": cv1.PermissionPaymentReconcileResolve,
+	expectedPerms := map[string][]string{
+		"GetPaymentSettings":         {cv1.PermissionPaymentSettingsView},
+		"SavePaymentSettings":        {cv1.PermissionPaymentSettingsEdit},
+		"SavePaymentMerchant":        {cv1.PermissionPaymentSettingsEdit},
+		"DeletePaymentMerchant":      {cv1.PermissionPaymentSettingsEdit},
+		"ReplacePaymentCredential":   {cv1.PermissionPaymentSettingsEdit},
+		"SavePaymentBinding":         {cv1.PermissionPaymentSettingsEdit},
+		"SaveRechargePackage":        {cv1.PermissionPaymentSettingsEdit},
+		"SaveCustomRechargePolicy":   {cv1.PermissionPaymentSettingsEdit},
+		"TestPaymentMerchant":        {cv1.PermissionPaymentSettingsEdit},
+		"ListRechargeOptions":        {cv1.PermissionMyRecharge},
+		"CheckoutRecharge":           {cv1.PermissionMyRecharge},
+		"ListMyRecharges":            {cv1.PermissionMyRecharge},
+		"GetMyRecharge":              {cv1.PermissionMyRecharge},
+		"CancelMyRecharge":           {cv1.PermissionMyRecharge},
+		"ApplyMyRefund":              {cv1.PermissionMyRecharge, cv1.PermissionShopRedeem},
+		"CancelMyRefund":             {cv1.PermissionMyRecharge, cv1.PermissionShopRedeem},
+		"ListRecharges":              {cv1.PermissionRechargeView},
+		"GetRecharge":                {cv1.PermissionRechargeView},
+		"ListRefundReviews":          {cv1.PermissionRechargeView},
+		"GetRefundReviewContext":     {cv1.PermissionRechargeView},
+		"RefundRecharge":             {cv1.PermissionRechargeRefund},
+		"ApproveRefundReview":        {cv1.PermissionRechargeRefund},
+		"RejectRefundReview":         {cv1.PermissionRechargeRefund},
+		"ResolveManualRefund":        {cv1.PermissionRechargeRefund},
+		"ListRechargeDiscrepancies":  {cv1.PermissionPaymentReconcileView},
+		"ResolveRechargeDiscrepancy": {cv1.PermissionPaymentReconcileResolve},
+		"GetDirectPayOptions":        {cv1.PermissionShopRedeem},
+		"CheckoutDirectPurchase":     {cv1.PermissionShopRedeem},
+		"ListMyDirectPurchases":      {cv1.PermissionShopRedeem},
+		"GetMyDirectPurchase":        {cv1.PermissionShopRedeem},
+		"CancelMyDirectPurchase":     {cv1.PermissionShopRedeem},
 	}
 
 	seenHTTP := make(map[string]string, methods.Len()+1)
@@ -102,15 +107,22 @@ func TestPaymentHTTPContract(t *testing.T) {
 			continue
 		}
 
-		wantPerm, ok := expectedPerms[name]
+		wantPerms, ok := expectedPerms[name]
 		if !ok {
 			t.Fatalf("未登记预期权限的支付 RPC: %s", name)
 		}
 		if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION ||
-			len(authOpts.GetPermissions()) != 1 ||
-			authOpts.GetPermissions()[0] != wantPerm ||
+			len(authOpts.GetPermissions()) != len(wantPerms) ||
 			!authOpts.GetExactPermission() {
-			t.Fatalf("RPC %s 权限契约不符合预期: got %+v want %s (exact=true)", name, authOpts, wantPerm)
+			t.Fatalf("RPC %s 权限契约不符合预期: got %+v want %v (exact=true)", name, authOpts, wantPerms)
+		}
+		for idx, wantPerm := range wantPerms {
+			if authOpts.GetPermissions()[idx] != wantPerm {
+				t.Fatalf("RPC %s 权限[%d]不符合预期: got %s want %s", name, idx, authOpts.GetPermissions()[idx], wantPerm)
+			}
+		}
+		if len(wantPerms) > 1 && authOpts.GetPermissionMode() != bladev1.PermissionMode_ANY {
+			t.Fatalf("RPC %s 多权限必须声明 permission_mode=ANY: got %v", name, authOpts.GetPermissionMode())
 		}
 		if name == "ApplyMyRefund" {
 			if !httpOpts.GetCustomHandler() ||
@@ -269,5 +281,57 @@ func TestPaymentHTTPContract(t *testing.T) {
 		if fOpts == nil || !fOpts.GetWriteOnly() || !fd.IsMap() {
 			t.Fatalf("%s.credential_fields 必须为 write_only=true 的字典", msgName)
 		}
+	}
+
+	// 验证直付增量字段、7 个新消息与 5 个直付 RPC 契约。
+	assertPaymentField := func(msgName string, num protoreflect.FieldNumber, name string, kind protoreflect.Kind) protoreflect.FieldDescriptor {
+		t.Helper()
+		msg := msgs.ByName(protoreflect.Name(msgName))
+		if msg == nil {
+			t.Fatalf("未找到消息 %s", msgName)
+		}
+		fd := msg.Fields().ByNumber(num)
+		if fd == nil || string(fd.Name()) != name || fd.Kind() != kind {
+			t.Fatalf("%s 字段 #%d 不符合预期: got %v want %s (%s)", msgName, num, fd, name, kind)
+		}
+		return fd
+	}
+	assertPaymentField("PaymentSettings", 10, "direct_pay_enabled", protoreflect.BoolKind)
+	assertPaymentField("PaymentSettings", 11, "direct_pay_revision", protoreflect.StringKind)
+	assertPaymentField("PaymentSettings", 12, "direct_pay_readiness_issues", protoreflect.StringKind)
+	assertPaymentField("SavePaymentSettingsRequest", 4, "scope", protoreflect.StringKind)
+	assertPaymentField("SavePaymentSettingsRequest", 5, "direct_pay_enabled", protoreflect.BoolKind)
+	assertPaymentField("SavePaymentSettingsRequest", 6, "direct_pay_revision", protoreflect.StringKind)
+	assertPaymentField("RechargeOrder", 23, "order_scene", protoreflect.StringKind)
+	assertPaymentField("RechargeOrder", 24, "direct_order_id", protoreflect.StringKind)
+	assertPaymentField("RechargeOrder", 25, "direct_purchase_id", protoreflect.StringKind)
+	assertPaymentField("AdminRechargeListRequest", 6, "order_scene", protoreflect.StringKind)
+
+	directCheckoutReq := msgs.ByName("CheckoutDirectPurchaseRequest")
+	if directCheckoutReq == nil {
+		t.Fatal("未找到 CheckoutDirectPurchaseRequest")
+	}
+	directClientIP := directCheckoutReq.Fields().ByName("client_ip")
+	if directClientIP == nil {
+		t.Fatal("CheckoutDirectPurchaseRequest 缺少 client_ip")
+	}
+	if opts, _ := proto.GetExtension(directClientIP.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetServerInjected() {
+		t.Fatal("CheckoutDirectPurchaseRequest.client_ip 必须标注 server_injected=true")
+	}
+	for _, msgName := range []string{
+		"DirectPayOptions",
+		"CheckoutDirectPurchaseRequest",
+		"DirectPurchase",
+		"DirectPurchaseCheckout",
+		"DirectPurchaseListRequest",
+		"DirectPurchaseList",
+		"CancelMyDirectPurchaseRequest",
+	} {
+		if msgs.ByName(protoreflect.Name(msgName)) == nil {
+			t.Fatalf("缺少直付新消息 %s", msgName)
+		}
+	}
+	if cv1.PaymentDirectPayEnabled.Key != "commerce.payment.direct_pay_enabled" {
+		t.Fatalf("PaymentDirectPayEnabled.Key 异常: %s", cv1.PaymentDirectPayEnabled.Key)
 	}
 }

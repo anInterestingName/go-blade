@@ -38,28 +38,8 @@ func sqliteStore(t *testing.T) *gorm.DB {
 			t.Fatal(err)
 		}
 	}
-	// SQLite 驱动只识别 datetime 声明；DATETIME(3) 的真实精度和约束由 MySQL 测试验收。
-	for _, entity := range []any{&model.Category{}, &model.Product{}, &model.SKU{}, &model.ProductAsset{}, &model.CardBatch{}, &model.AssetAccount{}, &model.Order{}, &model.OrderItem{}, &model.Card{}, &model.AssetEntry{}, &model.Settlement{}, &model.Entitlement{}, &model.Delivery{}, &model.Request{}} {
-		stmt := &gorm.Statement{DB: db}
-		if err := stmt.Parse(entity); err != nil {
-			t.Fatal(err)
-		}
-		columns := []string{}
-		for _, field := range stmt.Schema.Fields {
-			typ := db.Dialector.DataTypeOf(field)
-			typ = strings.ReplaceAll(typ, "datetime(3)", "datetime")
-			decl := field.DBName + " " + typ
-			if field.PrimaryKey {
-				decl += " PRIMARY KEY"
-			}
-			if field.NotNull {
-				decl += " NOT NULL"
-			}
-			columns = append(columns, decl)
-		}
-		if err := db.Exec("CREATE TABLE " + stmt.Schema.Table + " (" + strings.Join(columns, ",") + ")").Error; err != nil {
-			t.Fatal(err)
-		}
+	if err := InitSQLiteSchema(context.Background(), db); err != nil {
+		t.Fatal(err)
 	}
 	return db
 }
@@ -329,5 +309,103 @@ func exerciseFacts(t *testing.T, db *gorm.DB) {
 	}
 	if err := s.DeleteCatalog(ctx, &unusedSKU); err != nil {
 		t.Fatalf("expected SKU with only soft-deleted card to delete cleanly, got %v", err)
+	}
+}
+
+// TestDirectPayModelsAndPartialIndexes 验证 DirectPurchase 模型、Order 支付构成扩展、AssetEntry DIRECT_PAY 来源与 SQLite 部分唯一索引。
+func TestDirectPayModelsAndPartialIndexes(t *testing.T) {
+	db := sqliteStore(t)
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+
+	if err := InitSQLiteSchema(ctx, nil); err == nil {
+		t.Fatal("expected InitSQLiteSchema(nil) to fail")
+	}
+
+	cat := model.Category{Name: "直付类目"}
+	if err := s.Create(ctx, &cat); err != nil {
+		t.Fatal(err)
+	}
+	prod := model.Product{CategoryID: cat.ID, Code: "dp-prod", Name: "直付商品", DeliveryType: model.DeliveryCard, Description: "test"}
+	if err := s.Create(ctx, &prod); err != nil {
+		t.Fatal(err)
+	}
+	sku := model.SKU{ProductID: prod.ID, Code: "dp-sku", Name: "直付规格", PointsPrice: 500}
+	if err := s.Create(ctx, &sku); err != nil {
+		t.Fatal(err)
+	}
+	acc := model.AssetAccount{OwnerID: 17, OwnerDeptID: 81, AssetType: model.AssetPoints}
+	if err := s.Create(ctx, &acc); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 多笔未关联订单的 DirectPurchase (order_id IS NULL) 允许共存，但相同 recharge_id 唯一拦截。
+	r1, r2 := snowflake.NextID(), snowflake.NextID()
+	dp1 := model.DirectPurchase{
+		RechargeID: r1, BuyerID: 17, BuyerDeptID: 81, ProductID: prod.ID, SKUID: sku.ID,
+		SaleRevision: 1, DeliveryType: model.DeliveryCard, ProductName: prod.Name, SKUName: sku.Name,
+		Quantity: 1, UnitPoints: 500, TotalPoints: 500, UseBalance: false, ExpectedBalancePoints: 0,
+		CashPoints: 500, CashAmountFen: 500, CashMethod: "WECHAT", IntentState: model.DirectPurchaseStateUnpaid,
+	}
+	if err := s.Create(ctx, &dp1); err != nil {
+		t.Fatal(err)
+	}
+	dp2 := dp1
+	dp2.ID = 0
+	dp2.RechargeID = r2
+	if err := s.Create(ctx, &dp2); err != nil {
+		t.Fatalf("multiple order_id=NULL direct purchases should coexist: %v", err)
+	}
+	dpDupRecharge := dp1
+	dpDupRecharge.ID = 0
+	if err := s.Create(ctx, &dpDupRecharge); err == nil {
+		t.Fatal("expected duplicate (tenant_id, recharge_id) to fail uq_c_direct_purchase_recharge")
+	}
+
+	// 2. Order 支付构成扩展与 uk_c_order_direct_purchase 部分唯一索引（允许多个 NULL，禁止重复非 NULL）。
+	balOrd1 := model.Order{
+		OrderNo: snowflake.NextID().String(), BuyerID: 17, BuyerDeptID: 81,
+		SettlementMethod: model.SettlementBalance, Unit: model.UnitPoint, TotalPoints: 100,
+		BalancePoints: 100, CompletedTime: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	balOrd2 := balOrd1
+	balOrd2.OrderNo = snowflake.NextID().String()
+	if err := s.Create(ctx, &balOrd1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create(ctx, &balOrd2); err != nil {
+		t.Fatalf("multiple balance orders with direct_purchase_id=NULL should coexist: %v", err)
+	}
+
+	mixedOrd := model.Order{
+		OrderNo: snowflake.NextID().String(), BuyerID: 17, BuyerDeptID: 81,
+		SettlementMethod: model.SettlementMixed, Unit: model.UnitPoint, TotalPoints: 500,
+		BalancePoints: 200, CashPoints: 300, CashAmountFen: 300, CashMethod: "ALIPAY",
+		DirectPurchaseID: &dp1.ID, CompletedTime: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	if err := s.Create(ctx, &mixedOrd); err != nil {
+		t.Fatal(err)
+	}
+	dupOrderDP := mixedOrd
+	dupOrderDP.ID = 0
+	dupOrderDP.OrderNo = snowflake.NextID().String()
+	if err := s.Create(ctx, &dupOrderDP); err == nil {
+		t.Fatal("expected duplicate (tenant_id, direct_purchase_id) to fail uk_c_order_direct_purchase")
+	}
+
+	// 3. AssetEntry SourceDirectPay = "DIRECT_PAY" 与 uq_c_asset_entry_payment_source 防重。
+	entry1 := model.AssetEntry{
+		AccountID: acc.ID, AccountRevision: 1, Delta: 500, BeforeValue: 0, AfterValue: 500,
+		SourceType: model.SourceDirectPay, SourceID: r1, Reason: "商品直付收款入账",
+	}
+	if err := s.Create(ctx, &entry1); err != nil {
+		t.Fatal(err)
+	}
+	entryDup := model.AssetEntry{
+		AccountID: acc.ID, AccountRevision: 2, Delta: 500, BeforeValue: 500, AfterValue: 1000,
+		SourceType: model.SourceDirectPay, SourceID: r1, Reason: "重复直付入账",
+	}
+	if err := s.Create(ctx, &entryDup); err == nil {
+		t.Fatal("expected duplicate DIRECT_PAY source_id to fail uq_c_asset_entry_payment_source")
 	}
 }

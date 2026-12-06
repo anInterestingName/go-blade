@@ -19,7 +19,9 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/commerce/internal/access"
 	"github.com/go-blade/services/commerce/internal/asset"
+	"github.com/go-blade/services/commerce/internal/catalog"
 	"github.com/go-blade/services/commerce/internal/config"
+	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/entitlement"
 	"github.com/go-blade/services/commerce/internal/inventory"
 	"github.com/go-blade/services/commerce/internal/order"
@@ -63,6 +65,10 @@ type ServiceContext struct {
 	Desk deskv1.DeskServiceClient
 	// RefundNotifier 是接入 System/Desk 的跨服务退款审核通知器。
 	RefundNotifier recharge.RefundNotifier
+	// DirectFulfiller 是直付实收后的同库原子成交与 FALLBACK_CREDITED 编排器。
+	DirectFulfiller recharge.DirectFulfiller
+	// DirectPurchaseNotifier 是直付兜底转余额后的买家定向通知器。
+	DirectPurchaseNotifier recharge.DirectPurchaseNotifier
 	// Health 汇总必需依赖与停机状态。
 	Health *health.Checker
 	// Broker 是显式启用的持久消息驱动。
@@ -186,6 +192,7 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 		}
 		s.Desk = deskv1.NewDeskServiceClient(s.deskConn)
 		s.RefundNotifier = recharge.NewDeskRefundNotifier(c.OperatingTenantID, system, s.Desk)
+		s.DirectPurchaseNotifier = recharge.NewDeskDirectPurchaseNotifier(c.OperatingTenantID, s.Desk)
 	}
 	if c.Resource != nil {
 		s.resourceConn, err = rpc.DialUpstream(*c.Resource)
@@ -202,6 +209,16 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 			}
 			return nil
 		})
+	}
+	inv := inventory.Service{DB: s.DB, Tenant: c.OperatingTenantID, Keys: s.CardKeys}
+	cat := catalog.Service{
+		DB:        s.DB,
+		Tenant:    c.OperatingTenantID,
+		Files:     entitlement.Service{DB: s.DB, Tenant: c.OperatingTenantID, Resource: s.Resource},
+		Providers: s.Providers,
+	}
+	s.DirectFulfiller = directFulfillerAdapter{
+		order: order.Service{DB: s.DB, Tenant: c.OperatingTenantID, Inventory: inv, Catalog: cat, Directory: s.BuyerDirectory},
 	}
 	s.Health.Register("system", func(ctx context.Context) error {
 		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -301,4 +318,28 @@ func loadPaymentKeyring(c config.Config) (*configuration.Keyring, error) {
 		return configuration.NewKeyring(c.PaymentKeyring.Active, c.PaymentKeyring.Keys)
 	}
 	return configuration.LoadKeyring(c.PaymentKeyringFile)
+}
+
+type directFulfillerAdapter struct {
+	order order.Service
+}
+
+func (a directFulfillerAdapter) FulfillDirectPurchase(ctx context.Context, session *domain.Session, rechargeID snowflake.ID) (recharge.DirectFulfillOutcome, error) {
+	res, err := a.order.FulfillDirectPurchase(ctx, session, rechargeID)
+	if err != nil {
+		return recharge.DirectFulfillOutcome{}, err
+	}
+	return recharge.DirectFulfillOutcome{
+		Handled:        res.Handled,
+		Transitioned:   res.Transitioned,
+		Completed:      res.Completed,
+		Fallback:       res.Fallback,
+		DirectID:       res.DirectID,
+		BuyerID:        res.BuyerID,
+		OrderID:        res.OrderID,
+		ProductName:    res.ProductName,
+		SKUName:        res.SKUName,
+		CashAmountFen:  res.CashAmountFen,
+		FallbackReason: res.FallbackReason,
+	}, nil
 }

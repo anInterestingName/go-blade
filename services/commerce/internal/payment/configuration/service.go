@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"gorm.io/gorm"
 )
 
@@ -59,6 +62,21 @@ func (s Service) CheckoutEnabled(ctx context.Context) (bool, error) {
 	return result.Value, settingError(err)
 }
 
+// DirectPayEnabled 使用权威值判断当前租户是否允许商品在线直付。
+func (s Service) DirectPayEnabled(ctx context.Context) (bool, error) {
+	if _, err := domain.Open(ctx, s.DB, s.Tenant); err != nil {
+		return false, err
+	}
+	if s.Keys == nil {
+		return false, nil
+	}
+	if s.Settings == nil {
+		return false, domain.Fail(xerr.SettingsUnavailable)
+	}
+	result, err := s.Settings.GetBool(ctx, v1.PaymentDirectPayEnabled, settings.ReadAuthoritative)
+	return result.Value, settingError(err)
+}
+
 // PromoOptionsEnabled 以短缓存模式读取充值优惠码总开关，供买家收银台控制优惠码入口显隐（故障时 fail-closed 返回 false）。
 func (s Service) PromoOptionsEnabled(ctx context.Context) bool {
 	if s.Settings == nil {
@@ -71,7 +89,7 @@ func (s Service) PromoOptionsEnabled(ctx context.Context) bool {
 	return result.Value
 }
 
-// GetPaymentSettings 返回当前租户可公开的配置及修订。
+// GetPaymentSettings 返回当前租户可公开的配置及修订（并行读取充值与直付两项受管开关）。
 func (s Service) GetPaymentSettings(ctx context.Context) (*v1.PaymentSettings, error) {
 	session, err := domain.Open(ctx, s.DB, s.Tenant)
 	if err != nil {
@@ -80,44 +98,115 @@ func (s Service) GetPaymentSettings(ctx context.Context) (*v1.PaymentSettings, e
 	if s.Settings == nil {
 		return nil, domain.Fail(xerr.SettingsUnavailable)
 	}
-	result, err := s.Settings.GetManagedBool(ctx, v1.PaymentRechargeEnabled, settings.ReadAuthoritative)
+	rechargeRes, directPayRes, err := s.readManagedSwitchPair(ctx)
 	if err != nil {
-		return nil, settingError(err)
+		return nil, err
 	}
 	view, err := s.readConfiguration(session)
 	if err != nil {
 		return nil, err
 	}
-	view.Enabled, view.Revision = result.Value, decimal(result.Version)
-	return view, s.populateReadiness(ctx, session, view)
+	view.Enabled, view.Revision = rechargeRes.Value, decimal(rechargeRes.Version)
+	view.DirectPayEnabled, view.DirectPayRevision = directPayRes.Value, decimal(directPayRes.Version)
+	if err := s.populateReadiness(ctx, session, view); err != nil {
+		return nil, err
+	}
+	view.DirectPayReadinessIssues = computeDirectPayReadinessIssues(view)
+	return view, nil
 }
 
-// SavePaymentSettings 以期望版本号提交充值总开关。
+// SavePaymentSettings 按 scope（RECHARGE / DIRECT_PAY / ADDRESSES）正交更新支付设置，互不覆盖。
 func (s Service) SavePaymentSettings(ctx context.Context, r *v1.SavePaymentSettingsRequest) (*v1.PaymentSettings, error) {
 	session, err := domain.Open(ctx, s.DB, s.Tenant)
 	if err != nil {
 		return nil, err
 	}
-	if r.GetAddresses() != nil {
-		if r.Enabled || r.Revision != "" {
+	if r == nil {
+		return nil, domain.Invalid()
+	}
+	scope := r.GetScope()
+	switch scope {
+	case "":
+		if r.GetAddresses() != nil {
+			return s.savePaymentAddresses(ctx, session, r)
+		}
+		if r.DirectPayEnabled || r.DirectPayRevision != "" {
 			return nil, domain.Invalid()
 		}
-		if s.Settings == nil {
-			return nil, domain.Fail(xerr.SettingsUnavailable)
+		return s.saveRechargeSwitch(ctx, session, r)
+	case "ADDRESSES":
+		if r.GetAddresses() == nil {
+			return nil, domain.Invalid()
 		}
-		// 先确认设置读链路可用，再执行地址写入。
-		view, err := s.GetPaymentSettings(ctx)
-		if err != nil {
-			return nil, err
+		return s.savePaymentAddresses(ctx, session, r)
+	case "RECHARGE":
+		if r.GetAddresses() != nil || r.DirectPayEnabled || r.DirectPayRevision != "" {
+			return nil, domain.Invalid()
 		}
-		if err := saveAddresses(ctx, session, r.Addresses); err != nil {
-			return nil, err
+		return s.saveRechargeSwitch(ctx, session, r)
+	case "DIRECT_PAY":
+		if r.GetAddresses() != nil || r.Enabled || r.Revision != "" {
+			return nil, domain.Invalid()
 		}
-		view.ReadinessIssues = nil
-		return view, s.populateReadiness(ctx, session, view)
+		return s.saveDirectPaySwitch(ctx, session, r)
+	default:
+		return nil, domain.Invalid()
 	}
+}
+
+func (s Service) readManagedSwitchPair(ctx context.Context) (settings.BoolResult, settings.BoolResult, error) {
+	var (
+		rechargeRes  settings.BoolResult
+		directPayRes settings.BoolResult
+		rechargeErr  error
+		directPayErr error
+		wg           sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		rechargeRes, rechargeErr = s.Settings.GetManagedBool(ctx, v1.PaymentRechargeEnabled, settings.ReadAuthoritative)
+	}()
+	go func() {
+		defer wg.Done()
+		directPayRes, directPayErr = s.Settings.GetManagedBool(ctx, v1.PaymentDirectPayEnabled, settings.ReadAuthoritative)
+	}()
+	wg.Wait()
+	if rechargeErr != nil {
+		return settings.BoolResult{}, settings.BoolResult{}, settingError(rechargeErr)
+	}
+	if directPayErr != nil {
+		return settings.BoolResult{}, settings.BoolResult{}, settingError(directPayErr)
+	}
+	return rechargeRes, directPayRes, nil
+}
+
+func (s Service) savePaymentAddresses(ctx context.Context, session *domain.Session, r *v1.SavePaymentSettingsRequest) (*v1.PaymentSettings, error) {
+	if r.Enabled || r.Revision != "" || r.DirectPayEnabled || r.DirectPayRevision != "" {
+		return nil, domain.Invalid()
+	}
+	if s.Settings == nil {
+		return nil, domain.Fail(xerr.SettingsUnavailable)
+	}
+	// 先确认设置读链路可用，再执行地址写入。
+	view, err := s.GetPaymentSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := saveAddresses(ctx, session, r.Addresses); err != nil {
+		return nil, err
+	}
+	view.ReadinessIssues = nil
+	if err := s.populateReadiness(ctx, session, view); err != nil {
+		return nil, err
+	}
+	view.DirectPayReadinessIssues = computeDirectPayReadinessIssues(view)
+	return view, nil
+}
+
+func (s Service) saveRechargeSwitch(ctx context.Context, session *domain.Session, r *v1.SavePaymentSettingsRequest) (*v1.PaymentSettings, error) {
 	rev, err := revision(r.GetRevision())
-	if err != nil || r == nil {
+	if err != nil {
 		return nil, domain.Invalid()
 	}
 	if s.Settings == nil || (r.Enabled && s.Keys == nil) {
@@ -130,6 +219,7 @@ func (s Service) SavePaymentSettings(ctx context.Context, r *v1.SavePaymentSetti
 	if err := s.populateReadiness(ctx, session, view); err != nil {
 		return nil, err
 	}
+	view.DirectPayReadinessIssues = computeDirectPayReadinessIssues(view)
 	if r.Enabled && len(view.ReadinessIssues) != 0 {
 		return nil, domain.Fail(xerr.CommerceRechargeUnavailable)
 	}
@@ -137,8 +227,141 @@ func (s Service) SavePaymentSettings(ctx context.Context, r *v1.SavePaymentSetti
 	if err != nil {
 		return nil, settingError(err)
 	}
+	directRes, directErr := s.Settings.GetManagedBool(ctx, v1.PaymentDirectPayEnabled, settings.ReadAuthoritative)
+	if directErr != nil {
+		return nil, settingError(directErr)
+	}
 	view.Enabled, view.Revision = result.Value, decimal(result.Version)
+	view.DirectPayEnabled, view.DirectPayRevision = directRes.Value, decimal(directRes.Version)
 	return view, nil
+}
+
+func (s Service) saveDirectPaySwitch(ctx context.Context, session *domain.Session, r *v1.SavePaymentSettingsRequest) (*v1.PaymentSettings, error) {
+	rev, err := revision(r.GetDirectPayRevision())
+	if err != nil {
+		return nil, domain.Invalid()
+	}
+	if s.Settings == nil || (r.DirectPayEnabled && s.Keys == nil) {
+		return nil, domain.Fail(xerr.SettingsUnavailable)
+	}
+	view, err := s.readConfiguration(session)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.populateReadiness(ctx, session, view); err != nil {
+		return nil, err
+	}
+	view.DirectPayReadinessIssues = computeDirectPayReadinessIssues(view)
+	if r.DirectPayEnabled && len(view.DirectPayReadinessIssues) != 0 {
+		return nil, domain.Fail(xerr.CommerceDirectPayUnavailable)
+	}
+	result, err := s.Settings.UpdateManagedBool(ctx, v1.PaymentDirectPayEnabled, r.DirectPayEnabled, rev)
+	if err != nil {
+		return nil, settingError(err)
+	}
+	rechargeRes, rechargeErr := s.Settings.GetManagedBool(ctx, v1.PaymentRechargeEnabled, settings.ReadAuthoritative)
+	if rechargeErr != nil {
+		return nil, settingError(rechargeErr)
+	}
+	view.Enabled, view.Revision = rechargeRes.Value, decimal(rechargeRes.Version)
+	view.DirectPayEnabled, view.DirectPayRevision = result.Value, decimal(result.Version)
+	return view, nil
+}
+
+func computeDirectPayReadinessIssues(view *v1.PaymentSettings) []string {
+	var issues []string
+	if !view.EncryptionReady {
+		issues = append(issues, "ENCRYPTION")
+	}
+	activeMerchant := make(map[string]bool, len(view.Merchants))
+	hasCustomNotify := make(map[string]bool, len(view.Merchants))
+	for _, merchant := range view.Merchants {
+		activeMerchant[merchant.Id] = merchant.Enabled && merchant.CredentialConfigured
+		hasCustomNotify[merchant.Id] = strings.TrimSpace(merchant.NotifyUrl) != ""
+	}
+	hasGlobalOrigin := view.Addresses != nil && strings.TrimSpace(view.Addresses.NotifyOrigin) != ""
+	activeBinding := false
+	missingBoundNotify := false
+	for _, binding := range view.Bindings {
+		if binding.Enabled && activeMerchant[binding.MerchantId] {
+			activeBinding = true
+			if !hasGlobalOrigin && !hasCustomNotify[binding.MerchantId] {
+				missingBoundNotify = true
+			}
+		}
+	}
+	if !hasGlobalOrigin && (!activeBinding || missingBoundNotify) {
+		issues = append(issues, "NOTIFY_ORIGIN")
+	}
+	if !activeBinding {
+		issues = append(issues, "PAYMENT_METHOD")
+	}
+	return issues
+}
+
+// ListDirectPayOptions 列出当前租户商品在线直付可用性、按 sort 升序的支付方式及固定汇率边界。
+func (s Service) ListDirectPayOptions(ctx context.Context, r *v1.RechargeOptionsRequest) (*v1.DirectPayOptions, error) {
+	terminal := r.GetTerminal()
+	if !validTerminal(terminal) {
+		return nil, domain.Invalid()
+	}
+	session, err := domain.Open(ctx, s.DB, s.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	enabled, err := s.DirectPayEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &v1.DirectPayOptions{
+		Enabled:       enabled,
+		Methods:       []string{},
+		MinAmountFen:  decimal(model.DirectPayMinCashAmountFen),
+		MaxAmountFen:  decimal(model.DirectPayMaxCashAmountFen),
+		PointsPerYuan: decimal(model.DirectPayPointsPerYuan),
+	}
+	if !enabled {
+		return out, nil
+	}
+	addresses, err := s.Addresses(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	var bindings []bindingRecord
+	if err := session.Live("payment_binding").Where("status = ?", statusEnabled).Order("sort ASC, method ASC").Find(&bindings).Error; err != nil {
+		return nil, err
+	}
+	for _, binding := range bindings {
+		method := binding.Method
+		if !validMethod(method) || s.Supports == nil || !s.Supports(binding.Channel, method, terminal) {
+			continue
+		}
+		merchant, err := loadMerchant(session, binding.MerchantID, lockNone)
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && merchant.Status != statusEnabled) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ResolveMerchantNotifyURL(addresses.NotifyOrigin, merchant.NotifyURL, merchant.Channel, merchant.ID.String()) == "" {
+			continue
+		}
+		fields, err := s.merchantFeatures(session, merchant)
+		switch {
+		case err == nil:
+			if channel.SupportsMerchant(merchant.Channel, method, terminal, fields) {
+				out.Methods = append(out.Methods, method)
+			}
+			clear(fields)
+		case errors.Is(err, errNoRoute):
+		default:
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(addresses.NotifyOrigin) == "" && len(out.Methods) == 0 {
+		out.Enabled = false
+	}
+	return out, nil
 }
 
 func settingError(err error) error {

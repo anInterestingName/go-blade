@@ -234,7 +234,16 @@ type AssetAccount struct {
 // TableName 返回AssetAccount的固定表名。
 func (AssetAccount) TableName() string { return "blade_commerce_asset_account" }
 
-// Order 保存已完成兑换订单。
+const (
+	// SettlementBalance 表示纯余额支付方式（兼容历史 POINTS）。
+	SettlementBalance = "BALANCE"
+	// SettlementDirectPay 表示商品纯在线直付方式。
+	SettlementDirectPay = "DIRECT_PAY"
+	// SettlementMixed 表示余额与现金组合支付方式。
+	SettlementMixed = "MIXED"
+)
+
+// Order 保存已完成购买订单。
 type Order struct {
 	// ID 表示雪花主键。
 	ID snowflake.ID `gorm:"column:id;type:bigint;primaryKey;autoIncrement:false;not null" json:"id"`
@@ -244,12 +253,22 @@ type Order struct {
 	BuyerID snowflake.ID `gorm:"column:buyer_id;type:bigint;not null" json:"buyer_id"`
 	// BuyerDeptID 表示成交时买家部门。
 	BuyerDeptID snowflake.ID `gorm:"column:buyer_dept_id;type:bigint;not null" json:"buyer_dept_id"`
-	// SettlementMethod 表示本期POINTS。
+	// SettlementMethod 表示付款方式（POINTS / BALANCE / DIRECT_PAY / MIXED）。
 	SettlementMethod string `gorm:"column:settlement_method;type:varchar(16);not null" json:"settlement_method"`
 	// Unit 表示本期POINT。
 	Unit string `gorm:"column:unit;type:varchar(8);not null" json:"unit"`
 	// TotalPoints 表示成交积分合计。
 	TotalPoints int64 `gorm:"column:total_points;type:bigint;not null" json:"total_points"`
+	// BalancePoints 表示订单中实际由余额支付/抵扣的金额（单位=分）。
+	BalancePoints int64 `gorm:"column:balance_points;type:bigint;not null;default:0" json:"balance_points"`
+	// CashPoints 表示订单中由直付现金折算的余额（与 CashAmountFen 等值）。
+	CashPoints int64 `gorm:"column:cash_points;type:bigint;not null;default:0" json:"cash_points"`
+	// CashAmountFen 表示订单中通过渠道实付的人民币分（0 表示纯余额）。
+	CashAmountFen int64 `gorm:"column:cash_amount_fen;type:bigint;not null;default:0" json:"cash_amount_fen"`
+	// CashMethod 表示渠道支付方式（ALIPAY / WECHAT / 空串）。
+	CashMethod string `gorm:"column:cash_method;type:varchar(16);not null;default:''" json:"cash_method"`
+	// DirectPurchaseID 表示关联的商品直付意图 ID（纯余额单为空）。
+	DirectPurchaseID *snowflake.ID `gorm:"column:direct_purchase_id;type:bigint" json:"direct_purchase_id"`
 	// CompletedTime 表示完成时间。
 	CompletedTime time.Time `gorm:"column:completed_time;precision:3;not null" json:"completed_time"`
 	// TenantID 表示授权租户。
@@ -364,6 +383,9 @@ type Card struct {
 
 // TableName 返回Card的固定表名。
 func (Card) TableName() string { return "blade_commerce_card" }
+
+// SourceDirectPay 表示商品在线直付收款入账账本来源。
+const SourceDirectPay = "DIRECT_PAY"
 
 // AssetEntry 保存不可变资产账本。
 type AssetEntry struct {

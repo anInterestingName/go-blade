@@ -32,7 +32,7 @@ type postgresTableState struct {
 var postgresCommerceTables = []string{
 	"blade_commerce_asset_account", "blade_commerce_asset_entry", "blade_commerce_card",
 	"blade_commerce_card_batch", "blade_commerce_category", "blade_commerce_custom_recharge_policy", "blade_commerce_delivery",
-	"blade_commerce_entitlement", "blade_commerce_fulfillment_task", "blade_commerce_order",
+	"blade_commerce_direct_purchase", "blade_commerce_entitlement", "blade_commerce_fulfillment_task", "blade_commerce_order",
 	"blade_commerce_order_item", "blade_commerce_product", "blade_commerce_product_asset",
 	"blade_commerce_payment_address", "blade_commerce_payment_binding", "blade_commerce_payment_credential", "blade_commerce_payment_discrepancy",
 	"blade_commerce_payment_merchant", "blade_commerce_payment_order", "blade_commerce_payment_refund",

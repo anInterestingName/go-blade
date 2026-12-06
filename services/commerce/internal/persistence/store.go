@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-blade/pkg/database"
@@ -131,8 +133,31 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 			return ErrInvalidWrite
 		}
 	case *model.Order:
-		if e.SettlementMethod != model.AssetPoints || e.Unit != model.UnitPoint || e.BuyerID <= 0 {
+		switch e.SettlementMethod {
+		case model.AssetPoints, model.SettlementBalance:
+			if e.CashPoints != 0 || e.CashAmountFen != 0 || e.DirectPurchaseID != nil {
+				return ErrInvalidWrite
+			}
+			if e.BalancePoints == 0 && e.TotalPoints > 0 {
+				e.BalancePoints = e.TotalPoints
+			}
+		case model.SettlementDirectPay, model.SettlementMixed:
+			if e.DirectPurchaseID == nil || *e.DirectPurchaseID <= 0 || e.CashPoints <= 0 || e.CashAmountFen != e.CashPoints {
+				return ErrInvalidWrite
+			}
+		default:
 			return ErrInvalidWrite
+		}
+		if e.BalancePoints+e.CashPoints != e.TotalPoints || e.Unit != model.UnitPoint || e.BuyerID <= 0 {
+			return ErrInvalidWrite
+		}
+	case *model.DirectPurchase:
+		if e.RechargeID <= 0 || e.BuyerID <= 0 || e.ProductID <= 0 || e.SKUID <= 0 || e.SaleRevision <= 0 ||
+			e.Quantity < 1 || e.TotalPoints <= 0 || e.CashPoints <= 0 || e.CashAmountFen != e.CashPoints {
+			return ErrInvalidWrite
+		}
+		if e.IntentState == "" {
+			e.IntentState = model.DirectPurchaseStateUnpaid
 		}
 	case *model.Card:
 		if e.OrderItemID != nil || e.SoldTime != nil {
@@ -203,9 +228,125 @@ func tableName(entity any) (string, bool) {
 		return e.TableName(), true
 	case *model.Request:
 		return e.TableName(), true
+	case *model.DirectPurchase:
+		return e.TableName(), true
 	default:
 		return "", false
 	}
+}
+
+// InitSQLiteSchema 仅在独立 SQLite 单元测试库建立或补齐商城模型等价表、直付列及部分唯一索引；禁止用于生产或 PostgreSQL。
+func InitSQLiteSchema(ctx context.Context, db *gorm.DB) error {
+	if db == nil || db.Dialector.Name() != "sqlite" {
+		return errors.New("InitSQLiteSchema is restricted to sqlite test databases")
+	}
+	entities := []any{
+		&model.Category{},
+		&model.Product{},
+		&model.ShopPolicy{},
+		&model.SKU{},
+		&model.ProductAsset{},
+		&model.CardBatch{},
+		&model.AssetAccount{},
+		&model.Order{},
+		&model.OrderItem{},
+		&model.Card{},
+		&model.AssetEntry{},
+		&model.Settlement{},
+		&model.Entitlement{},
+		&model.Delivery{},
+		&model.Request{},
+		&model.DirectPurchase{},
+	}
+	for _, entity := range entities {
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(entity); err != nil {
+			return err
+		}
+		var columns []string
+		for _, field := range stmt.Schema.Fields {
+			typ := strings.ReplaceAll(db.Dialector.DataTypeOf(field), "datetime(3)", "datetime")
+			decl := field.DBName + " " + typ
+			if field.PrimaryKey {
+				decl += " PRIMARY KEY"
+			}
+			if field.NotNull {
+				decl += " NOT NULL"
+			}
+			if field.HasDefaultValue && field.DefaultValue != "" {
+				decl += " DEFAULT " + formatSQLiteDefault(field.DefaultValue)
+			}
+			columns = append(columns, decl)
+		}
+		if err := db.WithContext(ctx).Exec("CREATE TABLE IF NOT EXISTS " + stmt.Schema.Table + " (" + strings.Join(columns, ",") + ")").Error; err != nil {
+			return err
+		}
+	}
+
+	// 若历史 SQLite 测试库已先建出 blade_commerce_order / blade_commerce_recharge_order，补齐直付增量列。
+	orderCols := []struct {
+		name string
+		ddl  string
+	}{
+		{"balance_points", "bigint NOT NULL DEFAULT 0"},
+		{"cash_points", "bigint NOT NULL DEFAULT 0"},
+		{"cash_amount_fen", "bigint NOT NULL DEFAULT 0"},
+		{"cash_method", "varchar(16) NOT NULL DEFAULT ''"},
+		{"direct_purchase_id", "bigint NULL"},
+	}
+	for _, col := range orderCols {
+		if !db.Migrator().HasColumn(&model.Order{}, col.name) {
+			if err := db.WithContext(ctx).Exec("ALTER TABLE blade_commerce_order ADD COLUMN " + col.name + " " + col.ddl).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if db.Migrator().HasTable("blade_commerce_recharge_order") && !db.Migrator().HasColumn("blade_commerce_recharge_order", "order_scene") {
+		if err := db.WithContext(ctx).Exec("ALTER TABLE blade_commerce_recharge_order ADD COLUMN order_scene varchar(16) NOT NULL DEFAULT 'RECHARGE'").Error; err != nil {
+			return err
+		}
+	}
+
+	ddls := []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_direct_purchase_recharge ON blade_commerce_direct_purchase (tenant_id, recharge_id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_c_direct_purchase_order ON blade_commerce_direct_purchase (tenant_id, order_id) WHERE order_id IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS ix_c_direct_purchase_buyer ON blade_commerce_direct_purchase (tenant_id, buyer_id, create_time DESC, id DESC) WHERE is_deleted = 0`,
+		`CREATE INDEX IF NOT EXISTS ix_c_direct_purchase_state ON blade_commerce_direct_purchase (tenant_id, intent_state, create_time DESC, id DESC) WHERE is_deleted = 0`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_c_order_direct_purchase ON blade_commerce_order (tenant_id, direct_purchase_id) WHERE direct_purchase_id IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS ix_c_order_settlement_method ON blade_commerce_order (tenant_id, settlement_method, completed_time DESC, id DESC) WHERE is_deleted = 0`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_asset_entry_payment_source ON blade_commerce_asset_entry (rtrim(tenant_id), source_type, source_id) WHERE source_type IN ('RECHARGE', 'DIRECT_PAY', 'REFUND_HOLD', 'REFUND_RELEASE')`,
+		`CREATE INDEX IF NOT EXISTS ix_c_asset_entry_account_source ON blade_commerce_asset_entry (tenant_id, account_id, source_type, account_revision DESC)`,
+	}
+	if db.Migrator().HasTable("blade_commerce_recharge_order") {
+		ddls = append(ddls,
+			`CREATE INDEX IF NOT EXISTS ix_c_recharge_order_buyer_scene ON blade_commerce_recharge_order (tenant_id, buyer_id, order_scene, create_time DESC, id DESC) WHERE is_deleted = 0`,
+			`CREATE INDEX IF NOT EXISTS ix_c_recharge_order_scene ON blade_commerce_recharge_order (tenant_id, order_scene, create_time DESC, id DESC) WHERE is_deleted = 0`,
+		)
+	}
+	for _, ddl := range ddls {
+		if err := db.WithContext(ctx).Exec(ddl).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func formatSQLiteDefault(raw string) string {
+	def := strings.TrimSpace(raw)
+	if def == "" {
+		return "''"
+	}
+	if strings.HasPrefix(def, "'") && strings.HasSuffix(def, "'") {
+		return def
+	}
+	lower := strings.ToLower(def)
+	if lower == "true" || lower == "false" || lower == "null" {
+		return def
+	}
+	if _, err := strconv.ParseInt(def, 10, 64); err == nil {
+		return def
+	}
+	return "'" + strings.ReplaceAll(def, "'", "''") + "'"
 }
 
 // GetCatalog 读取当前租户、未删除且在显式 DataScope 内的目录实体。

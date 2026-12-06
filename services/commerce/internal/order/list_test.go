@@ -14,6 +14,9 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -35,10 +38,28 @@ func openOrderTestDB(t *testing.T) *gorm.DB {
 	for _, ddl := range []string{
 		`CREATE TABLE blade_commerce_order (
 			id INTEGER PRIMARY KEY, order_no TEXT NOT NULL, buyer_id INTEGER NOT NULL, buyer_dept_id INTEGER NOT NULL DEFAULT 0,
-			total_points INTEGER NOT NULL, settlement_method TEXT NOT NULL, unit TEXT NOT NULL, completed_time DATETIME NOT NULL,
+			total_points INTEGER NOT NULL, settlement_method TEXT NOT NULL,
+			balance_points INTEGER NOT NULL DEFAULT 0, cash_points INTEGER NOT NULL DEFAULT 0,
+			cash_amount_fen INTEGER NOT NULL DEFAULT 0, cash_method TEXT NOT NULL DEFAULT '',
+			direct_purchase_id INTEGER,
+			unit TEXT NOT NULL, completed_time DATETIME NOT NULL,
 			tenant_id TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 1, is_deleted INTEGER NOT NULL DEFAULT 0,
 			create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL,
 			update_user INTEGER NOT NULL DEFAULT 0, update_time DATETIME NOT NULL
+		)`,
+		`CREATE TABLE blade_commerce_direct_purchase (
+			id INTEGER PRIMARY KEY, recharge_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL, buyer_dept_id INTEGER NOT NULL DEFAULT 0,
+			product_id INTEGER NOT NULL, sku_id INTEGER NOT NULL, sale_revision INTEGER NOT NULL,
+			delivery_type TEXT NOT NULL, product_name TEXT NOT NULL, sku_name TEXT NOT NULL,
+			quantity INTEGER NOT NULL, unit_points INTEGER NOT NULL, total_points INTEGER NOT NULL,
+			use_balance BOOLEAN NOT NULL DEFAULT 0, expected_balance_points INTEGER NOT NULL DEFAULT 0,
+			cash_points INTEGER NOT NULL, cash_amount_fen INTEGER NOT NULL, cash_method TEXT NOT NULL,
+			vpn_confirmation TEXT NOT NULL DEFAULT '', intent_state TEXT NOT NULL DEFAULT 'UNPAID',
+			order_id INTEGER, fallback_reason TEXT NOT NULL DEFAULT '', fulfill_attempts INTEGER NOT NULL DEFAULT 0,
+			fulfilled_at DATETIME, tenant_id TEXT NOT NULL,
+			create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL,
+			update_user INTEGER NOT NULL DEFAULT 0, update_time DATETIME NOT NULL,
+			status INTEGER NOT NULL DEFAULT 1, is_deleted INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE TABLE blade_commerce_order_item (
 			id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, product_id INTEGER NOT NULL, sku_id INTEGER NOT NULL,
@@ -336,4 +357,125 @@ func TestOrderListStatusCountsDirectoryAndAdminDetails(t *testing.T) {
 	degradedDetail, err := svc.Get(ctx, "102", false)
 	require.NoError(t, err)
 	require.Empty(t, degradedDetail.Order.Translations)
+}
+
+func TestOrderSettlementMethodFilterAndPaymentBreakdown(t *testing.T) {
+	db := openOrderTestDB(t)
+	now := time.Now().UTC()
+	ctx := jwt.WithClaims(tenant.WithTenant(context.Background(), "shop"), &jwt.BladeClaims{TenantID: "shop", UserID: 8, DeptID: 81, Category: jwt.TokenTypeAccess})
+	ctx = database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
+	writeCtx := database.WithSensitiveSQL(ctx)
+
+	seed := func(id int64, orderNo, method string, total, bal, cash int64, cashMethod string, dpID, recID int64, sec int) {
+		ts := now.Add(time.Duration(sec) * time.Second)
+		row := map[string]any{
+			"id": id, "order_no": orderNo, "buyer_id": 8, "buyer_dept_id": 81,
+			"total_points": total, "settlement_method": method,
+			"balance_points": bal, "cash_points": cash, "cash_amount_fen": cash, "cash_method": cashMethod,
+			"unit": "POINT", "completed_time": ts, "tenant_id": "shop",
+			"status": 1, "is_deleted": 0, "create_time": ts, "update_time": ts,
+		}
+		if dpID > 0 {
+			row["direct_purchase_id"] = dpID
+			require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_direct_purchase").Create(&model.DirectPurchase{
+				ID: snowflake.ID(dpID), RechargeID: snowflake.ID(recID), BuyerID: 8, BuyerDeptID: 81,
+				ProductID: 200, SKUID: 300, SaleRevision: 1, DeliveryType: model.DeliveryCard,
+				ProductName: "测试卡密", SKUName: "月卡", Quantity: 1, UnitPoints: total, TotalPoints: total,
+				UseBalance: bal > 0, ExpectedBalancePoints: bal, CashPoints: cash, CashAmountFen: cash,
+				CashMethod: cashMethod, IntentState: model.DirectPurchaseStateCompleted,
+				OrderID:  func() *snowflake.ID { v := snowflake.ID(id); return &v }(),
+				TenantID: "shop", CreateUser: 8, CreateDept: 81, CreateTime: ts, UpdateUser: 8, UpdateTime: ts, Status: 1,
+			}).Error)
+		}
+		require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_order").Create(row).Error)
+		require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_order_item").Create(map[string]any{
+			"id": id + 1000, "order_id": id, "product_id": 200, "sku_id": 300,
+			"product_name": "测试卡密", "sku_name": "月卡", "sku_code": "SKU-1", "points_price": total,
+			"quantity": 1, "total_points": total, "delivery_type": "CARD", "tenant_id": "shop",
+			"create_time": ts, "update_time": ts,
+		}).Error)
+		require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_asset_entry").Create(map[string]any{
+			"id": id + 3000, "account_id": 9008, "account_revision": sec, "delta": -total,
+			"before_value": 1000, "after_value": 1000 - total, "source_type": "REDEMPTION", "source_id": id,
+			"reason": "购买", "tenant_id": "shop", "create_time": ts,
+		}).Error)
+		require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_settlement").Create(map[string]any{
+			"id": id + 4000, "order_id": id, "buyer_id": 8, "asset_entry_id": id + 3000,
+			"settlement_method": "POINTS", "amount": total, "tenant_id": "shop", "create_time": ts,
+		}).Error)
+	}
+
+	seed(201, "ORD-LEGACY-POINTS", "POINTS", 500, 0, 0, "", 0, 0, 1) // 测试未显式填 balance_points 的存量兼容回填
+	seed(202, "ORD-BALANCE", "BALANCE", 400, 400, 0, "", 0, 0, 2)
+	seed(203, "ORD-DIRECT", "DIRECT_PAY", 600, 0, 600, "WECHAT", 7001, 8001, 3)
+	seed(204, "ORD-MIXED", "MIXED", 900, 250, 650, "ALIPAY", 7002, 8002, 4)
+
+	svc := Service{DB: db, Tenant: "shop"}
+
+	// 全量查询核对资金构成与直付关联字段
+	all, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20}, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, all.Total)
+	byNo := make(map[string]*v1.Order, len(all.Records))
+	for _, rec := range all.Records {
+		byNo[rec.OrderNo] = rec
+	}
+	require.Equal(t, "500", byNo["ORD-LEGACY-POINTS"].BalancePoints)
+	require.Equal(t, "0", byNo["ORD-LEGACY-POINTS"].CashPoints)
+	require.Empty(t, byNo["ORD-LEGACY-POINTS"].DirectPurchaseId)
+	require.Empty(t, byNo["ORD-LEGACY-POINTS"].RechargeId)
+
+	require.Equal(t, "400", byNo["ORD-BALANCE"].BalancePoints)
+	require.Equal(t, "0", byNo["ORD-DIRECT"].BalancePoints)
+	require.Equal(t, "600", byNo["ORD-DIRECT"].CashPoints)
+	require.Equal(t, "600", byNo["ORD-DIRECT"].CashAmountFen)
+	require.Equal(t, "WECHAT", byNo["ORD-DIRECT"].CashMethod)
+	require.Equal(t, "7001", byNo["ORD-DIRECT"].DirectPurchaseId)
+	require.Equal(t, "8001", byNo["ORD-DIRECT"].RechargeId)
+
+	require.Equal(t, "250", byNo["ORD-MIXED"].BalancePoints)
+	require.Equal(t, "650", byNo["ORD-MIXED"].CashPoints)
+	require.Equal(t, "650", byNo["ORD-MIXED"].CashAmountFen)
+	require.Equal(t, "ALIPAY", byNo["ORD-MIXED"].CashMethod)
+	require.Equal(t, "7002", byNo["ORD-MIXED"].DirectPurchaseId)
+	require.Equal(t, "8002", byNo["ORD-MIXED"].RechargeId)
+
+	// BALANCE 过滤兼容 POINTS 与 BALANCE
+	balList, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20, SettlementMethod: "BALANCE"}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, balList.Total)
+	require.Equal(t, []string{"ORD-BALANCE", "ORD-LEGACY-POINTS"}, []string{balList.Records[0].OrderNo, balList.Records[1].OrderNo})
+
+	// DIRECT_PAY 与 MIXED 精确过滤
+	dpList, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20, SettlementMethod: "DIRECT_PAY"}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, dpList.Total)
+	require.Equal(t, "ORD-DIRECT", dpList.Records[0].OrderNo)
+
+	mixedList, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20, SettlementMethod: "MIXED"}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, mixedList.Total)
+	require.Equal(t, "ORD-MIXED", mixedList.Records[0].OrderNo)
+
+	// 详情（管理端与本人）均填充资金构成与直付/收款单关联
+	for _, isBuyer := range []bool{false, true} {
+		detail, detailErr := svc.Get(ctx, "204", isBuyer)
+		require.NoError(t, detailErr)
+		require.Equal(t, "250", detail.Order.BalancePoints)
+		require.Equal(t, "650", detail.Order.CashPoints)
+		require.Equal(t, "650", detail.Order.CashAmountFen)
+		require.Equal(t, "ALIPAY", detail.Order.CashMethod)
+		require.Equal(t, "7002", detail.Order.DirectPurchaseId)
+		require.Equal(t, "8002", detail.Order.RechargeId)
+	}
+
+	// 非法 settlement_method 返回 400
+	for _, bad := range []string{"POINTS", "CASH", "WECHAT"} {
+		_, badErr := svc.List(ctx, &v1.OrderListRequest{SettlementMethod: bad}, true)
+		require.Error(t, badErr)
+		var ce *xerr.CodeError
+		require.ErrorAs(t, badErr, &ce)
+		require.Equal(t, xerr.RequestParamError, ce.Code)
+	}
+	_ = domain.Now
 }

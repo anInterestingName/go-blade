@@ -375,6 +375,16 @@ func TestStockDisplayPolicyContract(t *testing.T) {
 	assertField("SKU", 17, "stock_status", protoreflect.StringKind)
 	assertField("SKU", 18, "stock_display_mode", protoreflect.StringKind)
 
+	assertField("Entry", 13, "order_id", protoreflect.StringKind)
+	assertField("EntryListRequest", 5, "include_direct_pass_through", protoreflect.BoolKind)
+	assertField("Order", 24, "balance_points", protoreflect.StringKind)
+	assertField("Order", 25, "cash_points", protoreflect.StringKind)
+	assertField("Order", 26, "cash_amount_fen", protoreflect.StringKind)
+	assertField("Order", 27, "cash_method", protoreflect.StringKind)
+	assertField("Order", 28, "direct_purchase_id", protoreflect.StringKind)
+	assertField("Order", 29, "recharge_id", protoreflect.StringKind)
+	assertField("OrderListRequest", 9, "settlement_method", protoreflect.StringKind)
+
 	marshaler := protojson.MarshalOptions{UseProtoNames: true}
 	req := &commercev1.SaveShopStockDisplayPolicyRequest{
 		StockDisplayMode:  "level",

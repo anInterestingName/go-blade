@@ -551,7 +551,7 @@ func TestDeskInboxGatewayRoutesAndOpenAPISync(t *testing.T) {
 
 	applyOp := doc.Paths["/blade-commerce/me/recharge/refund"]["post"]
 	require.True(t, applyOp.CustomHandler)
-	require.Equal(t, []string{"commerce:me:recharge"}, applyOp.Permissions)
+	require.Equal(t, []string{"commerce:me:recharge", "commerce:shop:redeem"}, applyOp.Permissions)
 	require.Contains(t, doc.Paths["/blade-commerce/me/recharge/refund/cancel"], "post")
 	require.Contains(t, doc.Paths["/blade-commerce/payment/refund/review/list"], "get")
 	require.Contains(t, doc.Paths["/blade-commerce/payment/refund/review/detail"], "get")

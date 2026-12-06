@@ -278,12 +278,13 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		panic(err)
 	}
 	if err := registerCommercePaymentServiceContractRoutes(server, contractRuntime, func() commercev1.CommercePaymentServiceClient { return svcCtx.CommercePaymentClient }, CommercePaymentServiceHooks{
-		ApplyMyRefund:       handleApplyMyRefund(svcCtx),
-		CheckoutRecharge:    handleCheckoutRecharge(svcCtx),
-		NotifyPayment:       handleCommercePaymentNotice(svcCtx),
-		RefundRecharge:      handleRefundRecharge(svcCtx),
-		SavePaymentBinding:  handleSavePaymentBinding(svcCtx),
-		SavePaymentSettings: handleSavePaymentSettings(svcCtx),
+		ApplyMyRefund:                      handleApplyMyRefund(svcCtx),
+		CheckoutDirectPurchaseBeforeInvoke: beforeInvokeCheckoutDirectPurchase(svcCtx),
+		CheckoutRecharge:                   handleCheckoutRecharge(svcCtx),
+		NotifyPayment:                      handleCommercePaymentNotice(svcCtx),
+		RefundRecharge:                     handleRefundRecharge(svcCtx),
+		SavePaymentBinding:                 handleSavePaymentBinding(svcCtx),
+		SavePaymentSettings:                handleSavePaymentSettings(svcCtx),
 		TestPaymentMerchantToVO: func(r *commercev1.PaymentMerchantDiagnostic) any {
 			return paymentDiagnosticView(r)
 		},

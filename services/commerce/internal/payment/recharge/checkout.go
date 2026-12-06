@@ -52,6 +52,10 @@ type Service struct {
 	NewAdapter func(channel.Merchant) (channel.Adapter, error)
 	// RefundNotifier 为可选的跨服务定向通知回调（由 Wave 3 接入 System/Desk）。
 	RefundNotifier RefundNotifier
+	// DirectFulfiller 为直付实收后的同库原子成交与兜底转余额编排器。
+	DirectFulfiller DirectFulfiller
+	// DirectPurchaseNotifier 为直付兜底转余额后的买家定向通知器。
+	DirectPurchaseNotifier DirectPurchaseNotifier
 }
 
 // ValidateURLs 检查部署端配置的回调源站和可选回跳地址。

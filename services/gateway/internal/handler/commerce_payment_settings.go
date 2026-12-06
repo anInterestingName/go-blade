@@ -26,9 +26,12 @@ const commerceMyRechargePath = "/blade-commerce/me/recharge"
 
 type paymentToggleInput struct {
 	commerceStrictRequest
-	Enabled   *bool                `json:"enabled"`  // Enabled 是必填的充值总开关。
-	Revision  string               `json:"revision"` // Revision 是读取时的版本。
-	Addresses *paymentAddressInput `json:"addresses"`
+	Enabled           *bool                `json:"enabled"`             // Enabled 是充值总开关。
+	Revision          string               `json:"revision"`            // Revision 是充值开关读取时的版本。
+	Addresses         *paymentAddressInput `json:"addresses"`           // Addresses 是通知源站与回跳地址配置。
+	Scope             string               `json:"scope"`               // Scope 为保存范围：RECHARGE、DIRECT_PAY 或 ADDRESSES。
+	DirectPayEnabled  *bool                `json:"direct_pay_enabled"`  // DirectPayEnabled 是商品在线直付总开关。
+	DirectPayRevision string               `json:"direct_pay_revision"` // DirectPayRevision 是直付开关读取时的版本。
 }
 
 type paymentAddressInput struct {
@@ -78,16 +81,37 @@ type paymentMerchantDiagnosticView struct {
 
 func handleSavePaymentSettings(s *svc.ServiceContext) http.HandlerFunc {
 	return paymentSettingsWrite(s, func(_ context.Context, in *paymentToggleInput) (*v1.SavePaymentSettingsRequest, error) {
-		if addr := in.Addresses; addr != nil {
-			if in.Enabled != nil || in.Revision != "" {
+		switch in.Scope {
+		case "":
+			if addr := in.Addresses; addr != nil {
+				if in.Enabled != nil || in.Revision != "" || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+					return nil, commerceInvalid()
+				}
+				return &v1.SavePaymentSettingsRequest{Addresses: &v1.PaymentAddresses{NotifyOrigin: addr.NotifyOrigin, ReturnUrl: addr.ReturnURL, Revision: addr.Revision}}, nil
+			}
+			if in.Enabled == nil || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
 				return nil, commerceInvalid()
 			}
-			return &v1.SavePaymentSettingsRequest{Addresses: &v1.PaymentAddresses{NotifyOrigin: addr.NotifyOrigin, ReturnUrl: addr.ReturnURL, Revision: addr.Revision}}, nil
-		}
-		if in.Enabled == nil {
+			return &v1.SavePaymentSettingsRequest{Enabled: *in.Enabled, Revision: in.Revision}, nil
+		case "ADDRESSES":
+			addr := in.Addresses
+			if addr == nil || in.Enabled != nil || in.Revision != "" || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+				return nil, commerceInvalid()
+			}
+			return &v1.SavePaymentSettingsRequest{Scope: in.Scope, Addresses: &v1.PaymentAddresses{NotifyOrigin: addr.NotifyOrigin, ReturnUrl: addr.ReturnURL, Revision: addr.Revision}}, nil
+		case "RECHARGE":
+			if in.Enabled == nil || in.Addresses != nil || in.DirectPayEnabled != nil || in.DirectPayRevision != "" {
+				return nil, commerceInvalid()
+			}
+			return &v1.SavePaymentSettingsRequest{Scope: in.Scope, Enabled: *in.Enabled, Revision: in.Revision}, nil
+		case "DIRECT_PAY":
+			if in.DirectPayEnabled == nil || in.Addresses != nil || in.Enabled != nil || in.Revision != "" {
+				return nil, commerceInvalid()
+			}
+			return &v1.SavePaymentSettingsRequest{Scope: in.Scope, DirectPayEnabled: *in.DirectPayEnabled, DirectPayRevision: in.DirectPayRevision}, nil
+		default:
 			return nil, commerceInvalid()
 		}
-		return &v1.SavePaymentSettingsRequest{Enabled: *in.Enabled, Revision: in.Revision}, nil
 	}, v1.CommercePaymentServiceClient.SavePaymentSettings, paymentView[*v1.PaymentSettings])
 }
 
@@ -145,7 +169,10 @@ func paymentSafeError(err error) error {
 			case xerr.SettingsConflict, xerr.SettingsUnavailable, xerr.RequestParamError, xerr.Forbidden, xerr.Unauthorized,
 				xerr.CommerceRechargeUnavailable, xerr.CommercePromoUnavailable, xerr.CommercePromoInvalid,
 				xerr.CommercePromoIneligible, xerr.CommercePromoExhausted, xerr.CommercePromoReserveLimit,
-				xerr.CommercePromoRateLimited:
+				xerr.CommercePromoRateLimited, xerr.CommerceRefundDisabled, xerr.CommerceUserRefundDisabled,
+				xerr.CommerceRefundWindowExpired, xerr.CommerceRefundLimitReached, xerr.CommerceRefundAlreadyHandled,
+				xerr.CommerceDirectPayUnavailable, xerr.CommerceBalanceSufficient, xerr.CommerceDirectPayAmountInvalid,
+				xerr.CommerceDirectOrderRefundBlocked:
 				return xerr.NewCode(code)
 			}
 		}

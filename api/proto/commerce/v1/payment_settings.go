@@ -17,6 +17,20 @@ var PaymentRechargeEnabled = settingsv1.Definition{
 	Description:      "开启后，买家可使用已启用的方式创建充值订单。关闭时继续处理在途交易。",
 }
 
+// PaymentDirectPayEnabled 控制当前租户是否允许买家在商城在线直付购买商品（含余额组合抵扣）。
+var PaymentDirectPayEnabled = settingsv1.Definition{
+	Key:              "commerce.payment.direct_pay_enabled",
+	Namespace:        SettingsNamespace,
+	Type:             settingsv1.ValueType_VALUE_TYPE_BOOL,
+	Scope:            settingsv1.ScopeTenant,
+	AllowedReadModes: []settingsv1.ReadMode{settingsv1.ReadMode_READ_MODE_AUTHORITATIVE},
+	DefaultReadMode:  settingsv1.ReadMode_READ_MODE_AUTHORITATIVE,
+	ViewPermission:   PermissionPaymentSettingsView,
+	EditPermission:   PermissionPaymentSettingsEdit,
+	DisplayName:      "允许商品在线直付",
+	Description:      "开启后，买家可在商城使用微信或支付宝直接购买商品（支持余额组合抵扣）。关闭时继续处理在途交易。",
+}
+
 // PromoRechargeEnabled 控制当前租户是否启用充值优惠码与营销活动。
 var PromoRechargeEnabled = settingsv1.Definition{
 	Key:       "commerce.promo.recharge_enabled",

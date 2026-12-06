@@ -105,6 +105,9 @@ func EntryVO(e model.AssetEntry) *v1.Entry {
 	if e.ReversalOfID != nil {
 		r.ReversalOfId = e.ReversalOfID.String()
 	}
+	if e.SourceType == "REDEMPTION" && e.SourceID > 0 {
+		r.OrderId = e.SourceID.String()
+	}
 	return r
 }
 
@@ -321,7 +324,7 @@ func (a Service) ListAccounts(ctx context.Context, r *v1.AccountListRequest) (*v
 
 // ListEntries 本人入口拒绝账户参数，后台通过账户所有者范围过滤。
 func (a Service) ListEntries(ctx context.Context, r *v1.EntryListRequest, buyer bool) (*v1.EntryList, error) {
-	sources := []string{"", "MANUAL", "REVERSAL", "REDEMPTION", "RECHARGE", "REFUND_HOLD", "REFUND_RELEASE"}
+	sources := []string{"", "MANUAL", "REVERSAL", "REDEMPTION", "RECHARGE", model.SourceDirectPay, "REFUND_HOLD", "REFUND_RELEASE"}
 	if r == nil || (buyer && r.AccountId != "") || !slices.Contains(sources, r.SourceType) {
 		return nil, domain.Invalid()
 	}
@@ -350,6 +353,27 @@ func (a Service) ListEntries(ctx context.Context, r *v1.EntryListRequest, buyer 
 	if r.SourceType != "" {
 		q = q.Where("source_type = ?", r.SourceType)
 	}
+	if buyer && !r.IncludeDirectPassThrough {
+		q = q.Where(`NOT (
+			(blade_commerce_asset_entry.source_type = ? AND EXISTS (
+				SELECT 1 FROM blade_commerce_direct_purchase dp
+				WHERE dp.tenant_id = ? AND dp.is_deleted = 0
+				  AND dp.recharge_id = blade_commerce_asset_entry.source_id
+				  AND dp.intent_state = ?
+				  AND dp.expected_balance_points = 0
+			))
+			OR
+			(blade_commerce_asset_entry.source_type = ? AND EXISTS (
+				SELECT 1 FROM blade_commerce_order o
+				WHERE o.tenant_id = ? AND o.is_deleted = 0
+				  AND o.id = blade_commerce_asset_entry.source_id
+				  AND o.settlement_method = ?
+			))
+		)`,
+			model.SourceDirectPay, s.Tenant, model.DirectPurchaseStateCompleted,
+			"REDEMPTION", s.Tenant, model.SettlementDirectPay,
+		)
+	}
 	out := &v1.EntryList{Current: page, Size: size, Records: []*v1.Entry{}}
 	if err := q.Count(&out.Total).Error; err != nil {
 		return nil, err
@@ -361,5 +385,47 @@ func (a Service) ListEntries(ctx context.Context, r *v1.EntryListRequest, buyer 
 	for _, r := range rows {
 		out.Records = append(out.Records, EntryVO(r))
 	}
+	if err := attachEntryOrderIDs(s, rows, out.Records); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func attachEntryOrderIDs(s *domain.Session, rows []model.AssetEntry, views []*v1.Entry) error {
+	rechargeIDs := make([]snowflake.ID, 0)
+	seen := make(map[snowflake.ID]bool)
+	for _, row := range rows {
+		if row.SourceType == model.SourceDirectPay && row.SourceID > 0 && !seen[row.SourceID] {
+			seen[row.SourceID] = true
+			rechargeIDs = append(rechargeIDs, row.SourceID)
+		}
+	}
+	if len(rechargeIDs) == 0 {
+		return nil
+	}
+	var dps []struct {
+		RechargeID snowflake.ID  `gorm:"column:recharge_id"`
+		OrderID    *snowflake.ID `gorm:"column:order_id"`
+	}
+	if err := s.Live("direct_purchase").
+		Select("recharge_id, order_id").
+		Where("recharge_id IN ? AND intent_state = ? AND order_id IS NOT NULL", rechargeIDs, model.DirectPurchaseStateCompleted).
+		Find(&dps).Error; err != nil {
+		return err
+	}
+	byRecharge := make(map[snowflake.ID]string, len(dps))
+	for _, dp := range dps {
+		if dp.OrderID != nil && *dp.OrderID > 0 {
+			byRecharge[dp.RechargeID] = dp.OrderID.String()
+		}
+	}
+	for i, row := range rows {
+		if i >= len(views) || views[i] == nil || row.SourceType != model.SourceDirectPay {
+			continue
+		}
+		if orderID, ok := byRecharge[row.SourceID]; ok {
+			views[i].OrderId = orderID
+		}
+	}
+	return nil
 }

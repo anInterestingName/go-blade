@@ -66,4 +66,12 @@ const (
 	CommerceRefundLimitReached = 48231
 	// CommerceRefundAlreadyHandled 表示该退款申请已被处理或买家已撤销。
 	CommerceRefundAlreadyHandled = 48232
+	// CommerceDirectPayUnavailable 表示商品直付开关未开启或暂无可用支付方式。
+	CommerceDirectPayUnavailable = 48233
+	// CommerceBalanceSufficient 表示余额已足够全额支付，拒绝无效组合抵扣。
+	CommerceBalanceSufficient = 48234
+	// CommerceDirectPayAmountInvalid 表示直付实付现金超出允许区间。
+	CommerceDirectPayAmountInvalid = 48235
+	// CommerceDirectOrderRefundBlocked 表示已成交直付商品订单禁止直接走充值自助退款。
+	CommerceDirectOrderRefundBlocked = 48236
 )

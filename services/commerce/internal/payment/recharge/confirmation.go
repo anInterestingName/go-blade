@@ -3,6 +3,7 @@ package recharge
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/payment/promo"
@@ -112,7 +114,7 @@ func (s Service) Notify(ctx context.Context, req *v1.PaymentNotificationRequest)
 			}
 			break
 		}
-		if err = confirmPaid(ctx, session, row, route, fact); err == nil {
+		if err = s.confirmPaidAndTrigger(ctx, session, row, route, fact); err == nil {
 			ack = adapter.AcknowledgePayment(true)
 		}
 		break
@@ -158,13 +160,30 @@ func matchesMerchantIdentity(row orderRow, route configuration.Route, fact chann
 		(fact.Method == "" || fact.Method == row.Method)
 }
 
+func (s Service) confirmPaidAndTrigger(ctx context.Context, session *domain.Session, row orderRow, route configuration.Route, fact channel.Payment) error {
+	isDirect, err := confirmPaidInternal(ctx, session, row, route, fact)
+	if err != nil {
+		return err
+	}
+	if isDirect && !fact.HasRefund {
+		s.triggerDirectPurchaseAsync(ctx, row.ID)
+	}
+	return nil
+}
+
 func confirmPaid(ctx context.Context, session *domain.Session, row orderRow, route configuration.Route, fact channel.Payment) error {
+	_, err := confirmPaidInternal(ctx, session, row, route, fact)
+	return err
+}
+
+func confirmPaidInternal(ctx context.Context, session *domain.Session, row orderRow, route configuration.Route, fact channel.Payment) (bool, error) {
 	if fact.State != channel.PaymentPaid || !matchesMerchantIdentity(row, route, fact) ||
 		fact.AmountFen != row.AmountFen || fact.Currency != row.Currency || fact.PaidAt.IsZero() ||
 		fact.TradeNo == "" || len(fact.TradeNo) > 128 || !utf8.ValidString(fact.TradeNo) ||
 		strings.TrimSpace(fact.TradeNo) != fact.TradeNo || strings.ContainsRune(fact.TradeNo, 0) {
-		return channel.ErrMismatch
+		return false, channel.ErrMismatch
 	}
+	var isDirect bool
 	err := session.Transaction(ctx, func(tx *domain.Session) error {
 		var credit orderRow
 		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "credit_state", "promo_usage_id").Take(&credit).Error; err != nil {
@@ -205,15 +224,37 @@ func confirmPaid(ctx context.Context, session *domain.Session, row orderRow, rou
 		} else if credit.CreditState == "UNPAID" || credit.CreditState == "CANCELLED" {
 			values = map[string]any{"credit_state": "PENDING", "next_credit_at": now, "credit_failure_code": ""}
 		}
-		if len(values) == 0 {
-			return nil
+		if len(values) > 0 {
+			if err := tx.Live("recharge_order").Where("id = ?", row.ID).Updates(tx.Updates(values)).Error; err != nil {
+				return err
+			}
 		}
-		return tx.Live("recharge_order").Where("id = ?", row.ID).Updates(tx.Updates(values)).Error
+		if !fact.HasRefund && (isPostgresSession(tx) || tx.DB.Migrator().HasTable(&model.DirectPurchase{})) {
+			var dp struct {
+				ID          snowflake.ID `gorm:"column:id"`
+				IntentState string       `gorm:"column:intent_state"`
+			}
+			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ?", row.ID)).
+				Select("id, intent_state").Take(&dp).Error
+			if dpErr == nil {
+				isDirect = true
+				if dp.IntentState == model.DirectPurchaseStateUnpaid || dp.IntentState == model.DirectPurchaseStateClosed {
+					if err := tx.Live("direct_purchase").Where("id = ?", dp.ID).Updates(tx.Updates(map[string]any{
+						"intent_state": model.DirectPurchaseStatePaidPendingFulfill,
+					})).Error; err != nil {
+						return err
+					}
+				}
+			} else if !errors.Is(dpErr, gorm.ErrRecordNotFound) {
+				return dpErr
+			}
+		}
+		return nil
 	})
 	if domain.Duplicate(err) {
-		return channel.ErrMismatch
+		return false, channel.ErrMismatch
 	}
-	return err
+	return isDirect, err
 }
 
 func recordDiscrepancy(s *domain.Session, provider string, merchantID, paymentID snowflake.ID, kind, reference string) error {

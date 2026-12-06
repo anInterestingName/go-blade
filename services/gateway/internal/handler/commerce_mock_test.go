@@ -14,6 +14,7 @@ type commerceMock struct {
 	last              any
 	err               error
 	myOrder           *v1.Order
+	myEntry           *v1.Entry
 	productList       *v1.ProductList
 	shopProductList   *v1.ProductList
 	shopCategoryList  *v1.CategoryList
@@ -364,6 +365,9 @@ func (m *commerceMock) GetMyAsset(ctx context.Context, r *v1.Empty, _ ...grpc.Ca
 func (m *commerceMock) ListMyEntries(ctx context.Context, r *v1.EntryListRequest, _ ...grpc.CallOption) (*v1.EntryList, error) {
 	m.calls++
 	m.last = r
+	if m.myEntry != nil {
+		return &v1.EntryList{Current: r.GetCurrent(), Size: r.GetSize(), Total: 1, Records: []*v1.Entry{m.myEntry}}, m.err
+	}
 	return &v1.EntryList{}, m.err
 }
 

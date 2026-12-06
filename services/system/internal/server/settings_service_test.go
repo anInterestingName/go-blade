@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
@@ -607,4 +608,91 @@ func TestRuntimeSettingsMachineAuthorization(t *testing.T) {
 	_, err = srv.UpdateManagedSetting(ctx, &settingsv1.UpdateManagedSettingRequest{Key: vpnv1.KeyCommerceFulfillmentEnabled,
 		Value: &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: false}})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
+}
+
+func TestSettingsService_PaymentDirectPayEnabled(t *testing.T) {
+	def, ok := DefaultSettingsRegistry().Lookup(commercev1.PaymentDirectPayEnabled.Key)
+	require.True(t, ok, "PaymentDirectPayEnabled 必须注册在 DefaultSettingsRegistry")
+	require.False(t, def.DefaultBool)
+	require.Equal(t, commercev1.PermissionPaymentSettingsView, def.ViewPermission)
+	require.Equal(t, commercev1.PermissionPaymentSettingsEdit, def.EditPermission)
+
+	fixture, _, _, _, _ := setupSettingsFixtureDB(t)
+	db := fixture.svcCtx.DB
+	require.NoError(t, db.Create(&[]model.Menu{
+		{ID: 931, Code: "direct_pay_view", Category: 2, Action: commercev1.PermissionPaymentSettingsView, Status: 1},
+		{ID: 932, Code: "direct_pay_edit", Category: 2, Action: commercev1.PermissionPaymentSettingsEdit, Status: 1},
+	}).Error)
+	// Role 501 (user 100) 拥有 view + edit；Role 502 (user 101) 仅拥有 view；Role 503 (user 102) 仅通配符。
+	require.NoError(t, db.Create(&[]model.RoleMenu{
+		{ID: 941, RoleID: 501, MenuID: 931},
+		{ID: 942, RoleID: 501, MenuID: 932},
+		{ID: 943, RoleID: 502, MenuID: 931},
+	}).Error)
+
+	callers := map[string]rpc.ServiceCallerPolicy{
+		"service-commerce": {Caller: "service-commerce", AllowedNamespaces: map[string]struct{}{"commerce": {}}},
+	}
+	srv := NewSystemServer(fixture.svcCtx, WithSettingsCallers(callers))
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "system")
+
+	mgrCtx := incomingMachineUserCtx(t, issuer, "commerce", "100001", 100)
+	roCtx := incomingMachineUserCtx(t, issuer, "commerce", "100001", 101)
+	wildCtx := incomingMachineUserCtx(t, issuer, "commerce", "100001", 102)
+
+	// 1. 缺省值为 false、SourceDefault、Version=0
+	rtRes, err := srv.GetRuntimeSetting(mgrCtx, &settingsv1.GetRuntimeSettingRequest{
+		Key:      commercev1.PaymentDirectPayEnabled.Key,
+		ReadMode: settings.ReadAuthoritative,
+	})
+	require.NoError(t, err)
+	require.False(t, rtRes.GetRecord().GetBoolValue())
+	require.Equal(t, settings.SourceDefault, rtRes.GetRecord().GetSource())
+	require.Zero(t, rtRes.GetRecord().GetVersion())
+
+	// 2. 无权限与只读权限校验
+	_, err = srv.GetManagedSetting(wildCtx, &settingsv1.GetManagedSettingRequest{
+		Key:      commercev1.PaymentDirectPayEnabled.Key,
+		ReadMode: settings.ReadAuthoritative,
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	roGet, err := srv.GetManagedSetting(roCtx, &settingsv1.GetManagedSettingRequest{
+		Key:      commercev1.PaymentDirectPayEnabled.Key,
+		ReadMode: settings.ReadAuthoritative,
+	})
+	require.NoError(t, err)
+	require.False(t, roGet.GetRecord().GetBoolValue())
+
+	_, err = srv.UpdateManagedSetting(roCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             commercev1.PaymentDirectPayEnabled.Key,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: true},
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 3. 管理员 CAS 更新及版本冲突拦截
+	updRes, err := srv.UpdateManagedSetting(mgrCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             commercev1.PaymentDirectPayEnabled.Key,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: true},
+	})
+	require.NoError(t, err)
+	require.True(t, updRes.GetRecord().GetBoolValue())
+	require.EqualValues(t, 1, updRes.GetRecord().GetVersion())
+
+	_, err = srv.UpdateManagedSetting(mgrCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             commercev1.PaymentDirectPayEnabled.Key,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: false},
+	})
+	require.ErrorIs(t, settings.MapGRPCError("update", commercev1.PaymentDirectPayEnabled.Key, err), settings.ErrVersionConflict)
+
+	latestRes, err := srv.GetManagedSetting(mgrCtx, &settingsv1.GetManagedSettingRequest{
+		Key:      commercev1.PaymentDirectPayEnabled.Key,
+		ReadMode: settings.ReadAuthoritative,
+	})
+	require.NoError(t, err)
+	require.True(t, latestRes.GetRecord().GetBoolValue())
+	require.EqualValues(t, 1, latestRes.GetRecord().GetVersion())
 }

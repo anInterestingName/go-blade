@@ -892,6 +892,103 @@ func TestPostgreSQLEpayV1RefundAndV2Upgrade(t *testing.T) {
 		(972,9001,'PAYMENT_REFUND_PENDING','PAYMENT_REFUND_MANUAL',962,'人工核实待办','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
 }
 
+// TestPostgreSQLCommerceDirectPayUpgrade 验证从 000025 升级至 000026 与空库初始化一致性、架构红线、存量回填、菜单改名与部分唯一索引。
+func TestPostgreSQLCommerceDirectPayUpgrade(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	upgrade := newPostgresFixture(t).admin
+	fresh := newPostgresFixture(t).admin
+
+	files, err := migration.NewRunner(upgrade, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000025" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(upgrade, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000025")
+
+	// 写入 000025 存量商品订单、充值单与积分账户。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_asset_account
+		(id,owner_id,asset_type,available,lock_version,tenant_id,create_time,update_time)
+		VALUES (980,101,'POINTS',500,1,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_order
+		(id,order_no,buyer_id,buyer_dept_id,settlement_method,unit,total_points,completed_time,tenant_id,create_time,update_time)
+		VALUES (981,'P981',101,10,'POINTS','POINT',350,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP),
+		       (983,'P983',102,10,'POINTS','POINT',120,LOCALTIMESTAMP,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_recharge_order
+		(id,buyer_id,account_id,request_id,request_hash,package_id,package_revision,package_name,amount_fen,original_amount_fen,points,tenant_id,create_time,update_time)
+		VALUES (982,101,980,'req-025-upgrade',decode(repeat('01',32),'hex'),21,1,'百点包',100,100,100,'shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+
+	// 升级至 000026 并与空库初始化对比结构一致性与架构红线。
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+	require.NoError(t, ApplyPostgreSQL(ctx, fresh, dir))
+
+	upgraded, err := inspectPostgreSQL(ctx, upgrade)
+	require.NoError(t, err)
+	initialized, err := inspectPostgreSQL(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, initialized, upgraded)
+	require.NoError(t, VerifyPostgreSQLArchitectureRedlines(ctx, upgrade))
+	require.NoError(t, VerifyPostgreSQLArchitectureRedlines(ctx, fresh))
+
+	// 验证存量订单 balance_points = total_points 回填，且允许多条 direct_purchase_id IS NULL。
+	var balPts, cashPts, cashFen int64
+	var cashMethod string
+	var dpID *int64
+	require.NoError(t, upgrade.Raw(`SELECT balance_points, cash_points, cash_amount_fen, cash_method, direct_purchase_id
+		FROM blade_commerce_order WHERE tenant_id = 'shop' AND id = 981`).
+		Row().Scan(&balPts, &cashPts, &cashFen, &cashMethod, &dpID))
+	require.EqualValues(t, 350, balPts)
+	require.Zero(t, cashPts)
+	require.Zero(t, cashFen)
+	require.Equal(t, "", cashMethod)
+	require.Nil(t, dpID)
+
+	// 验证存量充值单默认回填 order_scene = 'RECHARGE'。
+	var scene string
+	require.NoError(t, upgrade.Raw(`SELECT order_scene FROM blade_commerce_recharge_order WHERE tenant_id = 'shop' AND id = 982`).
+		Row().Scan(&scene))
+	require.Equal(t, "RECHARGE", scene)
+
+	// 验证 8 条默认商城菜单及权限按钮已同步为“余额/购买”心智且 code/path/action 保持不变。
+	expectedMenus := map[int64]string{
+		1123598815738681000: "在线商城",
+		1123598815738681003: "余额管理",
+		1123598815738681200: "商城选购",
+		1123598815738681201: "我的余额",
+		1123598815738681108: "查看余额账户",
+		1123598815738681109: "调整余额",
+		1123598815738681110: "撤销余额变动",
+		1123598815738681212: "查看我的余额",
+	}
+	for id, wantName := range expectedMenus {
+		var gotName string
+		require.NoError(t, upgrade.Raw(`SELECT name FROM blade_menu WHERE id = ? AND is_deleted = 0`, id).Row().Scan(&gotName))
+		require.Equal(t, wantName, gotName)
+	}
+	// 幂等重复执行不出错。
+	require.NoError(t, ApplyPostgreSQL(ctx, upgrade, dir))
+
+	// 验证直付部分唯一索引与账本 DIRECT_PAY 防重唯一索引在真实 PG 18 生效。
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_direct_purchase
+		(id,recharge_id,buyer_id,buyer_dept_id,product_id,sku_id,sale_revision,delivery_type,product_name,sku_name,quantity,unit_points,total_points,cash_points,cash_amount_fen,cash_method,intent_state,tenant_id,create_time,update_time)
+		VALUES (990,982,101,10,1,2,1,'CARD','月卡','30天',1,100,100,100,100,'ALIPAY','COMPLETED','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_direct_purchase
+		(id,recharge_id,buyer_id,buyer_dept_id,product_id,sku_id,sale_revision,delivery_type,product_name,sku_name,quantity,unit_points,total_points,cash_points,cash_amount_fen,cash_method,intent_state,tenant_id,create_time,update_time)
+		VALUES (991,982,101,10,1,2,1,'CARD','月卡','30天',1,100,100,100,100,'ALIPAY','UNPAID','shop',LOCALTIMESTAMP,LOCALTIMESTAMP)`).Error, "23505")
+
+	postgresMustExec(t, upgrade, `INSERT INTO blade_commerce_asset_entry
+		(id,account_id,account_revision,delta,before_value,after_value,source_type,source_id,reason,tenant_id,create_time)
+		VALUES (995,980,2,100,500,600,'DIRECT_PAY',982,'直付入账','shop',LOCALTIMESTAMP)`)
+	verifyPostgresSQLState(t, upgrade.Exec(`INSERT INTO blade_commerce_asset_entry
+		(id,account_id,account_revision,delta,before_value,after_value,source_type,source_id,reason,tenant_id,create_time)
+		VALUES (996,980,3,100,600,700,'DIRECT_PAY',982,'重复直付入账','shop',LOCALTIMESTAMP)`).Error, "23505")
+}
+
 func assertOneInsert(t *testing.T, db *gorm.DB, statement string, first, second []any) {
 	t.Helper()
 	start := make(chan struct{})

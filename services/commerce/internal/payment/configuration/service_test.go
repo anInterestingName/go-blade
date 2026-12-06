@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -938,12 +939,15 @@ func TestMerchantNotifyURLAndReadiness(t *testing.T) {
 }
 
 type keyedSettingsStub struct {
+	mu     sync.Mutex
 	values map[string]settings.BoolResult
 	errs   map[string]error
 	modes  map[string]settings.ReadMode
 }
 
 func (s *keyedSettingsStub) GetBool(_ context.Context, def settings.Definition, mode settings.ReadMode) (settings.BoolResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.modes != nil {
 		s.modes[def.Key] = mode
 	}
@@ -958,6 +962,12 @@ func (s *keyedSettingsStub) GetManagedBool(ctx context.Context, def settings.Def
 }
 
 func (s *keyedSettingsStub) UpdateManagedBool(_ context.Context, def settings.Definition, value bool, version int64) (settings.BoolResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.values[def.Key]
+	if version != cur.Version {
+		return settings.BoolResult{}, settings.ErrVersionConflict
+	}
 	res := settings.BoolResult{Value: value, Version: version + 1}
 	s.values[def.Key] = res
 	return res, nil
@@ -1119,4 +1129,136 @@ func TestSavePaymentMerchantRefundPolicy(t *testing.T) {
 	require.True(t, byID[epayDefault.Id].AllowUserRefund)
 	require.True(t, byID[epayV2Default.Id].AllowRefund)
 	require.True(t, byID[epayV2Default.Id].AllowUserRefund)
+}
+
+// TestDirectPaySettingsOrthogonalAndOptions 验证直付开关正交保存、独立就绪度（不依赖充值档位）及 GetDirectPayOptions 排序与费率常量。
+func TestDirectPaySettingsOrthogonalAndOptions(t *testing.T) {
+	db := openTestSQLite(t)
+	keys, err := newKeyring("k1", map[string]string{
+		"k1": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{11}, 32)),
+	})
+	require.NoError(t, err)
+	stub := &keyedSettingsStub{
+		values: map[string]settings.BoolResult{
+			v1.PaymentRechargeEnabled.Key:  {Value: false, Version: 0},
+			v1.PaymentDirectPayEnabled.Key: {Value: false, Version: 0},
+		},
+		errs:  map[string]error{},
+		modes: map[string]settings.ReadMode{},
+	}
+	ctx := unitAuthContext(t.Context(), "shop", 1, 1)
+	svc := Service{
+		DB:                  db,
+		Tenant:              "shop",
+		Keys:                keys,
+		Settings:            stub,
+		DefaultNotifyOrigin: "https://pay.example.com",
+		Supports:            channel.Supports,
+		ValidateCredentials: func(string, string, string, map[string]string) error { return nil },
+	}
+
+	// 1. 尚无可用绑定商户时，直付开启返回 CommerceDirectPayUnavailable (48233)。
+	view, err := svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, view.Enabled)
+	require.False(t, view.DirectPayEnabled)
+	require.Contains(t, view.ReadinessIssues, "PAYMENT_METHOD")
+	require.Contains(t, view.ReadinessIssues, "RECHARGE_PACKAGE")
+	require.Contains(t, view.DirectPayReadinessIssues, "PAYMENT_METHOD")
+	require.NotContains(t, view.DirectPayReadinessIssues, "RECHARGE_PACKAGE")
+
+	_, err = svc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope:             "DIRECT_PAY",
+		DirectPayEnabled:  true,
+		DirectPayRevision: "0",
+	})
+	assertCodeError(t, err, xerr.CommerceDirectPayUnavailable)
+
+	// 2. 配置商户并按 sort 绑定 WECHAT (sort=1) 与 ALIPAY (sort=5)，仍不配充值档位或自定义规则。
+	wxMerchant, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.WeChat, MerchantRef: "wx1", AppRef: "app1", Name: "微信", Revision: "0", Enabled: true,
+		CredentialFields: map[string]string{"private_key": "wx-key"},
+	})
+	require.NoError(t, err)
+	aliMerchant, err := svc.SavePaymentMerchant(ctx, &v1.SavePaymentMerchantRequest{
+		Channel: channel.Alipay, MerchantRef: "ali1", AppRef: "app2", Name: "支付宝", Revision: "0", Enabled: true,
+		CredentialFields: map[string]string{"private_key": "ali-key"},
+	})
+	require.NoError(t, err)
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.Alipay, MerchantId: aliMerchant.Id, Enabled: true, Revision: "0", Sort: 5,
+	})
+	require.NoError(t, err)
+	_, err = svc.SavePaymentBinding(ctx, &v1.SavePaymentBindingRequest{
+		Method: channel.WeChat, MerchantId: wxMerchant.Id, Enabled: true, Revision: "0", Sort: 1,
+	})
+	require.NoError(t, err)
+
+	view, err = svc.GetPaymentSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"RECHARGE_PACKAGE"}, view.ReadinessIssues)
+	require.Empty(t, view.DirectPayReadinessIssues)
+
+	// 3. 开启 DIRECT_PAY 成功，充值开关仍保持关闭且版本号不变；随后正交关闭/开启互不覆盖。
+	savedDP, err := svc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope:             "DIRECT_PAY",
+		DirectPayEnabled:  true,
+		DirectPayRevision: "0",
+	})
+	require.NoError(t, err)
+	require.True(t, savedDP.DirectPayEnabled)
+	require.Equal(t, "1", savedDP.DirectPayRevision)
+	require.False(t, savedDP.Enabled)
+	require.Equal(t, "0", savedDP.Revision)
+
+	// 充值开关此时缺少档位仍不可开启，且失败不影响已开启的直付开关。
+	_, err = svc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope:    "RECHARGE",
+		Enabled:  true,
+		Revision: "0",
+	})
+	assertCodeError(t, err, xerr.CommerceRechargeUnavailable)
+
+	// 新增启用档位后开启 RECHARGE，直付开关仍保持开启且 revision=1。
+	_, err = svc.SaveRechargePackage(ctx, &v1.SaveRechargePackageRequest{
+		Name: "标准包", AmountFen: "1000", Points: "1000", Enabled: true, Revision: "0",
+	})
+	require.NoError(t, err)
+	savedRec, err := svc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope:    "RECHARGE",
+		Enabled:  true,
+		Revision: "0",
+	})
+	require.NoError(t, err)
+	require.True(t, savedRec.Enabled)
+	require.Equal(t, "1", savedRec.Revision)
+	require.True(t, savedRec.DirectPayEnabled)
+	require.Equal(t, "1", savedRec.DirectPayRevision)
+
+	// 4. 越权混合字段与非法 scope 拒绝。
+	_, err = svc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope: "DIRECT_PAY", Enabled: true, DirectPayEnabled: true, DirectPayRevision: "1",
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+	_, err = svc.SavePaymentSettings(ctx, &v1.SavePaymentSettingsRequest{
+		Scope: "UNKNOWN",
+	})
+	assertCodeError(t, err, xerr.RequestParamError)
+
+	// 5. DirectPayEnabled 与 ListDirectPayOptions 按 sort ASC 返回支付方式与固定比率常量。
+	dpEnabled, err := svc.DirectPayEnabled(ctx)
+	require.NoError(t, err)
+	require.True(t, dpEnabled)
+
+	opts, err := svc.ListDirectPayOptions(ctx, &v1.RechargeOptionsRequest{Terminal: channel.Desktop})
+	require.NoError(t, err)
+	require.True(t, opts.Enabled)
+	require.Equal(t, []string{channel.WeChat, channel.Alipay}, opts.Methods)
+	require.Equal(t, "1", opts.MinAmountFen)
+	require.Equal(t, "100000000", opts.MaxAmountFen)
+	require.Equal(t, "100", opts.PointsPerYuan)
+
+	// 仅支持 DESKTOP 不支持 MOBILE 的异常终端拒绝。
+	_, err = svc.ListDirectPayOptions(ctx, &v1.RechargeOptionsRequest{Terminal: "TV"})
+	assertCodeError(t, err, xerr.RequestParamError)
 }

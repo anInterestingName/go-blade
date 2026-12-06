@@ -12,9 +12,13 @@ const (
 	InboxEventPaymentRefundPending = "PAYMENT_REFUND_PENDING"
 	// InboxEventPaymentRefundResult 表示发往买家的充值退款审批结果通知事件类型。
 	InboxEventPaymentRefundResult = "PAYMENT_REFUND_RESULT"
+	// InboxEventDirectPurchaseFallback 表示发往买家的商品直付未成交兜底转余额通知事件类型。
+	InboxEventDirectPurchaseFallback = "DIRECT_PURCHASE_FALLBACK"
 
 	// InboxBizTypePaymentRefund 表示关联业务单据类型为充值退款单。
 	InboxBizTypePaymentRefund = "PAYMENT_REFUND"
+	// InboxBizTypeDirectPurchaseFallback 表示关联业务单据类型为直付兜底转余额意图单。
+	InboxBizTypeDirectPurchaseFallback = "DIRECT_PURCHASE_FALLBACK"
 
 	// InboxActionStatusOpen 表示待协同处理的待办通知状态。
 	InboxActionStatusOpen = "OPEN"
@@ -29,17 +33,20 @@ const (
 	InboxChannelMaskEmail int16 = 2
 )
 
-// KnownInboxEventTypes 返回当前 Phase 1 已注册的全部个人定向通知事件类型有序列表。
+// KnownInboxEventTypes 返回已注册的全部个人定向通知事件类型有序列表。
 func KnownInboxEventTypes() []string {
 	return []string{
 		InboxEventPaymentRefundPending,
 		InboxEventPaymentRefundResult,
+		InboxEventDirectPurchaseFallback,
 	}
 }
 
 // IsValidInboxEventType 校验事件类型是否属于受支持的个人定向通知事件域。
 func IsValidInboxEventType(eventType string) bool {
-	return eventType == InboxEventPaymentRefundPending || eventType == InboxEventPaymentRefundResult
+	return eventType == InboxEventPaymentRefundPending ||
+		eventType == InboxEventPaymentRefundResult ||
+		eventType == InboxEventDirectPurchaseFallback
 }
 
 // IsValidInboxActionStatus 校验收件箱协同状态是否合法。

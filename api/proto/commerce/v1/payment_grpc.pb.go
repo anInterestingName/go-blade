@@ -46,6 +46,11 @@ const (
 	CommercePaymentService_ListRechargeDiscrepancies_FullMethodName  = "/commerce.v1.CommercePaymentService/ListRechargeDiscrepancies"
 	CommercePaymentService_ResolveRechargeDiscrepancy_FullMethodName = "/commerce.v1.CommercePaymentService/ResolveRechargeDiscrepancy"
 	CommercePaymentService_NotifyPayment_FullMethodName              = "/commerce.v1.CommercePaymentService/NotifyPayment"
+	CommercePaymentService_GetDirectPayOptions_FullMethodName        = "/commerce.v1.CommercePaymentService/GetDirectPayOptions"
+	CommercePaymentService_CheckoutDirectPurchase_FullMethodName     = "/commerce.v1.CommercePaymentService/CheckoutDirectPurchase"
+	CommercePaymentService_ListMyDirectPurchases_FullMethodName      = "/commerce.v1.CommercePaymentService/ListMyDirectPurchases"
+	CommercePaymentService_GetMyDirectPurchase_FullMethodName        = "/commerce.v1.CommercePaymentService/GetMyDirectPurchase"
+	CommercePaymentService_CancelMyDirectPurchase_FullMethodName     = "/commerce.v1.CommercePaymentService/CancelMyDirectPurchase"
 )
 
 // CommercePaymentServiceClient is the client API for CommercePaymentService service.
@@ -81,6 +86,11 @@ type CommercePaymentServiceClient interface {
 	ListRechargeDiscrepancies(ctx context.Context, in *RechargeDiscrepancyListRequest, opts ...grpc.CallOption) (*RechargeDiscrepancyList, error)
 	ResolveRechargeDiscrepancy(ctx context.Context, in *ResolveRechargeDiscrepancyRequest, opts ...grpc.CallOption) (*RechargeDiscrepancy, error)
 	NotifyPayment(ctx context.Context, in *PaymentNotificationRequest, opts ...grpc.CallOption) (*PaymentNotificationReply, error)
+	GetDirectPayOptions(ctx context.Context, in *RechargeOptionsRequest, opts ...grpc.CallOption) (*DirectPayOptions, error)
+	CheckoutDirectPurchase(ctx context.Context, in *CheckoutDirectPurchaseRequest, opts ...grpc.CallOption) (*DirectPurchaseCheckout, error)
+	ListMyDirectPurchases(ctx context.Context, in *DirectPurchaseListRequest, opts ...grpc.CallOption) (*DirectPurchaseList, error)
+	GetMyDirectPurchase(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*DirectPurchaseCheckout, error)
+	CancelMyDirectPurchase(ctx context.Context, in *CancelMyDirectPurchaseRequest, opts ...grpc.CallOption) (*DirectPurchase, error)
 }
 
 type commercePaymentServiceClient struct {
@@ -361,6 +371,56 @@ func (c *commercePaymentServiceClient) NotifyPayment(ctx context.Context, in *Pa
 	return out, nil
 }
 
+func (c *commercePaymentServiceClient) GetDirectPayOptions(ctx context.Context, in *RechargeOptionsRequest, opts ...grpc.CallOption) (*DirectPayOptions, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DirectPayOptions)
+	err := c.cc.Invoke(ctx, CommercePaymentService_GetDirectPayOptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commercePaymentServiceClient) CheckoutDirectPurchase(ctx context.Context, in *CheckoutDirectPurchaseRequest, opts ...grpc.CallOption) (*DirectPurchaseCheckout, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DirectPurchaseCheckout)
+	err := c.cc.Invoke(ctx, CommercePaymentService_CheckoutDirectPurchase_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commercePaymentServiceClient) ListMyDirectPurchases(ctx context.Context, in *DirectPurchaseListRequest, opts ...grpc.CallOption) (*DirectPurchaseList, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DirectPurchaseList)
+	err := c.cc.Invoke(ctx, CommercePaymentService_ListMyDirectPurchases_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commercePaymentServiceClient) GetMyDirectPurchase(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*DirectPurchaseCheckout, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DirectPurchaseCheckout)
+	err := c.cc.Invoke(ctx, CommercePaymentService_GetMyDirectPurchase_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commercePaymentServiceClient) CancelMyDirectPurchase(ctx context.Context, in *CancelMyDirectPurchaseRequest, opts ...grpc.CallOption) (*DirectPurchase, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DirectPurchase)
+	err := c.cc.Invoke(ctx, CommercePaymentService_CancelMyDirectPurchase_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CommercePaymentServiceServer is the server API for CommercePaymentService service.
 // All implementations must embed UnimplementedCommercePaymentServiceServer
 // for forward compatibility.
@@ -394,6 +454,11 @@ type CommercePaymentServiceServer interface {
 	ListRechargeDiscrepancies(context.Context, *RechargeDiscrepancyListRequest) (*RechargeDiscrepancyList, error)
 	ResolveRechargeDiscrepancy(context.Context, *ResolveRechargeDiscrepancyRequest) (*RechargeDiscrepancy, error)
 	NotifyPayment(context.Context, *PaymentNotificationRequest) (*PaymentNotificationReply, error)
+	GetDirectPayOptions(context.Context, *RechargeOptionsRequest) (*DirectPayOptions, error)
+	CheckoutDirectPurchase(context.Context, *CheckoutDirectPurchaseRequest) (*DirectPurchaseCheckout, error)
+	ListMyDirectPurchases(context.Context, *DirectPurchaseListRequest) (*DirectPurchaseList, error)
+	GetMyDirectPurchase(context.Context, *IDRequest) (*DirectPurchaseCheckout, error)
+	CancelMyDirectPurchase(context.Context, *CancelMyDirectPurchaseRequest) (*DirectPurchase, error)
 	mustEmbedUnimplementedCommercePaymentServiceServer()
 }
 
@@ -484,6 +549,21 @@ func (UnimplementedCommercePaymentServiceServer) ResolveRechargeDiscrepancy(cont
 }
 func (UnimplementedCommercePaymentServiceServer) NotifyPayment(context.Context, *PaymentNotificationRequest) (*PaymentNotificationReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method NotifyPayment not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) GetDirectPayOptions(context.Context, *RechargeOptionsRequest) (*DirectPayOptions, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDirectPayOptions not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) CheckoutDirectPurchase(context.Context, *CheckoutDirectPurchaseRequest) (*DirectPurchaseCheckout, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckoutDirectPurchase not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) ListMyDirectPurchases(context.Context, *DirectPurchaseListRequest) (*DirectPurchaseList, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListMyDirectPurchases not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) GetMyDirectPurchase(context.Context, *IDRequest) (*DirectPurchaseCheckout, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetMyDirectPurchase not implemented")
+}
+func (UnimplementedCommercePaymentServiceServer) CancelMyDirectPurchase(context.Context, *CancelMyDirectPurchaseRequest) (*DirectPurchase, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelMyDirectPurchase not implemented")
 }
 func (UnimplementedCommercePaymentServiceServer) mustEmbedUnimplementedCommercePaymentServiceServer() {
 }
@@ -993,6 +1073,96 @@ func _CommercePaymentService_NotifyPayment_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommercePaymentService_GetDirectPayOptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RechargeOptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).GetDirectPayOptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_GetDirectPayOptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).GetDirectPayOptions(ctx, req.(*RechargeOptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommercePaymentService_CheckoutDirectPurchase_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckoutDirectPurchaseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).CheckoutDirectPurchase(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_CheckoutDirectPurchase_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).CheckoutDirectPurchase(ctx, req.(*CheckoutDirectPurchaseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommercePaymentService_ListMyDirectPurchases_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DirectPurchaseListRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).ListMyDirectPurchases(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_ListMyDirectPurchases_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).ListMyDirectPurchases(ctx, req.(*DirectPurchaseListRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommercePaymentService_GetMyDirectPurchase_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(IDRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).GetMyDirectPurchase(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_GetMyDirectPurchase_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).GetMyDirectPurchase(ctx, req.(*IDRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommercePaymentService_CancelMyDirectPurchase_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelMyDirectPurchaseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommercePaymentServiceServer).CancelMyDirectPurchase(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommercePaymentService_CancelMyDirectPurchase_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommercePaymentServiceServer).CancelMyDirectPurchase(ctx, req.(*CancelMyDirectPurchaseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CommercePaymentService_ServiceDesc is the grpc.ServiceDesc for CommercePaymentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1107,6 +1277,26 @@ var CommercePaymentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "NotifyPayment",
 			Handler:    _CommercePaymentService_NotifyPayment_Handler,
+		},
+		{
+			MethodName: "GetDirectPayOptions",
+			Handler:    _CommercePaymentService_GetDirectPayOptions_Handler,
+		},
+		{
+			MethodName: "CheckoutDirectPurchase",
+			Handler:    _CommercePaymentService_CheckoutDirectPurchase_Handler,
+		},
+		{
+			MethodName: "ListMyDirectPurchases",
+			Handler:    _CommercePaymentService_ListMyDirectPurchases_Handler,
+		},
+		{
+			MethodName: "GetMyDirectPurchase",
+			Handler:    _CommercePaymentService_GetMyDirectPurchase_Handler,
+		},
+		{
+			MethodName: "CancelMyDirectPurchase",
+			Handler:    _CommercePaymentService_CancelMyDirectPurchase_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

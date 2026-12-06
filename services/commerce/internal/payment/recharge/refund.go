@@ -14,6 +14,7 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
 	"gorm.io/gorm"
 )
 
@@ -53,6 +54,22 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 		}
 		if err := orderQuery(tx).Where("r.id = ?", id).Take(&order).Error; err != nil {
 			return err
+		}
+		if loadRechargeOrderScene(tx, id) == model.OrderSceneDirectPurchase {
+			var dp struct {
+				IntentState string `gorm:"column:intent_state"`
+			}
+			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ?", id)).
+				Select("intent_state").Take(&dp).Error
+			if errors.Is(dpErr, gorm.ErrRecordNotFound) {
+				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)
+			}
+			if dpErr != nil {
+				return dpErr
+			}
+			if dp.IntentState != model.DirectPurchaseStateFallbackCredited {
+				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)
+			}
 		}
 		if order.PaymentState != "PAID" {
 			return domain.Fail(xerr.CommerceConflict)

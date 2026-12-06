@@ -183,11 +183,11 @@ func TestPaymentServerRefundReviewAuthorization(t *testing.T) {
 	})
 
 	_, err := paymentSvc.ApplyMyRefund(actor(8), &v1.ApplyMyRefundRequest{RechargeId: "1", RequestId: "req_auth_check_01", Reason: "test"})
-	require.Equal(t, v1.PermissionMyRecharge, denyAll.seenAction)
+	require.Equal(t, v1.PermissionShopRedeem, denyAll.seenAction)
 	wantCode(t, err, xerr.Forbidden)
 
 	_, err = paymentSvc.CancelMyRefund(actor(8), &v1.CancelMyRefundRequest{Id: "1", Revision: "1"})
-	require.Equal(t, v1.PermissionMyRecharge, denyAll.seenAction)
+	require.Equal(t, v1.PermissionShopRedeem, denyAll.seenAction)
 	wantCode(t, err, xerr.Forbidden)
 
 	_, err = paymentSvc.ListRefundReviews(actor(7), &v1.RefundReviewListRequest{})

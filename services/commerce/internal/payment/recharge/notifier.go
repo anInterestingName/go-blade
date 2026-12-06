@@ -23,12 +23,14 @@ import (
 )
 
 const (
-	inboxEventRefundPending  = "PAYMENT_REFUND_PENDING"
-	inboxEventRefundResult   = "PAYMENT_REFUND_RESULT"
-	inboxBizTypeRefund       = "PAYMENT_REFUND"
-	inboxBizTypeRefundManual = "PAYMENT_REFUND_MANUAL"
-	inboxActionStatusOpen    = "OPEN"
-	inboxActionStatusInfo    = "INFO"
+	inboxEventRefundPending          = "PAYMENT_REFUND_PENDING"
+	inboxEventRefundResult           = "PAYMENT_REFUND_RESULT"
+	inboxEventDirectPurchaseFallback = "DIRECT_PURCHASE_FALLBACK"
+	inboxBizTypeRefund               = "PAYMENT_REFUND"
+	inboxBizTypeRefundManual         = "PAYMENT_REFUND_MANUAL"
+	inboxBizTypeDirectFallback       = "DIRECT_PURCHASE_FALLBACK"
+	inboxActionStatusOpen            = "OPEN"
+	inboxActionStatusInfo            = "INFO"
 
 	notifyRPCTimeout             = 3 * time.Second
 	refundNotifyCompensateWindow = 24 * time.Hour
@@ -470,5 +472,87 @@ func (s Service) compensatePendingRefundNotifications(ctx context.Context, sessi
 		if len(rows) < refundNotifyCompensateBatch {
 			return nil
 		}
+	}
+}
+
+// DeskDirectPurchaseNotifier 通过 Desk 机器 RPC 向直付兜底买家推送站内通知与 SSE 事件。
+type DeskDirectPurchaseNotifier struct {
+	Tenant  string
+	Desk    DeskInboxClient
+	Timeout time.Duration
+}
+
+// NewDeskDirectPurchaseNotifier 构造直付兜底买家定向通知器；Desk 客户端缺失时返回 nil。
+func NewDeskDirectPurchaseNotifier(tenantID string, desk DeskInboxClient) DirectPurchaseNotifier {
+	cleanTenant := strings.TrimSpace(tenantID)
+	if cleanTenant == "" || desk == nil {
+		return nil
+	}
+	return DeskDirectPurchaseNotifier{
+		Tenant:  cleanTenant,
+		Desk:    desk,
+		Timeout: notifyRPCTimeout,
+	}
+}
+
+func (n DeskDirectPurchaseNotifier) timeout() time.Duration {
+	if n.Timeout > 0 {
+		return n.Timeout
+	}
+	return notifyRPCTimeout
+}
+
+// NotifyDirectPurchaseFallback 在 FALLBACK_CREDITED 事务提交后向买家本人推送定向通知；失败仅打点告警。
+func (n DeskDirectPurchaseNotifier) NotifyDirectPurchaseFallback(ctx context.Context, outcome DirectFulfillOutcome) {
+	if n.Tenant == "" || n.Desk == nil || outcome.DirectID <= 0 || outcome.BuyerID <= 0 {
+		return
+	}
+	callCtx, cancel := machineNotifyContext(ctx, n.Tenant, n.timeout())
+	defer cancel()
+
+	_, err := n.Desk.SendTargetedNotification(callCtx, &deskv1.SendTargetedNotificationRequest{
+		TenantId:         n.Tenant,
+		RecipientUserIds: []int64{outcome.BuyerID.Int64()},
+		EventType:        inboxEventDirectPurchaseFallback,
+		BizType:          inboxBizTypeDirectFallback,
+		BizId:            outcome.DirectID.Int64(),
+		Title:            "直付商品暂未自动成交，实付款项已转入余额",
+		Summary:          buildDirectFallbackSummary(outcome),
+		ActionUrl:        "/commerce/my-orders?view=direct&id=" + outcome.DirectID.String(),
+		ActionStatus:     inboxActionStatusInfo,
+	})
+	if err != nil {
+		logx.WithContext(callCtx).Errorw("投递直付兜底转余额通知失败",
+			logx.Field("direct_purchase_id", outcome.DirectID.String()),
+			logx.Field("fallback_reason", outcome.FallbackReason),
+			logx.Field("reason", errorCategory(err)))
+	}
+}
+
+func buildDirectFallbackSummary(outcome DirectFulfillOutcome) string {
+	product := strings.TrimSpace(outcome.ProductName)
+	if product == "" {
+		product = "商品直付"
+	}
+	return fmt.Sprintf("商品「%s」实付 ¥%s 未完成自动成交（%s），款项已安全保留在您的账户余额，可重新购买或申请原路退款。",
+		product, formatFenYuan(outcome.CashAmountFen), directFallbackReasonText(outcome.FallbackReason))
+}
+
+func directFallbackReasonText(reason string) string {
+	switch reason {
+	case "OUT_OF_STOCK":
+		return "商品库存不足"
+	case "SALE_CHANGED":
+		return "商品价格或规格已变更"
+	case "NOT_SALEABLE":
+		return "商品已下架或停售"
+	case "INSUFFICIENT_BALANCE":
+		return "账户余额不足"
+	case "VPN_CONFLICT":
+		return "服务订阅条件冲突或暂不可售"
+	case "FILE_UNAVAILABLE":
+		return "电子资料暂不可用"
+	default:
+		return "未满足当前自动成交条件"
 	}
 }

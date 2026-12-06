@@ -310,7 +310,8 @@ service CommercePaymentService {
       }
       auth: {
         access: PERMISSION
-        permissions: ["commerce:me:recharge"]
+        permissions: ["commerce:me:recharge", "commerce:shop:redeem"]
+        permission_mode: ANY
         exact_permission: true
       }
     };
@@ -326,7 +327,8 @@ service CommercePaymentService {
       }
       auth: {
         access: PERMISSION
-        permissions: ["commerce:me:recharge"]
+        permissions: ["commerce:me:recharge", "commerce:shop:redeem"]
+        permission_mode: ANY
         exact_permission: true
       }
     };
@@ -472,6 +474,86 @@ service CommercePaymentService {
       }
     };
   }
+  rpc GetDirectPayOptions(RechargeOptionsRequest) returns (DirectPayOptions) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/shop/direct-pay/options"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:redeem"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc CheckoutDirectPurchase(CheckoutDirectPurchaseRequest) returns (DirectPurchaseCheckout) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/shop/direct-pay/checkout"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "sku_id"
+        before_invoke_hook: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:redeem"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc ListMyDirectPurchases(DirectPurchaseListRequest) returns (DirectPurchaseList) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/direct-purchases"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:redeem"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc GetMyDirectPurchase(IDRequest) returns (DirectPurchaseCheckout) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-commerce/me/direct-purchases/detail"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:redeem"]
+        exact_permission: true
+      }
+    };
+  }
+  rpc CancelMyDirectPurchase(CancelMyDirectPurchaseRequest) returns (DirectPurchase) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/direct-purchases/cancel"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:shop:redeem"]
+        exact_permission: true
+      }
+    };
+  }
 }
 
 // PaymentSettings 是支付总开关、商户、绑定和档位的当前租户视图。
@@ -486,6 +568,9 @@ message PaymentSettings {
   bool encryption_ready = 7;
   repeated string readiness_issues = 8;
   CustomRechargePolicy custom_policy = 9;
+  bool direct_pay_enabled = 10;
+  string direct_pay_revision = 11;
+  repeated string direct_pay_readiness_issues = 12;
 }
 
 message SavePaymentSettingsRequest {
@@ -493,6 +578,10 @@ message SavePaymentSettingsRequest {
   string revision = 2;
   // 设置地址时仅修改地址，并使用 addresses.revision。
   PaymentAddresses addresses = 3;
+  // scope 为可选保存范围："RECHARGE"、"DIRECT_PAY" 或 "ADDRESSES"；空值兼容保存充值开关与地址。
+  string scope = 4;
+  bool direct_pay_enabled = 5;
+  string direct_pay_revision = 6;
 }
 
 // PaymentAddresses 保存公网通知源站和用户支付结果地址。
@@ -735,6 +824,12 @@ message RechargeOrder {
   string user_refund_disabled_reason = 21;
   // user_refund_ticket 为最近一笔面向买家展示的脱敏退款工单进度。
   UserRefundTicket user_refund_ticket = 22;
+  // order_scene 为 RECHARGE（主动余额充值）或 DIRECT_PURCHASE（商品直付收款）。
+  string order_scene = 23;
+  // direct_order_id 为已自动成交直付收款单关联的商品订单 ID，未成交或主动充值时为空串。
+  string direct_order_id = 24;
+  // direct_purchase_id 为商品直付收款单关联的直付意图 ID，主动充值时为空串。
+  string direct_purchase_id = 25;
 }
 
 // UserRefundTicket 向买家返回脱敏后的充值退款工单进度，不含商户号、渠道及内部缺口明细。
@@ -768,6 +863,8 @@ message AdminRechargeListRequest {
   string buyer_id = 3 [(blade.v1.field).id_string = true];
   string payment_state = 4;
   string merchant_order_no = 5;
+  // order_scene 为可选业务场景筛选：""（全部）、"RECHARGE" 或 "DIRECT_PURCHASE"。
+  string order_scene = 6;
 }
 
 message AdminRechargeOrder {
@@ -992,4 +1089,83 @@ message PaymentNotificationReply {
   int32 status = 1;
   string content_type = 2;
   bytes body = 3;
+}
+
+// DirectPayOptions 返回当前租户商品在线直付可用性与渠道选项。
+message DirectPayOptions {
+  bool enabled = 1;
+  repeated string methods = 2;
+  string min_amount_fen = 3;
+  string max_amount_fen = 4;
+  string points_per_yuan = 5;
+}
+
+// CheckoutDirectPurchaseRequest 提交商品在线直付或余额组合支付下单请求。
+message CheckoutDirectPurchaseRequest {
+  string sku_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int32 quantity = 2 [(blade.v1.field).required = true];
+  string sale_revision = 3 [(blade.v1.field) = {required: true, id_string: true}];
+  bool use_balance = 4 [(blade.v1.field).required = true];
+  string expected_balance_points = 5 [(blade.v1.field).id_string = true];
+  string expected_cash_amount_fen = 6 [(blade.v1.field) = {required: true, id_string: true}];
+  string method = 7 [(blade.v1.field).required = true];
+  string terminal = 8 [(blade.v1.field).required = true];
+  string request_id = 9;
+  string confirmation = 10;
+  // client_ip 由 Gateway 根据可信代理边界注入。
+  string client_ip = 11 [(blade.v1.field).server_injected = true];
+}
+
+// DirectPurchase 描述单笔商品直付或余额组合支付意图及自动成交/兜底状态。
+message DirectPurchase {
+  string id = 1;
+  string recharge_id = 2;
+  string product_id = 3;
+  string sku_id = 4;
+  string product_name = 5;
+  string sku_name = 6;
+  string delivery_type = 7;
+  int32 quantity = 8;
+  string total_points = 9;
+  bool use_balance = 10;
+  string expected_balance_points = 11;
+  string cash_points = 12;
+  string cash_amount_fen = 13;
+  string cash_method = 14;
+  string intent_state = 15;
+  string order_id = 16;
+  string fallback_reason = 17;
+  bool user_refundable = 18;
+  string user_refund_disabled_reason = 19;
+  UserRefundTicket refund_ticket = 20;
+  string expires_at = 21;
+  string created_at = 22;
+  string updated_at = 23;
+}
+
+// DirectPurchaseCheckout 返回直付下单或详情轮询的意图、收银指令与快速成交订单详情。
+message DirectPurchaseCheckout {
+  DirectPurchase intent = 1;
+  PaymentInstruction instruction = 2;
+  OrderDetail order = 3;
+}
+
+// DirectPurchaseListRequest 分页查询当前买家的商品直付意图列表。
+message DirectPurchaseListRequest {
+  int32 current = 1;
+  int32 size = 2;
+  string intent_state = 3;
+}
+
+// DirectPurchaseList 返回当前买家分页后的直付意图列表。
+message DirectPurchaseList {
+  repeated DirectPurchase records = 1;
+  string total = 2;
+  int32 current = 3;
+  int32 size = 4;
+}
+
+// CancelMyDirectPurchaseRequest 取消当前买家本租户下未支付的直付意图单。
+message CancelMyDirectPurchaseRequest {
+  string id = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }

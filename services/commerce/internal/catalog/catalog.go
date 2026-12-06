@@ -33,6 +33,11 @@ type Files interface {
 	PrepareFile(context.Context, snowflake.ID) (*model.ProductAsset, error)
 }
 
+// DirectPayChecker 判断当前租户是否已开启商品在线直付且存在可用支付方式。
+type DirectPayChecker interface {
+	DirectPayAvailable(context.Context) (bool, error)
+}
+
 // Service 持有目录依赖，所有写操作在本地事务内检查CAS。
 type Service struct {
 	// DB 是商城连接池。
@@ -43,6 +48,8 @@ type Service struct {
 	Files Files
 	// Providers 核验可信交付方的目录和销售开关。
 	Providers servicefulfillment.Providers
+	// DirectPay 可选检查当前租户直付可用性，未装配时按未开启直付处理。
+	DirectPay DirectPayChecker
 }
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -681,8 +688,28 @@ func buyerPointsBalance(s *domain.Session) (int64, bool, error) {
 	return acc.Available, acc.Status == model.AccountActive, nil
 }
 
-func redeemableProductPredicate(tenant string, available int64, sales []string) (string, []any) {
-	args := []any{tenant, available}
+func (c Service) directPayAvailable(ctx context.Context) (bool, error) {
+	if c.DirectPay == nil {
+		return false, nil
+	}
+	ok, err := c.DirectPay.DirectPayAvailable(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		// 直付开关短暂不可读时安全退回余额过滤，避免货架查询整体失败。
+		return false, nil
+	}
+	return ok, nil
+}
+
+func redeemableProductPredicate(tenant string, available int64, ignoreBalance bool, sales []string) (string, []any) {
+	args := []any{tenant}
+	priceClause := "sku.points_price > 0"
+	if !ignoreBalance {
+		priceClause += " AND sku.points_price <= ?"
+		args = append(args, available)
+	}
 	serviceClause := "1 = 0"
 	if len(sales) > 0 {
 		serviceClause = "(blade_commerce_product.delivery_type = 'SERVICE' AND EXISTS (SELECT 1 FROM blade_commerce_service_binding sb WHERE sb.tenant_id = sku.tenant_id AND sb.sku_id = sku.id AND sb.provider_code IN ?))"
@@ -691,7 +718,7 @@ func redeemableProductPredicate(tenant string, available int64, sales []string) 
 	expr := `EXISTS (
 		SELECT 1 FROM blade_commerce_sku sku
 		WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id
-		  AND sku.is_deleted = 0 AND sku.status = 1 AND sku.points_price > 0 AND sku.points_price <= ?
+		  AND sku.is_deleted = 0 AND sku.status = 1 AND ` + priceClause + `
 		  AND (
 			(blade_commerce_product.delivery_type = 'CARD' AND EXISTS (SELECT 1 FROM blade_commerce_card c WHERE c.tenant_id = sku.tenant_id AND c.sku_id = sku.id AND c.is_deleted = 0 AND c.status = 1))
 			OR (blade_commerce_product.delivery_type = 'FILE' AND EXISTS (SELECT 1 FROM blade_commerce_product_asset pa WHERE pa.tenant_id = sku.tenant_id AND pa.sku_id = sku.id))
@@ -701,7 +728,7 @@ func redeemableProductPredicate(tenant string, available int64, sales []string) 
 	return expr, args
 }
 
-func (c Service) filterRedeemableServiceProducts(ctx context.Context, s *domain.Session, candidates []model.Product, available int64, sales []string) ([]model.Product, error) {
+func (c Service) filterRedeemableServiceProducts(ctx context.Context, s *domain.Session, candidates []model.Product, available int64, ignoreBalance bool, sales []string) ([]model.Product, error) {
 	serviceIDs := make([]snowflake.ID, 0)
 	for _, p := range candidates {
 		if p.DeliveryType == model.DeliveryService {
@@ -711,9 +738,12 @@ func (c Service) filterRedeemableServiceProducts(ctx context.Context, s *domain.
 	if len(serviceIDs) == 0 || len(sales) == 0 {
 		return candidates, nil
 	}
+	skuQ := s.Live("sku").Where("product_id IN ? AND status = 1 AND points_price > 0", serviceIDs)
+	if !ignoreBalance {
+		skuQ = skuQ.Where("points_price <= ?", available)
+	}
 	var skus []model.SKU
-	if err := s.Live("sku").Where("product_id IN ? AND status = 1 AND points_price > 0 AND points_price <= ?", serviceIDs, available).
-		Order("sort,id").Find(&skus).Error; err != nil {
+	if err := skuQ.Order("sort,id").Find(&skus).Error; err != nil {
 		return nil, err
 	}
 	skuIDs := make([]snowflake.ID, 0, len(skus))
@@ -851,14 +881,18 @@ func (c Service) ListProducts(ctx context.Context, r *v1.ProductListRequest, buy
 	}
 	var rows []model.Product
 	if buyer && r.OnlyRedeemable {
+		directPayOK, err := c.directPayAvailable(ctx)
+		if err != nil {
+			return nil, err
+		}
 		available, active, err := buyerPointsBalance(s)
 		if err != nil {
 			return nil, err
 		}
-		if !active || available <= 0 {
+		if !active || (!directPayOK && available <= 0) {
 			return out, nil
 		}
-		pred, predArgs := redeemableProductPredicate(s.Tenant, available, sales)
+		pred, predArgs := redeemableProductPredicate(s.Tenant, available, directPayOK, sales)
 		q = q.Where(pred, predArgs...)
 		var serviceCount int64
 		if err := q.Session(&gorm.Session{}).Where("blade_commerce_product.delivery_type = ?", model.DeliveryService).Count(&serviceCount).Error; err != nil {
@@ -869,7 +903,7 @@ func (c Service) ListProducts(ctx context.Context, r *v1.ProductListRequest, buy
 			if e := q.Order(productOrderClause(s.Tenant, r.SortBy, buyer, sales)).Find(&candidates).Error; e != nil {
 				return nil, e
 			}
-			filtered, err := c.filterRedeemableServiceProducts(ctx, s, candidates, available, sales)
+			filtered, err := c.filterRedeemableServiceProducts(ctx, s, candidates, available, directPayOK, sales)
 			if err != nil {
 				return nil, err
 			}

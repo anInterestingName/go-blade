@@ -757,6 +757,8 @@ message Entry {
   string create_user = 11;
   // UTC RFC3339毫秒
   string create_time = 12;
+  // 关联商品订单ID（仅直付购买或余额购买场景可选返回）
+  string order_id = 13;
 }
 
 // EntryListRequest 查询账本分页；本人查询禁止传账户或所有者。
@@ -769,6 +771,8 @@ message EntryListRequest {
   string account_id = 3 [(blade.v1.field).id_string = true];
   // 可选来源
   string source_type = 4;
+  // 是否展开纯直付 0 净变动过账流水（默认 false 折叠；仅本人余额明细使用）
+  bool include_direct_pass_through = 5;
 }
 
 // EntryList 返回账本分页。
@@ -872,6 +876,18 @@ message Order {
   int32 card_used_count = 22;
   // 成交快照：商品是否支持退换
   bool refundable = 23;
+  // 订单中实际由余额支付/抵扣的金额（十进制整数，单位=分）
+  string balance_points = 24;
+  // 订单中由直付现金折算的余额（十进制整数，固定等于 cash_amount_fen）
+  string cash_points = 25;
+  // 订单中通过渠道实付的人民币分（十进制整数；纯余额单为 "0"）
+  string cash_amount_fen = 26;
+  // 渠道支付方式：ALIPAY、WECHAT 或空串
+  string cash_method = 27;
+  // 关联商品直付意图ID（纯余额单为空串）
+  string direct_purchase_id = 28;
+  // 关联收款单ID（仅运营端或本人直付兜底场景按需返回）
+  string recharge_id = 29;
 }
 
 // OrderItem 返回不可变成交快照。
@@ -953,6 +969,8 @@ message OrderListRequest {
   string fulfillment_status = 7;
   // 仅后台可选买家关键词（账号前缀、昵称前缀、完整邮箱或精确ID）
   string buyer_keyword = 8;
+  // 可选付款方式筛选（"" / "BALANCE" / "DIRECT_PAY" / "MIXED"）
+  string settlement_method = 9;
 }
 
 // OrderStatusCounts 返回当前筛选范围下各履约状态的订单分布计数。

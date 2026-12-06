@@ -18,6 +18,8 @@ import (
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
 
@@ -31,6 +33,11 @@ const (
 
 // ApplyMyRefund 校验买家自助退款条件并创建待人工审核的退款工单（绝不自动原路退款）。
 func (s Service) ApplyMyRefund(ctx context.Context, req *v1.ApplyMyRefundRequest) (*v1.UserRefundTicket, error) {
+	return s.ApplyMyRefundScoped(ctx, req, false)
+}
+
+// ApplyMyRefundScoped 校验买家自助退款条件并创建待人工审核退款工单；directOnly 为 true 时仅允许操作 DIRECT_PURCHASE 场景订单。
+func (s Service) ApplyMyRefundScoped(ctx context.Context, req *v1.ApplyMyRefundRequest, directOnly bool) (*v1.UserRefundTicket, error) {
 	session, err := s.open(ctx)
 	if err != nil {
 		return nil, err
@@ -48,12 +55,32 @@ func (s Service) ApplyMyRefund(ctx context.Context, req *v1.ApplyMyRefundRequest
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
 		order, refund, isReplay = orderRow{}, refundRow{}, false
 
-		// 1. 严格遵循全局防死锁加锁顺序：recharge_order -> asset_account -> payment_refund。
+		// 1. 严格遵循全局防死锁加锁顺序：recharge_order -> direct_purchase -> asset_account -> payment_refund。
 		if err := lockRechargeByBuyer(tx, rechargeID); err != nil {
 			return err
 		}
 		if err := orderQuery(tx).Where("r.id = ? AND r.buyer_id = ?", rechargeID, tx.Actor.UserID).Take(&order).Error; err != nil {
 			return err
+		}
+		orderScene := loadRechargeOrderScene(tx, rechargeID)
+		if directOnly && orderScene != model.OrderSceneDirectPurchase {
+			return status.Error(codes.PermissionDenied, "无操作普通充值订单退款的权限")
+		}
+		if orderScene == model.OrderSceneDirectPurchase {
+			var dp struct {
+				IntentState string `gorm:"column:intent_state"`
+			}
+			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ? AND buyer_id = ?", rechargeID, tx.Actor.UserID)).
+				Select("intent_state").Take(&dp).Error
+			if errors.Is(dpErr, gorm.ErrRecordNotFound) {
+				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)
+			}
+			if dpErr != nil {
+				return dpErr
+			}
+			if dp.IntentState != model.DirectPurchaseStateFallbackCredited {
+				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)
+			}
 		}
 		account, err := lockAccountForOrder(tx, order.AccountID, order.BuyerID)
 		if err != nil {
@@ -184,6 +211,11 @@ func (s Service) ApplyMyRefund(ctx context.Context, req *v1.ApplyMyRefundRequest
 
 // CancelMyRefund 校验买家归属、待审核状态与乐观锁版本，原子撤回申请并释放占用积分或恢复入账。
 func (s Service) CancelMyRefund(ctx context.Context, req *v1.CancelMyRefundRequest) (*v1.UserRefundTicket, error) {
+	return s.CancelMyRefundScoped(ctx, req, false)
+}
+
+// CancelMyRefundScoped 校验买家归属与待审核状态；directOnly 为 true 时仅允许操作 DIRECT_PURCHASE 场景订单。
+func (s Service) CancelMyRefundScoped(ctx context.Context, req *v1.CancelMyRefundRequest, directOnly bool) (*v1.UserRefundTicket, error) {
 	session, err := s.open(ctx)
 	if err != nil {
 		return nil, err
@@ -208,6 +240,9 @@ func (s Service) CancelMyRefund(ctx context.Context, req *v1.CancelMyRefundReque
 		}
 		if err := orderQuery(tx).Where("r.id = ? AND r.buyer_id = ?", rechargeID, tx.Actor.UserID).Take(&order).Error; err != nil {
 			return err
+		}
+		if directOnly && loadRechargeOrderScene(tx, rechargeID) != model.OrderSceneDirectPurchase {
+			return status.Error(codes.PermissionDenied, "无权撤销普通充值订单退款申请")
 		}
 		if _, err := lockAccountForOrder(tx, order.AccountID, order.BuyerID); err != nil {
 			return err
@@ -279,6 +314,19 @@ func (s Service) CancelMyRefund(ctx context.Context, req *v1.CancelMyRefundReque
 		s.RefundNotifier.NotifyRefundResolved(ctx, refund.ID, order.ID, order.BuyerID, order.AmountFen, order.Points, "BUYER_CANCELLED", session.Actor.UserID, session.Actor.UserName, "")
 	}
 	return refund.userTicket(), nil
+}
+
+func loadRechargeOrderScene(tx *domain.Session, rechargeID snowflake.ID) string {
+	if !isPostgresSession(tx) && !tx.DB.Migrator().HasTable(&model.DirectPurchase{}) {
+		return model.OrderSceneRecharge
+	}
+	var row struct {
+		OrderScene string `gorm:"column:order_scene"`
+	}
+	if err := tx.Live("recharge_order").Select("order_scene").Where("id = ?", rechargeID).Take(&row).Error; err != nil || row.OrderScene == "" {
+		return model.OrderSceneRecharge
+	}
+	return row.OrderScene
 }
 
 // ListRefundReviews 按运营数据范围分页查询充值退款审核队列，并返回当前可见的待审核数量。

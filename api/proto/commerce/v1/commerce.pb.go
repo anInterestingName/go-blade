@@ -4483,7 +4483,9 @@ type Entry struct {
 	// 操作者
 	CreateUser string `protobuf:"bytes,11,opt,name=create_user,json=createUser,proto3" json:"create_user,omitempty"`
 	// UTC RFC3339毫秒
-	CreateTime    string `protobuf:"bytes,12,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	CreateTime string `protobuf:"bytes,12,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 关联商品订单ID（仅直付购买或余额购买场景可选返回）
+	OrderId       string `protobuf:"bytes,13,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4602,6 +4604,13 @@ func (x *Entry) GetCreateTime() string {
 	return ""
 }
 
+func (x *Entry) GetOrderId() string {
+	if x != nil {
+		return x.OrderId
+	}
+	return ""
+}
+
 // EntryListRequest 查询账本分页；本人查询禁止传账户或所有者。
 type EntryListRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -4612,9 +4621,11 @@ type EntryListRequest struct {
 	// 仅后台可选账户
 	AccountId string `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	// 可选来源
-	SourceType    string `protobuf:"bytes,4,opt,name=source_type,json=sourceType,proto3" json:"source_type,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SourceType string `protobuf:"bytes,4,opt,name=source_type,json=sourceType,proto3" json:"source_type,omitempty"`
+	// 是否展开纯直付 0 净变动过账流水（默认 false 折叠；仅本人余额明细使用）
+	IncludeDirectPassThrough bool `protobuf:"varint,5,opt,name=include_direct_pass_through,json=includeDirectPassThrough,proto3" json:"include_direct_pass_through,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *EntryListRequest) Reset() {
@@ -4673,6 +4684,13 @@ func (x *EntryListRequest) GetSourceType() string {
 		return x.SourceType
 	}
 	return ""
+}
+
+func (x *EntryListRequest) GetIncludeDirectPassThrough() bool {
+	if x != nil {
+		return x.IncludeDirectPassThrough
+	}
+	return false
 }
 
 // EntryList 返回账本分页。
@@ -5083,7 +5101,19 @@ type Order struct {
 	// CARD 订单中买家已标记使用的卡密份数。
 	CardUsedCount int32 `protobuf:"varint,22,opt,name=card_used_count,json=cardUsedCount,proto3" json:"card_used_count,omitempty"`
 	// 成交快照：商品是否支持退换
-	Refundable    bool `protobuf:"varint,23,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	Refundable bool `protobuf:"varint,23,opt,name=refundable,proto3" json:"refundable,omitempty"`
+	// 订单中实际由余额支付/抵扣的金额（十进制整数，单位=分）
+	BalancePoints string `protobuf:"bytes,24,opt,name=balance_points,json=balancePoints,proto3" json:"balance_points,omitempty"`
+	// 订单中由直付现金折算的余额（十进制整数，固定等于 cash_amount_fen）
+	CashPoints string `protobuf:"bytes,25,opt,name=cash_points,json=cashPoints,proto3" json:"cash_points,omitempty"`
+	// 订单中通过渠道实付的人民币分（十进制整数；纯余额单为 "0"）
+	CashAmountFen string `protobuf:"bytes,26,opt,name=cash_amount_fen,json=cashAmountFen,proto3" json:"cash_amount_fen,omitempty"`
+	// 渠道支付方式：ALIPAY、WECHAT 或空串
+	CashMethod string `protobuf:"bytes,27,opt,name=cash_method,json=cashMethod,proto3" json:"cash_method,omitempty"`
+	// 关联商品直付意图ID（纯余额单为空串）
+	DirectPurchaseId string `protobuf:"bytes,28,opt,name=direct_purchase_id,json=directPurchaseId,proto3" json:"direct_purchase_id,omitempty"`
+	// 关联收款单ID（仅运营端或本人直付兜底场景按需返回）
+	RechargeId    string `protobuf:"bytes,29,opt,name=recharge_id,json=rechargeId,proto3" json:"recharge_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5277,6 +5307,48 @@ func (x *Order) GetRefundable() bool {
 		return x.Refundable
 	}
 	return false
+}
+
+func (x *Order) GetBalancePoints() string {
+	if x != nil {
+		return x.BalancePoints
+	}
+	return ""
+}
+
+func (x *Order) GetCashPoints() string {
+	if x != nil {
+		return x.CashPoints
+	}
+	return ""
+}
+
+func (x *Order) GetCashAmountFen() string {
+	if x != nil {
+		return x.CashAmountFen
+	}
+	return ""
+}
+
+func (x *Order) GetCashMethod() string {
+	if x != nil {
+		return x.CashMethod
+	}
+	return ""
+}
+
+func (x *Order) GetDirectPurchaseId() string {
+	if x != nil {
+		return x.DirectPurchaseId
+	}
+	return ""
+}
+
+func (x *Order) GetRechargeId() string {
+	if x != nil {
+		return x.RechargeId
+	}
+	return ""
 }
 
 // OrderItem 返回不可变成交快照。
@@ -5646,9 +5718,11 @@ type OrderListRequest struct {
 	// 可选履约状态筛选（DISPATCH_PENDING/PROCESSING/UNCERTAIN/DELIVERED/NOT_DELIVERED）
 	FulfillmentStatus string `protobuf:"bytes,7,opt,name=fulfillment_status,json=fulfillmentStatus,proto3" json:"fulfillment_status,omitempty"`
 	// 仅后台可选买家关键词（账号前缀、昵称前缀、完整邮箱或精确ID）
-	BuyerKeyword  string `protobuf:"bytes,8,opt,name=buyer_keyword,json=buyerKeyword,proto3" json:"buyer_keyword,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	BuyerKeyword string `protobuf:"bytes,8,opt,name=buyer_keyword,json=buyerKeyword,proto3" json:"buyer_keyword,omitempty"`
+	// 可选付款方式筛选（"" / "BALANCE" / "DIRECT_PAY" / "MIXED"）
+	SettlementMethod string `protobuf:"bytes,9,opt,name=settlement_method,json=settlementMethod,proto3" json:"settlement_method,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *OrderListRequest) Reset() {
@@ -5733,6 +5807,13 @@ func (x *OrderListRequest) GetFulfillmentStatus() string {
 func (x *OrderListRequest) GetBuyerKeyword() string {
 	if x != nil {
 		return x.BuyerKeyword
+	}
+	return ""
+}
+
+func (x *OrderListRequest) GetSettlementMethod() string {
+	if x != nil {
+		return x.SettlementMethod
 	}
 	return ""
 }
@@ -6959,7 +7040,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x17SetAccountStatusRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\x05R\x06status\x12-\n" +
-	"\x0estate_revision\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\rstateRevision\"\xf9\x02\n" +
+	"\x0estate_revision\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\rstateRevision\"\x94\x03\n" +
 	"\x05Entry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -6978,14 +7059,16 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\vcreate_user\x18\v \x01(\tR\n" +
 	"createUser\x12\x1f\n" +
 	"\vcreate_time\x18\f \x01(\tR\n" +
-	"createTime\"\x88\x01\n" +
+	"createTime\x12\x19\n" +
+	"\border_id\x18\r \x01(\tR\aorderId\"\xc7\x01\n" +
 	"\x10EntryListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12%\n" +
 	"\n" +
 	"account_id\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\taccountId\x12\x1f\n" +
 	"\vsource_type\x18\x04 \x01(\tR\n" +
-	"sourceType\"}\n" +
+	"sourceType\x12=\n" +
+	"\x1binclude_direct_pass_through\x18\x05 \x01(\bR\x18includeDirectPassThrough\"}\n" +
 	"\tEntryList\x12,\n" +
 	"\arecords\x18\x01 \x03(\v2\x12.commerce.v1.EntryR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
@@ -7019,7 +7102,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\fconfirmation\x18\v \x01(\tR\fconfirmation\x12#\n" +
 	"\rversion_title\x18\f \x01(\tR\fversionTitle\x12.\n" +
 	"\x13previous_expires_at\x18\r \x01(\x03R\x11previousExpiresAt\x12,\n" +
-	"\x12renewed_expires_at\x18\x0e \x01(\x03R\x10renewedExpiresAt\"\xb6\a\n" +
+	"\x12renewed_expires_at\x18\x0e \x01(\x03R\x10renewedExpiresAt\"\x96\t\n" +
 	"\x05Order\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\border_no\x18\x02 \x01(\tR\aorderNo\x12\x19\n" +
@@ -7047,7 +7130,16 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x0fcard_used_count\x18\x16 \x01(\x05R\rcardUsedCount\x12\x1e\n" +
 	"\n" +
 	"refundable\x18\x17 \x01(\bR\n" +
-	"refundable\x1a\\\n" +
+	"refundable\x12%\n" +
+	"\x0ebalance_points\x18\x18 \x01(\tR\rbalancePoints\x12\x1f\n" +
+	"\vcash_points\x18\x19 \x01(\tR\n" +
+	"cashPoints\x12&\n" +
+	"\x0fcash_amount_fen\x18\x1a \x01(\tR\rcashAmountFen\x12\x1f\n" +
+	"\vcash_method\x18\x1b \x01(\tR\n" +
+	"cashMethod\x12,\n" +
+	"\x12direct_purchase_id\x18\x1c \x01(\tR\x10directPurchaseId\x12\x1f\n" +
+	"\vrecharge_id\x18\x1d \x01(\tR\n" +
+	"rechargeId\x1a\\\n" +
 	"\x11TranslationsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x121\n" +
 	"\x05value\x18\x02 \x01(\v2\x1b.system.v1.TranslationFieldR\x05value:\x028\x01\"\xe5\x03\n" +
@@ -7086,7 +7178,7 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12S\n" +
 	"\x13entitlement_version\x18\x03 \x01(\v2\".fulfillment.v1.EntitlementVersionR\x12entitlementVersion\x12!\n" +
-	"\ffailure_code\x18\x04 \x01(\tR\vfailureCode\"\x88\x02\n" +
+	"\ffailure_code\x18\x04 \x01(\tR\vfailureCode\"\xb5\x02\n" +
 	"\x10OrderListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12!\n" +
@@ -7095,7 +7187,8 @@ const file_api_proto_commerce_v1_commerce_proto_rawDesc = "" +
 	"\tfrom_time\x18\x05 \x01(\tR\bfromTime\x12\x17\n" +
 	"\ato_time\x18\x06 \x01(\tR\x06toTime\x12-\n" +
 	"\x12fulfillment_status\x18\a \x01(\tR\x11fulfillmentStatus\x12#\n" +
-	"\rbuyer_keyword\x18\b \x01(\tR\fbuyerKeyword\"\xd1\x01\n" +
+	"\rbuyer_keyword\x18\b \x01(\tR\fbuyerKeyword\x12+\n" +
+	"\x11settlement_method\x18\t \x01(\tR\x10settlementMethod\"\xd1\x01\n" +
 	"\x11OrderStatusCounts\x12\x10\n" +
 	"\x03all\x18\x01 \x01(\x03R\x03all\x12\x1c\n" +
 	"\tdelivered\x18\x02 \x01(\x03R\tdelivered\x12\x1e\n" +

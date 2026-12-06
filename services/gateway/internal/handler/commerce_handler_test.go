@@ -637,6 +637,10 @@ func TestCommerceSafeErrorBounds(t *testing.T) {
 		xerr.CommerceRefundWindowExpired,
 		xerr.CommerceRefundLimitReached,
 		xerr.CommerceRefundAlreadyHandled,
+		xerr.CommerceDirectPayUnavailable,
+		xerr.CommerceBalanceSufficient,
+		xerr.CommerceDirectPayAmountInvalid,
+		xerr.CommerceDirectOrderRefundBlocked,
 	} {
 		err := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(code, "internal details")))
 		ce, ok := err.(*xerr.CodeError)
@@ -645,7 +649,7 @@ func TestCommerceSafeErrorBounds(t *testing.T) {
 		require.Equal(t, xerr.MapErrMsg(code), ce.GetMsg())
 	}
 
-	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceRefundAlreadyHandled+1, "internal details")))
+	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceDirectOrderRefundBlocked+1, "internal details")))
 	ce, ok := outOfRange.(*xerr.CodeError)
 	require.True(t, ok)
 	require.Equal(t, xerr.CommerceUnavailable, ce.GetCode())

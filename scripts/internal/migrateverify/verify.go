@@ -93,6 +93,7 @@ var ServiceTables = map[string][]string{
 		"blade_commerce_category",
 		"blade_commerce_custom_recharge_policy",
 		"blade_commerce_delivery",
+		"blade_commerce_direct_purchase",
 		"blade_commerce_entitlement",
 		"blade_commerce_fulfillment_task",
 		"blade_commerce_order",

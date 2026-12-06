@@ -15,6 +15,7 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/promo"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -135,7 +136,7 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 		if ctx.Err() != nil {
 			return worked, ctx.Err()
 		}
-		id, claimed, err := postNextCreditPG(ctx, session)
+		id, claimed, isDirect, lease, err := claimOrCreditNextPG(ctx, session)
 		if !claimed {
 			if err != nil && ctx.Err() == nil {
 				if firstErr == nil {
@@ -146,6 +147,23 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 			return worked, firstErr
 		}
 		worked = true
+		if isDirect && err == nil {
+			if fulfillErr := s.fulfillDirectPurchase(ctx, session, id); fulfillErr != nil && ctx.Err() == nil {
+				if firstErr == nil {
+					firstErr = fulfillErr
+				}
+				logx.WithContext(ctx).Errorw("直付实收自动成交待重试", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(fulfillErr)))
+				recordDirectCreditRetry(ctx, session, id, lease, fulfillErr)
+				if failedSeen == nil {
+					failedSeen = make(map[snowflake.ID]struct{}, workBatch)
+				}
+				if _, seen := failedSeen[id]; seen {
+					return worked, firstErr
+				}
+				failedSeen[id] = struct{}{}
+			}
+			continue
+		}
 		if err != nil && ctx.Err() == nil {
 			if firstErr == nil {
 				firstErr = err
@@ -164,18 +182,31 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 	return worked, firstErr
 }
 
-// postNextCreditPG 在 PostgreSQL 单事务内通过 FOR UPDATE SKIP LOCKED 锁定并入账下一条到期充值单，
-// 跳过已被其他副本锁定的行，并严格维持 recharge_order -> asset_account 加锁顺序及租户/逻辑删除隔离。
-func postNextCreditPG(ctx context.Context, session *domain.Session) (snowflake.ID, bool, error) {
-	var claimedID snowflake.ID
-	var claimed bool
+// claimOrCreditNextPG 在 PostgreSQL 单事务内通过 FOR UPDATE SKIP LOCKED 认领下一条到期单据：
+// 普通 RECHARGE 直接同事务入账；DIRECT_PURCHASE 仅写短租约并立即释放锁，由调用方在事务外执行服务预检后进入 DAG 原子成交事务。
+func claimOrCreditNextPG(ctx context.Context, session *domain.Session) (snowflake.ID, bool, bool, time.Time, error) {
+	var (
+		claimedID snowflake.ID
+		claimed   bool
+		isDirect  bool
+		lease     time.Time
+	)
 	err := session.Transaction(ctx, func(tx *domain.Session) error {
 		claimedID = 0
 		claimed = false
+		isDirect = false
+		lease = time.Time{}
 		now := domain.Now()
-		var rows []orderRow
+		var rows []struct {
+			ID          snowflake.ID `gorm:"column:id"`
+			BuyerID     snowflake.ID `gorm:"column:buyer_id"`
+			AccountID   snowflake.ID `gorm:"column:account_id"`
+			Points      int64        `gorm:"column:points"`
+			CreditState string       `gorm:"column:credit_state"`
+			OrderScene  string       `gorm:"column:order_scene"`
+		}
 		if err := tx.DB.Raw(`
-SELECT id, buyer_id, account_id, points, credit_state, next_credit_at
+SELECT id, buyer_id, account_id, points, credit_state, order_scene
 FROM blade_commerce_recharge_order
 WHERE tenant_id = ?
   AND is_deleted = 0
@@ -192,6 +223,13 @@ LIMIT 1`, tx.Tenant, now).Scan(&rows).Error; err != nil {
 		row := rows[0]
 		claimedID = row.ID
 		claimed = true
+		if row.OrderScene == model.OrderSceneDirectPurchase {
+			isDirect = true
+			lease = now.Add(creditRetryDelay)
+			return tx.Live("recharge_order").Where("id = ?", row.ID).Updates(tx.Updates(map[string]any{
+				"next_credit_at": lease,
+			})).Error
+		}
 		entry, err := asset.CreditRecharge(ctx, tx, row.ID, row.AccountID, row.BuyerID, row.Points)
 		if err != nil {
 			return err
@@ -200,7 +238,7 @@ LIMIT 1`, tx.Tenant, now).Scan(&rows).Error; err != nil {
 			"credit_state": "CREDITED", "credit_entry_id": entry.ID, "next_credit_at": nil, "credit_failure_code": "",
 		})).Error
 	})
-	return claimedID, claimed, err
+	return claimedID, claimed, isDirect, lease, err
 }
 
 func (s Service) runCreditBatchCAS(ctx context.Context, session *domain.Session) (bool, error) {
@@ -222,12 +260,27 @@ func (s Service) runCreditBatchCAS(ctx context.Context, session *domain.Session)
 		if ctx.Err() != nil {
 			return true, ctx.Err()
 		}
-		if err := postCredit(ctx, session, id); err != nil && ctx.Err() == nil {
-			if firstErr == nil {
-				firstErr = err
+		var execErr error
+		if isPostgresSession(session) || s.DirectFulfiller != nil {
+			var scene struct {
+				OrderScene string `gorm:"column:order_scene"`
 			}
-			logx.WithContext(ctx).Errorw("充值到账待重试", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
-			recordCreditRetry(ctx, session, id, err)
+			if qErr := session.Live("recharge_order").Select("order_scene").Where("id = ?", id).Take(&scene).Error; qErr != nil {
+				execErr = qErr
+			} else if scene.OrderScene == model.OrderSceneDirectPurchase {
+				execErr = s.fulfillDirectPurchase(ctx, session, id)
+			} else {
+				execErr = postCredit(ctx, session, id)
+			}
+		} else {
+			execErr = postCredit(ctx, session, id)
+		}
+		if execErr != nil && ctx.Err() == nil {
+			if firstErr == nil {
+				firstErr = execErr
+			}
+			logx.WithContext(ctx).Errorw("充值到账待重试", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(execErr)))
+			recordCreditRetry(ctx, session, id, execErr)
 		}
 	}
 	return true, firstErr
@@ -359,7 +412,7 @@ func creditRetryBackoff(elapsed time.Duration) time.Duration {
 	}
 }
 
-func recordCreditRetry(ctx context.Context, session *domain.Session, id snowflake.ID, cause error) {
+func creditRetryCodeAndDelay(session *domain.Session, id snowflake.ID, now time.Time, cause error) (string, time.Duration) {
 	code := "RETRY"
 	var ce *xerr.CodeError
 	if errors.As(cause, &ce) {
@@ -370,7 +423,6 @@ func recordCreditRetry(ctx context.Context, session *domain.Session, id snowflak
 			code = "POINTS_OVERFLOW"
 		}
 	}
-	now := domain.Now()
 	delay := creditRetryDelay
 	var anchor struct {
 		PaidAt            *time.Time
@@ -392,10 +444,26 @@ func recordCreditRetry(ctx context.Context, session *domain.Session, id snowflak
 			}
 		}
 	}
+	return code, delay
+}
+
+func recordCreditRetry(ctx context.Context, session *domain.Session, id snowflake.ID, cause error) {
+	now := domain.Now()
+	code, delay := creditRetryCodeAndDelay(session, id, now, cause)
 	err := session.Live("recharge_order").Where("id = ? AND credit_state = 'PENDING' AND next_credit_at <= ?", id, now).
 		Updates(session.Updates(map[string]any{"next_credit_at": now.Add(delay), "credit_failure_code": code})).Error
 	if err != nil {
 		logx.WithContext(ctx).Errorw("充值到账补偿状态写入失败", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
+	}
+}
+
+func recordDirectCreditRetry(ctx context.Context, session *domain.Session, id snowflake.ID, lease time.Time, cause error) {
+	now := domain.Now()
+	code, delay := creditRetryCodeAndDelay(session, id, now, cause)
+	err := session.Live("recharge_order").Where("id = ? AND credit_state = 'PENDING' AND next_credit_at = ?", id, lease).
+		Updates(session.Updates(map[string]any{"next_credit_at": now.Add(delay), "credit_failure_code": code})).Error
+	if err != nil {
+		logx.WithContext(ctx).Errorw("直付自动成交补偿状态写入失败", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
 	}
 }
 
@@ -523,7 +591,7 @@ func (s Service) checkClaimedPayment(ctx context.Context, session *domain.Sessio
 		return channel.ErrMismatch
 	}
 	if fact.State == channel.PaymentPaid {
-		return confirmPaid(ctx, session, row, route, fact)
+		return s.confirmPaidAndTrigger(ctx, session, row, route, fact)
 	}
 	expired := !row.ExpiresAt.After(domain.Now())
 	state := fact.State

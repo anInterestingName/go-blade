@@ -6,8 +6,11 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/commerce/internal/catalog"
 	"github.com/go-blade/services/commerce/internal/domain"
+	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/payment/recharge"
 	"google.golang.org/grpc/codes"
@@ -127,6 +130,134 @@ func (s *PaymentServer) ListRechargeOptions(ctx context.Context, req *v1.Recharg
 	return result, domain.PublicError(err)
 }
 
+// GetDirectPayOptions 实时校验购买权限并返回当前租户直付可用性与排序后的支付方式。
+func (s *PaymentServer) GetDirectPayOptions(ctx context.Context, req *v1.RechargeOptionsRequest) (*v1.DirectPayOptions, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionShopRedeem, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.configuration.ListDirectPayOptions(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// CheckoutDirectPurchase 实时校验购买权限并创建商品直付或余额组合支付意图单。
+func (s *PaymentServer) CheckoutDirectPurchase(ctx context.Context, req *v1.CheckoutDirectPurchaseRequest) (*v1.DirectPurchaseCheckout, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionShopRedeem, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.CheckoutDirectPurchaseWithCatalog(ctx, directCatalogAdapter{catalog: s.commerce.catalog}, req)
+	if err != nil {
+		return nil, domain.PublicError(err)
+	}
+	if result != nil && result.Intent != nil && result.Intent.IntentState == model.DirectPurchaseStateCompleted && result.Intent.OrderId != "" {
+		detail, orderErr := s.commerce.order.Get(ctx, result.Intent.OrderId, true)
+		if orderErr != nil {
+			return nil, domain.PublicError(orderErr)
+		}
+		result.Order = detail
+	}
+	return result, nil
+}
+
+// ListMyDirectPurchases 查询当前买家的商品直付意图分页列表。
+func (s *PaymentServer) ListMyDirectPurchases(ctx context.Context, req *v1.DirectPurchaseListRequest) (*v1.DirectPurchaseList, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionShopRedeem, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.ListMyDirectPurchases(ctx, req)
+	return result, domain.PublicError(err)
+}
+
+// GetMyDirectPurchase 查询当前买家的直付意图详情，已成交时同响应内联返回完整 OrderDetail。
+func (s *PaymentServer) GetMyDirectPurchase(ctx context.Context, req *v1.IDRequest) (*v1.DirectPurchaseCheckout, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionShopRedeem, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.GetMyDirectPurchase(ctx, req.GetId())
+	if err != nil {
+		return nil, domain.PublicError(err)
+	}
+	if result != nil && result.Intent != nil && result.Intent.IntentState == model.DirectPurchaseStateCompleted && result.Intent.OrderId != "" {
+		detail, orderErr := s.commerce.order.Get(ctx, result.Intent.OrderId, true)
+		if orderErr != nil {
+			return nil, domain.PublicError(orderErr)
+		}
+		result.Order = detail
+	}
+	return result, nil
+}
+
+// CancelMyDirectPurchase 取消当前买家尚未支付的商品直付意图单。
+func (s *PaymentServer) CancelMyDirectPurchase(ctx context.Context, req *v1.CancelMyDirectPurchaseRequest) (*v1.DirectPurchase, error) {
+	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionShopRedeem, "")
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.recharge.CancelMyDirectPurchase(ctx, req.GetId())
+	return result, domain.PublicError(err)
+}
+
+type directCatalogAdapter struct {
+	catalog catalog.Service
+}
+
+func (a directCatalogAdapter) VerifyDirectPurchase(ctx context.Context, s *domain.Session, skuID snowflake.ID, revision int64, quantity int32) (*recharge.DirectPurchaseVerification, error) {
+	checked, err := a.catalog.VerifyPurchase(ctx, s, skuID, revision, quantity)
+	if err != nil || checked == nil {
+		return nil, err
+	}
+	out := &recharge.DirectPurchaseVerification{
+		ProviderCode: checked.Binding.ProviderCode,
+		Payload:      checked,
+	}
+	if checked.VPN != nil {
+		out.HasVPN = true
+		out.VPNReason = checked.VPN.GetReason()
+		terms := checked.VPN.GetTerms()
+		period := terms.GetPeriod()
+		direct := terms.GetDirectRenewal()
+		out.VPNRequiresDigest = direct != nil
+		if out.VPNReason == "" {
+			out.VPNExpectedDigest = domain.Digest(
+				"VPN_PURCHASE_V2",
+				s.Tenant, s.Actor.UserID, checked.SKU.ProductID, checked.SKU.ID,
+				checked.SKU.SaleRevision, checked.SKU.PointsPrice, checked.Binding.VersionID,
+				checked.VPN.GetDurationDays(), checked.VPN.GetQuotaBytes(), terms.GetAction(),
+				period.GetStartsAt(), period.GetExpiresAt(),
+				direct.GetSubscriptionId(), direct.GetPreviousExpiresAt(), direct.GetExpiresAt(),
+			)
+		}
+	}
+	return out, nil
+}
+
+func (a directCatalogAdapter) RequireDirectSales(ctx context.Context, providerCode string) error {
+	return a.catalog.Providers.RequireSales(ctx, providerCode)
+}
+
+func (a directCatalogAdapter) LockSaleableSKU(ctx context.Context, tx *domain.Session, skuID snowflake.ID, checked *recharge.DirectPurchaseVerification) (*model.Product, *model.SKU, error) {
+	product, sku, err := catalog.Parent(ctx, tx, skuID, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := catalog.Saleable(ctx, tx, product, sku); err != nil {
+		return nil, nil, err
+	}
+	if product.DeliveryType == model.DeliveryService {
+		var vp *catalog.VerifiedPurchase
+		if checked != nil {
+			vp, _ = checked.Payload.(*catalog.VerifiedPurchase)
+		}
+		if err := catalog.CheckPurchase(ctx, tx, sku, vp); err != nil {
+			return nil, nil, err
+		}
+	}
+	return product, sku, nil
+}
+
 // CheckoutRecharge 提交当前买家的充值请求。
 func (s *PaymentServer) CheckoutRecharge(ctx context.Context, req *v1.CheckoutRechargeRequest) (*v1.RechargeCheckout, error) {
 	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
@@ -206,23 +337,44 @@ func (s *PaymentServer) RefundRecharge(ctx context.Context, req *v1.RefundRechar
 	return result, domain.PublicError(err)
 }
 
-// ApplyMyRefund 校验本人充值权限后提交买家充值退款审核申请。
+func (s *PaymentServer) authorizeMyRefund(ctx context.Context) (context.Context, bool, error) {
+	authCtx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	if err == nil {
+		return authCtx, false, nil
+	}
+	if status.Code(err) != codes.PermissionDenied {
+		return ctx, false, err
+	}
+	authCtx, _, redeemErr := s.commerce.authorize(ctx, v1.PermissionShopRedeem, "")
+	if redeemErr != nil {
+		return ctx, false, redeemErr
+	}
+	return authCtx, true, nil
+}
+
+// ApplyMyRefund 校验本人充值或直付购买权限后提交买家退款审核申请。
 func (s *PaymentServer) ApplyMyRefund(ctx context.Context, req *v1.ApplyMyRefundRequest) (*v1.UserRefundTicket, error) {
-	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	ctx, directOnly, err := s.authorizeMyRefund(ctx)
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.recharge.ApplyMyRefund(ctx, req)
+	result, err := s.recharge.ApplyMyRefundScoped(ctx, req, directOnly)
+	if status.Code(err) == codes.PermissionDenied {
+		return nil, err
+	}
 	return result, domain.PublicError(err)
 }
 
-// CancelMyRefund 校验本人充值权限后撤销待审核的充值退款申请。
+// CancelMyRefund 校验本人充值或直付购买权限后撤销待审核的退款申请。
 func (s *PaymentServer) CancelMyRefund(ctx context.Context, req *v1.CancelMyRefundRequest) (*v1.UserRefundTicket, error) {
-	ctx, _, err := s.commerce.authorize(ctx, v1.PermissionMyRecharge, "")
+	ctx, directOnly, err := s.authorizeMyRefund(ctx)
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.recharge.CancelMyRefund(ctx, req)
+	result, err := s.recharge.CancelMyRefundScoped(ctx, req, directOnly)
+	if status.Code(err) == codes.PermissionDenied {
+		return nil, err
+	}
 	return result, domain.PublicError(err)
 }
 

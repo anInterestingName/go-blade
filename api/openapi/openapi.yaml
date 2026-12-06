@@ -1082,6 +1082,15 @@ components:
           allOf:
             - $ref: '#/components/schemas/BrowserSessionResponse'
           nullable: true
+    CancelMyDirectPurchaseRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     CancelMyRechargeRequest:
       type: object
       additionalProperties: false
@@ -1292,6 +1301,40 @@ components:
           allOf:
             - $ref: '#/components/schemas/CheckRegistrationResponse'
           nullable: true
+    CheckoutDirectPurchaseRequest:
+      type: object
+      additionalProperties: false
+      required: [sku_id, quantity, sale_revision, use_balance, expected_cash_amount_fen, method, terminal]
+      properties:
+        sku_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        quantity:
+          type: integer
+          format: int32
+        sale_revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        use_balance:
+          type: boolean
+        expected_balance_points:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        expected_cash_amount_fen:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        method:
+          type: string
+        terminal:
+          type: string
+        request_id:
+          type: string
+        confirmation:
+          type: string
     CheckoutRechargeRequest:
       type: object
       required: [method, terminal]
@@ -2465,6 +2508,159 @@ components:
           type: string
         dict_value_en:
           type: string
+    DirectPayOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        methods:
+          type: array
+          items:
+            type: string
+        min_amount_fen:
+          type: string
+        max_amount_fen:
+          type: string
+        points_per_yuan:
+          type: string
+    DirectPayOptionsResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DirectPayOptions'
+          nullable: true
+    DirectPurchase:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        recharge_id:
+          type: string
+        product_id:
+          type: string
+        sku_id:
+          type: string
+        product_name:
+          type: string
+        sku_name:
+          type: string
+        delivery_type:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        total_points:
+          type: string
+        use_balance:
+          type: boolean
+        expected_balance_points:
+          type: string
+        cash_points:
+          type: string
+        cash_amount_fen:
+          type: string
+        cash_method:
+          type: string
+        intent_state:
+          type: string
+        order_id:
+          type: string
+        fallback_reason:
+          type: string
+        user_refundable:
+          type: boolean
+        user_refund_disabled_reason:
+          type: string
+        refund_ticket:
+          $ref: '#/components/schemas/UserRefundTicket'
+        expires_at:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+    DirectPurchaseCheckout:
+      type: object
+      additionalProperties: false
+      properties:
+        intent:
+          $ref: '#/components/schemas/DirectPurchase'
+        instruction:
+          $ref: '#/components/schemas/PaymentInstruction'
+        order:
+          $ref: '#/components/schemas/OrderDetail'
+    DirectPurchaseCheckoutResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DirectPurchaseCheckout'
+          nullable: true
+    DirectPurchaseList:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/DirectPurchase'
+        total:
+          type: string
+        current:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+    DirectPurchaseListResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DirectPurchaseList'
+          nullable: true
+    DirectPurchaseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DirectPurchase'
+          nullable: true
     DisablePromptRequest:
       type: object
       additionalProperties: false
@@ -2677,6 +2873,8 @@ components:
         create_user:
           type: string
         create_time:
+          type: string
+        order_id:
           type: string
     EntryList:
       type: object
@@ -5637,6 +5835,18 @@ components:
           format: int32
         refundable:
           type: boolean
+        balance_points:
+          type: string
+        cash_points:
+          type: string
+        cash_amount_fen:
+          type: string
+        cash_method:
+          type: string
+        direct_purchase_id:
+          type: string
+        recharge_id:
+          type: string
     OrderBuyerOptions:
       type: object
       additionalProperties: false
@@ -6228,6 +6438,14 @@ components:
             type: string
         custom_policy:
           $ref: '#/components/schemas/CustomRechargePolicy'
+        direct_pay_enabled:
+          type: boolean
+        direct_pay_revision:
+          type: string
+        direct_pay_readiness_issues:
+          type: array
+          items:
+            type: string
     PaymentSettingsResponse:
       type: object
       required: [code, success, msg, data]
@@ -7684,6 +7902,12 @@ components:
           type: string
         user_refund_ticket:
           $ref: '#/components/schemas/UserRefundTicket'
+        order_scene:
+          type: string
+        direct_order_id:
+          type: string
+        direct_purchase_id:
+          type: string
     RechargeOrderResponse:
       type: object
       required: [code, success, msg, data]
@@ -9288,6 +9512,12 @@ components:
           type: string
         addresses:
           $ref: '#/components/schemas/CommerceV1_PaymentAddresses'
+        scope:
+          type: string
+        direct_pay_enabled:
+          type: boolean
+        direct_pay_revision:
+          type: string
     SavePlanDraftRequest:
       type: object
       properties:
@@ -12600,6 +12830,11 @@ paths:
           required: false
           schema:
             type: string
+        - name: include_direct_pass_through
+          in: query
+          required: false
+          schema:
+            type: boolean
       responses:
         "200":
           description: 统一响应
@@ -13109,6 +13344,135 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/me/direct-purchases:
+    get:
+      operationId: CommercePaymentService_ListMyDirectPurchases
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.ListMyDirectPurchases
+      x-rpc: /commerce.v1.CommercePaymentService/ListMyDirectPurchases
+      x-access: permission
+      x-permissions: ['commerce:shop:redeem']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: intent_state
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectPurchaseListResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/me/direct-purchases/cancel:
+    post:
+      operationId: CommercePaymentService_CancelMyDirectPurchase
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.CancelMyDirectPurchase
+      x-rpc: /commerce.v1.CommercePaymentService/CancelMyDirectPurchase
+      x-access: permission
+      x-permissions: ['commerce:shop:redeem']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelMyDirectPurchaseRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectPurchaseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/me/direct-purchases/detail:
+    get:
+      operationId: CommercePaymentService_GetMyDirectPurchase
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.GetMyDirectPurchase
+      x-rpc: /commerce.v1.CommercePaymentService/GetMyDirectPurchase
+      x-access: permission
+      x-permissions: ['commerce:shop:redeem']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectPurchaseCheckoutResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/me/downloads:
     post:
       operationId: CommerceService_GetMyDownload
@@ -13475,7 +13839,8 @@ paths:
       summary: CommercePaymentService.ApplyMyRefund
       x-rpc: /commerce.v1.CommercePaymentService/ApplyMyRefund
       x-access: permission
-      x-permissions: ['commerce:me:recharge']
+      x-permissions: ['commerce:me:recharge', 'commerce:shop:redeem']
+      x-permission-mode: any
       x-exact-permission: true
       x-custom-handler: true
       security:
@@ -13519,7 +13884,8 @@ paths:
       summary: CommercePaymentService.CancelMyRefund
       x-rpc: /commerce.v1.CommercePaymentService/CancelMyRefund
       x-access: permission
-      x-permissions: ['commerce:me:recharge']
+      x-permissions: ['commerce:me:recharge', 'commerce:shop:redeem']
+      x-permission-mode: any
       x-exact-permission: true
       security:
         - BladeAuth: []
@@ -13682,6 +14048,11 @@ paths:
           schema:
             type: string
         - name: buyer_keyword
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: settlement_method
           in: query
           required: false
           schema:
@@ -14152,6 +14523,11 @@ paths:
           schema:
             type: string
         - name: merchant_order_no
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: order_scene
           in: query
           required: false
           schema:
@@ -16304,6 +16680,83 @@ paths:
               schema:
                 type: string
                 format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/shop/direct-pay/checkout:
+    post:
+      operationId: CommercePaymentService_CheckoutDirectPurchase
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.CheckoutDirectPurchase
+      x-rpc: /commerce.v1.CommercePaymentService/CheckoutDirectPurchase
+      x-access: permission
+      x-permissions: ['commerce:shop:redeem']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutDirectPurchaseRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectPurchaseCheckoutResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/shop/direct-pay/options:
+    get:
+      operationId: CommercePaymentService_GetDirectPayOptions
+      tags: [CommercePaymentService]
+      summary: CommercePaymentService.GetDirectPayOptions
+      x-rpc: /commerce.v1.CommercePaymentService/GetDirectPayOptions
+      x-access: permission
+      x-permissions: ['commerce:shop:redeem']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: terminal
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectPayOptionsResponse'
         "401":
           description: 未认证或令牌失效
         "403":

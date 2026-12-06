@@ -27,16 +27,19 @@ type PaymentSettings struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Enabled bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	// revision 为十进制版本号，尚未保存过时为 0。
-	Revision        string                `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
-	Merchants       []*PaymentMerchant    `protobuf:"bytes,3,rep,name=merchants,proto3" json:"merchants,omitempty"`
-	Bindings        []*PaymentBinding     `protobuf:"bytes,4,rep,name=bindings,proto3" json:"bindings,omitempty"`
-	Packages        []*RechargePackage    `protobuf:"bytes,5,rep,name=packages,proto3" json:"packages,omitempty"`
-	Addresses       *PaymentAddresses     `protobuf:"bytes,6,opt,name=addresses,proto3" json:"addresses,omitempty"`
-	EncryptionReady bool                  `protobuf:"varint,7,opt,name=encryption_ready,json=encryptionReady,proto3" json:"encryption_ready,omitempty"`
-	ReadinessIssues []string              `protobuf:"bytes,8,rep,name=readiness_issues,json=readinessIssues,proto3" json:"readiness_issues,omitempty"`
-	CustomPolicy    *CustomRechargePolicy `protobuf:"bytes,9,opt,name=custom_policy,json=customPolicy,proto3" json:"custom_policy,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	Revision                 string                `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Merchants                []*PaymentMerchant    `protobuf:"bytes,3,rep,name=merchants,proto3" json:"merchants,omitempty"`
+	Bindings                 []*PaymentBinding     `protobuf:"bytes,4,rep,name=bindings,proto3" json:"bindings,omitempty"`
+	Packages                 []*RechargePackage    `protobuf:"bytes,5,rep,name=packages,proto3" json:"packages,omitempty"`
+	Addresses                *PaymentAddresses     `protobuf:"bytes,6,opt,name=addresses,proto3" json:"addresses,omitempty"`
+	EncryptionReady          bool                  `protobuf:"varint,7,opt,name=encryption_ready,json=encryptionReady,proto3" json:"encryption_ready,omitempty"`
+	ReadinessIssues          []string              `protobuf:"bytes,8,rep,name=readiness_issues,json=readinessIssues,proto3" json:"readiness_issues,omitempty"`
+	CustomPolicy             *CustomRechargePolicy `protobuf:"bytes,9,opt,name=custom_policy,json=customPolicy,proto3" json:"custom_policy,omitempty"`
+	DirectPayEnabled         bool                  `protobuf:"varint,10,opt,name=direct_pay_enabled,json=directPayEnabled,proto3" json:"direct_pay_enabled,omitempty"`
+	DirectPayRevision        string                `protobuf:"bytes,11,opt,name=direct_pay_revision,json=directPayRevision,proto3" json:"direct_pay_revision,omitempty"`
+	DirectPayReadinessIssues []string              `protobuf:"bytes,12,rep,name=direct_pay_readiness_issues,json=directPayReadinessIssues,proto3" json:"direct_pay_readiness_issues,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *PaymentSettings) Reset() {
@@ -132,14 +135,39 @@ func (x *PaymentSettings) GetCustomPolicy() *CustomRechargePolicy {
 	return nil
 }
 
+func (x *PaymentSettings) GetDirectPayEnabled() bool {
+	if x != nil {
+		return x.DirectPayEnabled
+	}
+	return false
+}
+
+func (x *PaymentSettings) GetDirectPayRevision() string {
+	if x != nil {
+		return x.DirectPayRevision
+	}
+	return ""
+}
+
+func (x *PaymentSettings) GetDirectPayReadinessIssues() []string {
+	if x != nil {
+		return x.DirectPayReadinessIssues
+	}
+	return nil
+}
+
 type SavePaymentSettingsRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Enabled  bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	Revision string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
 	// 设置地址时仅修改地址，并使用 addresses.revision。
-	Addresses     *PaymentAddresses `protobuf:"bytes,3,opt,name=addresses,proto3" json:"addresses,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Addresses *PaymentAddresses `protobuf:"bytes,3,opt,name=addresses,proto3" json:"addresses,omitempty"`
+	// scope 为可选保存范围："RECHARGE"、"DIRECT_PAY" 或 "ADDRESSES"；空值兼容保存充值开关与地址。
+	Scope             string `protobuf:"bytes,4,opt,name=scope,proto3" json:"scope,omitempty"`
+	DirectPayEnabled  bool   `protobuf:"varint,5,opt,name=direct_pay_enabled,json=directPayEnabled,proto3" json:"direct_pay_enabled,omitempty"`
+	DirectPayRevision string `protobuf:"bytes,6,opt,name=direct_pay_revision,json=directPayRevision,proto3" json:"direct_pay_revision,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SavePaymentSettingsRequest) Reset() {
@@ -191,6 +219,27 @@ func (x *SavePaymentSettingsRequest) GetAddresses() *PaymentAddresses {
 		return x.Addresses
 	}
 	return nil
+}
+
+func (x *SavePaymentSettingsRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *SavePaymentSettingsRequest) GetDirectPayEnabled() bool {
+	if x != nil {
+		return x.DirectPayEnabled
+	}
+	return false
+}
+
+func (x *SavePaymentSettingsRequest) GetDirectPayRevision() string {
+	if x != nil {
+		return x.DirectPayRevision
+	}
+	return ""
 }
 
 // PaymentAddresses 保存公网通知源站和用户支付结果地址。
@@ -1857,6 +1906,12 @@ type RechargeOrder struct {
 	UserRefundDisabledReason string `protobuf:"bytes,21,opt,name=user_refund_disabled_reason,json=userRefundDisabledReason,proto3" json:"user_refund_disabled_reason,omitempty"`
 	// user_refund_ticket 为最近一笔面向买家展示的脱敏退款工单进度。
 	UserRefundTicket *UserRefundTicket `protobuf:"bytes,22,opt,name=user_refund_ticket,json=userRefundTicket,proto3" json:"user_refund_ticket,omitempty"`
+	// order_scene 为 RECHARGE（主动余额充值）或 DIRECT_PURCHASE（商品直付收款）。
+	OrderScene string `protobuf:"bytes,23,opt,name=order_scene,json=orderScene,proto3" json:"order_scene,omitempty"`
+	// direct_order_id 为已自动成交直付收款单关联的商品订单 ID，未成交或主动充值时为空串。
+	DirectOrderId string `protobuf:"bytes,24,opt,name=direct_order_id,json=directOrderId,proto3" json:"direct_order_id,omitempty"`
+	// direct_purchase_id 为商品直付收款单关联的直付意图 ID，主动充值时为空串。
+	DirectPurchaseId string `protobuf:"bytes,25,opt,name=direct_purchase_id,json=directPurchaseId,proto3" json:"direct_purchase_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -2043,6 +2098,27 @@ func (x *RechargeOrder) GetUserRefundTicket() *UserRefundTicket {
 		return x.UserRefundTicket
 	}
 	return nil
+}
+
+func (x *RechargeOrder) GetOrderScene() string {
+	if x != nil {
+		return x.OrderScene
+	}
+	return ""
+}
+
+func (x *RechargeOrder) GetDirectOrderId() string {
+	if x != nil {
+		return x.DirectOrderId
+	}
+	return ""
+}
+
+func (x *RechargeOrder) GetDirectPurchaseId() string {
+	if x != nil {
+		return x.DirectPurchaseId
+	}
+	return ""
 }
 
 // UserRefundTicket 向买家返回脱敏后的充值退款工单进度，不含商户号、渠道及内部缺口明细。
@@ -2281,8 +2357,10 @@ type AdminRechargeListRequest struct {
 	BuyerId         string                 `protobuf:"bytes,3,opt,name=buyer_id,json=buyerId,proto3" json:"buyer_id,omitempty"`
 	PaymentState    string                 `protobuf:"bytes,4,opt,name=payment_state,json=paymentState,proto3" json:"payment_state,omitempty"`
 	MerchantOrderNo string                 `protobuf:"bytes,5,opt,name=merchant_order_no,json=merchantOrderNo,proto3" json:"merchant_order_no,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// order_scene 为可选业务场景筛选：""（全部）、"RECHARGE" 或 "DIRECT_PURCHASE"。
+	OrderScene    string `protobuf:"bytes,6,opt,name=order_scene,json=orderScene,proto3" json:"order_scene,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AdminRechargeListRequest) Reset() {
@@ -2346,6 +2424,13 @@ func (x *AdminRechargeListRequest) GetPaymentState() string {
 func (x *AdminRechargeListRequest) GetMerchantOrderNo() string {
 	if x != nil {
 		return x.MerchantOrderNo
+	}
+	return ""
+}
+
+func (x *AdminRechargeListRequest) GetOrderScene() string {
+	if x != nil {
+		return x.OrderScene
 	}
 	return ""
 }
@@ -4175,11 +4260,671 @@ func (x *PaymentNotificationReply) GetBody() []byte {
 	return nil
 }
 
+// DirectPayOptions 返回当前租户商品在线直付可用性与渠道选项。
+type DirectPayOptions struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Methods       []string               `protobuf:"bytes,2,rep,name=methods,proto3" json:"methods,omitempty"`
+	MinAmountFen  string                 `protobuf:"bytes,3,opt,name=min_amount_fen,json=minAmountFen,proto3" json:"min_amount_fen,omitempty"`
+	MaxAmountFen  string                 `protobuf:"bytes,4,opt,name=max_amount_fen,json=maxAmountFen,proto3" json:"max_amount_fen,omitempty"`
+	PointsPerYuan string                 `protobuf:"bytes,5,opt,name=points_per_yuan,json=pointsPerYuan,proto3" json:"points_per_yuan,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectPayOptions) Reset() {
+	*x = DirectPayOptions{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectPayOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectPayOptions) ProtoMessage() {}
+
+func (x *DirectPayOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectPayOptions.ProtoReflect.Descriptor instead.
+func (*DirectPayOptions) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *DirectPayOptions) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *DirectPayOptions) GetMethods() []string {
+	if x != nil {
+		return x.Methods
+	}
+	return nil
+}
+
+func (x *DirectPayOptions) GetMinAmountFen() string {
+	if x != nil {
+		return x.MinAmountFen
+	}
+	return ""
+}
+
+func (x *DirectPayOptions) GetMaxAmountFen() string {
+	if x != nil {
+		return x.MaxAmountFen
+	}
+	return ""
+}
+
+func (x *DirectPayOptions) GetPointsPerYuan() string {
+	if x != nil {
+		return x.PointsPerYuan
+	}
+	return ""
+}
+
+// CheckoutDirectPurchaseRequest 提交商品在线直付或余额组合支付下单请求。
+type CheckoutDirectPurchaseRequest struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	SkuId                 string                 `protobuf:"bytes,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	Quantity              int32                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	SaleRevision          string                 `protobuf:"bytes,3,opt,name=sale_revision,json=saleRevision,proto3" json:"sale_revision,omitempty"`
+	UseBalance            bool                   `protobuf:"varint,4,opt,name=use_balance,json=useBalance,proto3" json:"use_balance,omitempty"`
+	ExpectedBalancePoints string                 `protobuf:"bytes,5,opt,name=expected_balance_points,json=expectedBalancePoints,proto3" json:"expected_balance_points,omitempty"`
+	ExpectedCashAmountFen string                 `protobuf:"bytes,6,opt,name=expected_cash_amount_fen,json=expectedCashAmountFen,proto3" json:"expected_cash_amount_fen,omitempty"`
+	Method                string                 `protobuf:"bytes,7,opt,name=method,proto3" json:"method,omitempty"`
+	Terminal              string                 `protobuf:"bytes,8,opt,name=terminal,proto3" json:"terminal,omitempty"`
+	RequestId             string                 `protobuf:"bytes,9,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Confirmation          string                 `protobuf:"bytes,10,opt,name=confirmation,proto3" json:"confirmation,omitempty"`
+	// client_ip 由 Gateway 根据可信代理边界注入。
+	ClientIp      string `protobuf:"bytes,11,opt,name=client_ip,json=clientIp,proto3" json:"client_ip,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckoutDirectPurchaseRequest) Reset() {
+	*x = CheckoutDirectPurchaseRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckoutDirectPurchaseRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckoutDirectPurchaseRequest) ProtoMessage() {}
+
+func (x *CheckoutDirectPurchaseRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckoutDirectPurchaseRequest.ProtoReflect.Descriptor instead.
+func (*CheckoutDirectPurchaseRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetSkuId() string {
+	if x != nil {
+		return x.SkuId
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetQuantity() int32 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetSaleRevision() string {
+	if x != nil {
+		return x.SaleRevision
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetUseBalance() bool {
+	if x != nil {
+		return x.UseBalance
+	}
+	return false
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetExpectedBalancePoints() string {
+	if x != nil {
+		return x.ExpectedBalancePoints
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetExpectedCashAmountFen() string {
+	if x != nil {
+		return x.ExpectedCashAmountFen
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetTerminal() string {
+	if x != nil {
+		return x.Terminal
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetConfirmation() string {
+	if x != nil {
+		return x.Confirmation
+	}
+	return ""
+}
+
+func (x *CheckoutDirectPurchaseRequest) GetClientIp() string {
+	if x != nil {
+		return x.ClientIp
+	}
+	return ""
+}
+
+// DirectPurchase 描述单笔商品直付或余额组合支付意图及自动成交/兜底状态。
+type DirectPurchase struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	Id                       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	RechargeId               string                 `protobuf:"bytes,2,opt,name=recharge_id,json=rechargeId,proto3" json:"recharge_id,omitempty"`
+	ProductId                string                 `protobuf:"bytes,3,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	SkuId                    string                 `protobuf:"bytes,4,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	ProductName              string                 `protobuf:"bytes,5,opt,name=product_name,json=productName,proto3" json:"product_name,omitempty"`
+	SkuName                  string                 `protobuf:"bytes,6,opt,name=sku_name,json=skuName,proto3" json:"sku_name,omitempty"`
+	DeliveryType             string                 `protobuf:"bytes,7,opt,name=delivery_type,json=deliveryType,proto3" json:"delivery_type,omitempty"`
+	Quantity                 int32                  `protobuf:"varint,8,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	TotalPoints              string                 `protobuf:"bytes,9,opt,name=total_points,json=totalPoints,proto3" json:"total_points,omitempty"`
+	UseBalance               bool                   `protobuf:"varint,10,opt,name=use_balance,json=useBalance,proto3" json:"use_balance,omitempty"`
+	ExpectedBalancePoints    string                 `protobuf:"bytes,11,opt,name=expected_balance_points,json=expectedBalancePoints,proto3" json:"expected_balance_points,omitempty"`
+	CashPoints               string                 `protobuf:"bytes,12,opt,name=cash_points,json=cashPoints,proto3" json:"cash_points,omitempty"`
+	CashAmountFen            string                 `protobuf:"bytes,13,opt,name=cash_amount_fen,json=cashAmountFen,proto3" json:"cash_amount_fen,omitempty"`
+	CashMethod               string                 `protobuf:"bytes,14,opt,name=cash_method,json=cashMethod,proto3" json:"cash_method,omitempty"`
+	IntentState              string                 `protobuf:"bytes,15,opt,name=intent_state,json=intentState,proto3" json:"intent_state,omitempty"`
+	OrderId                  string                 `protobuf:"bytes,16,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	FallbackReason           string                 `protobuf:"bytes,17,opt,name=fallback_reason,json=fallbackReason,proto3" json:"fallback_reason,omitempty"`
+	UserRefundable           bool                   `protobuf:"varint,18,opt,name=user_refundable,json=userRefundable,proto3" json:"user_refundable,omitempty"`
+	UserRefundDisabledReason string                 `protobuf:"bytes,19,opt,name=user_refund_disabled_reason,json=userRefundDisabledReason,proto3" json:"user_refund_disabled_reason,omitempty"`
+	RefundTicket             *UserRefundTicket      `protobuf:"bytes,20,opt,name=refund_ticket,json=refundTicket,proto3" json:"refund_ticket,omitempty"`
+	ExpiresAt                string                 `protobuf:"bytes,21,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	CreatedAt                string                 `protobuf:"bytes,22,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt                string                 `protobuf:"bytes,23,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *DirectPurchase) Reset() {
+	*x = DirectPurchase{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectPurchase) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectPurchase) ProtoMessage() {}
+
+func (x *DirectPurchase) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectPurchase.ProtoReflect.Descriptor instead.
+func (*DirectPurchase) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *DirectPurchase) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetRechargeId() string {
+	if x != nil {
+		return x.RechargeId
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetSkuId() string {
+	if x != nil {
+		return x.SkuId
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetProductName() string {
+	if x != nil {
+		return x.ProductName
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetSkuName() string {
+	if x != nil {
+		return x.SkuName
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetDeliveryType() string {
+	if x != nil {
+		return x.DeliveryType
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetQuantity() int32 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+func (x *DirectPurchase) GetTotalPoints() string {
+	if x != nil {
+		return x.TotalPoints
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetUseBalance() bool {
+	if x != nil {
+		return x.UseBalance
+	}
+	return false
+}
+
+func (x *DirectPurchase) GetExpectedBalancePoints() string {
+	if x != nil {
+		return x.ExpectedBalancePoints
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetCashPoints() string {
+	if x != nil {
+		return x.CashPoints
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetCashAmountFen() string {
+	if x != nil {
+		return x.CashAmountFen
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetCashMethod() string {
+	if x != nil {
+		return x.CashMethod
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetIntentState() string {
+	if x != nil {
+		return x.IntentState
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetOrderId() string {
+	if x != nil {
+		return x.OrderId
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetFallbackReason() string {
+	if x != nil {
+		return x.FallbackReason
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetUserRefundable() bool {
+	if x != nil {
+		return x.UserRefundable
+	}
+	return false
+}
+
+func (x *DirectPurchase) GetUserRefundDisabledReason() string {
+	if x != nil {
+		return x.UserRefundDisabledReason
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetRefundTicket() *UserRefundTicket {
+	if x != nil {
+		return x.RefundTicket
+	}
+	return nil
+}
+
+func (x *DirectPurchase) GetExpiresAt() string {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return ""
+}
+
+// DirectPurchaseCheckout 返回直付下单或详情轮询的意图、收银指令与快速成交订单详情。
+type DirectPurchaseCheckout struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Intent        *DirectPurchase        `protobuf:"bytes,1,opt,name=intent,proto3" json:"intent,omitempty"`
+	Instruction   *PaymentInstruction    `protobuf:"bytes,2,opt,name=instruction,proto3" json:"instruction,omitempty"`
+	Order         *OrderDetail           `protobuf:"bytes,3,opt,name=order,proto3" json:"order,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectPurchaseCheckout) Reset() {
+	*x = DirectPurchaseCheckout{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectPurchaseCheckout) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectPurchaseCheckout) ProtoMessage() {}
+
+func (x *DirectPurchaseCheckout) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectPurchaseCheckout.ProtoReflect.Descriptor instead.
+func (*DirectPurchaseCheckout) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *DirectPurchaseCheckout) GetIntent() *DirectPurchase {
+	if x != nil {
+		return x.Intent
+	}
+	return nil
+}
+
+func (x *DirectPurchaseCheckout) GetInstruction() *PaymentInstruction {
+	if x != nil {
+		return x.Instruction
+	}
+	return nil
+}
+
+func (x *DirectPurchaseCheckout) GetOrder() *OrderDetail {
+	if x != nil {
+		return x.Order
+	}
+	return nil
+}
+
+// DirectPurchaseListRequest 分页查询当前买家的商品直付意图列表。
+type DirectPurchaseListRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Current       int32                  `protobuf:"varint,1,opt,name=current,proto3" json:"current,omitempty"`
+	Size          int32                  `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	IntentState   string                 `protobuf:"bytes,3,opt,name=intent_state,json=intentState,proto3" json:"intent_state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectPurchaseListRequest) Reset() {
+	*x = DirectPurchaseListRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectPurchaseListRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectPurchaseListRequest) ProtoMessage() {}
+
+func (x *DirectPurchaseListRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectPurchaseListRequest.ProtoReflect.Descriptor instead.
+func (*DirectPurchaseListRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *DirectPurchaseListRequest) GetCurrent() int32 {
+	if x != nil {
+		return x.Current
+	}
+	return 0
+}
+
+func (x *DirectPurchaseListRequest) GetSize() int32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *DirectPurchaseListRequest) GetIntentState() string {
+	if x != nil {
+		return x.IntentState
+	}
+	return ""
+}
+
+// DirectPurchaseList 返回当前买家分页后的直付意图列表。
+type DirectPurchaseList struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Records       []*DirectPurchase      `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
+	Total         string                 `protobuf:"bytes,2,opt,name=total,proto3" json:"total,omitempty"`
+	Current       int32                  `protobuf:"varint,3,opt,name=current,proto3" json:"current,omitempty"`
+	Size          int32                  `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectPurchaseList) Reset() {
+	*x = DirectPurchaseList{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectPurchaseList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectPurchaseList) ProtoMessage() {}
+
+func (x *DirectPurchaseList) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectPurchaseList.ProtoReflect.Descriptor instead.
+func (*DirectPurchaseList) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *DirectPurchaseList) GetRecords() []*DirectPurchase {
+	if x != nil {
+		return x.Records
+	}
+	return nil
+}
+
+func (x *DirectPurchaseList) GetTotal() string {
+	if x != nil {
+		return x.Total
+	}
+	return ""
+}
+
+func (x *DirectPurchaseList) GetCurrent() int32 {
+	if x != nil {
+		return x.Current
+	}
+	return 0
+}
+
+func (x *DirectPurchaseList) GetSize() int32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+// CancelMyDirectPurchaseRequest 取消当前买家本租户下未支付的直付意图单。
+type CancelMyDirectPurchaseRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelMyDirectPurchaseRequest) Reset() {
+	*x = CancelMyDirectPurchaseRequest{}
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelMyDirectPurchaseRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelMyDirectPurchaseRequest) ProtoMessage() {}
+
+func (x *CancelMyDirectPurchaseRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_commerce_v1_payment_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelMyDirectPurchaseRequest.ProtoReflect.Descriptor instead.
+func (*CancelMyDirectPurchaseRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_commerce_v1_payment_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *CancelMyDirectPurchaseRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
 var File_api_proto_commerce_v1_payment_proto protoreflect.FileDescriptor
 
 const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\n" +
-	"#api/proto/commerce/v1/payment.proto\x12\vcommerce.v1\x1a!api/proto/blade/v1/contract.proto\x1a$api/proto/commerce/v1/commerce.proto\"\xd1\x03\n" +
+	"#api/proto/commerce/v1/payment.proto\x12\vcommerce.v1\x1a!api/proto/blade/v1/contract.proto\x1a$api/proto/commerce/v1/commerce.proto\"\xee\x04\n" +
 	"\x0fPaymentSettings\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x12:\n" +
@@ -4189,11 +4934,18 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\taddresses\x18\x06 \x01(\v2\x1d.commerce.v1.PaymentAddressesR\taddresses\x12)\n" +
 	"\x10encryption_ready\x18\a \x01(\bR\x0fencryptionReady\x12)\n" +
 	"\x10readiness_issues\x18\b \x03(\tR\x0freadinessIssues\x12F\n" +
-	"\rcustom_policy\x18\t \x01(\v2!.commerce.v1.CustomRechargePolicyR\fcustomPolicy\"\x8f\x01\n" +
+	"\rcustom_policy\x18\t \x01(\v2!.commerce.v1.CustomRechargePolicyR\fcustomPolicy\x12,\n" +
+	"\x12direct_pay_enabled\x18\n" +
+	" \x01(\bR\x10directPayEnabled\x12.\n" +
+	"\x13direct_pay_revision\x18\v \x01(\tR\x11directPayRevision\x12=\n" +
+	"\x1bdirect_pay_readiness_issues\x18\f \x03(\tR\x18directPayReadinessIssues\"\x83\x02\n" +
 	"\x1aSavePaymentSettingsRequest\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x12;\n" +
-	"\taddresses\x18\x03 \x01(\v2\x1d.commerce.v1.PaymentAddressesR\taddresses\"r\n" +
+	"\taddresses\x18\x03 \x01(\v2\x1d.commerce.v1.PaymentAddressesR\taddresses\x12\x14\n" +
+	"\x05scope\x18\x04 \x01(\tR\x05scope\x12,\n" +
+	"\x12direct_pay_enabled\x18\x05 \x01(\bR\x10directPayEnabled\x12.\n" +
+	"\x13direct_pay_revision\x18\x06 \x01(\tR\x11directPayRevision\"r\n" +
 	"\x10PaymentAddresses\x12#\n" +
 	"\rnotify_origin\x18\x01 \x01(\tR\fnotifyOrigin\x12\x1d\n" +
 	"\n" +
@@ -4348,7 +5100,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\vinstruction\x18\x02 \x01(\v2\x1f.commerce.v1.PaymentInstructionR\vinstruction\">\n" +
 	"\x12PaymentInstruction\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"\xbf\x06\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xb6\a\n" +
 	"\rRechargeOrder\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fpackage_name\x18\x02 \x01(\tR\vpackageName\x12\x1d\n" +
@@ -4376,7 +5128,11 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"promo_code\x18\x13 \x01(\tR\tpromoCode\x12'\n" +
 	"\x0fuser_refundable\x18\x14 \x01(\bR\x0euserRefundable\x12=\n" +
 	"\x1buser_refund_disabled_reason\x18\x15 \x01(\tR\x18userRefundDisabledReason\x12K\n" +
-	"\x12user_refund_ticket\x18\x16 \x01(\v2\x1d.commerce.v1.UserRefundTicketR\x10userRefundTicket\"\x91\x02\n" +
+	"\x12user_refund_ticket\x18\x16 \x01(\v2\x1d.commerce.v1.UserRefundTicketR\x10userRefundTicket\x12\x1f\n" +
+	"\vorder_scene\x18\x17 \x01(\tR\n" +
+	"orderScene\x12&\n" +
+	"\x0fdirect_order_id\x18\x18 \x01(\tR\rdirectOrderId\x12,\n" +
+	"\x12direct_purchase_id\x18\x19 \x01(\tR\x10directPurchaseId\"\x91\x02\n" +
 	"\x10UserRefundTicket\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x16\n" +
@@ -4398,13 +5154,15 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\arecords\x18\x01 \x03(\v2\x1a.commerce.v1.RechargeOrderR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\tR\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
-	"\x04size\x18\x04 \x01(\x05R\x04size\"\xbc\x01\n" +
+	"\x04size\x18\x04 \x01(\x05R\x04size\"\xdd\x01\n" +
 	"\x18AdminRechargeListRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x12!\n" +
 	"\bbuyer_id\x18\x03 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\abuyerId\x12#\n" +
 	"\rpayment_state\x18\x04 \x01(\tR\fpaymentState\x12*\n" +
-	"\x11merchant_order_no\x18\x05 \x01(\tR\x0fmerchantOrderNo\"\xfa\x03\n" +
+	"\x11merchant_order_no\x18\x05 \x01(\tR\x0fmerchantOrderNo\x12\x1f\n" +
+	"\vorder_scene\x18\x06 \x01(\tR\n" +
+	"orderScene\"\xfa\x03\n" +
 	"\x12AdminRechargeOrder\x120\n" +
 	"\x05order\x18\x01 \x01(\v2\x1a.commerce.v1.RechargeOrderR\x05order\x12\x19\n" +
 	"\bbuyer_id\x18\x02 \x01(\tR\abuyerId\x12\x1f\n" +
@@ -4580,7 +5338,76 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x18PaymentNotificationReply\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12!\n" +
 	"\fcontent_type\x18\x02 \x01(\tR\vcontentType\x12\x12\n" +
-	"\x04body\x18\x03 \x01(\fR\x04body2\xcd)\n" +
+	"\x04body\x18\x03 \x01(\fR\x04body\"\xba\x01\n" +
+	"\x10DirectPayOptions\x12\x18\n" +
+	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
+	"\amethods\x18\x02 \x03(\tR\amethods\x12$\n" +
+	"\x0emin_amount_fen\x18\x03 \x01(\tR\fminAmountFen\x12$\n" +
+	"\x0emax_amount_fen\x18\x04 \x01(\tR\fmaxAmountFen\x12&\n" +
+	"\x0fpoints_per_yuan\x18\x05 \x01(\tR\rpointsPerYuan\"\xeb\x03\n" +
+	"\x1dCheckoutDirectPurchaseRequest\x12\x1f\n" +
+	"\x06sku_id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x05skuId\x12\"\n" +
+	"\bquantity\x18\x02 \x01(\x05B\x06\x9a\xb5\x18\x02\b\x01R\bquantity\x12-\n" +
+	"\rsale_revision\x18\x03 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\fsaleRevision\x12'\n" +
+	"\vuse_balance\x18\x04 \x01(\bB\x06\x9a\xb5\x18\x02\b\x01R\n" +
+	"useBalance\x12>\n" +
+	"\x17expected_balance_points\x18\x05 \x01(\tB\x06\x9a\xb5\x18\x02(\x01R\x15expectedBalancePoints\x12A\n" +
+	"\x18expected_cash_amount_fen\x18\x06 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x15expectedCashAmountFen\x12\x1e\n" +
+	"\x06method\x18\a \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x06method\x12\"\n" +
+	"\bterminal\x18\b \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\bterminal\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\t \x01(\tR\trequestId\x12\"\n" +
+	"\fconfirmation\x18\n" +
+	" \x01(\tR\fconfirmation\x12#\n" +
+	"\tclient_ip\x18\v \x01(\tB\x06\x9a\xb5\x18\x02 \x01R\bclientIp\"\xcc\x06\n" +
+	"\x0eDirectPurchase\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
+	"\vrecharge_id\x18\x02 \x01(\tR\n" +
+	"rechargeId\x12\x1d\n" +
+	"\n" +
+	"product_id\x18\x03 \x01(\tR\tproductId\x12\x15\n" +
+	"\x06sku_id\x18\x04 \x01(\tR\x05skuId\x12!\n" +
+	"\fproduct_name\x18\x05 \x01(\tR\vproductName\x12\x19\n" +
+	"\bsku_name\x18\x06 \x01(\tR\askuName\x12#\n" +
+	"\rdelivery_type\x18\a \x01(\tR\fdeliveryType\x12\x1a\n" +
+	"\bquantity\x18\b \x01(\x05R\bquantity\x12!\n" +
+	"\ftotal_points\x18\t \x01(\tR\vtotalPoints\x12\x1f\n" +
+	"\vuse_balance\x18\n" +
+	" \x01(\bR\n" +
+	"useBalance\x126\n" +
+	"\x17expected_balance_points\x18\v \x01(\tR\x15expectedBalancePoints\x12\x1f\n" +
+	"\vcash_points\x18\f \x01(\tR\n" +
+	"cashPoints\x12&\n" +
+	"\x0fcash_amount_fen\x18\r \x01(\tR\rcashAmountFen\x12\x1f\n" +
+	"\vcash_method\x18\x0e \x01(\tR\n" +
+	"cashMethod\x12!\n" +
+	"\fintent_state\x18\x0f \x01(\tR\vintentState\x12\x19\n" +
+	"\border_id\x18\x10 \x01(\tR\aorderId\x12'\n" +
+	"\x0ffallback_reason\x18\x11 \x01(\tR\x0efallbackReason\x12'\n" +
+	"\x0fuser_refundable\x18\x12 \x01(\bR\x0euserRefundable\x12=\n" +
+	"\x1buser_refund_disabled_reason\x18\x13 \x01(\tR\x18userRefundDisabledReason\x12B\n" +
+	"\rrefund_ticket\x18\x14 \x01(\v2\x1d.commerce.v1.UserRefundTicketR\frefundTicket\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x15 \x01(\tR\texpiresAt\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x16 \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\x17 \x01(\tR\tupdatedAt\"\xc0\x01\n" +
+	"\x16DirectPurchaseCheckout\x123\n" +
+	"\x06intent\x18\x01 \x01(\v2\x1b.commerce.v1.DirectPurchaseR\x06intent\x12A\n" +
+	"\vinstruction\x18\x02 \x01(\v2\x1f.commerce.v1.PaymentInstructionR\vinstruction\x12.\n" +
+	"\x05order\x18\x03 \x01(\v2\x18.commerce.v1.OrderDetailR\x05order\"l\n" +
+	"\x19DirectPurchaseListRequest\x12\x18\n" +
+	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
+	"\x04size\x18\x02 \x01(\x05R\x04size\x12!\n" +
+	"\fintent_state\x18\x03 \x01(\tR\vintentState\"\x8f\x01\n" +
+	"\x12DirectPurchaseList\x125\n" +
+	"\arecords\x18\x01 \x03(\v2\x1b.commerce.v1.DirectPurchaseR\arecords\x12\x14\n" +
+	"\x05total\x18\x02 \x01(\tR\x05total\x12\x18\n" +
+	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
+	"\x04size\x18\x04 \x01(\x05R\x04size\"9\n" +
+	"\x1dCancelMyDirectPurchaseRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\tB\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id2\xab1\n" +
 	"\x16CommercePaymentService\x12\x9f\x01\n" +
 	"\x12GetPaymentSettings\x12\x12.commerce.v1.Empty\x1a\x1c.commerce.v1.PaymentSettings\"W\x92\xb5\x18S\n" +
 	"+\n" +
@@ -4632,13 +5459,13 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\x03GET\x12'/blade-commerce/payment/recharge/detail \x03(\x01b\x02id\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xbc\x01\n" +
 	"\x0eRefundRecharge\x12\".commerce.v1.RefundRechargeRequest\x1a\x1b.commerce.v1.RechargeRefund\"i\x92\xb5\x18e\n" +
 	"D\n" +
-	"\x04POST\x12'/blade-commerce/payment/recharge/refund \x05(\x030\x01X\x02b\vrecharge_id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xc9\x01\n" +
-	"\rApplyMyRefund\x12!.commerce.v1.ApplyMyRefundRequest\x1a\x1d.commerce.v1.UserRefundTicket\"v\x92\xb5\x18r\n" +
+	"\x04POST\x12'/blade-commerce/payment/recharge/refund \x05(\x030\x01X\x02b\vrecharge_id\x12\x1d\b\x03\x12\x17commerce:payment:refund \x01\x12\xe3\x01\n" +
+	"\rApplyMyRefund\x12!.commerce.v1.ApplyMyRefundRequest\x1a\x1d.commerce.v1.UserRefundTicket\"\x8f\x01\x92\xb5\x18\x8a\x01\n" +
 	"T\n" +
-	"\x04POST\x12\"/blade-commerce/me/recharge/refund \x05(\x030\x01X\x02b\vrecharge_idr\x13payment-user-refund\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\xb0\x01\n" +
-	"\x0eCancelMyRefund\x12\".commerce.v1.CancelMyRefundRequest\x1a\x1d.commerce.v1.UserRefundTicket\"[\x92\xb5\x18W\n" +
+	"\x04POST\x12\"/blade-commerce/me/recharge/refund \x05(\x030\x01X\x02b\vrecharge_idr\x13payment-user-refund\x122\b\x03\x12\x14commerce:me:recharge\x12\x14commerce:shop:redeem\x18\x02 \x01\x12\xc8\x01\n" +
+	"\x0eCancelMyRefund\x12\".commerce.v1.CancelMyRefundRequest\x1a\x1d.commerce.v1.UserRefundTicket\"s\x92\xb5\x18o\n" +
 	"9\n" +
-	"\x04POST\x12)/blade-commerce/me/recharge/refund/cancel \x01(\x01b\x02id\x12\x1a\b\x03\x12\x14commerce:me:recharge \x01\x12\xbb\x01\n" +
+	"\x04POST\x12)/blade-commerce/me/recharge/refund/cancel \x01(\x01b\x02id\x122\b\x03\x12\x14commerce:me:recharge\x12\x14commerce:shop:redeem\x18\x02 \x01\x12\xbb\x01\n" +
 	"\x11ListRefundReviews\x12$.commerce.v1.RefundReviewListRequest\x1a\x1d.commerce.v1.RefundReviewList\"a\x92\xb5\x18]\n" +
 	"5\n" +
 	"\x03GET\x12*/blade-commerce/payment/refund/review/list \x03(\x01\x12$\b\x03\x12\x1ecommerce:payment:recharge:view \x01\x12\xbb\x01\n" +
@@ -4663,7 +5490,22 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\rNotifyPayment\x12'.commerce.v1.PaymentNotificationRequest\x1a%.commerce.v1.PaymentNotificationReply\"\xc0\x01\x92\xb5\x18\xbb\x01\n" +
 	"\xa5\x01\n" +
 	"\x04POST\x126/blade-commerce/payment/notify/{channel}/{merchant_id}\x1aC\n" +
-	"\x03GET\x126/blade-commerce/payment/notify/{channel}/{merchant_id} \x05(\x030\x01 \x05(\x030\x01P\x80\x80@X\x02r\x0epayment-notify\xa8\x01\x01\xb0\x01\x01\x12\x04\b\x01(\x02\x1a\v\b\x03\x12\agateway\x1a@\x8a\xb5\x18<\n" +
+	"\x03GET\x126/blade-commerce/payment/notify/{channel}/{merchant_id} \x05(\x030\x01 \x05(\x030\x01P\x80\x80@X\x02r\x0epayment-notify\xa8\x01\x01\xb0\x01\x01\x12\x04\b\x01(\x02\x1a\v\b\x03\x12\agateway\x12\xaf\x01\n" +
+	"\x13GetDirectPayOptions\x12#.commerce.v1.RechargeOptionsRequest\x1a\x1d.commerce.v1.DirectPayOptions\"T\x92\xb5\x18P\n" +
+	"2\n" +
+	"\x03GET\x12'/blade-commerce/shop/direct-pay/options \x03(\x01\x12\x1a\b\x03\x12\x14commerce:shop:redeem \x01\x12\xce\x01\n" +
+	"\x16CheckoutDirectPurchase\x12*.commerce.v1.CheckoutDirectPurchaseRequest\x1a#.commerce.v1.DirectPurchaseCheckout\"c\x92\xb5\x18_\n" +
+	"A\n" +
+	"\x04POST\x12(/blade-commerce/shop/direct-pay/checkout \x01(\x01X\x02b\x06sku_id\xc0\x01\x01\x12\x1a\b\x03\x12\x14commerce:shop:redeem \x01\x12\xb2\x01\n" +
+	"\x15ListMyDirectPurchases\x12&.commerce.v1.DirectPurchaseListRequest\x1a\x1f.commerce.v1.DirectPurchaseList\"P\x92\xb5\x18L\n" +
+	".\n" +
+	"\x03GET\x12#/blade-commerce/me/direct-purchases \x03(\x01\x12\x1a\b\x03\x12\x14commerce:shop:redeem \x01\x12\xaf\x01\n" +
+	"\x13GetMyDirectPurchase\x12\x16.commerce.v1.IDRequest\x1a#.commerce.v1.DirectPurchaseCheckout\"[\x92\xb5\x18W\n" +
+	"9\n" +
+	"\x03GET\x12*/blade-commerce/me/direct-purchases/detail \x03(\x01b\x02id\x12\x1a\b\x03\x12\x14commerce:shop:redeem \x01\x12\xbf\x01\n" +
+	"\x16CancelMyDirectPurchase\x12*.commerce.v1.CancelMyDirectPurchaseRequest\x1a\x1b.commerce.v1.DirectPurchase\"\\\x92\xb5\x18X\n" +
+	":\n" +
+	"\x04POST\x12*/blade-commerce/me/direct-purchases/cancel \x01(\x01b\x02id\x12\x1a\b\x03\x12\x14commerce:shop:redeem \x01\x1a@\x8a\xb5\x18<\n" +
 	"\bcommerce\x12\x19blade.rpc.commerce.access\x18\x02 \x01(\x012\x0f\b\x01\x10\x01\x18\x01 \x80\x80\x80\x02(\x020\x03B6Z4github.com/go-blade/api/proto/commerce/v1;commercev1b\x06proto3"
 
 var (
@@ -4678,7 +5520,7 @@ func file_api_proto_commerce_v1_payment_proto_rawDescGZIP() []byte {
 	return file_api_proto_commerce_v1_payment_proto_rawDescData
 }
 
-var file_api_proto_commerce_v1_payment_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_api_proto_commerce_v1_payment_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
 var file_api_proto_commerce_v1_payment_proto_goTypes = []any{
 	(*PaymentSettings)(nil),                   // 0: commerce.v1.PaymentSettings
 	(*SavePaymentSettingsRequest)(nil),        // 1: commerce.v1.SavePaymentSettingsRequest
@@ -4729,10 +5571,18 @@ var file_api_proto_commerce_v1_payment_proto_goTypes = []any{
 	(*PaymentNotificationRequest)(nil),        // 46: commerce.v1.PaymentNotificationRequest
 	(*PaymentNotificationHeader)(nil),         // 47: commerce.v1.PaymentNotificationHeader
 	(*PaymentNotificationReply)(nil),          // 48: commerce.v1.PaymentNotificationReply
-	nil,                                       // 49: commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
-	nil,                                       // 50: commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
-	(*Empty)(nil),                             // 51: commerce.v1.Empty
-	(*IDRequest)(nil),                         // 52: commerce.v1.IDRequest
+	(*DirectPayOptions)(nil),                  // 49: commerce.v1.DirectPayOptions
+	(*CheckoutDirectPurchaseRequest)(nil),     // 50: commerce.v1.CheckoutDirectPurchaseRequest
+	(*DirectPurchase)(nil),                    // 51: commerce.v1.DirectPurchase
+	(*DirectPurchaseCheckout)(nil),            // 52: commerce.v1.DirectPurchaseCheckout
+	(*DirectPurchaseListRequest)(nil),         // 53: commerce.v1.DirectPurchaseListRequest
+	(*DirectPurchaseList)(nil),                // 54: commerce.v1.DirectPurchaseList
+	(*CancelMyDirectPurchaseRequest)(nil),     // 55: commerce.v1.CancelMyDirectPurchaseRequest
+	nil,                                       // 56: commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
+	nil,                                       // 57: commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
+	(*OrderDetail)(nil),                       // 58: commerce.v1.OrderDetail
+	(*Empty)(nil),                             // 59: commerce.v1.Empty
+	(*IDRequest)(nil),                         // 60: commerce.v1.IDRequest
 }
 var file_api_proto_commerce_v1_payment_proto_depIdxs = []int32{
 	3,  // 0: commerce.v1.PaymentSettings.merchants:type_name -> commerce.v1.PaymentMerchant
@@ -4741,8 +5591,8 @@ var file_api_proto_commerce_v1_payment_proto_depIdxs = []int32{
 	2,  // 3: commerce.v1.PaymentSettings.addresses:type_name -> commerce.v1.PaymentAddresses
 	12, // 4: commerce.v1.PaymentSettings.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
 	2,  // 5: commerce.v1.SavePaymentSettingsRequest.addresses:type_name -> commerce.v1.PaymentAddresses
-	49, // 6: commerce.v1.SavePaymentMerchantRequest.credential_fields:type_name -> commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
-	50, // 7: commerce.v1.ReplacePaymentCredentialRequest.credential_fields:type_name -> commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
+	56, // 6: commerce.v1.SavePaymentMerchantRequest.credential_fields:type_name -> commerce.v1.SavePaymentMerchantRequest.CredentialFieldsEntry
+	57, // 7: commerce.v1.ReplacePaymentCredentialRequest.credential_fields:type_name -> commerce.v1.ReplacePaymentCredentialRequest.CredentialFieldsEntry
 	15, // 8: commerce.v1.PaymentMerchantDiagnostic.checks:type_name -> commerce.v1.DiagnosticCheck
 	10, // 9: commerce.v1.RechargeOptions.packages:type_name -> commerce.v1.RechargePackage
 	12, // 10: commerce.v1.RechargeOptions.custom_policy:type_name -> commerce.v1.CustomRechargePolicy
@@ -4762,65 +5612,80 @@ var file_api_proto_commerce_v1_payment_proto_depIdxs = []int32{
 	37, // 24: commerce.v1.RefundReviewContext.post_paid_orders:type_name -> commerce.v1.RefundReviewPostPaidOrder
 	44, // 25: commerce.v1.RechargeDiscrepancyList.records:type_name -> commerce.v1.RechargeDiscrepancy
 	47, // 26: commerce.v1.PaymentNotificationRequest.headers:type_name -> commerce.v1.PaymentNotificationHeader
-	51, // 27: commerce.v1.CommercePaymentService.GetPaymentSettings:input_type -> commerce.v1.Empty
-	1,  // 28: commerce.v1.CommercePaymentService.SavePaymentSettings:input_type -> commerce.v1.SavePaymentSettingsRequest
-	4,  // 29: commerce.v1.CommercePaymentService.SavePaymentMerchant:input_type -> commerce.v1.SavePaymentMerchantRequest
-	5,  // 30: commerce.v1.CommercePaymentService.DeletePaymentMerchant:input_type -> commerce.v1.DeletePaymentMerchantRequest
-	7,  // 31: commerce.v1.CommercePaymentService.ReplacePaymentCredential:input_type -> commerce.v1.ReplacePaymentCredentialRequest
-	9,  // 32: commerce.v1.CommercePaymentService.SavePaymentBinding:input_type -> commerce.v1.SavePaymentBindingRequest
-	11, // 33: commerce.v1.CommercePaymentService.SaveRechargePackage:input_type -> commerce.v1.SaveRechargePackageRequest
-	13, // 34: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:input_type -> commerce.v1.SaveCustomRechargePolicyRequest
-	52, // 35: commerce.v1.CommercePaymentService.TestPaymentMerchant:input_type -> commerce.v1.IDRequest
-	16, // 36: commerce.v1.CommercePaymentService.ListRechargeOptions:input_type -> commerce.v1.RechargeOptionsRequest
-	18, // 37: commerce.v1.CommercePaymentService.CheckoutRecharge:input_type -> commerce.v1.CheckoutRechargeRequest
-	24, // 38: commerce.v1.CommercePaymentService.ListMyRecharges:input_type -> commerce.v1.RechargeListRequest
-	52, // 39: commerce.v1.CommercePaymentService.GetMyRecharge:input_type -> commerce.v1.IDRequest
-	19, // 40: commerce.v1.CommercePaymentService.CancelMyRecharge:input_type -> commerce.v1.CancelMyRechargeRequest
-	26, // 41: commerce.v1.CommercePaymentService.ListRecharges:input_type -> commerce.v1.AdminRechargeListRequest
-	52, // 42: commerce.v1.CommercePaymentService.GetRecharge:input_type -> commerce.v1.IDRequest
-	29, // 43: commerce.v1.CommercePaymentService.RefundRecharge:input_type -> commerce.v1.RefundRechargeRequest
-	31, // 44: commerce.v1.CommercePaymentService.ApplyMyRefund:input_type -> commerce.v1.ApplyMyRefundRequest
-	32, // 45: commerce.v1.CommercePaymentService.CancelMyRefund:input_type -> commerce.v1.CancelMyRefundRequest
-	33, // 46: commerce.v1.CommercePaymentService.ListRefundReviews:input_type -> commerce.v1.RefundReviewListRequest
-	52, // 47: commerce.v1.CommercePaymentService.GetRefundReviewContext:input_type -> commerce.v1.IDRequest
-	39, // 48: commerce.v1.CommercePaymentService.ApproveRefundReview:input_type -> commerce.v1.ApproveRefundReviewRequest
-	40, // 49: commerce.v1.CommercePaymentService.RejectRefundReview:input_type -> commerce.v1.RejectRefundReviewRequest
-	41, // 50: commerce.v1.CommercePaymentService.ResolveManualRefund:input_type -> commerce.v1.ResolveManualRefundRequest
-	42, // 51: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:input_type -> commerce.v1.RechargeDiscrepancyListRequest
-	45, // 52: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:input_type -> commerce.v1.ResolveRechargeDiscrepancyRequest
-	46, // 53: commerce.v1.CommercePaymentService.NotifyPayment:input_type -> commerce.v1.PaymentNotificationRequest
-	0,  // 54: commerce.v1.CommercePaymentService.GetPaymentSettings:output_type -> commerce.v1.PaymentSettings
-	0,  // 55: commerce.v1.CommercePaymentService.SavePaymentSettings:output_type -> commerce.v1.PaymentSettings
-	3,  // 56: commerce.v1.CommercePaymentService.SavePaymentMerchant:output_type -> commerce.v1.PaymentMerchant
-	6,  // 57: commerce.v1.CommercePaymentService.DeletePaymentMerchant:output_type -> commerce.v1.DeletePaymentMerchantReply
-	3,  // 58: commerce.v1.CommercePaymentService.ReplacePaymentCredential:output_type -> commerce.v1.PaymentMerchant
-	8,  // 59: commerce.v1.CommercePaymentService.SavePaymentBinding:output_type -> commerce.v1.PaymentBinding
-	10, // 60: commerce.v1.CommercePaymentService.SaveRechargePackage:output_type -> commerce.v1.RechargePackage
-	12, // 61: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:output_type -> commerce.v1.CustomRechargePolicy
-	14, // 62: commerce.v1.CommercePaymentService.TestPaymentMerchant:output_type -> commerce.v1.PaymentMerchantDiagnostic
-	17, // 63: commerce.v1.CommercePaymentService.ListRechargeOptions:output_type -> commerce.v1.RechargeOptions
-	20, // 64: commerce.v1.CommercePaymentService.CheckoutRecharge:output_type -> commerce.v1.RechargeCheckout
-	25, // 65: commerce.v1.CommercePaymentService.ListMyRecharges:output_type -> commerce.v1.RechargeList
-	20, // 66: commerce.v1.CommercePaymentService.GetMyRecharge:output_type -> commerce.v1.RechargeCheckout
-	22, // 67: commerce.v1.CommercePaymentService.CancelMyRecharge:output_type -> commerce.v1.RechargeOrder
-	28, // 68: commerce.v1.CommercePaymentService.ListRecharges:output_type -> commerce.v1.AdminRechargeList
-	27, // 69: commerce.v1.CommercePaymentService.GetRecharge:output_type -> commerce.v1.AdminRechargeOrder
-	30, // 70: commerce.v1.CommercePaymentService.RefundRecharge:output_type -> commerce.v1.RechargeRefund
-	23, // 71: commerce.v1.CommercePaymentService.ApplyMyRefund:output_type -> commerce.v1.UserRefundTicket
-	23, // 72: commerce.v1.CommercePaymentService.CancelMyRefund:output_type -> commerce.v1.UserRefundTicket
-	35, // 73: commerce.v1.CommercePaymentService.ListRefundReviews:output_type -> commerce.v1.RefundReviewList
-	38, // 74: commerce.v1.CommercePaymentService.GetRefundReviewContext:output_type -> commerce.v1.RefundReviewContext
-	30, // 75: commerce.v1.CommercePaymentService.ApproveRefundReview:output_type -> commerce.v1.RechargeRefund
-	30, // 76: commerce.v1.CommercePaymentService.RejectRefundReview:output_type -> commerce.v1.RechargeRefund
-	30, // 77: commerce.v1.CommercePaymentService.ResolveManualRefund:output_type -> commerce.v1.RechargeRefund
-	43, // 78: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:output_type -> commerce.v1.RechargeDiscrepancyList
-	44, // 79: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:output_type -> commerce.v1.RechargeDiscrepancy
-	48, // 80: commerce.v1.CommercePaymentService.NotifyPayment:output_type -> commerce.v1.PaymentNotificationReply
-	54, // [54:81] is the sub-list for method output_type
-	27, // [27:54] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	23, // 27: commerce.v1.DirectPurchase.refund_ticket:type_name -> commerce.v1.UserRefundTicket
+	51, // 28: commerce.v1.DirectPurchaseCheckout.intent:type_name -> commerce.v1.DirectPurchase
+	21, // 29: commerce.v1.DirectPurchaseCheckout.instruction:type_name -> commerce.v1.PaymentInstruction
+	58, // 30: commerce.v1.DirectPurchaseCheckout.order:type_name -> commerce.v1.OrderDetail
+	51, // 31: commerce.v1.DirectPurchaseList.records:type_name -> commerce.v1.DirectPurchase
+	59, // 32: commerce.v1.CommercePaymentService.GetPaymentSettings:input_type -> commerce.v1.Empty
+	1,  // 33: commerce.v1.CommercePaymentService.SavePaymentSettings:input_type -> commerce.v1.SavePaymentSettingsRequest
+	4,  // 34: commerce.v1.CommercePaymentService.SavePaymentMerchant:input_type -> commerce.v1.SavePaymentMerchantRequest
+	5,  // 35: commerce.v1.CommercePaymentService.DeletePaymentMerchant:input_type -> commerce.v1.DeletePaymentMerchantRequest
+	7,  // 36: commerce.v1.CommercePaymentService.ReplacePaymentCredential:input_type -> commerce.v1.ReplacePaymentCredentialRequest
+	9,  // 37: commerce.v1.CommercePaymentService.SavePaymentBinding:input_type -> commerce.v1.SavePaymentBindingRequest
+	11, // 38: commerce.v1.CommercePaymentService.SaveRechargePackage:input_type -> commerce.v1.SaveRechargePackageRequest
+	13, // 39: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:input_type -> commerce.v1.SaveCustomRechargePolicyRequest
+	60, // 40: commerce.v1.CommercePaymentService.TestPaymentMerchant:input_type -> commerce.v1.IDRequest
+	16, // 41: commerce.v1.CommercePaymentService.ListRechargeOptions:input_type -> commerce.v1.RechargeOptionsRequest
+	18, // 42: commerce.v1.CommercePaymentService.CheckoutRecharge:input_type -> commerce.v1.CheckoutRechargeRequest
+	24, // 43: commerce.v1.CommercePaymentService.ListMyRecharges:input_type -> commerce.v1.RechargeListRequest
+	60, // 44: commerce.v1.CommercePaymentService.GetMyRecharge:input_type -> commerce.v1.IDRequest
+	19, // 45: commerce.v1.CommercePaymentService.CancelMyRecharge:input_type -> commerce.v1.CancelMyRechargeRequest
+	26, // 46: commerce.v1.CommercePaymentService.ListRecharges:input_type -> commerce.v1.AdminRechargeListRequest
+	60, // 47: commerce.v1.CommercePaymentService.GetRecharge:input_type -> commerce.v1.IDRequest
+	29, // 48: commerce.v1.CommercePaymentService.RefundRecharge:input_type -> commerce.v1.RefundRechargeRequest
+	31, // 49: commerce.v1.CommercePaymentService.ApplyMyRefund:input_type -> commerce.v1.ApplyMyRefundRequest
+	32, // 50: commerce.v1.CommercePaymentService.CancelMyRefund:input_type -> commerce.v1.CancelMyRefundRequest
+	33, // 51: commerce.v1.CommercePaymentService.ListRefundReviews:input_type -> commerce.v1.RefundReviewListRequest
+	60, // 52: commerce.v1.CommercePaymentService.GetRefundReviewContext:input_type -> commerce.v1.IDRequest
+	39, // 53: commerce.v1.CommercePaymentService.ApproveRefundReview:input_type -> commerce.v1.ApproveRefundReviewRequest
+	40, // 54: commerce.v1.CommercePaymentService.RejectRefundReview:input_type -> commerce.v1.RejectRefundReviewRequest
+	41, // 55: commerce.v1.CommercePaymentService.ResolveManualRefund:input_type -> commerce.v1.ResolveManualRefundRequest
+	42, // 56: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:input_type -> commerce.v1.RechargeDiscrepancyListRequest
+	45, // 57: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:input_type -> commerce.v1.ResolveRechargeDiscrepancyRequest
+	46, // 58: commerce.v1.CommercePaymentService.NotifyPayment:input_type -> commerce.v1.PaymentNotificationRequest
+	16, // 59: commerce.v1.CommercePaymentService.GetDirectPayOptions:input_type -> commerce.v1.RechargeOptionsRequest
+	50, // 60: commerce.v1.CommercePaymentService.CheckoutDirectPurchase:input_type -> commerce.v1.CheckoutDirectPurchaseRequest
+	53, // 61: commerce.v1.CommercePaymentService.ListMyDirectPurchases:input_type -> commerce.v1.DirectPurchaseListRequest
+	60, // 62: commerce.v1.CommercePaymentService.GetMyDirectPurchase:input_type -> commerce.v1.IDRequest
+	55, // 63: commerce.v1.CommercePaymentService.CancelMyDirectPurchase:input_type -> commerce.v1.CancelMyDirectPurchaseRequest
+	0,  // 64: commerce.v1.CommercePaymentService.GetPaymentSettings:output_type -> commerce.v1.PaymentSettings
+	0,  // 65: commerce.v1.CommercePaymentService.SavePaymentSettings:output_type -> commerce.v1.PaymentSettings
+	3,  // 66: commerce.v1.CommercePaymentService.SavePaymentMerchant:output_type -> commerce.v1.PaymentMerchant
+	6,  // 67: commerce.v1.CommercePaymentService.DeletePaymentMerchant:output_type -> commerce.v1.DeletePaymentMerchantReply
+	3,  // 68: commerce.v1.CommercePaymentService.ReplacePaymentCredential:output_type -> commerce.v1.PaymentMerchant
+	8,  // 69: commerce.v1.CommercePaymentService.SavePaymentBinding:output_type -> commerce.v1.PaymentBinding
+	10, // 70: commerce.v1.CommercePaymentService.SaveRechargePackage:output_type -> commerce.v1.RechargePackage
+	12, // 71: commerce.v1.CommercePaymentService.SaveCustomRechargePolicy:output_type -> commerce.v1.CustomRechargePolicy
+	14, // 72: commerce.v1.CommercePaymentService.TestPaymentMerchant:output_type -> commerce.v1.PaymentMerchantDiagnostic
+	17, // 73: commerce.v1.CommercePaymentService.ListRechargeOptions:output_type -> commerce.v1.RechargeOptions
+	20, // 74: commerce.v1.CommercePaymentService.CheckoutRecharge:output_type -> commerce.v1.RechargeCheckout
+	25, // 75: commerce.v1.CommercePaymentService.ListMyRecharges:output_type -> commerce.v1.RechargeList
+	20, // 76: commerce.v1.CommercePaymentService.GetMyRecharge:output_type -> commerce.v1.RechargeCheckout
+	22, // 77: commerce.v1.CommercePaymentService.CancelMyRecharge:output_type -> commerce.v1.RechargeOrder
+	28, // 78: commerce.v1.CommercePaymentService.ListRecharges:output_type -> commerce.v1.AdminRechargeList
+	27, // 79: commerce.v1.CommercePaymentService.GetRecharge:output_type -> commerce.v1.AdminRechargeOrder
+	30, // 80: commerce.v1.CommercePaymentService.RefundRecharge:output_type -> commerce.v1.RechargeRefund
+	23, // 81: commerce.v1.CommercePaymentService.ApplyMyRefund:output_type -> commerce.v1.UserRefundTicket
+	23, // 82: commerce.v1.CommercePaymentService.CancelMyRefund:output_type -> commerce.v1.UserRefundTicket
+	35, // 83: commerce.v1.CommercePaymentService.ListRefundReviews:output_type -> commerce.v1.RefundReviewList
+	38, // 84: commerce.v1.CommercePaymentService.GetRefundReviewContext:output_type -> commerce.v1.RefundReviewContext
+	30, // 85: commerce.v1.CommercePaymentService.ApproveRefundReview:output_type -> commerce.v1.RechargeRefund
+	30, // 86: commerce.v1.CommercePaymentService.RejectRefundReview:output_type -> commerce.v1.RechargeRefund
+	30, // 87: commerce.v1.CommercePaymentService.ResolveManualRefund:output_type -> commerce.v1.RechargeRefund
+	43, // 88: commerce.v1.CommercePaymentService.ListRechargeDiscrepancies:output_type -> commerce.v1.RechargeDiscrepancyList
+	44, // 89: commerce.v1.CommercePaymentService.ResolveRechargeDiscrepancy:output_type -> commerce.v1.RechargeDiscrepancy
+	48, // 90: commerce.v1.CommercePaymentService.NotifyPayment:output_type -> commerce.v1.PaymentNotificationReply
+	49, // 91: commerce.v1.CommercePaymentService.GetDirectPayOptions:output_type -> commerce.v1.DirectPayOptions
+	52, // 92: commerce.v1.CommercePaymentService.CheckoutDirectPurchase:output_type -> commerce.v1.DirectPurchaseCheckout
+	54, // 93: commerce.v1.CommercePaymentService.ListMyDirectPurchases:output_type -> commerce.v1.DirectPurchaseList
+	52, // 94: commerce.v1.CommercePaymentService.GetMyDirectPurchase:output_type -> commerce.v1.DirectPurchaseCheckout
+	51, // 95: commerce.v1.CommercePaymentService.CancelMyDirectPurchase:output_type -> commerce.v1.DirectPurchase
+	64, // [64:96] is the sub-list for method output_type
+	32, // [32:64] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_commerce_v1_payment_proto_init() }
@@ -4835,7 +5700,7 @@ func file_api_proto_commerce_v1_payment_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_commerce_v1_payment_proto_rawDesc), len(file_api_proto_commerce_v1_payment_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   51,
+			NumMessages:   58,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

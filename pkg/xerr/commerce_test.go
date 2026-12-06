@@ -10,7 +10,7 @@ import (
 
 // TestCommerceGRPCMapping 验证商城业务码不会误落Internal，且中英文安全文案对称覆盖。
 func TestCommerceGRPCMapping(t *testing.T) {
-	for code := CommerceUnavailable; code <= CommerceRefundAlreadyHandled; code++ {
+	for code := CommerceUnavailable; code <= CommerceDirectOrderRefundBlocked; code++ {
 		message := MapErrMsg(code)
 		if message == "" || message == MapErrMsg(-1) {
 			t.Fatalf("业务码 %d 缺少中文安全文案", code)
@@ -30,17 +30,21 @@ func TestCommerceGRPCMapping(t *testing.T) {
 	}
 
 	promoExpectedGrpc := map[int]codes.Code{
-		CommercePromoUnavailable:     codes.FailedPrecondition,
-		CommercePromoInvalid:         codes.InvalidArgument,
-		CommercePromoIneligible:      codes.FailedPrecondition,
-		CommercePromoExhausted:       codes.FailedPrecondition,
-		CommercePromoReserveLimit:    codes.FailedPrecondition,
-		CommercePromoRateLimited:     codes.ResourceExhausted,
-		CommerceRefundDisabled:       codes.FailedPrecondition,
-		CommerceUserRefundDisabled:   codes.FailedPrecondition,
-		CommerceRefundWindowExpired:  codes.FailedPrecondition,
-		CommerceRefundLimitReached:   codes.FailedPrecondition,
-		CommerceRefundAlreadyHandled: codes.Aborted,
+		CommercePromoUnavailable:         codes.FailedPrecondition,
+		CommercePromoInvalid:             codes.InvalidArgument,
+		CommercePromoIneligible:          codes.FailedPrecondition,
+		CommercePromoExhausted:           codes.FailedPrecondition,
+		CommercePromoReserveLimit:        codes.FailedPrecondition,
+		CommercePromoRateLimited:         codes.ResourceExhausted,
+		CommerceRefundDisabled:           codes.FailedPrecondition,
+		CommerceUserRefundDisabled:       codes.FailedPrecondition,
+		CommerceRefundWindowExpired:      codes.FailedPrecondition,
+		CommerceRefundLimitReached:       codes.FailedPrecondition,
+		CommerceRefundAlreadyHandled:     codes.Aborted,
+		CommerceDirectPayUnavailable:     codes.FailedPrecondition,
+		CommerceBalanceSufficient:        codes.InvalidArgument,
+		CommerceDirectPayAmountInvalid:   codes.InvalidArgument,
+		CommerceDirectOrderRefundBlocked: codes.FailedPrecondition,
 	}
 	for code, want := range promoExpectedGrpc {
 		if got := status.Code(ToGrpcError(NewCode(code))); got != want {

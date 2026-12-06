@@ -4,12 +4,52 @@ package server
 import (
 	"context"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/services/commerce/internal/catalog"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+// DirectPayOptionsChecker 提供按终端查询当前租户直付可用性的配置能力。
+type DirectPayOptionsChecker interface {
+	ListDirectPayOptions(context.Context, *v1.RechargeOptionsRequest) (*v1.DirectPayOptions, error)
+}
+
+type directPayCheckerAdapter struct {
+	cfg DirectPayOptionsChecker
+}
+
+// NewDirectPayChecker 将支付配置服务适配为目录货架使用的直付可用性检查器。
+func NewDirectPayChecker(cfg DirectPayOptionsChecker) catalog.DirectPayChecker {
+	return directPayCheckerAdapter{cfg: cfg}
+}
+
+func (a directPayCheckerAdapter) DirectPayAvailable(ctx context.Context) (bool, error) {
+	if a.cfg == nil {
+		return false, nil
+	}
+	for _, terminal := range []string{"DESKTOP", "MOBILE"} {
+		opts, err := a.cfg.ListDirectPayOptions(ctx, &v1.RechargeOptionsRequest{Terminal: terminal})
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			continue
+		}
+		if opts != nil && opts.GetEnabled() && len(opts.GetMethods()) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// WithDirectPayChecker 装配商城目录使用的直付可用性检查器，须在服务注册前调用。
+func (s *Server) WithDirectPayChecker(checker catalog.DirectPayChecker) *Server {
+	s.catalog.DirectPay = checker
+	return s
+}
 
 // ListCategories 执行对应后台授权领域操作并返回安全契约。
 func (s *Server) ListCategories(ctx context.Context, r *v1.Empty) (*v1.CategoryList, error) {

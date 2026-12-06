@@ -28,11 +28,21 @@ import (
 // DefaultSettingsRegistry 返回 System 服务端默认登记的全部业务域受管设置声明集合。
 func DefaultSettingsRegistry() *settings.Registry {
 	definitions := append(vpnv1.SettingsDefinitions(), commercev1.SettingsDefinitions()...)
-	reg, err := settings.NewRegistry(append(definitions, commercev1.PaymentRechargeEnabled, commercev1.PromoRechargeEnabled)...)
+	reg, err := settings.NewRegistry(append(
+		definitions,
+		commercev1.PaymentRechargeEnabled,
+		commercev1.PaymentDirectPayEnabled,
+		commercev1.PromoRechargeEnabled,
+	)...)
 	if err != nil {
 		panic(err)
 	}
 	return reg
+}
+
+func isCommerceManagedSettingKey(key string) bool {
+	return key == commercev1.PaymentRechargeEnabled.Key ||
+		key == commercev1.PaymentDirectPayEnabled.Key
 }
 
 // SystemServerOption 定义构造 SystemServer 时的可选运行时配置扩展项。
@@ -176,7 +186,7 @@ func (s *SystemServer) GetManagedSetting(ctx context.Context, req *settingsv1.Ge
 	if err := validateBusinessIdentity(ctx); err != nil {
 		return nil, err
 	}
-	if rpc.MachineCaller(ctx) == "commerce" && req.GetKey() != commercev1.PaymentRechargeEnabled.Key {
+	if rpc.MachineCaller(ctx) == "commerce" && !isCommerceManagedSettingKey(req.GetKey()) {
 		return nil, status.Error(codes.PermissionDenied, "调用方无权读取该设置")
 	}
 
@@ -224,7 +234,7 @@ func (s *SystemServer) UpdateManagedSetting(ctx context.Context, req *settingsv1
 	if err := validateBusinessIdentity(ctx); err != nil {
 		return nil, err
 	}
-	if rpc.MachineCaller(ctx) == "commerce" && req.GetKey() != commercev1.PaymentRechargeEnabled.Key {
+	if rpc.MachineCaller(ctx) == "commerce" && !isCommerceManagedSettingKey(req.GetKey()) {
 		return nil, status.Error(codes.PermissionDenied, "调用方无权修改该设置")
 	}
 

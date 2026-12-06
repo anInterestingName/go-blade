@@ -146,7 +146,7 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 				return domain.Fail(xerr.CommerceFileUnavailable)
 			}
 		}
-		ord := model.Order{ID: id, OrderNo: "P" + id.String(), BuyerID: snowflake.ID(s.Actor.UserID), BuyerDeptID: snowflake.ID(s.Actor.DeptID), SettlementMethod: model.AssetPoints, Unit: model.UnitPoint, TotalPoints: total, CompletedTime: domain.Now()}
+		ord := model.Order{ID: id, OrderNo: "P" + id.String(), BuyerID: snowflake.ID(s.Actor.UserID), BuyerDeptID: snowflake.ID(s.Actor.DeptID), SettlementMethod: model.AssetPoints, Unit: model.UnitPoint, TotalPoints: total, BalancePoints: total, CompletedTime: domain.Now()}
 		if err := tx.Insert(writeCtx, &ord); err != nil {
 			return err
 		}
@@ -184,7 +184,68 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 }
 
 func orderVO(r model.Order) *v1.Order {
-	return &v1.Order{Id: r.ID.String(), OrderNo: r.OrderNo, BuyerId: r.BuyerID.String(), TotalPoints: strconv.FormatInt(r.TotalPoints, 10), SettlementMethod: r.SettlementMethod, Unit: r.Unit, Status: int32(r.Status), CompletedTime: r.CompletedTime.UTC().Format(time.RFC3339Nano), SettlementStatus: "SETTLED", FulfillmentStatus: "DELIVERED"}
+	balancePoints := r.BalancePoints
+	if (r.SettlementMethod == model.AssetPoints || r.SettlementMethod == model.SettlementBalance) &&
+		balancePoints == 0 && r.CashPoints == 0 && r.DirectPurchaseID == nil && r.TotalPoints > 0 {
+		balancePoints = r.TotalPoints
+	}
+	out := &v1.Order{
+		Id:                r.ID.String(),
+		OrderNo:           r.OrderNo,
+		BuyerId:           r.BuyerID.String(),
+		TotalPoints:       strconv.FormatInt(r.TotalPoints, 10),
+		SettlementMethod:  r.SettlementMethod,
+		Unit:              r.Unit,
+		Status:            int32(r.Status),
+		CompletedTime:     r.CompletedTime.UTC().Format(time.RFC3339Nano),
+		SettlementStatus:  "SETTLED",
+		FulfillmentStatus: "DELIVERED",
+		BalancePoints:     strconv.FormatInt(balancePoints, 10),
+		CashPoints:        strconv.FormatInt(r.CashPoints, 10),
+		CashAmountFen:     strconv.FormatInt(r.CashAmountFen, 10),
+		CashMethod:        r.CashMethod,
+	}
+	if r.DirectPurchaseID != nil && *r.DirectPurchaseID > 0 {
+		out.DirectPurchaseId = r.DirectPurchaseID.String()
+	}
+	return out
+}
+
+func attachOrderRechargeIDs(s *domain.Session, rows []model.Order, views []*v1.Order) error {
+	dpIDs := make([]snowflake.ID, 0)
+	seen := make(map[snowflake.ID]bool)
+	for _, row := range rows {
+		if row.DirectPurchaseID != nil && *row.DirectPurchaseID > 0 && !seen[*row.DirectPurchaseID] {
+			seen[*row.DirectPurchaseID] = true
+			dpIDs = append(dpIDs, *row.DirectPurchaseID)
+		}
+	}
+	if len(dpIDs) == 0 {
+		return nil
+	}
+	var dpRows []struct {
+		ID         snowflake.ID `gorm:"column:id"`
+		RechargeID snowflake.ID `gorm:"column:recharge_id"`
+	}
+	if err := s.Live("direct_purchase").
+		Select("id, recharge_id").
+		Where("id IN ?", dpIDs).
+		Find(&dpRows).Error; err != nil {
+		return err
+	}
+	byDP := make(map[snowflake.ID]string, len(dpRows))
+	for _, dp := range dpRows {
+		if dp.RechargeID > 0 {
+			byDP[dp.ID] = dp.RechargeID.String()
+		}
+	}
+	for i, row := range rows {
+		if i >= len(views) || views[i] == nil || row.DirectPurchaseID == nil {
+			continue
+		}
+		views[i].RechargeId = byDP[*row.DirectPurchaseID]
+	}
+	return nil
 }
 
 func applyOrderItemSummary(dst *v1.Order, item model.OrderItem) {
@@ -239,6 +300,9 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 		v.AssetDisplayName = *item.AssetDisplayName
 	}
 	out := &v1.OrderDetail{Order: orderVO(ord), Item: v, SettlementId: settled.ID.String(), AssetEntryId: settled.AssetEntryID.String()}
+	if err := attachOrderRechargeIDs(s, []model.Order{ord}, []*v1.Order{out.Order}); err != nil {
+		return nil, err
+	}
 	applyOrderItemSummary(out.Order, item)
 	if item.DeliveryType == model.DeliveryCard {
 		var cardDeliveries []struct {
@@ -347,6 +411,11 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 	if r.FulfillmentStatus != "" && !servicefulfillment.IsValidTaskStatus(r.FulfillmentStatus) {
 		return nil, domain.Invalid()
 	}
+	switch r.SettlementMethod {
+	case "", model.SettlementBalance, model.SettlementDirectPay, model.SettlementMixed:
+	default:
+		return nil, domain.Invalid()
+	}
 	page, size, err := domain.Page(r.Current, r.Size)
 	if err != nil {
 		return nil, err
@@ -375,6 +444,12 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 	}
 	if !to.IsZero() {
 		q = q.Where("completed_time < ?", to)
+	}
+	switch r.SettlementMethod {
+	case model.SettlementBalance:
+		q = q.Where("settlement_method IN ?", []string{model.AssetPoints, model.SettlementBalance})
+	case model.SettlementDirectPay, model.SettlementMixed:
+		q = q.Where("settlement_method = ?", r.SettlementMethod)
 	}
 	var prefetched []*systemv1.ReferencedUserLabel
 	if kw := strings.TrimSpace(r.BuyerKeyword); kw != "" {
@@ -534,6 +609,9 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 			}
 		}
 		out.Records = append(out.Records, order)
+	}
+	if err := attachOrderRechargeIDs(s, rows, out.Records); err != nil {
+		return nil, err
 	}
 	if !buyer {
 		o.Directory.attach(ctx, out.Records, prefetched)

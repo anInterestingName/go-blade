@@ -208,7 +208,7 @@ func TestPostgreSQLRechargeSkipLockedSkipsLockedRows(t *testing.T) {
 			WHERE id = ?`, due, ordIDs[i]).Error)
 	}
 
-	// 2. 充值入账：锁住 ordIDs[0]，验证 postNextCreditPG 零阻塞跳过 ordIDs[0] 并完成 ordIDs[1] 入账。
+	// 2. 充值入账：锁住 ordIDs[0]，验证 claimOrCreditNextPG 零阻塞跳过 ordIDs[0] 并完成 ordIDs[1] 入账。
 	txCredit := db1.Begin()
 	require.NoError(t, txCredit.Error)
 	defer txCredit.Rollback()
@@ -216,7 +216,7 @@ func TestPostgreSQLRechargeSkipLockedSkipsLockedRows(t *testing.T) {
 	require.Equal(t, ordIDs[0].Int64(), locked)
 
 	start = time.Now()
-	creditedID, ok, err := postNextCreditPG(sysCtx2, sysSession2)
+	creditedID, ok, _, _, err := claimOrCreditNextPG(sysCtx2, sysSession2)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, ordIDs[1], creditedID)

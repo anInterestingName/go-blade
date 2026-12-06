@@ -19,11 +19,12 @@ var merchantOrderPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 type orderRow struct {
 	ID, BuyerID, AccountID, PaymentID, MerchantID   snowflake.ID
 	CreditEntryID, PromoUsageID                     *snowflake.ID
+	DirectPurchaseID, DirectOrderID                 *snowflake.ID
 	AmountFen, OriginalAmountFen, DiscountAmountFen int64
 	Points, BonusPoints, PromoBonusPoints           int64
 	CredentialVersion                               int64
 	TenantID, PricingMode, PackageName, Currency    string
-	PromoCodeSnapshot                               string
+	OrderScene, PromoCodeSnapshot                   string
 	Method, Terminal, Channel, MerchantOrderNo      string
 	PaymentState, CreditState, CreditFailureCode    string
 	RefundState                                     string
@@ -35,14 +36,27 @@ type orderRow struct {
 }
 
 func orderQuery(s *domain.Session) *gorm.DB {
+	return buildOrderQuery(s, false)
+}
+
+func rechargeViewQuery(s *domain.Session) *gorm.DB {
+	return buildOrderQuery(s, true)
+}
+
+func buildOrderQuery(s *domain.Session, includeDirect bool) *gorm.DB {
 	// 使用充值存档记录的买家及部门。支付表无删除标志，按同租户外键关联。
-	return s.DB.Table("blade_commerce_recharge_order AS r").
+	q := s.DB.Table("blade_commerce_recharge_order AS r").
 		Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = r.tenant_id AND p.recharge_id = r.id").
 		Joins("LEFT JOIN blade_commerce_payment_merchant AS m ON m.tenant_id = p.tenant_id AND m.id = p.merchant_id AND m.is_deleted = 0").
-		Where("r.tenant_id = ? AND r.is_deleted = 0", s.Tenant).
-		Select(`r.id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name, r.amount_fen,
+		Where("r.tenant_id = ? AND r.is_deleted = 0", s.Tenant)
+	sceneSelect := ""
+	if includeDirect {
+		q = q.Joins("LEFT JOIN blade_commerce_direct_purchase AS dp ON dp.tenant_id = r.tenant_id AND dp.recharge_id = r.id AND dp.is_deleted = 0")
+		sceneSelect = "r.order_scene, dp.id AS direct_purchase_id, dp.order_id AS direct_order_id, "
+	}
+	return q.Select(`r.id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name, r.amount_fen,
 			r.original_amount_fen, r.discount_amount_fen, r.currency, r.points, r.bonus_points, r.promo_bonus_points,
-			r.promo_usage_id, r.promo_code_snapshot,
+			r.promo_usage_id, r.promo_code_snapshot, ` + sceneSelect + `
 			r.credit_state, r.credit_failure_code, r.credit_entry_id, r.request_hash, r.create_time AS created_at,
 			p.id AS payment_id, p.merchant_id, p.channel, p.credential_version, p.method, p.terminal,
 			p.merchant_order_no, p.channel_trade_no, p.state AS payment_state, p.expires_at, p.paid_at, p.checkout_kind, p.checkout_value,
@@ -63,7 +77,7 @@ func (s Service) GetMine(ctx context.Context, rawID string) (*v1.RechargeCheckou
 		return nil, err
 	}
 	var row orderRow
-	if err := orderQuery(session).Where("r.id = ? AND r.buyer_id = ?", id, session.Actor.UserID).Take(&row).Error; err != nil {
+	if err := rechargeViewQuery(session).Where("r.id = ? AND r.buyer_id = ?", id, session.Actor.UserID).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	now := domain.Now()
@@ -84,7 +98,10 @@ func (s Service) ListMine(ctx context.Context, req *v1.RechargeListRequest) (*v1
 	if err != nil {
 		return nil, err
 	}
-	rows, total, err := orderPage(orderQuery(session).Where("r.buyer_id = ?", session.Actor.UserID), current, size)
+	rows, total, err := orderPage(
+		rechargeViewQuery(session).Where("r.buyer_id = ? AND r.order_scene = ?", session.Actor.UserID, model.OrderSceneRecharge),
+		current, size,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +126,7 @@ func (s Service) GetAdmin(ctx context.Context, rawID string) (*v1.AdminRechargeO
 		return nil, err
 	}
 	var row orderRow
-	if err := adminQuery(ctx, session).Where("r.id = ?", id).Take(&row).Error; err != nil {
+	if err := adminViewQuery(ctx, session).Where("r.id = ?", id).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	records, err := adminRefunds(session, []orderRow{row})
@@ -133,9 +150,17 @@ func (s Service) ListAdmin(ctx context.Context, req *v1.AdminRechargeListRequest
 	if err != nil {
 		return nil, err
 	}
-	query := adminQuery(ctx, session)
+	query := adminViewQuery(ctx, session)
 	if buyer != nil {
 		query = query.Where("r.buyer_id = ?", *buyer)
+	}
+	if scene := req.GetOrderScene(); scene != "" {
+		switch scene {
+		case model.OrderSceneRecharge, model.OrderSceneDirectPurchase:
+			query = query.Where("r.order_scene = ?", scene)
+		default:
+			return nil, domain.Invalid()
+		}
 	}
 	if state := req.GetPaymentState(); state != "" {
 		switch state {
@@ -170,6 +195,10 @@ func adminQuery(ctx context.Context, session *domain.Session) *gorm.DB {
 	return domain.Scope(ctx, orderQuery(session), "r.buyer_dept_id", "r.buyer_id")
 }
 
+func adminViewQuery(ctx context.Context, session *domain.Session) *gorm.DB {
+	return domain.Scope(ctx, rechargeViewQuery(session), "r.buyer_dept_id", "r.buyer_id")
+}
+
 func orderPage(query *gorm.DB, current, size int32) ([]orderRow, int64, error) {
 	var total int64
 	if err := query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
@@ -189,6 +218,10 @@ func (r orderRow) view() *v1.RechargeOrder {
 	if origAmount <= 0 {
 		origAmount = r.AmountFen
 	}
+	orderScene := r.OrderScene
+	if orderScene == "" {
+		orderScene = model.OrderSceneRecharge
+	}
 	out := &v1.RechargeOrder{Id: r.ID.String(), PackageName: r.PackageName, Currency: r.Currency,
 		AmountFen: strconv.FormatInt(r.AmountFen, 10), Points: strconv.FormatInt(r.Points, 10),
 		Method: r.Method, PaymentState: r.PaymentState, CreditState: r.CreditState, RefundState: r.RefundState,
@@ -197,7 +230,14 @@ func (r orderRow) view() *v1.RechargeOrder {
 		OriginalAmountFen: strconv.FormatInt(origAmount, 10),
 		DiscountAmountFen: strconv.FormatInt(r.DiscountAmountFen, 10),
 		PromoBonusPoints:  strconv.FormatInt(r.PromoBonusPoints, 10),
-		PromoCode:         r.PromoCodeSnapshot}
+		PromoCode:         r.PromoCodeSnapshot,
+		OrderScene:        orderScene}
+	if r.DirectPurchaseID != nil && *r.DirectPurchaseID > 0 {
+		out.DirectPurchaseId = r.DirectPurchaseID.String()
+	}
+	if r.DirectOrderID != nil && *r.DirectOrderID > 0 {
+		out.DirectOrderId = r.DirectOrderID.String()
+	}
 	if r.CreditEntryID != nil {
 		out.CreditEntryId = r.CreditEntryID.String()
 	}

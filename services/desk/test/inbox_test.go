@@ -122,7 +122,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	// 1. 验证未保存偏好时缺省规则：inbox_enabled=true, email_enabled=false
 	defaultPrefs, err := client.GetNotificationPreferences(opMuteCtx, &deskv1.GetNotificationPreferencesRequest{})
 	require.NoError(t, err)
-	require.Len(t, defaultPrefs.Records, 2)
+	require.Len(t, defaultPrefs.Records, 3)
 	for _, p := range defaultPrefs.Records {
 		assert.True(t, p.InboxEnabled, "缺省 inbox_enabled 必须为 true: %s", p.EventType)
 		assert.False(t, p.EmailEnabled, "缺省 email_enabled 必须为 false: %s", p.EventType)
@@ -417,8 +417,57 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), reEnabledResp.DeliveredCount)
 	assert.Equal(t, []int64{opMuteID}, reEnabledResp.DeliveredUserIds)
+	select {
+	case <-pushedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for re-enabled pushed event")
+	}
 
-	// 10. 鉴权上下文边界检查
+	// 10. 验证 DIRECT_PURCHASE_FALLBACK 定向告知投递（默认 INFO 状态，增加未读计数但不计入 OPEN 待办）
+	fallbackID := snowflake.NextID().Int64()
+	fallbackResp, err := client.SendTargetedNotification(machineCtx(tenantA), &deskv1.SendTargetedNotificationRequest{
+		TenantId:         tenantA,
+		RecipientUserIds: []int64{buyerID},
+		EventType:        model.InboxEventDirectPurchaseFallback,
+		BizType:          model.InboxBizTypeDirectPurchaseFallback,
+		BizId:            fallbackID,
+		Title:            "直付商品未成交，实付现金已转入余额",
+		Summary:          "商品库存已售罄，实付金额已自动转入您的可用余额。",
+		ActionUrl:        "/commerce/my-orders?view=direct",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), fallbackResp.DeliveredCount)
+	assert.Equal(t, []int64{buyerID}, fallbackResp.DeliveredUserIds)
+
+	var fallbackPushed events.InboxPushedEvent
+	select {
+	case fallbackPushed = <-pushedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for DIRECT_PURCHASE_FALLBACK pushed event")
+	}
+	assert.Equal(t, model.InboxEventDirectPurchaseFallback, fallbackPushed.EventType)
+	assert.Equal(t, model.InboxBizTypeDirectPurchaseFallback, fallbackPushed.BizType)
+
+	buyerSumAfterFallback, err := client.GetMyInboxSummary(buyerCtx, &deskv1.GetMyInboxSummaryRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), buyerSumAfterFallback.UnreadCount)
+	assert.Equal(t, int64(0), buyerSumAfterFallback.OpenActionCount)
+
+	buyerListAfterFallback, err := client.ListMyInbox(buyerCtx, &deskv1.ListMyInboxRequest{Current: 1, Size: 10})
+	require.NoError(t, err)
+	require.Len(t, buyerListAfterFallback.Records, 2)
+	var fallbackItemID int64
+	for _, rec := range buyerListAfterFallback.Records {
+		if rec.EventType == model.InboxEventDirectPurchaseFallback {
+			fallbackItemID = rec.Id
+			assert.Equal(t, model.InboxActionStatusInfo, rec.ActionStatus)
+			assert.Equal(t, model.InboxBizTypeDirectPurchaseFallback, rec.BizType)
+			assert.False(t, rec.IsRead)
+		}
+	}
+	require.NotZero(t, fallbackItemID)
+
+	// 11. 鉴权上下文边界检查
 	_, err = client.ListMyInbox(context.Background(), &deskv1.ListMyInboxRequest{})
 	require.Error(t, err)
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
@@ -442,7 +491,7 @@ func exerciseInboxWorkflow(t *testing.T, db *gorm.DB) {
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 
-	// 11. 确认 Outbox 状态最终均已成功投递
+	// 12. 确认 Outbox 状态最终均已成功投递
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		var pending int64
 		assert.NoError(c, db.Table(mq.OutboxRecord{}.TableName()).

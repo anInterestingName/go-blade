@@ -682,10 +682,12 @@ type commerceEntryVO struct {
 	CreateUser string `json:"create_user"`
 	// CreateTime 对应安全字段create_time。
 	CreateTime string `json:"create_time"`
+	// OrderID 对应关联商品订单ID（直付购买或余额购买场景）。
+	OrderID commerceID `json:"order_id"`
 }
 
 func commerceEntryView(r *v1.Entry) commerceEntryVO {
-	return commerceEntryVO{ID: commerceViewID(r.GetId()), AccountID: commerceViewID(r.GetAccountId()), AccountRevision: r.GetAccountRevision(), Delta: r.GetDelta(), BeforeValue: r.GetBeforeValue(), AfterValue: r.GetAfterValue(), SourceType: r.GetSourceType(), SourceID: commerceViewID(r.GetSourceId()), Reason: r.GetReason(), ReversalOfID: commerceViewID(r.GetReversalOfId()), CreateUser: r.GetCreateUser(), CreateTime: r.GetCreateTime()}
+	return commerceEntryVO{ID: commerceViewID(r.GetId()), AccountID: commerceViewID(r.GetAccountId()), AccountRevision: r.GetAccountRevision(), Delta: r.GetDelta(), BeforeValue: r.GetBeforeValue(), AfterValue: r.GetAfterValue(), SourceType: r.GetSourceType(), SourceID: commerceViewID(r.GetSourceId()), Reason: r.GetReason(), ReversalOfID: commerceViewID(r.GetReversalOfId()), CreateUser: r.GetCreateUser(), CreateTime: r.GetCreateTime(), OrderID: commerceViewID(r.GetOrderId())}
 }
 func commerceEntryListView(r *v1.EntryList) *response.IPage[commerceEntryVO] {
 	records := make([]commerceEntryVO, 0, len(r.GetRecords()))
@@ -742,6 +744,18 @@ type commerceOrderVO struct {
 	CardUsedCount int32 `json:"card_used_count,omitempty"`
 	// Refundable 表示成交时的商品是否支持退换快照。
 	Refundable bool `json:"refundable"`
+	// BalancePoints 表示订单中实际由余额支付/抵扣的积分。
+	BalancePoints string `json:"balance_points,omitempty"`
+	// CashPoints 表示订单中由直付现金折算的余额。
+	CashPoints string `json:"cash_points,omitempty"`
+	// CashAmountFen 表示订单中通过渠道实付的人民币分。
+	CashAmountFen string `json:"cash_amount_fen,omitempty"`
+	// CashMethod 表示渠道支付方式（ALIPAY、WECHAT 或空串）。
+	CashMethod string `json:"cash_method,omitempty"`
+	// DirectPurchaseID 表示关联商品直付意图ID。
+	DirectPurchaseID commerceID `json:"direct_purchase_id,omitempty"`
+	// RechargeID 表示关联收款单ID。
+	RechargeID commerceID `json:"recharge_id,omitempty"`
 }
 
 type commerceReservationVO struct {
@@ -750,7 +764,7 @@ type commerceReservationVO struct {
 }
 
 func commerceOrderView(r *v1.Order) commerceOrderVO {
-	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable()}
+	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable(), BalancePoints: r.GetBalancePoints(), CashPoints: r.GetCashPoints(), CashAmountFen: r.GetCashAmountFen(), CashMethod: r.GetCashMethod(), DirectPurchaseID: commerceViewID(r.GetDirectPurchaseId()), RechargeID: commerceViewID(r.GetRechargeId())}
 	if period := r.GetReservation(); period != nil {
 		out.Reservation = &commerceReservationVO{StartsAt: period.GetStartsAt(), ExpiresAt: period.GetExpiresAt()}
 	}
@@ -1199,7 +1213,7 @@ func handleListShopProducts(s *svc.ServiceContext) http.HandlerFunc {
 
 func handleListMyEntries(s *svc.ServiceContext) http.HandlerFunc {
 	return HandleQueryToGRPC(func() any { return s.CommerceClient }, "商城服务暂不可用", func(r *http.Request) (*v1.EntryListRequest, error) {
-		if err := commerceQuery(r, "current", "size", "source_type"); err != nil {
+		if err := commerceQuery(r, "current", "size", "source_type", "include_direct_pass_through"); err != nil {
 			return nil, err
 		}
 		current, err := commerceQueryInt(r, "current", 1)
@@ -1210,7 +1224,11 @@ func handleListMyEntries(s *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			return nil, err
 		}
-		return &v1.EntryListRequest{Current: current, Size: size, SourceType: r.URL.Query().Get("source_type")}, nil
+		includeDirectPassThrough, err := commerceQueryBool(r, "include_direct_pass_through")
+		if err != nil {
+			return nil, err
+		}
+		return &v1.EntryListRequest{Current: current, Size: size, SourceType: r.URL.Query().Get("source_type"), IncludeDirectPassThrough: includeDirectPassThrough}, nil
 	}, commerceCall(func(ctx context.Context, r *v1.EntryListRequest, opts ...grpc.CallOption) (*v1.EntryList, error) {
 		return s.CommerceClient.ListMyEntries(ctx, r, opts...)
 	}), commerceEntryListView)
@@ -1242,7 +1260,7 @@ func handlePreviewShopPurchase(s *svc.ServiceContext) http.HandlerFunc {
 
 func handleListMyOrders(s *svc.ServiceContext) http.HandlerFunc {
 	return HandleQueryToGRPC(func() any { return s.CommerceClient }, "商城服务暂不可用", func(r *http.Request) (*v1.OrderListRequest, error) {
-		if err := commerceQuery(r, "current", "size", "order_no", "from_time", "to_time", "fulfillment_status"); err != nil {
+		if err := commerceQuery(r, "current", "size", "order_no", "from_time", "to_time", "fulfillment_status", "settlement_method"); err != nil {
 			return nil, err
 		}
 		current, err := commerceQueryInt(r, "current", 1)
@@ -1253,7 +1271,7 @@ func handleListMyOrders(s *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			return nil, err
 		}
-		return &v1.OrderListRequest{Current: current, Size: size, OrderNo: r.URL.Query().Get("order_no"), FromTime: r.URL.Query().Get("from_time"), ToTime: r.URL.Query().Get("to_time"), FulfillmentStatus: r.URL.Query().Get("fulfillment_status")}, nil
+		return &v1.OrderListRequest{Current: current, Size: size, OrderNo: r.URL.Query().Get("order_no"), FromTime: r.URL.Query().Get("from_time"), ToTime: r.URL.Query().Get("to_time"), FulfillmentStatus: r.URL.Query().Get("fulfillment_status"), SettlementMethod: r.URL.Query().Get("settlement_method")}, nil
 	}, commerceCall(func(ctx context.Context, r *v1.OrderListRequest, opts ...grpc.CallOption) (*v1.OrderList, error) {
 		return s.CommerceClient.ListMyOrders(ctx, r, opts...)
 	}), commerceOrderListView)

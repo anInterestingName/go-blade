@@ -3,6 +3,9 @@ package asset
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
@@ -26,6 +29,55 @@ func CreditRecharge(ctx context.Context, s *domain.Session, rechargeID, accountI
 	return change(ctx, s, account, entry, func(_ context.Context, e *model.AssetEntry) error {
 		return s.DB.Create(e).Error
 	})
+}
+
+// CreditDirectPay 在已锁定收款单与直付意图的系统事务内写入 DIRECT_PAY 现金入账分录，并返回最新账户快照。
+func CreditDirectPay(ctx context.Context, s *domain.Session, rechargeID, accountID, buyerID snowflake.ID, points int64, productName string) (*model.AssetEntry, *model.AssetAccount, error) {
+	if s.Actor.UserID != 0 || jwt.FromClaims(ctx) != nil || tenant.FromTenant(ctx) != s.Tenant || s.Tenant == "" ||
+		rechargeID <= 0 || accountID <= 0 || buyerID <= 0 || points <= 0 {
+		return nil, nil, domain.Invalid()
+	}
+	account, err := lockRechargeAccount(s, accountID, buyerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	reason := formatDirectPayCreditReason(rechargeID, productName)
+	entry := model.AssetEntry{
+		ID:         snowflake.NextID(),
+		Delta:      points,
+		SourceType: model.SourceDirectPay,
+		SourceID:   rechargeID,
+		Reason:     reason,
+		TenantID:   s.Tenant,
+		CreateTime: domain.Now(),
+	}
+	written, err := change(ctx, s, account, entry, func(_ context.Context, e *model.AssetEntry) error {
+		return s.DB.Create(e).Error
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return written, account, nil
+}
+
+// LockAccountByID 在系统事务中按固定账户与买家归属锁定积分账户。
+func LockAccountByID(s *domain.Session, accountID, buyerID snowflake.ID) (*model.AssetAccount, error) {
+	return lockRechargeAccount(s, accountID, buyerID)
+}
+
+func formatDirectPayCreditReason(rechargeID snowflake.ID, productName string) string {
+	clean := strings.TrimSpace(productName)
+	if clean == "" || !utf8.ValidString(clean) {
+		return fmt.Sprintf("商品直付收款入账（收款单：%s）", rechargeID.String())
+	}
+	runes := []rune(clean)
+	if len(runes) > 60 {
+		clean = strings.TrimSpace(string(runes[:60]))
+	}
+	if clean == "" {
+		return fmt.Sprintf("商品直付收款入账（收款单：%s）", rechargeID.String())
+	}
+	return fmt.Sprintf("商品直付收款入账（%s，收款单：%s）", clean, rechargeID.String())
 }
 
 // HoldRechargeRefund 占用整笔充值对应的积分，调用方已锁定原充值单。
