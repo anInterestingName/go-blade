@@ -3354,6 +3354,28 @@ components:
           allOf:
             - $ref: '#/components/schemas/FulfillmentProviders'
           nullable: true
+    GetAuditLogResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        log:
+          $ref: '#/components/schemas/AuditLogInfo'
+    GetAuditLogResponseVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetAuditLogResponse'
+          nullable: true
     GetCaptchaResponse:
       type: object
       additionalProperties: false
@@ -3427,6 +3449,28 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/GetDeptTreeResponse'
+          nullable: true
+    GetErrorLogResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        log:
+          $ref: '#/components/schemas/ErrorLogInfo'
+    GetErrorLogResponseVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetErrorLogResponse'
           nullable: true
     GetFileResponse:
       type: object
@@ -6223,6 +6267,11 @@ components:
           allOf:
             - $ref: '#/components/schemas/CommerceV1_CardFormat'
           nullable: true
+        cover_attach_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+          nullable: true
     Order:
       type: object
       additionalProperties: false
@@ -6294,6 +6343,8 @@ components:
         product_id:
           type: string
         sku_id:
+          type: string
+        cover_url:
           type: string
     OrderBuyerOptions:
       type: object
@@ -6408,6 +6459,8 @@ components:
           type: boolean
         card_format:
           $ref: '#/components/schemas/CardFormat'
+        cover_url:
+          type: string
     OrderList:
       type: object
       additionalProperties: false
@@ -9463,6 +9516,12 @@ components:
           type: string
         effective_card_format:
           $ref: '#/components/schemas/CardFormat'
+        cover_attach_id:
+          type: string
+        cover_url:
+          type: string
+        effective_cover_url:
+          type: string
     SKUList:
       type: object
       additionalProperties: false
@@ -10515,11 +10574,26 @@ components:
           type: string
         card_format:
           $ref: '#/components/schemas/CardFormat_StrictRequest'
+        cover_attach_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     SaveShopPolicyRequest:
       type: object
       additionalProperties: false
       properties:
         default_exchange_notice:
+          type: string
+        lock_version:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    SaveShopShelfDisplayPolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [shelf_display_mode]
+      properties:
+        shelf_display_mode:
           type: string
         lock_version:
           type: string
@@ -10878,6 +10952,8 @@ components:
         low_stock_threshold:
           type: integer
           format: int32
+        shelf_display_mode:
+          type: string
     ShopPolicyVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -17481,6 +17557,46 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/settings/shelf-display:
+    post:
+      operationId: CommerceService_SaveShopShelfDisplayPolicy
+      tags: [CommerceService]
+      summary: CommerceService.SaveShopShelfDisplayPolicy
+      x-rpc: /commerce.v1.CommerceService/SaveShopShelfDisplayPolicy
+      x-access: permission
+      x-permissions: ['commerce:settings:edit']
+      x-exact-permission: true
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveShopShelfDisplayPolicyRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShopPolicyVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/settings/stock-display:
     post:
       operationId: CommerceService_SaveShopStockDisplayPolicy
@@ -17561,7 +17677,8 @@ paths:
       summary: CommerceService.GetShopCover
       x-rpc: /commerce.v1.CommerceService/GetShopCover
       x-access: permission
-      x-permissions: ['commerce:shop:view']
+      x-permissions: ['commerce:shop:view', 'commerce:catalog:view', 'commerce:catalog:edit', 'commerce:order:view', 'commerce:me:orders', 'commerce:settings:view']
+      x-permission-mode: any
       x-custom-handler: true
       security:
         - BladeAuth: []
@@ -19047,6 +19164,39 @@ paths:
           description: 权限或租户校验失败
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-system/log/api/detail:
+    get:
+      operationId: SystemService_GetAuditLog
+      tags: [SystemService]
+      summary: SystemService.GetAuditLog
+      x-rpc: /system.v1.SystemService/GetAuditLog
+      x-access: permission
+      x-permissions: ['log:api:list']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetAuditLogResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-system/log/api/list:
     get:
       operationId: SystemService_ListAuditLogs
@@ -19098,6 +19248,21 @@ paths:
           required: false
           schema:
             type: string
+        - name: service_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: end_time
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: 统一响应
@@ -19105,6 +19270,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ListAuditLogsResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/log/error/detail:
+    get:
+      operationId: SystemService_GetErrorLog
+      tags: [SystemService]
+      summary: SystemService.GetErrorLog
+      x-rpc: /system.v1.SystemService/GetErrorLog
+      x-access: permission
+      x-permissions: ['log:error:list']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetErrorLogResponseVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19152,6 +19350,32 @@ paths:
           schema:
             type: string
         - name: trace_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: account
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status_code
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: error_type
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: end_time
           in: query
           required: false
           schema:
@@ -19248,6 +19472,16 @@ paths:
           schema:
             type: string
         - name: request_uri
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: end_time
           in: query
           required: false
           schema:

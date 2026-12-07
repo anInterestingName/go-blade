@@ -28,7 +28,7 @@ type Config struct {
 	OperatingTenantID string `json:"operatingTenantID,optional"`
 	// System 是实时身份与权限服务的地址。
 	System rpc.ClientConfig `json:"system,optional"`
-	// Resource 是可选私有资料服务，未配置时关闭资料发布与下载。
+	// Resource 是可选私有资料服务，Nacos 模式下默认按逻辑服务名 resource 发现，可通过 Enabled: false 显式关闭。
 	Resource *rpc.ClientConfig `json:"resource,optional"`
 	// Desk 是可选工作台通知服务，Nacos 模式下默认按逻辑服务名 desk 发现。
 	Desk *rpc.ClientConfig `json:"desk,optional"`
@@ -287,6 +287,9 @@ func (c *Config) ConfigureNacosUpstreams() {
 			resource := c.Resource.ForService("resource")
 			c.Resource = &resource
 		}
+	} else {
+		resource := (rpc.ClientConfig{}).ForService("resource")
+		c.Resource = &resource
 	}
 	if c.Desk != nil {
 		if c.Desk.Enabled != nil && !*c.Desk.Enabled {

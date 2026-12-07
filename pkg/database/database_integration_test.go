@@ -3,7 +3,6 @@
 package database
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"os"
@@ -12,10 +11,10 @@ import (
 
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -85,10 +84,7 @@ func TestIntegrationDatabaseDrivers(t *testing.T) {
 
 func checkSensitiveDuplicate(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	var logs bytes.Buffer
-	previous := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	defer logx.SetWriter(previous)
+	logCap := logger.CaptureForTest(t)
 	spans := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
 	defer provider.Shutdown(context.Background())
@@ -98,8 +94,8 @@ func checkSensitiveDuplicate(t *testing.T, db *gorm.DB) {
 	const marker = "driver_test_private_value"
 	err := db.WithContext(WithSensitiveSQL(db.Statement.Context)).Create(&auditBusinessRecord{ID: 2, Title: marker}).Error
 	require.Equal(t, ErrorDuplicateKey, ClassifyError(err))
-	require.Contains(t, logs.String(), "sensitive database operation failed")
-	require.NotContains(t, logs.String(), marker)
+	require.Contains(t, logCap.Raw(), "sensitive database operation failed")
+	require.NotContains(t, logCap.Raw(), marker)
 	require.NotEmpty(t, spans.Ended())
 	for _, span := range spans.Ended() {
 		require.Equal(t, "sensitive database operation failed", span.Status().Description)

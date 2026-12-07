@@ -2,14 +2,13 @@
 package database
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
-	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/go-blade/pkg/logger"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -19,10 +18,7 @@ import (
 
 // TestSensitiveSQLHidesStatementsAndDriverErrors 验证对应边界的成功、拒绝或恢复行为。
 func TestSensitiveSQLHidesStatementsAndDriverErrors(t *testing.T) {
-	var output bytes.Buffer
-	previous := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(previous)
+	logCap := logger.CaptureForTest(t)
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	oldProvider := otel.GetTracerProvider()
@@ -38,14 +34,15 @@ func TestSensitiveSQLHidesStatementsAndDriverErrors(t *testing.T) {
 	if err := db.Use(NewTracingPlugin()); err != nil {
 		t.Fatal(err)
 	}
-	output.Reset()
+	logCap.Reset()
 	marker := "synthetic_private_fingerprint"
 	err = db.WithContext(WithSensitiveSQL(context.Background())).Exec("INSERT INTO " + marker + " VALUES ('private-card')").Error
 	if err == nil || !strings.Contains(err.Error(), marker) {
 		t.Fatal("caller must retain the original driver error", err)
 	}
-	if strings.Contains(output.String(), marker) || strings.Contains(output.String(), "private-card") || !strings.Contains(output.String(), "sensitive database operation failed") {
-		t.Fatal(output.String())
+	rawLog := logCap.Raw()
+	if strings.Contains(rawLog, marker) || strings.Contains(rawLog, "private-card") || !strings.Contains(rawLog, "sensitive database operation failed") {
+		t.Fatal(rawLog)
 	}
 	spans := recorder.Ended()
 	if len(spans) == 0 {
@@ -67,10 +64,7 @@ func TestSensitiveSQLHidesStatementsAndDriverErrors(t *testing.T) {
 
 // TestSensitiveSQLRecordNotFoundDoesNotLogError 验证查无记录在敏感与普通上下文下均不输出错误日志，且不泄露敏感 SQL。
 func TestSensitiveSQLRecordNotFoundDoesNotLogError(t *testing.T) {
-	var output bytes.Buffer
-	previous := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(previous)
+	logCap := logger.CaptureForTest(t)
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: NewGormLogger(0, gormlogger.Error)})
 	if err != nil {
@@ -85,7 +79,7 @@ func TestSensitiveSQLRecordNotFoundDoesNotLogError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	output.Reset()
+	logCap.Reset()
 	var row struct {
 		ID int64
 	}
@@ -97,24 +91,25 @@ func TestSensitiveSQLRecordNotFoundDoesNotLogError(t *testing.T) {
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("expected ErrRecordNotFound with plain context, got %v", err)
 	}
-	if strings.Contains(output.String(), "[GORM-ERR]") || strings.Contains(output.String(), "sensitive database operation failed") {
-		t.Fatalf("unexpected error log for ErrRecordNotFound: %s", output.String())
+	if strings.Contains(logCap.Raw(), `"event":"db.error"`) || strings.Contains(logCap.Raw(), "sensitive database operation failed") {
+		t.Fatalf("unexpected error log for ErrRecordNotFound: %s", logCap.Raw())
 	}
 
-	output.Reset()
+	logCap.Reset()
 	infoDB := db.Session(&gorm.Session{Logger: NewGormLogger(0, gormlogger.Info)})
 	err = infoDB.WithContext(WithSensitiveSQL(context.Background())).Table("t_sensitive_nf").Where("id = ?", 999).Take(&row).Error
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("expected ErrRecordNotFound in info logger, got %v", err)
 	}
-	logged := output.String()
-	if strings.Contains(logged, "[GORM-ERR]") || strings.Contains(logged, "sensitive database operation failed") {
+	logged := logCap.Raw()
+	if strings.Contains(logged, `"event":"db.error"`) || strings.Contains(logged, "sensitive database operation failed") {
 		t.Fatalf("unexpected error log in info logger for ErrRecordNotFound: %s", logged)
 	}
 	if strings.Contains(logged, "t_sensitive_nf") || strings.Contains(logged, "999") {
 		t.Fatalf("sensitive SQL leaked in info log: %s", logged)
 	}
-	if !strings.Contains(logged, "[GORM-SQL]") || !strings.Contains(logged, "[sensitive SQL]") {
+	entry := logCap.Last()
+	if entry == nil || entry[logger.FieldEvent] != "db.query" || entry[logger.FieldSQL] != "[sensitive SQL]" {
 		t.Fatalf("expected sanitized info SQL log, got: %s", logged)
 	}
 }

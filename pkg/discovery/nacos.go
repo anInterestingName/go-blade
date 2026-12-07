@@ -11,9 +11,9 @@ import (
 	"github.com/nacos-group/nacos-sdk-go/v2/clients/naming_client"
 	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
-	"github.com/zeromicro/go-zero/core/logx"
 
 	"github.com/go-blade/pkg/config"
+	"github.com/go-blade/pkg/logger"
 )
 
 // Registry 定义服务注册与注销的标准行为接口。
@@ -112,7 +112,12 @@ func (r *NacosRegistry) Register(ctx context.Context, inst Instance) error {
 		return fmt.Errorf("register instance to nacos returned false")
 	}
 
-	logx.WithContext(ctx).Infof("[NacosRegistry] successfully registered instance: %s (%s:%d)", inst.ServiceName, inst.IP, inst.Port)
+	logger.Component("discovery.nacos").Info(ctx, "registered service instance",
+		logger.Event("discovery.instance.registered"),
+		logger.String("target_service", inst.ServiceName),
+		logger.String("ip", inst.IP),
+		logger.Uint64("port", inst.Port),
+	)
 	return nil
 }
 
@@ -142,7 +147,12 @@ func (r *NacosRegistry) Deregister(ctx context.Context, inst Instance) error {
 		return fmt.Errorf("deregister instance from nacos returned false")
 	}
 
-	logx.WithContext(ctx).Infof("[NacosRegistry] successfully deregistered instance: %s (%s:%d)", inst.ServiceName, inst.IP, inst.Port)
+	logger.Component("discovery.nacos").Info(ctx, "deregistered service instance",
+		logger.Event("discovery.instance.deregistered"),
+		logger.String("target_service", inst.ServiceName),
+		logger.String("ip", inst.IP),
+		logger.Uint64("port", inst.Port),
+	)
 	return nil
 }
 

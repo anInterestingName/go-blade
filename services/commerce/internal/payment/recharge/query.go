@@ -11,15 +11,17 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+var rechargeQueryLogger = logger.Component("commerce.payment.query")
 
 const (
 	buyerBatchSize  = 100
@@ -212,7 +214,10 @@ func (s Service) ListAdmin(ctx context.Context, req *v1.AdminRechargeListRequest
 			found, findErr := s.findBuyers(ctx, query, kw, buyerMatchLimit)
 			if findErr != nil {
 				if idErr == nil && status.Code(findErr) == codes.Unavailable {
-					logx.WithContext(ctx).Errorf("收款记录纯数字买家关键词匹配降级为精确ID code=%s", status.Code(findErr))
+					rechargeQueryLogger.Warn(ctx, "收款记录纯数字买家关键词匹配降级为精确ID",
+						logger.Event("commerce.recharge.buyer_search.degraded"),
+						logger.String(logger.FieldGRPCCode, status.Code(findErr).String()),
+					)
 				} else {
 					return nil, findErr
 				}
@@ -358,7 +363,10 @@ func (s Service) attachBuyerLabels(ctx context.Context, rows []*v1.AdminRecharge
 			}
 			found, err := s.lookupBuyerLabels(ctx, ids[start:end], "")
 			if err != nil {
-				logx.WithContext(ctx).Errorf("收款记录买家名称查询失败 code=%s", status.Code(err))
+				rechargeQueryLogger.Warn(ctx, "收款记录买家名称查询失败",
+					logger.Event("commerce.recharge.buyer_labels.failed"),
+					logger.String(logger.FieldGRPCCode, status.Code(err).String()),
+				)
 				break
 			}
 			for _, user := range found {

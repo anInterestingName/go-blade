@@ -524,3 +524,110 @@ func TestCatalogCardDeliveryV2Whitelist(t *testing.T) {
 		t.Fatalf("expected persisted order_item.card_format_json %q, got %q", updatedSKU.CardFormatJSON, persistedFormat)
 	}
 }
+
+// TestStoreSKUCoverAttachIDAndShopPolicyShelfDefault 验证 SKU cover_attach_id 设值/置空清空、OrderItem 封面快照及 ShopPolicy 默认 flat 补齐。
+func TestStoreSKUCoverAttachIDAndShopPolicyShelfDefault(t *testing.T) {
+	db := sqliteStore(t)
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+
+	// 1. ShopPolicy 建行时若 ShelfDisplayMode 为空，显式默认置为 flat。
+	policy := model.ShopPolicy{DefaultExchangeNotice: "测试须知"}
+	if err := s.Create(ctx, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy.ShelfDisplayMode != "flat" || policy.StockDisplayMode != "exact" || policy.LowStockThreshold != 5 {
+		t.Fatalf("expected default policy values (flat/exact/5), got %+v", policy)
+	}
+	var persistedPolicy model.ShopPolicy
+	if err := db.WithContext(ctx).Table("blade_commerce_shop_policy").Where("tenant_id = ? AND id = ?", "shop", policy.ID).Take(&persistedPolicy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persistedPolicy.ShelfDisplayMode != "flat" {
+		t.Fatalf("expected persisted shelf_display_mode=flat, got %q", persistedPolicy.ShelfDisplayMode)
+	}
+
+	// 2. SKU cover_attach_id 支持建行、UpdateCatalog 设值与显式置 nil 清空。
+	cat := model.Category{Name: "封面测试类目"}
+	if err := s.Create(ctx, &cat); err != nil {
+		t.Fatal(err)
+	}
+	prod := model.Product{CategoryID: cat.ID, Code: "cov-prod", Name: "封面商品", DeliveryType: model.DeliveryCard}
+	if err := s.Create(ctx, &prod); err != nil {
+		t.Fatal(err)
+	}
+	sku := model.SKU{ProductID: prod.ID, Code: "cov-sku", Name: "默认档", PointsPrice: 100}
+	if err := s.Create(ctx, &sku); err != nil {
+		t.Fatal(err)
+	}
+	var loaded model.SKU
+	if err := s.GetCatalog(ctx, sku.ID, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CoverAttachID != nil {
+		t.Fatalf("expected initial sku cover_attach_id nil, got %v", loaded.CoverAttachID)
+	}
+
+	coverID := snowflake.ID(88001)
+	loaded.CoverAttachID = &coverID
+	if err := s.UpdateCatalog(ctx, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GetCatalog(ctx, sku.ID, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CoverAttachID == nil || *loaded.CoverAttachID != coverID {
+		t.Fatalf("expected updated sku cover_attach_id=%d, got %v", coverID, loaded.CoverAttachID)
+	}
+
+	// 显式清空 cover_attach_id 为 nil 必须真实落库为 NULL。
+	loaded.CoverAttachID = nil
+	if err := s.UpdateCatalog(ctx, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	var cleared model.SKU
+	if err := s.GetCatalog(ctx, sku.ID, &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if cleared.CoverAttachID != nil {
+		t.Fatalf("expected cleared sku cover_attach_id nil, got %v", *cleared.CoverAttachID)
+	}
+
+	// 3. OrderItem 支持持久化 cover_attach_id 快照。
+	ord := model.Order{
+		OrderNo:          snowflake.NextID().String(),
+		BuyerID:          17,
+		BuyerDeptID:      81,
+		SettlementMethod: model.AssetPoints,
+		Unit:             model.UnitPoint,
+		TotalPoints:      100,
+		CompletedTime:    time.Now().UTC().Truncate(time.Millisecond),
+	}
+	if err := s.Create(ctx, &ord); err != nil {
+		t.Fatal(err)
+	}
+	item := model.OrderItem{
+		OrderID:       ord.ID,
+		ProductID:     prod.ID,
+		SKUID:         sku.ID,
+		ProductName:   prod.Name,
+		SKUName:       sku.Name,
+		SKUCode:       sku.Code,
+		SaleRevision:  1,
+		DeliveryType:  model.DeliveryCard,
+		PointsPrice:   100,
+		Quantity:      1,
+		TotalPoints:   100,
+		CoverAttachID: &coverID,
+	}
+	if err := s.Create(ctx, &item); err != nil {
+		t.Fatal(err)
+	}
+	var persistedItem model.OrderItem
+	if err := db.WithContext(ctx).Table("blade_commerce_order_item").Select("cover_attach_id").Where("tenant_id = ? AND id = ?", "shop", item.ID).Take(&persistedItem).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persistedItem.CoverAttachID == nil || *persistedItem.CoverAttachID != coverID {
+		t.Fatalf("expected persisted order_item.cover_attach_id=%d, got %v", coverID, persistedItem.CoverAttachID)
+	}
+}

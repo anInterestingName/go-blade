@@ -13,13 +13,13 @@ import (
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -62,7 +62,10 @@ func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
 		}
-		logx.WithContext(ctx).Errorf("query user failed: %v", err)
+		logger.Component("system.user").Error(ctx, "query user failed",
+			logger.Event("system.user.get.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query user failed")
 	}
 
@@ -78,7 +81,10 @@ func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest
 	if len(roleIDs) > 0 {
 		var roleModels []model.Role
 		if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id IN ? AND status = 1 AND is_deleted = 0", user.TenantID, roleIDs).Order("sort asc, id asc").Find(&roleModels).Error; err != nil {
-			logx.WithContext(ctx).Errorf("query roles failed: %v", err)
+			logger.Component("system.user").Error(ctx, "query user roles failed",
+				logger.Event("system.user.roles_query.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "query roles failed")
 		}
 		validRoleIDs := make([]int64, 0, len(roleModels))
@@ -96,7 +102,10 @@ func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest
 		if len(validRoleIDs) > 0 {
 			var roleMenus []model.RoleMenu
 			if err := s.svcCtx.DB.WithContext(ctx).Where("role_id IN ?", validRoleIDs).Find(&roleMenus).Error; err != nil {
-				logx.WithContext(ctx).Errorf("query role_menu failed: %v", err)
+				logger.Component("system.user").Error(ctx, "query role_menu failed",
+					logger.Event("system.user.role_menu_query.failed"),
+					logger.Err(err),
+				)
 				return nil, status.Error(codes.Internal, "query role menus failed")
 			}
 
@@ -104,7 +113,10 @@ func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest
 			if len(menuIDs) > 0 {
 				var btnMenus []model.Menu
 				if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND category = 2 AND status = 1 AND is_deleted = 0", menuIDs).Order("sort asc, id asc").Find(&btnMenus).Error; err != nil {
-					logx.WithContext(ctx).Errorf("query button permissions failed: %v", err)
+					logger.Component("system.user").Error(ctx, "query button permissions failed",
+						logger.Event("system.user.permissions_query.failed"),
+						logger.Err(err),
+					)
 					return nil, status.Error(codes.Internal, "query permissions failed")
 				}
 				var excludedMenus map[int64]bool
@@ -156,7 +168,10 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return &systemv1.GetUserRoutesResponse{}, nil
 			}
-			logx.WithContext(ctx).Errorf("query user for routes failed: %v", err)
+			logger.Component("system.user").Error(ctx, "query user for routes failed",
+				logger.Event("system.user.routes_user_query.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "query user routes failed")
 		}
 		if user.Status != 1 {
@@ -175,7 +190,10 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 	// 先过滤出当前租户下未删除的有效角色 ID，确保多租户角色边界严密
 	var validRoles []model.Role
 	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND status = 1 AND is_deleted = 0", roleIDs).Find(&validRoles).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query valid roles for routes failed: %v", err)
+		logger.Component("system.user").Error(ctx, "query valid roles for routes failed",
+			logger.Event("system.user.routes_roles_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query valid roles failed")
 	}
 	validRoleIDs := make([]int64, 0, len(validRoles))
@@ -190,7 +208,10 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 
 	var roleMenus []model.RoleMenu
 	if err := s.svcCtx.DB.WithContext(ctx).Where("role_id IN ?", validRoleIDs).Find(&roleMenus).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query role_menu for routes failed: %v", err)
+		logger.Component("system.user").Error(ctx, "query role_menu for routes failed",
+			logger.Event("system.user.routes_role_menu_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query role menus failed")
 	}
 
@@ -201,7 +222,10 @@ func (s *SystemServer) GetUserRoutes(ctx context.Context, req *systemv1.GetUserR
 
 	var menus []model.Menu
 	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND status = 1 AND is_deleted = 0", menuIDs).Order("sort asc, id asc").Find(&menus).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query menus failed: %v", err)
+		logger.Component("system.user").Error(ctx, "query menus for routes failed",
+			logger.Event("system.user.routes_menus_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query menus failed")
 	}
 
@@ -308,7 +332,10 @@ func (s *SystemServer) includeVPNMenuGroup(ctx context.Context, routes []*system
 		Where("id IN ? AND path = ? AND parent_id = 0 AND component = 'Layout' AND category = 1 AND action = '' AND status = 1 AND is_deleted = 0", parents, vpnMenuGroupPath).
 		Limit(1).Find(&group)
 	if result.Error != nil {
-		logx.WithContext(ctx).Errorf("query VPN menu group failed: %v", result.Error)
+		logger.Component("system.user").Error(ctx, "query VPN menu group failed",
+			logger.Event("system.user.vpn_menu_group.failed"),
+			logger.Err(result.Error),
+		)
 		return nil, status.Error(codes.Internal, "query VPN menu group failed")
 	}
 	if result.RowsAffected == 0 {
@@ -363,7 +390,10 @@ func (s *SystemServer) includeCommerceMenuGroups(ctx context.Context, routes []*
 		).
 		Order("sort asc, id asc").
 		Find(&groups).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query commerce menu groups failed: %v", err)
+		logger.Component("system.user").Error(ctx, "query commerce menu groups failed",
+			logger.Event("system.user.commerce_menu_groups.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query commerce menu groups failed")
 	}
 	if len(groups) == 0 {
@@ -409,14 +439,20 @@ func (s *SystemServer) ListUsers(ctx context.Context, req *systemv1.ListUsersReq
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count users failed: %v", err)
+		logger.Component("system.user").Error(ctx, "count users failed",
+			logger.Event("system.user.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count users failed")
 	}
 
 	var users []model.User
 	offset := int((current - 1) * size)
 	if err := query.Order("id desc").Offset(offset).Limit(int(size)).Find(&users).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list users failed: %v", err)
+		logger.Component("system.user").Error(ctx, "list users failed",
+			logger.Event("system.user.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list users failed")
 	}
 
@@ -492,7 +528,10 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		}
 		var dupCount int64
 		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).Where("account = ? AND is_deleted = 0", account).Count(&dupCount).Error; err != nil {
-			logx.WithContext(ctx).Errorf("check duplicate user account failed: %v", err)
+			logger.Component("system.user").Error(ctx, "check duplicate user account failed",
+				logger.Event("system.user.dup_account_check.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "check user account failed")
 		}
 		if dupCount > 0 {
@@ -504,7 +543,10 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		}
 		hashed, err := bcrypt.GenerateFromPassword([]byte(rawPwd), bcrypt.DefaultCost)
 		if err != nil {
-			logx.WithContext(ctx).Errorf("bcrypt password failed: %v", err)
+			logger.Component("system.user").Error(ctx, "bcrypt password failed",
+				logger.Event("system.user.hash_password.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "hash password failed")
 		}
 
@@ -530,10 +572,13 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		if err := s.executeWithRBACOutbox(ctx, "save_user", nil, []int64{user.ID.Int64()}, func(tx *gorm.DB) error {
 			return tx.Create(&user).Error
 		}); err != nil {
-			logx.WithContext(ctx).Errorf("create user failed: %v", err)
 			if isUniqueConstraintErr(err) {
 				return nil, userUniqueWriteError(err)
 			}
+			logger.Component("system.user").Error(ctx, "create user failed",
+				logger.Event("system.user.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create user failed")
 		}
 		return &systemv1.SaveUserResponse{Id: user.ID.Int64()}, nil
@@ -544,7 +589,10 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
 		}
-		logx.WithContext(ctx).Errorf("query user for update failed: %v", err)
+		logger.Component("system.user").Error(ctx, "query user for update failed",
+			logger.Event("system.user.update_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query user failed")
 	}
 	if err := s.protectAdminUsersWithActor(ctx, actor, []int64{existing.ID.Int64()}); err != nil {
@@ -594,7 +642,10 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 	if acc := account; acc != "" && acc != existing.Account {
 		var dupCount int64
 		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).Where("account = ? AND id <> ? AND is_deleted = 0", acc, req.Id).Count(&dupCount).Error; err != nil {
-			logx.WithContext(ctx).Errorf("check duplicate user account on update failed: %v", err)
+			logger.Component("system.user").Error(ctx, "check duplicate user account on update failed",
+				logger.Event("system.user.dup_account_update_check.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "check user account failed")
 		}
 		if dupCount > 0 {
@@ -608,7 +659,10 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 	if rawPwd := strings.TrimSpace(req.Password); rawPwd != "" {
 		hashed, err := bcrypt.GenerateFromPassword([]byte(rawPwd), bcrypt.DefaultCost)
 		if err != nil {
-			logx.WithContext(ctx).Errorf("bcrypt password failed: %v", err)
+			logger.Component("system.user").Error(ctx, "bcrypt password on update failed",
+				logger.Event("system.user.hash_password.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "hash password failed")
 		}
 		updates["password"] = string(hashed)
@@ -627,7 +681,12 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		}
 		return nil
 	}); err != nil {
-		logx.WithContext(ctx).Errorf("update user failed: %v", err)
+		if code := status.Code(err); code == codes.Unknown || code == codes.Internal || code == codes.Unavailable {
+			logger.Component("system.user").Error(ctx, "update user failed",
+				logger.Event("system.user.update.failed"),
+				logger.Err(err),
+			)
+		}
 		return nil, err
 	}
 
@@ -666,7 +725,10 @@ func (s *SystemServer) DeleteUsers(ctx context.Context, req *systemv1.DeleteUser
 		return nil
 	})
 	if err != nil {
-		logx.WithContext(ctx).Errorf("delete users failed: %v", err)
+		logger.Component("system.user").Error(ctx, "delete users failed",
+			logger.Event("system.user.delete.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "delete users failed")
 	}
 	if affected > 0 {
@@ -743,7 +805,10 @@ func (s *SystemServer) UpdatePassword(ctx context.Context, req *systemv1.UpdateP
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, xerr.ToGrpcError(xerr.NewLocalizedCodeError(ctx, xerr.UserNotFound, "用户不存在", "User not found"))
 		}
-		logx.WithContext(ctx).Errorf("query user for update password failed: %v", err)
+		logger.Component("system.user").Error(ctx, "query user for update password failed",
+			logger.Event("system.user.password_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query user failed")
 	}
 
@@ -753,7 +818,10 @@ func (s *SystemServer) UpdatePassword(ctx context.Context, req *systemv1.UpdateP
 
 	hashed, err := bcrypt.GenerateFromPassword([]byte(newPwd), bcrypt.DefaultCost)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("bcrypt hash new password failed: %v", err)
+		logger.Component("system.user").Error(ctx, "bcrypt hash new password failed",
+			logger.Event("system.user.hash_password.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "hash password failed")
 	}
 
@@ -762,7 +830,10 @@ func (s *SystemServer) UpdatePassword(ctx context.Context, req *systemv1.UpdateP
 		Where("id = ? AND is_deleted = 0 AND password = ?", userID, user.Password).
 		Updates(map[string]any{"password": string(hashed), "security_revision": gorm.Expr("security_revision + 1")})
 	if updated.Error != nil {
-		logx.WithContext(ctx).Errorf("update user password failed: %v", updated.Error)
+		logger.Component("system.user").Error(ctx, "update user password failed",
+			logger.Event("system.user.update_password.failed"),
+			logger.Err(updated.Error),
+		)
 		return nil, status.Error(codes.Internal, "update password failed")
 	}
 	if updated.RowsAffected != 1 {
@@ -801,7 +872,10 @@ func (s *SystemServer) ResetPassword(ctx context.Context, req *systemv1.ResetPas
 	initPwd := s.resolveTenantInitPassword(ctx)
 	hashed, err := bcrypt.GenerateFromPassword([]byte(initPwd), bcrypt.DefaultCost)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("bcrypt hash init password failed: %v", err)
+		logger.Component("system.user").Error(ctx, "bcrypt hash init password failed",
+			logger.Event("system.user.hash_init_password.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "hash init password failed")
 	}
 
@@ -823,7 +897,10 @@ func (s *SystemServer) ResetPassword(ctx context.Context, req *systemv1.ResetPas
 		return nil
 	})
 	if txErr != nil {
-		logx.WithContext(ctx).Errorf("reset user passwords failed: %v", txErr)
+		logger.Component("system.user").Error(ctx, "reset user passwords failed",
+			logger.Event("system.user.reset_password.failed"),
+			logger.Err(txErr),
+		)
 		return nil, status.Error(codes.Internal, "reset password failed")
 	}
 	if affected > 0 {

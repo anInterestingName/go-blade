@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
@@ -229,20 +232,139 @@ func TestUnaryInterceptors_FullClaimsPropagation(t *testing.T) {
 }
 
 func TestServerUnaryInterceptor_PanicRecover(t *testing.T) {
+	cap := logger.CaptureForTest(t)
 	interceptor := ServerUnaryInterceptor()
 
 	info := &grpc.UnaryServerInfo{
 		FullMethod: "/test.TestService/PanicMethod",
 	}
 
+	const secretToken = "top-secret-bearer-token-999"
+	const secretPass = "db-super-secret-pass"
 	panicHandler := func(ctx context.Context, req any) (any, error) {
-		panic("database connection failure simulate")
+		panic("database connection failure simulate password=" + secretPass + " Bearer " + secretToken)
 	}
 
 	resp, err := interceptor(context.Background(), nil, info, panicHandler)
-	assert.Nil(t, resp)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "database connection failure simulate")
+	require.Nil(t, resp)
+	require.Error(t, err)
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.Equal(t, "internal server error", status.Convert(err).Message())
+	require.NotContains(t, err.Error(), "database connection failure simulate")
+	require.NotContains(t, err.Error(), secretPass)
+	require.NotContains(t, err.Error(), secretToken)
+
+	entries := cap.Entries()
+	require.Len(t, entries, 2)
+
+	// 1. grpc.panic 事件必须为 ERROR、携带脱敏堆栈且不泄露凭据
+	panicEntry := entries[0]
+	require.Equal(t, "ERROR", panicEntry[logger.FieldLevel])
+	require.Equal(t, "grpc.server", panicEntry[logger.FieldComponent])
+	require.Equal(t, "grpc.panic", panicEntry[logger.FieldEvent])
+	require.Equal(t, info.FullMethod, panicEntry[logger.FieldRPCMethod])
+	stack, _ := panicEntry[logger.FieldStack].(string)
+	require.NotEmpty(t, stack)
+	require.True(t, utf8.ValidString(stack))
+	require.Contains(t, stack, "goroutine ")
+	require.NotContains(t, cap.Raw(), secretPass)
+	require.NotContains(t, cap.Raw(), secretToken)
+
+	// 2. grpc.request 宽事件必须为 ERROR、记录 Internal 状态码
+	reqEntry := entries[1]
+	require.Equal(t, "ERROR", reqEntry[logger.FieldLevel])
+	require.Equal(t, "grpc.server", reqEntry[logger.FieldComponent])
+	require.Equal(t, "grpc.request", reqEntry[logger.FieldEvent])
+	require.Equal(t, info.FullMethod, reqEntry[logger.FieldRPCMethod])
+	require.Equal(t, codes.Internal.String(), reqEntry[logger.FieldGRPCCode])
+	require.Equal(t, "internal server error", reqEntry[logger.FieldError])
+}
+
+func TestServerUnaryInterceptor_WideEventLevelsAndHealthDebug(t *testing.T) {
+	cap := logger.CaptureForTest(t)
+	interceptor := ServerUnaryInterceptor()
+
+	cases := []struct {
+		name      string
+		method    string
+		returnErr error
+		wantLevel string
+		wantCode  codes.Code
+	}{
+		{"ok_business", "/test.Service/GetUser", nil, "INFO", codes.OK},
+		{"ok_health_check_debug", "/grpc.health.v1.Health/Check", nil, "DEBUG", codes.OK},
+		{"invalid_argument_warn", "/test.Service/Submit", status.Error(codes.InvalidArgument, "bad arg"), "WARN", codes.InvalidArgument},
+		{"not_found_warn", "/test.Service/Get", status.Error(codes.NotFound, "missing"), "WARN", codes.NotFound},
+		{"already_exists_warn", "/test.Service/Create", status.Error(codes.AlreadyExists, "dup"), "WARN", codes.AlreadyExists},
+		{"failed_precondition_warn", "/test.Service/Pay", status.Error(codes.FailedPrecondition, "state"), "WARN", codes.FailedPrecondition},
+		{"out_of_range_warn", "/test.Service/Page", status.Error(codes.OutOfRange, "range"), "WARN", codes.OutOfRange},
+		{"unauthenticated_warn", "/test.Service/Me", status.Error(codes.Unauthenticated, "no auth"), "WARN", codes.Unauthenticated},
+		{"permission_denied_warn", "/test.Service/Admin", status.Error(codes.PermissionDenied, "denied"), "WARN", codes.PermissionDenied},
+		{"canceled_warn", "/test.Service/Cancel", status.Error(codes.Canceled, "canceled"), "WARN", codes.Canceled},
+		{"internal_error", "/test.Service/Boom", status.Error(codes.Internal, "boom"), "ERROR", codes.Internal},
+		{"unavailable_error", "/test.Service/Down", status.Error(codes.Unavailable, "down"), "ERROR", codes.Unavailable},
+		{"deadline_exceeded_error", "/test.Service/Slow", status.Error(codes.DeadlineExceeded, "timeout"), "ERROR", codes.DeadlineExceeded},
+		{"unknown_error", "/test.Service/Unknown", status.Error(codes.Unknown, "unknown"), "ERROR", codes.Unknown},
+		{"data_loss_error", "/test.Service/Loss", status.Error(codes.DataLoss, "loss"), "ERROR", codes.DataLoss},
+		{"resource_exhausted_error", "/test.Service/Quota", status.Error(codes.ResourceExhausted, "quota"), "ERROR", codes.ResourceExhausted},
+		{"unimplemented_error", "/test.Service/Todo", status.Error(codes.Unimplemented, "todo"), "ERROR", codes.Unimplemented},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cap.Reset()
+			_, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: tc.method}, func(context.Context, any) (any, error) {
+				return "ok", tc.returnErr
+			})
+			if tc.returnErr != nil {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			entries := cap.Entries()
+			require.Len(t, entries, 1)
+			entry := entries[0]
+			require.Equal(t, tc.wantLevel, entry[logger.FieldLevel])
+			require.Equal(t, "grpc.server", entry[logger.FieldComponent])
+			require.Equal(t, "grpc.request", entry[logger.FieldEvent])
+			require.Equal(t, tc.method, entry[logger.FieldRPCMethod])
+			require.Equal(t, tc.wantCode.String(), entry[logger.FieldGRPCCode])
+			require.Contains(t, entry, logger.FieldDurationMs)
+		})
+	}
+}
+
+func TestServerUnaryInterceptor_MachineAuthDeniedWarnLog(t *testing.T) {
+	cap := logger.CaptureForTest(t)
+	prev := processMachine.Swap(&machineSecurity{service: "system"})
+	t.Cleanup(func() { processMachine.Store(prev) })
+
+	interceptor := ServerUnaryInterceptor()
+	const method = "/system.v1.SystemService/GetUser"
+	_, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: method}, func(context.Context, any) (any, error) {
+		t.Fatal("handler must not execute when machine auth fails")
+		return nil, nil
+	})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+	entries := cap.Entries()
+	require.Len(t, entries, 1)
+	entry := entries[0]
+	require.Equal(t, "WARN", entry[logger.FieldLevel])
+	require.Equal(t, "grpc.server", entry[logger.FieldComponent])
+	require.Equal(t, "grpc.machine_auth.denied", entry[logger.FieldEvent])
+	require.Equal(t, method, entry[logger.FieldRPCMethod])
+	require.Equal(t, codes.Unauthenticated.String(), entry[logger.FieldGRPCCode])
+}
+
+func TestSanitizePanicText_UTF8RuneTruncationAndMasking(t *testing.T) {
+	raw := "异常发生 postgres://blade:my_secret_pwd@10.0.0.1:5432/blade Bearer eyJabc.def.ghi " + strings.Repeat("中文", 300)
+	got := sanitizePanicText(raw, 80)
+	require.True(t, utf8.ValidString(got))
+	require.NotContains(t, got, "my_secret_pwd")
+	require.NotContains(t, got, "eyJabc.def.ghi")
+	require.Contains(t, got, "******")
+	require.True(t, strings.HasSuffix(got, "...(truncated)"))
 }
 
 func TestServerUnaryInterceptor_MetadataExtract(t *testing.T) {

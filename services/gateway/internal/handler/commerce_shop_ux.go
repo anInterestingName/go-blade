@@ -38,6 +38,7 @@ type commerceOneStopSKURequest struct {
 	ExchangeNotice       string                     `json:"exchange_notice"`
 	CardFormatMode       string                     `json:"card_format_mode"`
 	CardFormat           *commerceCardFormatRequest `json:"card_format"`
+	CoverAttachID        string                     `json:"cover_attach_id"`
 }
 
 // UnmarshalJSON 对一站式多规格元素执行严格 JSON 校验。
@@ -94,6 +95,9 @@ func commerceOneStopRPC(ctx context.Context, r *commerceSaveOneStopRequest) (*v1
 		if item.ID == 0 && item.LockVersion != "" {
 			return nil, commerceInvalid()
 		}
+		if item.CoverAttachID != "" && !isPositiveDecimalInt(item.CoverAttachID) {
+			return nil, commerceInvalid()
+		}
 		out.Skus = append(out.Skus, &v1.OneStopSKUInput{
 			Id:                   item.ID.raw(),
 			LockVersion:          item.LockVersion,
@@ -114,6 +118,7 @@ func commerceOneStopRPC(ctx context.Context, r *commerceSaveOneStopRequest) (*v1
 			ExchangeNotice:       item.ExchangeNotice,
 			CardFormatMode:       item.CardFormatMode,
 			CardFormat:           item.CardFormat.rpc(),
+			CoverAttachId:        item.CoverAttachID,
 		})
 	}
 	out.RemovedSkus = make([]*v1.DeleteRequest, 0, len(r.RemovedSKUs))
@@ -135,6 +140,7 @@ type commercePolicyVO struct {
 	EffectiveNotice       string `json:"effective_exchange_notice"` // EffectiveNotice 是买家可见正文。
 	StockDisplayMode      string `json:"stock_display_mode"`        // StockDisplayMode 是买家端卡密库存展示模式。
 	LowStockThreshold     int32  `json:"low_stock_threshold"`       // LowStockThreshold 是买家端卡密低库存阈值。
+	ShelfDisplayMode      string `json:"shelf_display_mode"`        // ShelfDisplayMode 是买家端货架展示模式。
 }
 
 func commercePolicyView(r *v1.ShopPolicy) any {
@@ -144,6 +150,7 @@ func commercePolicyView(r *v1.ShopPolicy) any {
 		EffectiveNotice:       r.GetEffectiveExchangeNotice(),
 		StockDisplayMode:      r.GetStockDisplayMode(),
 		LowStockThreshold:     r.GetLowStockThreshold(),
+		ShelfDisplayMode:      r.GetShelfDisplayMode(),
 	}
 }
 
@@ -152,6 +159,7 @@ func commerceBuyerPolicyView(r *v1.ShopPolicy) any {
 		"effective_exchange_notice": r.GetEffectiveExchangeNotice(),
 		"stock_display_mode":        r.GetStockDisplayMode(),
 		"low_stock_threshold":       r.GetLowStockThreshold(),
+		"shelf_display_mode":        r.GetShelfDisplayMode(),
 	}
 }
 

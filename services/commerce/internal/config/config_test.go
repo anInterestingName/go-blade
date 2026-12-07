@@ -126,6 +126,34 @@ func TestDeskUpstreamConfigAndNacosDefaults(t *testing.T) {
 	}
 }
 
+// TestResourceUpstreamConfigAndNacosDefaults 验证 Resource 上游在 Nacos 模式下默认自动装配，并支持显式关闭。
+func TestResourceUpstreamConfigAndNacosDefaults(t *testing.T) {
+	c := Config{OperatingTenantID: "shop"}
+	c.DB.DSN = "postgres://fixture@localhost/isolated"
+	c.RpcServer.ListenOn = "127.0.0.1:9006"
+	c.System.Target = "127.0.0.1:9002"
+	c.Resource = &rpc.ClientConfig{}
+	if err := c.Validate(); err == nil {
+		t.Fatal("empty Resource target accepted")
+	}
+
+	c.Resource = nil
+	c.ConfigureNacosUpstreams()
+	if c.Resource == nil || c.Resource.Target != "nacos:///service-resource" {
+		t.Fatalf("expected Nacos default resource target, got %+v", c.Resource)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	disabled := false
+	c.Resource = &rpc.ClientConfig{Enabled: &disabled, Timeout: 2000}
+	c.ConfigureNacosUpstreams()
+	if c.Resource != nil {
+		t.Fatalf("expected disabled Resource upstream to be cleared, got %+v", c.Resource)
+	}
+}
+
 // TestConfig_LoadAllEnvironmentYAMLs 验证嵌入式 BaseServiceConfig/RPCServiceConfig 能无损反序列化商城全套环境 YAML。
 func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 	t.Setenv(pkgconfig.EnvDatabaseDSN, "postgres://blade:secret@127.0.0.1:5432/blade?sslmode=disable")
@@ -152,6 +180,8 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.Equal(t, "commerce-api", cfg.Name)
 			require.Contains(t, []string{"0.0.0.0:9006", "127.0.0.1:9006"}, cfg.RpcServer.ListenOn)
 			require.Equal(t, "nacos:///service-system", cfg.System.Target)
+			require.NotNil(t, cfg.Resource)
+			require.Equal(t, "nacos:///service-resource", cfg.Resource.Target)
 			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
 			require.True(t, cfg.BackgroundJobs.IsUserAccountSyncEnabled())
 			require.Equal(t, 60*time.Second, cfg.BackgroundJobs.UserAccountSyncInterval())

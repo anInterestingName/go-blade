@@ -125,6 +125,18 @@ var ServiceTables = map[string][]string{
 // RiverCoreTables 列出每个独立 River Schema 必须就绪且可读的核心运行表。
 var RiverCoreTables = []string{"river_job", "river_leader"}
 
+// RequiredLogIndexes 列出 000025 与 000030 迁移必须就绪的后台清理及日志分页核心索引。
+var RequiredLogIndexes = []string{
+	"idx_outbox_sent_updated",
+	"idx_log_api_created_id",
+	"idx_log_error_created_id",
+	"idx_mail_delivery_log_created_id",
+	"idx_log_usual_create_time_id",
+	"idx_log_api_tenant_id_desc",
+	"idx_log_error_tenant_id_desc",
+	"idx_log_usual_tenant_time_id_desc",
+}
+
 type tableExistenceRow struct {
 	Name     string
 	Readable bool
@@ -176,7 +188,10 @@ func ApplyAndVerifyPostgreSQL(ctx context.Context, db *gorm.DB, dir string) erro
 		if _, err := migration.NewRunner(tx, fsys).Up(ctx); err != nil {
 			return err
 		}
-		return VerifyCoreTablesExist(ctx, tx)
+		if err := VerifyCoreTablesExist(ctx, tx); err != nil {
+			return err
+		}
+		return VerifyLogIndexesExist(ctx, tx)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
@@ -214,6 +229,31 @@ WHERE n.nspname = current_schema() AND t.relkind = 'r' AND t.relpersistence = 'p
 			if !exists || !readable {
 				return fmt.Errorf("PostgreSQL %s table unavailable: %s", svc, tbl)
 			}
+		}
+	}
+	return nil
+}
+
+// VerifyLogIndexesExist 校验 000025 与 000030 迁移声明的日志留存清理与分页索引均已在当前 schema 就绪。
+func VerifyLogIndexesExist(ctx context.Context, db *gorm.DB) error {
+	if db == nil || db.Dialector == nil || db.Dialector.Name() != "postgres" {
+		return errors.New("PostgreSQL index verification requires a PostgreSQL connection")
+	}
+	var existing []string
+	err := db.WithContext(ctx).Raw(`
+SELECT indexname
+FROM pg_catalog.pg_indexes
+WHERE schemaname = current_schema() AND indexname IN ?`, RequiredLogIndexes).Scan(&existing).Error
+	if err != nil {
+		return err
+	}
+	present := make(map[string]struct{}, len(existing))
+	for _, idx := range existing {
+		present[idx] = struct{}{}
+	}
+	for _, expected := range RequiredLogIndexes {
+		if _, ok := present[expected]; !ok {
+			return fmt.Errorf("PostgreSQL required log index missing: %s", expected)
 		}
 	}
 	return nil

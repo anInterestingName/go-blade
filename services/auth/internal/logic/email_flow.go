@@ -17,13 +17,13 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/mail"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/types"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -156,7 +156,9 @@ func (s *EmailLogic) deliverFlow(ctx context.Context, row *model.EmailFlow, to, 
 	failure := func(cleanup context.Context) {
 		cleanup = tenant.WithTenant(cleanup, row.TenantID)
 		_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(row.Key)).Where("tenant_id = ?", row.TenantID).Delete(&model.EmailFlow{}).Error
-		logx.WithContext(cleanup).Error("email verification delivery failed")
+		logger.Component("auth.email_flow").Error(cleanup, "email verification delivery failed",
+			logger.Event("auth.email_flow.delivery.failed"),
+		)
 	}
 	deliveryCtx := tenant.WithTenant(ctx, row.TenantID)
 	delivery := mail.Delivery{To: to, Code: code, Purpose: flowMailPurpose(row.Purpose), Failed: failure}

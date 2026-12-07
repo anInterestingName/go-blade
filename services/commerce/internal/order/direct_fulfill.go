@@ -363,6 +363,7 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			UsageGuide:     resolved.UsageGuide,
 			ExchangeNotice: resolved.ExchangeNotice,
 			Refundable:     resolved.Refundable,
+			CoverAttachID:  catalog.ResolveEffectiveCoverID(product.CoverAttachID, sku.CoverAttachID),
 		}
 		if product.DeliveryType == model.DeliveryCard {
 			item.UsageButtonText = resolved.UsageButtonText

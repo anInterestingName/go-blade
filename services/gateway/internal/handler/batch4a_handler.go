@@ -231,6 +231,8 @@ func listUsualLogsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1
 	req.LogLevel = strings.TrimSpace(req.LogLevel)
 	req.LogId = strings.TrimSpace(req.LogId)
 	req.RequestUri = strings.TrimSpace(req.RequestUri)
+	req.StartTime = strings.TrimSpace(req.StartTime)
+	req.EndTime = strings.TrimSpace(req.EndTime)
 	return nil
 }
 

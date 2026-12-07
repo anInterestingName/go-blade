@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/lock"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/redis/go-redis/v9"
-	"github.com/zeromicro/go-zero/core/logx"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
@@ -189,7 +189,10 @@ func (ds *delayScheduler) drainRedisDue(now time.Time) {
 	for _, pair := range members {
 		var env delayedEnvelope
 		if uErr := json.Unmarshal([]byte(pair.Key), &env); uErr != nil {
-			logx.Errorf("[mq] unmarshal delayed message failed: %v", uErr)
+			logger.Component("mq.delay").Error(ctx, "unmarshal delayed message failed",
+				logger.Event("mq.delay.unmarshal.failed"),
+				logger.Err(uErr),
+			)
 			_, _ = rds.ZremCtx(ctx, RedisDelayedZSetKey, pair.Key)
 			continue
 		}
@@ -300,7 +303,12 @@ func (ds *delayScheduler) deliverMessage(ctx context.Context, msg Message) error
 		}
 		pubErr = ds.broker.Publish(pubCtx, msg.Topic, msg.Payload, opts...)
 		if pubErr != nil {
-			logx.WithContext(pubCtx).Errorf("[mq] deliver delayed message id=%s topic=%s failed: %v", msg.ID, msg.Topic, pubErr)
+			logger.Component("mq.delay").Error(pubCtx, "deliver delayed message failed",
+				logger.Event("mq.delay.deliver.failed"),
+				logger.String("msg_id", msg.ID),
+				logger.String("topic", msg.Topic),
+				logger.Err(pubErr),
+			)
 		}
 		panicked = false
 	})
@@ -646,7 +654,10 @@ func (b *RedisStreamBroker) resolveRedisClient() redis.UniversalClient {
 			_ = oldCli.Close()
 		}
 		if buildErr != nil {
-			logx.Errorf("[mq] create universal redis client failed: %v", buildErr)
+			logger.Component("mq.redis").Error(context.Background(), "create universal redis client failed",
+				logger.Event("mq.redis.client.failed"),
+				logger.Err(buildErr),
+			)
 		}
 		return nil
 	}
@@ -1231,8 +1242,15 @@ func (b *RedisStreamBroker) maybeWarnStreamCapacity(streamKey, topic string, xle
 	b.lastCapacityAlert[streamKey] = now
 	b.alertMu.Unlock()
 
-	logx.Errorf("[WARN] [mq] redis stream length approaching StreamMaxLen threshold: topic=%s stream=%s xlen=%d threshold=%d max_len=%d",
-		topic, streamKey, xlen, threshold, b.cfg.StreamMaxLen)
+	logger.Component("mq.redis").Warn(context.Background(), "redis stream length approaching StreamMaxLen threshold",
+		logger.Event("mq.redis.capacity.alert"),
+		logger.Bool("alert", true),
+		logger.String("topic", topic),
+		logger.String("stream", streamKey),
+		logger.Int64("xlen", xlen),
+		logger.Int64("threshold", threshold),
+		logger.Int64("max_len", b.cfg.StreamMaxLen),
+	)
 }
 
 func getMessageDeliveryCount(ctx context.Context, cli redis.UniversalClient, streamKey, group, msgID string) (int64, error) {

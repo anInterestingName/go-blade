@@ -2,6 +2,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,12 +13,14 @@ import (
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/serviceboot"
-	"github.com/zeromicro/go-zero/core/logx"
 )
+
+var configLogger = logger.Component("system.config")
 
 const (
 	// MaxRuntimeSettingCacheTTL 限定受管设置常规读取缓存的硬性上限（30 秒）。
@@ -36,6 +39,8 @@ const (
 	DefaultMailDeliveryLogRetentionDays = 30
 	// DefaultErrorLogRetentionDays 定义系统异常日志（blade_log_error）的默认保留天数。
 	DefaultErrorLogRetentionDays = 90
+	// DefaultUsualLogRetentionDays 定义通用业务与前端运行日志（blade_log_usual）的默认保留天数。
+	DefaultUsualLogRetentionDays = 30
 	// DefaultLogCleanupBatchSize 定义日志留存清理单批物理删除条数的默认值。
 	DefaultLogCleanupBatchSize = 500
 	// DefaultLogCleanupMaxBatches 定义单轮日志留存清理每张表的最大批次数上限。
@@ -174,7 +179,7 @@ func (c OutboxCleanupConfig) ToMQConfig(serviceName string) mq.OutboxCleanupConf
 	}
 }
 
-// LogRetentionCleanupConfig 定义系统审计日志、邮件投递日志与异常日志的定时留存清理参数。
+// LogRetentionCleanupConfig 定义系统审计日志、邮件投递日志、异常日志与通用运行日志的定时留存清理参数。
 // 出于审计合规审慎原则，Enabled 缺省严格为 false，仅在显式开启后生效。
 type LogRetentionCleanupConfig struct {
 	// Enabled 是否开启日志留存定时清理；省略时严格缺省为 false。
@@ -193,6 +198,8 @@ type LogRetentionCleanupConfig struct {
 	MailDeliveryLogRetentionDays *int `json:",optional"`
 	// ErrorLogRetentionDays 异常日志（blade_log_error）保留天数；省略默认 90，显式 <=0 跳过清理。
 	ErrorLogRetentionDays *int `json:",optional"`
+	// UsualLogRetentionDays 通用运行日志（blade_log_usual）保留天数；省略默认 30，显式 <=0 跳过清理。
+	UsualLogRetentionDays *int `json:",optional"`
 }
 
 // IsEnabled 返回是否显式启用日志留存清理（严格缺省 false）。
@@ -253,6 +260,11 @@ func (c LogRetentionCleanupConfig) EffectiveMailDeliveryLogRetentionDays() int {
 // EffectiveErrorLogRetentionDays 返回 blade_log_error 生效保留天数；省略默认 90，显式 <=0 返回 0 表示跳过。
 func (c LogRetentionCleanupConfig) EffectiveErrorLogRetentionDays() int {
 	return resolveRetentionDays(c.ErrorLogRetentionDays, DefaultErrorLogRetentionDays)
+}
+
+// EffectiveUsualLogRetentionDays 返回 blade_log_usual 生效保留天数；省略默认 30，显式 <=0 返回 0 表示跳过。
+func (c LogRetentionCleanupConfig) EffectiveUsualLogRetentionDays() int {
+	return resolveRetentionDays(c.UsualLogRetentionDays, DefaultUsualLogRetentionDays)
 }
 
 func resolveRetentionDays(val *int, defaultDays int) int {
@@ -320,7 +332,12 @@ func (c MailConfig) ResolveCacheTTL() time.Duration {
 		return MaxMailCacheTTL
 	}
 	if ttl > MaxMailCacheTTL {
-		logx.Errorf("[system-mail] mail.cacheTTL=%s exceeds ceiling %s, clamping to %s", ttl, MaxMailCacheTTL, MaxMailCacheTTL)
+		configLogger.Warn(context.Background(), "mail cacheTTL exceeds ceiling, clamping",
+			logger.Event("system.config.clamped"),
+			logger.String("field", "mail.cacheTTL"),
+			logger.Duration("configured", ttl),
+			logger.Duration("ceiling", MaxMailCacheTTL),
+		)
 		return MaxMailCacheTTL
 	}
 	return ttl
@@ -500,7 +517,12 @@ func (c Config) ResolveRuntimeSettings() (time.Duration, map[string]pkgrpc.Servi
 	if ttl <= 0 {
 		ttl = MaxRuntimeSettingCacheTTL
 	} else if ttl > MaxRuntimeSettingCacheTTL {
-		logx.Errorf("[system-settings] runtimeSettings.cacheTTL=%s exceeds ceiling %s, clamping to %s", ttl, MaxRuntimeSettingCacheTTL, MaxRuntimeSettingCacheTTL)
+		configLogger.Warn(context.Background(), "runtimeSettings cacheTTL exceeds ceiling, clamping",
+			logger.Event("system.config.clamped"),
+			logger.String("field", "runtimeSettings.cacheTTL"),
+			logger.Duration("configured", ttl),
+			logger.Duration("ceiling", MaxRuntimeSettingCacheTTL),
+		)
 		ttl = MaxRuntimeSettingCacheTTL
 	}
 

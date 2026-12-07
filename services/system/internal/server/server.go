@@ -10,13 +10,13 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/translation"
 	"github.com/go-blade/services/system/internal/svc"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -108,7 +108,11 @@ func (s *SystemServer) publishRBACChanged(ctx context.Context, action string, ro
 		UserIDs:  userIDs,
 	}
 	if err := broker.Publish(ctx, events.TopicRBACChanged, ev, mq.WithKey(tenantID)); err != nil {
-		logx.WithContext(ctx).Errorf("[system-rbac] publish rbac changed event failed: %v", err)
+		logger.Component("system.rbac").Error(ctx, "publish rbac changed event failed",
+			logger.Event("system.rbac.publish.failed"),
+			logger.String("action", action),
+			logger.Err(err),
+		)
 	}
 }
 

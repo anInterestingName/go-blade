@@ -8,11 +8,11 @@ import (
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/logger"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -45,7 +45,10 @@ func (s *SystemServer) GetTenant(ctx context.Context, req *systemv1.GetTenantReq
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, "租户不存在")
 		}
-		logx.WithContext(ctx).Errorf("query tenant failed: %v", err)
+		logger.Component("system.tenant").Error(ctx, "query tenant failed",
+			logger.Event("system.tenant.get.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query tenant failed")
 	}
 
@@ -96,14 +99,20 @@ func (s *SystemServer) ListTenants(ctx context.Context, req *systemv1.ListTenant
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count tenants failed: %v", err)
+		logger.Component("system.tenant").Error(ctx, "count tenants failed",
+			logger.Event("system.tenant.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count tenants failed")
 	}
 
 	var tenants []model.Tenant
 	offset := int((current - 1) * size)
 	if err := query.Order("id asc").Offset(offset).Limit(int(size)).Find(&tenants).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list tenants failed: %v", err)
+		logger.Component("system.tenant").Error(ctx, "list tenants failed",
+			logger.Event("system.tenant.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list tenants failed")
 	}
 
@@ -175,7 +184,10 @@ func (s *SystemServer) SaveTenant(ctx context.Context, req *systemv1.SaveTenantR
 			Status:        tenantStatus,
 		}
 		if err := s.svcCtx.DB.WithContext(ctx).Create(&t).Error; err != nil {
-			logx.WithContext(ctx).Errorf("create tenant failed: %v", err)
+			logger.Component("system.tenant").Error(ctx, "create tenant failed",
+				logger.Event("system.tenant.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create tenant failed")
 		}
 		return &systemv1.SaveTenantResponse{
@@ -207,7 +219,10 @@ func (s *SystemServer) SaveTenant(ctx context.Context, req *systemv1.SaveTenantR
 		"security_revision": gorm.Expr("security_revision + 1"),
 	}
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Tenant{}).Where("id = ? AND is_deleted = 0", req.Id).Updates(updates).Error; err != nil {
-		logx.WithContext(ctx).Errorf("update tenant failed: %v", err)
+		logger.Component("system.tenant").Error(ctx, "update tenant failed",
+			logger.Event("system.tenant.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update tenant failed")
 	}
 
@@ -241,7 +256,10 @@ func (s *SystemServer) DeleteTenants(ctx context.Context, req *systemv1.DeleteTe
 		Where("id IN ? AND tenant_id <> ? AND is_deleted = 0", req.Ids, tenant.DefaultTenantID).
 		Updates(map[string]any{"is_deleted": 1, "security_revision": gorm.Expr("security_revision + 1")})
 	if res.Error != nil {
-		logx.WithContext(ctx).Errorf("delete tenants failed: %v", res.Error)
+		logger.Component("system.tenant").Error(ctx, "delete tenants failed",
+			logger.Event("system.tenant.delete.failed"),
+			logger.Err(res.Error),
+		)
 		return nil, status.Error(codes.Internal, "delete tenants failed")
 	}
 

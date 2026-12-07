@@ -13,11 +13,11 @@ import (
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -185,8 +185,12 @@ func (s *Server) requireOperatorGrantEnabled(ctx context.Context) error {
 	}
 	res, err := s.settings.GetBool(ctx, v1.OperatorGrantEnabled, settings.ReadAuthoritative)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("[vpn-settings] read %s failed tenant=%s: %v",
-			v1.KeyOperatorGrantEnabled, tenant.FromTenant(ctx), err)
+		vpnSettingsLogger.Error(ctx, "读取 VPN 运营发放受管设置失败",
+			logger.Event("vpn.settings.read_failed"),
+			logger.String("setting_key", v1.KeyOperatorGrantEnabled),
+			logger.String(logger.FieldTenantID, tenant.FromTenant(ctx)),
+			logger.Err(err),
+		)
 		return status.Error(codes.Unavailable, "运营发放配置暂不可读取，已暂停新发放，请稍后重试")
 	}
 	if !res.Value {

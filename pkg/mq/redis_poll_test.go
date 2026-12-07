@@ -2,7 +2,6 @@
 package mq
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,13 +13,13 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
+	"github.com/go-blade/pkg/logger"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 )
@@ -71,15 +70,12 @@ func TestMQIdlePollDoesNotAcquireRedisLocks(t *testing.T) {
 	_, err = mr.ZAdd(RedisDelayedZSetKey, float64(time.Now().Add(time.Hour).UnixMilli()), "future-message")
 	require.NoError(t, err)
 
-	previous := logx.Reset()
-	t.Cleanup(func() { logx.SetWriter(previous) })
-	var output bytes.Buffer
-	logx.SetWriter(logx.NewWriter(&output))
+	capture := logger.CaptureForTest(t)
 	relay := NewOutboxRelay(db, broker, OutboxRelayOptions{LockKey: systemRelayLockKey, BatchSize: 2})
 
 	t.Run("delayed queue", func(t *testing.T) {
 		broker.delaySched.drainRedisDue(time.Now().UTC())
-		if strings.Contains(output.String(), "slowcall on executing: set "+RedisDelayedLockKey) {
+		if strings.Contains(capture.Raw(), "slowcall on executing: set "+RedisDelayedLockKey) {
 			t.Error("延迟队列没有到期消息，仍然产生了 Redis 加锁慢日志")
 		}
 	})
@@ -87,7 +83,7 @@ func TestMQIdlePollDoesNotAcquireRedisLocks(t *testing.T) {
 		sent, err := relay.ProcessPendingOnce(t.Context())
 		require.NoError(t, err)
 		require.Zero(t, sent)
-		if strings.Contains(output.String(), "slowcall on executing: set "+systemRelayLockKey) {
+		if strings.Contains(capture.Raw(), "slowcall on executing: set "+systemRelayLockKey) {
 			t.Error("事务发件箱没有到期消息，仍然产生了 Redis 加锁慢日志")
 		}
 	})

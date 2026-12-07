@@ -225,3 +225,101 @@ func TestNacosV3_WaitReadbackTimeout(t *testing.T) {
 	_, err = sess.WaitReadback(context.Background(), "dev-go", "BLADE_RPC", "test.json", `{"fresh":true}`, 120*time.Millisecond, 20*time.Millisecond)
 	require.ErrorContains(t, err, "超时")
 }
+
+func TestNacosV3_EnsureNamespace(t *testing.T) {
+	var mode string
+	var createCalls int
+	var seenForm url.Values
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nacos/v3/auth/user/login":
+			_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "tok-ns"})
+		case "/nacos/v3/admin/core/namespace":
+			switch r.Method {
+			case http.MethodGet:
+				switch mode {
+				case "already_exists":
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"namespace": "prod"}})
+				case "create_ok":
+					if createCalls > 0 {
+						_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"namespace": "prod"}})
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": CodeResourceNotFound, "message": "not found"})
+				case "concurrent_conflict":
+					if createCalls > 0 {
+						_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"namespace": "prod"}})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": CodeResourceNotFound, "data": nil})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": CodeResourceNotFound, "data": nil})
+				}
+			case http.MethodPost:
+				createCalls++
+				_ = r.ParseForm()
+				seenForm = r.PostForm
+				switch mode {
+				case "create_ok":
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": true})
+				case "concurrent_conflict":
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 22002, "message": "namespace exists", "data": false})
+				default:
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 500, "data": false})
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sess, err := Connect(t.Context(), parseTestServerEndpoint(t, srv.URL), "nacos", "secret", ClientOptions{IsDev: true})
+	require.NoError(t, err)
+
+	// 1. public 或空白命名空间直接跳过。
+	for _, skip := range []string{"", " ", "public"} {
+		created, ensErr := sess.EnsureNamespace(t.Context(), skip, "", "")
+		require.NoError(t, ensErr)
+		require.False(t, created)
+	}
+	require.Equal(t, 0, createCalls)
+
+	// 2. 已存在时直接跳过创建。
+	mode = "already_exists"
+	created, err := sess.EnsureNamespace(t.Context(), "prod", "prod", "desc")
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, 0, createCalls)
+
+	// 3. 不存在时首次创建成功，且同时携带 namespaceId 与 customNamespaceId。
+	mode = "create_ok"
+	createCalls = 0
+	created, err = sess.EnsureNamespace(t.Context(), "prod", "", "go-blade prod environment")
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, 1, createCalls)
+	require.Equal(t, "prod", seenForm.Get("namespaceId"))
+	require.Equal(t, "prod", seenForm.Get("customNamespaceId"))
+	require.Equal(t, "prod", seenForm.Get("namespaceName"))
+	require.Equal(t, "go-blade prod environment", seenForm.Get("namespaceDesc"))
+
+	// 4. 并发创建冲突后回查已存在应按幂等成功返回 created=false。
+	mode = "concurrent_conflict"
+	createCalls = 0
+	created, err = sess.EnsureNamespace(t.Context(), "prod", "prod", "")
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, 1, createCalls)
+
+	// 5. 真正失败时必须报错。
+	mode = "fail"
+	createCalls = 0
+	created, err = sess.EnsureNamespace(t.Context(), "prod", "prod", "")
+	require.ErrorContains(t, err, "code=500")
+	require.False(t, created)
+}

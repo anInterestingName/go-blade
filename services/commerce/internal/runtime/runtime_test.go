@@ -2,7 +2,6 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -17,11 +16,11 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/health"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"github.com/go-blade/services/commerce/internal/svc"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -156,10 +155,7 @@ func TestNacosDoesNotRegisterUnreadyCommerce(t *testing.T) {
 
 // TestServeDoesNotStartWorkerWhenRegistrationFails 验证就绪校验或注册失败时不会提前启动履约 Worker，也不会阻塞停机退出。
 func TestServeDoesNotStartWorkerWhenRegistrationFails(t *testing.T) {
-	var output bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(prevLog)
+	logCap := logger.CaptureForTest(t)
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -220,7 +216,11 @@ func TestServeDoesNotStartWorkerWhenRegistrationFails(t *testing.T) {
 		t.Fatalf("unexpected Nacos registration on unhealthy service: %#v", inst)
 	default:
 	}
-	if strings.Contains(output.String(), "[GORM-ERR]") || strings.Contains(output.String(), "商城持久履约任务处理失败") {
-		t.Fatalf("worker ran before readiness registration succeeded: %s", output.String())
+	for _, entry := range logCap.Entries() {
+		if entry[logger.FieldEvent] == "db.error" ||
+			entry[logger.FieldEvent] == "commerce.fulfillment.task_failed" ||
+			entry[logger.FieldMessage] == "商城持久履约任务处理失败" {
+			t.Fatalf("worker ran before readiness registration succeeded: %s", logCap.Raw())
+		}
 	}
 }

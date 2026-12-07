@@ -13,23 +13,73 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/zeromicro/go-zero/core/conf"
-	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/rest"
 	"gopkg.in/yaml.v3"
 )
 
-// BaseServiceConfig 封装微服务通用的 go-zero REST 探针监听与 Nacos 配置中心声明。
+// LoggingConfig 定义微服务运行日志的输出级别、格式与源码定位配置。
+type LoggingConfig struct {
+	// Level 最低输出日志级别（debug、info、warn、error，留空默认 info）。
+	Level string `json:"level,optional" yaml:"level"`
+	// Format 日志输出格式（json、text，留空默认 json）。
+	Format string `json:"format,optional" yaml:"format"`
+	// AddSource 是否为所有日志级别附加 caller 源码位置（false 时仍默认在 WARN/ERROR 附加）。
+	AddSource bool `json:"addSource,optional" yaml:"addSource"`
+}
+
+// EffectiveLevel 返回规范化后的运行日志级别（留空回落为 info）。
+func (c LoggingConfig) EffectiveLevel() string {
+	lvl := strings.ToLower(strings.TrimSpace(c.Level))
+	if lvl == "" {
+		return "info"
+	}
+	return lvl
+}
+
+// EffectiveFormat 返回规范化后的运行日志格式（留空回落为 json）。
+func (c LoggingConfig) EffectiveFormat() string {
+	format := strings.ToLower(strings.TrimSpace(c.Format))
+	if format == "" {
+		return "json"
+	}
+	return format
+}
+
+// Validate 校验运行日志配置中的级别与格式是否合法。
+func (c LoggingConfig) Validate() error {
+	switch c.EffectiveLevel() {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("无效的 Logging.Level %q（仅允许 debug、info、warn、error）", c.Level)
+	}
+	switch c.EffectiveFormat() {
+	case "json", "text":
+	default:
+		return fmt.Errorf("无效的 Logging.Format %q（仅允许 json、text）", c.Format)
+	}
+	return nil
+}
+
+// BaseServiceConfig 封装微服务通用的 go-zero REST 探针监听、Nacos 配置中心与运行日志声明。
 // 业务服务可匿名嵌入该结构体，100% 保持现有 YAML 键路径与环境变量覆盖语义不变。
 type BaseServiceConfig struct {
 	rest.RestConf
 	// Nacos 服务注册与动态配置中心连接参数。
 	Nacos NacosConfig `json:"nacos,optional"`
+	// Logging 统一运行日志配置（可选，支持 LOG_LEVEL / LOG_FORMAT 环境变量覆盖）。
+	Logging LoggingConfig `json:"logging,optional"`
 }
 
 // GetNacos 返回 Nacos 配置中心与服务注册配置，统一满足 LoadService 的 nacosHolder 接口。
 func (c BaseServiceConfig) GetNacos() NacosConfig {
 	return c.Nacos
+}
+
+// GetLogging 返回统一运行日志配置，供 LoadService 执行自动校验与初始化读取。
+func (c BaseServiceConfig) GetLogging() LoggingConfig {
+	return c.Logging
 }
 
 // LoadService 按逻辑服务名加载环境共享引导和 Nacos 配置。
@@ -84,6 +134,11 @@ func loadService(ctx context.Context, file, mode, serviceName string, target any
 		}
 	default:
 		return fmt.Errorf("未知的配置来源 %q", mode)
+	}
+	if holder, ok := target.(interface{ GetLogging() LoggingConfig }); ok {
+		if err := holder.GetLogging().Validate(); err != nil {
+			return err
+		}
 	}
 	if validator, ok := target.(interface{ Validate() error }); ok {
 		return validator.Validate()
@@ -276,7 +331,11 @@ func applySecretEnv(target map[string]any) {
 	}
 	if _, canonicalSupplied := os.LookupEnv(EnvHydraAdminURL); !canonicalSupplied {
 		if legacySecret, legacySupplied := os.LookupEnv(EnvLegacyHydraAdminURL); legacySupplied {
-			logx.Infof("[config][DEPRECATED] 环境变量 %s 已废弃，请迁移至 %s", EnvLegacyHydraAdminURL, EnvHydraAdminURL)
+			logger.Component("config").Warn(context.Background(), "deprecated environment variable used",
+				logger.Event("config.env.deprecated"),
+				logger.String("deprecated_env", EnvLegacyHydraAdminURL),
+				logger.String("replacement_env", EnvHydraAdminURL),
+			)
 			setSecretField("Auth.HydraAdminURL", legacySecret)
 		}
 	}

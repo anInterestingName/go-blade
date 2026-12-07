@@ -291,6 +291,8 @@ message OneStopSKUInput {
   string card_format_mode = 18;
   // 规格独立卡密格式模板（仅CARD且 custom 模式有效）
   CardFormat card_format = 19;
+  // 规格专属封面附件ID；留空表示沿用所属商品主图
+  string cover_attach_id = 20 [(blade.v1.field).id_string = true];
 }
 
 // SaveProductOneStopRequest 同时维护商品、默认规格和可选首批库存。
@@ -335,7 +337,7 @@ message DuplicateProductRequest {
   string new_name = 3;
 }
 
-// ShopPolicy 返回当前租户的生效须知与买家端库存展示策略。缺少自定义正文时使用系统条款。
+// ShopPolicy 返回当前租户的生效须知、买家端库存展示与货架展示策略。缺少自定义正文时使用系统条款。
 message ShopPolicy {
   string default_exchange_notice = 1;
   string lock_version = 2;
@@ -344,6 +346,8 @@ message ShopPolicy {
   string stock_display_mode = 4;
   // 买家端卡密低库存阈值（1 至 999999，默认 5）
   int32 low_stock_threshold = 5;
+  // 买家端货架展示模式：flat（按规格平铺，默认）或 grouped（按商品聚合）
+  string shelf_display_mode = 6;
 }
 
 // SaveShopPolicyRequest 保存租户须知。空正文恢复系统条款。
@@ -360,6 +364,14 @@ message SaveShopStockDisplayPolicyRequest {
   int32 low_stock_threshold = 2 [(blade.v1.field).required = true];
   // 编辑并发版本；首次保存可为空或 0
   string lock_version = 3 [(blade.v1.field).id_string = true];
+}
+
+// SaveShopShelfDisplayPolicyRequest 按版本保存租户级买家端货架展示模式。
+message SaveShopShelfDisplayPolicyRequest {
+  // 买家端货架展示模式：flat 或 grouped
+  string shelf_display_mode = 1 [(blade.v1.field).required = true];
+  // 编辑并发版本；首次保存可为空或 0
+  string lock_version = 2 [(blade.v1.field).id_string = true];
 }
 
 // UploadProductCoverRequest 接收有界的光栅图片内容。
@@ -506,6 +518,12 @@ message SKU {
   string effective_exchange_notice = 30;
   // 生效的卡密格式模板
   CardFormat effective_card_format = 31;
+  // 规格专属封面附件ID（未独立设置时为空）
+  string cover_attach_id = 32;
+  // 规格专属封面访问路径（未独立设置时为空，供后台区分继承态）
+  string cover_url = 33;
+  // 生效封面访问路径：SKU 专属优先，否则回退所属商品主图
+  string effective_cover_url = 34;
 }
 
 // SKUList 返回商品下有效规格。
@@ -552,6 +570,8 @@ message SaveSKURequest {
   string card_format_mode = 17;
   // 规格独立卡密格式模板（仅CARD且 custom 模式有效）
   CardFormat card_format = 18;
+  // 规格专属封面附件ID；留空表示沿用所属商品主图
+  string cover_attach_id = 19 [(blade.v1.field).id_string = true];
 }
 
 // FulfillmentProviders 返回当前租户可以选择的交付方。
@@ -1202,6 +1222,8 @@ message Order {
   string product_id = 30;
   // 成交规格ID
   string sku_id = 31;
+  // 成交快照封面访问路径（基于 order_item 冻结封面生成；历史旧单或无图为空）
+  string cover_url = 32;
 }
 
 // OrderItem 返回不可变成交快照。
@@ -1235,6 +1257,8 @@ message OrderItem {
   bool refundable = 14;
   // 成交快照：下单时生效的卡密格式模板
   CardFormat card_format = 15;
+  // 成交快照：下单时生效的规格或商品封面访问路径
+  string cover_url = 16;
 }
 
 // OrderDetail 不含明文卡密和下载URL。
@@ -2261,6 +2285,23 @@ service CommerceService {
       }
     };
   }
+  // SaveShopShelfDisplayPolicy 按版本保存租户级买家端货架展示模式。
+  rpc SaveShopShelfDisplayPolicy(SaveShopShelfDisplayPolicyRequest) returns (ShopPolicy) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/settings/shelf-display"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        max_body_bytes: 16384
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:settings:edit"]
+        exact_permission: true
+      }
+    };
+  }
   // GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
   rpc GetBuyerShopPolicy(Empty) returns (ShopPolicy) {
     option (blade.v1.method) = {
@@ -2306,7 +2347,15 @@ service CommerceService {
       }
       auth: {
         access: PERMISSION
-        permissions: ["commerce:shop:view"]
+        permissions: [
+          "commerce:shop:view",
+          "commerce:catalog:view",
+          "commerce:catalog:edit",
+          "commerce:order:view",
+          "commerce:me:orders",
+          "commerce:settings:view"
+        ]
+        permission_mode: ANY
       }
     };
   }

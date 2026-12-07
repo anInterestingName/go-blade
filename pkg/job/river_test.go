@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/go-blade/pkg/logger"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/assert"
@@ -165,4 +166,27 @@ func TestInsertInGormTx_RejectsInvalidInputs(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+func TestDefaultRiverLogger_RoutesWarnAndErrorThroughPkgLogger(t *testing.T) {
+	capture := logger.CaptureForTest(t, logger.WithCaptureLevel("debug"))
+	riverLog := defaultRiverLogger()
+
+	riverLog.Debug("river debug chatter")
+	riverLog.Info("river info chatter")
+	riverLog.Warn("river leadership lost", "queue", "default")
+	riverLog.Error("river poll failed", "error", "connection reset")
+
+	entries := capture.Entries()
+	require.Len(t, entries, 2, "默认 River slog 记录器应仅输出 WARN 及以上级别日志")
+
+	assert.Equal(t, "WARN", entries[0][logger.FieldLevel])
+	assert.Equal(t, "river", entries[0][logger.FieldComponent])
+	assert.Equal(t, "river leadership lost", entries[0][logger.FieldMessage])
+	assert.Equal(t, "default", entries[0]["queue"])
+
+	assert.Equal(t, "ERROR", entries[1][logger.FieldLevel])
+	assert.Equal(t, "river", entries[1][logger.FieldComponent])
+	assert.Equal(t, "river poll failed", entries[1][logger.FieldMessage])
+	assert.Equal(t, "connection reset", entries[1][logger.FieldError])
 }

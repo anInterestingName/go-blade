@@ -48,12 +48,14 @@ const (
 	SystemService_SaveDict_FullMethodName                      = "/system.v1.SystemService/SaveDict"
 	SystemService_DeleteDicts_FullMethodName                   = "/system.v1.SystemService/DeleteDicts"
 	SystemService_ListAuditLogs_FullMethodName                 = "/system.v1.SystemService/ListAuditLogs"
+	SystemService_GetAuditLog_FullMethodName                   = "/system.v1.SystemService/GetAuditLog"
 	SystemService_ListParams_FullMethodName                    = "/system.v1.SystemService/ListParams"
 	SystemService_SaveParam_FullMethodName                     = "/system.v1.SystemService/SaveParam"
 	SystemService_DeleteParams_FullMethodName                  = "/system.v1.SystemService/DeleteParams"
 	SystemService_UpdatePassword_FullMethodName                = "/system.v1.SystemService/UpdatePassword"
 	SystemService_ResetPassword_FullMethodName                 = "/system.v1.SystemService/ResetPassword"
 	SystemService_ListErrorLogs_FullMethodName                 = "/system.v1.SystemService/ListErrorLogs"
+	SystemService_GetErrorLog_FullMethodName                   = "/system.v1.SystemService/GetErrorLog"
 	SystemService_ListPosts_FullMethodName                     = "/system.v1.SystemService/ListPosts"
 	SystemService_SavePost_FullMethodName                      = "/system.v1.SystemService/SavePost"
 	SystemService_DeletePosts_FullMethodName                   = "/system.v1.SystemService/DeletePosts"
@@ -157,6 +159,8 @@ type SystemServiceClient interface {
 	DeleteDicts(ctx context.Context, in *DeleteDictsRequest, opts ...grpc.CallOption) (*DeleteDictsResponse, error)
 	// ListAuditLogs 分页查询 API 操作审计日志列表。
 	ListAuditLogs(ctx context.Context, in *ListAuditLogsRequest, opts ...grpc.CallOption) (*ListAuditLogsResponse, error)
+	// GetAuditLog 查询单条 API 操作审计日志详情。
+	GetAuditLog(ctx context.Context, in *GetAuditLogRequest, opts ...grpc.CallOption) (*GetAuditLogResponse, error)
 	// ListParams 分页查询系统动态参数列表。
 	ListParams(ctx context.Context, in *ListParamsRequest, opts ...grpc.CallOption) (*ListParamsResponse, error)
 	// SaveParam 新增或修改系统动态参数。
@@ -169,6 +173,8 @@ type SystemServiceClient interface {
 	ResetPassword(ctx context.Context, in *ResetPasswordRequest, opts ...grpc.CallOption) (*ResetPasswordResponse, error)
 	// ListErrorLogs 分页查询系统全局异常日志列表。
 	ListErrorLogs(ctx context.Context, in *ListErrorLogsRequest, opts ...grpc.CallOption) (*ListErrorLogsResponse, error)
+	// GetErrorLog 查询单条系统全局异常日志详情。
+	GetErrorLog(ctx context.Context, in *GetErrorLogRequest, opts ...grpc.CallOption) (*GetErrorLogResponse, error)
 	// ListPosts 分页查询系统岗位列表。
 	ListPosts(ctx context.Context, in *ListPostsRequest, opts ...grpc.CallOption) (*ListPostsResponse, error)
 	// SavePost 新增或修改系统岗位。
@@ -543,6 +549,16 @@ func (c *systemServiceClient) ListAuditLogs(ctx context.Context, in *ListAuditLo
 	return out, nil
 }
 
+func (c *systemServiceClient) GetAuditLog(ctx context.Context, in *GetAuditLogRequest, opts ...grpc.CallOption) (*GetAuditLogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAuditLogResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetAuditLog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *systemServiceClient) ListParams(ctx context.Context, in *ListParamsRequest, opts ...grpc.CallOption) (*ListParamsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListParamsResponse)
@@ -597,6 +613,16 @@ func (c *systemServiceClient) ListErrorLogs(ctx context.Context, in *ListErrorLo
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListErrorLogsResponse)
 	err := c.cc.Invoke(ctx, SystemService_ListErrorLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *systemServiceClient) GetErrorLog(ctx context.Context, in *GetErrorLogRequest, opts ...grpc.CallOption) (*GetErrorLogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetErrorLogResponse)
+	err := c.cc.Invoke(ctx, SystemService_GetErrorLog_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1037,6 +1063,8 @@ type SystemServiceServer interface {
 	DeleteDicts(context.Context, *DeleteDictsRequest) (*DeleteDictsResponse, error)
 	// ListAuditLogs 分页查询 API 操作审计日志列表。
 	ListAuditLogs(context.Context, *ListAuditLogsRequest) (*ListAuditLogsResponse, error)
+	// GetAuditLog 查询单条 API 操作审计日志详情。
+	GetAuditLog(context.Context, *GetAuditLogRequest) (*GetAuditLogResponse, error)
 	// ListParams 分页查询系统动态参数列表。
 	ListParams(context.Context, *ListParamsRequest) (*ListParamsResponse, error)
 	// SaveParam 新增或修改系统动态参数。
@@ -1049,6 +1077,8 @@ type SystemServiceServer interface {
 	ResetPassword(context.Context, *ResetPasswordRequest) (*ResetPasswordResponse, error)
 	// ListErrorLogs 分页查询系统全局异常日志列表。
 	ListErrorLogs(context.Context, *ListErrorLogsRequest) (*ListErrorLogsResponse, error)
+	// GetErrorLog 查询单条系统全局异常日志详情。
+	GetErrorLog(context.Context, *GetErrorLogRequest) (*GetErrorLogResponse, error)
 	// ListPosts 分页查询系统岗位列表。
 	ListPosts(context.Context, *ListPostsRequest) (*ListPostsResponse, error)
 	// SavePost 新增或修改系统岗位。
@@ -1220,6 +1250,9 @@ func (UnimplementedSystemServiceServer) DeleteDicts(context.Context, *DeleteDict
 func (UnimplementedSystemServiceServer) ListAuditLogs(context.Context, *ListAuditLogsRequest) (*ListAuditLogsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListAuditLogs not implemented")
 }
+func (UnimplementedSystemServiceServer) GetAuditLog(context.Context, *GetAuditLogRequest) (*GetAuditLogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAuditLog not implemented")
+}
 func (UnimplementedSystemServiceServer) ListParams(context.Context, *ListParamsRequest) (*ListParamsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListParams not implemented")
 }
@@ -1237,6 +1270,9 @@ func (UnimplementedSystemServiceServer) ResetPassword(context.Context, *ResetPas
 }
 func (UnimplementedSystemServiceServer) ListErrorLogs(context.Context, *ListErrorLogsRequest) (*ListErrorLogsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListErrorLogs not implemented")
+}
+func (UnimplementedSystemServiceServer) GetErrorLog(context.Context, *GetErrorLogRequest) (*GetErrorLogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetErrorLog not implemented")
 }
 func (UnimplementedSystemServiceServer) ListPosts(context.Context, *ListPostsRequest) (*ListPostsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListPosts not implemented")
@@ -1892,6 +1928,24 @@ func _SystemService_ListAuditLogs_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SystemService_GetAuditLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAuditLogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetAuditLog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetAuditLog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetAuditLog(ctx, req.(*GetAuditLogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SystemService_ListParams_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListParamsRequest)
 	if err := dec(in); err != nil {
@@ -1996,6 +2050,24 @@ func _SystemService_ListErrorLogs_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SystemServiceServer).ListErrorLogs(ctx, req.(*ListErrorLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SystemService_GetErrorLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetErrorLogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).GetErrorLog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_GetErrorLog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).GetErrorLog(ctx, req.(*GetErrorLogRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2790,6 +2862,10 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _SystemService_ListAuditLogs_Handler,
 		},
 		{
+			MethodName: "GetAuditLog",
+			Handler:    _SystemService_GetAuditLog_Handler,
+		},
+		{
 			MethodName: "ListParams",
 			Handler:    _SystemService_ListParams_Handler,
 		},
@@ -2812,6 +2888,10 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListErrorLogs",
 			Handler:    _SystemService_ListErrorLogs_Handler,
+		},
+		{
+			MethodName: "GetErrorLog",
+			Handler:    _SystemService_GetErrorLog_Handler,
 		},
 		{
 			MethodName: "ListPosts",

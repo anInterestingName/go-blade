@@ -4,7 +4,6 @@
 package servicefulfillment
 
 import (
-	"bytes"
 	"context"
 	"path/filepath"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/migration/testkit"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -23,7 +23,6 @@ import (
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -314,10 +313,7 @@ func TestPostgreSQLFulfillmentWorkerConcurrentSkipLocked(t *testing.T) {
 
 // TestPostgreSQLFulfillmentIdlePollZeroSpansAndActiveTracePreserved 验证 PG 路径空探测零 Span/INFO SQL，命中任务后业务写库保留 Tracing。
 func TestPostgreSQLFulfillmentIdlePollZeroSpansAndActiveTracePreserved(t *testing.T) {
-	var output bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(prevLog)
+	logCap := logger.CaptureForTest(t)
 
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
@@ -345,14 +341,14 @@ func TestPostgreSQLFulfillmentIdlePollZeroSpansAndActiveTracePreserved(t *testin
 		},
 	}
 
-	// 1. 空队列 PG 探测零新 Span、零 [GORM-SQL]。
-	output.Reset()
+	// 1. 空队列 PG 探测零新 Span、零 db.query 日志。
+	logCap.Reset()
 	before := len(recorder.Ended())
 	found, err := worker.DispatchOne(t.Context())
 	require.NoError(t, err)
 	require.False(t, found)
 	require.Equal(t, before, len(recorder.Ended()), "PG 空探测不应产生任何 Tracing Span")
-	require.NotContains(t, output.String(), "[GORM-SQL]")
+	require.Empty(t, logCap.Entries(), "PG 空探测不应输出 GORM SQL 日志: %s", logCap.Raw())
 
 	// 2. 插入 1 条到期任务，命中后业务落盘应保留归属同一 TraceID 的 Span。
 	now := domain.Now()

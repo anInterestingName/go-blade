@@ -530,6 +530,9 @@ message ListAuditLogsRequest {
   string path = 5;
   int32 status_code = 6 [(blade.v1.field).query_aliases = "statusCode"];
   string trace_id = 7 [(blade.v1.field).query_aliases = "traceId"];
+  string service_name = 8 [(blade.v1.field).query_aliases = "serviceName"];
+  string start_time = 9 [(blade.v1.field).query_aliases = "startTime"];
+  string end_time = 10 [(blade.v1.field).query_aliases = "endTime"];
 }
 
 // ListAuditLogsResponse 分页查询 API 操作审计日志响应。
@@ -538,6 +541,16 @@ message ListAuditLogsResponse {
   int64 total = 2;
   int64 size = 3;
   int64 current = 4;
+}
+
+// GetAuditLogRequest 查询单条 API 操作审计日志详情请求。
+message GetAuditLogRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetAuditLogResponse 查询单条 API 操作审计日志详情响应。
+message GetAuditLogResponse {
+  AuditLogInfo log = 1;
 }
 
 // ParamInfo 系统动态参数实体（对标 blade_param）。
@@ -640,6 +653,11 @@ message ListErrorLogsRequest {
   string method = 4;
   string path = 5;
   string trace_id = 6 [(blade.v1.field).query_aliases = "traceId"];
+  string account = 7;
+  int32 status_code = 8 [(blade.v1.field).query_aliases = "statusCode"];
+  string error_type = 9 [(blade.v1.field).query_aliases = "errorType"];
+  string start_time = 10 [(blade.v1.field).query_aliases = "startTime"];
+  string end_time = 11 [(blade.v1.field).query_aliases = "endTime"];
 }
 
 // ListErrorLogsResponse 分页查询系统全局异常日志响应。
@@ -648,6 +666,16 @@ message ListErrorLogsResponse {
   int64 total = 2;
   int64 size = 3;
   int64 current = 4;
+}
+
+// GetErrorLogRequest 查询单条系统全局异常日志详情请求。
+message GetErrorLogRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetErrorLogResponse 查询单条系统全局异常日志详情响应。
+message GetErrorLogResponse {
+  ErrorLogInfo log = 1;
 }
 
 // PostInfo 系统岗位实体（对标 blade_post）。
@@ -835,6 +863,8 @@ message ListUsualLogsRequest {
   string log_level = 5 [(blade.v1.field).query_aliases = "logLevel"];
   string log_id = 6 [(blade.v1.field).query_aliases = "logId"];
   string request_uri = 7 [(blade.v1.field).query_aliases = "requestUri"];
+  string start_time = 8 [(blade.v1.field).query_aliases = "startTime"];
+  string end_time = 9 [(blade.v1.field).query_aliases = "endTime"];
 }
 
 // ListUsualLogsResponse 分页查询通用业务日志响应。
@@ -1793,6 +1823,22 @@ service SystemService {
     };
   }
 
+  // GetAuditLog 查询单条 API 操作审计日志详情。
+  rpc GetAuditLog(GetAuditLogRequest) returns (GetAuditLogResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/log/api/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["log:api:list"]
+      }
+    };
+  }
+
   // ListParams 分页查询系统动态参数列表。
   rpc ListParams(ListParamsRequest) returns (ListParamsResponse) {
     option (blade.v1.method) = {
@@ -1891,6 +1937,22 @@ service SystemService {
         request_mode: QUERY
         response_mode: VO_ADAPTER
         before_invoke_hook: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["log:error:list"]
+      }
+    };
+  }
+
+  // GetErrorLog 查询单条系统全局异常日志详情。
+  rpc GetErrorLog(GetErrorLogRequest) returns (GetErrorLogResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/log/error/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
       }
       auth: {
         access: PERMISSION

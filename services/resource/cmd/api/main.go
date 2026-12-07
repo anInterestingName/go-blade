@@ -4,12 +4,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/oss"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/serviceboot"
@@ -25,10 +26,22 @@ func main() {
 	ctx := context.Background()
 	var c config.Config
 	if err := pkgconfig.LoadService(ctx, serviceName, &c); err != nil {
-		log.Fatalf("load resource config failed: %v", err)
+		initBootstrapLogger()
+		logger.Error(ctx, "load resource config failed",
+			logger.Event("resource.config.load.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
 	}
 	if err := svc.EnsureCryptoReady(c); err != nil {
-		log.Fatalf("init resource crypto failed: %v", err)
+		if initErr := serviceboot.InitLogger(serviceName, c.BaseServiceConfig); initErr != nil {
+			initBootstrapLogger()
+		}
+		logger.Error(ctx, "init resource crypto failed",
+			logger.Event("resource.crypto.init.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
 	}
 	err := serviceboot.RunRPCService(ctx, serviceName, c.BaseServiceConfig, func(_ context.Context, checks *health.Checker, _ *lifecycle.Manager) (serviceboot.RPCEndpoint, serviceboot.RPCServiceHooks, error) {
 		svcCtx := svc.NewServiceContext(c)
@@ -55,6 +68,24 @@ func main() {
 		return serviceboot.RPCEndpoint{Server: grpcServer, Listener: listener}, hooks, nil
 	})
 	if err != nil {
-		log.Fatal(err)
+		logger.Error(ctx, "resource service exited with error",
+			logger.Event("resource.exit.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
+	}
+}
+
+func initBootstrapLogger() {
+	if err := logger.Init(logger.Config{
+		Service: "service-" + serviceName,
+		Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		Level:   os.Getenv(pkgconfig.EnvLogLevel),
+		Format:  os.Getenv(pkgconfig.EnvLogFormat),
+	}); err != nil {
+		_ = logger.Init(logger.Config{
+			Service: "service-" + serviceName,
+			Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		})
 	}
 }

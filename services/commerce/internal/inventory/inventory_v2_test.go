@@ -286,7 +286,7 @@ func TestListSKUOptionsAndLookupIsolation(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	require.NoError(t, db.WithContext(database.WithSensitiveSQL(ctx)).Table("blade_commerce_shop_policy").Create(map[string]any{
 		"id": snowflake.NextID(), "default_exchange_notice": "", "stock_display_mode": "level", "low_stock_threshold": 2,
-		"lock_version": 1, "tenant_id": "shop", "create_user": 7, "create_dept": 81, "create_time": now,
+		"shelf_display_mode": "flat", "lock_version": 1, "tenant_id": "shop", "create_user": 7, "create_dept": 81, "create_time": now,
 		"update_user": 7, "update_time": now, "status": 1, "is_deleted": 0,
 	}).Error)
 

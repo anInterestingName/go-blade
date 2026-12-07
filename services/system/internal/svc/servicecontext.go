@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/errorlog"
+	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/logpipeline"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -20,11 +23,29 @@ import (
 	"github.com/go-blade/services/system/internal/config"
 	sysmail "github.com/go-blade/services/system/internal/mail"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+const (
+	maxLogTenantIDRunes    = 12
+	maxLogServiceNameRunes = 64
+	maxLogAccountRunes     = 254
+	maxLogMethodRunes      = 16
+	maxLogPathRunes        = 255
+	maxLogQueryParamsRunes = 1024
+	maxLogClientIPRunes    = 64
+	maxLogTraceIDRunes     = 64
+	maxLogErrorTypeRunes   = 64
+)
+
+var svcLogger = logger.Component("system.svc")
+
+type errorLogTableState struct {
+	db     *gorm.DB
+	exists bool
+}
 
 // ServiceContext 存放系统微服务的 GORM 数据库、Redis、参数缓存、受管设置授权配置、事务发件箱转发器与消息队列 Broker 依赖。
 type ServiceContext struct {
@@ -39,6 +60,7 @@ type ServiceContext struct {
 	RuntimeSettingCallers  map[string]pkgrpc.ServiceCallerPolicy
 	MailKeyring            *sysmail.Keyring
 	MailService            *sysmail.Service
+	errorLogTable          atomic.Pointer[errorLogTableState]
 }
 
 // NewServiceContext 初始化 ServiceContext 实例并挂载审计日志 MQ 消费者。
@@ -155,6 +177,26 @@ func (s *ServiceContext) FlushOutboxOnce(ctx context.Context) {
 	}
 }
 
+func normalizeLogTimestamp(ts time.Time) time.Time {
+	if ts.IsZero() {
+		return time.Now().UTC()
+	}
+	return ts.UTC()
+}
+
+func (s *ServiceContext) hasErrorLogTable() bool {
+	if s == nil || s.DB == nil {
+		return false
+	}
+	db := s.DB
+	if cached := s.errorLogTable.Load(); cached != nil && cached.db == db {
+		return cached.exists
+	}
+	exists := db.Migrator().HasTable(&model.ErrorLog{})
+	s.errorLogTable.Store(&errorLogTableState{db: db, exists: exists})
+	return exists
+}
+
 // RegisterAuditLogConsumer 在当前 ServiceContext 的 MQBroker 上注册 `"blade.audit.api"` 集群消费者组，
 // 异步消费网关及各服务产生的脱敏操作审计日志并持久化落盘至 `blade_log_api` 表。
 func (s *ServiceContext) RegisterAuditLogConsumer() {
@@ -167,7 +209,11 @@ func (s *ServiceContext) RegisterAuditLogConsumer() {
 		}
 		var entry auditlog.Entry
 		if err := msg.DecodeJSON(&entry); err != nil {
-			logx.WithContext(ctx).Errorf("[system-audit] decode audit log message failed: %v", err)
+			svcLogger.Error(ctx, "decode audit log message failed",
+				logger.Event("system.audit_consumer.decode_failed"),
+				logger.String("msg_id", msg.ID),
+				logger.Err(err),
+			)
 			return nil
 		}
 
@@ -183,25 +229,23 @@ func (s *ServiceContext) RegisterAuditLogConsumer() {
 		if tenantID == "" {
 			tenantID = tenant.FromTenant(ctx)
 		}
-		createdAt := entry.CreatedAt
-		if createdAt.IsZero() {
-			createdAt = time.Now()
-		}
+		tenantID = logpipeline.TruncateRunes(tenantID, maxLogTenantIDRunes)
+		createdAt := normalizeLogTimestamp(entry.CreatedAt)
 
 		record := model.AuditLog{
 			ID:          id,
 			TenantID:    tenantID,
-			ServiceName: entry.ServiceName,
+			ServiceName: logpipeline.TruncateRunes(entry.ServiceName, maxLogServiceNameRunes),
 			UserID:      entry.UserID,
-			Account:     entry.Account,
-			Method:      entry.Method,
-			Path:        entry.Path,
-			QueryParams: entry.Query,
+			Account:     logpipeline.TruncateRunes(entry.Account, maxLogAccountRunes),
+			Method:      logpipeline.TruncateRunes(entry.Method, maxLogMethodRunes),
+			Path:        logpipeline.TruncateRunes(entry.Path, maxLogPathRunes),
+			QueryParams: logpipeline.TruncateRunes(entry.Query, maxLogQueryParamsRunes),
 			RequestBody: entry.RequestBody,
 			StatusCode:  entry.StatusCode,
 			DurationMs:  entry.DurationMs,
-			ClientIP:    entry.ClientIP,
-			TraceID:     entry.TraceID,
+			ClientIP:    logpipeline.TruncateRunes(entry.ClientIP, maxLogClientIPRunes),
+			TraceID:     logpipeline.TruncateRunes(entry.TraceID, maxLogTraceIDRunes),
 			CreatedAt:   createdAt,
 		}
 
@@ -209,7 +253,11 @@ func (s *ServiceContext) RegisterAuditLogConsumer() {
 		if err := s.DB.WithContext(writeCtx).
 			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
 			Create(&record).Error; err != nil {
-			logx.WithContext(ctx).Errorf("[system-audit] persist audit log %d failed: %v", record.ID, err)
+			svcLogger.Error(ctx, "persist audit log failed",
+				logger.Event("system.audit_consumer.persist_failed"),
+				logger.Int64("log_id", record.ID.Int64()),
+				logger.Err(err),
+			)
 			return err
 		}
 		return nil
@@ -222,13 +270,22 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 	if s == nil || s.MQBroker == nil {
 		return
 	}
+	// 启动阶段若 DB 已就绪且存在 blade_log_error 表则预先缓存，避免消费热路径逐条执行 HasTable 元数据查询；
+	// 若 DB 在测试环境中后置注入或尚未建表，则由 hasErrorLogTable 按 *gorm.DB 实例延迟探测并缓存。
+	if s.DB != nil && s.DB.Migrator().HasTable(&model.ErrorLog{}) {
+		s.errorLogTable.Store(&errorLogTableState{db: s.DB, exists: true})
+	}
 	_ = s.MQBroker.Subscribe(errorlog.ErrorLogEventTopic, func(ctx context.Context, msg mq.Message) error {
-		if s.DB == nil || !s.DB.Migrator().HasTable(&model.ErrorLog{}) {
+		if !s.hasErrorLogTable() {
 			return nil
 		}
 		var entry errorlog.Entry
 		if err := msg.DecodeJSON(&entry); err != nil {
-			logx.WithContext(ctx).Errorf("[system-errorlog] decode error log message failed: %v", err)
+			svcLogger.Error(ctx, "decode error log message failed",
+				logger.Event("system.errorlog_consumer.decode_failed"),
+				logger.String("msg_id", msg.ID),
+				logger.Err(err),
+			)
 			return nil
 		}
 
@@ -244,27 +301,25 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 		if tenantID == "" {
 			tenantID = tenant.FromTenant(ctx)
 		}
-		createdAt := entry.CreatedAt
-		if createdAt.IsZero() {
-			createdAt = time.Now()
-		}
+		tenantID = logpipeline.TruncateRunes(tenantID, maxLogTenantIDRunes)
+		createdAt := normalizeLogTimestamp(entry.CreatedAt)
 
 		record := model.ErrorLog{
 			ID:          id,
 			TenantID:    tenantID,
-			ServiceName: entry.ServiceName,
+			ServiceName: logpipeline.TruncateRunes(entry.ServiceName, maxLogServiceNameRunes),
 			UserID:      entry.UserID,
-			Account:     entry.Account,
-			Method:      entry.Method,
-			Path:        entry.Path,
-			QueryParams: entry.Query,
+			Account:     logpipeline.TruncateRunes(entry.Account, maxLogAccountRunes),
+			Method:      logpipeline.TruncateRunes(entry.Method, maxLogMethodRunes),
+			Path:        logpipeline.TruncateRunes(entry.Path, maxLogPathRunes),
+			QueryParams: logpipeline.TruncateRunes(entry.Query, maxLogQueryParamsRunes),
 			RequestBody: entry.RequestBody,
 			StatusCode:  entry.StatusCode,
-			ErrorType:   entry.ErrorType,
+			ErrorType:   logpipeline.TruncateRunes(entry.ErrorType, maxLogErrorTypeRunes),
 			ErrorMsg:    entry.ErrorMsg,
 			StackTrace:  entry.StackTrace,
-			ClientIP:    entry.ClientIP,
-			TraceID:     entry.TraceID,
+			ClientIP:    logpipeline.TruncateRunes(entry.ClientIP, maxLogClientIPRunes),
+			TraceID:     logpipeline.TruncateRunes(entry.TraceID, maxLogTraceIDRunes),
 			CreatedAt:   createdAt,
 		}
 
@@ -272,7 +327,11 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 		if err := s.DB.WithContext(writeCtx).
 			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
 			Create(&record).Error; err != nil {
-			logx.WithContext(ctx).Errorf("[system-errorlog] persist error log %d failed: %v", record.ID, err)
+			svcLogger.Error(ctx, "persist error log failed",
+				logger.Event("system.errorlog_consumer.persist_failed"),
+				logger.Int64("log_id", record.ID.Int64()),
+				logger.Err(err),
+			)
 			return err
 		}
 		return nil

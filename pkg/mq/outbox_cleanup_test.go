@@ -1,17 +1,16 @@
 package mq
 
 import (
-	"bytes"
 	"context"
 	"testing"
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -90,10 +89,7 @@ func TestOutboxCleanupConfig_DefaultsAndClamping(t *testing.T) {
 // TestOutboxCleaner_DeletesOnlyExpiredSentAndPreservesPendingAndDeadLetter 验证仅物理删除超期 status=1 记录、
 // 完整保留 status=0/2 并正确上报 blade_job_backlog_items 与脱敏告警日志。
 func TestOutboxCleaner_DeletesOnlyExpiredSentAndPreservesPendingAndDeadLetter(t *testing.T) {
-	var logBuf bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logBuf))
-	defer logx.SetWriter(prevLog)
+	capture := logger.CaptureForTest(t)
 
 	db := newOutboxCleanupTestDB(t, true)
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
@@ -155,8 +151,21 @@ func TestOutboxCleaner_DeletesOnlyExpiredSentAndPreservesPendingAndDeadLetter(t 
 	require.Equal(t, float64(2), agedGauge)
 
 	// 验证告警日志已输出且严禁泄露业务 Payload 明文。
-	logged := logBuf.String()
-	require.Contains(t, logged, "[mq-outbox-cleanup] dead-letter or aged pending outbox backlog detected")
+	entries := capture.Entries()
+	var alertEntry map[string]any
+	for _, entry := range entries {
+		if entry[logger.FieldEvent] == "mq.outbox_cleanup.backlog_alert" {
+			alertEntry = entry
+			break
+		}
+	}
+	require.NotNil(t, alertEntry)
+	require.Equal(t, "ERROR", alertEntry[logger.FieldLevel])
+	require.Equal(t, "mq.outbox_cleanup", alertEntry[logger.FieldComponent])
+	require.Equal(t, true, alertEntry["alert"])
+	require.Equal(t, float64(2), alertEntry["dead_letter_count"])
+	require.Equal(t, float64(2), alertEntry["pending_aged_count"])
+	logged := capture.Raw()
 	require.NotContains(t, logged, "top-secret-payload")
 	require.NotContains(t, logged, "never-log-")
 }

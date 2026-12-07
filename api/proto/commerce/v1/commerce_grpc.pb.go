@@ -73,6 +73,7 @@ const (
 	CommerceService_GetShopPolicy_FullMethodName              = "/commerce.v1.CommerceService/GetShopPolicy"
 	CommerceService_SaveShopPolicy_FullMethodName             = "/commerce.v1.CommerceService/SaveShopPolicy"
 	CommerceService_SaveShopStockDisplayPolicy_FullMethodName = "/commerce.v1.CommerceService/SaveShopStockDisplayPolicy"
+	CommerceService_SaveShopShelfDisplayPolicy_FullMethodName = "/commerce.v1.CommerceService/SaveShopShelfDisplayPolicy"
 	CommerceService_GetBuyerShopPolicy_FullMethodName         = "/commerce.v1.CommerceService/GetBuyerShopPolicy"
 	CommerceService_UploadProductCover_FullMethodName         = "/commerce.v1.CommerceService/UploadProductCover"
 	CommerceService_GetShopCover_FullMethodName               = "/commerce.v1.CommerceService/GetShopCover"
@@ -189,6 +190,8 @@ type CommerceServiceClient interface {
 	SaveShopPolicy(ctx context.Context, in *SaveShopPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error)
 	// SaveShopStockDisplayPolicy 按版本保存租户级买家端库存展示策略。
 	SaveShopStockDisplayPolicy(ctx context.Context, in *SaveShopStockDisplayPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error)
+	// SaveShopShelfDisplayPolicy 按版本保存租户级买家端货架展示模式。
+	SaveShopShelfDisplayPolicy(ctx context.Context, in *SaveShopShelfDisplayPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error)
 	// GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
 	GetBuyerShopPolicy(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ShopPolicy, error)
 	// UploadProductCover 上传并冻结封面用途。
@@ -721,6 +724,16 @@ func (c *commerceServiceClient) SaveShopStockDisplayPolicy(ctx context.Context, 
 	return out, nil
 }
 
+func (c *commerceServiceClient) SaveShopShelfDisplayPolicy(ctx context.Context, in *SaveShopShelfDisplayPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ShopPolicy)
+	err := c.cc.Invoke(ctx, CommerceService_SaveShopShelfDisplayPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *commerceServiceClient) GetBuyerShopPolicy(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ShopPolicy, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ShopPolicy)
@@ -889,6 +902,8 @@ type CommerceServiceServer interface {
 	SaveShopPolicy(context.Context, *SaveShopPolicyRequest) (*ShopPolicy, error)
 	// SaveShopStockDisplayPolicy 按版本保存租户级买家端库存展示策略。
 	SaveShopStockDisplayPolicy(context.Context, *SaveShopStockDisplayPolicyRequest) (*ShopPolicy, error)
+	// SaveShopShelfDisplayPolicy 按版本保存租户级买家端货架展示模式。
+	SaveShopShelfDisplayPolicy(context.Context, *SaveShopShelfDisplayPolicyRequest) (*ShopPolicy, error)
 	// GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
 	GetBuyerShopPolicy(context.Context, *Empty) (*ShopPolicy, error)
 	// UploadProductCover 上传并冻结封面用途。
@@ -1063,6 +1078,9 @@ func (UnimplementedCommerceServiceServer) SaveShopPolicy(context.Context, *SaveS
 }
 func (UnimplementedCommerceServiceServer) SaveShopStockDisplayPolicy(context.Context, *SaveShopStockDisplayPolicyRequest) (*ShopPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method SaveShopStockDisplayPolicy not implemented")
+}
+func (UnimplementedCommerceServiceServer) SaveShopShelfDisplayPolicy(context.Context, *SaveShopShelfDisplayPolicyRequest) (*ShopPolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveShopShelfDisplayPolicy not implemented")
 }
 func (UnimplementedCommerceServiceServer) GetBuyerShopPolicy(context.Context, *Empty) (*ShopPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBuyerShopPolicy not implemented")
@@ -2021,6 +2039,24 @@ func _CommerceService_SaveShopStockDisplayPolicy_Handler(srv interface{}, ctx co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommerceService_SaveShopShelfDisplayPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveShopShelfDisplayPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).SaveShopShelfDisplayPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_SaveShopShelfDisplayPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).SaveShopShelfDisplayPolicy(ctx, req.(*SaveShopShelfDisplayPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CommerceService_GetBuyerShopPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(Empty)
 	if err := dec(in); err != nil {
@@ -2339,6 +2375,10 @@ var CommerceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SaveShopStockDisplayPolicy",
 			Handler:    _CommerceService_SaveShopStockDisplayPolicy_Handler,
+		},
+		{
+			MethodName: "SaveShopShelfDisplayPolicy",
+			Handler:    _CommerceService_SaveShopShelfDisplayPolicy_Handler,
 		},
 		{
 			MethodName: "GetBuyerShopPolicy",

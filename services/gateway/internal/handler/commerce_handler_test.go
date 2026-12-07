@@ -172,6 +172,8 @@ func TestCommerceAllRoutes(t *testing.T) {
 				body = `{"id":"9007199254740993"}`
 			case "SaveShopStockDisplayPolicy":
 				body = `{"stock_display_mode":"level","low_stock_threshold":5}`
+			case "SaveShopShelfDisplayPolicy":
+				body = `{"shelf_display_mode":"grouped"}`
 			case "BatchSetProductStatus":
 				body = `{"status":2,"items":[{"id":"9007199254740993","lock_version":"1"}]}`
 			case "BatchMoveProductCategory":
@@ -290,6 +292,32 @@ func TestCommerceShopUXContracts(t *testing.T) {
 	require.Equal(t, before, mock.calls)
 	w = commerceUploadRequest(t, server, "staff", coverHTTPFixture)
 	require.Contains(t, w.Body.String(), `"attach_id":"9007199254740993"`)
+}
+
+// TestGetShopCoverMultiPermission 验证网关 GET /blade-commerce/shop/cover 支持货架、目录、订单与设置查看 6 项权限并拦截无关权限。
+func TestGetShopCoverMultiPermission(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	for _, perm := range []string{
+		cv1.PermissionShopView,
+		cv1.PermissionCatalogView,
+		cv1.PermissionCatalogEdit,
+		cv1.PermissionOrderView,
+		cv1.PermissionMyOrders,
+		cv1.PermissionSettingsView,
+	} {
+		identity.action = perm
+		w := commerceDo(server, "GET", "/blade-commerce/shop/cover?id=9007199254740993", "", "staff", "")
+		require.Equal(t, 200, w.Code, perm)
+		require.Equal(t, coverHTTPFixture, w.Body.Bytes(), perm)
+		require.Equal(t, "image/png", w.Header().Get("Content-Type"))
+	}
+	before := mock.calls
+	for _, denied := range []string{cv1.PermissionAssetView, cv1.PermissionInventoryView, cv1.PermissionSettingsEdit} {
+		identity.action = denied
+		w := commerceDo(server, "GET", "/blade-commerce/shop/cover?id=9007199254740993", "", "staff", "")
+		require.Equal(t, 403, w.Code, denied)
+		require.Equal(t, before, mock.calls, denied)
+	}
 }
 
 // TestCommercePurchasePreviewBridge 验证 VPN 预览的确认标识、积分精度及严格的买家字段。
@@ -1159,6 +1187,7 @@ func TestCommerceStockDisplayPolicyAndBuyerMasking(t *testing.T) {
 		EffectiveExchangeNotice: "生效兑换须知",
 		StockDisplayMode:        "level",
 		LowStockThreshold:       12,
+		ShelfDisplayMode:        "grouped",
 	}
 	identity.action = cv1.PermissionShopView
 	w = commerceDo(server, "GET", "/blade-commerce/shop/policy", "", "buyer", "")
@@ -1167,10 +1196,11 @@ func TestCommerceStockDisplayPolicyAndBuyerMasking(t *testing.T) {
 		Data map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &buyerPolicyResp))
-	require.Len(t, buyerPolicyResp.Data, 3)
+	require.Len(t, buyerPolicyResp.Data, 4)
 	require.Equal(t, "生效兑换须知", buyerPolicyResp.Data["effective_exchange_notice"])
 	require.Equal(t, "level", buyerPolicyResp.Data["stock_display_mode"])
 	require.Equal(t, float64(12), buyerPolicyResp.Data["low_stock_threshold"])
+	require.Equal(t, "grouped", buyerPolicyResp.Data["shelf_display_mode"])
 	_, hasLockVersion := buyerPolicyResp.Data["lock_version"]
 	_, hasDraftNotice := buyerPolicyResp.Data["default_exchange_notice"]
 	require.False(t, hasLockVersion)
@@ -1634,4 +1664,259 @@ func TestCommerceInventoryWorkbenchV2RoutesAndSecurity(t *testing.T) {
 	require.NotContains(t, doc.Components.Schemas["SaveSKURequest"].Properties, "refundable")
 	require.NotContains(t, doc.Components.Schemas["OneStopSKUInput"].Properties, "refundable")
 	require.Equal(t, true, doc.Components.Schemas["LookupCardByContentRequest"].Properties["card_content"]["writeOnly"])
+}
+
+// TestCommerceSKUCoverAndShelfDisplayBridge 验证 SKU 独立封面、货架展示策略路由/白名单、订单封面快照与 OpenAPI 契约对齐。
+func TestCommerceSKUCoverAndShelfDisplayBridge(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+
+	// 1. SaveShopShelfDisplayPolicy 精确权限校验（通配符与超管无精确权限必须拒绝）。
+	for _, tc := range []struct {
+		action string
+		role   string
+	}{
+		{cv1.PermissionSettingsView, "staff"},
+		{"*", "staff"},
+		{"*:*:*", "staff"},
+		{"", "administrator"},
+	} {
+		identity.action, identity.role = tc.action, tc.role
+		w := commerceDo(server, "POST", "/blade-commerce/settings/shelf-display", `{"shelf_display_mode":"grouped"}`, "staff", "")
+		require.Equal(t, 403, w.Code)
+		require.Zero(t, mock.calls)
+	}
+
+	// 2. SaveShopShelfDisplayPolicy 严格 JSON 校验。
+	identity.action, identity.role = cv1.PermissionSettingsEdit, "staff"
+	for _, badBody := range []string{
+		`{}`,
+		`{"shelf_display_mode":null}`,
+		`{"shelf_display_mode":"grouped","extra":true}`,
+		`{"SHELF_DISPLAY_MODE":"grouped"}`,
+		`{"shelf_display_mode":"flat","shelf_display_mode":"grouped"}`,
+		`{"shelf_display_mode":"grouped","lock_version":1}`,
+		`{"shelf_display_mode":"grouped","lock_version":"abc"}`,
+		`{"shelf_display_mode":"grouped","lock_version":"01"}`,
+		`{"shelf_display_mode":"grouped","lock_version":"-1"}`,
+		`{"shelf_display_mode":"grouped"}{}`,
+	} {
+		w := commerceDo(server, "POST", "/blade-commerce/settings/shelf-display", badBody, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "body=%s", badBody)
+		require.Zero(t, mock.calls, "body=%s", badBody)
+	}
+
+	// 3. SaveShopShelfDisplayPolicy 正常保存与响应 VO 透传 + 并发冲突脱敏。
+	mock.shopPolicy = &cv1.ShopPolicy{
+		DefaultExchangeNotice:   "自定义须知",
+		LockVersion:             "9007199254740995",
+		EffectiveExchangeNotice: "自定义须知",
+		StockDisplayMode:        "exact",
+		LowStockThreshold:       5,
+		ShelfDisplayMode:        "grouped",
+	}
+	w := commerceDo(server, "POST", "/blade-commerce/settings/shelf-display", `{"shelf_display_mode":"grouped","lock_version":"9007199254740993"}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"success":true`)
+	shelfReq, ok := mock.last.(*cv1.SaveShopShelfDisplayPolicyRequest)
+	require.True(t, ok)
+	require.Equal(t, "grouped", shelfReq.GetShelfDisplayMode())
+	require.Equal(t, "9007199254740993", shelfReq.GetLockVersion())
+
+	var shelfResp struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &shelfResp))
+	require.Equal(t, "grouped", shelfResp.Data["shelf_display_mode"])
+	require.Equal(t, "9007199254740995", shelfResp.Data["lock_version"])
+	require.Equal(t, "exact", shelfResp.Data["stock_display_mode"])
+
+	mock.err = xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceConflict, "internal row lock"))
+	w = commerceDo(server, "POST", "/blade-commerce/settings/shelf-display", `{"shelf_display_mode":"flat","lock_version":"1"}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), fmt.Sprintf(`"code":%d`, xerr.CommerceConflict))
+	require.NotContains(t, w.Body.String(), "internal row lock")
+	mock.err = nil
+
+	identity.action = cv1.PermissionSettingsView
+	w = commerceDo(server, "GET", "/blade-commerce/settings/policy", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"shelf_display_mode":"grouped"`)
+
+	// 4. OneStop 与 SaveSKU 透传并严格校验 SKU cover_attach_id。
+	identity.action = cv1.PermissionCatalogEdit
+	before := mock.calls
+	for _, badOneStop := range []string{
+		`{"category_id":"101","name":"多规格","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","cover_attach_id":"0"}]}`,
+		`{"category_id":"101","name":"多规格","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","cover_attach_id":"01"}]}`,
+		`{"category_id":"101","name":"多规格","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","cover_attach_id":"-1"}]}`,
+		`{"category_id":"101","name":"多规格","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","cover_attach_id":"bad"}]}`,
+		`{"category_id":"101","name":"多规格","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","cover_attach_id":123}]}`,
+		`{"category_id":"101","name":"多规格","delivery_type":"CARD","skus":[{"name":"月卡","points_price":"100","cover_attach_id":null}]}`,
+	} {
+		w = commerceDo(server, "POST", "/blade-commerce/product/onestop-submit", badOneStop, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "body=%s", badOneStop)
+		require.Equal(t, before, mock.calls, "body=%s", badOneStop)
+	}
+
+	w = commerceDo(server, "POST", "/blade-commerce/product/onestop-submit", `{
+		"category_id":"101","name":"多规格封面","delivery_type":"CARD",
+		"cover_attach_id":"9007199254740993",
+		"skus":[
+			{"name":"专属图规格","points_price":"100","cover_attach_id":"9007199254740995"},
+			{"name":"沿用主图规格","points_price":"200","cover_attach_id":""}
+		]
+	}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	oneStopReq, ok := mock.last.(*cv1.SaveProductOneStopRequest)
+	require.True(t, ok)
+	require.Len(t, oneStopReq.GetSkus(), 2)
+	require.Equal(t, "9007199254740995", oneStopReq.GetSkus()[0].GetCoverAttachId())
+	require.Equal(t, "", oneStopReq.GetSkus()[1].GetCoverAttachId())
+
+	before = mock.calls
+	for _, badSKU := range []string{
+		`{"product_id":"201","code":"s1","name":"月卡","points_price":"100","status":1,"cover_attach_id":123}`,
+		`{"product_id":"201","code":"s1","name":"月卡","points_price":"100","status":1,"cover_attach_id":"abc"}`,
+		`{"product_id":"201","code":"s1","name":"月卡","points_price":"100","status":1,"cover_attach_id":"01"}`,
+		`{"product_id":"201","code":"s1","name":"月卡","points_price":"100","status":1,"cover_attach_id":null}`,
+	} {
+		w = commerceDo(server, "POST", "/blade-commerce/product/sku/submit", badSKU, "staff", "")
+		require.Contains(t, w.Body.String(), `"success":false`, "body=%s", badSKU)
+		require.Equal(t, before, mock.calls, "body=%s", badSKU)
+	}
+	w = commerceDo(server, "POST", "/blade-commerce/product/sku/submit",
+		`{"product_id":"201","code":"s1","name":"月卡","points_price":"100","status":1,"cover_attach_id":"9007199254740997"}`, "staff", "")
+	require.Equal(t, 200, w.Code)
+	saveSKUReq, ok := mock.last.(*cv1.SaveSKURequest)
+	require.True(t, ok)
+	require.Equal(t, "9007199254740997", saveSKUReq.GetCoverAttachId())
+
+	// 5. SKU VO 透传 cover_attach_id / cover_url / effective_cover_url 且空值 omitempty。
+	mock.productDetail = &cv1.ProductDetail{
+		Product: &cv1.Product{
+			Id: "201", CategoryId: "101", Code: "c1", Name: "商品", DeliveryType: "CARD", Status: 2, LockVersion: "1",
+			CoverAttachId: "9007199254740993", CoverUrl: "/blade-commerce/shop/cover?id=9007199254740993",
+		},
+		Skus: []*cv1.SKU{
+			{
+				Id: "301", ProductId: "201", Code: "own", Name: "专属图", PointsPrice: "100", SaleRevision: "1", LockVersion: "1", Status: 1,
+				CoverAttachId: "9007199254740995", CoverUrl: "/blade-commerce/shop/cover?id=9007199254740995",
+				EffectiveCoverUrl: "/blade-commerce/shop/cover?id=9007199254740995",
+			},
+			{
+				Id: "302", ProductId: "201", Code: "inherit", Name: "沿用主图", PointsPrice: "200", SaleRevision: "1", LockVersion: "1", Status: 1,
+				EffectiveCoverUrl: "/blade-commerce/shop/cover?id=9007199254740993",
+			},
+			{
+				Id: "303", ProductId: "201", Code: "none", Name: "无图", PointsPrice: "300", SaleRevision: "1", LockVersion: "1", Status: 1,
+			},
+		},
+	}
+	identity.action = cv1.PermissionCatalogView
+	w = commerceDo(server, "GET", "/blade-commerce/product/detail?id=201", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	var prodDetailResp struct {
+		Data struct {
+			Skus []map[string]any `json:"skus"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &prodDetailResp))
+	require.Len(t, prodDetailResp.Data.Skus, 3)
+	require.Equal(t, "9007199254740995", prodDetailResp.Data.Skus[0]["cover_attach_id"])
+	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740995", prodDetailResp.Data.Skus[0]["cover_url"])
+	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740995", prodDetailResp.Data.Skus[0]["effective_cover_url"])
+
+	_, hasOwnID := prodDetailResp.Data.Skus[1]["cover_attach_id"]
+	_, hasOwnURL := prodDetailResp.Data.Skus[1]["cover_url"]
+	require.False(t, hasOwnID, "继承主图的 SKU 不得输出 cover_attach_id")
+	require.False(t, hasOwnURL, "继承主图的 SKU 不得输出 cover_url")
+	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740993", prodDetailResp.Data.Skus[1]["effective_cover_url"])
+
+	_, hasNoneEff := prodDetailResp.Data.Skus[2]["effective_cover_url"]
+	require.False(t, hasNoneEff, "无图 SKU 不得输出 effective_cover_url")
+
+	// 6. Order 与 OrderItem VO 透传 cover_url 快照，历史空图订单省略 cover_url。
+	mock.orderList = &cv1.OrderList{
+		Current: 1, Size: 10, Total: 2,
+		Records: []*cv1.Order{
+			{Id: "801", OrderNo: "CM001", BuyerId: "7", TotalPoints: "100", Status: 1, CoverUrl: "/blade-commerce/shop/cover?id=9007199254740995"},
+			{Id: "802", OrderNo: "CM002", BuyerId: "7", TotalPoints: "100", Status: 1},
+		},
+	}
+	identity.action = cv1.PermissionOrderView
+	w = commerceDo(server, "GET", "/blade-commerce/order/list?current=1&size=10", "", "staff", "")
+	require.Equal(t, 200, w.Code)
+	var ordListResp struct {
+		Data struct {
+			Records []map[string]any `json:"records"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ordListResp))
+	require.Len(t, ordListResp.Data.Records, 2)
+	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740995", ordListResp.Data.Records[0]["cover_url"])
+	_, hasLegacyCover := ordListResp.Data.Records[1]["cover_url"]
+	require.False(t, hasLegacyCover, "无图历史订单不得输出 cover_url")
+
+	mock.orderDetail = &cv1.OrderDetail{
+		Order: &cv1.Order{Id: "801", OrderNo: "CM001", BuyerId: "7", TotalPoints: "100", Status: 1, CoverUrl: "/blade-commerce/shop/cover?id=9007199254740995"},
+		Item:  &cv1.OrderItem{Id: "811", ProductName: "商品", SkuName: "专属图", SkuCode: "own", PointsPrice: "100", Quantity: 1, DeliveryType: "CARD", CoverUrl: "/blade-commerce/shop/cover?id=9007199254740995"},
+	}
+	identity.action = cv1.PermissionMyOrders
+	w = commerceDo(server, "GET", "/blade-commerce/me/order?id=801", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	var ordDetailResp struct {
+		Data struct {
+			Order map[string]any `json:"order"`
+			Item  map[string]any `json:"item"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ordDetailResp))
+	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740995", ordDetailResp.Data.Order["cover_url"])
+	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740995", ordDetailResp.Data.Item["cover_url"])
+
+	// 7. OpenAPI 3.0.3 契约同步校验。
+	var doc struct {
+		Paths map[string]map[string]struct {
+			CustomHandler bool     `yaml:"x-custom-handler"`
+			Permissions   []string `yaml:"x-permissions"`
+		} `yaml:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string       `yaml:"required"`
+				Properties map[string]any `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	require.NoError(t, yaml.Unmarshal(openapi.SpecYAML, &doc))
+
+	shelfOp := doc.Paths["/blade-commerce/settings/shelf-display"]["post"]
+	require.Equal(t, []string{"commerce:settings:edit"}, shelfOp.Permissions)
+	require.False(t, shelfOp.CustomHandler)
+
+	coverOp := doc.Paths["/blade-commerce/shop/cover"]["get"]
+	require.Equal(t, []string{
+		"commerce:shop:view",
+		"commerce:catalog:view",
+		"commerce:catalog:edit",
+		"commerce:order:view",
+		"commerce:me:orders",
+		"commerce:settings:view",
+	}, coverOp.Permissions)
+
+	require.Contains(t, doc.Components.Schemas["ShopPolicy"].Properties, "shelf_display_mode")
+	saveShelfSchema := doc.Components.Schemas["SaveShopShelfDisplayPolicyRequest"]
+	require.Contains(t, saveShelfSchema.Required, "shelf_display_mode")
+	require.NotContains(t, saveShelfSchema.Required, "lock_version")
+	require.Contains(t, saveShelfSchema.Properties, "shelf_display_mode")
+	require.Contains(t, saveShelfSchema.Properties, "lock_version")
+
+	require.Contains(t, doc.Components.Schemas["OneStopSKUInput"].Properties, "cover_attach_id")
+	require.Contains(t, doc.Components.Schemas["SaveSKURequest"].Properties, "cover_attach_id")
+	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "cover_attach_id")
+	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "cover_url")
+	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "effective_cover_url")
+	require.Contains(t, doc.Components.Schemas["Order"].Properties, "cover_url")
+	require.Contains(t, doc.Components.Schemas["OrderItem"].Properties, "cover_url")
 }

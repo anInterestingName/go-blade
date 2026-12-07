@@ -12,6 +12,7 @@ import (
 	"time"
 
 	pkgconfig "github.com/go-blade/pkg/config"
+	"github.com/go-blade/pkg/nacosv3"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	"gopkg.in/yaml.v3"
 )
@@ -56,6 +57,11 @@ func runPublisher(ctx context.Context, bootstrapPath, sourcePath string, checkOn
 	if err := validateConfigYAML(string(content)); err != nil {
 		return err
 	}
+	if !checkOnly {
+		if err := ensureTargetNamespace(ctx, nc); err != nil {
+			return err
+		}
+	}
 	client, err := pkgconfig.CreateNacosClient(nc)
 	if err != nil {
 		return errors.New("连接 Nacos 配置中心失败，请检查地址和认证设置")
@@ -72,6 +78,46 @@ func runPublisher(ctx context.Context, bootstrapPath, sourcePath string, checkOn
 		action = "保留已发布配置"
 	}
 	fmt.Printf("%s：profile=%s namespace=%s group=%s dataId=%s\n", action, nc.EffectiveProfile(), nc.ClientConfig.NamespaceID, nc.Group, nc.DataID)
+	return nil
+}
+
+func ensureTargetNamespace(ctx context.Context, nc pkgconfig.NacosConfig) error {
+	ns := strings.TrimSpace(nc.ClientConfig.NamespaceID)
+	if ns == "" || ns == "public" {
+		return nil
+	}
+	timeout := 5 * time.Second
+	if nc.ClientConfig.TimeoutMs > 0 {
+		timeout = time.Duration(nc.ClientConfig.TimeoutMs) * time.Millisecond
+	}
+	var lastErr error
+	for _, server := range nc.ServerConfigs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ep := nacosv3.ServerEndpoint{
+			Scheme:      server.Scheme,
+			IPAddr:      server.IPAddr,
+			Port:        server.Port,
+			ContextPath: server.ContextPath,
+		}
+		sess, err := nacosv3.Connect(ctx, ep, nc.ClientConfig.Username, nc.ClientConfig.Password, nacosv3.ClientOptions{
+			IsDev:   nc.IsDevProfile(),
+			Timeout: timeout,
+		})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if _, err := sess.EnsureNamespace(ctx, ns, ns, "go-blade "+nc.EffectiveProfile()+" environment"); err != nil {
+			lastErr = err
+			continue
+		}
+		return nil
+	}
+	if lastErr != nil {
+		return fmt.Errorf("确保 Nacos 命名空间 %s 存在失败: %w", ns, lastErr)
+	}
 	return nil
 }
 

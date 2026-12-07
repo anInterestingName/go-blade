@@ -10,16 +10,18 @@ import (
 	cv1 "github.com/go-blade/api/proto/commerce/v1"
 	v1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/domain"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+var fulfillmentSettingsLogger = logger.Component("commerce.servicefulfillment.settings")
 
 // SettingsReader 读取交付方销售所需的租户受管设置。
 type SettingsReader interface {
@@ -91,12 +93,20 @@ func (p Providers) salesEnabled(ctx context.Context, code string, mode settings.
 		return entry.Config.SalesEnabled, nil
 	}
 	if entry.Settings == nil {
-		logx.WithContext(ctx).Errorf("[commerce-settings] VPN sales reader missing tenant=%s", tenant.FromTenant(ctx))
+		fulfillmentSettingsLogger.Error(ctx, "VPN 销售开关读取器未配置",
+			logger.Event("commerce.settings.vpn_sales.reader_missing"),
+			logger.String(logger.FieldTenantID, tenant.FromTenant(ctx)),
+		)
 		return false, domain.Fail(xerr.CommerceUnavailable)
 	}
 	res, err := entry.Settings.GetBool(ctx, cv1.FulfillmentVPNSalesEnabled, mode)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("[commerce-settings] read %s failed tenant=%s: %v", cv1.FulfillmentVPNSalesEnabled.Key, tenant.FromTenant(ctx), err)
+		fulfillmentSettingsLogger.Error(ctx, "读取商城运行时受管设置失败",
+			logger.Event("commerce.settings.read_failed"),
+			logger.String("setting_key", cv1.FulfillmentVPNSalesEnabled.Key),
+			logger.String(logger.FieldTenantID, tenant.FromTenant(ctx)),
+			logger.Err(err),
+		)
 		return false, domain.Fail(xerr.CommerceUnavailable)
 	}
 	return res.Value, nil

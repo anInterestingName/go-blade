@@ -8,11 +8,11 @@ import (
 	"unicode/utf8"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -503,7 +503,13 @@ func (s *Service) loadTenantTemplateRecord(ctx context.Context, tenantID, sceneC
 	if s.redis != nil {
 		if encoded, marshalErr := json.Marshal(rec); marshalErr == nil {
 			if setErr := s.redis.SetexCtx(ctx, cacheKey, string(encoded), s.cacheTTLSeconds()); setErr != nil {
-				logx.WithContext(ctx).Errorf("[system-mail] cache template failed tenant=%s scene=%s locale=%s err=%v", tenantID, sceneCode, normLocale, setErr)
+				logger.Component("system.mail").Warn(ctx, "cache mail template failed",
+					logger.Event("system.mail.template_cache.set_failed"),
+					logger.String("target_tenant_id", tenantID),
+					logger.String("scene_code", sceneCode),
+					logger.String("locale", normLocale),
+					logger.Err(setErr),
+				)
 			}
 		}
 	}

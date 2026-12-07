@@ -53,6 +53,8 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.Equal(t, 30, cfg.LogRetentionCleanup.EffectiveAPILogRetentionDays())
 			require.Equal(t, 30, cfg.LogRetentionCleanup.EffectiveMailDeliveryLogRetentionDays())
 			require.Equal(t, 90, cfg.LogRetentionCleanup.EffectiveErrorLogRetentionDays())
+			require.NotNil(t, cfg.LogRetentionCleanup.UsualLogRetentionDays, "环境模板必须显式声明 UsualLogRetentionDays")
+			require.Equal(t, 30, cfg.LogRetentionCleanup.EffectiveUsualLogRetentionDays())
 			require.NoError(t, cfg.Validate())
 		})
 	}
@@ -68,6 +70,7 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		require.Equal(t, 30, localCfg.LogRetentionCleanup.EffectiveAPILogRetentionDays())
 		require.Equal(t, 30, localCfg.LogRetentionCleanup.EffectiveMailDeliveryLogRetentionDays())
 		require.Equal(t, 90, localCfg.LogRetentionCleanup.EffectiveErrorLogRetentionDays())
+		require.Equal(t, 30, localCfg.LogRetentionCleanup.EffectiveUsualLogRetentionDays())
 	})
 }
 
@@ -86,12 +89,14 @@ func TestConfig_RiverAndLogRetentionCleanupDefaults(t *testing.T) {
 	require.Equal(t, 30, zero.LogRetentionCleanup.EffectiveAPILogRetentionDays())
 	require.Equal(t, 30, zero.LogRetentionCleanup.EffectiveMailDeliveryLogRetentionDays())
 	require.Equal(t, 90, zero.LogRetentionCleanup.EffectiveErrorLogRetentionDays())
+	require.Equal(t, 30, zero.LogRetentionCleanup.EffectiveUsualLogRetentionDays())
 	require.NoError(t, zero.Validate())
 
 	enabled := true
 	zeroDays := 0
 	negDays := -7
 	customDays := 14
+	customUsualDays := 21
 	custom := Config{
 		River: RiverConfig{
 			Schema:     "river_system_custom",
@@ -107,6 +112,7 @@ func TestConfig_RiverAndLogRetentionCleanupDefaults(t *testing.T) {
 			APILogRetentionDays:          &zeroDays,
 			MailDeliveryLogRetentionDays: &negDays,
 			ErrorLogRetentionDays:        &customDays,
+			UsualLogRetentionDays:        &customUsualDays,
 		},
 	}
 	require.Equal(t, "river_system_custom", custom.River.EffectiveSchema())
@@ -120,6 +126,9 @@ func TestConfig_RiverAndLogRetentionCleanupDefaults(t *testing.T) {
 	require.Equal(t, 0, custom.LogRetentionCleanup.EffectiveAPILogRetentionDays())
 	require.Equal(t, 0, custom.LogRetentionCleanup.EffectiveMailDeliveryLogRetentionDays())
 	require.Equal(t, 14, custom.LogRetentionCleanup.EffectiveErrorLogRetentionDays())
+	require.Equal(t, 21, custom.LogRetentionCleanup.EffectiveUsualLogRetentionDays())
+	require.Equal(t, 0, (LogRetentionCleanupConfig{UsualLogRetentionDays: &zeroDays}).EffectiveUsualLogRetentionDays())
+	require.Equal(t, 0, (LogRetentionCleanupConfig{UsualLogRetentionDays: &negDays}).EffectiveUsualLogRetentionDays())
 	require.NoError(t, custom.Validate())
 
 	// 开启后配置非法 CronSpec 应被 Validate 拒绝

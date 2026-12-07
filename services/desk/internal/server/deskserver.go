@@ -11,12 +11,12 @@ import (
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/desk/internal/model"
 	"github.com/go-blade/services/desk/internal/svc"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -59,7 +59,10 @@ func (s *DeskServer) ListNotices(ctx context.Context, req *deskv1.ListNoticesReq
 
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count notices failed: %v", err)
+		logger.Component("desk.notice").Error(ctx, "count notices failed",
+			logger.Event("desk.notice.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count notices failed")
 	}
 
@@ -67,7 +70,10 @@ func (s *DeskServer) ListNotices(ctx context.Context, req *deskv1.ListNoticesReq
 	offset := int((current - 1) * size)
 	if total > 0 {
 		if err := db.Order("id desc").Offset(offset).Limit(int(size)).Find(&notices).Error; err != nil {
-			logx.WithContext(ctx).Errorf("query notices failed: %v", err)
+			logger.Component("desk.notice").Error(ctx, "query notices failed",
+				logger.Event("desk.notice.list.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "query notices failed")
 		}
 	}
@@ -99,7 +105,10 @@ func (s *DeskServer) GetNotice(ctx context.Context, req *deskv1.GetNoticeRequest
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "通知公告不存在", "Announcement not found"))
 		}
-		logx.WithContext(ctx).Errorf("get notice failed: %v", err)
+		logger.Component("desk.notice").Error(ctx, "get notice failed",
+			logger.Event("desk.notice.get.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "get notice failed")
 	}
 
@@ -147,7 +156,10 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 		if err := s.saveNoticeWithOutbox(ctx, func(tx *gorm.DB) error {
 			return tx.Create(&notice).Error
 		}, notice.ID, title, int32(category), releaseTime); err != nil {
-			logx.WithContext(ctx).Errorf("create notice failed: %v", err)
+			logger.Component("desk.notice").Error(ctx, "create notice failed",
+				logger.Event("desk.notice.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create notice failed")
 		}
 		return &deskv1.SaveNoticeResponse{
@@ -161,7 +173,10 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "通知公告不存在", "Announcement not found"))
 		}
-		logx.WithContext(ctx).Errorf("query notice for update failed: %v", err)
+		logger.Component("desk.notice").Error(ctx, "query notice for update failed",
+			logger.Event("desk.notice.update_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query notice failed")
 	}
 
@@ -175,7 +190,10 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 	if err := s.saveNoticeWithOutbox(ctx, func(tx *gorm.DB) error {
 		return tx.Model(&existing).Updates(updates).Error
 	}, existing.ID, title, int32(category), releaseTime); err != nil {
-		logx.WithContext(ctx).Errorf("update notice failed: %v", err)
+		logger.Component("desk.notice").Error(ctx, "update notice failed",
+			logger.Event("desk.notice.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update notice failed")
 	}
 
@@ -251,7 +269,10 @@ func (s *DeskServer) DeleteNotices(ctx context.Context, req *deskv1.DeleteNotice
 		Where("id IN ? AND is_deleted = 0", validIDs).
 		Update("is_deleted", 1)
 	if tx.Error != nil {
-		logx.WithContext(ctx).Errorf("delete notices failed: %v", tx.Error)
+		logger.Component("desk.notice").Error(ctx, "delete notices failed",
+			logger.Event("desk.notice.delete.failed"),
+			logger.Err(tx.Error),
+		)
 		return nil, status.Error(codes.Internal, "delete notices failed")
 	}
 

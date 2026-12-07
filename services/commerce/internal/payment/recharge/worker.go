@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/asset"
@@ -18,9 +19,10 @@ import (
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/promo"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
+
+var rechargeWorkerLogger = logger.Component("commerce.payment.worker")
 
 const workerInterval = 3 * time.Second
 const checkLeaseDuration = 45 * time.Second
@@ -122,7 +124,10 @@ ORDER BY next_credit_at, id
 FOR UPDATE SKIP LOCKED
 LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 		if ctx.Err() == nil {
-			logx.WithContext(ctx).Errorw("充值到账待办读取失败", logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值到账待办读取失败",
+				logger.Event("commerce.recharge.worker.credit_scan_failed"),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 		return false, err
 	}
@@ -142,7 +147,10 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
-				logx.WithContext(ctx).Errorw("充值到账待办读取失败", logx.Field("reason", errorCategory(err)))
+				rechargeWorkerLogger.Error(ctx, "充值到账待办读取失败",
+					logger.Event("commerce.recharge.worker.credit_scan_failed"),
+					logger.String("reason", errorCategory(err)),
+				)
 			}
 			return worked, firstErr
 		}
@@ -152,7 +160,11 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 				if firstErr == nil {
 					firstErr = fulfillErr
 				}
-				logx.WithContext(ctx).Errorw("直付实收自动成交待重试", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(fulfillErr)))
+				rechargeWorkerLogger.Error(ctx, "直付实收自动成交待重试",
+					logger.Event("commerce.recharge.worker.direct_fulfill_retry"),
+					logger.String("recharge_id", id.String()),
+					logger.String("reason", errorCategory(fulfillErr)),
+				)
 				recordDirectCreditRetry(ctx, session, id, lease, fulfillErr)
 				if failedSeen == nil {
 					failedSeen = make(map[snowflake.ID]struct{}, workBatch)
@@ -168,7 +180,11 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
-			logx.WithContext(ctx).Errorw("充值到账待重试", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值到账待重试",
+				logger.Event("commerce.recharge.worker.credit_retry"),
+				logger.String("recharge_id", id.String()),
+				logger.String("reason", errorCategory(err)),
+			)
 			recordCreditRetry(ctx, session, id, err)
 			if failedSeen == nil {
 				failedSeen = make(map[snowflake.ID]struct{}, workBatch)
@@ -248,7 +264,10 @@ func (s Service) runCreditBatchCAS(ctx context.Context, session *domain.Session)
 	if err := poll.Live("recharge_order").Where("credit_state = 'PENDING' AND next_credit_at <= ?", now).
 		Order("next_credit_at, id").Limit(workBatch).Pluck("id", &credits).Error; err != nil {
 		if ctx.Err() == nil {
-			logx.WithContext(ctx).Errorw("充值到账待办读取失败", logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值到账待办读取失败",
+				logger.Event("commerce.recharge.worker.credit_scan_failed"),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 		return false, err
 	}
@@ -279,7 +298,11 @@ func (s Service) runCreditBatchCAS(ctx context.Context, session *domain.Session)
 			if firstErr == nil {
 				firstErr = execErr
 			}
-			logx.WithContext(ctx).Errorw("充值到账待重试", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(execErr)))
+			rechargeWorkerLogger.Error(ctx, "充值到账待重试",
+				logger.Event("commerce.recharge.worker.credit_retry"),
+				logger.String("recharge_id", id.String()),
+				logger.String("reason", errorCategory(execErr)),
+			)
 			recordCreditRetry(ctx, session, id, execErr)
 		}
 	}
@@ -300,7 +323,10 @@ func (s Service) runPaymentBatchPG(ctx context.Context, session *domain.Session)
 	payments, err := claimDuePaymentsPG(poll, now, lease)
 	if err != nil {
 		if ctx.Err() == nil {
-			logx.WithContext(ctx).Errorw("充值待查支付读取失败", logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值待查支付读取失败",
+				logger.Event("commerce.recharge.worker.payment_scan_failed"),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 		return false, err
 	}
@@ -316,7 +342,11 @@ func (s Service) runPaymentBatchPG(ctx context.Context, session *domain.Session)
 			if firstErr == nil {
 				firstErr = err
 			}
-			logx.WithContext(ctx).Errorw("充值支付查单待重试", logx.Field("payment_id", id.String()), logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值支付查单待重试",
+				logger.Event("commerce.recharge.worker.payment_check_retry"),
+				logger.String("payment_id", id.String()),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 	}
 	return true, firstErr
@@ -356,7 +386,10 @@ func (s Service) runPaymentBatchCAS(ctx context.Context, session *domain.Session
 	if err := openPayments(poll).Where("next_check_at <= ?", now).
 		Order("next_check_at, id").Limit(workBatch).Pluck("id", &payments).Error; err != nil {
 		if ctx.Err() == nil {
-			logx.WithContext(ctx).Errorw("充值待查支付读取失败", logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值待查支付读取失败",
+				logger.Event("commerce.recharge.worker.payment_scan_failed"),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 		return false, err
 	}
@@ -372,7 +405,11 @@ func (s Service) runPaymentBatchCAS(ctx context.Context, session *domain.Session
 			if firstErr == nil {
 				firstErr = err
 			}
-			logx.WithContext(ctx).Errorw("充值支付查单待重试", logx.Field("payment_id", id.String()), logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值支付查单待重试",
+				logger.Event("commerce.recharge.worker.payment_check_retry"),
+				logger.String("payment_id", id.String()),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 	}
 	return true, firstErr
@@ -453,7 +490,11 @@ func recordCreditRetry(ctx context.Context, session *domain.Session, id snowflak
 	err := session.Live("recharge_order").Where("id = ? AND credit_state = 'PENDING' AND next_credit_at <= ?", id, now).
 		Updates(session.Updates(map[string]any{"next_credit_at": now.Add(delay), "credit_failure_code": code})).Error
 	if err != nil {
-		logx.WithContext(ctx).Errorw("充值到账补偿状态写入失败", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
+		rechargeWorkerLogger.Error(ctx, "充值到账补偿状态写入失败",
+			logger.Event("commerce.recharge.worker.credit_retry_state_failed"),
+			logger.String("recharge_id", id.String()),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 }
 
@@ -463,7 +504,11 @@ func recordDirectCreditRetry(ctx context.Context, session *domain.Session, id sn
 	err := session.Live("recharge_order").Where("id = ? AND credit_state = 'PENDING' AND next_credit_at = ?", id, lease).
 		Updates(session.Updates(map[string]any{"next_credit_at": now.Add(delay), "credit_failure_code": code})).Error
 	if err != nil {
-		logx.WithContext(ctx).Errorw("直付自动成交补偿状态写入失败", logx.Field("recharge_id", id.String()), logx.Field("reason", errorCategory(err)))
+		rechargeWorkerLogger.Error(ctx, "直付自动成交补偿状态写入失败",
+			logger.Event("commerce.recharge.worker.direct_retry_state_failed"),
+			logger.String("recharge_id", id.String()),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 }
 
@@ -571,7 +616,11 @@ func (s Service) checkClaimedPayment(ctx context.Context, session *domain.Sessio
 			updates["update_time"] = domain.Now()
 			if err := openPayments(session).Where("id = ? AND next_check_at = ?", id, lease).
 				Updates(updates).Error; err != nil && ctx.Err() == nil {
-				logx.WithContext(ctx).Errorw("易支付补查计划写入失败", logx.Field("payment_id", id.String()), logx.Field("reason", errorCategory(err)))
+				rechargeWorkerLogger.Error(ctx, "易支付补查计划写入失败",
+					logger.Event("commerce.recharge.worker.epay_poll_plan_failed"),
+					logger.String("payment_id", id.String()),
+					logger.String("reason", errorCategory(err)),
+				)
 			}
 		}()
 	}

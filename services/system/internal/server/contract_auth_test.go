@@ -49,7 +49,7 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 
 	sysSvc, ok := reg.Service(systemv1.SystemService_ServiceDesc.ServiceName)
 	require.True(t, ok)
-	require.Len(t, sysSvc.Methods, 72)
+	require.Len(t, sysSvc.Methods, 74)
 	require.Equal(t, "system", sysSvc.LogicalService)
 	require.Equal(t, "blade.rpc.system.access", sysSvc.DefaultRPCScope)
 	require.Equal(t, contract.RpcIdentityUser, sysSvc.DefaultRPCIdentity)

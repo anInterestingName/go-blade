@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +28,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/errorlog"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
@@ -945,7 +949,13 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		assert.Equal(t, int64(1), auditPage.Total)
 		require.Len(t, auditPage.Records, 1)
 		assert.Equal(t, "trace-audit-001", auditPage.Records[0].TraceId)
-		assert.Contains(t, auditPage.Records[0].RequestBody, "******")
+		assert.Empty(t, auditPage.Records[0].RequestBody, "ListAuditLogs 列表应裁剪大字段 request_body")
+
+		// 验证通过 GetAuditLog 按需拉取完整脱敏 request_body，且跨租户返回 NotFound
+		auditDetail, err := client.GetAuditLog(ctxAdmin, &systemv1.GetAuditLogRequest{Id: auditPage.Records[0].Id})
+		require.NoError(t, err)
+		require.NotNil(t, auditDetail.GetLog())
+		assert.Contains(t, auditDetail.GetLog().GetRequestBody(), "******")
 
 		// 验证租户 000000 看不到租户 100001 的审计日志
 		crossTenantAudit, err := client.ListAuditLogs(ctxAdmin, &systemv1.ListAuditLogsRequest{
@@ -955,6 +965,11 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), crossTenantAudit.Total)
+
+		var tenant100001Audit model.AuditLog
+		require.NoError(t, db.WithContext(tenant.WithTenant(context.Background(), "100001")).Where("trace_id = ?", "trace-audit-002").First(&tenant100001Audit).Error)
+		_, err = client.GetAuditLog(ctxAdmin, &systemv1.GetAuditLogRequest{Id: tenant100001Audit.ID.Int64()})
+		require.Equal(t, codes.NotFound, status.Code(err))
 	})
 }
 
@@ -1473,5 +1488,237 @@ func TestSystemService_ErrorLogConsumer_Idempotency(t *testing.T) {
 		var total int64
 		require.NoError(t, db.WithContext(ctx).Model(&model.ErrorLog{}).Where("id = ?", expectedID).Count(&total).Error)
 		assert.Equal(t, int64(1), total, "entry.ID == 0 时按 msg.ID 解析并重复投递应仅落库 1 条")
+	})
+}
+
+// TestSystemService_LogConsumers_Hardening 验证 BE-04 审计与异常日志 MQ 消费端加固：
+// 1. 缺失与非 UTC CreatedAt 统一归一化为 UTC；
+// 2. 全部定长 varchar(N) 列按 UTF-8 rune 截断防 PostgreSQL SQLSTATE 22001；
+// 3. RegisterErrorLogConsumer 移除逐条 HasTable 元数据查询开销并兼容无表单测环境；
+// 4. 异常解码日志走 pkg/logger 结构化输出。
+func TestSystemService_LogConsumers_Hardening(t *testing.T) {
+	t.Run("AuditAndErrorConsumers_UTCAndRuneColumnTruncation", func(t *testing.T) {
+		db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "log_consumers_hardening.db")), &gorm.Config{})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+		require.NoError(t, db.Use(database.NewAuditPlugin()))
+		require.NoError(t, db.AutoMigrate(&model.AuditLog{}, &model.ErrorLog{}))
+
+		spyBroker := &captureErrorLogBroker{}
+		svcCtx := &svc.ServiceContext{
+			DB:       db,
+			MQBroker: spyBroker,
+		}
+		svcCtx.RegisterAuditLogConsumer()
+		svcCtx.RegisterErrorLogConsumer()
+
+		auditHandler := spyBroker.handlers[auditlog.AuditEventTopic]
+		errorHandler := spyBroker.handlers[errorlog.ErrorLogEventTopic]
+		require.NotNil(t, auditHandler)
+		require.NotNil(t, errorHandler)
+
+		localZone := time.FixedZone("UTC+8", 8*3600)
+		localTS := time.Date(2026, 12, 7, 16, 30, 0, 0, localZone)
+		wantUTC := time.Date(2026, 12, 7, 8, 30, 0, 0, time.UTC)
+
+		auditID := snowflake.NextID()
+		auditPayload, err := json.Marshal(auditlog.Entry{
+			ID:          auditID,
+			TenantID:    "租户编号超长1234567890",
+			ServiceName: strings.Repeat("服务名", 30),          // 90 runes > 64
+			Account:     strings.Repeat("账号名", 100),         // 300 runes > 254
+			Method:      "CUSTOM_LONG_HTTP_METHOD_XYZ",      // > 16
+			Path:        "/" + strings.Repeat("路径", 150),    // 301 runes > 255
+			Query:       "q=" + strings.Repeat("中文参数", 300), // 1202 runes > 1024
+			ClientIP:    strings.Repeat("1", 80),            // > 64
+			TraceID:     strings.Repeat("t", 80),            // > 64
+			StatusCode:  200,
+			CreatedAt:   localTS,
+		})
+		require.NoError(t, err)
+		require.NoError(t, auditHandler(context.Background(), mq.Message{
+			ID:      "101",
+			Topic:   auditlog.AuditEventTopic,
+			Payload: auditPayload,
+		}))
+
+		var storedAudit model.AuditLog
+		require.NoError(t, db.WithContext(tenant.WithCrossTenant(context.Background())).First(&storedAudit, auditID).Error)
+		assert.Equal(t, 12, utf8.RuneCountInString(storedAudit.TenantID))
+		assert.Equal(t, 64, utf8.RuneCountInString(storedAudit.ServiceName))
+		assert.Equal(t, 254, utf8.RuneCountInString(storedAudit.Account))
+		assert.Equal(t, 16, utf8.RuneCountInString(storedAudit.Method))
+		assert.Equal(t, 255, utf8.RuneCountInString(storedAudit.Path))
+		assert.Equal(t, 1024, utf8.RuneCountInString(storedAudit.QueryParams))
+		assert.Equal(t, 64, utf8.RuneCountInString(storedAudit.ClientIP))
+		assert.Equal(t, 64, utf8.RuneCountInString(storedAudit.TraceID))
+		for _, s := range []string{storedAudit.TenantID, storedAudit.ServiceName, storedAudit.Account, storedAudit.Path, storedAudit.QueryParams} {
+			assert.True(t, utf8.ValidString(s))
+		}
+		assert.True(t, storedAudit.CreatedAt.UTC().Equal(wantUTC), "非 UTC 时间戳必须归一化为 UTC")
+
+		// 验证缺失 CreatedAt 自动填充为当前 UTC，且 ErrorLog 全部 9 个定长列按 rune 截断
+		errID := snowflake.NextID()
+		before := time.Now().UTC().Add(-2 * time.Second)
+		errPayload, err := json.Marshal(errorlog.Entry{
+			ID:          errID,
+			TenantID:    "错误租户超长编号99999",
+			ServiceName: strings.Repeat("异常服务", 25),        // 100 runes > 64
+			Account:     strings.Repeat("异常账号", 80),        // 320 runes > 254
+			Method:      "VERY_LONG_METHOD_NAME",           // > 16
+			Path:        "/" + strings.Repeat("接口", 140),   // 281 runes > 255
+			Query:       "k=" + strings.Repeat("查询值", 400), // 1202 runes > 1024
+			ErrorType:   strings.Repeat("异常类型", 25),        // 100 runes > 64
+			ClientIP:    strings.Repeat("9", 90),           // > 64
+			TraceID:     strings.Repeat("x", 90),           // > 64
+			StatusCode:  500,
+			ErrorMsg:    "internal error",
+		})
+		require.NoError(t, err)
+		require.NoError(t, errorHandler(context.Background(), mq.Message{
+			ID:      "102",
+			Topic:   errorlog.ErrorLogEventTopic,
+			Payload: errPayload,
+		}))
+		after := time.Now().UTC().Add(2 * time.Second)
+
+		var storedErr model.ErrorLog
+		require.NoError(t, db.WithContext(tenant.WithCrossTenant(context.Background())).First(&storedErr, errID).Error)
+		assert.Equal(t, 12, utf8.RuneCountInString(storedErr.TenantID))
+		assert.Equal(t, 64, utf8.RuneCountInString(storedErr.ServiceName))
+		assert.Equal(t, 254, utf8.RuneCountInString(storedErr.Account))
+		assert.Equal(t, 16, utf8.RuneCountInString(storedErr.Method))
+		assert.Equal(t, 255, utf8.RuneCountInString(storedErr.Path))
+		assert.Equal(t, 1024, utf8.RuneCountInString(storedErr.QueryParams))
+		assert.Equal(t, 64, utf8.RuneCountInString(storedErr.ErrorType))
+		assert.Equal(t, 64, utf8.RuneCountInString(storedErr.ClientIP))
+		assert.Equal(t, 64, utf8.RuneCountInString(storedErr.TraceID))
+		for _, s := range []string{storedErr.TenantID, storedErr.ServiceName, storedErr.Account, storedErr.Path, storedErr.QueryParams, storedErr.ErrorType} {
+			assert.True(t, utf8.ValidString(s))
+		}
+		assert.False(t, storedErr.CreatedAt.UTC().Before(before))
+		assert.False(t, storedErr.CreatedAt.UTC().After(after))
+	})
+
+	t.Run("ErrorLogConsumer_AvoidsPerMessageHasTableAndHandlesMissingTable", func(t *testing.T) {
+		// 1. 表已存在且启动时 DB 已就绪：消费多条消息期间 HasTable（sqlite_master）查询次数应为 0
+		db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "errorlog_hastable_cache.db")), &gorm.Config{})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+		require.NoError(t, db.AutoMigrate(&model.ErrorLog{}))
+
+		spyBroker := &captureErrorLogBroker{}
+		svcCtx := &svc.ServiceContext{
+			DB:       db,
+			MQBroker: spyBroker,
+		}
+		svcCtx.RegisterErrorLogConsumer()
+		handler := spyBroker.handlers[errorlog.ErrorLogEventTopic]
+		require.NotNil(t, handler)
+
+		var metadataChecks atomic.Int32
+		countMetadataSQL := func(tx *gorm.DB) {
+			if strings.Contains(strings.ToLower(tx.Statement.SQL.String()), "sqlite_master") {
+				metadataChecks.Add(1)
+			}
+		}
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count_meta_query", countMetadataSQL))
+		require.NoError(t, db.Callback().Row().After("gorm:row").Register("test:count_meta_row", countMetadataSQL))
+		require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:count_meta_raw", countMetadataSQL))
+
+		for i := 0; i < 5; i++ {
+			payload, mErr := json.Marshal(errorlog.Entry{
+				ID:        snowflake.NextID(),
+				TenantID:  "000000",
+				Method:    "POST",
+				Path:      "/blade-test/err",
+				ErrorType: "panic",
+				ErrorMsg:  "boom",
+			})
+			require.NoError(t, mErr)
+			require.NoError(t, handler(context.Background(), mq.Message{
+				Topic:   errorlog.ErrorLogEventTopic,
+				Payload: payload,
+			}))
+		}
+		assert.Zero(t, metadataChecks.Load(), "DB 就绪并完成注册缓存后，逐条消费不应再执行 HasTable 元数据查询")
+
+		var count int64
+		require.NoError(t, db.WithContext(tenant.WithCrossTenant(context.Background())).Model(&model.ErrorLog{}).Count(&count).Error)
+		assert.Equal(t, int64(5), count)
+
+		// 2. 无表单测环境：仅在首条消息探测一次并缓存 false，不报错且不再重复探测
+		noTableDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "errorlog_missing_table.db")), &gorm.Config{})
+		require.NoError(t, err)
+		noTableSQLDB, err := noTableDB.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = noTableSQLDB.Close() })
+
+		var missingChecks atomic.Int32
+		countMissingMeta := func(tx *gorm.DB) {
+			if strings.Contains(strings.ToLower(tx.Statement.SQL.String()), "sqlite_master") {
+				missingChecks.Add(1)
+			}
+		}
+		require.NoError(t, noTableDB.Callback().Query().After("gorm:query").Register("test:count_missing_query", countMissingMeta))
+		require.NoError(t, noTableDB.Callback().Row().After("gorm:row").Register("test:count_missing_row", countMissingMeta))
+		require.NoError(t, noTableDB.Callback().Raw().After("gorm:raw").Register("test:count_missing_raw", countMissingMeta))
+
+		spyBroker2 := &captureErrorLogBroker{}
+		svcCtx2 := svc.NewServiceContext(config.Config{LegacyUserIdentity: true}, spyBroker2)
+		svcCtx2.DB = noTableDB
+		handler2 := spyBroker2.handlers[errorlog.ErrorLogEventTopic]
+		require.NotNil(t, handler2)
+
+		payload, err := json.Marshal(errorlog.Entry{ID: snowflake.NextID(), TenantID: "000000", ErrorMsg: "ignored"})
+		require.NoError(t, err)
+		for i := 0; i < 4; i++ {
+			require.NoError(t, handler2(context.Background(), mq.Message{
+				Topic:   errorlog.ErrorLogEventTopic,
+				Payload: payload,
+			}))
+		}
+		assert.Equal(t, int32(1), missingChecks.Load(), "无表环境下应仅探测一次 HasTable 并缓存结果")
+	})
+
+	t.Run("DecodeFailuresEmitStructuredPkgLoggerError", func(t *testing.T) {
+		capture := logger.CaptureForTest(t)
+		db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "log_decode_err.db")), &gorm.Config{})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		require.NoError(t, db.AutoMigrate(&model.AuditLog{}, &model.ErrorLog{}))
+
+		spyBroker := &captureErrorLogBroker{}
+		svcCtx := &svc.ServiceContext{DB: db, MQBroker: spyBroker}
+		svcCtx.RegisterAuditLogConsumer()
+		svcCtx.RegisterErrorLogConsumer()
+
+		require.NoError(t, spyBroker.handlers[auditlog.AuditEventTopic](context.Background(), mq.Message{
+			ID:      "bad-audit-1",
+			Topic:   auditlog.AuditEventTopic,
+			Payload: []byte("{invalid-json"),
+		}))
+		require.NoError(t, spyBroker.handlers[errorlog.ErrorLogEventTopic](context.Background(), mq.Message{
+			ID:      "bad-error-1",
+			Topic:   errorlog.ErrorLogEventTopic,
+			Payload: []byte("{invalid-json"),
+		}))
+
+		entries := capture.Entries()
+		require.Len(t, entries, 2)
+		assert.Equal(t, "ERROR", entries[0][logger.FieldLevel])
+		assert.Equal(t, "system.svc", entries[0][logger.FieldComponent])
+		assert.Equal(t, "system.audit_consumer.decode_failed", entries[0][logger.FieldEvent])
+		assert.Equal(t, "ERROR", entries[1][logger.FieldLevel])
+		assert.Equal(t, "system.svc", entries[1][logger.FieldComponent])
+		assert.Equal(t, "system.errorlog_consumer.decode_failed", entries[1][logger.FieldEvent])
 	})
 }

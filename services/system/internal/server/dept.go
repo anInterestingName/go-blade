@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -27,7 +27,10 @@ func (s *SystemServer) GetDeptTree(ctx context.Context, req *systemv1.GetDeptTre
 
 	var depts []model.Dept
 	if err := query.Order("sort asc, id asc").Find(&depts).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query depts failed: %v", err)
+		logger.Component("system.dept").Error(ctx, "query depts failed",
+			logger.Event("system.dept.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query depts failed")
 	}
 
@@ -69,7 +72,10 @@ func (s *SystemServer) SaveDept(ctx context.Context, req *systemv1.SaveDeptReque
 			Remark:   strings.TrimSpace(req.Remark),
 		}
 		if err := s.svcCtx.DB.WithContext(ctx).Create(&dept).Error; err != nil {
-			logx.WithContext(ctx).Errorf("create dept failed: %v", err)
+			logger.Component("system.dept").Error(ctx, "create dept failed",
+				logger.Event("system.dept.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create dept failed")
 		}
 		return &systemv1.SaveDeptResponse{Id: dept.ID.Int64()}, nil
@@ -84,7 +90,10 @@ func (s *SystemServer) SaveDept(ctx context.Context, req *systemv1.SaveDeptReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, "部门不存在")
 		}
-		logx.WithContext(ctx).Errorf("query dept for update failed: %v", err)
+		logger.Component("system.dept").Error(ctx, "query dept for update failed",
+			logger.Event("system.dept.update_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query dept failed")
 	}
 
@@ -100,7 +109,10 @@ func (s *SystemServer) SaveDept(ctx context.Context, req *systemv1.SaveDeptReque
 		"remark":    strings.TrimSpace(req.Remark),
 	}
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Dept{}).Where("id = ? AND is_deleted = 0", req.Id).Updates(updates).Error; err != nil {
-		logx.WithContext(ctx).Errorf("update dept failed: %v", err)
+		logger.Component("system.dept").Error(ctx, "update dept failed",
+			logger.Event("system.dept.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update dept failed")
 	}
 
@@ -120,7 +132,10 @@ func (s *SystemServer) DeleteDepts(ctx context.Context, req *systemv1.DeleteDept
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Dept{}).
 		Where("parent_id IN ? AND is_deleted = 0", req.Ids).
 		Count(&childCount).Error; err != nil {
-		logx.WithContext(ctx).Errorf("check child depts failed: %v", err)
+		logger.Component("system.dept").Error(ctx, "check child depts failed",
+			logger.Event("system.dept.child_check.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "check child depts failed")
 	}
 	if childCount > 0 {
@@ -129,7 +144,10 @@ func (s *SystemServer) DeleteDepts(ctx context.Context, req *systemv1.DeleteDept
 
 	res := s.svcCtx.DB.WithContext(ctx).Model(&model.Dept{}).Where("id IN ? AND is_deleted = 0", req.Ids).Update("is_deleted", 1)
 	if res.Error != nil {
-		logx.WithContext(ctx).Errorf("delete depts failed: %v", res.Error)
+		logger.Component("system.dept").Error(ctx, "delete depts failed",
+			logger.Event("system.dept.delete.failed"),
+			logger.Err(res.Error),
+		)
 		return nil, status.Error(codes.Internal, "delete depts failed")
 	}
 
@@ -218,7 +236,10 @@ func (s *SystemServer) validateDeptParent(ctx context.Context, selfID, parentID 
 		Select("id", "parent_id").
 		Where("is_deleted = 0").
 		Find(&depts).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query depts for parent check failed: %v", err)
+		logger.Component("system.dept").Error(ctx, "query depts for parent check failed",
+			logger.Event("system.dept.parent_check.failed"),
+			logger.Err(err),
+		)
 		return status.Error(codes.Internal, "查询上级部门失败")
 	}
 	parentMap := make(map[int64]int64, len(depts))

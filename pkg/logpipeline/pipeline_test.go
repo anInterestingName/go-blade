@@ -7,7 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/tenant"
@@ -216,7 +218,9 @@ func TestAsyncMQRecorder_NonBlockingAndDetachedContext(t *testing.T) {
 	assert.Equal(t, expectedSpanCtx.SpanID(), got.spanCtx.SpanID())
 	assert.NoError(t, got.ctxErr, "后台发布必须使用脱离请求生命周期的独立上下文")
 	assert.Empty(t, fb.snapshot())
-	assert.Equal(t, float64(1), testutil.ToFloat64(collector.MQPublishTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.MQPublishResultOK)))
+	assert.Equal(t, float64(1), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.LogPipelineResultQueued)))
+	assert.Equal(t, float64(1), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.LogPipelineResultOK)))
+	assert.Equal(t, float64(0), testutil.ToFloat64(collector.MQPublishTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.MQPublishResultOK)), "AsyncMQRecorder 不得重复递增 blade_mq_publish_total")
 }
 
 func TestAsyncMQRecorder_QueueFullAndConcurrentCloseSafety(t *testing.T) {
@@ -272,7 +276,9 @@ func TestAsyncMQRecorder_QueueFullAndConcurrentCloseSafety(t *testing.T) {
 	assert.Equal(t, "200002", fbEntries[0].tenantID)
 	assert.Equal(t, "trace-dropped-1", fbEntries[0].traceID)
 	assert.NoError(t, fbEntries[0].ctxErr)
-	assert.Equal(t, float64(1), testutil.ToFloat64(collector.MQPublishTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.MQPublishResultDropped)))
+	assert.Equal(t, float64(3), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.LogPipelineResultQueued)))
+	assert.Equal(t, float64(1), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.LogPipelineResultDropped)))
+	assert.Equal(t, float64(0), testutil.ToFloat64(collector.MQPublishTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.MQPublishResultDropped)))
 
 	close(blockCh)
 	require.NoError(t, rec.Close(context.Background()))
@@ -318,11 +324,16 @@ func TestAsyncMQRecorder_QueueFullAndConcurrentCloseSafety(t *testing.T) {
 	require.NoError(t, rec2.Close(context.Background()))
 
 	total := int64(goroutines * perG)
-	dropped := int64(testutil.ToFloat64(collector2.MQPublishTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.MQPublishResultDropped)))
-	okMetric := int64(testutil.ToFloat64(collector2.MQPublishTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.MQPublishResultOK)))
+	queued := int64(testutil.ToFloat64(collector2.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.LogPipelineResultQueued)))
+	dropped := int64(testutil.ToFloat64(collector2.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.LogPipelineResultDropped)))
+	okMetric := int64(testutil.ToFloat64(collector2.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.LogPipelineResultOK)))
+	assert.Equal(t, total, queued+dropped)
+	assert.Equal(t, queued, okMetric)
 	assert.Equal(t, total, okMetric+dropped)
 	assert.Equal(t, okMetric, ok2.Load())
 	assert.Equal(t, dropped, int64(len(fb2.snapshot())))
+	assert.Equal(t, float64(0), testutil.ToFloat64(collector2.MQPublishTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.MQPublishResultOK)))
+	assert.Equal(t, float64(0), testutil.ToFloat64(collector2.MQPublishTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.MQPublishResultDropped)))
 }
 
 func TestAsyncMQRecorder_PublishFailureTimeoutAndCloseDrain(t *testing.T) {
@@ -363,7 +374,44 @@ func TestAsyncMQRecorder_PublishFailureTimeoutAndCloseDrain(t *testing.T) {
 		assert.Equal(t, "timeout-item", fbEntries[1].entry.Value)
 		assert.Equal(t, "trace-timeout", fbEntries[1].traceID)
 		assert.NoError(t, fbEntries[1].ctxErr)
-		assert.Equal(t, float64(2), testutil.ToFloat64(collector.MQPublishTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.MQPublishResultFallback)))
+		assert.Equal(t, float64(2), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.LogPipelineResultQueued)))
+		assert.Equal(t, float64(2), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.LogPipelineResultFallback)))
+		assert.Equal(t, float64(0), testutil.ToFloat64(collector.MQPublishTotal.WithLabelValues("service-gateway", "blade.audit.api", metrics.MQPublishResultFallback)))
+	})
+
+	t.Run("PublishErrorWithoutFallbackRecordsErrorAndStructuredLog", func(t *testing.T) {
+		capture := logger.CaptureForTest(t)
+		collector := metrics.NewCollector()
+		rec := NewAsyncMQRecorder(&mockAsyncBroker{
+			publishFn: func(context.Context, string, any, ...mq.PublishOption) error {
+				return errors.New("broker offline")
+			},
+		}, "blade.log.error", nil, AsyncMQOptions[sampleEntry]{
+			BufferSize:     4,
+			Workers:        1,
+			PublishTimeout: time.Second,
+			ServiceName:    "service-gateway",
+			Metrics:        collector,
+		})
+
+		ctx := trace.WithTraceID(tenant.WithTenant(context.Background(), "100001"), "trace-err-nofb")
+		require.NoError(t, rec.Record(ctx, sampleEntry{TenantID: "100001", Value: "lost"}))
+		require.NoError(t, rec.Close(context.Background()))
+
+		assert.Equal(t, float64(1), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.LogPipelineResultQueued)))
+		assert.Equal(t, float64(1), testutil.ToFloat64(collector.LogPipelineEventsTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.LogPipelineResultError)))
+		assert.Equal(t, float64(0), testutil.ToFloat64(collector.MQPublishTotal.WithLabelValues("service-gateway", "blade.log.error", metrics.MQPublishResultError)))
+
+		entries := capture.Entries()
+		require.Len(t, entries, 1)
+		assert.Equal(t, "ERROR", entries[0][logger.FieldLevel])
+		assert.Equal(t, "logpipeline", entries[0][logger.FieldComponent])
+		assert.Equal(t, "logpipeline.publish.failed", entries[0][logger.FieldEvent])
+		assert.Equal(t, "blade.log.error", entries[0]["topic"])
+		assert.Equal(t, "service-gateway", entries[0]["pipeline_service"])
+		assert.Equal(t, "100001", entries[0][logger.FieldTenantID])
+		assert.Equal(t, "trace-err-nofb", entries[0][logger.FieldTraceID])
+		assert.Equal(t, "broker offline", entries[0][logger.FieldError])
 	})
 
 	t.Run("CloseDrainsBacklogAndHonorsContextTimeout", func(t *testing.T) {
@@ -415,4 +463,71 @@ func TestAsyncMQRecorder_PublishFailureTimeoutAndCloseDrain(t *testing.T) {
 			t.Fatal("Close 超时后应取消在途 Publish 上下文")
 		}
 	})
+}
+
+func TestLogRecorder_UsesPkgLoggerStructuredOutput(t *testing.T) {
+	t.Run("JSONFormatInfoAndError", func(t *testing.T) {
+		capture := logger.CaptureForTest(t)
+		ctx := trace.WithTraceID(tenant.WithTenant(context.Background(), "100001"), "trace-lp-json")
+
+		infoRec := NewLogRecorder("api audit", "audit", func(e *sampleEntry) {
+			if e.Value == "secret" {
+				e.Value = "******"
+			}
+		})
+		require.NoError(t, infoRec.Record(ctx, sampleEntry{TenantID: "100001", Value: "secret"}))
+
+		errRec := NewErrorLogRecorder[sampleEntry]("system error", "error_log", nil)
+		require.NoError(t, errRec.Record(ctx, sampleEntry{TenantID: "100001", Value: "boom"}))
+
+		entries := capture.Entries()
+		require.Len(t, entries, 2)
+
+		assert.Equal(t, "INFO", entries[0][logger.FieldLevel])
+		assert.Equal(t, "logpipeline", entries[0][logger.FieldComponent])
+		assert.Equal(t, "logpipeline.audit", entries[0][logger.FieldEvent])
+		assert.Equal(t, "api audit", entries[0][logger.FieldMessage])
+		assert.Equal(t, "100001", entries[0][logger.FieldTenantID])
+		assert.Equal(t, "trace-lp-json", entries[0][logger.FieldTraceID])
+		auditObj, ok := entries[0]["audit"].(map[string]any)
+		require.True(t, ok, "JSON 模式下条目应以结构化嵌套对象输出")
+		assert.Equal(t, "******", auditObj["value"])
+		assert.NotContains(t, capture.Raw(), "secret")
+
+		assert.Equal(t, "ERROR", entries[1][logger.FieldLevel])
+		assert.Equal(t, "logpipeline", entries[1][logger.FieldComponent])
+		assert.Equal(t, "logpipeline.error_log", entries[1][logger.FieldEvent])
+		assert.Equal(t, "system error", entries[1][logger.FieldMessage])
+		errObj, ok := entries[1]["error_log"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "boom", errObj["value"])
+	})
+
+	t.Run("TextFormatReadable", func(t *testing.T) {
+		capture := logger.CaptureForTest(t, logger.WithCaptureFormat(logger.FormatText))
+		infoRec := NewLogRecorder[sampleEntry]("api audit", "audit", nil)
+		require.NoError(t, infoRec.Record(context.Background(), sampleEntry{TenantID: "100001", Value: "ok"}))
+		raw := capture.Raw()
+		assert.Contains(t, raw, "api audit")
+		assert.Contains(t, raw, "100001")
+		assert.Contains(t, raw, `\"value\":\"ok\"`)
+		assert.NotContains(t, raw, "[123 34")
+	})
+}
+
+func TestTruncateRunes(t *testing.T) {
+	assert.Equal(t, "", TruncateRunes("hello", 0))
+	assert.Equal(t, "", TruncateRunes("hello", -5))
+	assert.Equal(t, "", TruncateRunes("", 10))
+	assert.Equal(t, "hello", TruncateRunes("hello", 5))
+	assert.Equal(t, "hello", TruncateRunes("hello", 10))
+	assert.Equal(t, "hel", TruncateRunes("hello", 3))
+
+	// 多字节中文与 Emoji UTF-8 安全截断
+	mixed := "你好🌍世界测试"
+	assert.Equal(t, mixed, TruncateRunes(mixed, 7))
+	assert.Equal(t, "你好🌍", TruncateRunes(mixed, 3))
+	assert.True(t, utf8.ValidString(TruncateRunes(mixed, 3)))
+	assert.Equal(t, "你", TruncateRunes(mixed, 1))
+	assert.True(t, utf8.ValidString(TruncateRunes(mixed, 1)))
 }

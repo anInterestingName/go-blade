@@ -1,26 +1,36 @@
 # go-blade 生产环境公共配置模板 (Nacos Namespace: prod, Group: DEFAULT_GROUP, DataID: blade-common-prod.yaml)
+# 架构约定（方案 A）：Nacos 为业务微服务运行开关、中间件连接与账号密码/密钥的唯一事实来源；
+# 部署后请通过 SSH 隧道登录 Nacos 控制台逐项填写下方占位密钥与连接参数（严禁将真实凭据提交至 Git）。
 Mode: pro
 
 # 统一通过 Nacos BLADE_RPC 单通道加载全链路 TLS 证书私钥与机器 OAuth2 凭据（prod 强制完整 PKI + HTTPS Issuer）
 RPCSecurityGroup: BLADE_RPC
 
-# 认证与 JWT 令牌公共配置（AccessSecret 由独立 Secret 注入环境变量 JWT_ACCESS_SECRET）
+# 统一运行日志配置（生产默认 INFO + 单行 JSON，开启 AddSource 便于问题定位，支持 LOG_LEVEL / LOG_FORMAT 覆盖）
+Logging:
+  Level: info
+  Format: json
+  AddSource: true
+
+# 认证与 JWT 令牌公共配置（AccessSecret 须填入 >=32 字节独立随机密钥，Auth 与 Gateway 自动共享）
 Auth:
+  # AccessSecret: "<32+字节独立随机密钥>"
   AccessExpire: 86400
   RefreshExpire: 604800
   Issuer: blade
 
-# 按实际生产中间件调整 Redis / MQ 配置（Redis 密码由环境变量 REDIS_PASS 注入；默认保持最小关闭态以便按需启用）
+# 按实际生产中间件调整 Redis / MQ 配置（正式生产建议开启 Redis + Redis Streams MQ；默认保持最小关闭态以便兼容纯无 Redis 回归环境）
 Redis:
   Enabled: false
-  # Host: redis-node-1:6379,redis-node-2:6379,redis-node-3:6379
-  # Type: cluster       # 单节点填 node，集群填 cluster（支持逗号分隔多地址或单 Seed）
-  # TLS: true           # 生产推荐开启 TLS 1.2+
+  # Host: redis:6379
+  # Type: node          # 单节点填 node，集群填 cluster（支持逗号分隔多地址或单 Seed）
+  # Pass: "<与 .env.infra 中 BLADE_REDIS_PASSWORD 一致>"
+  # TLS: true           # 对接云托管 Redis 建议开启 TLS 1.2+
   # PingTimeout: 2s
 
 MQ:
   Enabled: false
-  # 生产环境开启多副本部署时推荐启用 Redis Streams，并调大保留长度至 100000（达到 80% 触发节流告警）：
+  # 生产环境开启多副本部署或需跨服务事件/审计日志入库/SSE 实时公告时启用 Redis Streams：
   # Driver: redis
   # Workers: 4
   # BufferSize: 1024
@@ -32,9 +42,10 @@ MQ:
   # ReclaimBatchSize: 16
   # MaxDeliveries: 6    # 0 表示按 MaxRetries+3 自动推导
 
-# PostgreSQL 连接池及租户、审计配置（BLADE_DB_DSN 由各服务独立 Secret 注入）
+# PostgreSQL 连接池及租户、审计配置（除 Gateway 外各业务服务共用运行库时在此统一填写 DSN）
 DB:
   Driver: postgres
+  # DSN: postgres://blade_runtime:<与 .env.infra 中 BLADE_RUNTIME_DB_PASSWORD 一致>@postgres:5432/blade?sslmode=disable&TimeZone=UTC
   TablePrefix: blade_
   MaxIdleConns: 10
   MaxOpenConns: 100

@@ -114,6 +114,8 @@ type SKU struct {
 	LockVersion int64 `gorm:"column:lock_version;type:bigint;not null" json:"lock_version"`
 	// Sort 表示展示顺序。
 	Sort int32 `gorm:"column:sort;type:int;not null" json:"sort"`
+	// CoverAttachID 表示规格专属封面附件ID；为空表示沿用所属商品主图。
+	CoverAttachID *snowflake.ID `gorm:"column:cover_attach_id;type:bigint" json:"cover_attach_id"`
 	// UsageButtonText 表示规格专属卡密主使用按钮文案；空串表示继承商品默认。
 	UsageButtonText string `gorm:"column:usage_button_text;type:varchar(40);not null" json:"usage_button_text"`
 	// RedeemURL 表示规格专属卡密外部兑换链接模板；空串表示继承商品默认。
@@ -352,6 +354,8 @@ type OrderItem struct {
 	Refundable bool `gorm:"column:refundable;type:boolean;not null;default:false" json:"refundable"`
 	// CardFormatJSON 表示成交快照：下单时生效的卡密格式模板 JSON（空串表示单行原样 plain）。
 	CardFormatJSON string `gorm:"column:card_format_json;type:text;not null" json:"card_format_json"`
+	// CoverAttachID 表示成交快照：下单时生效的规格或商品封面附件ID；历史存量或无封面为空。
+	CoverAttachID *snowflake.ID `gorm:"column:cover_attach_id;type:bigint" json:"cover_attach_id"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示事实记录主体。

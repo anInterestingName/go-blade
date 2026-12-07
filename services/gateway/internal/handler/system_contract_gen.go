@@ -43,10 +43,14 @@ type SystemServiceHooks struct {
 	DeleteTopMenusToVO func(*systemv1.DeleteTopMenusResponse) any
 	// DeleteUsersToVO 将 /system.v1.SystemService/DeleteUsers 的响应适配为兼容 VO。
 	DeleteUsersToVO func(*systemv1.DeleteUsersResponse) any
+	// GetAuditLogToVO 将 /system.v1.SystemService/GetAuditLog 的响应适配为兼容 VO。
+	GetAuditLogToVO func(*systemv1.GetAuditLogResponse) any
 	// GetDeptTreeBeforeInvoke 在 /system.v1.SystemService/GetDeptTree 发起 RPC 前注入或校验服务端受控字段。
 	GetDeptTreeBeforeInvoke func(context.Context, *http.Request, *systemv1.GetDeptTreeRequest) error
 	// GetDeptTreeToVO 将 /system.v1.SystemService/GetDeptTree 的响应适配为兼容 VO。
 	GetDeptTreeToVO func(*systemv1.GetDeptTreeResponse) any
+	// GetErrorLogToVO 将 /system.v1.SystemService/GetErrorLog 的响应适配为兼容 VO。
+	GetErrorLogToVO func(*systemv1.GetErrorLogResponse) any
 	// GetMenuTreeToVO 将 /system.v1.SystemService/GetMenuTree 的响应适配为兼容 VO。
 	GetMenuTreeToVO func(*systemv1.GetMenuTreeResponse) any
 	// GetRegionTreeBeforeInvoke 在 /system.v1.SystemService/GetRegionTree 发起 RPC 前注入或校验服务端受控字段。
@@ -229,11 +233,17 @@ func registerSystemServiceContractRoutes(
 	if hooks.DeleteUsersToVO == nil {
 		return errors.New("register SystemService routes: hooks.DeleteUsersToVO is required")
 	}
+	if hooks.GetAuditLogToVO == nil {
+		return errors.New("register SystemService routes: hooks.GetAuditLogToVO is required")
+	}
 	if hooks.GetDeptTreeBeforeInvoke == nil {
 		return errors.New("register SystemService routes: hooks.GetDeptTreeBeforeInvoke is required")
 	}
 	if hooks.GetDeptTreeToVO == nil {
 		return errors.New("register SystemService routes: hooks.GetDeptTreeToVO is required")
+	}
+	if hooks.GetErrorLogToVO == nil {
+		return errors.New("register SystemService routes: hooks.GetErrorLogToVO is required")
 	}
 	if hooks.GetMenuTreeToVO == nil {
 		return errors.New("register SystemService routes: hooks.GetMenuTreeToVO is required")
@@ -550,12 +560,32 @@ func registerSystemServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route5.HTTPMethod, Path: gateway.RestPath(route5.Path), Handler: handler5}}, gateway.RouteOptions(route5)...)
 
-	route6, ok := routeByKey["GET /blade-system/log/api/list"]
+	route6, ok := routeByKey["GET /blade-system/log/api/detail"]
+	if !ok {
+		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/api/detail")
+	}
+	ep6 := &gateway.Endpoint[*systemv1.GetAuditLogRequest, *systemv1.GetAuditLogResponse]{
+		Route:      route6,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.GetAuditLogRequest { return &systemv1.GetAuditLogRequest{} },
+		Call: func(ctx context.Context, req *systemv1.GetAuditLogRequest, opts ...grpc.CallOption) (*systemv1.GetAuditLogResponse, error) {
+			return clientFn().GetAuditLog(ctx, req, opts...)
+		},
+		ToVO: hooks.GetAuditLogToVO,
+	}
+	handler6, err := ep6.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
+
+	route7, ok := routeByKey["GET /blade-system/log/api/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/api/list")
 	}
-	ep6 := &gateway.Endpoint[*systemv1.ListAuditLogsRequest, *systemv1.ListAuditLogsResponse]{
-		Route:      route6,
+	ep7 := &gateway.Endpoint[*systemv1.ListAuditLogsRequest, *systemv1.ListAuditLogsResponse]{
+		Route:      route7,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListAuditLogsRequest { return &systemv1.ListAuditLogsRequest{} },
@@ -565,18 +595,38 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListAuditLogsBeforeInvoke,
 		ToVO:         hooks.ListAuditLogsToVO,
 	}
-	handler6, err := ep6.BuildHandler()
+	handler7, err := ep7.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
+	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
 
-	route7, ok := routeByKey["GET /blade-system/log/error/list"]
+	route8, ok := routeByKey["GET /blade-system/log/error/detail"]
+	if !ok {
+		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/error/detail")
+	}
+	ep8 := &gateway.Endpoint[*systemv1.GetErrorLogRequest, *systemv1.GetErrorLogResponse]{
+		Route:      route8,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *systemv1.GetErrorLogRequest { return &systemv1.GetErrorLogRequest{} },
+		Call: func(ctx context.Context, req *systemv1.GetErrorLogRequest, opts ...grpc.CallOption) (*systemv1.GetErrorLogResponse, error) {
+			return clientFn().GetErrorLog(ctx, req, opts...)
+		},
+		ToVO: hooks.GetErrorLogToVO,
+	}
+	handler8, err := ep8.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: handler8}}, gateway.RouteOptions(route8)...)
+
+	route9, ok := routeByKey["GET /blade-system/log/error/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/error/list")
 	}
-	ep7 := &gateway.Endpoint[*systemv1.ListErrorLogsRequest, *systemv1.ListErrorLogsResponse]{
-		Route:      route7,
+	ep9 := &gateway.Endpoint[*systemv1.ListErrorLogsRequest, *systemv1.ListErrorLogsResponse]{
+		Route:      route9,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListErrorLogsRequest { return &systemv1.ListErrorLogsRequest{} },
@@ -586,18 +636,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListErrorLogsBeforeInvoke,
 		ToVO:         hooks.ListErrorLogsToVO,
 	}
-	handler7, err := ep7.BuildHandler()
+	handler9, err := ep9.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
+	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
 
-	route8, ok := routeByKey["GET /blade-system/log/usual/detail"]
+	route10, ok := routeByKey["GET /blade-system/log/usual/detail"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/usual/detail")
 	}
-	ep8 := &gateway.Endpoint[*systemv1.GetUsualLogRequest, *systemv1.GetUsualLogResponse]{
-		Route:      route8,
+	ep10 := &gateway.Endpoint[*systemv1.GetUsualLogRequest, *systemv1.GetUsualLogResponse]{
+		Route:      route10,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetUsualLogRequest { return &systemv1.GetUsualLogRequest{} },
@@ -606,18 +656,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetUsualLogToVO,
 	}
-	handler8, err := ep8.BuildHandler()
+	handler10, err := ep10.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: handler8}}, gateway.RouteOptions(route8)...)
+	server.AddRoutes([]rest.Route{{Method: route10.HTTPMethod, Path: gateway.RestPath(route10.Path), Handler: handler10}}, gateway.RouteOptions(route10)...)
 
-	route9, ok := routeByKey["GET /blade-system/log/usual/list"]
+	route11, ok := routeByKey["GET /blade-system/log/usual/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/log/usual/list")
 	}
-	ep9 := &gateway.Endpoint[*systemv1.ListUsualLogsRequest, *systemv1.ListUsualLogsResponse]{
-		Route:      route9,
+	ep11 := &gateway.Endpoint[*systemv1.ListUsualLogsRequest, *systemv1.ListUsualLogsResponse]{
+		Route:      route11,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListUsualLogsRequest { return &systemv1.ListUsualLogsRequest{} },
@@ -627,28 +677,28 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListUsualLogsBeforeInvoke,
 		ToVO:         hooks.ListUsualLogsToVO,
 	}
-	handler9, err := ep9.BuildHandler()
+	handler11, err := ep11.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
+	server.AddRoutes([]rest.Route{{Method: route11.HTTPMethod, Path: gateway.RestPath(route11.Path), Handler: handler11}}, gateway.RouteOptions(route11)...)
 
-	route10, ok := routeByKey["POST /blade-system/log/usual/report"]
+	route12, ok := routeByKey["POST /blade-system/log/usual/report"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/log/usual/report")
 	}
-	customHandler10, err := rt.WrapCustomHandler(route10, hooks.ReportUsualLogs)
+	customHandler12, err := rt.WrapCustomHandler(route12, hooks.ReportUsualLogs)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route10.HTTPMethod, Path: gateway.RestPath(route10.Path), Handler: customHandler10}}, gateway.RouteOptions(route10)...)
+	server.AddRoutes([]rest.Route{{Method: route12.HTTPMethod, Path: gateway.RestPath(route12.Path), Handler: customHandler12}}, gateway.RouteOptions(route12)...)
 
-	route11, ok := routeByKey["GET /blade-system/menu/grant-top-tree"]
+	route13, ok := routeByKey["GET /blade-system/menu/grant-top-tree"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/menu/grant-top-tree")
 	}
-	ep11 := &gateway.Endpoint[*systemv1.GetTopMenuGrantTreeRequest, *systemv1.GetTopMenuGrantTreeResponse]{
-		Route:      route11,
+	ep13 := &gateway.Endpoint[*systemv1.GetTopMenuGrantTreeRequest, *systemv1.GetTopMenuGrantTreeResponse]{
+		Route:      route13,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetTopMenuGrantTreeRequest { return &systemv1.GetTopMenuGrantTreeRequest{} },
@@ -657,18 +707,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetTopMenuGrantTreeToVO,
 	}
-	handler11, err := ep11.BuildHandler()
+	handler13, err := ep13.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route11.HTTPMethod, Path: gateway.RestPath(route11.Path), Handler: handler11}}, gateway.RouteOptions(route11)...)
+	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: handler13}}, gateway.RouteOptions(route13)...)
 
-	route12, ok := routeByKey["POST /blade-system/menu/remove"]
+	route14, ok := routeByKey["POST /blade-system/menu/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/menu/remove")
 	}
-	ep12 := &gateway.Endpoint[*systemv1.DeleteMenusRequest, *systemv1.DeleteMenusResponse]{
-		Route:      route12,
+	ep14 := &gateway.Endpoint[*systemv1.DeleteMenusRequest, *systemv1.DeleteMenusResponse]{
+		Route:      route14,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.DeleteMenusRequest { return &systemv1.DeleteMenusRequest{} },
@@ -677,18 +727,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteMenusToVO,
 	}
-	handler12, err := ep12.BuildHandler()
+	handler14, err := ep14.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route12.HTTPMethod, Path: gateway.RestPath(route12.Path), Handler: handler12}}, gateway.RouteOptions(route12)...)
+	server.AddRoutes([]rest.Route{{Method: route14.HTTPMethod, Path: gateway.RestPath(route14.Path), Handler: handler14}}, gateway.RouteOptions(route14)...)
 
-	route13, ok := routeByKey["GET /blade-system/menu/routes"]
+	route15, ok := routeByKey["GET /blade-system/menu/routes"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/menu/routes")
 	}
-	ep13 := &gateway.Endpoint[*systemv1.GetUserRoutesRequest, *systemv1.GetUserRoutesResponse]{
-		Route:      route13,
+	ep15 := &gateway.Endpoint[*systemv1.GetUserRoutesRequest, *systemv1.GetUserRoutesResponse]{
+		Route:      route15,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetUserRoutesRequest { return &systemv1.GetUserRoutesRequest{} },
@@ -698,18 +748,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.GetUserRoutesBeforeInvoke,
 		ToVO:         hooks.GetUserRoutesToVO,
 	}
-	handler13, err := ep13.BuildHandler()
+	handler15, err := ep15.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: handler13}}, gateway.RouteOptions(route13)...)
+	server.AddRoutes([]rest.Route{{Method: route15.HTTPMethod, Path: gateway.RestPath(route15.Path), Handler: handler15}}, gateway.RouteOptions(route15)...)
 
-	route14, ok := routeByKey["POST /blade-system/menu/submit"]
+	route16, ok := routeByKey["POST /blade-system/menu/submit"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/menu/submit")
 	}
-	ep14 := &gateway.Endpoint[*systemv1.SaveMenuRequest, *systemv1.SaveMenuResponse]{
-		Route:      route14,
+	ep16 := &gateway.Endpoint[*systemv1.SaveMenuRequest, *systemv1.SaveMenuResponse]{
+		Route:      route16,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.SaveMenuRequest { return &systemv1.SaveMenuRequest{} },
@@ -717,18 +767,18 @@ func registerSystemServiceContractRoutes(
 			return clientFn().SaveMenu(ctx, req, opts...)
 		},
 	}
-	handler14, err := ep14.BuildHandler()
+	handler16, err := ep16.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route14.HTTPMethod, Path: gateway.RestPath(route14.Path), Handler: handler14}}, gateway.RouteOptions(route14)...)
+	server.AddRoutes([]rest.Route{{Method: route16.HTTPMethod, Path: gateway.RestPath(route16.Path), Handler: handler16}}, gateway.RouteOptions(route16)...)
 
-	route15, ok := routeByKey["GET /blade-system/menu/top-menu"]
+	route17, ok := routeByKey["GET /blade-system/menu/top-menu"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/menu/top-menu")
 	}
-	ep15 := &gateway.Endpoint[*systemv1.GetUserTopMenusRequest, *systemv1.GetUserTopMenusResponse]{
-		Route:      route15,
+	ep17 := &gateway.Endpoint[*systemv1.GetUserTopMenusRequest, *systemv1.GetUserTopMenusResponse]{
+		Route:      route17,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetUserTopMenusRequest { return &systemv1.GetUserTopMenusRequest{} },
@@ -738,28 +788,28 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.GetUserTopMenusBeforeInvoke,
 		ToVO:         hooks.GetUserTopMenusToVO,
 	}
-	handler15, err := ep15.BuildHandler()
+	handler17, err := ep17.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route15.HTTPMethod, Path: gateway.RestPath(route15.Path), Handler: handler15}}, gateway.RouteOptions(route15)...)
+	server.AddRoutes([]rest.Route{{Method: route17.HTTPMethod, Path: gateway.RestPath(route17.Path), Handler: handler17}}, gateway.RouteOptions(route17)...)
 
-	route16, ok := routeByKey["GET /blade-system/menu/top-tree-keys"]
+	route18, ok := routeByKey["GET /blade-system/menu/top-tree-keys"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/menu/top-tree-keys")
 	}
-	customHandler16, err := rt.WrapCustomHandler(route16, hooks.GetTopMenuMenuIds)
+	customHandler18, err := rt.WrapCustomHandler(route18, hooks.GetTopMenuMenuIds)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route16.HTTPMethod, Path: gateway.RestPath(route16.Path), Handler: customHandler16}}, gateway.RouteOptions(route16)...)
+	server.AddRoutes([]rest.Route{{Method: route18.HTTPMethod, Path: gateway.RestPath(route18.Path), Handler: customHandler18}}, gateway.RouteOptions(route18)...)
 
-	route17, ok := routeByKey["GET /blade-system/menu/tree"]
+	route19, ok := routeByKey["GET /blade-system/menu/tree"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/menu/tree")
 	}
-	ep17 := &gateway.Endpoint[*systemv1.GetMenuTreeRequest, *systemv1.GetMenuTreeResponse]{
-		Route:      route17,
+	ep19 := &gateway.Endpoint[*systemv1.GetMenuTreeRequest, *systemv1.GetMenuTreeResponse]{
+		Route:      route19,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetMenuTreeRequest { return &systemv1.GetMenuTreeRequest{} },
@@ -768,18 +818,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetMenuTreeToVO,
 	}
-	handler17, err := ep17.BuildHandler()
+	handler19, err := ep19.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route17.HTTPMethod, Path: gateway.RestPath(route17.Path), Handler: handler17}}, gateway.RouteOptions(route17)...)
+	server.AddRoutes([]rest.Route{{Method: route19.HTTPMethod, Path: gateway.RestPath(route19.Path), Handler: handler19}}, gateway.RouteOptions(route19)...)
 
-	route18, ok := routeByKey["GET /blade-system/param/list"]
+	route20, ok := routeByKey["GET /blade-system/param/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/param/list")
 	}
-	ep18 := &gateway.Endpoint[*systemv1.ListParamsRequest, *systemv1.ListParamsResponse]{
-		Route:      route18,
+	ep20 := &gateway.Endpoint[*systemv1.ListParamsRequest, *systemv1.ListParamsResponse]{
+		Route:      route20,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListParamsRequest { return &systemv1.ListParamsRequest{} },
@@ -789,18 +839,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListParamsBeforeInvoke,
 		ToVO:         hooks.ListParamsToVO,
 	}
-	handler18, err := ep18.BuildHandler()
+	handler20, err := ep20.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route18.HTTPMethod, Path: gateway.RestPath(route18.Path), Handler: handler18}}, gateway.RouteOptions(route18)...)
+	server.AddRoutes([]rest.Route{{Method: route20.HTTPMethod, Path: gateway.RestPath(route20.Path), Handler: handler20}}, gateway.RouteOptions(route20)...)
 
-	route19, ok := routeByKey["POST /blade-system/param/remove"]
+	route21, ok := routeByKey["POST /blade-system/param/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/param/remove")
 	}
-	ep19 := &gateway.Endpoint[*systemv1.DeleteParamsRequest, *systemv1.DeleteParamsResponse]{
-		Route:      route19,
+	ep21 := &gateway.Endpoint[*systemv1.DeleteParamsRequest, *systemv1.DeleteParamsResponse]{
+		Route:      route21,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.DeleteParamsRequest { return &systemv1.DeleteParamsRequest{} },
@@ -809,18 +859,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteParamsToVO,
 	}
-	handler19, err := ep19.BuildHandler()
+	handler21, err := ep21.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route19.HTTPMethod, Path: gateway.RestPath(route19.Path), Handler: handler19}}, gateway.RouteOptions(route19)...)
+	server.AddRoutes([]rest.Route{{Method: route21.HTTPMethod, Path: gateway.RestPath(route21.Path), Handler: handler21}}, gateway.RouteOptions(route21)...)
 
-	route20, ok := routeByKey["POST /blade-system/param/submit"]
+	route22, ok := routeByKey["POST /blade-system/param/submit"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/param/submit")
 	}
-	ep20 := &gateway.Endpoint[*systemv1.SaveParamRequest, *systemv1.SaveParamResponse]{
-		Route:      route20,
+	ep22 := &gateway.Endpoint[*systemv1.SaveParamRequest, *systemv1.SaveParamResponse]{
+		Route:      route22,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.SaveParamRequest { return &systemv1.SaveParamRequest{} },
@@ -828,18 +878,18 @@ func registerSystemServiceContractRoutes(
 			return clientFn().SaveParam(ctx, req, opts...)
 		},
 	}
-	handler20, err := ep20.BuildHandler()
+	handler22, err := ep22.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route20.HTTPMethod, Path: gateway.RestPath(route20.Path), Handler: handler20}}, gateway.RouteOptions(route20)...)
+	server.AddRoutes([]rest.Route{{Method: route22.HTTPMethod, Path: gateway.RestPath(route22.Path), Handler: handler22}}, gateway.RouteOptions(route22)...)
 
-	route21, ok := routeByKey["GET /blade-system/post/list"]
+	route23, ok := routeByKey["GET /blade-system/post/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/post/list")
 	}
-	ep21 := &gateway.Endpoint[*systemv1.ListPostsRequest, *systemv1.ListPostsResponse]{
-		Route:      route21,
+	ep23 := &gateway.Endpoint[*systemv1.ListPostsRequest, *systemv1.ListPostsResponse]{
+		Route:      route23,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListPostsRequest { return &systemv1.ListPostsRequest{} },
@@ -849,18 +899,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListPostsBeforeInvoke,
 		ToVO:         hooks.ListPostsToVO,
 	}
-	handler21, err := ep21.BuildHandler()
+	handler23, err := ep23.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route21.HTTPMethod, Path: gateway.RestPath(route21.Path), Handler: handler21}}, gateway.RouteOptions(route21)...)
+	server.AddRoutes([]rest.Route{{Method: route23.HTTPMethod, Path: gateway.RestPath(route23.Path), Handler: handler23}}, gateway.RouteOptions(route23)...)
 
-	route22, ok := routeByKey["POST /blade-system/post/remove"]
+	route24, ok := routeByKey["POST /blade-system/post/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/post/remove")
 	}
-	ep22 := &gateway.Endpoint[*systemv1.DeletePostsRequest, *systemv1.DeletePostsResponse]{
-		Route:      route22,
+	ep24 := &gateway.Endpoint[*systemv1.DeletePostsRequest, *systemv1.DeletePostsResponse]{
+		Route:      route24,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.DeletePostsRequest { return &systemv1.DeletePostsRequest{} },
@@ -869,18 +919,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.DeletePostsToVO,
 	}
-	handler22, err := ep22.BuildHandler()
+	handler24, err := ep24.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route22.HTTPMethod, Path: gateway.RestPath(route22.Path), Handler: handler22}}, gateway.RouteOptions(route22)...)
+	server.AddRoutes([]rest.Route{{Method: route24.HTTPMethod, Path: gateway.RestPath(route24.Path), Handler: handler24}}, gateway.RouteOptions(route24)...)
 
-	route23, ok := routeByKey["POST /blade-system/post/submit"]
+	route25, ok := routeByKey["POST /blade-system/post/submit"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/post/submit")
 	}
-	ep23 := &gateway.Endpoint[*systemv1.SavePostRequest, *systemv1.SavePostResponse]{
-		Route:      route23,
+	ep25 := &gateway.Endpoint[*systemv1.SavePostRequest, *systemv1.SavePostResponse]{
+		Route:      route25,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.SavePostRequest { return &systemv1.SavePostRequest{} },
@@ -888,18 +938,18 @@ func registerSystemServiceContractRoutes(
 			return clientFn().SavePost(ctx, req, opts...)
 		},
 	}
-	handler23, err := ep23.BuildHandler()
+	handler25, err := ep25.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route23.HTTPMethod, Path: gateway.RestPath(route23.Path), Handler: handler23}}, gateway.RouteOptions(route23)...)
+	server.AddRoutes([]rest.Route{{Method: route25.HTTPMethod, Path: gateway.RestPath(route25.Path), Handler: handler25}}, gateway.RouteOptions(route25)...)
 
-	route24, ok := routeByKey["GET /blade-system/region/list"]
+	route26, ok := routeByKey["GET /blade-system/region/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/region/list")
 	}
-	ep24 := &gateway.Endpoint[*systemv1.ListRegionsRequest, *systemv1.ListRegionsResponse]{
-		Route:      route24,
+	ep26 := &gateway.Endpoint[*systemv1.ListRegionsRequest, *systemv1.ListRegionsResponse]{
+		Route:      route26,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListRegionsRequest { return &systemv1.ListRegionsRequest{} },
@@ -909,28 +959,28 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListRegionsBeforeInvoke,
 		ToVO:         hooks.ListRegionsToVO,
 	}
-	handler24, err := ep24.BuildHandler()
+	handler26, err := ep26.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route24.HTTPMethod, Path: gateway.RestPath(route24.Path), Handler: handler24}}, gateway.RouteOptions(route24)...)
+	server.AddRoutes([]rest.Route{{Method: route26.HTTPMethod, Path: gateway.RestPath(route26.Path), Handler: handler26}}, gateway.RouteOptions(route26)...)
 
-	route25, ok := routeByKey["POST /blade-system/region/remove"]
+	route27, ok := routeByKey["POST /blade-system/region/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/region/remove")
 	}
-	customHandler25, err := rt.WrapCustomHandler(route25, hooks.DeleteRegions)
+	customHandler27, err := rt.WrapCustomHandler(route27, hooks.DeleteRegions)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route25.HTTPMethod, Path: gateway.RestPath(route25.Path), Handler: customHandler25}}, gateway.RouteOptions(route25)...)
+	server.AddRoutes([]rest.Route{{Method: route27.HTTPMethod, Path: gateway.RestPath(route27.Path), Handler: customHandler27}}, gateway.RouteOptions(route27)...)
 
-	route26, ok := routeByKey["POST /blade-system/region/submit"]
+	route28, ok := routeByKey["POST /blade-system/region/submit"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/region/submit")
 	}
-	ep26 := &gateway.Endpoint[*systemv1.SaveRegionRequest, *systemv1.SaveRegionResponse]{
-		Route:      route26,
+	ep28 := &gateway.Endpoint[*systemv1.SaveRegionRequest, *systemv1.SaveRegionResponse]{
+		Route:      route28,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.SaveRegionRequest { return &systemv1.SaveRegionRequest{} },
@@ -938,18 +988,18 @@ func registerSystemServiceContractRoutes(
 			return clientFn().SaveRegion(ctx, req, opts...)
 		},
 	}
-	handler26, err := ep26.BuildHandler()
+	handler28, err := ep28.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route26.HTTPMethod, Path: gateway.RestPath(route26.Path), Handler: handler26}}, gateway.RouteOptions(route26)...)
+	server.AddRoutes([]rest.Route{{Method: route28.HTTPMethod, Path: gateway.RestPath(route28.Path), Handler: handler28}}, gateway.RouteOptions(route28)...)
 
-	route27, ok := routeByKey["GET /blade-system/region/tree"]
+	route29, ok := routeByKey["GET /blade-system/region/tree"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/region/tree")
 	}
-	ep27 := &gateway.Endpoint[*systemv1.GetRegionTreeRequest, *systemv1.GetRegionTreeResponse]{
-		Route:      route27,
+	ep29 := &gateway.Endpoint[*systemv1.GetRegionTreeRequest, *systemv1.GetRegionTreeResponse]{
+		Route:      route29,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetRegionTreeRequest { return &systemv1.GetRegionTreeRequest{} },
@@ -959,38 +1009,38 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.GetRegionTreeBeforeInvoke,
 		ToVO:         hooks.GetRegionTreeToVO,
 	}
-	handler27, err := ep27.BuildHandler()
+	handler29, err := ep29.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route27.HTTPMethod, Path: gateway.RestPath(route27.Path), Handler: handler27}}, gateway.RouteOptions(route27)...)
+	server.AddRoutes([]rest.Route{{Method: route29.HTTPMethod, Path: gateway.RestPath(route29.Path), Handler: handler29}}, gateway.RouteOptions(route29)...)
 
-	route28, ok := routeByKey["POST /blade-system/role/grant"]
+	route30, ok := routeByKey["POST /blade-system/role/grant"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/role/grant")
 	}
-	customHandler28, err := rt.WrapCustomHandler(route28, hooks.GrantRoleMenus)
+	customHandler30, err := rt.WrapCustomHandler(route30, hooks.GrantRoleMenus)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route28.HTTPMethod, Path: gateway.RestPath(route28.Path), Handler: customHandler28}}, gateway.RouteOptions(route28)...)
+	server.AddRoutes([]rest.Route{{Method: route30.HTTPMethod, Path: gateway.RestPath(route30.Path), Handler: customHandler30}}, gateway.RouteOptions(route30)...)
 
-	route29, ok := routeByKey["POST /blade-system/role/grant-datascope"]
+	route31, ok := routeByKey["POST /blade-system/role/grant-datascope"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/role/grant-datascope")
 	}
-	customHandler29, err := rt.WrapCustomHandler(route29, hooks.GrantRoleDataScope)
+	customHandler31, err := rt.WrapCustomHandler(route31, hooks.GrantRoleDataScope)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route29.HTTPMethod, Path: gateway.RestPath(route29.Path), Handler: customHandler29}}, gateway.RouteOptions(route29)...)
+	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: customHandler31}}, gateway.RouteOptions(route31)...)
 
-	route30, ok := routeByKey["GET /blade-system/role/list"]
+	route32, ok := routeByKey["GET /blade-system/role/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/role/list")
 	}
-	ep30 := &gateway.Endpoint[*systemv1.ListRolesRequest, *systemv1.ListRolesResponse]{
-		Route:      route30,
+	ep32 := &gateway.Endpoint[*systemv1.ListRolesRequest, *systemv1.ListRolesResponse]{
+		Route:      route32,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListRolesRequest { return &systemv1.ListRolesRequest{} },
@@ -1000,18 +1050,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListRolesBeforeInvoke,
 		ToVO:         hooks.ListRolesToVO,
 	}
-	handler30, err := ep30.BuildHandler()
+	handler32, err := ep32.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route30.HTTPMethod, Path: gateway.RestPath(route30.Path), Handler: handler30}}, gateway.RouteOptions(route30)...)
+	server.AddRoutes([]rest.Route{{Method: route32.HTTPMethod, Path: gateway.RestPath(route32.Path), Handler: handler32}}, gateway.RouteOptions(route32)...)
 
-	route31, ok := routeByKey["GET /blade-system/role/menu-keys"]
+	route33, ok := routeByKey["GET /blade-system/role/menu-keys"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/role/menu-keys")
 	}
-	ep31 := &gateway.Endpoint[*systemv1.GetRoleMenuIdsRequest, *systemv1.GetRoleMenuIdsResponse]{
-		Route:      route31,
+	ep33 := &gateway.Endpoint[*systemv1.GetRoleMenuIdsRequest, *systemv1.GetRoleMenuIdsResponse]{
+		Route:      route33,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetRoleMenuIdsRequest { return &systemv1.GetRoleMenuIdsRequest{} },
@@ -1021,18 +1071,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.GetRoleMenuIdsBeforeInvoke,
 		ToVO:         hooks.GetRoleMenuIdsToVO,
 	}
-	handler31, err := ep31.BuildHandler()
+	handler33, err := ep33.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: handler31}}, gateway.RouteOptions(route31)...)
+	server.AddRoutes([]rest.Route{{Method: route33.HTTPMethod, Path: gateway.RestPath(route33.Path), Handler: handler33}}, gateway.RouteOptions(route33)...)
 
-	route32, ok := routeByKey["POST /blade-system/role/remove"]
+	route34, ok := routeByKey["POST /blade-system/role/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/role/remove")
 	}
-	ep32 := &gateway.Endpoint[*systemv1.DeleteRolesRequest, *systemv1.DeleteRolesResponse]{
-		Route:      route32,
+	ep34 := &gateway.Endpoint[*systemv1.DeleteRolesRequest, *systemv1.DeleteRolesResponse]{
+		Route:      route34,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.DeleteRolesRequest { return &systemv1.DeleteRolesRequest{} },
@@ -1041,18 +1091,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteRolesToVO,
 	}
-	handler32, err := ep32.BuildHandler()
+	handler34, err := ep34.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route32.HTTPMethod, Path: gateway.RestPath(route32.Path), Handler: handler32}}, gateway.RouteOptions(route32)...)
+	server.AddRoutes([]rest.Route{{Method: route34.HTTPMethod, Path: gateway.RestPath(route34.Path), Handler: handler34}}, gateway.RouteOptions(route34)...)
 
-	route33, ok := routeByKey["POST /blade-system/role/submit"]
+	route35, ok := routeByKey["POST /blade-system/role/submit"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/role/submit")
 	}
-	ep33 := &gateway.Endpoint[*systemv1.SaveRoleRequest, *systemv1.SaveRoleResponse]{
-		Route:      route33,
+	ep35 := &gateway.Endpoint[*systemv1.SaveRoleRequest, *systemv1.SaveRoleResponse]{
+		Route:      route35,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.SaveRoleRequest { return &systemv1.SaveRoleRequest{} },
@@ -1060,28 +1110,28 @@ func registerSystemServiceContractRoutes(
 			return clientFn().SaveRole(ctx, req, opts...)
 		},
 	}
-	handler33, err := ep33.BuildHandler()
+	handler35, err := ep35.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route33.HTTPMethod, Path: gateway.RestPath(route33.Path), Handler: handler33}}, gateway.RouteOptions(route33)...)
+	server.AddRoutes([]rest.Route{{Method: route35.HTTPMethod, Path: gateway.RestPath(route35.Path), Handler: handler35}}, gateway.RouteOptions(route35)...)
 
-	route34, ok := routeByKey["POST /blade-system/tag-category/create"]
+	route36, ok := routeByKey["POST /blade-system/tag-category/create"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag-category/create")
 	}
-	customHandler34, err := rt.WrapCustomHandler(route34, hooks.CreateTagCategory)
+	customHandler36, err := rt.WrapCustomHandler(route36, hooks.CreateTagCategory)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route34.HTTPMethod, Path: gateway.RestPath(route34.Path), Handler: customHandler34}}, gateway.RouteOptions(route34)...)
+	server.AddRoutes([]rest.Route{{Method: route36.HTTPMethod, Path: gateway.RestPath(route36.Path), Handler: customHandler36}}, gateway.RouteOptions(route36)...)
 
-	route35, ok := routeByKey["GET /blade-system/tag-category/detail"]
+	route37, ok := routeByKey["GET /blade-system/tag-category/detail"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tag-category/detail")
 	}
-	ep35 := &gateway.Endpoint[*systemv1.GetTagCategoryDetailRequest, *systemv1.GetTagCategoryDetailResponse]{
-		Route:      route35,
+	ep37 := &gateway.Endpoint[*systemv1.GetTagCategoryDetailRequest, *systemv1.GetTagCategoryDetailResponse]{
+		Route:      route37,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetTagCategoryDetailRequest { return &systemv1.GetTagCategoryDetailRequest{} },
@@ -1090,28 +1140,28 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetTagCategoryDetailToVO,
 	}
-	handler35, err := ep35.BuildHandler()
+	handler37, err := ep37.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route35.HTTPMethod, Path: gateway.RestPath(route35.Path), Handler: handler35}}, gateway.RouteOptions(route35)...)
+	server.AddRoutes([]rest.Route{{Method: route37.HTTPMethod, Path: gateway.RestPath(route37.Path), Handler: handler37}}, gateway.RouteOptions(route37)...)
 
-	route36, ok := routeByKey["GET /blade-system/tag-category/list"]
+	route38, ok := routeByKey["GET /blade-system/tag-category/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tag-category/list")
 	}
-	customHandler36, err := rt.WrapCustomHandler(route36, hooks.ListTagCategories)
+	customHandler38, err := rt.WrapCustomHandler(route38, hooks.ListTagCategories)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route36.HTTPMethod, Path: gateway.RestPath(route36.Path), Handler: customHandler36}}, gateway.RouteOptions(route36)...)
+	server.AddRoutes([]rest.Route{{Method: route38.HTTPMethod, Path: gateway.RestPath(route38.Path), Handler: customHandler38}}, gateway.RouteOptions(route38)...)
 
-	route37, ok := routeByKey["POST /blade-system/tag-category/remove"]
+	route39, ok := routeByKey["POST /blade-system/tag-category/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag-category/remove")
 	}
-	ep37 := &gateway.Endpoint[*systemv1.RemoveTagCategoryRequest, *systemv1.RemoveTagResultResponse]{
-		Route:      route37,
+	ep39 := &gateway.Endpoint[*systemv1.RemoveTagCategoryRequest, *systemv1.RemoveTagResultResponse]{
+		Route:      route39,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.RemoveTagCategoryRequest { return &systemv1.RemoveTagCategoryRequest{} },
@@ -1120,48 +1170,48 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.RemoveTagCategoryToVO,
 	}
-	handler37, err := ep37.BuildHandler()
+	handler39, err := ep39.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route37.HTTPMethod, Path: gateway.RestPath(route37.Path), Handler: handler37}}, gateway.RouteOptions(route37)...)
+	server.AddRoutes([]rest.Route{{Method: route39.HTTPMethod, Path: gateway.RestPath(route39.Path), Handler: handler39}}, gateway.RouteOptions(route39)...)
 
-	route38, ok := routeByKey["POST /blade-system/tag-category/status"]
+	route40, ok := routeByKey["POST /blade-system/tag-category/status"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag-category/status")
 	}
-	customHandler38, err := rt.WrapCustomHandler(route38, hooks.ChangeTagCategoryStatus)
-	if err != nil {
-		return err
-	}
-	server.AddRoutes([]rest.Route{{Method: route38.HTTPMethod, Path: gateway.RestPath(route38.Path), Handler: customHandler38}}, gateway.RouteOptions(route38)...)
-
-	route39, ok := routeByKey["POST /blade-system/tag-category/update"]
-	if !ok {
-		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag-category/update")
-	}
-	customHandler39, err := rt.WrapCustomHandler(route39, hooks.UpdateTagCategory)
-	if err != nil {
-		return err
-	}
-	server.AddRoutes([]rest.Route{{Method: route39.HTTPMethod, Path: gateway.RestPath(route39.Path), Handler: customHandler39}}, gateway.RouteOptions(route39)...)
-
-	route40, ok := routeByKey["POST /blade-system/tag/create"]
-	if !ok {
-		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag/create")
-	}
-	customHandler40, err := rt.WrapCustomHandler(route40, hooks.CreateTag)
+	customHandler40, err := rt.WrapCustomHandler(route40, hooks.ChangeTagCategoryStatus)
 	if err != nil {
 		return err
 	}
 	server.AddRoutes([]rest.Route{{Method: route40.HTTPMethod, Path: gateway.RestPath(route40.Path), Handler: customHandler40}}, gateway.RouteOptions(route40)...)
 
-	route41, ok := routeByKey["GET /blade-system/tag/detail"]
+	route41, ok := routeByKey["POST /blade-system/tag-category/update"]
+	if !ok {
+		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag-category/update")
+	}
+	customHandler41, err := rt.WrapCustomHandler(route41, hooks.UpdateTagCategory)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route41.HTTPMethod, Path: gateway.RestPath(route41.Path), Handler: customHandler41}}, gateway.RouteOptions(route41)...)
+
+	route42, ok := routeByKey["POST /blade-system/tag/create"]
+	if !ok {
+		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag/create")
+	}
+	customHandler42, err := rt.WrapCustomHandler(route42, hooks.CreateTag)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route42.HTTPMethod, Path: gateway.RestPath(route42.Path), Handler: customHandler42}}, gateway.RouteOptions(route42)...)
+
+	route43, ok := routeByKey["GET /blade-system/tag/detail"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tag/detail")
 	}
-	ep41 := &gateway.Endpoint[*systemv1.GetTagDetailRequest, *systemv1.GetTagDetailResponse]{
-		Route:      route41,
+	ep43 := &gateway.Endpoint[*systemv1.GetTagDetailRequest, *systemv1.GetTagDetailResponse]{
+		Route:      route43,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetTagDetailRequest { return &systemv1.GetTagDetailRequest{} },
@@ -1170,28 +1220,28 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetTagDetailToVO,
 	}
-	handler41, err := ep41.BuildHandler()
+	handler43, err := ep43.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route41.HTTPMethod, Path: gateway.RestPath(route41.Path), Handler: handler41}}, gateway.RouteOptions(route41)...)
+	server.AddRoutes([]rest.Route{{Method: route43.HTTPMethod, Path: gateway.RestPath(route43.Path), Handler: handler43}}, gateway.RouteOptions(route43)...)
 
-	route42, ok := routeByKey["GET /blade-system/tag/list"]
+	route44, ok := routeByKey["GET /blade-system/tag/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tag/list")
 	}
-	customHandler42, err := rt.WrapCustomHandler(route42, hooks.ListTags)
+	customHandler44, err := rt.WrapCustomHandler(route44, hooks.ListTags)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route42.HTTPMethod, Path: gateway.RestPath(route42.Path), Handler: customHandler42}}, gateway.RouteOptions(route42)...)
+	server.AddRoutes([]rest.Route{{Method: route44.HTTPMethod, Path: gateway.RestPath(route44.Path), Handler: customHandler44}}, gateway.RouteOptions(route44)...)
 
-	route43, ok := routeByKey["GET /blade-system/tag/options"]
+	route45, ok := routeByKey["GET /blade-system/tag/options"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tag/options")
 	}
-	ep43 := &gateway.Endpoint[*systemv1.GetTagOptionsRequest, *systemv1.GetTagOptionsResponse]{
-		Route:      route43,
+	ep45 := &gateway.Endpoint[*systemv1.GetTagOptionsRequest, *systemv1.GetTagOptionsResponse]{
+		Route:      route45,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetTagOptionsRequest { return &systemv1.GetTagOptionsRequest{} },
@@ -1200,18 +1250,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetTagOptionsToVO,
 	}
-	handler43, err := ep43.BuildHandler()
+	handler45, err := ep45.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route43.HTTPMethod, Path: gateway.RestPath(route43.Path), Handler: handler43}}, gateway.RouteOptions(route43)...)
+	server.AddRoutes([]rest.Route{{Method: route45.HTTPMethod, Path: gateway.RestPath(route45.Path), Handler: handler45}}, gateway.RouteOptions(route45)...)
 
-	route44, ok := routeByKey["POST /blade-system/tag/remove"]
+	route46, ok := routeByKey["POST /blade-system/tag/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag/remove")
 	}
-	ep44 := &gateway.Endpoint[*systemv1.RemoveTagRequest, *systemv1.RemoveTagResultResponse]{
-		Route:      route44,
+	ep46 := &gateway.Endpoint[*systemv1.RemoveTagRequest, *systemv1.RemoveTagResultResponse]{
+		Route:      route46,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.RemoveTagRequest { return &systemv1.RemoveTagRequest{} },
@@ -1220,28 +1270,28 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.RemoveTagToVO,
 	}
-	handler44, err := ep44.BuildHandler()
+	handler46, err := ep46.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route44.HTTPMethod, Path: gateway.RestPath(route44.Path), Handler: handler44}}, gateway.RouteOptions(route44)...)
+	server.AddRoutes([]rest.Route{{Method: route46.HTTPMethod, Path: gateway.RestPath(route46.Path), Handler: handler46}}, gateway.RouteOptions(route46)...)
 
-	route45, ok := routeByKey["POST /blade-system/tag/status"]
+	route47, ok := routeByKey["POST /blade-system/tag/status"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag/status")
 	}
-	customHandler45, err := rt.WrapCustomHandler(route45, hooks.ChangeTagStatus)
+	customHandler47, err := rt.WrapCustomHandler(route47, hooks.ChangeTagStatus)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route45.HTTPMethod, Path: gateway.RestPath(route45.Path), Handler: customHandler45}}, gateway.RouteOptions(route45)...)
+	server.AddRoutes([]rest.Route{{Method: route47.HTTPMethod, Path: gateway.RestPath(route47.Path), Handler: customHandler47}}, gateway.RouteOptions(route47)...)
 
-	route46, ok := routeByKey["GET /blade-system/tag/tree"]
+	route48, ok := routeByKey["GET /blade-system/tag/tree"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tag/tree")
 	}
-	ep46 := &gateway.Endpoint[*systemv1.GetTagTreeRequest, *systemv1.GetTagTreeResponse]{
-		Route:      route46,
+	ep48 := &gateway.Endpoint[*systemv1.GetTagTreeRequest, *systemv1.GetTagTreeResponse]{
+		Route:      route48,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetTagTreeRequest { return &systemv1.GetTagTreeRequest{} },
@@ -1250,28 +1300,28 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetTagTreeToVO,
 	}
-	handler46, err := ep46.BuildHandler()
+	handler48, err := ep48.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route46.HTTPMethod, Path: gateway.RestPath(route46.Path), Handler: handler46}}, gateway.RouteOptions(route46)...)
+	server.AddRoutes([]rest.Route{{Method: route48.HTTPMethod, Path: gateway.RestPath(route48.Path), Handler: handler48}}, gateway.RouteOptions(route48)...)
 
-	route47, ok := routeByKey["POST /blade-system/tag/update"]
+	route49, ok := routeByKey["POST /blade-system/tag/update"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tag/update")
 	}
-	customHandler47, err := rt.WrapCustomHandler(route47, hooks.UpdateTag)
+	customHandler49, err := rt.WrapCustomHandler(route49, hooks.UpdateTag)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route47.HTTPMethod, Path: gateway.RestPath(route47.Path), Handler: customHandler47}}, gateway.RouteOptions(route47)...)
+	server.AddRoutes([]rest.Route{{Method: route49.HTTPMethod, Path: gateway.RestPath(route49.Path), Handler: customHandler49}}, gateway.RouteOptions(route49)...)
 
-	route48, ok := routeByKey["GET /blade-system/tenant/info"]
+	route50, ok := routeByKey["GET /blade-system/tenant/info"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tenant/info")
 	}
-	ep48 := &gateway.Endpoint[*systemv1.GetTenantRequest, *systemv1.GetTenantResponse]{
-		Route:      route48,
+	ep50 := &gateway.Endpoint[*systemv1.GetTenantRequest, *systemv1.GetTenantResponse]{
+		Route:      route50,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetTenantRequest { return &systemv1.GetTenantRequest{} },
@@ -1281,18 +1331,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.GetTenantBeforeInvoke,
 		ToVO:         hooks.GetTenantToVO,
 	}
-	handler48, err := ep48.BuildHandler()
+	handler50, err := ep50.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route48.HTTPMethod, Path: gateway.RestPath(route48.Path), Handler: handler48}}, gateway.RouteOptions(route48)...)
+	server.AddRoutes([]rest.Route{{Method: route50.HTTPMethod, Path: gateway.RestPath(route50.Path), Handler: handler50}}, gateway.RouteOptions(route50)...)
 
-	route49, ok := routeByKey["GET /blade-system/tenant/list"]
+	route51, ok := routeByKey["GET /blade-system/tenant/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/tenant/list")
 	}
-	ep49 := &gateway.Endpoint[*systemv1.ListTenantsRequest, *systemv1.ListTenantsResponse]{
-		Route:      route49,
+	ep51 := &gateway.Endpoint[*systemv1.ListTenantsRequest, *systemv1.ListTenantsResponse]{
+		Route:      route51,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListTenantsRequest { return &systemv1.ListTenantsRequest{} },
@@ -1302,18 +1352,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListTenantsBeforeInvoke,
 		ToVO:         hooks.ListTenantsToVO,
 	}
-	handler49, err := ep49.BuildHandler()
+	handler51, err := ep51.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route49.HTTPMethod, Path: gateway.RestPath(route49.Path), Handler: handler49}}, gateway.RouteOptions(route49)...)
+	server.AddRoutes([]rest.Route{{Method: route51.HTTPMethod, Path: gateway.RestPath(route51.Path), Handler: handler51}}, gateway.RouteOptions(route51)...)
 
-	route50, ok := routeByKey["POST /blade-system/tenant/remove"]
+	route52, ok := routeByKey["POST /blade-system/tenant/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tenant/remove")
 	}
-	ep50 := &gateway.Endpoint[*systemv1.DeleteTenantsRequest, *systemv1.DeleteTenantsResponse]{
-		Route:      route50,
+	ep52 := &gateway.Endpoint[*systemv1.DeleteTenantsRequest, *systemv1.DeleteTenantsResponse]{
+		Route:      route52,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.DeleteTenantsRequest { return &systemv1.DeleteTenantsRequest{} },
@@ -1322,18 +1372,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteTenantsToVO,
 	}
-	handler50, err := ep50.BuildHandler()
+	handler52, err := ep52.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route50.HTTPMethod, Path: gateway.RestPath(route50.Path), Handler: handler50}}, gateway.RouteOptions(route50)...)
+	server.AddRoutes([]rest.Route{{Method: route52.HTTPMethod, Path: gateway.RestPath(route52.Path), Handler: handler52}}, gateway.RouteOptions(route52)...)
 
-	route51, ok := routeByKey["POST /blade-system/tenant/submit"]
+	route53, ok := routeByKey["POST /blade-system/tenant/submit"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/tenant/submit")
 	}
-	ep51 := &gateway.Endpoint[*systemv1.SaveTenantRequest, *systemv1.SaveTenantResponse]{
-		Route:      route51,
+	ep53 := &gateway.Endpoint[*systemv1.SaveTenantRequest, *systemv1.SaveTenantResponse]{
+		Route:      route53,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.SaveTenantRequest { return &systemv1.SaveTenantRequest{} },
@@ -1341,18 +1391,18 @@ func registerSystemServiceContractRoutes(
 			return clientFn().SaveTenant(ctx, req, opts...)
 		},
 	}
-	handler51, err := ep51.BuildHandler()
+	handler53, err := ep53.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route51.HTTPMethod, Path: gateway.RestPath(route51.Path), Handler: handler51}}, gateway.RouteOptions(route51)...)
+	server.AddRoutes([]rest.Route{{Method: route53.HTTPMethod, Path: gateway.RestPath(route53.Path), Handler: handler53}}, gateway.RouteOptions(route53)...)
 
-	route52, ok := routeByKey["GET /blade-system/topmenu/detail"]
+	route54, ok := routeByKey["GET /blade-system/topmenu/detail"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/topmenu/detail")
 	}
-	ep52 := &gateway.Endpoint[*systemv1.GetTopMenuDetailRequest, *systemv1.GetTopMenuDetailResponse]{
-		Route:      route52,
+	ep54 := &gateway.Endpoint[*systemv1.GetTopMenuDetailRequest, *systemv1.GetTopMenuDetailResponse]{
+		Route:      route54,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetTopMenuDetailRequest { return &systemv1.GetTopMenuDetailRequest{} },
@@ -1361,28 +1411,28 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.GetTopMenuDetailToVO,
 	}
-	handler52, err := ep52.BuildHandler()
+	handler54, err := ep54.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route52.HTTPMethod, Path: gateway.RestPath(route52.Path), Handler: handler52}}, gateway.RouteOptions(route52)...)
+	server.AddRoutes([]rest.Route{{Method: route54.HTTPMethod, Path: gateway.RestPath(route54.Path), Handler: handler54}}, gateway.RouteOptions(route54)...)
 
-	route53, ok := routeByKey["POST /blade-system/topmenu/grant"]
+	route55, ok := routeByKey["POST /blade-system/topmenu/grant"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/topmenu/grant")
 	}
-	customHandler53, err := rt.WrapCustomHandler(route53, hooks.GrantTopMenus)
+	customHandler55, err := rt.WrapCustomHandler(route55, hooks.GrantTopMenus)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route53.HTTPMethod, Path: gateway.RestPath(route53.Path), Handler: customHandler53}}, gateway.RouteOptions(route53)...)
+	server.AddRoutes([]rest.Route{{Method: route55.HTTPMethod, Path: gateway.RestPath(route55.Path), Handler: customHandler55}}, gateway.RouteOptions(route55)...)
 
-	route54, ok := routeByKey["GET /blade-system/topmenu/list"]
+	route56, ok := routeByKey["GET /blade-system/topmenu/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/topmenu/list")
 	}
-	ep54 := &gateway.Endpoint[*systemv1.ListTopMenusRequest, *systemv1.ListTopMenusResponse]{
-		Route:      route54,
+	ep56 := &gateway.Endpoint[*systemv1.ListTopMenusRequest, *systemv1.ListTopMenusResponse]{
+		Route:      route56,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListTopMenusRequest { return &systemv1.ListTopMenusRequest{} },
@@ -1391,18 +1441,18 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.ListTopMenusToVO,
 	}
-	handler54, err := ep54.BuildHandler()
+	handler56, err := ep56.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route54.HTTPMethod, Path: gateway.RestPath(route54.Path), Handler: handler54}}, gateway.RouteOptions(route54)...)
+	server.AddRoutes([]rest.Route{{Method: route56.HTTPMethod, Path: gateway.RestPath(route56.Path), Handler: handler56}}, gateway.RouteOptions(route56)...)
 
-	route55, ok := routeByKey["POST /blade-system/topmenu/remove"]
+	route57, ok := routeByKey["POST /blade-system/topmenu/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/topmenu/remove")
 	}
-	ep55 := &gateway.Endpoint[*systemv1.DeleteTopMenusRequest, *systemv1.DeleteTopMenusResponse]{
-		Route:      route55,
+	ep57 := &gateway.Endpoint[*systemv1.DeleteTopMenusRequest, *systemv1.DeleteTopMenusResponse]{
+		Route:      route57,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.DeleteTopMenusRequest { return &systemv1.DeleteTopMenusRequest{} },
@@ -1411,28 +1461,28 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteTopMenusToVO,
 	}
-	handler55, err := ep55.BuildHandler()
+	handler57, err := ep57.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route55.HTTPMethod, Path: gateway.RestPath(route55.Path), Handler: handler55}}, gateway.RouteOptions(route55)...)
+	server.AddRoutes([]rest.Route{{Method: route57.HTTPMethod, Path: gateway.RestPath(route57.Path), Handler: handler57}}, gateway.RouteOptions(route57)...)
 
-	route56, ok := routeByKey["POST /blade-system/topmenu/submit"]
+	route58, ok := routeByKey["POST /blade-system/topmenu/submit"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/topmenu/submit")
 	}
-	customHandler56, err := rt.WrapCustomHandler(route56, hooks.SaveTopMenu)
+	customHandler58, err := rt.WrapCustomHandler(route58, hooks.SaveTopMenu)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route56.HTTPMethod, Path: gateway.RestPath(route56.Path), Handler: customHandler56}}, gateway.RouteOptions(route56)...)
+	server.AddRoutes([]rest.Route{{Method: route58.HTTPMethod, Path: gateway.RestPath(route58.Path), Handler: customHandler58}}, gateway.RouteOptions(route58)...)
 
-	route57, ok := routeByKey["GET /blade-system/user/detail"]
+	route59, ok := routeByKey["GET /blade-system/user/detail"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/user/detail")
 	}
-	ep57 := &gateway.Endpoint[*systemv1.GetUserDetailRequest, *systemv1.GetUserDetailResponse]{
-		Route:      route57,
+	ep59 := &gateway.Endpoint[*systemv1.GetUserDetailRequest, *systemv1.GetUserDetailResponse]{
+		Route:      route59,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetUserDetailRequest { return &systemv1.GetUserDetailRequest{} },
@@ -1442,18 +1492,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.GetUserDetailBeforeInvoke,
 		ToVO:         hooks.GetUserDetailToVO,
 	}
-	handler57, err := ep57.BuildHandler()
+	handler59, err := ep59.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route57.HTTPMethod, Path: gateway.RestPath(route57.Path), Handler: handler57}}, gateway.RouteOptions(route57)...)
+	server.AddRoutes([]rest.Route{{Method: route59.HTTPMethod, Path: gateway.RestPath(route59.Path), Handler: handler59}}, gateway.RouteOptions(route59)...)
 
-	route58, ok := routeByKey["GET /blade-system/user/info"]
+	route60, ok := routeByKey["GET /blade-system/user/info"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/user/info")
 	}
-	ep58 := &gateway.Endpoint[*systemv1.GetUserRequest, *systemv1.GetUserResponse]{
-		Route:      route58,
+	ep60 := &gateway.Endpoint[*systemv1.GetUserRequest, *systemv1.GetUserResponse]{
+		Route:      route60,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.GetUserRequest { return &systemv1.GetUserRequest{} },
@@ -1463,18 +1513,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.GetUserBeforeInvoke,
 		ToVO:         hooks.GetUserToVO,
 	}
-	handler58, err := ep58.BuildHandler()
+	handler60, err := ep60.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route58.HTTPMethod, Path: gateway.RestPath(route58.Path), Handler: handler58}}, gateway.RouteOptions(route58)...)
+	server.AddRoutes([]rest.Route{{Method: route60.HTTPMethod, Path: gateway.RestPath(route60.Path), Handler: handler60}}, gateway.RouteOptions(route60)...)
 
-	route59, ok := routeByKey["GET /blade-system/user/list"]
+	route61, ok := routeByKey["GET /blade-system/user/list"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route GET /blade-system/user/list")
 	}
-	ep59 := &gateway.Endpoint[*systemv1.ListUsersRequest, *systemv1.ListUsersResponse]{
-		Route:      route59,
+	ep61 := &gateway.Endpoint[*systemv1.ListUsersRequest, *systemv1.ListUsersResponse]{
+		Route:      route61,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.ListUsersRequest { return &systemv1.ListUsersRequest{} },
@@ -1484,18 +1534,18 @@ func registerSystemServiceContractRoutes(
 		BeforeInvoke: hooks.ListUsersBeforeInvoke,
 		ToVO:         hooks.ListUsersToVO,
 	}
-	handler59, err := ep59.BuildHandler()
+	handler61, err := ep61.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route59.HTTPMethod, Path: gateway.RestPath(route59.Path), Handler: handler59}}, gateway.RouteOptions(route59)...)
+	server.AddRoutes([]rest.Route{{Method: route61.HTTPMethod, Path: gateway.RestPath(route61.Path), Handler: handler61}}, gateway.RouteOptions(route61)...)
 
-	route60, ok := routeByKey["POST /blade-system/user/remove"]
+	route62, ok := routeByKey["POST /blade-system/user/remove"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/remove")
 	}
-	ep60 := &gateway.Endpoint[*systemv1.DeleteUsersRequest, *systemv1.DeleteUsersResponse]{
-		Route:      route60,
+	ep62 := &gateway.Endpoint[*systemv1.DeleteUsersRequest, *systemv1.DeleteUsersResponse]{
+		Route:      route62,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *systemv1.DeleteUsersRequest { return &systemv1.DeleteUsersRequest{} },
@@ -1504,85 +1554,65 @@ func registerSystemServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteUsersToVO,
 	}
-	handler60, err := ep60.BuildHandler()
+	handler62, err := ep62.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route60.HTTPMethod, Path: gateway.RestPath(route60.Path), Handler: handler60}}, gateway.RouteOptions(route60)...)
+	server.AddRoutes([]rest.Route{{Method: route62.HTTPMethod, Path: gateway.RestPath(route62.Path), Handler: handler62}}, gateway.RouteOptions(route62)...)
 
-	route61, ok := routeByKey["POST /blade-system/user/reset-password"]
+	route63, ok := routeByKey["POST /blade-system/user/reset-password"]
 	if !ok {
 		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/reset-password")
 	}
-	customHandler61, err := rt.WrapCustomHandler(route61, hooks.ResetPassword)
-	if err != nil {
-		return err
-	}
-	server.AddRoutes([]rest.Route{{Method: route61.HTTPMethod, Path: gateway.RestPath(route61.Path), Handler: customHandler61}}, gateway.RouteOptions(route61)...)
-
-	route62, ok := routeByKey["POST /blade-system/user/submit"]
-	if !ok {
-		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/submit")
-	}
-	customHandler62, err := rt.WrapCustomHandler(route62, hooks.SaveUser)
-	if err != nil {
-		return err
-	}
-	server.AddRoutes([]rest.Route{{Method: route62.HTTPMethod, Path: gateway.RestPath(route62.Path), Handler: customHandler62}}, gateway.RouteOptions(route62)...)
-
-	route63, ok := routeByKey["POST /blade-system/user/unlock"]
-	if !ok {
-		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/unlock")
-	}
-	customHandler63, err := rt.WrapCustomHandler(route63, hooks.ResolveUnlockUsers)
+	customHandler63, err := rt.WrapCustomHandler(route63, hooks.ResetPassword)
 	if err != nil {
 		return err
 	}
 	server.AddRoutes([]rest.Route{{Method: route63.HTTPMethod, Path: gateway.RestPath(route63.Path), Handler: customHandler63}}, gateway.RouteOptions(route63)...)
 
-	route64, ok := routeByKey["POST /blade-system/user/update-info"]
+	route64, ok := routeByKey["POST /blade-system/user/submit"]
 	if !ok {
-		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/update-info")
+		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/submit")
 	}
-	customHandler64, err := rt.WrapCustomHandler(route64, hooks.UpdateUserInfo)
+	customHandler64, err := rt.WrapCustomHandler(route64, hooks.SaveUser)
 	if err != nil {
 		return err
 	}
 	server.AddRoutes([]rest.Route{{Method: route64.HTTPMethod, Path: gateway.RestPath(route64.Path), Handler: customHandler64}}, gateway.RouteOptions(route64)...)
 
-	route65, ok := routeByKey["POST /blade-system/user/update-password"]
+	route65, ok := routeByKey["POST /blade-system/user/unlock"]
 	if !ok {
-		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/update-password")
+		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/unlock")
 	}
-	customHandler65, err := rt.WrapCustomHandler(route65, hooks.UpdatePassword)
+	customHandler65, err := rt.WrapCustomHandler(route65, hooks.ResolveUnlockUsers)
 	if err != nil {
 		return err
 	}
 	server.AddRoutes([]rest.Route{{Method: route65.HTTPMethod, Path: gateway.RestPath(route65.Path), Handler: customHandler65}}, gateway.RouteOptions(route65)...)
 
-	route66, ok := routeByKey["GET /blade-vpn/accounts/bind/tenants"]
+	route66, ok := routeByKey["POST /blade-system/user/update-info"]
 	if !ok {
-		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/accounts/bind/tenants")
+		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/update-info")
 	}
-	customHandler66, err := rt.WrapCustomHandler(route66, hooks.ListVPNOptions)
+	customHandler66, err := rt.WrapCustomHandler(route66, hooks.UpdateUserInfo)
 	if err != nil {
 		return err
 	}
 	server.AddRoutes([]rest.Route{{Method: route66.HTTPMethod, Path: gateway.RestPath(route66.Path), Handler: customHandler66}}, gateway.RouteOptions(route66)...)
 
-	route67, ok := routeByKey["GET /blade-vpn/accounts/bind/users"]
+	route67, ok := routeByKey["POST /blade-system/user/update-password"]
 	if !ok {
-		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/accounts/bind/users")
+		return errors.New("register SystemService routes: missing contract route POST /blade-system/user/update-password")
 	}
-	customHandler67, err := rt.WrapCustomHandler(route67, hooks.ListVPNOptions)
+	customHandler67, err := rt.WrapCustomHandler(route67, hooks.UpdatePassword)
 	if err != nil {
 		return err
 	}
 	server.AddRoutes([]rest.Route{{Method: route67.HTTPMethod, Path: gateway.RestPath(route67.Path), Handler: customHandler67}}, gateway.RouteOptions(route67)...)
 
-	route68, ok := routeByKey["GET /blade-vpn/accounts/manage/create/users"]
+	route68, ok := routeByKey["GET /blade-vpn/accounts/bind/tenants"]
 	if !ok {
-		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/accounts/manage/create/users")
+		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/accounts/bind/tenants")
 	}
 	customHandler68, err := rt.WrapCustomHandler(route68, hooks.ListVPNOptions)
 	if err != nil {
@@ -1590,9 +1620,9 @@ func registerSystemServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route68.HTTPMethod, Path: gateway.RestPath(route68.Path), Handler: customHandler68}}, gateway.RouteOptions(route68)...)
 
-	route69, ok := routeByKey["GET /blade-vpn/panel/tenant-options"]
+	route69, ok := routeByKey["GET /blade-vpn/accounts/bind/users"]
 	if !ok {
-		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/panel/tenant-options")
+		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/accounts/bind/users")
 	}
 	customHandler69, err := rt.WrapCustomHandler(route69, hooks.ListVPNOptions)
 	if err != nil {
@@ -1600,15 +1630,35 @@ func registerSystemServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route69.HTTPMethod, Path: gateway.RestPath(route69.Path), Handler: customHandler69}}, gateway.RouteOptions(route69)...)
 
-	route70, ok := routeByKey["GET /blade-vpn/subscriptions/grant/users"]
+	route70, ok := routeByKey["GET /blade-vpn/accounts/manage/create/users"]
 	if !ok {
-		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/subscriptions/grant/users")
+		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/accounts/manage/create/users")
 	}
 	customHandler70, err := rt.WrapCustomHandler(route70, hooks.ListVPNOptions)
 	if err != nil {
 		return err
 	}
 	server.AddRoutes([]rest.Route{{Method: route70.HTTPMethod, Path: gateway.RestPath(route70.Path), Handler: customHandler70}}, gateway.RouteOptions(route70)...)
+
+	route71, ok := routeByKey["GET /blade-vpn/panel/tenant-options"]
+	if !ok {
+		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/panel/tenant-options")
+	}
+	customHandler71, err := rt.WrapCustomHandler(route71, hooks.ListVPNOptions)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route71.HTTPMethod, Path: gateway.RestPath(route71.Path), Handler: customHandler71}}, gateway.RouteOptions(route71)...)
+
+	route72, ok := routeByKey["GET /blade-vpn/subscriptions/grant/users"]
+	if !ok {
+		return errors.New("register SystemService routes: missing contract route GET /blade-vpn/subscriptions/grant/users")
+	}
+	customHandler72, err := rt.WrapCustomHandler(route72, hooks.ListVPNOptions)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route72.HTTPMethod, Path: gateway.RestPath(route72.Path), Handler: customHandler72}}, gateway.RouteOptions(route72)...)
 
 	return nil
 }

@@ -13,12 +13,12 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients/config_client"
 	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	"github.com/zeromicro/go-zero/core/conf"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gopkg.in/yaml.v3"
 )
 
@@ -99,6 +99,10 @@ const (
 	EnvNacosPassword = "NACOS_PASSWORD"
 	// EnvAppEnv 当前微服务运行环境模式 (如 "dev", "test", "prod")
 	EnvAppEnv = "APP_ENV"
+	// EnvLogLevel 运行日志最低级别覆盖环境变量 ("debug", "info", "warn", "error")
+	EnvLogLevel = "LOG_LEVEL"
+	// EnvLogFormat 运行日志输出格式覆盖环境变量 ("json", "text")
+	EnvLogFormat = "LOG_FORMAT"
 	// EnvServiceHost 微服务 HTTP 监听地址覆盖环境变量
 	EnvServiceHost = "SERVICE_HOST"
 	// EnvServicePort 微服务 HTTP 监听端口覆盖环境变量
@@ -512,6 +516,7 @@ func ApplyEnvOverrides(target any) {
 	if v := strings.TrimSpace(os.Getenv(EnvRPCListenOn)); v != "" {
 		setStringByPath(root, "RpcServer.ListenOn", v)
 	}
+	applyLoggingEnvOverrides(root)
 
 	if v := strings.TrimSpace(os.Getenv(EnvDatabaseDSN)); v != "" {
 		setStringByPath(root, "DB.DSN", v)
@@ -575,7 +580,11 @@ func ApplyEnvOverrides(target any) {
 	if value, ok := os.LookupEnv(EnvHydraAdminURL); ok {
 		setStringByPath(root, "Auth.HydraAdminURL", value)
 	} else if value, legacyOK := os.LookupEnv(EnvLegacyHydraAdminURL); legacyOK {
-		logx.Infof("[config][DEPRECATED] 环境变量 %s 已废弃，请迁移至 %s", EnvLegacyHydraAdminURL, EnvHydraAdminURL)
+		logger.Component("config").Warn(context.Background(), "deprecated environment variable used",
+			logger.Event("config.env.deprecated"),
+			logger.String("deprecated_env", EnvLegacyHydraAdminURL),
+			logger.String("replacement_env", EnvHydraAdminURL),
+		)
 		setStringByPath(root, "Auth.HydraAdminURL", value)
 	}
 	setBoolEnvByPath(root, "Email.Enabled", "EMAIL_LOGIN_ENABLED")
@@ -611,6 +620,30 @@ func ApplyEnvOverrides(target any) {
 			setStringByPath(root, item.path, v)
 		}
 	}
+}
+
+func applyLoggingEnvOverrides(root reflect.Value) {
+	if v := strings.TrimSpace(os.Getenv(EnvLogLevel)); v != "" {
+		setStringByPath(root, "Logging.Level", v)
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvLogFormat)); v != "" {
+		setStringByPath(root, "Logging.Format", v)
+	}
+}
+
+func applyLoggingEnvOverridesTarget(target any) {
+	if target == nil {
+		return
+	}
+	val := reflect.ValueOf(target)
+	if val.Kind() != reflect.Ptr || val.IsNil() {
+		return
+	}
+	root := val.Elem()
+	if root.Kind() != reflect.Struct {
+		return
+	}
+	applyLoggingEnvOverrides(root)
 }
 
 func findStructFieldCaseInsensitive(structVal reflect.Value, name string) (reflect.Value, bool) {
@@ -936,6 +969,8 @@ func (l *Loader) LoadFromNacos(ctx context.Context, nc NacosConfig, target any) 
 	backfillNacosConfig(target, nc)
 	if nc.strictServiceName == "" {
 		ApplyEnvOverrides(target)
+	} else {
+		applyLoggingEnvOverridesTarget(target)
 	}
 	return nil
 }

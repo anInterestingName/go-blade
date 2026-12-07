@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/go-blade/pkg/logger"
 )
 
 // Phase 定义优雅停机流水线的执行阶段优先级（数值越小越先执行）。
@@ -140,7 +140,12 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 				break
 			}
 			if err := runHookSafely(ctx, h); err != nil {
-				logx.Errorf("[lifecycle] shutdown hook %q (phase=%d) failed: %v", h.Name, h.Phase, err)
+				logger.Component("lifecycle").Error(ctx, "shutdown hook failed",
+					logger.Event("lifecycle.shutdown.hook_failed"),
+					logger.String("hook", h.Name),
+					logger.Int("phase", int(h.Phase)),
+					logger.Err(err),
+				)
 				if firstErr == nil {
 					firstErr = err
 				}

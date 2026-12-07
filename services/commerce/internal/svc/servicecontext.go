@@ -200,15 +200,6 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 			return nil, errors.New("commerce Resource connection failed")
 		}
 		s.Resource = resourcev1.NewResourceServiceClient(s.resourceConn)
-		s.Health.Register("resource", func(ctx context.Context) error {
-			call, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			res, e := grpc_health_v1.NewHealthClient(s.resourceConn).Check(call, &grpc_health_v1.HealthCheckRequest{})
-			if e != nil || res.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
-				return errors.New("Resource dependency unavailable")
-			}
-			return nil
-		})
 	}
 	inv := inventory.Service{DB: s.DB, Tenant: c.OperatingTenantID, Keys: s.CardKeys}
 	cat := catalog.Service{

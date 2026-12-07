@@ -336,6 +336,118 @@ func (s *Session) PublishAdminConfig(ctx context.Context, namespaceID, group, da
 	return nil
 }
 
+// GetNamespace 通过 `v3/admin/core/namespace` 检查指定命名空间是否已存在。
+func (s *Session) GetNamespace(ctx context.Context, namespaceID string) (bool, error) {
+	trimmed := strings.TrimSpace(namespaceID)
+	if trimmed == "" || trimmed == "public" {
+		return true, nil
+	}
+	endpoint := s.base.JoinPath("v3/admin/core/namespace")
+	endpoint.RawQuery = url.Values{"namespaceId": {trimmed}}.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return false, errors.New("构造 Nacos 命名空间查询请求失败")
+	}
+	if s.token != "" {
+		req.Header.Set("Authorization", "Bearer "+s.token)
+		req.Header.Set("accessToken", s.token)
+	}
+
+	res, err := s.client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("查询 Nacos 命名空间 %s 失败", trimmed)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	var result struct {
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	decodeErr := json.NewDecoder(io.LimitReader(res.Body, s.maxBodyBytes)).Decode(&result)
+	if res.StatusCode == http.StatusOK && decodeErr == nil && result.Code != nil {
+		if *result.Code == CodeResourceNotFound {
+			return false, nil
+		}
+		if *result.Code == CodeSuccess {
+			trimmedData := bytes.TrimSpace(result.Data)
+			return len(trimmedData) > 0 && !bytes.Equal(trimmedData, []byte("null")), nil
+		}
+		return false, fmt.Errorf("查询 Nacos 命名空间 %s 失败（code=%d）", trimmed, *result.Code)
+	}
+	if decodeErr == nil && result.Code != nil && *result.Code == CodeResourceNotFound {
+		return false, nil
+	}
+	return false, fmt.Errorf("查询 Nacos 命名空间 %s 失败（HTTP %d）", trimmed, res.StatusCode)
+}
+
+// EnsureNamespace 幂等确保目标 Nacos 命名空间存在；新建时返回 created=true，已存在或 public 返回 created=false。
+func (s *Session) EnsureNamespace(ctx context.Context, namespaceID, namespaceName, namespaceDesc string) (bool, error) {
+	trimmed := strings.TrimSpace(namespaceID)
+	if trimmed == "" || trimmed == "public" {
+		return false, nil
+	}
+	exists, err := s.GetNamespace(ctx, trimmed)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		return false, nil
+	}
+
+	displayName := strings.TrimSpace(namespaceName)
+	if displayName == "" {
+		displayName = trimmed
+	}
+	form := url.Values{
+		"namespaceId":       {trimmed},
+		"customNamespaceId": {trimmed},
+		"namespaceName":     {displayName},
+	}
+	if desc := strings.TrimSpace(namespaceDesc); desc != "" {
+		form.Set("namespaceDesc", desc)
+	}
+
+	endpoint := s.base.JoinPath("v3/admin/core/namespace").String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return false, errors.New("构造 Nacos 命名空间创建请求失败")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if s.token != "" {
+		req.Header.Set("Authorization", "Bearer "+s.token)
+		req.Header.Set("accessToken", s.token)
+	}
+
+	res, err := s.client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("创建 Nacos 命名空间 %s 失败", trimmed)
+	}
+	defer res.Body.Close()
+
+	var result struct {
+		Code *int `json:"code"`
+		Data bool `json:"data"`
+	}
+	decodeErr := json.NewDecoder(io.LimitReader(res.Body, s.maxBodyBytes)).Decode(&result)
+	if res.StatusCode == http.StatusOK && decodeErr == nil && result.Code != nil && *result.Code == CodeSuccess && result.Data {
+		return true, nil
+	}
+
+	// 并发创建或重复初始化时回查一次，确认已存在则按幂等成功处理。
+	recheckExists, recheckErr := s.GetNamespace(ctx, trimmed)
+	if recheckErr == nil && recheckExists {
+		return false, nil
+	}
+	if decodeErr == nil && result.Code != nil {
+		return false, fmt.Errorf("创建 Nacos 命名空间 %s 失败（HTTP %d, code=%d）", trimmed, res.StatusCode, *result.Code)
+	}
+	return false, fmt.Errorf("创建 Nacos 命名空间 %s 失败（HTTP %d）", trimmed, res.StatusCode)
+}
+
 // WaitReadback 轮询 `v3/admin/cs/config` 直到远端内容与 expected 完全一致或超时。
 func (s *Session) WaitReadback(ctx context.Context, namespaceID, group, dataID, expected string, timeout, pollInterval time.Duration) ([]byte, error) {
 	if timeout <= 0 {

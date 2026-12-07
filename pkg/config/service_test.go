@@ -388,3 +388,83 @@ func TestServiceConfig_HydraAdminURLEnvPrecedence(t *testing.T) {
 		t.Fatalf("expected BLADE_HYDRA_ADMIN_URL precedence, got %q", both.Auth.HydraAdminURL)
 	}
 }
+
+// TestLoggingConfig_YAMLAndEnvOverrides 验证 BaseServiceConfig.Logging 在 local/nacos 下的解析、环境变量覆盖与非法值校验。
+func TestLoggingConfig_YAMLAndEnvOverrides(t *testing.T) {
+	type loggingAppCfg struct {
+		BaseServiceConfig
+	}
+
+	t.Run("local_yaml_and_env_override", func(t *testing.T) {
+		t.Setenv(EnvLogLevel, "")
+		t.Setenv(EnvLogFormat, "")
+		localFile := writeServiceConfig(t, "Name: gateway-api\nPort: 8080\nLogging:\n  Level: warn\n  Format: text\n  AddSource: true\n")
+
+		var cfg loggingAppCfg
+		if err := loadService(t.Context(), localFile, "local", "gateway", &cfg); err != nil {
+			t.Fatalf("loadService local failed: %v", err)
+		}
+		if cfg.Logging.Level != "warn" || cfg.Logging.Format != "text" || !cfg.Logging.AddSource {
+			t.Fatalf("unexpected local LoggingConfig: %+v", cfg.Logging)
+		}
+
+		t.Setenv(EnvLogLevel, "debug")
+		t.Setenv(EnvLogFormat, "json")
+		cfg = loggingAppCfg{}
+		if err := loadService(t.Context(), localFile, "local", "gateway", &cfg); err != nil {
+			t.Fatalf("loadService local env override failed: %v", err)
+		}
+		if cfg.Logging.Level != "debug" || cfg.Logging.Format != "json" || !cfg.Logging.AddSource {
+			t.Fatalf("LOG_LEVEL/LOG_FORMAT 覆盖失败: %+v", cfg.Logging)
+		}
+	})
+
+	t.Run("nacos_strict_mode_env_override_without_yaml_section", func(t *testing.T) {
+		t.Setenv(EnvAppEnv, "")
+		t.Setenv(EnvLogLevel, "error")
+		t.Setenv(EnvLogFormat, "text")
+
+		remote := newMockNacosClient()
+		remote.configs[DefaultGroup+":blade-common-prod.yaml"] = "Port: 8080\n"
+		remote.configs[DefaultGroup+":gateway-api-prod.yaml"] = "Name: gateway-api\nPort: 8080\n"
+		bootstrap := writeServiceConfig(t, sharedBootstrap)
+
+		var cfg loggingAppCfg
+		if err := loadService(t.Context(), bootstrap, "nacos", "gateway", &cfg, WithClient(remote)); err != nil {
+			t.Fatalf("loadService nacos failed: %v", err)
+		}
+		if cfg.Logging.Level != "error" || cfg.Logging.Format != "text" {
+			t.Fatalf("严格 Nacos 模式下 LOG_LEVEL/LOG_FORMAT 应生效: %+v", cfg.Logging)
+		}
+	})
+
+	t.Run("nacos_yaml_merge_and_validation", func(t *testing.T) {
+		t.Setenv(EnvAppEnv, "")
+		t.Setenv(EnvLogLevel, "")
+		t.Setenv(EnvLogFormat, "")
+
+		remote := newMockNacosClient()
+		remote.configs[DefaultGroup+":blade-common-dev.yaml"] = "Port: 8080\nLogging:\n  Level: info\n  Format: json\n  AddSource: false\n"
+		remote.configs[DefaultGroup+":gateway-api-dev.yaml"] = "Name: gateway-api\nPort: 8080\nLogging:\n  Level: debug\n  AddSource: true\n"
+		bootstrap := writeServiceConfig(t, "Profile: dev\n"+sharedBootstrap)
+
+		var cfg loggingAppCfg
+		if err := loadService(t.Context(), bootstrap, "nacos", "gateway", &cfg, WithClient(remote)); err != nil {
+			t.Fatalf("loadService nacos merge failed: %v", err)
+		}
+		if cfg.Logging.Level != "debug" || cfg.Logging.Format != "json" || !cfg.Logging.AddSource {
+			t.Fatalf("Nacos Logging 深度合并异常: %+v", cfg.Logging)
+		}
+
+		// 非法 LOG_LEVEL / LOG_FORMAT 必须快速失败
+		t.Setenv(EnvLogLevel, "trace")
+		if err := loadService(t.Context(), bootstrap, "nacos", "gateway", &loggingAppCfg{}, WithClient(remote)); err == nil {
+			t.Fatal("非法 LOG_LEVEL 应触发校验失败")
+		}
+		t.Setenv(EnvLogLevel, "info")
+		t.Setenv(EnvLogFormat, "xml")
+		if err := loadService(t.Context(), bootstrap, "nacos", "gateway", &loggingAppCfg{}, WithClient(remote)); err == nil {
+			t.Fatal("非法 LOG_FORMAT 应触发校验失败")
+		}
+	})
+}

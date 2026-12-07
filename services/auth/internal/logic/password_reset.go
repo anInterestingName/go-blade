@@ -14,10 +14,10 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/mail"
 	"github.com/go-blade/services/auth/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -147,7 +147,9 @@ func (s *EmailLogic) queuePasswordReset(ctx context.Context, row *model.EmailFlo
 		_ = s.svcCtx.DB.WithContext(cleanup).
 			Where(emailKey(row.Key)).Where("tenant_id = ? AND purpose = ? AND digest = ?", row.TenantID, passwordResetPurpose, row.Digest).
 			Delete(&model.EmailFlow{}).Error
-		logx.WithContext(cleanup).Error("password reset mail delivery failed")
+		logger.Component("auth.password_reset").Error(cleanup, "password reset mail delivery failed",
+			logger.Event("auth.password_reset.delivery.failed"),
+		)
 	}
 	if err := s.svcCtx.MailQueue.Submit(tenant.WithTenant(ctx, row.TenantID), mail.Delivery{To: row.Email, Code: code, Purpose: mail.PurposePasswordReset, Failed: failed}); err != nil {
 		// 维持受理响应一致，独立清理未能投递的批次。

@@ -8,12 +8,12 @@ import (
 	"time"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -65,7 +65,10 @@ func (s Service) runRefundBatchPG(ctx context.Context, session *domain.Session) 
 	ids, err := claimDueRefundsPG(poll, now, lease)
 	if err != nil {
 		if ctx.Err() == nil {
-			logx.WithContext(ctx).Errorw("充值退款待办读取失败", logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值退款待办读取失败",
+				logger.Event("commerce.refund.worker.scan_failed"),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 		return false, err
 	}
@@ -81,7 +84,11 @@ func (s Service) runRefundBatchPG(ctx context.Context, session *domain.Session) 
 			if firstErr == nil {
 				firstErr = err
 			}
-			logx.WithContext(ctx).Errorw("充值退款待重试", logx.Field("refund_id", id.String()), logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值退款待重试",
+				logger.Event("commerce.refund.worker.retry_scheduled"),
+				logger.String("refund_id", id.String()),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 	}
 	return true, firstErr
@@ -121,7 +128,10 @@ func (s Service) runRefundBatchCAS(ctx context.Context, session *domain.Session)
 	if err := dueRefunds(poll).Where("next_check_at <= ?", domain.Now()).
 		Order("next_check_at, id").Limit(workBatch).Pluck("id", &ids).Error; err != nil {
 		if ctx.Err() == nil {
-			logx.WithContext(ctx).Errorw("充值退款待办读取失败", logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值退款待办读取失败",
+				logger.Event("commerce.refund.worker.scan_failed"),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 		return false, err
 	}
@@ -137,7 +147,11 @@ func (s Service) runRefundBatchCAS(ctx context.Context, session *domain.Session)
 			if firstErr == nil {
 				firstErr = err
 			}
-			logx.WithContext(ctx).Errorw("充值退款待重试", logx.Field("refund_id", id.String()), logx.Field("reason", errorCategory(err)))
+			rechargeWorkerLogger.Error(ctx, "充值退款待重试",
+				logger.Event("commerce.refund.worker.retry_scheduled"),
+				logger.String("refund_id", id.String()),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 	}
 	return true, firstErr
@@ -189,9 +203,11 @@ func (s Service) processClaimedRefund(ctx context.Context, session *domain.Sessi
 			if reasonErr == nil {
 				reasonErr = channel.ErrMismatch
 			}
-			logx.WithContext(ctx).Errorw("充值退款渠道结果未确认",
-				logx.Field("refund_id", id.String()),
-				logx.Field("reason", errorCategory(reasonErr)))
+			rechargeWorkerLogger.Error(ctx, "充值退款渠道结果未确认",
+				logger.Event("commerce.refund.worker.channel_unconfirmed"),
+				logger.String("refund_id", id.String()),
+				logger.String("reason", errorCategory(reasonErr)),
+			)
 		}
 		return markRefundUnknown(session, id, lease, refund.CreateTime)
 	}
@@ -251,9 +267,11 @@ func (s Service) processRefundWithoutQuery(
 			if reasonErr == nil {
 				reasonErr = channel.ErrUnknown
 			}
-			logx.WithContext(ctx).Errorw("易支付 V1 退款单次提交结果未确认，转只读查单核验",
-				logx.Field("refund_id", refund.ID.String()),
-				logx.Field("reason", errorCategory(reasonErr)))
+			rechargeWorkerLogger.Error(ctx, "易支付 V1 退款单次提交结果未确认，转只读查单核验",
+				logger.Event("commerce.refund.worker.epay_v1_unconfirmed"),
+				logger.String("refund_id", refund.ID.String()),
+				logger.String("reason", errorCategory(reasonErr)),
+			)
 		}
 	}
 
@@ -287,9 +305,11 @@ func (s Service) processRefundWithoutQuery(
 		return ctx.Err()
 	}
 	if qErr != nil {
-		logx.WithContext(ctx).Errorw("易支付 V1 退款异常后只读查单失败，转待人工核实",
-			logx.Field("refund_id", refund.ID.String()),
-			logx.Field("reason", errorCategory(qErr)))
+		rechargeWorkerLogger.Error(ctx, "易支付 V1 退款异常后只读查单失败，转待人工核实",
+			logger.Event("commerce.refund.worker.epay_v1_manual_confirm"),
+			logger.String("refund_id", refund.ID.String()),
+			logger.String("reason", errorCategory(qErr)),
+		)
 	}
 	res := session.Table("payment_refund").
 		Where("id = ? AND state = 'UNKNOWN' AND next_check_at = ?", refund.ID, lease).

@@ -9,18 +9,17 @@ import (
 	"strings"
 
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/hydra"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/go-blade/services/auth/internal/types"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // HydraLogic Ory Hydra OAuth 2.1 Challenge 协同业务逻辑处理器。
 type HydraLogic struct {
-	logx.Logger
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
 }
@@ -28,7 +27,6 @@ type HydraLogic struct {
 // NewHydraLogic 构造 HydraLogic 实例。
 func NewHydraLogic(ctx context.Context, svcCtx *svc.ServiceContext) *HydraLogic {
 	return &HydraLogic{
-		Logger: logx.WithContext(ctx),
 		ctx:    ctx,
 		svcCtx: svcCtx,
 	}
@@ -36,7 +34,9 @@ func NewHydraLogic(ctx context.Context, svcCtx *svc.ServiceContext) *HydraLogic 
 
 func (l *HydraLogic) ensureHydraClient() (hydra.AdminClient, error) {
 	if l.svcCtx == nil || l.svcCtx.HydraClient == nil {
-		l.Errorf("HydraClient is not initialized")
+		logger.Component("auth.hydra").Error(l.ctx, "hydra client not initialized",
+			logger.Event("auth.hydra.client.uninitialized"),
+		)
 		return nil, xerr.NewErrMsg("Hydra 认证基础设施未配置或未就绪")
 	}
 	return l.svcCtx.HydraClient, nil
@@ -60,7 +60,10 @@ func (l *HydraLogic) GetLoginChallenge(req *types.GetLoginChallengeReq) (*types.
 
 	loginReq, err := cli.GetLoginRequest(l.ctx, challenge)
 	if err != nil {
-		l.Errorf("GetLoginRequest failed: %v", err)
+		logger.Component("auth.hydra").Error(l.ctx, "get hydra login request failed",
+			logger.Event("auth.hydra.login.get.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("查询 Hydra 登录挑战失败")
 	}
 
@@ -90,7 +93,10 @@ func (l *HydraLogic) GetLoginChallenge(req *types.GetLoginChallengeReq) (*types.
 		}
 		redirectResp, err := cli.AcceptLoginRequest(l.ctx, challenge, acceptBody)
 		if err != nil {
-			l.Errorf("AcceptLoginRequest on skip=true failed: %v", err)
+			logger.Component("auth.hydra").Error(l.ctx, "accept hydra login request on skip failed",
+				logger.Event("auth.hydra.login.skip_accept.failed"),
+				logger.Err(err),
+			)
 			return nil, xerr.NewErrMsg("接受 Hydra 免密登录挑战失败")
 		}
 		resp.RedirectTo = redirectResp.RedirectTo
@@ -175,7 +181,10 @@ func (l *HydraLogic) AcceptLoginChallenge(req *types.AcceptLoginChallengeReq) (*
 		Context:     claimsContext,
 	})
 	if err != nil {
-		l.Errorf("AcceptLoginRequest failed: %v", err)
+		logger.Component("auth.hydra").Error(l.ctx, "accept hydra login request failed",
+			logger.Event("auth.hydra.login.accept.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("确认 Hydra 登录挑战失败")
 	}
 
@@ -202,7 +211,10 @@ func (l *HydraLogic) AcceptConsentChallenge(req *types.AcceptConsentChallengeReq
 
 	consentReq, err := cli.GetConsentRequest(l.ctx, challenge)
 	if err != nil {
-		l.Errorf("GetConsentRequest failed: %v", err)
+		logger.Component("auth.hydra").Error(l.ctx, "get hydra consent request failed",
+			logger.Event("auth.hydra.consent.get.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("查询 Hydra 授权挑战失败")
 	}
 	if req.Reject {
@@ -262,7 +274,10 @@ func (l *HydraLogic) AcceptConsentChallenge(req *types.AcceptConsentChallengeReq
 		},
 	})
 	if err != nil {
-		l.Errorf("AcceptConsentRequest failed: %v", err)
+		logger.Component("auth.hydra").Error(l.ctx, "accept hydra consent request failed",
+			logger.Event("auth.hydra.consent.accept.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("确认 Hydra 授权挑战失败")
 	}
 
@@ -324,7 +339,10 @@ func (l *HydraLogic) AcceptLogoutChallenge(req *types.AcceptLogoutChallengeReq) 
 
 	redirectResp, err := cli.AcceptLogoutRequest(l.ctx, challenge)
 	if err != nil {
-		l.Errorf("AcceptLogoutRequest failed: %v", err)
+		logger.Component("auth.hydra").Error(l.ctx, "accept hydra logout request failed",
+			logger.Event("auth.hydra.logout.accept.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("确认 Hydra 登出挑战失败")
 	}
 

@@ -197,6 +197,7 @@ services:
     depends_on:
       <<: *app-dependencies
       system: {condition: service_healthy}
+      resource: {condition: service_healthy}
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8893/healthz/ready"]

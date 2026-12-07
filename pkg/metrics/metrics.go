@@ -56,6 +56,17 @@ const (
 	MQStreamStateLength = "length"
 	// MQStreamStatePending 表示 Redis Stream 消费组中未 ACK 的挂起消息数（XPENDING）。
 	MQStreamStatePending = "pending"
+
+	// LogPipelineResultQueued 表示日志条目成功进入异步日志管线缓冲队列。
+	LogPipelineResultQueued = "queued"
+	// LogPipelineResultOK 表示异步日志管线后台投递至消息队列成功。
+	LogPipelineResultOK = "ok"
+	// LogPipelineResultError 表示异步日志管线后台投递失败且无可用降级记录器。
+	LogPipelineResultError = "error"
+	// LogPipelineResultDropped 表示异步日志管线缓冲满或已关闭导致条目被丢弃。
+	LogPipelineResultDropped = "dropped"
+	// LogPipelineResultFallback 表示异步日志管线后台投递失败后降级写入兜底记录器。
+	LogPipelineResultFallback = "fallback"
 )
 
 // defaultJobDurationBuckets 定义覆盖 5ms 至 5min 的后台任务执行耗时分桶。
@@ -99,6 +110,8 @@ type Collector struct {
 	MQConsumeDurationSeconds *prometheus.HistogramVec
 	// MQStreamBacklog Redis Stream 积压长度或 Pending 条目数（标签：service, topic, state）。
 	MQStreamBacklog *prometheus.GaugeVec
+	// LogPipelineEventsTotal 异步日志管线事件总数计数器（标签：service, topic, result）。
+	LogPipelineEventsTotal *prometheus.CounterVec
 }
 
 var (
@@ -251,10 +264,19 @@ func NewCollector() *Collector {
 		[]string{"service", "topic", "state"},
 	)
 
+	logPipelineEventsTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_logpipeline_events_total",
+			Help: "Total number of asynchronous log pipeline events by service, topic and result.",
+		},
+		[]string{"service", "topic", "result"},
+	)
+
 	reg.MustRegister(
 		httpReqs, httpDur, grpcReqs, grpcDur, dbQueries, dbDur, settingsReads, settingsInvalidations,
 		jobRuns, jobDur, jobLastSuccess, jobInFlight, jobBacklog,
 		mqPublishTotal, mqConsumeTotal, mqConsumeDuration, mqStreamBacklog,
+		logPipelineEventsTotal,
 	)
 
 	return &Collector{
@@ -276,6 +298,7 @@ func NewCollector() *Collector {
 		MQConsumeTotal:                 mqConsumeTotal,
 		MQConsumeDurationSeconds:       mqConsumeDuration,
 		MQStreamBacklog:                mqStreamBacklog,
+		LogPipelineEventsTotal:         logPipelineEventsTotal,
 	}
 }
 
@@ -637,6 +660,40 @@ func (c *Collector) SetMQStreamBacklog(service, topic, state string, count float
 // SetMQStreamBacklog 向全局默认 Collector 设置 Redis Stream 积压长度或 Pending 条目数。
 func SetMQStreamBacklog(service, topic, state string, count float64) {
 	DefaultCollector().SetMQStreamBacklog(service, topic, state, count)
+}
+
+func normalizeLogPipelineResult(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case LogPipelineResultQueued:
+		return LogPipelineResultQueued
+	case LogPipelineResultOK:
+		return LogPipelineResultOK
+	case LogPipelineResultError:
+		return LogPipelineResultError
+	case LogPipelineResultDropped:
+		return LogPipelineResultDropped
+	case LogPipelineResultFallback:
+		return LogPipelineResultFallback
+	default:
+		return LogPipelineResultError
+	}
+}
+
+// RecordLogPipelineEvent 在当前 Collector 中记录一次异步日志管线事件计数。
+// result 严格归一化至 queued / dropped / fallback / ok / error 五项低基数枚举，空 service 或 topic 兜底为 unknown。
+func (c *Collector) RecordLogPipelineEvent(service, topic, result string) {
+	if c == nil || c.LogPipelineEventsTotal == nil {
+		return
+	}
+	svc := normalizeLowCardinalityLabel(service)
+	tp := normalizeLowCardinalityLabel(topic)
+	res := normalizeLogPipelineResult(result)
+	c.LogPipelineEventsTotal.WithLabelValues(svc, tp, res).Inc()
+}
+
+// RecordLogPipelineEvent 向全局默认 Collector 记录一次异步日志管线事件计数。
+func RecordLogPipelineEvent(service, topic, result string) {
+	DefaultCollector().RecordLogPipelineEvent(service, topic, result)
 }
 
 // PathNormalizer 定义针对特定业务路径前缀的自定义归一化函数。

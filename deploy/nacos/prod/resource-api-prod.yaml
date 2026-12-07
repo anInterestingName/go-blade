@@ -15,11 +15,18 @@ RpcServer:
   ListenOn: 0.0.0.0:9004
   Timeout: 5000
 
+# 非 dev 环境必填：用于加密存储第三方 OSS 凭据的主密钥（建议 32+ 字节独立随机串）
+# CryptoMasterKey: "<32+字节独立随机主密钥>"
+# 可选：用于商城私有数字资料下载签名的 32 字节标准 Base64 密钥（留空时仅禁用私有下载托管）
+# CommerceDownloadKey: "<32字节随机值标准Base64>"
+
 OSS:
   Driver: local
   BaseDir: ./data/oss
   BucketName: blade
   MaxFileSize: 20971520
+  # 可选：本地存储预签名固定密钥，建议配置以避免容器重启后既有 15 分钟预览签名链接提前失效
+  # SecretKey: "<独立随机签名密钥>"
 
 MQ:
   ServiceName: service-resource

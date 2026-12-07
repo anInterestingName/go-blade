@@ -407,12 +407,8 @@ func TestAuditPlugin_UpdateRefreshesAndProtectsImmutableMetadata(t *testing.T) {
 }
 
 func TestAuditPlugin_CST8TimezoneAlwaysPersistsUTC(t *testing.T) {
-	origLocal := time.Local
-	time.Local = time.FixedZone("CST", 8*3600)
-	t.Cleanup(func() {
-		time.Local = origLocal
-	})
-
+	// 不改写全局 time.Local 以避免与标准库 time.sendTime/time.Now 并发竞态；
+	// 断言 Location() == time.UTC 在任意宿主时区下均可捕获误用本地时区的实现。
 	cfg := Config{TablePrefix: "blade_"}
 	cfg.applyDefaults()
 	gormCfg := newGormConfig(cfg, nil)

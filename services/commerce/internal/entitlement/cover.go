@@ -7,6 +7,7 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	rv1 "github.com/go-blade/api/proto/resource/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
@@ -16,6 +17,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+var coverLogger = logger.Component("commerce.entitlement.cover")
 
 type coverResource interface {
 	PutCommerceCover(context.Context, *rv1.PutCommerceCoverRequest, ...grpc.CallOption) (*rv1.RegisterCommerceAssetResponse, error)
@@ -29,6 +32,10 @@ func (e Service) UploadCover(ctx context.Context, r *v1.UploadProductCoverReques
 	}
 	resource, ok := e.Resource.(coverResource)
 	if !ok {
+		coverLogger.Error(ctx, "commerce cover unavailable: resource client not configured",
+			logger.Event("commerce.cover.unavailable"),
+			logger.String("operation", "upload"),
+		)
 		return nil, domain.Fail(xerr.CommerceFileUnavailable)
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -38,6 +45,12 @@ func (e Service) UploadCover(ctx context.Context, r *v1.UploadProductCoverReques
 		return nil, domain.Invalid()
 	}
 	if err != nil || result.GetAttachId() <= 0 {
+		coverLogger.Error(ctx, "commerce cover upload failed",
+			logger.Event("commerce.cover.upload.failed"),
+			logger.String(logger.FieldGRPCCode, status.Code(err).String()),
+			logger.Int64("attach_id", result.GetAttachId()),
+			logger.Err(err),
+		)
 		return nil, domain.Fail(xerr.CommerceFileUnavailable)
 	}
 	id := snowflake.ID(result.GetAttachId())
@@ -52,6 +65,11 @@ func (e Service) GetCover(ctx context.Context, r *v1.IDRequest) (*v1.ShopCover, 
 	}
 	resource, ok := e.Resource.(coverResource)
 	if !ok {
+		coverLogger.Error(ctx, "commerce cover unavailable: resource client not configured",
+			logger.Event("commerce.cover.unavailable"),
+			logger.String("operation", "read"),
+			logger.String("attach_id", id.String()),
+		)
 		return nil, domain.Fail(xerr.CommerceFileUnavailable)
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -61,6 +79,13 @@ func (e Service) GetCover(ctx context.Context, r *v1.IDRequest) (*v1.ShopCover, 
 		return nil, domain.Fail(xerr.CommerceNotFound)
 	}
 	if err != nil || len(result.GetContent()) == 0 || len(result.GetContent()) > rv1.CommerceCoverMaxBytes {
+		coverLogger.Error(ctx, "commerce cover read failed",
+			logger.Event("commerce.cover.read.failed"),
+			logger.String("attach_id", id.String()),
+			logger.String(logger.FieldGRPCCode, status.Code(err).String()),
+			logger.Int("size", len(result.GetContent())),
+			logger.Err(err),
+		)
 		return nil, domain.Fail(xerr.CommerceFileUnavailable)
 	}
 	return &v1.ShopCover{ContentType: result.GetContentType(), Content: result.GetContent()}, nil

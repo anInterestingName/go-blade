@@ -3,13 +3,16 @@ package rpc
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/url"
+	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
@@ -22,9 +25,21 @@ import (
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
+)
+
+const (
+	maxPanicValueRunes = 512
+	maxPanicStackRunes = 4096
+)
+
+var (
+	panicBearerPattern   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
+	panicDSNPassPattern  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
+	panicSecretKVPattern = regexp.MustCompile(`(?i)("?(?:password|passwd|pwd|secret|token|access_token|refresh_token|authorization|cookie|api_key|apikey|access_key|private_key|client_secret|dsn|pass|verify_code|captcha|card_content)"?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}\]]+)`)
 )
 
 // 常量定义，与 HTTP Header 及 RPC Metadata 对齐
@@ -96,7 +111,19 @@ func ServerUnaryInterceptor() grpc.UnaryServerInterceptor {
 		if security := processMachine.Load(); security != nil {
 			ctx, err = security.authorize(ctx, info.FullMethod)
 			if err != nil {
-				metrics.RecordGRPC("go-blade-grpc", info.FullMethod, status.Code(err).String(), time.Since(startTime))
+				duration := time.Since(startTime)
+				code := status.Code(err)
+				metrics.RecordGRPC("go-blade-grpc", info.FullMethod, code.String(), duration)
+				logCtx := ctx
+				if incomingMD, hasMD := metadata.FromIncomingContext(ctx); hasMD {
+					logCtx = trace.ExtractGRPCMetadata(logCtx, incomingMD)
+				}
+				logger.Component("grpc.server").Warn(logCtx, "gRPC machine authentication denied",
+					logger.Event("grpc.machine_auth.denied"),
+					logger.String(logger.FieldRPCMethod, info.FullMethod),
+					logger.String(logger.FieldGRPCCode, code.String()),
+					logger.DurationMs(duration),
+				)
 				return nil, err
 			}
 		}
@@ -135,18 +162,40 @@ func ServerUnaryInterceptor() grpc.UnaryServerInterceptor {
 			}
 		}
 
-		// 2. 异常捕获 (Panic Recover) 与指标/日志打点
+		// 2. 异常捕获 (Panic Recover) 与结构化宽事件指标/日志打点
 		defer func() {
+			grpcLog := logger.Component("grpc.server")
 			if r := recover(); r != nil {
-				logx.WithContext(ctx).Errorf("[gRPC-PANIC] method: %s, panic: %v", info.FullMethod, r)
-				err = status.Errorf(codes.Internal, "internal server error: %v", r)
+				grpcLog.Error(ctx, "gRPC handler panicked",
+					logger.Event("grpc.panic"),
+					logger.String(logger.FieldRPCMethod, info.FullMethod),
+					logger.String("panic", sanitizePanicText(fmt.Sprint(r), maxPanicValueRunes)),
+					logger.String(logger.FieldStack, sanitizePanicText(string(debug.Stack()), maxPanicStackRunes)),
+				)
+				err = status.Error(codes.Internal, "internal server error")
 			}
 			duration := time.Since(startTime)
-			metrics.RecordGRPC("go-blade-grpc", info.FullMethod, status.Code(err).String(), duration)
+			code := status.Code(err)
+			metrics.RecordGRPC("go-blade-grpc", info.FullMethod, code.String(), duration)
+
+			attrs := []logger.Attr{
+				logger.Event("grpc.request"),
+				logger.String(logger.FieldRPCMethod, info.FullMethod),
+				logger.String(logger.FieldGRPCCode, code.String()),
+				logger.DurationMs(duration),
+			}
 			if err != nil {
-				logx.WithContext(ctx).Errorf("[gRPC-ERR] %s (%v) -> error: %v", info.FullMethod, duration, err)
-			} else {
-				logx.WithContext(ctx).Infof("[gRPC-OK] %s (%v)", info.FullMethod, duration)
+				attrs = append(attrs, logger.String(logger.FieldError, sanitizePanicText(status.Convert(err).Message(), maxPanicValueRunes)))
+			}
+			switch grpcRequestLogLevel(info.FullMethod, code) {
+			case logger.LevelDebug:
+				grpcLog.Debug(ctx, "gRPC request completed", attrs...)
+			case logger.LevelInfo:
+				grpcLog.Info(ctx, "gRPC request completed", attrs...)
+			case logger.LevelWarn:
+				grpcLog.Warn(ctx, "gRPC request completed with client error", attrs...)
+			default:
+				grpcLog.Error(ctx, "gRPC request failed", attrs...)
 			}
 		}()
 
@@ -155,6 +204,45 @@ func ServerUnaryInterceptor() grpc.UnaryServerInterceptor {
 
 		return resp, err
 	}
+}
+
+func grpcRequestLogLevel(fullMethod string, code codes.Code) logger.Level {
+	switch code {
+	case codes.OK:
+		if strings.HasPrefix(fullMethod, healthMethodPrefix) {
+			return logger.LevelDebug
+		}
+		return logger.LevelInfo
+	case codes.InvalidArgument,
+		codes.NotFound,
+		codes.AlreadyExists,
+		codes.FailedPrecondition,
+		codes.OutOfRange,
+		codes.Unauthenticated,
+		codes.PermissionDenied,
+		codes.Canceled:
+		return logger.LevelWarn
+	default:
+		return logger.LevelError
+	}
+}
+
+func sanitizePanicText(raw string, maxRunes int) string {
+	if raw == "" {
+		return ""
+	}
+	masked := panicBearerPattern.ReplaceAllString(raw, "$1 ******")
+	masked = panicDSNPassPattern.ReplaceAllString(masked, "${1}******${3}")
+	masked = panicSecretKVPattern.ReplaceAllString(masked, "${1}******")
+	return truncateRunesUTF8(masked, maxRunes)
+}
+
+func truncateRunesUTF8(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes]) + "...(truncated)"
 }
 
 func firstMDValue(md metadata.MD, key string) string {

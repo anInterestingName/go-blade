@@ -1,0 +1,300 @@
+# =============================================================================
+# go-blade + Saber 生产业务应用编排栈（纯拉取 GHCR 镜像，与中间件解耦）
+# 架构约束：
+# - 方案 A：全部 8 个后端微服务以 Nacos 为唯一事实来源（运行开关、DB/Redis 连接与凭据、JWT/CSRF/Crypto 密钥统一在 Nacos prod 维护）；
+# - 全部后端服务以 APP_ENV=prod 运行，经 https://nacos-tls:8848 从 BLADE_RPC 组内存加载全链路 TLS 与机器 OAuth2 凭据；
+# - 仅 ingress 暴露公网 80/443，service-gateway、saber 与 7 个业务微服务严禁直曝宿主机端口；
+# - 发版运维任务（migrate / grant-runtime / seed-prod / nacos-publish / rpc-bootstrap）归入 ops profile。
+# =============================================================================
+name: blade-app
+
+x-app-hardening: &app-hardening
+  restart: unless-stopped
+  stop_grace_period: 30s
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-probe: &probe
+  interval: 5s
+  timeout: 3s
+  retries: 24
+
+x-backend-env: &backend-env
+  APP_ENV: prod
+  SSL_CERT_FILE: /run/ca/ca.pem
+  TZ: Asia/Shanghai
+  NACOS_USERNAME: ${NACOS_USERNAME:?请在 .env.app 设置 NACOS_USERNAME}
+  NACOS_PASSWORD: ${NACOS_PASSWORD:?请在 .env.app 设置 NACOS_PASSWORD}
+
+x-backend-app: &backend-app
+  <<: *app-hardening
+  entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i | awk "{print \$1}")"; exec /app/server "$$@"', "--"]
+  command: ["-f", "/app/bootstrap/nacos.yaml"]
+  volumes:
+    - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
+    - ${BLADE_RPC_PKI_DIR:?请在 .env.app 设置 BLADE_RPC_PKI_DIR}/ca.pem:/run/ca/ca.pem:ro
+  networks:
+    - blade-net
+
+services:
+  # ===========================================================================
+  # 一次性发版运维任务（profiles: ["ops"]，通过 docker compose --profile ops run --rm ... 按需执行）
+  # ===========================================================================
+  migrate:
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/blade-migrate:${BLADE_IMAGE_TAG:?请在 .env.app 设置 BLADE_IMAGE_TAG}
+    profiles: ["ops"]
+    restart: "no"
+    environment:
+      BLADE_MIGRATION_DSN: ${BLADE_MIGRATION_DSN:?请在 .env.app 设置 BLADE_MIGRATION_DSN}
+      TZ: Asia/Shanghai
+    networks:
+      - blade-net
+
+  grant-runtime:
+    image: postgres:18-alpine
+    profiles: ["ops"]
+    restart: "no"
+    environment:
+      PGHOST: ${BLADE_DB_HOST:-postgres}
+      PGPORT: ${BLADE_DB_PORT:-5432}
+      PGDATABASE: ${BLADE_DB_NAME:-blade}
+      PGUSER: ${BLADE_MIGRATION_DB_USER:-blade_migration}
+      PGPASSWORD: ${BLADE_MIGRATION_DB_PASSWORD:?请在 .env.app 设置 BLADE_MIGRATION_DB_PASSWORD}
+    entrypoint: ["/bin/sh", "/grant-runtime.sh"]
+    volumes:
+      - ./grant-runtime.sh:/grant-runtime.sh:ro
+    networks:
+      - blade-net
+
+  seed-prod:
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/blade-migrate:${BLADE_IMAGE_TAG:?}
+    profiles: ["ops"]
+    restart: "no"
+    command: ["-seed-prod"]
+    environment:
+      BLADE_MIGRATION_DSN: ${BLADE_MIGRATION_DSN:?请在 .env.app 设置 BLADE_MIGRATION_DSN}
+      BLADE_ADMIN_EMAIL: ${BLADE_ADMIN_EMAIL:-}
+      BLADE_ADMIN_PASSWORD: ${BLADE_ADMIN_PASSWORD:-}
+      BLADE_ADMIN_NAME: ${BLADE_ADMIN_NAME:-}
+      BLADE_ROOT_DEPT_NAME: ${BLADE_ROOT_DEPT_NAME:-}
+      BLADE_ROOT_DEPT_FULL_NAME: ${BLADE_ROOT_DEPT_FULL_NAME:-}
+      BLADE_INIT_PASSWORD: ${BLADE_INIT_PASSWORD:-}
+      TZ: Asia/Shanghai
+    networks:
+      - blade-net
+
+  nacos-publish:
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/nacos-publish:${BLADE_IMAGE_TAG:?}
+    profiles: ["ops"]
+    restart: "no"
+    environment:
+      APP_ENV: prod
+      SSL_CERT_FILE: /run/ca/ca.pem
+      NACOS_USERNAME: ${NACOS_USERNAME:?}
+      NACOS_PASSWORD: ${NACOS_PASSWORD:?}
+      NACOS_HOST: ${BLADE_NACOS_INIT_HOST:-nacos}
+      NACOS_PORT: ${BLADE_NACOS_INIT_PORT:-8848}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        wget -qO- --post-data="password=$$NACOS_PASSWORD" "http://$${NACOS_HOST}:$${NACOS_PORT}/nacos/v3/auth/user/admin" >/dev/null 2>&1 || true
+        for config in \
+          /configs/prod/blade-common-prod.yaml \
+          /configs/prod/system-api-prod.yaml \
+          /configs/prod/resource-api-prod.yaml \
+          /configs/prod/auth-api-prod.yaml \
+          /configs/prod/desk-api-prod.yaml \
+          /configs/prod/ai-api-prod.yaml \
+          /configs/prod/commerce-api-prod.yaml \
+          /configs/prod/vpn-api-prod.yaml \
+          /configs/prod/gateway-api-prod.yaml; do
+          /app/server -f /app/bootstrap/nacos.yaml -source "$$config" -preserve-existing
+        done
+    volumes:
+      - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
+      - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
+      - ../../nacos/prod:/configs/prod:ro
+    networks:
+      - blade-net
+
+  rpc-bootstrap:
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/rpc-bootstrap:${BLADE_IMAGE_TAG:?}
+    profiles: ["ops"]
+    restart: "no"
+    environment:
+      APP_ENV: prod
+      SSL_CERT_FILE: /run/ca/ca.pem
+      NACOS_USERNAME: ${NACOS_USERNAME:?}
+      NACOS_PASSWORD: ${NACOS_PASSWORD:?}
+      BLADE_RPC_HYDRA_ADMIN_URL: ${BLADE_HYDRA_ADMIN_URL:-http://hydra:4445}
+      BLADE_RPC_ISSUER: ${BLADE_RPC_ISSUER:-https://hydra-rpc/}
+      BLADE_RPC_TENANTS: ${BLADE_RPC_TENANTS:-000000}
+      BLADE_RPC_TOKEN_TTL: ${BLADE_RPC_TOKEN_TTL:-300s}
+      BLADE_RPC_GROUP: BLADE_RPC
+      BLADE_RPC_BOOTSTRAP_SEED: ${BLADE_RPC_BOOTSTRAP_SEED:?请在 .env.app 设置 >=32 字节 BLADE_RPC_BOOTSTRAP_SEED}
+      BLADE_RPC_PKI_DIR: /run/pki
+    command: ["-f", "/app/bootstrap/nacos.yaml", "-policies", "/app/deploy/rpc/policies.json", "-pki-dir", "/run/pki"]
+    volumes:
+      - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
+      - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?}:/run/pki:ro
+    networks:
+      - blade-net
+
+  # ===========================================================================
+  # 后端核心微服务（默认随 up -d 启动）
+  # ===========================================================================
+  service-system:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-system:${BLADE_IMAGE_TAG:?}
+    environment:
+      <<: *backend-env
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8889/healthz/ready"]
+
+  service-resource:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-resource:${BLADE_IMAGE_TAG:?}
+    environment:
+      <<: *backend-env
+    volumes:
+      - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
+      - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
+      - blade-oss-data:/app/data/oss
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8891/healthz/ready"]
+
+  service-auth:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-auth:${BLADE_IMAGE_TAG:?}
+    environment:
+      <<: *backend-env
+    depends_on:
+      service-system:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8888/healthz/ready"]
+
+  service-desk:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-desk:${BLADE_IMAGE_TAG:?}
+    environment:
+      <<: *backend-env
+    depends_on:
+      service-system:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8890/healthz/ready"]
+
+  service-ai:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-ai:${BLADE_IMAGE_TAG:?}
+    environment:
+      <<: *backend-env
+    depends_on:
+      service-system:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8892/healthz/ready"]
+
+  service-commerce:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-commerce:${BLADE_IMAGE_TAG:?}
+    environment:
+      <<: *backend-env
+    volumes:
+      - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
+      - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
+      - ${BLADE_COMMERCE_KEYRING_DIR:?请在 .env.app 设置 BLADE_COMMERCE_KEYRING_DIR}/card-keyring.yaml:/app/keyring/card-keyring.yaml:ro
+    depends_on:
+      service-system:
+        condition: service_healthy
+      service-resource:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8893/healthz/ready"]
+
+  # 可选 VPN 与履约服务（通过 --profile vpn 按需开启）
+  service-vpn:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-vpn:${BLADE_IMAGE_TAG:?}
+    profiles: ["vpn"]
+    environment:
+      <<: *backend-env
+    volumes:
+      - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
+      - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
+      - ${BLADE_VPN_KEYRING_DIR:-./unused-vpn}/panel-keyring.json:/app/secrets/panel-keyring.json:ro
+    depends_on:
+      service-system:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8894/healthz/ready"]
+
+  service-gateway:
+    <<: *backend-app
+    image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-gateway:${BLADE_IMAGE_TAG:?}
+    environment:
+      <<: *backend-env
+    # 网关就绪仅依赖基础认证鉴权服务（auth/system），不强绑定业务资源服务
+    depends_on:
+      service-system:
+        condition: service_healthy
+      service-auth:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz/ready"]
+
+  # ===========================================================================
+  # 前端 Saber 与单域名 HTTPS 同源入口
+  # ===========================================================================
+  saber:
+    <<: *app-hardening
+    image: ${SABER_IMAGE_REGISTRY:-ghcr.io/aninterestingname}/saber:${SABER_IMAGE_TAG:?请在 .env.app 设置 SABER_IMAGE_TAG}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+    networks:
+      - blade-net
+
+  ingress:
+    <<: *app-hardening
+    image: nginx:1.27-alpine
+    ports:
+      - "${BLADE_HTTP_PORT:-80}:80"
+      - "${BLADE_HTTPS_PORT:-443}:443"
+    volumes:
+      - ../../ingress/nginx-single-domain-https.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${BLADE_INGRESS_TLS_DIR:?请在 .env.app 设置 BLADE_INGRESS_TLS_DIR}/ingress-cert.pem:/run/secrets/ingress-cert.pem:ro
+      - ${BLADE_INGRESS_TLS_DIR:?}/ingress-key.pem:/run/secrets/ingress-key.pem:ro
+    depends_on:
+      service-gateway:
+        condition: service_healthy
+      saber:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+    networks:
+      - blade-net
+
+networks:
+  blade-net:
+    name: ${BLADE_NETWORK_NAME:-blade-net}
+    external: true
+
+volumes:
+  blade-oss-data:

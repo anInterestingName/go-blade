@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/go-blade/pkg/logger"
 )
 
 const defaultFlightTimeout = 10 * time.Second
@@ -77,7 +77,12 @@ func (g *Singleflight[T]) Do(ctx context.Context, key string, fn func(context.Co
 				if r := recover(); r != nil {
 					call.val = zero
 					call.err = fmt.Errorf("%w: %v", ErrSingleflightPanic, r)
-					logx.WithContext(runCtx).Errorf("[cache] singleflight loader panic on key=%s: %v\n%s", key, r, debug.Stack())
+					logger.Component("cache.singleflight").Error(runCtx, "singleflight loader panic recovered",
+						logger.Event("cache.singleflight.panic"),
+						logger.String("key", key),
+						logger.String("panic", fmt.Sprint(r)),
+						logger.String(logger.FieldStack, string(debug.Stack())),
+					)
 				}
 				g.mu.Lock()
 				delete(g.flights, key)

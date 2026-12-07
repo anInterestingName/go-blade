@@ -26,10 +26,16 @@ Auth:
     BatchSize: 500
     MaxBatchesPerRun: 20
     GracePeriodSeconds: 3600
+  HydraAdminURL: http://hydra:4445
   ClientScopes: [blade.api.read, openid, profile, offline_access]
   ClientAudiences: []
   ClientRedirectURIs: []
-  # ClientSecretKey 由独立 Secret 注入环境变量 AUTH_CLIENT_SECRET_KEY
+  # ClientSecretKey 须填入 >=32 字节独立随机密钥（用于客户端凭据 HMAC 派生）
+  # ClientSecretKey: "<32+字节独立随机密钥>"
+
+# Phase 2 待办（按需开通邮箱验证码登录/注册/找回密码时在 Nacos 取消注释并填入 >=32 字节密钥）：
+# Email:
+#   HMACSecret: "<32+字节独立随机密钥>"
 
 Prometheus:
   Host: 0.0.0.0

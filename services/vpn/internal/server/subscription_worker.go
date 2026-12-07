@@ -9,15 +9,17 @@ import (
 
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/vpn/internal/marzban"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
+
+var vpnWorkerLogger = logger.Component("vpn.subscription_worker")
 
 const (
 	subscriptionPollInterval = 2 * time.Second
@@ -403,33 +405,44 @@ func (s *Server) transitionSubscription(ctx context.Context, db *gorm.DB, row su
 }
 
 func logVPNSubscriptionError(ctx context.Context, row subscription, stage string, err error) {
-	logVPNSubscriptionReason(ctx, row, stage, vpnWorkerErrorCategory(err))
+	logVPNWorkerErrorWithSkip(ctx, 2, "VPN 订阅任务处理异常", "vpn.subscription.worker_failed", row.ID, row.TenantID, row.PanelKey, stage, vpnWorkerErrorCategory(err))
 }
 
 func logVPNSubscriptionReason(ctx context.Context, row subscription, stage, reason string) {
-	logVPNWorkerError(ctx, "VPN 订阅任务处理异常", row.ID, row.TenantID, row.PanelKey, stage, reason)
+	logVPNWorkerErrorWithSkip(ctx, 2, "VPN 订阅任务处理异常", "vpn.subscription.worker_failed", row.ID, row.TenantID, row.PanelKey, stage, reason)
 }
 
 // logVPNWorkerError 输出脱敏后的结构化 VPN 后台任务异常日志，仅允许非敏感标识与错误分类。
 func logVPNWorkerError(ctx context.Context, msg string, subscriptionID snowflake.ID, tenantID, panelKey, stage, reason string) {
-	fields := make([]logx.LogField, 0, 5)
+	event := "vpn.subscription.worker_failed"
+	if strings.Contains(stage, "traffic") {
+		event = "vpn.traffic.worker_failed"
+	}
+	logVPNWorkerErrorWithSkip(ctx, 2, msg, event, subscriptionID, tenantID, panelKey, stage, reason)
+}
+
+func logVPNWorkerErrorWithSkip(ctx context.Context, callerSkip int, msg, event string, subscriptionID snowflake.ID, tenantID, panelKey, stage, reason string) {
+	attrs := make([]logger.Attr, 0, 6)
+	if event != "" {
+		attrs = append(attrs, logger.Event(event))
+	}
 	if subscriptionID != 0 {
-		fields = append(fields, logx.Field("subscription_id", subscriptionID.String()))
+		attrs = append(attrs, logger.String("subscription_id", subscriptionID.String()))
 	}
 	if tenantID == "" {
 		tenantID = tenant.FromTenant(ctx)
 	}
 	if tenantID != "" {
-		fields = append(fields, logx.Field("tenant_id", tenantID))
+		attrs = append(attrs, logger.String(logger.FieldTenantID, tenantID))
 	}
 	if panelKey != "" {
-		fields = append(fields, logx.Field("panel_key", panelKey))
+		attrs = append(attrs, logger.String("panel_key", panelKey))
 	}
-	fields = append(fields,
-		logx.Field("stage", stage),
-		logx.Field("reason", reason),
+	attrs = append(attrs,
+		logger.String("stage", stage),
+		logger.String("reason", reason),
 	)
-	logx.WithContext(ctx).Errorw(msg, fields...)
+	vpnWorkerLogger.WithCallerSkip(callerSkip).Error(ctx, msg, attrs...)
 }
 
 // vpnWorkerErrorCategory 将 VPN 后台任务的底层错误归并为安全枚举分类，严禁透传原始错误正文、凭据、响应体或订阅链接。

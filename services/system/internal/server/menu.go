@@ -8,11 +8,11 @@ import (
 	"github.com/go-blade/api/events"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -34,7 +34,10 @@ func (s *SystemServer) GetMenuTree(ctx context.Context, req *systemv1.GetMenuTre
 
 	var menus []model.Menu
 	if err := query.Order("sort asc, id asc").Find(&menus).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query menus failed: %v", err)
+		logger.Component("system.menu").Error(ctx, "query menus failed",
+			logger.Event("system.menu.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query menus failed")
 	}
 
@@ -110,7 +113,10 @@ func (s *SystemServer) SaveMenu(ctx context.Context, req *systemv1.SaveMenuReque
 		if err := s.executeWithRBACOutbox(ctx, "save_menu", nil, nil, func(tx *gorm.DB) error {
 			return tx.Create(&menu).Error
 		}); err != nil {
-			logx.WithContext(ctx).Errorf("create menu failed: %v", err)
+			logger.Component("system.menu").Error(ctx, "create menu failed",
+				logger.Event("system.menu.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create menu failed")
 		}
 		return &systemv1.SaveMenuResponse{Id: menu.ID.Int64()}, nil
@@ -121,7 +127,10 @@ func (s *SystemServer) SaveMenu(ctx context.Context, req *systemv1.SaveMenuReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "菜单不存在", "Menu item not found"))
 		}
-		logx.WithContext(ctx).Errorf("query menu for update failed: %v", err)
+		logger.Component("system.menu").Error(ctx, "query menu for update failed",
+			logger.Event("system.menu.update_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query menu failed")
 	}
 
@@ -139,7 +148,10 @@ func (s *SystemServer) SaveMenu(ctx context.Context, req *systemv1.SaveMenuReque
 	if err := s.executeWithRBACOutbox(ctx, "save_menu", nil, nil, func(tx *gorm.DB) error {
 		return tx.Model(&model.Menu{}).Where("id = ? AND is_deleted = 0", req.Id).Updates(updates).Error
 	}); err != nil {
-		logx.WithContext(ctx).Errorf("update menu failed: %v", err)
+		logger.Component("system.menu").Error(ctx, "update menu failed",
+			logger.Event("system.menu.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update menu failed")
 	}
 
@@ -192,7 +204,10 @@ func (s *SystemServer) DeleteMenus(ctx context.Context, req *systemv1.DeleteMenu
 		return nil
 	})
 	if err != nil {
-		logx.WithContext(ctx).Errorf("delete menus failed: %v", err)
+		logger.Component("system.menu").Error(ctx, "delete menus failed",
+			logger.Event("system.menu.delete.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "delete menus failed")
 	}
 	if affected > 0 {

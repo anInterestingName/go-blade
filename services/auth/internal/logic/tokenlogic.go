@@ -11,6 +11,7 @@ import (
 
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/ratelimit"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -18,7 +19,6 @@ import (
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/go-blade/services/auth/internal/types"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"gorm.io/gorm"
@@ -26,7 +26,6 @@ import (
 
 // TokenLogic Token 业务逻辑处理器。
 type TokenLogic struct {
-	logx.Logger
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
 }
@@ -90,7 +89,6 @@ func (l *TokenLogic) GetLoginProtector() *LoginProtector {
 // NewTokenLogic 构造 TokenLogic 实例。
 func NewTokenLogic(ctx context.Context, svcCtx *svc.ServiceContext) *TokenLogic {
 	return &TokenLogic{
-		Logger: logx.WithContext(ctx),
 		ctx:    ctx,
 		svcCtx: svcCtx,
 	}
@@ -110,7 +108,10 @@ func (l *TokenLogic) Token(req *types.TokenReq) (*jwt.TokenResult, error) {
 
 	tokenResult, err := l.svcCtx.JWTHandler.GenerateTokenCtx(l.ctx, *payload)
 	if err != nil {
-		l.Errorf("GenerateToken failed: %v", err)
+		logger.Component("auth.token").Error(l.ctx, "generate token failed",
+			logger.Event("auth.token.generate.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("生成令牌失败")
 	}
 
@@ -144,7 +145,10 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 
 	pass, err := pkgcaptcha.VerifyCaptcha(l.ctx, captchaKey, captchaCode, true)
 	if err != nil {
-		l.Errorf("VerifyCaptcha failed: %v", err)
+		logger.Component("auth.token").Error(l.ctx, "verify captcha failed",
+			logger.Event("auth.token.captcha.failed"),
+			logger.Err(err),
+		)
 		return nil, nil, xerr.NewErrMsg("验证码服务异常")
 	}
 	if !pass {
@@ -172,7 +176,9 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 
 	// 4. 数据库真实用户凭据与状态校验（严禁任何假账号兜底）
 	if l.svcCtx.DB == nil {
-		l.Errorf("database is not initialized")
+		logger.Component("auth.token").Error(l.ctx, "auth database not initialized",
+			logger.Event("auth.token.db.uninitialized"),
+		)
 		return nil, nil, xerr.NewErrMsg("认证数据源未就绪")
 	}
 
@@ -183,7 +189,10 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, xerr.NewLocalizedCodeError(l.ctx, xerr.UserNotFound, "用户不存在或已被禁用", "The user does not exist or has been disabled")
 		}
-		l.Errorf("Query user failed: %v", err)
+		logger.Component("auth.token").Error(dbCtx, "query user failed",
+			logger.Event("auth.token.user_query.failed"),
+			logger.Err(err),
+		)
 		return nil, nil, xerr.NewErrMsg("查询用户信息异常")
 	}
 
@@ -247,7 +256,10 @@ func (l *TokenLogic) verifyEmailAccount(req *types.TokenReq) (*jwt.TokenPayload,
 	var user model.User
 	err = l.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND account = ? AND email = ? AND is_deleted = 0", tenantID, account, account).First(&user).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		l.Errorf("查询邮箱账号失败: %v", err)
+		logger.Component("auth.token").Error(ctx, "query email account failed",
+			logger.Event("auth.token.email_user_query.failed"),
+			logger.Err(err),
+		)
 		return nil, nil, xerr.NewErrMsg("查询用户信息异常")
 	}
 	if err != nil || user.Status != 1 || user.Account != account || user.Email != account {

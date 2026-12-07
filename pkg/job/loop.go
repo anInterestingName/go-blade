@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // DefaultLoopInterval 表示 RunLoop 未显式配置轮询间隔时的默认间隔（1 秒）。
@@ -109,11 +109,12 @@ func runLoopIteration(ctx context.Context, service, name string, idleMetrics boo
 		if r := recover(); r != nil {
 			panicked = true
 			collector.RecordJobRun(service, name, metrics.JobResultPanic, time.Since(start))
-			logx.WithContext(ctx).Errorw("[job] panic recovered in RunLoop",
-				logx.Field("service", service),
-				logx.Field("job", name),
-				logx.Field("panic", sanitizePanicSummary(r)),
-				logx.Field("stack", sanitizeSensitiveText(string(debug.Stack()))),
+			logger.Component("job.loop").Error(ctx, "panic recovered in RunLoop",
+				logger.Event("job.loop.panic"),
+				logger.String("job_service", service),
+				logger.String("job", name),
+				logger.String("panic", sanitizePanicSummary(r)),
+				logger.String(logger.FieldStack, sanitizeSensitiveText(string(debug.Stack()))),
 			)
 		}
 	}()

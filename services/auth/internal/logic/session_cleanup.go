@@ -11,13 +11,13 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/job"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/services/auth/internal/config"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -98,9 +98,15 @@ func (c *BrowserSessionCleaner) RunOnce(ctx context.Context) (BrowserSessionClea
 	result.Truncated = consumedTruncated
 	if err != nil {
 		if result.DeletedConsumed > 0 {
-			logx.WithContext(ctx).Errorf(
-				"[browser-session-cleanup] partial cleanup before error: cutoff=%d deleted_sessions=%d(%d batches) deleted_consumed=%d(%d batches) truncated=%t err=%v",
-				cutoff, result.DeletedSessions, result.SessionBatches, result.DeletedConsumed, result.ConsumedBatches, result.Truncated, err,
+			logger.Component("auth.session_cleanup").Error(ctx, "browser session cleanup partial failure",
+				logger.Event("auth.session_cleanup.partial_failed"),
+				logger.Int64("cutoff", cutoff),
+				logger.Int64("deleted_sessions", result.DeletedSessions),
+				logger.Int("session_batches", result.SessionBatches),
+				logger.Int64("deleted_consumed", result.DeletedConsumed),
+				logger.Int("consumed_batches", result.ConsumedBatches),
+				logger.Bool("truncated", result.Truncated),
+				logger.Err(err),
 			)
 		}
 		return result, err
@@ -112,18 +118,29 @@ func (c *BrowserSessionCleaner) RunOnce(ctx context.Context) (BrowserSessionClea
 	result.Truncated = result.Truncated || sessionsTruncated
 	if err != nil {
 		if result.DeletedSessions > 0 || result.DeletedConsumed > 0 {
-			logx.WithContext(ctx).Errorf(
-				"[browser-session-cleanup] partial cleanup before error: cutoff=%d deleted_sessions=%d(%d batches) deleted_consumed=%d(%d batches) truncated=%t err=%v",
-				cutoff, result.DeletedSessions, result.SessionBatches, result.DeletedConsumed, result.ConsumedBatches, result.Truncated, err,
+			logger.Component("auth.session_cleanup").Error(ctx, "browser session cleanup partial failure",
+				logger.Event("auth.session_cleanup.partial_failed"),
+				logger.Int64("cutoff", cutoff),
+				logger.Int64("deleted_sessions", result.DeletedSessions),
+				logger.Int("session_batches", result.SessionBatches),
+				logger.Int64("deleted_consumed", result.DeletedConsumed),
+				logger.Int("consumed_batches", result.ConsumedBatches),
+				logger.Bool("truncated", result.Truncated),
+				logger.Err(err),
 			)
 		}
 		return result, err
 	}
 
 	if result.DeletedSessions > 0 || result.DeletedConsumed > 0 {
-		logx.WithContext(ctx).Infof(
-			"[browser-session-cleanup] cutoff=%d deleted_sessions=%d(%d batches) deleted_consumed=%d(%d batches) truncated=%t",
-			cutoff, result.DeletedSessions, result.SessionBatches, result.DeletedConsumed, result.ConsumedBatches, result.Truncated,
+		logger.Component("auth.session_cleanup").Info(ctx, "browser session cleanup completed",
+			logger.Event("auth.session_cleanup.completed"),
+			logger.Int64("cutoff", cutoff),
+			logger.Int64("deleted_sessions", result.DeletedSessions),
+			logger.Int("session_batches", result.SessionBatches),
+			logger.Int64("deleted_consumed", result.DeletedConsumed),
+			logger.Int("consumed_batches", result.ConsumedBatches),
+			logger.Bool("truncated", result.Truncated),
 		)
 	}
 	return result, nil
@@ -363,9 +380,9 @@ func WithAuthRiverMetrics(collector *metrics.Collector) AuthBackgroundOption {
 }
 
 // WithAuthRiverLogger 为 auth RiverRuntime 注入自定义 slog 日志记录器。
-func WithAuthRiverLogger(logger *slog.Logger) AuthBackgroundOption {
+func WithAuthRiverLogger(l *slog.Logger) AuthBackgroundOption {
 	return func(o *authBackgroundOptions) {
-		o.logger = logger
+		o.logger = l
 	}
 }
 

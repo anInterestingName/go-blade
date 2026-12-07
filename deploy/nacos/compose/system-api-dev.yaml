@@ -38,7 +38,7 @@ OutboxCleanup:
   MaxBatchesPerRun: 20
   AlertPendingAgeSeconds: 600
 
-# 审计/邮件/异常日志留存清理（合规审慎默认关闭，须按客户合规留存周期确认后再显式设为 true）。
+# 审计/邮件/异常/通用日志留存清理（合规审慎默认关闭，须按客户合规留存周期确认后再显式设为 true）。
 LogRetentionCleanup:
   Enabled: false
   CronSpec: "0 30 3 * * *"
@@ -47,3 +47,4 @@ LogRetentionCleanup:
   APILogRetentionDays: 30
   MailDeliveryLogRetentionDays: 30
   ErrorLogRetentionDays: 90
+  UsualLogRetentionDays: 30

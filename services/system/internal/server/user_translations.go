@@ -8,10 +8,10 @@ import (
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/translation"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/status"
 )
 
@@ -95,7 +95,11 @@ func (s *SystemServer) attachUserTranslations(ctx context.Context, records []*sy
 		rows[i].PostIDs = splitRelationIDs(record.GetPostId())
 	}
 	fields, err := s.userTranslations.Resolve(ctx, rows, func(source string, err error) {
-		logx.WithContext(ctx).Errorf("user translation source %s failed: %v", source, err)
+		logger.Component("system.user_translations").Error(ctx, "user translation source resolve failed",
+			logger.Event("system.user_translations.resolve.failed"),
+			logger.String("source", source),
+			logger.Err(err),
+		)
 	})
 	if err != nil {
 		return status.FromContextError(err).Err()

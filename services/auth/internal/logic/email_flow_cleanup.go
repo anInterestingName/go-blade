@@ -6,12 +6,12 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/config"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/riverqueue/river"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -137,11 +137,12 @@ func (c *EmailFlowCleaner) RunOnce(ctx context.Context) (EmailFlowCleanupResult,
 	}
 
 	if result.Deleted > 0 {
-		logx.WithContext(ctx).Infow("[auth-email-flow-cleanup] completed",
-			logx.Field("cutoff", cutoff),
-			logx.Field("deleted", result.Deleted),
-			logx.Field("batches", result.Batches),
-			logx.Field("truncated", result.Truncated),
+		logger.Component("auth.email_flow_cleanup").Info(ctx, "auth email flow cleanup completed",
+			logger.Event("auth.email_flow_cleanup.completed"),
+			logger.Int64("cutoff", cutoff),
+			logger.Int64("deleted", result.Deleted),
+			logger.Int("batches", result.Batches),
+			logger.Bool("truncated", result.Truncated),
 		)
 	}
 	return result, nil

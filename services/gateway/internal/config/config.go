@@ -64,8 +64,11 @@ func (c Config) ValidateBrowserSession() error {
 	return nil
 }
 
-// Validate 校验网关安全配置（委托 ValidateBrowserSession，供 pkgconfig.LoadService 自动执行）。
+// Validate 校验网关日志与安全配置（供 pkgconfig.LoadService 自动执行）。
 func (c Config) Validate() error {
+	if err := c.Logging.Validate(); err != nil {
+		return err
+	}
 	return c.ValidateBrowserSession()
 }
 

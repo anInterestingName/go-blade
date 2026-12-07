@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/config"
 	"github.com/riverqueue/river"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -21,7 +21,10 @@ const (
 	tableLogAPI          = "blade_log_api"
 	tableMailDeliveryLog = "blade_mail_delivery_log"
 	tableLogError        = "blade_log_error"
+	tableLogUsual        = "blade_log_usual"
 )
+
+var logCleanupLogger = logger.Component("system.log_cleanup")
 
 // LogRetentionCleanupArgs 定义系统日志留存清理周期作业的 River 参数载荷。
 type LogRetentionCleanupArgs struct{}
@@ -43,7 +46,7 @@ type TableCleanupStats struct {
 	Skipped bool
 }
 
-// LogRetentionCleanupResult 汇总三张系统日志表的单轮留存清理统计。
+// LogRetentionCleanupResult 汇总四张系统日志表的单轮留存清理统计。
 type LogRetentionCleanupResult struct {
 	// APILog 对应 blade_log_api 的清理统计。
 	APILog TableCleanupStats
@@ -51,9 +54,11 @@ type LogRetentionCleanupResult struct {
 	MailDeliveryLog TableCleanupStats
 	// ErrorLog 对应 blade_log_error 的清理统计。
 	ErrorLog TableCleanupStats
+	// UsualLog 对应 blade_log_usual 的清理统计。
+	UsualLog TableCleanupStats
 }
 
-// LogRetentionCleaner 是面向系统审计、邮件投递与异常日志表的无状态有界分批留存清理器。
+// LogRetentionCleaner 是面向系统审计、邮件投递、异常与通用运行日志表的无状态有界分批留存清理器。
 // 遵循合规审慎原则：仅在 cfg.IsEnabled() 为 true 时执行；清理每张表前先通过 Migrator().HasTable 校验，
 // 并按时间索引小批量按主键分批物理删除，绝不执行无界全表 DELETE。
 type LogRetentionCleaner struct {
@@ -82,7 +87,7 @@ func (c *LogRetentionCleaner) now() time.Time {
 	return time.Now().UTC()
 }
 
-// RunOnce 执行一轮三张日志表的有界小批量留存清理。
+// RunOnce 执行一轮四张日志表的有界小批量留存清理。
 // 当未初始化 DB 或配置未显式开启（默认 Enabled=false）时安全返回零统计与 nil 错误。
 func (c *LogRetentionCleaner) RunOnce(ctx context.Context) (LogRetentionCleanupResult, error) {
 	var result LogRetentionCleanupResult
@@ -111,18 +116,25 @@ func (c *LogRetentionCleaner) RunOnce(ctx context.Context) (LogRetentionCleanupR
 	if result.ErrorLog, err = c.cleanupTable(crossCtx, tableLogError, "created_at", c.cfg.EffectiveErrorLogRetentionDays(), now, batchSize, maxBatches); err != nil {
 		return result, err
 	}
+	if result.UsualLog, err = c.cleanupTable(crossCtx, tableLogUsual, "create_time", c.cfg.EffectiveUsualLogRetentionDays(), now, batchSize, maxBatches); err != nil {
+		return result, err
+	}
 
-	if result.APILog.Deleted > 0 || result.MailDeliveryLog.Deleted > 0 || result.ErrorLog.Deleted > 0 {
-		logx.WithContext(ctx).Infow("[system-log-retention-cleanup] completed",
-			logx.Field("api_deleted", result.APILog.Deleted),
-			logx.Field("api_batches", result.APILog.Batches),
-			logx.Field("api_truncated", result.APILog.Truncated),
-			logx.Field("mail_deleted", result.MailDeliveryLog.Deleted),
-			logx.Field("mail_batches", result.MailDeliveryLog.Batches),
-			logx.Field("mail_truncated", result.MailDeliveryLog.Truncated),
-			logx.Field("error_deleted", result.ErrorLog.Deleted),
-			logx.Field("error_batches", result.ErrorLog.Batches),
-			logx.Field("error_truncated", result.ErrorLog.Truncated),
+	if result.APILog.Deleted > 0 || result.MailDeliveryLog.Deleted > 0 || result.ErrorLog.Deleted > 0 || result.UsualLog.Deleted > 0 {
+		logCleanupLogger.Info(ctx, "log retention cleanup completed",
+			logger.Event("system.log_cleanup.completed"),
+			logger.Int64("api_deleted", result.APILog.Deleted),
+			logger.Int("api_batches", result.APILog.Batches),
+			logger.Bool("api_truncated", result.APILog.Truncated),
+			logger.Int64("mail_deleted", result.MailDeliveryLog.Deleted),
+			logger.Int("mail_batches", result.MailDeliveryLog.Batches),
+			logger.Bool("mail_truncated", result.MailDeliveryLog.Truncated),
+			logger.Int64("error_deleted", result.ErrorLog.Deleted),
+			logger.Int("error_batches", result.ErrorLog.Batches),
+			logger.Bool("error_truncated", result.ErrorLog.Truncated),
+			logger.Int64("usual_deleted", result.UsualLog.Deleted),
+			logger.Int("usual_batches", result.UsualLog.Batches),
+			logger.Bool("usual_truncated", result.UsualLog.Truncated),
 		)
 	}
 	return result, nil

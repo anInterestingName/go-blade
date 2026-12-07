@@ -6,10 +6,10 @@ import (
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -35,14 +35,20 @@ func (s *SystemServer) ListPosts(ctx context.Context, req *systemv1.ListPostsReq
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count posts failed: %v", err)
+		logger.Component("system.post").Error(ctx, "count posts failed",
+			logger.Event("system.post.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count posts failed")
 	}
 
 	var posts []model.Post
 	offset := int((current - 1) * size)
 	if err := query.Order("sort asc, id desc").Offset(offset).Limit(int(size)).Find(&posts).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list posts failed: %v", err)
+		logger.Component("system.post").Error(ctx, "list posts failed",
+			logger.Event("system.post.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list posts failed")
 	}
 
@@ -113,7 +119,10 @@ func (s *SystemServer) SavePost(ctx context.Context, req *systemv1.SavePostReque
 			Status:   postStatus,
 		}
 		if err := s.svcCtx.DB.WithContext(ctx).Create(&post).Error; err != nil {
-			logx.WithContext(ctx).Errorf("create post failed: %v", err)
+			logger.Component("system.post").Error(ctx, "create post failed",
+				logger.Event("system.post.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create post failed")
 		}
 		return &systemv1.SavePostResponse{Id: post.ID.Int64()}, nil
@@ -146,7 +155,10 @@ func (s *SystemServer) SavePost(ctx context.Context, req *systemv1.SavePostReque
 		"status":    postStatus,
 	}
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Post{}).Where("id = ? AND is_deleted = 0", req.GetId()).Updates(updates).Error; err != nil {
-		logx.WithContext(ctx).Errorf("update post failed: %v", err)
+		logger.Component("system.post").Error(ctx, "update post failed",
+			logger.Event("system.post.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update post failed")
 	}
 	return &systemv1.SavePostResponse{Id: existing.ID.Int64()}, nil
@@ -163,7 +175,10 @@ func (s *SystemServer) DeletePosts(ctx context.Context, req *systemv1.DeletePost
 
 	res := s.svcCtx.DB.WithContext(ctx).Model(&model.Post{}).Where("id IN ? AND is_deleted = 0", req.GetIds()).Update("is_deleted", 1)
 	if res.Error != nil {
-		logx.WithContext(ctx).Errorf("delete posts failed: %v", res.Error)
+		logger.Component("system.post").Error(ctx, "delete posts failed",
+			logger.Event("system.post.delete.failed"),
+			logger.Err(res.Error),
+		)
 		return nil, status.Error(codes.Internal, "delete posts failed")
 	}
 	return &systemv1.DeletePostsResponse{Affected: res.RowsAffected}, nil

@@ -10,10 +10,10 @@ import (
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -116,17 +116,17 @@ func (s *SystemSender) SendWithPurpose(ctx context.Context, to, code, purpose st
 	}, pkgrpc.WithoutRetry())
 	if err != nil {
 		// 仅记录场景、租户与状态码，严禁在日志中输出验证码明文或收件人原文。
-		logx.WithContext(rpcCtx).Errorw("system mail delivery failed",
-			logx.Field("scene_code", sceneCode),
-			logx.Field("tenant_id", tenantID),
-			logx.Field("grpc_code", status.Code(err).String()),
+		logger.Component("auth.mail.system").Error(rpcCtx, "system mail delivery failed",
+			logger.Event("auth.mail.system.delivery.failed"),
+			logger.String("scene_code", sceneCode),
+			logger.String(logger.FieldGRPCCode, status.Code(err).String()),
 		)
 		return fmt.Errorf("邮件服务投递失败（%s）: %w", status.Code(err).String(), err)
 	}
 	if resp == nil || !resp.GetAccepted() {
-		logx.WithContext(rpcCtx).Errorw("system mail delivery not accepted",
-			logx.Field("scene_code", sceneCode),
-			logx.Field("tenant_id", tenantID),
+		logger.Component("auth.mail.system").Error(rpcCtx, "system mail delivery not accepted",
+			logger.Event("auth.mail.system.delivery.rejected"),
+			logger.String("scene_code", sceneCode),
 		)
 		return errors.New("邮件服务未受理投递请求")
 	}
@@ -157,9 +157,9 @@ func CheckRuntimeStatus(ctx context.Context, client mailv1.MailServiceClient) (b
 		TenantId: tenantID,
 	})
 	if err != nil {
-		logx.WithContext(rpcCtx).Errorw("system mail runtime status probe failed",
-			logx.Field("tenant_id", tenantID),
-			logx.Field("grpc_code", status.Code(err).String()),
+		logger.Component("auth.mail.system").Error(rpcCtx, "system mail runtime status probe failed",
+			logger.Event("auth.mail.system.runtime_probe.failed"),
+			logger.String(logger.FieldGRPCCode, status.Code(err).String()),
 		)
 		return false, err
 	}

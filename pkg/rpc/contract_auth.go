@@ -16,9 +16,9 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -494,13 +494,21 @@ func sanitizeTenantForLog(tenantID string) string {
 }
 
 func logContractAuthDenied(ctx context.Context, fullMethod, service, caller, tenantID, reason string, code codes.Code) {
-	logx.WithContext(ctx).Errorw("服务端契约鉴权拒绝",
-		logx.Field("direction", "incoming"),
-		logx.Field("rpc_method", fullMethod),
-		logx.Field("service", service),
-		logx.Field("rpc_caller", caller),
-		logx.Field("tenant_id", sanitizeTenantForLog(tenantID)),
-		logx.Field("grpc_code", code.String()),
-		logx.Field("reason", reason),
-	)
+	attrs := []logger.Attr{
+		logger.Event("grpc.contract_auth.denied"),
+		logger.String("direction", "incoming"),
+		logger.String(logger.FieldRPCMethod, fullMethod),
+		logger.String("rpc_service", service),
+		logger.String("rpc_caller", caller),
+		logger.String(logger.FieldTenantID, sanitizeTenantForLog(tenantID)),
+		logger.String(logger.FieldGRPCCode, code.String()),
+		logger.String("reason", reason),
+	}
+	authLog := logger.Component("grpc.contract_auth")
+	switch code {
+	case codes.Internal, codes.Unavailable, codes.DeadlineExceeded:
+		authLog.Error(ctx, "服务端契约鉴权失败", attrs...)
+	default:
+		authLog.Warn(ctx, "服务端契约鉴权拒绝", attrs...)
+	}
 }

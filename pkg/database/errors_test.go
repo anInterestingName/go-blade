@@ -1,14 +1,13 @@
 package database
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"testing"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -45,10 +44,7 @@ func TestDuplicateKeyName(t *testing.T) {
 
 // TestInitGormConfigErrors 验证错误驱动、错误 DSN 和 TLS 选项不会泄露凭据。
 func TestInitGormConfigErrors(t *testing.T) {
-	var logs bytes.Buffer
-	previous := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	t.Cleanup(func() { logx.SetWriter(previous) })
+	logCap := logger.CaptureForTest(t)
 
 	for _, tc := range []Config{
 		{Driver: "synthetic_secret"},
@@ -63,5 +59,5 @@ func TestInitGormConfigErrors(t *testing.T) {
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "synthetic_secret")
 	}
-	require.NotContains(t, logs.String(), "synthetic_secret")
+	require.NotContains(t, logCap.Raw(), "synthetic_secret")
 }

@@ -6,10 +6,15 @@ Port: 8080
 
 # 替换为实际单域名同源入口的精确 HTTPS 来源（禁止通配符或尾部斜杠）
 CORSAllowedOrigins: [https://admin.example.com]
+# 可信内网代理网段：仅采信紧邻网关一跳的 ingress 容器网段（与 .env.infra 中 BLADE_NETWORK_SUBNET 一致）；
+# 若外层套有 CDN/SLB，请在边缘 ingress Nginx 层完成 real_ip 还原，不穿透配置公网 IP。
+TrustedProxyCIDRs:
+  - 172.30.0.0/24
 BrowserSession:
   Enabled: true
   Development: false
-  # 生产必须通过独立 Secret 向所有网关副本注入一致且 >=32 字节的随机 BLADE_CSRF_SECRET；缺失时网关启动阶段 Fail-Fast。
+  # 生产必须配置至少 32 字节的独立随机密钥，多副本保持一致；缺失时网关启动阶段 Fail-Fast。
+  # CSRFSecret: "<32+字节独立随机密钥>"
 
 Prometheus:
   Host: 0.0.0.0
@@ -59,6 +64,7 @@ Upstreams:
     Enabled: true
     Timeout: 5000
     NonBlock: true
+  # 可选 VPN 上游：已与网关 /healthz/ready 就绪探针解耦；未部署 service-vpn 时可保持 false，启用 --profile vpn 时保持 true。
   VPN:
     Enabled: true
     Timeout: 5000

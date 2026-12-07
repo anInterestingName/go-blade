@@ -8,6 +8,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/config"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,11 +55,21 @@ func openLogCleanupSQLiteDB(t *testing.T, createTables ...string) *gorm.DB {
 			);
 			CREATE INDEX idx_log_error_created_id ON blade_log_error (created_at, id);
 		`,
+		tableLogUsual: `
+			CREATE TABLE blade_log_usual (
+				id INTEGER PRIMARY KEY,
+				tenant_id VARCHAR(12) NOT NULL DEFAULT '000000',
+				service_id VARCHAR(64) NOT NULL DEFAULT '',
+				log_level VARCHAR(32) NOT NULL DEFAULT 'INFO',
+				create_time DATETIME NOT NULL
+			);
+			CREATE INDEX idx_log_usual_create_time_id ON blade_log_usual (create_time, id);
+		`,
 	}
 
 	targets := createTables
 	if len(targets) == 0 {
-		targets = []string{tableLogAPI, tableMailDeliveryLog, tableLogError}
+		targets = []string{tableLogAPI, tableMailDeliveryLog, tableLogError, tableLogUsual}
 	}
 	for _, tbl := range targets {
 		require.NoError(t, db.Exec(ddlMap[tbl]).Error)
@@ -81,6 +92,7 @@ func TestLogRetentionCleaner_DisabledByDefaultDeletesNothing(t *testing.T) {
 	require.NoError(t, db.Exec(`INSERT INTO blade_log_api (id, tenant_id, path, created_at) VALUES (1, '000000', '/a', ?)`, ancient).Error)
 	require.NoError(t, db.Exec(`INSERT INTO blade_mail_delivery_log (id, tenant_id, scene_code, create_time) VALUES (2, '000000', 'login', ?)`, ancient).Error)
 	require.NoError(t, db.Exec(`INSERT INTO blade_log_error (id, tenant_id, error_type, created_at) VALUES (3, '000000', 'panic', ?)`, ancient).Error)
+	require.NoError(t, db.Exec(`INSERT INTO blade_log_usual (id, tenant_id, service_id, log_level, create_time) VALUES (4, '000000', 'saber-web', 'ERROR', ?)`, ancient).Error)
 
 	// 零值配置默认 Enabled=false，绝不删除任何日志
 	cleaner := NewLogRetentionCleaner(db, config.LogRetentionCleanupConfig{}, func() time.Time { return now })
@@ -89,10 +101,12 @@ func TestLogRetentionCleaner_DisabledByDefaultDeletesNothing(t *testing.T) {
 	assert.Zero(t, res.APILog.Deleted)
 	assert.Zero(t, res.MailDeliveryLog.Deleted)
 	assert.Zero(t, res.ErrorLog.Deleted)
+	assert.Zero(t, res.UsualLog.Deleted)
 
 	assert.Equal(t, int64(1), countRows(t, db, tableLogAPI))
 	assert.Equal(t, int64(1), countRows(t, db, tableMailDeliveryLog))
 	assert.Equal(t, int64(1), countRows(t, db, tableLogError))
+	assert.Equal(t, int64(1), countRows(t, db, tableLogUsual))
 }
 
 func TestLogRetentionCleaner_PerTableBoundariesAndCrossTenant(t *testing.T) {
@@ -135,6 +149,21 @@ func TestLogRetentionCleaner_PerTableBoundariesAndCrossTenant(t *testing.T) {
 		now.Add(-89*24*time.Hour),
 	).Error)
 
+	// blade_log_usual（默认 30 天，时间列 create_time）：跨租户 2 条超期 + 1 条刚好边界 + 2 条保留
+	require.NoError(t, db.Exec(`INSERT INTO blade_log_usual (id, tenant_id, service_id, log_level, create_time) VALUES
+		(401, '000000', 'saber-web', 'ERROR', ?),
+		(402, '100002', 'service-system', 'WARN', ?),
+		(403, '100003', 'saber-web', 'INFO', ?),
+		(404, '000000', 'saber-web', 'INFO', ?),
+		(405, '100002', 'saber-web', 'ERROR', ?)`,
+		now.Add(-35*24*time.Hour),
+		now.Add(-31*24*time.Hour),
+		now.Add(-30*24*time.Hour),
+		now.Add(-29*24*time.Hour),
+		now.Add(-1*time.Hour),
+	).Error)
+
+	capture := logger.CaptureForTest(t)
 	enabled := true
 	mailDays := 15
 	cleaner := NewLogRetentionCleaner(db, config.LogRetentionCleanupConfig{
@@ -159,9 +188,26 @@ func TestLogRetentionCleaner_PerTableBoundariesAndCrossTenant(t *testing.T) {
 	assert.Equal(t, 1, res.ErrorLog.Batches)
 	assert.False(t, res.ErrorLog.Truncated)
 
+	assert.Equal(t, int64(3), res.UsualLog.Deleted)
+	assert.Equal(t, 1, res.UsualLog.Batches)
+	assert.False(t, res.UsualLog.Truncated)
+	assert.False(t, res.UsualLog.Skipped)
+
 	assert.Equal(t, int64(2), countRows(t, db, tableLogAPI))
 	assert.Equal(t, int64(1), countRows(t, db, tableMailDeliveryLog))
 	assert.Equal(t, int64(2), countRows(t, db, tableLogError))
+	assert.Equal(t, int64(2), countRows(t, db, tableLogUsual))
+
+	// 验证通过 pkg/logger 输出四表结构化统计日志
+	entries := capture.Entries()
+	require.Len(t, entries, 1)
+	assert.Equal(t, "INFO", entries[0][logger.FieldLevel])
+	assert.Equal(t, "system.log_cleanup", entries[0][logger.FieldComponent])
+	assert.Equal(t, "system.log_cleanup.completed", entries[0][logger.FieldEvent])
+	assert.Equal(t, float64(3), entries[0]["api_deleted"])
+	assert.Equal(t, float64(2), entries[0]["mail_deleted"])
+	assert.Equal(t, float64(2), entries[0]["error_deleted"])
+	assert.Equal(t, float64(3), entries[0]["usual_deleted"])
 }
 
 func TestLogRetentionCleaner_MaxBatchesTruncation(t *testing.T) {
@@ -189,6 +235,7 @@ func TestLogRetentionCleaner_MaxBatchesTruncation(t *testing.T) {
 	assert.True(t, res1.APILog.Truncated)
 	assert.True(t, res1.MailDeliveryLog.Skipped, "未建表应通过 HasTable 安全跳过")
 	assert.True(t, res1.ErrorLog.Skipped, "未建表应通过 HasTable 安全跳过")
+	assert.True(t, res1.UsualLog.Skipped, "未建表应通过 HasTable 安全跳过")
 	assert.Equal(t, int64(4), countRows(t, db, tableLogAPI))
 
 	// 第 2 轮：删完剩余 3 条过期记录，保留 1 条活跃记录，Truncated = false
@@ -208,6 +255,7 @@ func TestLogRetentionCleaner_SkipWhenRetentionDaysNonPositive(t *testing.T) {
 	require.NoError(t, db.Exec(`INSERT INTO blade_log_api (id, tenant_id, path, created_at) VALUES (1, '000000', '/a', ?)`, ancient).Error)
 	require.NoError(t, db.Exec(`INSERT INTO blade_mail_delivery_log (id, tenant_id, scene_code, create_time) VALUES (2, '000000', 'login', ?)`, ancient).Error)
 	require.NoError(t, db.Exec(`INSERT INTO blade_log_error (id, tenant_id, error_type, created_at) VALUES (3, '000000', 'err', ?)`, ancient).Error)
+	require.NoError(t, db.Exec(`INSERT INTO blade_log_usual (id, tenant_id, service_id, log_level, create_time) VALUES (4, '000000', 'saber-web', 'ERROR', ?)`, ancient).Error)
 
 	enabled := true
 	zeroDays := 0
@@ -216,6 +264,7 @@ func TestLogRetentionCleaner_SkipWhenRetentionDaysNonPositive(t *testing.T) {
 		Enabled:               &enabled,
 		APILogRetentionDays:   &zeroDays,
 		ErrorLogRetentionDays: &negDays,
+		UsualLogRetentionDays: &zeroDays,
 	}, func() time.Time { return now })
 
 	res, err := cleaner.RunOnce(context.Background())
@@ -226,10 +275,47 @@ func TestLogRetentionCleaner_SkipWhenRetentionDaysNonPositive(t *testing.T) {
 	assert.Equal(t, int64(1), res.MailDeliveryLog.Deleted)
 	assert.True(t, res.ErrorLog.Skipped)
 	assert.Zero(t, res.ErrorLog.Deleted)
+	assert.True(t, res.UsualLog.Skipped)
+	assert.Zero(t, res.UsualLog.Deleted)
 
 	assert.Equal(t, int64(1), countRows(t, db, tableLogAPI))
 	assert.Equal(t, int64(0), countRows(t, db, tableMailDeliveryLog))
 	assert.Equal(t, int64(1), countRows(t, db, tableLogError))
+	assert.Equal(t, int64(1), countRows(t, db, tableLogUsual))
+}
+
+func TestLogRetentionCleaner_UsualLogBatchTruncation(t *testing.T) {
+	db := openLogCleanupSQLiteDB(t, tableLogUsual)
+	now := time.Date(2026, 12, 6, 3, 30, 0, 0, time.UTC)
+
+	for i := 1; i <= 5; i++ {
+		ts := now.Add(-time.Duration(35+i) * 24 * time.Hour)
+		require.NoError(t, db.Exec(`INSERT INTO blade_log_usual (id, tenant_id, service_id, log_level, create_time) VALUES (?, '000000', 'saber-web', 'ERROR', ?)`, i, ts).Error)
+	}
+	require.NoError(t, db.Exec(`INSERT INTO blade_log_usual (id, tenant_id, service_id, log_level, create_time) VALUES (99, '000000', 'saber-web', 'INFO', ?)`, now.Add(-time.Hour)).Error)
+
+	enabled := true
+	usualDays := 30
+	cleaner := NewLogRetentionCleaner(db, config.LogRetentionCleanupConfig{
+		Enabled:               &enabled,
+		BatchSize:             2,
+		MaxBatchesPerRun:      2,
+		UsualLogRetentionDays: &usualDays,
+	}, func() time.Time { return now })
+
+	res1, err := cleaner.RunOnce(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), res1.UsualLog.Deleted)
+	assert.Equal(t, 2, res1.UsualLog.Batches)
+	assert.True(t, res1.UsualLog.Truncated)
+	assert.Equal(t, int64(2), countRows(t, db, tableLogUsual))
+
+	res2, err := cleaner.RunOnce(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res2.UsualLog.Deleted)
+	assert.Equal(t, 1, res2.UsualLog.Batches)
+	assert.False(t, res2.UsualLog.Truncated)
+	assert.Equal(t, int64(1), countRows(t, db, tableLogUsual))
 }
 
 func TestRegisterLogRetentionCleanupWorker(t *testing.T) {

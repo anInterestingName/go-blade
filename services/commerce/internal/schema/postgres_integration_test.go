@@ -6,6 +6,7 @@ package schema
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -125,6 +126,85 @@ func TestPostgreSQLCardDeliveryV2Upgrade(t *testing.T) {
 	postgresMustExec(t, db, `UPDATE blade_commerce_card SET is_deleted = 1, update_time = LOCALTIMESTAMP WHERE id = 92005`)
 	postgresMustExec(t, db, `INSERT INTO blade_commerce_card (id,sku_id,batch_id,ciphertext,key_version,content_hash,tenant_id,create_time,update_time,status,is_deleted)
 		VALUES (92006,92003,92004,'\x0304'::bytea,'v1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','000000',LOCALTIMESTAMP,LOCALTIMESTAMP,1,0)`)
+}
+
+// TestPostgreSQLSKUCoverAndShelfPolicyUpgrade 验证存量 000028 升级至 000029 的列默认值、可空语义、架构红线及与空库初始化一致性。
+func TestPostgreSQLSKUCoverAndShelfPolicyUpgrade(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "..", "deploy", "sql", "postgresql", "migrations")
+	ctx := t.Context()
+	fixture := newPostgresFixture(t)
+	db := fixture.admin
+	files, err := migration.NewRunner(db, os.DirFS(dir)).Discover()
+	require.NoError(t, err)
+	previous := fstest.MapFS{}
+	for _, file := range files {
+		if file.Version <= "000028" {
+			previous[file.FileName] = &fstest.MapFile{Data: []byte(file.SQL)}
+		}
+	}
+	applied, err := migration.NewRunner(db, previous).Up(ctx)
+	require.NoError(t, err)
+	require.Contains(t, applied, "000028")
+
+	// 插入 000028 存量数据：类目、商品、SKU、订单、订单项、租户策略。
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_category (id,name,tenant_id,create_time,update_time)
+		VALUES (93001,'升级测试类目','000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_product (id,category_id,code,name,delivery_type,description,cover_attach_id,tenant_id,create_time,update_time)
+		VALUES (93002,93001,'upg-29-p','升级测试商品','CARD','',77001,'000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_sku (id,product_id,code,name,points_price,tenant_id,create_time,update_time)
+		VALUES (93003,93002,'upg-29-s1','存量规格',100,'000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_order (id,order_no,buyer_id,buyer_dept_id,settlement_method,unit,total_points,completed_time,tenant_id,create_time,update_time)
+		VALUES (93004,'P93004',8,10,'POINTS','POINT',100,LOCALTIMESTAMP,'000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_order_item (id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,tenant_id,create_time)
+		VALUES (93005,93004,93002,93003,'升级测试商品','存量规格','upg-29-s1',1,'CARD',100,1,100,'000000',LOCALTIMESTAMP)`)
+	postgresMustExec(t, db, `INSERT INTO blade_commerce_shop_policy (id,default_exchange_notice,stock_display_mode,low_stock_threshold,tenant_id,create_time,update_time)
+		VALUES (93006,'存量须知','level',3,'000000',LOCALTIMESTAMP,LOCALTIMESTAMP)`)
+
+	// 增量升级至 000029，同时验证 VerifyPostgreSQL（表定义校验和与空库 100% 一致）与 VerifyPostgreSQLArchitectureRedlines。
+	require.NoError(t, ApplyPostgreSQL(ctx, db, dir))
+	require.NoError(t, VerifyPostgreSQLArchitectureRedlines(ctx, db))
+
+	var skuCover sql.NullInt64
+	err = db.Raw(`SELECT cover_attach_id FROM blade_commerce_sku WHERE id = 93003`).Row().Scan(&skuCover)
+	require.NoError(t, err)
+	require.False(t, skuCover.Valid, "存量 SKU cover_attach_id 必须默认为 NULL")
+
+	var itemCover sql.NullInt64
+	err = db.Raw(`SELECT cover_attach_id FROM blade_commerce_order_item WHERE id = 93005`).Row().Scan(&itemCover)
+	require.NoError(t, err)
+	require.False(t, itemCover.Valid, "存量 OrderItem cover_attach_id 必须默认为 NULL")
+
+	var shelfMode, stockMode string
+	var lowThreshold int32
+	err = db.Raw(`SELECT shelf_display_mode, stock_display_mode, low_stock_threshold FROM blade_commerce_shop_policy WHERE id = 93006`).
+		Row().Scan(&shelfMode, &stockMode, &lowThreshold)
+	require.NoError(t, err)
+	require.Equal(t, "flat", shelfMode, "存量 ShopPolicy 必须自动填充默认 flat 兼容老习惯")
+	require.Equal(t, "level", stockMode)
+	require.EqualValues(t, 3, lowThreshold)
+
+	// 验证新列读写与置空。
+	postgresMustExec(t, db, `UPDATE blade_commerce_sku SET cover_attach_id = 77002 WHERE id = 93003`)
+	err = db.Raw(`SELECT cover_attach_id FROM blade_commerce_sku WHERE id = 93003`).Row().Scan(&skuCover)
+	require.NoError(t, err)
+	require.True(t, skuCover.Valid)
+	require.EqualValues(t, 77002, skuCover.Int64)
+
+	postgresMustExec(t, db, `UPDATE blade_commerce_sku SET cover_attach_id = NULL WHERE id = 93003`)
+	err = db.Raw(`SELECT cover_attach_id FROM blade_commerce_sku WHERE id = 93003`).Row().Scan(&skuCover)
+	require.NoError(t, err)
+	require.False(t, skuCover.Valid)
+
+	postgresMustExec(t, db, `UPDATE blade_commerce_shop_policy SET shelf_display_mode = 'grouped' WHERE id = 93006`)
+	err = db.Raw(`SELECT shelf_display_mode FROM blade_commerce_shop_policy WHERE id = 93006`).Row().Scan(&shelfMode)
+	require.NoError(t, err)
+	require.Equal(t, "grouped", shelfMode)
+
+	// 幂等重跑 ApplyPostgreSQL 且迁移总数完整。
+	all, err := migration.NewRunner(db, os.DirFS(dir)).Applied(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, len(files))
+	require.NoError(t, ApplyPostgreSQL(ctx, db, dir))
 }
 
 // TestPostgreSQLCommerceMigrationAndReadiness 验证部署、权限分离和真实结构漂移检测。

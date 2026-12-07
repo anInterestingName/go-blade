@@ -2,7 +2,6 @@
 package recharge
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -14,13 +13,13 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/go-blade/pkg/crypto"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -248,10 +247,7 @@ func newTracingSQLiteRechargeService(t *testing.T, level gormlogger.LogLevel, sl
 
 // TestRechargeIdlePollSkipsTracingAndInfoSQL 验证三路空轮询跳过 OTel Span 与 INFO SQL 日志，不误抬高 Error 日志级别，且不影响 systemSession 正常追踪。
 func TestRechargeIdlePollSkipsTracingAndInfoSQL(t *testing.T) {
-	var output bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(prevLog)
+	logCap := logger.CaptureForTest(t)
 
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
@@ -262,11 +258,11 @@ func TestRechargeIdlePollSkipsTracingAndInfoSQL(t *testing.T) {
 		_ = provider.Shutdown(context.Background())
 	}()
 
-	// 1. Info 级别 Logger 下，三路空探测均应零新 Span、零 [GORM-SQL] / [GORM-ERR] 输出。
+	// 1. Info 级别 Logger 下，三路空探测均应零新 Span、零 db.query / db.error 输出。
 	svc, _ := newTracingSQLiteRechargeService(t, gormlogger.Info, 0)
 	ctx, session := svc.systemSession(context.Background())
 
-	output.Reset()
+	logCap.Reset()
 	before := len(recorder.Ended())
 	worked, err := svc.runCreditBatch(ctx, session)
 	require.NoError(t, err)
@@ -279,9 +275,7 @@ func TestRechargeIdlePollSkipsTracingAndInfoSQL(t *testing.T) {
 	require.False(t, worked)
 
 	require.Equal(t, before, len(recorder.Ended()), "空轮询探测不应产生任何 Tracing Span")
-	logged := output.String()
-	require.NotContains(t, logged, "[GORM-SQL]")
-	require.NotContains(t, logged, "[GORM-ERR]")
+	require.Empty(t, logCap.Entries(), "空轮询探测不应输出 GORM SQL 或错误日志: %s", logCap.Raw())
 
 	// 原 systemSession 的 Logger 级别必须保持为 Info，且直接使用 systemSession 执行查询必须保留正常 Tracing（保护 Notify/对账）。
 	gl, ok := session.DB.Logger.(*database.GormLogger)
@@ -291,10 +285,10 @@ func TestRechargeIdlePollSkipsTracingAndInfoSQL(t *testing.T) {
 	require.NoError(t, session.Table("payment_order").Count(&cnt).Error)
 	require.Greater(t, len(recorder.Ended()), before, "systemSession 共用路径必须保留正常 Tracing")
 
-	// 2. 模拟生产 DB.LogLevel=error 且极小慢阈值，确认 pollSession 不会把 Error 级误抬高到 Warn（严禁误报 [GORM-SLOW]）。
+	// 2. 模拟生产 DB.LogLevel=error 且极小慢阈值，确认 pollSession 不会把 Error 级误抬高到 Warn（严禁误报 db.slow_query）。
 	errSvc, _ := newTracingSQLiteRechargeService(t, gormlogger.Error, time.Nanosecond)
 	errCtx, errSession := errSvc.systemSession(context.Background())
-	output.Reset()
+	logCap.Reset()
 	before = len(recorder.Ended())
 
 	worked, err = errSvc.runCreditBatch(errCtx, errSession)
@@ -308,18 +302,12 @@ func TestRechargeIdlePollSkipsTracingAndInfoSQL(t *testing.T) {
 	require.False(t, worked)
 
 	require.Equal(t, before, len(recorder.Ended()), "Error 级别下的空轮询探测不应产生 Tracing Span")
-	logged = output.String()
-	require.NotContains(t, logged, "[GORM-SLOW]")
-	require.NotContains(t, logged, "[GORM-SQL]")
-	require.NotContains(t, logged, "[GORM-ERR]")
+	require.Empty(t, logCap.Entries(), "Error 级别空轮询不应误报慢 SQL 或错误日志: %s", logCap.Raw())
 }
 
 // TestRechargeActiveWorkPreservesTracingContext 验证命中真实待办后 postCredit/checkPayment/processRefund 保留完整 Tracing 与慢 SQL 记录。
 func TestRechargeActiveWorkPreservesTracingContext(t *testing.T) {
-	var output bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(prevLog)
+	logCap := logger.CaptureForTest(t)
 
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
@@ -422,7 +410,7 @@ func TestRechargeActiveWorkPreservesTracingContext(t *testing.T) {
 	assertActiveTrace := func(name string, run func(context.Context, *domain.Session) (bool, error), wantTable string) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
-			output.Reset()
+			logCap.Reset()
 			parentCtx, rootSpan := otel.Tracer("test").Start(context.Background(), "root-"+name)
 			rootTraceID := rootSpan.SpanContext().TraceID()
 			before := len(recorder.Ended())
@@ -442,7 +430,14 @@ func TestRechargeActiveWorkPreservesTracingContext(t *testing.T) {
 				}
 			}
 			require.Greater(t, matched, 0, "命中真实待办后必须保留归属同一 TraceID 的 %s 业务 SQL Span", wantTable)
-			require.Contains(t, output.String(), "[GORM-SLOW]", "命中真实待办后必须保留慢 SQL 记录")
+			var slowLogged bool
+			for _, entry := range logCap.Entries() {
+				if entry[logger.FieldComponent] == "gorm" && entry[logger.FieldEvent] == "db.slow_query" && entry[logger.FieldLevel] == "WARN" {
+					slowLogged = true
+					break
+				}
+			}
+			require.True(t, slowLogged, "命中真实待办后必须保留慢 SQL 结构化 WARN 记录: %s", logCap.Raw())
 		})
 	}
 

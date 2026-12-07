@@ -15,9 +15,14 @@ RpcServer:
 
 # 生产卡密密钥环必须由受保护 Secret 卷只读挂载至 /app/keyring/card-keyring.yaml
 CardKeyringFile: /app/keyring/card-keyring.yaml
+# Phase 2 待办：按需开通在线充值/直付时挂载只读密钥环并开启下方路径：
+# PaymentKeyringFile: /app/keyring/payment-keyring.yaml
 
 System:
   Timeout: 3000
+
+Resource:
+  Timeout: 5000
 
 AccountRoster: {}
 Settings: {}
@@ -31,8 +36,7 @@ FulfillmentProviders:
 DB:
   Driver: postgres
   LogLevel: warn
-MQ:
-  Enabled: false
+# MQ 开关默认继承 blade-common-prod.yaml（开启全栈 Redis Streams 时商城同步接入）。
 
 # 商城后台周期任务（经独立 river_commerce Schema 选主调度，Schema 由部署期 scripts/cmd/migrate 迁移）。
 BackgroundJobs:

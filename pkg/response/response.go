@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/rest/httpx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -160,24 +160,50 @@ func Fail(code int, msg string) *Response[any] {
 	}
 }
 
+type bizCodeRecorderKey struct{}
+
+// WithBizCodeRecorder 向上下文注入业务状态码记录回调，供外层 HTTP Access Log 中间件在不采集或解析响应体的情况下回填 biz_code。
+func WithBizCodeRecorder(ctx context.Context, record func(code int)) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if record == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, bizCodeRecorderKey{}, record)
+}
+
+func recordBizCode(ctx context.Context, code int) {
+	if ctx == nil {
+		return
+	}
+	if record, ok := ctx.Value(bizCodeRecorderKey{}).(func(int)); ok && record != nil {
+		record(code)
+	}
+}
+
 // OkJson 将成功的业务数据序列化为统一 JSON 格式并写入 HTTP 响应流。
 func OkJson[T any](ctx context.Context, w http.ResponseWriter, data T) {
+	recordBizCode(ctx, xerr.OK)
 	httpx.OkJsonCtx(ctx, w, SuccessCtx(ctx, data))
 }
 
 // OkJsonMsg 将携带自定义提示语的成功数据序列化为 JSON 写入 HTTP 响应流。
 func OkJsonMsg[T any](ctx context.Context, w http.ResponseWriter, msg string, data T) {
+	recordBizCode(ctx, xerr.OK)
 	httpx.OkJsonCtx(ctx, w, SuccessMsg(msg, data))
 }
 
 // FailJson 将业务失败响应序列化为 JSON 写入 HTTP 响应流。
 func FailJson(ctx context.Context, w http.ResponseWriter, code int, msg string) {
+	recordBizCode(ctx, code)
 	httpx.OkJsonCtx(ctx, w, Fail(code, xerr.LocalizeErrMsg(ctx, code, msg)))
 }
 
 // FailJsonWithStatus 将业务失败响应以指定的 HTTP 状态码写入 HTTP 响应流。
 // 例如鉴权拦截输出 HTTP 401 配合业务错误码。
 func FailJsonWithStatus(ctx context.Context, w http.ResponseWriter, httpStatus int, code int, msg string) {
+	recordBizCode(ctx, code)
 	httpx.WriteJsonCtx(ctx, w, httpStatus, Fail(code, xerr.LocalizeErrMsg(ctx, code, msg)))
 }
 
@@ -223,7 +249,10 @@ func ResultResponse(ctx context.Context, w http.ResponseWriter, resp any, err er
 		errCode = bizErr.GetCode()
 		errMsg = bizErr.GetMsg()
 	} else if isOutboundPolicyDenied(err) {
-		logx.WithContext(ctx).Errorf("[gRPC-API-ERR] outbound rpc policy missing: %v", err)
+		logger.Component("http.response").Error(ctx, "outbound rpc policy missing",
+			logger.Event("http.response.outbound_policy_denied"),
+			logger.Err(err),
+		)
 		notifyServerError(ctx, "rpc_outbound_policy_denied", err)
 		errCode, errMsg = xerr.ServiceUnavailable, ""
 	} else if gstatus, ok := status.FromError(err); ok {
@@ -233,16 +262,20 @@ func ResultResponse(ctx context.Context, w http.ResponseWriter, resp any, err er
 			errCode, errMsg = mapGrpcCodeToHTTP(gstatus.Code()), gstatus.Message()
 		}
 		if errCode == xerr.ServerCommonError {
-			logx.WithContext(ctx).Errorf("[gRPC-API-ERR] internal rpc error (code=%s): %s", gstatus.Code(), gstatus.Message())
+			// 下游 gRPC 边界已记录 ERROR，此处仅上报异常管线并脱敏文案，避免跨层重复刷 ERROR。
 			notifyServerError(ctx, "grpc_"+gstatus.Code().String(), err)
 			errMsg = ""
 		}
 	} else {
-		// 未知内部系统异常只在服务端保留详细信息。
-		logx.WithContext(ctx).Errorf("[API-ERR] internal server error: %+v", err)
+		// 网关本地未知非 gRPC 内部异常在服务端保留结构化 ERROR 并上报异常管线。
+		logger.Component("http.response").Error(ctx, "unhandled internal server error",
+			logger.Event("http.response.internal_error"),
+			logger.Err(err),
+		)
 		notifyServerError(ctx, "internal_error", err)
 	}
 
+	recordBizCode(ctx, errCode)
 	failed := Fail(errCode, xerr.LocalizeErrMsg(ctx, errCode, errMsg))
 	failed.Data = resp
 	httpx.OkJsonCtx(ctx, w, failed)

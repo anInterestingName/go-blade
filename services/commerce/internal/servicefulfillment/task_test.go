@@ -2,7 +2,6 @@
 package servicefulfillment
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -21,7 +21,6 @@ import (
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -34,10 +33,7 @@ import (
 
 // TestWorkerIdlePollDoesNotLogErrorOrCreateSpan 验证空闲轮询不打错误/SQL日志、不建 Span、不抬高 Error 日志级别，且真实异常仍可记录并脱敏。
 func TestWorkerIdlePollDoesNotLogErrorOrCreateSpan(t *testing.T) {
-	var output bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(prevLog)
+	logCap := logger.CaptureForTest(t)
 
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
@@ -90,7 +86,7 @@ func TestWorkerIdlePollDoesNotLogErrorOrCreateSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	output.Reset()
+	logCap.Reset()
 	beforeSpans := len(recorder.Ended())
 	found, err := Worker{DB: db, Tenant: "shop"}.DispatchOne(context.Background())
 	if err != nil {
@@ -99,16 +95,15 @@ func TestWorkerIdlePollDoesNotLogErrorOrCreateSpan(t *testing.T) {
 	if found {
 		t.Fatal("expected found=false on empty queue")
 	}
-	logged := output.String()
-	if strings.Contains(logged, "[GORM-ERR]") || strings.Contains(logged, "sensitive database operation failed") || strings.Contains(logged, "[GORM-SQL]") {
-		t.Fatalf("unexpected log output on idle poll: %s", logged)
+	if len(logCap.Entries()) > 0 {
+		t.Fatalf("unexpected log output on idle poll: %s", logCap.Raw())
 	}
 	if len(recorder.Ended()) != beforeSpans {
 		t.Fatalf("expected 0 new spans on idle poll, got %d", len(recorder.Ended())-beforeSpans)
 	}
 
 	// 模拟 commerce-api.yaml 中 DB.LogLevel=error 配置，确认不会把 Error 级别错误抬高到 Warn（如误报慢查询）。
-	output.Reset()
+	logCap.Reset()
 	beforeSpans = len(recorder.Ended())
 	errorDB := db.Session(&gorm.Session{
 		Logger: database.NewGormLogger(time.Nanosecond, gormlogger.Error),
@@ -120,9 +115,8 @@ func TestWorkerIdlePollDoesNotLogErrorOrCreateSpan(t *testing.T) {
 	if found {
 		t.Fatal("expected found=false on empty queue with error logger")
 	}
-	logged = output.String()
-	if strings.Contains(logged, "[GORM-ERR]") || strings.Contains(logged, "sensitive database operation failed") || strings.Contains(logged, "[GORM-SLOW]") || strings.Contains(logged, "[GORM-SQL]") {
-		t.Fatalf("unexpected log output with error logger on idle poll: %s", logged)
+	if len(logCap.Entries()) > 0 {
+		t.Fatalf("unexpected log output with error logger on idle poll: %s", logCap.Raw())
 	}
 	if len(recorder.Ended()) != beforeSpans {
 		t.Fatalf("expected 0 new spans on idle poll with error logger, got %d", len(recorder.Ended())-beforeSpans)
@@ -132,7 +126,7 @@ func TestWorkerIdlePollDoesNotLogErrorOrCreateSpan(t *testing.T) {
 	if err := db.Exec("DROP TABLE blade_commerce_fulfillment_task").Error; err != nil {
 		t.Fatal(err)
 	}
-	output.Reset()
+	logCap.Reset()
 	found, err = Worker{DB: errorDB, Tenant: "shop"}.DispatchOne(context.Background())
 	if err == nil {
 		t.Fatal("expected real database error after dropping table")
@@ -140,12 +134,20 @@ func TestWorkerIdlePollDoesNotLogErrorOrCreateSpan(t *testing.T) {
 	if found {
 		t.Fatal("expected found=false on query failure")
 	}
-	logged = output.String()
-	if !strings.Contains(logged, "[GORM-ERR]") || !strings.Contains(logged, "sensitive database operation failed") {
-		t.Fatalf("expected sanitized GORM error log on real failure, got: %s", logged)
+	var dbErrEntry map[string]any
+	for _, entry := range logCap.Entries() {
+		if entry[logger.FieldComponent] == "gorm" && entry[logger.FieldEvent] == "db.error" {
+			dbErrEntry = entry
+			break
+		}
 	}
-	if strings.Contains(logged, "blade_commerce_fulfillment_task") {
-		t.Fatalf("real SQL table name leaked in error log: %s", logged)
+	if dbErrEntry == nil || dbErrEntry[logger.FieldLevel] != "ERROR" ||
+		dbErrEntry[logger.FieldSQL] != "[sensitive SQL]" ||
+		!strings.Contains(fmt.Sprint(dbErrEntry[logger.FieldError]), "sensitive database operation failed") {
+		t.Fatalf("expected sanitized GORM error log on real failure, got: %s", logCap.Raw())
+	}
+	if strings.Contains(logCap.Raw(), "blade_commerce_fulfillment_task") {
+		t.Fatalf("real SQL table name leaked in error log: %s", logCap.Raw())
 	}
 }
 
@@ -266,10 +268,7 @@ func TestFulfillmentErrorCategorySanitization(t *testing.T) {
 
 // TestWorkerDispatchBackoffAndStructuredLogs 验证不同滞留时长下 next_attempt 按阶梯递增、上限 15m、滞留超 30m 告警、与 Processing NextCheckAt 互不冲突且日志含 task_id 与原因分类。
 func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
-	var output bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	defer logx.SetWriter(prevLog)
+	logCap := logger.CaptureForTest(t)
 
 	db := openFulfillmentTestDB(t)
 	now := domain.Now()
@@ -323,7 +322,7 @@ func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
 			}
 			require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
 
-			output.Reset()
+			logCap.Reset()
 			before := domain.Now()
 			found, err := worker.DispatchOne(context.Background())
 			after := domain.Now()
@@ -340,20 +339,40 @@ func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
 			require.False(t, saved.NextAttempt.Before(deltaMin), "next_attempt=%v 早于预期下界 %v", saved.NextAttempt, deltaMin)
 			require.False(t, saved.NextAttempt.After(deltaMax), "next_attempt=%v 晚于预期上界 %v", saved.NextAttempt, deltaMax)
 
-			logged := output.String()
-			require.Contains(t, logged, fmt.Sprintf(`"task_id":"%s"`, tc.taskID.String()))
-			require.Contains(t, logged, fmt.Sprintf(`"order_id":"%s"`, tc.orderID.String()))
-			require.Contains(t, logged, `"provider_code":"membership"`)
-			require.Contains(t, logged, `"stage":"submit_fulfillment"`)
-			require.Contains(t, logged, `"reason":"grpc_unavailable"`)
-			require.Contains(t, logged, `"ctx_err":"none"`)
-			require.NotContains(t, logged, "TOP_SECRET_FULFILLMENT_TOKEN")
+			entries := logCap.Entries()
+			require.NotContains(t, logCap.Raw(), "TOP_SECRET_FULFILLMENT_TOKEN")
+			require.NotContains(t, logCap.Raw(), "[ALERT]")
+
+			var failEntry, alertEntry map[string]any
+			for _, entry := range entries {
+				switch entry[logger.FieldEvent] {
+				case "commerce.fulfillment.task_failed":
+					failEntry = entry
+				case "commerce.fulfillment.task_stale":
+					alertEntry = entry
+				}
+			}
+			require.NotNil(t, failEntry, "expected task_failed structured log, raw=%s", logCap.Raw())
+			require.Equal(t, "ERROR", failEntry[logger.FieldLevel])
+			require.Equal(t, "commerce.servicefulfillment.worker", failEntry[logger.FieldComponent])
+			require.Equal(t, tc.taskID.String(), failEntry["task_id"])
+			require.Equal(t, tc.orderID.String(), failEntry["order_id"])
+			require.Equal(t, "membership", failEntry["provider_code"])
+			require.Equal(t, "submit_fulfillment", failEntry["stage"])
+			require.Equal(t, "grpc_unavailable", failEntry["reason"])
+			require.Equal(t, "none", failEntry["ctx_err"])
+			require.Equal(t, "shop", failEntry[logger.FieldTenantID])
 
 			if tc.wantAlert {
-				require.Contains(t, logged, "[ALERT] 商城持久履约任务持续未决超过滞留阈值")
-				require.Contains(t, logged, `"next_retry_seconds":900`)
+				require.NotNil(t, alertEntry, "expected commerce.fulfillment.task_stale alert log, raw=%s", logCap.Raw())
+				require.Equal(t, "WARN", alertEntry[logger.FieldLevel])
+				require.Equal(t, true, alertEntry["alert"])
+				require.Equal(t, "warning", alertEntry["severity"])
+				require.Equal(t, "商城持久履约任务持续未决超过滞留阈值", alertEntry[logger.FieldMessage])
+				require.Equal(t, float64(900), alertEntry["next_retry_seconds"])
+				require.Equal(t, tc.taskID.String(), alertEntry["task_id"])
 			} else {
-				require.NotContains(t, logged, "[ALERT]")
+				require.Nil(t, alertEntry, "unexpected stale alert log: %v", alertEntry)
 			}
 		})
 	}
@@ -398,7 +417,7 @@ func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
 		}
 		require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
 
-		output.Reset()
+		logCap.Reset()
 		found, err := procWorker.DispatchOne(context.Background())
 		require.NoError(t, err)
 		require.True(t, found)
@@ -408,7 +427,10 @@ func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
 		require.Equal(t, int32(fulfillment.Processing), saved.State)
 		require.NotNil(t, saved.NextAttempt)
 		require.Equal(t, targetCheck.Unix(), saved.NextAttempt.Unix())
-		require.NotContains(t, output.String(), "[ALERT]")
+		for _, entry := range logCap.Entries() {
+			require.NotEqual(t, "commerce.fulfillment.task_stale", entry[logger.FieldEvent])
+			require.NotEqual(t, true, entry["alert"])
+		}
 	})
 
 	// 验证 dispatch 遇到 ctx 取消/超时时日志准确输出 ctx_err 状态。
@@ -446,18 +468,25 @@ func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
 		}
 		require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
 
-		output.Reset()
+		logCap.Reset()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 		defer cancel()
 		found, err := timeoutWorker.DispatchOne(ctx)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.True(t, found)
 
-		logged := output.String()
-		require.Contains(t, logged, `"task_id":"50008"`)
-		require.Contains(t, logged, `"order_id":"60008"`)
-		require.Contains(t, logged, `"provider_code":"membership"`)
-		require.Contains(t, logged, `"ctx_err":"context_deadline_exceeded"`)
+		var matched bool
+		for _, entry := range logCap.Entries() {
+			if entry[logger.FieldEvent] == "commerce.fulfillment.task_failed" &&
+				entry["task_id"] == "50008" &&
+				entry["order_id"] == "60008" &&
+				entry["provider_code"] == "membership" &&
+				entry["ctx_err"] == "context_deadline_exceeded" {
+				matched = true
+				break
+			}
+		}
+		require.True(t, matched, "expected task_failed log with ctx_err=context_deadline_exceeded, raw=%s", logCap.Raw())
 	})
 
 	// 验证未注册交付方（resolve_provider 失败）时仍记录 task_id、order_id、provider_code 与安全错误分类。
@@ -479,16 +508,23 @@ func TestWorkerDispatchBackoffAndStructuredLogs(t *testing.T) {
 		}
 		require.NoError(t, db.Table(task.TableName()).Create(&task).Error)
 
-		output.Reset()
+		logCap.Reset()
 		found, err := worker.DispatchOne(context.Background())
 		require.NoError(t, err)
 		require.True(t, found)
 
-		logged := output.String()
-		require.Contains(t, logged, `"task_id":"50009"`)
-		require.Contains(t, logged, `"order_id":"60009"`)
-		require.Contains(t, logged, `"provider_code":"unknown_provider"`)
-		require.Contains(t, logged, `"stage":"resolve_provider"`)
-		require.Contains(t, logged, `"reason":"biz_code_`)
+		var matched bool
+		for _, entry := range logCap.Entries() {
+			if entry[logger.FieldEvent] == "commerce.fulfillment.task_failed" &&
+				entry["task_id"] == "50009" &&
+				entry["order_id"] == "60009" &&
+				entry["provider_code"] == "unknown_provider" &&
+				entry["stage"] == "resolve_provider" &&
+				strings.HasPrefix(fmt.Sprint(entry["reason"]), "biz_code_") {
+				matched = true
+				break
+			}
+		}
+		require.True(t, matched, "expected resolve_provider failure log, raw=%s", logCap.Raw())
 	})
 }

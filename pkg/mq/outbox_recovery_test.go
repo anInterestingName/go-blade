@@ -2,7 +2,6 @@
 package mq_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"path/filepath"
@@ -11,12 +10,12 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -137,10 +136,7 @@ func TestOutboxRelay_IdlePollDoesNotSpamInfoLogs(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(&mq.OutboxRecord{}))
 
-	var output bytes.Buffer
-	previous := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	t.Cleanup(func() { logx.SetWriter(previous) })
+	capture := logger.CaptureForTest(t)
 
 	broker := mq.NewMemoryBroker(mq.Config{})
 	t.Cleanup(func() { _ = broker.Close(context.Background()) })
@@ -155,7 +151,9 @@ func TestOutboxRelay_IdlePollDoesNotSpamInfoLogs(t *testing.T) {
 		require.Zero(t, sent)
 	}
 
-	require.NotContains(t, output.String(), "[GORM-SQL]", "OutboxRelay 后台高频轮询不应输出 [GORM-SQL] INFO 刷屏日志")
+	for _, entry := range capture.Entries() {
+		require.NotEqual(t, "gorm", entry[logger.FieldComponent], "OutboxRelay 后台高频轮询不应输出 GORM SQL INFO 刷屏日志")
+	}
 }
 
 // TestOutboxRelayRunner_StartFlushStop 验证 OutboxRelayRunner 在未启动即 FlushOnce、Start/Stop 生命周期下的投递语义。

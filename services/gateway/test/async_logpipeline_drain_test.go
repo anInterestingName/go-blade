@@ -248,18 +248,10 @@ func TestGateway_AsyncLogPipeline_NonBlockingAndGracefulDrain(t *testing.T) {
 
 	broker.unblockPublish()
 
-	// 验证 System 异步消费并持久化审计日志与脱敏异常日志
+	// 验证 System 异步消费并持久化审计日志与脱敏异常日志（列表返回精简字段，详情返回完整脱敏正文）
+	var auditLogID string
 	require.Eventually(t, func() bool {
 		req := httptest.NewRequest(http.MethodGet, "/blade-system/log/api/list?path=/blade-system/post/submit&current=1&size=10", nil)
-		req.Header.Set("Blade-Auth", "bearer "+tok.AccessToken)
-		req.Header.Set(tenant.HeaderTenantID, "100001")
-		w := httptest.NewRecorder()
-		server.ServeHTTP(w, req)
-		return w.Code == http.StatusOK && strings.Contains(w.Body.String(), "async_post")
-	}, 3*time.Second, 20*time.Millisecond, "异步缓冲的审计日志应成功投递至 System 落库")
-
-	require.Eventually(t, func() bool {
-		req := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/list?path=/blade-test/async-panic&current=1&size=10", nil)
 		req.Header.Set("Blade-Auth", "bearer "+tok.AccessToken)
 		req.Header.Set(tenant.HeaderTenantID, "100001")
 		w := httptest.NewRecorder()
@@ -267,11 +259,68 @@ func TestGateway_AsyncLogPipeline_NonBlockingAndGracefulDrain(t *testing.T) {
 		if w.Code != http.StatusOK {
 			return false
 		}
-		body := w.Body.String()
-		return strings.Contains(body, "simulated panic for async errorlog") &&
-			!strings.Contains(body, "PlainPasswordSecret!") &&
-			strings.Contains(body, "138****5678")
+		var page struct {
+			Data struct {
+				Records []struct {
+					ID          string `json:"id"`
+					RequestBody string `json:"request_body"`
+				} `json:"records"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Data.Records) == 0 {
+			return false
+		}
+		assert.Empty(t, page.Data.Records[0].RequestBody)
+		auditLogID = page.Data.Records[0].ID
+		return auditLogID != ""
+	}, 3*time.Second, 20*time.Millisecond, "异步缓冲的审计日志应成功投递至 System 落库")
+
+	reqAuditDetail := httptest.NewRequest(http.MethodGet, "/blade-system/log/api/detail?id="+auditLogID, nil)
+	reqAuditDetail.Header.Set("Blade-Auth", "bearer "+tok.AccessToken)
+	reqAuditDetail.Header.Set(tenant.HeaderTenantID, "100001")
+	wAuditDetail := httptest.NewRecorder()
+	server.ServeHTTP(wAuditDetail, reqAuditDetail)
+	require.Equal(t, http.StatusOK, wAuditDetail.Code)
+	assert.Contains(t, wAuditDetail.Body.String(), "async_post")
+
+	var errorLogID string
+	require.Eventually(t, func() bool {
+		req := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/list?path=/blade-test/async-panic&current=1&size=10", nil)
+		req.Header.Set("Blade-Auth", "bearer "+tok.AccessToken)
+		req.Header.Set(tenant.HeaderTenantID, "100001")
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "simulated panic for async errorlog") {
+			return false
+		}
+		var page struct {
+			Data struct {
+				Records []struct {
+					ID          string `json:"id"`
+					RequestBody string `json:"request_body"`
+					StackTrace  string `json:"stack_trace"`
+				} `json:"records"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Data.Records) == 0 {
+			return false
+		}
+		assert.Empty(t, page.Data.Records[0].RequestBody)
+		assert.Empty(t, page.Data.Records[0].StackTrace)
+		errorLogID = page.Data.Records[0].ID
+		return errorLogID != ""
 	}, 3*time.Second, 20*time.Millisecond, "异步缓冲的异常日志应成功投递至 System 落库")
+
+	reqErrDetail := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/detail?id="+errorLogID, nil)
+	reqErrDetail.Header.Set("Blade-Auth", "bearer "+tok.AccessToken)
+	reqErrDetail.Header.Set(tenant.HeaderTenantID, "100001")
+	wErrDetail := httptest.NewRecorder()
+	server.ServeHTTP(wErrDetail, reqErrDetail)
+	require.Equal(t, http.StatusOK, wErrDetail.Code)
+	errDetailBody := wErrDetail.Body.String()
+	assert.Contains(t, errDetailBody, "simulated panic for async errorlog")
+	assert.NotContains(t, errDetailBody, "PlainPasswordSecret!")
+	assert.Contains(t, errDetailBody, "138****5678")
 
 	// 2. 分阶段停机排空：制造延迟发布，验证 PhaseServerStop -> PhaseBackgroundWorker(DrainLogPipelines) -> PhaseMessageQueue(CloseWithContext)
 	broker.setDelay(30 * time.Millisecond)

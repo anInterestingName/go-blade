@@ -8,18 +8,20 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/vpn/internal/marzban"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+var vpnSettingsLogger = logger.Component("vpn.settings")
 
 // BusinessAccess 提供 System 的实时权限查询。
 type BusinessAccess interface {
@@ -76,7 +78,12 @@ func (s *Server) requireUserSetting(ctx context.Context, def settings.Definition
 	}
 	res, err := s.settings.GetBool(ctx, def, settings.ReadAuthoritative)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("[vpn-settings] read %s failed tenant=%s: %v", def.Key, tenant.FromTenant(ctx), err)
+		vpnSettingsLogger.Error(ctx, "读取 VPN 运行时受管设置失败",
+			logger.Event("vpn.settings.read_failed"),
+			logger.String("setting_key", def.Key),
+			logger.String(logger.FieldTenantID, tenant.FromTenant(ctx)),
+			logger.Err(err),
+		)
 		return status.Error(codes.Unavailable, "VPN 运行时设置暂不可读取")
 	}
 	if !res.Value {

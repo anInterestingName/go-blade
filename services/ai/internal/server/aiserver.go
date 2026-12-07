@@ -13,12 +13,12 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/ai/internal/model"
 	"github.com/go-blade/services/ai/internal/svc"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -456,14 +456,20 @@ func (s *AIServer) ListPrompts(ctx context.Context, req *aiv1.ListPromptsRequest
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count prompts failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "count prompts failed",
+			logger.Event("ai.prompt.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count prompts failed")
 	}
 
 	var prompts []model.Prompt
 	offset := int((current - 1) * size)
 	if err := query.Order("update_time desc, id desc").Offset(offset).Limit(int(size)).Find(&prompts).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list prompts failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "list prompts failed",
+			logger.Event("ai.prompt.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list prompts failed")
 	}
 
@@ -500,7 +506,10 @@ func (s *AIServer) GetPromptDetail(ctx context.Context, req *aiv1.GetPromptDetai
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load prompt detail failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt detail failed",
+			logger.Event("ai.prompt.detail.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt detail failed")
 	}
 
@@ -508,7 +517,10 @@ func (s *AIServer) GetPromptDetail(ctx context.Context, req *aiv1.GetPromptDetai
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.PromptVersion{}).
 		Where("tenant_id = ? AND prompt_id = ? AND is_deleted = 0", actor.tenantID, prompt.ID).
 		Count(&versionCount).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count prompt versions failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "count prompt versions failed",
+			logger.Event("ai.prompt.version_count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count prompt versions failed")
 	}
 	hasHistory := versionCount > 0 || prompt.CurrentVersionNo > 0
@@ -720,7 +732,10 @@ func (s *AIServer) createPromptInternal(ctx context.Context, actor *promptActor,
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("create prompt failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "create prompt failed",
+			logger.Event("ai.prompt.create.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "create prompt failed")
 	}
 	return resp, nil
@@ -747,7 +762,10 @@ func (s *AIServer) UpdatePrompt(ctx context.Context, req *aiv1.UpdatePromptReque
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("query prompt for update failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "query prompt for update failed",
+			logger.Event("ai.prompt.update_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query prompt failed")
 	}
 
@@ -909,7 +927,10 @@ func (s *AIServer) UpdatePrompt(ctx context.Context, req *aiv1.UpdatePromptReque
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("update prompt failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "update prompt failed",
+			logger.Event("ai.prompt.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update prompt failed")
 	}
 	return resp, nil
@@ -933,7 +954,10 @@ func (s *AIServer) CopyPrompt(ctx context.Context, req *aiv1.CopyPromptRequest) 
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load source prompt for copy failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load source prompt for copy failed",
+			logger.Event("ai.prompt.copy_source.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load source prompt failed")
 	}
 
@@ -969,7 +993,10 @@ func (s *AIServer) RemovePrompt(ctx context.Context, req *aiv1.RemovePromptReque
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load prompt for remove failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt for remove failed",
+			logger.Event("ai.prompt.remove_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
@@ -1012,7 +1039,10 @@ func (s *AIServer) RemovePrompt(ctx context.Context, req *aiv1.RemovePromptReque
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("remove prompt failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "remove prompt failed",
+			logger.Event("ai.prompt.remove.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "remove prompt failed")
 	}
 	return &aiv1.RemovePromptResponse{Success: true}, nil
@@ -1091,7 +1121,10 @@ func (s *AIServer) PublishPrompt(ctx context.Context, req *aiv1.PublishPromptReq
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load prompt for publish failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt for publish failed",
+			logger.Event("ai.prompt.publish_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
@@ -1163,7 +1196,10 @@ func (s *AIServer) PublishPrompt(ctx context.Context, req *aiv1.PublishPromptReq
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("publish prompt failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "publish prompt failed",
+			logger.Event("ai.prompt.publish.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "publish prompt failed")
 	}
 	return resp, nil
@@ -1197,7 +1233,10 @@ func (s *AIServer) DisablePrompt(ctx context.Context, req *aiv1.DisablePromptReq
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load prompt for disable failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt for disable failed",
+			logger.Event("ai.prompt.disable_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
@@ -1242,7 +1281,10 @@ func (s *AIServer) DisablePrompt(ctx context.Context, req *aiv1.DisablePromptReq
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("disable prompt failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "disable prompt failed",
+			logger.Event("ai.prompt.disable.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "disable prompt failed")
 	}
 	return resp, nil
@@ -1266,7 +1308,10 @@ func (s *AIServer) ListPromptVersions(ctx context.Context, req *aiv1.ListPromptV
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load prompt for version list failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt for version list failed",
+			logger.Event("ai.prompt.version_list_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
@@ -1276,14 +1321,20 @@ func (s *AIServer) ListPromptVersions(ctx context.Context, req *aiv1.ListPromptV
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count prompt versions failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "count prompt versions failed",
+			logger.Event("ai.prompt.version_list_count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count prompt versions failed")
 	}
 
 	var versions []model.PromptVersion
 	offset := int((current - 1) * size)
 	if err := query.Order("version_no desc, id desc").Offset(offset).Limit(int(size)).Find(&versions).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list prompt versions failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "list prompt versions failed",
+			logger.Event("ai.prompt.version_list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list prompt versions failed")
 	}
 
@@ -1317,7 +1368,10 @@ func (s *AIServer) GetPromptVersionDetail(ctx context.Context, req *aiv1.GetProm
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load prompt for version detail failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt for version detail failed",
+			logger.Event("ai.prompt.version_detail_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
@@ -1328,7 +1382,10 @@ func (s *AIServer) GetPromptVersionDetail(ctx context.Context, req *aiv1.GetProm
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, promptBizErr(xerr.PromptNotFound)
 		}
-		logx.WithContext(ctx).Errorf("load prompt version detail failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt version detail failed",
+			logger.Event("ai.prompt.version_detail.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt version detail failed")
 	}
 
@@ -1365,7 +1422,10 @@ func (s *AIServer) RollbackPrompt(ctx context.Context, req *aiv1.RollbackPromptR
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("load prompt for rollback failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt for rollback failed",
+			logger.Event("ai.prompt.rollback_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
@@ -1450,7 +1510,10 @@ func (s *AIServer) RollbackPrompt(ctx context.Context, req *aiv1.RollbackPromptR
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("rollback prompt failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "rollback prompt failed",
+			logger.Event("ai.prompt.rollback.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "rollback prompt failed")
 	}
 	return resp, nil
@@ -1477,7 +1540,10 @@ func (s *AIServer) RenderPrompt(ctx context.Context, req *aiv1.RenderPromptReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, promptBizErr(xerr.PromptNotFound)
 		}
-		logx.WithContext(ctx).Errorf("load prompt for runtime render failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load prompt for runtime render failed",
+			logger.Event("ai.prompt.render_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
@@ -1496,7 +1562,10 @@ func (s *AIServer) RenderPrompt(ctx context.Context, req *aiv1.RenderPromptReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, promptBizErr(xerr.PromptNotPublished)
 		}
-		logx.WithContext(ctx).Errorf("load current prompt version for runtime render failed: %v", err)
+		logger.Component("ai.prompt").Error(ctx, "load current prompt version for runtime render failed",
+			logger.Event("ai.prompt.render_version_load.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "load prompt version failed")
 	}
 

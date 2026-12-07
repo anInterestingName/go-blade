@@ -13,13 +13,13 @@ import (
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/lock"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/go-blade/services/auth/internal/types"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -40,7 +40,6 @@ var registerAccountPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // RegisterLogic 受控注册业务逻辑处理器。
 type RegisterLogic struct {
-	logx.Logger
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
 }
@@ -48,7 +47,6 @@ type RegisterLogic struct {
 // NewRegisterLogic 构造 RegisterLogic 实例。
 func NewRegisterLogic(ctx context.Context, svcCtx *svc.ServiceContext) *RegisterLogic {
 	return &RegisterLogic{
-		Logger: logx.WithContext(ctx),
 		ctx:    ctx,
 		svcCtx: svcCtx,
 	}
@@ -129,7 +127,10 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (*types.RegisterResp, e
 		pass, err = pkgcaptcha.VerifyCaptcha(l.ctx, captchaKey, captchaCode, true)
 	}
 	if err != nil {
-		l.Errorf("VerifyCaptcha on register failed: %v", err)
+		logger.Component("auth.register").Error(l.ctx, "verify captcha on register failed",
+			logger.Event("auth.register.captcha.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("验证码服务异常")
 	}
 	if !pass {
@@ -215,7 +216,10 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (*types.RegisterResp, e
 
 	hashedPwd, err := model.HashPassword(password)
 	if err != nil {
-		l.Errorf("HashPassword on register failed: %v", err)
+		logger.Component("auth.register").Error(l.ctx, "hash password on register failed",
+			logger.Event("auth.register.hash_password.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("密码加密处理失败")
 	}
 
@@ -290,7 +294,10 @@ func (l *RegisterLogic) resolveDefaultUserRoleID(dbCtx context.Context) (string,
 		Where("is_deleted = 0 AND status = 1").
 		Order("sort asc, id asc").
 		Find(&roles).Error; err != nil {
-		l.Errorf("Query tenant roles for register failed: %v", err)
+		logger.Component("auth.register").Error(dbCtx, "query tenant roles for register failed",
+			logger.Event("auth.register.role_query.failed"),
+			logger.Err(err),
+		)
 		return "", xerr.NewErrMsg("查询默认角色失败")
 	}
 	// 仅允许绑定启用状态且 role_alias = 'user' 的普通角色，禁止回落其他高权或自定义角色。

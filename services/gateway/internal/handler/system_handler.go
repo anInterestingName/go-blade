@@ -864,10 +864,13 @@ func listAuditLogsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1
 	if req.Size == 0 {
 		req.Size = 10
 	}
+	req.ServiceName = strings.TrimSpace(req.ServiceName)
 	req.Account = strings.TrimSpace(req.Account)
 	req.Method = strings.TrimSpace(req.Method)
 	req.Path = strings.TrimSpace(req.Path)
 	req.TraceId = strings.TrimSpace(req.TraceId)
+	req.StartTime = strings.TrimSpace(req.StartTime)
+	req.EndTime = strings.TrimSpace(req.EndTime)
 	return nil
 }
 
@@ -878,24 +881,36 @@ func toListAuditLogsVO(rpcResp *systemv1.ListAuditLogsResponse) *response.IPage[
 		if item == nil {
 			continue
 		}
-		records = append(records, &AuditLogInfoVO{
-			ID:          snowflake.ID(item.GetId()),
-			TenantID:    item.GetTenantId(),
-			ServiceName: item.GetServiceName(),
-			UserID:      snowflake.ID(item.GetUserId()),
-			Account:     item.GetAccount(),
-			Method:      item.GetMethod(),
-			Path:        item.GetPath(),
-			QueryParams: item.GetQueryParams(),
-			RequestBody: item.GetRequestBody(),
-			StatusCode:  item.GetStatusCode(),
-			DurationMs:  item.GetDurationMs(),
-			ClientIP:    item.GetClientIp(),
-			TraceID:     item.GetTraceId(),
-			CreatedAt:   item.GetCreatedAt(),
-		})
+		records = append(records, toAuditLogInfoVO(item))
 	}
 	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
+}
+
+// toAuditLogDetailVO 将下游 GetAuditLogResponse 转换为操作审计日志详情视图。
+func toAuditLogDetailVO(rpcResp *systemv1.GetAuditLogResponse) *AuditLogInfoVO {
+	if rpcResp.GetLog() == nil {
+		return nil
+	}
+	return toAuditLogInfoVO(rpcResp.GetLog())
+}
+
+func toAuditLogInfoVO(item *systemv1.AuditLogInfo) *AuditLogInfoVO {
+	return &AuditLogInfoVO{
+		ID:          snowflake.ID(item.GetId()),
+		TenantID:    item.GetTenantId(),
+		ServiceName: item.GetServiceName(),
+		UserID:      snowflake.ID(item.GetUserId()),
+		Account:     item.GetAccount(),
+		Method:      item.GetMethod(),
+		Path:        item.GetPath(),
+		QueryParams: item.GetQueryParams(),
+		RequestBody: item.GetRequestBody(),
+		StatusCode:  item.GetStatusCode(),
+		DurationMs:  item.GetDurationMs(),
+		ClientIP:    item.GetClientIp(),
+		TraceID:     item.GetTraceId(),
+		CreatedAt:   item.GetCreatedAt(),
+	}
 }
 
 // listErrorLogsBeforeInvoke 补齐异常日志分页并规整查询参数。
@@ -907,9 +922,13 @@ func listErrorLogsBeforeInvoke(_ context.Context, _ *http.Request, req *systemv1
 		req.Size = 10
 	}
 	req.ServiceName = strings.TrimSpace(req.ServiceName)
+	req.Account = strings.TrimSpace(req.Account)
 	req.Method = strings.TrimSpace(req.Method)
 	req.Path = strings.TrimSpace(req.Path)
+	req.ErrorType = strings.TrimSpace(req.ErrorType)
 	req.TraceId = strings.TrimSpace(req.TraceId)
+	req.StartTime = strings.TrimSpace(req.StartTime)
+	req.EndTime = strings.TrimSpace(req.EndTime)
 	return nil
 }
 
@@ -920,24 +939,36 @@ func toListErrorLogsVO(rpcResp *systemv1.ListErrorLogsResponse) *response.IPage[
 		if item == nil {
 			continue
 		}
-		records = append(records, &ErrorLogInfoVO{
-			ID:          snowflake.ID(item.GetId()),
-			TenantID:    item.GetTenantId(),
-			ServiceName: item.GetServiceName(),
-			UserID:      snowflake.ID(item.GetUserId()),
-			Account:     item.GetAccount(),
-			Method:      item.GetMethod(),
-			Path:        item.GetPath(),
-			QueryParams: item.GetQueryParams(),
-			RequestBody: item.GetRequestBody(),
-			StatusCode:  item.GetStatusCode(),
-			ErrorType:   item.GetErrorType(),
-			ErrorMsg:    item.GetErrorMsg(),
-			StackTrace:  item.GetStackTrace(),
-			ClientIP:    item.GetClientIp(),
-			TraceID:     item.GetTraceId(),
-			CreatedAt:   item.GetCreatedAt(),
-		})
+		records = append(records, toErrorLogInfoVO(item))
 	}
 	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
+}
+
+// toErrorLogDetailVO 将下游 GetErrorLogResponse 转换为系统全局异常日志详情视图。
+func toErrorLogDetailVO(rpcResp *systemv1.GetErrorLogResponse) *ErrorLogInfoVO {
+	if rpcResp.GetLog() == nil {
+		return nil
+	}
+	return toErrorLogInfoVO(rpcResp.GetLog())
+}
+
+func toErrorLogInfoVO(item *systemv1.ErrorLogInfo) *ErrorLogInfoVO {
+	return &ErrorLogInfoVO{
+		ID:          snowflake.ID(item.GetId()),
+		TenantID:    item.GetTenantId(),
+		ServiceName: item.GetServiceName(),
+		UserID:      snowflake.ID(item.GetUserId()),
+		Account:     item.GetAccount(),
+		Method:      item.GetMethod(),
+		Path:        item.GetPath(),
+		QueryParams: item.GetQueryParams(),
+		RequestBody: item.GetRequestBody(),
+		StatusCode:  item.GetStatusCode(),
+		ErrorType:   item.GetErrorType(),
+		ErrorMsg:    item.GetErrorMsg(),
+		StackTrace:  item.GetStackTrace(),
+		ClientIP:    item.GetClientIp(),
+		TraceID:     item.GetTraceId(),
+		CreatedAt:   item.GetCreatedAt(),
+	}
 }

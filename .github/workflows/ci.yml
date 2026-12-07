@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: go-blade-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify-and-test:
     name: Format, Vet, Race Test & Build
@@ -17,10 +21,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go 1.26
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.x"
           cache-dependency-path: |
@@ -37,7 +41,7 @@ jobs:
             services/vpn/go.sum
 
       - name: Setup pinned Protobuf compiler
-        uses: arduino/setup-protoc@v3
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
         with:
           version: "36.0"
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -67,13 +71,13 @@ jobs:
 
       - name: Upload test and coverage reports
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-test-results
           path: dist/test-results/
           if-no-files-found: warn
 
-      - name: Build all workspace service binaries and the deploy migrator
+      - name: Build all workspace service binaries and deploy tools
         run: |
           mkdir -p dist
           for service in services/*/cmd/api; do
@@ -82,22 +86,34 @@ jobs:
             CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o "dist/service-${svc}" "./$service"
           done
           CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o dist/blade-migrate ./scripts/cmd/migrate
+          CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o dist/rpc-bootstrap ./scripts/rpc-bootstrap.go
+          CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o dist/nacos-publish ./scripts/publish-nacos.go
           ls -lh dist/
 
-      - name: Verify Docker multi-stage builds
-        run: |
-          docker build --build-arg SERVICE_NAME=gateway -t go-blade/service-gateway:ci .
-          docker build --build-arg SERVICE_NAME=system -t go-blade/service-system:ci .
-          docker build --build-arg SERVICE_NAME=rpc-bootstrap -t go-blade/rpc-bootstrap:ci .
-          docker build --build-arg SERVICE_NAME=migrate -t go-blade/blade-migrate:ci .
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Verify Docker multi-stage builds for all 11 targets
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: ./docker-bake.hcl
+          targets: all
+          push: false
+          load: false
+          env:
+            IMAGE_TAG: ci
+            PLATFORMS: linux/amd64
+            SOURCE_URL: https://github.com/${{ github.repository }}
+            REVISION: ${{ github.sha }}
+            USE_GHA_CACHE: "1"
 
   real-runtime:
     name: Eight services with PostgreSQL
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.x"
           cache-dependency-path: "**/go.sum"
@@ -118,7 +134,7 @@ jobs:
         run: go run ./scripts/integration.go --acceptance
       - name: Upload runtime test and container logs
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runtime-integration-postgres
           path: |

@@ -13,14 +13,16 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/job"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/riverqueue/river"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 )
+
+var rechargeNotifierLogger = logger.Component("commerce.payment.notifier")
 
 const (
 	inboxEventRefundPending          = "PAYMENT_REFUND_PENDING"
@@ -100,9 +102,11 @@ func (n DeskRefundNotifier) NotifyRefundPending(ctx context.Context, refundID sn
 		Permission: v1.PermissionRechargeRefund,
 	})
 	if err != nil {
-		logx.WithContext(callCtx).Errorw("解析充值退款审核通知接收人失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "解析充值退款审核通知接收人失败",
+			logger.Event("commerce.refund.notify.resolve_recipients_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.String("reason", errorCategory(err)),
+		)
 		return
 	}
 	recipientIDs := resolved.GetUserIds()
@@ -127,10 +131,12 @@ func (n DeskRefundNotifier) NotifyRefundPending(ctx context.Context, refundID sn
 		ActionStatus:     inboxActionStatusOpen,
 	})
 	if err != nil {
-		logx.WithContext(callCtx).Errorw("投递充值退款待审核通知失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("recipient_count", len(recipientIDs)),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "投递充值退款待审核通知失败",
+			logger.Event("commerce.refund.notify.pending_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.Int("recipient_count", len(recipientIDs)),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 }
 
@@ -157,10 +163,12 @@ func (n DeskRefundNotifier) NotifyRefundResolved(
 		HandledByName: handledByName,
 		HandleResult:  handleResult,
 	}); err != nil {
-		logx.WithContext(callCtx).Errorw("归档充值退款待办通知失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("handle_result", handleResult),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "归档充值退款待办通知失败",
+			logger.Event("commerce.refund.notify.resolve_inbox_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.String("handle_result", handleResult),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 
 	if (handleResult != "APPROVED" && handleResult != "REJECTED") || buyerID <= 0 {
@@ -182,10 +190,12 @@ func (n DeskRefundNotifier) NotifyRefundResolved(
 		ActionUrl:        actionURL,
 		ActionStatus:     inboxActionStatusInfo,
 	}); err != nil {
-		logx.WithContext(callCtx).Errorw("投递买家充值退款结果通知失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("handle_result", handleResult),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "投递买家充值退款结果通知失败",
+			logger.Event("commerce.refund.notify.buyer_result_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.String("handle_result", handleResult),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 }
 
@@ -203,9 +213,11 @@ func (n DeskRefundNotifier) NotifyManualConfirmRequired(ctx context.Context, ref
 		Permission: v1.PermissionRechargeRefund,
 	})
 	if err != nil {
-		logx.WithContext(callCtx).Errorw("解析充值退款人工核实通知接收人失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "解析充值退款人工核实通知接收人失败",
+			logger.Event("commerce.refund.notify.manual_resolve_recipients_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.String("reason", errorCategory(err)),
+		)
 		return
 	}
 	recipientIDs := resolved.GetUserIds()
@@ -230,10 +242,12 @@ func (n DeskRefundNotifier) NotifyManualConfirmRequired(ctx context.Context, ref
 		ActionStatus:     inboxActionStatusOpen,
 	})
 	if err != nil {
-		logx.WithContext(callCtx).Errorw("投递充值退款待人工核实通知失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("recipient_count", len(recipientIDs)),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "投递充值退款待人工核实通知失败",
+			logger.Event("commerce.refund.notify.manual_pending_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.Int("recipient_count", len(recipientIDs)),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 }
 
@@ -261,10 +275,12 @@ func (n DeskRefundNotifier) NotifyManualRefundResolved(
 		HandledByName: handledByName,
 		HandleResult:  outcome,
 	}); err != nil {
-		logx.WithContext(callCtx).Errorw("归档充值退款人工核实待办通知失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("outcome", outcome),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "归档充值退款人工核实待办通知失败",
+			logger.Event("commerce.refund.notify.manual_resolve_inbox_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.String("outcome", outcome),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 
 	if (outcome != "CONFIRMED_SUCCEEDED" && outcome != "CONFIRMED_FAILED") || buyerID <= 0 {
@@ -286,10 +302,12 @@ func (n DeskRefundNotifier) NotifyManualRefundResolved(
 		ActionUrl:        actionURL,
 		ActionStatus:     inboxActionStatusInfo,
 	}); err != nil {
-		logx.WithContext(callCtx).Errorw("投递买家充值退款人工结案结果通知失败",
-			logx.Field("refund_id", refundID.String()),
-			logx.Field("outcome", outcome),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "投递买家充值退款人工结案结果通知失败",
+			logger.Event("commerce.refund.notify.manual_buyer_result_failed"),
+			logger.String("refund_id", refundID.String()),
+			logger.String("outcome", outcome),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 }
 
@@ -522,10 +540,12 @@ func (n DeskDirectPurchaseNotifier) NotifyDirectPurchaseFallback(ctx context.Con
 		ActionStatus:     inboxActionStatusInfo,
 	})
 	if err != nil {
-		logx.WithContext(callCtx).Errorw("投递未成交已转余额通知失败",
-			logx.Field("direct_purchase_id", outcome.DirectID.String()),
-			logx.Field("fallback_reason", outcome.FallbackReason),
-			logx.Field("reason", errorCategory(err)))
+		rechargeNotifierLogger.Error(callCtx, "投递未成交已转余额通知失败",
+			logger.Event("commerce.direct_fulfill.notify.fallback_failed"),
+			logger.String("direct_purchase_id", outcome.DirectID.String()),
+			logger.String("fallback_reason", outcome.FallbackReason),
+			logger.String("reason", errorCategory(err)),
+		)
 	}
 }
 

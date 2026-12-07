@@ -7,7 +7,6 @@ require (
 	github.com/go-blade/api v0.0.0
 	github.com/go-blade/pkg v0.0.0
 	github.com/stretchr/testify v1.12.1
-	github.com/zeromicro/go-zero v1.7.6
 	google.golang.org/grpc v1.67.3
 	gorm.io/gorm v1.31.2
 )
@@ -80,6 +79,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
+	github.com/zeromicro/go-zero v1.7.6 // indirect
 	go.opentelemetry.io/otel v1.28.0 // indirect
 	go.opentelemetry.io/otel/exporters/jaeger v1.17.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.24.0 // indirect

@@ -12,11 +12,11 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/desk/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -94,7 +94,10 @@ func (s *DeskServer) SendTargetedNotification(
 		Where("tenant_id = ? AND user_id IN ? AND event_type = ? AND is_deleted = 0 AND inbox_enabled = ?",
 			tenantID, recipientIDs, eventType, false).
 		Pluck("user_id", &disabledUserIDs).Error; err != nil {
-		logx.WithContext(dbCtx).Errorf("query notification preferences failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "query notification preferences failed",
+			logger.Event("desk.inbox.preferences.query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query notification preferences failed")
 	}
 	targetIDs := excludeUserIDs(recipientIDs, disabledUserIDs)
@@ -177,7 +180,10 @@ func (s *DeskServer) SendTargetedNotification(
 		return nil
 	})
 	if err != nil {
-		logx.WithContext(dbCtx).Errorf("send targeted notification failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "send targeted notification failed",
+			logger.Event("desk.inbox.send.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "send targeted notification failed")
 	}
 
@@ -299,7 +305,10 @@ RETURNING recipient_user_id`
 		return nil
 	})
 	if err != nil {
-		logx.WithContext(dbCtx).Errorf("resolve inbox by biz failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "resolve inbox by biz failed",
+			logger.Event("desk.inbox.resolve.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "resolve inbox by biz failed")
 	}
 
@@ -352,7 +361,10 @@ func (s *DeskServer) ListMyInbox(
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(dbCtx).Errorf("count my inbox failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "count my inbox failed",
+			logger.Event("desk.inbox.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count my inbox failed")
 	}
 
@@ -360,14 +372,20 @@ func (s *DeskServer) ListMyInbox(
 	if total > 0 {
 		offset := int((current - 1) * size)
 		if err := query.Order("create_time desc, id desc").Offset(offset).Limit(int(size)).Find(&items).Error; err != nil {
-			logx.WithContext(dbCtx).Errorf("query my inbox failed: %v", err)
+			logger.Component("desk.inbox").Error(dbCtx, "query my inbox failed",
+				logger.Event("desk.inbox.list.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "query my inbox failed")
 		}
 	}
 
 	unreadCount, openActionCount, err := queryInboxSummary(dbCtx, s.svcCtx.DB, tenantID, claims.UserID)
 	if err != nil {
-		logx.WithContext(dbCtx).Errorf("query inbox summary failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "query inbox summary failed",
+			logger.Event("desk.inbox.summary.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query inbox summary failed")
 	}
 
@@ -402,7 +420,10 @@ func (s *DeskServer) GetMyInboxSummary(
 
 	unreadCount, openActionCount, err := queryInboxSummary(dbCtx, s.svcCtx.DB, tenantID, claims.UserID)
 	if err != nil {
-		logx.WithContext(dbCtx).Errorf("get inbox summary failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "get inbox summary failed",
+			logger.Event("desk.inbox.summary.get.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "get inbox summary failed")
 	}
 
@@ -481,7 +502,10 @@ func (s *DeskServer) MarkInboxRead(
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(dbCtx).Errorf("mark inbox read failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "mark inbox read failed",
+			logger.Event("desk.inbox.mark_read.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "mark inbox read failed")
 	}
 
@@ -510,7 +534,10 @@ func (s *DeskServer) GetNotificationPreferences(
 	if err := s.svcCtx.DB.WithContext(dbCtx).
 		Where("tenant_id = ? AND user_id = ? AND is_deleted = 0", tenantID, claims.UserID).
 		Find(&saved).Error; err != nil {
-		logx.WithContext(dbCtx).Errorf("get notification preferences failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "get notification preferences failed",
+			logger.Event("desk.inbox.preferences.get.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "get notification preferences failed")
 	}
 
@@ -595,7 +622,10 @@ func (s *DeskServer) SaveNotificationPreference(
 			}),
 		}).
 		Create(&pref).Error; err != nil {
-		logx.WithContext(dbCtx).Errorf("save notification preference failed: %v", err)
+		logger.Component("desk.inbox").Error(dbCtx, "save notification preference failed",
+			logger.Event("desk.inbox.preferences.save.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "save notification preference failed")
 	}
 

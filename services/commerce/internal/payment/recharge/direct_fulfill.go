@@ -5,12 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 )
+
+var directFulfillLogger = logger.Component("commerce.payment.direct_fulfill")
 
 const (
 	directFulfillAsyncTimeout    = 10 * time.Second
@@ -60,16 +62,20 @@ func (s Service) triggerDirectPurchaseAsync(ctx context.Context, rechargeID snow
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				logx.WithContext(baseCtx).Errorw("直付实收异步成交发生异常",
-					logx.Field("recharge_id", rechargeID.String()))
+				directFulfillLogger.Error(baseCtx, "直付实收异步成交发生异常",
+					logger.Event("commerce.direct_fulfill.panic"),
+					logger.String("recharge_id", rechargeID.String()),
+				)
 			}
 		}()
 		callCtx, cancel := context.WithTimeout(baseCtx, directFulfillAsyncTimeout)
 		defer cancel()
 		if err := s.TryFulfillDirectPurchase(callCtx, rechargeID); err != nil && callCtx.Err() == nil {
-			logx.WithContext(callCtx).Errorw("直付即时成交失败，交由后台轮询补偿",
-				logx.Field("recharge_id", rechargeID.String()),
-				logx.Field("reason", errorCategory(err)))
+			directFulfillLogger.Error(callCtx, "直付即时成交失败，交由后台轮询补偿",
+				logger.Event("commerce.direct_fulfill.async_retry"),
+				logger.String("recharge_id", rechargeID.String()),
+				logger.String("reason", errorCategory(err)),
+			)
 		}
 	}()
 }
@@ -86,19 +92,23 @@ func (s Service) fulfillDirectPurchase(ctx context.Context, session *domain.Sess
 		return nil
 	}
 	if outcome.Completed {
-		logx.WithContext(ctx).Infow("直付商品实收自动成交",
-			logx.Field("direct_purchase_id", outcome.DirectID.String()),
-			logx.Field("recharge_id", rechargeID.String()),
-			logx.Field("order_scene", model.OrderSceneDirectPurchase),
-			logx.Field("order_id", outcome.OrderID.String()))
+		directFulfillLogger.Info(ctx, "直付商品实收自动成交",
+			logger.Event("commerce.direct_fulfill.completed"),
+			logger.String("direct_purchase_id", outcome.DirectID.String()),
+			logger.String("recharge_id", rechargeID.String()),
+			logger.String("order_scene", model.OrderSceneDirectPurchase),
+			logger.String("order_id", outcome.OrderID.String()),
+		)
 		return nil
 	}
 	if outcome.Fallback {
-		logx.WithContext(ctx).Errorw("直付商品触发转余额兜底",
-			logx.Field("direct_purchase_id", outcome.DirectID.String()),
-			logx.Field("recharge_id", rechargeID.String()),
-			logx.Field("order_scene", model.OrderSceneDirectPurchase),
-			logx.Field("fallback_reason", outcome.FallbackReason))
+		directFulfillLogger.Warn(ctx, "直付商品触发转余额兜底",
+			logger.Event("commerce.direct_fulfill.fallback"),
+			logger.String("direct_purchase_id", outcome.DirectID.String()),
+			logger.String("recharge_id", rechargeID.String()),
+			logger.String("order_scene", model.OrderSceneDirectPurchase),
+			logger.String("fallback_reason", outcome.FallbackReason),
+		)
 		s.checkHighFrequencyDirectFallback(ctx, session, rechargeID, outcome)
 		if s.DirectPurchaseNotifier != nil {
 			s.DirectPurchaseNotifier.NotifyDirectPurchaseFallback(ctx, outcome)
@@ -119,11 +129,14 @@ func (s Service) checkHighFrequencyDirectFallback(ctx context.Context, session *
 		return
 	}
 	if count >= directFallbackAlertThreshold {
-		logx.WithContext(ctx).Errorw("[ALERT] 单小时内直付兜底转余额高频触发，请检查商品库存或改价频率",
-			logx.Field("tenant_id", session.Tenant),
-			logx.Field("direct_purchase_id", outcome.DirectID.String()),
-			logx.Field("recharge_id", rechargeID.String()),
-			logx.Field("fallback_reason", outcome.FallbackReason),
-			logx.Field("hourly_fallback_count", count))
+		directFulfillLogger.Error(ctx, "单小时内直付兜底转余额高频触发，请检查商品库存或改价频率",
+			logger.Event("commerce.direct_fulfill.fallback_spike"),
+			logger.Bool("alert", true),
+			logger.String(logger.FieldTenantID, session.Tenant),
+			logger.String("direct_purchase_id", outcome.DirectID.String()),
+			logger.String("recharge_id", rechargeID.String()),
+			logger.String("fallback_reason", outcome.FallbackReason),
+			logger.Int64("hourly_fallback_count", count),
+		)
 	}
 }

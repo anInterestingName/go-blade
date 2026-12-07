@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -27,7 +27,10 @@ func (s *SystemServer) GetRegionTree(ctx context.Context, req *systemv1.GetRegio
 
 	var regions []model.Region
 	if err := query.Order("sort asc, code asc").Find(&regions).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query regions failed: %v", err)
+		logger.Component("system.region").Error(ctx, "query regions failed",
+			logger.Event("system.region.tree.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query regions failed")
 	}
 
@@ -61,7 +64,10 @@ func (s *SystemServer) ListRegions(ctx context.Context, req *systemv1.ListRegion
 
 	var regions []model.Region
 	if err := query.Order("sort asc, code asc").Find(&regions).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list regions failed: %v", err)
+		logger.Component("system.region").Error(ctx, "list regions failed",
+			logger.Event("system.region.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list regions failed")
 	}
 
@@ -140,7 +146,10 @@ func (s *SystemServer) SaveRegion(ctx context.Context, req *systemv1.SaveRegionR
 			IsDeleted:    0,
 		}
 		if createErr := s.svcCtx.DB.WithContext(ctx).Create(&entity).Error; createErr != nil {
-			logx.WithContext(ctx).Errorf("create region failed: %v", createErr)
+			logger.Component("system.region").Error(ctx, "create region failed",
+				logger.Event("system.region.create.failed"),
+				logger.Err(createErr),
+			)
 			return nil, status.Error(codes.Internal, "create region failed")
 		}
 		return &systemv1.SaveRegionResponse{Code: code}, nil
@@ -173,7 +182,10 @@ func (s *SystemServer) SaveRegion(ctx context.Context, req *systemv1.SaveRegionR
 		"is_deleted":    0,
 	}
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Region{}).Where("code = ?", code).Updates(updates).Error; err != nil {
-		logx.WithContext(ctx).Errorf("update region failed: %v", err)
+		logger.Component("system.region").Error(ctx, "update region failed",
+			logger.Event("system.region.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update region failed")
 	}
 	return &systemv1.SaveRegionResponse{Code: code}, nil
@@ -215,7 +227,10 @@ func (s *SystemServer) DeleteRegions(ctx context.Context, req *systemv1.DeleteRe
 	}
 	res := s.svcCtx.DB.WithContext(ctx).Model(&model.Region{}).Where("code IN ? AND is_deleted = 0", validCodes).Update("is_deleted", 1)
 	if res.Error != nil {
-		logx.WithContext(ctx).Errorf("delete regions failed: %v", res.Error)
+		logger.Component("system.region").Error(ctx, "delete regions failed",
+			logger.Event("system.region.delete.failed"),
+			logger.Err(res.Error),
+		)
 		return nil, status.Error(codes.Internal, "delete regions failed")
 	}
 	return &systemv1.DeleteRegionsResponse{Affected: res.RowsAffected}, nil

@@ -11,11 +11,11 @@ import (
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/trace"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
 )
@@ -96,10 +96,11 @@ func CloseSQLDB(db *gorm.DB) error {
 }
 
 // RunRPCService 统一编排标准后端 RPC 微服务的完整生命周期：
-// 1. 初始化 OpenTelemetry Tracer（Telemetry.Name 统一回退 "service-"+serviceName）；
-// 2. 装配 Nacos RPC 安全策略（ConfigureRPC）、打开服务发现（OpenDiscovery）并初始化动态雪花节点；
-// 3. 调用 build 回调装配业务 ServiceContext、gRPC Server 与额外生命周期钩子；
-// 4. 自动挂载 DB/Redis 就绪探针、/healthz/* 与 /metrics 探针路由、Nacos 实例注册/注销、MQ 排空、Tracer 刷盘与 sqlDB.Close()。
+// 1. 第一时间初始化统一运行日志内核（InitLogger），接管 pkg/logger、go-zero/logx、stdlib log 与 River slog；
+// 2. 初始化 OpenTelemetry Tracer（Telemetry.Name 统一回退 "service-"+serviceName）；
+// 3. 装配 Nacos RPC 安全策略（ConfigureRPC）、打开服务发现（OpenDiscovery）并初始化动态雪花节点；
+// 4. 调用 build 回调装配业务 ServiceContext、gRPC Server 与额外生命周期钩子；
+// 5. 自动挂载 DB/Redis 就绪探针、/healthz/* 与 /metrics 探针路由、Nacos 实例注册/注销、MQ 排空、Tracer 刷盘与 sqlDB.Close()。
 func RunRPCService(
 	ctx context.Context,
 	serviceName string,
@@ -113,6 +114,10 @@ func RunRPCService(
 		ctx = context.Background()
 	}
 
+	if err := InitLogger(serviceName, base); err != nil {
+		return fmt.Errorf("初始化运行日志失败: %w", err)
+	}
+
 	tpHolder, traceErr := trace.InitTracer(trace.Config{
 		ServiceName: ResolveTraceServiceName(base.Telemetry.Name, serviceName),
 		Endpoint:    base.Telemetry.Endpoint,
@@ -120,7 +125,11 @@ func RunRPCService(
 		Disabled:    base.Telemetry.Disabled,
 	})
 	if traceErr != nil {
-		logx.WithContext(ctx).Errorf("init %s tracer failed: %v", serviceName, traceErr)
+		logger.Error(ctx, "init tracer failed",
+			logger.Event("tracer.init.failed"),
+			logger.String("target_service", serviceName),
+			logger.Err(traceErr),
+		)
 	}
 
 	if err := ConfigureRPC(ctx, base.Nacos, serviceName, true); err != nil {
@@ -142,7 +151,11 @@ func RunRPCService(
 	}
 
 	if _, err := snowflake.InitAutoNode(ctx, discovery.ServiceName(serviceName)); err != nil {
-		logx.WithContext(ctx).Errorf("init snowflake auto node failed: %v", err)
+		logger.Error(ctx, "init snowflake auto node failed",
+			logger.Event("snowflake.init.failed"),
+			logger.String("target_service", serviceName),
+			logger.Err(err),
+		)
 	}
 
 	checks := health.NewChecker()
@@ -169,7 +182,11 @@ func RunRPCService(
 	if hooks.DB != nil {
 		defer func() {
 			if closeErr := CloseSQLDB(hooks.DB); closeErr != nil {
-				logx.WithContext(ctx).Errorf("close %s sql db failed: %v", serviceName, closeErr)
+				logger.Error(ctx, "close sql db failed",
+					logger.Event("db.close.failed"),
+					logger.String("target_service", serviceName),
+					logger.Err(closeErr),
+				)
 			}
 		}()
 	}

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -145,27 +145,30 @@ func (h *RiverErrorHandler) HandleError(ctx context.Context, job *rivertype.JobR
 	h.collector.RecordJobRun(h.serviceName, kind, result, -1)
 
 	if result == metrics.JobResultDiscarded {
-		logx.WithContext(ctx).Errorw("[job][ALERT] river job discarded after exhausting max attempts",
-			logx.Field("severity", "critical"),
-			logx.Field("service", h.serviceName),
-			logx.Field("job", kind),
-			logx.Field("job_id", jobID),
-			logx.Field("queue", queue),
-			logx.Field("attempt", attempt),
-			logx.Field("max_attempts", maxAttempts),
-			logx.Field("result", result),
-			logx.Field("error", errSummary),
+		logger.Component("job.river").Error(ctx, "river job discarded after exhausting max attempts",
+			logger.Event("job.river.discarded"),
+			logger.Bool("alert", true),
+			logger.String("severity", "critical"),
+			logger.String("job_service", h.serviceName),
+			logger.String("job", kind),
+			logger.Int64("job_id", jobID),
+			logger.String("queue", queue),
+			logger.Int("attempt", attempt),
+			logger.Int("max_attempts", maxAttempts),
+			logger.String("result", result),
+			logger.String(logger.FieldError, errSummary),
 		)
 	} else {
-		logx.WithContext(ctx).Errorw("[job] river job failed and scheduled for retry",
-			logx.Field("service", h.serviceName),
-			logx.Field("job", kind),
-			logx.Field("job_id", jobID),
-			logx.Field("queue", queue),
-			logx.Field("attempt", attempt),
-			logx.Field("max_attempts", maxAttempts),
-			logx.Field("result", result),
-			logx.Field("error", errSummary),
+		logger.Component("job.river").Error(ctx, "river job failed and scheduled for retry",
+			logger.Event("job.river.retry_scheduled"),
+			logger.String("job_service", h.serviceName),
+			logger.String("job", kind),
+			logger.Int64("job_id", jobID),
+			logger.String("queue", queue),
+			logger.Int("attempt", attempt),
+			logger.Int("max_attempts", maxAttempts),
+			logger.String("result", result),
+			logger.String(logger.FieldError, errSummary),
 		)
 	}
 
@@ -183,16 +186,17 @@ func (h *RiverErrorHandler) HandlePanic(ctx context.Context, job *rivertype.JobR
 	kind, jobID, attempt, maxAttempts, queue := extractRiverJobMeta(job)
 	h.collector.RecordJobRun(h.serviceName, kind, metrics.JobResultPanic, -1)
 
-	logx.WithContext(ctx).Errorw("[job] panic recovered in river worker",
-		logx.Field("service", h.serviceName),
-		logx.Field("job", kind),
-		logx.Field("job_id", jobID),
-		logx.Field("queue", queue),
-		logx.Field("attempt", attempt),
-		logx.Field("max_attempts", maxAttempts),
-		logx.Field("result", metrics.JobResultPanic),
-		logx.Field("panic", sanitizePanicSummary(panicVal)),
-		logx.Field("stack", sanitizeSensitiveText(stackTrace)),
+	logger.Component("job.river").Error(ctx, "panic recovered in river worker",
+		logger.Event("job.river.panic"),
+		logger.String("job_service", h.serviceName),
+		logger.String("job", kind),
+		logger.Int64("job_id", jobID),
+		logger.String("queue", queue),
+		logger.Int("attempt", attempt),
+		logger.Int("max_attempts", maxAttempts),
+		logger.String("result", metrics.JobResultPanic),
+		logger.String("panic", sanitizePanicSummary(panicVal)),
+		logger.String(logger.FieldStack, sanitizeSensitiveText(stackTrace)),
 	)
 
 	if h.next != nil {

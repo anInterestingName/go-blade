@@ -278,6 +278,64 @@ func TestMetrics_MQMetrics_RegistrationNormalizationAndExport(t *testing.T) {
 	assert.Contains(t, globalBody, `blade_mq_stream_backlog{service="service-auth",state="length",topic="blade.auth.event"} 10`)
 }
 
+func TestMetrics_LogPipelineEvents_RegistrationNormalizationAndExport(t *testing.T) {
+	c := NewCollector()
+
+	c.RecordLogPipelineEvent("service-gateway", "blade.audit.api", LogPipelineResultQueued)
+	c.RecordLogPipelineEvent("service-gateway", "blade.audit.api", LogPipelineResultOK)
+	c.RecordLogPipelineEvent("service-gateway", "blade.audit.api", LogPipelineResultDropped)
+	c.RecordLogPipelineEvent("service-gateway", "blade.audit.api", LogPipelineResultFallback)
+	c.RecordLogPipelineEvent("service-gateway", "blade.audit.api", LogPipelineResultError)
+	// 空标签与非法动态结果枚举必须归一化兜底，严禁高基数扩散
+	c.RecordLogPipelineEvent("  ", "", "dynamic_trace_998877")
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	c.Handler()(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+
+	assert.Contains(t, body, `blade_logpipeline_events_total{result="queued",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_logpipeline_events_total{result="ok",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_logpipeline_events_total{result="dropped",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_logpipeline_events_total{result="fallback",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_logpipeline_events_total{result="error",service="service-gateway",topic="blade.audit.api"} 1`)
+	assert.Contains(t, body, `blade_logpipeline_events_total{result="error",service="unknown",topic="unknown"} 1`)
+	assert.NotContains(t, body, "dynamic_trace_998877")
+	assert.NotContains(t, body, "blade_mq_publish_total")
+
+	// 验证标签名严格限制在 service / topic / result 低基数白名单内
+	families, err := c.Registry.Gather()
+	require.NoError(t, err)
+	found := false
+	for _, fam := range families {
+		if fam.GetName() != "blade_logpipeline_events_total" {
+			continue
+		}
+		found = true
+		for _, m := range fam.GetMetric() {
+			gotLabels := make([]string, 0, len(m.GetLabel()))
+			for _, lp := range m.GetLabel() {
+				gotLabels = append(gotLabels, lp.GetName())
+			}
+			assert.ElementsMatch(t, []string{"service", "topic", "result"}, gotLabels)
+		}
+	}
+	assert.True(t, found)
+
+	// 验证 nil Collector 安全与包级全局辅助函数
+	var nilCollector *Collector
+	assert.NotPanics(t, func() {
+		nilCollector.RecordLogPipelineEvent("svc", "topic", LogPipelineResultQueued)
+	})
+
+	RecordLogPipelineEvent("service-gateway", "blade.log.error", LogPipelineResultQueued)
+	globalRec := httptest.NewRecorder()
+	MetricsHandler()(globalRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	assert.Contains(t, globalRec.Body.String(), `blade_logpipeline_events_total{result="queued",service="service-gateway",topic="blade.log.error"} 1`)
+}
+
 func TestNormalizePath_AntiHighCardinality(t *testing.T) {
 	ResetPathNormalizers()
 	t.Cleanup(ResetPathNormalizers)

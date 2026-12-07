@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"regexp"
 	"strings"
 
@@ -72,7 +70,7 @@ func MigrateRiverSchema(ctx context.Context, pool *pgxpool.Pool, schema string) 
 
 	migrator, err := rivermigrate.New(riverpgxv5.New(pool), &rivermigrate.Config{
 		Schema: schema,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: defaultRiverLogger(),
 	})
 	if err != nil {
 		return fmt.Errorf("create river migrator for schema %q failed: %w", schema, err)

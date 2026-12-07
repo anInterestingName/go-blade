@@ -10,10 +10,10 @@ import (
 
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	"github.com/go-blade/pkg/cache"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/services/system/internal/config"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -151,8 +151,13 @@ func (c *settingCache) Get(
 			remaining := c.ttl - time.Since(loadStart)
 			if remaining <= 0 {
 				metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "skip_stale_backfill")
-				logx.WithContext(loadCtx).Infof("[settings-cache] skip slow backfill tenant=%s key=%s elapsed=%s ttl=%s",
-					tenantID, def.Key, time.Since(loadStart), c.ttl)
+				logger.Component("system.settings_cache").Info(loadCtx, "skip slow settings cache backfill",
+					logger.Event("system.settings_cache.skip_slow_backfill"),
+					logger.String("target_tenant_id", tenantID),
+					logger.String("key", def.Key),
+					logger.DurationMs(time.Since(loadStart)),
+					logger.Int64("ttl_ms", c.ttl.Milliseconds()),
+				)
 				return loaded, nil
 			}
 			c.backfillRedis(loadCtx, tenantID, def, dataKey, fenceKey, loaded, remaining)
@@ -166,7 +171,12 @@ func (c *settingCache) Get(
 func (c *settingCache) tryReadRedis(ctx context.Context, tenantID string, def settings.Definition, dataKey string) (settings.BoolResult, bool, string) {
 	raw, err := c.store.GetCtx(ctx, dataKey)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("[settings-cache] redis get failed tenant=%s key=%s err=%v", tenantID, def.Key, err)
+		logger.Component("system.settings_cache").Warn(ctx, "settings cache redis get failed",
+			logger.Event("system.settings_cache.get.failed"),
+			logger.String("target_tenant_id", tenantID),
+			logger.String("key", def.Key),
+			logger.Err(err),
+		)
 		return settings.BoolResult{}, false, "redis_error"
 	}
 	if raw == "" {
@@ -174,7 +184,12 @@ func (c *settingCache) tryReadRedis(ctx context.Context, tenantID string, def se
 	}
 	res, err := decodeCachedSetting(def, raw)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("[settings-cache] corrupt cache entry tenant=%s key=%s err=%v", tenantID, def.Key, err)
+		logger.Component("system.settings_cache").Warn(ctx, "corrupt settings cache entry detected",
+			logger.Event("system.settings_cache.corrupt"),
+			logger.String("target_tenant_id", tenantID),
+			logger.String("key", def.Key),
+			logger.Err(err),
+		)
 		_, _ = c.store.DelCtx(ctx, dataKey)
 		return settings.BoolResult{}, false, "corrupt_fallback"
 	}
@@ -201,7 +216,12 @@ func (c *settingCache) backfillRedis(
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("[settings-cache] marshal failed tenant=%s key=%s err=%v", tenantID, def.Key, err)
+		logger.Component("system.settings_cache").Error(ctx, "marshal settings cache payload failed",
+			logger.Event("system.settings_cache.marshal.failed"),
+			logger.String("target_tenant_id", tenantID),
+			logger.String("key", def.Key),
+			logger.Err(err),
+		)
 		return
 	}
 	ttlMs := remaining.Milliseconds()
@@ -216,7 +236,12 @@ func (c *settingCache) backfillRedis(
 		strconv.FormatInt(res.Version, 10),
 		strconv.FormatInt(ttlMs, 10),
 	); err != nil {
-		logx.WithContext(ctx).Errorf("[settings-cache] backfill failed tenant=%s key=%s err=%v", tenantID, def.Key, err)
+		logger.Component("system.settings_cache").Warn(ctx, "settings cache backfill failed",
+			logger.Event("system.settings_cache.backfill.failed"),
+			logger.String("target_tenant_id", tenantID),
+			logger.String("key", def.Key),
+			logger.Err(err),
+		)
 	}
 }
 
@@ -249,8 +274,14 @@ func (c *settingCache) Invalidate(ctx context.Context, tenantID string, def sett
 				metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "ok")
 			} else {
 				metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "retry_ok")
-				logx.WithContext(ctx).Infof("[settings-cache] invalidation succeeded after retry tenant=%s namespace=%s key=%s version=%d attempts=%d",
-					tenantID, def.Namespace, def.Key, committedVersion, attempt)
+				logger.Component("system.settings_cache").Info(ctx, "settings cache invalidation succeeded after retry",
+					logger.Event("system.settings_cache.invalidate.retry_ok"),
+					logger.String("target_tenant_id", tenantID),
+					logger.String("namespace", def.Namespace),
+					logger.String("key", def.Key),
+					logger.Int64("setting_version", committedVersion),
+					logger.Int("attempts", attempt),
+				)
 			}
 			return
 		}
@@ -269,8 +300,15 @@ func (c *settingCache) Invalidate(ctx context.Context, tenantID string, def sett
 	}
 
 	metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "failed")
-	logx.WithContext(ctx).Errorf("[settings-cache] invalidation exhausted retries tenant=%s namespace=%s key=%s version=%d attempts=%d err=%v",
-		tenantID, def.Namespace, def.Key, committedVersion, c.invalidationMaxAttempts, lastErr)
+	logger.Component("system.settings_cache").Error(ctx, "settings cache invalidation exhausted retries",
+		logger.Event("system.settings_cache.invalidate.exhausted"),
+		logger.String("target_tenant_id", tenantID),
+		logger.String("namespace", def.Namespace),
+		logger.String("key", def.Key),
+		logger.Int64("setting_version", committedVersion),
+		logger.Int("attempts", c.invalidationMaxAttempts),
+		logger.Err(lastErr),
+	)
 }
 
 func decodeCachedSetting(def settings.Definition, raw string) (settings.BoolResult, error) {

@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 	"sync"
 
 	pkgconfig "github.com/go-blade/pkg/config"
@@ -12,6 +12,7 @@ import (
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/services/system/internal/config"
 	"github.com/go-blade/services/system/internal/logic"
@@ -26,7 +27,12 @@ func main() {
 	ctx := context.Background()
 	var c config.Config
 	if err := pkgconfig.LoadService(ctx, serviceName, &c); err != nil {
-		log.Fatalf("load system config failed: %v", err)
+		initBootstrapLogger()
+		logger.Error(ctx, "load system config failed",
+			logger.Event("system.config.load.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
 	}
 	err := serviceboot.RunRPCService(ctx, serviceName, c.BaseServiceConfig, func(runCtx context.Context, checks *health.Checker, lc *lifecycle.Manager) (serviceboot.RPCEndpoint, serviceboot.RPCServiceHooks, error) {
 		svcCtx := svc.NewServiceContext(c)
@@ -80,6 +86,24 @@ func main() {
 		return serviceboot.RPCEndpoint{Server: endpoint.server, Listener: endpoint.listener, Instance: instPtr}, hooks, nil
 	})
 	if err != nil {
-		log.Fatal(err)
+		logger.Error(ctx, "system service exited with error",
+			logger.Event("system.exit.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
+	}
+}
+
+func initBootstrapLogger() {
+	if err := logger.Init(logger.Config{
+		Service: "service-" + serviceName,
+		Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		Level:   os.Getenv(pkgconfig.EnvLogLevel),
+		Format:  os.Getenv(pkgconfig.EnvLogFormat),
+	}); err != nil {
+		_ = logger.Init(logger.Config{
+			Service: "service-" + serviceName,
+			Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		})
 	}
 }

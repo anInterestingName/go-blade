@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 	"sync"
 
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
@@ -13,6 +13,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/services/desk/internal/config"
@@ -29,10 +30,22 @@ func main() {
 	ctx := context.Background()
 	var c config.Config
 	if err := pkgconfig.LoadService(ctx, serviceName, &c); err != nil {
-		log.Fatalf("load desk config failed: %v", err)
+		initBootstrapLogger()
+		logger.Error(ctx, "load desk config failed",
+			logger.Event("desk.config.load.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
 	}
 	if err := c.Validate(); err != nil {
-		log.Fatalf("validate desk config failed: %v", err)
+		if initErr := serviceboot.InitLogger(serviceName, c.BaseServiceConfig); initErr != nil {
+			initBootstrapLogger()
+		}
+		logger.Error(ctx, "validate desk config failed",
+			logger.Event("desk.config.validate.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
 	}
 	err := serviceboot.RunRPCService(ctx, serviceName, c.BaseServiceConfig, func(runCtx context.Context, checks *health.Checker, lc *lifecycle.Manager) (serviceboot.RPCEndpoint, serviceboot.RPCServiceHooks, error) {
 		svcCtx := svc.NewServiceContext(c)
@@ -89,6 +102,24 @@ func main() {
 		return serviceboot.RPCEndpoint{Server: grpcServer, Listener: listener}, hooks, nil
 	})
 	if err != nil {
-		log.Fatal(err)
+		logger.Error(ctx, "desk service exited with error",
+			logger.Event("desk.exit.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
+	}
+}
+
+func initBootstrapLogger() {
+	if err := logger.Init(logger.Config{
+		Service: "service-" + serviceName,
+		Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		Level:   os.Getenv(pkgconfig.EnvLogLevel),
+		Format:  os.Getenv(pkgconfig.EnvLogFormat),
+	}); err != nil {
+		_ = logger.Init(logger.Config{
+			Service: "service-" + serviceName,
+			Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		})
 	}
 }

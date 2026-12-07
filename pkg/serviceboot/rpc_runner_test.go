@@ -15,9 +15,11 @@ import (
 	"github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	pkgtrace "github.com/go-blade/pkg/trace"
 	"github.com/stretchr/testify/require"
+	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/service"
 	zerotrace "github.com/zeromicro/go-zero/core/trace"
 	"github.com/zeromicro/go-zero/rest"
@@ -273,4 +275,85 @@ func TestRunRPCService_ExportsOTLPFullURLWithoutGoZeroConflict(t *testing.T) {
 
 	require.GreaterOrEqual(t, traceRequests.Load(), int32(1))
 	require.Zero(t, otelErrors.Load())
+}
+
+func TestInitLogger_EnvResolutionAndMustNewRESTServerBridge(t *testing.T) {
+	cap := logger.CaptureForTest(t)
+
+	t.Setenv(config.EnvAppEnv, "")
+	base := config.BaseServiceConfig{
+		RestConf: rest.RestConf{
+			ServiceConf: service.ServiceConf{
+				Name: "gateway-api",
+				Mode: service.DevMode,
+			},
+			Host: "127.0.0.1",
+		},
+		Logging: config.LoggingConfig{
+			Level:     "debug",
+			Format:    "json",
+			AddSource: true,
+		},
+	}
+
+	probeLis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	base.Port = probeLis.Addr().(*net.TCPAddr).Port
+	require.NoError(t, probeLis.Close())
+
+	require.NoError(t, InitLogger("gateway", base))
+	web := MustNewRESTServer(base.RestConf)
+	t.Cleanup(web.Stop)
+	cap.Reset()
+
+	logger.Debug(t.Context(), "early debug after rest server")
+	logx.Infow("logx still bridged after MustNewRESTServer", logx.Field("route", "/ping"))
+
+	entries := cap.Entries()
+	require.Len(t, entries, 2)
+	require.Equal(t, "service-gateway", entries[0][logger.FieldService])
+	require.Equal(t, "dev", entries[0][logger.FieldEnv])
+	require.Equal(t, "DEBUG", entries[0][logger.FieldLevel])
+	require.Contains(t, entries[0], logger.FieldCaller)
+
+	require.Equal(t, "service-gateway", entries[1][logger.FieldService])
+	require.Equal(t, "INFO", entries[1][logger.FieldLevel])
+	require.Equal(t, "logx", entries[1][logger.FieldComponent])
+	require.Equal(t, "/ping", entries[1]["route"])
+
+	// 非法日志级别应快速失败
+	badBase := base
+	badBase.Logging.Level = "invalid"
+	require.Error(t, InitLogger("gateway", badBase))
+}
+
+func TestRunRPCService_EarlyLoggerInitBeforeBuild(t *testing.T) {
+	cap := logger.CaptureForTest(t)
+	base := config.BaseServiceConfig{
+		Nacos: config.NacosConfig{Profile: config.ProfileDev},
+		Logging: config.LoggingConfig{
+			Level:  "debug",
+			Format: "json",
+		},
+	}
+
+	err := RunRPCService(t.Context(), "system", base, func(runCtx context.Context, _ *health.Checker, _ *lifecycle.Manager) (RPCEndpoint, RPCServiceHooks, error) {
+		logger.Debug(runCtx, "inside build callback", logger.Event("system.build.start"))
+		return RPCEndpoint{}, RPCServiceHooks{}, errors.New("stop after build")
+	})
+	require.ErrorContains(t, err, "stop after build")
+
+	entries := cap.Entries()
+	require.NotEmpty(t, entries)
+	var found map[string]any
+	for _, entry := range entries {
+		if entry[logger.FieldEvent] == "system.build.start" {
+			found = entry
+			break
+		}
+	}
+	require.NotNil(t, found, "build 回调内应已使用早期初始化后的 logger")
+	require.Equal(t, "service-system", found[logger.FieldService])
+	require.Equal(t, "dev", found[logger.FieldEnv])
+	require.Equal(t, "DEBUG", found[logger.FieldLevel])
 }

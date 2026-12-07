@@ -8,10 +8,10 @@ import (
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -37,14 +37,20 @@ func (s *SystemServer) ListParams(ctx context.Context, req *systemv1.ListParamsR
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count params failed: %v", err)
+		logger.Component("system.param").Error(ctx, "count params failed",
+			logger.Event("system.param.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count params failed")
 	}
 
 	var params []model.Param
 	offset := int((current - 1) * size)
 	if err := query.Order("id desc").Offset(offset).Limit(int(size)).Find(&params).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list params failed: %v", err)
+		logger.Component("system.param").Error(ctx, "list params failed",
+			logger.Event("system.param.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list params failed")
 	}
 
@@ -117,7 +123,10 @@ func (s *SystemServer) SaveParam(ctx context.Context, req *systemv1.SaveParamReq
 			UpdateTime: now,
 		}
 		if err := s.svcCtx.DB.WithContext(ctx).Create(&param).Error; err != nil {
-			logx.WithContext(ctx).Errorf("create param failed: %v", err)
+			logger.Component("system.param").Error(ctx, "create param failed",
+				logger.Event("system.param.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create param failed")
 		}
 		if s.svcCtx.ParamCache != nil {
@@ -155,7 +164,10 @@ func (s *SystemServer) SaveParam(ctx context.Context, req *systemv1.SaveParamReq
 	updateQuery = excludeManagedParamRows(s.svcCtx.DB, updateQuery)
 	res := updateQuery.Updates(updates)
 	if res.Error != nil {
-		logx.WithContext(ctx).Errorf("update param failed: %v", res.Error)
+		logger.Component("system.param").Error(ctx, "update param failed",
+			logger.Event("system.param.update.failed"),
+			logger.Err(res.Error),
+		)
 		return nil, status.Error(codes.Internal, "update param failed")
 	}
 	if res.RowsAffected == 0 {
@@ -236,7 +248,10 @@ func (s *SystemServer) DeleteParams(ctx context.Context, req *systemv1.DeletePar
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("delete params failed: %v", err)
+		logger.Component("system.param").Error(ctx, "delete params failed",
+			logger.Event("system.param.delete.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "delete params failed")
 	}
 

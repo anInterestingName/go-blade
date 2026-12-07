@@ -286,6 +286,19 @@ func productFields(ctx context.Context, r *v1.SaveProductRequest) (model.Product
 		CardFormatJSON: cardFormatJSON}, nil
 }
 
+// ResolveEffectiveCoverID 解析规格生效封面附件 ID：SKU 专属封面优先，否则回退所属商品主图。
+func ResolveEffectiveCoverID(productCover, skuCover *snowflake.ID) *snowflake.ID {
+	if skuCover != nil && *skuCover > 0 {
+		id := *skuCover
+		return &id
+	}
+	if productCover != nil && *productCover > 0 {
+		id := *productCover
+		return &id
+	}
+	return nil
+}
+
 func (c Service) validateProductCover(ctx context.Context, id *snowflake.ID) error {
 	if id == nil {
 		return nil
@@ -414,6 +427,10 @@ func (c Service) SaveSKU(ctx context.Context, r *v1.SaveSKURequest) (*v1.Mutatio
 	if e != nil {
 		return nil, e
 	}
+	coverID, e := domain.OptionalID(r.GetCoverAttachId())
+	if e != nil {
+		return nil, e
+	}
 	s, e := domain.Open(ctx, c.DB, c.Tenant)
 	if e != nil {
 		return nil, e
@@ -433,6 +450,9 @@ func (c Service) SaveSKU(ctx context.Context, r *v1.SaveSKURequest) (*v1.Mutatio
 		cardFormat:      r.CardFormat,
 	})
 	if e != nil {
+		return nil, e
+	}
+	if e := c.validateProductCover(ctx, coverID); e != nil {
 		return nil, e
 	}
 	sale := before.Status == 2 && r.Status == 1
@@ -479,6 +499,7 @@ func (c Service) SaveSKU(ctx context.Context, r *v1.SaveSKURequest) (*v1.Mutatio
 			}
 		}
 		row.ProductID, row.Code, row.Name, row.PointsPrice, row.Sort = product, r.Code, strings.TrimSpace(r.Name), price, r.Sort
+		row.CoverAttachID = coverID
 		row.UsageButtonText, row.RedeemURL = skuDelivery.usageButtonText, skuDelivery.redeemURL
 		row.UsageGuideMode, row.UsageGuide = skuDelivery.usageGuideMode, skuDelivery.usageGuide
 		row.NoticeMode, row.ExchangeNotice = skuDelivery.noticeMode, skuDelivery.exchangeNotice
@@ -1198,6 +1219,13 @@ func buildSKUVO(product model.Product, sku model.SKU, tenantDefaultNotice string
 		v.EffectiveUsageButtonText = resolved.UsageButtonText
 		v.EffectiveRedeemUrl = resolved.RedeemURL
 		v.EffectiveCardFormat = resolved.CardFormat.ToProto()
+	}
+	if sku.CoverAttachID != nil && *sku.CoverAttachID > 0 {
+		v.CoverAttachId = sku.CoverAttachID.String()
+		v.CoverUrl = CoverURL(*sku.CoverAttachID)
+	}
+	if effective := ResolveEffectiveCoverID(product.CoverAttachID, sku.CoverAttachID); effective != nil {
+		v.EffectiveCoverUrl = CoverURL(*effective)
 	}
 	return v, nil
 }

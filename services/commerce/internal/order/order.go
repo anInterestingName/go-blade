@@ -15,6 +15,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	pkgfulfillment "github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
@@ -26,7 +27,6 @@ import (
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"github.com/go-blade/services/commerce/internal/settlement"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -173,7 +173,7 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 		if err != nil {
 			return err
 		}
-		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: resolved.UsageGuide, ExchangeNotice: resolved.ExchangeNotice, Refundable: resolved.Refundable}
+		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: resolved.UsageGuide, ExchangeNotice: resolved.ExchangeNotice, Refundable: resolved.Refundable, CoverAttachID: catalog.ResolveEffectiveCoverID(p.CoverAttachID, sku.CoverAttachID)}
 		if p.DeliveryType == model.DeliveryCard {
 			item.UsageButtonText = resolved.UsageButtonText
 			item.RedeemURL = resolved.RedeemURL
@@ -283,6 +283,9 @@ func applyOrderItemSummary(dst *v1.Order, item model.OrderItem) {
 	dst.Quantity = item.Quantity
 	dst.DeliveryType = item.DeliveryType
 	dst.Refundable = item.Refundable
+	if item.CoverAttachID != nil && *item.CoverAttachID > 0 {
+		dst.CoverUrl = catalog.CoverURL(*item.CoverAttachID)
+	}
 }
 
 // VisibleOrders 只允许本人或同一授权买家范围读取完成订单。
@@ -310,7 +313,7 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 	}
 	var item model.OrderItem
 	if err := s.Table("order_item").
-		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,usage_button_text,redeem_url,usage_guide,exchange_notice,refundable,card_format_json").
+		Select("id,order_id,product_id,sku_id,product_name,sku_name,sku_code,sale_revision,delivery_type,points_price,quantity,total_points,product_asset_id,asset_display_name,usage_button_text,redeem_url,usage_guide,exchange_notice,refundable,card_format_json,cover_attach_id").
 		Where("order_id = ?", id).Take(&item).Error; err != nil {
 		return nil, err
 	}
@@ -331,6 +334,9 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 	}
 	if item.AssetDisplayName != nil {
 		v.AssetDisplayName = *item.AssetDisplayName
+	}
+	if item.CoverAttachID != nil && *item.CoverAttachID > 0 {
+		v.CoverUrl = catalog.CoverURL(*item.CoverAttachID)
 	}
 	out := &v1.OrderDetail{Order: orderVO(ord), Item: v, SettlementId: settled.ID.String(), AssetEntryId: settled.AssetEntryID.String()}
 	if err := attachOrderRechargeIDs(s, []model.Order{ord}, []*v1.Order{out.Order}); err != nil {
@@ -497,7 +503,10 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 			found, findErr := o.findBuyers(ctx, q, kw, 500)
 			if findErr != nil {
 				if idErr == nil && status.Code(findErr) == codes.Unavailable {
-					logx.WithContext(ctx).Errorf("订单纯数字买家关键词匹配降级为精确ID code=%s", status.Code(findErr))
+					orderLogger.Warn(ctx, "订单纯数字买家关键词匹配降级为精确ID",
+						logger.Event("commerce.order.buyer_search.degraded"),
+						logger.String(logger.FieldGRPCCode, status.Code(findErr).String()),
+					)
 				} else {
 					return nil, findErr
 				}
@@ -611,7 +620,7 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 		return nil, err
 	}
 	var items []model.OrderItem
-	if err := s.Table("order_item").Select("id", "order_id", "product_id", "sku_id", "product_name", "sku_name", "quantity", "delivery_type", "refundable").Where("order_id IN ?", ids).Find(&items).Error; err != nil {
+	if err := s.Table("order_item").Select("id", "order_id", "product_id", "sku_id", "product_name", "sku_name", "quantity", "delivery_type", "refundable", "cover_attach_id").Where("order_id IN ?", ids).Find(&items).Error; err != nil {
 		return nil, err
 	}
 	itemByOrder := make(map[snowflake.ID]model.OrderItem, len(items))

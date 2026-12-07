@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/xerr"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -255,4 +257,73 @@ func TestResultResponse_OutboundPolicyDeniedReportsAndReturns503(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestResultResponse_ErrorDeduplicationAndBizCodeRecorder 验证跨层错误消重策略与无 Body 解析的 biz_code 回填。
+func TestResultResponse_ErrorDeduplicationAndBizCodeRecorder(t *testing.T) {
+	cap := logger.CaptureForTest(t)
+
+	var reportedTypes []string
+	SetServerErrorReporter(func(_ context.Context, errType string, _ error) {
+		reportedTypes = append(reportedTypes, errType)
+	})
+	t.Cleanup(func() { SetServerErrorReporter(nil) })
+
+	recordCtx := func(base context.Context) (context.Context, *int) {
+		var code int
+		return WithBizCodeRecorder(base, func(c int) { code = c }), &code
+	}
+
+	// 1. 业务错误：不打印 ERROR、不上报异常管线、记录 biz_code
+	cap.Reset()
+	reportedTypes = nil
+	ctx, bizCode := recordCtx(t.Context())
+	ResultResponse(ctx, httptest.NewRecorder(), nil, xerr.NewCodeError(xerr.RequestParamError, "参数无效"))
+	require.Equal(t, 0, cap.Len())
+	require.Empty(t, reportedTypes)
+	require.Equal(t, xerr.RequestParamError, *bizCode)
+
+	// 2. 下游 gRPC Internal 错误：不再重复打印 ERROR（防跨层放大），仍上报异常管线并脱敏返回 500
+	cap.Reset()
+	reportedTypes = nil
+	ctx, bizCode = recordCtx(t.Context())
+	ResultResponse(ctx, httptest.NewRecorder(), nil, status.Error(codes.Internal, "downstream panic detail"))
+	require.Equal(t, 0, cap.Len(), "下游 gRPC Internal 错误不应在 ResultResponse 重复输出 ERROR")
+	require.Equal(t, []string{"grpc_Internal"}, reportedTypes)
+	require.Equal(t, xerr.ServerCommonError, *bizCode)
+
+	// 3. 出站策略缺失：输出 1 条结构化 ERROR 并上报异常管线
+	cap.Reset()
+	reportedTypes = nil
+	ctx, bizCode = recordCtx(t.Context())
+	ResultResponse(ctx, httptest.NewRecorder(), nil, testOutboundPolicyError{})
+	require.Equal(t, 1, cap.Len())
+	entry := cap.Last()
+	require.Equal(t, "ERROR", entry[logger.FieldLevel])
+	require.Equal(t, "http.response", entry[logger.FieldComponent])
+	require.Equal(t, "http.response.outbound_policy_denied", entry[logger.FieldEvent])
+	require.Equal(t, []string{"rpc_outbound_policy_denied"}, reportedTypes)
+	require.Equal(t, xerr.ServiceUnavailable, *bizCode)
+
+	// 4. 网关本地未知非 gRPC 内部错误：输出 1 条结构化 ERROR 并上报异常管线
+	cap.Reset()
+	reportedTypes = nil
+	ctx, bizCode = recordCtx(t.Context())
+	ResultResponse(ctx, httptest.NewRecorder(), nil, errors.New("unexpected local failure"))
+	require.Equal(t, 1, cap.Len())
+	entry = cap.Last()
+	require.Equal(t, "ERROR", entry[logger.FieldLevel])
+	require.Equal(t, "http.response", entry[logger.FieldComponent])
+	require.Equal(t, "http.response.internal_error", entry[logger.FieldEvent])
+	require.Equal(t, []string{"internal_error"}, reportedTypes)
+	require.Equal(t, xerr.ServerCommonError, *bizCode)
+
+	// 5. OkJson / FailJsonWithStatus 同样正确回填 biz_code
+	ctx, bizCode = recordCtx(t.Context())
+	OkJson(ctx, httptest.NewRecorder(), "ok")
+	require.Equal(t, xerr.OK, *bizCode)
+
+	ctx, bizCode = recordCtx(t.Context())
+	FailJsonWithStatus(ctx, httptest.NewRecorder(), http.StatusTooManyRequests, http.StatusTooManyRequests, "限流")
+	require.Equal(t, http.StatusTooManyRequests, *bizCode)
 }

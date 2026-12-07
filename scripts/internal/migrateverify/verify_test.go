@@ -24,7 +24,10 @@ type fakeDialector struct {
 
 func (f fakeDialector) Name() string { return f.name }
 
-var createTableRe = regexp.MustCompile(`(?im)^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z0-9_]+)\s*\(`)
+var (
+	createTableRe = regexp.MustCompile(`(?im)^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z0-9_]+)\s*\(`)
+	createIndexRe = regexp.MustCompile(`(?im)^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z0-9_]+)\s+ON\s+`)
+)
 
 func migrationsDir() string {
 	return filepath.Join("..", "..", "..", "deploy", "sql", "postgresql", "migrations")
@@ -96,10 +99,12 @@ func TestBaselineChecksums_MatchRepositoryFiles(t *testing.T) {
 func TestApplyAndVerifyPostgreSQL_RejectsNilOrNonPostgres(t *testing.T) {
 	require.ErrorContains(t, ApplyAndVerifyPostgreSQL(context.Background(), nil, migrationsDir()), "PostgreSQL")
 	require.ErrorContains(t, VerifyCoreTablesExist(context.Background(), nil), "PostgreSQL")
+	require.ErrorContains(t, VerifyLogIndexesExist(context.Background(), nil), "PostgreSQL")
 
 	nonPG := &gorm.DB{Config: &gorm.Config{Dialector: fakeDialector{name: "sqlite"}}}
 	require.ErrorContains(t, ApplyAndVerifyPostgreSQL(context.Background(), nonPG, migrationsDir()), "PostgreSQL")
 	require.ErrorContains(t, VerifyCoreTablesExist(context.Background(), nonPG), "PostgreSQL")
+	require.ErrorContains(t, VerifyLogIndexesExist(context.Background(), nonPG), "PostgreSQL")
 	require.ErrorContains(t, VerifyRiverSchemasExist(context.Background(), nil), "PostgreSQL")
 	require.ErrorContains(t, VerifyRiverSchemasExist(context.Background(), nonPG), "PostgreSQL")
 	require.ErrorContains(t, VerifyPublicArchitectureRedlines(context.Background(), nil), "PostgreSQL")
@@ -110,4 +115,70 @@ func TestApplyAndVerifyPostgreSQL_RejectsNilOrNonPostgres(t *testing.T) {
 	require.ErrorIs(t, VerifyRiverSchemasExist(context.Background(), pgStub, "public"), job.ErrInvalidRiverSchema)
 	require.ErrorIs(t, VerifyRiverSchemasExist(context.Background(), pgStub, "river;drop"), job.ErrInvalidRiverSchema)
 	require.ErrorContains(t, ApplyAndVerifyRiverSchemas(context.Background(), pgStub, nil), "pgx pool")
+}
+
+// TestLogSystemHardeningMigration_000030_IndexesAndRedlines 验证 000030 增量迁移仅创建预期 4 条日志索引，
+// 满足 AGENTS.md §3.5.5 零外键/CHECK/触发器/生成列及不触碰商城表红线，且全部 RequiredLogIndexes 均在迁移脚本中声明。
+func TestLogSystemHardeningMigration_000030_IndexesAndRedlines(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(migrationsDir(), "000030_log_system_hardening.up.sql"))
+	require.NoError(t, err)
+	content := string(raw)
+
+	// 去除注释行后校验语句内容
+	var sqlLines []string
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "--") {
+			continue
+		}
+		sqlLines = append(sqlLines, trimmed)
+	}
+	sqlBody := strings.Join(sqlLines, "\n")
+	upperBody := strings.ToUpper(sqlBody)
+
+	for _, forbidden := range []string{
+		"FOREIGN KEY",
+		"REFERENCES",
+		"CHECK",
+		"TRIGGER",
+		"FUNCTION",
+		"PROCEDURE",
+		"GENERATED ALWAYS",
+		"ALTER TABLE",
+		"CREATE TABLE",
+		"DROP ",
+		"BLADE_COMMERCE_",
+	} {
+		require.NotContains(t, upperBody, forbidden, "000030 迁移不得包含禁止语法或触碰商城表: %s", forbidden)
+	}
+
+	var createdIn000030 []string
+	for _, match := range createIndexRe.FindAllStringSubmatch(sqlBody, -1) {
+		createdIn000030 = append(createdIn000030, match[1])
+	}
+	require.ElementsMatch(t, []string{
+		"idx_log_usual_create_time_id",
+		"idx_log_api_tenant_id_desc",
+		"idx_log_error_tenant_id_desc",
+		"idx_log_usual_tenant_time_id_desc",
+	}, createdIn000030)
+
+	// 确认 RequiredLogIndexes 全部在迁移目录的 .up.sql 中声明
+	entries, err := os.ReadDir(migrationsDir())
+	require.NoError(t, err)
+	allIndexes := make(map[string]struct{})
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".up.sql") {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(migrationsDir(), entry.Name()))
+		require.NoError(t, readErr)
+		for _, match := range createIndexRe.FindAllStringSubmatch(string(data), -1) {
+			allIndexes[match[1]] = struct{}{}
+		}
+	}
+	for _, idx := range RequiredLogIndexes {
+		_, ok := allIndexes[idx]
+		require.True(t, ok, "RequiredLogIndexes 中的索引 %s 未在迁移脚本中声明", idx)
+	}
 }

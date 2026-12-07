@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	oteltrace "go.opentelemetry.io/otel/trace"
@@ -669,8 +669,14 @@ func executeHandlerWithOutcome(ctx context.Context, broker Broker, msg Message, 
 		} else if attempt < maxAttempts-1 {
 			collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultRetry, time.Since(attemptStart))
 		}
-		logx.WithContext(msgCtx).Errorf("[mq] consume topic=%s msg_id=%s attempt=%d/%d failed: %v",
-			msg.Topic, msg.ID, attempt+1, maxAttempts, lastErr)
+		logger.Component("mq.consumer").Error(msgCtx, "consume message failed",
+			logger.Event("mq.consume.failed"),
+			logger.String("topic", msg.Topic),
+			logger.String("msg_id", msg.ID),
+			logger.Int("attempt", attempt+1),
+			logger.Int("max_attempts", maxAttempts),
+			logger.Err(lastErr),
+		)
 	}
 
 	// 若重试耗尽且未禁用 DLQ，且当前 Topic 本身不是死信队列，则自动转发至 <topic>.dlq
@@ -701,7 +707,12 @@ func publishToDLQ(msgCtx context.Context, broker Broker, msg Message, retryCount
 	dlqHeaders[HeaderRetryCount] = fmt.Sprintf("%d", retryCount)
 
 	if pubErr := broker.Publish(msgCtx, dlqTopic, msg.Payload, WithKey(msg.Key), WithHeaders(dlqHeaders)); pubErr != nil {
-		logx.WithContext(msgCtx).Errorf("[mq] forward message %s to DLQ %s failed: %v", msg.ID, dlqTopic, pubErr)
+		logger.Component("mq.dlq").Error(msgCtx, "forward message to DLQ failed",
+			logger.Event("mq.dlq.publish.failed"),
+			logger.String("msg_id", msg.ID),
+			logger.String("dlq_topic", dlqTopic),
+			logger.Err(pubErr),
+		)
 		return pubErr
 	}
 	return nil

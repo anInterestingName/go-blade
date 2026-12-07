@@ -1,7 +1,6 @@
 package recharge
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -11,6 +10,7 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
@@ -18,7 +18,6 @@ import (
 	"github.com/go-blade/services/commerce/internal/payment/channel"
 	"github.com/go-blade/services/commerce/internal/persistence"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
 )
@@ -284,10 +283,7 @@ func TestWorkerRoutingAndFallbackNotifyAndHighFrequencyAlert(t *testing.T) {
 	}
 	svc.DirectFulfiller = fulfiller
 
-	var logBuf bytes.Buffer
-	prevLog := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logBuf))
-	defer logx.SetWriter(prevLog)
+	logCap := logger.CaptureForTest(t)
 
 	ctx, session := svc.systemSession(tenant.WithTenant(context.Background(), "shop"))
 	worked, err := svc.runCreditBatch(ctx, session)
@@ -318,6 +314,22 @@ func TestWorkerRoutingAndFallbackNotifyAndHighFrequencyAlert(t *testing.T) {
 	require.Equal(t, "/commerce/my-orders?view=direct&id="+dpDirect.String(), req.ActionUrl)
 	require.Equal(t, "INFO", req.ActionStatus)
 
-	// 第 5 笔 FALLBACK_CREDITED 输出 [ALERT] 告警。
-	require.Contains(t, logBuf.String(), "[ALERT]")
+	// 第 5 笔 FALLBACK_CREDITED 输出结构化高频兜底告警（不再使用 [ALERT] 文本前缀）。
+	require.NotContains(t, logCap.Raw(), "[ALERT]")
+	var spikeEntry map[string]any
+	for _, entry := range logCap.Entries() {
+		if entry[logger.FieldEvent] == "commerce.direct_fulfill.fallback_spike" {
+			spikeEntry = entry
+			break
+		}
+	}
+	require.NotNil(t, spikeEntry, "expected commerce.direct_fulfill.fallback_spike alert log, raw=%s", logCap.Raw())
+	require.Equal(t, "ERROR", spikeEntry[logger.FieldLevel])
+	require.Equal(t, "commerce.payment.direct_fulfill", spikeEntry[logger.FieldComponent])
+	require.Equal(t, true, spikeEntry["alert"])
+	require.Equal(t, "shop", spikeEntry[logger.FieldTenantID])
+	require.Equal(t, dpDirect.String(), spikeEntry["direct_purchase_id"])
+	require.Equal(t, recDirect.String(), spikeEntry["recharge_id"])
+	require.Equal(t, model.FallbackReasonOutOfStock, spikeEntry["fallback_reason"])
+	require.Equal(t, float64(5), spikeEntry["hourly_fallback_count"])
 }

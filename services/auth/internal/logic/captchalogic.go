@@ -6,15 +6,14 @@ import (
 	"time"
 
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/go-blade/services/auth/internal/types"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // CaptchaLogic 验证码业务逻辑处理器。
 type CaptchaLogic struct {
-	logx.Logger
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
 }
@@ -22,7 +21,6 @@ type CaptchaLogic struct {
 // NewCaptchaLogic 构造 CaptchaLogic 实例。
 func NewCaptchaLogic(ctx context.Context, svcCtx *svc.ServiceContext) *CaptchaLogic {
 	return &CaptchaLogic{
-		Logger: logx.WithContext(ctx),
 		ctx:    ctx,
 		svcCtx: svcCtx,
 	}
@@ -33,7 +31,10 @@ func NewCaptchaLogic(ctx context.Context, svcCtx *svc.ServiceContext) *CaptchaLo
 func (l *CaptchaLogic) Captcha() (*types.CaptchaResp, error) {
 	res, err := pkgcaptcha.GenerateCaptcha(l.ctx, 5*time.Minute)
 	if err != nil {
-		l.Errorf("GenerateCaptcha err: %v", err)
+		logger.Component("auth.captcha").Error(l.ctx, "generate captcha failed",
+			logger.Event("auth.captcha.generate.failed"),
+			logger.Err(err),
+		)
 		return nil, xerr.NewErrMsg("生成验证码失败")
 	}
 

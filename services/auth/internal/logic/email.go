@@ -18,13 +18,13 @@ import (
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	authmail "github.com/go-blade/services/auth/internal/mail"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -282,7 +282,9 @@ func (s *EmailLogic) SendEmailCode(ctx context.Context, req *authv1.SendEmailCod
 		delivery := authmail.Delivery{To: email, Code: code, Purpose: mailPurpose, Failed: func(cleanup context.Context) {
 			cleanup = tenant.WithTenant(cleanup, t)
 			_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(key)).Where("tenant_id = ? AND nonce = ?", t, row.Nonce).Delete(&model.EmailCode{}).Error
-			logx.Error("email verification delivery failed")
+			logger.Component("auth.email").Error(cleanup, "email verification delivery failed",
+				logger.Event("auth.email.delivery.failed"),
+			)
 		}}
 		if err = s.svcCtx.MailQueue.Submit(deliveryCtx, delivery); err != nil {
 			cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -298,7 +300,9 @@ func (s *EmailLogic) SendEmailCode(ctx context.Context, req *authv1.SendEmailCod
 		defer cancel()
 		_ = s.svcCtx.DB.WithContext(cleanup).Where(emailKey(key)).Where("tenant_id = ? AND nonce = ?", t, row.Nonce).Delete(&model.EmailCode{}).Error
 		// 统一受理结果不表示已发送；已配置提供方的投递失败不能泄露账号是否存在。
-		logx.WithContext(ctx).Error("email verification delivery failed")
+		logger.Component("auth.email").Error(ctx, "email verification delivery failed",
+			logger.Event("auth.email.delivery.failed"),
+		)
 		return &authv1.EmailCodeResponse{Accepted: true}, nil
 	}
 	return &authv1.EmailCodeResponse{Accepted: true}, nil

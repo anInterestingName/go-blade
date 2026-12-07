@@ -40,6 +40,7 @@ type parsedOneStopSKU struct {
 	providerCode         string
 	entitlementVersionID string
 	attachID             *snowflake.ID
+	coverAttachID        *snowflake.ID
 	initialCards         []string
 	delivery             validatedSKUDelivery
 }
@@ -226,6 +227,10 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 			}
 			attachID = &aid
 		}
+		coverID, err := domain.OptionalID(item.GetCoverAttachId())
+		if err != nil {
+			return nil, err
+		}
 		var skuID snowflake.ID
 		if item.Id != "" {
 			if r.Id == "" {
@@ -273,6 +278,7 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 			providerCode:         item.ProviderCode,
 			entitlementVersionID: item.EntitlementVersionId,
 			attachID:             attachID,
+			coverAttachID:        coverID,
 			initialCards:         item.InitialCards,
 			delivery:             skuDelivery,
 		})
@@ -410,7 +416,12 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 		}
 	}
 
-	if err := c.validateProductCover(ctx, fields.CoverAttachID); err != nil {
+	coverIDs := make([]*snowflake.ID, 0, 1+len(parsedSKUs))
+	coverIDs = append(coverIDs, fields.CoverAttachID)
+	for _, item := range parsedSKUs {
+		coverIDs = append(coverIDs, item.coverAttachID)
+	}
+	if err := validateUniqueProductCovers(ctx, c, coverIDs...); err != nil {
 		return nil, err
 	}
 
@@ -598,6 +609,7 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 				row.PointsPrice = item.pointsPrice
 				row.Status = item.status
 				row.Sort = item.sort
+				row.CoverAttachID = item.coverAttachID
 				row.UsageButtonText = item.delivery.usageButtonText
 				row.RedeemURL = item.delivery.redeemURL
 				row.UsageGuideMode = item.delivery.usageGuideMode
@@ -631,6 +643,7 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 					Name:            item.name,
 					PointsPrice:     item.pointsPrice,
 					Sort:            item.sort,
+					CoverAttachID:   item.coverAttachID,
 					UsageButtonText: item.delivery.usageButtonText,
 					RedeemURL:       item.delivery.redeemURL,
 					UsageGuideMode:  item.delivery.usageGuideMode,
@@ -724,6 +737,32 @@ func (c Service) saveProductOneStopMulti(ctx context.Context, r *v1.SaveProductO
 		return nil
 	})
 	return result, err
+}
+
+func cloneOptionalID(id *snowflake.ID) *snowflake.ID {
+	if id == nil || *id <= 0 {
+		return nil
+	}
+	v := *id
+	return &v
+}
+
+// validateUniqueProductCovers 在事务外对商品与规格涉及的非空封面附件 ID 去重校验归属与合法性。
+func validateUniqueProductCovers(ctx context.Context, c Service, ids ...*snowflake.ID) error {
+	seen := make(map[snowflake.ID]struct{}, len(ids))
+	for _, id := range ids {
+		if id == nil || *id <= 0 {
+			continue
+		}
+		if _, ok := seen[*id]; ok {
+			continue
+		}
+		seen[*id] = struct{}{}
+		if err := c.validateProductCover(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func nextUniqueSKUCode(tx *domain.Session, productID snowflake.ID, seq int, used map[string]bool) (string, error) {
@@ -1075,6 +1114,7 @@ func (c Service) DuplicateProduct(ctx context.Context, r *v1.DuplicateProductReq
 				Name:            src.Name,
 				PointsPrice:     src.PointsPrice,
 				Sort:            src.Sort,
+				CoverAttachID:   cloneOptionalID(src.CoverAttachID),
 				UsageButtonText: src.UsageButtonText,
 				RedeemURL:       src.RedeemURL,
 				UsageGuideMode:  src.UsageGuideMode,

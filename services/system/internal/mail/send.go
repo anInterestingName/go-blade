@@ -7,12 +7,12 @@ import (
 	"time"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // GetRuntimeStatus 内部机器探测指定租户的邮件发信就绪态（命中 ≤30s 非敏感缓存，不解密凭据、不建连远端邮局）。
@@ -211,7 +211,12 @@ func (s *Service) SendMail(ctx context.Context, req *mailv1.SendMailRequest) (*m
 			TenantID:        tid,
 			CreateTime:      s.now(),
 		}); logErr != nil {
-			logx.WithContext(ctx).Errorf("[system-mail] append failed delivery log error tenant=%s scene=%s err=%v", tid, sceneCode, logErr)
+			logger.Component("system.mail").Error(ctx, "append failed delivery log error",
+				logger.Event("system.mail.delivery_log.append_failed"),
+				logger.String("target_tenant_id", tid),
+				logger.String("scene_code", sceneCode),
+				logger.Err(logErr),
+			)
 		}
 		return nil, bizErr
 	}
@@ -238,7 +243,12 @@ func (s *Service) SendMail(ctx context.Context, req *mailv1.SendMailRequest) (*m
 		CreateTime:        s.now(),
 	})
 	if logErr != nil {
-		logx.WithContext(ctx).Errorf("[system-mail] append sent delivery log error tenant=%s scene=%s err=%v", tid, sceneCode, logErr)
+		logger.Component("system.mail").Error(ctx, "append sent delivery log error",
+			logger.Event("system.mail.delivery_log.append_failed"),
+			logger.String("target_tenant_id", tid),
+			logger.String("scene_code", sceneCode),
+			logger.Err(logErr),
+		)
 	}
 
 	return &mailv1.SendMailResponse{

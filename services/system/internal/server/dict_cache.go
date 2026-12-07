@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/cache"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -79,12 +79,18 @@ func (c *dictGroupCache) read(ctx context.Context, code string, load func(contex
 		version, _ = result.(string)
 	}
 	if err != nil || version == "" {
-		logx.WithContext(ctx).Errorf("read dictionary cache generation failed: %v", err)
+		logger.Component("system.dict_cache").Warn(ctx, "read dictionary cache generation failed",
+			logger.Event("system.dict_cache.generation.failed"),
+			logger.Err(err),
+		)
 		return nil, nil
 	}
 	key := base + ":snapshot:" + version
 	if rows, hit, err := c.snapshots.Get(redisCtx, key); err != nil {
-		logx.WithContext(ctx).Errorf("read dictionary cache failed: %v", err)
+		logger.Component("system.dict_cache").Warn(ctx, "read dictionary cache failed",
+			logger.Event("system.dict_cache.get.failed"),
+			logger.Err(err),
+		)
 		return nil, nil
 	} else if hit {
 		return rows, nil
@@ -95,7 +101,10 @@ func (c *dictGroupCache) read(ctx context.Context, code string, load func(contex
 		rows, hit, err := c.snapshots.Get(checkCtx, key)
 		cancel()
 		if err != nil {
-			logx.WithContext(loadCtx).Errorf("recheck dictionary cache failed: %v", err)
+			logger.Component("system.dict_cache").Warn(loadCtx, "recheck dictionary cache failed",
+				logger.Event("system.dict_cache.recheck.failed"),
+				logger.Err(err),
+			)
 			return nil, nil
 		}
 		if hit {
@@ -111,7 +120,10 @@ func (c *dictGroupCache) read(ctx context.Context, code string, load func(contex
 			writeCtx, cancel := context.WithTimeout(loadCtx, dictRedisTimeout)
 			defer cancel()
 			if err := c.snapshots.Set(writeCtx, key, rows, ttl); err != nil {
-				logx.WithContext(loadCtx).Errorf("backfill dictionary cache failed: %v", err)
+				logger.Component("system.dict_cache").Warn(loadCtx, "backfill dictionary cache failed",
+					logger.Event("system.dict_cache.backfill.failed"),
+					logger.Err(err),
+				)
 			}
 		}
 		return rows, nil
@@ -131,14 +143,21 @@ func (c *dictGroupCache) invalidate(ctx context.Context, codes ...string) {
 		}
 		seen[code] = true
 		if err := invalidationCtx.Err(); err != nil {
-			logx.WithContext(ctx).Errorf("remaining dictionary cache invalidations timed out: %v", err)
+			logger.Component("system.dict_cache").Error(ctx, "remaining dictionary cache invalidations timed out",
+				logger.Event("system.dict_cache.invalidate.timeout"),
+				logger.Err(err),
+			)
 			return
 		}
 		redisCtx, cancel := context.WithTimeout(invalidationCtx, dictRedisTimeout)
 		err := c.redis.SetexCtx(redisCtx, dictGroupKey(code)+":generation", rand.Text(), dictGenerationTTL)
 		cancel()
 		if err != nil {
-			logx.WithContext(ctx).Errorf("invalidate dictionary cache failed: %v", err)
+			logger.Component("system.dict_cache").Error(ctx, "invalidate dictionary cache failed",
+				logger.Event("system.dict_cache.invalidate.failed"),
+				logger.String("code", code),
+				logger.Err(err),
+			)
 		}
 	}
 }

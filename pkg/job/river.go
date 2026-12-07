@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -83,7 +83,7 @@ type RiverRuntimeConfig struct {
 	Middleware []rivertype.Middleware
 	// Metrics 可选独立 Prometheus 指标收集器；nil 时默认使用 metrics.DefaultCollector()。
 	Metrics *metrics.Collector
-	// Logger 可选 slog 结构化日志记录器；nil 时默认静默或仅记录告警。
+	// Logger 可选 slog 结构化日志记录器；nil 时默认接入 logger.SlogWithLevel("river", logger.LevelWarn)。
 	Logger *slog.Logger
 	// TestOnly 仅限测试环境使用，关闭维护服务的随机启动抖动以加速测试收敛。
 	TestOnly bool
@@ -382,6 +382,11 @@ func (r *RiverRuntime) Start(ctx context.Context) error {
 	middlewares = append(middlewares, NewRiverObservabilityMiddleware(r.cfg.ServiceName, r.cfg.Metrics))
 	middlewares = append(middlewares, r.cfg.Middleware...)
 
+	riverLogger := r.cfg.Logger
+	if riverLogger == nil {
+		riverLogger = defaultRiverLogger()
+	}
+
 	riverCfg := &river.Config{
 		Schema:                      r.cfg.Schema,
 		Queues:                      maps.Clone(r.cfg.Queues),
@@ -399,7 +404,7 @@ func (r *RiverRuntime) Start(ctx context.Context) error {
 		RetryPolicy:                 r.cfg.RetryPolicy,
 		ErrorHandler:                NewRiverErrorHandler(r.cfg.ServiceName, r.cfg.Metrics, r.cfg.ErrorHandler),
 		Middleware:                  middlewares,
-		Logger:                      r.cfg.Logger,
+		Logger:                      riverLogger,
 		TestOnly:                    r.cfg.TestOnly,
 	}
 
@@ -536,12 +541,16 @@ func insertInSQLTx(ctx context.Context, sqlDB *sql.DB, sqlTx *sql.Tx, schema str
 	client, err := river.NewClient(riverdatabasesql.New(sqlDB), &river.Config{
 		Schema:              schema,
 		SkipUnknownJobCheck: true,
-		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:              defaultRiverLogger(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create river sql insert client for schema %q failed: %w", schema, err)
 	}
 	return client.InsertTx(ctx, sqlTx, args, opts)
+}
+
+func defaultRiverLogger() *slog.Logger {
+	return logger.SlogWithLevel("river", logger.LevelWarn)
 }
 
 func extractSQLTx(tx *gorm.DB) (*sql.Tx, error) {

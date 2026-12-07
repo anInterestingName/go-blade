@@ -30,7 +30,7 @@ func TestOrderGetCardFormatSnapshotCompatibility(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	seedCardOrder := func(id int64, orderNo, formatJSON string) {
+	seedCardOrder := func(id int64, orderNo, formatJSON string, coverAttachID *int64) {
 		require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_order").Create(map[string]any{
 			"id": id, "order_no": orderNo, "buyer_id": 8, "buyer_dept_id": 81, "total_points": 20,
 			"settlement_method": "POINTS", "unit": "POINT", "completed_time": now, "tenant_id": "shop",
@@ -41,7 +41,7 @@ func TestOrderGetCardFormatSnapshotCompatibility(t *testing.T) {
 			"product_name": "测试卡密", "sku_name": "标准版", "sku_code": "SKU-1", "points_price": 20,
 			"quantity": 1, "delivery_type": "CARD", "usage_button_text": "立即兑换",
 			"redeem_url": "https://sku.example.com", "usage_guide": "步骤一", "exchange_notice": "须知一",
-			"refundable": true, "card_format_json": formatJSON,
+			"refundable": true, "card_format_json": formatJSON, "cover_attach_id": coverAttachID,
 			"tenant_id": "shop", "create_time": now, "update_time": now,
 		}).Error)
 		require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_asset_entry").Create(map[string]any{
@@ -55,10 +55,11 @@ func TestOrderGetCardFormatSnapshotCompatibility(t *testing.T) {
 		}).Error)
 	}
 
-	// 101: 存量历史订单（card_format_json 为空串），回退为 mode="plain"
-	seedCardOrder(101, "ORD-LEGACY-PLAIN", "")
-	// 102: 结构化卡密格式快照订单
-	seedCardOrder(102, "ORD-STRUCTURED", structuredJSON)
+	// 101: 存量历史订单（card_format_json 为空串、cover_attach_id 为 NULL），回退为 mode="plain" 与空封面
+	seedCardOrder(101, "ORD-LEGACY-PLAIN", "", nil)
+	// 102: 结构化卡密格式与封面快照订单
+	snapCover := int64(7777)
+	seedCardOrder(102, "ORD-STRUCTURED", structuredJSON, &snapCover)
 
 	svc := Service{DB: db, Tenant: "shop"}
 
@@ -68,6 +69,8 @@ func TestOrderGetCardFormatSnapshotCompatibility(t *testing.T) {
 	require.Equal(t, "plain", legacyDetail.GetItem().GetCardFormat().GetMode())
 	require.Empty(t, legacyDetail.GetItem().GetCardFormat().GetDelimiter())
 	require.Empty(t, legacyDetail.GetItem().GetCardFormat().GetFields())
+	require.Empty(t, legacyDetail.GetItem().GetCoverUrl())
+	require.Empty(t, legacyDetail.GetOrder().GetCoverUrl())
 
 	structuredDetail, err := svc.Get(ctx, "102", false)
 	require.NoError(t, err)
@@ -81,5 +84,16 @@ func TestOrderGetCardFormatSnapshotCompatibility(t *testing.T) {
 	require.False(t, cf.GetFields()[0].GetSensitive())
 	require.Equal(t, "密码", cf.GetFields()[1].GetLabel())
 	require.True(t, cf.GetFields()[1].GetSensitive())
+	require.Equal(t, "/blade-commerce/shop/cover?id=7777", structuredDetail.GetItem().GetCoverUrl())
+	require.Equal(t, "/blade-commerce/shop/cover?id=7777", structuredDetail.GetOrder().GetCoverUrl())
+
+	listed, err := svc.List(ctx, &v1.OrderListRequest{Current: 1, Size: 20}, true)
+	require.NoError(t, err)
+	byNo := make(map[string]*v1.Order, len(listed.Records))
+	for _, rec := range listed.Records {
+		byNo[rec.OrderNo] = rec
+	}
+	require.Empty(t, byNo["ORD-LEGACY-PLAIN"].GetCoverUrl())
+	require.Equal(t, "/blade-commerce/shop/cover?id=7777", byNo["ORD-STRUCTURED"].GetCoverUrl())
 	_ = v1.OrderDetail{}
 }

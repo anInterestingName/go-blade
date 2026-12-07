@@ -264,3 +264,81 @@ func TestListProductsOnlyRedeemableDirectPay(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, resNoBalWithDirect.Total)
 }
+
+type stubCoverFiles struct {
+	validated []snowflake.ID
+	failID    snowflake.ID
+	err       error
+}
+
+func (s *stubCoverFiles) ValidateCover(_ context.Context, id snowflake.ID) error {
+	s.validated = append(s.validated, id)
+	if s.err != nil && (s.failID == 0 || s.failID == id) {
+		return s.err
+	}
+	return nil
+}
+
+func (s *stubCoverFiles) ValidateBinding(context.Context, model.ProductAsset) error { return nil }
+func (s *stubCoverFiles) PrepareFile(context.Context, snowflake.ID) (*model.ProductAsset, error) {
+	return nil, nil
+}
+
+// TestResolveEffectiveCoverIDAndUniqueValidation 验证有效封面优先级、去重校验及货架展示模式规范化/校验。
+func TestResolveEffectiveCoverIDAndUniqueValidation(t *testing.T) {
+	pCover := snowflake.ID(1001)
+	sCover := snowflake.ID(2002)
+	zero := snowflake.ID(0)
+
+	// 1. ResolveEffectiveCoverID 优先级：SKU 专属 > 商品主图 > nil，零值视作无效。
+	got := ResolveEffectiveCoverID(&pCover, &sCover)
+	require.NotNil(t, got)
+	require.Equal(t, sCover, *got)
+
+	got = ResolveEffectiveCoverID(&pCover, nil)
+	require.NotNil(t, got)
+	require.Equal(t, pCover, *got)
+
+	got = ResolveEffectiveCoverID(&pCover, &zero)
+	require.NotNil(t, got)
+	require.Equal(t, pCover, *got)
+
+	got = ResolveEffectiveCoverID(nil, &sCover)
+	require.NotNil(t, got)
+	require.Equal(t, sCover, *got)
+
+	require.Nil(t, ResolveEffectiveCoverID(nil, nil))
+	require.Nil(t, ResolveEffectiveCoverID(&zero, &zero))
+
+	// 2. validateUniqueProductCovers 跳过 nil/0 并对重复 ID 去重校验。
+	files := &stubCoverFiles{}
+	svc := Service{Files: files}
+	c1, c2 := snowflake.ID(3001), snowflake.ID(3002)
+	c1Dup := snowflake.ID(3001)
+	require.NoError(t, validateUniqueProductCovers(context.Background(), svc, nil, &zero, &c1, &c2, &c1Dup, nil))
+	require.Equal(t, []snowflake.ID{c1, c2}, files.validated)
+
+	// 校验失败时立即中止。
+	wantErr := errors.New("cross-tenant cover")
+	failFiles := &stubCoverFiles{failID: c1, err: wantErr}
+	err := validateUniqueProductCovers(context.Background(), Service{Files: failFiles}, &c1, &c2)
+	require.ErrorIs(t, err, wantErr)
+	require.Equal(t, []snowflake.ID{c1}, failFiles.validated)
+
+	// 3. ShelfDisplayMode 规范化与白名单校验。
+	require.Equal(t, ShelfDisplayFlat, normalizeShelfDisplayMode(""))
+	require.Equal(t, ShelfDisplayFlat, normalizeShelfDisplayMode("flat"))
+	require.Equal(t, ShelfDisplayFlat, normalizeShelfDisplayMode("unknown"))
+	require.Equal(t, ShelfDisplayGrouped, normalizeShelfDisplayMode("grouped"))
+
+	mode, err := validateShelfDisplayMode(ShelfDisplayFlat)
+	require.NoError(t, err)
+	require.Equal(t, ShelfDisplayFlat, mode)
+	mode, err = validateShelfDisplayMode(ShelfDisplayGrouped)
+	require.NoError(t, err)
+	require.Equal(t, ShelfDisplayGrouped, mode)
+	for _, bad := range []string{"", "FLAT", "GROUPED", " flat", "grid"} {
+		_, err = validateShelfDisplayMode(bad)
+		require.Error(t, err, bad)
+	}
+}

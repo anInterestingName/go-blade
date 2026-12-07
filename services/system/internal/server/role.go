@@ -10,11 +10,11 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -37,14 +37,20 @@ func (s *SystemServer) ListRoles(ctx context.Context, req *systemv1.ListRolesReq
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count roles failed: %v", err)
+		logger.Component("system.role").Error(ctx, "count roles failed",
+			logger.Event("system.role.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count roles failed")
 	}
 
 	var roles []model.Role
 	offset := int((current - 1) * size)
 	if err := query.Order("sort asc, id asc").Offset(offset).Limit(int(size)).Find(&roles).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list roles failed: %v", err)
+		logger.Component("system.role").Error(ctx, "list roles failed",
+			logger.Event("system.role.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list roles failed")
 	}
 
@@ -110,7 +116,10 @@ func (s *SystemServer) SaveRole(ctx context.Context, req *systemv1.SaveRoleReque
 		if err := s.executeWithRBACOutbox(ctx, "save_role", []int64{role.ID.Int64()}, nil, func(tx *gorm.DB) error {
 			return tx.Create(&role).Error
 		}); err != nil {
-			logx.WithContext(ctx).Errorf("create role failed: %v", err)
+			logger.Component("system.role").Error(ctx, "create role failed",
+				logger.Event("system.role.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create role failed")
 		}
 		return &systemv1.SaveRoleResponse{Id: role.ID.Int64()}, nil
@@ -125,7 +134,10 @@ func (s *SystemServer) SaveRole(ctx context.Context, req *systemv1.SaveRoleReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "角色不存在", "Role not found"))
 		}
-		logx.WithContext(ctx).Errorf("query role for update failed: %v", err)
+		logger.Component("system.role").Error(ctx, "query role for update failed",
+			logger.Event("system.role.update_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query role failed")
 	}
 
@@ -146,7 +158,10 @@ func (s *SystemServer) SaveRole(ctx context.Context, req *systemv1.SaveRoleReque
 	if err := s.executeWithRBACOutbox(ctx, "save_role", []int64{req.Id}, nil, func(tx *gorm.DB) error {
 		return tx.Model(&model.Role{}).Where("id = ? AND is_deleted = 0", req.Id).Updates(updates).Error
 	}); err != nil {
-		logx.WithContext(ctx).Errorf("update role failed: %v", err)
+		logger.Component("system.role").Error(ctx, "update role failed",
+			logger.Event("system.role.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update role failed")
 	}
 
@@ -181,7 +196,10 @@ func (s *SystemServer) DeleteRoles(ctx context.Context, req *systemv1.DeleteRole
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Role{}).
 		Where("parent_id IN ? AND is_deleted = 0", req.Ids).
 		Count(&childCount).Error; err != nil {
-		logx.WithContext(ctx).Errorf("check child roles failed: %v", err)
+		logger.Component("system.role").Error(ctx, "check child roles failed",
+			logger.Event("system.role.child_check.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "查询下级角色失败")
 	}
 	if childCount > 0 {
@@ -200,7 +218,10 @@ func (s *SystemServer) DeleteRoles(ctx context.Context, req *systemv1.DeleteRole
 			Select("id", "role_id").
 			Where("is_deleted = 0 AND role_id <> ''").
 			Find(&users).Error; err != nil {
-			logx.WithContext(ctx).Errorf("check bound users for delete roles failed: %v", err)
+			logger.Component("system.role").Error(ctx, "check bound users for delete roles failed",
+				logger.Event("system.role.bound_users_check.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "查询关联用户失败")
 		}
 		for _, u := range users {
@@ -228,7 +249,10 @@ func (s *SystemServer) DeleteRoles(ctx context.Context, req *systemv1.DeleteRole
 		return nil
 	})
 	if err != nil {
-		logx.WithContext(ctx).Errorf("delete roles failed: %v", err)
+		logger.Component("system.role").Error(ctx, "delete roles failed",
+			logger.Event("system.role.delete.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "delete roles failed")
 	}
 	if affected > 0 {
@@ -256,7 +280,10 @@ func (s *SystemServer) GrantRoleMenus(ctx context.Context, req *systemv1.GrantRo
 	// 校验当前租户下可授权的有效角色 ID
 	var validRoles []model.Role
 	if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", req.RoleIds).Find(&validRoles).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query valid roles for grant failed: %v", err)
+		logger.Component("system.role").Error(ctx, "query valid roles for grant failed",
+			logger.Event("system.role.grant_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query roles failed")
 	}
 	validRoleIDs := make([]int64, 0, len(validRoles))
@@ -302,7 +329,10 @@ func (s *SystemServer) GrantRoleMenus(ctx context.Context, req *systemv1.GrantRo
 		return tx.Create(&records).Error
 	})
 	if err != nil {
-		logx.WithContext(ctx).Errorf("grant role menus failed: %v", err)
+		logger.Component("system.role").Error(ctx, "grant role menus failed",
+			logger.Event("system.role.grant_menus.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "grant role menus failed")
 	}
 
@@ -331,13 +361,19 @@ func (s *SystemServer) GetRoleMenuIds(ctx context.Context, req *systemv1.GetRole
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "角色不存在", "Role not found"))
 		}
-		logx.WithContext(ctx).Errorf("query role for menu ids failed: %v", err)
+		logger.Component("system.role").Error(ctx, "query role for menu ids failed",
+			logger.Event("system.role.menu_ids_role_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "查询角色失败")
 	}
 
 	var roleMenus []model.RoleMenu
 	if err := s.svcCtx.DB.WithContext(ctx).Where("role_id = ?", req.RoleId).Find(&roleMenus).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query role_menu failed: %v", err)
+		logger.Component("system.role").Error(ctx, "query role_menu failed",
+			logger.Event("system.role.role_menu_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "查询角色菜单关联失败")
 	}
 	rawMenuIDs := extractMenuIDs(roleMenus)
@@ -351,7 +387,10 @@ func (s *SystemServer) GetRoleMenuIds(ctx context.Context, req *systemv1.GetRole
 		Where("id IN ? AND is_deleted = 0", rawMenuIDs).
 		Order("id asc").
 		Find(&validMenus).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query valid menus for role failed: %v", err)
+		logger.Component("system.role").Error(ctx, "query valid menus for role failed",
+			logger.Event("system.role.valid_menus_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "查询有效菜单失败")
 	}
 
@@ -419,7 +458,10 @@ func (s *SystemServer) GrantRoleDataScope(ctx context.Context, req *systemv1.Gra
 		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Dept{}).
 			Where("id IN ? AND is_deleted = 0", uniqueDeptIDs).
 			Count(&deptCount).Error; err != nil {
-			logx.WithContext(ctx).Errorf("check custom datascope depts failed: %v", err)
+			logger.Component("system.role").Error(ctx, "check custom datascope depts failed",
+				logger.Event("system.role.datascope_depts_check.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "查询部门失败")
 		}
 		if deptCount != int64(len(uniqueDeptIDs)) {
@@ -435,7 +477,10 @@ func (s *SystemServer) GrantRoleDataScope(ctx context.Context, req *systemv1.Gra
 	if err := s.executeWithRBACOutbox(ctx, "grant_role_datascope", []int64{req.RoleId}, nil, func(tx *gorm.DB) error {
 		return tx.Model(&model.Role{}).Where("id = ? AND is_deleted = 0", req.RoleId).Updates(updates).Error
 	}); err != nil {
-		logx.WithContext(ctx).Errorf("grant role data scope failed: %v", err)
+		logger.Component("system.role").Error(ctx, "grant role data scope failed",
+			logger.Event("system.role.grant_datascope.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "grant role data scope failed")
 	}
 
@@ -475,7 +520,10 @@ func (s *SystemServer) validateRoleParent(ctx context.Context, selfID, parentID 
 		Select("id", "parent_id").
 		Where("is_deleted = 0").
 		Find(&roles).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query roles for parent check failed: %v", err)
+		logger.Component("system.role").Error(ctx, "query roles for parent check failed",
+			logger.Event("system.role.parent_check.failed"),
+			logger.Err(err),
+		)
 		return status.Error(codes.Internal, "查询上级角色失败")
 	}
 	parentMap := make(map[int64]int64, len(roles))

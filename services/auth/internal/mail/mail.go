@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/i18n"
-	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/go-blade/pkg/logger"
 )
 
 // DeliveryTimeout 限制单次邮件投递的总耗时，覆盖连接、TLS、认证与正文受理。
@@ -106,7 +106,10 @@ func (s *SMTPSender) SendWithPurpose(ctx context.Context, to, code, purpose stri
 	defer func() {
 		if err != nil {
 			// 本发送器只返回阶段、状态码和超时信息，避免记录提供方原始响应中的敏感内容。
-			logx.WithContext(ctx).Errorf("email delivery error: %v", err)
+			logger.Component("auth.mail.smtp").Error(ctx, "email delivery failed",
+				logger.Event("auth.mail.smtp.failed"),
+				logger.Err(err),
+			)
 		}
 	}()
 	c := s.Config

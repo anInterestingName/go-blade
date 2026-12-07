@@ -20,8 +20,8 @@ import (
 	"github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
@@ -302,13 +302,15 @@ func (p *machineSecurity) authorize(ctx context.Context, method string) (context
 		} else if len(tenants) != 1 {
 			reason = "tenant_header_invalid"
 		}
-		logx.WithContext(ctx).Errorw("入站内网 RPC 策略拒绝",
-			logx.Field("direction", "incoming"),
-			logx.Field("rpc_method", method),
-			logx.Field("service", p.service),
-			logx.Field("rpc_caller", caller),
-			logx.Field("tenant_id", firstMDValue(md, MetadataTenantID)),
-			logx.Field("reason", reason))
+		logger.Component("grpc.machine_auth").Warn(ctx, "入站内网 RPC 策略拒绝",
+			logger.Event("grpc.machine_auth.policy_denied"),
+			logger.String("direction", "incoming"),
+			logger.String(logger.FieldRPCMethod, method),
+			logger.String("rpc_service", p.service),
+			logger.String("rpc_caller", caller),
+			logger.String(logger.FieldTenantID, sanitizeTenantForLog(firstMDValue(md, MetadataTenantID))),
+			logger.String("reason", reason),
+		)
 		return ctx, status.Error(codes.PermissionDenied, "调用方无动作或租户授权")
 	}
 	hasUser := HasUserIdentityMetadata(md)
@@ -319,13 +321,15 @@ func (p *machineSecurity) authorize(ctx context.Context, method string) (context
 		} else if rule.Identity == "user" && !hasUser {
 			reason = "user_required"
 		}
-		logx.WithContext(ctx).Errorw("入站内网 RPC 委托身份拒绝",
-			logx.Field("direction", "incoming"),
-			logx.Field("rpc_method", method),
-			logx.Field("service", p.service),
-			logx.Field("rpc_caller", caller),
-			logx.Field("tenant_id", tenants[0]),
-			logx.Field("reason", reason))
+		logger.Component("grpc.machine_auth").Warn(ctx, "入站内网 RPC 委托身份拒绝",
+			logger.Event("grpc.machine_auth.identity_denied"),
+			logger.String("direction", "incoming"),
+			logger.String(logger.FieldRPCMethod, method),
+			logger.String("rpc_service", p.service),
+			logger.String("rpc_caller", caller),
+			logger.String(logger.FieldTenantID, sanitizeTenantForLog(tenants[0])),
+			logger.String("reason", reason),
+		)
 		return ctx, status.Error(codes.PermissionDenied, "调用方无此用户委托权限或身份无效")
 	}
 	md.Delete(authorizationMD)
@@ -358,35 +362,41 @@ func (p *machineSecurity) outgoing(audience string) grpc.UnaryClientInterceptor 
 				if ok && p.token == nil {
 					reason = "client_secret_missing"
 				}
-				logx.WithContext(ctx).Errorw("出站内网 RPC 策略未授权",
-					logx.Field("direction", "outgoing"),
-					logx.Field("rpc_method", method),
-					logx.Field("target", target),
-					logx.Field("rpc_caller", p.service),
-					logx.Field("reason", reason))
+				logger.Component("grpc.machine_auth").Error(ctx, "出站内网 RPC 策略未授权",
+					logger.Event("grpc.machine_auth.outbound_denied"),
+					logger.String("direction", "outgoing"),
+					logger.String(logger.FieldRPCMethod, method),
+					logger.String("target", target),
+					logger.String("rpc_caller", p.service),
+					logger.String("reason", reason),
+				)
 				return outboundPolicyDeniedError{}
 			}
 			tid := tenant.FromTenant(ctx)
 			if claims := jwt.FromClaims(ctx); claims != nil {
 				if explicit, ok := tenant.ExplicitFromTenant(ctx); ok && claims.TenantID != explicit {
-					logx.WithContext(ctx).Errorw("出站内网 RPC 租户不一致",
-						logx.Field("direction", "outgoing"),
-						logx.Field("rpc_method", method),
-						logx.Field("target", target),
-						logx.Field("rpc_caller", p.service),
-						logx.Field("reason", "tenant_mismatch"))
+					logger.Component("grpc.machine_auth").Warn(ctx, "出站内网 RPC 租户不一致",
+						logger.Event("grpc.machine_auth.tenant_mismatch"),
+						logger.String("direction", "outgoing"),
+						logger.String(logger.FieldRPCMethod, method),
+						logger.String("target", target),
+						logger.String("rpc_caller", p.service),
+						logger.String("reason", "tenant_mismatch"),
+					)
 					return status.Error(codes.PermissionDenied, "用户和出站调用租户不一致")
 				}
 				tid = claims.TenantID
 			}
 			scope := jwt.RPCTenantScope(tid)
 			if scope == "" {
-				logx.WithContext(ctx).Errorw("出站内网 RPC 租户无效",
-					logx.Field("direction", "outgoing"),
-					logx.Field("rpc_method", method),
-					logx.Field("target", target),
-					logx.Field("rpc_caller", p.service),
-					logx.Field("reason", "tenant_invalid"))
+				logger.Component("grpc.machine_auth").Warn(ctx, "出站内网 RPC 租户无效",
+					logger.Event("grpc.machine_auth.tenant_invalid"),
+					logger.String("direction", "outgoing"),
+					logger.String(logger.FieldRPCMethod, method),
+					logger.String("target", target),
+					logger.String("rpc_caller", p.service),
+					logger.String("reason", "tenant_invalid"),
+				)
 				return status.Error(codes.PermissionDenied, "出站内网 RPC 租户无效")
 			}
 			token, err := p.token.Token(ctx, jwt.MachineTokenRequest{
@@ -399,10 +409,15 @@ func (p *machineSecurity) outgoing(audience string) grpc.UnaryClientInterceptor 
 				}
 				var failure *jwt.MachineTokenError
 				if errors.As(err, &failure) {
-					logx.WithContext(ctx).Errorw("出站 RPC 机器令牌获取失败",
-						logx.Field("rpc_method", method), logx.Field("audience", audience),
-						logx.Field("scope", rule.Scope), logx.Field("tenant_id", tid),
-						logx.Field("reason", failure.Reason), logx.Field("http_status", failure.HTTPStatus))
+					logger.Component("grpc.machine_auth").Error(ctx, "出站 RPC 机器令牌获取失败",
+						logger.Event("grpc.machine_auth.token_failed"),
+						logger.String(logger.FieldRPCMethod, method),
+						logger.String("audience", audience),
+						logger.String("scope", rule.Scope),
+						logger.String(logger.FieldTenantID, tid),
+						logger.String("reason", failure.Reason),
+						logger.Int(logger.FieldHTTPStatus, failure.HTTPStatus),
+					)
 				}
 				return status.Error(codes.Unavailable, "机器令牌服务不可用")
 			}

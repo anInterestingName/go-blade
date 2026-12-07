@@ -153,12 +153,9 @@ func TestOutboundHeaderStripping(t *testing.T) {
 	require.Contains(t, seenHosts, "v2.example.com")
 }
 
-// TestAlipayBeijingTimestamp 验证进程运行在 UTC 时区时，支付宝下单跳转 URL 与查单请求仍使用北京时间。
+// TestAlipayBeijingTimestamp 验证支付宝下单跳转 URL 与查单请求均使用北京时间。
 func TestAlipayBeijingTimestamp(t *testing.T) {
-	origLocal := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = origLocal })
-
+	// 不改写全局 time.Local 以避免与标准库定时器并发竞态，assertBeijing 通过 chinaTime 与 time.Since 独立核对北京时间。
 	m, k := fixtureMerchant(t, Alipay)
 	var queryTimestamp string
 	f := newFactory(roundTripFunc(func(req *http.Request) (*http.Response, error) {

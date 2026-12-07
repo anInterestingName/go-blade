@@ -16,10 +16,10 @@ import (
 
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/lock"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"gorm.io/gorm"
@@ -220,7 +220,10 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 	if !r.tableReady.Load() {
 		if !pollDB.Migrator().HasTable(&OutboxRecord{}) {
 			if r.warnedOnce.CompareAndSwap(false, true) {
-				logx.WithContext(ctx).Infof("[WARN] [mq-outbox] table %s does not exist yet; skipping outbox relay scan until schema migration completes", OutboxRecord{}.TableName())
+				logger.Component("mq.outbox").Warn(ctx, "outbox table does not exist yet, skipping relay scan until migration completes",
+					logger.Event("mq.outbox.table_missing"),
+					logger.String("table", OutboxRecord{}.TableName()),
+				)
 			}
 			return 0, nil
 		}
@@ -373,7 +376,10 @@ func (r *OutboxRelay) Start(ctx context.Context) {
 			case <-ticker.C:
 				safeTick(ctx, "outbox_relay", func() {
 					if _, err := r.ProcessPendingOnce(ctx); err != nil {
-						logx.Errorf("[mq-outbox] process pending outbox failed: %v", err)
+						logger.Component("mq.outbox").Error(ctx, "process pending outbox failed",
+							logger.Event("mq.outbox.process.failed"),
+							logger.Err(err),
+						)
 					}
 				})
 			}
@@ -392,10 +398,11 @@ func safeTick(ctx context.Context, component string, fn func()) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			logx.WithContext(ctx).Errorw("[mq] panic recovered in background loop",
-				logx.Field("component", component),
-				logx.Field("panic", sanitizeMQPanicSummary(r)),
-				logx.Field("stack", string(debug.Stack())),
+			logger.Component("mq."+component).Error(ctx, "panic recovered in background loop",
+				logger.Event("mq.background.panic"),
+				logger.String("loop", component),
+				logger.String("panic", sanitizeMQPanicSummary(r)),
+				logger.String(logger.FieldStack, string(debug.Stack())),
 			)
 		}
 	}()

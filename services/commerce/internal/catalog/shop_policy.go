@@ -25,6 +25,11 @@ const (
 	// StockDisplayLevel 表示买家端仅展示卡密库存状态提示并脱敏精确数量。
 	StockDisplayLevel = "level"
 
+	// ShelfDisplayFlat 表示买家端货架按规格平铺展示（默认兼容老习惯）。
+	ShelfDisplayFlat = "flat"
+	// ShelfDisplayGrouped 表示买家端货架按商品聚合展示。
+	ShelfDisplayGrouped = "grouped"
+
 	// StockStatusSufficient 表示卡密库存充足（可用数量大于低库存阈值）。
 	StockStatusSufficient = "SUFFICIENT"
 	// StockStatusLow 表示卡密库存少量（可用数量在 1 至低库存阈值之间）。
@@ -64,6 +69,22 @@ func validateStockDisplayPolicy(mode string, threshold int32) (string, int32, er
 		return "", 0, domain.Invalid()
 	}
 	return mode, threshold, nil
+}
+
+func normalizeShelfDisplayMode(mode string) string {
+	if mode == ShelfDisplayGrouped {
+		return ShelfDisplayGrouped
+	}
+	return ShelfDisplayFlat
+}
+
+func validateShelfDisplayMode(mode string) (string, error) {
+	switch mode {
+	case ShelfDisplayFlat, ShelfDisplayGrouped:
+		return mode, nil
+	default:
+		return "", domain.Invalid()
+	}
 }
 
 // ComputeStockStatus 根据卡密可用库存与低库存阈值计算三档状态：OUT_OF_STOCK、LOW 或 SUFFICIENT。
@@ -165,6 +186,7 @@ func shopPolicyVO(row model.ShopPolicy) *v1.ShopPolicy {
 		EffectiveExchangeNotice: effective,
 		StockDisplayMode:        normalizeStockDisplayMode(row.StockDisplayMode),
 		LowStockThreshold:       normalizeBuyerLowStockThreshold(row.LowStockThreshold),
+		ShelfDisplayMode:        normalizeShelfDisplayMode(row.ShelfDisplayMode),
 	}
 }
 
@@ -220,6 +242,9 @@ func (c Service) SaveShopPolicy(ctx context.Context, r *v1.SaveShopPolicyRequest
 				return domain.Fail(xerr.CommerceConflict)
 			}
 			row.DefaultExchangeNotice = notice
+			row.StockDisplayMode = StockDisplayExact
+			row.LowStockThreshold = DefaultBuyerLowStockThreshold
+			row.ShelfDisplayMode = ShelfDisplayFlat
 			return tx.Insert(ctx, &row)
 		}
 		if err != nil {
@@ -276,6 +301,7 @@ func (c Service) SaveShopStockDisplayPolicy(ctx context.Context, r *v1.SaveShopS
 			row.DefaultExchangeNotice = ""
 			row.StockDisplayMode = mode
 			row.LowStockThreshold = threshold
+			row.ShelfDisplayMode = ShelfDisplayFlat
 			return tx.Insert(ctx, &row)
 		}
 		if err != nil {
@@ -302,6 +328,66 @@ func (c Service) SaveShopStockDisplayPolicy(ctx context.Context, r *v1.SaveShopS
 		row.LockVersion++
 		row.StockDisplayMode = mode
 		row.LowStockThreshold = threshold
+		return nil
+	})
+	if domain.Duplicate(err) {
+		err = domain.Fail(xerr.CommerceConflict)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return shopPolicyVO(row), nil
+}
+
+// SaveShopShelfDisplayPolicy 按版本保存当前租户买家端货架展示模式。首次保存接受空版本或零版本。
+func (c Service) SaveShopShelfDisplayPolicy(ctx context.Context, r *v1.SaveShopShelfDisplayPolicyRequest) (*v1.ShopPolicy, error) {
+	if r == nil {
+		return nil, domain.Invalid()
+	}
+	mode, err := validateShelfDisplayMode(r.GetShelfDisplayMode())
+	if err != nil {
+		return nil, err
+	}
+	s, err := domain.Open(ctx, c.DB, c.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	var row model.ShopPolicy
+	err = s.Transaction(ctx, func(tx *domain.Session) error {
+		row = model.ShopPolicy{}
+		err := domain.Lock(tx.Live("shop_policy").Where("status = 1")).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if r.LockVersion != "" && r.LockVersion != "0" {
+				return domain.Fail(xerr.CommerceConflict)
+			}
+			row.DefaultExchangeNotice = ""
+			row.StockDisplayMode = StockDisplayExact
+			row.LowStockThreshold = DefaultBuyerLowStockThreshold
+			row.ShelfDisplayMode = mode
+			return tx.Insert(ctx, &row)
+		}
+		if err != nil {
+			return err
+		}
+		if r.LockVersion == "" || r.LockVersion == "0" {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		if err := checkCAS(row.LockVersion, r.LockVersion); err != nil {
+			return err
+		}
+		result := tx.Live("shop_policy").Where("id = ? AND status = 1 AND lock_version = ?", row.ID, row.LockVersion).
+			Updates(tx.Updates(map[string]any{
+				"shelf_display_mode": mode,
+				"lock_version":       row.LockVersion + 1,
+			}))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return domain.Fail(xerr.CommerceConflict)
+		}
+		row.LockVersion++
+		row.ShelfDisplayMode = mode
 		return nil
 	})
 	if domain.Duplicate(err) {

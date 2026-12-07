@@ -13,6 +13,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -20,12 +21,13 @@ import (
 	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
+
+var fulfillmentWorkerLogger = logger.Component("commerce.servicefulfillment.worker")
 
 // TaskStatus 返回可向订单页展示的稳定状态。
 func TaskStatus(state int32) string {
@@ -384,17 +386,19 @@ func (w Worker) processClaimedTask(ctx context.Context, task model.FulfillmentTa
 			if reason == "" {
 				reason = "fulfillment_uncertain"
 			}
-			logx.WithContext(ctx).Errorw("[ALERT] 商城持久履约任务持续未决超过滞留阈值",
-				logx.Field("severity", "warning"),
-				logx.Field("task_id", task.ID.String()),
-				logx.Field("order_id", task.OrderID.String()),
-				logx.Field("provider_code", task.ProviderCode),
-				logx.Field("tenant_id", w.Tenant),
-				logx.Field("stage", stage),
-				logx.Field("reason", reason),
-				logx.Field("ctx_err", contextErrorCategory(ctx)),
-				logx.Field("stale_seconds", int64(elapsed.Seconds())),
-				logx.Field("next_retry_seconds", int64(backoff.Seconds())),
+			fulfillmentWorkerLogger.Warn(ctx, "商城持久履约任务持续未决超过滞留阈值",
+				logger.Event("commerce.fulfillment.task_stale"),
+				logger.Bool("alert", true),
+				logger.String("severity", "warning"),
+				logger.String("task_id", task.ID.String()),
+				logger.String("order_id", task.OrderID.String()),
+				logger.String("provider_code", task.ProviderCode),
+				logger.String(logger.FieldTenantID, w.Tenant),
+				logger.String("stage", stage),
+				logger.String("reason", reason),
+				logger.String("ctx_err", contextErrorCategory(ctx)),
+				logger.Int64("stale_seconds", int64(elapsed.Seconds())),
+				logger.Int64("next_retry_seconds", int64(backoff.Seconds())),
 			)
 		}
 	}
@@ -483,23 +487,24 @@ func (w Worker) dispatch(ctx context.Context, task *model.FulfillmentTask) (*fv1
 }
 
 func logFulfillmentTaskError(ctx context.Context, tenantID string, task *model.FulfillmentTask, stage, reason string) {
-	fields := make([]logx.LogField, 0, 7)
+	attrs := make([]logger.Attr, 0, 8)
+	attrs = append(attrs, logger.Event("commerce.fulfillment.task_failed"))
 	if task != nil {
-		fields = append(fields,
-			logx.Field("task_id", task.ID.String()),
-			logx.Field("order_id", task.OrderID.String()),
-			logx.Field("provider_code", task.ProviderCode),
+		attrs = append(attrs,
+			logger.String("task_id", task.ID.String()),
+			logger.String("order_id", task.OrderID.String()),
+			logger.String("provider_code", task.ProviderCode),
 		)
 	}
 	if tenantID != "" {
-		fields = append(fields, logx.Field("tenant_id", tenantID))
+		attrs = append(attrs, logger.String(logger.FieldTenantID, tenantID))
 	}
-	fields = append(fields,
-		logx.Field("stage", stage),
-		logx.Field("reason", reason),
-		logx.Field("ctx_err", contextErrorCategory(ctx)),
+	attrs = append(attrs,
+		logger.String("stage", stage),
+		logger.String("reason", reason),
+		logger.String("ctx_err", contextErrorCategory(ctx)),
 	)
-	logx.WithContext(ctx).Errorw("商城持久履约任务处理失败", fields...)
+	fulfillmentWorkerLogger.WithCallerSkip(1).Error(ctx, "商城持久履约任务处理失败", attrs...)
 }
 
 func contextErrorCategory(ctx context.Context) string {

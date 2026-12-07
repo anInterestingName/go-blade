@@ -1,0 +1,198 @@
+name: 发布 go-blade GHCR 镜像
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "v*.*.*-*"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "镜像标签（禁止使用 latest），例如 rc-20261207 或 v1.0.0"
+        required: true
+        default: "rc-manual"
+        type: string
+      include_vpn:
+        description: "是否包含可选的 service-vpn 镜像"
+        required: true
+        default: true
+        type: boolean
+      platforms:
+        description: "目标平台，逗号分隔，例如 linux/amd64"
+        required: true
+        default: "linux/amd64"
+        type: string
+      skip_gate:
+        description: "跳过发布前单测与契约门禁（仅限同一提交已通过门禁后的应急重推）"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: go-blade-publish-ghcr-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_REGISTRY: ghcr.io/aninterestingname/go-blade
+  IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || github.ref_name }}
+  PLATFORMS: ${{ github.event_name == 'workflow_dispatch' && inputs.platforms || 'linux/amd64' }}
+  BAKE_TARGET: ${{ (github.event_name == 'workflow_dispatch' && !inputs.include_vpn) && 'core' || 'all' }}
+
+jobs:
+  gate:
+    name: 发布前快速完整门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 校验发布标签与目标平台
+        shell: bash
+        env:
+          CANDIDATE_TAG: ${{ env.IMAGE_TAG }}
+          CANDIDATE_PLATFORMS: ${{ env.PLATFORMS }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${CANDIDATE_TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || [[ "${CANDIDATE_TAG,,}" == "latest" ]]; then
+            echo "::error::镜像标签 ${CANDIDATE_TAG} 不合法或为禁止使用的 latest。"
+            exit 1
+          fi
+          if [[ ! "${CANDIDATE_PLATFORMS}" =~ ^(linux/(amd64|arm64))(,linux/(amd64|arm64))*$ ]]; then
+            echo "::error::目标平台 ${CANDIDATE_PLATFORMS} 不合法，仅支持 linux/amd64 或 linux/arm64。"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go 1.26
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: |
+            api/go.sum
+            pkg/go.sum
+            scripts/go.sum
+            services/auth/go.sum
+            services/gateway/go.sum
+            services/system/go.sum
+            services/desk/go.sum
+            services/resource/go.sum
+            services/ai/go.sum
+            services/commerce/go.sum
+            services/vpn/go.sum
+
+      - name: Setup pinned Protobuf compiler
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
+        with:
+          version: "36.0"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify Protobuf contracts
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          bash ./scripts/check-proto.sh
+
+      - name: Run release gate checks (gofmt + contracts + vet + race tests)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}
+        run: |
+          chmod +x ./scripts/check.sh
+          ./scripts/check.sh --race
+
+      - name: Verify released Go binaries use PostgreSQL only
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}
+        run: |
+          set -euo pipefail
+          go list -deps ./services/*/cmd/api ./scripts/cmd/migrate > release-dependencies.txt
+          if grep -E '(^|/)(mysql|mariadb)(/|$)' release-dependencies.txt; then
+            echo "::error::发布二进制仍包含已退役的 mysql/mariadb 驱动。"
+            exit 1
+          fi
+
+  publish:
+    name: 构建并推送 GHCR 镜像
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Record UTC build timestamp
+        shell: bash
+        run: echo "BUILD_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_ENV}"
+
+      - name: Build and push images via docker-bake
+        id: bake
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: ./docker-bake.hcl
+          targets: ${{ env.BAKE_TARGET }}
+          push: true
+          pull: true
+          set: |
+            *.args.GOPROXY=https://proxy.golang.org,direct
+          env:
+            IMAGE_REGISTRY: ${{ env.IMAGE_REGISTRY }}
+            IMAGE_TAG: ${{ env.IMAGE_TAG }}
+            PLATFORMS: ${{ env.PLATFORMS }}
+            SOURCE_URL: https://github.com/${{ github.repository }}
+            REVISION: ${{ github.sha }}
+            CREATED: ${{ env.BUILD_CREATED }}
+            USE_GHA_CACHE: "1"
+
+      - name: Generate release manifest and step summary
+        shell: bash
+        env:
+          BAKE_METADATA: ${{ steps.bake.outputs.metadata }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          printf '%s\n' "${BAKE_METADATA}" > dist/release/bake-metadata.json
+
+          {
+            echo "# go-blade GHCR 发布清单"
+            echo ""
+            echo "- 标签：\`${IMAGE_TAG}\`"
+            echo "- 仓库前缀：\`${IMAGE_REGISTRY}\`"
+            echo "- 平台：\`${PLATFORMS}\`"
+            echo "- 提交：\`${GITHUB_SHA}\`"
+            echo ""
+            echo "| Target | 镜像地址 | Digest |"
+            echo "| :--- | :--- | :--- |"
+            jq -r 'to_entries[] | "| `\(.key)` | `\(.value["image.name"])` | `\(.value["containerimage.digest"])` |"' dist/release/bake-metadata.json
+            echo ""
+            echo "> 若包为 Private，部署机请使用具备 \`read:packages\` 权限的 PAT 执行 \`docker login ghcr.io\`；若设为 Public，可直接匿名拉取。"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          {
+            echo "# go-blade 镜像发布清单 (自动生成)"
+            echo "BLADE_IMAGE_REGISTRY=${IMAGE_REGISTRY}"
+            echo "BLADE_IMAGE_TAG=${IMAGE_TAG}"
+            echo "BLADE_GIT_SHA=${GITHUB_SHA}"
+            jq -r 'to_entries[] | "# \(.key)=\(.value["image.name"])@\(.value["containerimage.digest"])"' dist/release/bake-metadata.json
+          } > dist/release/go-blade-images.env
+
+      - name: Upload release manifest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-blade-release-${{ env.IMAGE_TAG }}
+          path: dist/release/
+          retention-days: 30

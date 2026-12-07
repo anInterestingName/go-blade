@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/tenant"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -280,21 +280,24 @@ func (c *OutboxCleaner) RunOnce(ctx context.Context) (OutboxCleanupResult, error
 	collector.SetJobBacklog(serviceName, OutboxBacklogQueueLabel, OutboxBacklogStatePendingAged, float64(result.PendingAgedCount))
 
 	if result.DeadLetterCount > 0 || result.PendingAgedCount > 0 {
-		logx.WithContext(ctx).Errorw("[mq-outbox-cleanup] dead-letter or aged pending outbox backlog detected",
-			logx.Field("service", serviceName),
-			logx.Field("dead_letter_count", result.DeadLetterCount),
-			logx.Field("pending_aged_count", result.PendingAgedCount),
-			logx.Field("alert_pending_age_seconds", int64(alertPendingAge.Seconds())),
+		logger.Component("mq.outbox_cleanup").Error(ctx, "dead-letter or aged pending outbox backlog detected",
+			logger.Event("mq.outbox_cleanup.backlog_alert"),
+			logger.Bool("alert", true),
+			logger.String("outbox_service", serviceName),
+			logger.Int64("dead_letter_count", result.DeadLetterCount),
+			logger.Int64("pending_aged_count", result.PendingAgedCount),
+			logger.Int64("alert_pending_age_seconds", int64(alertPendingAge.Seconds())),
 		)
 	}
 	if result.DeletedSent > 0 {
-		logx.WithContext(ctx).Infow("[mq-outbox-cleanup] completed",
-			logx.Field("service", serviceName),
-			logx.Field("deleted_sent", result.DeletedSent),
-			logx.Field("batches", result.Batches),
-			logx.Field("truncated", result.Truncated),
-			logx.Field("dead_letter_count", result.DeadLetterCount),
-			logx.Field("pending_aged_count", result.PendingAgedCount),
+		logger.Component("mq.outbox_cleanup").Info(ctx, "outbox cleanup completed",
+			logger.Event("mq.outbox_cleanup.completed"),
+			logger.String("outbox_service", serviceName),
+			logger.Int64("deleted_sent", result.DeletedSent),
+			logger.Int("batches", result.Batches),
+			logger.Bool("truncated", result.Truncated),
+			logger.Int64("dead_letter_count", result.DeadLetterCount),
+			logger.Int64("pending_aged_count", result.PendingAgedCount),
 		)
 	}
 	return result, nil

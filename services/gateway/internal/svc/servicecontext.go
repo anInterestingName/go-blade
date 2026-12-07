@@ -25,6 +25,7 @@ import (
 	"github.com/go-blade/pkg/errorlog"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/ratelimit"
@@ -34,7 +35,6 @@ import (
 	"github.com/go-blade/pkg/sse"
 	"github.com/go-blade/services/gateway/internal/config"
 	gwmiddleware "github.com/go-blade/services/gateway/internal/middleware"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 )
 
@@ -76,15 +76,15 @@ type ServiceContext struct {
 	MQBroker mq.Broker
 	// SSEHub 网关多租户实时推送中心，MQ 关闭时为 nil。
 	SSEHub *sse.Hub
-	// HealthChecker 网关专属存活与就绪探针管理器（监控 Redis 与下游 gRPC 连接状态）
+	// HealthChecker 网关专属存活与就绪探针管理器（仅监控网关自身核心依赖与基础认证鉴权上游 auth/system）
 	HealthChecker *health.Checker
 	// AuditRecorder 网关内存审计日志记录器（便于进程内快速诊断与测试断言）
 	AuditRecorder *auditlog.MemoryRecorder
-	// AuditPipeline 网关组合审计记录器，写入近期内存缓存与 MQ 或本地 logx。
+	// AuditPipeline 网关组合审计记录器，写入近期内存缓存与 MQ 或本地运行日志。
 	AuditPipeline auditlog.Recorder
 	// ErrorRecorder 网关内存系统异常日志记录器
 	ErrorRecorder *errorlog.MemoryRecorder
-	// ErrorPipeline 网关组合异常日志记录器，写入近期内存缓存与 MQ 或本地 logx。
+	// ErrorPipeline 网关组合异常日志记录器，写入近期内存缓存与 MQ 或本地运行日志。
 	ErrorPipeline errorlog.Recorder
 	// AuthClient 下游 Auth 认证微服务 gRPC 客户端
 	AuthClient authv1.AuthServiceClient
@@ -153,7 +153,10 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	}
 	ossProvider, err := oss.NewProvider(ossCfg)
 	if err != nil {
-		logx.Errorf("init oss provider failed, fallback to memory provider: %v", err)
+		logger.Component("gateway.svc").Warn(context.Background(), "init oss provider failed, falling back to memory provider",
+			logger.Event("gateway.oss.fallback"),
+			logger.Err(err),
+		)
 		ossProvider, _ = oss.NewProvider(oss.Config{Driver: oss.DriverMemory})
 	}
 
@@ -263,7 +266,6 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		svcCtx.deskConn = conn
 		svcCtx.DeskClient = deskv1.NewDeskServiceClient(conn)
 		svcCtx.ReportClient = reportv1.NewReportServiceClient(conn)
-		healthChecker.AddChecker(health.GRPCConnChecker("upstream-desk", conn))
 	}
 
 	// 初始化 Resource 微服务的 gRPC 客户端连接
@@ -274,7 +276,6 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		}
 		svcCtx.resourceConn = conn
 		svcCtx.ResourceClient = resourcev1.NewResourceServiceClient(conn)
-		healthChecker.AddChecker(health.GRPCConnChecker("upstream-resource", conn))
 	}
 
 	// 初始化 AI 微服务的 gRPC 客户端连接
@@ -285,7 +286,6 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		}
 		svcCtx.aiConn = conn
 		svcCtx.AIClient = aiv1.NewAIServiceClient(conn)
-		healthChecker.AddChecker(health.GRPCConnChecker("upstream-ai", conn))
 	}
 
 	if c.Upstreams.Commerce.Target != "" {
@@ -297,16 +297,16 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		svcCtx.CommerceClient = commercev1.NewCommerceServiceClient(conn)
 		svcCtx.CommercePaymentClient = commercev1.NewCommercePaymentServiceClient(conn)
 		svcCtx.CommercePromoClient = commercev1.NewCommercePromoServiceClient(conn)
-		healthChecker.AddChecker(health.GRPCConnChecker("upstream-commerce", conn))
 	}
 	if c.Upstreams.VPN.Target != "" {
 		if conn, err := pkgrpc.DialUpstream(c.Upstreams.VPN); err != nil {
-			logx.Error("VPN 上游连接配置无效")
-			healthChecker.AddChecker(health.GRPCConnChecker("upstream-vpn", nil))
+			logger.Component("gateway.svc").Error(context.Background(), "invalid vpn upstream config",
+				logger.Event("gateway.upstream.vpn.invalid"),
+				logger.Err(err),
+			)
 		} else {
 			svcCtx.vpnConn = conn
 			svcCtx.VPNClient = vpnv1.NewVPNServiceClient(conn)
-			healthChecker.AddChecker(health.GRPCConnChecker("upstream-vpn", conn))
 		}
 	}
 	return svcCtx
@@ -505,12 +505,20 @@ func (s *ServiceContext) StartConfigHotReload(ctx context.Context, opts ...pkgco
 	err := loader.ListenConfig(nc, func(namespace, group, dataId, data string) {
 		var reloaded config.Config
 		if loadErr := loader.LoadFromNacos(ctx, nc, &reloaded); loadErr != nil {
-			logx.Errorf("[gateway-hot-reload] reload config from nacos failed (dataId=%s): %v", dataId, loadErr)
+			logger.Component("gateway.hot_reload").Error(ctx, "reload config from nacos failed",
+				logger.Event("gateway.hot_reload.failed"),
+				logger.String("data_id", dataId),
+				logger.Err(loadErr),
+			)
 			return
 		}
 		s.ApplyDynamicConfig(reloaded)
-		logx.Infof("[gateway-hot-reload] applied dynamic gateway config update from dataId=%s (rate=%d, whitelist=%d)",
-			dataId, reloaded.RateLimit.Rate, len(reloaded.Auth.Whitelist))
+		logger.Component("gateway.hot_reload").Info(ctx, "applied dynamic gateway config update",
+			logger.Event("gateway.hot_reload.applied"),
+			logger.String("data_id", dataId),
+			logger.Int("rate", reloaded.RateLimit.Rate),
+			logger.Int("whitelist_count", len(reloaded.Auth.Whitelist)),
+		)
 	})
 	if err != nil {
 		loader.Close()
@@ -577,7 +585,10 @@ func (s *ServiceContext) CloseWithContext(ctx context.Context) error {
 	}
 	s.closeOnce.Do(func() {
 		if err := s.DrainLogPipelines(ctx); err != nil {
-			logx.WithContext(ctx).Errorf("[gateway] drain log pipelines failed: %v", err)
+			logger.Component("gateway.svc").Error(ctx, "drain log pipelines failed",
+				logger.Event("gateway.shutdown.drain_logs.failed"),
+				logger.Err(err),
+			)
 			s.closeErr = err
 		}
 		if s.vpnConn != nil {
@@ -589,7 +600,10 @@ func (s *ServiceContext) CloseWithContext(ctx context.Context) error {
 		s.StopConfigHotReload()
 		if s.MQBroker != nil {
 			if err := s.MQBroker.Close(ctx); err != nil {
-				logx.WithContext(ctx).Errorf("[gateway] close mq broker failed: %v", err)
+				logger.Component("gateway.svc").Error(ctx, "close mq broker failed",
+					logger.Event("gateway.shutdown.close_mq.failed"),
+					logger.Err(err),
+				)
 				if s.closeErr == nil {
 					s.closeErr = err
 				}

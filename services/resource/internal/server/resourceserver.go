@@ -14,13 +14,13 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/resource/internal/model"
 	"github.com/go-blade/services/resource/internal/svc"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -153,11 +153,18 @@ func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileReq
 		return tx.WithContext(ctx).Create(&attach).Error
 	})
 	if txErr != nil {
-		logx.WithContext(ctx).Errorf("save attach metadata failed: %v", txErr)
+		logger.Component("resource.server").Error(ctx, "save attach metadata failed",
+			logger.Event("resource.attach.save.failed"),
+			logger.Err(txErr),
+		)
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if cleanupErr := provider.DeleteObject(cleanupCtx, ossFile.Name); cleanupErr != nil {
-			logx.WithContext(ctx).Errorf("upload compensation failed for object %s: %v", ossFile.Name, cleanupErr)
+			logger.Component("resource.server").Error(ctx, "upload compensation delete object failed",
+				logger.Event("resource.attach.compensation.failed"),
+				logger.String("object_name", ossFile.Name),
+				logger.Err(cleanupErr),
+			)
 			return nil, status.Error(codes.Internal, "附件登记失败且对象清理失败，请联系管理员核对孤立对象")
 		}
 		if st, ok := status.FromError(txErr); ok && st.Code() == codes.FailedPrecondition {
@@ -275,7 +282,10 @@ func (s *ResourceServer) ListAttaches(ctx context.Context, req *resourcev1.ListA
 
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count attaches failed: %v", err)
+		logger.Component("resource.server").Error(ctx, "count attaches failed",
+			logger.Event("resource.attach.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count attaches failed")
 	}
 
@@ -283,7 +293,10 @@ func (s *ResourceServer) ListAttaches(ctx context.Context, req *resourcev1.ListA
 	offset := int((current - 1) * size)
 	if total > 0 {
 		if err := db.Order("id desc").Offset(offset).Limit(int(size)).Find(&attaches).Error; err != nil {
-			logx.WithContext(ctx).Errorf("query attaches failed: %v", err)
+			logger.Component("resource.server").Error(ctx, "query attaches failed",
+				logger.Event("resource.attach.list.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "query attaches failed")
 		}
 	}
@@ -325,7 +338,10 @@ func (s *ResourceServer) ListOssConfigs(ctx context.Context, req *resourcev1.Lis
 
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count oss configs failed: %v", err)
+		logger.Component("resource.server").Error(ctx, "count oss configs failed",
+			logger.Event("resource.oss_config.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count oss configs failed")
 	}
 
@@ -333,7 +349,10 @@ func (s *ResourceServer) ListOssConfigs(ctx context.Context, req *resourcev1.Lis
 	offset := int((current - 1) * size)
 	if total > 0 {
 		if err := db.Order("id desc").Offset(offset).Limit(int(size)).Find(&list).Error; err != nil {
-			logx.WithContext(ctx).Errorf("query oss configs failed: %v", err)
+			logger.Component("resource.server").Error(ctx, "query oss configs failed",
+				logger.Event("resource.oss_config.list.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "query oss configs failed")
 		}
 	}

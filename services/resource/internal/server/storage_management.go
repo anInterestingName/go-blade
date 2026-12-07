@@ -8,11 +8,11 @@ import (
 
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	"github.com/go-blade/pkg/crypto"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/resource/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -86,7 +86,11 @@ func (s *ResourceServer) DeleteAttaches(ctx context.Context, req *resourcev1.Del
 			}
 			// 2. 事务外执行对象存储删除 I/O
 			if pErr = provider.DeleteObject(ctx, row.Name); pErr != nil {
-				logx.WithContext(ctx).Errorf("delete attach object failed (id=%d): %v", id, pErr)
+				logger.Component("resource.storage").Error(ctx, "delete attach object failed",
+					logger.Event("resource.attach.delete_object.failed"),
+					logger.Int64("attach_id", id),
+					logger.Err(pErr),
+				)
 				r.State, r.Message = "object_failed", "对象删除失败，元数据已保留，可重试"
 				break
 			}
@@ -216,7 +220,10 @@ func storageMutationError(ctx context.Context, err error) error {
 	if status.Code(err) != codes.Unknown {
 		return err
 	}
-	logx.WithContext(ctx).Errorf("storage mutation failed: %v", err)
+	logger.Component("resource.storage").Error(ctx, "storage mutation failed",
+		logger.Event("resource.storage.mutation.failed"),
+		logger.Err(err),
+	)
 	return status.Error(codes.Aborted, "存储配置更新失败或并发冲突，请刷新后重试")
 }
 

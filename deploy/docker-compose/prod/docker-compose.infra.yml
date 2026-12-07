@@ -1,0 +1,220 @@
+# =============================================================================
+# go-blade 生产中间件编排栈（与业务应用解耦独立启停）
+# 包含：PostgreSQL 18、Redis 7、Nacos 3.2.2 + TLS 前端、Ory Hydra + HTTPS 前端
+# 首次部署初始化：
+#   docker compose --env-file .env.infra -f docker-compose.infra.yml --profile init up --abort-on-container-exit
+# 日常运行：
+#   docker compose --env-file .env.infra -f docker-compose.infra.yml up -d
+# =============================================================================
+name: blade-infra
+
+x-common-hardening: &common-hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-probe: &probe
+  interval: 5s
+  timeout: 3s
+  retries: 24
+
+services:
+  postgres:
+    <<: *common-hardening
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${BLADE_POSTGRES_ADMIN_PASSWORD:?请在 .env.infra 设置 BLADE_POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
+      TZ: Asia/Shanghai
+    volumes:
+      - blade-postgres-data:/var/lib/postgresql
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+    networks:
+      - blade-net
+
+  postgres-init:
+    image: postgres:18-alpine
+    profiles: ["init"]
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${BLADE_POSTGRES_ADMIN_PASSWORD:?}
+      BLADE_MIGRATION_DB_PASSWORD: ${BLADE_MIGRATION_DB_PASSWORD:?请在 .env.infra 设置 BLADE_MIGRATION_DB_PASSWORD}
+      BLADE_RUNTIME_DB_PASSWORD: ${BLADE_RUNTIME_DB_PASSWORD:?请在 .env.infra 设置 BLADE_RUNTIME_DB_PASSWORD}
+      BLADE_HYDRA_DB_PASSWORD: ${BLADE_HYDRA_DB_PASSWORD:?请在 .env.infra 设置 BLADE_HYDRA_DB_PASSWORD}
+    entrypoint: ["/bin/sh", "/init-postgres.sh"]
+    volumes:
+      - ./init-postgres.sh:/init-postgres.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - blade-net
+
+  redis:
+    <<: *common-hardening
+    image: redis:7.0-alpine
+    environment:
+      REDISCLI_AUTH: ${BLADE_REDIS_PASSWORD:?请在 .env.infra 设置 BLADE_REDIS_PASSWORD}
+      TZ: Asia/Shanghai
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${BLADE_REDIS_PASSWORD:?}"]
+    volumes:
+      - blade-redis-data:/data
+    healthcheck:
+      <<: *probe
+      test: ["CMD-SHELL", "redis-cli -h 127.0.0.1 ping | grep -q PONG"]
+    networks:
+      - blade-net
+
+  nacos-schema:
+    image: nacos/nacos-server:v3.2.2
+    profiles: ["init"]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec", "cp /home/nacos/conf/pg-schema.sql /schema/pg-schema.sql"]
+    volumes:
+      - blade-nacos-schema:/schema
+    networks:
+      - blade-net
+
+  nacos-init:
+    image: postgres:18-alpine
+    profiles: ["init"]
+    restart: "no"
+    environment:
+      PGHOST: ${BLADE_NACOS_DB_HOST:-postgres}
+      PGPORT: ${BLADE_NACOS_DB_PORT:-5432}
+      PGUSER: postgres
+      PGPASSWORD: ${BLADE_POSTGRES_ADMIN_PASSWORD:?}
+      BLADE_NACOS_PG_PASSWORD: ${BLADE_NACOS_PG_PASSWORD:?请在 .env.infra 设置 BLADE_NACOS_PG_PASSWORD}
+    entrypoint: ["/bin/sh", "/init-postgresql.sh"]
+    volumes:
+      - blade-nacos-schema:/schema:ro
+      - ../../nacos/init-postgresql.sh:/init-postgresql.sh:ro
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+      nacos-schema:
+        condition: service_completed_successfully
+    networks:
+      - blade-net
+
+  nacos:
+    <<: *common-hardening
+    image: nacos/nacos-server:v3.2.2
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: hostname
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_TOKEN: ${BLADE_NACOS_AUTH_TOKEN:?请在 .env.infra 设置 BLADE_NACOS_AUTH_TOKEN}
+      NACOS_AUTH_IDENTITY_KEY: ${BLADE_NACOS_IDENTITY_KEY:?请在 .env.infra 设置 BLADE_NACOS_IDENTITY_KEY}
+      NACOS_AUTH_IDENTITY_VALUE: ${BLADE_NACOS_IDENTITY_VALUE:?请在 .env.infra 设置 BLADE_NACOS_IDENTITY_VALUE}
+      BLADE_NACOS_DB_HOST: ${BLADE_NACOS_DB_HOST:-postgres}
+      BLADE_NACOS_DB_PORT: ${BLADE_NACOS_DB_PORT:-5432}
+      BLADE_NACOS_DB_NAME: ${BLADE_NACOS_DB_NAME:-blade_nacos}
+      BLADE_NACOS_PG_PASSWORD: ${BLADE_NACOS_PG_PASSWORD:?}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./nacos-application.properties:/home/nacos/conf/application.properties:ro
+      - blade-nacos-data:/home/nacos/data
+    # 仅绑定宿主机回环供 SSH 隧道运维控制台，严禁暴露到公网网卡
+    ports:
+      - "127.0.0.1:${BLADE_NACOS_CONSOLE_PORT:-18880}:8080"
+    healthcheck:
+      <<: *probe
+      start_period: 20s
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8848/nacos/v3/admin/core/state"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - blade-net
+
+  nacos-tls:
+    <<: *common-hardening
+    image: nginx:1.27-alpine
+    volumes:
+      - ../../rpc/nacos-nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${BLADE_RPC_PKI_DIR:?请在 .env.infra 设置 BLADE_RPC_PKI_DIR}/nacos-tls.pem:/run/secrets/nacos-cert.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?}/nacos-tls-key.pem:/run/secrets/nacos-key.pem:ro
+    depends_on:
+      nacos:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8848/nacos/v3/admin/core/state"]
+    networks:
+      - blade-net
+
+  hydra-migrate:
+    image: oryd/hydra:v2.2.0
+    profiles: ["init"]
+    restart: "no"
+    command: ["migrate", "sql", "-e", "--yes"]
+    environment:
+      DSN: ${BLADE_HYDRA_DB_DSN:?请在 .env.infra 设置 BLADE_HYDRA_DB_DSN}
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+    networks:
+      - blade-net
+
+  hydra:
+    <<: *common-hardening
+    image: oryd/hydra:v2.2.0
+    command: ["serve", "all"]
+    environment:
+      DSN: ${BLADE_HYDRA_DB_DSN:?}
+      SECRETS_SYSTEM: ${BLADE_HYDRA_SYSTEM_SECRET:?请在 .env.infra 设置 >=16 字节的 BLADE_HYDRA_SYSTEM_SECRET}
+      URLS_SELF_ISSUER: https://hydra-rpc/
+      STRATEGIES_ACCESS_TOKEN: jwt
+      TTL_ACCESS_TOKEN: 5m
+      OAUTH2_EXPOSE_INTERNAL_ERRORS: "false"
+      TZ: Asia/Shanghai
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4445/health/ready"]
+    networks:
+      - blade-net
+
+  hydra-rpc:
+    <<: *common-hardening
+    image: nginx:1.27-alpine
+    volumes:
+      - ../../rpc/hydra-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${BLADE_RPC_PKI_DIR:?}/hydra-rpc.pem:/run/secrets/hydra-rpc.pem:ro
+      - ${BLADE_RPC_PKI_DIR:?}/hydra-rpc-key.pem:/run/secrets/hydra-rpc-key.pem:ro
+    depends_on:
+      hydra:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://hydra:4445/health/ready"]
+    networks:
+      - blade-net
+
+networks:
+  blade-net:
+    name: ${BLADE_NETWORK_NAME:-blade-net}
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${BLADE_NETWORK_SUBNET:-172.30.0.0/24}
+
+volumes:
+  blade-postgres-data:
+  blade-redis-data:
+  blade-nacos-schema:
+  blade-nacos-data:

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -14,12 +15,12 @@ import (
 	"github.com/go-blade/pkg/crypto"
 	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/logpipeline"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -31,9 +32,17 @@ const (
 	DefaultMaxMemoryEntries = 1000
 	// MaxRawBodyFallbackLen 通用非 JSON 文本的截断上限；请求正文必须使用 MaskRequestBody。
 	MaxRawBodyFallbackLen = 512
+	// MaxQueryLen 脱敏后的 URL 查询串最大保留字符数（按 rune 截断，对齐数据库 query_params 列宽）。
+	MaxQueryLen = 1024
 	// OmittedRequestBody 表示无法安全结构化脱敏的请求正文已省略。
 	OmittedRequestBody = "[request body omitted]"
+	// MultipartRequestBody 表示 multipart/form-data 请求正文占位符。
+	MultipartRequestBody = "[multipart/form-data]"
+
+	maxResultCodeParseBytes = 64 << 10
 )
+
+var auditLogger = logger.Component("auditlog")
 
 var secretNormalizedKeys = map[string]struct{}{
 	"credential":      {},
@@ -172,10 +181,41 @@ func maskJSONWithScopedKeys(raw []byte, scopedKeys map[string]struct{}) string {
 	return string(out)
 }
 
+// TruncateRunes 按 Unicode rune（字符）数量安全截断字符串，避免切断多字节 UTF-8 字符。
+// maxRunes <= 0 时返回空串；当字符串 rune 数不超过 maxRunes 时原样返回。
+func TruncateRunes(s string, maxRunes int) string {
+	return logpipeline.TruncateRunes(s, maxRunes)
+}
+
+func buildScopedKeySet(keys []string) map[string]struct{} {
+	if len(keys) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		if norm := normalizeKey(k); norm != "" {
+			set[norm] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
 // MaskRequestBody 仅记录可递归脱敏的 JSON 对象或数组，省略 CSV、表单、标量和损坏正文。
 // 原始请求流由调用方保留给业务处理器，省略日志正文不影响文件导入。
 func MaskRequestBody(raw []byte) string {
 	return maskRequestBodyWithScopedKeys(raw, nil)
+}
+
+// MaskRequestBodyWithScopedKeys 与 MaskRequestBody 语义一致，额外支持调用方传入实例级敏感字段键名。
+func MaskRequestBodyWithScopedKeys(raw []byte, scopedKeys ...string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	return maskRequestBodyWithScopedKeys(trimmed, buildScopedKeySet(scopedKeys))
 }
 
 func maskRequestBodyWithScopedKeys(raw []byte, scopedKeys map[string]struct{}) string {
@@ -187,6 +227,118 @@ func maskRequestBodyWithScopedKeys(raw []byte, scopedKeys map[string]struct{}) s
 		return OmittedRequestBody
 	}
 	return maskJSONWithScopedKeys(trimmed, scopedKeys)
+}
+
+// SanitizeRecordedRequestBody 对即将写入本地日志的请求正文执行幂等脱敏，
+// 同时完整保留已显式标记为 multipart 或省略态的安全占位符，避免降级输出覆盖原语义。
+func SanitizeRecordedRequestBody(body string, scopedKeys ...string) string {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+	if isPreservedRequestBodyPlaceholder(trimmed) {
+		return trimmed
+	}
+	return MaskRequestBodyWithScopedKeys([]byte(body), scopedKeys...)
+}
+
+func isPreservedRequestBodyPlaceholder(trimmed string) bool {
+	switch trimmed {
+	case MultipartRequestBody, OmittedRequestBody:
+		return true
+	default:
+		return false
+	}
+}
+
+// MaskRawQuery 对 URL 查询字符串按键值结构执行敏感参数脱敏与 rune 安全长度截断：
+// 命中内置敏感键、scopedKeys 或全局注册敏感键的参数值替换为 MaskedPlaceholder；
+// 命中手机号或身份证号键名的参数值按对应规则脱敏；最终结果按 MaxQueryLen 进行 UTF-8 rune 安全截断。
+func MaskRawQuery(rawQuery string, scopedKeys ...string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	return maskRawQueryWithScopedKeys(rawQuery, buildScopedKeySet(scopedKeys))
+}
+
+func maskRawQueryWithScopedKeys(rawQuery string, scopedKeys map[string]struct{}) string {
+	if rawQuery == "" {
+		return ""
+	}
+	prefix := ""
+	if strings.HasPrefix(rawQuery, "?") {
+		prefix = "?"
+		rawQuery = rawQuery[1:]
+		if rawQuery == "" {
+			return prefix
+		}
+	}
+
+	parts := strings.Split(rawQuery, "&")
+	for i, part := range parts {
+		parts[i] = maskQuerySegment(part, scopedKeys, true)
+	}
+	return TruncateRunes(prefix+strings.Join(parts, "&"), MaxQueryLen)
+}
+
+func maskQuerySegment(seg string, scopedKeys map[string]struct{}, checkSemicolon bool) string {
+	if seg == "" {
+		return ""
+	}
+	rawKey, rawVal, hasEq := strings.Cut(seg, "=")
+	if !hasEq {
+		return seg
+	}
+	decodedKey, err := url.QueryUnescape(rawKey)
+	if err != nil {
+		decodedKey = rawKey
+	}
+	if isQueryKeySecret(decodedKey, scopedKeys) {
+		return rawKey + "=" + MaskedPlaceholder
+	}
+	if checkSemicolon && strings.ContainsRune(seg, ';') {
+		subParts := strings.Split(seg, ";")
+		for j, sub := range subParts {
+			subParts[j] = maskQuerySegment(sub, scopedKeys, false)
+		}
+		return strings.Join(subParts, ";")
+	}
+	if isQueryKeyInSet(decodedKey, phoneNormalizedKeys) {
+		decodedVal, err := url.PathUnescape(rawVal)
+		if err != nil {
+			decodedVal = rawVal
+		}
+		return rawKey + "=" + MaskPhone(decodedVal)
+	}
+	if isQueryKeyInSet(decodedKey, idCardNormalizedKeys) {
+		decodedVal, err := url.PathUnescape(rawVal)
+		if err != nil {
+			decodedVal = rawVal
+		}
+		return rawKey + "=" + MaskIDCard(decodedVal)
+	}
+	return seg
+}
+
+func isQueryKeySecret(decodedKey string, scopedKeys map[string]struct{}) bool {
+	if isSecretNormalizedKey(normalizeKey(decodedKey), scopedKeys) {
+		return true
+	}
+	if base, ok := strings.CutSuffix(strings.TrimSpace(decodedKey), "[]"); ok {
+		return isSecretNormalizedKey(normalizeKey(base), scopedKeys)
+	}
+	return false
+}
+
+func isQueryKeyInSet(decodedKey string, set map[string]struct{}) bool {
+	if _, ok := set[normalizeKey(decodedKey)]; ok {
+		return true
+	}
+	if base, ok := strings.CutSuffix(strings.TrimSpace(decodedKey), "[]"); ok {
+		_, ok = set[normalizeKey(base)]
+		return ok
+	}
+	return false
 }
 
 func normalizeKey(key string) string {
@@ -238,11 +390,11 @@ func maskValue(v any, scopedKeys map[string]struct{}) any {
 }
 
 func truncateSafeString(s string) string {
-	runes := []rune(s)
-	if len(runes) <= MaxRawBodyFallbackLen {
+	truncated := TruncateRunes(s, MaxRawBodyFallbackLen)
+	if len(truncated) == len(s) {
 		return s
 	}
-	return string(runes[:MaxRawBodyFallbackLen]) + "...(truncated)"
+	return truncated + "...(truncated)"
 }
 
 // Entry 对标 SpringBlade `blade_log_api` 的 API 操作审计日志实体。
@@ -300,7 +452,9 @@ func prepareAuditEntry(entry *Entry) {
 		entry.ID = snowflake.NextID()
 	}
 	if entry.CreatedAt.IsZero() {
-		entry.CreatedAt = time.Now()
+		entry.CreatedAt = time.Now().UTC()
+	} else {
+		entry.CreatedAt = entry.CreatedAt.UTC()
 	}
 }
 
@@ -370,26 +524,35 @@ func WithMaxBodyBytes(limit int64) AuditOption {
 	}
 }
 
-// responseRecorder 包装 httputil.StatusWriter 以捕获业务结果码，同时保留 Flush 与 Unwrap 能力。
+// responseRecorder 包装 httputil.StatusWriter 以在 PayloadOmitted 场景按需捕获业务结果码，同时保留 Flush 与 Unwrap 能力。
 type responseRecorder struct {
 	*httputil.StatusWriter
-	resultCode int
+	captureResultCode bool
+	resultCodeParsed  bool
+	resultCode        int
 }
 
 func (r *responseRecorder) Write(b []byte) (int, error) {
-	// 只解析统一结果码，不缓存任何响应材料。
-	var result struct {
-		Code int `json:"code"`
-	}
-	if json.Unmarshal(b, &result) == nil {
-		r.resultCode = result.Code
+	// 仅在 PayloadOmitted 场景且响应体为合理大小的 JSON 对象时解析统一结果码，
+	// 避免对全部普通写请求或大响应体执行无意义的 json.Unmarshal，且不缓存任何响应材料。
+	if r.captureResultCode && !r.resultCodeParsed && len(b) > 0 && len(b) <= maxResultCodeParseBytes {
+		trimmed := bytes.TrimSpace(b)
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			var result struct {
+				Code int `json:"code"`
+			}
+			if json.Unmarshal(trimmed, &result) == nil {
+				r.resultCode = result.Code
+				r.resultCodeParsed = true
+			}
+		}
 	}
 	return r.StatusWriter.Write(b)
 }
 
 // AuditMiddleware 构造 HTTP API 操作审计日志中间件：
 // 拦截写请求（POST / PUT / DELETE / PATCH），有界采样请求体并在上下文中复用，
-// 自动对请求体执行敏感字段脱敏，并在请求结束时采集状态码、耗时、租户、操作人及 TraceID 写入 Recorder。
+// 自动对请求体与 URL 查询参数执行敏感字段脱敏，并在请求结束时采集状态码、耗时、租户、操作人及 TraceID 写入 Recorder。
 func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption) func(http.HandlerFunc) http.HandlerFunc {
 	if strings.TrimSpace(serviceName) == "" {
 		serviceName = "go-blade-http"
@@ -403,7 +566,8 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if !isAuditableMethod(r.Method) && !PayloadOmitted(r.Context()) {
+			payloadOmitted := PayloadOmitted(r.Context())
+			if !isAuditableMethod(r.Method) && !payloadOmitted {
 				next(w, r)
 				return
 			}
@@ -415,19 +579,23 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 			contentType := strings.ToLower(r.Header.Get("Content-Type"))
 			isMultipart := strings.HasPrefix(contentType, "multipart/")
 
-			if r.Body != nil && !isMultipart && !PayloadOmitted(r.Context()) {
+			if r.Body != nil && !isMultipart && !payloadOmitted {
 				r, bodyBytes, bodyTruncated = httputil.CaptureRequestBody(r, cfg.maxBodyBytes)
 			}
 
-			// 捕获下游中间件或 Handler 更新后的最新 Context
-			capturedCtx := r.Context()
 			rec := &responseRecorder{
-				StatusWriter: httputil.NewStatusWriter(w),
+				StatusWriter:      httputil.NewStatusWriter(w),
+				captureResultCode: payloadOmitted,
 			}
 
 			next(rec, r)
 
-			ctx := capturedCtx
+			// 在 next 返回后读取当前请求的最新 Context。
+			// 注：由于 net/http 中 r.WithContext 会复制 *http.Request 而不会回写外层指针，
+			// 上下文中的链路、租户、身份与 PayloadOmitted 标记须由上游中间件提前注入，
+			// 下游处理器若需回填操作元数据则通过 context 中共享的可变载体（SetOperationMetadata）完成。
+			ctx := r.Context()
+			payloadOmitted = payloadOmitted || PayloadOmitted(ctx)
 			tenantID := tenant.FromTenant(ctx)
 			claims := jwt.FromClaims(ctx)
 			traceID := trace.TraceIDFromContext(ctx)
@@ -447,7 +615,7 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 
 			maskedBody := ""
 			if isMultipart {
-				maskedBody = "[multipart/form-data]"
+				maskedBody = MultipartRequestBody
 			} else if bodyTruncated {
 				maskedBody = OmittedRequestBody
 			} else if len(bodyBytes) > 0 {
@@ -464,10 +632,11 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 				}
 			}
 
-			query := r.URL.RawQuery
-			if PayloadOmitted(ctx) {
+			query := ""
+			if payloadOmitted {
 				maskedBody = operationMetadataJSON(ctx, rec.resultCode)
-				query = ""
+			} else if r.URL != nil && r.URL.RawQuery != "" {
+				query = maskRawQueryWithScopedKeys(r.URL.RawQuery, cfg.scopedKeys)
 			}
 			entry := Entry{
 				ID:          snowflake.NextID(),
@@ -483,12 +652,17 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 				DurationMs:  time.Since(start).Milliseconds(),
 				ClientIP:    httputil.ExtractClientIP(r, cfg.trustedCIDRs...),
 				TraceID:     traceID,
-				CreatedAt:   time.Now(),
+				CreatedAt:   time.Now().UTC(),
 			}
 
 			if recorder != nil {
 				if err := recorder.Record(ctx, entry); err != nil {
-					logx.WithContext(ctx).Errorf("[auditlog] record audit entry failed: %v", err)
+					auditLogger.Error(ctx, "record audit entry failed",
+						logger.Event("auditlog.record.failed"),
+						logger.String(logger.FieldHTTPMethod, entry.Method),
+						logger.String(logger.FieldHTTPRoute, entry.Path),
+						logger.Err(err),
+					)
 				}
 			}
 		}

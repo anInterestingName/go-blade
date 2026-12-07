@@ -71,6 +71,25 @@ func (r *testResource) SignCommerceAsset(ctx context.Context, req *rv1.SignComme
 	return &rv1.SignCommerceAssetResponse{Url: "/synthetic-signed-resource?expires=60", ExpiresIn: 60}, nil
 }
 
+// PutCommerceCover 返回隔离合成封面上传结果。
+func (r *testResource) PutCommerceCover(_ context.Context, _ *rv1.PutCommerceCoverRequest, _ ...grpc.CallOption) (*rv1.RegisterCommerceAssetResponse, error) {
+	if r.fail {
+		return nil, errors.New("synthetic resource failure")
+	}
+	return &rv1.RegisterCommerceAssetResponse{AttachId: 9007199254740993}, nil
+}
+
+// GetCommerceCover 返回隔离合成封面图片内容。
+func (r *testResource) GetCommerceCover(_ context.Context, _ *rv1.RegisterCommerceAssetRequest, _ ...grpc.CallOption) (*rv1.GetCommerceCoverResponse, error) {
+	if r.fail {
+		return nil, errors.New("synthetic resource failure")
+	}
+	return &rv1.GetCommerceCoverResponse{
+		ContentType: "image/png",
+		Content:     []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+	}, nil
+}
+
 func actor(uid int64) context.Context {
 	ctx := tenant.WithTenant(context.Background(), "shop")
 	return jwt.WithClaims(ctx, &jwt.BladeClaims{TenantID: "shop", UserID: uid, DeptID: 81, Category: jwt.TokenTypeAccess})

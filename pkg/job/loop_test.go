@@ -1,22 +1,18 @@
 package job
 
 import (
-	"bytes"
 	"context"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 func TestRunLoop_RecoversPanicAndContinuesNextIterations(t *testing.T) {
-	var logs bytes.Buffer
-	prevWriter := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	defer logx.SetWriter(prevWriter)
+	capture := logger.CaptureForTest(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -50,11 +46,18 @@ func TestRunLoop_RecoversPanicAndContinuesNextIterations(t *testing.T) {
 	}
 
 	assert.GreaterOrEqual(t, calls.Load(), int32(3), "单轮 Panic 后循环必须存活并继续后续周期执行")
-	logged := logs.String()
-	assert.Contains(t, logged, "panic recovered in RunLoop")
-	assert.Contains(t, logged, "commerce")
-	assert.Contains(t, logged, "panic_resilient_worker")
-	assert.Contains(t, logged, "goroutine ")
+	entries := capture.Entries()
+	require.NotEmpty(t, entries)
+	entry := entries[0]
+	assert.Equal(t, "ERROR", entry[logger.FieldLevel])
+	assert.Equal(t, "job.loop", entry[logger.FieldComponent])
+	assert.Equal(t, "job.loop.panic", entry[logger.FieldEvent])
+	assert.Equal(t, "panic recovered in RunLoop", entry[logger.FieldMessage])
+	assert.Equal(t, "commerce", entry["job_service"])
+	assert.Equal(t, "panic_resilient_worker", entry["job"])
+	assert.Contains(t, entry[logger.FieldStack], "goroutine ")
+
+	logged := capture.Raw()
 	assert.NotContains(t, logged, "super_secret_pw", "Panic 日志严禁泄露 DSN 密码")
 	assert.NotContains(t, logged, "secret_tok_123", "Panic 日志严禁泄露敏感 token")
 }

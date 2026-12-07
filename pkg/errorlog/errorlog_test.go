@@ -8,9 +8,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
@@ -159,9 +163,141 @@ func TestNewAsyncMQRecorder(t *testing.T) {
 	case got := <-received:
 		assert.NotZero(t, got.ID)
 		assert.False(t, got.CreatedAt.IsZero())
+		assert.Equal(t, time.UTC, got.CreatedAt.Location())
 		assert.Equal(t, "100001", got.TenantID)
 		assert.Equal(t, "panic", got.ErrorType)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for async error entry")
 	}
+}
+
+func TestErrorLogMiddleware_WithSensitiveKeys_QueryMasking_And_UTC(t *testing.T) {
+	auditlog.ResetSensitiveKeys()
+	t.Cleanup(auditlog.ResetSensitiveKeys)
+
+	memRec := NewMemoryRecorder(10)
+	mw := ErrorLogMiddleware(
+		"service-gateway",
+		memRec,
+		WithSensitiveKeys("card_content", "download_url"),
+	)(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	body := []byte(`{"card_content":"secret-card-123","downloadUrl":"https://secret.example/file","password":"raw-password","normal":"keep"}`)
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/blade-commerce/order/crash?token=jwt-secret&card_content=q-card&download_url=https://q.secret&phone=13812345678&id_card=110101199003071234&page=1",
+		bytes.NewReader(body),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	mw(httptest.NewRecorder(), req)
+
+	entries := memRec.Entries()
+	require.Len(t, entries, 1)
+	entry := entries[0]
+
+	assert.Equal(t, time.UTC, entry.CreatedAt.Location())
+	assert.Equal(t, "token=******&card_content=******&download_url=******&phone=138****5678&id_card=110101********1234&page=1", entry.Query)
+	assert.NotContains(t, entry.RequestBody, "secret-card-123")
+	assert.NotContains(t, entry.RequestBody, "https://secret.example/file")
+	assert.NotContains(t, entry.RequestBody, "raw-password")
+	assert.Contains(t, entry.RequestBody, `"normal":"keep"`)
+
+	// 验证 MemoryRecorder 与 prepareErrorMQEntry 均强制 UTC
+	localZone := time.FixedZone("UTC+8", 8*3600)
+	require.NoError(t, memRec.Record(context.Background(), Entry{
+		TenantID:  "100001",
+		CreatedAt: time.Date(2026, 12, 7, 16, 0, 0, 0, localZone),
+	}))
+	all := memRec.Entries()
+	require.Len(t, all, 2)
+	assert.Equal(t, time.UTC, all[1].CreatedAt.Location())
+	assert.Equal(t, 8, all[1].CreatedAt.Hour())
+}
+
+func TestTruncateStack_RuneSafety(t *testing.T) {
+	// 2001 个字符但 6001 字节（未超过 4096 rune，不应被截断）
+	withinRuneLimit := "a" + strings.Repeat("中文", 1000)
+	assert.Greater(t, len(withinRuneLimit), MaxStackTraceLen)
+	assert.Equal(t, withinRuneLimit, truncateStack(withinRuneLimit))
+
+	// 超过 4096 个多字节 UTF-8 rune：必须按 rune 截断且保持合法 UTF-8
+	overRuneLimit := "goroutine 1: " + strings.Repeat("异常堆栈帧", 1000) // 5013 runes
+	truncated := truncateStack(overRuneLimit)
+	assert.True(t, utf8.ValidString(truncated), "截断后的多字节 UTF-8 堆栈必须保持合法编码")
+	assert.Equal(t, MaxStackTraceLen, utf8.RuneCountInString(truncated))
+}
+
+type failingErrorRecorder struct {
+	err error
+}
+
+func (f failingErrorRecorder) Record(context.Context, Entry) error {
+	return f.err
+}
+
+func TestErrorLogMiddleware_PanicAndRecordFailureUsePkgLogger(t *testing.T) {
+	t.Run("NormalPanicLogsStructuredStack", func(t *testing.T) {
+		capture := logger.CaptureForTest(t)
+		memRec := NewMemoryRecorder(10)
+		mw := ErrorLogMiddleware("service-gateway", memRec)(func(w http.ResponseWriter, r *http.Request) {
+			panic("boom-detail")
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/blade-desk/crash", nil)
+		req = req.WithContext(trace.WithTraceID(tenant.WithTenant(req.Context(), "100001"), "trace-panic-1"))
+		w := httptest.NewRecorder()
+		mw(w, req)
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+
+		entries := capture.Entries()
+		require.Len(t, entries, 1)
+		assert.Equal(t, "ERROR", entries[0][logger.FieldLevel])
+		assert.Equal(t, "errorlog", entries[0][logger.FieldComponent])
+		assert.Equal(t, "http.panic", entries[0][logger.FieldEvent])
+		assert.Equal(t, "100001", entries[0][logger.FieldTenantID])
+		assert.Equal(t, "trace-panic-1", entries[0][logger.FieldTraceID])
+		assert.Equal(t, "boom-detail", entries[0][logger.FieldError])
+		assert.NotEmpty(t, entries[0][logger.FieldStack])
+	})
+
+	t.Run("PayloadOmittedPanicOmitsSensitiveDetailAndStack", func(t *testing.T) {
+		capture := logger.CaptureForTest(t)
+		memRec := NewMemoryRecorder(10)
+		mw := ErrorLogMiddleware("service-gateway", memRec)(func(w http.ResponseWriter, r *http.Request) {
+			panic("super-secret-panic-payload")
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/blade-commerce/secret-crash", nil)
+		req = req.WithContext(auditlog.WithPayloadOmitted(req.Context()))
+		mw(httptest.NewRecorder(), req)
+
+		assert.NotContains(t, capture.Raw(), "super-secret-panic-payload")
+		entries := capture.Entries()
+		require.Len(t, entries, 1)
+		assert.Equal(t, "sensitive request panic", entries[0][logger.FieldError])
+		_, hasStack := entries[0][logger.FieldStack]
+		assert.False(t, hasStack)
+	})
+
+	t.Run("RecorderFailureLogsStructuredError", func(t *testing.T) {
+		capture := logger.CaptureForTest(t)
+		mw := ErrorLogMiddleware("service-gateway", failingErrorRecorder{err: errors.New("error sink down")})(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/blade-desk/fail", nil)
+		req = req.WithContext(trace.WithTraceID(tenant.WithTenant(req.Context(), "100001"), "trace-rec-fail"))
+		mw(httptest.NewRecorder(), req)
+
+		entries := capture.Entries()
+		require.Len(t, entries, 1)
+		assert.Equal(t, "ERROR", entries[0][logger.FieldLevel])
+		assert.Equal(t, "errorlog", entries[0][logger.FieldComponent])
+		assert.Equal(t, "errorlog.record.failed", entries[0][logger.FieldEvent])
+		assert.Equal(t, "100001", entries[0][logger.FieldTenantID])
+		assert.Equal(t, "trace-rec-fail", entries[0][logger.FieldTraceID])
+		assert.Equal(t, "error sink down", entries[0][logger.FieldError])
+	})
 }

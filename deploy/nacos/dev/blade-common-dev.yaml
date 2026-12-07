@@ -4,6 +4,12 @@ Mode: dev
 # 统一内网 RPC 安全分组（通过 Nacos BLADE_RPC 单通道加载；dev 模式免本地 PKI 证书，仍强制 Hydra 机器 JWT）
 RPCSecurityGroup: BLADE_RPC
 
+# 统一运行日志配置（支持 LOG_LEVEL / LOG_FORMAT 环境变量覆盖）
+Logging:
+  Level: info
+  Format: json
+  AddSource: false
+
 # 全链路追踪配置（公共采集端点，各微服务在专属配置中覆盖 Telemetry.Name）
 Telemetry:
   Endpoint: http://127.0.0.1:4318/v1/traces

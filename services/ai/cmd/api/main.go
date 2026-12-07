@@ -4,12 +4,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/services/ai/internal/config"
@@ -24,7 +25,12 @@ func main() {
 	ctx := context.Background()
 	var c config.Config
 	if err := pkgconfig.LoadService(ctx, serviceName, &c); err != nil {
-		log.Fatalf("load ai config failed: %v", err)
+		initBootstrapLogger()
+		logger.Error(ctx, "load ai config failed",
+			logger.Event("ai.config.load.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
 	}
 	err := serviceboot.RunRPCService(ctx, serviceName, c.BaseServiceConfig, func(_ context.Context, checks *health.Checker, _ *lifecycle.Manager) (serviceboot.RPCEndpoint, serviceboot.RPCServiceHooks, error) {
 		svcCtx := svc.NewServiceContext(c)
@@ -49,6 +55,24 @@ func main() {
 		return serviceboot.RPCEndpoint{Server: grpcServer, Listener: listener}, hooks, nil
 	})
 	if err != nil {
-		log.Fatal(err)
+		logger.Error(ctx, "ai service exited with error",
+			logger.Event("ai.exit.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
+	}
+}
+
+func initBootstrapLogger() {
+	if err := logger.Init(logger.Config{
+		Service: "service-" + serviceName,
+		Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		Level:   os.Getenv(pkgconfig.EnvLogLevel),
+		Format:  os.Getenv(pkgconfig.EnvLogFormat),
+	}); err != nil {
+		_ = logger.Init(logger.Config{
+			Service: "service-" + serviceName,
+			Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		})
 	}
 }

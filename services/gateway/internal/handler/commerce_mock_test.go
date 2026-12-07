@@ -16,6 +16,7 @@ type commerceMock struct {
 	myOrder           *v1.Order
 	myEntry           *v1.Entry
 	orderDetail       *v1.OrderDetail
+	orderList         *v1.OrderList
 	productList       *v1.ProductList
 	shopProductList   *v1.ProductList
 	shopCategoryList  *v1.CategoryList
@@ -59,6 +60,7 @@ func (m *commerceMock) GetShopPolicy(_ context.Context, req *v1.Empty, _ ...grpc
 		EffectiveExchangeNotice: "默认须知",
 		StockDisplayMode:        "exact",
 		LowStockThreshold:       5,
+		ShelfDisplayMode:        "flat",
 	}, m.err
 }
 
@@ -72,6 +74,7 @@ func (m *commerceMock) SaveShopPolicy(_ context.Context, req *v1.SaveShopPolicyR
 		EffectiveExchangeNotice: req.GetDefaultExchangeNotice(),
 		StockDisplayMode:        "exact",
 		LowStockThreshold:       5,
+		ShelfDisplayMode:        "flat",
 	}, m.err
 }
 
@@ -88,10 +91,28 @@ func (m *commerceMock) SaveShopStockDisplayPolicy(_ context.Context, req *v1.Sav
 		EffectiveExchangeNotice: "默认须知",
 		StockDisplayMode:        req.GetStockDisplayMode(),
 		LowStockThreshold:       req.GetLowStockThreshold(),
+		ShelfDisplayMode:        "flat",
 	}, m.err
 }
 
-// GetBuyerShopPolicy 返回买家端生效须知与库存展示策略。
+// SaveShopShelfDisplayPolicy 记录租户货架展示策略编辑。
+func (m *commerceMock) SaveShopShelfDisplayPolicy(_ context.Context, req *v1.SaveShopShelfDisplayPolicyRequest, _ ...grpc.CallOption) (*v1.ShopPolicy, error) {
+	m.calls++
+	m.last = req
+	if m.shopPolicy != nil {
+		return m.shopPolicy, m.err
+	}
+	return &v1.ShopPolicy{
+		DefaultExchangeNotice:   "默认须知",
+		LockVersion:             "1",
+		EffectiveExchangeNotice: "默认须知",
+		StockDisplayMode:        "exact",
+		LowStockThreshold:       5,
+		ShelfDisplayMode:        req.GetShelfDisplayMode(),
+	}, m.err
+}
+
+// GetBuyerShopPolicy 返回买家端生效须知与库存/货架展示策略。
 func (m *commerceMock) GetBuyerShopPolicy(_ context.Context, req *v1.Empty, _ ...grpc.CallOption) (*v1.ShopPolicy, error) {
 	m.calls++
 	m.last = req
@@ -102,6 +123,7 @@ func (m *commerceMock) GetBuyerShopPolicy(_ context.Context, req *v1.Empty, _ ..
 		EffectiveExchangeNotice: "默认须知",
 		StockDisplayMode:        "exact",
 		LowStockThreshold:       5,
+		ShelfDisplayMode:        "flat",
 	}, m.err
 }
 
@@ -387,6 +409,9 @@ func (m *commerceMock) ListEntries(ctx context.Context, r *v1.EntryListRequest, 
 func (m *commerceMock) ListOrders(ctx context.Context, r *v1.OrderListRequest, _ ...grpc.CallOption) (*v1.OrderList, error) {
 	m.calls++
 	m.last = r
+	if m.orderList != nil {
+		return m.orderList, m.err
+	}
 	return &v1.OrderList{}, m.err
 }
 

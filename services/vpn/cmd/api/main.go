@@ -4,8 +4,8 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
 	"net"
+	"os"
 	"time"
 
 	fulfillmentv1 "github.com/go-blade/api/proto/fulfillment/v1"
@@ -15,6 +15,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/pkg/settings"
@@ -34,14 +35,47 @@ func main() {
 	ctx := context.Background()
 	var cfg config.Config
 	if err := pkgconfig.LoadService(ctx, serviceName, &cfg); err != nil {
-		log.Fatal(err)
+		initFallbackLogger()
+		logger.Error(ctx, "VPN 配置加载失败",
+			logger.Event("vpn.config.load.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
+	}
+	if err := serviceboot.InitLogger(serviceName, cfg.BaseServiceConfig); err != nil {
+		initFallbackLogger()
+		logger.Error(ctx, "VPN 运行日志初始化失败",
+			logger.Event("vpn.logger.init.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
 	}
 	if !cfg.Enabled {
-		log.Print("VPN 服务未启用")
+		logger.Info(ctx, "VPN 服务未启用",
+			logger.Event("vpn.service.disabled"),
+		)
 		return
 	}
 	if err := run(ctx, cfg); err != nil {
-		log.Fatal(err)
+		logger.Error(ctx, "VPN 服务异常退出",
+			logger.Event("vpn.exit.failed"),
+			logger.Err(err),
+		)
+		os.Exit(1)
+	}
+}
+
+func initFallbackLogger() {
+	if err := logger.Init(logger.Config{
+		Service: "service-vpn",
+		Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		Level:   os.Getenv(pkgconfig.EnvLogLevel),
+		Format:  os.Getenv(pkgconfig.EnvLogFormat),
+	}); err != nil {
+		_ = logger.Init(logger.Config{
+			Service: "service-vpn",
+			Env:     os.Getenv(pkgconfig.EnvAppEnv),
+		})
 	}
 }
 
@@ -147,7 +181,10 @@ func run(ctx context.Context, cfg config.Config) error {
 		Disabled:    cfg.Telemetry.Disabled,
 	})
 	if err != nil {
-		log.Print("VPN 追踪初始化失败")
+		logger.Error(ctx, "VPN 追踪初始化失败",
+			logger.Event("tracer.init.failed"),
+			logger.Err(err),
+		)
 	}
 	if provider != nil {
 		lc.Register("tracer-shutdown", lifecycle.PhaseObservability, provider.Shutdown)

@@ -2,7 +2,6 @@
 package rpc
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -21,9 +20,9 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -165,10 +164,7 @@ func TestMachineTokenCache(t *testing.T) {
 func TestMachineTokenFailureDiagnostics(t *testing.T) {
 	issuer := newMachineIssuer(t)
 	const privateDetail = "do-not-log-test-credential-or-response"
-	var output bytes.Buffer
-	previous := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	t.Cleanup(func() { logx.SetWriter(previous) })
+	logCap := logger.CaptureForTest(t)
 	traceID := oteltrace.TraceID{1}
 	ctx := oteltrace.ContextWithSpanContext(t.Context(), oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
 		TraceID: traceID, SpanID: oteltrace.SpanID{1},
@@ -187,7 +183,7 @@ func TestMachineTokenFailureDiagnostics(t *testing.T) {
 		{"future", "token_not_active"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			output.Reset()
+			logCap.Reset()
 			transport := issuer.server.Client().Transport
 			client := &http.Client{Transport: machineTestTransport(func(r *http.Request) (*http.Response, error) {
 				switch {
@@ -238,7 +234,7 @@ func TestMachineTokenFailureDiagnostics(t *testing.T) {
 				})
 			require.Equal(t, codes.Unavailable, status.Code(err))
 			require.Equal(t, "机器令牌服务不可用", status.Convert(err).Message())
-			logged := output.String()
+			logged := logCap.Raw()
 			require.Contains(t, logged, tc.reason)
 			require.Contains(t, logged, machineTestMethod)
 			require.Contains(t, logged, traceID.String())
@@ -254,10 +250,7 @@ func TestMachineTokenFailureDiagnostics(t *testing.T) {
 // TestMachinePolicyRejectionDiagnostics 验证出站策略缺失返回不触发重试/熔断的配置故障码，且入站/出站均输出脱敏诊断日志。
 func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 	issuer := newMachineIssuer(t)
-	var output bytes.Buffer
-	previous := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&output))
-	t.Cleanup(func() { logx.SetWriter(previous) })
+	logCap := logger.CaptureForTest(t)
 
 	const secretValue = "do-not-log-rpc-client-secret"
 	tokSrc, err := jwt.NewMachineTokenSource(
@@ -295,7 +288,7 @@ func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 	require.ErrorAs(t, err, &policyDenied)
 	require.True(t, policyDenied.OutboundPolicyDenied())
 	require.False(t, IsSystemFailure(err))
-	logged := output.String()
+	logged := logCap.Raw()
 	require.Contains(t, logged, `"direction":"outgoing"`)
 	require.Contains(t, logged, `"rpc_caller":"gateway"`)
 	require.Contains(t, logged, `"reason":"policy_missing"`)
@@ -303,7 +296,7 @@ func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 	require.NotContains(t, logged, secretValue)
 
 	// 2. 出站缺少客户端密钥：同样归类为出站策略故障并记录 client_secret_missing。
-	output.Reset()
+	logCap.Reset()
 	noSecret := auth
 	noSecret.token = nil
 	err = noSecret.outgoing("service-commerce")(t.Context(), "/commerce.v1.CommercePaymentService/SaveCustomRechargePolicy", nil, nil, nil,
@@ -312,7 +305,7 @@ func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 			return nil
 		})
 	require.True(t, IsOutboundPolicyError(err))
-	require.Contains(t, output.String(), `"reason":"client_secret_missing"`)
+	require.Contains(t, logCap.Raw(), `"reason":"client_secret_missing"`)
 
 	// 3. 入站策略匹配：NotifyPayment 精确命中 machine（拒绝携带用户身份），其余支付方法通配命中 user。
 	serverAuth := auth
@@ -320,14 +313,14 @@ func TestMachinePolicyRejectionDiagnostics(t *testing.T) {
 	goodScopes := []string{jwt.RPCMachineScope, "blade.rpc.commerce.access", jwt.RPCTenantScope("000000")}
 	token := issuer.sign(machineTestIdentity, machineTestIdentity, "service-commerce", goodScopes, time.Now().Add(time.Minute))
 
-	output.Reset()
+	logCap.Reset()
 	notifyWithUser := metadata.Pairs(authorizationMD, "Bearer "+token, MetadataTenantID, "000000", MetadataUserID, "7")
 	_, err = serverAuth.authorize(metadata.NewIncomingContext(t.Context(), notifyWithUser), "/commerce.v1.CommercePaymentService/NotifyPayment")
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
-	require.Contains(t, output.String(), `"direction":"incoming"`)
-	require.Contains(t, output.String(), `"rpc_caller":"gateway"`)
-	require.Contains(t, output.String(), `"reason":"machine_forbids_user"`)
-	require.NotContains(t, output.String(), token)
+	require.Contains(t, logCap.Raw(), `"direction":"incoming"`)
+	require.Contains(t, logCap.Raw(), `"rpc_caller":"gateway"`)
+	require.Contains(t, logCap.Raw(), `"reason":"machine_forbids_user"`)
+	require.NotContains(t, logCap.Raw(), token)
 
 	notifyMachineOnly := metadata.Pairs(authorizationMD, "Bearer "+token, MetadataTenantID, "000000")
 	_, err = serverAuth.authorize(metadata.NewIncomingContext(t.Context(), notifyMachineOnly), "/commerce.v1.CommercePaymentService/NotifyPayment")

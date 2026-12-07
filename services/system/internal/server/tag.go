@@ -14,10 +14,10 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -218,14 +218,20 @@ func (s *SystemServer) ListTagCategories(ctx context.Context, req *systemv1.List
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count tag categories failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "count tag categories failed",
+			logger.Event("system.tag_category.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count tag categories failed")
 	}
 
 	var categories []model.TagCategory
 	offset := int((current - 1) * size)
 	if err := query.Order("sort asc, create_time asc, id asc").Offset(offset).Limit(int(size)).Find(&categories).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list tag categories failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "list tag categories failed",
+			logger.Event("system.tag_category.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list tag categories failed")
 	}
 
@@ -245,7 +251,10 @@ func (s *SystemServer) ListTagCategories(ctx context.Context, req *systemv1.List
 			Where("tenant_id = ? AND category_id IN ? AND is_deleted = 0", tenantID, catIDs).
 			Group("category_id").
 			Scan(&rows).Error; err != nil {
-			logx.WithContext(ctx).Errorf("count tags by category failed: %v", err)
+			logger.Component("system.tag").Error(ctx, "count tags by category failed",
+				logger.Event("system.tag_category.count_tags.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "count tags by category failed")
 		}
 		for _, r := range rows {
@@ -286,7 +295,10 @@ func (s *SystemServer) GetTagCategoryDetail(ctx context.Context, req *systemv1.G
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, tagBizErr(xerr.TagCategoryNotFound)
 		}
-		logx.WithContext(ctx).Errorf("query tag category detail failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "query tag category detail failed",
+			logger.Event("system.tag_category.detail.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query tag category detail failed")
 	}
 
@@ -294,7 +306,10 @@ func (s *SystemServer) GetTagCategoryDetail(ctx context.Context, req *systemv1.G
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Tag{}).
 		Where("tenant_id = ? AND category_id = ? AND is_deleted = 0", tenantID, category.ID).
 		Count(&tagCount).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count category tags failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "count category tags failed",
+			logger.Event("system.tag_category.detail_count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count category tags failed")
 	}
 
@@ -333,7 +348,10 @@ func (s *SystemServer) CreateTagCategory(ctx context.Context, req *systemv1.Crea
 	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.TagCategory{}).
 		Where("tenant_id = ? AND category_code = ?", tenantID, code).
 		Count(&dupCount).Error; err != nil {
-		logx.WithContext(ctx).Errorf("check tag category code duplicate failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "check tag category code duplicate failed",
+			logger.Event("system.tag_category.dup_check.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "check tag category duplicate failed")
 	}
 	if dupCount > 0 {
@@ -362,7 +380,10 @@ func (s *SystemServer) CreateTagCategory(ctx context.Context, req *systemv1.Crea
 		if isUniqueConstraintErr(err) {
 			return nil, tagBizErr(xerr.TagCategoryCodeDuplicate)
 		}
-		logx.WithContext(ctx).Errorf("create tag category failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "create tag category failed",
+			logger.Event("system.tag_category.create.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "create tag category failed")
 	}
 
@@ -441,7 +462,10 @@ func (s *SystemServer) UpdateTagCategory(ctx context.Context, req *systemv1.Upda
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("update tag category failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "update tag category failed",
+			logger.Event("system.tag_category.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update tag category failed")
 	}
 	return &result, nil
@@ -514,7 +538,10 @@ func (s *SystemServer) ChangeTagCategoryStatus(ctx context.Context, req *systemv
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("change tag category status failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "change tag category status failed",
+			logger.Event("system.tag_category.status.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "change tag category status failed")
 	}
 	return &result, nil
@@ -578,7 +605,10 @@ func (s *SystemServer) RemoveTagCategory(ctx context.Context, req *systemv1.Remo
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("remove tag category failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "remove tag category failed",
+			logger.Event("system.tag_category.remove.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "remove tag category failed")
 	}
 	return &systemv1.RemoveTagResultResponse{Success: true}, nil
@@ -620,14 +650,20 @@ func (s *SystemServer) ListTags(ctx context.Context, req *systemv1.ListTagsReque
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count tags failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "count tags failed",
+			logger.Event("system.tag.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count tags failed")
 	}
 
 	var tags []model.Tag
 	offset := int((current - 1) * size)
 	if err := query.Order("sort asc, create_time asc, id asc").Offset(offset).Limit(int(size)).Find(&tags).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list tags failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "list tags failed",
+			logger.Event("system.tag.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list tags failed")
 	}
 
@@ -663,7 +699,10 @@ func (s *SystemServer) GetTagDetail(ctx context.Context, req *systemv1.GetTagDet
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, tagBizErr(xerr.TagNotFound)
 		}
-		logx.WithContext(ctx).Errorf("query tag detail failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "query tag detail failed",
+			logger.Event("system.tag.detail.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query tag detail failed")
 	}
 	return &systemv1.GetTagDetailResponse{
@@ -691,7 +730,10 @@ func (s *SystemServer) GetTagTree(ctx context.Context, req *systemv1.GetTagTreeR
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, tagBizErr(xerr.TagCategoryNotFound)
 		}
-		logx.WithContext(ctx).Errorf("query category for tag tree failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "query category for tag tree failed",
+			logger.Event("system.tag.tree_category_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query category for tag tree failed")
 	}
 
@@ -700,7 +742,10 @@ func (s *SystemServer) GetTagTree(ctx context.Context, req *systemv1.GetTagTreeR
 		Where("tenant_id = ? AND category_id = ? AND is_deleted = 0", tenantID, category.ID).
 		Order("sort asc, create_time asc, id asc").
 		Find(&tags).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query tags for tree failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "query tags for tree failed",
+			logger.Event("system.tag.tree.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query tags for tree failed")
 	}
 
@@ -746,7 +791,10 @@ func (s *SystemServer) GetTagOptions(ctx context.Context, req *systemv1.GetTagOp
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, tagBizErr(xerr.TagCategoryNotFound)
 		}
-		logx.WithContext(ctx).Errorf("query category for tag options failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "query category for tag options failed",
+			logger.Event("system.tag.options_category_query.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query category for tag options failed")
 	}
 
@@ -759,7 +807,10 @@ func (s *SystemServer) GetTagOptions(ctx context.Context, req *systemv1.GetTagOp
 		Where("tenant_id = ? AND category_id = ? AND is_deleted = 0", tenantID, category.ID).
 		Order("sort asc, create_time asc, id asc").
 		Find(&tags).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query tags for options failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "query tags for options failed",
+			logger.Event("system.tag.options.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "query tags for options failed")
 	}
 
@@ -948,7 +999,10 @@ func (s *SystemServer) CreateTag(ctx context.Context, req *systemv1.CreateTagReq
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("create tag failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "create tag failed",
+			logger.Event("system.tag.create.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "create tag failed")
 	}
 	return &result, nil
@@ -1100,7 +1154,10 @@ func (s *SystemServer) UpdateTag(ctx context.Context, req *systemv1.UpdateTagReq
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("update tag failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "update tag failed",
+			logger.Event("system.tag.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update tag failed")
 	}
 	return &result, nil
@@ -1193,7 +1250,10 @@ func (s *SystemServer) ChangeTagStatus(ctx context.Context, req *systemv1.Change
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("change tag status failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "change tag status failed",
+			logger.Event("system.tag.status.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "change tag status failed")
 	}
 	return &result, nil
@@ -1279,7 +1339,10 @@ func (s *SystemServer) RemoveTag(ctx context.Context, req *systemv1.RemoveTagReq
 		if _, ok := status.FromError(err); ok {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("remove tag failed: %v", err)
+		logger.Component("system.tag").Error(ctx, "remove tag failed",
+			logger.Event("system.tag.remove.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "remove tag failed")
 	}
 	return &systemv1.RemoveTagResultResponse{Success: true}, nil

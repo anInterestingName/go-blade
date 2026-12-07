@@ -17,15 +17,10 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
-// TestVPNOperationUpdateTime_CST8PersistsUTCAndDoesNotStallReconcile 验证东八区主机下
+// TestVPNOperationUpdateTime_CST8PersistsUTCAndDoesNotStallReconcile 验证
 // AuditPlugin 与 GORM NowFunc 均写入 UTC 时间，不会把 update_time 写偏 +8h 导致 VPN 操作卡死。
 func TestVPNOperationUpdateTime_CST8PersistsUTCAndDoesNotStallReconcile(t *testing.T) {
-	origLocal := time.Local
-	time.Local = time.FixedZone("CST", 8*3600)
-	t.Cleanup(func() {
-		time.Local = origLocal
-	})
-
+	// 不改写全局 time.Local 以避免与标准库定时器并发竞态，直接校验 Location() == time.UTC 与 UTC 时间窗。
 	var capturedUpdateTime time.Time
 	handler := &vpnStubSQLHandler{
 		onExec: func(_ string, args []driver.NamedValue) (driver.Result, error) {

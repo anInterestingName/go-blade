@@ -2,6 +2,7 @@
 package discovery
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
@@ -12,10 +13,10 @@ import (
 	"github.com/nacos-group/nacos-sdk-go/v2/clients/naming_client"
 	"github.com/nacos-group/nacos-sdk-go/v2/model"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/resolver"
 
 	"github.com/go-blade/pkg/config"
+	"github.com/go-blade/pkg/logger"
 )
 
 // SchemeNacos 定义 Nacos Resolver 的 URI Schema。
@@ -118,7 +119,11 @@ func (r *nacosResolver) Close() {
 		err := r.builder.client.Unsubscribe(r.subscription)
 		r.builder.mu.Unlock()
 		if err != nil {
-			logx.Errorf("[NacosResolver] unsubscribe failed for %s: %v", r.subscription.ServiceName, err)
+			logger.Component("discovery.resolver").Error(context.Background(), "nacos unsubscribe failed",
+				logger.Event("discovery.resolver.unsubscribe.failed"),
+				logger.String("target_service", r.subscription.ServiceName),
+				logger.Err(err),
+			)
 		}
 	})
 }
@@ -197,7 +202,11 @@ func (r *nacosResolver) publish(instances []model.Instance, err error) {
 	}
 
 	if err := r.cc.UpdateState(resolver.State{Addresses: addrs}); err != nil && len(addrs) > 0 {
-		logx.Errorf("[NacosResolver] cc.UpdateState failed for %s: %v", r.subscription.ServiceName, err)
+		logger.Component("discovery.resolver").Error(context.Background(), "grpc resolver update state failed",
+			logger.Event("discovery.resolver.update_state.failed"),
+			logger.String("target_service", r.subscription.ServiceName),
+			logger.Err(err),
+		)
 	}
 }
 

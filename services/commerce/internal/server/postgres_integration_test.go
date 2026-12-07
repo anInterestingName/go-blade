@@ -89,6 +89,95 @@ func TestPostgreSQLCommerce(t *testing.T) {
 	t.Run("VPN购买预览与退款", func(t *testing.T) {
 		exerciseVPNPurchasePreview(t, postgresServer(t))
 	})
+	t.Run("规格独立封面_订单封面快照与货架展示策略并发CAS", func(t *testing.T) {
+		exercisePostgreSQLSKUCoverAndShelfPolicy(t, postgresServer(t))
+	})
+}
+
+func exercisePostgreSQLSKUCoverAndShelfPolicy(t *testing.T, s *Server) {
+	t.Helper()
+	admin, buyer := actor(7), actor(8)
+	cat, err := s.SaveCategory(admin, &cv1.SaveCategoryRequest{Name: "PG规格配图", Status: 1})
+	require.NoError(t, err)
+	fund(t, s, 8, "500", "pg_sku_cover_fund_01")
+
+	// 1. PG 真实库下多规格封面设值、清空回退与 DuplicateProduct 拷贝。
+	created, err := s.SaveProductOneStop(admin, &cv1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "PG配图商品", DeliveryType: model.DeliveryCard, CoverAttachId: "1001", Publish: true,
+		Skus: []*cv1.OneStopSKUInput{
+			{Name: "沿用档", PointsPrice: "10", Status: 1, Sort: 1, InitialCards: []string{"pg-cov-1"}},
+			{Name: "专属档", PointsPrice: "20", Status: 1, Sort: 2, CoverAttachId: "2002", InitialCards: []string{"pg-cov-2"}},
+		},
+	})
+	require.NoError(t, err)
+
+	shopDetail, err := s.GetShopProduct(buyer, &cv1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	require.Len(t, shopDetail.Skus, 2)
+	require.Empty(t, shopDetail.Skus[0].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=1001", shopDetail.Skus[0].GetEffectiveCoverUrl())
+	require.Equal(t, "2002", shopDetail.Skus[1].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=2002", shopDetail.Skus[1].GetEffectiveCoverUrl())
+
+	// 2. 下单固化封面快照，换图清空后历史订单封面保持不变。
+	ord, err := s.Redeem(buyer, &cv1.RedeemRequest{
+		SkuId: shopDetail.Skus[1].Id, Quantity: 1, SaleRevision: shopDetail.Skus[1].SaleRevision,
+		SettlementMethod: "POINTS", RequestId: "pg_cov_redeem_0001",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/blade-commerce/shop/cover?id=2002", ord.Item.GetCoverUrl())
+	require.Equal(t, "/blade-commerce/shop/cover?id=2002", ord.Order.GetCoverUrl())
+
+	// 清空 SKU 独立封面后，商品详情回退 1001，历史订单仍保留 2002。
+	adminDetail, err := s.GetProduct(admin, &cv1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	_, err = s.SaveSKU(admin, &cv1.SaveSKURequest{
+		Id: adminDetail.Skus[1].Id, LockVersion: adminDetail.Skus[1].LockVersion, ProductId: created.Id,
+		Code: adminDetail.Skus[1].Code, Name: adminDetail.Skus[1].Name, PointsPrice: "20", Status: 1, Sort: 2,
+		CoverAttachId: "",
+	})
+	require.NoError(t, err)
+	afterClear, err := s.GetShopProduct(buyer, &cv1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	require.Empty(t, afterClear.Skus[1].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=1001", afterClear.Skus[1].GetEffectiveCoverUrl())
+
+	histOrder, err := s.GetMyOrder(buyer, &cv1.IDRequest{Id: ord.Order.Id})
+	require.NoError(t, err)
+	require.Equal(t, "/blade-commerce/shop/cover?id=2002", histOrder.Item.GetCoverUrl())
+	require.Equal(t, "/blade-commerce/shop/cover?id=2002", histOrder.Order.GetCoverUrl())
+
+	// 3. PG 真实库下三策略并发 CAS 竞争（SaveShopShelfDisplayPolicy vs SaveShopPolicy）：必有且仅有一个成功、一个返回 48205。
+	initPolicy, err := s.GetBuyerShopPolicy(buyer, &cv1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, "flat", initPolicy.GetShelfDisplayMode())
+
+	p1, err := s.SaveShopShelfDisplayPolicy(admin, &cv1.SaveShopShelfDisplayPolicyRequest{
+		ShelfDisplayMode: "grouped", LockVersion: "0",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", p1.LockVersion)
+	require.Equal(t, "grouped", p1.GetShelfDisplayMode())
+
+	results := make(chan error, 2)
+	go func() {
+		_, e := s.SaveShopShelfDisplayPolicy(admin, &cv1.SaveShopShelfDisplayPolicyRequest{
+			ShelfDisplayMode: "flat", LockVersion: p1.LockVersion,
+		})
+		results <- e
+	}()
+	go func() {
+		_, e := s.SaveShopPolicy(admin, &cv1.SaveShopPolicyRequest{
+			DefaultExchangeNotice: "PG并发须知", LockVersion: p1.LockVersion,
+		})
+		results <- e
+	}()
+	first, second := <-results, <-results
+	if first == nil {
+		first, second = second, first
+	}
+	require.NoError(t, second)
+	wantCode(t, first, xerr.CommerceConflict)
 }
 
 // TestPostgreSQLCommerceHistoricalRefund 验证历史已确认失败订单的数据迁移及补退。

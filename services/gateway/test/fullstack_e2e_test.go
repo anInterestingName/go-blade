@@ -393,7 +393,8 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		require.NoError(t, json.Unmarshal(wDupUser.Body.Bytes(), &dupResp))
 		assert.Equal(t, xerr.DataAlreadyExist, dupResp.Code, "同租户下重复创建相同登录账号必须返回 40008 DataAlreadyExist")
 
-		// 验证：2. 调用 GET /blade-system/log/api/list 查询持久化到 blade_log_api 表的审计日志，验证密码与手机号已脱敏
+		// 验证：2. 调用 GET /blade-system/log/api/list 检索落库记录（裁剪大字段），再通过 GET /blade-system/log/api/detail 验证脱敏请求体
+		var auditedID string
 		require.Eventually(t, func() bool {
 			reqAudit := httptest.NewRequest(http.MethodGet, "/blade-system/log/api/list?path=/blade-system/user/submit&current=1&size=10", nil)
 			reqAudit.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
@@ -402,12 +403,38 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 			if wAudit.Code != http.StatusOK {
 				return false
 			}
-			bodyStr := wAudit.Body.String()
-			return strings.Contains(bodyStr, "e2e_audited_user") &&
-				!strings.Contains(bodyStr, "SuperSecretPass!2026") &&
-				strings.Contains(bodyStr, "******") &&
-				strings.Contains(bodyStr, "138****5678")
-		}, 2*time.Second, 20*time.Millisecond, "System 服务应异步消费 MQ 审计日志并持久化脱敏后的请求体")
+			var page struct {
+				Data struct {
+					Records []struct {
+						ID          string `json:"id"`
+						RequestBody string `json:"request_body"`
+					} `json:"records"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(wAudit.Body.Bytes(), &page); err != nil || len(page.Data.Records) == 0 {
+				return false
+			}
+			for _, rec := range page.Data.Records {
+				assert.Empty(t, rec.RequestBody)
+				reqDet := httptest.NewRequest(http.MethodGet, "/blade-system/log/api/detail?id="+rec.ID, nil)
+				reqDet.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+				wDet := httptest.NewRecorder()
+				gwServer.ServeHTTP(wDet, reqDet)
+				if wDet.Code != http.StatusOK {
+					continue
+				}
+				detStr := wDet.Body.String()
+				if strings.Contains(detStr, "e2e_audited_user") &&
+					!strings.Contains(detStr, "SuperSecretPass!2026") &&
+					strings.Contains(detStr, "******") &&
+					strings.Contains(detStr, "138****5678") {
+					auditedID = rec.ID
+					return true
+				}
+			}
+			return false
+		}, 2*time.Second, 20*time.Millisecond, "System 服务应异步消费 MQ 审计日志并通过详情接口返回脱敏后的请求体")
+		require.NotEmpty(t, auditedID)
 	})
 
 	// =========================================================================
@@ -611,9 +638,10 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, wCrash.Code)
 		assert.NotContains(t, wCrash.Body.String(), "storage engine corruption", "客户端绝不能看到内部 Panic 详情")
 
-		// 验证：1. 租户 000000 通过 GET /blade-system/log/error/list 可查到异步落盘的异常记录，且密码/手机号已脱敏
+		// 验证：1. 租户 000000 通过 GET /blade-system/log/error/list 检索异步落盘记录（裁剪大字段），再通过 GET /blade-system/log/error/detail 验证脱敏正文与堆栈
+		var errorLogID string
 		require.Eventually(t, func() bool {
-			reqErrList := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/list?path=/blade-desk/internal-crash-probe&current=1&size=10", nil)
+			reqErrList := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/list?path=/blade-desk/internal-crash-probe&error_type=panic&status_code=500&current=1&size=10", nil)
 			reqErrList.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
 			wErrList := httptest.NewRecorder()
 			gwServer.ServeHTTP(wErrList, reqErrList)
@@ -621,14 +649,39 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 				return false
 			}
 			body := wErrList.Body.String()
-			return strings.Contains(body, "storage engine corruption") &&
-				strings.Contains(body, `"error_type":"panic"`) &&
-				!strings.Contains(body, "NeverPersistPlainPassword!") &&
-				strings.Contains(body, "******") &&
-				strings.Contains(body, "139****4321")
+			if !strings.Contains(body, "storage engine corruption") || !strings.Contains(body, `"error_type":"panic"`) {
+				return false
+			}
+			var page struct {
+				Data struct {
+					Records []struct {
+						ID          string `json:"id"`
+						RequestBody string `json:"request_body"`
+						StackTrace  string `json:"stack_trace"`
+					} `json:"records"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(wErrList.Body.Bytes(), &page); err != nil || len(page.Data.Records) == 0 {
+				return false
+			}
+			assert.Empty(t, page.Data.Records[0].RequestBody)
+			assert.Empty(t, page.Data.Records[0].StackTrace)
+			errorLogID = page.Data.Records[0].ID
+			return errorLogID != ""
 		}, 2*time.Second, 20*time.Millisecond, "System 服务应消费 blade.log.error 并持久化至 blade_log_error")
 
-		// 验证：2. 租户 100001 查询 /blade-system/log/error/list 看不到租户 000000 的异常日志
+		reqErrDetail := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/detail?id="+errorLogID, nil)
+		reqErrDetail.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
+		wErrDetail := httptest.NewRecorder()
+		gwServer.ServeHTTP(wErrDetail, reqErrDetail)
+		require.Equal(t, http.StatusOK, wErrDetail.Code)
+		errDetailBody := wErrDetail.Body.String()
+		assert.Contains(t, errDetailBody, "storage engine corruption")
+		assert.NotContains(t, errDetailBody, "NeverPersistPlainPassword!")
+		assert.Contains(t, errDetailBody, "******")
+		assert.Contains(t, errDetailBody, "139****4321")
+
+		// 验证：2. 租户 100001 查询 /blade-system/log/error/list 与 /blade-system/log/error/detail 均无法读取租户 000000 的异常日志
 		tenantATok, _ := loginViaGateway(t, "100001", "tenant_a_admin", "admin123")
 		reqOtherErr := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/list?path=/blade-desk/internal-crash-probe", nil)
 		reqOtherErr.Header.Set(middleware.HeaderBladeAuth, "bearer "+tenantATok)
@@ -636,6 +689,20 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		gwServer.ServeHTTP(wOtherErr, reqOtherErr)
 		require.Equal(t, http.StatusOK, wOtherErr.Code)
 		assert.NotContains(t, wOtherErr.Body.String(), "storage engine corruption")
+
+		reqOtherDetail := httptest.NewRequest(http.MethodGet, "/blade-system/log/error/detail?id="+errorLogID, nil)
+		reqOtherDetail.Header.Set(middleware.HeaderBladeAuth, "bearer "+tenantATok)
+		wOtherDetail := httptest.NewRecorder()
+		gwServer.ServeHTTP(wOtherDetail, reqOtherDetail)
+		require.Equal(t, http.StatusOK, wOtherDetail.Code)
+		var otherDetailResp struct {
+			Code    int  `json:"code"`
+			Success bool `json:"success"`
+		}
+		require.NoError(t, json.Unmarshal(wOtherDetail.Body.Bytes(), &otherDetailResp))
+		assert.Equal(t, 404, otherDetailResp.Code)
+		assert.False(t, otherDetailResp.Success)
+		assert.NotContains(t, wOtherDetail.Body.String(), "storage engine corruption")
 	})
 
 	// =========================================================================

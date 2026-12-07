@@ -15,6 +15,7 @@ import (
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/logpipeline"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/response"
@@ -22,7 +23,6 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -30,9 +30,11 @@ const (
 	ErrorLogEventTopic = "blade.log.error"
 	// DefaultMaxMemoryEntries MemoryRecorder 默认保留的最大异常日志条数。
 	DefaultMaxMemoryEntries = 500
-	// MaxStackTraceLen 单条异常日志保留的最大堆栈字符数。
+	// MaxStackTraceLen 单条异常日志保留的最大堆栈字符数（按 rune 截断）。
 	MaxStackTraceLen = 4096
 )
+
+var errorLogger = logger.Component("errorlog")
 
 // Entry 表示单条系统全局异常日志记录（映射数据库表 `blade_log_error`）。
 type Entry struct {
@@ -88,19 +90,25 @@ type AsyncMQRecorder = logpipeline.AsyncMQRecorder[Entry]
 // MultiRecorder 组合多个异常日志记录器顺序写入。
 type MultiRecorder = logpipeline.MultiRecorder[Entry]
 
-func prepareErrorMQEntry(entry *Entry) string {
+func prepareErrorEntry(entry *Entry) {
 	if entry.ID == 0 {
 		entry.ID = snowflake.NextID()
 	}
 	if entry.CreatedAt.IsZero() {
-		entry.CreatedAt = time.Now()
+		entry.CreatedAt = time.Now().UTC()
+	} else {
+		entry.CreatedAt = entry.CreatedAt.UTC()
 	}
+}
+
+func prepareErrorMQEntry(entry *Entry) string {
+	prepareErrorEntry(entry)
 	return entry.TenantID
 }
 
 // NewMemoryRecorder 创建指定容量的内存异常日志记录器。
 func NewMemoryRecorder(maxEntries ...int) *MemoryRecorder {
-	return logpipeline.NewMemoryRecorder[Entry](DefaultMaxMemoryEntries, nil, maxEntries...)
+	return logpipeline.NewMemoryRecorder(DefaultMaxMemoryEntries, prepareErrorEntry, maxEntries...)
 }
 
 // NewMQRecorder 构造基于消息队列的异常日志记录器。
@@ -152,8 +160,9 @@ func ensureResponseReporterHook() {
 }
 
 type errorLogOptions struct {
-	trustedCIDRs []string
-	maxBodyBytes int64
+	trustedCIDRs  []string
+	sensitiveKeys []string
+	maxBodyBytes  int64
 }
 
 // ErrorLogOption 定义 ErrorLogMiddleware 的可选行为配置。
@@ -163,6 +172,17 @@ type ErrorLogOption func(*errorLogOptions)
 func WithTrustedProxyCIDRs(cidrs ...string) ErrorLogOption {
 	return func(o *errorLogOptions) {
 		o.trustedCIDRs = append(o.trustedCIDRs, cidrs...)
+	}
+}
+
+// WithSensitiveKeys 为当前异常日志中间件实例注入额外的业务敏感脱敏字段键名（与 auditlog.WithSensitiveKeys 保持一致）。
+func WithSensitiveKeys(keys ...string) ErrorLogOption {
+	return func(o *errorLogOptions) {
+		for _, k := range keys {
+			if trimmed := strings.TrimSpace(k); trimmed != "" {
+				o.sensitiveKeys = append(o.sensitiveKeys, trimmed)
+			}
+		}
 	}
 }
 
@@ -179,7 +199,7 @@ func WithMaxBodyBytes(limit int64) ErrorLogOption {
 // 1. 自动挂载 `response.SetServerErrorReporter` 捕获经 `ResultResponse` 脱敏收敛的内部 gRPC/DB 500 错误；
 // 2. 自动捕获 Handler 链中的未恢复 Panic，记录完整调用栈并向客户端返回标准脱敏 500 JSON 响应；
 // 3. 自动捕获任何直接写出 HTTP Status >= 500 的异常响应；
-// 4. 复用上下文中有界请求体副本并执行 `auditlog.MaskRequestBody` 脱敏或省略后写入 `Recorder`。
+// 4. 复用上下文中有界请求体副本并执行 `auditlog.MaskRequestBodyWithScopedKeys` 与 `auditlog.MaskRawQuery` 脱敏后写入 `Recorder`。
 func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogOption) func(http.HandlerFunc) http.HandlerFunc {
 	ensureResponseReporterHook()
 	if strings.TrimSpace(serviceName) == "" {
@@ -211,16 +231,27 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 			defer func() {
 				if recPanic := recover(); recPanic != nil {
 					stack := truncateStack(string(debug.Stack()))
-					holder.mu.Lock()
-					holder.errType = "panic"
+					logStack := stack
 					if auditlog.PayloadOmitted(ctx) {
 						recPanic = "sensitive request panic"
+						logStack = ""
 					}
+					holder.mu.Lock()
+					holder.errType = "panic"
 					holder.errMsg = fmt.Sprintf("panic recovered: %v", recPanic)
 					holder.stack = stack
 					holder.mu.Unlock()
 
-					logx.WithContext(ctx).Errorf("[HTTP-PANIC] path=%s panic=%v\n%s", r.URL.Path, recPanic, stack)
+					panicAttrs := []logger.Attr{
+						logger.Event("http.panic"),
+						logger.String(logger.FieldHTTPMethod, strings.ToUpper(r.Method)),
+						logger.String(logger.FieldHTTPRoute, r.URL.Path),
+						logger.String(logger.FieldError, fmt.Sprintf("%v", recPanic)),
+					}
+					if logStack != "" {
+						panicAttrs = append(panicAttrs, logger.String(logger.FieldStack, logStack))
+					}
+					errorLogger.Error(ctx, "http panic recovered", panicAttrs...)
 					if !sw.Written() {
 						response.FailJsonWithStatus(
 							ctx,
@@ -266,11 +297,11 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 
 				maskedBody := ""
 				if isMultipart {
-					maskedBody = "[multipart/form-data]"
+					maskedBody = auditlog.MultipartRequestBody
 				} else if bodyTruncated {
 					maskedBody = auditlog.OmittedRequestBody
 				} else if len(bodyBytes) > 0 {
-					maskedBody = auditlog.MaskRequestBody(bodyBytes)
+					maskedBody = auditlog.MaskRequestBodyWithScopedKeys(bodyBytes, cfg.sensitiveKeys...)
 				}
 
 				statusCode := sw.StatusCode()
@@ -278,12 +309,13 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 					statusCode = xerr.ServerCommonError
 				}
 
-				query := r.URL.RawQuery
+				query := ""
 				if auditlog.PayloadOmitted(ctx) {
 					maskedBody = auditlog.OmittedRequestBody
-					query = ""
 					errMsg = "sensitive request failed"
 					stack = ""
+				} else if r.URL != nil && r.URL.RawQuery != "" {
+					query = auditlog.MaskRawQuery(r.URL.RawQuery, cfg.sensitiveKeys...)
 				}
 				entry := Entry{
 					ID:          snowflake.NextID(),
@@ -301,11 +333,17 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 					StackTrace:  stack,
 					ClientIP:    httputil.ExtractClientIP(r, cfg.trustedCIDRs...),
 					TraceID:     traceID,
-					CreatedAt:   time.Now(),
+					CreatedAt:   time.Now().UTC(),
 				}
 
 				if recErr := recorder.Record(ctx, entry); recErr != nil {
-					logx.WithContext(ctx).Errorf("[errorlog] record error entry failed: %v", recErr)
+					errorLogger.Error(ctx, "record error entry failed",
+						logger.Event("errorlog.record.failed"),
+						logger.String(logger.FieldHTTPMethod, entry.Method),
+						logger.String(logger.FieldHTTPRoute, entry.Path),
+						logger.String("error_type", entry.ErrorType),
+						logger.Err(recErr),
+					)
 				}
 			}()
 
@@ -315,8 +353,5 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 }
 
 func truncateStack(s string) string {
-	if len(s) <= MaxStackTraceLen {
-		return s
-	}
-	return s[:MaxStackTraceLen]
+	return logpipeline.TruncateRunes(s, MaxStackTraceLen)
 }

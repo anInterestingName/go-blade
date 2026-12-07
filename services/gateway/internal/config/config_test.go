@@ -112,3 +112,38 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_LoggingValidationAndEnvOverrides(t *testing.T) {
+	var valid Config
+	valid.Logging = pkgconfig.LoggingConfig{Level: "warn", Format: "text", AddSource: true}
+	require.NoError(t, valid.Validate())
+
+	var badLevel Config
+	badLevel.Logging = pkgconfig.LoggingConfig{Level: "trace"}
+	require.Error(t, badLevel.Validate())
+
+	var badFormat Config
+	badFormat.Logging = pkgconfig.LoggingConfig{Format: "yaml"}
+	require.Error(t, badFormat.Validate())
+
+	t.Setenv(pkgconfig.EnvJWTAccessSecret, "test-jwt-access-secret-at-least-32bytes")
+	t.Setenv("BLADE_CSRF_SECRET", "test-csrf-secret-at-least-32-bytes-ok")
+	t.Setenv(pkgconfig.EnvLogLevel, "debug")
+	t.Setenv(pkgconfig.EnvLogFormat, "text")
+
+	root := filepath.Join("..", "..", "..", "..", "deploy", "nacos")
+	commonRaw, err := os.ReadFile(filepath.Join(root, "dev", "blade-common-dev.yaml"))
+	require.NoError(t, err)
+	svcRaw, err := os.ReadFile(filepath.Join(root, "dev", "gateway-api-dev.yaml"))
+	require.NoError(t, err)
+
+	client := pkgconfig.NewMemoryNacosClient(map[string]string{
+		"DEFAULT_GROUP:blade-common-dev.yaml": string(commonRaw),
+		"DEFAULT_GROUP:gateway-api-dev.yaml":  string(svcRaw),
+	})
+	var cfg Config
+	err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, "bootstrap-dev.yaml"), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
+	require.NoError(t, err)
+	require.Equal(t, "debug", cfg.Logging.Level)
+	require.Equal(t, "text", cfg.Logging.Format)
+}

@@ -11,12 +11,12 @@ import (
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/config"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -209,7 +209,11 @@ func (s *Service) ResolveEffectiveChannel(ctx context.Context, tenantID string) 
 				ttlSec = int(config.MaxMailCacheTTL.Seconds())
 			}
 			if setErr := s.redis.SetexCtx(ctx, cacheKey, string(encoded), ttlSec); setErr != nil {
-				logx.WithContext(ctx).Errorf("[system-mail] cache resolved channel failed tenant=%s err=%v", tid, setErr)
+				logger.Component("system.mail").Warn(ctx, "cache resolved channel failed",
+					logger.Event("system.mail.resolved_cache.set_failed"),
+					logger.String("target_tenant_id", tid),
+					logger.Err(setErr),
+				)
 			}
 		}
 	}
@@ -721,11 +725,18 @@ func (s *Service) InvalidateTenantCache(ctx context.Context, tenantID string) {
 
 	curVer := s.readPlatformVersion(invCtx)
 	if _, err := s.redis.DelCtx(invCtx, resolvedCacheKey(tid, curVer)); err != nil {
-		logx.WithContext(ctx).Errorf("[system-mail] invalidate resolved cache failed tenant=%s err=%v", tid, err)
+		logger.Component("system.mail").Error(ctx, "invalidate resolved channel cache failed",
+			logger.Event("system.mail.resolved_cache.invalidate_failed"),
+			logger.String("target_tenant_id", tid),
+			logger.Err(err),
+		)
 	}
 	if tid == tenant.DefaultTenantID {
 		if nextVer, err := s.redis.IncrCtx(invCtx, mailPlatformVersionKey); err != nil {
-			logx.WithContext(ctx).Errorf("[system-mail] bump platform cache version failed err=%v", err)
+			logger.Component("system.mail").Error(ctx, "bump platform mail cache version failed",
+				logger.Event("system.mail.platform_version.bump_failed"),
+				logger.Err(err),
+			)
 		} else {
 			_, _ = s.redis.DelCtx(invCtx, resolvedCacheKey(tid, fmt.Sprintf("%d", nextVer)))
 		}
@@ -750,7 +761,11 @@ func (s *Service) InvalidateBrandCache(ctx context.Context, tenantID string) {
 	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailCacheInvalidationWindow)
 	defer cancel()
 	if _, err := s.redis.DelCtx(invCtx, BrandCacheKey(tenantID)); err != nil {
-		logx.WithContext(ctx).Errorf("[system-mail] invalidate brand cache failed tenant=%s err=%v", tenantID, err)
+		logger.Component("system.mail").Error(ctx, "invalidate brand cache failed",
+			logger.Event("system.mail.brand_cache.invalidate_failed"),
+			logger.String("target_tenant_id", tenantID),
+			logger.Err(err),
+		)
 	}
 }
 
@@ -762,7 +777,13 @@ func (s *Service) InvalidateTemplateCache(ctx context.Context, tenantID, sceneCo
 	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailCacheInvalidationWindow)
 	defer cancel()
 	if _, err := s.redis.DelCtx(invCtx, TemplateCacheKey(tenantID, sceneCode, locale)); err != nil {
-		logx.WithContext(ctx).Errorf("[system-mail] invalidate template cache failed tenant=%s scene=%s locale=%s err=%v", tenantID, sceneCode, locale, err)
+		logger.Component("system.mail").Error(ctx, "invalidate template cache failed",
+			logger.Event("system.mail.template_cache.invalidate_failed"),
+			logger.String("target_tenant_id", tenantID),
+			logger.String("scene_code", sceneCode),
+			logger.String("locale", locale),
+			logger.Err(err),
+		)
 	}
 }
 

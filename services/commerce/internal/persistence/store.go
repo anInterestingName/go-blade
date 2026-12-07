@@ -123,6 +123,9 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 		if e.LowStockThreshold <= 0 {
 			e.LowStockThreshold = 5
 		}
+		if e.ShelfDisplayMode == "" {
+			e.ShelfDisplayMode = "flat"
+		}
 	case *model.SKU:
 		e.LockVersion = 1
 		e.SaleRevision = 1
@@ -469,6 +472,7 @@ func (s *Store) UpdateCatalog(ctx context.Context, entity any) error {
 			updates["points_price"] = e.PointsPrice
 			updates["sort"] = e.Sort
 			updates["status"] = e.Status
+			updates["cover_attach_id"] = e.CoverAttachID
 			updates["usage_button_text"] = e.UsageButtonText
 			updates["redeem_url"] = e.RedeemURL
 			updates["usage_guide_mode"] = e.UsageGuideMode

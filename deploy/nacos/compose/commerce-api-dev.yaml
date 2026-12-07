@@ -17,6 +17,9 @@ CardHashKey: aGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGg=
 System:
   Timeout: 3000
 
+Resource:
+  Timeout: 5000
+
 AccountRoster: {}
 Settings: {}
 FulfillmentProviders:

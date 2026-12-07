@@ -3,7 +3,6 @@
 package job
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/trace"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,7 +27,6 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -583,10 +582,7 @@ func TestIntegrationRiverRuntime_ObservabilityMetricsTracingAndRedaction(t *test
 		otel.SetTracerProvider(oldTP)
 	})
 
-	var logs bytes.Buffer
-	prevWriter := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	defer logx.SetWriter(prevWriter)
+	capture := logger.CaptureForTest(t)
 
 	collector := metrics.NewCollector()
 	const payloadSecret = "pg_river_super_secret_token_42"
@@ -675,5 +671,5 @@ func TestIntegrationRiverRuntime_ObservabilityMetricsTracingAndRedaction(t *test
 	assert.Equal(t, 1, okSpans)
 	assert.Equal(t, 3, errSpans)
 
-	assert.NotContains(t, logs.String(), payloadSecret, "日志绝不可泄露作业 EncodedArgs 原文")
+	assert.NotContains(t, capture.Raw(), payloadSecret, "日志绝不可泄露作业 EncodedArgs 原文")
 }

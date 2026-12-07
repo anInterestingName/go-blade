@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/trace"
-	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/rest/httpx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -217,7 +217,10 @@ func (c *Checker) ReadyHandler() http.HandlerFunc {
 			return
 		}
 
-		logx.WithContext(ctx).Errorf("[health] readiness check failed: %v", err)
+		logger.Component("health").Error(ctx, "readiness check failed",
+			logger.Event("health.readiness.failed"),
+			logger.Err(err),
+		)
 		sanitized := StatusReport{
 			Status:     report.Status,
 			Components: make(map[string]string, len(report.Components)),

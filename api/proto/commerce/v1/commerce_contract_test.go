@@ -3,6 +3,7 @@ package commercev1_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,8 +38,8 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 57 {
-		t.Fatalf("CommerceService RPC 数量异常: got %d want 57", methods.Len())
+	if methods.Len() != 58 {
+		t.Fatalf("CommerceService RPC 数量异常: got %d want 58", methods.Len())
 	}
 
 	seenHTTP := make(map[string]string, methods.Len())
@@ -58,20 +59,37 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 		if !strings.HasPrefix(httpOpts.GetPath(), "/blade-commerce/") || (httpOpts.GetMethod() != "GET" && httpOpts.GetMethod() != "POST") {
 			t.Fatalf("非法路由设计: %s -> %s", m.Name(), key)
 		}
-		if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION || len(authOpts.GetPermissions()) != 1 {
+		if string(m.Name()) == "GetShopCover" {
+			wantPerms := []string{
+				commercev1.PermissionShopView,
+				commercev1.PermissionCatalogView,
+				commercev1.PermissionCatalogEdit,
+				commercev1.PermissionOrderView,
+				commercev1.PermissionMyOrders,
+				commercev1.PermissionSettingsView,
+			}
+			if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION ||
+				authOpts.GetPermissionMode() != bladev1.PermissionMode_ANY ||
+				authOpts.GetExactPermission() ||
+				!slices.Equal(authOpts.GetPermissions(), wantPerms) {
+				t.Fatalf("RPC %s 多权限 ANY 授权策略不符合预期: %+v", m.Name(), authOpts)
+			}
+		} else if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION || len(authOpts.GetPermissions()) != 1 {
 			t.Fatalf("RPC %s 必须声明精确的 PERMISSION 授权策略", m.Name())
 		}
-		perm := authOpts.GetPermissions()[0]
-		if !strings.HasPrefix(perm, "commerce:") {
-			t.Fatalf("RPC %s 权限码缺少 commerce: 前缀: %s", m.Name(), perm)
+		for _, perm := range authOpts.GetPermissions() {
+			if !strings.HasPrefix(perm, "commerce:") {
+				t.Fatalf("RPC %s 权限码缺少 commerce: 前缀: %s", m.Name(), perm)
+			}
+			if string(m.Name()) != "GetShopCover" && commercev1.IsSettingsPermission(perm) && !authOpts.GetExactPermission() {
+				t.Fatalf("商城设置 RPC %s 必须启用 exact_permission", m.Name())
+			}
 		}
+		perm := authOpts.GetPermissions()[0]
 		if selfPerm := commercev1.SelfServicePermission("/commerce.v1.CommerceService/" + string(m.Name())); selfPerm != "" {
 			if perm != selfPerm {
 				t.Fatalf("个人商城 RPC %s 权限不一致: got %s want %s", m.Name(), perm, selfPerm)
 			}
-		}
-		if commercev1.IsSettingsPermission(perm) && !authOpts.GetExactPermission() {
-			t.Fatalf("商城设置 RPC %s 必须启用 exact_permission", m.Name())
 		}
 		if string(m.Name()) == "AdjustPoints" && authOpts.GetTargetUserField() != "owner_id" {
 			t.Fatalf("AdjustPoints 必须声明 auth.target_user_field=owner_id")
@@ -294,7 +312,7 @@ func TestWriteRequestsExcludeServerOwnedIdentity(t *testing.T) {
 	for _, rpc := range []string{
 		"PreviewShopPurchase", "Redeem", "AdjustPoints", "ReverseEntry", "ImportCards",
 		"SaveCategory", "SaveProduct", "SaveSKU", "BindFile",
-		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "SaveShopStockDisplayPolicy", "UploadProductCover", "GetShopCover",
+		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "SaveShopStockDisplayPolicy", "SaveShopShelfDisplayPolicy", "UploadProductCover", "GetShopCover",
 		"BatchSetProductStatus", "BatchMoveProductCategory", "BatchDeleteProducts",
 		"LookupCardByContent", "BatchSetCardStatus", "BatchDeleteCards", "BatchOperateCardsByScope", "TransferCards",
 	} {
@@ -627,5 +645,141 @@ func TestCardDeliveryV2Contract(t *testing.T) {
 	}
 	if decoded["transfer_batch_id"] != "9007199254740999" || decoded["target_sku_id"] != "9007199254741001" {
 		t.Fatalf("BatchCardOperationResult ID 字段丢失字符串精度: %v", decoded)
+	}
+}
+
+func TestSKUCoverAndShelfDisplayContract(t *testing.T) {
+	file := commercev1.File_api_proto_commerce_v1_commerce_proto
+	svcDesc := file.Services().ByName("CommerceService")
+	if svcDesc == nil {
+		t.Fatal("未找到 CommerceService 服务描述")
+	}
+
+	method := svcDesc.Methods().ByName("SaveShopShelfDisplayPolicy")
+	if method == nil {
+		t.Fatal("未找到 SaveShopShelfDisplayPolicy RPC 定义")
+	}
+	if method.Input().Name() != "SaveShopShelfDisplayPolicyRequest" || method.Output().Name() != "ShopPolicy" {
+		t.Fatalf("SaveShopShelfDisplayPolicy 输入输出类型不符合预期: %s -> %s", method.Input().Name(), method.Output().Name())
+	}
+	mOpts, ok := proto.GetExtension(method.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+	if !ok || mOpts == nil || mOpts.GetHttp() == nil || mOpts.GetAuth() == nil {
+		t.Fatal("SaveShopShelfDisplayPolicy 缺少 blade.v1.method 契约选项")
+	}
+	httpOpts := mOpts.GetHttp()
+	if httpOpts.GetMethod() != "POST" ||
+		httpOpts.GetPath() != "/blade-commerce/settings/shelf-display" ||
+		httpOpts.GetRequestMode() != bladev1.RequestMode_JSON_STRICT ||
+		httpOpts.GetResponseMode() != bladev1.ResponseMode_VO_ADAPTER ||
+		httpOpts.GetMaxBodyBytes() != 16384 ||
+		httpOpts.GetCustomHandler() {
+		t.Fatalf("SaveShopShelfDisplayPolicy HTTP 契约不符合预期: %+v", httpOpts)
+	}
+	authOpts := mOpts.GetAuth()
+	if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION ||
+		len(authOpts.GetPermissions()) != 1 ||
+		authOpts.GetPermissions()[0] != commercev1.PermissionSettingsEdit ||
+		!authOpts.GetExactPermission() {
+		t.Fatalf("SaveShopShelfDisplayPolicy 授权契约不符合预期: %+v", authOpts)
+	}
+
+	assertField := func(msgName string, num protoreflect.FieldNumber, name string, kind protoreflect.Kind) protoreflect.FieldDescriptor {
+		t.Helper()
+		msg := file.Messages().ByName(protoreflect.Name(msgName))
+		if msg == nil {
+			t.Fatalf("未找到消息 %s", msgName)
+		}
+		fd := msg.Fields().ByNumber(num)
+		if fd == nil {
+			t.Fatalf("%s 缺少字段编号 %d", msgName, num)
+		}
+		if string(fd.Name()) != name || fd.Kind() != kind {
+			t.Fatalf("%s 字段 #%d 不符合预期: got %s (%s) want %s (%s)", msgName, num, fd.Name(), fd.Kind(), name, kind)
+		}
+		return fd
+	}
+
+	oneStopCoverFD := assertField("OneStopSKUInput", 20, "cover_attach_id", protoreflect.StringKind)
+	if opts, _ := proto.GetExtension(oneStopCoverFD.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetIdString() || opts.GetRequired() {
+		t.Fatal("OneStopSKUInput.cover_attach_id 必须标注 id_string=true 且非必填")
+	}
+
+	saveSKUCoverFD := assertField("SaveSKURequest", 19, "cover_attach_id", protoreflect.StringKind)
+	if opts, _ := proto.GetExtension(saveSKUCoverFD.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetIdString() || opts.GetRequired() {
+		t.Fatal("SaveSKURequest.cover_attach_id 必须标注 id_string=true 且非必填")
+	}
+
+	assertField("SKU", 32, "cover_attach_id", protoreflect.StringKind)
+	assertField("SKU", 33, "cover_url", protoreflect.StringKind)
+	assertField("SKU", 34, "effective_cover_url", protoreflect.StringKind)
+
+	assertField("ShopPolicy", 6, "shelf_display_mode", protoreflect.StringKind)
+
+	modeFD := assertField("SaveShopShelfDisplayPolicyRequest", 1, "shelf_display_mode", protoreflect.StringKind)
+	lockFD := assertField("SaveShopShelfDisplayPolicyRequest", 2, "lock_version", protoreflect.StringKind)
+	if opts, _ := proto.GetExtension(modeFD.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetRequired() {
+		t.Fatal("SaveShopShelfDisplayPolicyRequest.shelf_display_mode 必须标注 required=true")
+	}
+	if opts, _ := proto.GetExtension(lockFD.Options(), bladev1.E_Field).(*bladev1.FieldOptions); opts == nil || !opts.GetIdString() || opts.GetRequired() {
+		t.Fatal("SaveShopShelfDisplayPolicyRequest.lock_version 必须标注 id_string=true 且非必填")
+	}
+
+	assertField("Order", 32, "cover_url", protoreflect.StringKind)
+	assertField("OrderItem", 16, "cover_url", protoreflect.StringKind)
+
+	marshaler := protojson.MarshalOptions{UseProtoNames: true}
+	req := &commercev1.SaveShopShelfDisplayPolicyRequest{
+		ShelfDisplayMode: "grouped",
+		LockVersion:      "9007199254740993",
+	}
+	reqRaw, err := marshaler.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqDecoded map[string]any
+	if err := json.Unmarshal(reqRaw, &reqDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if reqDecoded["shelf_display_mode"] != "grouped" {
+		t.Fatalf("SaveShopShelfDisplayPolicyRequest JSON 字段异常: %v", reqDecoded)
+	}
+	if lv, ok := reqDecoded["lock_version"].(string); !ok || lv != "9007199254740993" {
+		t.Fatalf("SaveShopShelfDisplayPolicyRequest.lock_version 丢失字符串精度契约: %v", reqDecoded["lock_version"])
+	}
+
+	sku := &commercev1.SKU{
+		Id:                "9007199254740993",
+		CoverAttachId:     "9007199254740995",
+		CoverUrl:          "/blade-commerce/shop/cover?id=9007199254740995",
+		EffectiveCoverUrl: "/blade-commerce/shop/cover?id=9007199254740995",
+	}
+	skuRaw, err := marshaler.Marshal(sku)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skuDecoded map[string]any
+	if err := json.Unmarshal(skuRaw, &skuDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if skuDecoded["cover_attach_id"] != "9007199254740995" ||
+		skuDecoded["cover_url"] != "/blade-commerce/shop/cover?id=9007199254740995" ||
+		skuDecoded["effective_cover_url"] != "/blade-commerce/shop/cover?id=9007199254740995" {
+		t.Fatalf("SKU 封面 JSON 字段异常: %v", skuDecoded)
+	}
+
+	policy := &commercev1.ShopPolicy{
+		LockVersion:      "9007199254740997",
+		ShelfDisplayMode: "grouped",
+	}
+	policyRaw, err := marshaler.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policyRestored commercev1.ShopPolicy
+	if err := protojson.Unmarshal(policyRaw, &policyRestored); err != nil {
+		t.Fatal(err)
+	}
+	if policyRestored.GetShelfDisplayMode() != "grouped" || policyRestored.GetLockVersion() != "9007199254740997" {
+		t.Fatalf("ShopPolicy 货架展示策略往返序列化异常: %+v", &policyRestored)
 	}
 }

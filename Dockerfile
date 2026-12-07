@@ -47,26 +47,20 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     fi
 
 # =============================================================================
-# 阶段 2：极简安全运行镜像
+# 阶段 2：极简运行镜像（默认使用 root 运行，直接兼容宿主机密钥目录挂载）
 # =============================================================================
 FROM alpine:3.20
 
 RUN apk --no-cache add ca-certificates tzdata && \
     cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
     echo "Asia/Shanghai" > /etc/timezone && \
-    addgroup -S -g 10001 blade && \
-    adduser -S -D -H -u 10001 -G blade blade && \
     mkdir -p /app/etc /app/deploy /app/data/oss
 
 WORKDIR /app
 
-# 预创建并授权 /app/data/oss，确保非 root 用户在本地 OSS 与新建 Docker 卷挂载下具备写权限
-COPY --from=builder --chown=blade:blade /out/app /app/server
-COPY --from=builder --chown=blade:blade /out/etc /app/etc
-COPY --from=builder --chown=blade:blade /out/deploy /app/deploy
-RUN chown -R blade:blade /app
-
-USER 10001:10001
+COPY --from=builder /out/app /app/server
+COPY --from=builder /out/etc /app/etc
+COPY --from=builder /out/deploy /app/deploy
 
 EXPOSE 8080 8888 8889 8890 8891 8892 8893 8894 9001 9002 9003 9004 9005 9006 9007
 

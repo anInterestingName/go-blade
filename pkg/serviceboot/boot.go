@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -13,11 +15,43 @@ import (
 	"github.com/go-blade/pkg/discovery"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/zeromicro/go-zero/rest"
 	"google.golang.org/grpc"
 )
+
+// InitLogger 根据逻辑服务名与基础服务配置初始化统一运行日志内核并完成四路日志出口接管。
+// 应在配置加载完成后第一时间调用，确保启动期首条日志即按统一格式输出且不被后续 MustNewRESTServer 覆写。
+func InitLogger(serviceName string, base config.BaseServiceConfig) error {
+	return logger.Init(logger.Config{
+		Service:   ResolveTraceServiceName(base.Telemetry.Name, serviceName),
+		Env:       resolveLogEnv(base),
+		Level:     base.Logging.Level,
+		Format:    base.Logging.Format,
+		AddSource: base.Logging.AddSource,
+	})
+}
+
+func resolveLogEnv(base config.BaseServiceConfig) string {
+	if len(base.Nacos.ServerConfigs) > 0 || strings.TrimSpace(base.Nacos.Profile) != "" {
+		return base.Nacos.EffectiveProfile()
+	}
+	if rawEnv := strings.TrimSpace(os.Getenv(config.EnvAppEnv)); rawEnv != "" {
+		if parsed, err := config.ParseProfile(rawEnv); err == nil {
+			return parsed
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(base.Mode)) {
+	case "dev":
+		return config.ProfileDev
+	case "test", "rt", "pre":
+		return config.ProfileTest
+	default:
+		return config.ProfileProd
+	}
+}
 
 // ConfigureRPC 按逻辑服务名从 Nacos BLADE_RPC 分组内存装配内网 RPC 安全配置。
 // 处于 -config-mode local 离线模式（未配置 Nacos 节点或未配置 RPCSecurityGroup）时安全跳过外部加载。

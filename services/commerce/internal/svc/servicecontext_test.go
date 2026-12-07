@@ -152,6 +152,30 @@ func TestDeskRefundNotifierInitialization(t *testing.T) {
 	}
 }
 
+// TestResourceUpstreamInitializationDoesNotBlockReadiness 验证配置 Resource 上游时初始化客户端，且不阻断商城就绪探针。
+func TestResourceUpstreamInitializationDoesNotBlockReadiness(t *testing.T) {
+	c := runtimeConfig(t)
+	c.Resource = &rpc.ClientConfig{Target: "127.0.0.1:3", NonBlock: true}
+	d := dependencies{
+		openDB: func(database.Config) (*gorm.DB, error) { return gorm.Open(sqlite.Open(":memory:"), &gorm.Config{}) },
+	}
+	s, err := newServiceContext(context.Background(), c, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(context.Background())
+	if s.Resource == nil {
+		t.Fatal("expected non-nil Resource when Resource upstream is configured")
+	}
+	report, _ := s.Health.Check(context.Background())
+	if _, exists := report.Components["resource"]; exists {
+		t.Fatalf("expected resource component to not be registered in readiness health checker, got %+v", report.Components)
+	}
+	if _, exists := report.Components["system"]; !exists {
+		t.Fatalf("expected system component in readiness health checker, got %+v", report.Components)
+	}
+}
+
 type recordingBroker struct {
 	published atomic.Int32
 }

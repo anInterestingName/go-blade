@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/httputil"
+	"github.com/go-blade/pkg/logger"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -233,7 +233,11 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, error) {
 			strconv.FormatInt(windowMs, 10),
 		)
 		if evalErr != nil {
-			logx.WithContext(ctx).Errorf("[ratelimit] redis eval failed, falling back to in-memory limiter (key=%s): %v", fullKey, evalErr)
+			logger.Component("ratelimit").Warn(ctx, "redis eval failed, falling back to in-memory limiter",
+				logger.Event("ratelimit.redis.fallback"),
+				logger.String("key", fullKey),
+				logger.Err(evalErr),
+			)
 			return l.allowMemory(fullKey), nil
 		}
 		if code, ok := res.(int64); ok {
@@ -390,7 +394,11 @@ func rateLimitMiddlewareWithCheck(allow func(context.Context, string) (bool, err
 			key := keyExtractor(r)
 			allowed, err := allow(r.Context(), key)
 			if err != nil {
-				logx.WithContext(r.Context()).Errorf("[ratelimit] limiter check failed (key=%s): %v", key, err)
+				logger.Component("ratelimit").Error(r.Context(), "rate limiter check failed",
+					logger.Event("ratelimit.check.failed"),
+					logger.String("key", key),
+					logger.Err(err),
+				)
 				response.FailJsonWithStatus(
 					r.Context(),
 					w,

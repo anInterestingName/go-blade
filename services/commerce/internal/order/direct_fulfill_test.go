@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/go-blade/api/proto/commerce/v1"
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -560,4 +563,69 @@ func TestFulfillDirectPurchase_CardSKUDeliverySnapshot(t *testing.T) {
 	require.Contains(t, item.ExchangeNotice, "SPU须知")
 	require.Equal(t, skuFormat, item.CardFormatJSON)
 	require.True(t, item.Refundable)
+}
+
+// TestFulfillDirectPurchase_CoverSnapshotAndImmutability 验证直付与混合支付成单固化封面快照（SKU 优先/SPU 回退/无图留空），并在后续改图后历史单保持不变。
+func TestFulfillDirectPurchase_CoverSnapshotAndImmutability(t *testing.T) {
+	svc, db, keys := setupDirectFulfillOrderService(t)
+	ctx := tenant.WithTenant(context.Background(), "shop")
+	buyerCtx := jwt.WithClaims(
+		database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll}),
+		&jwt.BladeClaims{TenantID: "shop", UserID: 701, DeptID: 10},
+	)
+
+	// 1. 纯直付：商品主图 1000 + SKU 专属图 2002 -> 固化 2002。
+	recSKU, _, _, prodSKU, skuSKU := seedDirectFulfillScenario(t, db, keys, model.DeliveryCard, 500, 1, false, 0, 0, 1)
+	require.NoError(t, db.Table("blade_commerce_product").Where("id = ?", prodSKU).Update("cover_attach_id", 1000).Error)
+	require.NoError(t, db.Table("blade_commerce_sku").Where("id = ?", skuSKU).Update("cover_attach_id", 2002).Error)
+
+	outSKU, err := svc.FulfillDirectPurchase(ctx, nil, recSKU)
+	require.NoError(t, err)
+	require.True(t, outSKU.Completed)
+
+	// 2. 混合支付：商品主图 1000 + SKU 无图 -> 回退固化 1000。
+	recProd, _, _, prodFallback, _ := seedDirectFulfillScenario(t, db, keys, model.DeliveryCard, 800, 1, true, 200, 500, 1)
+	require.NoError(t, db.Table("blade_commerce_product").Where("id = ?", prodFallback).Update("cover_attach_id", 1000).Error)
+
+	outProd, err := svc.FulfillDirectPurchase(ctx, nil, recProd)
+	require.NoError(t, err)
+	require.True(t, outProd.Completed)
+
+	// 3. 均无封面：固化 NULL。
+	recEmpty, _, _, _, _ := seedDirectFulfillScenario(t, db, keys, model.DeliveryCard, 300, 1, false, 0, 0, 1)
+	outEmpty, err := svc.FulfillDirectPurchase(ctx, nil, recEmpty)
+	require.NoError(t, err)
+	require.True(t, outEmpty.Completed)
+
+	// 成交后立刻篡改原商品与规格封面（换图、清图）。
+	require.NoError(t, db.Table("blade_commerce_product").Where("id IN ?", []snowflake.ID{prodSKU, prodFallback}).Update("cover_attach_id", 9999).Error)
+	require.NoError(t, db.Table("blade_commerce_sku").Where("id = ?", skuSKU).Update("cover_attach_id", nil).Error)
+
+	// 校验 Get（买家与管理端）和 List 均稳定返回成交瞬间冻结的封面快照。
+	for _, isBuyer := range []bool{true, false} {
+		dSKU, err := svc.Get(buyerCtx, outSKU.OrderID.String(), isBuyer)
+		require.NoError(t, err)
+		require.Equal(t, "/blade-commerce/shop/cover?id=2002", dSKU.GetItem().GetCoverUrl())
+		require.Equal(t, "/blade-commerce/shop/cover?id=2002", dSKU.GetOrder().GetCoverUrl())
+
+		dProd, err := svc.Get(buyerCtx, outProd.OrderID.String(), isBuyer)
+		require.NoError(t, err)
+		require.Equal(t, "/blade-commerce/shop/cover?id=1000", dProd.GetItem().GetCoverUrl())
+		require.Equal(t, "/blade-commerce/shop/cover?id=1000", dProd.GetOrder().GetCoverUrl())
+
+		dEmpty, err := svc.Get(buyerCtx, outEmpty.OrderID.String(), isBuyer)
+		require.NoError(t, err)
+		require.Empty(t, dEmpty.GetItem().GetCoverUrl())
+		require.Empty(t, dEmpty.GetOrder().GetCoverUrl())
+
+		listed, err := svc.List(buyerCtx, &v1.OrderListRequest{Current: 1, Size: 20}, isBuyer)
+		require.NoError(t, err)
+		byID := make(map[string]*v1.Order, len(listed.Records))
+		for _, rec := range listed.Records {
+			byID[rec.Id] = rec
+		}
+		require.Equal(t, "/blade-commerce/shop/cover?id=2002", byID[outSKU.OrderID.String()].GetCoverUrl())
+		require.Equal(t, "/blade-commerce/shop/cover?id=1000", byID[outProd.OrderID.String()].GetCoverUrl())
+		require.Empty(t, byID[outEmpty.OrderID.String()].GetCoverUrl())
+	}
 }

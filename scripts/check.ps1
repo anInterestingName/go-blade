@@ -108,6 +108,12 @@ go run ./scripts/gen-openapi.go -check
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "Contract gates passed." -ForegroundColor Green
 
+# 3b. 日志规范防回流静态门禁（禁止非豁免包直引 logx 及业务侧调用 stdlib log.Print*/fmt.Print*）
+Write-Host "`n==> Checking logging anti-regression gate..." -ForegroundColor Cyan
+go run ./scripts/check-logging.go
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "Logging anti-regression gate passed." -ForegroundColor Green
+
 # 4. 检测 -Race 所需的 CGO / GCC 编译器环境
 $UseRace = $false
 if ($Race) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -13,7 +14,6 @@ import (
 	"sync"
 
 	"github.com/bwmarrin/snowflake"
-	"github.com/zeromicro/go-zero/core/logx"
 
 	pkgredis "github.com/go-blade/pkg/redis"
 )
@@ -66,7 +66,17 @@ func AllocateNodeID(ctx context.Context, serviceName string) int64 {
 		if incrErr == nil && seq > 0 {
 			return (seq - 1) % NodeIDModulus
 		}
-		logx.WithContext(ctx).Errorf("[snowflake] redis incr node id for %s failed, fallback to local fingerprint: %v", cleanServiceName, incrErr)
+		attrs := []any{
+			slog.String("component", "snowflake"),
+			slog.String("event", "snowflake.node_alloc.fallback"),
+			slog.String("target_service", cleanServiceName),
+			slog.Int64("seq", seq),
+		}
+		if incrErr != nil {
+			attrs = append(attrs, slog.String("error", incrErr.Error()))
+		}
+		// pkg/logger -> pkg/jwt -> pkg/snowflake，此处直接使用标准库 log/slog（由 logger.Init 通过 slog.SetDefault 统一接管）避免循环依赖。
+		slog.WarnContext(ctx, "snowflake redis node allocation failed, falling back to local fingerprint", attrs...)
 	}
 
 	return fallbackFingerprintNodeID(cleanServiceName)

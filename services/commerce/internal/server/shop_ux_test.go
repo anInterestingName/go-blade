@@ -19,6 +19,8 @@ import (
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -1399,4 +1401,454 @@ func TestShopUXStockDisplayPolicyLifecycleAndMasking(t *testing.T) {
 	require.Equal(t, "2", ovExactDetail.Skus[0].AvailableStock)
 	require.Equal(t, catalog.StockStatusLow, ovExactDetail.Skus[0].StockStatus)
 	require.Equal(t, catalog.StockDisplayExact, ovExactDetail.Skus[0].StockDisplayMode)
+}
+
+// TestProductCoverUploadAndMultiPermissionRead 验证封面上传返回路径以及 GetShopCover 对货架、目录、订单与设置查看权限均放行。
+func TestProductCoverUploadAndMultiPermissionRead(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin, caller := actor(7), actor(8)
+
+	uploaded, err := s.UploadProductCover(admin, &v1.UploadProductCoverRequest{
+		Filename: "cover.png",
+		Content:  []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "9007199254740993", uploaded.AttachId)
+	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740993", uploaded.CoverUrl)
+
+	allCoverPerms := []string{
+		v1.PermissionShopView,
+		v1.PermissionCatalogView,
+		v1.PermissionCatalogEdit,
+		v1.PermissionOrderView,
+		v1.PermissionMyOrders,
+		v1.PermissionSettingsView,
+	}
+	for _, allowed := range allCoverPerms {
+		denied := make(map[string]bool, len(allCoverPerms))
+		for _, p := range allCoverPerms {
+			if p != allowed {
+				denied[p] = true
+			}
+		}
+		s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: denied}
+		got, err := s.GetShopCover(caller, &v1.IDRequest{Id: uploaded.AttachId})
+		require.NoError(t, err, "permission %s should allow GetShopCover", allowed)
+		require.Equal(t, "image/png", got.ContentType)
+		require.NotEmpty(t, got.Content)
+	}
+
+	deniedAll := make(map[string]bool, len(allCoverPerms))
+	for _, p := range allCoverPerms {
+		deniedAll[p] = true
+	}
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: deniedAll}
+	_, err = s.GetShopCover(caller, &v1.IDRequest{Id: uploaded.AttachId})
+	wantCode(t, err, xerr.Forbidden)
+}
+
+type spyCoverResource struct {
+	*testResource
+	validatedIDs []int64
+	rejectIDs    map[int64]error
+}
+
+func (r *spyCoverResource) ValidateCommerceCover(ctx context.Context, req *rv1.RegisterCommerceAssetRequest, o ...grpc.CallOption) (*rv1.RegisterCommerceAssetResponse, error) {
+	r.validatedIDs = append(r.validatedIDs, req.GetAttachId())
+	if err, reject := r.rejectIDs[req.GetAttachId()]; reject {
+		return nil, err
+	}
+	return r.testResource.ValidateCommerceCover(ctx, req, o...)
+}
+
+// TestSKUCoverInheritanceClearDuplicateAndValidation 验证 AC-001~AC-003：SKU 独立封面优先级、去重事务外校验、清空恢复沿用、行内保存防丢失、单规格兼容保留及复制拷贝。
+func TestSKUCoverInheritanceClearDuplicateAndValidation(t *testing.T) {
+	base := service(t, sqliteDB(t))
+	spyRes := &spyCoverResource{
+		testResource: &testResource{version: "resource-v1"},
+		rejectIDs: map[int64]error{
+			99999: status.Error(codes.NotFound, "cross-tenant or missing cover"),
+		},
+	}
+	s := NewWithProviders(base.db, "shop", base.inventory.Keys, spyRes, base.policy, nil)
+	admin, buyer := actor(7), actor(8)
+
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "规格配图类目", Status: 1})
+	require.NoError(t, err)
+
+	// 1. AC-001：商品主图 C0=1000，S1 沿用主图，S2/S3 共享专属封面 C2=2002（校验 RPC 必须去重只调一次 1000 与一次 2002）。
+	created, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "多图商品", DeliveryType: model.DeliveryCard, CoverAttachId: "1000", Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "沿用档", PointsPrice: "10", Status: 1, Sort: 1},
+			{Name: "专属档A", PointsPrice: "20", Status: 1, Sort: 2, CoverAttachId: "2002"},
+			{Name: "专属档B", PointsPrice: "30", Status: 1, Sort: 3, CoverAttachId: "2002"},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{1000, 2002}, spyRes.validatedIDs)
+
+	assertCoverVO := func(skus []*v1.SKU) {
+		require.Len(t, skus, 3)
+		require.Empty(t, skus[0].GetCoverAttachId())
+		require.Empty(t, skus[0].GetCoverUrl())
+		require.Equal(t, "/blade-commerce/shop/cover?id=1000", skus[0].GetEffectiveCoverUrl())
+
+		require.Equal(t, "2002", skus[1].GetCoverAttachId())
+		require.Equal(t, "/blade-commerce/shop/cover?id=2002", skus[1].GetCoverUrl())
+		require.Equal(t, "/blade-commerce/shop/cover?id=2002", skus[1].GetEffectiveCoverUrl())
+
+		require.Equal(t, "2002", skus[2].GetCoverAttachId())
+		require.Equal(t, "/blade-commerce/shop/cover?id=2002", skus[2].GetCoverUrl())
+		require.Equal(t, "/blade-commerce/shop/cover?id=2002", skus[2].GetEffectiveCoverUrl())
+	}
+
+	adminDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	assertCoverVO(adminDetail.Skus)
+
+	adminSKUList, err := s.ListSKUs(admin, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	assertCoverVO(adminSKUList.Records)
+
+	shopDetail, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	assertCoverVO(shopDetail.Skus)
+
+	shopList, err := s.ListShopProducts(buyer, &v1.ProductListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.Len(t, shopList.Records, 1)
+	assertCoverVO(shopList.Records[0].Skus)
+
+	// 2. AC-002：SaveSKU 透传保留封面、显式置空恢复沿用商品主图。
+	s2 := adminDetail.Skus[1]
+	spyRes.validatedIDs = nil
+	keepRes, err := s.SaveSKU(admin, &v1.SaveSKURequest{
+		Id: s2.Id, LockVersion: s2.LockVersion, ProductId: created.Id,
+		Code: s2.Code, Name: s2.Name, PointsPrice: "25", Status: 1, Sort: s2.Sort,
+		CoverAttachId: s2.CoverAttachId,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{2002}, spyRes.validatedIDs)
+
+	afterKeep, err := s.GetProduct(admin, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	require.Equal(t, "2002", afterKeep.Skus[1].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=2002", afterKeep.Skus[1].GetEffectiveCoverUrl())
+
+	// SaveSKU 传空字符串清空专属封面 -> 恢复沿用商品主图 1000。
+	spyRes.validatedIDs = nil
+	_, err = s.SaveSKU(admin, &v1.SaveSKURequest{
+		Id: s2.Id, LockVersion: keepRes.LockVersion, ProductId: created.Id,
+		Code: s2.Code, Name: s2.Name, PointsPrice: "25", Status: 1, Sort: s2.Sort,
+		CoverAttachId: "",
+	})
+	require.NoError(t, err)
+	require.Empty(t, spyRes.validatedIDs)
+
+	afterClear, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	require.Empty(t, afterClear.Skus[1].GetCoverAttachId())
+	require.Empty(t, afterClear.Skus[1].GetCoverUrl())
+	require.Equal(t, "/blade-commerce/shop/cover?id=1000", afterClear.Skus[1].GetEffectiveCoverUrl())
+
+	// SaveProductOneStop 多规格更新设置新图 2004 并清空 S3 图。
+	adminAfterClear, err := s.GetProduct(admin, &v1.IDRequest{Id: created.Id})
+	require.NoError(t, err)
+	spyRes.validatedIDs = nil
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: created.Id, LockVersion: adminAfterClear.Product.LockVersion,
+		CategoryId: cat.Id, Name: "多图商品", DeliveryType: model.DeliveryCard, CoverAttachId: "1000", Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: adminAfterClear.Skus[0].Id, LockVersion: adminAfterClear.Skus[0].LockVersion, Name: "沿用档", PointsPrice: "10", Status: 1, Sort: 1},
+			{Id: adminAfterClear.Skus[1].Id, LockVersion: adminAfterClear.Skus[1].LockVersion, Name: "专属档A", PointsPrice: "25", Status: 1, Sort: 2, CoverAttachId: "2004"},
+			{Id: adminAfterClear.Skus[2].Id, LockVersion: adminAfterClear.Skus[2].LockVersion, Name: "专属档B", PointsPrice: "30", Status: 1, Sort: 3, CoverAttachId: ""},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{1000, 2004}, spyRes.validatedIDs)
+
+	// DuplicateProduct 同步拷贝 SKU 专属封面。
+	dupRes, err := s.DuplicateProduct(admin, &v1.DuplicateProductRequest{Id: created.Id})
+	require.NoError(t, err)
+	dupDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: dupRes.Id})
+	require.NoError(t, err)
+	require.Equal(t, "1000", dupDetail.Product.GetCoverAttachId())
+	require.Len(t, dupDetail.Skus, 3)
+	require.Empty(t, dupDetail.Skus[0].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=1000", dupDetail.Skus[0].GetEffectiveCoverUrl())
+	require.Equal(t, "2004", dupDetail.Skus[1].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=2004", dupDetail.Skus[1].GetCoverUrl())
+	require.Equal(t, "/blade-commerce/shop/cover?id=2004", dupDetail.Skus[1].GetEffectiveCoverUrl())
+	require.Empty(t, dupDetail.Skus[2].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=1000", dupDetail.Skus[2].GetEffectiveCoverUrl())
+
+	// 单规格兼容分支（不传 Skus 数组）：保留原有 SKU 独立封面不清零。
+	singleRes, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "单规格兼容商品", DeliveryType: model.DeliveryCard, CoverAttachId: "1000", PointsPrice: "10",
+	})
+	require.NoError(t, err)
+	singleBefore, err := s.GetProduct(admin, &v1.IDRequest{Id: singleRes.Id})
+	require.NoError(t, err)
+	_, err = s.SaveSKU(admin, &v1.SaveSKURequest{
+		Id: singleBefore.Skus[0].Id, LockVersion: singleBefore.Skus[0].LockVersion, ProductId: singleRes.Id,
+		Code: singleBefore.Skus[0].Code, Name: singleBefore.Skus[0].Name, PointsPrice: "10", Status: 1,
+		CoverAttachId: "2005",
+	})
+	require.NoError(t, err)
+	singleBefore, err = s.GetProduct(admin, &v1.IDRequest{Id: singleRes.Id})
+	require.NoError(t, err)
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: singleRes.Id, LockVersion: singleBefore.Product.LockVersion,
+		CategoryId: cat.Id, Name: "单规格兼容改价", DeliveryType: model.DeliveryCard, CoverAttachId: "1000", PointsPrice: "15",
+	})
+	require.NoError(t, err)
+	singleAfter, err := s.GetProduct(admin, &v1.IDRequest{Id: singleRes.Id})
+	require.NoError(t, err)
+	require.Equal(t, "2005", singleAfter.Skus[0].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=2005", singleAfter.Skus[0].GetEffectiveCoverUrl())
+
+	// 3. AC-003：非法格式与跨租户/无效封面 ID 在事务外拦截，DB 状态不变。
+	snapBeforeErr := snapshot(t, s.db)
+	for _, badCover := range []string{"abc", "-1", "0"} {
+		_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+			CategoryId: cat.Id, Name: "非法封面商品", DeliveryType: model.DeliveryCard,
+			Skus: []*v1.OneStopSKUInput{{Name: "档", PointsPrice: "10", Status: 1, CoverAttachId: badCover}},
+		})
+		wantCode(t, err, xerr.RequestParamError)
+
+		_, err = s.SaveSKU(admin, &v1.SaveSKURequest{
+			ProductId: created.Id, Code: "bad_cov_sku", Name: "坏封面", PointsPrice: "10", Status: 1, CoverAttachId: badCover,
+		})
+		wantCode(t, err, xerr.RequestParamError)
+	}
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "越权封面商品", DeliveryType: model.DeliveryCard,
+		Skus: []*v1.OneStopSKUInput{{Name: "档", PointsPrice: "10", Status: 1, CoverAttachId: "99999"}},
+	})
+	wantCode(t, err, xerr.CommerceFileUnavailable)
+	_, err = s.SaveSKU(admin, &v1.SaveSKURequest{
+		ProductId: created.Id, Code: "missing_cov_sku", Name: "越权封面", PointsPrice: "10", Status: 1, CoverAttachId: "99999",
+	})
+	wantCode(t, err, xerr.CommerceFileUnavailable)
+	require.Equal(t, snapBeforeErr, snapshot(t, s.db))
+}
+
+// TestOrderCoverSnapshotImmutableAcrossBalanceRedeem 验证 AC-004：余额兑换下单固化封面快照（SKU 专属/SPU 回退/无图），后续换图删图不影响历史订单。
+func TestOrderCoverSnapshotImmutableAcrossBalanceRedeem(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin, buyer := actor(7), actor(8)
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "快照类目", Status: 1})
+	require.NoError(t, err)
+	fund(t, s, 8, "500", "cover_snap_fund_01")
+
+	pWithCover, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "有图商品", DeliveryType: model.DeliveryCard, CoverAttachId: "1000", Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "沿用档", PointsPrice: "10", Status: 1, Sort: 1, InitialCards: []string{"snap-c-1"}},
+			{Name: "专属档", PointsPrice: "20", Status: 1, Sort: 2, CoverAttachId: "2002", InitialCards: []string{"snap-c-2"}},
+		},
+	})
+	require.NoError(t, err)
+	pNoCover, err := s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId: cat.Id, Name: "无图商品", DeliveryType: model.DeliveryCard, Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "无图档", PointsPrice: "15", Status: 1, Sort: 1, InitialCards: []string{"snap-c-3"}},
+		},
+	})
+	require.NoError(t, err)
+
+	d1, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: pWithCover.Id})
+	require.NoError(t, err)
+	d2, err := s.GetShopProduct(buyer, &v1.IDRequest{Id: pNoCover.Id})
+	require.NoError(t, err)
+
+	ordInherit, err := s.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: d1.Skus[0].Id, Quantity: 1, SaleRevision: d1.Skus[0].SaleRevision,
+		SettlementMethod: "POINTS", RequestId: "snap_redeem_inh_01",
+	})
+	require.NoError(t, err)
+	ordSKU, err := s.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: d1.Skus[1].Id, Quantity: 1, SaleRevision: d1.Skus[1].SaleRevision,
+		SettlementMethod: "POINTS", RequestId: "snap_redeem_sku_01",
+	})
+	require.NoError(t, err)
+	ordEmpty, err := s.Redeem(buyer, &v1.RedeemRequest{
+		SkuId: d2.Skus[0].Id, Quantity: 1, SaleRevision: d2.Skus[0].SaleRevision,
+		SettlementMethod: "POINTS", RequestId: "snap_redeem_emp_01",
+	})
+	require.NoError(t, err)
+
+	// 下单后更换商品主图并清空原 SKU 专属封面。
+	adminD1, err := s.GetProduct(admin, &v1.IDRequest{Id: pWithCover.Id})
+	require.NoError(t, err)
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		Id: pWithCover.Id, LockVersion: adminD1.Product.LockVersion,
+		CategoryId: cat.Id, Name: "有图商品", DeliveryType: model.DeliveryCard, CoverAttachId: "3003", Publish: true,
+		Skus: []*v1.OneStopSKUInput{
+			{Id: adminD1.Skus[0].Id, LockVersion: adminD1.Skus[0].LockVersion, Name: "沿用档", PointsPrice: "10", Status: 1, Sort: 1},
+			{Id: adminD1.Skus[1].Id, LockVersion: adminD1.Skus[1].LockVersion, Name: "专属档", PointsPrice: "20", Status: 1, Sort: 2, CoverAttachId: ""},
+		},
+	})
+	require.NoError(t, err)
+
+	wantURLs := map[string]string{
+		ordInherit.Order.Id: "/blade-commerce/shop/cover?id=1000",
+		ordSKU.Order.Id:     "/blade-commerce/shop/cover?id=2002",
+		ordEmpty.Order.Id:   "",
+	}
+	for id, wantURL := range wantURLs {
+		myDetail, err := s.GetMyOrder(buyer, &v1.IDRequest{Id: id})
+		require.NoError(t, err)
+		require.Equal(t, wantURL, myDetail.Item.GetCoverUrl())
+		require.Equal(t, wantURL, myDetail.Order.GetCoverUrl())
+
+		adminOrderDetail, err := s.GetOrder(admin, &v1.IDRequest{Id: id})
+		require.NoError(t, err)
+		require.Equal(t, wantURL, adminOrderDetail.Item.GetCoverUrl())
+		require.Equal(t, wantURL, adminOrderDetail.Order.GetCoverUrl())
+	}
+
+	myList, err := s.ListMyOrders(buyer, &v1.OrderListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	for _, rec := range myList.Records {
+		if want, ok := wantURLs[rec.Id]; ok {
+			require.Equal(t, want, rec.GetCoverUrl())
+		}
+	}
+	adminList, err := s.ListOrders(admin, &v1.OrderListRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	for _, rec := range adminList.Records {
+		if want, ok := wantURLs[rec.Id]; ok {
+			require.Equal(t, want, rec.GetCoverUrl())
+		}
+	}
+}
+
+// TestShopUXShelfDisplayPolicyOrthogonalCASAndPermissions 验证 AC-006~AC-007：默认 flat、参数白名单、三策略正交 CAS（48205）、买家策略透出与权限隔离。
+func TestShopUXShelfDisplayPolicyOrthogonalCASAndPermissions(t *testing.T) {
+	s := service(t, sqliteDB(t))
+	admin, buyer := actor(7), actor(8)
+
+	// 1. 缺省策略回退（未落库）：管理端与买家端默认均为 flat。
+	initAdmin, err := s.GetShopPolicy(admin, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, "0", initAdmin.LockVersion)
+	require.Equal(t, catalog.ShelfDisplayFlat, initAdmin.GetShelfDisplayMode())
+
+	initBuyer, err := s.GetBuyerShopPolicy(buyer, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, catalog.ShelfDisplayFlat, initBuyer.GetShelfDisplayMode())
+	require.Empty(t, initBuyer.LockVersion)
+	require.Empty(t, initBuyer.DefaultExchangeNotice)
+
+	// 2. 参数白名单与首次建行版本号冲突。
+	_, err = s.SaveShopShelfDisplayPolicy(admin, nil)
+	wantCode(t, err, xerr.RequestParamError)
+	for _, bad := range []string{"", "FLAT", "GROUPED", " flat", "grid"} {
+		_, err = s.SaveShopShelfDisplayPolicy(admin, &v1.SaveShopShelfDisplayPolicyRequest{ShelfDisplayMode: bad})
+		wantCode(t, err, xerr.RequestParamError)
+	}
+	_, err = s.SaveShopShelfDisplayPolicy(admin, &v1.SaveShopShelfDisplayPolicyRequest{
+		ShelfDisplayMode: catalog.ShelfDisplayGrouped, LockVersion: "1",
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	// 3. 权限隔离。
+	origPolicy := s.policy
+	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: map[string]bool{v1.PermissionSettingsEdit: true}}
+	_, err = s.SaveShopShelfDisplayPolicy(admin, &v1.SaveShopShelfDisplayPolicyRequest{ShelfDisplayMode: catalog.ShelfDisplayGrouped})
+	wantCode(t, err, xerr.Forbidden)
+	s.policy = origPolicy
+
+	// 4. 首次由 SaveShopShelfDisplayPolicy 建行：自动初始化默认须知="" / stock="exact" / low_stock=5。
+	p1, err := s.SaveShopShelfDisplayPolicy(admin, &v1.SaveShopShelfDisplayPolicyRequest{
+		ShelfDisplayMode: catalog.ShelfDisplayGrouped, LockVersion: "",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", p1.LockVersion)
+	require.Equal(t, catalog.ShelfDisplayGrouped, p1.GetShelfDisplayMode())
+	require.Equal(t, "", p1.DefaultExchangeNotice)
+	require.Equal(t, catalog.StockDisplayExact, p1.StockDisplayMode)
+	require.EqualValues(t, 5, p1.LowStockThreshold)
+
+	var persisted model.ShopPolicy
+	require.NoError(t, s.db.WithContext(admin).Where("tenant_id = ? AND is_deleted = 0", "shop").Take(&persisted).Error)
+	require.Equal(t, catalog.ShelfDisplayGrouped, persisted.ShelfDisplayMode)
+	require.Equal(t, catalog.StockDisplayExact, persisted.StockDisplayMode)
+	require.EqualValues(t, 5, persisted.LowStockThreshold)
+	require.Equal(t, "", persisted.DefaultExchangeNotice)
+
+	// 买家策略立即透出 grouped 且不泄露管理字段。
+	bp1, err := s.GetBuyerShopPolicy(buyer, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, catalog.ShelfDisplayGrouped, bp1.GetShelfDisplayMode())
+	require.Empty(t, bp1.LockVersion)
+	require.Empty(t, bp1.DefaultExchangeNotice)
+
+	// 已建行后空版本 / "0" / 过期版本均返回 48205。
+	for _, stale := range []string{"", "0", "99"} {
+		_, err = s.SaveShopShelfDisplayPolicy(admin, &v1.SaveShopShelfDisplayPolicyRequest{
+			ShelfDisplayMode: catalog.ShelfDisplayFlat, LockVersion: stale,
+		})
+		wantCode(t, err, xerr.CommerceConflict)
+	}
+
+	// 5. 三策略正交更新互不覆盖。
+	p2, err := s.SaveShopPolicy(admin, &v1.SaveShopPolicyRequest{
+		DefaultExchangeNotice: "正交测试须知", LockVersion: p1.LockVersion,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "2", p2.LockVersion)
+	require.Equal(t, catalog.ShelfDisplayGrouped, p2.GetShelfDisplayMode())
+
+	p3, err := s.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+		StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 8, LockVersion: p2.LockVersion,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "3", p3.LockVersion)
+	require.Equal(t, "正交测试须知", p3.DefaultExchangeNotice)
+	require.Equal(t, catalog.ShelfDisplayGrouped, p3.GetShelfDisplayMode())
+
+	// 使用过期版本 v2 保存货架策略返回 48205。
+	_, err = s.SaveShopShelfDisplayPolicy(admin, &v1.SaveShopShelfDisplayPolicyRequest{
+		ShelfDisplayMode: catalog.ShelfDisplayFlat, LockVersion: p2.LockVersion,
+	})
+	wantCode(t, err, xerr.CommerceConflict)
+
+	// 使用最新 v3 切回 flat，保留须知与库存策略。
+	p4, err := s.SaveShopShelfDisplayPolicy(admin, &v1.SaveShopShelfDisplayPolicyRequest{
+		ShelfDisplayMode: catalog.ShelfDisplayFlat, LockVersion: p3.LockVersion,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "4", p4.LockVersion)
+	require.Equal(t, catalog.ShelfDisplayFlat, p4.GetShelfDisplayMode())
+	require.Equal(t, "正交测试须知", p4.DefaultExchangeNotice)
+	require.Equal(t, catalog.StockDisplayLevel, p4.StockDisplayMode)
+	require.EqualValues(t, 8, p4.LowStockThreshold)
+
+	bp4, err := s.GetBuyerShopPolicy(buyer, &v1.Empty{})
+	require.NoError(t, err)
+	require.Equal(t, catalog.ShelfDisplayFlat, bp4.GetShelfDisplayMode())
+
+	// 6. 验证首次由 SaveShopPolicy 或 SaveShopStockDisplayPolicy 建行时，数据库均默认写入 shelf_display_mode = "flat"。
+	t.Run("OtherPolicyFirstInitWritesFlat", func(t *testing.T) {
+		freshNotice := service(t, sqliteDB(t))
+		n1, err := freshNotice.SaveShopPolicy(admin, &v1.SaveShopPolicyRequest{DefaultExchangeNotice: "仅建须知", LockVersion: "0"})
+		require.NoError(t, err)
+		require.Equal(t, catalog.ShelfDisplayFlat, n1.GetShelfDisplayMode())
+		var row1 model.ShopPolicy
+		require.NoError(t, freshNotice.db.WithContext(admin).Where("tenant_id = ? AND is_deleted = 0", "shop").Take(&row1).Error)
+		require.Equal(t, catalog.ShelfDisplayFlat, row1.ShelfDisplayMode)
+
+		freshStock := service(t, sqliteDB(t))
+		st1, err := freshStock.SaveShopStockDisplayPolicy(admin, &v1.SaveShopStockDisplayPolicyRequest{
+			StockDisplayMode: catalog.StockDisplayLevel, LowStockThreshold: 3, LockVersion: "0",
+		})
+		require.NoError(t, err)
+		require.Equal(t, catalog.ShelfDisplayFlat, st1.GetShelfDisplayMode())
+		var row2 model.ShopPolicy
+		require.NoError(t, freshStock.db.WithContext(admin).Where("tenant_id = ? AND is_deleted = 0", "shop").Take(&row2).Error)
+		require.Equal(t, catalog.ShelfDisplayFlat, row2.ShelfDisplayMode)
+	})
 }

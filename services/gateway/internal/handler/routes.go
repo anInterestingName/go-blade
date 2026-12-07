@@ -48,10 +48,7 @@ var (
 
 func ensureGatewayAuditSensitiveKeys() {
 	registerAuditSensitiveKeysOnce.Do(func() {
-		auditlog.RegisterSensitiveKeys(
-			"contents", "card_content", "csv", "preview_digest", "download_url",
-			"password", "api_key", "apiKey", "secret",
-		)
+		auditlog.RegisterSensitiveKeys(gatewaySensitiveKeys...)
 	})
 }
 
@@ -97,6 +94,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	}))))(server)
 	server.Use(trace.TraceMiddleware("service-gateway"))
 	server.Use(metrics.MetricsMiddleware("service-gateway"))
+	server.Use(httpAccessLogMiddleware(svcCtx, contractRuntime))
 	if svcCtx.RateLimiter != nil {
 		server.Use(ratelimit.RateLimitMiddleware(svcCtx.RateLimiter, gatewayRateLimitKey(svcCtx, contractRuntime)))
 	}
@@ -125,12 +123,16 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	}
 	strictAuthMiddleware := gwmiddleware.NewGatewayAuthMiddleware(tokenValidator, nil)
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
-		guarded := authMiddleware.Handle(next)
-		strictGuarded := strictAuthMiddleware.Handle(next)
+		withBackfill := func(w http.ResponseWriter, r *http.Request) {
+			backfillHTTPAccessIdentity(r.Context())
+			next(w, r)
+		}
+		guarded := authMiddleware.Handle(withBackfill)
+		strictGuarded := strictAuthMiddleware.Handle(withBackfill)
 		return func(w http.ResponseWriter, r *http.Request) {
 			switch contractRuntime.EvaluatePublicGuard(r) {
 			case PublicGuardAllow:
-				next(w, r)
+				withBackfill(w, r)
 			case PublicGuardDeny:
 				strictGuarded(w, r)
 			default:
@@ -139,16 +141,19 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		}
 	})
 	server.Use(permissionLoadMiddleware(svcCtx, contractRuntime))
+	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			backfillHTTPAccessIdentity(r.Context())
+			next(w, r)
+		}
+	})
 	auditRecorder := auditlog.Recorder(svcCtx.AuditRecorder)
 	if svcCtx.AuditPipeline != nil {
 		auditRecorder = svcCtx.AuditPipeline
 	}
 	auditOpts := []auditlog.AuditOption{
 		auditlog.WithTrustedProxyCIDRs(svcCtx.Config.TrustedProxyCIDRs...),
-		auditlog.WithSensitiveKeys(
-			"contents", "card_content", "csv", "preview_digest", "download_url",
-			"password", "api_key", "apiKey", "secret",
-		),
+		auditlog.WithSensitiveKeys(gatewaySensitiveKeys...),
 	}
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
 		guarded := auditlog.AuditMiddleware("service-gateway", auditRecorder, auditOpts...)(next)
@@ -165,8 +170,12 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	if svcCtx.ErrorPipeline != nil {
 		errRecorder = svcCtx.ErrorPipeline
 	}
+	errOpts := []errorlog.ErrorLogOption{
+		errorlog.WithTrustedProxyCIDRs(svcCtx.Config.TrustedProxyCIDRs...),
+		errorlog.WithSensitiveKeys(gatewaySensitiveKeys...),
+	}
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
-		guarded := errorlog.ErrorLogMiddleware("service-gateway", errRecorder, errorlog.WithTrustedProxyCIDRs(svcCtx.Config.TrustedProxyCIDRs...))(next)
+		guarded := errorlog.ErrorLogMiddleware("service-gateway", errRecorder, errOpts...)(next)
 		return func(w http.ResponseWriter, r *http.Request) {
 			if contractRuntime.SkipErrorLogMiddleware(r) {
 				next(w, r)
@@ -265,6 +274,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		SaveProductOneStop:             handleSaveProductOneStop(svcCtx),
 		SaveSKUToVO:                    func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
 		SaveShopPolicyToVO:             commercePolicyView,
+		SaveShopShelfDisplayPolicyToVO: commercePolicyView,
 		SaveShopStockDisplayPolicyToVO: commercePolicyView,
 		SetAccountStatusToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
 		SetCardStatusToVO:              func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
@@ -422,8 +432,10 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		DeleteTenantsToVO:          func(r *systemv1.DeleteTenantsResponse) any { return map[string]int64{"affected": r.GetAffected()} },
 		DeleteTopMenusToVO:         func(r *systemv1.DeleteTopMenusResponse) any { return map[string]int64{"affected": r.GetAffected()} },
 		DeleteUsersToVO:            func(r *systemv1.DeleteUsersResponse) any { return map[string]int64{"affected": r.GetAffected()} },
+		GetAuditLogToVO:            func(r *systemv1.GetAuditLogResponse) any { return toAuditLogDetailVO(r) },
 		GetDeptTreeBeforeInvoke:    getDeptTreeBeforeInvoke,
 		GetDeptTreeToVO:            func(r *systemv1.GetDeptTreeResponse) any { return convertDeptTree(r.GetTree()) },
+		GetErrorLogToVO:            func(r *systemv1.GetErrorLogResponse) any { return toErrorLogDetailVO(r) },
 		GetMenuTreeToVO:            func(r *systemv1.GetMenuTreeResponse) any { return toMenuTreeVO(r) },
 		GetRegionTreeBeforeInvoke:  getRegionTreeBeforeInvoke,
 		GetRegionTreeToVO:          func(r *systemv1.GetRegionTreeResponse) any { return toRegionVOList(r.GetTree()) },

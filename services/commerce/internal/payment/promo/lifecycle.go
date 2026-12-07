@@ -6,13 +6,15 @@ import (
 	"errors"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
+
+var promoLogger = logger.Component("commerce.payment.promo")
 
 const (
 	// ReleaseReasonBuyerCancelled 表示买家主动取消未支付充值单释放预占。
@@ -285,12 +287,13 @@ func CommitUsageOnPaid(ctx context.Context, tx *domain.Session, usageID snowflak
 		}).Error; err != nil {
 			return err
 		}
-		logx.WithContext(ctx).Errorw("充值优惠码释放后收到迟到实收，已无条件入账并记为 LATE_COMMITTED",
-			logx.Field("usage_id", usage.ID.String()),
-			logx.Field("recharge_id", usage.BizRefID.String()),
-			logx.Field("campaign_id", usage.CampaignID.String()),
-			logx.Field("code_id", usage.CodeID.String()),
-			logx.Field("release_reason", usage.ReleaseReason),
+		promoLogger.Warn(ctx, "充值优惠码释放后收到迟到实收，已无条件入账并记为 LATE_COMMITTED",
+			logger.Event("commerce.promo.late_committed"),
+			logger.String("usage_id", usage.ID.String()),
+			logger.String("recharge_id", usage.BizRefID.String()),
+			logger.String("campaign_id", usage.CampaignID.String()),
+			logger.String("code_id", usage.CodeID.String()),
+			logger.String("release_reason", usage.ReleaseReason),
 		)
 		return nil
 	default:

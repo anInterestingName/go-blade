@@ -2,13 +2,19 @@ package publishnacos
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	pkgconfig "github.com/go-blade/pkg/config"
+	"github.com/go-blade/pkg/nacosv3"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 )
 
@@ -175,5 +181,64 @@ func TestResolvePublishConfigWithProfileAndNamespace(t *testing.T) {
 	resolvedTest, err := resolvePublishConfig(ncTest, filepath.Join(dir, "auth-api-test.yaml"))
 	if err != nil || resolvedTest.SharedConfigs[0] != "blade-common-test.yaml" {
 		t.Fatalf("test 环境服务发布解析异常: resolved=%+v err=%v", resolvedTest, err)
+	}
+}
+
+func TestEnsureTargetNamespace(t *testing.T) {
+	var exists bool
+	var postCount int
+	var seenDesc string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nacos/v3/auth/user/login":
+			_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "tok"})
+		case "/nacos/v3/admin/core/namespace":
+			if r.Method == http.MethodGet {
+				if exists {
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"namespace": "prod"}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": nacosv3.CodeResourceNotFound, "data": nil})
+				return
+			}
+			postCount++
+			_ = r.ParseForm()
+			seenDesc = r.FormValue("namespaceDesc")
+			exists = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc := pkgconfig.NacosConfig{
+		Profile: pkgconfig.ProfileDev,
+		ServerConfigs: []pkgconfig.ServerConfig{{
+			Scheme: u.Scheme, IPAddr: u.Hostname(), Port: port, ContextPath: "/nacos",
+		}},
+		ClientConfig: pkgconfig.ClientConfig{NamespaceID: "prod", Username: "nacos", Password: "secret"},
+	}
+
+	if err := ensureTargetNamespace(t.Context(), nc); err != nil {
+		t.Fatalf("首次创建命名空间失败: %v", err)
+	}
+	if postCount != 1 || seenDesc != "go-blade dev environment" {
+		t.Fatalf("首次创建参数异常: postCount=%d desc=%q", postCount, seenDesc)
+	}
+	// 再次执行应幂等跳过创建请求
+	if err := ensureTargetNamespace(t.Context(), nc); err != nil {
+		t.Fatalf("幂等重跑命名空间检查失败: %v", err)
+	}
+	if postCount != 1 {
+		t.Fatalf("已存在命名空间不应重复创建，实际 postCount=%d", postCount)
 	}
 }

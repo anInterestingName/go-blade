@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/lock"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -473,11 +473,12 @@ func (s *Scheduler) executeTask(ctx context.Context, entry *taskEntry) (err erro
 			span.RecordError(errors.New(summary))
 			span.SetStatus(codes.Error, summary)
 			collector.RecordJobRun(service, entry.name, metrics.JobResultPanic, time.Since(start))
-			logx.WithContext(spanCtx).Errorw("[job] panic recovered in task",
-				logx.Field("service", service),
-				logx.Field("job", entry.name),
-				logx.Field("panic", summary),
-				logx.Field("stack", sanitizeSensitiveText(string(debug.Stack()))),
+			logger.Component("job.scheduler").Error(spanCtx, "panic recovered in task",
+				logger.Event("job.task.panic"),
+				logger.String("job_service", service),
+				logger.String("job", entry.name),
+				logger.String("panic", summary),
+				logger.String(logger.FieldStack, sanitizeSensitiveText(string(debug.Stack()))),
 			)
 			err = fmt.Errorf("job task %s panicked: %s", entry.name, summary)
 		}
@@ -488,10 +489,11 @@ func (s *Scheduler) executeTask(ctx context.Context, entry *taskEntry) (err erro
 		span.RecordError(errors.New(summary))
 		span.SetStatus(codes.Error, summary)
 		collector.RecordJobRun(service, entry.name, metrics.JobResultError, time.Since(start))
-		logx.WithContext(spanCtx).Errorw("[job] task execution failed",
-			logx.Field("service", service),
-			logx.Field("job", entry.name),
-			logx.Field("error", summary),
+		logger.Component("job.scheduler").Error(spanCtx, "task execution failed",
+			logger.Event("job.task.failed"),
+			logger.String("job_service", service),
+			logger.String("job", entry.name),
+			logger.String(logger.FieldError, summary),
 		)
 		return runErr
 	}

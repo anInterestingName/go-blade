@@ -7,11 +7,11 @@ import (
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -40,7 +40,11 @@ func (s *SystemServer) ListDicts(ctx context.Context, req *systemv1.ListDictsReq
 			return nil, status.FromContextError(ctx.Err()).Err()
 		}
 		if err != nil {
-			logx.WithContext(ctx).Errorf("load dictionary group failed: %v", err)
+			logger.Component("system.dict").Warn(ctx, "load dictionary group from cache failed",
+				logger.Event("system.dict.cache_load.failed"),
+				logger.String("code", code),
+				logger.Err(err),
+			)
 		}
 		if len(rows) > 0 {
 			total := int64(len(rows))
@@ -63,7 +67,10 @@ func (s *SystemServer) ListDicts(ctx context.Context, req *systemv1.ListDictsReq
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count dicts failed: %v", err)
+		logger.Component("system.dict").Error(ctx, "count dicts failed",
+			logger.Event("system.dict.count.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "count dicts failed")
 	}
 	if total == 0 || current-1 > (total-1)/size {
@@ -73,7 +80,10 @@ func (s *SystemServer) ListDicts(ctx context.Context, req *systemv1.ListDictsReq
 	var dicts []model.Dict
 	offset := int((current - 1) * size)
 	if err := query.Order("sort asc, id asc").Offset(offset).Limit(int(size)).Find(&dicts).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list dicts failed: %v", err)
+		logger.Component("system.dict").Error(ctx, "list dicts failed",
+			logger.Event("system.dict.list.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "list dicts failed")
 	}
 	return dictPage(dicts, total, current, size), nil
@@ -155,7 +165,10 @@ func (s *SystemServer) SaveDict(ctx context.Context, req *systemv1.SaveDictReque
 			Remark:      strings.TrimSpace(req.Remark),
 		}
 		if err := s.svcCtx.DB.WithContext(ctx).Create(&dict).Error; err != nil {
-			logx.WithContext(ctx).Errorf("create dict failed: %v", err)
+			logger.Component("system.dict").Error(ctx, "create dict failed",
+				logger.Event("system.dict.create.failed"),
+				logger.Err(err),
+			)
 			return nil, status.Error(codes.Internal, "create dict failed")
 		}
 		s.dictCache.invalidate(ctx, code)
@@ -190,7 +203,10 @@ func (s *SystemServer) SaveDict(ctx context.Context, req *systemv1.SaveDictReque
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "字典不存在", "Dictionary entry not found"))
 		}
-		logx.WithContext(ctx).Errorf("update dict failed: %v", err)
+		logger.Component("system.dict").Error(ctx, "update dict failed",
+			logger.Event("system.dict.update.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "update dict failed")
 	}
 
@@ -241,7 +257,10 @@ func (s *SystemServer) DeleteDicts(ctx context.Context, req *systemv1.DeleteDict
 		if status.Code(err) == codes.InvalidArgument {
 			return nil, err
 		}
-		logx.WithContext(ctx).Errorf("delete dicts failed: %v", err)
+		logger.Component("system.dict").Error(ctx, "delete dicts failed",
+			logger.Event("system.dict.delete.failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "delete dicts failed")
 	}
 
@@ -262,7 +281,10 @@ func (s *SystemServer) validateDictParent(ctx context.Context, selfID, parentID 
 		Select("id", "parent_id").
 		Where("is_deleted = 0").
 		Find(&dicts).Error; err != nil {
-		logx.WithContext(ctx).Errorf("query dicts for parent check failed: %v", err)
+		logger.Component("system.dict").Error(ctx, "query dicts for parent check failed",
+			logger.Event("system.dict.parent_check.failed"),
+			logger.Err(err),
+		)
 		return status.Error(codes.Internal, "查询上级字典失败")
 	}
 	parentMap := make(map[int64]int64, len(dicts))

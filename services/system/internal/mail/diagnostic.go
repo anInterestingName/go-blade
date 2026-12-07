@@ -11,12 +11,12 @@ import (
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -342,7 +342,12 @@ func (s *Service) recordDiagnosticSideEffects(
 				"last_test_ok":      ok,
 				"last_test_summary": truncateRunes(summary, 300),
 			}).Error; err != nil {
-			logx.WithContext(ctx).Errorf("[system-mail] update channel last_test failed tenant=%s channel=%d err=%v", tenantID, target.ownedChannelID, err)
+			logger.Component("system.mail").Error(ctx, "update channel last test snapshot failed",
+				logger.Event("system.mail.channel.last_test_update_failed"),
+				logger.String("target_tenant_id", tenantID),
+				logger.Int64("channel_id", target.ownedChannelID.Int64()),
+				logger.Err(err),
+			)
 		}
 	}
 
@@ -383,7 +388,11 @@ func (s *Service) recordDiagnosticSideEffects(
 		CreateTime:        testedAt,
 	}
 	if _, err := s.AppendDeliveryLog(ctx, tenantID, logEntry); err != nil {
-		logx.WithContext(ctx).Errorf("[system-mail] append diagnostic delivery log failed tenant=%s err=%v", tenantID, err)
+		logger.Component("system.mail").Error(ctx, "append diagnostic delivery log failed",
+			logger.Event("system.mail.diagnostic_log.append_failed"),
+			logger.String("target_tenant_id", tenantID),
+			logger.Err(err),
+		)
 	}
 }
 
@@ -433,7 +442,11 @@ func (s *Service) allowTestSend(ctx context.Context, tenantID string) bool {
 			}
 			return false
 		}
-		logx.WithContext(ctx).Errorf("[system-mail] redis test rate limit failed, falling back to memory tenant=%s err=%v", tenantID, err)
+		logger.Component("system.mail").Warn(ctx, "redis test rate limit failed, falling back to memory",
+			logger.Event("system.mail.test_rate_limit.fallback"),
+			logger.String("target_tenant_id", tenantID),
+			logger.Err(err),
+		)
 	}
 
 	now := s.now()

@@ -1,7 +1,6 @@
 package job
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -10,13 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/trace"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -142,10 +141,7 @@ func (s *stubErrorHandler) HandlePanic(context.Context, *rivertype.JobRow, any, 
 }
 
 func TestRiverErrorHandler_ErrorDiscardedPanic_MetricsAndRedaction(t *testing.T) {
-	var logs bytes.Buffer
-	prevWriter := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	defer logx.SetWriter(prevWriter)
+	capture := logger.CaptureForTest(t)
 
 	collector := metrics.NewCollector()
 	delegate := &stubErrorHandler{}
@@ -194,11 +190,24 @@ func TestRiverErrorHandler_ErrorDiscardedPanic_MetricsAndRedaction(t *testing.T)
 	assert.Contains(t, body, `blade_job_runs_total{job="auth_email_flow_cleanup",result="discarded",service="auth"} 1`)
 	assert.Contains(t, body, `blade_job_runs_total{job="auth_email_flow_cleanup",result="panic",service="auth"} 1`)
 
-	logged := logs.String()
-	assert.Contains(t, logged, "auth_email_flow_cleanup")
-	assert.Contains(t, logged, "[ALERT]")
-	assert.Contains(t, logged, "discarded")
-	assert.Contains(t, logged, "goroutine 42 [running]")
+	entries := capture.Entries()
+	require.Len(t, entries, 3)
+
+	assert.Equal(t, "job.river.retry_scheduled", entries[0][logger.FieldEvent])
+	assert.Equal(t, "auth_email_flow_cleanup", entries[0]["job"])
+	assert.Equal(t, "auth", entries[0]["job_service"])
+	assert.Equal(t, "error", entries[0]["result"])
+
+	assert.Equal(t, "job.river.discarded", entries[1][logger.FieldEvent])
+	assert.Equal(t, true, entries[1]["alert"])
+	assert.Equal(t, "critical", entries[1]["severity"])
+	assert.Equal(t, "discarded", entries[1]["result"])
+
+	assert.Equal(t, "job.river.panic", entries[2][logger.FieldEvent])
+	assert.Equal(t, "panic", entries[2]["result"])
+	assert.Contains(t, entries[2][logger.FieldStack], "goroutine 42 [running]")
+
+	logged := capture.Raw()
 	// 严禁输出 EncodedArgs 原文及错误/Panic/堆栈中的凭据
 	for _, secret := range []string{
 		"sk_live_never_log_me",

@@ -7,12 +7,12 @@ import (
 	"unicode/utf8"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/config"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -268,7 +268,11 @@ func (s *Service) loadTenantBrandRecord(ctx context.Context, tenantID string) (c
 		if encoded, marshalErr := json.Marshal(rec); marshalErr == nil {
 			ttlSec := s.cacheTTLSeconds()
 			if setErr := s.redis.SetexCtx(ctx, cacheKey, string(encoded), ttlSec); setErr != nil {
-				logx.WithContext(ctx).Errorf("[system-mail] cache brand profile failed tenant=%s err=%v", tenantID, setErr)
+				logger.Component("system.mail").Warn(ctx, "cache brand profile failed",
+					logger.Event("system.mail.brand_cache.set_failed"),
+					logger.String("target_tenant_id", tenantID),
+					logger.Err(setErr),
+				)
 			}
 		}
 	}

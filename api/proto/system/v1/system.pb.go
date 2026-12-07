@@ -3983,6 +3983,9 @@ type ListAuditLogsRequest struct {
 	Path          string                 `protobuf:"bytes,5,opt,name=path,proto3" json:"path,omitempty"`
 	StatusCode    int32                  `protobuf:"varint,6,opt,name=status_code,json=statusCode,proto3" json:"status_code,omitempty"`
 	TraceId       string                 `protobuf:"bytes,7,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
+	ServiceName   string                 `protobuf:"bytes,8,opt,name=service_name,json=serviceName,proto3" json:"service_name,omitempty"`
+	StartTime     string                 `protobuf:"bytes,9,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	EndTime       string                 `protobuf:"bytes,10,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4066,6 +4069,27 @@ func (x *ListAuditLogsRequest) GetTraceId() string {
 	return ""
 }
 
+func (x *ListAuditLogsRequest) GetServiceName() string {
+	if x != nil {
+		return x.ServiceName
+	}
+	return ""
+}
+
+func (x *ListAuditLogsRequest) GetStartTime() string {
+	if x != nil {
+		return x.StartTime
+	}
+	return ""
+}
+
+func (x *ListAuditLogsRequest) GetEndTime() string {
+	if x != nil {
+		return x.EndTime
+	}
+	return ""
+}
+
 // ListAuditLogsResponse 分页查询 API 操作审计日志响应。
 type ListAuditLogsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -4135,6 +4159,96 @@ func (x *ListAuditLogsResponse) GetCurrent() int64 {
 	return 0
 }
 
+// GetAuditLogRequest 查询单条 API 操作审计日志详情请求。
+type GetAuditLogRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAuditLogRequest) Reset() {
+	*x = GetAuditLogRequest{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAuditLogRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAuditLogRequest) ProtoMessage() {}
+
+func (x *GetAuditLogRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAuditLogRequest.ProtoReflect.Descriptor instead.
+func (*GetAuditLogRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *GetAuditLogRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+// GetAuditLogResponse 查询单条 API 操作审计日志详情响应。
+type GetAuditLogResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Log           *AuditLogInfo          `protobuf:"bytes,1,opt,name=log,proto3" json:"log,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAuditLogResponse) Reset() {
+	*x = GetAuditLogResponse{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAuditLogResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAuditLogResponse) ProtoMessage() {}
+
+func (x *GetAuditLogResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAuditLogResponse.ProtoReflect.Descriptor instead.
+func (*GetAuditLogResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *GetAuditLogResponse) GetLog() *AuditLogInfo {
+	if x != nil {
+		return x.Log
+	}
+	return nil
+}
+
 // ParamInfo 系统动态参数实体（对标 blade_param）。
 type ParamInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -4150,7 +4264,7 @@ type ParamInfo struct {
 
 func (x *ParamInfo) Reset() {
 	*x = ParamInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[61]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4162,7 +4276,7 @@ func (x *ParamInfo) String() string {
 func (*ParamInfo) ProtoMessage() {}
 
 func (x *ParamInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[61]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4175,7 +4289,7 @@ func (x *ParamInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParamInfo.ProtoReflect.Descriptor instead.
 func (*ParamInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{61}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ParamInfo) GetId() int64 {
@@ -4233,7 +4347,7 @@ type ListParamsRequest struct {
 
 func (x *ListParamsRequest) Reset() {
 	*x = ListParamsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[62]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4245,7 +4359,7 @@ func (x *ListParamsRequest) String() string {
 func (*ListParamsRequest) ProtoMessage() {}
 
 func (x *ListParamsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[62]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4258,7 +4372,7 @@ func (x *ListParamsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListParamsRequest.ProtoReflect.Descriptor instead.
 func (*ListParamsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{62}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *ListParamsRequest) GetCurrent() int64 {
@@ -4302,7 +4416,7 @@ type ListParamsResponse struct {
 
 func (x *ListParamsResponse) Reset() {
 	*x = ListParamsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[63]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4314,7 +4428,7 @@ func (x *ListParamsResponse) String() string {
 func (*ListParamsResponse) ProtoMessage() {}
 
 func (x *ListParamsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[63]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4327,7 +4441,7 @@ func (x *ListParamsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListParamsResponse.ProtoReflect.Descriptor instead.
 func (*ListParamsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{63}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ListParamsResponse) GetRecords() []*ParamInfo {
@@ -4372,7 +4486,7 @@ type SaveParamRequest struct {
 
 func (x *SaveParamRequest) Reset() {
 	*x = SaveParamRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[64]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4384,7 +4498,7 @@ func (x *SaveParamRequest) String() string {
 func (*SaveParamRequest) ProtoMessage() {}
 
 func (x *SaveParamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[64]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4397,7 +4511,7 @@ func (x *SaveParamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveParamRequest.ProtoReflect.Descriptor instead.
 func (*SaveParamRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{64}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *SaveParamRequest) GetId() int64 {
@@ -4445,7 +4559,7 @@ type SaveParamResponse struct {
 
 func (x *SaveParamResponse) Reset() {
 	*x = SaveParamResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[65]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4457,7 +4571,7 @@ func (x *SaveParamResponse) String() string {
 func (*SaveParamResponse) ProtoMessage() {}
 
 func (x *SaveParamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[65]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4470,7 +4584,7 @@ func (x *SaveParamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveParamResponse.ProtoReflect.Descriptor instead.
 func (*SaveParamResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{65}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *SaveParamResponse) GetId() int64 {
@@ -4490,7 +4604,7 @@ type DeleteParamsRequest struct {
 
 func (x *DeleteParamsRequest) Reset() {
 	*x = DeleteParamsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[66]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4502,7 +4616,7 @@ func (x *DeleteParamsRequest) String() string {
 func (*DeleteParamsRequest) ProtoMessage() {}
 
 func (x *DeleteParamsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[66]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4515,7 +4629,7 @@ func (x *DeleteParamsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteParamsRequest.ProtoReflect.Descriptor instead.
 func (*DeleteParamsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{66}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *DeleteParamsRequest) GetIds() []int64 {
@@ -4535,7 +4649,7 @@ type DeleteParamsResponse struct {
 
 func (x *DeleteParamsResponse) Reset() {
 	*x = DeleteParamsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[67]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4547,7 +4661,7 @@ func (x *DeleteParamsResponse) String() string {
 func (*DeleteParamsResponse) ProtoMessage() {}
 
 func (x *DeleteParamsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[67]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4560,7 +4674,7 @@ func (x *DeleteParamsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteParamsResponse.ProtoReflect.Descriptor instead.
 func (*DeleteParamsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{67}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *DeleteParamsResponse) GetAffected() int64 {
@@ -4582,7 +4696,7 @@ type UpdatePasswordRequest struct {
 
 func (x *UpdatePasswordRequest) Reset() {
 	*x = UpdatePasswordRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[68]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4594,7 +4708,7 @@ func (x *UpdatePasswordRequest) String() string {
 func (*UpdatePasswordRequest) ProtoMessage() {}
 
 func (x *UpdatePasswordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[68]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4607,7 +4721,7 @@ func (x *UpdatePasswordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdatePasswordRequest.ProtoReflect.Descriptor instead.
 func (*UpdatePasswordRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{68}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *UpdatePasswordRequest) GetUserId() int64 {
@@ -4641,7 +4755,7 @@ type UpdatePasswordResponse struct {
 
 func (x *UpdatePasswordResponse) Reset() {
 	*x = UpdatePasswordResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[69]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4653,7 +4767,7 @@ func (x *UpdatePasswordResponse) String() string {
 func (*UpdatePasswordResponse) ProtoMessage() {}
 
 func (x *UpdatePasswordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[69]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4666,7 +4780,7 @@ func (x *UpdatePasswordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdatePasswordResponse.ProtoReflect.Descriptor instead.
 func (*UpdatePasswordResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{69}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *UpdatePasswordResponse) GetSuccess() bool {
@@ -4686,7 +4800,7 @@ type ResetPasswordRequest struct {
 
 func (x *ResetPasswordRequest) Reset() {
 	*x = ResetPasswordRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[70]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4698,7 +4812,7 @@ func (x *ResetPasswordRequest) String() string {
 func (*ResetPasswordRequest) ProtoMessage() {}
 
 func (x *ResetPasswordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[70]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4711,7 +4825,7 @@ func (x *ResetPasswordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetPasswordRequest.ProtoReflect.Descriptor instead.
 func (*ResetPasswordRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{70}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ResetPasswordRequest) GetUserIds() []int64 {
@@ -4731,7 +4845,7 @@ type ResetPasswordResponse struct {
 
 func (x *ResetPasswordResponse) Reset() {
 	*x = ResetPasswordResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[71]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4743,7 +4857,7 @@ func (x *ResetPasswordResponse) String() string {
 func (*ResetPasswordResponse) ProtoMessage() {}
 
 func (x *ResetPasswordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[71]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4756,7 +4870,7 @@ func (x *ResetPasswordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetPasswordResponse.ProtoReflect.Descriptor instead.
 func (*ResetPasswordResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{71}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ResetPasswordResponse) GetAffected() int64 {
@@ -4791,7 +4905,7 @@ type ErrorLogInfo struct {
 
 func (x *ErrorLogInfo) Reset() {
 	*x = ErrorLogInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[72]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4803,7 +4917,7 @@ func (x *ErrorLogInfo) String() string {
 func (*ErrorLogInfo) ProtoMessage() {}
 
 func (x *ErrorLogInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[72]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4816,7 +4930,7 @@ func (x *ErrorLogInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ErrorLogInfo.ProtoReflect.Descriptor instead.
 func (*ErrorLogInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{72}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ErrorLogInfo) GetId() int64 {
@@ -4940,13 +5054,18 @@ type ListErrorLogsRequest struct {
 	Method        string                 `protobuf:"bytes,4,opt,name=method,proto3" json:"method,omitempty"`
 	Path          string                 `protobuf:"bytes,5,opt,name=path,proto3" json:"path,omitempty"`
 	TraceId       string                 `protobuf:"bytes,6,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
+	Account       string                 `protobuf:"bytes,7,opt,name=account,proto3" json:"account,omitempty"`
+	StatusCode    int32                  `protobuf:"varint,8,opt,name=status_code,json=statusCode,proto3" json:"status_code,omitempty"`
+	ErrorType     string                 `protobuf:"bytes,9,opt,name=error_type,json=errorType,proto3" json:"error_type,omitempty"`
+	StartTime     string                 `protobuf:"bytes,10,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	EndTime       string                 `protobuf:"bytes,11,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListErrorLogsRequest) Reset() {
 	*x = ListErrorLogsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[73]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4958,7 +5077,7 @@ func (x *ListErrorLogsRequest) String() string {
 func (*ListErrorLogsRequest) ProtoMessage() {}
 
 func (x *ListErrorLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[73]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4971,7 +5090,7 @@ func (x *ListErrorLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListErrorLogsRequest.ProtoReflect.Descriptor instead.
 func (*ListErrorLogsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{73}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *ListErrorLogsRequest) GetCurrent() int64 {
@@ -5016,6 +5135,41 @@ func (x *ListErrorLogsRequest) GetTraceId() string {
 	return ""
 }
 
+func (x *ListErrorLogsRequest) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *ListErrorLogsRequest) GetStatusCode() int32 {
+	if x != nil {
+		return x.StatusCode
+	}
+	return 0
+}
+
+func (x *ListErrorLogsRequest) GetErrorType() string {
+	if x != nil {
+		return x.ErrorType
+	}
+	return ""
+}
+
+func (x *ListErrorLogsRequest) GetStartTime() string {
+	if x != nil {
+		return x.StartTime
+	}
+	return ""
+}
+
+func (x *ListErrorLogsRequest) GetEndTime() string {
+	if x != nil {
+		return x.EndTime
+	}
+	return ""
+}
+
 // ListErrorLogsResponse 分页查询系统全局异常日志响应。
 type ListErrorLogsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -5029,7 +5183,7 @@ type ListErrorLogsResponse struct {
 
 func (x *ListErrorLogsResponse) Reset() {
 	*x = ListErrorLogsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[74]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5041,7 +5195,7 @@ func (x *ListErrorLogsResponse) String() string {
 func (*ListErrorLogsResponse) ProtoMessage() {}
 
 func (x *ListErrorLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[74]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5054,7 +5208,7 @@ func (x *ListErrorLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListErrorLogsResponse.ProtoReflect.Descriptor instead.
 func (*ListErrorLogsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{74}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *ListErrorLogsResponse) GetRecords() []*ErrorLogInfo {
@@ -5085,6 +5239,96 @@ func (x *ListErrorLogsResponse) GetCurrent() int64 {
 	return 0
 }
 
+// GetErrorLogRequest 查询单条系统全局异常日志详情请求。
+type GetErrorLogRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetErrorLogRequest) Reset() {
+	*x = GetErrorLogRequest{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[77]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetErrorLogRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetErrorLogRequest) ProtoMessage() {}
+
+func (x *GetErrorLogRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[77]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetErrorLogRequest.ProtoReflect.Descriptor instead.
+func (*GetErrorLogRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{77}
+}
+
+func (x *GetErrorLogRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+// GetErrorLogResponse 查询单条系统全局异常日志详情响应。
+type GetErrorLogResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Log           *ErrorLogInfo          `protobuf:"bytes,1,opt,name=log,proto3" json:"log,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetErrorLogResponse) Reset() {
+	*x = GetErrorLogResponse{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[78]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetErrorLogResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetErrorLogResponse) ProtoMessage() {}
+
+func (x *GetErrorLogResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[78]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetErrorLogResponse.ProtoReflect.Descriptor instead.
+func (*GetErrorLogResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{78}
+}
+
+func (x *GetErrorLogResponse) GetLog() *ErrorLogInfo {
+	if x != nil {
+		return x.Log
+	}
+	return nil
+}
+
 // PostInfo 系统岗位实体（对标 blade_post）。
 type PostInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -5102,7 +5346,7 @@ type PostInfo struct {
 
 func (x *PostInfo) Reset() {
 	*x = PostInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[75]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5114,7 +5358,7 @@ func (x *PostInfo) String() string {
 func (*PostInfo) ProtoMessage() {}
 
 func (x *PostInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[75]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5127,7 +5371,7 @@ func (x *PostInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PostInfo.ProtoReflect.Descriptor instead.
 func (*PostInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{75}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *PostInfo) GetId() int64 {
@@ -5200,7 +5444,7 @@ type ListPostsRequest struct {
 
 func (x *ListPostsRequest) Reset() {
 	*x = ListPostsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[76]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5212,7 +5456,7 @@ func (x *ListPostsRequest) String() string {
 func (*ListPostsRequest) ProtoMessage() {}
 
 func (x *ListPostsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[76]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5225,7 +5469,7 @@ func (x *ListPostsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPostsRequest.ProtoReflect.Descriptor instead.
 func (*ListPostsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{76}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *ListPostsRequest) GetCurrent() int64 {
@@ -5276,7 +5520,7 @@ type ListPostsResponse struct {
 
 func (x *ListPostsResponse) Reset() {
 	*x = ListPostsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[77]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5288,7 +5532,7 @@ func (x *ListPostsResponse) String() string {
 func (*ListPostsResponse) ProtoMessage() {}
 
 func (x *ListPostsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[77]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5301,7 +5545,7 @@ func (x *ListPostsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPostsResponse.ProtoReflect.Descriptor instead.
 func (*ListPostsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{77}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *ListPostsResponse) GetRecords() []*PostInfo {
@@ -5348,7 +5592,7 @@ type SavePostRequest struct {
 
 func (x *SavePostRequest) Reset() {
 	*x = SavePostRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[78]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5360,7 +5604,7 @@ func (x *SavePostRequest) String() string {
 func (*SavePostRequest) ProtoMessage() {}
 
 func (x *SavePostRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[78]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5373,7 +5617,7 @@ func (x *SavePostRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SavePostRequest.ProtoReflect.Descriptor instead.
 func (*SavePostRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{78}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *SavePostRequest) GetId() int64 {
@@ -5435,7 +5679,7 @@ type SavePostResponse struct {
 
 func (x *SavePostResponse) Reset() {
 	*x = SavePostResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[79]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5447,7 +5691,7 @@ func (x *SavePostResponse) String() string {
 func (*SavePostResponse) ProtoMessage() {}
 
 func (x *SavePostResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[79]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5460,7 +5704,7 @@ func (x *SavePostResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SavePostResponse.ProtoReflect.Descriptor instead.
 func (*SavePostResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{79}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *SavePostResponse) GetId() int64 {
@@ -5480,7 +5724,7 @@ type DeletePostsRequest struct {
 
 func (x *DeletePostsRequest) Reset() {
 	*x = DeletePostsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[80]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5492,7 +5736,7 @@ func (x *DeletePostsRequest) String() string {
 func (*DeletePostsRequest) ProtoMessage() {}
 
 func (x *DeletePostsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[80]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5505,7 +5749,7 @@ func (x *DeletePostsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePostsRequest.ProtoReflect.Descriptor instead.
 func (*DeletePostsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{80}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *DeletePostsRequest) GetIds() []int64 {
@@ -5525,7 +5769,7 @@ type DeletePostsResponse struct {
 
 func (x *DeletePostsResponse) Reset() {
 	*x = DeletePostsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[81]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5537,7 +5781,7 @@ func (x *DeletePostsResponse) String() string {
 func (*DeletePostsResponse) ProtoMessage() {}
 
 func (x *DeletePostsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[81]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5550,7 +5794,7 @@ func (x *DeletePostsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePostsResponse.ProtoReflect.Descriptor instead.
 func (*DeletePostsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{81}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *DeletePostsResponse) GetAffected() int64 {
@@ -5583,7 +5827,7 @@ type RegionInfo struct {
 
 func (x *RegionInfo) Reset() {
 	*x = RegionInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[82]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5595,7 +5839,7 @@ func (x *RegionInfo) String() string {
 func (*RegionInfo) ProtoMessage() {}
 
 func (x *RegionInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[82]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5608,7 +5852,7 @@ func (x *RegionInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegionInfo.ProtoReflect.Descriptor instead.
 func (*RegionInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{82}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *RegionInfo) GetCode() string {
@@ -5720,7 +5964,7 @@ type GetRegionTreeRequest struct {
 
 func (x *GetRegionTreeRequest) Reset() {
 	*x = GetRegionTreeRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[83]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5732,7 +5976,7 @@ func (x *GetRegionTreeRequest) String() string {
 func (*GetRegionTreeRequest) ProtoMessage() {}
 
 func (x *GetRegionTreeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[83]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5745,7 +5989,7 @@ func (x *GetRegionTreeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRegionTreeRequest.ProtoReflect.Descriptor instead.
 func (*GetRegionTreeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{83}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *GetRegionTreeRequest) GetParentCode() string {
@@ -5772,7 +6016,7 @@ type GetRegionTreeResponse struct {
 
 func (x *GetRegionTreeResponse) Reset() {
 	*x = GetRegionTreeResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[84]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5784,7 +6028,7 @@ func (x *GetRegionTreeResponse) String() string {
 func (*GetRegionTreeResponse) ProtoMessage() {}
 
 func (x *GetRegionTreeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[84]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5797,7 +6041,7 @@ func (x *GetRegionTreeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRegionTreeResponse.ProtoReflect.Descriptor instead.
 func (*GetRegionTreeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{84}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *GetRegionTreeResponse) GetTree() []*RegionInfo {
@@ -5820,7 +6064,7 @@ type ListRegionsRequest struct {
 
 func (x *ListRegionsRequest) Reset() {
 	*x = ListRegionsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[85]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5832,7 +6076,7 @@ func (x *ListRegionsRequest) String() string {
 func (*ListRegionsRequest) ProtoMessage() {}
 
 func (x *ListRegionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[85]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5845,7 +6089,7 @@ func (x *ListRegionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRegionsRequest.ProtoReflect.Descriptor instead.
 func (*ListRegionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{85}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *ListRegionsRequest) GetParentCode() string {
@@ -5886,7 +6130,7 @@ type ListRegionsResponse struct {
 
 func (x *ListRegionsResponse) Reset() {
 	*x = ListRegionsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[86]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5898,7 +6142,7 @@ func (x *ListRegionsResponse) String() string {
 func (*ListRegionsResponse) ProtoMessage() {}
 
 func (x *ListRegionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[86]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5911,7 +6155,7 @@ func (x *ListRegionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRegionsResponse.ProtoReflect.Descriptor instead.
 func (*ListRegionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{86}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *ListRegionsResponse) GetRecords() []*RegionInfo {
@@ -5943,7 +6187,7 @@ type SaveRegionRequest struct {
 
 func (x *SaveRegionRequest) Reset() {
 	*x = SaveRegionRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[87]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5955,7 +6199,7 @@ func (x *SaveRegionRequest) String() string {
 func (*SaveRegionRequest) ProtoMessage() {}
 
 func (x *SaveRegionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[87]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5968,7 +6212,7 @@ func (x *SaveRegionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRegionRequest.ProtoReflect.Descriptor instead.
 func (*SaveRegionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{87}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *SaveRegionRequest) GetCode() string {
@@ -6072,7 +6316,7 @@ type SaveRegionResponse struct {
 
 func (x *SaveRegionResponse) Reset() {
 	*x = SaveRegionResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[88]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6084,7 +6328,7 @@ func (x *SaveRegionResponse) String() string {
 func (*SaveRegionResponse) ProtoMessage() {}
 
 func (x *SaveRegionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[88]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6097,7 +6341,7 @@ func (x *SaveRegionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRegionResponse.ProtoReflect.Descriptor instead.
 func (*SaveRegionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{88}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *SaveRegionResponse) GetCode() string {
@@ -6117,7 +6361,7 @@ type DeleteRegionsRequest struct {
 
 func (x *DeleteRegionsRequest) Reset() {
 	*x = DeleteRegionsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[89]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6129,7 +6373,7 @@ func (x *DeleteRegionsRequest) String() string {
 func (*DeleteRegionsRequest) ProtoMessage() {}
 
 func (x *DeleteRegionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[89]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6142,7 +6386,7 @@ func (x *DeleteRegionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRegionsRequest.ProtoReflect.Descriptor instead.
 func (*DeleteRegionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{89}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *DeleteRegionsRequest) GetCodes() []string {
@@ -6162,7 +6406,7 @@ type DeleteRegionsResponse struct {
 
 func (x *DeleteRegionsResponse) Reset() {
 	*x = DeleteRegionsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[90]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6174,7 +6418,7 @@ func (x *DeleteRegionsResponse) String() string {
 func (*DeleteRegionsResponse) ProtoMessage() {}
 
 func (x *DeleteRegionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[90]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6187,7 +6431,7 @@ func (x *DeleteRegionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRegionsResponse.ProtoReflect.Descriptor instead.
 func (*DeleteRegionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{90}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *DeleteRegionsResponse) GetAffected() int64 {
@@ -6212,7 +6456,7 @@ type UpdateUserInfoRequest struct {
 
 func (x *UpdateUserInfoRequest) Reset() {
 	*x = UpdateUserInfoRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[91]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6224,7 +6468,7 @@ func (x *UpdateUserInfoRequest) String() string {
 func (*UpdateUserInfoRequest) ProtoMessage() {}
 
 func (x *UpdateUserInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[91]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6237,7 +6481,7 @@ func (x *UpdateUserInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateUserInfoRequest.ProtoReflect.Descriptor instead.
 func (*UpdateUserInfoRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{91}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *UpdateUserInfoRequest) GetUserId() int64 {
@@ -6292,7 +6536,7 @@ type UpdateUserInfoResponse struct {
 
 func (x *UpdateUserInfoResponse) Reset() {
 	*x = UpdateUserInfoResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[92]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6304,7 +6548,7 @@ func (x *UpdateUserInfoResponse) String() string {
 func (*UpdateUserInfoResponse) ProtoMessage() {}
 
 func (x *UpdateUserInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[92]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6317,7 +6561,7 @@ func (x *UpdateUserInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateUserInfoResponse.ProtoReflect.Descriptor instead.
 func (*UpdateUserInfoResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{92}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *UpdateUserInfoResponse) GetUser() *UserInfo {
@@ -6337,7 +6581,7 @@ type ResolveUnlockUsersRequest struct {
 
 func (x *ResolveUnlockUsersRequest) Reset() {
 	*x = ResolveUnlockUsersRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[93]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6349,7 +6593,7 @@ func (x *ResolveUnlockUsersRequest) String() string {
 func (*ResolveUnlockUsersRequest) ProtoMessage() {}
 
 func (x *ResolveUnlockUsersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[93]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6362,7 +6606,7 @@ func (x *ResolveUnlockUsersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveUnlockUsersRequest.ProtoReflect.Descriptor instead.
 func (*ResolveUnlockUsersRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{93}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *ResolveUnlockUsersRequest) GetUserIds() []int64 {
@@ -6384,7 +6628,7 @@ type ResolveUnlockUsersResponse struct {
 
 func (x *ResolveUnlockUsersResponse) Reset() {
 	*x = ResolveUnlockUsersResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[94]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6396,7 +6640,7 @@ func (x *ResolveUnlockUsersResponse) String() string {
 func (*ResolveUnlockUsersResponse) ProtoMessage() {}
 
 func (x *ResolveUnlockUsersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[94]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6409,7 +6653,7 @@ func (x *ResolveUnlockUsersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveUnlockUsersResponse.ProtoReflect.Descriptor instead.
 func (*ResolveUnlockUsersResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{94}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *ResolveUnlockUsersResponse) GetTenantId() string {
@@ -6458,7 +6702,7 @@ type UsualLogInfo struct {
 
 func (x *UsualLogInfo) Reset() {
 	*x = UsualLogInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[95]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6470,7 +6714,7 @@ func (x *UsualLogInfo) String() string {
 func (*UsualLogInfo) ProtoMessage() {}
 
 func (x *UsualLogInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[95]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6483,7 +6727,7 @@ func (x *UsualLogInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsualLogInfo.ProtoReflect.Descriptor instead.
 func (*UsualLogInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{95}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *UsualLogInfo) GetId() int64 {
@@ -6608,13 +6852,15 @@ type ListUsualLogsRequest struct {
 	LogLevel      string                 `protobuf:"bytes,5,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
 	LogId         string                 `protobuf:"bytes,6,opt,name=log_id,json=logId,proto3" json:"log_id,omitempty"`
 	RequestUri    string                 `protobuf:"bytes,7,opt,name=request_uri,json=requestUri,proto3" json:"request_uri,omitempty"`
+	StartTime     string                 `protobuf:"bytes,8,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	EndTime       string                 `protobuf:"bytes,9,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListUsualLogsRequest) Reset() {
 	*x = ListUsualLogsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[96]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6626,7 +6872,7 @@ func (x *ListUsualLogsRequest) String() string {
 func (*ListUsualLogsRequest) ProtoMessage() {}
 
 func (x *ListUsualLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[96]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6639,7 +6885,7 @@ func (x *ListUsualLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUsualLogsRequest.ProtoReflect.Descriptor instead.
 func (*ListUsualLogsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{96}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *ListUsualLogsRequest) GetCurrent() int64 {
@@ -6691,6 +6937,20 @@ func (x *ListUsualLogsRequest) GetRequestUri() string {
 	return ""
 }
 
+func (x *ListUsualLogsRequest) GetStartTime() string {
+	if x != nil {
+		return x.StartTime
+	}
+	return ""
+}
+
+func (x *ListUsualLogsRequest) GetEndTime() string {
+	if x != nil {
+		return x.EndTime
+	}
+	return ""
+}
+
 // ListUsualLogsResponse 分页查询通用业务日志响应。
 type ListUsualLogsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -6704,7 +6964,7 @@ type ListUsualLogsResponse struct {
 
 func (x *ListUsualLogsResponse) Reset() {
 	*x = ListUsualLogsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[97]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6716,7 +6976,7 @@ func (x *ListUsualLogsResponse) String() string {
 func (*ListUsualLogsResponse) ProtoMessage() {}
 
 func (x *ListUsualLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[97]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6729,7 +6989,7 @@ func (x *ListUsualLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUsualLogsResponse.ProtoReflect.Descriptor instead.
 func (*ListUsualLogsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{97}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *ListUsualLogsResponse) GetRecords() []*UsualLogInfo {
@@ -6770,7 +7030,7 @@ type GetUsualLogRequest struct {
 
 func (x *GetUsualLogRequest) Reset() {
 	*x = GetUsualLogRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[98]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6782,7 +7042,7 @@ func (x *GetUsualLogRequest) String() string {
 func (*GetUsualLogRequest) ProtoMessage() {}
 
 func (x *GetUsualLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[98]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6795,7 +7055,7 @@ func (x *GetUsualLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUsualLogRequest.ProtoReflect.Descriptor instead.
 func (*GetUsualLogRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{98}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *GetUsualLogRequest) GetId() int64 {
@@ -6815,7 +7075,7 @@ type GetUsualLogResponse struct {
 
 func (x *GetUsualLogResponse) Reset() {
 	*x = GetUsualLogResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[99]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6827,7 +7087,7 @@ func (x *GetUsualLogResponse) String() string {
 func (*GetUsualLogResponse) ProtoMessage() {}
 
 func (x *GetUsualLogResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[99]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6840,7 +7100,7 @@ func (x *GetUsualLogResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUsualLogResponse.ProtoReflect.Descriptor instead.
 func (*GetUsualLogResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{99}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *GetUsualLogResponse) GetLog() *UsualLogInfo {
@@ -6865,7 +7125,7 @@ type ClientLogEntry struct {
 
 func (x *ClientLogEntry) Reset() {
 	*x = ClientLogEntry{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[100]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6877,7 +7137,7 @@ func (x *ClientLogEntry) String() string {
 func (*ClientLogEntry) ProtoMessage() {}
 
 func (x *ClientLogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[100]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6890,7 +7150,7 @@ func (x *ClientLogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientLogEntry.ProtoReflect.Descriptor instead.
 func (*ClientLogEntry) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{100}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *ClientLogEntry) GetType() string {
@@ -6947,7 +7207,7 @@ type ReportUsualLogsRequest struct {
 
 func (x *ReportUsualLogsRequest) Reset() {
 	*x = ReportUsualLogsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[101]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6959,7 +7219,7 @@ func (x *ReportUsualLogsRequest) String() string {
 func (*ReportUsualLogsRequest) ProtoMessage() {}
 
 func (x *ReportUsualLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[101]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6972,7 +7232,7 @@ func (x *ReportUsualLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportUsualLogsRequest.ProtoReflect.Descriptor instead.
 func (*ReportUsualLogsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{101}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *ReportUsualLogsRequest) GetLogs() []*ClientLogEntry {
@@ -7006,7 +7266,7 @@ type ReportUsualLogsResponse struct {
 
 func (x *ReportUsualLogsResponse) Reset() {
 	*x = ReportUsualLogsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[102]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7018,7 +7278,7 @@ func (x *ReportUsualLogsResponse) String() string {
 func (*ReportUsualLogsResponse) ProtoMessage() {}
 
 func (x *ReportUsualLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[102]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7031,7 +7291,7 @@ func (x *ReportUsualLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportUsualLogsResponse.ProtoReflect.Descriptor instead.
 func (*ReportUsualLogsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{102}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *ReportUsualLogsResponse) GetAccepted() int64 {
@@ -7057,7 +7317,7 @@ type TopMenuInfo struct {
 
 func (x *TopMenuInfo) Reset() {
 	*x = TopMenuInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[103]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7069,7 +7329,7 @@ func (x *TopMenuInfo) String() string {
 func (*TopMenuInfo) ProtoMessage() {}
 
 func (x *TopMenuInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[103]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7082,7 +7342,7 @@ func (x *TopMenuInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopMenuInfo.ProtoReflect.Descriptor instead.
 func (*TopMenuInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{103}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *TopMenuInfo) GetId() int64 {
@@ -7147,7 +7407,7 @@ type ListTopMenusRequest struct {
 
 func (x *ListTopMenusRequest) Reset() {
 	*x = ListTopMenusRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[104]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7159,7 +7419,7 @@ func (x *ListTopMenusRequest) String() string {
 func (*ListTopMenusRequest) ProtoMessage() {}
 
 func (x *ListTopMenusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[104]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7172,7 +7432,7 @@ func (x *ListTopMenusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTopMenusRequest.ProtoReflect.Descriptor instead.
 func (*ListTopMenusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{104}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *ListTopMenusRequest) GetCurrent() int64 {
@@ -7216,7 +7476,7 @@ type ListTopMenusResponse struct {
 
 func (x *ListTopMenusResponse) Reset() {
 	*x = ListTopMenusResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[105]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7228,7 +7488,7 @@ func (x *ListTopMenusResponse) String() string {
 func (*ListTopMenusResponse) ProtoMessage() {}
 
 func (x *ListTopMenusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[105]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7241,7 +7501,7 @@ func (x *ListTopMenusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTopMenusResponse.ProtoReflect.Descriptor instead.
 func (*ListTopMenusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{105}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *ListTopMenusResponse) GetRecords() []*TopMenuInfo {
@@ -7282,7 +7542,7 @@ type GetTopMenuDetailRequest struct {
 
 func (x *GetTopMenuDetailRequest) Reset() {
 	*x = GetTopMenuDetailRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[106]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7294,7 +7554,7 @@ func (x *GetTopMenuDetailRequest) String() string {
 func (*GetTopMenuDetailRequest) ProtoMessage() {}
 
 func (x *GetTopMenuDetailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[106]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7307,7 +7567,7 @@ func (x *GetTopMenuDetailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTopMenuDetailRequest.ProtoReflect.Descriptor instead.
 func (*GetTopMenuDetailRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{106}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *GetTopMenuDetailRequest) GetId() int64 {
@@ -7327,7 +7587,7 @@ type GetTopMenuDetailResponse struct {
 
 func (x *GetTopMenuDetailResponse) Reset() {
 	*x = GetTopMenuDetailResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[107]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7339,7 +7599,7 @@ func (x *GetTopMenuDetailResponse) String() string {
 func (*GetTopMenuDetailResponse) ProtoMessage() {}
 
 func (x *GetTopMenuDetailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[107]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7352,7 +7612,7 @@ func (x *GetTopMenuDetailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTopMenuDetailResponse.ProtoReflect.Descriptor instead.
 func (*GetTopMenuDetailResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{107}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *GetTopMenuDetailResponse) GetTopMenu() *TopMenuInfo {
@@ -7377,7 +7637,7 @@ type SaveTopMenuRequest struct {
 
 func (x *SaveTopMenuRequest) Reset() {
 	*x = SaveTopMenuRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[108]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7389,7 +7649,7 @@ func (x *SaveTopMenuRequest) String() string {
 func (*SaveTopMenuRequest) ProtoMessage() {}
 
 func (x *SaveTopMenuRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[108]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7402,7 +7662,7 @@ func (x *SaveTopMenuRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveTopMenuRequest.ProtoReflect.Descriptor instead.
 func (*SaveTopMenuRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{108}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *SaveTopMenuRequest) GetId() int64 {
@@ -7457,7 +7717,7 @@ type SaveTopMenuResponse struct {
 
 func (x *SaveTopMenuResponse) Reset() {
 	*x = SaveTopMenuResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[109]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7469,7 +7729,7 @@ func (x *SaveTopMenuResponse) String() string {
 func (*SaveTopMenuResponse) ProtoMessage() {}
 
 func (x *SaveTopMenuResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[109]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7482,7 +7742,7 @@ func (x *SaveTopMenuResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveTopMenuResponse.ProtoReflect.Descriptor instead.
 func (*SaveTopMenuResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{109}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *SaveTopMenuResponse) GetId() int64 {
@@ -7502,7 +7762,7 @@ type DeleteTopMenusRequest struct {
 
 func (x *DeleteTopMenusRequest) Reset() {
 	*x = DeleteTopMenusRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[110]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7514,7 +7774,7 @@ func (x *DeleteTopMenusRequest) String() string {
 func (*DeleteTopMenusRequest) ProtoMessage() {}
 
 func (x *DeleteTopMenusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[110]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7527,7 +7787,7 @@ func (x *DeleteTopMenusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTopMenusRequest.ProtoReflect.Descriptor instead.
 func (*DeleteTopMenusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{110}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *DeleteTopMenusRequest) GetIds() []int64 {
@@ -7547,7 +7807,7 @@ type DeleteTopMenusResponse struct {
 
 func (x *DeleteTopMenusResponse) Reset() {
 	*x = DeleteTopMenusResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[111]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7559,7 +7819,7 @@ func (x *DeleteTopMenusResponse) String() string {
 func (*DeleteTopMenusResponse) ProtoMessage() {}
 
 func (x *DeleteTopMenusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[111]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7572,7 +7832,7 @@ func (x *DeleteTopMenusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTopMenusResponse.ProtoReflect.Descriptor instead.
 func (*DeleteTopMenusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{111}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *DeleteTopMenusResponse) GetAffected() int64 {
@@ -7591,7 +7851,7 @@ type GetTopMenuGrantTreeRequest struct {
 
 func (x *GetTopMenuGrantTreeRequest) Reset() {
 	*x = GetTopMenuGrantTreeRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[112]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7603,7 +7863,7 @@ func (x *GetTopMenuGrantTreeRequest) String() string {
 func (*GetTopMenuGrantTreeRequest) ProtoMessage() {}
 
 func (x *GetTopMenuGrantTreeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[112]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7616,7 +7876,7 @@ func (x *GetTopMenuGrantTreeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTopMenuGrantTreeRequest.ProtoReflect.Descriptor instead.
 func (*GetTopMenuGrantTreeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{112}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{116}
 }
 
 // GetTopMenuGrantTreeResponse 获取可分配给顶部菜单分组的菜单树响应。
@@ -7629,7 +7889,7 @@ type GetTopMenuGrantTreeResponse struct {
 
 func (x *GetTopMenuGrantTreeResponse) Reset() {
 	*x = GetTopMenuGrantTreeResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[113]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7641,7 +7901,7 @@ func (x *GetTopMenuGrantTreeResponse) String() string {
 func (*GetTopMenuGrantTreeResponse) ProtoMessage() {}
 
 func (x *GetTopMenuGrantTreeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[113]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7654,7 +7914,7 @@ func (x *GetTopMenuGrantTreeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTopMenuGrantTreeResponse.ProtoReflect.Descriptor instead.
 func (*GetTopMenuGrantTreeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{113}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *GetTopMenuGrantTreeResponse) GetMenu() []*MenuInfo {
@@ -7674,7 +7934,7 @@ type GetTopMenuMenuIdsRequest struct {
 
 func (x *GetTopMenuMenuIdsRequest) Reset() {
 	*x = GetTopMenuMenuIdsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[114]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7686,7 +7946,7 @@ func (x *GetTopMenuMenuIdsRequest) String() string {
 func (*GetTopMenuMenuIdsRequest) ProtoMessage() {}
 
 func (x *GetTopMenuMenuIdsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[114]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7699,7 +7959,7 @@ func (x *GetTopMenuMenuIdsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTopMenuMenuIdsRequest.ProtoReflect.Descriptor instead.
 func (*GetTopMenuMenuIdsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{114}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *GetTopMenuMenuIdsRequest) GetTopMenuIds() []int64 {
@@ -7719,7 +7979,7 @@ type GetTopMenuMenuIdsResponse struct {
 
 func (x *GetTopMenuMenuIdsResponse) Reset() {
 	*x = GetTopMenuMenuIdsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[115]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7731,7 +7991,7 @@ func (x *GetTopMenuMenuIdsResponse) String() string {
 func (*GetTopMenuMenuIdsResponse) ProtoMessage() {}
 
 func (x *GetTopMenuMenuIdsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[115]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7744,7 +8004,7 @@ func (x *GetTopMenuMenuIdsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTopMenuMenuIdsResponse.ProtoReflect.Descriptor instead.
 func (*GetTopMenuMenuIdsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{115}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *GetTopMenuMenuIdsResponse) GetMenuIds() []int64 {
@@ -7765,7 +8025,7 @@ type GrantTopMenusRequest struct {
 
 func (x *GrantTopMenusRequest) Reset() {
 	*x = GrantTopMenusRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[116]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7777,7 +8037,7 @@ func (x *GrantTopMenusRequest) String() string {
 func (*GrantTopMenusRequest) ProtoMessage() {}
 
 func (x *GrantTopMenusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[116]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7790,7 +8050,7 @@ func (x *GrantTopMenusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantTopMenusRequest.ProtoReflect.Descriptor instead.
 func (*GrantTopMenusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{116}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *GrantTopMenusRequest) GetTopMenuIds() []int64 {
@@ -7817,7 +8077,7 @@ type GrantTopMenusResponse struct {
 
 func (x *GrantTopMenusResponse) Reset() {
 	*x = GrantTopMenusResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[117]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7829,7 +8089,7 @@ func (x *GrantTopMenusResponse) String() string {
 func (*GrantTopMenusResponse) ProtoMessage() {}
 
 func (x *GrantTopMenusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[117]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7842,7 +8102,7 @@ func (x *GrantTopMenusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantTopMenusResponse.ProtoReflect.Descriptor instead.
 func (*GrantTopMenusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{117}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *GrantTopMenusResponse) GetSuccess() bool {
@@ -7863,7 +8123,7 @@ type GetUserTopMenusRequest struct {
 
 func (x *GetUserTopMenusRequest) Reset() {
 	*x = GetUserTopMenusRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[118]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7875,7 +8135,7 @@ func (x *GetUserTopMenusRequest) String() string {
 func (*GetUserTopMenusRequest) ProtoMessage() {}
 
 func (x *GetUserTopMenusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[118]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7888,7 +8148,7 @@ func (x *GetUserTopMenusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUserTopMenusRequest.ProtoReflect.Descriptor instead.
 func (*GetUserTopMenusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{118}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *GetUserTopMenusRequest) GetUserId() int64 {
@@ -7915,7 +8175,7 @@ type GetUserTopMenusResponse struct {
 
 func (x *GetUserTopMenusResponse) Reset() {
 	*x = GetUserTopMenusResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[119]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7927,7 +8187,7 @@ func (x *GetUserTopMenusResponse) String() string {
 func (*GetUserTopMenusResponse) ProtoMessage() {}
 
 func (x *GetUserTopMenusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[119]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7940,7 +8200,7 @@ func (x *GetUserTopMenusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUserTopMenusResponse.ProtoReflect.Descriptor instead.
 func (*GetUserTopMenusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{119}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *GetUserTopMenusResponse) GetList() []*TopMenuInfo {
@@ -7974,7 +8234,7 @@ type TagCategoryInfo struct {
 
 func (x *TagCategoryInfo) Reset() {
 	*x = TagCategoryInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[120]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7986,7 +8246,7 @@ func (x *TagCategoryInfo) String() string {
 func (*TagCategoryInfo) ProtoMessage() {}
 
 func (x *TagCategoryInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[120]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7999,7 +8259,7 @@ func (x *TagCategoryInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TagCategoryInfo.ProtoReflect.Descriptor instead.
 func (*TagCategoryInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{120}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *TagCategoryInfo) GetId() int64 {
@@ -8122,7 +8382,7 @@ type ListTagCategoriesRequest struct {
 
 func (x *ListTagCategoriesRequest) Reset() {
 	*x = ListTagCategoriesRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[121]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8134,7 +8394,7 @@ func (x *ListTagCategoriesRequest) String() string {
 func (*ListTagCategoriesRequest) ProtoMessage() {}
 
 func (x *ListTagCategoriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[121]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8147,7 +8407,7 @@ func (x *ListTagCategoriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagCategoriesRequest.ProtoReflect.Descriptor instead.
 func (*ListTagCategoriesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{121}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *ListTagCategoriesRequest) GetCurrent() int64 {
@@ -8205,7 +8465,7 @@ type ListTagCategoriesResponse struct {
 
 func (x *ListTagCategoriesResponse) Reset() {
 	*x = ListTagCategoriesResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[122]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8217,7 +8477,7 @@ func (x *ListTagCategoriesResponse) String() string {
 func (*ListTagCategoriesResponse) ProtoMessage() {}
 
 func (x *ListTagCategoriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[122]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8230,7 +8490,7 @@ func (x *ListTagCategoriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagCategoriesResponse.ProtoReflect.Descriptor instead.
 func (*ListTagCategoriesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{122}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *ListTagCategoriesResponse) GetRecords() []*TagCategoryInfo {
@@ -8271,7 +8531,7 @@ type GetTagCategoryDetailRequest struct {
 
 func (x *GetTagCategoryDetailRequest) Reset() {
 	*x = GetTagCategoryDetailRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[123]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8283,7 +8543,7 @@ func (x *GetTagCategoryDetailRequest) String() string {
 func (*GetTagCategoryDetailRequest) ProtoMessage() {}
 
 func (x *GetTagCategoryDetailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[123]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8296,7 +8556,7 @@ func (x *GetTagCategoryDetailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagCategoryDetailRequest.ProtoReflect.Descriptor instead.
 func (*GetTagCategoryDetailRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{123}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *GetTagCategoryDetailRequest) GetId() int64 {
@@ -8316,7 +8576,7 @@ type GetTagCategoryDetailResponse struct {
 
 func (x *GetTagCategoryDetailResponse) Reset() {
 	*x = GetTagCategoryDetailResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[124]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8328,7 +8588,7 @@ func (x *GetTagCategoryDetailResponse) String() string {
 func (*GetTagCategoryDetailResponse) ProtoMessage() {}
 
 func (x *GetTagCategoryDetailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[124]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8341,7 +8601,7 @@ func (x *GetTagCategoryDetailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagCategoryDetailResponse.ProtoReflect.Descriptor instead.
 func (*GetTagCategoryDetailResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{124}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *GetTagCategoryDetailResponse) GetCategory() *TagCategoryInfo {
@@ -8366,7 +8626,7 @@ type CreateTagCategoryRequest struct {
 
 func (x *CreateTagCategoryRequest) Reset() {
 	*x = CreateTagCategoryRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[125]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8378,7 +8638,7 @@ func (x *CreateTagCategoryRequest) String() string {
 func (*CreateTagCategoryRequest) ProtoMessage() {}
 
 func (x *CreateTagCategoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[125]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8391,7 +8651,7 @@ func (x *CreateTagCategoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTagCategoryRequest.ProtoReflect.Descriptor instead.
 func (*CreateTagCategoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{125}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *CreateTagCategoryRequest) GetCategoryCode() string {
@@ -8452,7 +8712,7 @@ type UpdateTagCategoryRequest struct {
 
 func (x *UpdateTagCategoryRequest) Reset() {
 	*x = UpdateTagCategoryRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[126]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8464,7 +8724,7 @@ func (x *UpdateTagCategoryRequest) String() string {
 func (*UpdateTagCategoryRequest) ProtoMessage() {}
 
 func (x *UpdateTagCategoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[126]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8477,7 +8737,7 @@ func (x *UpdateTagCategoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTagCategoryRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTagCategoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{126}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *UpdateTagCategoryRequest) GetId() int64 {
@@ -8541,7 +8801,7 @@ type ChangeTagCategoryStatusRequest struct {
 
 func (x *ChangeTagCategoryStatusRequest) Reset() {
 	*x = ChangeTagCategoryStatusRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[127]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8553,7 +8813,7 @@ func (x *ChangeTagCategoryStatusRequest) String() string {
 func (*ChangeTagCategoryStatusRequest) ProtoMessage() {}
 
 func (x *ChangeTagCategoryStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[127]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8566,7 +8826,7 @@ func (x *ChangeTagCategoryStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangeTagCategoryStatusRequest.ProtoReflect.Descriptor instead.
 func (*ChangeTagCategoryStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{127}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *ChangeTagCategoryStatusRequest) GetId() int64 {
@@ -8601,7 +8861,7 @@ type RemoveTagCategoryRequest struct {
 
 func (x *RemoveTagCategoryRequest) Reset() {
 	*x = RemoveTagCategoryRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[128]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8613,7 +8873,7 @@ func (x *RemoveTagCategoryRequest) String() string {
 func (*RemoveTagCategoryRequest) ProtoMessage() {}
 
 func (x *RemoveTagCategoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[128]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8626,7 +8886,7 @@ func (x *RemoveTagCategoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveTagCategoryRequest.ProtoReflect.Descriptor instead.
 func (*RemoveTagCategoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{128}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *RemoveTagCategoryRequest) GetId() int64 {
@@ -8655,7 +8915,7 @@ type TagMutationResponse struct {
 
 func (x *TagMutationResponse) Reset() {
 	*x = TagMutationResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[129]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8667,7 +8927,7 @@ func (x *TagMutationResponse) String() string {
 func (*TagMutationResponse) ProtoMessage() {}
 
 func (x *TagMutationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[129]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8680,7 +8940,7 @@ func (x *TagMutationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TagMutationResponse.ProtoReflect.Descriptor instead.
 func (*TagMutationResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{129}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *TagMutationResponse) GetId() int64 {
@@ -8714,7 +8974,7 @@ type RemoveTagResultResponse struct {
 
 func (x *RemoveTagResultResponse) Reset() {
 	*x = RemoveTagResultResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[130]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8726,7 +8986,7 @@ func (x *RemoveTagResultResponse) String() string {
 func (*RemoveTagResultResponse) ProtoMessage() {}
 
 func (x *RemoveTagResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[130]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8739,7 +8999,7 @@ func (x *RemoveTagResultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveTagResultResponse.ProtoReflect.Descriptor instead.
 func (*RemoveTagResultResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{130}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *RemoveTagResultResponse) GetSuccess() bool {
@@ -8774,7 +9034,7 @@ type TagInfo struct {
 
 func (x *TagInfo) Reset() {
 	*x = TagInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[131]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8786,7 +9046,7 @@ func (x *TagInfo) String() string {
 func (*TagInfo) ProtoMessage() {}
 
 func (x *TagInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[131]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8799,7 +9059,7 @@ func (x *TagInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TagInfo.ProtoReflect.Descriptor instead.
 func (*TagInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{131}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *TagInfo) GetId() int64 {
@@ -8929,7 +9189,7 @@ type TagOptionInfo struct {
 
 func (x *TagOptionInfo) Reset() {
 	*x = TagOptionInfo{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[132]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8941,7 +9201,7 @@ func (x *TagOptionInfo) String() string {
 func (*TagOptionInfo) ProtoMessage() {}
 
 func (x *TagOptionInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[132]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8954,7 +9214,7 @@ func (x *TagOptionInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TagOptionInfo.ProtoReflect.Descriptor instead.
 func (*TagOptionInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{132}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *TagOptionInfo) GetId() int64 {
@@ -9017,7 +9277,7 @@ type ListTagsRequest struct {
 
 func (x *ListTagsRequest) Reset() {
 	*x = ListTagsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[133]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9029,7 +9289,7 @@ func (x *ListTagsRequest) String() string {
 func (*ListTagsRequest) ProtoMessage() {}
 
 func (x *ListTagsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[133]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9042,7 +9302,7 @@ func (x *ListTagsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagsRequest.ProtoReflect.Descriptor instead.
 func (*ListTagsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{133}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *ListTagsRequest) GetCurrent() int64 {
@@ -9121,7 +9381,7 @@ type ListTagsResponse struct {
 
 func (x *ListTagsResponse) Reset() {
 	*x = ListTagsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[134]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9133,7 +9393,7 @@ func (x *ListTagsResponse) String() string {
 func (*ListTagsResponse) ProtoMessage() {}
 
 func (x *ListTagsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[134]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9146,7 +9406,7 @@ func (x *ListTagsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagsResponse.ProtoReflect.Descriptor instead.
 func (*ListTagsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{134}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *ListTagsResponse) GetRecords() []*TagInfo {
@@ -9187,7 +9447,7 @@ type GetTagDetailRequest struct {
 
 func (x *GetTagDetailRequest) Reset() {
 	*x = GetTagDetailRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[135]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9199,7 +9459,7 @@ func (x *GetTagDetailRequest) String() string {
 func (*GetTagDetailRequest) ProtoMessage() {}
 
 func (x *GetTagDetailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[135]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9212,7 +9472,7 @@ func (x *GetTagDetailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagDetailRequest.ProtoReflect.Descriptor instead.
 func (*GetTagDetailRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{135}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *GetTagDetailRequest) GetId() int64 {
@@ -9232,7 +9492,7 @@ type GetTagDetailResponse struct {
 
 func (x *GetTagDetailResponse) Reset() {
 	*x = GetTagDetailResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[136]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9244,7 +9504,7 @@ func (x *GetTagDetailResponse) String() string {
 func (*GetTagDetailResponse) ProtoMessage() {}
 
 func (x *GetTagDetailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[136]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9257,7 +9517,7 @@ func (x *GetTagDetailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagDetailResponse.ProtoReflect.Descriptor instead.
 func (*GetTagDetailResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{136}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *GetTagDetailResponse) GetTag() *TagInfo {
@@ -9277,7 +9537,7 @@ type GetTagTreeRequest struct {
 
 func (x *GetTagTreeRequest) Reset() {
 	*x = GetTagTreeRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[137]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9289,7 +9549,7 @@ func (x *GetTagTreeRequest) String() string {
 func (*GetTagTreeRequest) ProtoMessage() {}
 
 func (x *GetTagTreeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[137]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9302,7 +9562,7 @@ func (x *GetTagTreeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagTreeRequest.ProtoReflect.Descriptor instead.
 func (*GetTagTreeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{137}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *GetTagTreeRequest) GetCategoryId() int64 {
@@ -9322,7 +9582,7 @@ type GetTagTreeResponse struct {
 
 func (x *GetTagTreeResponse) Reset() {
 	*x = GetTagTreeResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[138]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9334,7 +9594,7 @@ func (x *GetTagTreeResponse) String() string {
 func (*GetTagTreeResponse) ProtoMessage() {}
 
 func (x *GetTagTreeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[138]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9347,7 +9607,7 @@ func (x *GetTagTreeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagTreeResponse.ProtoReflect.Descriptor instead.
 func (*GetTagTreeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{138}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *GetTagTreeResponse) GetTree() []*TagInfo {
@@ -9367,7 +9627,7 @@ type GetTagOptionsRequest struct {
 
 func (x *GetTagOptionsRequest) Reset() {
 	*x = GetTagOptionsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[139]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9379,7 +9639,7 @@ func (x *GetTagOptionsRequest) String() string {
 func (*GetTagOptionsRequest) ProtoMessage() {}
 
 func (x *GetTagOptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[139]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9392,7 +9652,7 @@ func (x *GetTagOptionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagOptionsRequest.ProtoReflect.Descriptor instead.
 func (*GetTagOptionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{139}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *GetTagOptionsRequest) GetCategoryId() int64 {
@@ -9412,7 +9672,7 @@ type GetTagOptionsResponse struct {
 
 func (x *GetTagOptionsResponse) Reset() {
 	*x = GetTagOptionsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[140]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9424,7 +9684,7 @@ func (x *GetTagOptionsResponse) String() string {
 func (*GetTagOptionsResponse) ProtoMessage() {}
 
 func (x *GetTagOptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[140]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9437,7 +9697,7 @@ func (x *GetTagOptionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTagOptionsResponse.ProtoReflect.Descriptor instead.
 func (*GetTagOptionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{140}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *GetTagOptionsResponse) GetOptions() []*TagOptionInfo {
@@ -9462,7 +9722,7 @@ type CreateTagRequest struct {
 
 func (x *CreateTagRequest) Reset() {
 	*x = CreateTagRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[141]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9474,7 +9734,7 @@ func (x *CreateTagRequest) String() string {
 func (*CreateTagRequest) ProtoMessage() {}
 
 func (x *CreateTagRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[141]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9487,7 +9747,7 @@ func (x *CreateTagRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTagRequest.ProtoReflect.Descriptor instead.
 func (*CreateTagRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{141}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *CreateTagRequest) GetCategoryId() int64 {
@@ -9547,7 +9807,7 @@ type UpdateTagRequest struct {
 
 func (x *UpdateTagRequest) Reset() {
 	*x = UpdateTagRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[142]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9559,7 +9819,7 @@ func (x *UpdateTagRequest) String() string {
 func (*UpdateTagRequest) ProtoMessage() {}
 
 func (x *UpdateTagRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[142]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9572,7 +9832,7 @@ func (x *UpdateTagRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTagRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTagRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{142}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *UpdateTagRequest) GetId() int64 {
@@ -9629,7 +9889,7 @@ type ChangeTagStatusRequest struct {
 
 func (x *ChangeTagStatusRequest) Reset() {
 	*x = ChangeTagStatusRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[143]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9641,7 +9901,7 @@ func (x *ChangeTagStatusRequest) String() string {
 func (*ChangeTagStatusRequest) ProtoMessage() {}
 
 func (x *ChangeTagStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[143]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9654,7 +9914,7 @@ func (x *ChangeTagStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangeTagStatusRequest.ProtoReflect.Descriptor instead.
 func (*ChangeTagStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{143}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *ChangeTagStatusRequest) GetId() int64 {
@@ -9689,7 +9949,7 @@ type RemoveTagRequest struct {
 
 func (x *RemoveTagRequest) Reset() {
 	*x = RemoveTagRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[144]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9701,7 +9961,7 @@ func (x *RemoveTagRequest) String() string {
 func (*RemoveTagRequest) ProtoMessage() {}
 
 func (x *RemoveTagRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[144]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9714,7 +9974,7 @@ func (x *RemoveTagRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveTagRequest.ProtoReflect.Descriptor instead.
 func (*RemoveTagRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{144}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *RemoveTagRequest) GetId() int64 {
@@ -9743,7 +10003,7 @@ type ListVPNOptionsRequest struct {
 
 func (x *ListVPNOptionsRequest) Reset() {
 	*x = ListVPNOptionsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[145]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9755,7 +10015,7 @@ func (x *ListVPNOptionsRequest) String() string {
 func (*ListVPNOptionsRequest) ProtoMessage() {}
 
 func (x *ListVPNOptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[145]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9768,7 +10028,7 @@ func (x *ListVPNOptionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVPNOptionsRequest.ProtoReflect.Descriptor instead.
 func (*ListVPNOptionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{145}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *ListVPNOptionsRequest) GetPermission() string {
@@ -9804,7 +10064,7 @@ type VPNUserOption struct {
 
 func (x *VPNUserOption) Reset() {
 	*x = VPNUserOption{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[146]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9816,7 +10076,7 @@ func (x *VPNUserOption) String() string {
 func (*VPNUserOption) ProtoMessage() {}
 
 func (x *VPNUserOption) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[146]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9829,7 +10089,7 @@ func (x *VPNUserOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VPNUserOption.ProtoReflect.Descriptor instead.
 func (*VPNUserOption) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{146}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *VPNUserOption) GetId() int64 {
@@ -9864,7 +10124,7 @@ type VPNTenantOption struct {
 
 func (x *VPNTenantOption) Reset() {
 	*x = VPNTenantOption{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[147]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9876,7 +10136,7 @@ func (x *VPNTenantOption) String() string {
 func (*VPNTenantOption) ProtoMessage() {}
 
 func (x *VPNTenantOption) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[147]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9889,7 +10149,7 @@ func (x *VPNTenantOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VPNTenantOption.ProtoReflect.Descriptor instead.
 func (*VPNTenantOption) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{147}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *VPNTenantOption) GetTenantId() string {
@@ -9917,7 +10177,7 @@ type ListVPNOptionsResponse struct {
 
 func (x *ListVPNOptionsResponse) Reset() {
 	*x = ListVPNOptionsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[148]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9929,7 +10189,7 @@ func (x *ListVPNOptionsResponse) String() string {
 func (*ListVPNOptionsResponse) ProtoMessage() {}
 
 func (x *ListVPNOptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[148]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9942,7 +10202,7 @@ func (x *ListVPNOptionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVPNOptionsResponse.ProtoReflect.Descriptor instead.
 func (*ListVPNOptionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{148}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *ListVPNOptionsResponse) GetTenants() []*VPNTenantOption {
@@ -9976,7 +10236,7 @@ type ResolveBusinessAccessRequest struct {
 
 func (x *ResolveBusinessAccessRequest) Reset() {
 	*x = ResolveBusinessAccessRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[149]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9988,7 +10248,7 @@ func (x *ResolveBusinessAccessRequest) String() string {
 func (*ResolveBusinessAccessRequest) ProtoMessage() {}
 
 func (x *ResolveBusinessAccessRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[149]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10001,7 +10261,7 @@ func (x *ResolveBusinessAccessRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveBusinessAccessRequest.ProtoReflect.Descriptor instead.
 func (*ResolveBusinessAccessRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{149}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *ResolveBusinessAccessRequest) GetPermission() string {
@@ -10057,7 +10317,7 @@ type ResolveBusinessAccessResponse struct {
 
 func (x *ResolveBusinessAccessResponse) Reset() {
 	*x = ResolveBusinessAccessResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[150]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10069,7 +10329,7 @@ func (x *ResolveBusinessAccessResponse) String() string {
 func (*ResolveBusinessAccessResponse) ProtoMessage() {}
 
 func (x *ResolveBusinessAccessResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[150]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10082,7 +10342,7 @@ func (x *ResolveBusinessAccessResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveBusinessAccessResponse.ProtoReflect.Descriptor instead.
 func (*ResolveBusinessAccessResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{150}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *ResolveBusinessAccessResponse) GetAllowed() bool {
@@ -10151,7 +10411,7 @@ type DepartmentMonthlyReportRequest struct {
 
 func (x *DepartmentMonthlyReportRequest) Reset() {
 	*x = DepartmentMonthlyReportRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[151]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10163,7 +10423,7 @@ func (x *DepartmentMonthlyReportRequest) String() string {
 func (*DepartmentMonthlyReportRequest) ProtoMessage() {}
 
 func (x *DepartmentMonthlyReportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[151]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10176,7 +10436,7 @@ func (x *DepartmentMonthlyReportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DepartmentMonthlyReportRequest.ProtoReflect.Descriptor instead.
 func (*DepartmentMonthlyReportRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{151}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *DepartmentMonthlyReportRequest) GetMonth() string {
@@ -10200,7 +10460,7 @@ type DepartmentMonthlyReportRow struct {
 
 func (x *DepartmentMonthlyReportRow) Reset() {
 	*x = DepartmentMonthlyReportRow{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[152]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10212,7 +10472,7 @@ func (x *DepartmentMonthlyReportRow) String() string {
 func (*DepartmentMonthlyReportRow) ProtoMessage() {}
 
 func (x *DepartmentMonthlyReportRow) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[152]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10225,7 +10485,7 @@ func (x *DepartmentMonthlyReportRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DepartmentMonthlyReportRow.ProtoReflect.Descriptor instead.
 func (*DepartmentMonthlyReportRow) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{152}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *DepartmentMonthlyReportRow) GetDeptId() int64 {
@@ -10273,7 +10533,7 @@ type DepartmentMonthlyReportResponse struct {
 
 func (x *DepartmentMonthlyReportResponse) Reset() {
 	*x = DepartmentMonthlyReportResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[153]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10285,7 +10545,7 @@ func (x *DepartmentMonthlyReportResponse) String() string {
 func (*DepartmentMonthlyReportResponse) ProtoMessage() {}
 
 func (x *DepartmentMonthlyReportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[153]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10298,7 +10558,7 @@ func (x *DepartmentMonthlyReportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DepartmentMonthlyReportResponse.ProtoReflect.Descriptor instead.
 func (*DepartmentMonthlyReportResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{153}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *DepartmentMonthlyReportResponse) GetRows() []*DepartmentMonthlyReportRow {
@@ -10322,7 +10582,7 @@ type ListCommerceUsersRequest struct {
 
 func (x *ListCommerceUsersRequest) Reset() {
 	*x = ListCommerceUsersRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[154]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10334,7 +10594,7 @@ func (x *ListCommerceUsersRequest) String() string {
 func (*ListCommerceUsersRequest) ProtoMessage() {}
 
 func (x *ListCommerceUsersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[154]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10347,7 +10607,7 @@ func (x *ListCommerceUsersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommerceUsersRequest.ProtoReflect.Descriptor instead.
 func (*ListCommerceUsersRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{154}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *ListCommerceUsersRequest) GetAfterId() int64 {
@@ -10392,7 +10652,7 @@ type CommerceUser struct {
 
 func (x *CommerceUser) Reset() {
 	*x = CommerceUser{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[155]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10404,7 +10664,7 @@ func (x *CommerceUser) String() string {
 func (*CommerceUser) ProtoMessage() {}
 
 func (x *CommerceUser) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[155]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10417,7 +10677,7 @@ func (x *CommerceUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommerceUser.ProtoReflect.Descriptor instead.
 func (*CommerceUser) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{155}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{159}
 }
 
 func (x *CommerceUser) GetId() int64 {
@@ -10466,7 +10726,7 @@ type ListCommerceUsersResponse struct {
 
 func (x *ListCommerceUsersResponse) Reset() {
 	*x = ListCommerceUsersResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[156]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10478,7 +10738,7 @@ func (x *ListCommerceUsersResponse) String() string {
 func (*ListCommerceUsersResponse) ProtoMessage() {}
 
 func (x *ListCommerceUsersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[156]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10491,7 +10751,7 @@ func (x *ListCommerceUsersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommerceUsersResponse.ProtoReflect.Descriptor instead.
 func (*ListCommerceUsersResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{156}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *ListCommerceUsersResponse) GetUsers() []*CommerceUser {
@@ -10521,7 +10781,7 @@ type ResolveReferencedUserLabelsRequest struct {
 
 func (x *ResolveReferencedUserLabelsRequest) Reset() {
 	*x = ResolveReferencedUserLabelsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[157]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10533,7 +10793,7 @@ func (x *ResolveReferencedUserLabelsRequest) String() string {
 func (*ResolveReferencedUserLabelsRequest) ProtoMessage() {}
 
 func (x *ResolveReferencedUserLabelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[157]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10546,7 +10806,7 @@ func (x *ResolveReferencedUserLabelsRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ResolveReferencedUserLabelsRequest.ProtoReflect.Descriptor instead.
 func (*ResolveReferencedUserLabelsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{157}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *ResolveReferencedUserLabelsRequest) GetPurpose() ReferencedUserPurpose {
@@ -10582,7 +10842,7 @@ type ReferencedUserLabel struct {
 
 func (x *ReferencedUserLabel) Reset() {
 	*x = ReferencedUserLabel{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[158]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10594,7 +10854,7 @@ func (x *ReferencedUserLabel) String() string {
 func (*ReferencedUserLabel) ProtoMessage() {}
 
 func (x *ReferencedUserLabel) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[158]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10607,7 +10867,7 @@ func (x *ReferencedUserLabel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReferencedUserLabel.ProtoReflect.Descriptor instead.
 func (*ReferencedUserLabel) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{158}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{162}
 }
 
 func (x *ReferencedUserLabel) GetId() string {
@@ -10641,7 +10901,7 @@ type ResolveReferencedUserLabelsResponse struct {
 
 func (x *ResolveReferencedUserLabelsResponse) Reset() {
 	*x = ResolveReferencedUserLabelsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[159]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[163]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10653,7 +10913,7 @@ func (x *ResolveReferencedUserLabelsResponse) String() string {
 func (*ResolveReferencedUserLabelsResponse) ProtoMessage() {}
 
 func (x *ResolveReferencedUserLabelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[159]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[163]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10666,7 +10926,7 @@ func (x *ResolveReferencedUserLabelsResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use ResolveReferencedUserLabelsResponse.ProtoReflect.Descriptor instead.
 func (*ResolveReferencedUserLabelsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{159}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{163}
 }
 
 func (x *ResolveReferencedUserLabelsResponse) GetUsers() []*ReferencedUserLabel {
@@ -10689,7 +10949,7 @@ type ResolveNotificationRecipientsRequest struct {
 
 func (x *ResolveNotificationRecipientsRequest) Reset() {
 	*x = ResolveNotificationRecipientsRequest{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[160]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[164]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10701,7 +10961,7 @@ func (x *ResolveNotificationRecipientsRequest) String() string {
 func (*ResolveNotificationRecipientsRequest) ProtoMessage() {}
 
 func (x *ResolveNotificationRecipientsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[160]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[164]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10714,7 +10974,7 @@ func (x *ResolveNotificationRecipientsRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use ResolveNotificationRecipientsRequest.ProtoReflect.Descriptor instead.
 func (*ResolveNotificationRecipientsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{160}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{164}
 }
 
 func (x *ResolveNotificationRecipientsRequest) GetTenantId() string {
@@ -10755,7 +11015,7 @@ type ResolveNotificationRecipientsResponse struct {
 
 func (x *ResolveNotificationRecipientsResponse) Reset() {
 	*x = ResolveNotificationRecipientsResponse{}
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[161]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[165]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10767,7 +11027,7 @@ func (x *ResolveNotificationRecipientsResponse) String() string {
 func (*ResolveNotificationRecipientsResponse) ProtoMessage() {}
 
 func (x *ResolveNotificationRecipientsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_system_v1_system_proto_msgTypes[161]
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[165]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10780,7 +11040,7 @@ func (x *ResolveNotificationRecipientsResponse) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use ResolveNotificationRecipientsResponse.ProtoReflect.Descriptor instead.
 func (*ResolveNotificationRecipientsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{161}
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{165}
 }
 
 func (x *ResolveNotificationRecipientsResponse) GetUserIds() []int64 {
@@ -11089,7 +11349,7 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\tclient_ip\x18\f \x01(\tR\bclientIp\x12\x19\n" +
 	"\btrace_id\x18\r \x01(\tR\atraceId\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\x0e \x01(\tR\tcreatedAt\"\xe7\x01\n" +
+	"created_at\x18\x0e \x01(\tR\tcreatedAt\"\xf7\x02\n" +
 	"\x14ListAuditLogsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x18\n" +
@@ -11099,12 +11359,21 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\vstatus_code\x18\x06 \x01(\x05B\x10\x9a\xb5\x18\f:\n" +
 	"statusCodeR\n" +
 	"statusCode\x12(\n" +
-	"\btrace_id\x18\a \x01(\tB\r\x9a\xb5\x18\t:\atraceIdR\atraceId\"\x8e\x01\n" +
+	"\btrace_id\x18\a \x01(\tB\r\x9a\xb5\x18\t:\atraceIdR\atraceId\x124\n" +
+	"\fservice_name\x18\b \x01(\tB\x11\x9a\xb5\x18\r:\vserviceNameR\vserviceName\x12.\n" +
+	"\n" +
+	"start_time\x18\t \x01(\tB\x0f\x9a\xb5\x18\v:\tstartTimeR\tstartTime\x12(\n" +
+	"\bend_time\x18\n" +
+	" \x01(\tB\r\x9a\xb5\x18\t:\aendTimeR\aendTime\"\x8e\x01\n" +
 	"\x15ListAuditLogsResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.system.v1.AuditLogInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
 	"\x04size\x18\x03 \x01(\x03R\x04size\x12\x18\n" +
-	"\acurrent\x18\x04 \x01(\x03R\acurrent\"\xb5\x01\n" +
+	"\acurrent\x18\x04 \x01(\x03R\acurrent\".\n" +
+	"\x12GetAuditLogRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\"@\n" +
+	"\x13GetAuditLogResponse\x12)\n" +
+	"\x03log\x18\x01 \x01(\v2\x17.system.v1.AuditLogInfoR\x03log\"\xb5\x01\n" +
 	"\tParamInfo\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1d\n" +
@@ -11171,19 +11440,33 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\tclient_ip\x18\x0e \x01(\tR\bclientIp\x12\x19\n" +
 	"\btrace_id\x18\x0f \x01(\tR\atraceId\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\x10 \x01(\tR\tcreatedAt\"\xd0\x01\n" +
+	"created_at\x18\x10 \x01(\tR\tcreatedAt\"\xa7\x03\n" +
 	"\x14ListErrorLogsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x124\n" +
 	"\fservice_name\x18\x03 \x01(\tB\x11\x9a\xb5\x18\r:\vserviceNameR\vserviceName\x12\x16\n" +
 	"\x06method\x18\x04 \x01(\tR\x06method\x12\x12\n" +
 	"\x04path\x18\x05 \x01(\tR\x04path\x12(\n" +
-	"\btrace_id\x18\x06 \x01(\tB\r\x9a\xb5\x18\t:\atraceIdR\atraceId\"\x8e\x01\n" +
+	"\btrace_id\x18\x06 \x01(\tB\r\x9a\xb5\x18\t:\atraceIdR\atraceId\x12\x18\n" +
+	"\aaccount\x18\a \x01(\tR\aaccount\x121\n" +
+	"\vstatus_code\x18\b \x01(\x05B\x10\x9a\xb5\x18\f:\n" +
+	"statusCodeR\n" +
+	"statusCode\x12.\n" +
+	"\n" +
+	"error_type\x18\t \x01(\tB\x0f\x9a\xb5\x18\v:\terrorTypeR\terrorType\x12.\n" +
+	"\n" +
+	"start_time\x18\n" +
+	" \x01(\tB\x0f\x9a\xb5\x18\v:\tstartTimeR\tstartTime\x12(\n" +
+	"\bend_time\x18\v \x01(\tB\r\x9a\xb5\x18\t:\aendTimeR\aendTime\"\x8e\x01\n" +
 	"\x15ListErrorLogsResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.system.v1.ErrorLogInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
 	"\x04size\x18\x03 \x01(\x03R\x04size\x12\x18\n" +
-	"\acurrent\x18\x04 \x01(\x03R\acurrent\"\xd9\x01\n" +
+	"\acurrent\x18\x04 \x01(\x03R\acurrent\".\n" +
+	"\x12GetErrorLogRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\"@\n" +
+	"\x13GetErrorLogResponse\x12)\n" +
+	"\x03log\x18\x01 \x01(\v2\x17.system.v1.ErrorLogInfoR\x03log\"\xd9\x01\n" +
 	"\bPostInfo\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1a\n" +
@@ -11314,7 +11597,7 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"createUser\x12\x18\n" +
 	"\aaccount\x18\x0f \x01(\tR\aaccount\x12\x1f\n" +
 	"\vcreate_time\x18\x10 \x01(\tR\n" +
-	"createTime\"\xab\x02\n" +
+	"createTime\"\x85\x03\n" +
 	"\x14ListUsualLogsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12.\n" +
@@ -11328,7 +11611,10 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x06log_id\x18\x06 \x01(\tB\v\x9a\xb5\x18\a:\x05logIdR\x05logId\x121\n" +
 	"\vrequest_uri\x18\a \x01(\tB\x10\x9a\xb5\x18\f:\n" +
 	"requestUriR\n" +
-	"requestUri\"\x8e\x01\n" +
+	"requestUri\x12.\n" +
+	"\n" +
+	"start_time\x18\b \x01(\tB\x0f\x9a\xb5\x18\v:\tstartTimeR\tstartTime\x12(\n" +
+	"\bend_time\x18\t \x01(\tB\r\x9a\xb5\x18\t:\aendTimeR\aendTime\"\x8e\x01\n" +
 	"\x15ListUsualLogsResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.system.v1.UsualLogInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
@@ -11632,7 +11918,7 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\buser_ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\auserIds*r\n" +
 	"\x15ReferencedUserPurpose\x12'\n" +
 	"#REFERENCED_USER_PURPOSE_UNSPECIFIED\x10\x00\x120\n" +
-	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\xf9Z\n" +
+	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\x9d]\n" +
 	"\rSystemService\x12\xae\x01\n" +
 	"\x15ResolveBusinessAccess\x12'.system.v1.ResolveBusinessAccessRequest\x1a(.system.v1.ResolveBusinessAccessResponse\"B\x92\xb5\x18>\x1a<\b\x02\x12\bcommerce\x12\x03vpn\x12\agateway\x1a blade.rpc.system.business-access\x12\x9f\x04\n" +
 	"\x0eListVPNOptions\x12 .system.v1.ListVPNOptionsRequest\x1a!.system.v1.ListVPNOptionsResponse\"\xc7\x03\x92\xb5\x18\xc2\x03\n" +
@@ -11725,7 +12011,10 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x04POST\x12\x19/blade-system/dict/remove \x04(\x02\x12\x11\b\x03\x12\vdict:delete0\x04\x12\x94\x01\n" +
 	"\rListAuditLogs\x12\x1f.system.v1.ListAuditLogsRequest\x1a .system.v1.ListAuditLogsResponse\"@\x92\xb5\x18<\n" +
 	"(\n" +
-	"\x03GET\x12\x1a/blade-system/log/api/list \x03(\x02\xc0\x01\x01\x12\x10\b\x03\x12\flog:api:list\x12\x87\x01\n" +
+	"\x03GET\x12\x1a/blade-system/log/api/list \x03(\x02\xc0\x01\x01\x12\x10\b\x03\x12\flog:api:list\x12\x8d\x01\n" +
+	"\vGetAuditLog\x12\x1d.system.v1.GetAuditLogRequest\x1a\x1e.system.v1.GetAuditLogResponse\"?\x92\xb5\x18;\n" +
+	"'\n" +
+	"\x03GET\x12\x1c/blade-system/log/api/detail \x03(\x02\x12\x10\b\x03\x12\flog:api:list\x12\x87\x01\n" +
 	"\n" +
 	"ListParams\x12\x1c.system.v1.ListParamsRequest\x1a\x1d.system.v1.ListParamsResponse\"<\x92\xb5\x188\n" +
 	"&\n" +
@@ -11746,7 +12035,10 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"user:reset\x12\x98\x01\n" +
 	"\rListErrorLogs\x12\x1f.system.v1.ListErrorLogsRequest\x1a .system.v1.ListErrorLogsResponse\"D\x92\xb5\x18@\n" +
 	"*\n" +
-	"\x03GET\x12\x1c/blade-system/log/error/list \x03(\x02\xc0\x01\x01\x12\x12\b\x03\x12\x0elog:error:list\x12w\n" +
+	"\x03GET\x12\x1c/blade-system/log/error/list \x03(\x02\xc0\x01\x01\x12\x12\b\x03\x12\x0elog:error:list\x12\x91\x01\n" +
+	"\vGetErrorLog\x12\x1d.system.v1.GetErrorLogRequest\x1a\x1e.system.v1.GetErrorLogResponse\"C\x92\xb5\x18?\n" +
+	")\n" +
+	"\x03GET\x12\x1e/blade-system/log/error/detail \x03(\x02\x12\x12\b\x03\x12\x0elog:error:list\x12w\n" +
 	"\tListPosts\x12\x1b.system.v1.ListPostsRequest\x1a\x1c.system.v1.ListPostsResponse\"/\x92\xb5\x18+\n" +
 	"%\n" +
 	"\x03GET\x12\x17/blade-system/post/list \x03(\x02\xc0\x01\x01\x12\x02\b\x02\x12\x8d\x01\n" +
@@ -11873,7 +12165,7 @@ func file_api_proto_system_v1_system_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_system_v1_system_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_proto_system_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 163)
+var file_api_proto_system_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 167)
 var file_api_proto_system_v1_system_proto_goTypes = []any{
 	(ReferencedUserPurpose)(0),                    // 0: system.v1.ReferencedUserPurpose
 	(*TenantInfo)(nil),                            // 1: system.v1.TenantInfo
@@ -11937,111 +12229,115 @@ var file_api_proto_system_v1_system_proto_goTypes = []any{
 	(*AuditLogInfo)(nil),                          // 59: system.v1.AuditLogInfo
 	(*ListAuditLogsRequest)(nil),                  // 60: system.v1.ListAuditLogsRequest
 	(*ListAuditLogsResponse)(nil),                 // 61: system.v1.ListAuditLogsResponse
-	(*ParamInfo)(nil),                             // 62: system.v1.ParamInfo
-	(*ListParamsRequest)(nil),                     // 63: system.v1.ListParamsRequest
-	(*ListParamsResponse)(nil),                    // 64: system.v1.ListParamsResponse
-	(*SaveParamRequest)(nil),                      // 65: system.v1.SaveParamRequest
-	(*SaveParamResponse)(nil),                     // 66: system.v1.SaveParamResponse
-	(*DeleteParamsRequest)(nil),                   // 67: system.v1.DeleteParamsRequest
-	(*DeleteParamsResponse)(nil),                  // 68: system.v1.DeleteParamsResponse
-	(*UpdatePasswordRequest)(nil),                 // 69: system.v1.UpdatePasswordRequest
-	(*UpdatePasswordResponse)(nil),                // 70: system.v1.UpdatePasswordResponse
-	(*ResetPasswordRequest)(nil),                  // 71: system.v1.ResetPasswordRequest
-	(*ResetPasswordResponse)(nil),                 // 72: system.v1.ResetPasswordResponse
-	(*ErrorLogInfo)(nil),                          // 73: system.v1.ErrorLogInfo
-	(*ListErrorLogsRequest)(nil),                  // 74: system.v1.ListErrorLogsRequest
-	(*ListErrorLogsResponse)(nil),                 // 75: system.v1.ListErrorLogsResponse
-	(*PostInfo)(nil),                              // 76: system.v1.PostInfo
-	(*ListPostsRequest)(nil),                      // 77: system.v1.ListPostsRequest
-	(*ListPostsResponse)(nil),                     // 78: system.v1.ListPostsResponse
-	(*SavePostRequest)(nil),                       // 79: system.v1.SavePostRequest
-	(*SavePostResponse)(nil),                      // 80: system.v1.SavePostResponse
-	(*DeletePostsRequest)(nil),                    // 81: system.v1.DeletePostsRequest
-	(*DeletePostsResponse)(nil),                   // 82: system.v1.DeletePostsResponse
-	(*RegionInfo)(nil),                            // 83: system.v1.RegionInfo
-	(*GetRegionTreeRequest)(nil),                  // 84: system.v1.GetRegionTreeRequest
-	(*GetRegionTreeResponse)(nil),                 // 85: system.v1.GetRegionTreeResponse
-	(*ListRegionsRequest)(nil),                    // 86: system.v1.ListRegionsRequest
-	(*ListRegionsResponse)(nil),                   // 87: system.v1.ListRegionsResponse
-	(*SaveRegionRequest)(nil),                     // 88: system.v1.SaveRegionRequest
-	(*SaveRegionResponse)(nil),                    // 89: system.v1.SaveRegionResponse
-	(*DeleteRegionsRequest)(nil),                  // 90: system.v1.DeleteRegionsRequest
-	(*DeleteRegionsResponse)(nil),                 // 91: system.v1.DeleteRegionsResponse
-	(*UpdateUserInfoRequest)(nil),                 // 92: system.v1.UpdateUserInfoRequest
-	(*UpdateUserInfoResponse)(nil),                // 93: system.v1.UpdateUserInfoResponse
-	(*ResolveUnlockUsersRequest)(nil),             // 94: system.v1.ResolveUnlockUsersRequest
-	(*ResolveUnlockUsersResponse)(nil),            // 95: system.v1.ResolveUnlockUsersResponse
-	(*UsualLogInfo)(nil),                          // 96: system.v1.UsualLogInfo
-	(*ListUsualLogsRequest)(nil),                  // 97: system.v1.ListUsualLogsRequest
-	(*ListUsualLogsResponse)(nil),                 // 98: system.v1.ListUsualLogsResponse
-	(*GetUsualLogRequest)(nil),                    // 99: system.v1.GetUsualLogRequest
-	(*GetUsualLogResponse)(nil),                   // 100: system.v1.GetUsualLogResponse
-	(*ClientLogEntry)(nil),                        // 101: system.v1.ClientLogEntry
-	(*ReportUsualLogsRequest)(nil),                // 102: system.v1.ReportUsualLogsRequest
-	(*ReportUsualLogsResponse)(nil),               // 103: system.v1.ReportUsualLogsResponse
-	(*TopMenuInfo)(nil),                           // 104: system.v1.TopMenuInfo
-	(*ListTopMenusRequest)(nil),                   // 105: system.v1.ListTopMenusRequest
-	(*ListTopMenusResponse)(nil),                  // 106: system.v1.ListTopMenusResponse
-	(*GetTopMenuDetailRequest)(nil),               // 107: system.v1.GetTopMenuDetailRequest
-	(*GetTopMenuDetailResponse)(nil),              // 108: system.v1.GetTopMenuDetailResponse
-	(*SaveTopMenuRequest)(nil),                    // 109: system.v1.SaveTopMenuRequest
-	(*SaveTopMenuResponse)(nil),                   // 110: system.v1.SaveTopMenuResponse
-	(*DeleteTopMenusRequest)(nil),                 // 111: system.v1.DeleteTopMenusRequest
-	(*DeleteTopMenusResponse)(nil),                // 112: system.v1.DeleteTopMenusResponse
-	(*GetTopMenuGrantTreeRequest)(nil),            // 113: system.v1.GetTopMenuGrantTreeRequest
-	(*GetTopMenuGrantTreeResponse)(nil),           // 114: system.v1.GetTopMenuGrantTreeResponse
-	(*GetTopMenuMenuIdsRequest)(nil),              // 115: system.v1.GetTopMenuMenuIdsRequest
-	(*GetTopMenuMenuIdsResponse)(nil),             // 116: system.v1.GetTopMenuMenuIdsResponse
-	(*GrantTopMenusRequest)(nil),                  // 117: system.v1.GrantTopMenusRequest
-	(*GrantTopMenusResponse)(nil),                 // 118: system.v1.GrantTopMenusResponse
-	(*GetUserTopMenusRequest)(nil),                // 119: system.v1.GetUserTopMenusRequest
-	(*GetUserTopMenusResponse)(nil),               // 120: system.v1.GetUserTopMenusResponse
-	(*TagCategoryInfo)(nil),                       // 121: system.v1.TagCategoryInfo
-	(*ListTagCategoriesRequest)(nil),              // 122: system.v1.ListTagCategoriesRequest
-	(*ListTagCategoriesResponse)(nil),             // 123: system.v1.ListTagCategoriesResponse
-	(*GetTagCategoryDetailRequest)(nil),           // 124: system.v1.GetTagCategoryDetailRequest
-	(*GetTagCategoryDetailResponse)(nil),          // 125: system.v1.GetTagCategoryDetailResponse
-	(*CreateTagCategoryRequest)(nil),              // 126: system.v1.CreateTagCategoryRequest
-	(*UpdateTagCategoryRequest)(nil),              // 127: system.v1.UpdateTagCategoryRequest
-	(*ChangeTagCategoryStatusRequest)(nil),        // 128: system.v1.ChangeTagCategoryStatusRequest
-	(*RemoveTagCategoryRequest)(nil),              // 129: system.v1.RemoveTagCategoryRequest
-	(*TagMutationResponse)(nil),                   // 130: system.v1.TagMutationResponse
-	(*RemoveTagResultResponse)(nil),               // 131: system.v1.RemoveTagResultResponse
-	(*TagInfo)(nil),                               // 132: system.v1.TagInfo
-	(*TagOptionInfo)(nil),                         // 133: system.v1.TagOptionInfo
-	(*ListTagsRequest)(nil),                       // 134: system.v1.ListTagsRequest
-	(*ListTagsResponse)(nil),                      // 135: system.v1.ListTagsResponse
-	(*GetTagDetailRequest)(nil),                   // 136: system.v1.GetTagDetailRequest
-	(*GetTagDetailResponse)(nil),                  // 137: system.v1.GetTagDetailResponse
-	(*GetTagTreeRequest)(nil),                     // 138: system.v1.GetTagTreeRequest
-	(*GetTagTreeResponse)(nil),                    // 139: system.v1.GetTagTreeResponse
-	(*GetTagOptionsRequest)(nil),                  // 140: system.v1.GetTagOptionsRequest
-	(*GetTagOptionsResponse)(nil),                 // 141: system.v1.GetTagOptionsResponse
-	(*CreateTagRequest)(nil),                      // 142: system.v1.CreateTagRequest
-	(*UpdateTagRequest)(nil),                      // 143: system.v1.UpdateTagRequest
-	(*ChangeTagStatusRequest)(nil),                // 144: system.v1.ChangeTagStatusRequest
-	(*RemoveTagRequest)(nil),                      // 145: system.v1.RemoveTagRequest
-	(*ListVPNOptionsRequest)(nil),                 // 146: system.v1.ListVPNOptionsRequest
-	(*VPNUserOption)(nil),                         // 147: system.v1.VPNUserOption
-	(*VPNTenantOption)(nil),                       // 148: system.v1.VPNTenantOption
-	(*ListVPNOptionsResponse)(nil),                // 149: system.v1.ListVPNOptionsResponse
-	(*ResolveBusinessAccessRequest)(nil),          // 150: system.v1.ResolveBusinessAccessRequest
-	(*ResolveBusinessAccessResponse)(nil),         // 151: system.v1.ResolveBusinessAccessResponse
-	(*DepartmentMonthlyReportRequest)(nil),        // 152: system.v1.DepartmentMonthlyReportRequest
-	(*DepartmentMonthlyReportRow)(nil),            // 153: system.v1.DepartmentMonthlyReportRow
-	(*DepartmentMonthlyReportResponse)(nil),       // 154: system.v1.DepartmentMonthlyReportResponse
-	(*ListCommerceUsersRequest)(nil),              // 155: system.v1.ListCommerceUsersRequest
-	(*CommerceUser)(nil),                          // 156: system.v1.CommerceUser
-	(*ListCommerceUsersResponse)(nil),             // 157: system.v1.ListCommerceUsersResponse
-	(*ResolveReferencedUserLabelsRequest)(nil),    // 158: system.v1.ResolveReferencedUserLabelsRequest
-	(*ReferencedUserLabel)(nil),                   // 159: system.v1.ReferencedUserLabel
-	(*ResolveReferencedUserLabelsResponse)(nil),   // 160: system.v1.ResolveReferencedUserLabelsResponse
-	(*ResolveNotificationRecipientsRequest)(nil),  // 161: system.v1.ResolveNotificationRecipientsRequest
-	(*ResolveNotificationRecipientsResponse)(nil), // 162: system.v1.ResolveNotificationRecipientsResponse
-	nil, // 163: system.v1.UserInfo.TranslationsEntry
+	(*GetAuditLogRequest)(nil),                    // 62: system.v1.GetAuditLogRequest
+	(*GetAuditLogResponse)(nil),                   // 63: system.v1.GetAuditLogResponse
+	(*ParamInfo)(nil),                             // 64: system.v1.ParamInfo
+	(*ListParamsRequest)(nil),                     // 65: system.v1.ListParamsRequest
+	(*ListParamsResponse)(nil),                    // 66: system.v1.ListParamsResponse
+	(*SaveParamRequest)(nil),                      // 67: system.v1.SaveParamRequest
+	(*SaveParamResponse)(nil),                     // 68: system.v1.SaveParamResponse
+	(*DeleteParamsRequest)(nil),                   // 69: system.v1.DeleteParamsRequest
+	(*DeleteParamsResponse)(nil),                  // 70: system.v1.DeleteParamsResponse
+	(*UpdatePasswordRequest)(nil),                 // 71: system.v1.UpdatePasswordRequest
+	(*UpdatePasswordResponse)(nil),                // 72: system.v1.UpdatePasswordResponse
+	(*ResetPasswordRequest)(nil),                  // 73: system.v1.ResetPasswordRequest
+	(*ResetPasswordResponse)(nil),                 // 74: system.v1.ResetPasswordResponse
+	(*ErrorLogInfo)(nil),                          // 75: system.v1.ErrorLogInfo
+	(*ListErrorLogsRequest)(nil),                  // 76: system.v1.ListErrorLogsRequest
+	(*ListErrorLogsResponse)(nil),                 // 77: system.v1.ListErrorLogsResponse
+	(*GetErrorLogRequest)(nil),                    // 78: system.v1.GetErrorLogRequest
+	(*GetErrorLogResponse)(nil),                   // 79: system.v1.GetErrorLogResponse
+	(*PostInfo)(nil),                              // 80: system.v1.PostInfo
+	(*ListPostsRequest)(nil),                      // 81: system.v1.ListPostsRequest
+	(*ListPostsResponse)(nil),                     // 82: system.v1.ListPostsResponse
+	(*SavePostRequest)(nil),                       // 83: system.v1.SavePostRequest
+	(*SavePostResponse)(nil),                      // 84: system.v1.SavePostResponse
+	(*DeletePostsRequest)(nil),                    // 85: system.v1.DeletePostsRequest
+	(*DeletePostsResponse)(nil),                   // 86: system.v1.DeletePostsResponse
+	(*RegionInfo)(nil),                            // 87: system.v1.RegionInfo
+	(*GetRegionTreeRequest)(nil),                  // 88: system.v1.GetRegionTreeRequest
+	(*GetRegionTreeResponse)(nil),                 // 89: system.v1.GetRegionTreeResponse
+	(*ListRegionsRequest)(nil),                    // 90: system.v1.ListRegionsRequest
+	(*ListRegionsResponse)(nil),                   // 91: system.v1.ListRegionsResponse
+	(*SaveRegionRequest)(nil),                     // 92: system.v1.SaveRegionRequest
+	(*SaveRegionResponse)(nil),                    // 93: system.v1.SaveRegionResponse
+	(*DeleteRegionsRequest)(nil),                  // 94: system.v1.DeleteRegionsRequest
+	(*DeleteRegionsResponse)(nil),                 // 95: system.v1.DeleteRegionsResponse
+	(*UpdateUserInfoRequest)(nil),                 // 96: system.v1.UpdateUserInfoRequest
+	(*UpdateUserInfoResponse)(nil),                // 97: system.v1.UpdateUserInfoResponse
+	(*ResolveUnlockUsersRequest)(nil),             // 98: system.v1.ResolveUnlockUsersRequest
+	(*ResolveUnlockUsersResponse)(nil),            // 99: system.v1.ResolveUnlockUsersResponse
+	(*UsualLogInfo)(nil),                          // 100: system.v1.UsualLogInfo
+	(*ListUsualLogsRequest)(nil),                  // 101: system.v1.ListUsualLogsRequest
+	(*ListUsualLogsResponse)(nil),                 // 102: system.v1.ListUsualLogsResponse
+	(*GetUsualLogRequest)(nil),                    // 103: system.v1.GetUsualLogRequest
+	(*GetUsualLogResponse)(nil),                   // 104: system.v1.GetUsualLogResponse
+	(*ClientLogEntry)(nil),                        // 105: system.v1.ClientLogEntry
+	(*ReportUsualLogsRequest)(nil),                // 106: system.v1.ReportUsualLogsRequest
+	(*ReportUsualLogsResponse)(nil),               // 107: system.v1.ReportUsualLogsResponse
+	(*TopMenuInfo)(nil),                           // 108: system.v1.TopMenuInfo
+	(*ListTopMenusRequest)(nil),                   // 109: system.v1.ListTopMenusRequest
+	(*ListTopMenusResponse)(nil),                  // 110: system.v1.ListTopMenusResponse
+	(*GetTopMenuDetailRequest)(nil),               // 111: system.v1.GetTopMenuDetailRequest
+	(*GetTopMenuDetailResponse)(nil),              // 112: system.v1.GetTopMenuDetailResponse
+	(*SaveTopMenuRequest)(nil),                    // 113: system.v1.SaveTopMenuRequest
+	(*SaveTopMenuResponse)(nil),                   // 114: system.v1.SaveTopMenuResponse
+	(*DeleteTopMenusRequest)(nil),                 // 115: system.v1.DeleteTopMenusRequest
+	(*DeleteTopMenusResponse)(nil),                // 116: system.v1.DeleteTopMenusResponse
+	(*GetTopMenuGrantTreeRequest)(nil),            // 117: system.v1.GetTopMenuGrantTreeRequest
+	(*GetTopMenuGrantTreeResponse)(nil),           // 118: system.v1.GetTopMenuGrantTreeResponse
+	(*GetTopMenuMenuIdsRequest)(nil),              // 119: system.v1.GetTopMenuMenuIdsRequest
+	(*GetTopMenuMenuIdsResponse)(nil),             // 120: system.v1.GetTopMenuMenuIdsResponse
+	(*GrantTopMenusRequest)(nil),                  // 121: system.v1.GrantTopMenusRequest
+	(*GrantTopMenusResponse)(nil),                 // 122: system.v1.GrantTopMenusResponse
+	(*GetUserTopMenusRequest)(nil),                // 123: system.v1.GetUserTopMenusRequest
+	(*GetUserTopMenusResponse)(nil),               // 124: system.v1.GetUserTopMenusResponse
+	(*TagCategoryInfo)(nil),                       // 125: system.v1.TagCategoryInfo
+	(*ListTagCategoriesRequest)(nil),              // 126: system.v1.ListTagCategoriesRequest
+	(*ListTagCategoriesResponse)(nil),             // 127: system.v1.ListTagCategoriesResponse
+	(*GetTagCategoryDetailRequest)(nil),           // 128: system.v1.GetTagCategoryDetailRequest
+	(*GetTagCategoryDetailResponse)(nil),          // 129: system.v1.GetTagCategoryDetailResponse
+	(*CreateTagCategoryRequest)(nil),              // 130: system.v1.CreateTagCategoryRequest
+	(*UpdateTagCategoryRequest)(nil),              // 131: system.v1.UpdateTagCategoryRequest
+	(*ChangeTagCategoryStatusRequest)(nil),        // 132: system.v1.ChangeTagCategoryStatusRequest
+	(*RemoveTagCategoryRequest)(nil),              // 133: system.v1.RemoveTagCategoryRequest
+	(*TagMutationResponse)(nil),                   // 134: system.v1.TagMutationResponse
+	(*RemoveTagResultResponse)(nil),               // 135: system.v1.RemoveTagResultResponse
+	(*TagInfo)(nil),                               // 136: system.v1.TagInfo
+	(*TagOptionInfo)(nil),                         // 137: system.v1.TagOptionInfo
+	(*ListTagsRequest)(nil),                       // 138: system.v1.ListTagsRequest
+	(*ListTagsResponse)(nil),                      // 139: system.v1.ListTagsResponse
+	(*GetTagDetailRequest)(nil),                   // 140: system.v1.GetTagDetailRequest
+	(*GetTagDetailResponse)(nil),                  // 141: system.v1.GetTagDetailResponse
+	(*GetTagTreeRequest)(nil),                     // 142: system.v1.GetTagTreeRequest
+	(*GetTagTreeResponse)(nil),                    // 143: system.v1.GetTagTreeResponse
+	(*GetTagOptionsRequest)(nil),                  // 144: system.v1.GetTagOptionsRequest
+	(*GetTagOptionsResponse)(nil),                 // 145: system.v1.GetTagOptionsResponse
+	(*CreateTagRequest)(nil),                      // 146: system.v1.CreateTagRequest
+	(*UpdateTagRequest)(nil),                      // 147: system.v1.UpdateTagRequest
+	(*ChangeTagStatusRequest)(nil),                // 148: system.v1.ChangeTagStatusRequest
+	(*RemoveTagRequest)(nil),                      // 149: system.v1.RemoveTagRequest
+	(*ListVPNOptionsRequest)(nil),                 // 150: system.v1.ListVPNOptionsRequest
+	(*VPNUserOption)(nil),                         // 151: system.v1.VPNUserOption
+	(*VPNTenantOption)(nil),                       // 152: system.v1.VPNTenantOption
+	(*ListVPNOptionsResponse)(nil),                // 153: system.v1.ListVPNOptionsResponse
+	(*ResolveBusinessAccessRequest)(nil),          // 154: system.v1.ResolveBusinessAccessRequest
+	(*ResolveBusinessAccessResponse)(nil),         // 155: system.v1.ResolveBusinessAccessResponse
+	(*DepartmentMonthlyReportRequest)(nil),        // 156: system.v1.DepartmentMonthlyReportRequest
+	(*DepartmentMonthlyReportRow)(nil),            // 157: system.v1.DepartmentMonthlyReportRow
+	(*DepartmentMonthlyReportResponse)(nil),       // 158: system.v1.DepartmentMonthlyReportResponse
+	(*ListCommerceUsersRequest)(nil),              // 159: system.v1.ListCommerceUsersRequest
+	(*CommerceUser)(nil),                          // 160: system.v1.CommerceUser
+	(*ListCommerceUsersResponse)(nil),             // 161: system.v1.ListCommerceUsersResponse
+	(*ResolveReferencedUserLabelsRequest)(nil),    // 162: system.v1.ResolveReferencedUserLabelsRequest
+	(*ReferencedUserLabel)(nil),                   // 163: system.v1.ReferencedUserLabel
+	(*ResolveReferencedUserLabelsResponse)(nil),   // 164: system.v1.ResolveReferencedUserLabelsResponse
+	(*ResolveNotificationRecipientsRequest)(nil),  // 165: system.v1.ResolveNotificationRecipientsRequest
+	(*ResolveNotificationRecipientsResponse)(nil), // 166: system.v1.ResolveNotificationRecipientsResponse
+	nil, // 167: system.v1.UserInfo.TranslationsEntry
 }
 var file_api_proto_system_v1_system_proto_depIdxs = []int32{
-	163, // 0: system.v1.UserInfo.translations:type_name -> system.v1.UserInfo.TranslationsEntry
+	167, // 0: system.v1.UserInfo.translations:type_name -> system.v1.UserInfo.TranslationsEntry
 	3,   // 1: system.v1.TranslationField.items:type_name -> system.v1.TranslationItem
 	6,   // 2: system.v1.DeptInfo.children:type_name -> system.v1.DeptInfo
 	1,   // 3: system.v1.GetTenantResponse.tenant:type_name -> system.v1.TenantInfo
@@ -12055,183 +12351,189 @@ var file_api_proto_system_v1_system_proto_depIdxs = []int32{
 	5,   // 11: system.v1.GetMenuTreeResponse.list:type_name -> system.v1.MenuInfo
 	8,   // 12: system.v1.ListDictsResponse.records:type_name -> system.v1.DictInfo
 	59,  // 13: system.v1.ListAuditLogsResponse.records:type_name -> system.v1.AuditLogInfo
-	62,  // 14: system.v1.ListParamsResponse.records:type_name -> system.v1.ParamInfo
-	73,  // 15: system.v1.ListErrorLogsResponse.records:type_name -> system.v1.ErrorLogInfo
-	76,  // 16: system.v1.ListPostsResponse.records:type_name -> system.v1.PostInfo
-	83,  // 17: system.v1.RegionInfo.children:type_name -> system.v1.RegionInfo
-	83,  // 18: system.v1.GetRegionTreeResponse.tree:type_name -> system.v1.RegionInfo
-	83,  // 19: system.v1.ListRegionsResponse.records:type_name -> system.v1.RegionInfo
-	2,   // 20: system.v1.UpdateUserInfoResponse.user:type_name -> system.v1.UserInfo
-	96,  // 21: system.v1.ListUsualLogsResponse.records:type_name -> system.v1.UsualLogInfo
-	96,  // 22: system.v1.GetUsualLogResponse.log:type_name -> system.v1.UsualLogInfo
-	101, // 23: system.v1.ReportUsualLogsRequest.logs:type_name -> system.v1.ClientLogEntry
-	104, // 24: system.v1.ListTopMenusResponse.records:type_name -> system.v1.TopMenuInfo
-	104, // 25: system.v1.GetTopMenuDetailResponse.top_menu:type_name -> system.v1.TopMenuInfo
-	5,   // 26: system.v1.GetTopMenuGrantTreeResponse.menu:type_name -> system.v1.MenuInfo
-	104, // 27: system.v1.GetUserTopMenusResponse.list:type_name -> system.v1.TopMenuInfo
-	121, // 28: system.v1.ListTagCategoriesResponse.records:type_name -> system.v1.TagCategoryInfo
-	121, // 29: system.v1.GetTagCategoryDetailResponse.category:type_name -> system.v1.TagCategoryInfo
-	132, // 30: system.v1.TagInfo.children:type_name -> system.v1.TagInfo
-	132, // 31: system.v1.ListTagsResponse.records:type_name -> system.v1.TagInfo
-	132, // 32: system.v1.GetTagDetailResponse.tag:type_name -> system.v1.TagInfo
-	132, // 33: system.v1.GetTagTreeResponse.tree:type_name -> system.v1.TagInfo
-	133, // 34: system.v1.GetTagOptionsResponse.options:type_name -> system.v1.TagOptionInfo
-	148, // 35: system.v1.ListVPNOptionsResponse.tenants:type_name -> system.v1.VPNTenantOption
-	147, // 36: system.v1.ListVPNOptionsResponse.users:type_name -> system.v1.VPNUserOption
-	153, // 37: system.v1.DepartmentMonthlyReportResponse.rows:type_name -> system.v1.DepartmentMonthlyReportRow
-	156, // 38: system.v1.ListCommerceUsersResponse.users:type_name -> system.v1.CommerceUser
-	0,   // 39: system.v1.ResolveReferencedUserLabelsRequest.purpose:type_name -> system.v1.ReferencedUserPurpose
-	159, // 40: system.v1.ResolveReferencedUserLabelsResponse.users:type_name -> system.v1.ReferencedUserLabel
-	4,   // 41: system.v1.UserInfo.TranslationsEntry.value:type_name -> system.v1.TranslationField
-	150, // 42: system.v1.SystemService.ResolveBusinessAccess:input_type -> system.v1.ResolveBusinessAccessRequest
-	146, // 43: system.v1.SystemService.ListVPNOptions:input_type -> system.v1.ListVPNOptionsRequest
-	152, // 44: system.v1.SystemService.GetDepartmentMonthlyReport:input_type -> system.v1.DepartmentMonthlyReportRequest
-	9,   // 45: system.v1.SystemService.GetTenant:input_type -> system.v1.GetTenantRequest
-	11,  // 46: system.v1.SystemService.ListTenants:input_type -> system.v1.ListTenantsRequest
-	13,  // 47: system.v1.SystemService.SaveTenant:input_type -> system.v1.SaveTenantRequest
-	15,  // 48: system.v1.SystemService.DeleteTenants:input_type -> system.v1.DeleteTenantsRequest
-	17,  // 49: system.v1.SystemService.GetUser:input_type -> system.v1.GetUserRequest
-	19,  // 50: system.v1.SystemService.GetUserDetail:input_type -> system.v1.GetUserDetailRequest
-	21,  // 51: system.v1.SystemService.GetUserRoutes:input_type -> system.v1.GetUserRoutesRequest
-	23,  // 52: system.v1.SystemService.ListUsers:input_type -> system.v1.ListUsersRequest
-	25,  // 53: system.v1.SystemService.SaveUser:input_type -> system.v1.SaveUserRequest
-	27,  // 54: system.v1.SystemService.DeleteUsers:input_type -> system.v1.DeleteUsersRequest
-	29,  // 55: system.v1.SystemService.GetDeptTree:input_type -> system.v1.GetDeptTreeRequest
-	31,  // 56: system.v1.SystemService.SaveDept:input_type -> system.v1.SaveDeptRequest
-	33,  // 57: system.v1.SystemService.DeleteDepts:input_type -> system.v1.DeleteDeptsRequest
-	35,  // 58: system.v1.SystemService.ListRoles:input_type -> system.v1.ListRolesRequest
-	37,  // 59: system.v1.SystemService.SaveRole:input_type -> system.v1.SaveRoleRequest
-	41,  // 60: system.v1.SystemService.DeleteRoles:input_type -> system.v1.DeleteRolesRequest
-	43,  // 61: system.v1.SystemService.GrantRoleMenus:input_type -> system.v1.GrantRoleMenusRequest
-	45,  // 62: system.v1.SystemService.GetRoleMenuIds:input_type -> system.v1.GetRoleMenuIdsRequest
-	38,  // 63: system.v1.SystemService.GrantRoleDataScope:input_type -> system.v1.GrantRoleDataScopeRequest
-	47,  // 64: system.v1.SystemService.GetMenuTree:input_type -> system.v1.GetMenuTreeRequest
-	49,  // 65: system.v1.SystemService.SaveMenu:input_type -> system.v1.SaveMenuRequest
-	51,  // 66: system.v1.SystemService.DeleteMenus:input_type -> system.v1.DeleteMenusRequest
-	53,  // 67: system.v1.SystemService.ListDicts:input_type -> system.v1.ListDictsRequest
-	55,  // 68: system.v1.SystemService.SaveDict:input_type -> system.v1.SaveDictRequest
-	57,  // 69: system.v1.SystemService.DeleteDicts:input_type -> system.v1.DeleteDictsRequest
-	60,  // 70: system.v1.SystemService.ListAuditLogs:input_type -> system.v1.ListAuditLogsRequest
-	63,  // 71: system.v1.SystemService.ListParams:input_type -> system.v1.ListParamsRequest
-	65,  // 72: system.v1.SystemService.SaveParam:input_type -> system.v1.SaveParamRequest
-	67,  // 73: system.v1.SystemService.DeleteParams:input_type -> system.v1.DeleteParamsRequest
-	69,  // 74: system.v1.SystemService.UpdatePassword:input_type -> system.v1.UpdatePasswordRequest
-	71,  // 75: system.v1.SystemService.ResetPassword:input_type -> system.v1.ResetPasswordRequest
-	74,  // 76: system.v1.SystemService.ListErrorLogs:input_type -> system.v1.ListErrorLogsRequest
-	77,  // 77: system.v1.SystemService.ListPosts:input_type -> system.v1.ListPostsRequest
-	79,  // 78: system.v1.SystemService.SavePost:input_type -> system.v1.SavePostRequest
-	81,  // 79: system.v1.SystemService.DeletePosts:input_type -> system.v1.DeletePostsRequest
-	84,  // 80: system.v1.SystemService.GetRegionTree:input_type -> system.v1.GetRegionTreeRequest
-	86,  // 81: system.v1.SystemService.ListRegions:input_type -> system.v1.ListRegionsRequest
-	88,  // 82: system.v1.SystemService.SaveRegion:input_type -> system.v1.SaveRegionRequest
-	90,  // 83: system.v1.SystemService.DeleteRegions:input_type -> system.v1.DeleteRegionsRequest
-	92,  // 84: system.v1.SystemService.UpdateUserInfo:input_type -> system.v1.UpdateUserInfoRequest
-	94,  // 85: system.v1.SystemService.ResolveUnlockUsers:input_type -> system.v1.ResolveUnlockUsersRequest
-	97,  // 86: system.v1.SystemService.ListUsualLogs:input_type -> system.v1.ListUsualLogsRequest
-	99,  // 87: system.v1.SystemService.GetUsualLog:input_type -> system.v1.GetUsualLogRequest
-	102, // 88: system.v1.SystemService.ReportUsualLogs:input_type -> system.v1.ReportUsualLogsRequest
-	105, // 89: system.v1.SystemService.ListTopMenus:input_type -> system.v1.ListTopMenusRequest
-	107, // 90: system.v1.SystemService.GetTopMenuDetail:input_type -> system.v1.GetTopMenuDetailRequest
-	109, // 91: system.v1.SystemService.SaveTopMenu:input_type -> system.v1.SaveTopMenuRequest
-	111, // 92: system.v1.SystemService.DeleteTopMenus:input_type -> system.v1.DeleteTopMenusRequest
-	113, // 93: system.v1.SystemService.GetTopMenuGrantTree:input_type -> system.v1.GetTopMenuGrantTreeRequest
-	115, // 94: system.v1.SystemService.GetTopMenuMenuIds:input_type -> system.v1.GetTopMenuMenuIdsRequest
-	117, // 95: system.v1.SystemService.GrantTopMenus:input_type -> system.v1.GrantTopMenusRequest
-	119, // 96: system.v1.SystemService.GetUserTopMenus:input_type -> system.v1.GetUserTopMenusRequest
-	155, // 97: system.v1.SystemService.ListCommerceUsers:input_type -> system.v1.ListCommerceUsersRequest
-	158, // 98: system.v1.SystemService.ResolveReferencedUserLabels:input_type -> system.v1.ResolveReferencedUserLabelsRequest
-	161, // 99: system.v1.SystemService.ResolveNotificationRecipients:input_type -> system.v1.ResolveNotificationRecipientsRequest
-	122, // 100: system.v1.SystemService.ListTagCategories:input_type -> system.v1.ListTagCategoriesRequest
-	124, // 101: system.v1.SystemService.GetTagCategoryDetail:input_type -> system.v1.GetTagCategoryDetailRequest
-	126, // 102: system.v1.SystemService.CreateTagCategory:input_type -> system.v1.CreateTagCategoryRequest
-	127, // 103: system.v1.SystemService.UpdateTagCategory:input_type -> system.v1.UpdateTagCategoryRequest
-	128, // 104: system.v1.SystemService.ChangeTagCategoryStatus:input_type -> system.v1.ChangeTagCategoryStatusRequest
-	129, // 105: system.v1.SystemService.RemoveTagCategory:input_type -> system.v1.RemoveTagCategoryRequest
-	134, // 106: system.v1.SystemService.ListTags:input_type -> system.v1.ListTagsRequest
-	136, // 107: system.v1.SystemService.GetTagDetail:input_type -> system.v1.GetTagDetailRequest
-	138, // 108: system.v1.SystemService.GetTagTree:input_type -> system.v1.GetTagTreeRequest
-	140, // 109: system.v1.SystemService.GetTagOptions:input_type -> system.v1.GetTagOptionsRequest
-	142, // 110: system.v1.SystemService.CreateTag:input_type -> system.v1.CreateTagRequest
-	143, // 111: system.v1.SystemService.UpdateTag:input_type -> system.v1.UpdateTagRequest
-	144, // 112: system.v1.SystemService.ChangeTagStatus:input_type -> system.v1.ChangeTagStatusRequest
-	145, // 113: system.v1.SystemService.RemoveTag:input_type -> system.v1.RemoveTagRequest
-	151, // 114: system.v1.SystemService.ResolveBusinessAccess:output_type -> system.v1.ResolveBusinessAccessResponse
-	149, // 115: system.v1.SystemService.ListVPNOptions:output_type -> system.v1.ListVPNOptionsResponse
-	154, // 116: system.v1.SystemService.GetDepartmentMonthlyReport:output_type -> system.v1.DepartmentMonthlyReportResponse
-	10,  // 117: system.v1.SystemService.GetTenant:output_type -> system.v1.GetTenantResponse
-	12,  // 118: system.v1.SystemService.ListTenants:output_type -> system.v1.ListTenantsResponse
-	14,  // 119: system.v1.SystemService.SaveTenant:output_type -> system.v1.SaveTenantResponse
-	16,  // 120: system.v1.SystemService.DeleteTenants:output_type -> system.v1.DeleteTenantsResponse
-	18,  // 121: system.v1.SystemService.GetUser:output_type -> system.v1.GetUserResponse
-	20,  // 122: system.v1.SystemService.GetUserDetail:output_type -> system.v1.GetUserDetailResponse
-	22,  // 123: system.v1.SystemService.GetUserRoutes:output_type -> system.v1.GetUserRoutesResponse
-	24,  // 124: system.v1.SystemService.ListUsers:output_type -> system.v1.ListUsersResponse
-	26,  // 125: system.v1.SystemService.SaveUser:output_type -> system.v1.SaveUserResponse
-	28,  // 126: system.v1.SystemService.DeleteUsers:output_type -> system.v1.DeleteUsersResponse
-	30,  // 127: system.v1.SystemService.GetDeptTree:output_type -> system.v1.GetDeptTreeResponse
-	32,  // 128: system.v1.SystemService.SaveDept:output_type -> system.v1.SaveDeptResponse
-	34,  // 129: system.v1.SystemService.DeleteDepts:output_type -> system.v1.DeleteDeptsResponse
-	36,  // 130: system.v1.SystemService.ListRoles:output_type -> system.v1.ListRolesResponse
-	40,  // 131: system.v1.SystemService.SaveRole:output_type -> system.v1.SaveRoleResponse
-	42,  // 132: system.v1.SystemService.DeleteRoles:output_type -> system.v1.DeleteRolesResponse
-	44,  // 133: system.v1.SystemService.GrantRoleMenus:output_type -> system.v1.GrantRoleMenusResponse
-	46,  // 134: system.v1.SystemService.GetRoleMenuIds:output_type -> system.v1.GetRoleMenuIdsResponse
-	39,  // 135: system.v1.SystemService.GrantRoleDataScope:output_type -> system.v1.GrantRoleDataScopeResponse
-	48,  // 136: system.v1.SystemService.GetMenuTree:output_type -> system.v1.GetMenuTreeResponse
-	50,  // 137: system.v1.SystemService.SaveMenu:output_type -> system.v1.SaveMenuResponse
-	52,  // 138: system.v1.SystemService.DeleteMenus:output_type -> system.v1.DeleteMenusResponse
-	54,  // 139: system.v1.SystemService.ListDicts:output_type -> system.v1.ListDictsResponse
-	56,  // 140: system.v1.SystemService.SaveDict:output_type -> system.v1.SaveDictResponse
-	58,  // 141: system.v1.SystemService.DeleteDicts:output_type -> system.v1.DeleteDictsResponse
-	61,  // 142: system.v1.SystemService.ListAuditLogs:output_type -> system.v1.ListAuditLogsResponse
-	64,  // 143: system.v1.SystemService.ListParams:output_type -> system.v1.ListParamsResponse
-	66,  // 144: system.v1.SystemService.SaveParam:output_type -> system.v1.SaveParamResponse
-	68,  // 145: system.v1.SystemService.DeleteParams:output_type -> system.v1.DeleteParamsResponse
-	70,  // 146: system.v1.SystemService.UpdatePassword:output_type -> system.v1.UpdatePasswordResponse
-	72,  // 147: system.v1.SystemService.ResetPassword:output_type -> system.v1.ResetPasswordResponse
-	75,  // 148: system.v1.SystemService.ListErrorLogs:output_type -> system.v1.ListErrorLogsResponse
-	78,  // 149: system.v1.SystemService.ListPosts:output_type -> system.v1.ListPostsResponse
-	80,  // 150: system.v1.SystemService.SavePost:output_type -> system.v1.SavePostResponse
-	82,  // 151: system.v1.SystemService.DeletePosts:output_type -> system.v1.DeletePostsResponse
-	85,  // 152: system.v1.SystemService.GetRegionTree:output_type -> system.v1.GetRegionTreeResponse
-	87,  // 153: system.v1.SystemService.ListRegions:output_type -> system.v1.ListRegionsResponse
-	89,  // 154: system.v1.SystemService.SaveRegion:output_type -> system.v1.SaveRegionResponse
-	91,  // 155: system.v1.SystemService.DeleteRegions:output_type -> system.v1.DeleteRegionsResponse
-	93,  // 156: system.v1.SystemService.UpdateUserInfo:output_type -> system.v1.UpdateUserInfoResponse
-	95,  // 157: system.v1.SystemService.ResolveUnlockUsers:output_type -> system.v1.ResolveUnlockUsersResponse
-	98,  // 158: system.v1.SystemService.ListUsualLogs:output_type -> system.v1.ListUsualLogsResponse
-	100, // 159: system.v1.SystemService.GetUsualLog:output_type -> system.v1.GetUsualLogResponse
-	103, // 160: system.v1.SystemService.ReportUsualLogs:output_type -> system.v1.ReportUsualLogsResponse
-	106, // 161: system.v1.SystemService.ListTopMenus:output_type -> system.v1.ListTopMenusResponse
-	108, // 162: system.v1.SystemService.GetTopMenuDetail:output_type -> system.v1.GetTopMenuDetailResponse
-	110, // 163: system.v1.SystemService.SaveTopMenu:output_type -> system.v1.SaveTopMenuResponse
-	112, // 164: system.v1.SystemService.DeleteTopMenus:output_type -> system.v1.DeleteTopMenusResponse
-	114, // 165: system.v1.SystemService.GetTopMenuGrantTree:output_type -> system.v1.GetTopMenuGrantTreeResponse
-	116, // 166: system.v1.SystemService.GetTopMenuMenuIds:output_type -> system.v1.GetTopMenuMenuIdsResponse
-	118, // 167: system.v1.SystemService.GrantTopMenus:output_type -> system.v1.GrantTopMenusResponse
-	120, // 168: system.v1.SystemService.GetUserTopMenus:output_type -> system.v1.GetUserTopMenusResponse
-	157, // 169: system.v1.SystemService.ListCommerceUsers:output_type -> system.v1.ListCommerceUsersResponse
-	160, // 170: system.v1.SystemService.ResolveReferencedUserLabels:output_type -> system.v1.ResolveReferencedUserLabelsResponse
-	162, // 171: system.v1.SystemService.ResolveNotificationRecipients:output_type -> system.v1.ResolveNotificationRecipientsResponse
-	123, // 172: system.v1.SystemService.ListTagCategories:output_type -> system.v1.ListTagCategoriesResponse
-	125, // 173: system.v1.SystemService.GetTagCategoryDetail:output_type -> system.v1.GetTagCategoryDetailResponse
-	130, // 174: system.v1.SystemService.CreateTagCategory:output_type -> system.v1.TagMutationResponse
-	130, // 175: system.v1.SystemService.UpdateTagCategory:output_type -> system.v1.TagMutationResponse
-	130, // 176: system.v1.SystemService.ChangeTagCategoryStatus:output_type -> system.v1.TagMutationResponse
-	131, // 177: system.v1.SystemService.RemoveTagCategory:output_type -> system.v1.RemoveTagResultResponse
-	135, // 178: system.v1.SystemService.ListTags:output_type -> system.v1.ListTagsResponse
-	137, // 179: system.v1.SystemService.GetTagDetail:output_type -> system.v1.GetTagDetailResponse
-	139, // 180: system.v1.SystemService.GetTagTree:output_type -> system.v1.GetTagTreeResponse
-	141, // 181: system.v1.SystemService.GetTagOptions:output_type -> system.v1.GetTagOptionsResponse
-	130, // 182: system.v1.SystemService.CreateTag:output_type -> system.v1.TagMutationResponse
-	130, // 183: system.v1.SystemService.UpdateTag:output_type -> system.v1.TagMutationResponse
-	130, // 184: system.v1.SystemService.ChangeTagStatus:output_type -> system.v1.TagMutationResponse
-	131, // 185: system.v1.SystemService.RemoveTag:output_type -> system.v1.RemoveTagResultResponse
-	114, // [114:186] is the sub-list for method output_type
-	42,  // [42:114] is the sub-list for method input_type
-	42,  // [42:42] is the sub-list for extension type_name
-	42,  // [42:42] is the sub-list for extension extendee
-	0,   // [0:42] is the sub-list for field type_name
+	59,  // 14: system.v1.GetAuditLogResponse.log:type_name -> system.v1.AuditLogInfo
+	64,  // 15: system.v1.ListParamsResponse.records:type_name -> system.v1.ParamInfo
+	75,  // 16: system.v1.ListErrorLogsResponse.records:type_name -> system.v1.ErrorLogInfo
+	75,  // 17: system.v1.GetErrorLogResponse.log:type_name -> system.v1.ErrorLogInfo
+	80,  // 18: system.v1.ListPostsResponse.records:type_name -> system.v1.PostInfo
+	87,  // 19: system.v1.RegionInfo.children:type_name -> system.v1.RegionInfo
+	87,  // 20: system.v1.GetRegionTreeResponse.tree:type_name -> system.v1.RegionInfo
+	87,  // 21: system.v1.ListRegionsResponse.records:type_name -> system.v1.RegionInfo
+	2,   // 22: system.v1.UpdateUserInfoResponse.user:type_name -> system.v1.UserInfo
+	100, // 23: system.v1.ListUsualLogsResponse.records:type_name -> system.v1.UsualLogInfo
+	100, // 24: system.v1.GetUsualLogResponse.log:type_name -> system.v1.UsualLogInfo
+	105, // 25: system.v1.ReportUsualLogsRequest.logs:type_name -> system.v1.ClientLogEntry
+	108, // 26: system.v1.ListTopMenusResponse.records:type_name -> system.v1.TopMenuInfo
+	108, // 27: system.v1.GetTopMenuDetailResponse.top_menu:type_name -> system.v1.TopMenuInfo
+	5,   // 28: system.v1.GetTopMenuGrantTreeResponse.menu:type_name -> system.v1.MenuInfo
+	108, // 29: system.v1.GetUserTopMenusResponse.list:type_name -> system.v1.TopMenuInfo
+	125, // 30: system.v1.ListTagCategoriesResponse.records:type_name -> system.v1.TagCategoryInfo
+	125, // 31: system.v1.GetTagCategoryDetailResponse.category:type_name -> system.v1.TagCategoryInfo
+	136, // 32: system.v1.TagInfo.children:type_name -> system.v1.TagInfo
+	136, // 33: system.v1.ListTagsResponse.records:type_name -> system.v1.TagInfo
+	136, // 34: system.v1.GetTagDetailResponse.tag:type_name -> system.v1.TagInfo
+	136, // 35: system.v1.GetTagTreeResponse.tree:type_name -> system.v1.TagInfo
+	137, // 36: system.v1.GetTagOptionsResponse.options:type_name -> system.v1.TagOptionInfo
+	152, // 37: system.v1.ListVPNOptionsResponse.tenants:type_name -> system.v1.VPNTenantOption
+	151, // 38: system.v1.ListVPNOptionsResponse.users:type_name -> system.v1.VPNUserOption
+	157, // 39: system.v1.DepartmentMonthlyReportResponse.rows:type_name -> system.v1.DepartmentMonthlyReportRow
+	160, // 40: system.v1.ListCommerceUsersResponse.users:type_name -> system.v1.CommerceUser
+	0,   // 41: system.v1.ResolveReferencedUserLabelsRequest.purpose:type_name -> system.v1.ReferencedUserPurpose
+	163, // 42: system.v1.ResolveReferencedUserLabelsResponse.users:type_name -> system.v1.ReferencedUserLabel
+	4,   // 43: system.v1.UserInfo.TranslationsEntry.value:type_name -> system.v1.TranslationField
+	154, // 44: system.v1.SystemService.ResolveBusinessAccess:input_type -> system.v1.ResolveBusinessAccessRequest
+	150, // 45: system.v1.SystemService.ListVPNOptions:input_type -> system.v1.ListVPNOptionsRequest
+	156, // 46: system.v1.SystemService.GetDepartmentMonthlyReport:input_type -> system.v1.DepartmentMonthlyReportRequest
+	9,   // 47: system.v1.SystemService.GetTenant:input_type -> system.v1.GetTenantRequest
+	11,  // 48: system.v1.SystemService.ListTenants:input_type -> system.v1.ListTenantsRequest
+	13,  // 49: system.v1.SystemService.SaveTenant:input_type -> system.v1.SaveTenantRequest
+	15,  // 50: system.v1.SystemService.DeleteTenants:input_type -> system.v1.DeleteTenantsRequest
+	17,  // 51: system.v1.SystemService.GetUser:input_type -> system.v1.GetUserRequest
+	19,  // 52: system.v1.SystemService.GetUserDetail:input_type -> system.v1.GetUserDetailRequest
+	21,  // 53: system.v1.SystemService.GetUserRoutes:input_type -> system.v1.GetUserRoutesRequest
+	23,  // 54: system.v1.SystemService.ListUsers:input_type -> system.v1.ListUsersRequest
+	25,  // 55: system.v1.SystemService.SaveUser:input_type -> system.v1.SaveUserRequest
+	27,  // 56: system.v1.SystemService.DeleteUsers:input_type -> system.v1.DeleteUsersRequest
+	29,  // 57: system.v1.SystemService.GetDeptTree:input_type -> system.v1.GetDeptTreeRequest
+	31,  // 58: system.v1.SystemService.SaveDept:input_type -> system.v1.SaveDeptRequest
+	33,  // 59: system.v1.SystemService.DeleteDepts:input_type -> system.v1.DeleteDeptsRequest
+	35,  // 60: system.v1.SystemService.ListRoles:input_type -> system.v1.ListRolesRequest
+	37,  // 61: system.v1.SystemService.SaveRole:input_type -> system.v1.SaveRoleRequest
+	41,  // 62: system.v1.SystemService.DeleteRoles:input_type -> system.v1.DeleteRolesRequest
+	43,  // 63: system.v1.SystemService.GrantRoleMenus:input_type -> system.v1.GrantRoleMenusRequest
+	45,  // 64: system.v1.SystemService.GetRoleMenuIds:input_type -> system.v1.GetRoleMenuIdsRequest
+	38,  // 65: system.v1.SystemService.GrantRoleDataScope:input_type -> system.v1.GrantRoleDataScopeRequest
+	47,  // 66: system.v1.SystemService.GetMenuTree:input_type -> system.v1.GetMenuTreeRequest
+	49,  // 67: system.v1.SystemService.SaveMenu:input_type -> system.v1.SaveMenuRequest
+	51,  // 68: system.v1.SystemService.DeleteMenus:input_type -> system.v1.DeleteMenusRequest
+	53,  // 69: system.v1.SystemService.ListDicts:input_type -> system.v1.ListDictsRequest
+	55,  // 70: system.v1.SystemService.SaveDict:input_type -> system.v1.SaveDictRequest
+	57,  // 71: system.v1.SystemService.DeleteDicts:input_type -> system.v1.DeleteDictsRequest
+	60,  // 72: system.v1.SystemService.ListAuditLogs:input_type -> system.v1.ListAuditLogsRequest
+	62,  // 73: system.v1.SystemService.GetAuditLog:input_type -> system.v1.GetAuditLogRequest
+	65,  // 74: system.v1.SystemService.ListParams:input_type -> system.v1.ListParamsRequest
+	67,  // 75: system.v1.SystemService.SaveParam:input_type -> system.v1.SaveParamRequest
+	69,  // 76: system.v1.SystemService.DeleteParams:input_type -> system.v1.DeleteParamsRequest
+	71,  // 77: system.v1.SystemService.UpdatePassword:input_type -> system.v1.UpdatePasswordRequest
+	73,  // 78: system.v1.SystemService.ResetPassword:input_type -> system.v1.ResetPasswordRequest
+	76,  // 79: system.v1.SystemService.ListErrorLogs:input_type -> system.v1.ListErrorLogsRequest
+	78,  // 80: system.v1.SystemService.GetErrorLog:input_type -> system.v1.GetErrorLogRequest
+	81,  // 81: system.v1.SystemService.ListPosts:input_type -> system.v1.ListPostsRequest
+	83,  // 82: system.v1.SystemService.SavePost:input_type -> system.v1.SavePostRequest
+	85,  // 83: system.v1.SystemService.DeletePosts:input_type -> system.v1.DeletePostsRequest
+	88,  // 84: system.v1.SystemService.GetRegionTree:input_type -> system.v1.GetRegionTreeRequest
+	90,  // 85: system.v1.SystemService.ListRegions:input_type -> system.v1.ListRegionsRequest
+	92,  // 86: system.v1.SystemService.SaveRegion:input_type -> system.v1.SaveRegionRequest
+	94,  // 87: system.v1.SystemService.DeleteRegions:input_type -> system.v1.DeleteRegionsRequest
+	96,  // 88: system.v1.SystemService.UpdateUserInfo:input_type -> system.v1.UpdateUserInfoRequest
+	98,  // 89: system.v1.SystemService.ResolveUnlockUsers:input_type -> system.v1.ResolveUnlockUsersRequest
+	101, // 90: system.v1.SystemService.ListUsualLogs:input_type -> system.v1.ListUsualLogsRequest
+	103, // 91: system.v1.SystemService.GetUsualLog:input_type -> system.v1.GetUsualLogRequest
+	106, // 92: system.v1.SystemService.ReportUsualLogs:input_type -> system.v1.ReportUsualLogsRequest
+	109, // 93: system.v1.SystemService.ListTopMenus:input_type -> system.v1.ListTopMenusRequest
+	111, // 94: system.v1.SystemService.GetTopMenuDetail:input_type -> system.v1.GetTopMenuDetailRequest
+	113, // 95: system.v1.SystemService.SaveTopMenu:input_type -> system.v1.SaveTopMenuRequest
+	115, // 96: system.v1.SystemService.DeleteTopMenus:input_type -> system.v1.DeleteTopMenusRequest
+	117, // 97: system.v1.SystemService.GetTopMenuGrantTree:input_type -> system.v1.GetTopMenuGrantTreeRequest
+	119, // 98: system.v1.SystemService.GetTopMenuMenuIds:input_type -> system.v1.GetTopMenuMenuIdsRequest
+	121, // 99: system.v1.SystemService.GrantTopMenus:input_type -> system.v1.GrantTopMenusRequest
+	123, // 100: system.v1.SystemService.GetUserTopMenus:input_type -> system.v1.GetUserTopMenusRequest
+	159, // 101: system.v1.SystemService.ListCommerceUsers:input_type -> system.v1.ListCommerceUsersRequest
+	162, // 102: system.v1.SystemService.ResolveReferencedUserLabels:input_type -> system.v1.ResolveReferencedUserLabelsRequest
+	165, // 103: system.v1.SystemService.ResolveNotificationRecipients:input_type -> system.v1.ResolveNotificationRecipientsRequest
+	126, // 104: system.v1.SystemService.ListTagCategories:input_type -> system.v1.ListTagCategoriesRequest
+	128, // 105: system.v1.SystemService.GetTagCategoryDetail:input_type -> system.v1.GetTagCategoryDetailRequest
+	130, // 106: system.v1.SystemService.CreateTagCategory:input_type -> system.v1.CreateTagCategoryRequest
+	131, // 107: system.v1.SystemService.UpdateTagCategory:input_type -> system.v1.UpdateTagCategoryRequest
+	132, // 108: system.v1.SystemService.ChangeTagCategoryStatus:input_type -> system.v1.ChangeTagCategoryStatusRequest
+	133, // 109: system.v1.SystemService.RemoveTagCategory:input_type -> system.v1.RemoveTagCategoryRequest
+	138, // 110: system.v1.SystemService.ListTags:input_type -> system.v1.ListTagsRequest
+	140, // 111: system.v1.SystemService.GetTagDetail:input_type -> system.v1.GetTagDetailRequest
+	142, // 112: system.v1.SystemService.GetTagTree:input_type -> system.v1.GetTagTreeRequest
+	144, // 113: system.v1.SystemService.GetTagOptions:input_type -> system.v1.GetTagOptionsRequest
+	146, // 114: system.v1.SystemService.CreateTag:input_type -> system.v1.CreateTagRequest
+	147, // 115: system.v1.SystemService.UpdateTag:input_type -> system.v1.UpdateTagRequest
+	148, // 116: system.v1.SystemService.ChangeTagStatus:input_type -> system.v1.ChangeTagStatusRequest
+	149, // 117: system.v1.SystemService.RemoveTag:input_type -> system.v1.RemoveTagRequest
+	155, // 118: system.v1.SystemService.ResolveBusinessAccess:output_type -> system.v1.ResolveBusinessAccessResponse
+	153, // 119: system.v1.SystemService.ListVPNOptions:output_type -> system.v1.ListVPNOptionsResponse
+	158, // 120: system.v1.SystemService.GetDepartmentMonthlyReport:output_type -> system.v1.DepartmentMonthlyReportResponse
+	10,  // 121: system.v1.SystemService.GetTenant:output_type -> system.v1.GetTenantResponse
+	12,  // 122: system.v1.SystemService.ListTenants:output_type -> system.v1.ListTenantsResponse
+	14,  // 123: system.v1.SystemService.SaveTenant:output_type -> system.v1.SaveTenantResponse
+	16,  // 124: system.v1.SystemService.DeleteTenants:output_type -> system.v1.DeleteTenantsResponse
+	18,  // 125: system.v1.SystemService.GetUser:output_type -> system.v1.GetUserResponse
+	20,  // 126: system.v1.SystemService.GetUserDetail:output_type -> system.v1.GetUserDetailResponse
+	22,  // 127: system.v1.SystemService.GetUserRoutes:output_type -> system.v1.GetUserRoutesResponse
+	24,  // 128: system.v1.SystemService.ListUsers:output_type -> system.v1.ListUsersResponse
+	26,  // 129: system.v1.SystemService.SaveUser:output_type -> system.v1.SaveUserResponse
+	28,  // 130: system.v1.SystemService.DeleteUsers:output_type -> system.v1.DeleteUsersResponse
+	30,  // 131: system.v1.SystemService.GetDeptTree:output_type -> system.v1.GetDeptTreeResponse
+	32,  // 132: system.v1.SystemService.SaveDept:output_type -> system.v1.SaveDeptResponse
+	34,  // 133: system.v1.SystemService.DeleteDepts:output_type -> system.v1.DeleteDeptsResponse
+	36,  // 134: system.v1.SystemService.ListRoles:output_type -> system.v1.ListRolesResponse
+	40,  // 135: system.v1.SystemService.SaveRole:output_type -> system.v1.SaveRoleResponse
+	42,  // 136: system.v1.SystemService.DeleteRoles:output_type -> system.v1.DeleteRolesResponse
+	44,  // 137: system.v1.SystemService.GrantRoleMenus:output_type -> system.v1.GrantRoleMenusResponse
+	46,  // 138: system.v1.SystemService.GetRoleMenuIds:output_type -> system.v1.GetRoleMenuIdsResponse
+	39,  // 139: system.v1.SystemService.GrantRoleDataScope:output_type -> system.v1.GrantRoleDataScopeResponse
+	48,  // 140: system.v1.SystemService.GetMenuTree:output_type -> system.v1.GetMenuTreeResponse
+	50,  // 141: system.v1.SystemService.SaveMenu:output_type -> system.v1.SaveMenuResponse
+	52,  // 142: system.v1.SystemService.DeleteMenus:output_type -> system.v1.DeleteMenusResponse
+	54,  // 143: system.v1.SystemService.ListDicts:output_type -> system.v1.ListDictsResponse
+	56,  // 144: system.v1.SystemService.SaveDict:output_type -> system.v1.SaveDictResponse
+	58,  // 145: system.v1.SystemService.DeleteDicts:output_type -> system.v1.DeleteDictsResponse
+	61,  // 146: system.v1.SystemService.ListAuditLogs:output_type -> system.v1.ListAuditLogsResponse
+	63,  // 147: system.v1.SystemService.GetAuditLog:output_type -> system.v1.GetAuditLogResponse
+	66,  // 148: system.v1.SystemService.ListParams:output_type -> system.v1.ListParamsResponse
+	68,  // 149: system.v1.SystemService.SaveParam:output_type -> system.v1.SaveParamResponse
+	70,  // 150: system.v1.SystemService.DeleteParams:output_type -> system.v1.DeleteParamsResponse
+	72,  // 151: system.v1.SystemService.UpdatePassword:output_type -> system.v1.UpdatePasswordResponse
+	74,  // 152: system.v1.SystemService.ResetPassword:output_type -> system.v1.ResetPasswordResponse
+	77,  // 153: system.v1.SystemService.ListErrorLogs:output_type -> system.v1.ListErrorLogsResponse
+	79,  // 154: system.v1.SystemService.GetErrorLog:output_type -> system.v1.GetErrorLogResponse
+	82,  // 155: system.v1.SystemService.ListPosts:output_type -> system.v1.ListPostsResponse
+	84,  // 156: system.v1.SystemService.SavePost:output_type -> system.v1.SavePostResponse
+	86,  // 157: system.v1.SystemService.DeletePosts:output_type -> system.v1.DeletePostsResponse
+	89,  // 158: system.v1.SystemService.GetRegionTree:output_type -> system.v1.GetRegionTreeResponse
+	91,  // 159: system.v1.SystemService.ListRegions:output_type -> system.v1.ListRegionsResponse
+	93,  // 160: system.v1.SystemService.SaveRegion:output_type -> system.v1.SaveRegionResponse
+	95,  // 161: system.v1.SystemService.DeleteRegions:output_type -> system.v1.DeleteRegionsResponse
+	97,  // 162: system.v1.SystemService.UpdateUserInfo:output_type -> system.v1.UpdateUserInfoResponse
+	99,  // 163: system.v1.SystemService.ResolveUnlockUsers:output_type -> system.v1.ResolveUnlockUsersResponse
+	102, // 164: system.v1.SystemService.ListUsualLogs:output_type -> system.v1.ListUsualLogsResponse
+	104, // 165: system.v1.SystemService.GetUsualLog:output_type -> system.v1.GetUsualLogResponse
+	107, // 166: system.v1.SystemService.ReportUsualLogs:output_type -> system.v1.ReportUsualLogsResponse
+	110, // 167: system.v1.SystemService.ListTopMenus:output_type -> system.v1.ListTopMenusResponse
+	112, // 168: system.v1.SystemService.GetTopMenuDetail:output_type -> system.v1.GetTopMenuDetailResponse
+	114, // 169: system.v1.SystemService.SaveTopMenu:output_type -> system.v1.SaveTopMenuResponse
+	116, // 170: system.v1.SystemService.DeleteTopMenus:output_type -> system.v1.DeleteTopMenusResponse
+	118, // 171: system.v1.SystemService.GetTopMenuGrantTree:output_type -> system.v1.GetTopMenuGrantTreeResponse
+	120, // 172: system.v1.SystemService.GetTopMenuMenuIds:output_type -> system.v1.GetTopMenuMenuIdsResponse
+	122, // 173: system.v1.SystemService.GrantTopMenus:output_type -> system.v1.GrantTopMenusResponse
+	124, // 174: system.v1.SystemService.GetUserTopMenus:output_type -> system.v1.GetUserTopMenusResponse
+	161, // 175: system.v1.SystemService.ListCommerceUsers:output_type -> system.v1.ListCommerceUsersResponse
+	164, // 176: system.v1.SystemService.ResolveReferencedUserLabels:output_type -> system.v1.ResolveReferencedUserLabelsResponse
+	166, // 177: system.v1.SystemService.ResolveNotificationRecipients:output_type -> system.v1.ResolveNotificationRecipientsResponse
+	127, // 178: system.v1.SystemService.ListTagCategories:output_type -> system.v1.ListTagCategoriesResponse
+	129, // 179: system.v1.SystemService.GetTagCategoryDetail:output_type -> system.v1.GetTagCategoryDetailResponse
+	134, // 180: system.v1.SystemService.CreateTagCategory:output_type -> system.v1.TagMutationResponse
+	134, // 181: system.v1.SystemService.UpdateTagCategory:output_type -> system.v1.TagMutationResponse
+	134, // 182: system.v1.SystemService.ChangeTagCategoryStatus:output_type -> system.v1.TagMutationResponse
+	135, // 183: system.v1.SystemService.RemoveTagCategory:output_type -> system.v1.RemoveTagResultResponse
+	139, // 184: system.v1.SystemService.ListTags:output_type -> system.v1.ListTagsResponse
+	141, // 185: system.v1.SystemService.GetTagDetail:output_type -> system.v1.GetTagDetailResponse
+	143, // 186: system.v1.SystemService.GetTagTree:output_type -> system.v1.GetTagTreeResponse
+	145, // 187: system.v1.SystemService.GetTagOptions:output_type -> system.v1.GetTagOptionsResponse
+	134, // 188: system.v1.SystemService.CreateTag:output_type -> system.v1.TagMutationResponse
+	134, // 189: system.v1.SystemService.UpdateTag:output_type -> system.v1.TagMutationResponse
+	134, // 190: system.v1.SystemService.ChangeTagStatus:output_type -> system.v1.TagMutationResponse
+	135, // 191: system.v1.SystemService.RemoveTag:output_type -> system.v1.RemoveTagResultResponse
+	118, // [118:192] is the sub-list for method output_type
+	44,  // [44:118] is the sub-list for method input_type
+	44,  // [44:44] is the sub-list for extension type_name
+	44,  // [44:44] is the sub-list for extension extendee
+	0,   // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_system_v1_system_proto_init() }
@@ -12246,7 +12548,7 @@ func file_api_proto_system_v1_system_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_system_v1_system_proto_rawDesc), len(file_api_proto_system_v1_system_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   163,
+			NumMessages:   167,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

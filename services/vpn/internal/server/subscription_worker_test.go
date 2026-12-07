@@ -2,7 +2,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -14,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/vpn/internal/marzban"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -51,15 +50,35 @@ func (e vpnUnitNetErr) Error() string   { return e.msg }
 func (e vpnUnitNetErr) Timeout() bool   { return e.timeout }
 func (e vpnUnitNetErr) Temporary() bool { return false }
 
-func captureVPNLogs(t *testing.T) *bytes.Buffer {
+func captureVPNLogs(t *testing.T) *logger.TestCapture {
 	t.Helper()
-	var buf bytes.Buffer
-	prev := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&buf))
-	t.Cleanup(func() {
-		logx.SetWriter(prev)
-	})
-	return &buf
+	return logger.CaptureForTest(t)
+}
+
+func assertVPNWorkerLog(t *testing.T, logs *logger.TestCapture, wantEvent, wantSubID, wantTenant, wantPanelKey, wantStage, wantReason string) {
+	t.Helper()
+	assertNoVPNSecrets(t, logs.Raw())
+	entries := logs.Entries()
+	require.NotEmpty(t, entries, "expected structured VPN worker log entry")
+	var matched map[string]any
+	for _, entry := range entries {
+		if entry[logger.FieldEvent] == wantEvent && entry["stage"] == wantStage && entry["reason"] == wantReason {
+			matched = entry
+			break
+		}
+	}
+	require.NotNil(t, matched, "expected log event=%s stage=%s reason=%s, raw=%s", wantEvent, wantStage, wantReason, logs.Raw())
+	require.Equal(t, "ERROR", matched[logger.FieldLevel])
+	require.Equal(t, "vpn.subscription_worker", matched[logger.FieldComponent])
+	if wantSubID != "" {
+		require.Equal(t, wantSubID, matched["subscription_id"])
+	}
+	if wantTenant != "" {
+		require.Equal(t, wantTenant, matched[logger.FieldTenantID])
+	}
+	if wantPanelKey != "" {
+		require.Equal(t, wantPanelKey, matched["panel_key"])
+	}
 }
 
 func assertNoVPNSecrets(t *testing.T, logged string) {
@@ -273,10 +292,7 @@ func TestVPNWorkerDBScanAndClaimErrorsLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.False(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"stage":"scan_due_subscriptions"`)
-		require.Contains(t, logged, `"reason":"db_sqlstate_57P01"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "", "", "", "scan_due_subscriptions", "db_sqlstate_57P01")
 	})
 
 	t.Run("订阅租约认领失败", func(t *testing.T) {
@@ -299,12 +315,7 @@ func TestVPNWorkerDBScanAndClaimErrorsLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.False(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"subscription_id":"7001"`)
-		require.Contains(t, logged, `"tenant_id":"shop"`)
-		require.Contains(t, logged, `"stage":"claim_subscription"`)
-		require.Contains(t, logged, `"reason":"db_sqlstate_57P01"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "7001", "shop", "", "claim_subscription", "db_sqlstate_57P01")
 	})
 
 	t.Run("流量周期扫描与认领失败", func(t *testing.T) {
@@ -321,10 +332,7 @@ func TestVPNWorkerDBScanAndClaimErrorsLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.False(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"stage":"scan_due_traffic"`)
-		require.Contains(t, logged, `"reason":"db_sqlstate_57P01"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.traffic.worker_failed", "", "", "", "scan_due_traffic", "db_sqlstate_57P01")
 
 		logs.Reset()
 		dbClaimFail := openVPNStubDB(t, &vpnStubSQLHandler{
@@ -345,12 +353,7 @@ func TestVPNWorkerDBScanAndClaimErrorsLogSanitized(t *testing.T) {
 		worked, err = s2.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.False(t, worked)
-		logged = logs.String()
-		require.Contains(t, logged, `"subscription_id":"7002"`)
-		require.Contains(t, logged, `"tenant_id":"shop"`)
-		require.Contains(t, logged, `"stage":"claim_traffic"`)
-		require.Contains(t, logged, `"reason":"db_sqlstate_57P01"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.traffic.worker_failed", "7002", "shop", "", "claim_traffic", "db_sqlstate_57P01")
 	})
 }
 
@@ -406,22 +409,14 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.True(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"subscription_id":"8001"`)
-		require.Contains(t, logged, `"tenant_id":"shop"`)
-		require.Contains(t, logged, `"panel_key":"hk"`)
-		require.Contains(t, logged, `"stage":"operation_panel"`)
-		require.Contains(t, logged, `"reason":"panel_unavailable"`)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "8001", "shop", "hk", "operation_panel", "panel_unavailable")
 
 		logs.Reset()
 		sNoWriter := New(nil, stubWorkerPanel{}, openVPNStubDB(t, makeRowHandler(8002, subscriptionQueued, false)))
 		worked, err = sNoWriter.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.True(t, worked)
-		logged = logs.String()
-		require.Contains(t, logged, `"subscription_id":"8002"`)
-		require.Contains(t, logged, `"stage":"operation_panel"`)
-		require.Contains(t, logged, `"reason":"writer_unavailable"`)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "8002", "shop", "hk", "operation_panel", "writer_unavailable")
 	})
 
 	t.Run("面板Version失败脱敏", func(t *testing.T) {
@@ -436,12 +431,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.True(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"subscription_id":"8003"`)
-		require.Contains(t, logged, `"panel_key":"hk"`)
-		require.Contains(t, logged, `"stage":"panel_version"`)
-		require.Contains(t, logged, `"reason":"panel_authentication"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "8003", "shop", "hk", "panel_version", "panel_authentication")
 	})
 
 	t.Run("面板CreateAccount失败脱敏", func(t *testing.T) {
@@ -456,11 +446,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.True(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"subscription_id":"8004"`)
-		require.Contains(t, logged, `"stage":"panel_create_account"`)
-		require.Contains(t, logged, `"reason":"panel_write_not_sent"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "8004", "shop", "hk", "panel_create_account", "panel_write_not_sent")
 	})
 
 	t.Run("面板FindCreatedAccount失败脱敏", func(t *testing.T) {
@@ -475,11 +461,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.True(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"subscription_id":"8005"`)
-		require.Contains(t, logged, `"stage":"panel_find_created_account"`)
-		require.Contains(t, logged, `"reason":"panel_response"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "8005", "shop", "hk", "panel_find_created_account", "panel_response")
 	})
 
 	t.Run("确认阶段ChangeAccount与事务落盘失败脱敏", func(t *testing.T) {
@@ -498,11 +480,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.True(t, worked)
-		logged := logs.String()
-		require.Contains(t, logged, `"subscription_id":"8006"`)
-		require.Contains(t, logged, `"stage":"confirm_change_account"`)
-		require.Contains(t, logged, `"reason":"panel_unavailable"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "8006", "shop", "hk", "confirm_change_account", "panel_unavailable")
 
 		logs.Reset()
 		matchedExpiry := now.Add(30 * 24 * time.Hour).Unix()
@@ -516,11 +494,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err = sTxFail.processDueSubscriptions(context.Background())
 		require.Error(t, err)
 		require.True(t, worked)
-		logged = logs.String()
-		require.Contains(t, logged, `"subscription_id":"8007"`)
-		require.Contains(t, logged, `"stage":"confirm_transaction"`)
-		require.Contains(t, logged, `"reason":"db_deadlock"`)
-		assertNoVPNSecrets(t, logged)
+		assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "8007", "shop", "hk", "confirm_transaction", "db_deadlock")
 	})
 
 	t.Run("空队列不报错且worked为false，命中流量任务时worked为true", func(t *testing.T) {
@@ -530,7 +504,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err := s.processDueSubscriptions(context.Background())
 		require.NoError(t, err)
 		require.False(t, worked)
-		require.Empty(t, logs.String())
+		require.Empty(t, logs.Entries())
 
 		// 仅有流量周期任务到期（订阅队列为空），且已过有效期直接更新为 trafficElapsed。
 		expiredAt := now.Add(-time.Hour).Unix()
@@ -559,7 +533,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		worked, err = sTraffic.processDueSubscriptions(context.Background())
 		require.NoError(t, err)
 		require.True(t, worked)
-		require.Empty(t, logs.String())
+		require.Empty(t, logs.Entries())
 	})
 }
 
@@ -624,11 +598,5 @@ func TestVPNTrafficPeriodChangeAccountFailureRedacted(t *testing.T) {
 	worked, err := s.processDueSubscriptions(context.Background())
 	require.Error(t, err)
 	require.True(t, worked)
-	logged := logs.String()
-	require.Contains(t, logged, `"subscription_id":"9101"`)
-	require.Contains(t, logged, `"tenant_id":"shop"`)
-	require.Contains(t, logged, `"panel_key":"hk"`)
-	require.Contains(t, logged, `"stage":"traffic_change_account"`)
-	require.Contains(t, logged, `"reason":"panel_response"`)
-	assertNoVPNSecrets(t, logged)
+	assertVPNWorkerLog(t, logs, "vpn.traffic.worker_failed", "9101", "shop", "hk", "traffic_change_account", "panel_response")
 }

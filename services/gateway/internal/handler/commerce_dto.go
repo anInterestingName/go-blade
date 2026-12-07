@@ -589,6 +589,12 @@ type commerceSKUVO struct {
 	EffectiveExchangeNotice string `json:"effective_exchange_notice,omitempty"`
 	// EffectiveCardFormat 表示生效的卡密格式模板。
 	EffectiveCardFormat *commerceCardFormatVO `json:"effective_card_format,omitempty"`
+	// CoverAttachID 表示规格专属封面附件ID（未独立设置时省略）。
+	CoverAttachID commerceID `json:"cover_attach_id,omitempty"`
+	// CoverURL 表示规格专属封面访问路径（未独立设置时省略）。
+	CoverURL string `json:"cover_url,omitempty"`
+	// EffectiveCoverURL 表示生效封面访问路径（SKU 专属优先，否则回退所属商品主图）。
+	EffectiveCoverURL string `json:"effective_cover_url,omitempty"`
 }
 
 func commerceSKUView(r *v1.SKU) commerceSKUVO {
@@ -622,6 +628,9 @@ func commerceSKUView(r *v1.SKU) commerceSKUVO {
 		EffectiveUsageGuide:      r.GetEffectiveUsageGuide(),
 		EffectiveExchangeNotice:  r.GetEffectiveExchangeNotice(),
 		EffectiveCardFormat:      commerceCardFormatView(r.GetEffectiveCardFormat()),
+		CoverAttachID:            commerceViewID(r.GetCoverAttachId()),
+		CoverURL:                 r.GetCoverUrl(),
+		EffectiveCoverURL:        r.GetEffectiveCoverUrl(),
 	}
 	if version := r.GetEntitlementVersion(); version != nil {
 		view := commerceEntitlementView(version)
@@ -1196,6 +1205,8 @@ type commerceOrderVO struct {
 	DirectPurchaseID commerceID `json:"direct_purchase_id,omitempty"`
 	// RechargeID 表示关联收款单ID。
 	RechargeID commerceID `json:"recharge_id,omitempty"`
+	// CoverURL 表示订单成交时的冻结封面访问路径（历史旧单或无图省略）。
+	CoverURL string `json:"cover_url,omitempty"`
 }
 
 type commerceReservationVO struct {
@@ -1204,7 +1215,7 @@ type commerceReservationVO struct {
 }
 
 func commerceOrderView(r *v1.Order) commerceOrderVO {
-	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductID: commerceViewID(r.GetProductId()), SKUID: commerceViewID(r.GetSkuId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable(), BalancePoints: r.GetBalancePoints(), CashPoints: r.GetCashPoints(), CashAmountFen: r.GetCashAmountFen(), CashMethod: r.GetCashMethod(), DirectPurchaseID: commerceViewID(r.GetDirectPurchaseId()), RechargeID: commerceViewID(r.GetRechargeId())}
+	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductID: commerceViewID(r.GetProductId()), SKUID: commerceViewID(r.GetSkuId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable(), BalancePoints: r.GetBalancePoints(), CashPoints: r.GetCashPoints(), CashAmountFen: r.GetCashAmountFen(), CashMethod: r.GetCashMethod(), DirectPurchaseID: commerceViewID(r.GetDirectPurchaseId()), RechargeID: commerceViewID(r.GetRechargeId()), CoverURL: r.GetCoverUrl()}
 	if period := r.GetReservation(); period != nil {
 		out.Reservation = &commerceReservationVO{StartsAt: period.GetStartsAt(), ExpiresAt: period.GetExpiresAt()}
 	}
@@ -1256,10 +1267,12 @@ type commerceOrderItemVO struct {
 	Refundable bool `json:"refundable"`
 	// CardFormat 是下单时生效的卡密格式模板快照。
 	CardFormat *commerceCardFormatVO `json:"card_format,omitempty"`
+	// CoverURL 是下单时生效的规格或商品封面访问路径快照。
+	CoverURL string `json:"cover_url,omitempty"`
 }
 
 func commerceOrderItemView(r *v1.OrderItem) commerceOrderItemVO {
-	return commerceOrderItemVO{ID: commerceViewID(r.GetId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), SKUCode: r.GetSkuCode(), PointsPrice: r.GetPointsPrice(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), ProductAssetID: commerceViewID(r.GetProductAssetId()), AssetDisplayName: r.GetAssetDisplayName(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), ExchangeNotice: r.GetExchangeNotice(), Refundable: r.GetRefundable(), CardFormat: commerceCardFormatView(r.GetCardFormat())}
+	return commerceOrderItemVO{ID: commerceViewID(r.GetId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), SKUCode: r.GetSkuCode(), PointsPrice: r.GetPointsPrice(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), ProductAssetID: commerceViewID(r.GetProductAssetId()), AssetDisplayName: r.GetAssetDisplayName(), UsageButtonText: r.GetUsageButtonText(), RedeemURL: r.GetRedeemUrl(), UsageGuide: r.GetUsageGuide(), ExchangeNotice: r.GetExchangeNotice(), Refundable: r.GetRefundable(), CardFormat: commerceCardFormatView(r.GetCardFormat()), CoverURL: r.GetCoverUrl()}
 }
 
 type commerceOrderDetailVO struct {

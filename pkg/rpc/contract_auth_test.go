@@ -2,7 +2,6 @@
 package rpc
 
 import (
-	"bytes"
 	"context"
 	"math"
 	"net"
@@ -13,10 +12,10 @@ import (
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -435,10 +434,7 @@ func TestContractAuthHealthAndFailClosed(t *testing.T) {
 	reg, _ := buildContractTestRegistry(t)
 	authz := &fakeContractAuthorizer{}
 
-	var logBuf bytes.Buffer
-	prev := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logBuf))
-	t.Cleanup(func() { logx.SetWriter(prev) })
+	logCap := logger.CaptureForTest(t)
 
 	ic, err := NewContractAuthInterceptor(ContractAuthOptions{
 		Registry:    reg,
@@ -469,7 +465,7 @@ func TestContractAuthHealthAndFailClosed(t *testing.T) {
 		{name: "malformed full method", method: "not-a-grpc-method"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logBuf.Reset()
+			logCap.Reset()
 			md := metadata.Pairs(
 				authorizationMD, secretToken,
 				MetadataTenantID, "000000",
@@ -483,7 +479,7 @@ func TestContractAuthHealthAndFailClosed(t *testing.T) {
 			})
 			require.False(t, handlerCalled)
 			require.Equal(t, codes.PermissionDenied, status.Code(err))
-			logged := logBuf.String()
+			logged := logCap.Raw()
 			require.Contains(t, logged, `"reason":"unregistered_method"`)
 			require.Contains(t, logged, `"direction":"incoming"`)
 			require.Contains(t, logged, tc.method)
@@ -914,14 +910,11 @@ func TestContractAuthRealtimeResolveAndTargetUser(t *testing.T) {
 	})
 
 	t.Run("Authorizer error preserved verbatim and sanitized in logs", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		prev := logx.Reset()
-		logx.SetWriter(logx.NewWriter(&logBuf))
-		t.Cleanup(func() { logx.SetWriter(prev) })
+		logCap := logger.CaptureForTest(t)
 
 		const sensitiveErr = "internal-secret-err-detail"
 		for _, code := range []codes.Code{codes.PermissionDenied, codes.Unavailable, codes.Unauthenticated} {
-			logBuf.Reset()
+			logCap.Reset()
 			authz := &fakeContractAuthorizer{returnErr: status.Error(code, sensitiveErr)}
 			ic, err := NewContractAuthInterceptor(ContractAuthOptions{
 				Registry:   reg,
@@ -935,8 +928,8 @@ func TestContractAuthRealtimeResolveAndTargetUser(t *testing.T) {
 			})
 			require.Equal(t, code, status.Code(err))
 			require.Equal(t, sensitiveErr, status.Convert(err).Message())
-			require.Contains(t, logBuf.String(), `"reason":"authorizer_denied"`)
-			require.NotContains(t, logBuf.String(), sensitiveErr)
+			require.Contains(t, logCap.Raw(), `"reason":"authorizer_denied"`)
+			require.NotContains(t, logCap.Raw(), sensitiveErr)
 		}
 	})
 

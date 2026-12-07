@@ -1,7 +1,6 @@
 package mq
 
 import (
-	"bytes"
 	"context"
 	"path/filepath"
 	"sync"
@@ -10,10 +9,10 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/go-blade/pkg/logger"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -59,10 +58,7 @@ func TestOutboxRelay_PanicIsolationSurvivesAndDeliversNext(t *testing.T) {
 	pkgredis.SetRedis(nil)
 	t.Cleanup(func() { pkgredis.SetRedis(nil) })
 
-	var logs bytes.Buffer
-	prevWriter := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	defer logx.SetWriter(prevWriter)
+	capture := logger.CaptureForTest(t)
 
 	dbPath := filepath.Join(t.TempDir(), "outbox_panic.db")
 	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
@@ -102,11 +98,19 @@ func TestOutboxRelay_PanicIsolationSurvivesAndDeliversNext(t *testing.T) {
 	assert.Contains(t, got, "test.outbox.panic:msg-1")
 	assert.Contains(t, got, "test.outbox.panic:msg-2")
 
-	logged := logs.String()
-	assert.Contains(t, logged, "panic recovered in background loop")
-	assert.Contains(t, logged, "outbox_relay")
-	assert.Contains(t, logged, "goroutine ")
-	assert.NotContains(t, logged, "do_not_leak_mq_secret", "MQ Panic 日志不得泄露敏感凭据")
+	var panicEntry map[string]any
+	for _, entry := range capture.Entries() {
+		if entry[logger.FieldEvent] == "mq.background.panic" {
+			panicEntry = entry
+			break
+		}
+	}
+	require.NotNil(t, panicEntry)
+	assert.Equal(t, "ERROR", panicEntry[logger.FieldLevel])
+	assert.Equal(t, "mq.outbox_relay", panicEntry[logger.FieldComponent])
+	assert.Equal(t, "outbox_relay", panicEntry["loop"])
+	assert.Contains(t, panicEntry[logger.FieldStack], "goroutine ")
+	assert.NotContains(t, capture.Raw(), "do_not_leak_mq_secret", "MQ Panic 日志不得泄露敏感凭据")
 }
 
 // TestDelayScheduler_PanicIsolationSurvivesAndDeliversNext 验证 delayScheduler.loop 在单次投递 Panic 后协程存活并继续投递后续消息。
@@ -114,10 +118,7 @@ func TestDelayScheduler_PanicIsolationSurvivesAndDeliversNext(t *testing.T) {
 	pkgredis.SetRedis(nil)
 	t.Cleanup(func() { pkgredis.SetRedis(nil) })
 
-	var logs bytes.Buffer
-	prevWriter := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	defer logx.SetWriter(prevWriter)
+	capture := logger.CaptureForTest(t)
 
 	broker := &panicOnceBroker{panicOn: 1}
 	ds := newDelayScheduler(broker, 15*time.Millisecond, false)
@@ -154,9 +155,17 @@ func TestDelayScheduler_PanicIsolationSurvivesAndDeliversNext(t *testing.T) {
 	assert.Contains(t, got, "test.delay.panic:second-same-batch")
 	assert.Contains(t, got, "test.delay.panic:third-next-tick")
 
-	logged := logs.String()
-	assert.Contains(t, logged, "panic recovered in background loop")
-	assert.Contains(t, logged, "delay_scheduler")
-	assert.Contains(t, logged, "goroutine ")
-	assert.NotContains(t, logged, "do_not_leak_mq_secret", "延迟调度 Panic 日志不得泄露敏感凭据")
+	var panicEntry map[string]any
+	for _, entry := range capture.Entries() {
+		if entry[logger.FieldEvent] == "mq.background.panic" {
+			panicEntry = entry
+			break
+		}
+	}
+	require.NotNil(t, panicEntry)
+	assert.Equal(t, "ERROR", panicEntry[logger.FieldLevel])
+	assert.Equal(t, "mq.delay_scheduler", panicEntry[logger.FieldComponent])
+	assert.Equal(t, "delay_scheduler", panicEntry["loop"])
+	assert.Contains(t, panicEntry[logger.FieldStack], "goroutine ")
+	assert.NotContains(t, capture.Raw(), "do_not_leak_mq_secret", "延迟调度 Panic 日志不得泄露敏感凭据")
 }

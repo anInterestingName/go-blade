@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
-	"github.com/zeromicro/go-zero/core/logx"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
@@ -27,7 +27,27 @@ const (
 var (
 	errAsyncRecorderClosed    = errors.New("async mq recorder is closed")
 	errAsyncRecorderQueueFull = errors.New("async mq recorder buffer is full")
+	pipelineLogger            = logger.Component("logpipeline")
 )
+
+// TruncateRunes 按 Unicode rune（字符）数量安全截断字符串，避免切断多字节 UTF-8 字符。
+// maxRunes <= 0 时返回空串；当字符串 rune 数不超过 maxRunes 时原样返回。
+func TruncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
 
 // Recorder 定义泛型日志记录器契约接口。
 type Recorder[T any] interface {
@@ -135,7 +155,7 @@ type AsyncMQOptions[T any] struct {
 	PublishTimeout time.Duration
 	// Fallback 队列满、记录器已关闭或后台发布超时/失败时的降级记录器（如脱敏本地 LogRecorder）。
 	Fallback Recorder[T]
-	// ServiceName 用于上报 blade_mq_publish_total 指标的低基数服务名标签。
+	// ServiceName 用于上报 blade_logpipeline_events_total 指标的低基数服务名标签。
 	ServiceName string
 	// Metrics 可选 Prometheus 指标收集器（默认使用 metrics.DefaultCollector()）。
 	Metrics *metrics.Collector
@@ -185,7 +205,7 @@ type asyncMQItem[T any] struct {
 }
 
 // AsyncMQRecorder 基于有界通道与后台协程池将日志条目异步投递至 pkg/mq 的泛型记录器。
-// 入队操作非阻塞，当缓冲满、记录器已关闭或后台投递失败时自动降级到 Fallback 并上报 MQ 发布指标。
+// 入队操作非阻塞，当缓冲满、记录器已关闭或后台投递失败时自动降级到 Fallback 并上报 blade_logpipeline_events_total 指标。
 type AsyncMQRecorder[T any] struct {
 	broker         mq.Broker
 	topic          string
@@ -285,16 +305,17 @@ func (r *AsyncMQRecorder[T]) Record(ctx context.Context, entry T) error {
 	r.mu.RLock()
 	if r.closed || r.broker == nil {
 		r.mu.RUnlock()
-		r.recordMetric(metrics.MQPublishResultDropped)
+		r.recordMetric(metrics.LogPipelineResultDropped)
 		return r.runFallback(snap.detach(context.Background()), entry, errAsyncRecorderClosed)
 	}
 	select {
 	case r.ch <- asyncMQItem[T]{entry: entry, partitionKey: partitionKey, ctxSnap: snap}:
 		r.mu.RUnlock()
+		r.recordMetric(metrics.LogPipelineResultQueued)
 		return nil
 	default:
 		r.mu.RUnlock()
-		r.recordMetric(metrics.MQPublishResultDropped)
+		r.recordMetric(metrics.LogPipelineResultDropped)
 		return r.runFallback(snap.detach(context.Background()), entry, errAsyncRecorderQueueFull)
 	}
 }
@@ -340,20 +361,30 @@ func (r *AsyncMQRecorder[T]) worker(wg *sync.WaitGroup) {
 		err := r.broker.Publish(pubCtx, r.topic, item.entry, mq.WithKey(item.partitionKey))
 		cancel()
 		if err == nil {
-			r.recordMetric(metrics.MQPublishResultOK)
+			r.recordMetric(metrics.LogPipelineResultOK)
 			continue
 		}
 
 		fallbackCtx := item.ctxSnap.detach(context.Background())
-		logx.WithContext(fallbackCtx).Errorf("[logpipeline] async mq publish failed (topic=%s, service=%s): %v", r.topic, r.serviceName, err)
+		pipelineLogger.Error(fallbackCtx, "async mq publish failed",
+			logger.Event("logpipeline.publish.failed"),
+			logger.String("topic", r.topic),
+			logger.String("pipeline_service", r.serviceName),
+			logger.Err(err),
+		)
 		if r.fallback != nil {
-			r.recordMetric(metrics.MQPublishResultFallback)
+			r.recordMetric(metrics.LogPipelineResultFallback)
 			if fbErr := r.fallback.Record(fallbackCtx, item.entry); fbErr != nil {
-				logx.WithContext(fallbackCtx).Errorf("[logpipeline] async mq fallback record failed (topic=%s, service=%s): %v", r.topic, r.serviceName, fbErr)
+				pipelineLogger.Error(fallbackCtx, "async mq fallback record failed",
+					logger.Event("logpipeline.fallback.failed"),
+					logger.String("topic", r.topic),
+					logger.String("pipeline_service", r.serviceName),
+					logger.Err(fbErr),
+				)
 			}
 			continue
 		}
-		r.recordMetric(metrics.MQPublishResultError)
+		r.recordMetric(metrics.LogPipelineResultError)
 	}
 }
 
@@ -366,11 +397,21 @@ func (r *AsyncMQRecorder[T]) runFallback(ctx context.Context, entry T, cause err
 
 func (r *AsyncMQRecorder[T]) recordMetric(result string) {
 	if r.metrics != nil {
-		r.metrics.RecordMQPublish(r.serviceName, r.topic, result)
+		r.metrics.RecordLogPipelineEvent(r.serviceName, r.topic, result)
 	}
 }
 
-// LogRecorder 将日志条目序列化后直接写入结构化 logx 的泛型本地记录器。
+type jsonRawLogValue json.RawMessage
+
+func (v jsonRawLogValue) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(v), nil
+}
+
+func (v jsonRawLogValue) String() string {
+	return string(v)
+}
+
+// LogRecorder 将日志条目序列化后直接写入结构化 pkg/logger 的泛型本地记录器。
 type LogRecorder[T any] struct {
 	message    string
 	fieldKey   string
@@ -383,7 +424,7 @@ func NewLogRecorder[T any](message, fieldKey string, sanitize func(*T)) *LogReco
 	return newLogRecorder(message, fieldKey, false, sanitize)
 }
 
-// NewErrorLogRecorder 创建无需消息队列的泛型本地结构化异常日志记录器（使用 Errorw 输出）。
+// NewErrorLogRecorder 创建无需消息队列的泛型本地结构化异常日志记录器（使用 ERROR 级别输出）。
 func NewErrorLogRecorder[T any](message, fieldKey string, sanitize func(*T)) *LogRecorder[T] {
 	return newLogRecorder(message, fieldKey, true, sanitize)
 }
@@ -403,7 +444,7 @@ func newLogRecorder[T any](message, fieldKey string, errorLevel bool, sanitize f
 	}
 }
 
-// Record 执行可选脱敏并将条目同步输出到 logx。
+// Record 执行可选脱敏并将条目同步输出到 pkg/logger。
 func (r *LogRecorder[T]) Record(ctx context.Context, entry T) error {
 	if r == nil {
 		return nil
@@ -415,12 +456,13 @@ func (r *LogRecorder[T]) Record(ctx context.Context, entry T) error {
 	if err != nil {
 		return err
 	}
-	field := logx.Field(r.fieldKey, json.RawMessage(raw))
+	eventName := "logpipeline." + strings.TrimSpace(r.fieldKey)
+	attr := logger.Any(r.fieldKey, jsonRawLogValue(raw))
 	if r.errorLevel {
-		logx.WithContext(ctx).Errorw(r.message, field)
+		pipelineLogger.Error(ctx, r.message, logger.Event(eventName), attr)
 		return nil
 	}
-	logx.WithContext(ctx).Infow(r.message, field)
+	pipelineLogger.Info(ctx, r.message, logger.Event(eventName), attr)
 	return nil
 }
 

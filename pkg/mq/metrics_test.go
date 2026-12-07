@@ -1,7 +1,6 @@
 package mq
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
@@ -19,7 +19,6 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zeromicro/go-zero/core/logx"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
@@ -182,10 +181,7 @@ func TestRedisStreamBroker_StreamMaxLenCapacityAlertThrottledAndSanitized(t *tes
 	_, err := pkgredis.InitRedis(pkgredis.Config{Host: mr.Addr(), Type: zeroredis.NodeType})
 	require.NoError(t, err)
 
-	var logs bytes.Buffer
-	prevWriter := logx.Reset()
-	logx.SetWriter(logx.NewWriter(&logs))
-	defer logx.SetWriter(prevWriter)
+	capture := logger.CaptureForTest(t)
 
 	collector := metrics.NewCollector()
 	broker, err := NewRedisStreamBroker(Config{
@@ -214,18 +210,26 @@ func TestRedisStreamBroker_StreamMaxLenCapacityAlertThrottledAndSanitized(t *tes
 	}, WithGroup("cap-group")))
 
 	require.Eventually(t, func() bool {
-		return consumed.Load() == 8 && strings.Contains(logs.String(), "approaching StreamMaxLen threshold")
+		return consumed.Load() == 8 && strings.Contains(capture.Raw(), "approaching StreamMaxLen threshold")
 	}, 2*time.Second, 15*time.Millisecond)
 
 	// 等待多个 ReclaimInterval 巡检周期，确认默认 1 分钟节流窗口内仅输出 1 次告警
 	time.Sleep(80 * time.Millisecond)
 
-	logged := logs.String()
-	assert.Equal(t, 1, strings.Count(logged, "approaching StreamMaxLen threshold"), "达到 80% 阈值告警应受节流控制")
-	assert.Contains(t, logged, "xlen=8")
-	assert.Contains(t, logged, "threshold=8")
-	assert.Contains(t, logged, "max_len=10")
-	assert.NotContains(t, logged, secretPayload, "容量告警日志严禁包含消息载荷")
+	var alertEntries []map[string]any
+	for _, entry := range capture.Entries() {
+		if entry[logger.FieldEvent] == "mq.redis.capacity.alert" {
+			alertEntries = append(alertEntries, entry)
+		}
+	}
+	require.Len(t, alertEntries, 1, "达到 80% 阈值告警应受节流控制")
+	assert.Equal(t, "WARN", alertEntries[0][logger.FieldLevel])
+	assert.Equal(t, "mq.redis", alertEntries[0][logger.FieldComponent])
+	assert.Equal(t, true, alertEntries[0]["alert"])
+	assert.Equal(t, float64(8), alertEntries[0]["xlen"])
+	assert.Equal(t, float64(8), alertEntries[0]["threshold"])
+	assert.Equal(t, float64(10), alertEntries[0]["max_len"])
+	assert.NotContains(t, capture.Raw(), secretPayload, "容量告警日志严禁包含消息载荷")
 
 	body := scrapeCollectorMetrics(t, collector)
 	assert.Contains(t, body, `blade_mq_stream_backlog{service="service-cap-alert",state="length",topic="blade.capacity.alert"} 8`)

@@ -2,12 +2,16 @@ package database
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/trace"
 	"github.com/stretchr/testify/assert"
@@ -38,24 +42,92 @@ func TestConfigDefaults(t *testing.T) {
 }
 
 func TestGormLogger(t *testing.T) {
+	cap := logger.CaptureForTest(t)
 	l := NewGormLogger(100*time.Millisecond, gormlogger.Info)
-	if l.SlowThreshold != 100*time.Millisecond {
-		t.Fatalf("unexpected slowThreshold: %v", l.SlowThreshold)
-	}
+	require.Equal(t, 100*time.Millisecond, l.SlowThreshold)
 
 	l2 := l.LogMode(gormlogger.Warn)
-	if l2.(*GormLogger).LogLevel != gormlogger.Warn {
-		t.Fatalf("unexpected LogLevel: %v", l2.(*GormLogger).LogLevel)
-	}
+	require.Equal(t, gormlogger.Warn, l2.(*GormLogger).LogLevel)
 
 	ctx := context.Background()
-	// 验证日志打印无 panic
 	l.Info(ctx, "test info: %s", "arg")
-	l.Warn(ctx, "test warn: %s", "arg")
-	l.Error(ctx, "test error: %s", "arg")
+	_, _, warnLine, _ := runtime.Caller(0)
+	l.Warn(ctx, "test warn: %s", "arg") // warnLine + 1
+	_, _, errLine, _ := runtime.Caller(0)
+	l.Error(ctx, "test error: %s", "arg") // errLine + 1
 	l.Trace(ctx, time.Now().Add(-50*time.Millisecond), func() (string, int64) {
 		return "SELECT 1", 1
 	}, nil)
+	_, _, slowLine, _ := runtime.Caller(0)
+	l.Trace(ctx, time.Now().Add(-250*time.Millisecond), func() (string, int64) {
+		return "SELECT * FROM blade_user", 12
+	}, nil) // slowLine + 1
+	_, _, traceErrLine, _ := runtime.Caller(0)
+	l.Trace(ctx, time.Now().Add(-10*time.Millisecond), func() (string, int64) {
+		return "SELECT broken", 0
+	}, errors.New("syntax error")) // traceErrLine + 1
+
+	entries := cap.Entries()
+	require.Len(t, entries, 6)
+
+	// 1. Info
+	require.Equal(t, "INFO", entries[0][logger.FieldLevel])
+	require.Equal(t, "gorm", entries[0][logger.FieldComponent])
+	require.Equal(t, "db.info", entries[0][logger.FieldEvent])
+	require.Equal(t, "test info: arg", entries[0][logger.FieldMessage])
+
+	// 2. Warn：真实 WARN 级别、无 [WARN] 文本前缀、caller 指向真实调用点
+	require.Equal(t, "WARN", entries[1][logger.FieldLevel])
+	require.Equal(t, "gorm", entries[1][logger.FieldComponent])
+	require.Equal(t, "db.warn", entries[1][logger.FieldEvent])
+	require.Equal(t, "test warn: arg", entries[1][logger.FieldMessage])
+	require.NotContains(t, entries[1][logger.FieldMessage], "[WARN]")
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", warnLine+1), entries[1][logger.FieldCaller])
+
+	// 3. Error
+	require.Equal(t, "ERROR", entries[2][logger.FieldLevel])
+	require.Equal(t, "db.error", entries[2][logger.FieldEvent])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", errLine+1), entries[2][logger.FieldCaller])
+
+	// 4. Trace 正常查询
+	require.Equal(t, "INFO", entries[3][logger.FieldLevel])
+	require.Equal(t, "gorm", entries[3][logger.FieldComponent])
+	require.Equal(t, "db.query", entries[3][logger.FieldEvent])
+	require.Equal(t, "SELECT 1", entries[3][logger.FieldSQL])
+	require.Equal(t, float64(1), entries[3][logger.FieldRows])
+	require.Contains(t, entries[3], logger.FieldDurationMs)
+
+	// 5. Trace 慢查询：真实 WARN 级别 + slow_threshold_ms + 真实 caller
+	require.Equal(t, "WARN", entries[4][logger.FieldLevel])
+	require.Equal(t, "gorm", entries[4][logger.FieldComponent])
+	require.Equal(t, "db.slow_query", entries[4][logger.FieldEvent])
+	require.Equal(t, float64(100), entries[4][logger.FieldSlowThresholdMs])
+	require.Equal(t, float64(12), entries[4][logger.FieldRows])
+	require.Equal(t, "SELECT * FROM blade_user", entries[4][logger.FieldSQL])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", slowLine+1), entries[4][logger.FieldCaller])
+
+	// 6. Trace 查询错误
+	require.Equal(t, "ERROR", entries[5][logger.FieldLevel])
+	require.Equal(t, "gorm", entries[5][logger.FieldComponent])
+	require.Equal(t, "db.error", entries[5][logger.FieldEvent])
+	require.Equal(t, "syntax error", entries[5][logger.FieldError])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", traceErrLine+1), entries[5][logger.FieldCaller])
+
+	// 7. 通过真实 GORM DB.Exec 调用时，caller 仍跳过 gorm.io/gorm 与 database/logger.go 指向业务调用点
+	cap.Reset()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: NewGormLogger(100*time.Millisecond, gormlogger.Error)})
+	require.NoError(t, err)
+	sqlDB, _ := db.DB()
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	_, _, execLine, _ := runtime.Caller(0)
+	err = db.WithContext(ctx).Exec("SELECT * FROM non_existent_table_for_caller_check").Error // execLine + 1
+	require.Error(t, err)
+	execEntry := cap.Last()
+	require.NotNil(t, execEntry)
+	require.Equal(t, "ERROR", execEntry[logger.FieldLevel])
+	require.Equal(t, "db.error", execEntry[logger.FieldEvent])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", execLine+1), execEntry[logger.FieldCaller])
 }
 
 type sampleTracedEntity struct {

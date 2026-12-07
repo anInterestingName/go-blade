@@ -15,16 +15,18 @@ import (
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+var batch4aLogger = logger.Component("system.server.batch4a")
 
 const (
 	maxClientLogBatchSize = 50
@@ -125,7 +127,10 @@ func (s *SystemServer) UpdateUserInfo(ctx context.Context, req *systemv1.UpdateU
 		Where("id = ? AND is_deleted = 0 AND email_revision = ?", userID, existing.EmailRevision).
 		Updates(updates)
 	if result.Error != nil {
-		logx.WithContext(ctx).Errorf("update self user info failed: %v", result.Error)
+		batch4aLogger.Error(ctx, "update self user info failed",
+			logger.Event("system.user.update_self_failed"),
+			logger.Err(result.Error),
+		)
 		if isUniqueConstraintErr(result.Error) {
 			return nil, userUniqueWriteError(result.Error)
 		}
@@ -282,6 +287,23 @@ func (s *SystemServer) ListUsualLogs(ctx context.Context, req *systemv1.ListUsua
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
 	current, size := normalizePage(req.GetCurrent(), req.GetSize())
+
+	var startAt, endAt *time.Time
+	if raw := strings.TrimSpace(req.GetStartTime()); raw != "" {
+		parsed, err := parseLogFilterTime(raw, false)
+		if err != nil {
+			return nil, err
+		}
+		startAt = &parsed
+	}
+	if raw := strings.TrimSpace(req.GetEndTime()); raw != "" {
+		parsed, err := parseLogFilterTime(raw, true)
+		if err != nil {
+			return nil, err
+		}
+		endAt = &parsed
+	}
+
 	if !s.svcCtx.DB.Migrator().HasTable(&model.UsualLog{}) {
 		return &systemv1.ListUsualLogsResponse{
 			Records: []*systemv1.UsualLogInfo{},
@@ -293,32 +315,46 @@ func (s *SystemServer) ListUsualLogs(ctx context.Context, req *systemv1.ListUsua
 
 	query := s.svcCtx.DB.WithContext(ctx).Model(&model.UsualLog{})
 	if svcID := strings.TrimSpace(req.GetServiceId()); svcID != "" {
-		query = query.Where("service_id LIKE ?", "%"+svcID+"%")
+		query = query.Where(`service_id LIKE ? ESCAPE '\'`, "%"+escapeLikePattern(svcID)+"%")
 	}
 	if host := strings.TrimSpace(req.GetServerHost()); host != "" {
-		query = query.Where("server_host LIKE ?", "%"+host+"%")
+		query = query.Where(`server_host LIKE ? ESCAPE '\'`, "%"+escapeLikePattern(host)+"%")
 	}
 	if level := strings.TrimSpace(req.GetLogLevel()); level != "" {
-		query = query.Where("UPPER(log_level) = ?", strings.ToUpper(level))
+		query = query.Where("log_level = ?", strings.ToUpper(level))
 	}
 	if logID := strings.TrimSpace(req.GetLogId()); logID != "" {
-		query = query.Where("log_id LIKE ?", "%"+logID+"%")
+		query = query.Where(`log_id LIKE ? ESCAPE '\'`, "%"+escapeLikePattern(logID)+"%")
 	}
 	if uri := strings.TrimSpace(req.GetRequestUri()); uri != "" {
-		query = query.Where("request_uri LIKE ?", "%"+uri+"%")
+		query = query.Where(`request_uri LIKE ? ESCAPE '\'`, "%"+escapeLikePattern(uri)+"%")
+	}
+	if startAt != nil {
+		query = query.Where("create_time >= ?", *startAt)
+	}
+	if endAt != nil {
+		query = query.Where("create_time <= ?", *endAt)
 	}
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		logx.WithContext(ctx).Errorf("count usual logs failed: %v", err)
+		batch4aLogger.Error(ctx, "count usual logs failed",
+			logger.Event("system.usual_log.count_failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "查询通用日志总数失败")
 	}
 
 	var rows []model.UsualLog
-	offset := int((current - 1) * size)
-	if err := query.Order("create_time desc, id desc").Offset(offset).Limit(int(size)).Find(&rows).Error; err != nil {
-		logx.WithContext(ctx).Errorf("list usual logs failed: %v", err)
-		return nil, status.Error(codes.Internal, "查询通用日志列表失败")
+	if total > 0 {
+		offset := int((current - 1) * size)
+		if err := query.Order("create_time desc, id desc").Offset(offset).Limit(int(size)).Find(&rows).Error; err != nil {
+			batch4aLogger.Error(ctx, "list usual logs failed",
+				logger.Event("system.usual_log.list_failed"),
+				logger.Err(err),
+			)
+			return nil, status.Error(codes.Internal, "查询通用日志列表失败")
+		}
 	}
 
 	records := make([]*systemv1.UsualLogInfo, 0, len(rows))
@@ -346,7 +382,9 @@ func (s *SystemServer) GetUsualLog(ctx context.Context, req *systemv1.GetUsualLo
 	}
 
 	var row model.UsualLog
-	if err := s.svcCtx.DB.WithContext(ctx).Where("id = ?", req.GetId()).First(&row).Error; err != nil {
+	if err := s.svcCtx.DB.WithContext(ctx).
+		Where("id = ? AND tenant_id = ?", req.GetId(), tenant.FromTenant(ctx)).
+		First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Error(codes.NotFound, "日志记录不存在")
 		}
@@ -379,7 +417,7 @@ func (s *SystemServer) ReportUsualLogs(ctx context.Context, req *systemv1.Report
 	traceID := trace.TraceIDFromContext(ctx)
 
 	records := make([]model.UsualLog, 0, len(req.GetLogs()))
-	now := time.Now()
+	now := time.Now().UTC()
 	for idx, item := range req.GetLogs() {
 		if item == nil {
 			continue
@@ -396,7 +434,7 @@ func (s *SystemServer) ReportUsualLogs(ctx context.Context, req *systemv1.Report
 		host, reqURI := parseSanitizedURL(rawURL)
 		logData := sanitizeClientLogText(item.GetTime(), 64)
 		if logData == "" {
-			logData = now.Format("2006-01-02 15:04:05")
+			logData = now.Format(time.RFC3339)
 		}
 		if msg != "" {
 			logData = truncateRunes(logData+" | "+msg, 500)
@@ -440,7 +478,10 @@ func (s *SystemServer) ReportUsualLogs(ctx context.Context, req *systemv1.Report
 	}
 
 	if err := s.svcCtx.DB.WithContext(ctx).Create(&records).Error; err != nil {
-		logx.WithContext(ctx).Errorf("persist reported usual logs failed: %v", err)
+		batch4aLogger.Error(ctx, "persist reported usual logs failed",
+			logger.Event("system.usual_log.report_failed"),
+			logger.Err(err),
+		)
 		return nil, status.Error(codes.Internal, "保存上报日志失败")
 	}
 
@@ -450,10 +491,7 @@ func (s *SystemServer) ReportUsualLogs(ctx context.Context, req *systemv1.Report
 }
 
 func toUsualLogInfo(row *model.UsualLog) *systemv1.UsualLogInfo {
-	createTime := ""
-	if !row.CreateTime.IsZero() {
-		createTime = row.CreateTime.Format("2006-01-02 15:04:05")
-	}
+	createTime := formatLogTimeRFC3339(row.CreateTime)
 	logData := row.LogData
 	if strings.TrimSpace(logData) == "" {
 		logData = createTime

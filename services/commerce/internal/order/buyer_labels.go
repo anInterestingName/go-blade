@@ -9,10 +9,10 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/commerce/internal/domain"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -23,6 +23,8 @@ const (
 	buyerBatchSize   = 100
 	buyerOptionLimit = 20
 )
+
+var orderLogger = logger.Component("commerce.order")
 
 // BuyerLabelClient 定义 System 的业务引用名称读取契约。
 type BuyerLabelClient interface {
@@ -81,7 +83,10 @@ func (d BuyerDirectory) attach(ctx context.Context, rows []*v1.Order, known []*s
 		if len(ids) > 0 {
 			found, err := d.lookup(ctx, ids, "")
 			if err != nil {
-				logx.WithContext(ctx).Errorf("订单兑换人名称查询失败 code=%s", status.Code(err))
+				orderLogger.Warn(ctx, "订单兑换人名称查询失败",
+					logger.Event("commerce.order.buyer_labels.failed"),
+					logger.String(logger.FieldGRPCCode, status.Code(err).String()),
+				)
 			}
 			for _, user := range found {
 				users[user.GetId()] = user

@@ -164,7 +164,7 @@ func TestPostgreSQLVPNWorkerLoggingAndWorkedSemantics(t *testing.T) {
 	worked, err := emptySrv.processDueSubscriptions(t.Context())
 	require.NoError(t, err)
 	require.False(t, worked)
-	require.Empty(t, logs.String())
+	require.Empty(t, logs.Entries())
 
 	// 写入一条到期 QUEUED 订阅，注入含敏感凭据与订阅链接的面板 Version 故障，验证脱敏日志且 worked=true。
 	subID := snowflake.ID(9955001)
@@ -189,13 +189,7 @@ func TestPostgreSQLVPNWorkerLoggingAndWorkedSemantics(t *testing.T) {
 	worked, err = srv.processDueSubscriptions(t.Context())
 	require.Error(t, err)
 	require.True(t, worked)
-	logged := logs.String()
-	require.Contains(t, logged, `"subscription_id":"9955001"`)
-	require.Contains(t, logged, `"tenant_id":"shop"`)
-	require.Contains(t, logged, `"panel_key":"hk"`)
-	require.Contains(t, logged, `"stage":"panel_version"`)
-	require.Contains(t, logged, `"reason":"panel_authentication"`)
-	assertNoVPNSecrets(t, logged)
+	assertVPNWorkerLog(t, logs, "vpn.subscription.worker_failed", "9955001", "shop", "hk", "panel_version", "panel_authentication")
 }
 
 // TestPostgreSQLVPNSkipLockedSkipsLockedRow 直接验证订阅与流量认领 SQL 在 PostgreSQL 上通过 FOR UPDATE SKIP LOCKED 零阻塞跳过被锁定行。

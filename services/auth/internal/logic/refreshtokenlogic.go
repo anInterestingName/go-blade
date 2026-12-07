@@ -11,12 +11,10 @@ import (
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/go-blade/services/auth/internal/types"
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // RefreshTokenLogic 刷新 Token 逻辑处理器。
 type RefreshTokenLogic struct {
-	logx.Logger
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
 }
@@ -24,7 +22,6 @@ type RefreshTokenLogic struct {
 // NewRefreshTokenLogic 构造 RefreshTokenLogic 实例。
 func NewRefreshTokenLogic(ctx context.Context, svcCtx *svc.ServiceContext) *RefreshTokenLogic {
 	return &RefreshTokenLogic{
-		Logger: logx.WithContext(ctx),
 		ctx:    ctx,
 		svcCtx: svcCtx,
 	}

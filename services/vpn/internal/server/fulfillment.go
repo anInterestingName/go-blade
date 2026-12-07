@@ -14,10 +14,10 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/fulfillment"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
-	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -45,7 +45,12 @@ func (f *fulfillmentBackend) commerceFulfillmentEnabled(ctx context.Context) (bo
 	}
 	res, err := f.vpn.settings.GetServiceBool(ctx, vpnv1.CommerceFulfillmentEnabled, settings.ReadAuthoritative)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("[vpn-settings] read %s failed tenant=%s: %v", vpnv1.KeyCommerceFulfillmentEnabled, tenant.FromTenant(ctx), err)
+		vpnSettingsLogger.Error(ctx, "读取 VPN 商城履约受管设置失败",
+			logger.Event("vpn.settings.read_failed"),
+			logger.String("setting_key", vpnv1.KeyCommerceFulfillmentEnabled),
+			logger.String(logger.FieldTenantID, tenant.FromTenant(ctx)),
+			logger.Err(err),
+		)
 		return false, status.Error(codes.Unavailable, "VPN 商城履约设置暂不可读取")
 	}
 	return res.Value, nil

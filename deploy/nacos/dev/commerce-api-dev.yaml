@@ -21,6 +21,9 @@ CardKeyringFile: ../../dist/service-secrets/commerce-card-keyring.yaml
 System:
   Timeout: 3000
 
+Resource:
+  Timeout: 5000
+
 # 运行时设置与用户目录统一复用公共 RPC 机器 JWT，无静态服务密钥。
 AccountRoster: {}
 Settings: {}
