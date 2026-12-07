@@ -182,6 +182,11 @@ echo "==> Checking logging anti-regression gate..."
 go run ./scripts/check-logging.go
 echo "Logging anti-regression gate passed."
 
+echo ""
+echo "==> Checking architecture & deployment redline gate..."
+go run ./scripts/check-arch.go
+echo "Architecture & deployment redline gate passed."
+
 TEST_FLAGS=("-json" "-count=1" "-timeout=$TEST_TIMEOUT")
 if [[ $RACE -eq 1 ]]; then
     if command -v gcc >/dev/null 2>&1; then

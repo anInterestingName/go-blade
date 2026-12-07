@@ -114,6 +114,12 @@ go run ./scripts/check-logging.go
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "Logging anti-regression gate passed." -ForegroundColor Green
 
+# 3c. 架构、SQL 迁移与生产部署静态红线门禁
+Write-Host "`n==> Checking architecture & deployment redline gate..." -ForegroundColor Cyan
+go run ./scripts/check-arch.go
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "Architecture & deployment redline gate passed." -ForegroundColor Green
+
 # 4. 检测 -Race 所需的 CGO / GCC 编译器环境
 $UseRace = $false
 if ($Race) {

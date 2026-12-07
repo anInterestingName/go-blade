@@ -24,94 +24,151 @@ echo "<GITHUB_READ_PACKAGES_PAT>" | docker login ghcr.io -u <github-username> --
 
 ---
 
-## 2. 准备服务器目录、PKI 证书与密钥环
+## 2. 准备服务器标准部署目录（`/opt/staratlas`）、PKI 证书与密钥环
+
+为兼顾首期单机 Compose 快速上线与后续多实例 / 集群平滑扩容，生产宿主机统一采用如下无状态发布与职责隔离目录结构（可通过环境变量 `STARATLAS_ROOT` 自定义，默认 `/opt/staratlas`）：
+
+```text
+/opt/staratlas/
+├── releases/
+│   ├── <tag>/              # 每次发版的部署清单快照（只读留档，便于快速切换版本）
+│   └── current -> <tag>    # 当前生效版本软链接（releases/current/deploy/docker-compose/prod）
+├── env/
+│   ├── infra.env           # 基础设施栈凭据（权限 600）
+│   └── app.env             # 应用栈发布配置与一次性 ops 参数（权限 600）
+├── secrets/                # 按节点职责隔离的凭据目录（权限 700）
+│   ├── ingress/            # 公网边缘入口 TLS 证书（仅边缘 ingress 节点需要）
+│   ├── pki/                # 内网 RPC PKI CA 与签名证书
+│   ├── commerce/           # 商城卡密 / 支付密钥环（仅 commerce 节点挂载）
+│   └── vpn/                # VPN 面板密钥环（仅启用 vpn 节点挂载）
+└── shared/                 # 跨版本持久化与备份目录
+    ├── data/               # 本地持久化数据卷（多实例阶段切换为托管 DB/Redis 与 S3）
+    └── backups/            # 数据库与 Nacos 配置定期备份
+```
+
+初始化命令（仅首次部署执行）：
 
 ```bash
-sudo mkdir -p /opt/blade/secrets/{pki,ingress,commerce,vpn}
-sudo chmod 700 /opt/blade/secrets
+sudo mkdir -p /opt/staratlas/{releases,env,shared/{data,backups}} \
+  /opt/staratlas/secrets/{ingress,pki,commerce,vpn}
+sudo chmod 700 /opt/staratlas/env /opt/staratlas/secrets /opt/staratlas/secrets/*
+
+# 首次放置发布清单快照（示例 tag 为 v1.0.0）并建立 current 软链接
+# sudo git clone --depth 1 --branch <tag> <repo-url> /opt/staratlas/releases/<tag>
+sudo ln -sfn /opt/staratlas/releases/<tag> /opt/staratlas/releases/current
 ```
 
 后端容器默认以 `root` 运行，目录与密钥文件保持 `root:root`（`700`/`600`）即可直接读取：
 
-1. **`/opt/blade/secrets/pki/`**：私有 CA `ca.pem`、`nacos-tls.pem`/`nacos-tls-key.pem`、`hydra-rpc.pem`/`hydra-rpc-key.pem`，以及各后端接收端 `service-{system,resource,auth,desk,ai,commerce,vpn}.pem` 与对应 `-key.pem`（证书 SAN 须包含 `service-<name>`；容器只通过 Nacos HTTPS 内存读取，仅 `nacos-tls` / `hydra-rpc` / `rpc-bootstrap` 读取该目录）。
-2. **`/opt/blade/secrets/ingress/`**：公网站点 TLS 证书 `ingress-cert.pem` 与私钥 `ingress-key.pem`。
-3. **`/opt/blade/secrets/commerce/card-keyring.yaml`**：商城卡密密钥环文件（如启用 `--profile vpn`，另备 `/opt/blade/secrets/vpn/panel-keyring.json`）。务必离线加密备份！
+1. **`/opt/staratlas/secrets/pki/`**：私有 CA `ca.pem`、`nacos-tls.pem`/`nacos-tls-key.pem`、`hydra-rpc.pem`/`hydra-rpc-key.pem`，以及各后端接收端 `service-{system,resource,auth,desk,ai,commerce,vpn}.pem` 与对应 `-key.pem`（证书 SAN 须包含 `service-<name>`；容器只通过 Nacos HTTPS 内存读取，仅 `nacos-tls` / `hydra-rpc` / `rpc-bootstrap` 读取该目录）。
+2. **`/opt/staratlas/secrets/ingress/`**：公网站点 TLS 证书 `ingress-cert.pem` 与私钥 `ingress-key.pem`。
+3. **`/opt/staratlas/secrets/commerce/card-keyring.yaml`**：商城卡密密钥环文件（如启用 `--profile vpn`，另备 `/opt/staratlas/secrets/vpn/panel-keyring.json`）。务必离线加密备份！
+
+> **集群与多实例平滑演进说明**：
+> - `releases/<tag>` + `current` 软链接与 `/opt/staratlas/env`、`/opt/staratlas/secrets` 完全解耦，版本回滚仅需切换 `current` 并 `up -d`。
+> - 后续扩至多节点 / Kubernetes / Swarm 集群时：`secrets/` 已按角色拆分为 `ingress` / `pki` / `commerce` / `vpn`，可只向对应角色节点或 Secret 卷最小化分发；无状态业务实例（`service-*`）可直接多副本水平扩展，仅需在 Nacos `resource-api-prod.yaml` 将 `OSS` 切换为外置 S3/MinIO、并将 PostgreSQL/Redis 指向托管高可用集群。
 
 ---
 
-## 3. 第一步：独立部署中间件栈
+## 3. 上线前一键预检（`preflight.sh`）
 
-> 若 PostgreSQL 或 Redis 使用外部托管云服务，可保留 `nacos` / `nacos-tls` / `hydra` / `hydra-rpc`，并在 `.env.infra` / Nacos 中替换对应连接参数。
+在执行中间件启动或应用发布前，强烈建议运行内置只读预检脚本校验宿主机依赖、目录权限、`infra.env` / `app.env` 关键参数、选项 A 边界、PKI 证书链与 SAN、密钥环以及 Compose 渲染合法性：
 
 ```bash
-cd /opt/blade/go-blade/deploy/docker-compose/prod
-cp .env.infra.example .env.infra
-chmod 600 .env.infra
-# 编辑 .env.infra 填写高强度随机密钥（可用 openssl rand -base64 32 生成）
+cd /opt/staratlas/releases/current/deploy/docker-compose/prod
+
+# 全量校验（若同时启用 VPN，追加 --with-vpn）
+bash ./preflight.sh --root /opt/staratlas --role all
+
+# 也可按节点职责单独预检（infra / app / edge）：
+# bash ./preflight.sh --role infra --infra-env /opt/staratlas/env/infra.env
+# bash ./preflight.sh --role app --app-env /opt/staratlas/env/app.env --check-nacos
+```
+
+---
+
+## 4. 第一步：独立部署中间件栈
+
+> 若 PostgreSQL 或 Redis 使用外部托管云服务，可保留 `nacos` / `nacos-tls` / `hydra` / `hydra-rpc`，并在 `infra.env` / Nacos 中替换对应连接参数。
+
+```bash
+cd /opt/staratlas/releases/current/deploy/docker-compose/prod
+cp .env.infra.example /opt/staratlas/env/infra.env
+chmod 600 /opt/staratlas/env/infra.env
+# 编辑 /opt/staratlas/env/infra.env 填写高强度随机密钥（可用 openssl rand -base64 32 生成）
 # 注意：blade-net 默认固定使用 172.30.0.0/24（可通过 BLADE_NETWORK_SUBNET 调整，须与网关 TrustedProxyCIDRs 一致）
 
+# 建议先预检基础设施配置
+bash ./preflight.sh --role infra
+
 # 1. 启动常驻基础设施并等待 postgres / redis 就绪
-docker compose --env-file .env.infra -f docker-compose.infra.yml up -d --wait postgres redis
+docker compose --env-file /opt/staratlas/env/infra.env -f docker-compose.infra.yml up -d --wait postgres redis
 
 # 2. 仅首次部署执行：初始化 PostgreSQL 角色/River Schema/Hydra 库与 Nacos 表结构
-docker compose --env-file .env.infra -f docker-compose.infra.yml --profile init up --abort-on-container-exit
+docker compose --env-file /opt/staratlas/env/infra.env -f docker-compose.infra.yml --profile init up --abort-on-container-exit
 
 # 3. 启动全部中间件常驻容器（含 nacos、nacos-tls、hydra、hydra-rpc）
-docker compose --env-file .env.infra -f docker-compose.infra.yml up -d --wait
+docker compose --env-file /opt/staratlas/env/infra.env -f docker-compose.infra.yml up -d --wait
 ```
 
 ---
 
-## 4. 第二步：初始化业务库、生产首启种子与 Nacos / RPC
+## 5. 第二步：初始化业务库、生产首启种子与 Nacos / RPC
 
 ```bash
-cp .env.app.example .env.app
-chmod 600 .env.app
-# 编辑 .env.app 填写 BLADE_IMAGE_TAG、SABER_IMAGE_TAG、BLADE_MIGRATION_DSN、NACOS_PASSWORD、BLADE_RPC_BOOTSTRAP_SEED
+cd /opt/staratlas/releases/current/deploy/docker-compose/prod
+cp .env.app.example /opt/staratlas/env/app.env
+chmod 600 /opt/staratlas/env/app.env
+# 编辑 /opt/staratlas/env/app.env 填写 BLADE_IMAGE_TAG、SABER_IMAGE_TAG、BLADE_MIGRATION_DSN、NACOS_PASSWORD、BLADE_RPC_BOOTSTRAP_SEED
+
+# 先预检应用栈、PKI 证书与 Nacos 连通性
+bash ./preflight.sh --role app
 
 # 1. 拉取发版镜像
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops pull
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops pull
 
 # 2. 执行全库结构迁移与 River Schema 校验（不含任何演示用户，仅写入系统参考租户/角色/菜单/字典）
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm migrate
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm migrate
 
 # 3. 授予运行账号 blade_runtime 对所有业务表与 River 队列的最小 DML 权限
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm grant-runtime
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm grant-runtime
 
-# 4. 仅首次空库执行：通过一次性环境变量写入生产根部门与超级管理员（严禁写入 .env.app 或导入 development.sql）
+# 4. 仅首次空库执行：通过一次性环境变量写入生产根部门与超级管理员（严禁写入 app.env 或导入 development.sql）
 BLADE_ADMIN_EMAIL="admin@your-domain.com" \
 BLADE_ADMIN_PASSWORD="<12~72字节强密码>" \
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm seed-prod
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm seed-prod
 
 # 5. 自动创建 prod 命名空间并补发缺失配置模板（-preserve-existing 不覆盖线上已改配置）
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm nacos-publish
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm nacos-publish
 
 # 6. 同步 Hydra 机器 OAuth2 客户端与 Nacos BLADE_RPC 全链路 TLS 凭据
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm rpc-bootstrap
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm rpc-bootstrap
 ```
 
-### 4.1 首次在 Nacos 控制台补齐运行配置（唯一事实来源）
+### 5.1 首次在 Nacos 控制台补齐运行配置（唯一事实来源）
 
 通过 SSH 隧道在本地浏览器打开 `http://127.0.0.1:18880/`（命令：`ssh -L 18880:127.0.0.1:18880 user@server`），**先修改默认 `nacos` 管理员密码**，再切换到 `prod` 命名空间填写以下配置：
 
 | DataID | 必须填写 / 核对项 |
 | --- | --- |
 | `blade-common-prod.yaml` | 1. `DB.DSN`：填入 `postgres://blade_runtime:<BLADE_RUNTIME_DB_PASSWORD>@postgres:5432/blade?sslmode=disable&TimeZone=UTC`<br>2. `Auth.AccessSecret`：填入 `>=32` 字节独立随机密钥（Auth 与 Gateway 共享）<br>3. `Redis`：建议设为 `Enabled: true`、`Host: redis:6379`、`Type: node`、`Pass: "<BLADE_REDIS_PASSWORD>"`<br>4. `MQ`：建议设为 `Enabled: true`、`Driver: redis`（启用跨副本审计日志入库、权限缓存失效与 SSE 实时公告） |
-| `gateway-api-prod.yaml` | 1. `CORSAllowedOrigins`：改为真实公网 HTTPS 源（如 `[https://admin.example.com]`）<br>2. `TrustedProxyCIDRs`：默认 `[172.30.0.0/24]`（须与 `.env.infra` `BLADE_NETWORK_SUBNET` 一致；若有外层 CDN/SLB 请在 `ingress` Nginx 层还原 `real_ip`）<br>3. `BrowserSession.CSRFSecret`：填入 `>=32` 字节独立随机密钥<br>4. `Upstreams.VPN.Enabled`：未启 `--profile vpn` 时可设为 `false` |
+| `gateway-api-prod.yaml` | 1. `CORSAllowedOrigins`：改为真实公网 HTTPS 源（如 `[https://admin.example.com]`）<br>2. `TrustedProxyCIDRs`：默认 `[172.30.0.0/24]`（须与 `infra.env` `BLADE_NETWORK_SUBNET` 一致；若有外层 CDN/SLB 请在 `ingress` Nginx 层还原 `real_ip`）<br>3. `BrowserSession.CSRFSecret`：填入 `>=32` 字节独立随机密钥<br>4. `Upstreams.VPN.Enabled`：未启 `--profile vpn` 时可设为 `false` |
 | `auth-api-prod.yaml` | `Auth.ClientSecretKey`：填入 `>=32` 字节独立随机密钥 |
 | `resource-api-prod.yaml` | 1. `CryptoMasterKey`：**非 dev 必填**，填入 `>=32` 字节独立随机主密钥<br>2. `OSS.SecretKey`（建议填写）：固定本地预签名密钥，避免重启后 15 分钟预览链接失效 |
 | `vpn-api-prod.yaml`（仅启用 VPN 时） | 将 `PanelStore.AllowedOrigins` 替换为真实 Marzban 面板 HTTPS 源站 |
 
 ---
 
-## 5. 第三步：启动业务应用栈
+## 6. 第三步：启动业务应用栈
 
 ```bash
+cd /opt/staratlas/releases/current/deploy/docker-compose/prod
+
 # 启动核心 7 个后端服务 + Saber 前端 + HTTPS 单域名入口（ingress）
-docker compose --env-file .env.app -f docker-compose.app.yml up -d --wait
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml up -d --wait
 
 # 如需同时启用可选 VPN 模块，追加 --profile vpn：
-# docker compose --env-file .env.app -f docker-compose.app.yml --profile vpn up -d --wait
+# docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile vpn up -d --wait
 
 # 验收健康检查
 curl -fsS https://<你的域名>/healthz
@@ -120,39 +177,42 @@ curl -fsS https://<你的域名>/api/healthz/ready
 
 ---
 
-## 6. 第四步：日常版本升级与回滚（不重启中间件）
+## 7. 第四步：日常版本升级与回滚（不重启中间件）
 
-升级前先在 `.env.app` 中更新 `BLADE_IMAGE_TAG` 和/或 `SABER_IMAGE_TAG`，然后执行：
+升级前切换 `/opt/staratlas/releases/current` 指向新版本目录（如保持原清单仅换镜像标签，可直接修改 `/opt/staratlas/env/app.env` 中的 `BLADE_IMAGE_TAG` / `SABER_IMAGE_TAG`），然后执行：
 
 ```bash
+cd /opt/staratlas/releases/current/deploy/docker-compose/prod
+bash ./preflight.sh --role app
+
 # 1. 拉取新版本镜像
-docker compose --env-file .env.app -f docker-compose.app.yml pull
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml pull
 
 # 2. 若新版本包含 SQL 迁移，先执行迁移并刷新运行账号权限
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm migrate
-docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm grant-runtime
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm migrate
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm grant-runtime
 
 # 3. 如新增了微服务间 RPC 接口策略，先执行 rpc-bootstrap 再滚动更新服务
-# docker compose --env-file .env.app -f docker-compose.app.yml --profile ops run --rm rpc-bootstrap
+# docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm rpc-bootstrap
 
 # 4. 滚动替换应用容器
-docker compose --env-file .env.app -f docker-compose.app.yml up -d --wait --remove-orphans
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml up -d --wait --remove-orphans
 ```
 
-回滚时将 `.env.app` 中的 `BLADE_IMAGE_TAG` / `SABER_IMAGE_TAG` 改回上一已验证版本（或直接锁定 `@sha256:...`），重新执行 `pull` 与 `up -d --wait --remove-orphans` 即可。
+回滚时将 `releases/current` 指回旧版本并把 `/opt/staratlas/env/app.env` 中的 `BLADE_IMAGE_TAG` / `SABER_IMAGE_TAG` 改回上一已验证版本（或直接锁定 `@sha256:...`），重新执行 `pull` 与 `up -d --wait --remove-orphans` 即可。
 
 ---
 
-## 7. 上线后待办事项（Phase 2 按需开通）
+## 8. 上线后待办事项（Phase 2 按需开通）
 
 以下能力默认保持优雅关闭态，不影响首期上线与核心功能；待业务需要时再按顺序接入：
 
 1. **邮件配置中心与邮箱登录/找回密码**：
-   - 在服务器准备 `/opt/blade/secrets/system/mail-keyring.yaml`（`active` + 32 字节 Base64 `keys`），只读挂载至 `service-system` 并设置 `Mail.KeyringFile`；
+   - 在服务器准备 `/opt/staratlas/secrets/system/mail-keyring.yaml`（`active` + 32 字节 Base64 `keys`），只读挂载至 `service-system` 并设置 `Mail.KeyringFile`；
    - 在 Nacos `auth-api-prod.yaml` 取消注释并填入 `>=32` 字节 `Email.HMACSecret`，重启 `service-system` 与 `service-auth`；
    - 在 Saber「系统管理 → 邮件设置」配置 SMTP/Resend 通道并试发通过后再开放自助注册或邮箱找回。
 2. **商城在线支付与充值/直付**：
-   - 在服务器准备 `/opt/blade/secrets/commerce/payment-keyring.yaml` 并只读挂载至 `service-commerce`；
+   - 在服务器准备 `/opt/staratlas/secrets/commerce/payment-keyring.yaml` 并只读挂载至 `service-commerce`；
    - 在 Nacos `commerce-api-prod.yaml` 开启 `PaymentKeyringFile: /app/keyring/payment-keyring.yaml` 并重启 `service-commerce`；
    - 按 [积分充值发布与验收](../../../docs/commerce-payment-recharge-rollout.md) 在后台完成回调地址、商户凭据与四段诊断后再开启总开关。
 3. **商城私有数字资料下载托管**：
