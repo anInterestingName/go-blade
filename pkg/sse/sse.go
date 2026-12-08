@@ -296,6 +296,15 @@ func (h *Hub) StreamHandler() http.HandlerFunc {
 			case <-client.Done:
 				_ = write(Event{Event: "resync", Data: h.getResyncPayload()}.Format())
 				return
+			default:
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-client.Done:
+				_ = write(Event{Event: "resync", Data: h.getResyncPayload()}.Format())
+				return
 			case <-heartbeat.C:
 				if !write([]byte(": heartbeat\n\n")) {
 					return

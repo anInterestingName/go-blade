@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,6 +126,30 @@ func TestSlowConsumerDisconnect(t *testing.T) {
 	}
 }
 
+type blockingResponseWriter struct {
+	*httptest.ResponseRecorder
+	connected chan struct{}
+	blocked   chan struct{}
+	release   chan struct{}
+	writes    int
+}
+
+func (w *blockingResponseWriter) Write(p []byte) (int, error) {
+	w.writes++
+	switch w.writes {
+	case 1:
+		n, err := w.ResponseRecorder.Write(p)
+		close(w.connected)
+		return n, err
+	case 2:
+		close(w.blocked)
+		<-w.release
+		return w.ResponseRecorder.Write(p)
+	default:
+		return w.ResponseRecorder.Write(p)
+	}
+}
+
 // TestHub_ResyncPayloadConfigurable 验证默认及自定义 resync 事件载荷均能按配置下发。
 func TestHub_ResyncPayloadConfigurable(t *testing.T) {
 	defaultHub := NewHub()
@@ -139,19 +164,50 @@ func TestHub_ResyncPayloadConfigurable(t *testing.T) {
 	req = req.WithContext(ctx)
 
 	rec := httptest.NewRecorder()
+	w := &blockingResponseWriter{
+		ResponseRecorder: rec,
+		connected:        make(chan struct{}),
+		blocked:          make(chan struct{}),
+		release:          make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(w.release) })
+	}
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		customHub.StreamHandler()(rec, req)
+		customHub.StreamHandler()(w, req)
+	}()
+	defer func() {
+		cancel()
+		release()
+		<-done
 	}()
 
-	require.Eventually(t, func() bool {
-		return customHub.ClientCount() == 1
-	}, time.Second, 5*time.Millisecond)
-
-	for i := 0; i < 40; i++ {
-		customHub.BroadcastToTenant("000000", Event{Event: "ping", Data: i})
+	select {
+	case <-w.connected:
+	case <-time.After(time.Second):
+		t.Fatal("stream handler did not send connected event")
 	}
+
+	customHub.BroadcastToTenant("000000", Event{Event: "ping", Data: "first"})
+	select {
+	case <-w.blocked:
+	case <-time.After(time.Second):
+		t.Fatal("stream handler did not block on slow write")
+	}
+
+	// 缓冲区容量为 32，写入第 33 条必定溢出并关闭 client.Done
+	for i := 0; i < 33; i++ {
+		delivered := customHub.BroadcastToTenant("000000", Event{Event: "ping", Data: i})
+		if i == 32 {
+			assert.Equal(t, 0, delivered)
+		}
+	}
+
+	release()
 
 	select {
 	case <-done:
