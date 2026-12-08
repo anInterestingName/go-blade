@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/go-blade/pkg/database"
@@ -12,6 +13,8 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -51,7 +54,7 @@ func (s *gormManagedSettingStore) Read(ctx context.Context, tenantID string, def
 	q := paramTenantFilter(s.db, s.db.WithContext(readCtx).Model(&model.Param{}), tenantID).Where("is_deleted = 0")
 	q = managedParamKeyFilter(s.db, q, def.StorageKey())
 	if err := q.Limit(2).Find(&rows).Error; err != nil {
-		return settings.BoolResult{}, xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
+		return settings.BoolResult{}, mapSettingsStoreErr(ctx, err)
 	}
 	if len(rows) == 0 {
 		return settings.BoolResult{
@@ -83,7 +86,7 @@ func (s *gormManagedSettingStore) Update(ctx context.Context, tenantID string, a
 		q = managedParamKeyFilter(tx, q, def.StorageKey())
 		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		if err := q.Limit(2).Find(&rows).Error; err != nil {
-			return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
+			return mapSettingsStoreErr(ctx, err)
 		}
 		if len(rows) > 1 {
 			return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsInvalidData, "同一租户存在重复的受管配置记录"))
@@ -116,7 +119,7 @@ func (s *gormManagedSettingStore) Update(ctx context.Context, tenantID string, a
 				if isUniqueConstraintErr(err) {
 					return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsConflict, xerr.MapErrMsg(xerr.SettingsConflict)))
 				}
-				return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
+				return mapSettingsStoreErr(ctx, err)
 			}
 			audit := buildSettingAudit(def, param.ID, tenantID, actor, "default", settings.FormatBoolStorageValue(def.DefaultBool), afterStr, 0, 1, now)
 			if s.beforeAuditHook != nil {
@@ -128,7 +131,7 @@ func (s *gormManagedSettingStore) Update(ctx context.Context, tenantID string, a
 				if isUniqueConstraintErr(err) {
 					return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsConflict, xerr.MapErrMsg(xerr.SettingsConflict)))
 				}
-				return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
+				return mapSettingsStoreErr(ctx, err)
 			}
 			out = managedSettingWriteResult{
 				Record: settings.BoolResult{
@@ -172,7 +175,7 @@ func (s *gormManagedSettingStore) Update(ctx context.Context, tenantID string, a
 				"update_time":  now,
 			})
 		if res.Error != nil {
-			return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
+			return mapSettingsStoreErr(ctx, res.Error)
 		}
 		if res.RowsAffected != 1 {
 			return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsConflict, xerr.MapErrMsg(xerr.SettingsConflict)))
@@ -188,7 +191,7 @@ func (s *gormManagedSettingStore) Update(ctx context.Context, tenantID string, a
 			if isUniqueConstraintErr(err) {
 				return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsConflict, xerr.MapErrMsg(xerr.SettingsConflict)))
 			}
-			return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
+			return mapSettingsStoreErr(ctx, err)
 		}
 
 		out = managedSettingWriteResult{
@@ -205,9 +208,22 @@ func (s *gormManagedSettingStore) Update(ctx context.Context, tenantID string, a
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
+		if _, ok := status.FromError(err); !ok {
+			return managedSettingWriteResult{}, mapSettingsStoreErr(ctx, err)
+		}
 		return managedSettingWriteResult{}, err
 	}
 	return out, nil
+}
+
+func mapSettingsStoreErr(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return status.Error(codes.DeadlineExceeded, "读取或保存配置超时")
+	}
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return status.Error(codes.Canceled, "配置请求已取消")
+	}
+	return xerr.ToGrpcError(xerr.NewCodeError(xerr.SettingsUnavailable, xerr.MapErrMsg(xerr.SettingsUnavailable)))
 }
 
 func validateManagedParamRow(def settings.Definition, row model.Param) (settings.BoolResult, error) {

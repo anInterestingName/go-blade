@@ -696,3 +696,13 @@ func TestSettingsService_PaymentDirectPayEnabled(t *testing.T) {
 	require.True(t, latestRes.GetRecord().GetBoolValue())
 	require.EqualValues(t, 1, latestRes.GetRecord().GetVersion())
 }
+
+func TestGormManagedSettingStore_ContextTimeoutMapsToDeadlineExceeded(t *testing.T) {
+	_, store, _, _, _ := setupSettingsFixtureDB(t)
+	expiredCtx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	_, err := store.Read(expiredCtx, "100001", testDemoSettingDef)
+	require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+	require.ErrorIs(t, settings.MapGRPCError("GetRuntimeSetting", testDemoSettingDef.Key, err), settings.ErrTimeout)
+}

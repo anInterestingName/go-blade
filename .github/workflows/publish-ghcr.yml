@@ -157,12 +157,12 @@ jobs:
 
       - name: Generate release manifest and step summary
         shell: bash
-        env:
-          BAKE_METADATA: ${{ steps.bake.outputs.metadata }}
         run: |
           set -euo pipefail
           mkdir -p dist/release
-          printf '%s\n' "${BAKE_METADATA}" > dist/release/bake-metadata.json
+          cat <<'__GO_BLADE_BAKE_METADATA_EOF__' > dist/release/bake-metadata.json
+          ${{ steps.bake.outputs.metadata }}
+          __GO_BLADE_BAKE_METADATA_EOF__
 
           {
             echo "# go-blade GHCR 发布清单"
