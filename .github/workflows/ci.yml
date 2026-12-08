@@ -100,12 +100,12 @@ jobs:
           targets: all
           push: false
           load: false
-          env:
-            IMAGE_TAG: ci
-            PLATFORMS: linux/amd64
-            SOURCE_URL: https://github.com/${{ github.repository }}
-            REVISION: ${{ github.sha }}
-            USE_GHA_CACHE: "1"
+        env:
+          IMAGE_TAG: ci
+          PLATFORMS: linux/amd64
+          SOURCE_URL: https://github.com/${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          USE_GHA_CACHE: "1"
 
   real-runtime:
     name: Eight services with PostgreSQL

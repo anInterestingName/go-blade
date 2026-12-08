@@ -149,14 +149,11 @@ jobs:
           pull: true
           set: |
             *.args.GOPROXY=https://proxy.golang.org,direct
-          env:
-            IMAGE_REGISTRY: ${{ env.IMAGE_REGISTRY }}
-            IMAGE_TAG: ${{ env.IMAGE_TAG }}
-            PLATFORMS: ${{ env.PLATFORMS }}
-            SOURCE_URL: https://github.com/${{ github.repository }}
-            REVISION: ${{ github.sha }}
-            CREATED: ${{ env.BUILD_CREATED }}
-            USE_GHA_CACHE: "1"
+        env:
+          SOURCE_URL: https://github.com/${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          CREATED: ${{ env.BUILD_CREATED }}
+          USE_GHA_CACHE: "1"
 
       - name: Generate release manifest and step summary
         shell: bash
