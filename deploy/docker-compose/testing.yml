@@ -1,3 +1,18 @@
+x-app-env: &app-env
+  APP_ENV: dev
+  NACOS_USERNAME: ${BLADE_TEST_NACOS_USERNAME:-nacos}
+  NACOS_PASSWORD: ${BLADE_TEST_NACOS_PASSWORD:-blade-test-nacos-pass}
+
+x-app-depends: &app-depends
+  postgres: {condition: service_healthy}
+  nacos: {condition: service_healthy}
+  hydra: {condition: service_healthy}
+
+x-probe: &probe
+  interval: 2s
+  timeout: 3s
+  retries: 60
+
 services:
   postgres:
     image: postgres:18-alpine
@@ -10,10 +25,8 @@ services:
     volumes:
       - ../sql/postgresql/local/roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
     healthcheck:
+      <<: *probe
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "blade_test"]
-      interval: 2s
-      timeout: 3s
-      retries: 60
   redis:
     image: redis:7-alpine
     profiles: ["with-redis"]
@@ -24,6 +37,52 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+  nacos:
+    image: nacos/nacos-server:v3.2.2
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: hostname
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_TOKEN: QmxhZGVOQUNPU1Rlc3RBdXRoVG9rZW5TdHJpbmdAMzJCeXRlczE=
+      NACOS_AUTH_IDENTITY_KEY: blade_test_identity
+      NACOS_AUTH_IDENTITY_VALUE: blade_test_identity_secret_value
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      JVM_XMN: 128m
+    ports: ["127.0.0.1::8848"]
+    healthcheck:
+      <<: *probe
+      start_period: 10s
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8848/nacos/v3/admin/core/state"]
+  hydra:
+    image: oryd/hydra:v2.2.0
+    command: ["serve", "all", "--dev"]
+    environment:
+      DSN: memory
+      SECRETS_SYSTEM: blade-integration-hydra-secret-32b
+      URLS_SELF_ISSUER: http://hydra:4444/
+      STRATEGIES_ACCESS_TOKEN: jwt
+      TTL_ACCESS_TOKEN: 5m
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4445/health/ready"]
+  rpc-bootstrap:
+    image: redis:7-alpine
+    profiles: ["init"]
+    restart: "no"
+    environment:
+      <<: *app-env
+      BLADE_RPC_HYDRA_ADMIN_URL: http://hydra:4445
+      BLADE_RPC_ISSUER: http://hydra:4444/
+      BLADE_RPC_TENANTS: 000000,100001,100002,200001,200002,300001,300002,300003,310001,310002,320001,330001
+      BLADE_RPC_TOKEN_TTL: 300s
+      BLADE_RPC_GROUP: BLADE_RPC
+      BLADE_RPC_BOOTSTRAP_SEED: integration-rpc-bootstrap-seed-32bytes-minimum
+    entrypoint: ["/test/bin/rpc-bootstrap", "-f", "/test/config/bootstrap.yaml", "-policies", "/test/policies.json"]
+    volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
+    depends_on:
+      nacos: {condition: service_healthy}
+      hydra: {condition: service_healthy}
   minio:
     image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
     profiles: ["acceptance"]
@@ -47,52 +106,62 @@ services:
     command: ["mc alias set test http://minio:9000 blade-test-access blade-test-storage-secret && mc mb --ignore-existing test/blade-original test/blade-new"]
   auth:
     image: redis:7-alpine
-    entrypoint: ["/test/bin/auth", "-config-mode", "local", "-f", "/test/config/auth.yaml"]
+    environment:
+      <<: *app-env
+    entrypoint: ["/bin/sh", "-ec", 'set -- $$(hostname -i); export NACOS_INSTANCE_IP="$$1"; exec /test/bin/auth -config-mode nacos -f /test/config/bootstrap.yaml']
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     depends_on:
-      postgres: {condition: service_healthy}
+      <<: *app-depends
     healthcheck: &app-health
+      <<: *probe
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz/ready"]
-      interval: 2s
-      timeout: 3s
-      retries: 60
   system:
     image: redis:7-alpine
-    entrypoint: ["/test/bin/system", "-config-mode", "local", "-f", "/test/config/system.yaml"]
+    environment:
+      <<: *app-env
+    entrypoint: ["/bin/sh", "-ec", 'set -- $$(hostname -i); export NACOS_INSTANCE_IP="$$1"; exec /test/bin/system -config-mode nacos -f /test/config/bootstrap.yaml']
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     depends_on:
-      postgres: {condition: service_healthy}
+      <<: *app-depends
     healthcheck: *app-health
   desk:
     image: redis:7-alpine
-    entrypoint: ["/test/bin/desk", "-config-mode", "local", "-f", "/test/config/desk.yaml"]
+    environment:
+      <<: *app-env
+    entrypoint: ["/bin/sh", "-ec", 'set -- $$(hostname -i); export NACOS_INSTANCE_IP="$$1"; exec /test/bin/desk -config-mode nacos -f /test/config/bootstrap.yaml']
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     depends_on:
-      postgres: {condition: service_healthy}
+      <<: *app-depends
     healthcheck: *app-health
   resource:
     image: redis:7-alpine
-    entrypoint: ["/test/bin/resource", "-config-mode", "local", "-f", "/test/config/resource.yaml"]
     environment:
+      <<: *app-env
       BLADE_CRYPTO_MASTER_KEY: test-resource-crypto-master-key-32bytes!
+    entrypoint: ["/bin/sh", "-ec", 'set -- $$(hostname -i); export NACOS_INSTANCE_IP="$$1"; exec /test/bin/resource -config-mode nacos -f /test/config/bootstrap.yaml']
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     depends_on:
-      postgres: {condition: service_healthy}
+      <<: *app-depends
     healthcheck: *app-health
   ai:
     image: redis:7-alpine
-    entrypoint: ["/test/bin/ai", "-config-mode", "local", "-f", "/test/config/ai.yaml"]
+    environment:
+      <<: *app-env
+    entrypoint: ["/bin/sh", "-ec", 'set -- $$(hostname -i); export NACOS_INSTANCE_IP="$$1"; exec /test/bin/ai -config-mode nacos -f /test/config/bootstrap.yaml']
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     depends_on:
-      postgres: {condition: service_healthy}
+      <<: *app-depends
       system: {condition: service_healthy}
     healthcheck: *app-health
   gateway:
     image: redis:7-alpine
-    entrypoint: ["/test/bin/gateway", "-config-mode", "local", "-f", "/test/config/gateway.yaml"]
+    environment:
+      <<: *app-env
+    entrypoint: ["/bin/sh", "-ec", 'set -- $$(hostname -i); export NACOS_INSTANCE_IP="$$1"; exec /test/bin/gateway -config-mode nacos -f /test/config/bootstrap.yaml']
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     ports: ["127.0.0.1::8080"]
     depends_on:
+      <<: *app-depends
       auth: {condition: service_healthy}
       system: {condition: service_healthy}
       desk: {condition: service_healthy}
@@ -102,10 +171,13 @@ services:
   gateway-two:
     image: redis:7-alpine
     profiles: ["acceptance"]
-    entrypoint: ["/test/bin/gateway", "-config-mode", "local", "-f", "/test/config/gateway.yaml"]
+    environment:
+      <<: *app-env
+    entrypoint: ["/bin/sh", "-ec", 'set -- $$(hostname -i); export NACOS_INSTANCE_IP="$$1"; exec /test/bin/gateway -config-mode nacos -f /test/config/bootstrap.yaml']
     volumes: ["${BLADE_TEST_RUN_DIR}:/test:ro"]
     ports: ["127.0.0.1::8080"]
     depends_on:
+      <<: *app-depends
       gateway: {condition: service_healthy}
       minio-init: {condition: service_completed_successfully}
     healthcheck: *app-health

@@ -11,13 +11,25 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-blade/pkg/nacosv3"
+)
+
+const (
+	integrationNacosUser  = "nacos"
+	integrationNacosPass  = "blade-test-nacos-pass"
+	integrationRPCTenants = "000000,100001,100002,200001,200002,300001,300002,300003,310001,310002,320001,330001"
 )
 
 var runtimeServices = []string{"auth", "system", "desk", "resource", "ai", "gateway"}
@@ -82,6 +94,8 @@ func runIntegration(minimal, acceptance, review bool, reviewDuration time.Durati
 	os.Setenv("BLADE_TEST_RUN_DIR", filepath.ToSlash(runDir))
 	project := "blade-test-" + runID
 	os.Setenv("BLADE_TEST_COMPOSE_PROJECT", project)
+	os.Setenv("BLADE_TEST_NACOS_USERNAME", integrationNacosUser)
+	os.Setenv("BLADE_TEST_NACOS_PASSWORD", integrationNacosPass)
 	composeArgs := []string{"compose", "-p", project, "-f", filepath.Join(root, "deploy", "docker-compose", "testing.yml")}
 	if !minimal {
 		composeArgs = append(composeArgs, "--profile", "with-redis")
@@ -131,6 +145,25 @@ func runIntegration(minimal, acceptance, review bool, reviewDuration time.Durati
 			return err
 		}
 	}
+	fmt.Fprintf(stdout, "Building integration binary: rpc-bootstrap (linux/%s)\n", buildArch)
+	bootstrapBuild := exec.Command("go", "build", "-o", filepath.Join(runDir, "bin", "rpc-bootstrap"), "./scripts/rpc-bootstrap.go")
+	bootstrapBuild.Dir = root
+	bootstrapBuild.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+buildArch, "CGO_ENABLED=0")
+	bootstrapBuild.Stdout, bootstrapBuild.Stderr = stdout, stderr
+	if err := bootstrapBuild.Run(); err != nil {
+		return err
+	}
+	policiesRaw, err := os.ReadFile(filepath.Join(root, "deploy", "rpc", "policies.json"))
+	if err != nil {
+		return fmt.Errorf("read rpc policies: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "policies.json"), policiesRaw, 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "config", "bootstrap.yaml"), []byte(nacosBootstrapConfig()), 0644); err != nil {
+		return err
+	}
+
 	defer func() {
 		logFile, err := os.Create(filepath.Join(runDir, "containers.log"))
 		if err == nil {
@@ -150,14 +183,18 @@ func runIntegration(minimal, acceptance, review bool, reviewDuration time.Durati
 	if err := run(root, "docker", "version", "--format", "{{.Server.Version}}"); err != nil {
 		return err
 	}
-	dependencies := []string{"postgres"}
+	dependencies := []string{"postgres", "nacos", "hydra"}
 	if !minimal {
 		dependencies = append(dependencies, "redis")
 	}
-	if err := composePhase("dependencies", append([]string{"up", "-d", "--wait", "--wait-timeout", "150"}, dependencies...)...); err != nil {
+	if err := composePhase("dependencies", append([]string{"up", "-d", "--wait", "--wait-timeout", "180"}, dependencies...)...); err != nil {
 		return err
 	}
 	dbAddr, err := port("postgres", "5432")
+	if err != nil {
+		return err
+	}
+	nacosAddr, err := port("nacos", "8848")
 	if err != nil {
 		return err
 	}
@@ -168,6 +205,13 @@ func runIntegration(minimal, acceptance, review bool, reviewDuration time.Durati
 			return err
 		}
 	}
+	if err := publishIntegrationNacosConfigs(nacosAddr, minimal, stdout); err != nil {
+		return fmt.Errorf("publish Nacos configs: %w", err)
+	}
+	if err := composePhase("rpc-bootstrap", "--profile", "init", "run", "--rm", "rpc-bootstrap"); err != nil {
+		return fmt.Errorf("run rpc-bootstrap: %w", err)
+	}
+
 	migrationDSN := postgresDSN("blade_migration:blade-local-migration", dbAddr)
 	runtimeDSN := postgresDSN("blade_runtime:blade-local-runtime", dbAddr)
 	os.Setenv("BLADE_TEST_POSTGRES_DSN", postgresDSN("postgres:blade-test-password", dbAddr))
@@ -310,6 +354,187 @@ func runIntegration(minimal, acceptance, review bool, reviewDuration time.Durati
 	}
 	fmt.Fprintln(stdout, "Six-service integration and graceful shutdown passed.")
 	return nil
+}
+
+func publishIntegrationNacosConfigs(nacosAddr string, minimal bool, stdout io.Writer) error {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(nacosAddr))
+	if err != nil {
+		return fmt.Errorf("invalid nacos address %q: %w", nacosAddr, err)
+	}
+	portNum, err := strconv.ParseUint(portStr, 10, 64)
+	if err != nil || portNum == 0 {
+		return fmt.Errorf("invalid nacos port in %q", nacosAddr)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 首次启动 Nacos 3.x 时初始化管理员口令，已初始化场景忽略非 2xx 响应。
+	adminClient := &http.Client{Timeout: 5 * time.Second}
+	initURL := fmt.Sprintf("http://%s/nacos/v3/auth/user/admin", net.JoinHostPort(host, portStr))
+	form := url.Values{"password": {integrationNacosPass}}
+	if req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, initURL, strings.NewReader(form.Encode())); reqErr == nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if res, doErr := adminClient.Do(req); doErr == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+			_ = res.Body.Close()
+		}
+	}
+
+	ep := nacosv3.ServerEndpoint{
+		Scheme:      "http",
+		IPAddr:      host,
+		Port:        portNum,
+		ContextPath: "/nacos",
+	}
+	var sess *nacosv3.Session
+	for attempt := 0; attempt < 5; attempt++ {
+		sess, err = nacosv3.Connect(ctx, ep, integrationNacosUser, integrationNacosPass, nacosv3.ClientOptions{
+			IsDev:   true,
+			Timeout: 5 * time.Second,
+		})
+		if err == nil {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := sess.EnsureNamespace(ctx, "dev", "dev", "go-blade integration test namespace"); err != nil {
+		return err
+	}
+	if err := sess.PublishAdminConfig(ctx, "dev", "DEFAULT_GROUP", "blade-common-dev.yaml", nacosCommonConfig(minimal), "yaml", ""); err != nil {
+		return fmt.Errorf("publish blade-common-dev.yaml: %w", err)
+	}
+	for _, svc := range runtimeServices {
+		dataID := svc + "-api-dev.yaml"
+		if err := sess.PublishAdminConfig(ctx, "dev", "DEFAULT_GROUP", dataID, nacosServiceConfig(svc), "yaml", ""); err != nil {
+			return fmt.Errorf("publish %s: %w", dataID, err)
+		}
+	}
+	fmt.Fprintln(stdout, "Published Nacos integration configs to namespace dev (RPCSecurityGroup=BLADE_RPC).")
+	return nil
+}
+
+func nacosBootstrapConfig() string {
+	return `Profile: dev
+Nacos:
+  ServerConfigs:
+    - IPAddr: nacos
+      Port: 8848
+  ClientConfig:
+    NamespaceID: dev
+  Group: DEFAULT_GROUP
+`
+}
+
+func nacosCommonConfig(minimal bool) string {
+	return fmt.Sprintf(`Mode: test
+RPCSecurityGroup: BLADE_RPC
+Logging:
+  Level: info
+  Format: json
+  AddSource: false
+Telemetry:
+  Disabled: true
+Auth:
+  AccessSecret: integration-secret-for-five-services
+  AccessExpire: 3600
+  RefreshExpire: 86400
+  Issuer: blade
+Redis:
+  Enabled: %t
+  Host: redis:6379
+  Type: node
+DB:
+  Driver: postgres
+  DSN: %s
+MQ:
+  Enabled: %t
+  Driver: redis
+OSS:
+  Driver: memory
+  BucketName: blade-test
+`, !minimal, postgresDSN("blade_runtime:blade-local-runtime", "postgres:5432"), !minimal)
+}
+
+func nacosServiceConfig(service string) string {
+	config := fmt.Sprintf(`Name: %s-api
+Host: 0.0.0.0
+Port: 8080
+Timeout: 10000
+MQ:
+  ServiceName: test-%s
+`, service, service)
+	if service == "gateway" {
+		config += `Auth:
+  Whitelist:
+    - /blade-auth/oauth/captcha
+    - /blade-auth/oauth/token
+    - /blade-auth/oauth/refresh-token
+    - /ping
+    - /health
+    - /healthz/live
+    - /healthz/ready
+CommerceTenantID: "000000"
+Upstreams:
+  Auth:
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  System:
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Desk:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Resource:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  AI:
+    Enabled: true
+    Timeout: 5000
+    NonBlock: true
+    MaxRetries: 2
+  Commerce:
+    Enabled: false
+  VPN:
+    Enabled: false
+`
+		return config
+	}
+	config += `RpcServer:
+  ListenOn: 0.0.0.0:9000
+  Timeout: 10000
+`
+	switch service {
+	case "auth", "desk", "ai":
+		config += `Upstreams:
+  System:
+    Timeout: 5000
+    NonBlock: true
+`
+	case "resource":
+		config += `OSS:
+  Driver: memory
+  BucketName: blade-test
+  AllowedEndpointHosts:
+    - minio:9000
+CryptoMasterKey: integration-resource-crypto-master-key
+`
+	}
+	if service == "auth" {
+		config += `Auth:
+  ClientSecretKey: test-auth-client-secret-key-32b!
+`
+	}
+	return config
 }
 
 func postgresDSN(credentials, address string) string {
