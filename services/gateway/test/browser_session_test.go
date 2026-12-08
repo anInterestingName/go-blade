@@ -123,7 +123,8 @@ func runBrowserSessionServices(t *testing.T, db *gorm.DB, rds *zeroredis.Redis) 
 			require.Equal(t, codes.Unauthenticated, status.Code(err))
 		})
 	}
-	// 新服务实例读取共享数据库，两个请求竞争只完成一轮，旧摘要重放撤销后继授权。
+	// 新服务实例读取共享数据库：默认 30 秒单次宽限允许首轮并发重传完成一次恢复轮换（V1->V2、V1->V3），
+	// 第 3 次重放 V1 或后续使用被覆盖的 V2 将立即撤销整个后继会话族。
 	old := login(t, "session_email")
 	var wg sync.WaitGroup
 	success := make(chan *authv1.BrowserSessionResponse, 2)
@@ -139,10 +140,20 @@ func runBrowserSessionServices(t *testing.T, db *gorm.DB, rds *zeroredis.Redis) 
 		})
 	}
 	wg.Wait()
-	require.Len(t, success, 1)
-	require.Len(t, failed, 1)
-	require.Equal(t, codes.Unauthenticated, status.Code(<-failed))
-	_, err = second.RefreshBrowserSession(ctx, &authv1.BrowserSessionCredentialRequest{Credential: (<-success).Credential})
+	require.Empty(t, failed)
+	require.Len(t, success, 2)
+	r1 := <-success
+	r2 := <-success
+	if r1.SessionVersion > r2.SessionVersion {
+		r1, r2 = r2, r1
+	}
+	require.EqualValues(t, 2, r1.SessionVersion)
+	require.EqualValues(t, 3, r2.SessionVersion)
+	require.NotEqual(t, r1.Credential, r2.Credential)
+	// 第三次使用旧凭据 V1 触发重放撤销，后继 V3（以及已失效的 V2）均不能再刷新。
+	_, err = second.RefreshBrowserSession(ctx, &authv1.BrowserSessionCredentialRequest{Credential: old.Credential})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	_, err = second.RefreshBrowserSession(ctx, &authv1.BrowserSessionCredentialRequest{Credential: r2.Credential})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 	// 安全写入与刷新竞争：不论先后次序，事件提交后所有旧授权及其后继均不能继续刷新。
 	raceSession := login(t, "session_email")

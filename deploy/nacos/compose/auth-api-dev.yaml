@@ -12,6 +12,7 @@ Upstreams:
 Auth:
   BrowserSessionEnabled: true
   BrowserSessionPolicyVersion: 1
+  BrowserSessionGraceSeconds: 30
   BrowserSessionCleanup:
     Enabled: true
     IntervalSeconds: 3600

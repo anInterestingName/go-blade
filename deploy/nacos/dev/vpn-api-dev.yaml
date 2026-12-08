@@ -22,9 +22,9 @@ Panel:
   Origin: https://panel.example.invalid
   CredentialsFile: ../../dist/service-secrets/vpn-marzban.json
 # 启用数据库面板管理与商城履约时由受保护密钥卷/本地凭据配置 PanelStore（统一复用公共 RPC 机器 JWT，无静态服务密钥）：
+# PanelStore.AllowedOrigins 为可选项：留空默认允许任意合法公网 HTTPS 面板（内置 SSRF 与防 DNS 重绑定校验）；仅在收紧白名单或接入内网面板时配置。
 # PanelStore:
 #   KeyFile: /app/secrets/panel-keyring.json
-#   AllowedOrigins: [https://panel.example.invalid]
 # Settings: {}
 # CommerceFulfillment:
 #   TenantIDs: ["000000"]

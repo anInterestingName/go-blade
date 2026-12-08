@@ -122,13 +122,18 @@ func RegisterAddress(ctx context.Context, manager *lifecycle.Manager, registry *
 	return Register(ctx, manager, registry, instance)
 }
 
-// ProbeRoutes 返回统一的健康及指标路由，可在业务路由之外独立注册。
-func ProbeRoutes(checker *health.Checker) []rest.Route {
+// HealthProbeRoutes 返回仅包含存活与就绪健康探针的路由（不含 /metrics），适用于业务口需按环境关闭指标的场景。
+func HealthProbeRoutes(checker *health.Checker) []rest.Route {
 	return []rest.Route{
 		{Method: http.MethodGet, Path: "/healthz/live", Handler: checker.LiveHandler()},
 		{Method: http.MethodGet, Path: "/healthz/ready", Handler: checker.ReadyHandler()},
-		{Method: http.MethodGet, Path: "/metrics", Handler: metrics.MetricsHandler()},
 	}
+}
+
+// ProbeRoutes 返回统一的健康及指标路由，可在业务路由之外独立注册。
+func ProbeRoutes(checker *health.Checker) []rest.Route {
+	routes := HealthProbeRoutes(checker)
+	return append(routes, rest.Route{Method: http.MethodGet, Path: "/metrics", Handler: metrics.MetricsHandler()})
 }
 
 // StopGRPC 优雅关闭 gRPC；停机预算耗尽时强制终止遗留调用。

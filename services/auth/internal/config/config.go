@@ -76,6 +76,8 @@ type AuthConfig struct {
 	BrowserSessionEnabled bool `json:",optional"`
 	// BrowserSessionPolicyVersion 单调递增的认证策略修订；提升后旧会话不能刷新。
 	BrowserSessionPolicyVersion int64 `json:",optional"`
+	// BrowserSessionGraceSeconds 浏览器会话凭据轮换后的单次旧凭据宽限窗口（秒）；nil 默认 30，<=0 禁用，上限 60。
+	BrowserSessionGraceSeconds *int64 `json:",optional"`
 	// BrowserSessionCleanup 控制过期浏览器会话与已消费摘要的分布式小批量定时清理。
 	BrowserSessionCleanup BrowserSessionCleanupConfig `json:",optional"`
 	// EmailFlowCleanup 控制过期邮箱认证事务（blade_auth_email_flow）的分布式小批量定时清理（严禁触碰恢复审计表）。
@@ -106,6 +108,26 @@ type AuthConfig struct {
 // UsesEmailAccount 返回是否启用邮箱账号与密码登录。
 func (c AuthConfig) UsesEmailAccount() bool {
 	return !c.LegacyUserIdentity && !c.PasswordEmailRequired
+}
+
+const (
+	defaultBrowserSessionGraceSeconds int64 = 30
+	maxBrowserSessionGraceSeconds     int64 = 60
+)
+
+// EffectiveBrowserSessionGraceSeconds 返回生效的浏览器会话单次旧凭据宽限窗口秒数。
+// 省略（nil）时默认 30 秒，<=0 时禁用宽限返回 0，超过 60 秒时收敛至 60 秒。
+func (c AuthConfig) EffectiveBrowserSessionGraceSeconds() int64 {
+	if c.BrowserSessionGraceSeconds == nil {
+		return defaultBrowserSessionGraceSeconds
+	}
+	if *c.BrowserSessionGraceSeconds <= 0 {
+		return 0
+	}
+	if *c.BrowserSessionGraceSeconds > maxBrowserSessionGraceSeconds {
+		return maxBrowserSessionGraceSeconds
+	}
+	return *c.BrowserSessionGraceSeconds
 }
 
 // BrowserSessionCleanupConfig 定义过期浏览器会话与已消费凭据摘要的定时清理参数。

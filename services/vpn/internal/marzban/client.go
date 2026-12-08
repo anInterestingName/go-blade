@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/httpclient"
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/services/vpn/internal/config"
 )
 
@@ -65,6 +66,20 @@ type Client struct {
 	loginErr  error
 }
 
+type clientOptions struct {
+	endpoint httputil.RemoteEndpointOptions
+}
+
+// ClientOption 自定义面板 HTTP 客户端的可选配置。
+type ClientOption func(*clientOptions)
+
+// WithEndpointOptions 注入远程端点的 SSRF 防护与安全拨号选项。
+func WithEndpointOptions(opts httputil.RemoteEndpointOptions) ClientOption {
+	return func(o *clientOptions) {
+		o.endpoint = opts
+	}
+}
+
 // NewClient 从配置的文件读取凭据并使用正常的 HTTPS 证书验证。
 func NewClient(c config.PanelConfig) (*Client, error) {
 	if err := c.Validate(); err != nil {
@@ -79,16 +94,24 @@ func NewClient(c config.PanelConfig) (*Client, error) {
 	if readJSON(file, &secret) != nil || strings.TrimSpace(secret.Username) == "" || secret.Password == "" {
 		return nil, errors.New("VPN 面板凭据文件格式无效")
 	}
-	return NewCredentialClient(c, secret.Username, secret.Password)
+	return NewCredentialClient(c, secret.Username, secret.Password,
+		WithEndpointOptions(httputil.RemoteEndpointOptions{AllowedEndpointHosts: []string{c.Origin}}),
+	)
 }
 
 // NewCredentialClient 为一个面板配置创建独立传输、熔断器和令牌缓存。
-func NewCredentialClient(c config.PanelConfig, username, password string) (*Client, error) {
+func NewCredentialClient(c config.PanelConfig, username, password string, opts ...ClientOption) (*Client, error) {
 	if err := c.ValidateTransport(); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(username) == "" || password == "" {
 		return nil, errors.New("VPN 面板凭据无效")
+	}
+	var clientOpts clientOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&clientOpts)
+		}
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if c.CAFile != "" {
@@ -99,17 +122,23 @@ func NewCredentialClient(c config.PanelConfig, username, password string) (*Clie
 		}
 		tlsConfig.RootCAs = roots
 	}
+	requestTimeout, sampleTimeout := defaultRequestTimeout, defaultSampleTimeout
+	if c.Timeout > 0 {
+		requestTimeout, sampleTimeout = c.Timeout, c.Timeout
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	if c.ProxyURL != "" {
 		proxy, _ := url.Parse(c.ProxyURL)
 		transport.Proxy = http.ProxyURL(proxy)
+	} else {
+		endpointOpts := clientOpts.endpoint
+		if endpointOpts.DialTimeout <= 0 {
+			endpointOpts.DialTimeout = requestTimeout
+		}
+		transport.DialContext = httputil.SafeDialContext(endpointOpts)
 	}
 	transport.TLSClientConfig = tlsConfig
-	requestTimeout, sampleTimeout := defaultRequestTimeout, defaultSampleTimeout
-	if c.Timeout > 0 {
-		requestTimeout, sampleTimeout = c.Timeout, c.Timeout
-	}
 	raw := &http.Client{
 		Transport: transport,
 		Timeout:   requestTimeout,

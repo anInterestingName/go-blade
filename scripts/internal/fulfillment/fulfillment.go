@@ -149,10 +149,14 @@ func preflight(spec declaration, commerce, vpn *yaml.Node) error {
 		}
 	}
 	store := field(vpn, "PanelStore")
-	var origins []string
-	if store == nil || strings.TrimSpace(scalar(store, "KeyFile")) == "" ||
-		field(store, "AllowedOrigins") == nil || field(store, "AllowedOrigins").Decode(&origins) != nil || len(origins) == 0 {
-		return errors.New("VPN 须先配置 PanelStore 的密钥文件和允许源站")
+	if store == nil || strings.TrimSpace(scalar(store, "KeyFile")) == "" {
+		return errors.New("VPN 须先配置 PanelStore 的密钥文件")
+	}
+	if originsNode := field(store, "AllowedOrigins"); originsNode != nil {
+		var origins []string
+		if originsNode.Decode(&origins) != nil {
+			return errors.New("VPN PanelStore.AllowedOrigins 须为字符串列表")
+		}
 	}
 	if _, _, ok := splitAddress(scalar(field(vpn, "RpcServer"), "ListenOn"), true); !ok {
 		return errors.New("VPN 主 RPC 监听地址无效")

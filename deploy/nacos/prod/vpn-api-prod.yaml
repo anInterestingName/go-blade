@@ -19,9 +19,9 @@ Upstreams:
     Timeout: 2500
 
 # 生产面板加密密钥环必须由受保护 Secret 卷只读挂载至 /app/secrets/panel-keyring.json
+# PanelStore.AllowedOrigins 为可选项：留空默认允许任意合法公网 HTTPS 面板（内置 SSRF 与防 DNS 重绑定校验）；仅在收紧白名单或接入内网面板时配置。
 PanelStore:
   KeyFile: /app/secrets/panel-keyring.json
-  AllowedOrigins: [https://panel.example.invalid]
 
 Settings: {}
 CommerceFulfillment:

@@ -14,7 +14,9 @@ import (
 
 	"github.com/go-blade/pkg/crypto"
 	"github.com/go-blade/pkg/database"
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/vpn/internal/config"
 	"github.com/go-blade/services/vpn/internal/marzban"
 	"google.golang.org/grpc/codes"
@@ -118,8 +120,45 @@ type panelClientEntry struct {
 type panelRegistry struct {
 	config config.PanelStoreConfig
 	keys   panelKeyring
+	lookup httputil.LookupNetIPFunc
 	mu     sync.Mutex
 	cache  map[snowflake.ID]panelClientEntry
+}
+
+func (registry *panelRegistry) endpointOptions(skipDNS bool) httputil.RemoteEndpointOptions {
+	return httputil.RemoteEndpointOptions{
+		AllowedEndpointHosts: registry.config.AllowedOrigins,
+		Lookup:               registry.lookup,
+		SkipDNSLookup:        skipDNS,
+		EndpointName:         "面板源站",
+	}
+}
+
+func (registry *panelRegistry) validateOrigin(ctx context.Context, origin string) error {
+	if len(origin) > 255 || !config.ValidOrigin(origin) {
+		return status.Error(codes.InvalidArgument, "面板源站须为不含路径或凭据的 HTTPS 地址")
+	}
+	if len(registry.config.AllowedOrigins) > 0 && !registry.config.ApprovesOrigin(origin) {
+		return status.Error(codes.InvalidArgument, "面板源站不在部署允许列表中")
+	}
+	validateCtx := ctx
+	if validateCtx == nil {
+		validateCtx = context.Background()
+	}
+	var cancel context.CancelFunc
+	if deadline, ok := validateCtx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+		validateCtx, cancel = context.WithTimeout(validateCtx, 5*time.Second)
+		defer cancel()
+	}
+	if err := httputil.ValidateRemoteEndpoint(validateCtx, origin, registry.endpointOptions(registry.config.ProxyURL != "")); err != nil {
+		msg := "面板源站地址被安全策略拦截"
+		var ce *xerr.CodeError
+		if errors.As(err, &ce) && strings.TrimSpace(ce.GetMsg()) != "" {
+			msg = ce.GetMsg()
+		}
+		return status.Error(codes.InvalidArgument, msg)
+	}
+	return nil
 }
 
 // EnablePanelStore 启用数据库面板配置。缺省固定客户端仅用于旧部署的兼容与回退。
@@ -179,6 +218,9 @@ func (registry *panelRegistry) fresh(row panelRow) (*marzban.Client, error) {
 	if !registry.config.ApprovesOrigin(row.Origin) {
 		return nil, marzban.ErrUnavailable
 	}
+	if err := httputil.ValidateRemoteEndpoint(context.Background(), row.Origin, registry.endpointOptions(true)); err != nil {
+		return nil, marzban.ErrUnavailable
+	}
 	user, err := registry.keys.open(row.ID, "username", row.AdminUsername)
 	if err != nil {
 		return nil, marzban.ErrUnavailable
@@ -189,7 +231,7 @@ func (registry *panelRegistry) fresh(row panelRow) (*marzban.Client, error) {
 	}
 	client, err := marzban.NewCredentialClient(config.PanelConfig{
 		Origin: row.Origin, CAFile: registry.config.CAFile, ProxyURL: registry.config.ProxyURL, Timeout: registry.config.Timeout,
-	}, user, password)
+	}, user, password, marzban.WithEndpointOptions(registry.endpointOptions(false)))
 	if err != nil {
 		return nil, marzban.ErrUnavailable
 	}

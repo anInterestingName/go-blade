@@ -8,6 +8,8 @@ import (
 
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/stretchr/testify/require"
+	"github.com/zeromicro/go-zero/core/service"
+	"github.com/zeromicro/go-zero/rest"
 )
 
 func TestValidateBrowserSession_ProdRequires32ByteCSRFSecret(t *testing.T) {
@@ -146,4 +148,215 @@ func TestConfig_LoggingValidationAndEnvOverrides(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "debug", cfg.Logging.Level)
 	require.Equal(t, "text", cfg.Logging.Format)
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func restConfWithMode(mode string) rest.RestConf {
+	return rest.RestConf{
+		ServiceConf: service.ServiceConf{Mode: mode},
+	}
+}
+
+func TestConfig_EnvironmentAndPublicEndpointsDefaults(t *testing.T) {
+	nacosServers := []pkgconfig.ServerConfig{{IPAddr: "nacos.internal", Port: 8848}}
+
+	cases := []struct {
+		name         string
+		cfg          Config
+		wantProd     bool
+		wantMetrics  bool
+		wantOpenAPI  bool
+		wantPing     bool
+		wantDisabled []string
+	}{
+		{
+			name:        "zero_value_local_unit_test",
+			cfg:         Config{},
+			wantProd:    false,
+			wantMetrics: true,
+			wantOpenAPI: true,
+			wantPing:    true,
+		},
+		{
+			name: "mode_dev",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					RestConf: restConfWithMode("dev"),
+				},
+			},
+			wantProd:    false,
+			wantMetrics: true,
+			wantOpenAPI: true,
+			wantPing:    true,
+		},
+		{
+			name: "mode_test",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					RestConf: restConfWithMode("test"),
+				},
+			},
+			wantProd:    false,
+			wantMetrics: true,
+			wantOpenAPI: true,
+			wantPing:    true,
+		},
+		{
+			name: "mode_pro_is_prod",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					RestConf: restConfWithMode("pro"),
+				},
+			},
+			wantProd:     true,
+			wantMetrics:  false,
+			wantOpenAPI:  false,
+			wantPing:     false,
+			wantDisabled: []string{"/metrics", "/openapi.yaml", "/ping"},
+		},
+		{
+			name: "mode_prod_is_prod",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					RestConf: restConfWithMode("PROD"),
+				},
+			},
+			wantProd:     true,
+			wantMetrics:  false,
+			wantOpenAPI:  false,
+			wantPing:     false,
+			wantDisabled: []string{"/metrics", "/openapi.yaml", "/ping"},
+		},
+		{
+			name: "nacos_dev_profile",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					Nacos: pkgconfig.NacosConfig{Profile: pkgconfig.ProfileDev, ServerConfigs: nacosServers},
+				},
+			},
+			wantProd:    false,
+			wantMetrics: true,
+			wantOpenAPI: true,
+			wantPing:    true,
+		},
+		{
+			name: "nacos_test_profile",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					Nacos: pkgconfig.NacosConfig{Profile: pkgconfig.ProfileTest, ServerConfigs: nacosServers},
+				},
+			},
+			wantProd:    false,
+			wantMetrics: true,
+			wantOpenAPI: true,
+			wantPing:    true,
+		},
+		{
+			name: "nacos_prod_profile",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					Nacos: pkgconfig.NacosConfig{Profile: pkgconfig.ProfileProd, ServerConfigs: nacosServers},
+				},
+			},
+			wantProd:     true,
+			wantMetrics:  false,
+			wantOpenAPI:  false,
+			wantPing:     false,
+			wantDisabled: []string{"/metrics", "/openapi.yaml", "/ping"},
+		},
+		{
+			name: "nacos_empty_profile_fail_closed_prod",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					Nacos: pkgconfig.NacosConfig{ServerConfigs: nacosServers},
+				},
+			},
+			wantProd:     true,
+			wantMetrics:  false,
+			wantOpenAPI:  false,
+			wantPing:     false,
+			wantDisabled: []string{"/metrics", "/openapi.yaml", "/ping"},
+		},
+		{
+			name: "nacos_profile_prod_without_servers",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					Nacos: pkgconfig.NacosConfig{Profile: "prod"},
+				},
+			},
+			wantProd:     true,
+			wantMetrics:  false,
+			wantOpenAPI:  false,
+			wantPing:     false,
+			wantDisabled: []string{"/metrics", "/openapi.yaml", "/ping"},
+		},
+		{
+			name: "prod_with_explicit_true_overrides",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					Nacos: pkgconfig.NacosConfig{Profile: pkgconfig.ProfileProd, ServerConfigs: nacosServers},
+				},
+				PublicEndpoints: PublicEndpointsConfig{
+					ExposeMetrics: boolPtr(true),
+					ExposeOpenAPI: boolPtr(false),
+					ExposePing:    boolPtr(true),
+				},
+			},
+			wantProd:     true,
+			wantMetrics:  true,
+			wantOpenAPI:  false,
+			wantPing:     true,
+			wantDisabled: []string{"/openapi.yaml"},
+		},
+		{
+			name: "dev_with_explicit_false_overrides",
+			cfg: Config{
+				BaseServiceConfig: pkgconfig.BaseServiceConfig{
+					Nacos: pkgconfig.NacosConfig{Profile: pkgconfig.ProfileDev, ServerConfigs: nacosServers},
+				},
+				PublicEndpoints: PublicEndpointsConfig{
+					ExposeMetrics: boolPtr(false),
+					ExposeOpenAPI: boolPtr(true),
+					ExposePing:    boolPtr(false),
+				},
+			},
+			wantProd:     false,
+			wantMetrics:  false,
+			wantOpenAPI:  true,
+			wantPing:     false,
+			wantDisabled: []string{"/metrics", "/ping"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.wantProd, tc.cfg.IsProdEnvironment())
+			require.Equal(t, tc.wantMetrics, tc.cfg.ShouldExposeMetrics())
+			require.Equal(t, tc.wantOpenAPI, tc.cfg.ShouldExposeOpenAPI())
+			require.Equal(t, tc.wantPing, tc.cfg.ShouldExposePing())
+			require.Equal(t, tc.wantDisabled, tc.cfg.DisabledBuiltinEndpoints())
+		})
+	}
+}
+
+func TestConfig_PublicEndpointsEnvOverrides(t *testing.T) {
+	t.Setenv(pkgconfig.EnvGatewayExposeMetrics, "true")
+	t.Setenv(pkgconfig.EnvGatewayExposeOpenAPI, "false")
+	t.Setenv(pkgconfig.EnvGatewayExposePing, "true")
+
+	cfg := Config{
+		BaseServiceConfig: pkgconfig.BaseServiceConfig{
+			Nacos: pkgconfig.NacosConfig{Profile: pkgconfig.ProfileProd},
+		},
+	}
+	pkgconfig.ApplyEnvOverrides(&cfg)
+
+	require.True(t, cfg.IsProdEnvironment())
+	require.True(t, cfg.ShouldExposeMetrics())
+	require.False(t, cfg.ShouldExposeOpenAPI())
+	require.True(t, cfg.ShouldExposePing())
+	require.Equal(t, []string{"/openapi.yaml"}, cfg.DisabledBuiltinEndpoints())
 }

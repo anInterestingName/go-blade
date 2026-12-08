@@ -15,6 +15,10 @@ Prometheus:
   Port: 9091
   Path: /metrics
 
+# dev/test 环境默认在业务端口 :8080 开启 PublicEndpoints（ExposeMetrics / ExposeOpenAPI / ExposePing 均为 true），
+# 便于本地联调与调试；如需本地演练生产隔离，可显式配置 PublicEndpoints 各项为 false，
+# 或通过 BLADE_GATEWAY_EXPOSE_METRICS / BLADE_GATEWAY_EXPOSE_OPENAPI / BLADE_GATEWAY_EXPOSE_PING 环境变量覆写。
+
 Telemetry:
   Name: service-gateway
 

@@ -52,7 +52,7 @@
 
 | 服务名称 | 进程角色 | HTTP / 探针端口 | gRPC 监听端口 | 关键对外端点 |
 | :--- | :--- | :--- | :--- | :--- |
-| **service-gateway** | 统一 API 网关 | 8080 | - | HTTP 统一接入、`/healthz/*`、`/metrics` |
+| **service-gateway** | 统一 API 网关 | 8080 / 9091 (Metrics) | - | HTTP 统一接入、内网 `/healthz/*`；`dev`/`test` 另含 `:8080/metrics` 与 `/openapi.yaml`，`prod` 监控指标收敛至内网 `:9091/metrics` |
 | **service-auth** | 认证鉴权中心 | 8888 | 9001 | `/healthz/*`、`/metrics`、AuthServer gRPC |
 | **service-system** | 系统管理与 RBAC | 8889 | 9002 | `/healthz/*`、`/metrics`、SystemServer gRPC |
 | **service-desk** | 工作台与通知公告 | 8890 | 9003 | `/healthz/*`、`/metrics`、DeskServer gRPC |
@@ -102,7 +102,7 @@ docker compose -p blade-minimal -f deploy/docker-compose/minimal.yml down -v
 
 - **默认 `dev` 单次启动**：`deploy/docker-compose/minimal.yml` 已内置 `hydra`、`nacos`（开启鉴权）、`nacos-publish` 与前置一次性 `rpc-bootstrap`，单次 `up` 即可拉起全部 8 个微服务并启用真实 Hydra 机器 JWT 鉴权（`dev` Profile 下无需挂载任何本地 PKI 证书）。
 - **`prod` 全链路 TLS 回归**：追加 `rpc-tls.override.yml` 并提供外部 PKI 目录与生产 `BLADE_CSRF_SECRET`，由 `rpc-bootstrap` 一次性发布至 HTTPS Nacos `BLADE_RPC` 分组，全部 8 个业务容器从内存加载 TLS 证书私钥与机器凭据。 [完整部署与回退步骤](../docs/rpc-oauth2.md)
-- **单域名同源入口模板**：见 [nginx-single-domain.conf](ingress/nginx-single-domain.conf)、[nginx-single-domain-https.conf](ingress/nginx-single-domain-https.conf) 与 [05-ingress.yaml](k8s/05-ingress.yaml)。后端 `service-gateway` 及 7 个微服务禁止暴露公网端口。
+- **单域名同源入口模板**：见 [nginx-single-domain.conf](ingress/nginx-single-domain.conf)、[nginx-single-domain-https.conf](ingress/nginx-single-domain-https.conf) 与 [05-ingress.yaml](k8s/05-ingress.yaml)。入口层仅转发 `/api/blade-*` 业务路径，对 `/api/metrics`、`/api/openapi.yaml`、`/api/healthz/*`、`/api/ping` 返回 `404`；后端 `service-gateway` 及 7 个微服务禁止暴露公网端口。
 
 ---
 
@@ -210,9 +210,22 @@ pwsh -File deploy/k8s/apply.ps1 -Profile prod -ImageTag v1.2.3 -NacosHost blade-
 
 ## 8. 生产运维、高可用与健康监测
 
-### 8.1 存活与就绪探针 (Probes)
+### 8.1 存活、就绪探针与生产验收 (Probes)
 - **Liveness 探针**：`GET /healthz/live`（HTTP 200 表示服务进程处于存活状态）。
 - **Readiness 探针**：`GET /healthz/ready`（深度联动内部核心依赖，例如 PostgreSQL、Redis 等 Ping 检查；任一关键依赖异常时返回 HTTP 503，K8s 将自动切断该 Pod 的路由流量，防止产生请求黑洞）。
+- **生产内网探活、指标核验与公网负向验收**：生产环境仅在容器/集群内网探活与采集指标，公网入口仅放行 `/api/blade-*` 与边缘 `/healthz`：
+  ```bash
+  # 内网容器/Pod 就绪与 Prometheus 独立监控端口 (:9091) 核验
+  wget -qO- http://127.0.0.1:8080/healthz/ready
+  wget -qO- http://127.0.0.1:9091/metrics | head -n 20
+
+  # 公网安全负向验收：基础设施端点必须全部返回 HTTP 404
+  for p in /api/metrics /api/openapi.yaml /api/healthz/ready /api/ping; do
+    code=$(curl -s -o /dev/null -w "%{http_code}" "https://<你的域名>${p}")
+    echo "${p} -> ${code}"
+    test "$code" = "404"
+  done
+  ```
 
 ### 8.2 优雅停机编排 (Graceful Shutdown)
 在收到 `SIGTERM` 信号时，`pkg/lifecycle` 会按照预定阶段编排平滑退出：
@@ -228,6 +241,6 @@ pwsh -File deploy/k8s/apply.ps1 -Profile prod -ImageTag v1.2.3 -NacosHost blade-
 - [ ] 修改 PostgreSQL 默认运维账号与业务运行账号口令（`BLADE_DB_DSN`、`BLADE_MIGRATION_DSN`、`BLADE_NACOS_PG_PASSWORD`），并开启传输加密；
 - [ ] 启用 Redis 鉴权密码 (`requirepass`)，必要时开启 TLS；
 - [ ] 更改 JWT 访问令牌签名密钥 (`JWT_ACCESS_SECRET`)、CSRF 密钥 (`BLADE_CSRF_SECRET`)、Nacos 认证密钥 (`BLADE_NACOS_AUTH_TOKEN`)、Hydra 系统密钥 (`BLADE_HYDRA_SYSTEM_SECRET`) 与 AES-256 数据加密主密钥 (`BLADE_CRYPTO_MASTER_KEY`)，切勿使用仓库开发默认值；
-- [ ] 关闭 Nacos / Swagger 等管理端点的外网公网暴露；
+- [ ] 关闭 Nacos / Swagger / 网关基础设施端点（`/api/metrics`、`/api/openapi.yaml`、`/api/healthz/*`、`/api/ping`）的外网公网暴露，确认网关生产配置 `PublicEndpoints` 三项为 `false` 且仅内网 `:9091/metrics` 开放抓取；
 - [ ] 将 Ory Hydra 的 Admin API (4445) 限制在内网受信网段访问；
 - [ ] 检查并确保各服务的 CPU / Memory Request 与 Limit 合理配置，防止资源泄露导致节点 OOM。

@@ -14,10 +14,9 @@ Upstreams:
 Panel:
   Origin: https://panel.example.invalid
   CredentialsFile: secrets/marzban.json
-# 启用数据库管理时配置 PanelStore 和 DB。
+# 启用数据库管理时配置 PanelStore 和 DB；PanelStore.AllowedOrigins 为可选项，留空默认允许任意合法公网 HTTPS 面板（内置 SSRF 与防 DNS 重绑定校验），仅在收紧白名单或接入内网面板时配置。
 # PanelStore:
 #   KeyFile: secrets/vpn-panel-keys.json
-#   AllowedOrigins: [https://panel.example.invalid]
 # 启用运行时受管配置检查时声明 Settings 节（统一复用公共 RPC 机器 JWT）。
 # Settings: {}
 

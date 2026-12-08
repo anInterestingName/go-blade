@@ -51,6 +51,9 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.Equal(t, 500, cfg.Auth.EmailFlowCleanup.EffectiveBatchSize())
 			require.Equal(t, 20, cfg.Auth.EmailFlowCleanup.EffectiveMaxBatches())
 			require.Equal(t, time.Hour, cfg.Auth.EmailFlowCleanup.GracePeriod())
+			require.NotNil(t, cfg.Auth.BrowserSessionGraceSeconds)
+			require.EqualValues(t, 30, *cfg.Auth.BrowserSessionGraceSeconds)
+			require.EqualValues(t, 30, cfg.Auth.EffectiveBrowserSessionGraceSeconds())
 		})
 	}
 
@@ -66,7 +69,24 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		require.True(t, localCfg.Auth.EmailFlowCleanup.IsEnabled())
 		require.Equal(t, time.Hour, localCfg.Auth.EmailFlowCleanup.Interval())
 		require.Equal(t, time.Hour, localCfg.Auth.EmailFlowCleanup.GracePeriod())
+		require.NotNil(t, localCfg.Auth.BrowserSessionGraceSeconds)
+		require.EqualValues(t, 30, *localCfg.Auth.BrowserSessionGraceSeconds)
+		require.EqualValues(t, 30, localCfg.Auth.EffectiveBrowserSessionGraceSeconds())
 	})
+}
+
+// TestAuthConfig_EffectiveBrowserSessionGraceSeconds 验证浏览器会话旧凭据宽限秒数的默认值、禁用与上限收敛。
+func TestAuthConfig_EffectiveBrowserSessionGraceSeconds(t *testing.T) {
+	int64Ptr := func(v int64) *int64 { return &v }
+
+	require.EqualValues(t, 30, (AuthConfig{}).EffectiveBrowserSessionGraceSeconds())
+	require.EqualValues(t, 0, (AuthConfig{BrowserSessionGraceSeconds: int64Ptr(0)}).EffectiveBrowserSessionGraceSeconds())
+	require.EqualValues(t, 0, (AuthConfig{BrowserSessionGraceSeconds: int64Ptr(-5)}).EffectiveBrowserSessionGraceSeconds())
+	require.EqualValues(t, 15, (AuthConfig{BrowserSessionGraceSeconds: int64Ptr(15)}).EffectiveBrowserSessionGraceSeconds())
+	require.EqualValues(t, 30, (AuthConfig{BrowserSessionGraceSeconds: int64Ptr(30)}).EffectiveBrowserSessionGraceSeconds())
+	require.EqualValues(t, 60, (AuthConfig{BrowserSessionGraceSeconds: int64Ptr(60)}).EffectiveBrowserSessionGraceSeconds())
+	require.EqualValues(t, 60, (AuthConfig{BrowserSessionGraceSeconds: int64Ptr(61)}).EffectiveBrowserSessionGraceSeconds())
+	require.EqualValues(t, 60, (AuthConfig{BrowserSessionGraceSeconds: int64Ptr(300)}).EffectiveBrowserSessionGraceSeconds())
 }
 
 // TestEmailFlowCleanupConfig_DefaultsAndOverrides 验证邮箱流水清理默认参数与自定义覆写。

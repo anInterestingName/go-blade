@@ -2,6 +2,7 @@
 package marzban
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -11,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/services/vpn/internal/config"
 	"github.com/zeromicro/go-zero/core/conf"
 )
@@ -257,4 +261,152 @@ func TestVersionRejectsUnsafeOrUnavailablePanel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCredentialClientSSRFGuard 验证直连使用 SafeDialContext 阻断回环与 DNS 重绑定，显式代理与允许列表按策略放行并硬阻断云元数据。
+func TestCredentialClientSSRFGuard(t *testing.T) {
+	var hits atomic.Int32
+	panelCfg := panelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/api/admin/token":
+			emitToken(w, "admin", 0)
+		case "/api/system":
+			fmt.Fprint(w, `{"version":"0.8.4"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	t.Run("default_blocks_loopback", func(t *testing.T) {
+		hits.Store(0)
+		client, err := NewCredentialClient(config.PanelConfig{
+			Origin: panelCfg.Origin, CAFile: panelCfg.CAFile, Timeout: time.Second,
+		}, "fixture", "test+& password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		if _, err := client.Version(t.Context()); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("expected ErrUnavailable, got %v", err)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("expected loopback request to be blocked before dial, got %d hits", hits.Load())
+		}
+	})
+
+	t.Run("blocks_dns_rebinding", func(t *testing.T) {
+		hits.Store(0)
+		u, err := url.Parse(panelCfg.Origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rebindOrigin := "https://rebind.example.test:" + u.Port()
+		for _, tc := range []struct {
+			name   string
+			origin string
+			addr   string
+		}{
+			{name: "loopback_rebind", origin: rebindOrigin, addr: "127.0.0.1"},
+			{name: "metadata_rebind", origin: "https://metadata.example.test", addr: "169.254.169.254"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				client, err := NewCredentialClient(config.PanelConfig{
+					Origin: tc.origin, CAFile: panelCfg.CAFile, Timeout: time.Second,
+				}, "fixture", "test+& password", WithEndpointOptions(httputil.RemoteEndpointOptions{
+					Lookup: func(context.Context, string) ([]netip.Addr, error) {
+						return []netip.Addr{netip.MustParseAddr(tc.addr)}, nil
+					},
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				if _, err := client.Version(t.Context()); !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("expected ErrUnavailable for %s, got %v", tc.name, err)
+				}
+				if hits.Load() != 0 {
+					t.Fatalf("expected rebind request to be blocked before dial, got %d hits", hits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("allowlist_allows_loopback_but_hard_blocks_metadata", func(t *testing.T) {
+		client, err := NewCredentialClient(config.PanelConfig{
+			Origin: panelCfg.Origin, CAFile: panelCfg.CAFile, Timeout: time.Second,
+		}, "fixture", "test+& password", WithEndpointOptions(httputil.RemoteEndpointOptions{
+			AllowedEndpointHosts: []string{panelCfg.Origin},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		if version, err := client.Version(t.Context()); err != nil || version != "0.8.4" {
+			t.Fatalf("expected allowlisted loopback version 0.8.4, got %q, %v", version, err)
+		}
+
+		metaClient, err := NewCredentialClient(config.PanelConfig{
+			Origin: "https://169.254.169.254", Timeout: time.Second,
+		}, "fixture", "test+& password", WithEndpointOptions(httputil.RemoteEndpointOptions{
+			AllowedEndpointHosts: []string{"https://169.254.169.254"},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer metaClient.Close()
+		if _, err := metaClient.Version(t.Context()); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("expected cloud metadata to remain hard-blocked, got %v", err)
+		}
+	})
+
+	t.Run("proxy_url_skips_safe_dial_context", func(t *testing.T) {
+		var tunnels atomic.Int32
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect || r.Host != strings.TrimPrefix(panelCfg.Origin, "https://") {
+				http.Error(w, "invalid destination", http.StatusBadRequest)
+				return
+			}
+			upstream, err := net.DialTimeout("tcp", r.Host, time.Second)
+			if err != nil {
+				http.Error(w, "test panel unreachable", http.StatusBadGateway)
+				return
+			}
+			defer upstream.Close()
+			conn, buffer, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = buffer.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+			if err := buffer.Flush(); err != nil {
+				return
+			}
+			tunnels.Add(1)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = io.Copy(upstream, buffer)
+				_ = upstream.Close()
+			}()
+			_, _ = io.Copy(conn, upstream)
+			_ = conn.Close()
+			<-done
+		}))
+		t.Cleanup(proxy.Close)
+
+		client, err := NewCredentialClient(config.PanelConfig{
+			Origin: panelCfg.Origin, CAFile: panelCfg.CAFile, ProxyURL: proxy.URL, Timeout: 2 * time.Second,
+		}, "fixture", "test+& password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		if version, err := client.Version(t.Context()); err != nil || version != "0.8.4" {
+			t.Fatalf("expected proxy mode version 0.8.4, got %q, %v", version, err)
+		}
+		if tunnels.Load() == 0 {
+			t.Fatal("expected local proxy to receive CONNECT tunnel")
+		}
+	})
 }

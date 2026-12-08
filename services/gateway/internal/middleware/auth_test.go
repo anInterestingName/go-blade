@@ -75,3 +75,28 @@ func TestGatewayAuthMiddleware_OptionalAuthDualMode(t *testing.T) {
 	handler(wLogout, reqLogout)
 	require.Equal(t, http.StatusOK, wLogout.Code)
 }
+
+func TestBuildGatewayWhitelistWithDisabled(t *testing.T) {
+	custom := []string{"/blade-auth/oauth/token", " /metrics ", "/openapi.yaml", "/ping"}
+
+	// 1. 无关闭路径时保持全部内置 + 自定义路径
+	all := BuildGatewayWhitelistWithDisabled(custom)
+	require.ElementsMatch(t, []string{
+		"/ping", "/metrics", "/openapi.yaml", "/healthz/live", "/healthz/ready", "/blade-auth/oauth/token",
+	}, all)
+
+	// 2. 关闭 /metrics、/openapi.yaml、/ping 时，即使 custom 误配置也必须过滤掉
+	prod := BuildGatewayWhitelistWithDisabled(custom, "/metrics", " /openapi.yaml ", "/ping", "")
+	require.ElementsMatch(t, []string{
+		"/healthz/live", "/healthz/ready", "/blade-auth/oauth/token",
+	}, prod)
+	require.NotContains(t, prod, "/metrics")
+	require.NotContains(t, prod, "/openapi.yaml")
+	require.NotContains(t, prod, "/ping")
+
+	// 3. 仅关闭部分端点时只过滤对应端点
+	partial := BuildGatewayWhitelistWithDisabled([]string{"/metrics", "/blade-auth/oauth/captcha"}, "/openapi.yaml")
+	require.ElementsMatch(t, []string{
+		"/ping", "/metrics", "/healthz/live", "/healthz/ready", "/blade-auth/oauth/captcha",
+	}, partial)
+}

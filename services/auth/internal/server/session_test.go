@@ -104,9 +104,12 @@ func TestBrowserSessionAbsoluteDeadline(t *testing.T) {
 	}
 }
 
-// TestBrowserSessionReplayAndUnknownVerifier 验证随机错误不撤销、旧摘要重放撤销当前后继授权。
+func int64Ptr(v int64) *int64 { return &v }
+
+// TestBrowserSessionReplayAndUnknownVerifier 验证严格零宽限模式下随机错误不撤销、旧摘要重放撤销当前后继授权。
 func TestBrowserSessionReplayAndUnknownVerifier(t *testing.T) {
 	s, _ := browserFixture(t)
+	s.svcCtx.Config.Auth.BrowserSessionGraceSeconds = int64Ptr(0)
 	login := browserLogin(t, s, true)
 	_, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: login.SessionId + "." + strings.Repeat("0", 64)})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
@@ -119,34 +122,206 @@ func TestBrowserSessionReplayAndUnknownVerifier(t *testing.T) {
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 }
 
-// TestBrowserSessionTwoInstances 验证两个独立服务上下文只有一次成功轮换，并发重放撤销族。
+// TestBrowserSessionGraceWindow 验证默认 30 秒单次旧凭据宽限窗口及重放撤销边界。
+func TestBrowserSessionGraceWindow(t *testing.T) {
+	t.Run("lost_response_recovered_once_within_30s", func(t *testing.T) {
+		s, now := browserFixture(t)
+		start := *now
+		v1 := browserLogin(t, s, true)
+		v2, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, v2.SessionVersion)
+
+		// T+10s 浏览器因响应丢失重传 V1，在 30s 宽限期内单次恢复成功并签发 V3。
+		*now = start.Add(10 * time.Second)
+		v3, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+		require.EqualValues(t, 3, v3.SessionVersion)
+		require.NotEqual(t, v2.Credential, v3.Credential)
+
+		// V3 成为当前有效凭据，可继续正常轮换至 V4。
+		*now = start.Add(20 * time.Second)
+		v4, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v3.Credential})
+		require.NoError(t, err)
+		require.EqualValues(t, 4, v4.SessionVersion)
+	})
+
+	t.Run("second_replay_of_v1_within_30s_revokes_family", func(t *testing.T) {
+		s, now := browserFixture(t)
+		start := *now
+		v1 := browserLogin(t, s, true)
+		_, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+
+		*now = start.Add(5 * time.Second)
+		v3, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+		require.EqualValues(t, 3, v3.SessionVersion)
+
+		// 30s 内再次重放 V1（宽限已消费）必须拒绝并立即撤销整个会话族。
+		*now = start.Add(10 * time.Second)
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v3.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("subsequent_use_of_lost_v2_revokes_family", func(t *testing.T) {
+		s, now := browserFixture(t)
+		start := *now
+		v1 := browserLogin(t, s, true)
+		v2, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+
+		*now = start.Add(5 * time.Second)
+		v3, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+		require.EqualValues(t, 3, v3.SessionVersion)
+
+		// 丢失的 V2 已被写入消费表；一旦随后出现 V2，必须立即拒绝并撤销 V3 所在族。
+		*now = start.Add(10 * time.Second)
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v2.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v3.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("replay_of_v1_after_30s_revokes_family", func(t *testing.T) {
+		s, now := browserFixture(t)
+		start := *now
+		v1 := browserLogin(t, s, true)
+		v2, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+
+		// 超过 30 秒宽限后重放 V1 必须拒绝并撤销 V2 所在族。
+		*now = start.Add(31 * time.Second)
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v2.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("normal_v2_to_v3_clears_v1_from_grace", func(t *testing.T) {
+		s, now := browserFixture(t)
+		start := *now
+		v1 := browserLogin(t, s, true)
+		v2, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+
+		*now = start.Add(3 * time.Second)
+		v3, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v2.Credential})
+		require.NoError(t, err)
+		require.EqualValues(t, 3, v3.SessionVersion)
+
+		// 正常轮换 V2->V3 已将宽限槽位替换为 V2，T+5s 重放 V1 必须拒绝并撤销 V3 所在族。
+		*now = start.Add(5 * time.Second)
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v3.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("security_change_during_grace_window_rejects_and_revokes", func(t *testing.T) {
+		s, now := browserFixture(t)
+		start := *now
+		v1 := browserLogin(t, s, true)
+		v2, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.NoError(t, err)
+
+		db := s.svcCtx.DB.WithContext(tenant.WithTenant(t.Context(), "100001"))
+		require.NoError(t, db.Model(&model.User{}).Where("id=1").UpdateColumn("security_revision", gorm.Expr("security_revision + 1")).Error)
+
+		*now = start.Add(5 * time.Second)
+		out, err := s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v1.Credential})
+		require.Nil(t, out)
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+		var row model.BrowserSession
+		require.NoError(t, s.svcCtx.DB.Where("id = ?", v1.SessionId).First(&row).Error)
+		require.NotZero(t, row.RevokedAt)
+		require.Empty(t, row.PrevCredentialDigest)
+		require.Zero(t, row.GraceUntil)
+
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: v2.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+}
+
+// TestBrowserSessionTwoInstances 验证两个独立服务上下文在严格零宽限与默认 30 秒宽限下的并发轮换与重放撤销行为。
 func TestBrowserSessionTwoInstances(t *testing.T) {
-	s, _ := browserFixture(t)
-	login := browserLogin(t, s, true)
-	local := *s.svcCtx
-	var err error
-	local.JWTHandler, err = jwt.NewJWTHandler(strings.Repeat("x", 32), time.Hour, time.Hour, "blade")
-	require.NoError(t, err)
-	other := NewAuthServer(&local)
-	var wg sync.WaitGroup
-	results := make(chan *authv1.BrowserSessionResponse, 2)
-	failures := make(chan error, 2)
-	for _, instance := range []*AuthServer{s, other} {
-		wg.Go(func() {
-			out, err := instance.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: login.Credential})
-			if err != nil {
-				failures <- err
-			} else {
-				results <- out
-			}
-		})
-	}
-	wg.Wait()
-	require.Len(t, results, 1)
-	require.Len(t, failures, 1)
-	require.Equal(t, codes.Unauthenticated, status.Code(<-failures))
-	_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: (<-results).Credential})
-	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	t.Run("strict_zero_grace", func(t *testing.T) {
+		s, _ := browserFixture(t)
+		s.svcCtx.Config.Auth.BrowserSessionGraceSeconds = int64Ptr(0)
+		login := browserLogin(t, s, true)
+		local := *s.svcCtx
+		var err error
+		local.JWTHandler, err = jwt.NewJWTHandler(strings.Repeat("x", 32), time.Hour, time.Hour, "blade")
+		require.NoError(t, err)
+		other := NewAuthServer(&local)
+		var wg sync.WaitGroup
+		results := make(chan *authv1.BrowserSessionResponse, 2)
+		failures := make(chan error, 2)
+		for _, instance := range []*AuthServer{s, other} {
+			wg.Go(func() {
+				out, err := instance.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: login.Credential})
+				if err != nil {
+					failures <- err
+				} else {
+					results <- out
+				}
+			})
+		}
+		wg.Wait()
+		require.Len(t, results, 1)
+		require.Len(t, failures, 1)
+		require.Equal(t, codes.Unauthenticated, status.Code(<-failures))
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: (<-results).Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("default_30s_grace", func(t *testing.T) {
+		s, _ := browserFixture(t)
+		login := browserLogin(t, s, true)
+		local := *s.svcCtx
+		var err error
+		local.JWTHandler, err = jwt.NewJWTHandler(strings.Repeat("x", 32), time.Hour, time.Hour, "blade")
+		require.NoError(t, err)
+		other := NewAuthServer(&local)
+		var wg sync.WaitGroup
+		results := make(chan *authv1.BrowserSessionResponse, 2)
+		failures := make(chan error, 2)
+		for _, instance := range []*AuthServer{s, other} {
+			wg.Go(func() {
+				out, err := instance.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: login.Credential})
+				if err != nil {
+					failures <- err
+				} else {
+					results <- out
+				}
+			})
+		}
+		wg.Wait()
+		require.Empty(t, failures)
+		require.Len(t, results, 2)
+		r1 := <-results
+		r2 := <-results
+		if r1.SessionVersion > r2.SessionVersion {
+			r1, r2 = r2, r1
+		}
+		require.EqualValues(t, 2, r1.SessionVersion)
+		require.EqualValues(t, 3, r2.SessionVersion)
+		require.NotEqual(t, r1.Credential, r2.Credential)
+
+		// 第三次使用 V1（宽限已消费）必须拒绝并撤销会话族。
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: login.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+		_, err = s.RefreshBrowserSession(t.Context(), &authv1.BrowserSessionCredentialRequest{Credential: r2.Credential})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
 }
 
 // TestBrowserSessionSafetyChanges 验证密码、身份、账号、租户与认证策略变化均拒绝后续刷新。

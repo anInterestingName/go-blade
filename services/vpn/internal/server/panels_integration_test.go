@@ -23,6 +23,7 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/vpn/internal/config"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
 
@@ -85,6 +86,9 @@ func testPanelStore(t *testing.T, db *gorm.DB) {
 	req.Origin = "https://outside.example"
 	_, err = first.SavePanel(ctx, req)
 	expectStatus(t, err, codes.InvalidArgument)
+	if !strings.Contains(status.Convert(err).Message(), "面板源站不在部署允许列表中") {
+		t.Fatalf("unexpected allowlist rejection message: %v", err)
+	}
 	req.Origin = allowedOrigin
 	view, err := first.SavePanel(ctx, req)
 	checkErr(t, err)

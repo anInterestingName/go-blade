@@ -90,9 +90,15 @@ type PanelStoreConfig struct {
 	Timeout time.Duration `json:",optional"`
 }
 
-// ApprovesOrigin 校验 HTTPS 源站与部署允许列表完全匹配。
+// ApprovesOrigin 校验 HTTPS 源站格式及部署允许列表；当允许列表为空时放行合法 HTTPS 源站，由 SSRF 防护控制网络边界。
 func (c PanelStoreConfig) ApprovesOrigin(origin string) bool {
-	return validEndpoint(origin, "https") && slices.ContainsFunc(c.AllowedOrigins, func(allowed string) bool {
+	if !ValidOrigin(origin) {
+		return false
+	}
+	if len(c.AllowedOrigins) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(c.AllowedOrigins, func(allowed string) bool {
 		return strings.EqualFold(strings.TrimSuffix(allowed, "/"), strings.TrimSuffix(origin, "/"))
 	})
 }
@@ -139,15 +145,15 @@ func (c Config) Validate() error {
 	}
 	if c.PanelStore != nil {
 		store := c.PanelStore
-		if (strings.TrimSpace(store.KeyFile) == "") == (strings.TrimSpace(store.KeyringJSON) == "") || len(store.AllowedOrigins) == 0 {
-			return errors.New("VPN 面板管理需要凭据密钥及出站允许列表")
+		if (strings.TrimSpace(store.KeyFile) == "") == (strings.TrimSpace(store.KeyringJSON) == "") {
+			return errors.New("VPN 面板管理需要单一凭据密钥来源")
 		}
 		for _, origin := range store.AllowedOrigins {
-			if !validEndpoint(origin, "https") {
+			if !ValidOrigin(origin) {
 				return errors.New("VPN 面板出站允许列表包含无效源站")
 			}
 		}
-		return (PanelConfig{Origin: store.AllowedOrigins[0], ProxyURL: store.ProxyURL, Timeout: store.Timeout}).ValidateTransport()
+		return validateTransportOptions(store.ProxyURL, store.Timeout)
 	}
 	return c.Panel.Validate()
 }
@@ -165,15 +171,24 @@ func (c PanelConfig) Validate() error {
 	return c.ValidateTransport()
 }
 
+// ValidOrigin 校验源站是否为不含路径、查询参数或凭据的 HTTPS 地址。
+func ValidOrigin(origin string) bool {
+	return validEndpoint(origin, "https")
+}
+
 // ValidateTransport 校验 HTTPS 源站、代理及超时。
 func (c PanelConfig) ValidateTransport() error {
-	if !validEndpoint(c.Origin, "https") {
+	if !ValidOrigin(c.Origin) {
 		return errors.New("VPN 面板须配置固定 HTTPS 源站")
 	}
-	if c.ProxyURL != "" && !validEndpoint(c.ProxyURL, "http", "https") {
+	return validateTransportOptions(c.ProxyURL, c.Timeout)
+}
+
+func validateTransportOptions(proxyURL string, timeout time.Duration) error {
+	if proxyURL != "" && !validEndpoint(proxyURL, "http", "https") {
 		return errors.New("VPN 面板代理须使用无凭据的 HTTP 或 HTTPS 地址")
 	}
-	if c.Timeout < 0 {
+	if timeout < 0 {
 		return errors.New("VPN 面板采样超时不能为负数")
 	}
 	return nil

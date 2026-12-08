@@ -46,6 +46,10 @@ func (s *BrowserSessionLogic) policy() int64 {
 	return 1
 }
 
+func (s *BrowserSessionLogic) graceSeconds() int64 {
+	return s.svcCtx.Config.Auth.EffectiveBrowserSessionGraceSeconds()
+}
+
 func (s *BrowserSessionLogic) ready() error {
 	if !s.svcCtx.Config.Auth.BrowserSessionEnabled {
 		return status.Error(codes.FailedPrecondition, "浏览器会话未启用")
@@ -149,7 +153,7 @@ func (s *BrowserSessionLogic) Login(ctx context.Context, req *authv1.BrowserSess
 		if verifiedConfig.PasswordEmailRequired {
 			method = "password_email"
 		}
-		row := &model.BrowserSession{ID: id, FamilyID: family, OwnerTenant: u.TenantID, UserID: u.ID, AuthenticationMethod: method, AuthenticatedAt: now, AbsoluteExpiresAt: now + ttl, LastUsedAt: now, Remembered: req.RememberLogin, PolicyVersion: max(int64(1), verifiedConfig.BrowserSessionPolicyVersion), SecurityRevision: u.SecurityRevision, TenantRevision: t.SecurityRevision, EmailRevision: u.EmailRevision, PasswordDigest: sessionDigest(u.Password), CredentialDigest: sessionDigest(verifier), Version: 1}
+		row := &model.BrowserSession{ID: id, FamilyID: family, OwnerTenant: u.TenantID, UserID: u.ID, AuthenticationMethod: method, AuthenticatedAt: now, AbsoluteExpiresAt: now + ttl, LastUsedAt: now, Remembered: req.RememberLogin, PolicyVersion: max(int64(1), verifiedConfig.BrowserSessionPolicyVersion), SecurityRevision: u.SecurityRevision, TenantRevision: t.SecurityRevision, EmailRevision: u.EmailRevision, PasswordDigest: sessionDigest(u.Password), CredentialDigest: sessionDigest(verifier), PrevCredentialDigest: "", GraceUntil: 0, Version: 1}
 		if err := s.checkOwner(ctx, tx, row, u, t); err != nil {
 			return err
 		}
@@ -227,7 +231,7 @@ func mapSessionError(err error) error {
 	return sessionUnavailable()
 }
 
-// Refresh 单次轮换当前凭据；重放已消费凭据时提交族撤销，未知 verifier 仅拒绝请求。
+// Refresh 原子轮换当前凭据，并支持可配置的旧凭据单次宽限窗口；超限或二次重放已消费凭据时提交族撤销，未知 verifier 仅拒绝请求。
 func (s *BrowserSessionLogic) Refresh(ctx context.Context, req *authv1.BrowserSessionCredentialRequest) (*authv1.BrowserSessionResponse, error) {
 	return s.useCredential(ctx, req, false)
 }
@@ -266,7 +270,8 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 		}
 		now := s.now().Unix()
 		current := subtle.ConstantTimeCompare([]byte(row.CredentialDigest), []byte(digest)) == 1
-		if !current {
+		inGrace := !logout && !current && s.graceSeconds() > 0 && row.RevokedAt == 0 && row.AbsoluteExpiresAt > now && row.PrevCredentialDigest != "" && now <= row.GraceUntil && subtle.ConstantTimeCompare([]byte(row.PrevCredentialDigest), []byte(digest)) == 1
+		if !current && !inGrace {
 			var count int64
 			if err := tx.Model(&model.ConsumedSessionCredential{}).Where("session_id = ? AND digest = ?", id, digest).Count(&count).Error; err != nil {
 				return err
@@ -275,14 +280,22 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 				return nil
 			}
 			// 此写入必须提交，不能通过返回认证错误使其回滚。
-			if err := tx.Model(&row).UpdateColumn("revoked_at", now).Error; err != nil {
+			if err := tx.Model(&row).Updates(map[string]any{
+				"revoked_at":             now,
+				"prev_credential_digest": "",
+				"grace_until":            0,
+			}).Error; err != nil {
 				return err
 			}
 			accepted = logout
 			return nil
 		}
 		if logout {
-			if err := tx.Model(&row).UpdateColumn("revoked_at", now).Error; err != nil {
+			if err := tx.Model(&row).Updates(map[string]any{
+				"revoked_at":             now,
+				"prev_credential_digest": "",
+				"grace_until":            0,
+			}).Error; err != nil {
 				return err
 			}
 			accepted = true
@@ -299,7 +312,11 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 			if status.Code(err) != codes.Unauthenticated {
 				return err
 			}
-			return tx.Model(&row).UpdateColumn("revoked_at", now).Error
+			return tx.Model(&row).Updates(map[string]any{
+				"revoked_at":             now,
+				"prev_credential_digest": "",
+				"grace_until":            0,
+			}).Error
 		}
 		verifier, err := randomSessionValue()
 		if err != nil {
@@ -311,10 +328,26 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 		if err != nil {
 			return err
 		}
-		if err := tx.Create(&model.ConsumedSessionCredential{SessionID: id, Digest: oldDigest, ExpiresAt: row.AbsoluteExpiresAt}).Error; err != nil {
+		// 宽限期内使用旧凭据时 oldDigest 为丢失的 V_{n+1}，写入消费表后若后续再出现 V_{n+1} 将立即撤销会话族。
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.ConsumedSessionCredential{SessionID: id, Digest: oldDigest, ExpiresAt: row.AbsoluteExpiresAt}).Error; err != nil {
 			return err
 		}
-		updated := tx.Model(&model.BrowserSession{}).Where("id = ? AND version = ? AND credential_digest = ? AND revoked_at = 0 AND absolute_expires_at > ?", id, oldVersion, oldDigest, s.now().Unix()).Updates(map[string]any{"credential_digest": row.CredentialDigest, "version": row.Version, "last_used_at": now})
+		var nextPrevDigest string
+		var nextGraceUntil int64
+		if inGrace {
+			nextPrevDigest = ""
+			nextGraceUntil = 0
+		} else if grace := s.graceSeconds(); grace > 0 {
+			nextPrevDigest = oldDigest
+			nextGraceUntil = min(now+grace, row.AbsoluteExpiresAt)
+		}
+		updated := tx.Model(&model.BrowserSession{}).Where("id = ? AND version = ? AND credential_digest = ? AND revoked_at = 0 AND absolute_expires_at > ?", id, oldVersion, oldDigest, now).Updates(map[string]any{
+			"credential_digest":      row.CredentialDigest,
+			"prev_credential_digest": nextPrevDigest,
+			"grace_until":            nextGraceUntil,
+			"version":                row.Version,
+			"last_used_at":           now,
+		})
 		if updated.Error != nil {
 			return updated.Error
 		}

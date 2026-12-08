@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -399,4 +401,88 @@ func TestGrafanaDashboard_PromQLMetricsAlignment(t *testing.T) {
 	for _, m := range referenced {
 		assert.True(t, strings.Contains(exposedBody, m), "Grafana Dashboard 引用的指标 %s 未在 pkg/metrics 中暴露", m)
 	}
+}
+
+func TestCollector_RegisterTo_IdempotentAndIsolated(t *testing.T) {
+	c1 := NewCollector()
+	c2 := NewCollector()
+
+	c1.RecordHTTP("service-gateway", "GET", "/blade-system/user/list", "200", 5*time.Millisecond)
+	c1.RecordGRPC("service-system", "/system.v1.UserService/GetUser", "OK", 2*time.Millisecond)
+	c1.RecordDB("blade_user", "query", "OK", time.Millisecond)
+	c1.RecordSettingsRead("system", "site.title", "cached", "hit")
+	c1.RecordSettingsInvalidation("system", "site.title", "ok")
+	c1.AddJobInFlight("system", "log_cleanup", 1)
+	c1.RecordJobRun("system", "log_cleanup", JobResultOK, 10*time.Millisecond)
+	c1.SetJobBacklog("system", "blade_mq_outbox", "pending", 2)
+	c1.RecordMQPublish("service-gateway", "blade.audit.api", MQPublishResultOK)
+	c1.RecordMQConsume("service-system", "blade.audit.api", MQConsumeModeQueue, MQConsumeResultOK, 3*time.Millisecond)
+	c1.SetMQStreamBacklog("service-system", "blade.audit.api", MQStreamStateLength, 5)
+	c1.RecordLogPipelineEvent("service-gateway", "blade.audit.api", LogPipelineResultQueued)
+
+	targetReg := prometheus.NewRegistry()
+	require.NoError(t, c1.RegisterTo(targetReg))
+	// 重复注册同一 Collector 必须幂等成功
+	require.NoError(t, c1.RegisterTo(targetReg))
+	// 再次注册另一 Collector 同名指标亦应触发 AlreadyRegisteredError 并被幂等忽略
+	require.NoError(t, c2.RegisterTo(targetReg))
+
+	rec := httptest.NewRecorder()
+	promhttp.HandlerFor(targetReg, promhttp.HandlerOpts{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+
+	expectedMetrics := []string{
+		"blade_http_requests_total",
+		"blade_http_request_duration_seconds",
+		"blade_grpc_requests_total",
+		"blade_grpc_request_duration_seconds",
+		"blade_db_queries_total",
+		"blade_db_query_duration_seconds",
+		"blade_settings_reads_total",
+		"blade_settings_invalidations_total",
+		"blade_job_runs_total",
+		"blade_job_duration_seconds",
+		"blade_job_last_success_timestamp_seconds",
+		"blade_job_in_flight",
+		"blade_job_backlog_items",
+		"blade_mq_publish_total",
+		"blade_mq_consume_total",
+		"blade_mq_consume_duration_seconds",
+		"blade_mq_stream_backlog",
+		"blade_logpipeline_events_total",
+	}
+	for _, metricName := range expectedMetrics {
+		assert.Contains(t, body, metricName, "自定义 Registry 应包含全部 18 项指标: %s", metricName)
+	}
+
+	// 验证 c2 自身独立的 Registry 未被 c1 的样本污染
+	c2Rec := httptest.NewRecorder()
+	c2.Handler()(c2Rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	assert.NotContains(t, c2Rec.Body.String(), "/blade-system/user/list")
+
+	// 验证 nil 边界安全返回错误且不 panic
+	var nilCollector *Collector
+	assert.Error(t, nilCollector.RegisterTo(targetReg))
+	assert.Error(t, c1.RegisterTo(nil))
+}
+
+func TestRegisterToDefaultPrometheus_ConcurrentIdempotent(t *testing.T) {
+	DefaultCollector().RecordHTTP("service-gateway", "GET", "/blade-system/menu/routes", "200", time.Millisecond)
+
+	const workers = 8
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			errs <- RegisterToDefaultPrometheus()
+		}()
+	}
+	for i := 0; i < workers; i++ {
+		require.NoError(t, <-errs)
+	}
+
+	rec := httptest.NewRecorder()
+	promhttp.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "blade_http_requests_total")
 }

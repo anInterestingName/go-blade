@@ -2,6 +2,7 @@ package httputil
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -119,4 +120,74 @@ func TestSafeDialContext_BlocksDNSRebindingAndAllowsDirectAllowlistedConn(t *tes
 	conn, err := allowDial(t.Context(), "tcp", "127.0.0.1:"+port)
 	require.NoError(t, err)
 	require.NoError(t, conn.Close())
+}
+
+func TestValidateRemoteEndpoint_SkipDNSLookup(t *testing.T) {
+	ctx := t.Context()
+	failingLookup := func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return nil, errors.New("dns lookup should be skipped")
+	}
+
+	opts := RemoteEndpointOptions{
+		SkipDNSLookup: true,
+		Lookup:        failingLookup,
+	}
+
+	// 跳过本地 DNS 解析时允许不可本地解析的域名通过（如走显式出站代理）
+	require.NoError(t, ValidateRemoteEndpoint(ctx, "https://unresolvable.internal.invalid:8443", opts))
+
+	// 仍必须执行 URL 格式、localhost 与 IP 字面量 SSRF 校验
+	for _, blocked := range []string{
+		"http://localhost:8080",
+		"http://sub.localhost:8080",
+		"http://127.0.0.1:8080",
+		"http://10.0.0.1:8080",
+		"http://169.254.169.254/latest/meta-data",
+		"ftp://example.com",
+	} {
+		require.Error(t, ValidateRemoteEndpoint(ctx, blocked, opts), "expected blocked even with SkipDNSLookup: %s", blocked)
+	}
+}
+
+func TestValidateRemoteEndpoint_EndpointName(t *testing.T) {
+	ctx := t.Context()
+	failingLookup := func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return nil, errors.New("lookup failed")
+	}
+	privateLookup := func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.0.0.8")}, nil
+	}
+
+	cases := []struct {
+		name     string
+		endpoint string
+		opts     RemoteEndpointOptions
+	}{
+		{name: "empty", endpoint: "", opts: RemoteEndpointOptions{EndpointName: "面板源站"}},
+		{name: "bad scheme", endpoint: "ftp://panel.example.com", opts: RemoteEndpointOptions{EndpointName: "面板源站"}},
+		{name: "localhost", endpoint: "http://localhost:8080", opts: RemoteEndpointOptions{EndpointName: "面板源站"}},
+		{name: "blocked ip", endpoint: "http://127.0.0.1:8080", opts: RemoteEndpointOptions{EndpointName: "面板源站"}},
+		{name: "dns fail", endpoint: "https://panel.example.com", opts: RemoteEndpointOptions{EndpointName: "面板源站", Lookup: failingLookup}},
+		{name: "dns private ip", endpoint: "https://panel.example.com", opts: RemoteEndpointOptions{EndpointName: "面板源站", Lookup: privateLookup}},
+	}
+	for _, tc := range cases {
+		err := ValidateRemoteEndpoint(ctx, tc.endpoint, tc.opts)
+		require.Error(t, err, tc.name)
+		require.Contains(t, err.Error(), "面板源站", tc.name)
+		require.NotContains(t, err.Error(), "存储端点", tc.name)
+	}
+
+	// 未指定 EndpointName 时默认使用 "远程端点"
+	defaultCases := []string{
+		"",
+		"ftp://example.com",
+		"http://localhost:8080",
+		"http://127.0.0.1:8080",
+	}
+	for _, endpoint := range defaultCases {
+		err := ValidateRemoteEndpoint(ctx, endpoint, RemoteEndpointOptions{})
+		require.Error(t, err, endpoint)
+		require.Contains(t, err.Error(), "远程端点", endpoint)
+		require.NotContains(t, err.Error(), "存储端点", endpoint)
+	}
 }

@@ -127,8 +127,31 @@ func TestFulfillmentConfigReadback(t *testing.T) {
 	require.Contains(t, preview.String(), "一致 VPN.CommerceFulfillment")
 }
 
-// TestFulfillmentConfigPreflight 验证错误目标、租户、接入状态和凭证在输出前被拒绝。
+// TestFulfillmentConfigPreflight 验证错误目标、租户、接入状态和凭证在输出前被拒绝，以及 PanelStore.AllowedOrigins 可选校验。
 func TestFulfillmentConfigPreflight(t *testing.T) {
+	vpnWithoutAllowedOrigins := strings.Replace(sampleVPN, "  AllowedOrigins: [https://panel.example.invalid]\n", "", 1)
+	vpnWithEmptyAllowedOrigins := strings.Replace(sampleVPN, "[https://panel.example.invalid]", "[]", 1)
+	for _, tc := range []struct {
+		name, spec, commerce, vpn string
+	}{
+		{"allowed origins omitted", sampleDeclaration, sampleCommerce, vpnWithoutAllowedOrigins},
+		{"allowed origins empty list", sampleDeclaration, sampleCommerce, vpnWithEmptyAllowedOrigins},
+		{"allowed origins valid list", sampleDeclaration, sampleCommerce, sampleVPN},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, data := range map[string]string{"spec.yaml": tc.spec, "commerce.yaml": tc.commerce, "vpn.yaml": tc.vpn} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0600))
+			}
+			out := filepath.Join(dir, "output")
+			var preview bytes.Buffer
+			require.NoError(t, Run(filepath.Join(dir, "spec.yaml"), filepath.Join(dir, "commerce.yaml"),
+				filepath.Join(dir, "vpn.yaml"), out, &preview))
+			require.DirExists(t, out)
+			require.NotEmpty(t, preview.String())
+		})
+	}
+
 	for _, tc := range []struct {
 		name, spec, commerce, vpn, message string
 	}{
@@ -136,6 +159,8 @@ func TestFulfillmentConfigPreflight(t *testing.T) {
 		{"duplicate tenant", strings.Replace(sampleDeclaration, "shop]", "\"000000\"]", 1), sampleCommerce, sampleVPN, "租户无效或重复"},
 		{"tenant mismatch", sampleDeclaration, strings.Replace(sampleCommerce, "000000", "other", 1), sampleVPN, "经营租户"},
 		{"account writes off", sampleDeclaration, sampleCommerce, strings.Replace(sampleVPN, "AccountWritesEnabled: true", "AccountWritesEnabled: false", 1), "AccountWritesEnabled"},
+		{"missing key file", sampleDeclaration, sampleCommerce, strings.Replace(sampleVPN, "  KeyFile: /run/secrets/panel-keys\n", "", 1), "VPN 须先配置 PanelStore 的密钥文件"},
+		{"allowed origins not string list", sampleDeclaration, sampleCommerce, strings.Replace(sampleVPN, "[https://panel.example.invalid]", "https://panel.example.invalid", 1), "VPN PanelStore.AllowedOrigins 须为字符串列表"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

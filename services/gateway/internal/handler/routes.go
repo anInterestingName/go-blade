@@ -117,7 +117,7 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	if authMiddleware == nil {
 		authMiddleware = gwmiddleware.NewGatewayAuthMiddleware(
 			tokenValidator,
-			gwmiddleware.BuildGatewayWhitelist(svcCtx.Config.Auth.Whitelist),
+			gwmiddleware.BuildGatewayWhitelistWithDisabled(svcCtx.Config.Auth.Whitelist, svcCtx.Config.DisabledBuiltinEndpoints()...),
 		)
 		svcCtx.AuthMiddleware = authMiddleware
 	}
@@ -370,26 +370,41 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		panic(err)
 	}
 
-	// 1. 探活心跳、健康探针与 Prometheus 指标暴露接口
+	// 1. 探活心跳、健康探针与按环境分级暴露的基础设施端点
 	healthChecker := svcCtx.HealthChecker
 	if healthChecker == nil {
 		healthChecker = health.DefaultChecker()
 	}
-	server.AddRoutes(serviceboot.ProbeRoutes(healthChecker))
-	server.AddRoutes([]rest.Route{
-		{
-			Method: http.MethodGet,
-			Path:   "/ping",
-			Handler: func(w http.ResponseWriter, r *http.Request) {
-				response.ResultResponse(r.Context(), w, "pong", nil)
+	server.AddRoutes(serviceboot.HealthProbeRoutes(healthChecker))
+	if svcCtx.Config.ShouldExposeMetrics() {
+		server.AddRoutes([]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/metrics",
+				Handler: metrics.MetricsHandler(),
 			},
-		},
-		{
-			Method:  http.MethodGet,
-			Path:    "/openapi.yaml",
-			Handler: openapi.Handler(),
-		},
-	})
+		})
+	}
+	if svcCtx.Config.ShouldExposeOpenAPI() {
+		server.AddRoutes([]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/openapi.yaml",
+				Handler: openapi.Handler(),
+			},
+		})
+	}
+	if svcCtx.Config.ShouldExposePing() {
+		server.AddRoutes([]rest.Route{
+			{
+				Method: http.MethodGet,
+				Path:   "/ping",
+				Handler: func(w http.ResponseWriter, r *http.Request) {
+					response.ResultResponse(r.Context(), w, "pong", nil)
+				},
+			},
+		})
+	}
 
 	// 2. 非 RPC 网关原生逃生舱路由（Auth CSRF/令牌校验 与 System Excel 用户导入导出）
 	contractRuntime.RegisterNativePublicPath("/blade-auth/session/csrf")
@@ -572,6 +587,13 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		UpdatePrompt:               handleUpdatePrompt(svcCtx),
 	}); err != nil {
 		panic(err)
+	}
+	if disabled := svcCtx.Config.DisabledBuiltinEndpoints(); len(disabled) > 0 && authMiddleware != nil {
+		whitelist := append([]string(nil), svcCtx.Config.Auth.Whitelist...)
+		if svcCtx.ContractPublicPaths != nil {
+			whitelist = append(whitelist, svcCtx.ContractPublicPaths()...)
+		}
+		authMiddleware.UpdateWhitelist(gwmiddleware.BuildGatewayWhitelistWithDisabled(whitelist, disabled...))
 	}
 	return contractRuntime
 }

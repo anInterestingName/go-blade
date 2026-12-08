@@ -3,6 +3,7 @@ package serviceboot
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"testing"
 
@@ -106,5 +107,41 @@ func TestConfigureRPC_LocalModeSkipsExternalLoad(t *testing.T) {
 	t.Setenv("BLADE_RPC_ISSUER", "http://invalid-issuer")
 	if err := ConfigureRPC(t.Context(), config.NacosConfig{}, "gateway", false); err != nil {
 		t.Fatalf("本地离线模式不应触发外部 RPC 安全加载或环境变量读取: %v", err)
+	}
+}
+
+// TestHealthProbeRoutesAndProbeRoutes 验证 HealthProbeRoutes 仅暴露健康探针且 ProbeRoutes 保持完整 3 条路由。
+func TestHealthProbeRoutesAndProbeRoutes(t *testing.T) {
+	checker := health.NewChecker()
+
+	healthRoutes := HealthProbeRoutes(checker)
+	if len(healthRoutes) != 2 {
+		t.Fatalf("HealthProbeRoutes 期望 2 条路由，实际=%d", len(healthRoutes))
+	}
+	wantHealth := []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/healthz/live"},
+		{method: http.MethodGet, path: "/healthz/ready"},
+	}
+	for i, want := range wantHealth {
+		if healthRoutes[i].Method != want.method || healthRoutes[i].Path != want.path || healthRoutes[i].Handler == nil {
+			t.Fatalf("HealthProbeRoutes[%d] = %+v，期望 %s %s", i, healthRoutes[i], want.method, want.path)
+		}
+	}
+
+	probeRoutes := ProbeRoutes(checker)
+	if len(probeRoutes) != 3 {
+		t.Fatalf("ProbeRoutes 期望 3 条路由，实际=%d", len(probeRoutes))
+	}
+	wantProbe := append(wantHealth, struct {
+		method string
+		path   string
+	}{method: http.MethodGet, path: "/metrics"})
+	for i, want := range wantProbe {
+		if probeRoutes[i].Method != want.method || probeRoutes[i].Path != want.path || probeRoutes[i].Handler == nil {
+			t.Fatalf("ProbeRoutes[%d] = %+v，期望 %s %s", i, probeRoutes[i], want.method, want.path)
+		}
 	}
 }

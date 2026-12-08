@@ -3,7 +3,7 @@
 #
 # - 统一由单一公网域名承载前端与后端：
 #   - `/`     -> service-saber:80（前端 SPA 静态站点）
-#   - `/api/` -> 剥离前缀转发至 service-gateway:8080（关闭代理缓冲以保障 SSE 实时流）
+#   - `/api/blade-*` -> 剥离 `/api` 前缀转发至 service-gateway:8080/blade-*（阻断 `/api/metrics` 等非业务路径，关闭代理缓冲以保障 SSE 实时流）
 # - 所有业务 Service（含 service-gateway）均保持 ClusterIP，禁止对外暴露 NodePort / LoadBalancer。
 # - 部署前将 admin.example.com 替换为实际生产域名，并准备 TLS 证书 Secret blade-ingress-tls。
 # =============================================================================
@@ -41,7 +41,7 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     nginx.ingress.kubernetes.io/use-regex: "true"
-    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/rewrite-target: /blade-$1
     # 显式关闭代理缓冲并延长读超时，保障 /blade-desk/notice/stream 等 SSE 实时事件流零缓冲直出
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
@@ -58,7 +58,7 @@ spec:
     - host: admin.example.com
       http:
         paths:
-          - path: /api(/|$)(.*)
+          - path: /api/blade-(.*)
             pathType: ImplementationSpecific
             backend:
               service:

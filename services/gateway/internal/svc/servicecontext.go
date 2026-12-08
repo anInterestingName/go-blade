@@ -144,7 +144,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	limiter := ratelimit.NewDynamicLimiter(c.RateLimit)
 	authMiddleware := gwmiddleware.NewGatewayAuthMiddleware(
 		tokenValidator,
-		gwmiddleware.BuildGatewayWhitelist(c.Auth.Whitelist),
+		gwmiddleware.BuildGatewayWhitelistWithDisabled(c.Auth.Whitelist, c.DisabledBuiltinEndpoints()...),
 	)
 
 	ossCfg := c.OSS
@@ -477,7 +477,7 @@ func (s *ServiceContext) ApplyDynamicConfig(newCfg config.Config) {
 		if s.ContractPublicPaths != nil {
 			whitelist = append(whitelist, s.ContractPublicPaths()...)
 		}
-		s.AuthMiddleware.UpdateWhitelist(gwmiddleware.BuildGatewayWhitelist(whitelist))
+		s.AuthMiddleware.UpdateWhitelist(gwmiddleware.BuildGatewayWhitelistWithDisabled(whitelist, s.Config.DisabledBuiltinEndpoints()...))
 		if s.ContractOptionalAuthPaths != nil {
 			s.AuthMiddleware.UpdateOptionalAuthPaths(s.ContractOptionalAuthPaths())
 		}

@@ -172,12 +172,14 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 	name := strings.TrimSpace(req.GetName())
 	if req.GetId() < 0 || (create && req.GetRevision() != 0) || (!create && req.GetRevision() < 1) ||
 		!panelKeyPattern.MatchString(req.GetKey()) || utf8.RuneCountInString(name) > 80 || name == "" ||
-		len(req.GetOrigin()) > 255 || !s.panels.config.ApprovesOrigin(req.GetOrigin()) ||
 		len(req.GetUsername()) > 128 || len(req.GetPassword()) > 512 ||
 		(req.GetUsername() != "" && strings.TrimSpace(req.GetUsername()) != req.GetUsername()) ||
 		(create && (req.GetUsername() == "" || req.GetPassword() == "")) ||
 		(req.GetCreateProtocol() != "" && !config.ValidCreateProtocol(req.GetCreateProtocol())) {
-		return nil, status.Error(codes.InvalidArgument, "面板标识、名称、源站、凭据或协议无效")
+		return nil, status.Error(codes.InvalidArgument, "面板标识、名称、凭据或协议无效")
+	}
+	if err := s.panels.validateOrigin(ctx, req.GetOrigin()); err != nil {
+		return nil, err
 	}
 	origin := strings.ToLower(strings.TrimSuffix(req.GetOrigin(), "/"))
 	now := time.Now().UTC()

@@ -34,6 +34,17 @@ type RemoteEndpointOptions struct {
 	DialTimeout time.Duration
 	// Lookup 自定义 DNS 解析函数；为空时使用 net.DefaultResolver。
 	Lookup LookupNetIPFunc
+	// SkipDNSLookup 跳过本地 DNS 解析（适用于配置了显式出站代理的场景）；仍执行 URL 格式、localhost 与 IP 字面量 SSRF 校验。
+	SkipDNSLookup bool
+	// EndpointName 错误提示中的端点名称标签；为空时默认使用 "远程端点"。
+	EndpointName string
+}
+
+func endpointName(opts RemoteEndpointOptions) string {
+	if name := strings.TrimSpace(opts.EndpointName); name != "" {
+		return name
+	}
+	return "远程端点"
 }
 
 var alwaysBlockedPrefixes = []netip.Prefix{
@@ -90,7 +101,8 @@ func ValidateRemoteEndpoint(ctx context.Context, rawEndpoint string, opts Remote
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	parsed, host, port, err := parseRemoteEndpointURL(rawEndpoint)
+	name := endpointName(opts)
+	parsed, host, port, err := parseRemoteEndpointURL(rawEndpoint, name)
 	if err != nil {
 		return err
 	}
@@ -98,13 +110,17 @@ func ValidateRemoteEndpoint(ctx context.Context, rawEndpoint string, opts Remote
 
 	allowPrivate := opts.AllowPrivateEndpoint || isAllowedEndpointHost(host, port, opts.AllowedEndpointHosts)
 	if isLocalhostHostname(host) && !allowPrivate {
-		return xerr.NewCodeError(xerr.RequestParamError, "存储端点禁止指向本机回环地址")
+		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s禁止指向本机回环地址", name))
 	}
 
 	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
 		if IsBlockedRemoteIP(ip, allowPrivate) {
-			return xerr.NewCodeError(xerr.RequestParamError, "存储端点 IP 被安全策略拦截")
+			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s IP 被安全策略拦截", name))
 		}
+		return nil
+	}
+
+	if opts.SkipDNSLookup {
 		return nil
 	}
 
@@ -114,11 +130,11 @@ func ValidateRemoteEndpoint(ctx context.Context, rawEndpoint string, opts Remote
 	}
 	addrs, err := lookup(ctx, host)
 	if err != nil || len(addrs) == 0 {
-		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("无法解析存储端点主机 %s", host))
+		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("无法解析%s主机 %s", name, host))
 	}
 	for _, ip := range addrs {
 		if IsBlockedRemoteIP(ip, allowPrivate) {
-			return xerr.NewCodeError(xerr.RequestParamError, "存储端点解析结果包含受限内网或元数据地址")
+			return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s解析结果包含受限内网或元数据地址", name))
 		}
 	}
 	return nil
@@ -142,7 +158,7 @@ func SafeDialContext(opts RemoteEndpointOptions) func(ctx context.Context, netwo
 		if err != nil {
 			return nil, xerr.NewCodeError(xerr.RequestParamError, "目标连接地址无效")
 		}
-		host, err := normalizeEndpointHost(rawHost)
+		host, err := normalizeEndpointHost(rawHost, endpointName(opts))
 		if err != nil {
 			return nil, err
 		}
@@ -186,20 +202,20 @@ func SafeDialContext(opts RemoteEndpointOptions) func(ctx context.Context, netwo
 	}
 }
 
-func parseRemoteEndpointURL(raw string) (*url.URL, string, string, error) {
+func parseRemoteEndpointURL(raw, name string) (*url.URL, string, string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
-		return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, "存储端点格式无效")
+		return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s格式无效", name))
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, "存储端点地址解析失败")
+		return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s地址解析失败", name))
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	if (scheme != "http" && scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, "存储端点须为不含凭据或查询参数的 HTTP(S) 地址")
+		return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s须为不含凭据或查询参数的 HTTP(S) 地址", name))
 	}
-	host, err := normalizeEndpointHost(u.Hostname())
+	host, err := normalizeEndpointHost(u.Hostname(), name)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -207,7 +223,7 @@ func parseRemoteEndpointURL(raw string) (*url.URL, string, string, error) {
 	if port != "" {
 		p, pErr := strconv.Atoi(port)
 		if pErr != nil || p < 1 || p > 65535 {
-			return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, "存储端点端口号无效")
+			return nil, "", "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s端口号无效", name))
 		}
 	} else if scheme == "https" {
 		port = "443"
@@ -217,17 +233,17 @@ func parseRemoteEndpointURL(raw string) (*url.URL, string, string, error) {
 	return u, host, port, nil
 }
 
-func normalizeEndpointHost(raw string) (string, error) {
+func normalizeEndpointHost(raw, name string) (string, error) {
 	host := strings.TrimSpace(raw)
 	if strings.ContainsAny(host, "\r\n\x00 /\\") {
-		return "", xerr.NewCodeError(xerr.RequestParamError, "存储端点主机名无效")
+		return "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s主机名无效", name))
 	}
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if host == "" {
-		return "", xerr.NewCodeError(xerr.RequestParamError, "存储端点主机名不能为空")
+		return "", xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("%s主机名不能为空", name))
 	}
 	return host, nil
 }
@@ -257,7 +273,7 @@ func isAllowedEndpointHost(targetHost, targetPort string, allowed []string) bool
 						p = "80"
 					}
 				}
-				h, hErr := normalizeEndpointHost(u.Hostname())
+				h, hErr := normalizeEndpointHost(u.Hostname(), "")
 				if hErr == nil && h == normTarget && p == targetPort {
 					return true
 				}
@@ -265,13 +281,13 @@ func isAllowedEndpointHost(targetHost, targetPort string, allowed []string) bool
 			continue
 		}
 		if h, p, err := net.SplitHostPort(item); err == nil {
-			normHost, hErr := normalizeEndpointHost(h)
+			normHost, hErr := normalizeEndpointHost(h, "")
 			if hErr == nil && normHost == normTarget && strings.TrimSpace(p) == targetPort {
 				return true
 			}
 			continue
 		}
-		normHost, hErr := normalizeEndpointHost(item)
+		normHost, hErr := normalizeEndpointHost(item, "")
 		if hErr == nil && normHost == normTarget {
 			return true
 		}

@@ -35,6 +35,10 @@ type BrowserSession struct {
 	PasswordDigest string `gorm:"size:64;not null"`
 	// CredentialDigest 当前随机 verifier 的摘要。
 	CredentialDigest string `gorm:"size:64;not null"`
+	// PrevCredentialDigest 上一次成功轮换被替换的旧 verifier 摘要，单次宽限期消费或撤销后清空。
+	PrevCredentialDigest string `gorm:"size:64;not null;default:''"`
+	// GraceUntil 旧 verifier 单次宽限窗口截止时间戳（Unix 秒），零表示无可用宽限。
+	GraceUntil int64 `gorm:"not null;default:0"`
 	// Version 单调递增的轮换版本。
 	Version int64
 	// RevokedAt 族撤销时间，零表示未撤销。

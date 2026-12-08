@@ -11,6 +11,7 @@ import (
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/lifecycle"
 	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/trace"
@@ -101,6 +102,14 @@ func run(ctx context.Context) error {
 	// 3. 初始化网关 HTTP Server
 	// go-zero原生日志会在慢请求/错误时复制正文，详细模式还会复制响应；仅保留本工程安全审计和指标。
 	c.Middlewares.Log = false
+	if !c.ShouldExposeMetrics() && c.Prometheus.Port > 0 {
+		if err := metrics.RegisterToDefaultPrometheus(); err != nil {
+			logger.Component("gateway.metrics").Warn(ctx, "register blade metrics to default prometheus registerer failed",
+				logger.Event("gateway.metrics.bridge.failed"),
+				logger.Err(err),
+			)
+		}
+	}
 	server := serviceboot.MustNewRESTServer(c.RestConf)
 
 	// 4. 注册统一路由

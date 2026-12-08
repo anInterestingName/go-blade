@@ -3,6 +3,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/go-blade/pkg/jwt"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
@@ -20,6 +21,32 @@ var DefaultBuiltinWhitelist = []string{
 // BuildGatewayWhitelist 将网关内置基础白名单与用户自定义白名单合并去重。
 func BuildGatewayWhitelist(custom []string) []string {
 	return pkgmiddleware.BuildWhitelist(DefaultBuiltinWhitelist, custom)
+}
+
+// BuildGatewayWhitelistWithDisabled 将网关内置基础白名单与自定义白名单合并去重后，
+// 精确剔除所有已在当前环境关闭的内置端点路径，防止自定义配置误配置将其重新放行。
+func BuildGatewayWhitelistWithDisabled(custom []string, disabled ...string) []string {
+	merged := BuildGatewayWhitelist(custom)
+	if len(disabled) == 0 {
+		return merged
+	}
+	blocked := make(map[string]struct{}, len(disabled))
+	for _, raw := range disabled {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			blocked[trimmed] = struct{}{}
+		}
+	}
+	if len(blocked) == 0 {
+		return merged
+	}
+	filtered := make([]string, 0, len(merged))
+	for _, p := range merged {
+		if _, skip := blocked[p]; skip {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	return filtered
 }
 
 // GatewayAuthMiddleware 网关统一鉴权与租户提取中间件（复用 pkg/middleware.DynamicAuthMiddleware）。

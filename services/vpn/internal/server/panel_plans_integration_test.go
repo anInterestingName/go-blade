@@ -5,6 +5,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net/netip"
 	"testing"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
@@ -30,7 +32,15 @@ func bindingFixtureServer(db *gorm.DB) *Server {
 	s.panels = &panelRegistry{
 		config: config.PanelStoreConfig{AllowedOrigins: []string{"https://hk.example.test", "https://east.example.test"}},
 		keys:   panelKeyring{active: 1, keys: map[int][]byte{1: bytes.Repeat([]byte{3}, 32)}},
-		cache:  make(map[snowflake.ID]panelClientEntry),
+		lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+			switch host {
+			case "hk.example.test", "east.example.test":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			default:
+				return nil, errors.New("unexpected host lookup: " + host)
+			}
+		},
+		cache: make(map[snowflake.ID]panelClientEntry),
 	}
 	return s
 }

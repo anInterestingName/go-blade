@@ -24,7 +24,7 @@ spec:
         app: service-gateway
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
+        prometheus.io/port: "9091"
         prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 30
@@ -36,6 +36,8 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: metrics
+              containerPort: 9091
           env:
             - name: NACOS_INSTANCE_IP
               valueFrom:

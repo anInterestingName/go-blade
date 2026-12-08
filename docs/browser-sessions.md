@@ -1,14 +1,16 @@
 # 固定期限浏览器会话发布说明
 
+2026-12-08 更新（WO-BS-02 / WO-BS-03）：为浏览器会话凭据轮换引入**30 秒单次旧凭据宽限窗口**（`Auth.BrowserSessionGraceSeconds`，默认 `30`、`<=0` 禁用、上限 `60`），配合 `000032_browser_session_grace_window.up.sql` 新增的 `prev_credential_digest` 与 `grace_until` 字段，在网络丢包或刷新响应未落盘时允许同一旧凭据在宽限期内恢复轮换一次而不误杀会话族；同时严格保持多步单次消费与重放撤销不变式。
+
 2026-12-04 更新：各环境标准配置模板（`deploy/nacos/{dev,compose,prod}/auth-api-{profile}.yaml` 与 `gateway-api-{profile}.yaml`）已统一收敛为默认启用 `BrowserSession`（`dev` 启用 `Development: true` 回环调试，`prod` 强制 `Development: false` 与 `__Host-blade-session` 同源安全 Cookie），网关在生产模式缺少或不足 32 字节 `BLADE_CSRF_SECRET` 时启动阶段 Fail-Fast 报错拒绝降级；`services/auth` 已内置基于 `pkg/job` 与 `pkg/lock` 的分布式过期会话定时小批量清理任务。
 
 2026-11-17：本地 JWT 首轮实现，普通24小时、保持30天、短Token最长15分钟，刷新不顺延。OIDC继续原public SPA + PKCE策略，不提供本期长期选项。
 
 ## 配置与顺序
 
-1. 备份共享数据库，应用包括 `000016_browser_sessions.up.sql` 在内的待执行增量迁移；不从旧Token回填会话。部署兼容的Auth、System、Gateway，Auth gRPC仅允许可信内网访问。
+1. 备份共享数据库，应用包括 `000016_browser_sessions.up.sql` 与 `000032_browser_session_grace_window.up.sql` 在内的待执行增量迁移（滚动升级时**必须先完成 `000032` 表结构迁移，再发布引用新列的 Auth 服务版本**）；不从旧Token回填会话。部署兼容的Auth、System、Gateway，Auth gRPC仅允许可信内网访问。
 2. 浏览器与Gateway使用HTTPS同源反向代理，优先 `/api`（参考 [单域名 Nginx 模板](../deploy/ingress/nginx-single-domain-https.conf)、[HTTP 反代模板](../deploy/ingress/nginx-single-domain.conf) 与 [K8s 单域名 Ingress](../deploy/k8s/05-ingress.yaml)，`/` 转发 Saber 静态站点，`/api/` 剥离前缀转发内网 `service-gateway:8080` 并显式配置 `proxy_buffering off` 与长读超时以兼容 SSE 实时流）。后端 `service-gateway` 及 7 个微服务禁止暴露公网端口。生产必须保留浏览器Origin或同源Referer；使用 `Referrer-Policy: no-referrer`、跨站域名或第三方Cookie限制时先验收初始化请求。内部RPC地址不作为Cookie域。
-3. Gateway配置精确 `CORSAllowedOrigins`，例如 `https://admin.example.com`，无路径/末尾斜杠/通配符；通过环境变量 `BLADE_CSRF_SECRET`（Secret 注入）设置所有副本共享、独立随机且至少32字节的 `BrowserSession.CSRFSecret`，`Development: false`（缺失或不足 32 字节时 Gateway 启动阶段直接 Fail-Fast 退出，不静默降级）。设置 `BrowserSession.Enabled: true`，并在Auth设置 `Auth.BrowserSessionEnabled: true`、`Auth.BrowserSessionPolicyVersion: 1`。
+3. Gateway配置精确 `CORSAllowedOrigins`，例如 `https://admin.example.com`，无路径/末尾斜杠/通配符；通过环境变量 `BLADE_CSRF_SECRET`（Secret 注入）设置所有副本共享、独立随机且至少32字节的 `BrowserSession.CSRFSecret`，`Development: false`（缺失或不足 32 字节时 Gateway 启动阶段直接 Fail-Fast 退出，不静默降级）。设置 `BrowserSession.Enabled: true`，并在Auth设置 `Auth.BrowserSessionEnabled: true`、`Auth.BrowserSessionPolicyVersion: 1`、`Auth.BrowserSessionGraceSeconds: 30`（省略默认 30 秒，`<=0` 关闭宽限回归严格模式，超过 60 秒按 60 秒封顶）。
 4. 在隔离环境/测试租户验证，再推广。当前开关是部署级，不提供逐租户白名单；若需同部署灰度，应在后续增加服务端租户能力策略后再扩大范围。
 5. 发布Saber session v2。旧localStorage会话和可读Token Cookie清理，要求一次完整重登。注册/首次绑定不创建会话。显式关闭能力时普通旧登录仍可使用短Access Token，但前端丢弃Refresh Token，到期完整重登；服务故障不触发此兼容分支。
 
@@ -19,6 +21,14 @@
 ## 安全变更与退出
 
 System密码更新/重置、管理员改密、账号安全修改/删除与安全修订在同一UPDATE内写入；Auth已有邮箱绑定/恢复使用email_revision。刷新以租户→用户→会话行锁顺序读取权威状态、修订、密码摘要、当前角色与邮箱资格。严格策略升级也必须提升单调的BrowserSessionPolicyVersion。已消费摘要保留至绝对期限，不匹配随机verifier不会撤销族。
+
+### 30 秒单次旧凭据宽限窗口
+
+为避免网络中断或刷新响应丢失导致正常浏览器被误撤销，Auth 在 `Auth.BrowserSessionGraceSeconds`（默认 `30` 秒，上限 `60` 秒，`<=0` 禁用）开启时执行以下单次宽限逻辑：
+
+- **正常轮换（`V_n -> V_{n+1}`）**：记录 `V_n` 至 `blade_auth_session_consumed`，并在 `blade_auth_browser_session` 上保存 `prev_credential_digest = digest(V_n)`、`grace_until = min(now + graceSeconds, absolute_expires_at)`。若客户端随后正常使用 `V_{n+1}` 轮换至 `V_{n+2}`，宽限槽位被覆盖为 `V_{n+1}`，`V_n` 立即失去宽限资格。
+- **宽限期内单次恢复（`V_n -> V_{n+2}`）**：在 `revoked_at = 0`、`absolute_expires_at > now`、`now <= grace_until` 且未发生任何安全/策略变更（经 `checkOwner` 校验）前提下，允许使用 `prev_credential_digest` 对应的 `V_n` 刷新一次；本次轮换将丢失的 `V_{n+1}` 写入 `blade_auth_session_consumed`，签发全新 `V_{n+2}`，并立即清空 `prev_credential_digest = ''` 与 `grace_until = 0`（**One-Shot**）。
+- **重放与越界撤销**：第 2 次使用 `V_n`、超时（`now > grace_until`）使用 `V_n`、或后续任何时刻使用已被替代的 `V_{n+1}`，均命中 `blade_auth_session_consumed` 并立即撤销整个会话族（`revoked_at = now` 并清空宽限字段）；登出（`Logout`）不走宽限分支，凭当前或已消费凭据直接撤销族。
 
 取消保持复用退出：撤销当前族并清Cookie；已知短Token加入现有黑名单。跨进程即时黑名单依赖可用共享Redis；未列入黑名单的短Token仍可能有效至exp，新浏览器通道最多15分钟，不承诺所有存量Token瞬时下线。
 

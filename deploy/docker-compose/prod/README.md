@@ -151,10 +151,10 @@ docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml -
 | DataID | 必须填写 / 核对项 |
 | --- | --- |
 | `blade-common-prod.yaml` | 1. `DB.DSN`：填入 `postgres://postgres:<BLADE_DB_PASSWORD>@postgres:5432/blade?sslmode=disable&TimeZone=UTC`<br>2. `Auth.AccessSecret`：填入 `>=32` 字节独立随机密钥（Auth 与 Gateway 共享）<br>3. `Redis`：建议设为 `Enabled: true`、`Host: redis:6379`、`Type: node`、`Pass: "<BLADE_REDIS_PASSWORD>"`<br>4. `MQ`：建议设为 `Enabled: true`、`Driver: redis`（启用跨副本审计日志入库、权限缓存失效与 SSE 实时公告） |
-| `gateway-api-prod.yaml` | 1. `CORSAllowedOrigins`：改为真实公网 HTTPS 源（如 `[https://admin.example.com]`）<br>2. `TrustedProxyCIDRs`：默认 `[172.30.0.0/24]`（须与 `infra.env` `BLADE_NETWORK_SUBNET` 一致；若有外层 CDN/SLB 请在 `ingress` Nginx 层还原 `real_ip`）<br>3. `BrowserSession.CSRFSecret`：填入 `>=32` 字节独立随机密钥<br>4. `Upstreams.VPN.Enabled`：未启 `--profile vpn` 时可设为 `false` |
+| `gateway-api-prod.yaml` | 1. `CORSAllowedOrigins`：改为真实公网 HTTPS 源（如 `[https://admin.example.com]`）<br>2. `TrustedProxyCIDRs`：默认 `[172.30.0.0/24]`（须与 `infra.env` `BLADE_NETWORK_SUBNET` 一致；若有外层 CDN/SLB 请在 `ingress` Nginx 层还原 `real_ip`）<br>3. `BrowserSession.CSRFSecret`：填入 `>=32` 字节独立随机密钥<br>4. `PublicEndpoints`：保持 `ExposeMetrics`/`ExposeOpenAPI`/`ExposePing` 均为 `false`（生产指标仅通过内网 `:9091/metrics` 采集）<br>5. `Upstreams.VPN.Enabled`：未启 `--profile vpn` 时可设为 `false` |
 | `auth-api-prod.yaml` | `Auth.ClientSecretKey`：填入 `>=32` 字节独立随机密钥 |
 | `resource-api-prod.yaml` | 1. `CryptoMasterKey`：**非 dev 必填**，填入 `>=32` 字节独立随机主密钥<br>2. `OSS.SecretKey`（建议填写）：固定本地预签名密钥，避免重启后 15 分钟预览链接失效 |
-| `vpn-api-prod.yaml`（仅启用 VPN 时） | 将 `PanelStore.AllowedOrigins` 替换为真实 Marzban 面板 HTTPS 源站 |
+| `vpn-api-prod.yaml`（仅启用 VPN 时） | `PanelStore.AllowedOrigins` 为可选项（内置 SSRF 与防 DNS 重绑定校验，留空默认允许公网 HTTPS 面板；仅需收紧出站白名单或接入内网面板时配置） |
 
 ---
 
@@ -169,9 +169,21 @@ docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml u
 # 如需同时启用可选 VPN 模块，追加 --profile vpn：
 # docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile vpn up -d --wait
 
-# 验收健康检查
+# 1. 公网入口存活检查（仅返回纯文本 ok）
 curl -fsS https://<你的域名>/healthz
-curl -fsS https://<你的域名>/api/healthz/ready
+
+# 2. 容器内网探活与 Prometheus 监控端口 (:9091) 核验
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml exec -T service-gateway \
+  wget -qO- http://127.0.0.1:8080/healthz/ready
+docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml exec -T service-gateway \
+  wget -qO- http://127.0.0.1:9091/metrics | grep -E '^(blade_http_requests_total|go_goroutines)' | head -n 10
+
+# 3. 公网安全负向验收（非 /api/blade-* 基础设施端点必须均返回 HTTP 404）
+for p in /api/metrics /api/openapi.yaml /api/healthz/ready /api/healthz/live /api/ping; do
+  code=$(curl -s -o /dev/null -w "%{http_code}" "https://<你的域名>${p}")
+  echo "${p} -> ${code}"
+  test "$code" = "404"
+done
 ```
 
 ---

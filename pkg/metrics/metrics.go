@@ -2,6 +2,7 @@
 package metrics
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -115,8 +116,10 @@ type Collector struct {
 }
 
 var (
-	defaultOnce      sync.Once
-	defaultCollector *Collector
+	defaultOnce         sync.Once
+	defaultCollector    *Collector
+	registerDefaultOnce sync.Once
+	registerDefaultErr  error
 )
 
 // NewCollector 创建并注册一个独立的 Prometheus 指标收集器实例。
@@ -272,14 +275,7 @@ func NewCollector() *Collector {
 		[]string{"service", "topic", "result"},
 	)
 
-	reg.MustRegister(
-		httpReqs, httpDur, grpcReqs, grpcDur, dbQueries, dbDur, settingsReads, settingsInvalidations,
-		jobRuns, jobDur, jobLastSuccess, jobInFlight, jobBacklog,
-		mqPublishTotal, mqConsumeTotal, mqConsumeDuration, mqStreamBacklog,
-		logPipelineEventsTotal,
-	)
-
-	return &Collector{
+	c := &Collector{
 		Registry:                       reg,
 		HTTPRequestsTotal:              httpReqs,
 		HTTPRequestDurationSeconds:     httpDur,
@@ -300,6 +296,69 @@ func NewCollector() *Collector {
 		MQStreamBacklog:                mqStreamBacklog,
 		LogPipelineEventsTotal:         logPipelineEventsTotal,
 	}
+	reg.MustRegister(c.collectors()...)
+	return c
+}
+
+func (c *Collector) collectors() []prometheus.Collector {
+	if c == nil {
+		return nil
+	}
+	all := make([]prometheus.Collector, 0, 18)
+	appendIfNonNil := func(col prometheus.Collector, nonNil bool) {
+		if nonNil {
+			all = append(all, col)
+		}
+	}
+	appendIfNonNil(c.HTTPRequestsTotal, c.HTTPRequestsTotal != nil)
+	appendIfNonNil(c.HTTPRequestDurationSeconds, c.HTTPRequestDurationSeconds != nil)
+	appendIfNonNil(c.GRPCRequestsTotal, c.GRPCRequestsTotal != nil)
+	appendIfNonNil(c.GRPCRequestDurationSeconds, c.GRPCRequestDurationSeconds != nil)
+	appendIfNonNil(c.DBQueriesTotal, c.DBQueriesTotal != nil)
+	appendIfNonNil(c.DBQueryDurationSeconds, c.DBQueryDurationSeconds != nil)
+	appendIfNonNil(c.SettingsReadsTotal, c.SettingsReadsTotal != nil)
+	appendIfNonNil(c.SettingsInvalidationsTotal, c.SettingsInvalidationsTotal != nil)
+	appendIfNonNil(c.JobRunsTotal, c.JobRunsTotal != nil)
+	appendIfNonNil(c.JobDurationSeconds, c.JobDurationSeconds != nil)
+	appendIfNonNil(c.JobLastSuccessTimestampSeconds, c.JobLastSuccessTimestampSeconds != nil)
+	appendIfNonNil(c.JobInFlight, c.JobInFlight != nil)
+	appendIfNonNil(c.JobBacklogItems, c.JobBacklogItems != nil)
+	appendIfNonNil(c.MQPublishTotal, c.MQPublishTotal != nil)
+	appendIfNonNil(c.MQConsumeTotal, c.MQConsumeTotal != nil)
+	appendIfNonNil(c.MQConsumeDurationSeconds, c.MQConsumeDurationSeconds != nil)
+	appendIfNonNil(c.MQStreamBacklog, c.MQStreamBacklog != nil)
+	appendIfNonNil(c.LogPipelineEventsTotal, c.LogPipelineEventsTotal != nil)
+	return all
+}
+
+// RegisterTo 将当前 Collector 持有的全部 18 项 blade_* 指标集注册到目标 Prometheus Registerer。
+// 若目标中已存在同名指标（prometheus.AlreadyRegisteredError）则视为幂等已注册并忽略。
+func (c *Collector) RegisterTo(reg prometheus.Registerer) error {
+	if c == nil {
+		return errors.New("metrics: collector is nil")
+	}
+	if reg == nil {
+		return errors.New("metrics: registerer is nil")
+	}
+	for _, col := range c.collectors() {
+		if err := reg.Register(col); err != nil {
+			var alreadyRegistered prometheus.AlreadyRegisteredError
+			if errors.As(err, &alreadyRegistered) {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// RegisterToDefaultPrometheus 将全局默认 Collector 的全部 blade_* 指标幂等注册至 prometheus.DefaultRegisterer。
+// 内部使用 sync.Once 保证并发安全与幂等，仅在需要通过 go-zero 独立 Prometheus 端口暴露指标时按需调用。
+func RegisterToDefaultPrometheus() error {
+	registerDefaultOnce.Do(func() {
+		registerDefaultErr = DefaultCollector().RegisterTo(prometheus.DefaultRegisterer)
+	})
+	return registerDefaultErr
 }
 
 // DefaultCollector 获取全局默认的 Prometheus 指标收集器单例。

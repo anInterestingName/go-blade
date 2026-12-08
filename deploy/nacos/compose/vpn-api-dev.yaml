@@ -14,9 +14,9 @@ Upstreams:
     Timeout: 2500
 
 # 仅限本地 Compose dev 单次拉起使用的合成测试密钥；生产环境必须改为 PanelStore.KeyFile 挂载独立 Secret。
+# PanelStore.AllowedOrigins 为可选项：留空默认允许任意合法公网 HTTPS 面板（内置 SSRF 与防 DNS 重绑定校验）；仅在收紧白名单或接入内网面板时配置。
 PanelStore:
   KeyringJSON: '{"active":1,"keys":{"1":"dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnY="}}'
-  AllowedOrigins: [https://panel.example.invalid]
 
 Settings: {}
 CommerceFulfillment:

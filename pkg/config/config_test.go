@@ -393,3 +393,56 @@ func TestBuildNacosConfigs_DefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("expected os.TempDir()/nacos dirs, got log=%q cache=%q", cc.LogDir, cc.CacheDir)
 	}
 }
+
+func TestApplyEnvOverrides_PublicEndpoints(t *testing.T) {
+	type gatewayLikeConfig struct {
+		Name            string `json:"name"`
+		PublicEndpoints struct {
+			ExposeMetrics *bool `json:"exposeMetrics,optional"`
+			ExposeOpenAPI *bool `json:"exposeOpenAPI,optional"`
+			ExposePing    *bool `json:"exposePing,optional"`
+		} `json:"publicEndpoints,optional"`
+	}
+
+	// 1. 环境变量未设置时保持 nil，同时不含 PublicEndpoints 的普通配置安全跳过
+	var plain TestAppConfig
+	ApplyEnvOverrides(&plain)
+
+	var gw gatewayLikeConfig
+	ApplyEnvOverrides(&gw)
+	if gw.PublicEndpoints.ExposeMetrics != nil || gw.PublicEndpoints.ExposeOpenAPI != nil || gw.PublicEndpoints.ExposePing != nil {
+		t.Fatalf("expected nil pointers when env vars unset, got %+v", gw.PublicEndpoints)
+	}
+
+	// 2. 分别设置 true/false 验证 *bool 覆写
+	t.Setenv(EnvGatewayExposeMetrics, "true")
+	t.Setenv(EnvGatewayExposeOpenAPI, "false")
+	t.Setenv(EnvGatewayExposePing, "true")
+
+	ApplyEnvOverrides(&plain) // 必须安全跳过，不 panic
+	ApplyEnvOverrides(&gw)
+	if gw.PublicEndpoints.ExposeMetrics == nil || !*gw.PublicEndpoints.ExposeMetrics {
+		t.Fatalf("expected ExposeMetrics=true, got %v", gw.PublicEndpoints.ExposeMetrics)
+	}
+	if gw.PublicEndpoints.ExposeOpenAPI == nil || *gw.PublicEndpoints.ExposeOpenAPI {
+		t.Fatalf("expected ExposeOpenAPI=false, got %v", gw.PublicEndpoints.ExposeOpenAPI)
+	}
+	if gw.PublicEndpoints.ExposePing == nil || !*gw.PublicEndpoints.ExposePing {
+		t.Fatalf("expected ExposePing=true, got %v", gw.PublicEndpoints.ExposePing)
+	}
+
+	// 3. 反向覆写为 false / true
+	t.Setenv(EnvGatewayExposeMetrics, "false")
+	t.Setenv(EnvGatewayExposeOpenAPI, "true")
+	t.Setenv(EnvGatewayExposePing, "false")
+	ApplyEnvOverrides(&gw)
+	if gw.PublicEndpoints.ExposeMetrics == nil || *gw.PublicEndpoints.ExposeMetrics {
+		t.Fatalf("expected ExposeMetrics=false, got %v", gw.PublicEndpoints.ExposeMetrics)
+	}
+	if gw.PublicEndpoints.ExposeOpenAPI == nil || !*gw.PublicEndpoints.ExposeOpenAPI {
+		t.Fatalf("expected ExposeOpenAPI=true, got %v", gw.PublicEndpoints.ExposeOpenAPI)
+	}
+	if gw.PublicEndpoints.ExposePing == nil || *gw.PublicEndpoints.ExposePing {
+		t.Fatalf("expected ExposePing=false, got %v", gw.PublicEndpoints.ExposePing)
+	}
+}

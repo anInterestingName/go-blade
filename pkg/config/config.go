@@ -149,6 +149,12 @@ const (
 	EnvUpstreamCommerceTarget = "UPSTREAM_COMMERCE_TARGET"
 	// EnvUpstreamVPNTarget 网关下游 VPN gRPC 目标地址覆盖环境变量
 	EnvUpstreamVPNTarget = "UPSTREAM_VPN_TARGET"
+	// EnvGatewayExposeMetrics 网关业务端口是否暴露 /metrics 的布尔覆盖环境变量
+	EnvGatewayExposeMetrics = "BLADE_GATEWAY_EXPOSE_METRICS"
+	// EnvGatewayExposeOpenAPI 网关业务端口是否暴露 /openapi.yaml 的布尔覆盖环境变量
+	EnvGatewayExposeOpenAPI = "BLADE_GATEWAY_EXPOSE_OPENAPI"
+	// EnvGatewayExposePing 网关业务端口是否暴露 /ping 的布尔覆盖环境变量
+	EnvGatewayExposePing = "BLADE_GATEWAY_EXPOSE_PING"
 )
 
 // NacosClient 是配置中心客户端接口，便于单元测试与 Mock。
@@ -590,6 +596,9 @@ func ApplyEnvOverrides(target any) {
 	setBoolEnvByPath(root, "Email.Enabled", "EMAIL_LOGIN_ENABLED")
 	setBoolEnvByPath(root, "Auth.PasswordEmailRequired", "AUTH_PASSWORD_EMAIL_REQUIRED")
 	setBoolEnvByPath(root, "Report.Enabled", "REPORT_ENABLED")
+	setBoolEnvByPath(root, "PublicEndpoints.ExposeMetrics", EnvGatewayExposeMetrics)
+	setBoolEnvByPath(root, "PublicEndpoints.ExposeOpenAPI", EnvGatewayExposeOpenAPI)
+	setBoolEnvByPath(root, "PublicEndpoints.ExposePing", EnvGatewayExposePing)
 	if value, err := strconv.Atoi(os.Getenv("SMTP_PORT")); err == nil && value > 0 {
 		setIntByPath(root, "Email.Port", int64(value))
 	}

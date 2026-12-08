@@ -21,16 +21,22 @@ Prometheus:
   Port: 9091
   Path: /metrics
 
+# 生产环境禁止在业务端口 :8080 暴露 /metrics、/openapi.yaml、/ping（缺省亦默认 Fail-Closed 关闭；内网指标由 :9091/metrics 输出）
+PublicEndpoints:
+  ExposeMetrics: false
+  ExposeOpenAPI: false
+  ExposePing: false
+
 Telemetry:
   Name: service-gateway
 
 Auth:
+  # 仅保留必要的认证公开白名单；/healthz/* 与业务公开路由由底层白名单及契约治理接管，
+  # 当 PublicEndpoints 关闭时，/metrics、/openapi.yaml、/ping 不会注册且无法通过白名单放行。
   Whitelist:
     - /blade-auth/oauth/token
     - /blade-auth/oauth/captcha
     - /blade-auth/oauth/refresh-token
-    - /ping
-    - /health
     - /healthz/live
     - /healthz/ready
 

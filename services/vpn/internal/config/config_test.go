@@ -75,7 +75,7 @@ func TestVPNAccountWritesRequireExplicitConfiguration(t *testing.T) {
 	}
 }
 
-// TestVPNPanelStoreWithoutLegacyCredentials 验证数据库模式可在没有固定 HK 文件的环境启动。
+// TestVPNPanelStoreWithoutLegacyCredentials 验证数据库模式可在没有固定 HK 文件及允许列表为空的环境启动。
 func TestVPNPanelStoreWithoutLegacyCredentials(t *testing.T) {
 	var cfg Config
 	cfg.Enabled, cfg.Host, cfg.Port = true, "127.0.0.1", 8894
@@ -89,9 +89,29 @@ func TestVPNPanelStoreWithoutLegacyCredentials(t *testing.T) {
 	if cfg.PanelStore.ApprovesOrigin("https://panel.test") || cfg.PanelStore.ApprovesOrigin("https://panel.test:8443/redirect") {
 		t.Fatal("面板允许列表接受了不同端口或带路径源站")
 	}
+	if !cfg.PanelStore.ApprovesOrigin("https://PANEL.test:8443/") {
+		t.Fatal("面板允许列表拒绝了大小写或尾斜杠匹配源站")
+	}
 	cfg.PanelStore.AllowedOrigins = nil
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("允许列表为空时数据库面板模式校验失败: %v", err)
+	}
+	if !cfg.PanelStore.ApprovesOrigin("https://panel.test") {
+		t.Fatal("允许列表为空时拒绝了合法 HTTPS 源站")
+	}
+	for _, invalid := range []string{"http://panel.test", "https://panel.test/api", "https://user:pass@panel.test", "https://panel.test?x=1"} {
+		if cfg.PanelStore.ApprovesOrigin(invalid) {
+			t.Fatalf("允许列表为空时接受了非法源站: %q", invalid)
+		}
+	}
+	cfg.PanelStore.ProxyURL = "http://user:pass@proxy.test"
 	if err := cfg.Validate(); err == nil {
-		t.Fatal("缺少出站允许列表时启用了面板存储")
+		t.Fatal("允许列表为空时接受了非法代理配置")
+	}
+	cfg.PanelStore.ProxyURL = ""
+	cfg.PanelStore.KeyFile = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("缺少密钥配置时通过了校验")
 	}
 }
 

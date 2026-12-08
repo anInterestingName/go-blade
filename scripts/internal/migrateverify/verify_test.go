@@ -182,3 +182,44 @@ func TestLogSystemHardeningMigration_000030_IndexesAndRedlines(t *testing.T) {
 		require.True(t, ok, "RequiredLogIndexes 中的索引 %s 未在迁移脚本中声明", idx)
 	}
 }
+
+// TestBrowserSessionGraceWindowMigration_000032_Redlines 验证 000032 迁移仅向 blade_auth_browser_session
+// 添加 prev_credential_digest 与 grace_until 两列，满足 AGENTS.md §3.5.5 零禁止 DDL 红线。
+func TestBrowserSessionGraceWindowMigration_000032_Redlines(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(migrationsDir(), "000032_browser_session_grace_window.up.sql"))
+	require.NoError(t, err)
+	content := string(raw)
+
+	var sqlLines []string
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "--") {
+			continue
+		}
+		sqlLines = append(sqlLines, trimmed)
+	}
+	sqlBody := strings.Join(sqlLines, "\n")
+	upperBody := strings.ToUpper(sqlBody)
+
+	for _, forbidden := range []string{
+		"FOREIGN KEY",
+		"REFERENCES",
+		"CHECK",
+		"TRIGGER",
+		"FUNCTION",
+		"PROCEDURE",
+		"GENERATED ALWAYS",
+		"DROP ",
+		"BLADE_COMMERCE_",
+	} {
+		require.NotContains(t, upperBody, forbidden, "000032 迁移不得包含禁止语法或触碰商城表: %s", forbidden)
+	}
+
+	alterTableRe := regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+([a-z0-9_]+)`)
+	matches := alterTableRe.FindAllStringSubmatch(sqlBody, -1)
+	require.Len(t, matches, 1, "000032 迁移应只修改一张表")
+	require.Equal(t, "blade_auth_browser_session", strings.ToLower(matches[0][1]))
+	require.NotContains(t, upperBody, "CREATE TABLE")
+	require.Contains(t, sqlBody, "prev_credential_digest")
+	require.Contains(t, sqlBody, "grace_until")
+}

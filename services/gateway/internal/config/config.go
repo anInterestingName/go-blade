@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"strings"
 
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/mq"
@@ -37,6 +38,70 @@ type Config struct {
 	MQ mq.Config `json:"mq,optional"`
 	// SSEEnabled 控制实时公告能力；缺省随 MQ 启用，false 时只提供公告列表。
 	SSEEnabled *bool `json:"sseEnabled,optional"`
+	// PublicEndpoints 控制网关业务 HTTP 端口上 /metrics、/openapi.yaml 与 /ping 的按环境分级暴露策略。
+	PublicEndpoints PublicEndpointsConfig `json:"publicEndpoints,optional"`
+}
+
+// PublicEndpointsConfig 控制网关业务 HTTP 端口上基础设施及契约文档端点的暴露开关。
+// 当字段为 nil 时，生产环境默认关闭（false），非生产环境默认开启（true）。
+type PublicEndpointsConfig struct {
+	// ExposeMetrics 控制业务 HTTP 端口是否注册并暴露 /metrics。
+	ExposeMetrics *bool `json:"exposeMetrics,optional"`
+	// ExposeOpenAPI 控制业务 HTTP 端口是否注册并暴露 /openapi.yaml。
+	ExposeOpenAPI *bool `json:"exposeOpenAPI,optional"`
+	// ExposePing 控制业务 HTTP 端口是否注册并暴露 /ping。
+	ExposePing *bool `json:"exposePing,optional"`
+}
+
+// IsProdEnvironment 判断当前网关是否运行在生产环境。
+// 仅在配置了 Nacos 且有效环境为 prod、显式声明 Nacos.Profile=prod，或 Mode 为 pro/prod 时返回 true；
+// 对内存零值 Config{} 返回 false，保证本地单元测试与开发态兼容。
+func (c Config) IsProdEnvironment() bool {
+	if len(c.Nacos.ServerConfigs) > 0 && c.Nacos.EffectiveProfile() == pkgconfig.ProfileProd {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Nacos.Profile), pkgconfig.ProfileProd) {
+		return true
+	}
+	mode := strings.TrimSpace(c.Mode)
+	return strings.EqualFold(mode, "pro") || strings.EqualFold(mode, pkgconfig.ProfileProd)
+}
+
+func (c Config) shouldExposeEndpoint(flag *bool) bool {
+	if flag != nil {
+		return *flag
+	}
+	return !c.IsProdEnvironment()
+}
+
+// ShouldExposeMetrics 报告网关业务 HTTP 端口是否应暴露 /metrics。
+func (c Config) ShouldExposeMetrics() bool {
+	return c.shouldExposeEndpoint(c.PublicEndpoints.ExposeMetrics)
+}
+
+// ShouldExposeOpenAPI 报告网关业务 HTTP 端口是否应暴露 /openapi.yaml。
+func (c Config) ShouldExposeOpenAPI() bool {
+	return c.shouldExposeEndpoint(c.PublicEndpoints.ExposeOpenAPI)
+}
+
+// ShouldExposePing 报告网关业务 HTTP 端口是否应暴露 /ping。
+func (c Config) ShouldExposePing() bool {
+	return c.shouldExposeEndpoint(c.PublicEndpoints.ExposePing)
+}
+
+// DisabledBuiltinEndpoints 返回当前配置下已关闭的内置基础设施端点路径集合。
+func (c Config) DisabledBuiltinEndpoints() []string {
+	var disabled []string
+	if !c.ShouldExposeMetrics() {
+		disabled = append(disabled, "/metrics")
+	}
+	if !c.ShouldExposeOpenAPI() {
+		disabled = append(disabled, "/openapi.yaml")
+	}
+	if !c.ShouldExposePing() {
+		disabled = append(disabled, "/ping")
+	}
+	return disabled
 }
 
 // BrowserSessionConfig 约束 Cookie 安全策略；生产必须使用 HTTPS 来源。
