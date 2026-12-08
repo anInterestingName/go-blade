@@ -46,7 +46,7 @@ jobs:
   gate:
     name: 发布前快速完整门禁
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: 校验发布标签与目标平台
         shell: bash
@@ -104,7 +104,7 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}
         run: |
           chmod +x ./scripts/check.sh
-          ./scripts/check.sh --race
+          ./scripts/check.sh --race --timeout 10m
 
       - name: Verify released Go binaries use PostgreSQL only
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_gate) }}

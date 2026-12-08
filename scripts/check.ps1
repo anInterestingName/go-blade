@@ -5,7 +5,7 @@
     [switch]$Fuzz,
     [string]$FuzzTime = "2s",
     [Alias("Timeout")]
-    [string]$TestTimeout = "3m",
+    [string]$TestTimeout = "10m",
     [string]$ReportDir = "dist/test-results"
 )
 

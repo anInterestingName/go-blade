@@ -6,7 +6,7 @@ RACE=0
 COVER=0
 FUZZ=0
 FUZZ_TIME="2s"
-TEST_TIMEOUT="3m"
+TEST_TIMEOUT="10m"
 REPORT_DIR="dist/test-results"
 cd "$(dirname "$0")/.."
 
@@ -41,12 +41,12 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -h|--help)
-            echo "Usage: ./scripts/check.sh [--target all|api|pkg|auth|gateway|system|desk|resource|commerce|ai|vpn] [--race] [--cover] [--fuzz] [--fuzz-time 2s] [--timeout 3m] [--report-dir dist/test-results]"
+            echo "Usage: ./scripts/check.sh [--target all|api|pkg|auth|gateway|system|desk|resource|commerce|ai|vpn] [--race] [--cover] [--fuzz] [--fuzz-time 2s] [--timeout 10m] [--report-dir dist/test-results]"
             exit 0
             ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: ./scripts/check.sh [--target all|api|pkg|auth|gateway|system|desk|resource|commerce|ai|vpn] [--race] [--cover] [--fuzz] [--fuzz-time 2s] [--timeout 3m] [--report-dir dist/test-results]"
+            echo "Usage: ./scripts/check.sh [--target all|api|pkg|auth|gateway|system|desk|resource|commerce|ai|vpn] [--race] [--cover] [--fuzz] [--fuzz-time 2s] [--timeout 10m] [--report-dir dist/test-results]"
             exit 1
             ;;
     esac

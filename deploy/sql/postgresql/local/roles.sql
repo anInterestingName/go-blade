@@ -4,3 +4,9 @@ CREATE ROLE blade_runtime LOGIN PASSWORD 'blade-local-runtime';
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT CREATE, USAGE ON SCHEMA public TO blade_migration;
 GRANT USAGE ON SCHEMA public TO blade_runtime;
+
+DO $$
+BEGIN
+    EXECUTE format('GRANT CREATE ON DATABASE %I TO blade_migration', current_database());
+END;
+$$;
