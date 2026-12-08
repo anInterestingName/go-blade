@@ -56,6 +56,7 @@ const (
 var (
 	optionAForbiddenEnvVars = map[string]struct{}{
 		"BLADE_DB_DSN":            {},
+		"BLADE_DB_PASSWORD":       {},
 		"JWT_ACCESS_SECRET":       {},
 		"REDIS_ENABLED":           {},
 		"REDIS_HOST":              {},
@@ -69,6 +70,7 @@ var (
 	sensitiveEnvVars = map[string]struct{}{
 		"POSTGRES_PASSWORD":        {},
 		"PGPASSWORD":               {},
+		"BLADE_DB_PASSWORD":        {},
 		"NACOS_PASSWORD":           {},
 		"SECRETS_SYSTEM":           {},
 		"BLADE_MIGRATION_DSN":      {},

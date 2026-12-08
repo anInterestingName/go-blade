@@ -4,7 +4,7 @@
 # - 方案 A：全部 8 个后端微服务以 Nacos 为唯一事实来源（运行开关、DB/Redis 连接与凭据、JWT/CSRF/Crypto 密钥统一在 Nacos prod 维护）；
 # - 全部后端服务以 APP_ENV=prod 运行，经 https://nacos-tls:8848 从 BLADE_RPC 组内存加载全链路 TLS 与机器 OAuth2 凭据；
 # - 仅 ingress 暴露公网 80/443，service-gateway、saber 与 7 个业务微服务严禁直曝宿主机端口；
-# - 发版运维任务（migrate / grant-runtime / seed-prod / nacos-publish / rpc-bootstrap）归入 ops profile。
+# - 发版运维任务（migrate / seed-prod / nacos-publish / rpc-bootstrap）归入 ops profile。
 # =============================================================================
 name: blade-app
 
@@ -50,24 +50,8 @@ services:
     profiles: ["ops"]
     restart: "no"
     environment:
-      BLADE_MIGRATION_DSN: ${BLADE_MIGRATION_DSN:?请在 .env.app 设置 BLADE_MIGRATION_DSN}
+      BLADE_MIGRATION_DSN: ${BLADE_MIGRATION_DSN:-postgres://${BLADE_DB_USER:-postgres}:${BLADE_DB_PASSWORD:?请在 app.env 设置 BLADE_DB_PASSWORD}@${BLADE_DB_HOST:-postgres}:${BLADE_DB_PORT:-5432}/${BLADE_DB_NAME:-blade}?sslmode=disable&TimeZone=UTC}
       TZ: Asia/Shanghai
-    networks:
-      - blade-net
-
-  grant-runtime:
-    image: postgres:18-alpine
-    profiles: ["ops"]
-    restart: "no"
-    environment:
-      PGHOST: ${BLADE_DB_HOST:-postgres}
-      PGPORT: ${BLADE_DB_PORT:-5432}
-      PGDATABASE: ${BLADE_DB_NAME:-blade}
-      PGUSER: ${BLADE_MIGRATION_DB_USER:-blade_migration}
-      PGPASSWORD: ${BLADE_MIGRATION_DB_PASSWORD:?请在 .env.app 设置 BLADE_MIGRATION_DB_PASSWORD}
-    entrypoint: ["/bin/sh", "/grant-runtime.sh"]
-    volumes:
-      - ./grant-runtime.sh:/grant-runtime.sh:ro
     networks:
       - blade-net
 
@@ -77,7 +61,7 @@ services:
     restart: "no"
     command: ["-seed-prod"]
     environment:
-      BLADE_MIGRATION_DSN: ${BLADE_MIGRATION_DSN:?请在 .env.app 设置 BLADE_MIGRATION_DSN}
+      BLADE_MIGRATION_DSN: ${BLADE_MIGRATION_DSN:-postgres://${BLADE_DB_USER:-postgres}:${BLADE_DB_PASSWORD:?请在 app.env 设置 BLADE_DB_PASSWORD}@${BLADE_DB_HOST:-postgres}:${BLADE_DB_PORT:-5432}/${BLADE_DB_NAME:-blade}?sslmode=disable&TimeZone=UTC}
       BLADE_ADMIN_EMAIL: ${BLADE_ADMIN_EMAIL:-}
       BLADE_ADMIN_PASSWORD: ${BLADE_ADMIN_PASSWORD:-}
       BLADE_ADMIN_NAME: ${BLADE_ADMIN_NAME:-}

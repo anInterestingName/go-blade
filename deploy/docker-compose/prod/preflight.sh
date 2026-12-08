@@ -285,9 +285,25 @@ check_host_prereqs() {
 }
 
 INFRA_NETWORK_NAME=""
+INFRA_DB_USER=""
+INFRA_DB_PASSWORD=""
 APP_NETWORK_NAME=""
+APP_DB_USER=""
+APP_DB_PASSWORD=""
 APP_NACOS_USERNAME=""
 APP_NACOS_PASSWORD=""
+
+warn_db_password_url_chars() {
+    local file_label="$1"
+    local override_var="$2"
+    local pw="${ENV_MAP[BLADE_DB_PASSWORD]:-}"
+    local dsn_override="${ENV_MAP[$override_var]:-}"
+    if [[ -n "$pw" && -z "$dsn_override" ]]; then
+        if [[ "$pw" =~ [@:/\?#%+\&] ]]; then
+            log_warn "$file_label 中的 BLADE_DB_PASSWORD 含 URL 保留字符且未覆盖 $override_var，建议改用 openssl rand -hex 24 生成或显式设置 URL 编码后的 $override_var"
+        fi
+    fi
+}
 
 check_infra_stack() {
     printf '\n=== 2. 基础设施栈（infra.env 与基础 PKI）检查 ===\n'
@@ -300,18 +316,17 @@ check_infra_stack() {
     parse_env_file "$INFRA_ENV"
 
     INFRA_NETWORK_NAME="${ENV_MAP[BLADE_NETWORK_NAME]:-}"
+    INFRA_DB_USER="${ENV_MAP[BLADE_DB_USER]:-postgres}"
+    INFRA_DB_PASSWORD="${ENV_MAP[BLADE_DB_PASSWORD]:-}"
+
     require_nonempty_var "infra.env" "BLADE_NETWORK_NAME" 1
     require_nonempty_var "infra.env" "BLADE_NETWORK_SUBNET" 7
-    require_nonempty_var "infra.env" "BLADE_POSTGRES_ADMIN_PASSWORD" 12
-    require_nonempty_var "infra.env" "BLADE_MIGRATION_DB_PASSWORD" 12
-    require_nonempty_var "infra.env" "BLADE_RUNTIME_DB_PASSWORD" 12
-    require_nonempty_var "infra.env" "BLADE_HYDRA_DB_PASSWORD" 12
-    require_nonempty_var "infra.env" "BLADE_NACOS_PG_PASSWORD" 12
+    require_nonempty_var "infra.env" "BLADE_DB_PASSWORD" 12
+    warn_db_password_url_chars "infra.env" "BLADE_HYDRA_DB_DSN"
     require_nonempty_var "infra.env" "BLADE_REDIS_PASSWORD" 12
     require_nonempty_var "infra.env" "BLADE_NACOS_IDENTITY_KEY" 4
     require_nonempty_var "infra.env" "BLADE_NACOS_IDENTITY_VALUE" 16
     require_nonempty_var "infra.env" "BLADE_NACOS_AUTH_TOKEN" 32
-    require_nonempty_var "infra.env" "BLADE_HYDRA_DB_DSN" 16
     require_nonempty_var "infra.env" "BLADE_HYDRA_SYSTEM_SECRET" 16
     require_nonempty_var "infra.env" "BLADE_RPC_PKI_DIR" 1
 
@@ -343,6 +358,8 @@ check_app_stack() {
     parse_env_file "$APP_ENV"
 
     APP_NETWORK_NAME="${ENV_MAP[BLADE_NETWORK_NAME]:-}"
+    APP_DB_USER="${ENV_MAP[BLADE_DB_USER]:-postgres}"
+    APP_DB_PASSWORD="${ENV_MAP[BLADE_DB_PASSWORD]:-}"
     APP_NACOS_USERNAME="${ENV_MAP[NACOS_USERNAME]:-}"
     APP_NACOS_PASSWORD="${ENV_MAP[NACOS_PASSWORD]:-}"
 
@@ -355,8 +372,8 @@ check_app_stack() {
     require_nonempty_var "app.env" "NACOS_USERNAME" 1
     require_nonempty_var "app.env" "NACOS_PASSWORD" 8
     require_nonempty_var "app.env" "BLADE_COMMERCE_KEYRING_DIR" 1
-    require_nonempty_var "app.env" "BLADE_MIGRATION_DB_PASSWORD" 12
-    require_nonempty_var "app.env" "BLADE_MIGRATION_DSN" 16
+    require_nonempty_var "app.env" "BLADE_DB_PASSWORD" 12
+    warn_db_password_url_chars "app.env" "BLADE_MIGRATION_DSN"
     require_nonempty_var "app.env" "BLADE_RPC_BOOTSTRAP_SEED" 32
 
     local tag
@@ -379,6 +396,22 @@ check_app_stack() {
             log_pass "infra.env 与 app.env 的 BLADE_NETWORK_NAME 一致（$APP_NETWORK_NAME）"
         else
             log_fail "infra.env（$INFRA_NETWORK_NAME）与 app.env（$APP_NETWORK_NAME）的 BLADE_NETWORK_NAME 不一致"
+        fi
+    fi
+
+    if [[ -n "$INFRA_DB_USER" && -n "$APP_DB_USER" ]]; then
+        if [[ "$INFRA_DB_USER" == "$APP_DB_USER" ]]; then
+            log_pass "infra.env 与 app.env 的 BLADE_DB_USER 一致（$APP_DB_USER）"
+        else
+            log_fail "infra.env（$INFRA_DB_USER）与 app.env（$APP_DB_USER）的 BLADE_DB_USER 不一致"
+        fi
+    fi
+
+    if [[ -n "$INFRA_DB_PASSWORD" && -n "$APP_DB_PASSWORD" ]]; then
+        if [[ "$INFRA_DB_PASSWORD" == "$APP_DB_PASSWORD" ]]; then
+            log_pass "infra.env 与 app.env 的 BLADE_DB_PASSWORD 一致"
+        else
+            log_fail "infra.env 与 app.env 的 BLADE_DB_PASSWORD 不一致（请确认两端使用同一数据库口令）"
         fi
     fi
 

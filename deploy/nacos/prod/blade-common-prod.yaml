@@ -45,7 +45,7 @@ MQ:
 # PostgreSQL 连接池及租户、审计配置（除 Gateway 外各业务服务共用运行库时在此统一填写 DSN）
 DB:
   Driver: postgres
-  # DSN: postgres://blade_runtime:<与 .env.infra 中 BLADE_RUNTIME_DB_PASSWORD 一致>@postgres:5432/blade?sslmode=disable&TimeZone=UTC
+  # DSN: postgres://postgres:<与 infra.env 中 BLADE_DB_PASSWORD 一致>@postgres:5432/blade?sslmode=disable&TimeZone=UTC
   TablePrefix: blade_
   MaxIdleConns: 10
   MaxOpenConns: 100

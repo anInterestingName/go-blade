@@ -95,7 +95,9 @@ bash ./preflight.sh --root /opt/staratlas --role all
 cd /opt/staratlas/releases/current/deploy/docker-compose/prod
 cp .env.infra.example /opt/staratlas/env/infra.env
 chmod 600 /opt/staratlas/env/infra.env
-# 编辑 /opt/staratlas/env/infra.env 填写高强度随机密钥（可用 openssl rand -base64 32 生成）
+# 编辑 /opt/staratlas/env/infra.env 填写高强度随机密钥（推荐 DB 密码用 openssl rand -hex 24 生成以避免 URL 特殊字符）
+# 首期数据库采用单用户模式（默认 BLADE_DB_USER=postgres + 统一 BLADE_DB_PASSWORD），
+# 自动创建 blade / hydra / blade_nacos 三个逻辑库与 4 个 River Schema，并自动拼接 Hydra DSN；后续规模扩大可按需拆分最小权限角色。
 # 注意：blade-net 默认固定使用 172.30.0.0/24（可通过 BLADE_NETWORK_SUBNET 调整，须与网关 TrustedProxyCIDRs 一致）
 
 # 建议先预检基础设施配置
@@ -104,7 +106,7 @@ bash ./preflight.sh --role infra
 # 1. 启动常驻基础设施并等待 postgres / redis 就绪
 docker compose --env-file /opt/staratlas/env/infra.env -f docker-compose.infra.yml up -d --wait postgres redis
 
-# 2. 仅首次部署执行：初始化 PostgreSQL 角色/River Schema/Hydra 库与 Nacos 表结构
+# 2. 仅首次部署执行：初始化 PostgreSQL 逻辑库（blade / hydra / blade_nacos）/ River Schema 与 Nacos 表结构
 docker compose --env-file /opt/staratlas/env/infra.env -f docker-compose.infra.yml --profile init up --abort-on-container-exit
 
 # 3. 启动全部中间件常驻容器（含 nacos、nacos-tls、hydra、hydra-rpc）
@@ -119,7 +121,7 @@ docker compose --env-file /opt/staratlas/env/infra.env -f docker-compose.infra.y
 cd /opt/staratlas/releases/current/deploy/docker-compose/prod
 cp .env.app.example /opt/staratlas/env/app.env
 chmod 600 /opt/staratlas/env/app.env
-# 编辑 /opt/staratlas/env/app.env 填写 BLADE_IMAGE_TAG、SABER_IMAGE_TAG、BLADE_MIGRATION_DSN、NACOS_PASSWORD、BLADE_RPC_BOOTSTRAP_SEED
+# 编辑 /opt/staratlas/env/app.env 填写 BLADE_IMAGE_TAG、SABER_IMAGE_TAG、BLADE_DB_PASSWORD（与 infra.env 一致）、NACOS_PASSWORD、BLADE_RPC_BOOTSTRAP_SEED
 
 # 先预检应用栈、PKI 证书与 Nacos 连通性
 bash ./preflight.sh --role app
@@ -130,18 +132,15 @@ docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml -
 # 2. 执行全库结构迁移与 River Schema 校验（不含任何演示用户，仅写入系统参考租户/角色/菜单/字典）
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm migrate
 
-# 3. 授予运行账号 blade_runtime 对所有业务表与 River 队列的最小 DML 权限
-docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm grant-runtime
-
-# 4. 仅首次空库执行：通过一次性环境变量写入生产根部门与超级管理员（严禁写入 app.env 或导入 development.sql）
+# 3. 仅首次空库执行：通过一次性环境变量写入生产根部门与超级管理员（严禁写入 app.env 或导入 development.sql）
 BLADE_ADMIN_EMAIL="admin@your-domain.com" \
 BLADE_ADMIN_PASSWORD="<12~72字节强密码>" \
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm seed-prod
 
-# 5. 自动创建 prod 命名空间并补发缺失配置模板（-preserve-existing 不覆盖线上已改配置）
+# 4. 自动创建 prod 命名空间并补发缺失配置模板（-preserve-existing 不覆盖线上已改配置）
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm nacos-publish
 
-# 6. 同步 Hydra 机器 OAuth2 客户端与 Nacos BLADE_RPC 全链路 TLS 凭据
+# 5. 同步 Hydra 机器 OAuth2 客户端与 Nacos BLADE_RPC 全链路 TLS 凭据
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm rpc-bootstrap
 ```
 
@@ -151,7 +150,7 @@ docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml -
 
 | DataID | 必须填写 / 核对项 |
 | --- | --- |
-| `blade-common-prod.yaml` | 1. `DB.DSN`：填入 `postgres://blade_runtime:<BLADE_RUNTIME_DB_PASSWORD>@postgres:5432/blade?sslmode=disable&TimeZone=UTC`<br>2. `Auth.AccessSecret`：填入 `>=32` 字节独立随机密钥（Auth 与 Gateway 共享）<br>3. `Redis`：建议设为 `Enabled: true`、`Host: redis:6379`、`Type: node`、`Pass: "<BLADE_REDIS_PASSWORD>"`<br>4. `MQ`：建议设为 `Enabled: true`、`Driver: redis`（启用跨副本审计日志入库、权限缓存失效与 SSE 实时公告） |
+| `blade-common-prod.yaml` | 1. `DB.DSN`：填入 `postgres://postgres:<BLADE_DB_PASSWORD>@postgres:5432/blade?sslmode=disable&TimeZone=UTC`<br>2. `Auth.AccessSecret`：填入 `>=32` 字节独立随机密钥（Auth 与 Gateway 共享）<br>3. `Redis`：建议设为 `Enabled: true`、`Host: redis:6379`、`Type: node`、`Pass: "<BLADE_REDIS_PASSWORD>"`<br>4. `MQ`：建议设为 `Enabled: true`、`Driver: redis`（启用跨副本审计日志入库、权限缓存失效与 SSE 实时公告） |
 | `gateway-api-prod.yaml` | 1. `CORSAllowedOrigins`：改为真实公网 HTTPS 源（如 `[https://admin.example.com]`）<br>2. `TrustedProxyCIDRs`：默认 `[172.30.0.0/24]`（须与 `infra.env` `BLADE_NETWORK_SUBNET` 一致；若有外层 CDN/SLB 请在 `ingress` Nginx 层还原 `real_ip`）<br>3. `BrowserSession.CSRFSecret`：填入 `>=32` 字节独立随机密钥<br>4. `Upstreams.VPN.Enabled`：未启 `--profile vpn` 时可设为 `false` |
 | `auth-api-prod.yaml` | `Auth.ClientSecretKey`：填入 `>=32` 字节独立随机密钥 |
 | `resource-api-prod.yaml` | 1. `CryptoMasterKey`：**非 dev 必填**，填入 `>=32` 字节独立随机主密钥<br>2. `OSS.SecretKey`（建议填写）：固定本地预签名密钥，避免重启后 15 分钟预览链接失效 |
@@ -188,9 +187,8 @@ bash ./preflight.sh --role app
 # 1. 拉取新版本镜像
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml pull
 
-# 2. 若新版本包含 SQL 迁移，先执行迁移并刷新运行账号权限
+# 2. 若新版本包含 SQL 迁移，先执行迁移
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm migrate
-docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm grant-runtime
 
 # 3. 如新增了微服务间 RPC 接口策略，先执行 rpc-bootstrap 再滚动更新服务
 # docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm rpc-bootstrap

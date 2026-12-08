@@ -29,15 +29,15 @@ services:
     image: postgres:18-alpine
     environment:
       POSTGRES_DB: postgres
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${BLADE_POSTGRES_ADMIN_PASSWORD:?请在 .env.infra 设置 BLADE_POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_USER: ${BLADE_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${BLADE_DB_PASSWORD:?请在 infra.env 设置 BLADE_DB_PASSWORD}
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
       TZ: Asia/Shanghai
     volumes:
       - blade-postgres-data:/var/lib/postgresql
     healthcheck:
       <<: *probe
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d postgres"]
     networks:
       - blade-net
 
@@ -47,11 +47,8 @@ services:
     restart: "no"
     environment:
       PGHOST: postgres
-      PGUSER: postgres
-      PGPASSWORD: ${BLADE_POSTGRES_ADMIN_PASSWORD:?}
-      BLADE_MIGRATION_DB_PASSWORD: ${BLADE_MIGRATION_DB_PASSWORD:?请在 .env.infra 设置 BLADE_MIGRATION_DB_PASSWORD}
-      BLADE_RUNTIME_DB_PASSWORD: ${BLADE_RUNTIME_DB_PASSWORD:?请在 .env.infra 设置 BLADE_RUNTIME_DB_PASSWORD}
-      BLADE_HYDRA_DB_PASSWORD: ${BLADE_HYDRA_DB_PASSWORD:?请在 .env.infra 设置 BLADE_HYDRA_DB_PASSWORD}
+      PGUSER: ${BLADE_DB_USER:-postgres}
+      PGPASSWORD: ${BLADE_DB_PASSWORD:?}
     entrypoint: ["/bin/sh", "/init-postgres.sh"]
     volumes:
       - ./init-postgres.sh:/init-postgres.sh:ro
@@ -93,13 +90,13 @@ services:
     environment:
       PGHOST: ${BLADE_NACOS_DB_HOST:-postgres}
       PGPORT: ${BLADE_NACOS_DB_PORT:-5432}
-      PGUSER: postgres
-      PGPASSWORD: ${BLADE_POSTGRES_ADMIN_PASSWORD:?}
-      BLADE_NACOS_PG_PASSWORD: ${BLADE_NACOS_PG_PASSWORD:?请在 .env.infra 设置 BLADE_NACOS_PG_PASSWORD}
-    entrypoint: ["/bin/sh", "/init-postgresql.sh"]
+      PGUSER: ${BLADE_DB_USER:-postgres}
+      PGPASSWORD: ${BLADE_DB_PASSWORD:?}
+      BLADE_NACOS_DB_NAME: ${BLADE_NACOS_DB_NAME:-blade_nacos}
+    entrypoint: ["/bin/sh", "/init-nacos-db.sh"]
     volumes:
       - blade-nacos-schema:/schema:ro
-      - ../../nacos/init-postgresql.sh:/init-postgresql.sh:ro
+      - ./init-nacos-db.sh:/init-nacos-db.sh:ro
     depends_on:
       postgres-init:
         condition: service_completed_successfully
@@ -121,7 +118,8 @@ services:
       BLADE_NACOS_DB_HOST: ${BLADE_NACOS_DB_HOST:-postgres}
       BLADE_NACOS_DB_PORT: ${BLADE_NACOS_DB_PORT:-5432}
       BLADE_NACOS_DB_NAME: ${BLADE_NACOS_DB_NAME:-blade_nacos}
-      BLADE_NACOS_PG_PASSWORD: ${BLADE_NACOS_PG_PASSWORD:?}
+      BLADE_DB_USER: ${BLADE_DB_USER:-postgres}
+      BLADE_DB_PASSWORD: ${BLADE_DB_PASSWORD:?}
       TZ: Asia/Shanghai
     volumes:
       - ./nacos-application.properties:/home/nacos/conf/application.properties:ro
@@ -161,7 +159,7 @@ services:
     restart: "no"
     command: ["migrate", "sql", "-e", "--yes"]
     environment:
-      DSN: ${BLADE_HYDRA_DB_DSN:?请在 .env.infra 设置 BLADE_HYDRA_DB_DSN}
+      DSN: ${BLADE_HYDRA_DB_DSN:-postgres://${BLADE_DB_USER:-postgres}:${BLADE_DB_PASSWORD:?}@${BLADE_DB_HOST:-postgres}:${BLADE_DB_PORT:-5432}/hydra?sslmode=disable}
     depends_on:
       postgres-init:
         condition: service_completed_successfully
@@ -173,7 +171,7 @@ services:
     image: oryd/hydra:v2.2.0
     command: ["serve", "all"]
     environment:
-      DSN: ${BLADE_HYDRA_DB_DSN:?}
+      DSN: ${BLADE_HYDRA_DB_DSN:-postgres://${BLADE_DB_USER:-postgres}:${BLADE_DB_PASSWORD:?}@${BLADE_DB_HOST:-postgres}:${BLADE_DB_PORT:-5432}/hydra?sslmode=disable}
       SECRETS_SYSTEM: ${BLADE_HYDRA_SYSTEM_SECRET:?请在 .env.infra 设置 >=16 字节的 BLADE_HYDRA_SYSTEM_SECRET}
       URLS_SELF_ISSUER: https://hydra-rpc/
       STRATEGIES_ACCESS_TOKEN: jwt
