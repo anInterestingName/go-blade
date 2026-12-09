@@ -72,10 +72,10 @@ func (localDirectCatalog) LockSaleableSKU(_ context.Context, tx *domain.Session,
 		return nil, nil, err
 	}
 	var product model.Product
-	if err := domain.Lock(tx.Live("product").Where("id = ?", sku.ProductID)).Take(&product).Error; err != nil {
+	if err := domain.LockShare(tx.Live("product").Where("id = ?", sku.ProductID)).Take(&product).Error; err != nil {
 		return nil, nil, err
 	}
-	if err := domain.Lock(tx.Live("sku").Where("id = ? AND product_id = ?", skuID, product.ID)).Take(&sku).Error; err != nil {
+	if err := domain.LockShare(tx.Live("sku").Where("id = ? AND product_id = ?", skuID, product.ID)).Take(&sku).Error; err != nil {
 		return nil, nil, err
 	}
 	if product.Status != model.ProductPublished || sku.Status != model.SKUEnabled || sku.PointsPrice <= 0 {

@@ -235,9 +235,9 @@ type Config struct {
 	BufferSize int `json:"bufferSize,optional"`
 	// StreamMaxLen Redis Streams 单个流的最大近似保留长度（默认 50000）
 	StreamMaxLen int64 `json:"streamMaxLen,optional"`
-	// BlockTimeout 流拉取单次阻塞轮询时间（默认 200ms）
+	// BlockTimeout 流拉取单次阻塞轮询时间（默认 1s）
 	BlockTimeout time.Duration `json:"blockTimeout,optional"`
-	// DelayPollInterval 分布式延迟队列到期扫描周期（默认 50ms）
+	// DelayPollInterval 分布式延迟队列到期扫描周期（默认 500ms）
 	DelayPollInterval time.Duration `json:"delayPollInterval,optional"`
 	// PendingIdleTimeout Queue 模式下 PEL 消息空闲多久后允许被其他健康消费者认领（默认 30s）
 	PendingIdleTimeout time.Duration `json:"pendingIdleTimeout,optional"`
@@ -314,10 +314,10 @@ func (c *Config) applyDefaults() {
 		c.StreamMaxLen = 50000
 	}
 	if c.BlockTimeout <= 0 {
-		c.BlockTimeout = 200 * time.Millisecond
+		c.BlockTimeout = time.Second
 	}
 	if c.DelayPollInterval <= 0 {
-		c.DelayPollInterval = 50 * time.Millisecond
+		c.DelayPollInterval = 500 * time.Millisecond
 	}
 	if c.PendingIdleTimeout <= 0 {
 		c.PendingIdleTimeout = 30 * time.Second

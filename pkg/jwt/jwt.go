@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pkgredis "github.com/go-blade/pkg/redis"
@@ -59,6 +60,7 @@ var (
 	memBlacklist         = make(map[string]time.Time)
 	memBlacklistMaxSize  = defaultMemBlacklistMaxEntries
 	memBlacklistWriteOps uint64
+	hasMemBlacklist      atomic.Bool
 )
 
 func normalizeTokenString(tokenString string) string {
@@ -168,6 +170,7 @@ func recordMemBlacklist(key string, ttl time.Duration) {
 		memBlacklist = make(map[string]time.Time)
 	}
 	putBoundedExpiryEntry(memBlacklist, key, exp, memBlacklistMaxSize, &memBlacklistWriteOps)
+	hasMemBlacklist.Store(len(memBlacklist) > 0)
 }
 
 // RevokeTokenWithClaims 根据解析出的 BladeClaims.ExpiresAt 自动计算剩余有效期并调用 RevokeToken 加入黑名单。
@@ -194,8 +197,14 @@ func IsTokenRevoked(ctx context.Context, tokenString string) bool {
 
 	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
 		val, rErr := rds.GetCtx(ctx, key)
-		if rErr == nil && val != "" {
-			return true
+		if rErr == nil {
+			if val != "" {
+				return true
+			}
+			// go-zero GetCtx 已将 redis.Nil 收敛为 ("", nil)；无本地兜底黑名单时无需再加锁查 map。
+			if !hasMemBlacklist.Load() {
+				return false
+			}
 		}
 	}
 
@@ -211,6 +220,7 @@ func IsTokenRevoked(ctx context.Context, tokenString string) bool {
 		if curExp, ok := memBlacklist[key]; ok && !now.Before(curExp) {
 			delete(memBlacklist, key)
 		}
+		hasMemBlacklist.Store(len(memBlacklist) > 0)
 		blacklistMu.Unlock()
 		return false
 	}
@@ -619,6 +629,10 @@ type TokenValidator interface {
 	ValidateToken(ctx context.Context, tokenStr string) (*BladeClaims, error)
 }
 
+type signatureValidator interface {
+	validateSignature(ctx context.Context, tokenStr string) (*BladeClaims, error)
+}
+
 // CompositeValidator 组合多个 TokenValidator，按顺序尝试验签（支持 JWKS 与 HMAC 双模无缝回退）。
 type CompositeValidator struct {
 	validators []TokenValidator
@@ -635,18 +649,28 @@ func NewCompositeValidator(validators ...TokenValidator) *CompositeValidator {
 	return &CompositeValidator{validators: filtered}
 }
 
-// ValidateToken 依次调用内部验签器解析 Token；若检测到过期、被吊销或类型不匹配则立即返回对应错误。
+// ValidateToken 依次调用内部验签器完成密码学验签；仅在验签通过后检查 1 次黑名单吊销状态。
 func (c *CompositeValidator) ValidateToken(ctx context.Context, tokenStr string) (*BladeClaims, error) {
 	if c == nil || len(c.validators) == 0 {
 		return nil, ErrTokenInvalid
 	}
-	if IsTokenRevoked(ctx, tokenStr) {
-		return nil, ErrTokenRevoked
-	}
 	var lastErr error
 	for _, v := range c.validators {
-		claims, err := v.ValidateToken(ctx, tokenStr)
+		var (
+			claims         *BladeClaims
+			err            error
+			isSigValidator bool
+		)
+		if sv, ok := v.(signatureValidator); ok {
+			isSigValidator = true
+			claims, err = sv.validateSignature(ctx, tokenStr)
+		} else {
+			claims, err = v.ValidateToken(ctx, tokenStr)
+		}
 		if err == nil {
+			if isSigValidator && IsTokenRevoked(ctx, tokenStr) {
+				return nil, ErrTokenRevoked
+			}
 			return claims, nil
 		}
 		if errors.Is(err, ErrTokenExpired) || errors.Is(err, ErrTokenTypeMismatch) || errors.Is(err, ErrTokenRevoked) {
@@ -660,6 +684,22 @@ func (c *CompositeValidator) ValidateToken(ctx context.Context, tokenStr string)
 	return nil, ErrTokenInvalid
 }
 
+// parseTokenSignature 仅执行 AccessToken 密码学验签、过期与类型校验，不查询黑名单。
+func (h *JWTHandler) parseTokenSignature(tokenStr string) (*BladeClaims, error) {
+	claims, err := h.parseTokenRaw(tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Category != TokenTypeAccess {
+		return nil, ErrTokenTypeMismatch
+	}
+	return claims, nil
+}
+
+func (h *JWTHandler) validateSignature(_ context.Context, tokenStr string) (*BladeClaims, error) {
+	return h.parseTokenSignature(tokenStr)
+}
+
 // ValidateToken 实现 TokenValidator 接口，校验并解析客户端传入的访问令牌 (Access Token)。
 func (h *JWTHandler) ValidateToken(ctx context.Context, tokenStr string) (*BladeClaims, error) {
 	return h.ParseTokenCtx(ctx, tokenStr)
@@ -671,17 +711,14 @@ func (h *JWTHandler) ParseToken(tokenStr string) (*BladeClaims, error) {
 	return h.ParseTokenCtx(context.Background(), tokenStr)
 }
 
-// ParseTokenCtx 携带上下文校验并解析访问令牌，自动检查令牌是否已被主动吊销。
+// ParseTokenCtx 携带上下文校验并解析访问令牌，先完成签名校验，再检查令牌是否已被主动吊销。
 func (h *JWTHandler) ParseTokenCtx(ctx context.Context, tokenStr string) (*BladeClaims, error) {
-	if IsTokenRevoked(ctx, tokenStr) {
-		return nil, ErrTokenRevoked
-	}
-	claims, err := h.parseTokenRaw(tokenStr)
+	claims, err := h.parseTokenSignature(tokenStr)
 	if err != nil {
 		return nil, err
 	}
-	if claims.Category != TokenTypeAccess {
-		return nil, ErrTokenTypeMismatch
+	if IsTokenRevoked(ctx, tokenStr) {
+		return nil, ErrTokenRevoked
 	}
 	return claims, nil
 }
@@ -693,15 +730,15 @@ func (h *JWTHandler) ParseRefreshToken(refreshTokenStr string) (*BladeClaims, er
 
 // ParseRefreshTokenCtx 携带上下文校验并解析客户端传入的长效刷新令牌 (Refresh Token)。
 func (h *JWTHandler) ParseRefreshTokenCtx(ctx context.Context, refreshTokenStr string) (*BladeClaims, error) {
-	if IsTokenRevoked(ctx, refreshTokenStr) {
-		return nil, ErrTokenRevoked
-	}
 	claims, err := h.parseTokenRaw(refreshTokenStr)
 	if err != nil {
 		return nil, err
 	}
 	if claims.Category != TokenTypeRefresh || claims.SessionID != "" {
 		return nil, ErrTokenTypeMismatch
+	}
+	if IsTokenRevoked(ctx, refreshTokenStr) {
+		return nil, ErrTokenRevoked
 	}
 	return claims, nil
 }

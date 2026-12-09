@@ -396,6 +396,15 @@ func (l *Logger) Enabled(ctx context.Context, level Level) bool {
 	return l.resolveHandler().Enabled(ctx, level)
 }
 
+// NeedsSource 判断当前 Logger 在指定级别下是否需要采集 caller 源码位置。
+// 当 level >= slog.LevelWarn 时始终返回 true；其余级别解包 *minLevelHandler 读取 *Handler.addSource。
+func (l *Logger) NeedsSource(level slog.Level) bool {
+	if l == nil {
+		l = defaultLogger
+	}
+	return needsSource(l.resolveHandler(), level)
+}
+
 func (l *Logger) log(ctx context.Context, level Level, msg string, attrs ...slog.Attr) {
 	if l == nil {
 		l = defaultLogger
@@ -409,16 +418,36 @@ func (l *Logger) log(ctx context.Context, level Level, msg string, attrs ...slog
 	}
 
 	var pc uintptr
-	// 栈帧：0=runtime.Callers, 1=(*Logger).log, 2=公开方法/包函数(Debug/Info/Warn/Error), 3=真实调用点
-	var pcs [1]uintptr
-	runtime.Callers(3+l.callerSkip, pcs[:])
-	pc = pcs[0]
+	if needsSource(h, level) {
+		// 栈帧：0=runtime.Callers, 1=(*Logger).log, 2=公开方法/包函数(Debug/Info/Warn/Error), 3=真实调用点
+		var pcs [1]uintptr
+		runtime.Callers(3+l.callerSkip, pcs[:])
+		pc = pcs[0]
+	}
 
 	rec := slog.NewRecord(time.Now().UTC(), level, msg, pc)
 	if len(attrs) > 0 {
 		rec.AddAttrs(attrs...)
 	}
 	_ = h.Handle(ctx, rec)
+}
+
+func needsSource(h slog.Handler, level slog.Level) bool {
+	if level >= slog.LevelWarn {
+		return true
+	}
+	for {
+		switch typed := h.(type) {
+		case nil:
+			return false
+		case *minLevelHandler:
+			h = typed.next
+		case *Handler:
+			return typed.addSource
+		default:
+			return true
+		}
+	}
 }
 
 func (l *Logger) resolveHandler() slog.Handler {

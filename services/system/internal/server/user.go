@@ -710,7 +710,7 @@ func (s *SystemServer) DeleteUsers(ctx context.Context, req *systemv1.DeleteUser
 	}
 
 	var affected int64
-	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	hasOutbox := s.svcCtx.MQBroker != nil && sysHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.WithContext(scopedCtx).Model(&model.User{}).Where("id IN ? AND is_deleted = 0", req.Ids).Updates(map[string]any{"is_deleted": 1, "email_revision": gorm.Expr("email_revision + 1"), "security_revision": gorm.Expr("security_revision + 1")})
 		if res.Error != nil {
@@ -754,7 +754,7 @@ func (s *SystemServer) resolveTenantInitPassword(ctx context.Context) string {
 			return strings.TrimSpace(val)
 		}
 	}
-	if s.svcCtx.DB != nil && s.svcCtx.DB.Migrator().HasTable(&model.Param{}) {
+	if sysHasTable(s.svcCtx.DB, &model.Param{}, "blade_param") {
 		var p model.Param
 		if err := s.svcCtx.DB.WithContext(ctx).
 			Where("param_key = ? AND is_deleted = 0", paramKey).
@@ -880,7 +880,7 @@ func (s *SystemServer) ResetPassword(ctx context.Context, req *systemv1.ResetPas
 	}
 
 	var affected int64
-	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	hasOutbox := s.svcCtx.MQBroker != nil && sysHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
 	txErr := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.WithContext(scopedCtx).Model(&model.User{}).
 			Where("id IN ? AND is_deleted = 0", validIDs).

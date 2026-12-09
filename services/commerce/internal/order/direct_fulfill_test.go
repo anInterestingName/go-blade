@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/status"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -628,4 +629,36 @@ func TestFulfillDirectPurchase_CoverSnapshotAndImmutability(t *testing.T) {
 		require.Equal(t, "/blade-commerce/shop/cover?id=1000", byID[outProd.OrderID.String()].GetCoverUrl())
 		require.Empty(t, byID[outEmpty.OrderID.String()].GetCoverUrl())
 	}
+}
+
+// TestFulfillDirectPurchase_ProductAndSKULockShare 验证直付履约对商品与规格只读校验仅加 FOR SHARE 而非 FOR UPDATE。
+func TestFulfillDirectPurchase_ProductAndSKULockShare(t *testing.T) {
+	svc, db, keys := setupDirectFulfillOrderService(t)
+	ctx := tenant.WithTenant(context.Background(), "shop")
+
+	recID, _, _, _, _ := seedDirectFulfillScenario(t, db, keys, model.DeliveryCard, 500, 1, false, 0, 0, 1)
+
+	type lockEvent struct {
+		table    string
+		strength string
+	}
+	var events []lockEvent
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:direct_fulfill_lock_share", func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if locking, ok := c.Expression.(clause.Locking); ok {
+				events = append(events, lockEvent{table: tx.Statement.Table, strength: locking.Strength})
+			}
+		}
+	}))
+
+	out, err := svc.FulfillDirectPurchase(ctx, nil, recID)
+	require.NoError(t, err)
+	require.True(t, out.Completed)
+	require.Contains(t, events, lockEvent{table: "blade_commerce_product", strength: "SHARE"})
+	require.Contains(t, events, lockEvent{table: "blade_commerce_sku", strength: "SHARE"})
+	require.NotContains(t, events, lockEvent{table: "blade_commerce_product", strength: "UPDATE"})
+	require.NotContains(t, events, lockEvent{table: "blade_commerce_sku", strength: "UPDATE"})
 }

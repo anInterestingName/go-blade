@@ -347,13 +347,55 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 	// 先定位事务持有者，再按用户、邮箱事务顺序加锁，与密码重置清理流程一致。
 	var pending model.EmailFlow
 	db := s.svcCtx.DB.WithContext(ctx)
-	if err := db.Select("user_id").Where(emailKey(key)).Where("tenant_id = ? AND purpose <> ?", tenant.FromTenant(ctx), passwordResetPurpose).
+	if err := db.Where(emailKey(key)).Where("tenant_id = ? AND purpose <> ?", tenant.FromTenant(ctx), passwordResetPurpose).
 		First(&pending).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, flowInvalid(ctx)
 		}
 		return nil, nil, status.Error(codes.Unavailable, "认证暂不可用，请重试")
 	}
+	expectedPurpose := func(rowPurpose string) bool {
+		return req.Purpose == "login" && rowPurpose == "login" ||
+			req.Purpose == "enroll" && rowPurpose == "enroll" ||
+			req.Purpose == "bind" && (rowPurpose == "enroll" || rowPurpose == "bind_source" || rowPurpose == "bind_target")
+	}
+	if !expectedPurpose(pending.Purpose) || pending.Challenge != challenge || pending.ExpiresAt <= time.Now().Unix() || pending.Attempts >= 5 {
+		return nil, nil, flowInvalid(ctx)
+	}
+	if req.Purpose == "bind" {
+		c := jwt.FromClaims(ctx)
+		if c == nil || c.TenantID != pending.TenantID || c.UserID != pending.UserID.Int64() {
+			return nil, nil, flowInvalid(ctx)
+		}
+	}
+	var preUser model.User
+	if err := db.Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND status = 1", tenant.FromTenant(ctx), pending.UserID).
+		First(&preUser).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, flowInvalid(ctx)
+		}
+		return nil, nil, status.Error(codes.Unavailable, "认证暂不可用，请重试")
+	}
+	if preUser.EmailRevision != pending.Revision || !hmac.Equal([]byte(pending.PasswordDigest), []byte(s.emailHash("password", preUser.Password))) {
+		return nil, nil, flowInvalid(ctx)
+	}
+	p := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
+	if p.IsLocked(ctx, preUser.TenantID, preUser.Account) {
+		return nil, nil, flowInvalid(ctx)
+	}
+	// 登录提交仍在事务外解析当前账号，防止拿另一用户的事务与验证码交换身份，并避免在行锁内执行 bcrypt 与 Redis/gRPC 校验。
+	identityValid := true
+	if req.Purpose != "bind" {
+		resolved, err := s.passwordUser(ctx, db, req.Account, req.Password)
+		if status.Code(err) == codes.Unavailable {
+			return nil, nil, err
+		}
+		identityValid = err == nil && resolved.ID == preUser.ID
+	} else if !preUser.CheckPassword(req.Password) {
+		p.RecordFailure(ctx, preUser.TenantID, preUser.Account)
+		identityValid = false
+	}
+
 	var user *model.User
 	var next *model.EmailFlow
 	var recipient, code string
@@ -375,8 +417,7 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 			}
 			return err
 		}
-		expected := req.Purpose == "login" && row.Purpose == "login" || req.Purpose == "enroll" && row.Purpose == "enroll" || req.Purpose == "bind" && (row.Purpose == "enroll" || row.Purpose == "bind_source" || row.Purpose == "bind_target")
-		if !expected || row.Challenge != challenge || row.ExpiresAt <= time.Now().Unix() || row.Attempts >= 5 {
+		if !expectedPurpose(row.Purpose) || row.Challenge != challenge || row.ExpiresAt <= time.Now().Unix() || row.Attempts >= 5 {
 			return nil
 		}
 		if req.Purpose == "bind" {
@@ -388,21 +429,11 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 		if u.EmailRevision != row.Revision || !hmac.Equal([]byte(row.PasswordDigest), []byte(s.emailHash("password", u.Password))) {
 			return nil
 		}
-		p := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
-		if p.IsLocked(ctx, u.TenantID, u.Account) {
+		// 复核事务外校验期间密码、修订号与流程快照未发生并发漂移。
+		if u.SecurityRevision != preUser.SecurityRevision || u.EmailRevision != preUser.EmailRevision ||
+			!hmac.Equal([]byte(s.emailHash("password", u.Password)), []byte(s.emailHash("password", preUser.Password))) ||
+			row.Digest != pending.Digest || row.Revision != pending.Revision {
 			return nil
-		}
-		// 登录提交仍解析当前账号，防止拿另一用户的事务与验证码交换身份。
-		identityValid := true
-		if req.Purpose != "bind" {
-			resolved, err := s.passwordUser(ctx, tx, req.Account, req.Password)
-			if status.Code(err) == codes.Unavailable {
-				return err
-			}
-			identityValid = err == nil && resolved.ID == u.ID
-		} else if !u.CheckPassword(req.Password) {
-			p.RecordFailure(ctx, u.TenantID, u.Account)
-			identityValid = false
 		}
 		if !identityValid || !hmac.Equal([]byte(row.Digest), []byte(s.emailHash(key, req.Code))) {
 			return tx.Model(&model.EmailFlow{}).Where(emailKey(row.Key)).Where("tenant_id = ?", row.TenantID).UpdateColumn("attempts", gorm.Expr("attempts + 1")).Error

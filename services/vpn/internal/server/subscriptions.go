@@ -544,7 +544,7 @@ func provisioningRoute(ctx context.Context, tx *gorm.DB, versionID, panelID snow
 	var plan catalogPlan
 	planQuery := planRows(tx, tid).Where("id = ?", version.PlanID)
 	if lock {
-		planQuery = planQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		planQuery = planQuery.Clauses(clause.Locking{Strength: "SHARE"})
 	}
 	err = planQuery.Take(&plan).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (plan.Status != planPublished || version.PublishedAt == nil)) {
@@ -563,7 +563,7 @@ func provisioningRoute(ctx context.Context, tx *gorm.DB, versionID, panelID snow
 		query = query.Where("b.panel_id = ?", panelID)
 	}
 	if lock {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
 	}
 	err = query.Select("h.id,h.panel_key,h.create_protocol").Find(&candidates).Error
 	if err != nil {

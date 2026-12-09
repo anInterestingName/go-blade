@@ -3,10 +3,14 @@ package domain
 
 import (
 	"errors"
+	"testing"
+
+	"github.com/glebarez/sqlite"
 	"github.com/go-blade/pkg/xerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"testing"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // TestDecimalAndRequestValidation 验证int64边界和请求号格式。
@@ -36,5 +40,26 @@ func TestDecimalAndRequestValidation(t *testing.T) {
 	}
 	if status.Code(PublicError(Fail(xerr.CommercePointsInsufficient))) != codes.FailedPrecondition {
 		t.Fatal("business grpc mapping")
+	}
+}
+
+// TestLockAndLockShareClauses 验证 Lock 注入 UPDATE 行锁而 LockShare 注入 SHARE 行锁，且两者均兼容 SQLite 方言。
+func TestLockAndLockShareClauses(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row struct{ ID int64 }
+
+	updateStmt := Lock(db.Table("blade_commerce_sku").Where("id = ?", 1)).Take(&row).Statement
+	updateClause, ok := updateStmt.Clauses["FOR"].Expression.(clause.Locking)
+	if !ok || updateClause.Strength != "UPDATE" {
+		t.Fatalf("expected FOR UPDATE locking clause, got %+v", updateStmt.Clauses["FOR"])
+	}
+
+	shareStmt := LockShare(db.Table("blade_commerce_sku").Where("id = ?", 1)).Take(&row).Statement
+	shareClause, ok := shareStmt.Clauses["FOR"].Expression.(clause.Locking)
+	if !ok || shareClause.Strength != "SHARE" {
+		t.Fatalf("expected FOR SHARE locking clause, got %+v", shareStmt.Clauses["FOR"])
 	}
 }

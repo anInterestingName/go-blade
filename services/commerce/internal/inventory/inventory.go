@@ -274,22 +274,22 @@ func (i Service) Preview(ctx context.Context, r *v1.PreviewCardsRequest) (*v1.Ca
 		return nil, e
 	}
 	strictFormat := resolveStrictFormat(r.StrictFormat)
-	var result *v1.CardPreview
-	e = s.Transaction(ctx, func(tx *domain.Session) error {
-		p, skuRow, e := catalog.Parent(ctx, tx, id, true)
-		if e != nil {
-			return e
-		}
-		if p.DeliveryType != model.DeliveryCard {
-			return domain.Invalid()
-		}
-		resolved, e := catalog.ResolveSKUDelivery(*p, *skuRow, "")
-		if e != nil {
-			return e
-		}
-		_, result, e = i.validateImport(ctx, tx, id, r.Contents, source, resolved.CardFormat, r.SkipDuplicates, strictFormat, true)
-		return e
-	})
+	var skuRow model.SKU
+	if e := s.Live("sku").Where("id = ?", id).Take(&skuRow).Error; e != nil {
+		return nil, e
+	}
+	var p model.Product
+	if e := domain.CatalogScope(ctx, s.Live("product")).Where("id = ?", skuRow.ProductID).Take(&p).Error; e != nil {
+		return nil, e
+	}
+	if p.DeliveryType != model.DeliveryCard {
+		return nil, domain.Invalid()
+	}
+	resolved, e := catalog.ResolveSKUDelivery(p, skuRow, "")
+	if e != nil {
+		return nil, e
+	}
+	_, result, e := i.validateImport(ctx, s, id, r.Contents, source, resolved.CardFormat, r.SkipDuplicates, strictFormat, true)
 	return result, e
 }
 
@@ -452,6 +452,29 @@ func Sell(ctx context.Context, s *domain.Session, c model.Card, item snowflake.I
 		return q.Error
 	}
 	if q.RowsAffected != 1 {
+		return domain.Fail(xerr.CommerceConflict)
+	}
+	return nil
+}
+
+// SellBatch 在原事务内单条批量将可售卡密转为已售，校验全部卡密均成功更新。
+func SellBatch(ctx context.Context, s *domain.Session, cardIDs []snowflake.ID, item snowflake.ID) error {
+	if s == nil || len(cardIDs) == 0 || item <= 0 {
+		return domain.Invalid()
+	}
+	updates := s.Updates(map[string]any{"status": model.CardSold, "order_item_id": item, "sold_time": domain.Now()})
+	var totalAffected int64
+	for start := 0; start < len(cardIDs); start += queryChunkSize {
+		end := min(start+queryChunkSize, len(cardIDs))
+		q := s.Live("card").
+			Where("status = ? AND order_item_id IS NULL AND id IN ?", model.CardAvailable, cardIDs[start:end]).
+			Updates(updates)
+		if q.Error != nil {
+			return q.Error
+		}
+		totalAffected += q.RowsAffected
+	}
+	if totalAffected != int64(len(cardIDs)) {
 		return domain.Fail(xerr.CommerceConflict)
 	}
 	return nil

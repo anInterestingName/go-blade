@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -493,4 +494,42 @@ func TestStorage_M9_PresignExpiresBounds(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, oss.MaxPresignExpiresSeconds, okResp.Expires)
+}
+
+// TestStorage_PreReadDriftRejected 验证 SaveOssConfig 与 EnableOssConfig 在事务外校验期间发生并发配置漂移时拒绝落库。
+func TestStorage_PreReadDriftRejected(t *testing.T) {
+	s, ctx := storageFixture(t)
+	saved, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Category:  "local",
+		OssCode:   "drift-test",
+		BaseDir:   filepath.Join(s.svcCtx.Config.OSS.BaseDir, "drift-1"),
+		SecretKey: "secret-1",
+	})
+	require.NoError(t, err)
+
+	var injected atomic.Bool
+	require.NoError(t, s.svcCtx.DB.Callback().Query().Before("gorm:query").Register("inject_oss_drift", func(tx *gorm.DB) {
+		if tx.Statement.Table != "blade_oss" || injected.Load() {
+			return
+		}
+		if _, hasLock := tx.Statement.Clauses["FOR"]; hasLock && injected.CompareAndSwap(false, true) {
+			_ = tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx).
+				Model(&model.OssConfig{}).Where("id = ?", saved.Id).
+				Update("base_dir", filepath.Join(s.svcCtx.Config.OSS.BaseDir, "drift-2")).Error
+		}
+	}))
+	defer func() { _ = s.svcCtx.DB.Callback().Query().Remove("inject_oss_drift") }()
+
+	_, err = s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Id:       saved.Id,
+		Category: "local",
+		OssCode:  "drift-test",
+		BaseDir:  filepath.Join(s.svcCtx.Config.OSS.BaseDir, "drift-1"),
+		Remark:   "concurrent-edit",
+	})
+	require.Equal(t, codes.Aborted, status.Code(err))
+
+	injected.Store(false)
+	_, err = s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: saved.Id})
+	require.Equal(t, codes.Aborted, status.Code(err))
 }

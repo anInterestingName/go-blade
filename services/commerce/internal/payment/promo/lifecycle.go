@@ -25,60 +25,45 @@ const (
 	ReleaseReasonEpayTimeout = "EPAY_TIMEOUT"
 )
 
-// LockedPromo 保存下单事务内按固定锁序（campaign → code）加锁后的优惠活动与码快照。
-type LockedPromo struct {
+// CheckoutPromo 保存下单只读预检阶段读取的优惠活动（含 lock_version）、码与批次状态快照。
+type CheckoutPromo struct {
 	Campaign   CampaignRecord
 	Code       CodeRecord
 	BatchState string
 }
 
-// LockForCheckout 在下单事务内按严格固定锁序（先 promo_campaign 再 promo_code）加排他行锁。
-// 调用方必须已先持有 blade_commerce_asset_account 锁，且在之后再锁档位/自定义策略，避免跨事务死锁。
-func LockForCheckout(tx *domain.Session, normalizedCode string) (LockedPromo, error) {
-	var locator struct {
-		ID         snowflake.ID
-		CampaignID snowflake.ID
-		BatchID    snowflake.ID
-	}
-	err := tx.Live("promo_code").
-		Select("id, campaign_id, batch_id").
+// LoadForCheckout 只读加载优惠码、所属活动与批次状态快照，不持有共享行锁，避免早期锁住活动/码执行多次统计与路由校验。
+func LoadForCheckout(s *domain.Session, normalizedCode string) (CheckoutPromo, error) {
+	var codeRow CodeRecord
+	err := s.Live("promo_code").
 		Where("normalized_code = ?", normalizedCode).
-		Take(&locator).Error
+		Take(&codeRow).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return LockedPromo{}, domain.Fail(xerr.CommercePromoInvalid)
+		return CheckoutPromo{}, domain.Fail(xerr.CommercePromoInvalid)
 	}
 	if err != nil {
-		return LockedPromo{}, err
+		return CheckoutPromo{}, err
 	}
 
 	var campaign CampaignRecord
-	err = domain.Lock(tx.Live("promo_campaign").Where("id = ?", locator.CampaignID)).Take(&campaign).Error
+	err = s.Live("promo_campaign").Where("id = ?", codeRow.CampaignID).Take(&campaign).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return LockedPromo{}, domain.Fail(xerr.CommercePromoInvalid)
+		return CheckoutPromo{}, domain.Fail(xerr.CommercePromoInvalid)
 	}
 	if err != nil {
-		return LockedPromo{}, err
-	}
-
-	var codeRow CodeRecord
-	err = domain.Lock(tx.Live("promo_code").Where("id = ?", locator.ID)).Take(&codeRow).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return LockedPromo{}, domain.Fail(xerr.CommercePromoInvalid)
-	}
-	if err != nil {
-		return LockedPromo{}, err
+		return CheckoutPromo{}, err
 	}
 
 	var batch BatchRecord
-	err = tx.Live("promo_batch").Where("id = ?", locator.BatchID).Take(&batch).Error
+	err = s.Live("promo_batch").Where("id = ?", codeRow.BatchID).Take(&batch).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return LockedPromo{}, domain.Fail(xerr.CommercePromoInvalid)
+		return CheckoutPromo{}, domain.Fail(xerr.CommercePromoInvalid)
 	}
 	if err != nil {
-		return LockedPromo{}, err
+		return CheckoutPromo{}, err
 	}
 
-	return LockedPromo{
+	return CheckoutPromo{
 		Campaign:   campaign,
 		Code:       codeRow,
 		BatchState: batch.BatchState,
@@ -125,19 +110,19 @@ type benefitSnapshot struct {
 	CappedByMinPayable  bool   `json:"capped_by_min_payable"`
 }
 
-// ReserveUsage 在下单事务内条件原子递增活动与码的 reserved_count 并插入 RESERVED 状态的使用事实行。
-// 命中活动/码配额上限返回 48225；命中部分唯一索引 uk_c_promo_usage_active_reserve 返回 48226。
+// ReserveUsage 在下单事务末期通过条件原子更新递增活动与码的 reserved_count 并插入 RESERVED 状态的使用事实行。
+// 命中活动规则/版本变更返回 48206；活动/码停用或作废返回 48223；命中配额上限返回 48225；命中部分唯一索引 uk_c_promo_usage_active_reserve 返回 48226。
 func ReserveUsage(
 	tx *domain.Session,
-	locked LockedPromo,
+	snap CheckoutPromo,
 	buyerID, rechargeID snowflake.ID,
 	pricing PricingResult,
 	now time.Time,
 ) (snowflake.ID, error) {
-	// 1. 原子条件更新活动预占计数（受剩余额度谓词保护）。
+	// 1. 原子条件更新活动预占计数（受活动状态、lock_version 防 TOCTOU 与剩余额度谓词保护）。
 	campRes := tx.Live("promo_campaign").
-		Where("id = ? AND campaign_state = ? AND (total_quota = 0 OR reserved_count::bigint + used_count::bigint < total_quota::bigint)",
-			locked.Campaign.ID, CampaignActive).
+		Where("id = ? AND campaign_state = ? AND lock_version = ? AND (total_quota = 0 OR CAST(reserved_count AS BIGINT) + CAST(used_count AS BIGINT) < CAST(total_quota AS BIGINT))",
+			snap.Campaign.ID, CampaignActive, snap.Campaign.LockVersion).
 		Updates(map[string]any{
 			"reserved_count": gorm.Expr("reserved_count + 1"),
 			"update_user":    tx.Actor.UserID,
@@ -147,13 +132,27 @@ func ReserveUsage(
 		return 0, campRes.Error
 	}
 	if campRes.RowsAffected != 1 {
+		var latest CampaignRecord
+		err := tx.Live("promo_campaign").Where("id = ?", snap.Campaign.ID).Take(&latest).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, domain.Fail(xerr.CommercePromoInvalid)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if latest.CampaignState != CampaignActive {
+			return 0, domain.Fail(xerr.CommercePromoInvalid)
+		}
+		if latest.LockVersion != snap.Campaign.LockVersion {
+			return 0, domain.Fail(xerr.CommerceSaleChanged)
+		}
 		return 0, domain.Fail(xerr.CommercePromoExhausted)
 	}
 
-	// 2. 原子条件更新单码预占计数（受单码上限谓词保护）。
+	// 2. 原子条件更新单码预占计数（受单码状态与单码上限谓词保护）。
 	codeRes := tx.Live("promo_code").
-		Where("id = ? AND code_state = ? AND (max_uses = 0 OR reserved_count::bigint + used_count::bigint < max_uses::bigint)",
-			locked.Code.ID, StateActive).
+		Where("id = ? AND code_state = ? AND (max_uses = 0 OR CAST(reserved_count AS BIGINT) + CAST(used_count AS BIGINT) < CAST(max_uses AS BIGINT))",
+			snap.Code.ID, StateActive).
 		Updates(map[string]any{
 			"reserved_count": gorm.Expr("reserved_count + 1"),
 			"update_user":    tx.Actor.UserID,
@@ -163,24 +162,35 @@ func ReserveUsage(
 		return 0, codeRes.Error
 	}
 	if codeRes.RowsAffected != 1 {
+		var latest CodeRecord
+		err := tx.Live("promo_code").Where("id = ?", snap.Code.ID).Take(&latest).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, domain.Fail(xerr.CommercePromoInvalid)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if latest.CodeState != StateActive {
+			return 0, domain.Fail(xerr.CommercePromoInvalid)
+		}
 		return 0, domain.Fail(xerr.CommercePromoExhausted)
 	}
 
 	snapRaw, err := json.Marshal(benefitSnapshot{
-		BenefitType:         locked.Campaign.BenefitType,
-		CampaignName:        locked.Campaign.Name,
-		DisplayCode:         locked.Code.DisplayCode,
-		ApplyPricingMode:    locked.Campaign.ApplyPricingMode,
-		DiscountFen:         locked.Campaign.DiscountFen,
-		DiscountBps:         locked.Campaign.DiscountBps,
-		MaxDiscountFen:      locked.Campaign.MaxDiscountFen,
-		BonusPoints:         locked.Campaign.BonusPoints,
-		BonusBps:            locked.Campaign.BonusBps,
-		MaxBonusPoints:      locked.Campaign.MaxBonusPoints,
-		MinOrderAmountFen:   locked.Campaign.MinOrderAmountFen,
-		MinPayableFen:       locked.Campaign.MinPayableFen,
-		AllowStackTierBonus: locked.Campaign.AllowStackTierBonus,
-		AllowEpay:           locked.Campaign.AllowEpay,
+		BenefitType:         snap.Campaign.BenefitType,
+		CampaignName:        snap.Campaign.Name,
+		DisplayCode:         snap.Code.DisplayCode,
+		ApplyPricingMode:    snap.Campaign.ApplyPricingMode,
+		DiscountFen:         snap.Campaign.DiscountFen,
+		DiscountBps:         snap.Campaign.DiscountBps,
+		MaxDiscountFen:      snap.Campaign.MaxDiscountFen,
+		BonusPoints:         snap.Campaign.BonusPoints,
+		BonusBps:            snap.Campaign.BonusBps,
+		MaxBonusPoints:      snap.Campaign.MaxBonusPoints,
+		MinOrderAmountFen:   snap.Campaign.MinOrderAmountFen,
+		MinPayableFen:       snap.Campaign.MinPayableFen,
+		AllowStackTierBonus: snap.Campaign.AllowStackTierBonus,
+		AllowEpay:           snap.Campaign.AllowEpay,
 		CappedByMinPayable:  pricing.CappedByMinPayable,
 	})
 	if err != nil {
@@ -191,9 +201,9 @@ func ReserveUsage(
 	usage := UsageRecord{
 		ID:                  usageID,
 		Scene:               SceneRecharge,
-		CampaignID:          locked.Campaign.ID,
-		BatchID:             locked.Code.BatchID,
-		CodeID:              locked.Code.ID,
+		CampaignID:          snap.Campaign.ID,
+		BatchID:             snap.Code.BatchID,
+		CodeID:              snap.Code.ID,
 		UserID:              buyerID,
 		BizRefType:          BizRefTypeRechargeOrder,
 		BizRefID:            rechargeID,

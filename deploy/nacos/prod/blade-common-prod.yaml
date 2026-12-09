@@ -6,11 +6,11 @@ Mode: pro
 # 统一通过 Nacos BLADE_RPC 单通道加载全链路 TLS 证书私钥与机器 OAuth2 凭据（prod 强制完整 PKI + HTTPS Issuer）
 RPCSecurityGroup: BLADE_RPC
 
-# 统一运行日志配置（生产默认 INFO + 单行 JSON，开启 AddSource 便于问题定位，支持 LOG_LEVEL / LOG_FORMAT 覆盖）
+# 统一运行日志配置（生产默认 INFO + 单行 JSON，关闭 AddSource 减少常规 INFO 栈采集开销；WARN/ERROR 仍保留 caller，支持 LOG_LEVEL / LOG_FORMAT 覆盖）
 Logging:
   Level: info
   Format: json
-  AddSource: true
+  AddSource: false
 
 # 认证与 JWT 令牌公共配置（AccessSecret 须填入 >=32 字节独立随机密钥，Auth 与 Gateway 自动共享）
 Auth:
@@ -35,8 +35,8 @@ MQ:
   # Workers: 4
   # BufferSize: 1024
   # StreamMaxLen: 100000
-  # BlockTimeout: 200ms
-  # DelayPollInterval: 50ms
+  # BlockTimeout: 1s
+  # DelayPollInterval: 500ms
   # PendingIdleTimeout: 30s
   # ReclaimInterval: 5s
   # ReclaimBatchSize: 16
@@ -47,9 +47,10 @@ DB:
   Driver: postgres
   # DSN: postgres://postgres:<与 infra.env 中 BLADE_DB_PASSWORD 一致>@postgres:5432/blade?sslmode=disable&TimeZone=UTC
   TablePrefix: blade_
-  MaxIdleConns: 10
+  MaxIdleConns: 32
   MaxOpenConns: 100
   ConnMaxLifetime: 1h
+  ConnMaxIdleTime: 5m
   SlowThreshold: 200ms
   LogLevel: warn
   EnableTenant: true

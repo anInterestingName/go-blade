@@ -118,7 +118,7 @@ func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileReq
 	txErr := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if identity.StorageConfigID > 0 {
 			var row model.OssConfig
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
 				Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), identity.StorageConfigID).
 				First(&row).Error; err != nil {
 				return status.Error(codes.FailedPrecondition, "目标存储配置已变更或不可用，请重试")
@@ -139,7 +139,7 @@ func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileReq
 			}
 			if strings.TrimSpace(req.GetOssCode()) == "" {
 				var active model.OssConfig
-				err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
 					Where("tenant_id = ? AND status = 2 AND is_deleted = 0", tenant.FromTenant(ctx)).
 					First(&active).Error
 				if err == nil {

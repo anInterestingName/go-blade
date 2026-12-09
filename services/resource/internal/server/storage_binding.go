@@ -61,11 +61,11 @@ func (s *ResourceServer) BindAttachmentStorage(ctx context.Context, req *resourc
 		return nil, status.Error(codes.FailedPrecondition, "对象大小与附件记录不符，不能绑定")
 	}
 
-	// 3. 短事务加 FOR UPDATE 核验指纹与状态并更新归属
+	// 3. 短事务加 FOR SHARE 核验存储配置指纹，加 FOR UPDATE 核验附件状态并更新归属
 	err = s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if req.StorageConfigId > 0 {
 			var cfg model.OssConfig
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), req.StorageConfigId).First(&cfg).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), req.StorageConfigId).First(&cfg).Error; err != nil {
 				return status.Error(codes.NotFound, "原存储配置不存在")
 			}
 			if storageFingerprint(modelStorageConfig(cfg, s.svcCtx.Config.OSS)) != fingerprint {

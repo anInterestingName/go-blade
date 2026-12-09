@@ -116,9 +116,40 @@ func TestRedisStreamBrokerFallbackDoesNotPollRedis(t *testing.T) {
 	broker, err := NewRedisStreamBroker(Config{Driver: DriverRedis, DelayPollInterval: time.Hour})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, broker.Close(context.Background())) })
+	require.Nil(t, broker.fallback.delaySched, "RedisStreamBroker 默认不应启动 fallback 延迟轮询")
 	before := mr.CommandCount()
 	broker.fallback.delaySched.drainRedisDue(time.Now().UTC())
+	broker.fallback.ensureDelayScheduler().drainRedisDue(time.Now().UTC())
 	require.Equal(t, before, mr.CommandCount(), "内存回退队列应由外层 Broker 负责 Redis 扫描")
+}
+
+func TestRedisStreamBroker_CloseInterruptsBlockingReadImmediately(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	mr := miniredis.RunT(t)
+	_, err := pkgredis.InitRedis(pkgredis.Config{Host: mr.Addr(), Type: zeroredis.NodeType})
+	require.NoError(t, err)
+
+	broker, err := NewRedisStreamBroker(Config{
+		Driver:            DriverRedis,
+		ServiceName:       "close-interrupt-worker",
+		BlockTimeout:      5 * time.Second,
+		DelayPollInterval: time.Hour,
+	})
+	require.NoError(t, err)
+	require.Nil(t, broker.fallback.delaySched, "默认不得启动 fallback 延迟调度协程")
+
+	require.NoError(t, broker.Subscribe("blade.close.interrupt", func(ctx context.Context, msg Message) error {
+		return nil
+	}, WithGroup("close-interrupt-group")))
+
+	// 等待消费协程进入 XReadGroup 阻塞期
+	time.Sleep(50 * time.Millisecond)
+
+	start := time.Now()
+	require.NoError(t, broker.Close(context.Background()))
+	require.Less(t, time.Since(start), 500*time.Millisecond, "Close 应通过 fetchCtx 立即中断 5s 阻塞读取")
 }
 
 type flakyDelayBroker struct {

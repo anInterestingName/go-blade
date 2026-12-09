@@ -93,7 +93,7 @@ func (s *EmailLogic) SendPasswordResetCode(ctx context.Context, req *authv1.Send
 	var token, code string
 	err = s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var owner model.Tenant
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
 			Where("tenant_id = ? AND status = 1 AND is_deleted = 0", tenantID).First(&owner).Error
 		if err != nil {
 			return err
@@ -209,6 +209,66 @@ func (s *EmailLogic) ConfirmPasswordReset(ctx context.Context, req *authv1.Confi
 	if err != nil {
 		return nil, passwordResetUnavailable(ctx)
 	}
+	if pending.Email != email {
+		return nil, invalidPasswordReset(ctx)
+	}
+	if !hmac.Equal([]byte(pending.Digest), []byte(s.emailHash(key, req.GetEmailCode()))) {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			user, owner, err := lockSessionOwner(ctx, tx, tenantID, pending.UserID.Int64())
+			if err != nil {
+				return err
+			}
+			if owner.Status != 1 || owner.IsDeleted != 0 || user.Status != 1 || user.IsDeleted != 0 {
+				return gorm.ErrRecordNotFound
+			}
+			var flow model.EmailFlow
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where(emailKey(key)).Where("tenant_id = ? AND user_id = ? AND purpose = ?", tenantID, user.ID, passwordResetPurpose).
+				First(&flow).Error; err != nil {
+				return err
+			}
+			if flow.Email != email || flow.Revision != user.EmailRevision || flow.ExpiresAt <= time.Now().Unix() ||
+				flow.Attempts >= 5 || !hmac.Equal([]byte(flow.PasswordDigest), []byte(s.emailHash("password", user.Password))) {
+				return gorm.ErrRecordNotFound
+			}
+			if s.svcCtx.Config.Auth.PasswordEmailRequired {
+				binding, err := s.activeBinding(ctx, tx, user)
+				if err != nil {
+					return err
+				}
+				if binding == nil || binding.Email != email {
+					return gorm.ErrRecordNotFound
+				}
+			} else if !s.svcCtx.Config.Auth.UsesEmailAccount() || user.Account != email || user.Email != email {
+				return gorm.ErrRecordNotFound
+			}
+			// 返回写入结果以提交错码次数，外层统一报告凭证无效。
+			return tx.Model(&model.EmailFlow{}).Where(emailKey(key)).Where("tenant_id = ? AND purpose = ? AND digest = ? AND attempts < 5", tenantID, passwordResetPurpose, flow.Digest).
+				UpdateColumn("attempts", gorm.Expr("attempts + 1")).Error
+		})
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, passwordResetUnavailable(ctx)
+		}
+		return nil, invalidPasswordReset(ctx)
+	}
+
+	var preUser model.User
+	err = db.Where("tenant_id = ? AND id = ? AND status = 1 AND is_deleted = 0", tenantID, pending.UserID).First(&preUser).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, invalidPasswordReset(ctx)
+	}
+	if err != nil {
+		return nil, passwordResetUnavailable(ctx)
+	}
+	if preUser.EmailRevision != pending.Revision || !hmac.Equal([]byte(pending.PasswordDigest), []byte(s.emailHash("password", preUser.Password))) {
+		return nil, invalidPasswordReset(ctx)
+	}
+
+	hash, err := model.HashPassword(password)
+	if err != nil {
+		return nil, passwordResetUnavailable(ctx)
+	}
+
 	var resetAccount string
 	err = db.Transaction(func(tx *gorm.DB) error {
 		user, owner, err := lockSessionOwner(ctx, tx, tenantID, pending.UserID.Int64())
@@ -218,13 +278,17 @@ func (s *EmailLogic) ConfirmPasswordReset(ctx context.Context, req *authv1.Confi
 		if owner.Status != 1 || owner.IsDeleted != 0 || user.Status != 1 || user.IsDeleted != 0 {
 			return gorm.ErrRecordNotFound
 		}
+		if user.SecurityRevision != preUser.SecurityRevision || user.EmailRevision != preUser.EmailRevision || user.Password != preUser.Password {
+			return gorm.ErrRecordNotFound
+		}
 		var flow model.EmailFlow
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where(emailKey(key)).Where("tenant_id = ? AND user_id = ? AND purpose = ?", tenantID, user.ID, passwordResetPurpose).
 			First(&flow).Error; err != nil {
 			return err
 		}
-		if flow.Email != email || flow.Revision != user.EmailRevision || flow.ExpiresAt <= time.Now().Unix() ||
+		if flow.Digest != pending.Digest || flow.Revision != pending.Revision ||
+			flow.Email != email || flow.Revision != user.EmailRevision || flow.ExpiresAt <= time.Now().Unix() ||
 			flow.Attempts >= 5 || !hmac.Equal([]byte(flow.PasswordDigest), []byte(s.emailHash("password", user.Password))) {
 			return gorm.ErrRecordNotFound
 		}
@@ -238,15 +302,6 @@ func (s *EmailLogic) ConfirmPasswordReset(ctx context.Context, req *authv1.Confi
 			}
 		} else if !s.svcCtx.Config.Auth.UsesEmailAccount() || user.Account != email || user.Email != email {
 			return gorm.ErrRecordNotFound
-		}
-		if !hmac.Equal([]byte(flow.Digest), []byte(s.emailHash(key, req.GetEmailCode()))) {
-			// 返回写入结果以提交错码次数，外层统一报告凭证无效。
-			return tx.Model(&model.EmailFlow{}).Where(emailKey(key)).Where("tenant_id = ? AND purpose = ?", tenantID, passwordResetPurpose).
-				UpdateColumn("attempts", gorm.Expr("attempts + 1")).Error
-		}
-		hash, err := model.HashPassword(password)
-		if err != nil {
-			return err
 		}
 		if err := applyPasswordReset(ctx, tx, user, &flow, hash); err != nil {
 			return err

@@ -58,6 +58,9 @@ func (s *Session) Live(name string) *gorm.DB { return s.Table(name).Where("is_de
 // Lock 为同一事务内的记录查询增加排他行锁。
 func Lock(q *gorm.DB) *gorm.DB { return q.Clauses(clause.Locking{Strength: "UPDATE"}) }
 
+// LockShare 为同一事务内的只读引用校验增加共享行锁（PostgreSQL 下输出 FOR SHARE，SQLite 兼容忽略）。
+func LockShare(q *gorm.DB) *gorm.DB { return q.Clauses(clause.Locking{Strength: "SHARE"}) }
+
 // Scope 对明确的部门和本人列叠加可信DataScope，缺失时拒绝。
 func Scope(ctx context.Context, q *gorm.DB, dept, user string) *gorm.DB {
 	s, ok := database.FromDataScope(ctx)

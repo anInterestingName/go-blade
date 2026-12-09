@@ -4,7 +4,10 @@ package mq_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,4 +219,248 @@ func TestOutboxRelayRunner_StartFlushStop(t *testing.T) {
 	nilRunner.Start(t.Context())
 	nilRunner.FlushOnce(t.Context())
 	nilRunner.Stop()
+}
+
+// TestOutboxRelay_BatchUpdate50RecordsInSingleSQL 验证 50 条待发 Outbox 消息在批次末通过单条 UPDATE 批量确认。
+func TestOutboxRelay_BatchUpdate50RecordsInSingleSQL(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	dbPath := filepath.Join(t.TempDir(), "batch_outbox.db")
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&mq.OutboxRecord{}))
+
+	var updateCount atomic.Int32
+	require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:count_outbox_updates", func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == (mq.OutboxRecord{}).TableName() {
+			updateCount.Add(1)
+		}
+	}))
+
+	broker := mq.NewMemoryBroker(mq.Config{BufferSize: 128})
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+
+	var delivered atomic.Int32
+	require.NoError(t, broker.Subscribe("test.batch.50", func(_ context.Context, _ mq.Message) error {
+		delivered.Add(1)
+		return nil
+	}))
+
+	ctx := tenant.WithTenant(t.Context(), "000000")
+	for i := 0; i < 50; i++ {
+		require.NoError(t, mq.ExecuteInTx(ctx, db, "test.batch.50", fmt.Sprintf("msg-%d", i), nil))
+	}
+
+	relay := mq.NewOutboxRelay(db, broker, mq.OutboxRelayOptions{
+		BatchSize: 50,
+		LockKey:   "blade:mq:outbox:relay:batch-50-test:lock",
+	})
+	sent, err := relay.ProcessPendingOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 50, sent)
+	require.Equal(t, int32(1), updateCount.Load(), "50 条发布成功记录应合并为单次批量 UPDATE")
+
+	require.Eventually(t, func() bool {
+		return delivered.Load() == 50
+	}, 2*time.Second, 10*time.Millisecond)
+
+	var remainingPending int64
+	require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ?", mq.OutboxStatusPending).Count(&remainingPending).Error)
+	require.Zero(t, remainingPending)
+
+	var totalSent int64
+	require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ?", mq.OutboxStatusSent).Count(&totalSent).Error)
+	require.Equal(t, int64(50), totalSent)
+}
+
+type stubOutboxBroker struct {
+	publishFn func(ctx context.Context, topic string, payload any, opts ...mq.PublishOption) error
+}
+
+func (b *stubOutboxBroker) Publish(ctx context.Context, topic string, payload any, opts ...mq.PublishOption) error {
+	if b.publishFn != nil {
+		return b.publishFn(ctx, topic, payload, opts...)
+	}
+	return nil
+}
+
+func (b *stubOutboxBroker) Subscribe(string, mq.HandlerFunc, ...mq.SubscribeOption) error { return nil }
+func (b *stubOutboxBroker) Close(context.Context) error                                   { return nil }
+
+// TestOutboxRelay_MidBatchContextCancelFlushesPublishedAndStops 验证 50 条记录在第 20 条发布后取消 ctx：
+// 循环提前中止、剩余 30 条不写虚假重试次数、已发的 20 条仍通过独立上下文成功刷盘为 Sent。
+func TestOutboxRelay_MidBatchContextCancelFlushesPublishedAndStops(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	dbPath := filepath.Join(t.TempDir(), "mid_cancel_outbox.db")
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&mq.OutboxRecord{}))
+
+	baseCtx := tenant.WithTenant(t.Context(), "000000")
+	for i := 0; i < 50; i++ {
+		require.NoError(t, mq.ExecuteInTx(baseCtx, db, "test.mid.cancel", fmt.Sprintf("msg-%d", i), nil))
+	}
+
+	t.Run("cancel_after_20th_publish_breaks_at_loop_head", func(t *testing.T) {
+		batchCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var publishCalls atomic.Int32
+		broker := &stubOutboxBroker{
+			publishFn: func(_ context.Context, _ string, _ any, _ ...mq.PublishOption) error {
+				n := publishCalls.Add(1)
+				if n == 20 {
+					cancel()
+				}
+				return nil
+			},
+		}
+
+		relay := mq.NewOutboxRelay(db, broker, mq.OutboxRelayOptions{
+			BatchSize: 50,
+			LockKey:   "blade:mq:outbox:relay:mid-cancel-test:lock",
+		})
+		sent, processErr := relay.ProcessPendingOnce(batchCtx)
+		require.NoError(t, processErr)
+		require.Equal(t, 20, sent)
+		require.Equal(t, int32(20), publishCalls.Load(), "第 20 条发布后取消 ctx，应在循环顶部立即中止，不得空转剩余 30 条")
+
+		var sentCount, pendingCount, nonzeroRetryCount int64
+		require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ?", mq.OutboxStatusSent).Count(&sentCount).Error)
+		require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ?", mq.OutboxStatusPending).Count(&pendingCount).Error)
+		require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ? AND (retry_count > 0 OR error_msg <> '')", mq.OutboxStatusPending).Count(&nonzeroRetryCount).Error)
+
+		require.Equal(t, int64(20), sentCount, "已发 20 条必须通过独立无取消上下文成功落库为 Sent")
+		require.Equal(t, int64(30), pendingCount, "剩余 30 条应保持 Pending")
+		require.Zero(t, nonzeroRetryCount, "剩余 30 条不得累加 retry_count 或写入 error_msg")
+	})
+
+	t.Run("publish_returns_context_canceled_without_incrementing_retry", func(t *testing.T) {
+		var publishCalls atomic.Int32
+		broker := &stubOutboxBroker{
+			publishFn: func(_ context.Context, _ string, _ any, _ ...mq.PublishOption) error {
+				n := publishCalls.Add(1)
+				if n > 5 {
+					return context.Canceled
+				}
+				return nil
+			},
+		}
+
+		relay := mq.NewOutboxRelay(db, broker, mq.OutboxRelayOptions{
+			BatchSize: 30,
+			LockKey:   "blade:mq:outbox:relay:mid-cancel-err-test:lock",
+		})
+		sent, processErr := relay.ProcessPendingOnce(t.Context())
+		require.NoError(t, processErr)
+		require.Equal(t, 5, sent)
+		require.Equal(t, int32(6), publishCalls.Load(), "遇到 context.Canceled 错误应立即 break，不再继续扫描后续记录")
+
+		var sentCount, pendingCount, nonzeroRetryCount int64
+		require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ?", mq.OutboxStatusSent).Count(&sentCount).Error)
+		require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ?", mq.OutboxStatusPending).Count(&pendingCount).Error)
+		require.NoError(t, db.Model(&mq.OutboxRecord{}).Where("status = ? AND (retry_count > 0 OR error_msg <> '')", mq.OutboxStatusPending).Count(&nonzeroRetryCount).Error)
+
+		require.Equal(t, int64(25), sentCount)
+		require.Equal(t, int64(25), pendingCount)
+		require.Zero(t, nonzeroRetryCount, "Publish 返回 context.Canceled 不得累加虚假 retry_count")
+	})
+}
+
+// TestOutboxRelay_MixedSuccessAndFailureBatch 验证 7 成功 + 3 失败混合批次：
+// 7 条通过单批 UPDATE 标为 Sent，3 条分别写入重试状态。
+func TestOutboxRelay_MixedSuccessAndFailureBatch(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	dbPath := filepath.Join(t.TempDir(), "mixed_outbox.db")
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&mq.OutboxRecord{}))
+
+	var sentBatchUpdates atomic.Int32
+	var retryUpdates atomic.Int32
+	require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:count_mixed_outbox_updates", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != (mq.OutboxRecord{}).TableName() {
+			return
+		}
+		if vals, ok := tx.Statement.Dest.(map[string]any); ok {
+			if status, hasStatus := vals["status"]; hasStatus {
+				if status == mq.OutboxStatusSent {
+					sentBatchUpdates.Add(1)
+				} else if _, hasRetry := vals["retry_count"]; hasRetry {
+					retryUpdates.Add(1)
+				}
+			}
+		}
+	}))
+
+	ctx := tenant.WithTenant(t.Context(), "000000")
+	for i := 0; i < 10; i++ {
+		require.NoError(t, mq.ExecuteInTx(ctx, db, "test.mixed", fmt.Sprintf("msg-%d", i), nil))
+	}
+
+	failPayloads := map[string]bool{
+		"msg-2": true,
+		"msg-5": true,
+		"msg-8": true,
+	}
+	broker := &stubOutboxBroker{
+		publishFn: func(_ context.Context, _ string, payload any, _ ...mq.PublishOption) error {
+			raw, ok := payload.([]byte)
+			if ok && failPayloads[string(raw)] {
+				return errors.New("simulated publish failure")
+			}
+			return nil
+		},
+	}
+
+	relay := mq.NewOutboxRelay(db, broker, mq.OutboxRelayOptions{
+		BatchSize: 50,
+		LockKey:   "blade:mq:outbox:relay:mixed-batch-test:lock",
+	})
+	sent, processErr := relay.ProcessPendingOnce(t.Context())
+	require.NoError(t, processErr)
+	require.Equal(t, 7, sent)
+	require.Equal(t, int32(1), sentBatchUpdates.Load(), "7 条成功记录应合并为单次批量 UPDATE")
+	require.Equal(t, int32(3), retryUpdates.Load(), "3 条失败记录应各自写重试状态")
+
+	var records []mq.OutboxRecord
+	require.NoError(t, db.Order("id asc").Find(&records).Error)
+	require.Len(t, records, 10)
+
+	var sentCount, failedRetryCount int
+	for _, rec := range records {
+		if failPayloads[rec.Payload] {
+			failedRetryCount++
+			require.Equal(t, mq.OutboxStatusPending, rec.Status)
+			require.Equal(t, 1, rec.RetryCount)
+			require.Contains(t, rec.ErrorMsg, "simulated publish failure")
+		} else {
+			sentCount++
+			require.Equal(t, mq.OutboxStatusSent, rec.Status)
+			require.Zero(t, rec.RetryCount)
+			require.Empty(t, rec.ErrorMsg)
+		}
+	}
+	require.Equal(t, 7, sentCount)
+	require.Equal(t, 3, failedRetryCount)
 }

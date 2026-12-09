@@ -194,6 +194,18 @@ func panelDB(ctx context.Context, db *gorm.DB) *gorm.DB {
 }
 
 func loadPanel(ctx context.Context, db *gorm.DB, id int64, key string, lock bool) (panelRow, error) {
+	strength := ""
+	if lock {
+		strength = "UPDATE"
+	}
+	return loadPanelWithStrength(ctx, db, id, key, strength)
+}
+
+func loadPanelShare(ctx context.Context, db *gorm.DB, id int64, key string) (panelRow, error) {
+	return loadPanelWithStrength(ctx, db, id, key, "SHARE")
+}
+
+func loadPanelWithStrength(ctx context.Context, db *gorm.DB, id int64, key, strength string) (panelRow, error) {
 	var row panelRow
 	query := panelDB(ctx, db)
 	if id > 0 {
@@ -201,8 +213,8 @@ func loadPanel(ctx context.Context, db *gorm.DB, id int64, key string, lock bool
 	} else {
 		query = query.Where("panel_key = ?", key)
 	}
-	if lock {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	if strength != "" {
+		query = query.Clauses(clause.Locking{Strength: strength})
 	}
 	err := query.Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -288,7 +300,7 @@ func (s *Server) lockPanelTarget(ctx context.Context, tx *gorm.DB, key string, r
 		}
 		return panelRow{PanelKey: panelKey, CreateProtocol: s.createProtocol, Status: 1}, nil
 	}
-	row, err := loadPanel(ctx, tx, 0, key, true)
+	row, err := loadPanelShare(ctx, tx, 0, key)
 	if err != nil {
 		return row, err
 	}

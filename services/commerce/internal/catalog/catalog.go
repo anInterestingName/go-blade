@@ -83,8 +83,22 @@ func checkCAS(actual int64, raw string) error {
 	return nil
 }
 
-// Parent 锁定不可变商品父级后锁定SKU，供绑定和库存领域共享锁序。
+// ParentShare 以共享行锁按商品、SKU固定锁序锁定父级，供只读校验和子表写入使用。
+func ParentShare(ctx context.Context, s *domain.Session, id snowflake.ID, admin bool) (*model.Product, *model.SKU, error) {
+	return parentWithLock(ctx, s, id, admin, domain.LockShare)
+}
+
+// Parent 默认以共享行锁锁定商品父级与SKU（等价于 ParentShare），避免只读校验阻塞并发下单。
 func Parent(ctx context.Context, s *domain.Session, id snowflake.ID, admin bool) (*model.Product, *model.SKU, error) {
+	return ParentShare(ctx, s, id, admin)
+}
+
+// ParentForUpdate 以排他行锁按商品、SKU固定锁序锁定父级，供需要更新商品或SKU的调用方使用，防止 FOR SHARE -> UPDATE 锁升级死锁。
+func ParentForUpdate(ctx context.Context, s *domain.Session, id snowflake.ID, admin bool) (*model.Product, *model.SKU, error) {
+	return parentWithLock(ctx, s, id, admin, domain.Lock)
+}
+
+func parentWithLock(ctx context.Context, s *domain.Session, id snowflake.ID, admin bool, lockFn func(*gorm.DB) *gorm.DB) (*model.Product, *model.SKU, error) {
 	var sku model.SKU
 	if e := s.Live("sku").Where("id = ?", id).Take(&sku).Error; e != nil {
 		return nil, nil, e
@@ -94,11 +108,11 @@ func Parent(ctx context.Context, s *domain.Session, id snowflake.ID, admin bool)
 		q = domain.CatalogScope(ctx, q)
 	}
 	var p model.Product
-	if e := domain.Lock(q).Take(&p).Error; e != nil {
+	if e := lockFn(q).Take(&p).Error; e != nil {
 		return nil, nil, e
 	}
 	q = s.Live("sku").Where("id = ? AND product_id = ?", id, p.ID)
-	if e := domain.Lock(q).Take(&sku).Error; e != nil {
+	if e := lockFn(q).Take(&sku).Error; e != nil {
 		return nil, nil, e
 	}
 	return &p, &sku, nil

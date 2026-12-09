@@ -3,6 +3,8 @@ package server
 
 import (
 	"context"
+	"reflect"
+	"sync"
 	"time"
 
 	"github.com/go-blade/api/events"
@@ -56,6 +58,51 @@ func NewSystemServer(svcCtx *svc.ServiceContext, opts ...SystemServerOption) *Sy
 	return s
 }
 
+type sysTableCacheKey struct {
+	pool  any
+	table string
+}
+
+var (
+	sysTableCacheMu sync.RWMutex
+	sysTableCache   = make(map[sysTableCacheKey]struct{})
+)
+
+func sysDBCacheKey(db *gorm.DB) any {
+	if db.Config != nil && db.Config.ConnPool != nil && reflect.TypeOf(db.Config.ConnPool).Comparable() {
+		return db.Config.ConnPool
+	}
+	return db
+}
+
+// sysHasTable 按数据库连接池/实例缓存表存在性（仅缓存 exists==true，避免污染多 DB 单测与先建服务后建表场景）。
+func sysHasTable(db *gorm.DB, dst any, table string) bool {
+	if db == nil {
+		return false
+	}
+	m := db.Migrator()
+	if m == nil {
+		return false
+	}
+	key := sysTableCacheKey{pool: sysDBCacheKey(db), table: table}
+	sysTableCacheMu.RLock()
+	_, hit := sysTableCache[key]
+	sysTableCacheMu.RUnlock()
+	if hit {
+		return true
+	}
+	if !m.HasTable(dst) {
+		return false
+	}
+	sysTableCacheMu.Lock()
+	if len(sysTableCache) >= 4096 {
+		clear(sysTableCache)
+	}
+	sysTableCache[key] = struct{}{}
+	sysTableCacheMu.Unlock()
+	return true
+}
+
 // executeWithRBACOutbox 在同一本地数据库事务中执行 RBAC 写操作并将权限变更事件原子落盘至 `blade_mq_outbox`（若表存在），
 // 事务提交后立即推进一次 OutboxRelay 扫描投递；若测试环境未迁移 Outbox 表则回退至直接发布。
 func (s *SystemServer) executeWithRBACOutbox(
@@ -73,7 +120,7 @@ func (s *SystemServer) executeWithRBACOutbox(
 		UserIDs:  userIDs,
 	}
 
-	if s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{}) {
+	if s.svcCtx.MQBroker != nil && sysHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox") {
 		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, events.TopicRBACChanged, ev, bizFn, mq.WithKey(tenantID)); err != nil {
 			return err
 		}

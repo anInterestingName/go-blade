@@ -4,12 +4,26 @@ package server
 import (
 	"context"
 	"errors"
+	"reflect"
+	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/services/vpn/internal/marzban"
 	"gorm.io/gorm"
 )
+
+var (
+	vpnColCacheMu sync.RWMutex
+	vpnColCache   = make(map[any]struct{})
+)
+
+func vpnDBCacheKey(db *gorm.DB) any {
+	if db.Config != nil && db.Config.ConnPool != nil && reflect.TypeOf(db.Config.ConnPool).Comparable() {
+		return db.Config.ConnPool
+	}
+	return db
+}
 
 func hasSubscriptionLifecycleCols(db *gorm.DB) bool {
 	if db == nil || db.Dialector == nil || db.Dialector.Name() != database.DriverPostgres {
@@ -19,7 +33,23 @@ func hasSubscriptionLifecycleCols(db *gorm.DB) bool {
 	if m == nil {
 		return true
 	}
-	return m.HasColumn(&subscription{}, "cancel_state")
+	key := vpnDBCacheKey(db)
+	vpnColCacheMu.RLock()
+	_, hit := vpnColCache[key]
+	vpnColCacheMu.RUnlock()
+	if hit {
+		return true
+	}
+	if !m.HasColumn(&subscription{}, "cancel_state") {
+		return false
+	}
+	vpnColCacheMu.Lock()
+	if len(vpnColCache) >= 4096 {
+		clear(vpnColCache)
+	}
+	vpnColCache[key] = struct{}{}
+	vpnColCacheMu.Unlock()
+	return true
 }
 
 func renewalRoot(ctx context.Context, db *gorm.DB, row subscription) (subscription, error) {

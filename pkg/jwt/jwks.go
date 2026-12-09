@@ -238,16 +238,12 @@ func (v *JWKSValidator) GetKey(ctx context.Context, kid string) (*rsa.PublicKey,
 	return nil, ErrJWKSKeyNotFound
 }
 
-// ParseAndValidate 解析基于 JWKS 签名的 JWT 并校验签名，返回 BladeClaims。
-func (v *JWKSValidator) ParseAndValidate(ctx context.Context, tokenStr string) (*BladeClaims, error) {
+// parseAndValidateSignature 仅基于 JWKS 公钥完成签名与策略校验，不查询吊销黑名单。
+func (v *JWKSValidator) parseAndValidateSignature(ctx context.Context, tokenStr string) (*BladeClaims, error) {
 	tokenStr = normalizeTokenString(tokenStr)
 
 	if tokenStr == "" {
 		return nil, ErrTokenInvalid
-	}
-
-	if IsTokenRevoked(ctx, tokenStr) {
-		return nil, ErrTokenRevoked
 	}
 
 	var options []jwt.ParserOption
@@ -303,6 +299,22 @@ func (v *JWKSValidator) ParseAndValidate(ctx context.Context, tokenStr string) (
 	}
 
 	return nil, ErrTokenInvalid
+}
+
+func (v *JWKSValidator) validateSignature(ctx context.Context, tokenStr string) (*BladeClaims, error) {
+	return v.parseAndValidateSignature(ctx, tokenStr)
+}
+
+// ParseAndValidate 解析基于 JWKS 签名的 JWT 并校验签名与吊销状态，返回 BladeClaims。
+func (v *JWKSValidator) ParseAndValidate(ctx context.Context, tokenStr string) (*BladeClaims, error) {
+	claims, err := v.parseAndValidateSignature(ctx, tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	if IsTokenRevoked(ctx, tokenStr) {
+		return nil, ErrTokenRevoked
+	}
+	return claims, nil
 }
 
 // ParseToken 使用 JWKS 公钥校验并解析客户端传入的访问令牌。

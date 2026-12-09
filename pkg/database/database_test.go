@@ -39,6 +39,15 @@ func TestConfigDefaults(t *testing.T) {
 	if cfg.SlowThreshold != 200*time.Millisecond {
 		t.Fatalf("expected SlowThreshold to be 200ms, got %v", cfg.SlowThreshold)
 	}
+	if cfg.MaxIdleConns != 32 {
+		t.Fatalf("expected MaxIdleConns to be 32, got %d", cfg.MaxIdleConns)
+	}
+	if cfg.ConnMaxIdleTime != 5*time.Minute {
+		t.Fatalf("expected ConnMaxIdleTime to be 5m, got %v", cfg.ConnMaxIdleTime)
+	}
+	if cfg.LogLevel != "warn" {
+		t.Fatalf("expected LogLevel to be 'warn', got %q", cfg.LogLevel)
+	}
 }
 
 func TestGormLogger(t *testing.T) {
@@ -175,4 +184,145 @@ func TestTracingPlugin_OTelSpanAndMetrics(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	metrics.MetricsHandler()(rec2, req)
 	assert.Contains(t, rec2.Body.String(), `blade_db_queries_total{operation="query",status="OK",table="blade_traced_entity"} 2`)
+}
+
+func TestGormLogger_WarnSkipsFcAndPreservesCallerAndSensitive(t *testing.T) {
+	cap := logger.CaptureForTest(t)
+	l := NewGormLogger(100*time.Millisecond, gormlogger.Warn)
+	ctx := context.Background()
+
+	// 1. Warn 级别下的快查询：短路返回，不调用 fc() 也不输出日志
+	fcCalled := false
+	l.Trace(ctx, time.Now().Add(-10*time.Millisecond), func() (string, int64) {
+		fcCalled = true
+		return "SELECT 1", 1
+	}, nil)
+	require.False(t, fcCalled, "Warn 级别快查询不得触发 fc()")
+	require.Empty(t, cap.Entries())
+
+	// 2. Warn 级别下的 ErrRecordNotFound 快查询：置 nil 后短路返回，不调用 fc()
+	l.Trace(ctx, time.Now().Add(-10*time.Millisecond), func() (string, int64) {
+		fcCalled = true
+		return "SELECT * FROM blade_user WHERE id = 1", 0
+	}, gorm.ErrRecordNotFound)
+	require.False(t, fcCalled, "ErrRecordNotFound 快查询不得触发 fc()")
+	require.Empty(t, cap.Entries())
+
+	// 3. Warn 级别下的慢查询：触发 fc()，输出 WARN 与精确调用行号
+	_, _, slowLine, _ := runtime.Caller(0)
+	l.Trace(ctx, time.Now().Add(-200*time.Millisecond), func() (string, int64) {
+		fcCalled = true
+		return "SELECT * FROM blade_order", 7
+	}, nil) // slowLine + 1
+	require.True(t, fcCalled)
+	slowEntry := cap.Last()
+	require.NotNil(t, slowEntry)
+	require.Equal(t, "WARN", slowEntry[logger.FieldLevel])
+	require.Equal(t, "db.slow_query", slowEntry[logger.FieldEvent])
+	require.Equal(t, "SELECT * FROM blade_order", slowEntry[logger.FieldSQL])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", slowLine+1), slowEntry[logger.FieldCaller])
+
+	// 4. Warn 级别下的错误查询：触发 fc()，输出 ERROR 与精确调用行号
+	cap.Reset()
+	fcCalled = false
+	_, _, errLine, _ := runtime.Caller(0)
+	l.Trace(ctx, time.Now().Add(-5*time.Millisecond), func() (string, int64) {
+		fcCalled = true
+		return "UPDATE blade_order SET status = 1", 0
+	}, errors.New("db error")) // errLine + 1
+	require.True(t, fcCalled)
+	errEntry := cap.Last()
+	require.NotNil(t, errEntry)
+	require.Equal(t, "ERROR", errEntry[logger.FieldLevel])
+	require.Equal(t, "db.error", errEntry[logger.FieldEvent])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", errLine+1), errEntry[logger.FieldCaller])
+
+	// 5. 敏感上下文慢/错查询：不触发 fc()，保留脱敏与精确行号
+	cap.Reset()
+	fcCalled = false
+	sensCtx := WithSensitiveSQL(ctx)
+	_, _, sensSlowLine, _ := runtime.Caller(0)
+	l.Trace(sensCtx, time.Now().Add(-200*time.Millisecond), func() (string, int64) {
+		fcCalled = true
+		return "SELECT secret FROM card", 1
+	}, nil) // sensSlowLine + 1
+	require.False(t, fcCalled, "敏感 SQL 不得调用 fc()")
+	sensEntry := cap.Last()
+	require.NotNil(t, sensEntry)
+	require.Equal(t, "[sensitive SQL]", sensEntry[logger.FieldSQL])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", sensSlowLine+1), sensEntry[logger.FieldCaller])
+
+	cap.Reset()
+	_, _, sensErrLine, _ := runtime.Caller(0)
+	l.Trace(sensCtx, time.Now().Add(-5*time.Millisecond), func() (string, int64) {
+		fcCalled = true
+		return "SELECT secret FROM card", 0
+	}, errors.New("raw sensitive error")) // sensErrLine + 1
+	require.False(t, fcCalled)
+	sensErrEntry := cap.Last()
+	require.NotNil(t, sensErrEntry)
+	require.Equal(t, "[sensitive SQL]", sensErrEntry[logger.FieldSQL])
+	require.Equal(t, "sensitive database operation failed", sensErrEntry[logger.FieldError])
+	require.Equal(t, fmt.Sprintf("database/database_test.go:%d", sensErrLine+1), sensErrEntry[logger.FieldCaller])
+}
+
+func TestGormLogger_InfoAddSourceCallerResolution(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("add_source_true_points_to_business_caller", func(t *testing.T) {
+		cap := logger.CaptureForTest(t, logger.WithCaptureAddSource(true))
+		l := NewGormLogger(100*time.Millisecond, gormlogger.Info)
+
+		_, _, infoLine, _ := runtime.Caller(0)
+		l.Info(ctx, "info msg: %s", "ok") // infoLine + 1
+
+		_, _, traceLine, _ := runtime.Caller(0)
+		l.Trace(ctx, time.Now().Add(-5*time.Millisecond), func() (string, int64) {
+			return "SELECT 42", 1
+		}, nil) // traceLine + 1
+
+		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: l})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+
+		_, _, execLine, _ := runtime.Caller(0)
+		require.NoError(t, db.WithContext(ctx).Exec("SELECT 1").Error) // execLine + 1
+
+		entries := cap.Entries()
+		require.Len(t, entries, 3)
+
+		require.Equal(t, "INFO", entries[0][logger.FieldLevel])
+		require.Equal(t, "db.info", entries[0][logger.FieldEvent])
+		require.Equal(t, fmt.Sprintf("database/database_test.go:%d", infoLine+1), entries[0][logger.FieldCaller])
+
+		require.Equal(t, "INFO", entries[1][logger.FieldLevel])
+		require.Equal(t, "db.query", entries[1][logger.FieldEvent])
+		require.Equal(t, fmt.Sprintf("database/database_test.go:%d", traceLine+1), entries[1][logger.FieldCaller])
+
+		require.Equal(t, "INFO", entries[2][logger.FieldLevel])
+		require.Equal(t, "db.query", entries[2][logger.FieldEvent])
+		require.Equal(t, fmt.Sprintf("database/database_test.go:%d", execLine+1), entries[2][logger.FieldCaller])
+
+		for _, entry := range entries {
+			caller, _ := entry[logger.FieldCaller].(string)
+			require.NotContains(t, caller, "database/logger.go")
+		}
+	})
+
+	t.Run("add_source_false_omits_caller_for_info", func(t *testing.T) {
+		cap := logger.CaptureForTest(t, logger.WithCaptureAddSource(false))
+		l := NewGormLogger(100*time.Millisecond, gormlogger.Info)
+
+		l.Info(ctx, "info without caller")
+		l.Trace(ctx, time.Now().Add(-5*time.Millisecond), func() (string, int64) {
+			return "SELECT 42", 1
+		}, nil)
+
+		entries := cap.Entries()
+		require.Len(t, entries, 2)
+		require.NotContains(t, entries[0], logger.FieldCaller)
+		require.NotContains(t, entries[1], logger.FieldCaller)
+	})
 }

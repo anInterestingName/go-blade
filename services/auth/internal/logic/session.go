@@ -167,6 +167,10 @@ func (s *BrowserSessionLogic) Login(ctx context.Context, req *authv1.BrowserSess
 	if err != nil {
 		return nil, sessionUnavailable()
 	}
+	ownerLocked := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector().IsLocked(ctx, verified.TenantID, verified.Account)
+	if ownerLocked {
+		return nil, sessionInvalid()
+	}
 	var out *authv1.BrowserSessionResponse
 	err = s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		u, t, err := lockSessionOwner(ctx, tx, verified.TenantID, verified.ID.Int64())
@@ -186,7 +190,7 @@ func (s *BrowserSessionLogic) Login(ctx context.Context, req *authv1.BrowserSess
 			method = "password_email"
 		}
 		row := &model.BrowserSession{ID: id, FamilyID: family, OwnerTenant: u.TenantID, UserID: u.ID, AuthenticationMethod: method, AuthenticatedAt: now, AbsoluteExpiresAt: now + ttl, LastUsedAt: now, Remembered: req.RememberLogin, PolicyVersion: max(int64(1), verifiedConfig.BrowserSessionPolicyVersion), SecurityRevision: u.SecurityRevision, TenantRevision: t.SecurityRevision, EmailRevision: u.EmailRevision, PasswordDigest: sessionDigest(u.Password), CredentialDigest: sessionDigest(verifier), PrevCredentialDigest: "", GraceUntil: 0, Version: 1}
-		if err := s.checkOwner(ctx, tx, row, u, t); err != nil {
+		if err := s.checkOwner(ctx, tx, row, u, t, ownerLocked); err != nil {
 			return err
 		}
 		out, err = s.issue(ctx, tx, row, u, id+"."+verifier)
@@ -201,10 +205,10 @@ func (s *BrowserSessionLogic) Login(ctx context.Context, req *authv1.BrowserSess
 	return out, nil
 }
 
-// lockSessionOwner 按租户、用户固定顺序加锁；安全写入的同一行 UPDATE 与刷新串行。
+// lockSessionOwner 按租户（共享读锁）、用户（排他写锁）固定顺序加锁；避免跨用户会话操作在租户行上串行阻塞。
 func lockSessionOwner(ctx context.Context, tx *gorm.DB, tenantID string, userID int64) (*model.User, *model.Tenant, error) {
 	var t model.Tenant
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenantID).First(&t).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenantID).First(&t).Error; err != nil {
 		return nil, nil, err
 	}
 	var u model.User
@@ -214,11 +218,11 @@ func lockSessionOwner(ctx context.Context, tx *gorm.DB, tenantID string, userID 
 	return &u, &t, nil
 }
 
-func (s *BrowserSessionLogic) checkOwner(ctx context.Context, tx *gorm.DB, row *model.BrowserSession, u *model.User, t *model.Tenant) error {
+func (s *BrowserSessionLogic) checkOwner(ctx context.Context, tx *gorm.DB, row *model.BrowserSession, u *model.User, t *model.Tenant, ownerLocked bool) error {
 	if u.Status != 1 || u.IsDeleted != 0 || t.Status != 1 || t.IsDeleted != 0 || row.SecurityRevision != u.SecurityRevision || row.TenantRevision != t.SecurityRevision || row.EmailRevision != u.EmailRevision || row.PasswordDigest != sessionDigest(u.Password) || row.PolicyVersion != s.policy() {
 		return sessionInvalid()
 	}
-	if NewTokenLogic(ctx, s.svcCtx).GetLoginProtector().IsLocked(ctx, u.TenantID, u.Account) {
+	if ownerLocked {
 		return sessionInvalid()
 	}
 	if s.svcCtx.Config.Auth.PasswordEmailRequired {
@@ -285,6 +289,40 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 		return nil, mapSessionError(err)
 	}
 	ctx = tenant.WithTenant(ctx, snapshot.OwnerTenant)
+	ownerLocked := false
+	if !logout {
+		now := s.now().Unix()
+		current := subtle.ConstantTimeCompare([]byte(snapshot.CredentialDigest), []byte(digest)) == 1
+		inGrace := !current && s.graceSeconds() > 0 && snapshot.RevokedAt == 0 && snapshot.AbsoluteExpiresAt > now && snapshot.PrevCredentialDigest != "" && now <= snapshot.GraceUntil && subtle.ConstantTimeCompare([]byte(snapshot.PrevCredentialDigest), []byte(digest)) == 1
+		// 与事务内 L320-358 保持一致的判定顺序与错误码：
+		// 当前凭据绝对过期直接返回 sessionExpired；已吊销或未命中已消费重放表的不匹配凭据无写副作用，跳过 blade_user 与 IsLocked。
+		if current && snapshot.AbsoluteExpiresAt <= now {
+			return nil, sessionExpired()
+		}
+		if snapshot.RevokedAt != 0 {
+			return nil, sessionInvalid()
+		}
+		if !current && !inGrace {
+			var count int64
+			if err := s.svcCtx.DB.WithContext(ctx).Model(&model.ConsumedSessionCredential{}).
+				Where("session_id = ? AND digest = ?", id, digest).Count(&count).Error; err != nil {
+				return nil, mapSessionError(err)
+			}
+			if count == 0 {
+				return nil, sessionInvalid()
+			}
+		} else {
+			var preUser model.User
+			err := s.svcCtx.DB.WithContext(ctx).Select("account").
+				Where("tenant_id = ? AND id = ? AND is_deleted = 0", snapshot.OwnerTenant, snapshot.UserID).
+				First(&preUser).Error
+			if err == nil && preUser.Account != "" {
+				ownerLocked = NewTokenLogic(ctx, s.svcCtx).GetLoginProtector().IsLocked(ctx, snapshot.OwnerTenant, preUser.Account)
+			} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, mapSessionError(err)
+			}
+		}
+	}
 	var out *authv1.BrowserSessionResponse
 	accepted := false
 	denial := sessionInvalid()
@@ -340,7 +378,7 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 		if row.RevokedAt != 0 {
 			return nil
 		}
-		if err := s.checkOwner(ctx, tx, &row, u, t); err != nil {
+		if err := s.checkOwner(ctx, tx, &row, u, t, ownerLocked); err != nil {
 			if status.Code(err) != codes.Unauthenticated {
 				return err
 			}

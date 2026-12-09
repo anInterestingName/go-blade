@@ -125,10 +125,6 @@ func TestPostgreSQLRechargeCheckout(t *testing.T) {
 	changed, err = first.Configuration.SaveRechargePackage(ctx, pkg)
 	require.NoError(t, err)
 	require.NoError(t, first.Configuration.DB.Exec("UPDATE blade_commerce_asset_account SET status = 2 WHERE tenant_id = 'shop' AND owner_id = 701").Error)
-	failed := &v1.CheckoutRechargeRequest{PackageId: changed.Id, PackageRevision: changed.Revision, Method: channel.WeChat, Terminal: channel.Desktop, RequestId: "checkout-fixture-timeout"}
-	_, err = first.Checkout(ctx, failed)
-	assertCode(t, err, xerr.CommerceAccountFrozen)
-
 	first.NewAdapter = func(m channel.Merchant) (channel.Adapter, error) {
 		require.Equal(t, "replacement", m.MerchantRef)
 		return checkoutFixture{call: func(_ context.Context, in channel.CheckoutRequest) (channel.Checkout, error) {
@@ -137,6 +133,10 @@ func TestPostgreSQLRechargeCheckout(t *testing.T) {
 			return channel.Checkout{}, channel.ErrUnknown
 		}}, nil
 	}
+	failed := &v1.CheckoutRechargeRequest{PackageId: changed.Id, PackageRevision: changed.Revision, Method: channel.WeChat, Terminal: channel.Desktop, RequestId: "checkout-fixture-timeout"}
+	_, err = first.Checkout(ctx, failed)
+	assertCode(t, err, xerr.CommerceAccountFrozen)
+
 	unknown, err := first.Checkout(anotherBuyer, failed)
 	require.NoError(t, err)
 	require.Equal(t, "UNKNOWN", unknown.Order.PaymentState)

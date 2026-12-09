@@ -37,6 +37,7 @@ const (
 )
 
 var (
+	grpcServerLogger     = logger.Component("grpc.server")
 	panicBearerPattern   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
 	panicDSNPassPattern  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
 	panicSecretKVPattern = regexp.MustCompile(`(?i)("?(?:password|passwd|pwd|secret|token|access_token|refresh_token|authorization|cookie|api_key|apikey|access_key|private_key|client_secret|dsn|pass|verify_code|captcha|card_content)"?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}\]]+)`)
@@ -118,7 +119,7 @@ func ServerUnaryInterceptor() grpc.UnaryServerInterceptor {
 				if incomingMD, hasMD := metadata.FromIncomingContext(ctx); hasMD {
 					logCtx = trace.ExtractGRPCMetadata(logCtx, incomingMD)
 				}
-				logger.Component("grpc.server").Warn(logCtx, "gRPC machine authentication denied",
+				grpcServerLogger.Warn(logCtx, "gRPC machine authentication denied",
 					logger.Event("grpc.machine_auth.denied"),
 					logger.String(logger.FieldRPCMethod, info.FullMethod),
 					logger.String(logger.FieldGRPCCode, code.String()),
@@ -164,7 +165,7 @@ func ServerUnaryInterceptor() grpc.UnaryServerInterceptor {
 
 		// 2. 异常捕获 (Panic Recover) 与结构化宽事件指标/日志打点
 		defer func() {
-			grpcLog := logger.Component("grpc.server")
+			grpcLog := grpcServerLogger
 			if r := recover(); r != nil {
 				grpcLog.Error(ctx, "gRPC handler panicked",
 					logger.Event("grpc.panic"),

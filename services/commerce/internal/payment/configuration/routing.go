@@ -58,6 +58,20 @@ type Route struct {
 	Fields map[string]string `json:"-"`
 }
 
+// ActiveRouteMeta 包含无解密事务内校验所需的活跃商户路由元数据快照。
+type ActiveRouteMeta struct {
+	// MerchantID 是原租户商户实例的雪花 ID。
+	MerchantID snowflake.ID
+	// Channel 是原支付渠道。
+	Channel string
+	// MerchantRevision 是锁定时的商户配置版本。
+	MerchantRevision int64
+	// CredentialVersion 是最新凭据版本。
+	CredentialVersion int64
+	// NotifyURL 是商户可选覆盖的 HTTPS 支付异步通知地址。
+	NotifyURL string
+}
+
 // SavePaymentBinding 以租户内支付方式为键创建或修改绑定。
 func (s Service) SavePaymentBinding(ctx context.Context, r *v1.SavePaymentBindingRequest) (*v1.PaymentBinding, error) {
 	session, err := domain.Open(ctx, s.DB, s.Tenant)
@@ -245,6 +259,38 @@ func (s Service) ResolveRoute(ctx context.Context, tx *domain.Session, method, t
 		return Route{}, domain.Fail(xerr.CommerceUnavailable)
 	}
 	return route, nil
+}
+
+// LockActiveRouteMeta 以共享行锁锁定当前绑定与商户并读取最新版本元数据，跳过 AES-GCM 凭据解密与校验。
+func (s Service) LockActiveRouteMeta(ctx context.Context, tx *domain.Session, method, terminal string) (ActiveRouteMeta, error) {
+	if tx == nil || !validMethod(method) || !validTerminal(terminal) {
+		return ActiveRouteMeta{}, domain.Invalid()
+	}
+	if _, err := domain.Open(ctx, tx.DB, s.Tenant); err != nil || tx.Tenant != s.Tenant {
+		return ActiveRouteMeta{}, domain.Fail(xerr.Unauthorized)
+	}
+	merchant, err := s.boundMerchant(tx, method, terminal, lockShare)
+	if errors.Is(err, errNoRoute) {
+		return ActiveRouteMeta{}, domain.Fail(xerr.CommerceUnavailable)
+	}
+	if err != nil {
+		return ActiveRouteMeta{}, err
+	}
+	var cred credentialRecord
+	err = tx.Table("payment_credential").Select("version").Where("merchant_id = ?", merchant.ID).Order("version DESC").Take(&cred).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ActiveRouteMeta{}, domain.Fail(xerr.CommerceUnavailable)
+	}
+	if err != nil {
+		return ActiveRouteMeta{}, err
+	}
+	return ActiveRouteMeta{
+		MerchantID:        merchant.ID,
+		Channel:           merchant.Channel,
+		MerchantRevision:  merchant.Revision,
+		CredentialVersion: cred.Version,
+		NotifyURL:         merchant.NotifyURL,
+	}, nil
 }
 
 // ReadMerchantCredential 使用原商户历史版本或当前版本，不依赖新单绑定和启停。

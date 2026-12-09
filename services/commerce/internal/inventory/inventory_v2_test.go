@@ -16,10 +16,12 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/catalog"
+	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -436,4 +438,144 @@ func TestBatchOperationsTransactionRetryResetsResult(t *testing.T) {
 	require.EqualValues(t, 1, scopeRes.SkippedCount)
 	require.EqualValues(t, 1, scopeRes.SkippedSoldCount)
 	require.Equal(t, []string{soldID}, scopeRes.SkippedIds)
+}
+
+// TestPreviewReadOnlyNoTransactionAndSellBatch 验证 Preview 无写锁事务开销及 SellBatch 批量出售语义。
+func TestPreviewReadOnlyNoTransactionAndSellBatch(t *testing.T) {
+	db := openInventoryTestDB(t)
+	ctx := testInventoryCtx("shop", 9, 10, database.DataScope{Type: database.DataScopeAll})
+	_, skuID := seedCardCatalog(t, db, "shop", 9, 10, "prev-ro", "sku-ro", "", "", "")
+
+	var txCount, lockCount atomic.Int32
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:count_tx_and_lock", func(tx *gorm.DB) {
+		if _, inTx := tx.Statement.ConnPool.(gorm.TxCommitter); inTx {
+			txCount.Add(1)
+		}
+		if _, ok := tx.Statement.Clauses["FOR"]; ok {
+			lockCount.Add(1)
+		}
+	}))
+
+	svc := Service{DB: db, Tenant: "shop", Keys: testKeys(t)}
+	txCount.Store(0)
+	lockCount.Store(0)
+	pre, err := svc.Preview(ctx, &v1.PreviewCardsRequest{
+		SkuId:      skuID.String(),
+		SourceName: "read-only-preview",
+		Contents:   []string{"RO-CARD-1", "RO-CARD-2"},
+	})
+	require.NoError(t, err)
+	require.True(t, pre.Valid)
+	require.EqualValues(t, 2, pre.AcceptedCount)
+	require.Zero(t, txCount.Load(), "只读 Preview 不应开启数据库事务")
+	require.Zero(t, lockCount.Load(), "只读 Preview 不应添加任何行锁")
+
+	_, err = svc.Import(ctx, &v1.ImportCardsRequest{
+		SkuId:         skuID.String(),
+		SourceName:    "read-only-preview",
+		Contents:      []string{"RO-CARD-1", "RO-CARD-2"},
+		PreviewDigest: pre.PreviewDigest,
+		RequestId:     "imp_sell_batch_0001",
+	})
+	require.NoError(t, err)
+
+	var cards []model.Card
+	require.NoError(t, db.WithContext(ctx).Table("blade_commerce_card").Where("tenant_id = 'shop' AND sku_id = ?", skuID).Order("id ASC").Find(&cards).Error)
+	require.Len(t, cards, 2)
+
+	sess, err := domain.Open(ctx, db, "shop")
+	require.NoError(t, err)
+	require.Error(t, SellBatch(ctx, sess, nil, snowflake.ID(1)))
+
+	itemID := snowflake.NextID()
+	require.NoError(t, sess.Transaction(ctx, func(tx *domain.Session) error {
+		return SellBatch(ctx, tx, []snowflake.ID{cards[0].ID, cards[1].ID}, itemID)
+	}))
+
+	// 重复出售必须返回 CommerceConflict。
+	err = sess.Transaction(ctx, func(tx *domain.Session) error {
+		return SellBatch(ctx, tx, []snowflake.ID{cards[0].ID}, snowflake.NextID())
+	})
+	var ce *xerr.CodeError
+	require.ErrorAs(t, err, &ce)
+	require.Equal(t, xerr.CommerceConflict, ce.Code)
+}
+
+// TestLockCatalogForCards_ProductAndSKULockShare 验证 BatchSetStatus/BatchDelete/Transfer 中 lockCatalogForCards 对 product/sku 使用 FOR SHARE 而非 FOR UPDATE。
+func TestLockCatalogForCards_ProductAndSKULockShare(t *testing.T) {
+	db := openInventoryTestDB(t)
+	k := testKeys(t)
+	svc := Service{DB: db, Tenant: "shop", Keys: k}
+	ctx := testInventoryCtx("shop", 7, 81, database.DataScope{Type: database.DataScopeAll})
+
+	_, sku1 := seedCardCatalog(t, db, "shop", 7, 81, "p_lock_1", "s_lock_1", "", "", "")
+	_, sku2 := seedCardCatalog(t, db, "shop", 7, 81, "p_lock_2", "s_lock_2", "", "", "")
+
+	pre, err := svc.Preview(ctx, &v1.PreviewCardsRequest{
+		SkuId:      sku1.String(),
+		SourceName: "lock-batch",
+		Contents:   []string{"LK-CARD-1", "LK-CARD-2", "LK-CARD-3"},
+	})
+	require.NoError(t, err)
+	_, err = svc.Import(ctx, &v1.ImportCardsRequest{
+		SkuId:         sku1.String(),
+		SourceName:    "lock-batch",
+		Contents:      []string{"LK-CARD-1", "LK-CARD-2", "LK-CARD-3"},
+		PreviewDigest: pre.PreviewDigest,
+		RequestId:     "imp_lock_share_0001",
+	})
+	require.NoError(t, err)
+
+	page, err := svc.ListCards(ctx, &v1.InventoryListRequest{SkuId: sku1.String(), Current: 1, Size: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Records, 3)
+
+	type lockEvent struct {
+		table    string
+		strength string
+	}
+	var events []lockEvent
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:lock_catalog_share", func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if locking, ok := c.Expression.(clause.Locking); ok {
+				events = append(events, lockEvent{table: tx.Statement.Table, strength: locking.Strength})
+			}
+		}
+	}))
+
+	assertCatalogLocks := func(op string) {
+		t.Helper()
+		require.Contains(t, events, lockEvent{table: "blade_commerce_product", strength: "SHARE"}, op)
+		require.Contains(t, events, lockEvent{table: "blade_commerce_sku", strength: "SHARE"}, op)
+		require.Contains(t, events, lockEvent{table: "blade_commerce_card", strength: "UPDATE"}, op)
+		require.NotContains(t, events, lockEvent{table: "blade_commerce_product", strength: "UPDATE"}, op)
+		require.NotContains(t, events, lockEvent{table: "blade_commerce_sku", strength: "UPDATE"}, op)
+	}
+
+	events = nil
+	_, err = svc.BatchSetStatus(ctx, &v1.BatchSetCardStatusRequest{
+		Ids:    []string{page.Records[0].Id},
+		Status: int32(model.CardDisabled),
+	})
+	require.NoError(t, err)
+	assertCatalogLocks("BatchSetStatus")
+
+	events = nil
+	_, err = svc.Transfer(ctx, &v1.TransferCardsRequest{
+		Ids:         []string{page.Records[1].Id},
+		TargetSkuId: sku2.String(),
+		SourceName:  "lock-transfer",
+	})
+	require.NoError(t, err)
+	assertCatalogLocks("Transfer")
+
+	events = nil
+	_, err = svc.BatchDelete(ctx, &v1.BatchDeleteCardsRequest{
+		Ids: []string{page.Records[2].Id},
+	})
+	require.NoError(t, err)
+	assertCatalogLocks("BatchDelete")
 }

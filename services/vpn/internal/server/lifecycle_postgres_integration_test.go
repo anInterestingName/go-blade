@@ -798,7 +798,17 @@ func TestPostgreSQLVPNLifecycleScenarios(t *testing.T) {
 		_, _, _, expStillExtended, _ := h.panelUserSnapshot(root.username())
 		require.Equal(t, expBeforeCancel, expStillExtended)
 
-		// 1. VPN 取消补偿 Worker 执行成功：缩回 Marzban expire、落 cancel_state=2 与 failure_code='buyer_cancelled'
+		// 1. VPN 取消补偿 Worker 执行成功：先验证失败写入了未来退避时间再推进重试，缩回 Marzban expire、落 cancel_state=2 与 failure_code='buyer_cancelled'
+		var cancellingSub subscription
+		require.NoError(t, subscriptionRows(h.operator, h.db).
+			Where("order_id = ? AND renewal_subscription_id = ?", renewOrderID, root.ID).
+			Take(&cancellingSub).Error)
+		require.NotNil(t, cancellingSub.NextAttempt)
+		require.True(t, cancellingSub.NextAttempt.After(time.Now().UTC()))
+		require.NoError(t, subscriptionRows(h.operator, h.db).
+			Where("id = ?", cancellingSub.ID).
+			Update("next_attempt", time.Now().UTC().Add(-time.Second)).Error)
+
 		worked, err := h.vpn.processPendingCancellations(t.Context())
 		require.NoError(t, err)
 		require.True(t, worked)

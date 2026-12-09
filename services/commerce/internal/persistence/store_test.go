@@ -15,6 +15,7 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -630,5 +631,170 @@ func TestStoreSKUCoverAttachIDAndShopPolicyShelfDefault(t *testing.T) {
 	}
 	if persistedItem.CoverAttachID == nil || *persistedItem.CoverAttachID != coverID {
 		t.Fatalf("expected persisted order_item.cover_attach_id=%d, got %v", coverID, persistedItem.CoverAttachID)
+	}
+}
+
+// TestDeleteCatalogSKULockOrderNoUpgrade 验证 DeleteCatalog(SKU) 直接对 product 加引用锁、对 sku 加 UPDATE 锁，绝不触发 FOR SHARE -> UPDATE 锁升级。
+func TestDeleteCatalogSKULockOrderNoUpgrade(t *testing.T) {
+	db := sqliteStore(t)
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+
+	cat := model.Category{Name: "SKU删除类目"}
+	if err := s.Create(ctx, &cat); err != nil {
+		t.Fatal(err)
+	}
+	prod := model.Product{CategoryID: cat.ID, Code: "del-sku-prod", Name: "SKU删除商品", DeliveryType: model.DeliveryCard}
+	if err := s.Create(ctx, &prod); err != nil {
+		t.Fatal(err)
+	}
+	sku := model.SKU{ProductID: prod.ID, Code: "del-sku-1", Name: "待删规格", PointsPrice: 100}
+	if err := s.Create(ctx, &sku); err != nil {
+		t.Fatal(err)
+	}
+
+	var events []string
+	if err := db.Callback().Query().Before("gorm:query").Register("test:sku_delete_lock_order", func(tx *gorm.DB) {
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok {
+				events = append(events, tx.Statement.Table+":"+lk.Strength)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Row().Before("gorm:row").Register("test:sku_delete_raw_ref", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "blade_commerce_product") {
+			events = append(events, "raw:blade_commerce_product")
+		}
+		if strings.Contains(tx.Statement.SQL.String(), "blade_commerce_sku") {
+			events = append(events, "raw:blade_commerce_sku")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 版本不匹配不得删除。
+	stale := sku
+	stale.LockVersion = 99
+	if err := s.DeleteCatalog(ctx, &stale); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("expected ErrRecordNotFound on stale lock_version, got %v", err)
+	}
+
+	// 正常删除：只能出现 raw:blade_commerce_product + blade_commerce_sku:UPDATE，严禁先对 sku 做 raw/SHARE 再 UPDATE。
+	events = nil
+	if err := s.DeleteCatalog(ctx, &sku); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0] != "raw:blade_commerce_product" || events[1] != "blade_commerce_sku:UPDATE" {
+		t.Fatalf("unexpected lock/reference sequence for DeleteCatalog(SKU): %v", events)
+	}
+}
+
+type sqlCaptureLogger struct {
+	logger.Interface
+	sqls []string
+}
+
+func (l *sqlCaptureLogger) LogMode(logger.LogLevel) logger.Interface { return l }
+func (l *sqlCaptureLogger) Info(context.Context, string, ...any)     {}
+func (l *sqlCaptureLogger) Warn(context.Context, string, ...any)     {}
+func (l *sqlCaptureLogger) Error(context.Context, string, ...any)    {}
+func (l *sqlCaptureLogger) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	sql, _ := fc()
+	l.sqls = append(l.sqls, sql)
+}
+
+// TestCreateDeliveries_LargeBatchNoSavepoint 验证超过单批 250 条的 CreateDeliveries 在事务内执行时不会产生隐式 SAVEPOINT。
+func TestCreateDeliveries_LargeBatchNoSavepoint(t *testing.T) {
+	db := sqliteStore(t)
+	ctx := actorContext("shop", 7, 81)
+	s := New(db, "shop")
+
+	cat := model.Category{Name: "大批量交付类目"}
+	if err := s.Create(ctx, &cat); err != nil {
+		t.Fatal(err)
+	}
+	prod := model.Product{CategoryID: cat.ID, Code: "batch-del-prod", Name: "大批量卡密商品", DeliveryType: model.DeliveryCard}
+	if err := s.Create(ctx, &prod); err != nil {
+		t.Fatal(err)
+	}
+	sku := model.SKU{ProductID: prod.ID, Code: "batch-del-sku", Name: "大批量规格", PointsPrice: 1}
+	if err := s.Create(ctx, &sku); err != nil {
+		t.Fatal(err)
+	}
+	const total = 300
+	ord := model.Order{
+		OrderNo: snowflake.NextID().String(), BuyerID: 17, BuyerDeptID: 81,
+		SettlementMethod: model.AssetPoints, Unit: model.UnitPoint, TotalPoints: total,
+		CompletedTime: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	if err := s.Create(ctx, &ord); err != nil {
+		t.Fatal(err)
+	}
+	item := model.OrderItem{
+		OrderID: ord.ID, ProductID: prod.ID, SKUID: sku.ID, ProductName: prod.Name, SKUName: sku.Name,
+		SKUCode: sku.Code, SaleRevision: 1, DeliveryType: model.DeliveryCard, PointsPrice: 1,
+		Quantity: total, TotalPoints: total,
+	}
+	if err := s.Create(ctx, &item); err != nil {
+		t.Fatal(err)
+	}
+	batch := model.CardBatch{
+		SKUID: sku.ID, RequestID: strings.Repeat("d", 16), SourceName: "batch-300",
+		ContentDigest: strings.Repeat("e", 64), CardCount: total,
+	}
+	if err := s.Create(ctx, &batch); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	deliveries := make([]model.Delivery, 0, total)
+	for i := 0; i < total; i++ {
+		card := model.Card{
+			SKUID: sku.ID, BatchID: batch.ID, Ciphertext: []byte("cipher"),
+			KeyVersion: "test-key", ContentHash: strings.Repeat("a", 58) + string([]byte{'0' + byte(i/100), '0' + byte((i/10)%10), '0' + byte(i%10)}),
+		}
+		if err := s.Create(ctx, &card); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.WithContext(ctx).Exec(
+			"UPDATE blade_commerce_card SET status = 2, order_item_id = ?, sold_time = ?, update_user = ?, update_time = ? WHERE tenant_id = ? AND id = ? AND is_deleted = 0 AND status = 1",
+			item.ID, now, 7, now, "shop", card.ID,
+		).Error; err != nil {
+			t.Fatal(err)
+		}
+		cardID := card.ID
+		deliveries = append(deliveries, model.Delivery{
+			OrderItemID:  item.ID,
+			UnitNo:       int32(i + 1),
+			DeliveryType: model.DeliveryCard,
+			CardID:       &cardID,
+		})
+	}
+
+	spy := &sqlCaptureLogger{}
+	spyStore := New(db.Session(&gorm.Session{Logger: spy}), "shop")
+	if err := spyStore.InTx(ctx, func(tx *Store) error {
+		return tx.CreateDeliveries(ctx, deliveries)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var savepointCount int
+	for _, sql := range spy.sqls {
+		if strings.Contains(strings.ToUpper(sql), "SAVEPOINT") {
+			savepointCount++
+		}
+	}
+	if savepointCount != 0 {
+		t.Fatalf("expected 0 SAVEPOINT during 300-row CreateDeliveries in tx, got %d (%v)", savepointCount, spy.sqls)
+	}
+
+	var persisted int64
+	if err := db.WithContext(ctx).Table("blade_commerce_delivery").Where("tenant_id = ? AND order_item_id = ?", "shop", item.ID).Count(&persisted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persisted != total {
+		t.Fatalf("expected %d persisted deliveries, got %d", total, persisted)
 	}
 }

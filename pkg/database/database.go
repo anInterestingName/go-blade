@@ -27,15 +27,17 @@ type Config struct {
 	// TablePrefix 统一数据表前缀（默认 "blade_"）
 	TablePrefix string `json:",default=blade_"`
 	// MaxIdleConns 连接池最大空闲连接数
-	MaxIdleConns int `json:",default=10"`
+	MaxIdleConns int `json:",default=32"`
 	// MaxOpenConns 连接池最大允许打开的连接总数
 	MaxOpenConns int `json:",default=100"`
 	// ConnMaxLifetime 连接存活的最长时间
 	ConnMaxLifetime time.Duration `json:",default=1h"`
+	// ConnMaxIdleTime 空闲连接回收的最长空闲时间
+	ConnMaxIdleTime time.Duration `json:",default=5m"`
 	// SlowThreshold 慢查询记录阈值（超过该时长判定为慢 SQL）
 	SlowThreshold time.Duration `json:",default=200ms"`
 	// LogLevel 日志输出级别 ("silent", "error", "warn", "info")
-	LogLevel string `json:",default=info"`
+	LogLevel string `json:",default=warn"`
 	// EnableTenant 是否启用多租户数据自动物理隔离插件
 	// 注意：为保证 Config 零值与默认规范一致，当为 nil 时默认视为 true。
 	EnableTenant *bool `json:",default=true"`
@@ -50,7 +52,7 @@ func (c *Config) applyDefaults() {
 		c.TablePrefix = "blade_"
 	}
 	if c.MaxIdleConns == 0 {
-		c.MaxIdleConns = 10
+		c.MaxIdleConns = 32
 	}
 	if c.MaxOpenConns == 0 {
 		c.MaxOpenConns = 100
@@ -58,11 +60,14 @@ func (c *Config) applyDefaults() {
 	if c.ConnMaxLifetime == 0 {
 		c.ConnMaxLifetime = time.Hour
 	}
+	if c.ConnMaxIdleTime == 0 {
+		c.ConnMaxIdleTime = 5 * time.Minute
+	}
 	if c.SlowThreshold == 0 {
 		c.SlowThreshold = 200 * time.Millisecond
 	}
 	if c.LogLevel == "" {
-		c.LogLevel = "info"
+		c.LogLevel = "warn"
 	}
 	if c.EnableTenant == nil {
 		defaultTenant := true
@@ -120,7 +125,7 @@ func InitGorm(c Config) (_ *gorm.DB, err error) {
 	}
 	c.applyDefaults()
 
-	logLevel := gormlogger.Info
+	logLevel := gormlogger.Warn
 	switch c.LogLevel {
 	case "silent":
 		logLevel = gormlogger.Silent
@@ -128,6 +133,8 @@ func InitGorm(c Config) (_ *gorm.DB, err error) {
 		logLevel = gormlogger.Error
 	case "warn":
 		logLevel = gormlogger.Warn
+	case "info":
+		logLevel = gormlogger.Info
 	}
 
 	customLogger := NewGormLogger(c.SlowThreshold, logLevel)
@@ -151,6 +158,7 @@ func InitGorm(c Config) (_ *gorm.DB, err error) {
 	sqlDB.SetMaxIdleConns(c.MaxIdleConns)
 	sqlDB.SetMaxOpenConns(c.MaxOpenConns)
 	sqlDB.SetConnMaxLifetime(c.ConnMaxLifetime)
+	sqlDB.SetConnMaxIdleTime(c.ConnMaxIdleTime)
 
 	// 如果开启多租户隔离，挂载 TenantPlugin
 	if c.EnableTenant != nil && *c.EnableTenant {

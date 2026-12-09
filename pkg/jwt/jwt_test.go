@@ -6,12 +6,14 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
@@ -233,6 +235,7 @@ func resetTestMemBlacklist(maxSize int) {
 	memBlacklist = make(map[string]time.Time)
 	memBlacklistMaxSize = maxSize
 	memBlacklistWriteOps = 0
+	hasMemBlacklist.Store(false)
 	blacklistMu.Unlock()
 }
 
@@ -473,5 +476,186 @@ func TestRevokeRefreshToken_PreservesRefreshTTLAndParseRefreshTokenCtx(t *testin
 
 	if _, err := handler.ParseRefreshTokenCtx(ctx, res.RefreshToken); err != ErrTokenRevoked {
 		t.Fatalf("expected ErrTokenRevoked from ParseRefreshTokenCtx, got: %v", err)
+	}
+}
+
+type redisGetCountHook struct {
+	gets atomic.Int64
+}
+
+func (h *redisGetCountHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *redisGetCountHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (h *redisGetCountHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "get" {
+			h.gets.Add(1)
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestTokenBlacklist_RedisGetCountVerifyBeforeBlacklistLookup(t *testing.T) {
+	resetTestMemBlacklist(defaultMemBlacklistMaxEntries)
+	t.Cleanup(func() { resetTestMemBlacklist(defaultMemBlacklistMaxEntries) })
+
+	mr := miniredis.RunT(t)
+	hook := &redisGetCountHook{}
+	rds, err := zeroredis.NewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	}, zeroredis.WithHook(hook))
+	if err != nil {
+		t.Fatalf("new redis failed: %v", err)
+	}
+	pkgredis.SetRedis(rds)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	hmacHandler, err := NewJWTHandler("get-count-hmac-secret", time.Hour, 24*time.Hour, "blade")
+	if err != nil {
+		t.Fatalf("new jwt handler failed: %v", err)
+	}
+	otherHMAC, err := NewJWTHandler("other-hmac-secret", time.Hour, 24*time.Hour, "blade")
+	if err != nil {
+		t.Fatalf("new other jwt handler failed: %v", err)
+	}
+
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key failed: %v", err)
+	}
+	otherPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate other rsa key failed: %v", err)
+	}
+	jwksVal := NewJWKSValidator("", time.Hour)
+	jwksVal.SetRSAPublicKey("k1", &rsaPriv.PublicKey)
+
+	comp := NewCompositeValidator(jwksVal, hmacHandler)
+	ctx := context.Background()
+
+	// 构造各类无效/伪造/过期/错类型令牌
+	hmacPair, err := hmacHandler.GenerateTokenCtx(ctx, TokenPayload{TenantID: "000000", UserID: 101, Account: "u1"})
+	if err != nil {
+		t.Fatalf("generate hmac token failed: %v", err)
+	}
+	forgedHMACPair, err := otherHMAC.GenerateTokenCtx(ctx, TokenPayload{TenantID: "000000", UserID: 102, Account: "u2"})
+	if err != nil {
+		t.Fatalf("generate forged hmac token failed: %v", err)
+	}
+	expiredHMAC, err := NewJWTHandler("get-count-hmac-secret", -time.Minute, 24*time.Hour, "blade")
+	if err != nil {
+		t.Fatalf("new expired hmac handler failed: %v", err)
+	}
+	expiredHMACPair, err := expiredHMAC.GenerateTokenCtx(ctx, TokenPayload{TenantID: "000000", UserID: 103, Account: "u3"})
+	if err != nil {
+		t.Fatalf("generate expired hmac token failed: %v", err)
+	}
+
+	validRSATok := jwt.NewWithClaims(jwt.SigningMethodRS256, BladeClaims{
+		TenantID: "000000",
+		UserID:   201,
+		Account:  "rsa_user",
+		Category: TokenTypeAccess,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	})
+	validRSATok.Header["kid"] = "k1"
+	validRSAStr, err := validRSATok.SignedString(rsaPriv)
+	if err != nil {
+		t.Fatalf("sign valid rsa failed: %v", err)
+	}
+
+	forgedRSATok := jwt.NewWithClaims(jwt.SigningMethodRS256, BladeClaims{
+		TenantID: "000000",
+		UserID:   202,
+		Category: TokenTypeAccess,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	})
+	forgedRSATok.Header["kid"] = "k1"
+	forgedRSAStr, err := forgedRSATok.SignedString(otherPriv)
+	if err != nil {
+		t.Fatalf("sign forged rsa failed: %v", err)
+	}
+
+	// 1. 垃圾/伪造/过期/RefreshToken 访问接入接口时必须触发 0 次 Redis GET
+	hook.gets.Store(0)
+	invalidInputs := []string{
+		"",
+		"Bearer ",
+		"Bearer garbage.token.value",
+		"not-even-a-jwt",
+		"Bearer " + forgedHMACPair.AccessToken,
+		"Bearer " + expiredHMACPair.AccessToken,
+		"Bearer " + hmacPair.RefreshToken,
+		"Bearer " + forgedRSAStr,
+	}
+	for _, tok := range invalidInputs {
+		if _, err := comp.ValidateToken(ctx, tok); err == nil {
+			t.Fatalf("expected error for invalid token %q", tok)
+		}
+		if _, err := jwksVal.ParseAndValidate(ctx, tok); err == nil {
+			t.Fatalf("expected error from jwksVal for %q", tok)
+		}
+		if _, err := hmacHandler.ParseTokenCtx(ctx, tok); err == nil {
+			t.Fatalf("expected error from hmacHandler for %q", tok)
+		}
+	}
+	if _, err := hmacHandler.ParseRefreshTokenCtx(ctx, "Bearer garbage.refresh.token"); err == nil {
+		t.Fatal("expected error for garbage refresh token")
+	}
+	if got := hook.gets.Load(); got != 0 {
+		t.Fatalf("expected 0 Redis GET calls for invalid/forged tokens, got %d", got)
+	}
+
+	// 2. 有效 JWKS Token 通过 CompositeValidator 仅触发 1 次 Redis GET
+	hook.gets.Store(0)
+	if _, err := comp.ValidateToken(ctx, "Bearer "+validRSAStr); err != nil {
+		t.Fatalf("expected valid RSA token, got: %v", err)
+	}
+	if got := hook.gets.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 Redis GET for valid RSA token via CompositeValidator, got %d", got)
+	}
+
+	// 3. 有效 HMAC Token 通过 CompositeValidator（先 JWKS 失败再 HMAC 成功）仅触发 1 次 Redis GET
+	hook.gets.Store(0)
+	if _, err := comp.ValidateToken(ctx, "Bearer "+hmacPair.AccessToken); err != nil {
+		t.Fatalf("expected valid HMAC token, got: %v", err)
+	}
+	if got := hook.gets.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 Redis GET for valid HMAC token via CompositeValidator, got %d", got)
+	}
+
+	// 4. 单独调用 JWKSValidator / JWTHandler 有效令牌各触发 1 次 Redis GET
+	hook.gets.Store(0)
+	if _, err := jwksVal.ParseAndValidate(ctx, validRSAStr); err != nil {
+		t.Fatalf("expected valid RSA token from jwksVal, got: %v", err)
+	}
+	if _, err := hmacHandler.ParseTokenCtx(ctx, hmacPair.AccessToken); err != nil {
+		t.Fatalf("expected valid HMAC token from hmacHandler, got: %v", err)
+	}
+	if _, err := hmacHandler.ParseRefreshTokenCtx(ctx, hmacPair.RefreshToken); err != nil {
+		t.Fatalf("expected valid refresh token from hmacHandler, got: %v", err)
+	}
+	if got := hook.gets.Load(); got != 3 {
+		t.Fatalf("expected 3 total Redis GET calls for 3 direct valid calls, got %d", got)
+	}
+
+	// 5. 吊销后仍仅触发 1 次 Redis GET 并返回 ErrTokenRevoked
+	if err := RevokeToken(ctx, hmacPair.AccessToken, time.Minute); err != nil {
+		t.Fatalf("RevokeToken failed: %v", err)
+	}
+	hook.gets.Store(0)
+	if _, err := comp.ValidateToken(ctx, hmacPair.AccessToken); err != ErrTokenRevoked {
+		t.Fatalf("expected ErrTokenRevoked, got: %v", err)
+	}
+	if got := hook.gets.Load(); got != 1 {
+		t.Fatalf("expected 1 Redis GET for revoked valid token, got %d", got)
 	}
 }

@@ -279,7 +279,7 @@ func (l *RegisterLogic) isTenantActive(ctx context.Context, tenantID string) boo
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !l.svcCtx.DB.Migrator().HasTable(&model.Tenant{}) {
+	if !authHasTable(l.svcCtx.DB, &model.Tenant{}, "blade_tenant") {
 		return tenantID == tenant.DefaultTenantID
 	}
 	var t model.Tenant
@@ -299,7 +299,7 @@ func (l *RegisterLogic) isTenantActive(ctx context.Context, tenantID string) boo
 }
 
 func (l *RegisterLogic) resolveDefaultUserRoleID(dbCtx context.Context) (string, error) {
-	if l.svcCtx == nil || l.svcCtx.DB == nil || !l.svcCtx.DB.Migrator().HasTable(&model.Role{}) {
+	if l.svcCtx == nil || !authHasTable(l.svcCtx.DB, &model.Role{}, "blade_role") {
 		return "", xerr.NewLocalizedCodeError(l.ctx, xerr.Forbidden, "当前租户未配置默认注册角色，暂不允许自助注册", "Self-registration is unavailable because no default user role is configured")
 	}
 	var roles []model.Role

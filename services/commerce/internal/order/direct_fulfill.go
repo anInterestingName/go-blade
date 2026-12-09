@@ -166,7 +166,7 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			}
 		} else {
 			var p model.Product
-			if err := domain.Lock(tx.Live("product").Where("id = ?", dp.ProductID)).Take(&p).Error; err != nil {
+			if err := domain.LockShare(tx.Live("product").Where("id = ?", dp.ProductID)).Take(&p).Error; err != nil {
 				if !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
 				}
@@ -175,7 +175,7 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 				}
 			} else {
 				var sRow model.SKU
-				if err := domain.Lock(tx.Live("sku").Where("id = ? AND product_id = ?", dp.SKUID, p.ID)).Take(&sRow).Error; err != nil {
+				if err := domain.LockShare(tx.Live("sku").Where("id = ? AND product_id = ?", dp.SKUID, p.ID)).Take(&sRow).Error; err != nil {
 					if !errors.Is(err, gorm.ErrRecordNotFound) {
 						return err
 					}

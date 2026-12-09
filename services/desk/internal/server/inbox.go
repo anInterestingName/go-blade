@@ -106,7 +106,7 @@ func (s *DeskServer) SendTargetedNotification(
 	}
 
 	now := time.Now().UTC()
-	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	hasOutbox := s.svcCtx.MQBroker != nil && deskHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
 	deliveredRecipients := make([]events.InboxPushedRecipient, 0, len(targetIDs))
 	deliveredUserIDs := make([]int64, 0, len(targetIDs))
 	var pushedEvent events.InboxPushedEvent
@@ -234,7 +234,7 @@ func (s *DeskServer) ResolveInboxByBiz(
 	}
 
 	now := time.Now().UTC()
-	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	hasOutbox := s.svcCtx.MQBroker != nil && deskHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
 	var resolvedCount int32
 	var affectedUserIDs []int64
 	var resolvedEvent events.InboxResolvedEvent

@@ -543,3 +543,39 @@ func TestCaptureForTest_ReInitStillCaptured(t *testing.T) {
 	require.Equal(t, "dev", entry[logger.FieldEnv])
 	require.Equal(t, "reinit routed to capture", entry[logger.FieldMessage])
 }
+
+func TestLogger_NeedsSource(t *testing.T) {
+	t.Run("default_add_source_false", func(t *testing.T) {
+		_ = logger.CaptureForTest(t, logger.WithCaptureAddSource(false))
+		l := logger.Component("gorm").WithMinLevel(logger.LevelInfo)
+		require.False(t, l.NeedsSource(slog.LevelDebug))
+		require.False(t, l.NeedsSource(slog.LevelInfo))
+		require.True(t, l.NeedsSource(slog.LevelWarn))
+		require.True(t, l.NeedsSource(slog.LevelError))
+
+		var nilLogger *logger.Logger
+		require.False(t, nilLogger.NeedsSource(slog.LevelInfo))
+		require.True(t, nilLogger.NeedsSource(slog.LevelWarn))
+	})
+
+	t.Run("add_source_true", func(t *testing.T) {
+		_ = logger.CaptureForTest(t, logger.WithCaptureAddSource(true))
+		l := logger.Component("gorm").WithMinLevel(logger.LevelInfo)
+		require.True(t, l.NeedsSource(slog.LevelDebug))
+		require.True(t, l.NeedsSource(slog.LevelInfo))
+		require.True(t, l.NeedsSource(slog.LevelWarn))
+		require.True(t, l.NeedsSource(slog.LevelError))
+	})
+
+	t.Run("isolated_new_logger_with_min_level", func(t *testing.T) {
+		var buf bytes.Buffer
+		offLogger, err := logger.New(logger.Config{AddSource: false, Output: &buf})
+		require.NoError(t, err)
+		require.False(t, offLogger.WithMinLevel(logger.LevelDebug).NeedsSource(slog.LevelInfo))
+		require.True(t, offLogger.WithMinLevel(logger.LevelDebug).NeedsSource(slog.LevelWarn))
+
+		onLogger, err := logger.New(logger.Config{AddSource: true, Output: &buf})
+		require.NoError(t, err)
+		require.True(t, onLogger.WithMinLevel(logger.LevelDebug).NeedsSource(slog.LevelInfo))
+	})
+}

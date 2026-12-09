@@ -200,7 +200,7 @@ func (s *SystemServer) validateTenantAttachKey(ctx context.Context, key string) 
 	if len(parts) != 3 || parts[0] != currentTenant || strings.Contains(cleanKey, "..") {
 		return "", status.Error(codes.PermissionDenied, "无权使用非当前租户的头像附件")
 	}
-	if s.svcCtx.DB != nil && s.svcCtx.DB.Migrator().HasTable(&model.Attach{}) {
+	if sysHasTable(s.svcCtx.DB, &model.Attach{}, "blade_attach") {
 		var count int64
 		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).
 			Where("name = ? AND status = 1 AND is_deleted = 0", cleanKey).
@@ -304,7 +304,7 @@ func (s *SystemServer) ListUsualLogs(ctx context.Context, req *systemv1.ListUsua
 		endAt = &parsed
 	}
 
-	if !s.svcCtx.DB.Migrator().HasTable(&model.UsualLog{}) {
+	if !sysHasTable(s.svcCtx.DB, &model.UsualLog{}, "blade_log_usual") {
 		return &systemv1.ListUsualLogsResponse{
 			Records: []*systemv1.UsualLogInfo{},
 			Total:   0,
@@ -377,7 +377,7 @@ func (s *SystemServer) GetUsualLog(ctx context.Context, req *systemv1.GetUsualLo
 	if req == nil || req.GetId() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "日志ID无效")
 	}
-	if !s.svcCtx.DB.Migrator().HasTable(&model.UsualLog{}) {
+	if !sysHasTable(s.svcCtx.DB, &model.UsualLog{}, "blade_log_usual") {
 		return nil, status.Error(codes.NotFound, "日志记录不存在")
 	}
 
@@ -587,7 +587,7 @@ func (s *SystemServer) ListTopMenus(ctx context.Context, req *systemv1.ListTopMe
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
 	current, size := normalizePage(req.GetCurrent(), req.GetSize())
-	if !s.svcCtx.DB.Migrator().HasTable(&model.TopMenu{}) {
+	if !sysHasTable(s.svcCtx.DB, &model.TopMenu{}, "blade_top_menu") {
 		return &systemv1.ListTopMenusResponse{
 			Records: []*systemv1.TopMenuInfo{},
 			Total:   0,
@@ -769,7 +769,7 @@ func (s *SystemServer) DeleteTopMenus(ctx context.Context, req *systemv1.DeleteT
 			return res.Error
 		}
 		affected = res.RowsAffected
-		if affected > 0 && tx.Migrator().HasTable(&model.TopMenuSetting{}) {
+		if affected > 0 && sysHasTable(tx, &model.TopMenuSetting{}, "blade_top_menu_setting") {
 			if err := tx.Where("top_menu_id IN ?", req.GetIds()).Delete(&model.TopMenuSetting{}).Error; err != nil {
 				return err
 			}
@@ -1015,7 +1015,7 @@ func (s *SystemServer) GetUserTopMenus(ctx context.Context, req *systemv1.GetUse
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
-	if !s.svcCtx.DB.Migrator().HasTable(&model.TopMenu{}) || !s.svcCtx.DB.Migrator().HasTable(&model.TopMenuSetting{}) {
+	if !sysHasTable(s.svcCtx.DB, &model.TopMenu{}, "blade_top_menu") || !sysHasTable(s.svcCtx.DB, &model.TopMenuSetting{}, "blade_top_menu_setting") {
 		return &systemv1.GetUserTopMenusResponse{List: []*systemv1.TopMenuInfo{}}, nil
 	}
 
@@ -1061,7 +1061,7 @@ func (s *SystemServer) filterRoutesByTopMenu(
 	if topMenuID <= 0 || len(authorizedRoutes) == 0 {
 		return []*systemv1.MenuInfo{}, nil
 	}
-	if !s.svcCtx.DB.Migrator().HasTable(&model.TopMenu{}) || !s.svcCtx.DB.Migrator().HasTable(&model.TopMenuSetting{}) {
+	if !sysHasTable(s.svcCtx.DB, &model.TopMenu{}, "blade_top_menu") || !sysHasTable(s.svcCtx.DB, &model.TopMenuSetting{}, "blade_top_menu_setting") {
 		return []*systemv1.MenuInfo{}, nil
 	}
 

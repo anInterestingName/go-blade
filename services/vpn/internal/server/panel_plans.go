@@ -177,11 +177,12 @@ func (s *Server) SetPanelPlanBinding(ctx context.Context, req *v1.SetPanelPlanBi
 		desired = bindingEnabled
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		panel, err := loadPanel(ctx, tx, req.GetPanelId(), "", true)
-		if err != nil {
+		// 统一锁序为 plan(U) -> panel(U)，与 provisioningRoute 的 plan -> panel 顺序保持一致，消除反向锁序死锁。
+		if err := planWithVersions(tx, tid).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", req.GetPlanId()).Take(&plan).Error; err != nil {
 			return err
 		}
-		if err := planWithVersions(tx, tid).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", req.GetPlanId()).Take(&plan).Error; err != nil {
+		panel, err := loadPanel(ctx, tx, req.GetPanelId(), "", true)
+		if err != nil {
 			return err
 		}
 		if req.GetEnabled() && (panel.Status != 1 || plan.Status == planRetired) {

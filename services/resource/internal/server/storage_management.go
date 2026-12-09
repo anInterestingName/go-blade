@@ -143,6 +143,37 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 	if req.Status != 0 && req.Status != 1 {
 		return nil, status.Error(codes.InvalidArgument, "请通过启用操作切换存储")
 	}
+	var preExisting model.OssConfig
+	if req.Id > 0 {
+		if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), req.Id).First(&preExisting).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, status.Error(codes.NotFound, "OSS 配置不存在")
+			}
+			return nil, status.Error(codes.Internal, "存储配置读取失败")
+		}
+	}
+	entity := model.OssConfig{ID: preExisting.ID, TenantID: tenant.FromTenant(ctx), Category: normalizeDriver(req.Category),
+		OssCode: strings.TrimSpace(req.OssCode), Endpoint: strings.TrimRight(strings.TrimSpace(req.Endpoint), "/"),
+		AccessKey: strings.TrimSpace(req.AccessKey), SecretKey: crypto.EncryptedString(strings.TrimSpace(req.SecretKey)),
+		BucketName: strings.TrimSpace(req.BucketName), Region: strings.TrimSpace(req.Region), BaseDir: strings.TrimSpace(req.BaseDir),
+		Remark: strings.TrimSpace(req.Remark), Status: 1}
+	if entity.BucketName == "" {
+		entity.BucketName = oss.DefaultBucketName
+	}
+	if entity.Region == "" {
+		entity.Region = oss.DefaultRegion
+	}
+	if req.Id > 0 && (entity.SecretKey == "" || entity.SecretKey == "******") {
+		entity.SecretKey = preExisting.SecretKey
+	}
+	if req.Id <= 0 && entity.SecretKey == "******" {
+		return nil, status.Error(codes.InvalidArgument, "新增配置不能使用密钥掩码")
+	}
+	// 在获取行锁前完成 DNS 解析与存储端点校验，避免慢网络阻塞并发存储配置事务。
+	if err := validateStorage(ctx, entity, s.svcCtx.Config.OSS); err != nil {
+		return nil, err
+	}
+
 	var saved model.OssConfig
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var existing model.OssConfig
@@ -153,26 +184,17 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 				}
 				return status.Error(codes.Internal, "存储配置读取失败")
 			}
-		}
-		entity := model.OssConfig{ID: existing.ID, TenantID: tenant.FromTenant(ctx), Category: normalizeDriver(req.Category),
-			OssCode: strings.TrimSpace(req.OssCode), Endpoint: strings.TrimRight(strings.TrimSpace(req.Endpoint), "/"),
-			AccessKey: strings.TrimSpace(req.AccessKey), SecretKey: crypto.EncryptedString(strings.TrimSpace(req.SecretKey)),
-			BucketName: strings.TrimSpace(req.BucketName), Region: strings.TrimSpace(req.Region), BaseDir: strings.TrimSpace(req.BaseDir),
-			Remark: strings.TrimSpace(req.Remark), Status: 1}
-		if entity.BucketName == "" {
-			entity.BucketName = oss.DefaultBucketName
-		}
-		if entity.Region == "" {
-			entity.Region = oss.DefaultRegion
-		}
-		if req.Id > 0 && (entity.SecretKey == "" || entity.SecretKey == "******") {
-			entity.SecretKey = existing.SecretKey
-		}
-		if req.Id <= 0 && entity.SecretKey == "******" {
-			return status.Error(codes.InvalidArgument, "新增配置不能使用密钥掩码")
-		}
-		if err := validateStorage(ctx, entity, s.svcCtx.Config.OSS); err != nil {
-			return err
+			// 复核预读的配置指纹与凭据未在事务外校验期间发生并发漂移。
+			if existing.Category != preExisting.Category ||
+				existing.OssCode != preExisting.OssCode ||
+				existing.Endpoint != preExisting.Endpoint ||
+				existing.AccessKey != preExisting.AccessKey ||
+				existing.SecretKey != preExisting.SecretKey ||
+				existing.BucketName != preExisting.BucketName ||
+				existing.Region != preExisting.Region ||
+				existing.BaseDir != preExisting.BaseDir {
+				return status.Error(codes.Aborted, "存储配置已并发变更，请刷新后重试")
+			}
 		}
 		var count int64
 		if err := tx.Model(&model.OssConfig{}).Where("tenant_id = ? AND oss_code = ? AND id <> ? AND is_deleted = 0", entity.TenantID, entity.OssCode, entity.ID).Count(&count).Error; err != nil {
@@ -273,6 +295,19 @@ func (s *ResourceServer) EnableOssConfig(ctx context.Context, req *resourcev1.En
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Unavailable, "存储配置数据库不可用")
 	}
+	var preTarget model.OssConfig
+	if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), req.Id).First(&preTarget).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, status.Error(codes.NotFound, "OSS 配置不存在")
+		}
+		return nil, storageMutationError(ctx, err)
+	}
+	if err := validateStorage(ctx, preTarget, s.svcCtx.Config.OSS); err != nil {
+		return nil, storageMutationError(ctx, err)
+	}
+	if _, err := s.providerForConfig(ctx, preTarget); err != nil {
+		return nil, status.Error(codes.InvalidArgument, "存储驱动初始化失败，请核对配置")
+	}
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var rows []model.OssConfig
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx)).Order("id").Find(&rows).Error; err != nil {
@@ -287,11 +322,15 @@ func (s *ResourceServer) EnableOssConfig(ctx context.Context, req *resourcev1.En
 		if target == nil {
 			return status.Error(codes.NotFound, "OSS 配置不存在")
 		}
-		if err := validateStorage(ctx, *target, s.svcCtx.Config.OSS); err != nil {
-			return err
-		}
-		if _, err := s.providerForConfig(ctx, *target); err != nil {
-			return status.Error(codes.InvalidArgument, "存储驱动初始化失败，请核对配置")
+		if target.Category != preTarget.Category ||
+			target.OssCode != preTarget.OssCode ||
+			target.Endpoint != preTarget.Endpoint ||
+			target.AccessKey != preTarget.AccessKey ||
+			target.SecretKey != preTarget.SecretKey ||
+			target.BucketName != preTarget.BucketName ||
+			target.Region != preTarget.Region ||
+			target.BaseDir != preTarget.BaseDir {
+			return status.Error(codes.Aborted, "存储配置已并发变更，请刷新后重试")
 		}
 		if err := tx.Model(&model.OssConfig{}).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx)).Updates(map[string]any{"status": 1, "active_tenant": nil}).Error; err != nil {
 			return err

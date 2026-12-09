@@ -91,7 +91,7 @@ func lockCatalogForCards(ctx context.Context, tx *domain.Session, initCards []mo
 	prodMap := make(map[snowflake.ID]model.Product, len(prodIDs))
 	if len(prodIDs) > 0 {
 		var products []model.Product
-		if err := domain.Lock(domain.CatalogScope(ctx, tx.Live("product")).Where("id IN ?", prodIDs).Order("id ASC")).Find(&products).Error; err != nil {
+		if err := domain.LockShare(domain.CatalogScope(ctx, tx.Live("product")).Where("id IN ?", prodIDs).Order("id ASC")).Find(&products).Error; err != nil {
 			return nil, nil, err
 		}
 		for _, p := range products {
@@ -103,7 +103,7 @@ func lockCatalogForCards(ctx context.Context, tx *domain.Session, initCards []mo
 
 	skuMap := make(map[snowflake.ID]model.SKU, len(skuIDs))
 	var lockedSKUs []model.SKU
-	if err := domain.Lock(tx.Live("sku").Where("id IN ?", skuIDs).Order("id ASC")).Find(&lockedSKUs).Error; err != nil {
+	if err := domain.LockShare(tx.Live("sku").Where("id IN ?", skuIDs).Order("id ASC")).Find(&lockedSKUs).Error; err != nil {
 		return nil, nil, err
 	}
 	for _, sku := range lockedSKUs {

@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"strconv"
+	"sync"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
@@ -58,11 +59,13 @@ type Server struct {
 	inventoryOff         bool
 	writesEnabled        bool
 	subscriptionsEnabled bool
+	cancelBackoffsOnce   sync.Once
+	cancelBackoffs       *cancelBackoffTracker
 }
 
 // New 创建 VPN 服务，未传数据库时仅启用面板状态。
 func New(access BusinessAccess, panel Panel, db *gorm.DB) *Server {
-	return &Server{access: access, panel: panel, db: db}
+	return &Server{access: access, panel: panel, db: db, cancelBackoffs: newCancelBackoffTracker()}
 }
 
 // SetRuntimeSettings 装配 VPN 运行时受管配置读取器。

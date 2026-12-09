@@ -590,7 +590,12 @@ func (s *Store) DeleteCatalog(ctx context.Context, entity any) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		t := New(tx, s.operatingTenant)
 		if _, sku := entity.(*model.SKU); sku {
-			if _, _, err := t.skuParent(ctx, id); err != nil {
+			var current model.SKU
+			if err := t.GetCatalog(ctx, id, &current); err != nil {
+				return err
+			}
+			var product model.Product
+			if err := t.reference(ctx, current.ProductID, &product); err != nil {
 				return err
 			}
 		}

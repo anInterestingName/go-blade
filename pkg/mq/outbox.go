@@ -149,7 +149,7 @@ type OutboxRelayOptions struct {
 	PollInterval time.Duration
 	// BatchSize 单批拉取待投递消息的最大条数（默认 50）
 	BatchSize int
-	// LockTTL 分布式扫描锁持有时长（默认 3s）
+	// LockTTL 分布式扫描锁持有时长（默认 15s）
 	LockTTL time.Duration
 	// LockKey 可选自定义分布式扫描锁键名（默认使用 OutboxRelayLockKey，建议多服务独立库时按服务区分）
 	LockKey string
@@ -174,7 +174,7 @@ func NewOutboxRelay(db *gorm.DB, broker Broker, opts ...OutboxRelayOptions) *Out
 	cfg := OutboxRelayOptions{
 		PollInterval: 100 * time.Millisecond,
 		BatchSize:    50,
-		LockTTL:      3 * time.Second,
+		LockTTL:      15 * time.Second,
 		LockKey:      OutboxRelayLockKey,
 	}
 	if len(opts) > 0 {
@@ -202,7 +202,7 @@ func NewOutboxRelay(db *gorm.DB, broker Broker, opts ...OutboxRelayOptions) *Out
 }
 
 // ProcessPendingOnce 立即扫描并投递一批已到期的 Outbox 待发送记录，返回成功投递的条数。
-func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
+func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (sentCount int, err error) {
 	if r == nil || r.db == nil || r.broker == nil {
 		return 0, errors.New("outbox relay db or broker is not initialized")
 	}
@@ -212,9 +212,13 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 
 	// 后台高频轮询使用 Warn 级别日志会话并跳过空扫描 OTel Span，避免空闲期 [GORM-SQL] INFO 与空 Span 刷屏，同时保留慢 SQL 与异常告警。
 	pollCtx := database.WithSkipTracing(ctx)
+	var gormLog gormlogger.Interface
+	if r.db.Logger != nil {
+		gormLog = r.db.Logger.LogMode(gormlogger.Warn)
+	}
 	pollDB := r.db.Session(&gorm.Session{
 		Context: pollCtx,
-		Logger:  r.db.Logger.LogMode(gormlogger.Warn),
+		Logger:  gormLog,
 	})
 
 	if !r.tableReady.Load() {
@@ -260,7 +264,7 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 
 	// 取得锁后重新扫描，跳过其他实例在加锁前已处理的记录。
 	var records []OutboxRecord
-	err := due.
+	err = due.
 		Order("id asc").
 		Limit(r.opts.BatchSize).
 		Find(&records).Error
@@ -268,8 +272,34 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	sentCount := 0
+	publishedIDs := make([]snowflake.ID, 0, len(records))
+	flushPublished := func() {
+		if len(publishedIDs) == 0 {
+			return
+		}
+		flushCtx, cancel := context.WithTimeout(database.WithSkipTracing(context.WithoutCancel(ctx)), 2*time.Second)
+		defer cancel()
+		updateErr := r.db.Session(&gorm.Session{
+			Context: flushCtx,
+			Logger:  gormLog,
+		}).
+			Table(OutboxRecord{}.TableName()).
+			Where("id IN ?", publishedIDs).
+			Updates(map[string]any{
+				"status":     OutboxStatusSent,
+				"updated_at": time.Now().UTC(),
+			}).Error
+		if updateErr == nil {
+			sentCount += len(publishedIDs)
+		}
+		publishedIDs = publishedIDs[:0]
+	}
+	defer flushPublished()
+
 	for _, rec := range records {
+		if ctx.Err() != nil {
+			break
+		}
 		var headers map[string]string
 		if rec.Headers != "" {
 			_ = json.Unmarshal([]byte(rec.Headers), &headers)
@@ -278,8 +308,8 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 		if messageID == "" {
 			messageID = rec.ID.String()
 		}
-		occurredAt, err := time.Parse(time.RFC3339Nano, headers[HeaderOccurredAt])
-		if err != nil {
+		occurredAt, parseErr := time.Parse(time.RFC3339Nano, headers[HeaderOccurredAt])
+		if parseErr != nil {
 			occurredAt = rec.CreatedAt.UTC()
 		}
 
@@ -299,17 +329,11 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 		)
 
 		if pubErr == nil {
-			updateErr := r.db.WithContext(ctx).
-				Table(OutboxRecord{}.TableName()).
-				Where("id = ?", rec.ID).
-				Updates(map[string]any{
-					"status":     OutboxStatusSent,
-					"updated_at": time.Now().UTC(),
-				}).Error
-			if updateErr == nil {
-				sentCount++
-			}
+			publishedIDs = append(publishedIDs, rec.ID)
 			continue
+		}
+		if ctx.Err() != nil || errors.Is(pubErr, context.Canceled) || errors.Is(pubErr, context.DeadlineExceeded) {
+			break
 		}
 
 		nextRetry := rec.RetryCount + 1
@@ -331,7 +355,7 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 			errMsg = errMsg[:500]
 		}
 
-		_ = r.db.WithContext(ctx).
+		_ = pollDB.
 			Table(OutboxRecord{}.TableName()).
 			Where("id = ?", rec.ID).
 			Updates(map[string]any{
@@ -343,6 +367,7 @@ func (r *OutboxRelay) ProcessPendingOnce(ctx context.Context) (int, error) {
 			}).Error
 	}
 
+	flushPublished()
 	return sentCount, nil
 }
 
@@ -467,7 +492,7 @@ func (r *OutboxRelayRunner) Start(ctx context.Context) {
 	relay := NewOutboxRelay(r.db, r.broker, OutboxRelayOptions{
 		PollInterval: 500 * time.Millisecond,
 		BatchSize:    50,
-		LockTTL:      3 * time.Second,
+		LockTTL:      15 * time.Second,
 		LockKey:      r.lockKey,
 	})
 	r.relay = relay

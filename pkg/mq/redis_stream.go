@@ -155,7 +155,7 @@ func (ds *delayScheduler) drainMemoryDue(now time.Time) {
 }
 
 func (ds *delayScheduler) drainRedisDue(now time.Time) {
-	if !ds.useRedis {
+	if ds == nil || !ds.useRedis {
 		return
 	}
 	rds, err := pkgredis.GetRedis()
@@ -328,9 +328,11 @@ type MemoryBroker struct {
 	closed bool
 	stopCh chan struct{}
 
-	delaySched *delayScheduler
-	pubWG      sync.WaitGroup
-	wg         sync.WaitGroup
+	useRedisDelay bool
+	delayOnce     sync.Once
+	delaySched    *delayScheduler
+	pubWG         sync.WaitGroup
+	wg            sync.WaitGroup
 }
 
 type memoryGroupConsumer struct {
@@ -344,18 +346,37 @@ type memoryGroupConsumer struct {
 
 // NewMemoryBroker 创建并启动一个进程内内存消息队列 Broker 实例。
 func NewMemoryBroker(cfg Config) *MemoryBroker {
-	return newMemoryBroker(cfg, true)
+	return newMemoryBroker(cfg, true, false)
 }
 
-func newMemoryBroker(cfg Config, useRedisDelay bool) *MemoryBroker {
+func newMemoryBroker(cfg Config, useRedisDelay, lazyDelay bool) *MemoryBroker {
 	cfg.applyDefaults()
 	b := &MemoryBroker{
-		cfg:    cfg,
-		groups: make(map[string]map[string]*memoryGroupConsumer),
-		stopCh: make(chan struct{}),
+		cfg:           cfg,
+		groups:        make(map[string]map[string]*memoryGroupConsumer),
+		stopCh:        make(chan struct{}),
+		useRedisDelay: useRedisDelay,
 	}
-	b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval, useRedisDelay)
+	if !lazyDelay {
+		b.delayOnce.Do(func() {
+			b.delaySched = newDelayScheduler(b, cfg.DelayPollInterval, useRedisDelay)
+		})
+	}
 	return b
+}
+
+func (b *MemoryBroker) ensureDelayScheduler() *delayScheduler {
+	b.delayOnce.Do(func() {
+		b.mu.Lock()
+		if !b.closed && b.delaySched == nil {
+			b.delaySched = newDelayScheduler(b, b.cfg.DelayPollInterval, b.useRedisDelay)
+		}
+		b.mu.Unlock()
+	})
+	b.mu.RLock()
+	ds := b.delaySched
+	b.mu.RUnlock()
+	return ds
 }
 
 // Publish 向指定主题发布消息（若设置了 WithDelay 则进入延迟调度器，否则立即分发至该主题下的各个消费组）。
@@ -375,7 +396,12 @@ func (b *MemoryBroker) Publish(ctx context.Context, topic string, payload any, o
 	}
 	if pubOpts.Delay > 0 {
 		b.mu.RUnlock()
-		if schedErr := b.delaySched.Schedule(ctx, msg, pubOpts.Delay); schedErr != nil {
+		ds := b.ensureDelayScheduler()
+		if ds == nil {
+			collector.RecordMQPublish(b.cfg.ServiceName, msg.Topic, metrics.MQPublishResultError)
+			return ErrBrokerClosed
+		}
+		if schedErr := ds.Schedule(ctx, msg, pubOpts.Delay); schedErr != nil {
 			collector.RecordMQPublish(b.cfg.ServiceName, msg.Topic, metrics.MQPublishResultError)
 			return schedErr
 		}
@@ -472,11 +498,15 @@ func (b *MemoryBroker) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if b.delaySched != nil {
-		b.delaySched.Stop()
+	b.mu.RLock()
+	ds := b.delaySched
+	b.mu.RUnlock()
+	if ds != nil {
+		ds.Stop()
 	}
 
 	b.mu.Lock()
+	dsAfter := b.delaySched
 	if b.closed {
 		b.mu.Unlock()
 	} else {
@@ -497,6 +527,9 @@ func (b *MemoryBroker) Close(ctx context.Context) error {
 		for _, gc := range groupsToClose {
 			close(gc.queue)
 		}
+	}
+	if dsAfter != nil && dsAfter != ds {
+		dsAfter.Stop()
 	}
 
 	done := make(chan struct{})
@@ -540,6 +573,7 @@ type RedisStreamBroker struct {
 
 	mu            sync.RWMutex
 	client        redis.UniversalClient
+	fetchClient   redis.UniversalClient
 	ownClient     bool
 	clientSource  *zeroredis.Redis
 	clientAddr    string
@@ -565,8 +599,8 @@ func NewRedisStreamBroker(cfg Config) (*RedisStreamBroker, error) {
 			return nil, fmt.Errorf("redis mq requires an enabled Redis connection: %w", err)
 		}
 	}
-	// Redis 延迟队列由外层 Broker 扫描和投递，回退队列只处理进程内消息。
-	fb := newMemoryBroker(cfg, false)
+	// Redis 延迟队列由外层 Broker 扫描和投递，回退队列延迟调度器推迟至首次真正降级时惰性启动。
+	fb := newMemoryBroker(cfg, false, true)
 	consumeCtx, consumeCancel := context.WithCancel(context.Background())
 	b := &RedisStreamBroker{
 		cfg:                   cfg,
@@ -585,71 +619,104 @@ func NewRedisStreamBroker(cfg Config) (*RedisStreamBroker, error) {
 // 支持在 Broker 创建后初始化 Redis，以及在单测或运行时通过 pkgredis.SetRedis / pkgredis.InitRedis
 // 切换全局 Redis 实例时安全关闭旧的自管客户端并重建连接。
 func (b *RedisStreamBroker) resolveRedisClient() redis.UniversalClient {
+	cli, _ := b.resolveRedisClients()
+	return cli
+}
+
+func (b *RedisStreamBroker) resolveRedisClients() (redis.UniversalClient, redis.UniversalClient) {
 	b.mu.RLock()
 	if b.closed {
 		b.mu.RUnlock()
-		return nil
+		return nil, nil
 	}
 	if b.client != nil && !b.ownClient {
 		c := b.client
+		fc := b.fetchClient
+		if fc == nil {
+			fc = c
+		}
 		b.mu.RUnlock()
-		return c
+		return c, fc
 	}
 	cachedClient := b.client
+	cachedFetch := b.fetchClient
 	cachedSource := b.clientSource
 	cachedAddr := b.clientAddr
 	b.mu.RUnlock()
 
 	rds, err := pkgredis.GetRedis()
-	if err == nil && rds != nil && cachedClient != nil && cachedSource == rds && cachedAddr == rds.Addr {
-		return cachedClient
+	if err == nil && rds != nil && cachedClient != nil && cachedFetch != nil && cachedSource == rds && cachedAddr == rds.Addr {
+		return cachedClient, cachedFetch
 	}
 
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		return nil
+		return nil, nil
 	}
 	if b.client != nil && !b.ownClient {
 		c := b.client
+		fc := b.fetchClient
+		if fc == nil {
+			fc = c
+		}
 		b.mu.Unlock()
-		return c
+		return c, fc
 	}
 
 	rds, err = pkgredis.GetRedis()
 	if err != nil || rds == nil {
-		var oldCli redis.UniversalClient
-		if b.ownClient && b.client != nil {
+		var oldCli, oldFetch redis.UniversalClient
+		if b.ownClient {
 			oldCli = b.client
+			oldFetch = b.fetchClient
 			b.client = nil
+			b.fetchClient = nil
 			b.ownClient = false
 			b.clientSource = nil
 			b.clientAddr = ""
 		}
 		b.mu.Unlock()
+		if oldFetch != nil {
+			_ = oldFetch.Close()
+		}
 		if oldCli != nil {
 			_ = oldCli.Close()
 		}
-		return nil
+		return nil, nil
 	}
 
-	if b.client != nil && b.ownClient && b.clientSource == rds && b.clientAddr == rds.Addr {
+	if b.client != nil && b.fetchClient != nil && b.ownClient && b.clientSource == rds && b.clientAddr == rds.Addr {
 		c := b.client
+		fc := b.fetchClient
 		b.mu.Unlock()
-		return c
+		return c, fc
 	}
 
 	newCli, buildErr := pkgredis.NewUniversalClient()
-	var oldCli redis.UniversalClient
-	if b.ownClient && b.client != nil {
-		oldCli = b.client
+	var newFetch redis.UniversalClient
+	if buildErr == nil && newCli != nil {
+		newFetch, buildErr = pkgredis.NewUniversalClient()
+		if buildErr != nil || newFetch == nil {
+			_ = newCli.Close()
+			newCli = nil
+		}
 	}
-	if buildErr != nil || newCli == nil {
+	var oldCli, oldFetch redis.UniversalClient
+	if b.ownClient {
+		oldCli = b.client
+		oldFetch = b.fetchClient
+	}
+	if buildErr != nil || newCli == nil || newFetch == nil {
 		b.client = nil
+		b.fetchClient = nil
 		b.ownClient = false
 		b.clientSource = nil
 		b.clientAddr = ""
 		b.mu.Unlock()
+		if oldFetch != nil {
+			_ = oldFetch.Close()
+		}
 		if oldCli != nil {
 			_ = oldCli.Close()
 		}
@@ -659,19 +726,23 @@ func (b *RedisStreamBroker) resolveRedisClient() redis.UniversalClient {
 				logger.Err(buildErr),
 			)
 		}
-		return nil
+		return nil, nil
 	}
 
 	b.client = newCli
+	b.fetchClient = newFetch
 	b.ownClient = true
 	b.clientSource = rds
 	b.clientAddr = rds.Addr
 	b.mu.Unlock()
 
+	if oldFetch != nil {
+		_ = oldFetch.Close()
+	}
 	if oldCli != nil {
 		_ = oldCli.Close()
 	}
-	return newCli
+	return newCli, newFetch
 }
 
 // Publish 向 Redis Streams 投递消息（XADD）；若全局 Redis 未初始化，则无缝回退至内存队列投递。
@@ -804,12 +875,20 @@ func (b *RedisStreamBroker) Subscribe(topic string, handler HandlerFunc, opts ..
 func (b *RedisStreamBroker) effectivePollInterval() time.Duration {
 	pollInterval := b.cfg.BlockTimeout
 	if pollInterval <= 0 {
-		return 50 * time.Millisecond
-	}
-	if pollInterval > 100*time.Millisecond {
-		return 50 * time.Millisecond
+		return time.Second
 	}
 	return pollInterval
+}
+
+func waitPollInterval(stopFetchCh <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-stopFetchCh:
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func anchorBroadcastStreamID(ctx context.Context, cli redis.UniversalClient, streamKey string) (string, bool) {
@@ -868,17 +947,15 @@ func (b *RedisStreamBroker) consumeBroadcastLoop(
 		default:
 		}
 
-		cli := b.resolveRedisClient()
-		if cli == nil {
+		cli, fetchCli := b.resolveRedisClients()
+		if cli == nil || fetchCli == nil {
 			lastCli = nil
 			anchored = false
 			lastID = ""
-			select {
-			case <-stopFetchCh:
+			if !waitPollInterval(stopFetchCh, pollInterval) {
 				return
-			case <-time.After(pollInterval):
-				continue
 			}
+			continue
 		}
 
 		if lastCli != nil && cli != lastCli {
@@ -893,12 +970,10 @@ func (b *RedisStreamBroker) consumeBroadcastLoop(
 				if fetchCtx.Err() != nil {
 					return
 				}
-				select {
-				case <-stopFetchCh:
+				if !waitPollInterval(stopFetchCh, pollInterval) {
 					return
-				case <-time.After(pollInterval):
-					continue
 				}
+				continue
 			}
 			lastID = id
 			anchored = true
@@ -909,7 +984,7 @@ func (b *RedisStreamBroker) consumeBroadcastLoop(
 			b.inspectStreamBacklog(fetchCtx, cli, streamKey, topic, "", true)
 		}
 
-		streams, err := cli.XRead(fetchCtx, &redis.XReadArgs{
+		streams, err := fetchCli.XRead(fetchCtx, &redis.XReadArgs{
 			Streams: []string{streamKey, lastID},
 			Count:   16,
 			Block:   pollInterval,
@@ -924,9 +999,12 @@ func (b *RedisStreamBroker) consumeBroadcastLoop(
 			select {
 			case <-stopFetchCh:
 				return
-			case <-time.After(pollInterval):
-				continue
+			default:
 			}
+			if !waitPollInterval(stopFetchCh, pollInterval) {
+				return
+			}
+			continue
 		}
 
 		for _, s := range streams {
@@ -985,16 +1063,14 @@ func (b *RedisStreamBroker) consumeStreamLoop(
 		default:
 		}
 
-		cli := b.resolveRedisClient()
-		if cli == nil {
+		cli, fetchCli := b.resolveRedisClients()
+		if cli == nil || fetchCli == nil {
 			lastCli = nil
 			groupCreated = false
-			select {
-			case <-stopFetchCh:
+			if !waitPollInterval(stopFetchCh, pollInterval) {
 				return
-			case <-time.After(pollInterval):
-				continue
 			}
+			continue
 		}
 		if cli != lastCli {
 			groupCreated = false
@@ -1009,12 +1085,10 @@ func (b *RedisStreamBroker) consumeStreamLoop(
 				if errors.Is(err, context.Canceled) || fetchCtx.Err() != nil {
 					return
 				}
-				select {
-				case <-stopFetchCh:
+				if !waitPollInterval(stopFetchCh, pollInterval) {
 					return
-				case <-time.After(pollInterval):
-					continue
 				}
+				continue
 			}
 			groupCreated = true
 		}
@@ -1031,7 +1105,7 @@ func (b *RedisStreamBroker) consumeStreamLoop(
 			}
 		}
 
-		streams, err := cli.XReadGroup(fetchCtx, &redis.XReadGroupArgs{
+		streams, err := fetchCli.XReadGroup(fetchCtx, &redis.XReadGroupArgs{
 			Group:    subOpts.Group,
 			Consumer: consumerName,
 			Streams:  []string{streamKey, ">"},
@@ -1046,24 +1120,42 @@ func (b *RedisStreamBroker) consumeStreamLoop(
 			if errors.Is(err, context.Canceled) || fetchCtx.Err() != nil {
 				return
 			}
-			if strings.Contains(err.Error(), "NOGROUP") {
-				groupCreated = false
-			}
 			select {
 			case <-stopFetchCh:
 				return
-			case <-time.After(pollInterval):
-				continue
+			default:
 			}
+			if strings.Contains(err.Error(), "NOGROUP") {
+				groupCreated = false
+			}
+			if !waitPollInterval(stopFetchCh, pollInterval) {
+				return
+			}
+			continue
 		}
 
-		for _, s := range streams {
-			for _, xmsg := range s.Messages {
-				if consumeCtx.Err() != nil {
-					return
-				}
-				b.processQueueMessage(consumeCtx, cli, streamKey, topic, subOpts, xmsg, handler)
+		var ackIDs []string
+		flushAck := func() {
+			if len(ackIDs) > 0 {
+				ackQueueMessages(cli, streamKey, subOpts.Group, ackIDs...)
+				ackIDs = nil
 			}
+		}
+		func() {
+			defer flushAck()
+			for _, s := range streams {
+				for _, xmsg := range s.Messages {
+					if consumeCtx.Err() != nil {
+						return
+					}
+					if b.processQueueMessage(consumeCtx, cli, streamKey, topic, subOpts, xmsg, handler) {
+						ackIDs = append(ackIDs, xmsg.ID)
+					}
+				}
+			}
+		}()
+		if consumeCtx.Err() != nil {
+			return
 		}
 	}
 }
@@ -1120,6 +1212,12 @@ func (b *RedisStreamBroker) reclaimPending(
 
 	maxDeliveries := int64(b.resolveMaxDeliveries(subOpts))
 	collector := resolveCollector(b.cfg.Metrics)
+	var ackIDs []string
+	defer func() {
+		if len(ackIDs) > 0 {
+			ackQueueMessages(cli, streamKey, subOpts.Group, ackIDs...)
+		}
+	}()
 	for _, xmsg := range msgs {
 		if consumeCtx.Err() != nil {
 			return false
@@ -1130,10 +1228,14 @@ func (b *RedisStreamBroker) reclaimPending(
 		}
 		collector.RecordMQConsume(b.cfg.ServiceName, topic, metrics.MQConsumeModeQueue, metrics.MQConsumeResultReclaimed, -1)
 		if pErr == nil && deliveryCount > maxDeliveries {
-			b.handlePoisonPillMessage(consumeCtx, cli, streamKey, topic, subOpts, xmsg, deliveryCount, maxDeliveries)
+			if b.handlePoisonPillMessage(consumeCtx, cli, streamKey, topic, subOpts, xmsg, deliveryCount, maxDeliveries) {
+				ackIDs = append(ackIDs, xmsg.ID)
+			}
 			continue
 		}
-		b.processQueueMessage(consumeCtx, cli, streamKey, topic, subOpts, xmsg, handler)
+		if b.processQueueMessage(consumeCtx, cli, streamKey, topic, subOpts, xmsg, handler) {
+			ackIDs = append(ackIDs, xmsg.ID)
+		}
 	}
 	return false
 }
@@ -1146,13 +1248,10 @@ func (b *RedisStreamBroker) processQueueMessage(
 	subOpts SubscribeOptions,
 	xmsg redis.XMessage,
 	handler HandlerFunc,
-) {
+) bool {
 	msg := decodeRedisStreamMessage(topic, xmsg)
 	outcome, _ := executeHandlerWithOutcome(consumeCtx, b, msg, subOpts, handler)
-	if !outcome.shouldAck() {
-		return
-	}
-	ackQueueMessage(cli, streamKey, subOpts.Group, xmsg.ID)
+	return outcome.shouldAck()
 }
 
 func (b *RedisStreamBroker) handlePoisonPillMessage(
@@ -1164,26 +1263,25 @@ func (b *RedisStreamBroker) handlePoisonPillMessage(
 	xmsg redis.XMessage,
 	deliveryCount int64,
 	maxDeliveries int64,
-) {
+) bool {
 	msg := decodeRedisStreamMessage(topic, xmsg)
 	collector := resolveCollector(b.cfg.Metrics)
 	if subOpts.DisableDLQ || strings.HasSuffix(msg.Topic, DLQTopicSuffix) {
 		collector.RecordMQConsume(b.cfg.ServiceName, msg.Topic, metrics.MQConsumeModeQueue, metrics.MQConsumeResultDLQ, 0)
-		ackQueueMessage(cli, streamKey, subOpts.Group, xmsg.ID)
-		return
+		return true
 	}
 	if consumeCtx.Err() != nil {
-		return
+		return false
 	}
 	msgCtx, span := ExtractMessageContext(consumeCtx, msg)
 	reason := fmt.Sprintf("max deliveries exceeded (%d > %d)", deliveryCount, maxDeliveries)
 	pubErr := publishToDLQ(msgCtx, b, msg, int(deliveryCount), reason)
 	span.End()
 	if pubErr != nil || consumeCtx.Err() != nil {
-		return
+		return false
 	}
 	collector.RecordMQConsume(b.cfg.ServiceName, msg.Topic, metrics.MQConsumeModeQueue, metrics.MQConsumeResultDLQ, 0)
-	ackQueueMessage(cli, streamKey, subOpts.Group, xmsg.ID)
+	return true
 }
 
 func (b *RedisStreamBroker) inspectStreamBacklog(
@@ -1270,10 +1368,13 @@ func getMessageDeliveryCount(ctx context.Context, cli redis.UniversalClient, str
 	return pending[0].RetryCount, nil
 }
 
-func ackQueueMessage(cli redis.UniversalClient, streamKey, group, msgID string) {
+func ackQueueMessages(cli redis.UniversalClient, streamKey, group string, msgIDs ...string) {
+	if len(msgIDs) == 0 {
+		return
+	}
 	ackCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_ = cli.XAck(ackCtx, streamKey, group, msgID).Err()
+	_ = cli.XAck(ackCtx, streamKey, group, msgIDs...).Err()
 }
 
 func cleanupConsumerIfNoPending(cli redis.UniversalClient, streamKey, group, consumerName string) {
@@ -1364,11 +1465,19 @@ func (b *RedisStreamBroker) Close(ctx context.Context) error {
 	}
 	ownClient := b.ownClient
 	cli := b.client
+	fetchCli := b.fetchClient
 	b.client = nil
+	b.fetchClient = nil
 	b.ownClient = false
 	b.clientSource = nil
 	b.clientAddr = ""
 	b.mu.Unlock()
+
+	// 先关闭专用于阻塞拉取的 fetchCli，立即打断正在阻塞的 XRead / XReadGroup 网络读；
+	// 主 cli 保留至在途消费、DLQ 转发与 XAck 排空完毕后再关闭。
+	if ownClient && fetchCli != nil {
+		_ = fetchCli.Close()
+	}
 
 	done := make(chan struct{})
 	go func() {

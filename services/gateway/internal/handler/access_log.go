@@ -24,6 +24,8 @@ const (
 	maxAccessLogQueryRunes = 512
 )
 
+var httpAccessLogger = logger.Component(httpAccessLogComponent)
+
 // gatewaySensitiveKeys 是网关审计、异常与访问日志共享的敏感字段脱敏清单。
 var gatewaySensitiveKeys = []string{
 	"contents", "card_content", "csv", "preview_digest", "download_url",
@@ -253,7 +255,7 @@ func httpAccessLogMiddleware(svcCtx *svc.ServiceContext, contractRuntime *Contra
 					}
 				}
 
-				accessLog := logger.Component(httpAccessLogComponent)
+				accessLog := httpAccessLogger
 				level := accessLogLevel(rawPath, httpStatus, bizCode, hasBiz, panicked)
 				switch level {
 				case logger.LevelDebug:

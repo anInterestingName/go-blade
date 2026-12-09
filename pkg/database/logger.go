@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ import (
 )
 
 const gormLogComponent = "gorm"
+
+var gormBaseLogger = logger.Component(gormLogComponent)
 
 // GormLogger 适配器结构体：实现 GORM 的 logger.Interface 接口。
 // 负责将 SQL 语句、受影响行数、慢查询与数据库错误以结构化字段接入 pkg/logger，
@@ -49,7 +52,15 @@ func (l *GormLogger) LogMode(level gormlogger.LogLevel) gormlogger.Interface {
 // Info 输出普通数据库信息日志至 pkg/logger（INFO 级别）。
 func (l *GormLogger) Info(ctx context.Context, msg string, data ...interface{}) {
 	if l.LogLevel >= gormlogger.Info {
-		logger.Component(gormLogComponent).WithCallerSkip(gormCallerSkip()).Info(
+		if gormBaseLogger.NeedsSource(slog.LevelInfo) {
+			gormBaseLogger.WithCallerSkip(gormCallerSkip()).Info(
+				ctx,
+				formatGormMessage(msg, data...),
+				logger.Event("db.info"),
+			)
+			return
+		}
+		gormBaseLogger.Info(
 			ctx,
 			formatGormMessage(msg, data...),
 			logger.Event("db.info"),
@@ -60,7 +71,7 @@ func (l *GormLogger) Info(ctx context.Context, msg string, data ...interface{}) 
 // Warn 输出数据库警告日志至 pkg/logger（真实 WARN 级别，无文本前缀）。
 func (l *GormLogger) Warn(ctx context.Context, msg string, data ...interface{}) {
 	if l.LogLevel >= gormlogger.Warn {
-		logger.Component(gormLogComponent).WithCallerSkip(gormCallerSkip()).Warn(
+		gormBaseLogger.WithCallerSkip(gormCallerSkip()).Warn(
 			ctx,
 			formatGormMessage(msg, data...),
 			logger.Event("db.warn"),
@@ -71,7 +82,7 @@ func (l *GormLogger) Warn(ctx context.Context, msg string, data ...interface{}) 
 // Error 输出数据库异常与错误日志至 pkg/logger（ERROR 级别）。
 func (l *GormLogger) Error(ctx context.Context, msg string, data ...interface{}) {
 	if l.LogLevel >= gormlogger.Error {
-		logger.Component(gormLogComponent).WithCallerSkip(gormCallerSkip()).Error(
+		gormBaseLogger.WithCallerSkip(gormCallerSkip()).Error(
 			ctx,
 			formatGormMessage(msg, data...),
 			logger.Event("db.error"),
@@ -87,36 +98,51 @@ func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (sql 
 	}
 
 	elapsed := time.Since(begin)
-	sqlText, rows := "[sensitive SQL]", int64(0)
-	if !sensitiveSQL(ctx) {
-		sqlText, rows = fc()
-	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = nil
 	}
 	err = observableSQLError(ctx, err)
 
-	dbLog := logger.Component(gormLogComponent).WithCallerSkip(gormCallerSkip())
+	isErr := err != nil && l.LogLevel >= gormlogger.Error
+	isSlow := !isErr && elapsed > l.SlowThreshold && l.SlowThreshold != 0 && l.LogLevel >= gormlogger.Warn
+	isInfo := !isErr && !isSlow && l.LogLevel >= gormlogger.Info
+	if !(isErr || isSlow || isInfo) {
+		return
+	}
+
+	sqlText, rows := "[sensitive SQL]", int64(0)
+	if !sensitiveSQL(ctx) && fc != nil {
+		sqlText, rows = fc()
+	}
 
 	switch {
-	case err != nil && l.LogLevel >= gormlogger.Error:
-		dbLog.Error(ctx, "database query failed",
+	case isErr:
+		gormBaseLogger.WithCallerSkip(gormCallerSkip()).Error(ctx, "database query failed",
 			logger.Event("db.error"),
 			logger.DurationMs(elapsed),
 			logger.Int64(logger.FieldRows, rows),
 			logger.String(logger.FieldSQL, sqlText),
 			logger.Err(err),
 		)
-	case elapsed > l.SlowThreshold && l.SlowThreshold != 0 && l.LogLevel >= gormlogger.Warn:
-		dbLog.Warn(ctx, "slow database query",
+	case isSlow:
+		gormBaseLogger.WithCallerSkip(gormCallerSkip()).Warn(ctx, "slow database query",
 			logger.Event("db.slow_query"),
 			logger.DurationMs(elapsed),
 			logger.Int64(logger.FieldSlowThresholdMs, l.SlowThreshold.Milliseconds()),
 			logger.Int64(logger.FieldRows, rows),
 			logger.String(logger.FieldSQL, sqlText),
 		)
-	case l.LogLevel >= gormlogger.Info:
-		dbLog.Info(ctx, "database query completed",
+	case isInfo:
+		if gormBaseLogger.NeedsSource(slog.LevelInfo) {
+			gormBaseLogger.WithCallerSkip(gormCallerSkip()).Info(ctx, "database query completed",
+				logger.Event("db.query"),
+				logger.DurationMs(elapsed),
+				logger.Int64(logger.FieldRows, rows),
+				logger.String(logger.FieldSQL, sqlText),
+			)
+			return
+		}
+		gormBaseLogger.Info(ctx, "database query completed",
 			logger.Event("db.query"),
 			logger.DurationMs(elapsed),
 			logger.Int64(logger.FieldRows, rows),
@@ -139,13 +165,21 @@ func gormCallerSkip() int {
 	if n == 0 {
 		return 1
 	}
+	frames := runtime.CallersFrames(pcs[:n])
 	extraSkip := 0
-	for i := 0; i < n; i++ {
-		frame, _ := runtime.CallersFrames(pcs[i : i+1]).Next()
-		if !isGormOrLoggerFrame(frame.File) {
+	var lastPC uintptr
+	for {
+		frame, more := frames.Next()
+		if frame.PC != lastPC {
+			lastPC = frame.PC
+			if !isGormOrLoggerFrame(frame.File) {
+				break
+			}
+			extraSkip++
+		}
+		if !more {
 			break
 		}
-		extraSkip++
 	}
 	if extraSkip < 1 {
 		return 1

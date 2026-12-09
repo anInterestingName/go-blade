@@ -227,12 +227,38 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		}
 	}
 
-	var rechargeID snowflake.ID
-	var paymentID snowflake.ID
-	var request channel.CheckoutRequest
-	var adapter channel.Adapter
+	addresses, err := s.Configuration.Addresses(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	preRoute, err := s.Configuration.ResolveRoute(ctx, session, method, terminal)
+	if err != nil {
+		var code *xerr.CodeError
+		if errors.As(err, &code) && code.Code == xerr.CommerceUnavailable {
+			return nil, domain.Fail(xerr.CommerceRechargeUnavailable)
+		}
+		return nil, err
+	}
+	notifyURL := configuration.ResolveMerchantNotifyURL(addresses.NotifyOrigin, preRoute.NotifyURL, preRoute.Channel, preRoute.MerchantID.String())
+	if notifyURL == "" {
+		clear(preRoute.Fields)
+		return nil, domain.Fail(xerr.CommerceRechargeUnavailable)
+	}
+	// 在开启事务与加锁前完成 AES-GCM 解密、RSA/凭据解析与适配器构造，防止适配器报错造成孤儿单或优惠码占坑泄漏。
+	adapter, err := s.adapter(preRoute)
+	clear(preRoute.Fields)
+	if err != nil {
+		return nil, domain.Fail(xerr.CommerceUnavailable)
+	}
+
+	var (
+		rechargeID snowflake.ID
+		paymentID  snowflake.ID
+		request    channel.CheckoutRequest
+		created    bool
+	)
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
-		adapter = nil
+		created = false
 		owner, dept := snowflake.ID(tx.Actor.UserID), snowflake.ID(tx.Actor.DeptID)
 		// 严格固定锁序 1：blade_commerce_asset_account。
 		account, err := asset.LockAccount(ctx, tx, owner, dept, true)
@@ -261,21 +287,7 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			return domain.Fail(xerr.CommerceConflict)
 		}
 
-		// 严格固定锁序 2 & 3：blade_commerce_promo_campaign → blade_commerce_promo_code。
-		var lockedPromo promo.LockedPromo
-		if hasPromo {
-			lockedPromo, err = promo.LockForCheckout(tx, normalizedPromo)
-			if err != nil {
-				return err
-			}
-		}
-
-		addresses, err := s.Configuration.Addresses(ctx, tx)
-		if err != nil {
-			return err
-		}
-
-		// 严格固定锁序 4：blade_commerce_recharge_package / blade_commerce_custom_recharge_policy。
+		// 严格固定锁序 2：blade_commerce_recharge_package / blade_commerce_custom_recharge_policy (FOR SHARE)。
 		var (
 			originalAmount  int64
 			basePoints      int64
@@ -337,7 +349,8 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			orderPolicyRev = policyRevision
 		}
 
-		route, err := s.Configuration.ResolveRoute(ctx, tx, method, terminal)
+		// 保持配置路由 FOR SHARE 串行契约并跳过 AES-GCM 解密，同时核对事务前预读快照未发生商户或凭据漂移。
+		routeMeta, err := s.Configuration.LockActiveRouteMeta(ctx, tx, method, terminal)
 		if err != nil {
 			var code *xerr.CodeError
 			if errors.As(err, &code) && code.Code == xerr.CommerceUnavailable {
@@ -345,10 +358,12 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			}
 			return err
 		}
-		notifyURL := configuration.ResolveMerchantNotifyURL(addresses.NotifyOrigin, route.NotifyURL, route.Channel, route.MerchantID.String())
-		if notifyURL == "" {
-			clear(route.Fields)
-			return domain.Fail(xerr.CommerceRechargeUnavailable)
+		if routeMeta.MerchantID != preRoute.MerchantID ||
+			routeMeta.Channel != preRoute.Channel ||
+			routeMeta.MerchantRevision != preRoute.MerchantRevision ||
+			routeMeta.CredentialVersion != preRoute.CredentialVersion ||
+			routeMeta.NotifyURL != preRoute.NotifyURL {
+			return domain.Fail(xerr.CommerceConflict)
 		}
 
 		now := domain.Now()
@@ -363,18 +378,22 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		promoCodeSnapshot := ""
 
 		if hasPromo {
-			campUsed, codeUsed, hasActiveReserve, countErr := promo.CountBuyerUsage(tx, lockedPromo.Campaign.ID, lockedPromo.Code.ID, owner)
+			// 先只读加载优惠快照并统计买家用量、核算价格与防漂移校验，延后到事务末期再通过 lock_version 条件更新预留配额。
+			promoSnap, snapErr := promo.LoadForCheckout(tx, normalizedPromo)
+			if snapErr != nil {
+				return snapErr
+			}
+			campUsed, codeUsed, hasActiveReserve, countErr := promo.CountBuyerUsage(tx, promoSnap.Campaign.ID, promoSnap.Code.ID, owner)
 			if countErr != nil {
-				clear(route.Fields)
 				return countErr
 			}
 			pricingRes, evalErr := promo.EvaluatePricing(promo.PricingInput{
-				Campaign:             lockedPromo.Campaign,
-				Code:                 lockedPromo.Code,
-				BatchState:           lockedPromo.BatchState,
+				Campaign:             promoSnap.Campaign,
+				Code:                 promoSnap.Code,
+				BatchState:           promoSnap.BatchState,
 				Now:                  now,
 				PricingMode:          pricingMode,
-				Channel:              route.Channel,
+				Channel:              routeMeta.Channel,
 				OriginalAmountFen:    originalAmount,
 				BasePoints:           basePoints,
 				TierBonusPoints:      tierBonusPoints,
@@ -383,18 +402,15 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 				HasActiveReservation: hasActiveReserve,
 			})
 			if evalErr != nil {
-				clear(route.Fields)
 				return evalErr
 			}
 			// 报价防漂移校验：实付或总积分与买家确认值不一致时绝不静默按原价建单，立即返回 48206。
 			if pricingRes.PayableAmountFen != expectedAmountFen || pricingRes.FinalPoints != expectedPoints {
-				clear(route.Fields)
 				return domain.Fail(xerr.CommerceSaleChanged)
 			}
 
-			usageID, reserveErr := promo.ReserveUsage(tx, lockedPromo, owner, rechargeID, pricingRes, now)
+			usageID, reserveErr := promo.ReserveUsage(tx, promoSnap, owner, rechargeID, pricingRes, now)
 			if reserveErr != nil {
-				clear(route.Fields)
 				return reserveErr
 			}
 			payableAmount = pricingRes.PayableAmountFen
@@ -403,13 +419,9 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 			orderBonusPoints = pricingRes.TierBonusPoints
 			promoBonusPoints = pricingRes.PromoBonusPoints
 			promoUsageID = usageID
-			promoCodeSnapshot = lockedPromo.Code.DisplayCode
+			promoCodeSnapshot = promoSnap.Code.DisplayCode
 		}
 
-		adapter, err = s.adapter(route)
-		if err != nil {
-			return domain.Fail(xerr.CommerceUnavailable)
-		}
 		request = channel.CheckoutRequest{
 			OrderNo: paymentID.String(), Method: method, Terminal: terminal,
 			Subject: "积分充值", AmountFen: payableAmount, ExpiresAt: now.Add(checkoutTTL),
@@ -431,20 +443,26 @@ func (s Service) Checkout(ctx context.Context, req *v1.CheckoutRechargeRequest) 
 		if err := tx.DB.Table("blade_commerce_recharge_order").Create(order).Error; err != nil {
 			return err
 		}
-		return tx.DB.Table("blade_commerce_payment_order").Create(map[string]any{
-			"id": paymentID, "recharge_id": rechargeID, "merchant_id": route.MerchantID, "channel": route.Channel,
-			"merchant_revision": route.MerchantRevision, "credential_version": route.CredentialVersion,
+		if err := tx.DB.Table("blade_commerce_payment_order").Create(map[string]any{
+			"id": paymentID, "recharge_id": rechargeID, "merchant_id": routeMeta.MerchantID, "channel": routeMeta.Channel,
+			"merchant_revision": routeMeta.MerchantRevision, "credential_version": routeMeta.CredentialVersion,
 			"method": method, "terminal": terminal, "merchant_order_no": request.OrderNo, "state": "CREATED",
 			"tenant_id": tx.Tenant, "expires_at": request.ExpiresAt, "next_check_at": now.Add(firstCheckDelay),
 			"create_time": now, "update_time": now,
-		}).Error
+		}).Error; err != nil {
+			return err
+		}
+		created = true
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if adapter != nil {
-		if err := submit(ctx, session, adapter, paymentID, request); err != nil {
-			return nil, err
+	if created {
+		if adapter != nil {
+			if err := submit(ctx, session, adapter, paymentID, request); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return s.GetMine(ctx, rechargeID.String())

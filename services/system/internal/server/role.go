@@ -234,7 +234,7 @@ func (s *SystemServer) DeleteRoles(ctx context.Context, req *systemv1.DeleteRole
 	}
 
 	var affected int64
-	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	hasOutbox := s.svcCtx.MQBroker != nil && sysHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&model.Role{}).Where("id IN ? AND is_deleted = 0", req.Ids).Update("is_deleted", 1)
 		if res.Error != nil {

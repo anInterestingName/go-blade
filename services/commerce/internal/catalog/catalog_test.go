@@ -16,12 +16,14 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/config"
+	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/persistence"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	gormlogger "gorm.io/gorm/logger"
 )
 
@@ -349,4 +351,61 @@ func TestResolveEffectiveCoverIDAndUniqueValidation(t *testing.T) {
 		_, err = validateShelfDisplayMode(bad)
 		require.Error(t, err, bad)
 	}
+}
+
+// TestParentShareVsParentForUpdateLockClauses 验证 Parent/ParentShare 使用 SHARE 锁而 ParentForUpdate 使用 UPDATE 锁。
+func TestParentShareVsParentForUpdateLockClauses(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	for _, plugin := range []gorm.Plugin{
+		tenant.NewTenantPlugin(),
+		database.NewAuditPlugin(),
+		database.NewDataScopePlugin(),
+	} {
+		require.NoError(t, db.Use(plugin))
+	}
+	require.NoError(t, persistence.InitSQLiteSchema(context.Background(), db))
+
+	ctx := jwt.WithClaims(
+		database.WithDataScope(tenant.WithTenant(context.Background(), "shop"), database.DataScope{Type: database.DataScopeAll}),
+		&jwt.BladeClaims{TenantID: "shop", UserID: 8, DeptID: 10, Category: jwt.TokenTypeAccess},
+	)
+	store := persistence.New(db, "shop")
+	cat := model.Category{Name: "分类"}
+	require.NoError(t, store.Create(ctx, &cat))
+	prod := model.Product{CategoryID: cat.ID, Code: "lock-prod", Name: "锁测试商品", DeliveryType: model.DeliveryCard}
+	require.NoError(t, store.Create(ctx, &prod))
+	sku := model.SKU{ProductID: prod.ID, Code: "lock-sku", Name: "锁测试规格", PointsPrice: 100}
+	require.NoError(t, store.Create(ctx, &sku))
+
+	var recorded []string
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:capture_parent_locks", func(tx *gorm.DB) {
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok {
+				recorded = append(recorded, tx.Statement.Table+":"+lk.Strength)
+			}
+		}
+	}))
+
+	sess, err := domain.Open(ctx, db, "shop")
+	require.NoError(t, err)
+
+	recorded = nil
+	_, _, err = Parent(ctx, sess, sku.ID, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"blade_commerce_product:SHARE", "blade_commerce_sku:SHARE"}, recorded)
+
+	recorded = nil
+	_, _, err = ParentShare(ctx, sess, sku.ID, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"blade_commerce_product:SHARE", "blade_commerce_sku:SHARE"}, recorded)
+
+	recorded = nil
+	_, _, err = ParentForUpdate(ctx, sess, sku.ID, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"blade_commerce_product:UPDATE", "blade_commerce_sku:UPDATE"}, recorded)
 }

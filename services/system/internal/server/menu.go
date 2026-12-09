@@ -182,14 +182,14 @@ func (s *SystemServer) DeleteMenus(ctx context.Context, req *systemv1.DeleteMenu
 		return nil, status.Error(codes.InvalidArgument, "存在子菜单或按钮，请先处理子项")
 	}
 	var affected int64
-	hasOutbox := s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{})
+	hasOutbox := s.svcCtx.MQBroker != nil && sysHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&model.Menu{}).Where("id IN ? AND is_deleted = 0", req.Ids).Update("is_deleted", 1)
 		if res.Error != nil {
 			return res.Error
 		}
 		affected = res.RowsAffected
-		if affected > 0 && tx.Migrator().HasTable(&model.TopMenuSetting{}) {
+		if affected > 0 && sysHasTable(tx, &model.TopMenuSetting{}, "blade_top_menu_setting") {
 			if err := tx.Session(&gorm.Session{NewDB: true}).WithContext(tenant.WithCrossTenant(ctx)).
 				Where("menu_id IN ?", req.Ids).
 				Delete(&model.TopMenuSetting{}).Error; err != nil {

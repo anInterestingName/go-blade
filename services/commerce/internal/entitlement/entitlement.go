@@ -123,7 +123,7 @@ func (e Service) Bind(ctx context.Context, r *v1.BindFileRequest) (*v1.FileBindi
 	var binding model.ProductAsset
 	var sale, lock int64
 	err = s.Transaction(ctx, func(tx *domain.Session) error {
-		p, sk, err := catalog.Parent(ctx, tx, sku, true)
+		p, sk, err := catalog.ParentForUpdate(ctx, tx, sku, true)
 		if err != nil {
 			return err
 		}

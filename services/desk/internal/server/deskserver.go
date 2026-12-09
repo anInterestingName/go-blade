@@ -4,7 +4,9 @@ package server
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-blade/api/events"
@@ -202,6 +204,51 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 	}, nil
 }
 
+type deskTableCacheKey struct {
+	pool  any
+	table string
+}
+
+var (
+	deskTableCacheMu sync.RWMutex
+	deskTableCache   = make(map[deskTableCacheKey]struct{})
+)
+
+func deskDBCacheKey(db *gorm.DB) any {
+	if db.Config != nil && db.Config.ConnPool != nil && reflect.TypeOf(db.Config.ConnPool).Comparable() {
+		return db.Config.ConnPool
+	}
+	return db
+}
+
+// deskHasTable 按数据库连接池/实例缓存表存在性（仅缓存 exists==true，避免污染多 DB 单测与先建服务后建表场景）。
+func deskHasTable(db *gorm.DB, dst any, table string) bool {
+	if db == nil {
+		return false
+	}
+	m := db.Migrator()
+	if m == nil {
+		return false
+	}
+	key := deskTableCacheKey{pool: deskDBCacheKey(db), table: table}
+	deskTableCacheMu.RLock()
+	_, hit := deskTableCache[key]
+	deskTableCacheMu.RUnlock()
+	if hit {
+		return true
+	}
+	if !m.HasTable(dst) {
+		return false
+	}
+	deskTableCacheMu.Lock()
+	if len(deskTableCache) >= 4096 {
+		clear(deskTableCache)
+	}
+	deskTableCache[key] = struct{}{}
+	deskTableCacheMu.Unlock()
+	return true
+}
+
 // saveNoticeWithOutbox 在同一本地数据库事务中执行公告持久化并写入 `blade_mq_outbox` 本地消息表（若存在表结构），
 // 事务提交后立即触发一次 OutboxRelay 扫描投递；若测试环境未建 Outbox 表则回退至直接发布，保障零双写丢失隐患。
 func (s *DeskServer) saveNoticeWithOutbox(
@@ -221,7 +268,7 @@ func (s *DeskServer) saveNoticeWithOutbox(
 		ReleaseTime: releaseTime,
 	}
 
-	if s.svcCtx.MQBroker != nil && s.svcCtx.DB.Migrator().HasTable(&mq.OutboxRecord{}) {
+	if s.svcCtx.MQBroker != nil && deskHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox") {
 		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, events.TopicNoticePublished, ev, bizFn, mq.WithKey(tenantID)); err != nil {
 			return err
 		}

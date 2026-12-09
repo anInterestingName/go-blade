@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
@@ -272,9 +274,54 @@ func (l *TokenLogic) verifyEmailAccount(req *types.TokenReq) (*jwt.TokenPayload,
 	return &jwt.TokenPayload{TenantID: user.TenantID, UserID: user.ID.Int64(), DeptID: user.DeptID.Int64(), RoleID: user.RoleID, RoleName: roles, Account: user.Account, UserName: user.Name, NickName: user.RealName}, &user, nil
 }
 
+type authTableCacheKey struct {
+	pool  any
+	table string
+}
+
+var (
+	authTableCacheMu sync.RWMutex
+	authTableCache   = make(map[authTableCacheKey]struct{})
+)
+
+func authDBCacheKey(db *gorm.DB) any {
+	if db.Config != nil && db.Config.ConnPool != nil && reflect.TypeOf(db.Config.ConnPool).Comparable() {
+		return db.Config.ConnPool
+	}
+	return db
+}
+
+// authHasTable 按数据库连接池/实例缓存表存在性（仅缓存 exists==true，避免污染多 DB 单测与先建服务后建表场景）。
+func authHasTable(db *gorm.DB, dst any, table string) bool {
+	if db == nil {
+		return false
+	}
+	m := db.Migrator()
+	if m == nil {
+		return false
+	}
+	key := authTableCacheKey{pool: authDBCacheKey(db), table: table}
+	authTableCacheMu.RLock()
+	_, hit := authTableCache[key]
+	authTableCacheMu.RUnlock()
+	if hit {
+		return true
+	}
+	if !m.HasTable(dst) {
+		return false
+	}
+	authTableCacheMu.Lock()
+	if len(authTableCache) >= 4096 {
+		clear(authTableCache)
+	}
+	authTableCache[key] = struct{}{}
+	authTableCacheMu.Unlock()
+	return true
+}
+
 func (l *TokenLogic) resolveRoleName(ctx context.Context, user model.User) (string, error) {
 	roleIDs := parseRoleIDs(user.RoleID)
-	if len(roleIDs) > 0 && l.svcCtx.DB != nil && l.svcCtx.DB.Migrator().HasTable(&model.Role{}) {
+	if len(roleIDs) > 0 && authHasTable(l.svcCtx.DB, &model.Role{}, "blade_role") {
 		var roles []model.Role
 		if err := l.svcCtx.DB.WithContext(ctx).Where("id IN ? AND is_deleted = 0", roleIDs).Order("sort asc, id asc").Find(&roles).Error; err != nil {
 			return "", xerr.NewErrMsg("查询用户角色异常")

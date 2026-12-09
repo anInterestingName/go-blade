@@ -20,7 +20,7 @@ func (s *Store) reference(ctx context.Context, id snowflake.ID, dest any) error 
 	lock := ""
 	switch s.db.Dialector.Name() {
 	case database.DriverPostgres:
-		lock = " FOR UPDATE"
+		lock = " FOR SHARE"
 	}
 	if reflect.ValueOf(dest).Elem().FieldByName("IsDeleted").IsValid() {
 		query += " AND is_deleted = 0"
