@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-blade/pkg/crypto"
 	"github.com/go-blade/pkg/httputil"
@@ -69,8 +71,8 @@ var secretNormalizedKeys = map[string]struct{}{
 }
 
 var (
-	extraSecretKeysMu sync.RWMutex
-	extraSecretKeys   = make(map[string]struct{})
+	extraSecretKeysWriteMu sync.Mutex
+	extraSecretKeysPtr     atomic.Pointer[map[string]struct{}]
 )
 
 var phoneNormalizedKeys = map[string]struct{}{
@@ -89,20 +91,33 @@ func RegisterSensitiveKeys(keys ...string) {
 	if len(keys) == 0 {
 		return
 	}
-	extraSecretKeysMu.Lock()
-	defer extraSecretKeysMu.Unlock()
-	for _, k := range keys {
-		if norm := normalizeKey(k); norm != "" {
-			extraSecretKeys[norm] = struct{}{}
+	extraSecretKeysWriteMu.Lock()
+	defer extraSecretKeysWriteMu.Unlock()
+	cur := extraSecretKeysPtr.Load()
+	next := make(map[string]struct{}, len(keys)+func() int {
+		if cur == nil {
+			return 0
+		}
+		return len(*cur)
+	}())
+	if cur != nil {
+		for k := range *cur {
+			next[k] = struct{}{}
 		}
 	}
+	for _, k := range keys {
+		if norm := normalizeKey(k); norm != "" {
+			next[norm] = struct{}{}
+		}
+	}
+	extraSecretKeysPtr.Store(&next)
 }
 
 // ResetSensitiveKeys 清空通过 RegisterSensitiveKeys 注册的额外敏感字段键名（主要用于单元测试隔离）。
 func ResetSensitiveKeys() {
-	extraSecretKeysMu.Lock()
-	defer extraSecretKeysMu.Unlock()
-	extraSecretKeys = make(map[string]struct{})
+	extraSecretKeysWriteMu.Lock()
+	defer extraSecretKeysWriteMu.Unlock()
+	extraSecretKeysPtr.Store(nil)
 }
 
 func isSecretNormalizedKey(norm string, scopedKeys map[string]struct{}) bool {
@@ -114,10 +129,12 @@ func isSecretNormalizedKey(norm string, scopedKeys map[string]struct{}) bool {
 			return true
 		}
 	}
-	extraSecretKeysMu.RLock()
-	_, ok := extraSecretKeys[norm]
-	extraSecretKeysMu.RUnlock()
-	return ok
+	if extra := extraSecretKeysPtr.Load(); extra != nil {
+		if _, ok := (*extra)[norm]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // MaskPhone 对手机号码字符串执行掩码脱敏，委托给 pkg/crypto.MaskPhone。
@@ -203,6 +220,33 @@ func buildScopedKeySet(keys []string) map[string]struct{} {
 	return set
 }
 
+// SensitiveKeySet 预构建的实例化敏感字段归一化集合，供热路径中间件启动期构建、请求期零分配复用。
+type SensitiveKeySet struct {
+	keys map[string]struct{}
+}
+
+// NewSensitiveKeySet 基于给定敏感键名预构建不可变归一化集合。
+func NewSensitiveKeySet(keys ...string) *SensitiveKeySet {
+	return &SensitiveKeySet{keys: buildScopedKeySet(keys)}
+}
+
+func (s *SensitiveKeySet) scopedMap() map[string]struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.keys
+}
+
+// MaskRequestBody 使用预构建敏感键集合对请求正文执行单趟 JSON 脱敏。
+func (s *SensitiveKeySet) MaskRequestBody(raw []byte) string {
+	return maskRequestBodyWithScopedKeys(raw, s.scopedMap())
+}
+
+// MaskRawQuery 使用预构建敏感键集合对 URL 查询参数执行脱敏。
+func (s *SensitiveKeySet) MaskRawQuery(rawQuery string) string {
+	return maskRawQueryWithScopedKeys(rawQuery, s.scopedMap())
+}
+
 // MaskRequestBody 仅记录可递归脱敏的 JSON 对象或数组，省略 CSV、表单、标量和损坏正文。
 // 原始请求流由调用方保留给业务处理器，省略日志正文不影响文件导入。
 func MaskRequestBody(raw []byte) string {
@@ -211,22 +255,53 @@ func MaskRequestBody(raw []byte) string {
 
 // MaskRequestBodyWithScopedKeys 与 MaskRequestBody 语义一致，额外支持调用方传入实例级敏感字段键名。
 func MaskRequestBodyWithScopedKeys(raw []byte, scopedKeys ...string) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return ""
-	}
-	return maskRequestBodyWithScopedKeys(trimmed, buildScopedKeySet(scopedKeys))
+	return maskRequestBodyWithScopedKeys(raw, buildScopedKeySet(scopedKeys))
 }
 
 func maskRequestBodyWithScopedKeys(raw []byte, scopedKeys map[string]struct{}) string {
+	masked, _, _ := maskRequestBodyAndExtractIdentity(raw, scopedKeys, false)
+	return masked
+}
+
+func maskRequestBodyAndExtractIdentity(raw []byte, scopedKeys map[string]struct{}, needIdentity bool) (maskedBody, tenantID, account string) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return ""
+		return "", "", ""
 	}
-	if (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid(trimmed) {
-		return OmittedRequestBody
+	if trimmed[0] != '{' && trimmed[0] != '[' {
+		return OmittedRequestBody, "", ""
 	}
-	return maskJSONWithScopedKeys(trimmed, scopedKeys)
+
+	var data any
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	if err := decoder.Decode(&data); err != nil {
+		return OmittedRequestBody, "", ""
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return OmittedRequestBody, "", ""
+	}
+
+	if needIdentity {
+		if m, ok := data.(map[string]any); ok {
+			if v, ok := m["account"].(string); ok {
+				account = strings.TrimSpace(v)
+			}
+			if v, ok := m["tenant_id"].(string); ok && strings.TrimSpace(v) != "" {
+				tenantID = strings.TrimSpace(v)
+			} else if v, ok := m["tenantId"].(string); ok && strings.TrimSpace(v) != "" {
+				tenantID = strings.TrimSpace(v)
+			}
+		}
+	}
+
+	masked := maskValue(data, scopedKeys)
+	out, err := json.Marshal(masked)
+	if err != nil {
+		return OmittedRequestBody, tenantID, account
+	}
+	return string(out), tenantID, account
 }
 
 // SanitizeRecordedRequestBody 对即将写入本地日志的请求正文执行幂等脱敏，
@@ -341,16 +416,58 @@ func isQueryKeyInSet(decodedKey string, set map[string]struct{}) bool {
 	return false
 }
 
+func isASCIISpace(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeKey(key string) string {
-	var b strings.Builder
-	b.Grow(len(key))
-	for _, r := range strings.ToLower(strings.TrimSpace(key)) {
-		if r == '_' || r == '-' || r == ' ' {
+	start, end := 0, len(key)
+	for start < end && isASCIISpace(key[start]) {
+		start++
+	}
+	for end > start && isASCIISpace(key[end-1]) {
+		end--
+	}
+	if start == end {
+		return ""
+	}
+	s := key[start:end]
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			var b strings.Builder
+			b.Grow(len(s))
+			for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+				if r == '_' || r == '-' || r == ' ' {
+					continue
+				}
+				b.WriteRune(r)
+			}
+			return b.String()
+		}
+	}
+	var stackBuf [64]byte
+	var buf []byte
+	if len(s) <= len(stackBuf) {
+		buf = stackBuf[:0]
+	} else {
+		buf = make([]byte, 0, len(s))
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c == '_' || c == '-' || c == ' ' {
 			continue
 		}
-		b.WriteRune(r)
+		buf = append(buf, c)
 	}
-	return b.String()
+	return string(buf)
 }
 
 func maskValue(v any, scopedKeys map[string]struct{}) any {
@@ -563,6 +680,7 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 			opt(&cfg)
 		}
 	}
+	trustedNets := httputil.ParseTrustedCIDRs(cfg.trustedCIDRs)
 
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -579,7 +697,7 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 			contentType := strings.ToLower(r.Header.Get("Content-Type"))
 			isMultipart := strings.HasPrefix(contentType, "multipart/")
 
-			if r.Body != nil && !isMultipart && !payloadOmitted {
+			if r.Body != nil && r.Body != http.NoBody && !isMultipart && !payloadOmitted {
 				r, bodyBytes, bodyTruncated = httputil.CaptureRequestBody(r, cfg.maxBodyBytes)
 			}
 
@@ -619,10 +737,11 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 			} else if bodyTruncated {
 				maskedBody = OmittedRequestBody
 			} else if len(bodyBytes) > 0 {
-				maskedBody = maskRequestBodyWithScopedKeys(bodyBytes, cfg.scopedKeys)
-				// 若未登录（例如登录接口 /blade-auth/oauth/token），尝试从 JSON 请求体补充 account 与 tenant_id
-				if account == "" || tenantID == "" || tenantID == tenant.DefaultTenantID {
-					bodyTenant, bodyAcc := extractIdentityFromJSON(bodyBytes)
+				// 仅在未认证请求（如登录接口）从单趟 JSON 解码结果中补充身份，避免已登录请求被请求体租户篡改或二次反序列化。
+				needIdentity := claims == nil && (account == "" || tenantID == "" || tenantID == tenant.DefaultTenantID)
+				var bodyTenant, bodyAcc string
+				maskedBody, bodyTenant, bodyAcc = maskRequestBodyAndExtractIdentity(bodyBytes, cfg.scopedKeys, needIdentity)
+				if needIdentity {
 					if account == "" && bodyAcc != "" {
 						account = bodyAcc
 					}
@@ -638,6 +757,10 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 			} else if r.URL != nil && r.URL.RawQuery != "" {
 				query = maskRawQueryWithScopedKeys(r.URL.RawQuery, cfg.scopedKeys)
 			}
+			clientIP, hasClientIP := httputil.ClientIPFromContext(ctx)
+			if !hasClientIP {
+				clientIP = httputil.ExtractClientIPWithNets(r, trustedNets)
+			}
 			entry := Entry{
 				ID:          snowflake.NextID(),
 				TenantID:    tenantID,
@@ -650,7 +773,7 @@ func AuditMiddleware(serviceName string, recorder Recorder, opts ...AuditOption)
 				RequestBody: maskedBody,
 				StatusCode:  rec.StatusCode(),
 				DurationMs:  time.Since(start).Milliseconds(),
-				ClientIP:    httputil.ExtractClientIP(r, cfg.trustedCIDRs...),
+				ClientIP:    clientIP,
 				TraceID:     traceID,
 				CreatedAt:   time.Now().UTC(),
 			}
@@ -676,20 +799,4 @@ func isAuditableMethod(method string) bool {
 	default:
 		return false
 	}
-}
-
-func extractIdentityFromJSON(raw []byte) (tenantID string, account string) {
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return "", ""
-	}
-	if v, ok := m["account"].(string); ok {
-		account = strings.TrimSpace(v)
-	}
-	if v, ok := m["tenant_id"].(string); ok && strings.TrimSpace(v) != "" {
-		tenantID = strings.TrimSpace(v)
-	} else if v, ok := m["tenantId"].(string); ok && strings.TrimSpace(v) != "" {
-		tenantID = strings.TrimSpace(v)
-	}
-	return tenantID, account
 }

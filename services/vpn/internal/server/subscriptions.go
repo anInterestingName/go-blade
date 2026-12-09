@@ -76,6 +76,7 @@ type subscription struct {
 	CancelState           int16
 	CancelledAt           int64
 	CancelReason          string
+	CancelNextAttempt     *time.Time
 	ResetState            int16
 	ResetPreOffset        int64
 	FailureCode           string

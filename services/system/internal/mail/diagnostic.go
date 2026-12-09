@@ -17,6 +17,7 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/pkg/xerr"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 )
 
@@ -35,6 +36,8 @@ if current > tonumber(ARGV[1]) then
 end
 return 1
 `
+
+var mailTestRateLimitScript = zeroredis.NewScript(mailTestRateLimitLua)
 
 // DiagnoseChannel 按 CREDENTIAL -> NETWORK_TLS -> AUTH -> TEST_DELIVERY 顺序执行四段连通性诊断与可选测试发信。
 // 当 test_recipient 非空时执行单租户每分钟频控（48412）、发送测试邮件并追加脱敏投递日志；
@@ -424,9 +427,9 @@ func (s *Service) allowTestSend(ctx context.Context, tenantID string) bool {
 	const window = time.Minute
 
 	if s.redis != nil {
-		res, err := s.redis.EvalCtx(
+		res, err := s.redis.ScriptRunCtx(
 			ctx,
-			mailTestRateLimitLua,
+			mailTestRateLimitScript,
 			[]string{key},
 			strconv.Itoa(limit),
 			strconv.FormatInt(window.Milliseconds(), 10),

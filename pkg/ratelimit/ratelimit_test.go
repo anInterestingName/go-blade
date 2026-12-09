@@ -327,3 +327,26 @@ func TestLimiter_MemoryPeriodicCleanupAndEviction(t *testing.T) {
 		assert.Equal(t, defaultMaxMemoryEntries, heapLen)
 	})
 }
+
+func BenchmarkRateLimiterAllow(b *testing.B) {
+	pkgredis.SetRedis(nil)
+	ctx := context.Background()
+
+	b.Run("disabled_lockfree", func(b *testing.B) {
+		limiter := NewDynamicLimiter(Config{Rate: 0, Window: time.Second})
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_, _ = limiter.Allow(ctx, "000000:/api/ping:127.0.0.1")
+		}
+	})
+
+	b.Run("memory_hit", func(b *testing.B) {
+		limiter := NewLimiter(Config{Rate: 1_000_000, Window: time.Minute})
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_, _ = limiter.Allow(ctx, "000000:/api/ping:127.0.0.1")
+		}
+	})
+}

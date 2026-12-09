@@ -1386,3 +1386,15 @@ func TestLoad_PlatformTenantErrorProfileBeforeInvokeAndQueryAliases(t *testing.T
 		require.Contains(t, err.Error(), "collides with query_aliases")
 	})
 }
+
+func BenchmarkFieldsOf(b *testing.B) {
+	desc := bladev1.File_api_proto_blade_v1_contract_proto.Messages().ByName("MethodOptions")
+	if desc == nil {
+		b.Fatal("missing MethodOptions descriptor")
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = contract.FieldsOf(desc)
+	}
+}

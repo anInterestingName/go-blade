@@ -42,8 +42,8 @@
 | | `PERF-BE-02` | `services/auth,resource,commerce,vpn` | P0 | 无 | [x] | 解除共享热行 `FOR UPDATE` 串行锁死，移出锁内 gRPC/bcrypt/DNS I/O |
 | | `PERF-BE-03` | `services/commerce,vpn,auth,system,desk` | P0 | 无 | [x] | 消除履约 100× PG 子事务、VPN 取消死循环与热路径 `HasTable`/`HasColumn` |
 | **Wave 2**<br>热路径治本 | `PERF-BE-04` | `services/gateway,system`, `pkg/rpc`, `api` | P0 | `BE-01` | [ ] | 鉴权/授权缓存化，消除 `system` 单次授权 10–13 次 SQL 放大与每请求重建服务实例 |
-| | `PERF-BE-05` | `services/gateway`, `pkg` | P1 | `BE-01` | [ ] | 网关契约反射缓存、消除 9× 路由查找、审计 4 趟解析与全库 `EVALSHA` |
-| | `PERF-BE-06` | `deploy/sql`, `auth,system,desk,commerce` | P0 | `BE-03` | [ ] | `000035` 迁移删 61 个冗余索引（并替换 3 个无孪生 `rtrim` 索引）、补齐热查询/队列复合与部分索引并修失效查询 |
+| | `PERF-BE-05` | `services/gateway`, `pkg`, `auth`, `system` | P1 | `BE-01` | [x] | 网关契约反射缓存、消除 9× 路由查找、审计单趟解析与非缓存 `EVALSHA`（7 处缓存 `EvalCtx` 留待 Package 3/4） |
+| | `PERF-BE-06` | `deploy/sql`, `auth,system,desk,commerce,vpn` | P0 | `BE-03` | [x] | `000035` 迁移删 61 个冗余索引（并替换 3 个无孪生 `rtrim` 索引）、补齐热查询/队列复合与部分索引并修失效查询（`dict_cache` 留待 Package 3/4） |
 | | `PERF-BE-07` | `services/vpn,ai,auth,system`, `pkg/settings` | P1 | `BE-01` | [ ] | VPN 拆 3 独立 Worker/缓存订阅链/修 Marzban 池、AI 渲染入 Redis、Settings 缓存 |
 | **Wave 3**<br>规模化收口 | `PERF-BE-08` | `pkg`, `services/gateway,auth` | P1 | `BE-04, BE-05` | [ ] | 本地缓存/锁/登录失败 Map 封顶防 OOM、去广播 `SCAN`、统一连接池 |
 | | `PERF-BE-09` | `services/commerce,system,vpn,desk,auth` | P1 | `BE-06` | [ ] | 消除无 `LIMIT` 全表扫描、对账 168× 外调、日志微批入库与高频后台补偿收敛 |
@@ -139,26 +139,34 @@
 
 ---
 
-### `PERF-BE-05` 网关热路径与中间件瘦身 + 全库 `EVALSHA`
+### `PERF-BE-05` 网关热路径与中间件瘦身 + 非缓存 `EVALSHA`
 
-- **优先级 / 波次 / 依赖**：P1 / Wave 2 / 依赖 `PERF-BE-01` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P1 / Wave 2 / 依赖 `PERF-BE-01` / 状态：`[x]`（非缓存 7 处 `EvalCtx` 已全量迁移 `ScriptRunCtx`，`dict_cache.go`/`setting_doc_cache.go`/`settings_cache.go` 7 处缓存 `EvalCtx` 留待 Package 3/4 统一收口）
 - **问题根因与代码定位**：
   1. `pkg/contract/contract.go:299-301,616-696`、`pkg/gateway/encode.go:35-262`、`pkg/gateway/decode.go:110-156`、`pkg/crypto/crypto.go:308-344`：`FieldsOf(desc)` 无缓存；响应热路径无条件 `proto.Clone`、递归遍历描述符树并可能做二次 JSON 反序列化/重序列化；请求解码走 `io.ReadAll` → `map[string]any` → `json.Marshal` → `protojson.Unmarshal` 三趟转换；`MaskStruct` 每请求逐字段无缓存反射。
   2. `services/gateway/internal/handler/contract_runtime.go:101-294` & `pkg/httputil/httputil.go:78-151`：`LookupRoute(r)` 未写入 `r.Context()`，被下游中间件重复调用 9 次；`ExtractClientIP` 每请求重新 `net.ParseCIDR`（常规 GET 2 次、写请求 3–4 次、5xx 5 次，未配可信代理时为 0 次）。
   3. `pkg/errorlog/errorlog.go:164,219,304,318`、`pkg/auditlog/auditlog.go:622-633`、`services/gateway/internal/handler/access_log.go:249`、`pkg/logpipeline/pipeline.go:90-98`：`ErrorLogMiddleware` 判断 `r.Body != nil` 导致 100% GET 也执行 `CaptureRequestBody`；`AuditMiddleware` 因 `tenantID == tenant.DefaultTenantID` 对所有默认租户写请求额外执行第 4 趟 `extractIdentityFromJSON`（`AuditMiddleware` 的 `cfg.scopedKeys` 已预构建，逐次重建 `buildScopedKeySet` 的是 `access_log.go:249` 与 `errorlog.go:164,304,318`）；`MemoryRecorder` 满 1000 条后每次写入在互斥锁内 `copy` 搬移 999 个元素。
-  4. `pkg/ratelimit/ratelimit.go:204-350` 与全库 `EvalCtx`：`Limiter.Allow` 每次抢全局排他锁，内存降级同步清理高达 5 万条目阻塞请求；全库共 14 处生产 `EvalCtx` 每次发送完整 Lua 文本——`pkg/` 4 处（`pkg/ratelimit/ratelimit.go`、`pkg/lock/lock.go:172,198`、`pkg/jwt/jwt.go:438`、`pkg/captcha/captcha.go:181`）+ **`services/` 5 文件 9 处 + 3 处接口定义**（`services/auth/internal/logic/loginprotector.go:158`、`services/system/internal/mail/diagnostic.go:427`、`mail/resolver.go:38`、`services/system/internal/server/dict_cache.go:26,46,78`、`setting_doc_cache.go:221,354,400`、`settings_cache.go:61,231,265`）。
+  4. `pkg/ratelimit/ratelimit.go:204-350` 与全库 `EvalCtx`：`Limiter.Allow` 每次抢全局排他锁，内存降级同步清理高达 5 万条目阻塞请求；全库共 14 处生产 `EvalCtx` 每次发送完整 Lua 文本——`pkg/` 4 文件 5 处（`pkg/ratelimit/ratelimit.go` 1 处、`pkg/lock/lock.go:172,198` 2 处、`pkg/jwt/jwt.go:448` 1 处、`pkg/captcha/captcha.go:181` 1 处）+ `services/` 非缓存 2 处（`services/auth/internal/logic/loginprotector.go:158`、`services/system/internal/mail/diagnostic.go:427` 与 `mail/resolver.go:38`）+ 缓存 7 处（`services/system/internal/server/dict_cache.go` 2 处、`setting_doc_cache.go` 3 处、`settings_cache.go` 2 处）。
 - **改造清单**：
-  - [ ] `sync.Map` 缓存 `contract.FieldsOf(desc)`（返回值保持只读）与 `crypto.MaskStruct` 类型反射结构（无 `mask` 字段的类型 O(1) 返回）；`Endpoint.BuildHandler` 启动期预编译路由计划（拆分 **`hasMask`** 与 **`hasForbidden`** 独立标记：`!hasMask` 才跳过 `proto.Clone`，若 `hasForbidden` 仍须只读遍历校验 `WriteOnly`/`ServerInjected` 防泄露 500 守卫，仅 `!hasMask && !hasForbidden` 才可跳过整棵树遍历）；精简 JSON 解码为单趟直写 `protoreflect.Message`（需全量契约单测护航重复键/null/oneof/`id_string`/WKT 校验）。
-  - [ ] `GovernanceMiddleware` 将命中的 `*contract.HTTPRouteSpec`（区分“已查但未命中”防落空重查）与已解析 Client IP 注入 `r.Context()` 供下游复用；启动期预解析 `TrustedProxyCIDRs` 为 `[]*net.IPNet`。
-  - [ ] `ErrorLogMiddleware` 仅在 `r.Method` 非 `GET`/`HEAD` 且 `r.Body != http.NoBody && r.ContentLength != 0` 时缓冲（兼容未设 `ContentLength` 的单测请求）；修复 `auditlog.go:624` 仅在 `claims == nil` 时解析 JSON 提取身份（顺带防止 `"000000"` 请求体覆盖审计 `TenantID`），移除 `auditlog.go:226` 重复 `json.Valid`，并预构建 `access_log.go` 与 `errorlog.go` 敏感键集合；`MemoryRecorder` 改 O(1) 环形队列。
-  - [ ] `pkg/ratelimit` 用 `atomic.Pointer` 读取不可变配置实现 Redis/关闭态无锁快路径，内存模式分片并限制单次清理步长；全库全部 14 处 `EvalCtx`（含 `services/` 5 文件 9 处及 3 处接口定义与对应测试 fake）统一迁移至 `zeroredis.NewScript` + `ScriptRunCtx`（`EVALSHA`）。
+  - [x] `sync.Map` 缓存 `contract.FieldsOf(desc)`（返回值保持只读）与 `crypto.MaskStruct` 编译计划（含互递归不动点收敛、运行时循环指针 `visited` 守卫与 `TypeNeedsMask`）；`encode.go` 按运行时真实 `Descriptor` 缓存 `responseDescPlan`（拆分 `hasMask` / `hasForbidden` / `hasJSONOverride`：`!hasMask` 跳过 `proto.Clone`，`hasForbidden` 保留只读遍历守卫，`!hasJSONOverride` 跳过二次 JSON 重写，`maskAnyVO` 无脱敏标签跳过值拷贝）；`decode.go` 改为基于 `messageLookupCache` 的单趟流式 JSON 解码直写 `protoreflect.Message`。
+  - [x] `GovernanceMiddleware` 将 3 态路由查找结果（`runtime`/`route`/`found`）与已解析 Client IP 注入 `r.Context()` 供下游复用；`pkg/httputil` 导出 `ParseTrustedCIDRs`/`ExtractClientIPWithNets`/`WithClientIP`/`ClientIPFromContext` 并跳过 `http.NoBody`；`ContractRuntime` 维护 `slices.Equal` 变更感知 `TrustedProxyCIDRs` 网段缓存。
+  - [x] `ErrorLogMiddleware` 跳过 `GET`/`HEAD`、`r.Body == http.NoBody` 与 `r.ContentLength == 0` 采样并预构建敏感键集与代理网段；`AuditMiddleware` 移除 `json.Valid` 双重扫描、使用 `atomic.Pointer` 全局敏感键 + ASCII 快路径 `normalizeKey` + 预构建 `SensitiveKeySet`，并仅在 `claims == nil` 时于单趟 JSON 解码中补充身份；`access_log.go` 复用预构建 `gatewaySensitiveKeySet` 与 `ClientIPFromContext`；`MemoryRecorder` 改为 O(1) `head` 环形缓冲。
+  - [x] `pkg/ratelimit` 用 `atomic.Pointer[limiterConfigSnapshot]` 实现 `Allow`/`Config` 无锁快路径、限制内存周期清理单次步长（`64`，容量压力时全清过期）并预解析 `DefaultKeyExtractorWithTrustedCIDRs`；全部 **7 处非缓存 `EvalCtx`**（`ratelimit`/`lock`×2/`jwt`/`captcha`/`auth/loginprotector`/`system/mail`）迁移至 `zeroredis.NewScript` + `ScriptRunCtx`（`EVALSHA`），**7 处缓存 `EvalCtx` 留待 Package 3/4**。
 - **验收标准**：`.\scripts\check.ps1 -Target pkg`、`gateway`、`auth`、`system` 全绿；新增基准测试对比 `FieldsOf`/路由查找/`Allow` 耗时与堆分配显著下降。
+- **实测验收结果（Package 2）**：
+  - 基准测试（Windows amd64 / Core i5-14600KF）：
+    - `BenchmarkFieldsOf`：`6.428 ns/op, 0 B/op, 0 allocs/op`
+    - `BenchmarkMaskStruct`：`plain` `8.147 ns/op, 0 B/op, 0 allocs/op`；`masked` `188.3 ns/op, 88 B/op, 3 allocs/op`
+    - `BenchmarkGatewayEncodeDecode`：`9802 ns/op, 10330 B/op, 86 allocs/op`
+    - `BenchmarkLookupRoute`：`uncached_param` `100.3 ns/op, 48 B/op, 1 allocs/op` → `governance_cached` `13.92 ns/op, 0 B/op, 0 allocs/op`
+    - `BenchmarkRateLimiterAllow`：`disabled_lockfree` `7.021 ns/op, 0 B/op, 0 allocs/op`；`memory_hit` `56.94 ns/op, 48 B/op, 1 allocs/op`
+  - 门禁验证：`.\scripts\check.ps1 -Target all`（全仓 10 模块 + 全部契约/Protobuf/日志/架构红线门禁）全绿，且 `pkg`、`gateway`、`auth`、`system` `-Race` 全通过；`git grep EvalCtx` 核验仅余 3 个缓存文件共 7 处调用点。
 
 ---
 
 ### `PERF-BE-06` PostgreSQL 索引清理与补齐迁移 `000035` + 索引失效查询改造
 
-- **优先级 / 波次 / 依赖**：P0 / Wave 2 / 依赖 `PERF-BE-03` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P0 / Wave 2 / 依赖 `PERF-BE-03` / 状态：`[x]`（除 `dict_cache.go` 负缓存留待 Package 3/4 外全部完成）
 - **问题根因与代码定位**：
   1. `deploy/sql/postgresql/migrations/000001_base_schema.up.sql`（及 `000023`、`000026`、`000027`、`000030`、`000034`）：全库净剩 **46 个**有孪生标准约束/索引的 `*_padspace`（`rtrim(tenant_id)`）冗余唯一索引（另有 3 个无孪生 `rtrim` 唯一部分索引：`uq_c_asset_entry_payment_source` `000026:90`、`uq_c_card_hash_live` `000027:37`、**`uq_c_settlement_entry_active` `000034:98`**，合计 49 个 `rtrim` 索引）、13 个低基数单列 `idx_*_is_deleted` 索引以及 `blade_log_usual` 上冗余的 `idx_log_usual_tenant_time` 与 `idx_log_usual_level`（净可删冗余索引合计 **61 个** = `46 + 13 + 2`）。
   2. 索引失效查询：
@@ -168,15 +176,16 @@
      - `services/desk/internal/server/inbox.go:674-691`：`queryInboxSummary` 未在 `WHERE` 限定状态无法命中部分索引 `ix_desk_inbox_unread`，且同时统计 `unread_count`（`is_read = false`）与 `open_action_count`（`action_status = 'OPEN'`）。
   3. 缺失复合/部分索引：后台轮询表 `blade_vpn_subscription`（发放与取消）、`blade_commerce_fulfillment_task`、`blade_mq_outbox`、`blade_commerce_recharge_order`/`payment_order`/`payment_refund`；核心列表与对账表 `blade_commerce_order`、`blade_commerce_payment_order`、`blade_commerce_payment_refund`（注：审核队列已存在 `ix_c_payment_refund_review` 与 `ix_c_payment_refund_manual_confirm` 切勿重复建）、`blade_commerce_card`、`blade_user`、`blade_ai_prompt`、`blade_commerce_direct_purchase`。
 - **改造清单**：
-  - [ ] **战略语义决策（用户已确认）**：正式放弃历史 MySQL PAD SPACE 尾随空格防撞与登录兼容语义；`000035` 迁移先清洗存量数据尾随空格，再删 46 个 `*_padspace` 与代码去除 `rtrim(account)`。
-  - [ ] 新增 `deploy/sql/postgresql/migrations/000035_performance_indexes_and_cleanup.up.sql`（及对应 `.down.sql`）：
-    - `DROP INDEX IF EXISTS` 清理 **46 个** `*_padspace`（对 3 个无孪生 `rtrim` 唯一部分索引 **`uq_c_card_hash_live`、`uq_c_asset_entry_payment_source`、`uq_c_settlement_entry_active`** 严禁直接删除，须先重建为不带 `rtrim` 的标准 `tenant_id` 部分唯一索引再删旧索引，并同步核对 `persistence/store.go:394,398` 测试建表 DDL）、13 个 `idx_*_is_deleted`、`idx_log_usual_tenant_time`、`idx_log_usual_level`（净删 **61 个**，保留 `RequiredLogIndexes` 8 项）。
-    - 补建 `blade_attach(tenant_id, name) WHERE is_deleted = 0`、`blade_dict(code COLLATE "C") WHERE is_deleted = 0`、`blade_desk_inbox` 未读/待办部分索引（如 `WHERE is_deleted = 0 AND (is_read = false OR action_status = 'OPEN')` 或拆查询复用 `ix_desk_inbox_unread`）、`blade_ai_prompt(tenant_id, update_time DESC, id DESC) WHERE is_deleted = 0`、`blade_user(tenant_id, id DESC) WHERE is_deleted = 0` 与 `(tenant_id, dept_id, id DESC) WHERE is_deleted = 0`。
-    - 补建/替换后台队列部分索引：`blade_mq_outbox(next_retry_at, id) WHERE status = 0`、`blade_commerce_fulfillment_task(tenant_id, next_attempt, id) WHERE next_attempt IS NOT NULL`、支付 3 张队列表补前导 `tenant_id`（`recharge_order` 补 `is_deleted = 0`）、`blade_vpn_subscription` 增加 `cancel_next_attempt` 列与对应发放/取消部分索引。
-    - 补建商城列表与对账复合索引：`blade_commerce_order(tenant_id, completed_time DESC, id DESC) WHERE is_deleted = 0`、`blade_commerce_payment_order(tenant_id, merchant_id, paid_at, id) WHERE state = 'PAID'`、`blade_commerce_payment_refund` 对账 `(tenant_id, merchant_id, refunded_at, id) WHERE state = 'SUCCEEDED'` 与通用列表 `(tenant_id, create_time DESC, id DESC)`/补偿索引（**勿重复重建已有 `ix_c_payment_refund_review`/`ix_c_payment_refund_manual_confirm`**）、`blade_commerce_card(tenant_id, status, id DESC) WHERE is_deleted = 0` / `(tenant_id, id DESC) WHERE is_deleted = 0`、`blade_commerce_direct_purchase` 回退告警部分索引。
-  - [ ] **强耦合门禁与测试同步**：刷新强耦合 `service-commerce` 就绪探针（`services/commerce/internal/svc/servicecontext.go:145`）的 `services/commerce/internal/schema/postgres_manifest.json`；同步更新 `pkg/migration/postgresql_baseline_integration_test.go:145,164-210` 与 `services/auth/internal/server/postgres_integration_test.go:111-132`（历史尾随空格防撞/登录断言）；评估日志/邮件 `LIKE '%...%'`（前缀匹配或 `pg_trgm` GIN）。
-  - [ ] 修改 `tokenlogic.go`/`email_flow.go` 去除 `rtrim(account)` 并拆分 `OR`；`dict_cache.go` 增空切片短 TTL 负缓存；`inbox.go` `queryInboxSummary` **严禁直接追加 `AND is_read = false`**（会漏掉已读未处理待办 `is_read = true AND action_status = 'OPEN'`），改用拆查询或联合部分索引。
+  - [x] **战略语义决策（用户已确认）**：正式放弃历史 MySQL PAD SPACE 尾随空格防撞与登录兼容语义；`000035` 迁移先清洗存量数据尾随空格，再删 46 个 `*_padspace` 与代码去除 `rtrim(account)`。
+  - [x] 新增 `deploy/sql/postgresql/migrations/000035_performance_indexes_and_cleanup.up.sql`（及对应 `.down.sql`）：
+    - 清洗 39 表 59 列（含 `blade_user.account`、`blade_oss.active_tenant` 加 `IS NOT NULL`）尾随空格；`DROP INDEX IF EXISTS` 清理 **46 个** `*_padspace`（对 3 个无孪生 `rtrim` 唯一部分索引 **`uq_c_card_hash_live`、`uq_c_asset_entry_payment_source`、`uq_c_settlement_entry_active`** 先新建不带 `rtrim` 的标准 `tenant_id` 部分唯一索引再删旧索引并重命名，并同步 `persistence/store.go:394,398` SQLite 测试建表 DDL）、13 个 `idx_*_is_deleted`、`idx_log_usual_tenant_time`、`idx_log_usual_level`（净删 **61 个**，保留 `RequiredLogIndexes` 8 项）。
+    - 补建 `blade_attach(tenant_id, name) WHERE is_deleted = 0`、`blade_dict(code COLLATE "C", sort, id) WHERE is_deleted = 0`、`blade_desk_inbox(tenant_id, recipient_user_id, create_time DESC, id DESC) WHERE is_deleted = 0 AND action_status = 'OPEN'`、`blade_ai_prompt(tenant_id, update_time DESC, id DESC) WHERE is_deleted = 0`、`blade_user(tenant_id, id DESC) WHERE is_deleted = 0` 与 `(tenant_id, dept_id, id DESC) WHERE is_deleted = 0`。
+    - 补建/替换后台队列部分索引：`blade_mq_outbox(next_retry_at, id) WHERE status = 0`、`blade_commerce_fulfillment_task(tenant_id, next_attempt, id) WHERE next_attempt IS NOT NULL`、支付 3 张队列表补前导 `tenant_id`（`recharge_order` 补 `is_deleted = 0`）、`blade_vpn_subscription` 增加 `cancel_next_attempt` 列并回填（`cancel_state = 1 AND next_attempt IS NOT NULL AND status = 5`），补建发放/取消部分索引并全量迁移 `cancel_lifecycle.go` 与 VPN 测试用例。
+    - 补建商城列表与对账复合索引：`blade_commerce_order(tenant_id, completed_time DESC, id DESC) WHERE is_deleted = 0`、`blade_commerce_payment_order(tenant_id, merchant_id, paid_at, id) WHERE state = 'PAID'`、`blade_commerce_payment_refund` 对账 `(tenant_id, merchant_id, refunded_at, id) WHERE state = 'SUCCEEDED'` 与通用/按支付单查询索引（保留既有 `ix_c_payment_refund_review`/`ix_c_payment_refund_manual_confirm`）、`blade_commerce_card(tenant_id, status, id DESC) WHERE is_deleted = 0` / `(tenant_id, id DESC) WHERE is_deleted = 0`、`blade_commerce_direct_purchase` 回退告警部分索引。
+  - [x] **强耦合门禁与测试同步**：刷新 `services/commerce/internal/schema/postgres_manifest.json`；同步更新 `pkg/migration/postgresql_baseline_integration_test.go` 与 `services/auth/internal/server/postgres_integration_test.go`，并新增 `scripts/internal/migrateverify/performance_indexes_000035_test.go`。
+  - [x] 修改 `tokenlogic.go`/`email_flow.go` 去除 `rtrim(account)` 并拆分 `OR`；`inbox.go` `queryInboxSummary` 拆分为 `unread`（命中 `ix_desk_inbox_unread`）与 `OPEN`（命中 `ix_desk_inbox_open_recipient`）两次索引只读计数。（注：`dict_cache.go` 负缓存按计划留待 Package 3/4 统一收口。）
 - **验收标准**：在真实 PostgreSQL 执行 `scripts/cmd/migrate` 验证空库初始化 + `000034 -> 000035` 增量升级、`VerifyPostgreSQLArchitectureRedlines`、`VerifyLogIndexesExist` 及 `commerce` schema 校验全通过；`.\scripts\check.ps1 -Target all` 全绿。
+- **实测验收结果（Package 2）**：在隔离 PostgreSQL 18（`deploy/docker-compose/testing.yml`）验证：`scripts/cmd/migrate` 空库全量（`000001`–`000035` + 4 个 River Schema + 零架构红线）通过；`TestPerformanceIndexesMigration_000035_PostgreSQLUpgradeAndCleanup`（`000034 -> 000035` 尾随空格清洗与 VPN `cancel_next_attempt` 回填）、`TestPostgreSQLBaseline`、`TestPostgreSQLCommerceMigrationAndReadiness`、`TestIntegration_AuthPostgreSQL`（7 子用例）及 `TestPostgreSQLVPN*` 全绿；`EXPLAIN (ANALYZE, BUFFERS)` 抽检确认 `idx_dict_code_c_sort_id`、`ix_desk_inbox_unread`、`ix_desk_inbox_open_recipient`、`idx_vpn_sub_cancel_due`、`ix_attach_tenant_file_name`、`ix_c_payment_refund_tenant_list` 均走索引扫描；`.\scripts\check.ps1 -Target all` 全仓 10 模块 + 全部契约/日志/架构门禁通过。
 
 ---
 

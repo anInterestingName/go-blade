@@ -1742,3 +1742,81 @@ func TestDefaultVerifyTenant_PlatformOnly(t *testing.T) {
 	adminH(wAdminOK, authReq(http.MethodPost, "/blade-test/platform/admin", `{}`, tenant.DefaultTenantID, 1, "administrator", []string{"tenant:add"}))
 	require.Equal(t, http.StatusOK, wAdminOK.Code)
 }
+
+func BenchmarkGatewayEncodeDecode(b *testing.B) {
+	fb := &descriptorpb.FileDescriptorProto{
+		Name:    proto.String("bench/gateway/v1/bench.proto"),
+		Package: proto.String("bench.gateway.v1"),
+		Syntax:  proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{
+			{
+				Name: proto.String("BenchReq"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: proto.String("id"), Number: proto.Int32(1), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum()},
+					{Name: proto.String("name"), Number: proto.Int32(2), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()},
+				},
+			},
+			{
+				Name: proto.String("BenchResp"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: proto.String("id"), Number: proto.Int32(1), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum()},
+					{Name: proto.String("name"), Number: proto.Int32(2), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()},
+					{Name: proto.String("ok"), Number: proto.Int32(3), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_BOOL.Enum()},
+				},
+			},
+		},
+	}
+	fd, err := protodesc.NewFile(fb, protoregistry.GlobalFiles)
+	if err != nil {
+		b.Fatal(err)
+	}
+	reqDesc := fd.Messages().ByName("BenchReq")
+	respDesc := fd.Messages().ByName("BenchResp")
+	respMsg := dynamicpb.NewMessage(respDesc)
+	respMsg.Set(respDesc.Fields().ByName("id"), protoreflect.ValueOfInt64(42))
+	respMsg.Set(respDesc.Fields().ByName("name"), protoreflect.ValueOfString("blade"))
+	respMsg.Set(respDesc.Fields().ByName("ok"), protoreflect.ValueOfBool(true))
+
+	route := contract.HTTPRouteSpec{
+		FullMethod: "/bench.gateway.v1.BenchService/Submit",
+		HTTPMethod: http.MethodPost,
+		Path:       "/blade-bench/submit",
+		Method: &contract.MethodSpec{
+			FullMethod: "/bench.gateway.v1.BenchService/Submit",
+			Input:      reqDesc,
+			Output:     respDesc,
+			Auth: contract.AuthSpec{
+				Access:     contract.AccessPublic,
+				TenantMode: contract.TenantModeOptional,
+			},
+		},
+		Binding: contract.HTTPBindingSpec{
+			RequestMode:  contract.RequestModeJSONStrict,
+			ResponseMode: contract.ResponseModeProtoJSON,
+			Auth: contract.AuthSpec{
+				Access:     contract.AccessPublic,
+				TenantMode: contract.TenantModeOptional,
+			},
+		},
+	}
+	h := (&gateway.Endpoint[*dynamicpb.Message, *dynamicpb.Message]{
+		Route:      route,
+		NewRequest: func() *dynamicpb.Message { return dynamicpb.NewMessage(reqDesc) },
+		Call: func(_ context.Context, _ *dynamicpb.Message, _ ...grpc.CallOption) (*dynamicpb.Message, error) {
+			return respMsg, nil
+		},
+	}).Handler()
+
+	body := `{"id":"42","name":"blade"}`
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/blade-bench/submit", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		h(w, req)
+		if w.Code != http.StatusOK {
+			b.Fatalf("unexpected status: %d", w.Code)
+		}
+	}
+}

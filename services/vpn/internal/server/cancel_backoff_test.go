@@ -36,6 +36,7 @@ type sqliteCancelSub struct {
 	TrafficState          int16
 	TrafficNextAttempt    *time.Time
 	NextAttempt           *time.Time
+	CancelNextAttempt     *time.Time
 	LeaseToken            snowflake.ID
 	StartsAt              int64
 	ExpiresAt             int64
@@ -246,12 +247,12 @@ func TestCancelBackoffDoesNotStarveHealthyCancellations(t *testing.T) {
 	require.NoError(t, db.WithContext(ctx).First(&rowA, 501).Error)
 	require.Equal(t, cancelCancelling, rowA.CancelState)
 	require.Zero(t, rowA.LeaseToken)
-	require.NotNil(t, rowA.NextAttempt)
-	require.True(t, rowA.NextAttempt.After(time.Now().UTC().Add(3*time.Second)))
+	require.NotNil(t, rowA.CancelNextAttempt)
+	require.True(t, rowA.CancelNextAttempt.After(time.Now().UTC().Add(3*time.Second)))
 
 	require.NoError(t, db.WithContext(ctx).First(&rowB, 502).Error)
 	require.Equal(t, cancelCancelled, rowB.CancelState)
-	require.Nil(t, rowB.NextAttempt)
+	require.Nil(t, rowB.CancelNextAttempt)
 
 	// 第 2 轮：退避期内新增 503，501 必须被跳过（callsA 仍为 1），503 立即完成。
 	seed(ctx, 13, acctC, rootC, 503, "user_ok_c")
@@ -261,19 +262,19 @@ func TestCancelBackoffDoesNotStarveHealthyCancellations(t *testing.T) {
 	require.EqualValues(t, 1, callsA.Load(), "退避期内不得重复击打失败行 501")
 	require.EqualValues(t, 1, callsC.Load())
 
-	// 第 3 轮：快进 501 到期并继续报错 -> 退避阶梯升至 10s；随后恢复面板并快进 -> 成功且清理 next_attempt 与退避计数。
+	// 第 3 轮：快进 501 到期并继续报错 -> 退避阶梯升至 10s；随后恢复面板并快进 -> 成功且清理 cancel_next_attempt 与退避计数。
 	require.NoError(t, db.WithContext(ctx).Model(&sqliteCancelSub{}).Where("id = ?", 501).
-		Update("next_attempt", time.Now().UTC().Add(-time.Second)).Error)
+		Update("cancel_next_attempt", time.Now().UTC().Add(-time.Second)).Error)
 	_, err = srv.processPendingCancellations(t.Context())
 	require.Error(t, err)
 	require.EqualValues(t, 2, callsA.Load())
 	require.NoError(t, db.WithContext(ctx).First(&rowA, 501).Error)
-	require.NotNil(t, rowA.NextAttempt)
-	require.True(t, rowA.NextAttempt.After(time.Now().UTC().Add(8*time.Second)))
+	require.NotNil(t, rowA.CancelNextAttempt)
+	require.True(t, rowA.CancelNextAttempt.After(time.Now().UTC().Add(8*time.Second)))
 
 	failA.Store(false)
 	require.NoError(t, db.WithContext(ctx).Model(&sqliteCancelSub{}).Where("id = ?", 501).
-		Update("next_attempt", time.Now().UTC().Add(-time.Second)).Error)
+		Update("cancel_next_attempt", time.Now().UTC().Add(-time.Second)).Error)
 	worked, err = srv.processPendingCancellations(t.Context())
 	require.NoError(t, err)
 	require.True(t, worked)
@@ -282,7 +283,7 @@ func TestCancelBackoffDoesNotStarveHealthyCancellations(t *testing.T) {
 	var finalRowA sqliteCancelSub
 	require.NoError(t, db.WithContext(ctx).First(&finalRowA, 501).Error)
 	require.Equal(t, cancelCancelled, finalRowA.CancelState)
-	require.Nil(t, finalRowA.NextAttempt)
+	require.Nil(t, finalRowA.CancelNextAttempt)
 }
 
 // TestProcessPendingCancellationsPGFailedSeenSkipsRepeatedClaim 验证 PG 批次内 failedSeen 在退避未落库兜底时也绝不重复执行同一失败行。
@@ -342,9 +343,9 @@ func TestProcessPendingCancellationsPGFailedSeenSkipsRepeatedClaim(t *testing.T)
 	require.EqualValues(t, 1, marzbanCalls.Load(), "同一批次内 failedSeen 必须拦截对同一失败 ID 的重复 Marzban 调用")
 	require.True(t, releasedSeen)
 	require.Len(t, capturedClaimSQLs, 2)
-	require.Contains(t, capturedClaimSQLs[0], "next_attempt IS NULL OR next_attempt <=")
+	require.Contains(t, capturedClaimSQLs[0], "cancel_next_attempt IS NULL OR cancel_next_attempt <=")
 	require.NotContains(t, capturedClaimSQLs[0], "AND id NOT IN")
-	require.Contains(t, capturedClaimSQLs[1], "next_attempt IS NULL OR next_attempt <=")
+	require.Contains(t, capturedClaimSQLs[1], "cancel_next_attempt IS NULL OR cancel_next_attempt <=")
 	require.Contains(t, capturedClaimSQLs[1], "AND id NOT IN")
 }
 

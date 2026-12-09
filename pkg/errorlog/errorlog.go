@@ -211,6 +211,8 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 			opt(&cfg)
 		}
 	}
+	trustedNets := httputil.ParseTrustedCIDRs(cfg.trustedCIDRs)
+	sensitiveKeySet := auditlog.NewSensitiveKeySet(cfg.sensitiveKeys...)
 
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +220,7 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 			var bodyTruncated bool
 			contentType := strings.ToLower(r.Header.Get("Content-Type"))
 			isMultipart := strings.HasPrefix(contentType, "multipart/")
-			if r.Body != nil && !isMultipart && !auditlog.PayloadOmitted(r.Context()) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 && !isMultipart && !auditlog.PayloadOmitted(r.Context()) {
 				r, bodyBytes, bodyTruncated = httputil.CaptureRequestBody(r, cfg.maxBodyBytes)
 			}
 
@@ -301,7 +303,7 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 				} else if bodyTruncated {
 					maskedBody = auditlog.OmittedRequestBody
 				} else if len(bodyBytes) > 0 {
-					maskedBody = auditlog.MaskRequestBodyWithScopedKeys(bodyBytes, cfg.sensitiveKeys...)
+					maskedBody = sensitiveKeySet.MaskRequestBody(bodyBytes)
 				}
 
 				statusCode := sw.StatusCode()
@@ -315,7 +317,11 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 					errMsg = "sensitive request failed"
 					stack = ""
 				} else if r.URL != nil && r.URL.RawQuery != "" {
-					query = auditlog.MaskRawQuery(r.URL.RawQuery, cfg.sensitiveKeys...)
+					query = sensitiveKeySet.MaskRawQuery(r.URL.RawQuery)
+				}
+				clientIP, hasClientIP := httputil.ClientIPFromContext(ctx)
+				if !hasClientIP {
+					clientIP = httputil.ExtractClientIPWithNets(r, trustedNets)
 				}
 				entry := Entry{
 					ID:          snowflake.NextID(),
@@ -331,7 +337,7 @@ func ErrorLogMiddleware(serviceName string, recorder Recorder, opts ...ErrorLogO
 					ErrorType:   errType,
 					ErrorMsg:    errMsg,
 					StackTrace:  stack,
-					ClientIP:    httputil.ExtractClientIP(r, cfg.trustedCIDRs...),
+					ClientIP:    clientIP,
 					TraceID:     traceID,
 					CreatedAt:   time.Now().UTC(),
 				}

@@ -369,7 +369,10 @@ func handleReportUsualLogs(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			})
 		}
 
-		clientIP := httputil.ExtractClientIP(r, svcCtx.Config.TrustedProxyCIDRs...)
+		clientIP, hasClientIP := httputil.ClientIPFromContext(ctx)
+		if !hasClientIP {
+			clientIP = httputil.ExtractClientIP(r, svcCtx.Config.TrustedProxyCIDRs...)
+		}
 
 		rpcResp, err := svcCtx.SystemClient.ReportUsualLogs(ctx, &systemv1.ReportUsualLogsRequest{
 			Logs:      entries,

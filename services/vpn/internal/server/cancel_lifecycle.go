@@ -357,7 +357,7 @@ func (f *fulfillmentBackend) CancelFulfillment(ctx context.Context, req *fv1.Can
 				Updates(map[string]any{
 					"cancel_state":         cancelCancelling,
 					"cancel_reason":        reason,
-					"next_attempt":         nil,
+					"cancel_next_attempt":  nil,
 					"traffic_next_attempt": nil,
 					"lease_token":          leaseToken,
 					"update_user":          0,
@@ -371,7 +371,7 @@ func (f *fulfillmentBackend) CancelFulfillment(ctx context.Context, req *fv1.Can
 			}
 			row.CancelState = cancelCancelling
 			row.CancelReason = reason
-			row.NextAttempt = nil
+			row.CancelNextAttempt = nil
 			row.TrafficNextAttempt = nil
 			row.LeaseToken = leaseToken
 			return nil
@@ -405,7 +405,7 @@ func (f *fulfillmentBackend) CancelFulfillment(ctx context.Context, req *fv1.Can
 			updates := map[string]any{"lease_token": 0, "update_time": releaseNow, "update_user": 0}
 			if cancelFailed {
 				backoff := f.vpn.recordCancelFailure(row.ID)
-				updates["next_attempt"] = releaseNow.Add(backoff)
+				updates["cancel_next_attempt"] = releaseNow.Add(backoff)
 			}
 			_ = subscriptionRows(save, f.vpn.db).
 				Where("id = ? AND cancel_state = ? AND lease_token = ?", row.ID, cancelCancelling, row.LeaseToken).
@@ -465,7 +465,7 @@ func (s *Server) reconcileCancellingRenewal(ctx context.Context, row *subscripti
 				"failure_code":         "buyer_cancelled",
 				"traffic_state":        trafficElapsed,
 				"traffic_next_attempt": nil,
-				"next_attempt":         nil,
+				"cancel_next_attempt":  nil,
 				"lease_token":          0,
 				"update_user":          0,
 				"update_time":          cancelNow,
@@ -489,7 +489,7 @@ func (s *Server) reconcileCancellingRenewal(ctx context.Context, row *subscripti
 		row.CancelledAt = cancelNow.Unix()
 		row.FailureCode = "buyer_cancelled"
 		row.TrafficState = trafficElapsed
-		row.NextAttempt = nil
+		row.CancelNextAttempt = nil
 		row.LeaseToken = 0
 		s.clearCancelFailure(row.ID)
 	}
@@ -741,7 +741,7 @@ WITH candidate AS (
 	  AND tenant_id <> ''
 	  AND cancel_state = ?
 	  AND (lease_token = 0 OR update_time <= ?)
-	  AND (next_attempt IS NULL OR next_attempt <= ?)
+	  AND (cancel_next_attempt IS NULL OR cancel_next_attempt <= ?)
 	  AND id NOT IN ?
 	ORDER BY id
 	FOR UPDATE SKIP LOCKED
@@ -767,7 +767,7 @@ WITH candidate AS (
 	  AND tenant_id <> ''
 	  AND cancel_state = ?
 	  AND (lease_token = 0 OR update_time <= ?)
-	  AND (next_attempt IS NULL OR next_attempt <= ?)
+	  AND (cancel_next_attempt IS NULL OR cancel_next_attempt <= ?)
 	ORDER BY id
 	FOR UPDATE SKIP LOCKED
 	LIMIT 1
@@ -797,7 +797,7 @@ func (s *Server) processPendingCancellationsCAS(ctx context.Context) (bool, erro
 	var due []subscription
 	if err := s.pollDB().WithContext(database.WithSkipTracing(ctx)).Table("blade_vpn_subscription").
 		Select("id", "tenant_id").
-		Where("is_deleted = 0 AND cancel_state = ? AND (next_attempt IS NULL OR next_attempt <= ?)", cancelCancelling, time.Now().UTC()).
+		Where("is_deleted = 0 AND cancel_state = ? AND (cancel_next_attempt IS NULL OR cancel_next_attempt <= ?)", cancelCancelling, time.Now().UTC()).
 		Order("id").Limit(subscriptionBatchLimit).Scan(&due).Error; err != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			logVPNWorkerError(ctx, "VPN 取消补偿任务扫描失败", 0, "", "", "scan_cancellations", vpnWorkerErrorCategory(err))
@@ -818,7 +818,7 @@ func (s *Server) processPendingCancellationsCAS(ctx context.Context) (bool, erro
 		token := snowflake.NextID()
 		staleBefore := now.Add(-subscriptionLease)
 		claimed := subscriptionRows(tctx, s.db).
-			Where("id = ? AND cancel_state = ? AND (lease_token = 0 OR update_time <= ?) AND (next_attempt IS NULL OR next_attempt <= ?)", row.ID, cancelCancelling, staleBefore, now).
+			Where("id = ? AND cancel_state = ? AND (lease_token = 0 OR update_time <= ?) AND (cancel_next_attempt IS NULL OR cancel_next_attempt <= ?)", row.ID, cancelCancelling, staleBefore, now).
 			Updates(map[string]any{"lease_token": token, "update_time": now, "update_user": 0})
 		if claimed.Error != nil {
 			logVPNWorkerError(tctx, "VPN 取消补偿任务认领失败", row.ID, row.TenantID, "", "claim_cancellation", vpnWorkerErrorCategory(claimed.Error))
@@ -857,10 +857,10 @@ func (s *Server) processClaimedCancellation(ctx context.Context, id, token snowf
 		_ = subscriptionRows(save, s.db).
 			Where("id = ? AND lease_token = ? AND cancel_state = ?", id, token, cancelCancelling).
 			Updates(map[string]any{
-				"lease_token":  0,
-				"next_attempt": releaseNow.Add(failureBackoff),
-				"update_time":  releaseNow,
-				"update_user":  0,
+				"lease_token":         0,
+				"cancel_next_attempt": releaseNow.Add(failureBackoff),
+				"update_time":         releaseNow,
+				"update_user":         0,
 			}).Error
 	}()
 	if err := subscriptionRows(ctx, s.db).Where("id = ? AND lease_token = ? AND cancel_state = ?", id, token, cancelCancelling).Take(&row).Error; err != nil {

@@ -108,10 +108,10 @@ func TestIntegration_AuthPostgreSQL(t *testing.T) {
 		_, err = s.Login(ctx, login)
 		require.NoError(t, err)
 	})
-	t.Run("历史账号尾随空格", func(t *testing.T) {
+	t.Run("大小写折叠登录", func(t *testing.T) {
 		s, db, ctx, _, _, _ := authFixtureForDB(t, fixture(t))
 		s.svcCtx.Config.Auth.LegacyUserIdentity = true
-		require.NoError(t, db.WithContext(ctx).Model(&model.User{}).Where("id = ?", 1).UpdateColumn("account", "Alice ").Error)
+		require.NoError(t, db.WithContext(ctx).Model(&model.User{}).Where("id = ?", 1).UpdateColumn("account", "Alice").Error)
 		captcha, err := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
 		require.NoError(t, err)
 		out, err := s.Login(ctx, &authv1.LoginRequest{Account: " ALICE ", Password: "safe-password", CaptchaKey: captcha.Key, CaptchaCode: captcha.Code})

@@ -142,7 +142,7 @@ func verifyPostgreSQLSchemaRedlines(t *testing.T, ctx context.Context, db *pgx.C
 	verifyPostgreSQLCount(t, ctx, db, 0, `SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND NOT t.tgisinternal`)
 	verifyPostgreSQLCount(t, ctx, db, 0, `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=current_schema() AND p.prorettype='trigger'::regtype`)
 	verifyPostgreSQLCount(t, ctx, db, 0, `SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND a.attgenerated <> '' AND NOT a.attisdropped`)
-	verifyPostgreSQLCount(t, ctx, db, 8, `SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_class ix ON ix.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND ix.relname IN ('uk_user_active_account','uk_user_active_account_padspace','uk_user_active_email_global','uk_param_tenant_managed_key','uk_param_tenant_managed_key_padspace','uk_vpn_operation_active','uk_vpn_sub_active_owner','uk_vpn_sub_active_owner_padspace') AND i.indisunique AND i.indpred IS NOT NULL`)
+	verifyPostgreSQLCount(t, ctx, db, 5, `SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_class ix ON ix.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND ix.relname IN ('uk_user_active_account','uk_user_active_email_global','uk_param_tenant_managed_key','uk_vpn_operation_active','uk_vpn_sub_active_owner') AND i.indisunique AND i.indpred IS NOT NULL`)
 }
 
 func verifyPostgreSQLReferenceSeed(t *testing.T, ctx context.Context, db *pgx.Conn) {
@@ -161,20 +161,20 @@ func verifyPostgreSQLReferenceSeed(t *testing.T, ctx context.Context, db *pgx.Co
 }
 
 func verifyPostgreSQLIdentityKeys(t *testing.T, ctx context.Context, db *pgx.Conn) {
-	// 1. blade_user: uk_user_active_account / _padspace / uk_user_active_email_global 等价部分唯一索引（含逻辑删除后复用）。
+	// 1. blade_user: uk_user_active_account / uk_user_active_email_global 部分唯一索引（含大小写敏感度与逻辑删除后复用）。
 	const insertUser = `INSERT INTO blade_user (id,tenant_id,account,password,name,email,post_id,update_time) VALUES ($1,$2,$3,'test digest','姓名',$4,NULL,'2000-01-01')`
 	postgresBaselineExec(t, ctx, db, "", insertUser, 101, "T1", "  Café  ", " X@EXAMPLE.TEST ")
-	postgresBaselineExec(t, ctx, db, "23505", insertUser, 102, "t1 ", "CAFE", nil)
+	postgresBaselineExec(t, ctx, db, "23505", insertUser, 102, "t1", "CAFE", nil)
 	postgresBaselineExec(t, ctx, db, "23505", insertUser, 103, "T2", "other", "x@example.test")
 	postgresBaselineExec(t, ctx, db, "", insertUser, 103, "T2", "CAFE", nil)
 	verifyPostgreSQLCount(t, ctx, db, 1, `SELECT count(*) FROM blade_user WHERE id=101 AND post_id IS NULL AND is_deleted=0 AND lower(trim(account)) LIKE 'caf%' AND lower(trim(email))='x@example.test'`)
 	postgresBaselineExec(t, ctx, db, "", `UPDATE blade_user SET is_deleted=1 WHERE id=101`)
 	postgresBaselineExec(t, ctx, db, "", insertUser, 104, "T1", "cafe", "x@example.test")
 
-	// 2. blade_param: uk_param_tenant_managed_key / _padspace 部分唯一索引（含空白控制字符归一与逻辑删除后复用）。
+	// 2. blade_param: uk_param_tenant_managed_key 部分唯一索引（含空白控制字符归一与逻辑删除后复用）。
 	const param = `INSERT INTO blade_param (id,tenant_id,param_name,param_key) VALUES ($1,$2,'参数',$3)`
 	postgresBaselineExec(t, ctx, db, "", param, 101, "T1", "\t SEttings.mail\r\n")
-	postgresBaselineExec(t, ctx, db, "23505", param, 102, "t1 ", "settings.MAIL")
+	postgresBaselineExec(t, ctx, db, "23505", param, 102, "t1", "settings.MAIL")
 	postgresBaselineExec(t, ctx, db, "", param, 102, "T2", "settings.MAIL")
 	// 非 settings.* 普通参数允许不受受管部分唯一索引限制；逻辑删除后允许重建受管键。
 	postgresBaselineExec(t, ctx, db, "", param, 105, "T1", "public.key")
@@ -183,11 +183,11 @@ func verifyPostgreSQLIdentityKeys(t *testing.T, ctx context.Context, db *pgx.Con
 }
 
 func verifyPostgreSQLBusinessKeys(t *testing.T, ctx context.Context, db *pgx.Conn) {
-	// 1. blade_vpn_subscription: uk_vpn_sub_active_owner / _padspace 部分唯一索引（含 padspace 拦截与释放复用）。
+	// 1. blade_vpn_subscription: uk_vpn_sub_active_owner 部分唯一索引（含占槽拦截与释放复用）。
 	const sub = `INSERT INTO blade_vpn_subscription (id,tenant_id,source,request_id,owner_user_id,version_id,holds_slot,create_user,create_time,update_time)
 		VALUES ($1,$2,'operator',$3,42,77,1,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`
 	postgresBaselineExec(t, ctx, db, "", sub, 1, "A", "req-1")
-	postgresBaselineExec(t, ctx, db, "23505", sub, 2, "A ", "req-2")
+	postgresBaselineExec(t, ctx, db, "23505", sub, 2, "A", "req-2")
 	postgresBaselineExec(t, ctx, db, "", sub, 2, "a", "req-2")
 	postgresBaselineExec(t, ctx, db, "", `UPDATE blade_vpn_subscription SET is_deleted=1 WHERE id=1`)
 	postgresBaselineExec(t, ctx, db, "", sub, 3, "A", "req-3")
@@ -206,7 +206,6 @@ func verifyPostgreSQLBusinessKeys(t *testing.T, ctx context.Context, db *pgx.Con
 		VALUES ($1,$2,1,$3,'商品','SERVICE','',now(),now())`
 	postgresBaselineExec(t, ctx, db, "", product, 1, "A", "Product")
 	postgresBaselineExec(t, ctx, db, "", product, 2, "A", "product")
-	postgresBaselineExec(t, ctx, db, "23505", product, 3, "A", "Product ")
 	postgresBaselineExec(t, ctx, db, "", `UPDATE blade_commerce_product SET is_deleted=1 WHERE id=1`)
 	postgresBaselineExec(t, ctx, db, "23505", product, 3, "A", "Product")
 	postgresBaselineExec(t, ctx, db, "", `INSERT INTO blade_commerce_sku (id,product_id,code,name,points_price,tenant_id,create_time,update_time)

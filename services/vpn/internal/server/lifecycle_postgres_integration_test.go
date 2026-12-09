@@ -803,11 +803,11 @@ func TestPostgreSQLVPNLifecycleScenarios(t *testing.T) {
 		require.NoError(t, subscriptionRows(h.operator, h.db).
 			Where("order_id = ? AND renewal_subscription_id = ?", renewOrderID, root.ID).
 			Take(&cancellingSub).Error)
-		require.NotNil(t, cancellingSub.NextAttempt)
-		require.True(t, cancellingSub.NextAttempt.After(time.Now().UTC()))
+		require.NotNil(t, cancellingSub.CancelNextAttempt)
+		require.True(t, cancellingSub.CancelNextAttempt.After(time.Now().UTC()))
 		require.NoError(t, subscriptionRows(h.operator, h.db).
 			Where("id = ?", cancellingSub.ID).
-			Update("next_attempt", time.Now().UTC().Add(-time.Second)).Error)
+			Update("cancel_next_attempt", time.Now().UTC().Add(-time.Second)).Error)
 
 		worked, err := h.vpn.processPendingCancellations(t.Context())
 		require.NoError(t, err)

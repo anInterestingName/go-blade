@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"sync"
 
 	bladev1 "github.com/go-blade/api/proto/blade/v1"
 	"google.golang.org/protobuf/proto"
@@ -295,9 +296,19 @@ func (r *Registry) OptionalAuthPaths() []string {
 	return slices.Clone(r.optionalAuthPath)
 }
 
-// FieldsOf 提取指定 Protobuf 消息描述符顶层字段的契约元数据切片。
+var fieldsOfCache sync.Map // map[protoreflect.MessageDescriptor][]FieldSpec
+
+// FieldsOf 提取并缓存指定 Protobuf 消息描述符顶层字段的契约元数据切片（返回值仅限只读消费）。
 func FieldsOf(msg protoreflect.MessageDescriptor) []FieldSpec {
-	return extractFieldSpecs(msg)
+	if msg == nil {
+		return nil
+	}
+	if cached, ok := fieldsOfCache.Load(msg); ok {
+		return cached.([]FieldSpec)
+	}
+	specs := extractFieldSpecs(msg)
+	actual, _ := fieldsOfCache.LoadOrStore(msg, specs)
+	return actual.([]FieldSpec)
 }
 
 func buildServiceSpec(file protoreflect.FileDescriptor, sd protoreflect.ServiceDescriptor, opts *bladev1.ServiceOptions) ServiceSpec {

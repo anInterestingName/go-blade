@@ -15,6 +15,7 @@ import (
 	"time"
 
 	pkgredis "github.com/go-blade/pkg/redis"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 const (
@@ -52,6 +53,11 @@ else
     return 0
 end
 `
+
+var (
+	unlockScript  = zeroredis.NewScript(unlockLuaScript)
+	refreshScript = zeroredis.NewScript(refreshLuaScript)
+)
 
 // Locker 定义分布式互斥锁的标准操作契约。
 type Locker interface {
@@ -169,7 +175,7 @@ func (l *Lock) Refresh(ctx context.Context, ttl time.Duration) (bool, error) {
 	seconds := durationToSeconds(ttl)
 
 	if r, err := pkgredis.GetRedis(); err == nil && r != nil {
-		res, err := r.EvalCtx(ctx, refreshLuaScript, []string{l.key}, l.token, strconv.Itoa(seconds))
+		res, err := r.ScriptRunCtx(ctx, refreshScript, []string{l.key}, l.token, strconv.Itoa(seconds))
 		if err != nil {
 			return false, fmt.Errorf("redis eval refresh script failed: %w", err)
 		}
@@ -195,7 +201,7 @@ func (l *Lock) Unlock(ctx context.Context) error {
 	}
 
 	if r, err := pkgredis.GetRedis(); err == nil && r != nil {
-		res, err := r.EvalCtx(ctx, unlockLuaScript, []string{l.key}, l.token)
+		res, err := r.ScriptRunCtx(ctx, unlockScript, []string{l.key}, l.token)
 		if err != nil {
 			return fmt.Errorf("redis eval unlock script failed: %w", err)
 		}

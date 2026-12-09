@@ -672,22 +672,21 @@ func requireInboxUserIdentity(ctx context.Context) (string, *jwt.BladeClaims, er
 }
 
 func queryInboxSummary(ctx context.Context, db *gorm.DB, tenantID string, userID int64) (int64, int64, error) {
-	type summaryRow struct {
-		UnreadCount     int64 `gorm:"column:unread_count"`
-		OpenActionCount int64 `gorm:"column:open_action_count"`
-	}
-	var row summaryRow
-	err := db.WithContext(ctx).
+	var unreadCount int64
+	if err := db.WithContext(ctx).
 		Model(&model.InboxItem{}).
-		Select(
-			"COALESCE(SUM(CASE WHEN is_read = ? THEN 1 ELSE 0 END), 0) AS unread_count, "+
-				"COALESCE(SUM(CASE WHEN action_status = ? THEN 1 ELSE 0 END), 0) AS open_action_count",
-			false,
-			model.InboxActionStatusOpen,
-		).
-		Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0", tenantID, userID).
-		Scan(&row).Error
-	return row.UnreadCount, row.OpenActionCount, err
+		Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = ?", tenantID, userID, false).
+		Count(&unreadCount).Error; err != nil {
+		return 0, 0, err
+	}
+	var openActionCount int64
+	if err := db.WithContext(ctx).
+		Model(&model.InboxItem{}).
+		Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND action_status = ?", tenantID, userID, model.InboxActionStatusOpen).
+		Count(&openActionCount).Error; err != nil {
+		return 0, 0, err
+	}
+	return unreadCount, openActionCount, nil
 }
 
 func toProtoInboxItem(item model.InboxItem) *deskv1.InboxItem {

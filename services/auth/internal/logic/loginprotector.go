@@ -12,6 +12,7 @@ import (
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/auth/internal/svc"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 const (
@@ -35,6 +36,8 @@ else
 end
 return current
 `
+
+var incrLoginFailScript = zeroredis.NewScript(incrLoginFailLuaScript)
 
 // LoginSecurityPolicy 表示单次判定生效的租户防暴力破解阈值与锁定时长。
 type LoginSecurityPolicy struct {
@@ -155,7 +158,7 @@ func (p *LoginProtector) RecordFailure(ctx context.Context, tenantID, account st
 	now := time.Now()
 
 	if r, err := pkgredis.GetRedis(); err == nil && r != nil {
-		res, evalErr := r.EvalCtx(ctx, incrLoginFailLuaScript, []string{key}, strconv.Itoa(ttlSec))
+		res, evalErr := r.ScriptRunCtx(ctx, incrLoginFailScript, []string{key}, strconv.Itoa(ttlSec))
 		if evalErr == nil {
 			if cnt, ok := res.(int64); ok {
 				count := p.failStore().SyncRedisCount(key, int(cnt), policy.LockDuration, now)

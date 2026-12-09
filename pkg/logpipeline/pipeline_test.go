@@ -74,6 +74,44 @@ func TestPipelineRecorders_MemoryMQLogAndMulti(t *testing.T) {
 	assert.Equal(t, "raw", msg.Value)
 }
 
+func TestMemoryRecorder_RingWrapOrderAndConcurrency(t *testing.T) {
+	empty := NewMemoryRecorder[sampleEntry](4, nil)
+	gotEmpty := empty.Entries()
+	require.NotNil(t, gotEmpty)
+	assert.Empty(t, gotEmpty)
+
+	var nilRec *MemoryRecorder[sampleEntry]
+	assert.Nil(t, nilRec.Entries())
+
+	single := NewMemoryRecorder[sampleEntry](1, nil)
+	require.NoError(t, single.Record(context.Background(), sampleEntry{Value: "a"}))
+	require.NoError(t, single.Record(context.Background(), sampleEntry{Value: "b"}))
+	require.Len(t, single.Entries(), 1)
+	assert.Equal(t, "b", single.Entries()[0].Value)
+
+	ring := NewMemoryRecorder[sampleEntry](3, nil)
+	for _, v := range []string{"1", "2", "3", "4", "5"} {
+		require.NoError(t, ring.Record(context.Background(), sampleEntry{Value: v}))
+	}
+	got := ring.Entries()
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"3", "4", "5"}, []string{got[0].Value, got[1].Value, got[2].Value})
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				_ = ring.Record(context.Background(), sampleEntry{TenantID: "t", Value: "concurrent"})
+				_ = ring.Entries()
+			}
+		}(g)
+	}
+	wg.Wait()
+	assert.Len(t, ring.Entries(), 3)
+}
+
 type publishedRecord struct {
 	topic        string
 	entry        sampleEntry

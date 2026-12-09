@@ -82,6 +82,25 @@ func (e *Endpoint[Req, Resp]) BuildHandler() (http.HandlerFunc, error) {
 	}
 	e.Adapters.registerRoute(e.Route)
 
+	// BuildHandler 启动期预解析一次请求实例指针元素类型，免去无 NewRequest 路由逐请求 reflect.TypeOf。
+	var reqElemType reflect.Type
+	if e.NewRequest == nil {
+		var zero Req
+		if t := reflect.TypeOf(zero); t != nil && t.Kind() == reflect.Ptr {
+			reqElemType = t.Elem()
+		}
+	}
+	allocateRequest := func() Req {
+		if e.NewRequest != nil {
+			return e.NewRequest()
+		}
+		if reqElemType != nil {
+			return reflect.New(reqElemType).Interface().(Req)
+		}
+		var zero Req
+		return zero
+	}
+
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Stage 1: 契约驱动治理前置层
 		nextReq, ok := applyGovernance(w, r, e.Route, e.Adapters)
@@ -92,7 +111,7 @@ func (e *Endpoint[Req, Resp]) BuildHandler() (http.HandlerFunc, error) {
 		ctx := r.Context()
 
 		// Stage 2: 基于描述符的严格输入解码 + 审计元数据提取 + BeforeInvoke
-		req := e.newRequest()
+		req := allocateRequest()
 		if err := decodeRequest(r, e.Route, req); err != nil {
 			var tooLarge *payloadTooLargeError
 			if errors.As(err, &tooLarge) {

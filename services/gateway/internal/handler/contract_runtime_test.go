@@ -859,3 +859,41 @@ func TestHeaderKeyIdempotentFullRegisterHandlersChain(t *testing.T) {
 	}
 	require.Equal(t, []string{"poison-token-x", "dup-valid-key", "dup-valid-key"}, seenKeys)
 }
+
+func BenchmarkLookupRoute(b *testing.B) {
+	rt := NewContractRuntime(&svc.ServiceContext{})
+	staticRoute := contract.HTTPRouteSpec{
+		FullMethod: "/bench.v1.Svc/Get",
+		HTTPMethod: http.MethodGet,
+		Path:       "/blade-bench/item",
+		Binding:    contract.HTTPBindingSpec{NoStore: true},
+	}
+	paramRoute := contract.HTTPRouteSpec{
+		FullMethod: "/bench.v1.Svc/Detail",
+		HTTPMethod: http.MethodGet,
+		Path:       "/blade-bench/items/:id",
+	}
+	rt.registerRoute(staticRoute)
+	rt.registerRoute(paramRoute)
+
+	reqUncached := httptest.NewRequest(http.MethodGet, "/blade-bench/items/123", nil)
+	var cachedReq *http.Request
+	rt.GovernanceMiddleware()(func(_ http.ResponseWriter, r *http.Request) {
+		cachedReq = r
+	})(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/blade-bench/items/123", nil))
+
+	b.Run("uncached_param", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_, _ = rt.LookupRoute(reqUncached)
+		}
+	})
+	b.Run("governance_cached", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_, _ = rt.LookupRoute(cachedReq)
+		}
+	})
+}

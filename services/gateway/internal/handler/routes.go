@@ -700,11 +700,16 @@ func permissionLoadMiddleware(svcCtx *svc.ServiceContext, contractRuntime *Contr
 // 公开支付通知路径统一归并到固定前缀，防止通过随机渠道、商户号或伪造租户头绕过限流。
 func gatewayRateLimitKey(svcCtx *svc.ServiceContext, contractRuntime *ContractRuntime) func(r *http.Request) string {
 	return func(r *http.Request) string {
-		var trustedProxies []string
-		if svcCtx != nil {
-			trustedProxies = svcCtx.Config.TrustedProxyCIDRs
+		var clientIP string
+		if contractRuntime != nil {
+			clientIP = contractRuntime.clientIP(r)
+		} else {
+			var trustedProxies []string
+			if svcCtx != nil {
+				trustedProxies = svcCtx.Config.TrustedProxyCIDRs
+			}
+			clientIP = emailClientIP(r, trustedProxies)
 		}
-		clientIP := emailClientIP(r, trustedProxies)
 		if clientIP == "" {
 			clientIP = "unknown"
 		}

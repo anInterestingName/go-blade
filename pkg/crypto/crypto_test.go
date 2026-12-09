@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -162,4 +163,61 @@ func TestInitDefaultKey_TightenedByEnvironment(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, IsInitialized())
 	assert.NotEqual(t, prodIdx, BlindIndex("13800138000"))
+}
+
+type cyclicMaskNode struct {
+	Phone string `mask:"phone"`
+	Next  *cyclicMaskNode
+}
+
+type cyclicPlainNode struct {
+	Name string
+	Next *cyclicPlainNode
+}
+
+type interfaceMaskHolder struct {
+	Payload any
+}
+
+func TestMaskStruct_CyclicAndInterfacePlans(t *testing.T) {
+	assert.True(t, TypeNeedsMask(reflect.TypeOf(cyclicMaskNode{})))
+	assert.False(t, TypeNeedsMask(reflect.TypeOf(cyclicPlainNode{})))
+	assert.True(t, TypeNeedsMask(reflect.TypeOf(interfaceMaskHolder{})))
+
+	root := &cyclicMaskNode{Phone: "13812345678"}
+	child := &cyclicMaskNode{Phone: "13987654321", Next: root}
+	root.Next = child
+	MaskStruct(root)
+	assert.Equal(t, "138****5678", root.Phone)
+	assert.Equal(t, "139****4321", child.Phone)
+
+	holder := &interfaceMaskHolder{
+		Payload: &cyclicMaskNode{Phone: "13611112222"},
+	}
+	MaskStruct(holder)
+	assert.Equal(t, "136****2222", holder.Payload.(*cyclicMaskNode).Phone)
+}
+
+func BenchmarkMaskStruct(b *testing.B) {
+	b.Run("plain", func(b *testing.B) {
+		node := &cyclicPlainNode{Name: "blade"}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			MaskStruct(node)
+		}
+	})
+	b.Run("masked", func(b *testing.B) {
+		type userVO struct {
+			Name   string
+			Phone  string `mask:"phone"`
+			IDCard string `mask:"id_card"`
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			vo := userVO{Name: "alice", Phone: "13812345678", IDCard: "110101199001011234"}
+			MaskStruct(&vo)
+		}
+	})
 }

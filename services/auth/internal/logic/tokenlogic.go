@@ -179,7 +179,7 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 
 	dbCtx := tenant.WithTenant(l.ctx, tenantID)
 	var user model.User
-	err = l.svcCtx.DB.WithContext(dbCtx).Where(legacyAccountColumn(l.svcCtx.DB)+" = ? AND is_deleted = 0", account).First(&user).Error
+	err = l.svcCtx.DB.WithContext(dbCtx).Where("account = ? AND is_deleted = 0", account).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, xerr.NewLocalizedCodeError(l.ctx, xerr.UserNotFound, "用户不存在或已被禁用", "The user does not exist or has been disabled")

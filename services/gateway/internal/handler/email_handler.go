@@ -115,5 +115,11 @@ func handleVerifyEmailCode(sc *svc.ServiceContext) http.HandlerFunc {
 }
 
 func emailClientIP(r *http.Request, cidrs []string) string {
+	if r == nil {
+		return ""
+	}
+	if ip, ok := httputil.ClientIPFromContext(r.Context()); ok {
+		return ip
+	}
 	return httputil.ExtractClientIP(r, cidrs...)
 }

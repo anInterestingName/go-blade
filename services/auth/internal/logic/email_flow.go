@@ -14,7 +14,6 @@ import (
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
-	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
@@ -36,32 +35,64 @@ func flowInvalid(ctx context.Context) error {
 	return status.Error(codes.InvalidArgument, i18n.Text(ctx, "认证信息错误或已失效，请重新获取验证码", "The verification details are invalid or have expired. Request a new code."))
 }
 
-func legacyAccountColumn(db *gorm.DB) string {
-	if db.Dialector.Name() == database.DriverPostgres {
-		// 旧账号保留 MySQL PAD SPACE 的尾随空格比较行为。
-		return "rtrim(account)"
-	}
-	return "account"
-}
-
 // passwordUser 在租户内解析账号或有效邮箱，并以规范账号累计失败次数。
 func (s *EmailLogic) passwordUser(ctx context.Context, db *gorm.DB, account, password string) (*model.User, error) {
 	account = strings.TrimSpace(account)
 	if account == "" || len(account) > 254 || password == "" || len(password) > 72 {
 		return nil, flowInvalid(ctx)
 	}
-	var users []model.User
 	t := tenant.FromTenant(ctx)
-	q := db.WithContext(ctx).Where("tenant_id = ? AND is_deleted = 0", t)
-	// 邮箱只从经过验证且资料修订有效的身份表解析，重复或歧义一律拒绝。
-	q = q.Where(legacyAccountColumn(db)+" = ? OR id IN (?)", account, db.WithContext(ctx).Model(&model.EmailBinding{}).Select("user_id").Where("tenant_id = ? AND email = ? AND profile_revision = blade_user.email_revision", t, strings.ToLower(account)))
-	if err := q.Limit(2).Find(&users).Error; err != nil {
+	var accountUsers []model.User
+	if err := db.WithContext(ctx).
+		Where("tenant_id = ? AND is_deleted = 0 AND account = ?", t, account).
+		Limit(2).
+		Find(&accountUsers).Error; err != nil {
 		return nil, status.Error(codes.Unavailable, "认证数据源不可用")
 	}
-	if len(users) != 1 {
+	if len(accountUsers) > 1 {
 		return nil, flowInvalid(ctx)
 	}
-	u := users[0]
+
+	// 邮箱只从经过验证且资料修订有效的身份表解析，并拆分 OR 为独立索引查找，仍严格拒绝多账号歧义。
+	var bindings []model.EmailBinding
+	if err := db.WithContext(ctx).
+		Select("user_id", "profile_revision").
+		Where("tenant_id = ? AND email = ?", t, strings.ToLower(account)).
+		Limit(2).
+		Find(&bindings).Error; err != nil {
+		return nil, status.Error(codes.Unavailable, "认证数据源不可用")
+	}
+
+	matchedByID := make(map[snowflake.ID]model.User, len(accountUsers)+len(bindings))
+	for _, user := range accountUsers {
+		matchedByID[user.ID] = user
+	}
+	for _, b := range bindings {
+		if existing, ok := matchedByID[b.UserID]; ok && existing.EmailRevision == b.ProfileRevision {
+			continue
+		}
+		var emailUser model.User
+		err := db.WithContext(ctx).
+			Where("tenant_id = ? AND id = ? AND is_deleted = 0 AND email_revision = ?", t, b.UserID, b.ProfileRevision).
+			Take(&emailUser).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "认证数据源不可用")
+		}
+		matchedByID[emailUser.ID] = emailUser
+		if len(matchedByID) > 1 {
+			return nil, flowInvalid(ctx)
+		}
+	}
+	if len(matchedByID) != 1 {
+		return nil, flowInvalid(ctx)
+	}
+	var u model.User
+	for _, item := range matchedByID {
+		u = item
+	}
 	p := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
 	if u.Status != 1 || p.IsLocked(ctx, t, u.Account) {
 		return nil, flowInvalid(ctx)

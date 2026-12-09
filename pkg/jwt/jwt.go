@@ -18,6 +18,7 @@ import (
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/golang-jwt/jwt/v5"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 var (
@@ -237,6 +238,8 @@ redis.call('DEL', KEYS[1])
 return 1
 `
 
+var consumeRefreshScript = zeroredis.NewScript(consumeRefreshLuaScript)
+
 // BladeClaims 对标 SpringBlade 的 BladeUser 声明载荷实体。
 // 涵盖租户标识、用户主键、账号名、昵称、角色及部门等鉴权核心元数据。
 type BladeClaims struct {
@@ -445,7 +448,7 @@ func (h *JWTHandler) consumeRefreshJTI(ctx context.Context, jti string) bool {
 		return false
 	}
 	if rds, err := pkgredis.GetRedis(); err == nil && rds != nil {
-		res, evalErr := rds.EvalCtx(ctx, consumeRefreshLuaScript, []string{RefreshTokenKeyPrefix + jti})
+		res, evalErr := rds.ScriptRunCtx(ctx, consumeRefreshScript, []string{RefreshTokenKeyPrefix + jti})
 		if evalErr != nil {
 			return false
 		}

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-blade/pkg/httputil"
@@ -16,6 +17,7 @@ import (
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 const (
@@ -30,6 +32,7 @@ const (
 
 	defaultMaxMemoryEntries      = 50000
 	defaultMemoryCleanupInterval = time.Minute
+	defaultPeriodicCleanupLimit  = 64
 )
 
 // rateLimitLuaScript 基于 Redis 的原子固定窗口计数限流脚本（毫秒级过期）。
@@ -52,6 +55,8 @@ if current > tonumber(ARGV[1]) then
 end
 return 1
 `
+
+var rateLimitScript = zeroredis.NewScript(rateLimitLuaScript)
 
 // Config 限流器配置结构体。
 type Config struct {
@@ -113,11 +118,17 @@ func (h *expiryMinHeap) Pop() any {
 	return item
 }
 
+type limiterConfigSnapshot struct {
+	cfg      Config
+	disabled bool
+}
+
 // Limiter 支持分布式 Redis Lua 脚本与进程内内存回退的双模限流器，支持运行时并发安全热更新配置。
 type Limiter struct {
 	mu              sync.Mutex
 	cfg             Config
 	disabled        bool
+	configSnap      atomic.Pointer[limiterConfigSnapshot]
 	counters        map[string]*windowCounter
 	expiryHeap      expiryMinHeap
 	lastCleanup     time.Time
@@ -126,13 +137,36 @@ type Limiter struct {
 	now             func() time.Time
 }
 
+func (l *Limiter) storeSnapshotLocked() {
+	l.configSnap.Store(&limiterConfigSnapshot{
+		cfg:      l.cfg,
+		disabled: l.disabled,
+	})
+}
+
+func (l *Limiter) snapshot() limiterConfigSnapshot {
+	if snap := l.configSnap.Load(); snap != nil {
+		return *snap
+	}
+	l.mu.Lock()
+	snap := limiterConfigSnapshot{
+		cfg:      l.cfg,
+		disabled: l.disabled,
+	}
+	l.configSnap.Store(&snap)
+	l.mu.Unlock()
+	return snap
+}
+
 // NewLimiter 根据指定配置构造并返回一个双模限流器实例。
 func NewLimiter(cfg Config) *Limiter {
 	cfg.applyDefaults()
-	return &Limiter{
+	l := &Limiter{
 		cfg:      cfg,
 		counters: make(map[string]*windowCounter),
 	}
+	l.storeSnapshotLocked()
+	return l
 }
 
 // NewDynamicLimiter 构造支持运行时动态启停的双模限流器：
@@ -144,11 +178,13 @@ func NewDynamicLimiter(cfg Config) *Limiter {
 	if disabled {
 		normalized.Rate = 0
 	}
-	return &Limiter{
+	l := &Limiter{
 		cfg:      normalized,
 		disabled: disabled,
 		counters: make(map[string]*windowCounter),
 	}
+	l.storeSnapshotLocked()
+	return l
 }
 
 // UpdateConfig 在运行时并发安全地热更新限流器的速率、窗口与键前缀。
@@ -172,6 +208,7 @@ func (l *Limiter) UpdateConfig(newCfg Config) {
 		l.counters = make(map[string]*windowCounter)
 		l.expiryHeap = nil
 		l.lastCleanup = time.Time{}
+		l.storeSnapshotLocked()
 		return
 	}
 
@@ -184,6 +221,7 @@ func (l *Limiter) UpdateConfig(newCfg Config) {
 		l.expiryHeap = nil
 		l.lastCleanup = time.Time{}
 	}
+	l.storeSnapshotLocked()
 }
 
 // Config 返回当前限流器生效的配置副本。
@@ -193,9 +231,7 @@ func (l *Limiter) Config() Config {
 		cfg.applyDefaults()
 		return cfg
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.cfg
+	return l.snapshot().cfg
 }
 
 // Allow 判断指定业务键 key 在当前窗口内是否允许放行。
@@ -209,10 +245,9 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, error) {
 		ctx = context.Background()
 	}
 
-	l.mu.Lock()
-	disabled := l.disabled
-	cfg := l.cfg
-	l.mu.Unlock()
+	snap := l.snapshot()
+	disabled := snap.disabled
+	cfg := snap.cfg
 
 	if disabled || cfg.Rate <= 0 {
 		return true, nil
@@ -225,9 +260,9 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, error) {
 	}
 
 	if r, err := pkgredis.GetRedis(); err == nil && r != nil {
-		res, evalErr := r.EvalCtx(
+		res, evalErr := r.ScriptRunCtx(
 			ctx,
-			rateLimitLuaScript,
+			rateLimitScript,
 			[]string{fullKey},
 			strconv.Itoa(cfg.Rate),
 			strconv.FormatInt(windowMs, 10),
@@ -291,10 +326,15 @@ func (l *Limiter) memoryCleanupIntervalLocked() time.Duration {
 	return interval
 }
 
-func (l *Limiter) purgeExpiredLocked(now time.Time) {
+func (l *Limiter) purgeExpiredLocked(now time.Time, maxPop int) {
+	popped := 0
 	for len(l.expiryHeap) > 0 && !now.Before(l.expiryHeap[0].expireAt) {
 		expired := heap.Pop(&l.expiryHeap).(*windowCounter)
 		delete(l.counters, expired.key)
+		popped++
+		if maxPop > 0 && popped >= maxPop {
+			break
+		}
 	}
 	l.lastCleanup = now
 }
@@ -316,7 +356,7 @@ func (l *Limiter) allowMemory(fullKey string) bool {
 	if l.lastCleanup.IsZero() {
 		l.lastCleanup = now
 	} else if now.Sub(l.lastCleanup) >= cleanupInterval {
-		l.purgeExpiredLocked(now)
+		l.purgeExpiredLocked(now, defaultPeriodicCleanupLimit)
 	}
 
 	if entry, exists := l.counters[fullKey]; exists {
@@ -332,7 +372,7 @@ func (l *Limiter) allowMemory(fullKey string) bool {
 
 	maxEntries := l.maxMemoryEntriesLocked()
 	if len(l.counters) >= maxEntries {
-		l.purgeExpiredLocked(now)
+		l.purgeExpiredLocked(now, 0)
 		for len(l.counters) >= maxEntries && len(l.expiryHeap) > 0 {
 			oldest := heap.Pop(&l.expiryHeap).(*windowCounter)
 			delete(l.counters, oldest.key)
@@ -357,12 +397,17 @@ func DefaultKeyExtractor(r *http.Request) string {
 
 // DefaultKeyExtractorWithTrustedCIDRs 构造结合可信代理 CIDR 的限流维度提取函数。
 func DefaultKeyExtractorWithTrustedCIDRs(trustedCIDRs ...string) func(r *http.Request) string {
+	trustedNets := httputil.ParseTrustedCIDRs(trustedCIDRs)
 	return func(r *http.Request) string {
 		if r == nil {
 			return tenant.DefaultTenantID + "::unknown"
 		}
-		tenantID := tenant.FromTenant(r.Context())
-		clientIP := httputil.ExtractClientIP(r, trustedCIDRs...)
+		ctx := r.Context()
+		tenantID := tenant.FromTenant(ctx)
+		clientIP, hasClientIP := httputil.ClientIPFromContext(ctx)
+		if !hasClientIP {
+			clientIP = httputil.ExtractClientIPWithNets(r, trustedNets)
+		}
 		if clientIP == "" {
 			clientIP = "unknown"
 		}

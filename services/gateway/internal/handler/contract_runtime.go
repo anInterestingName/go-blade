@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/gateway"
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/jwt"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/response"
@@ -34,7 +37,14 @@ type (
 	contractHeaderKeyIdempotentKey struct{}
 	contractSkipAuditKey           struct{}
 	contractSkipErrorLogKey        struct{}
+	routeLookupKey                 struct{}
 )
+
+type routeLookupResult struct {
+	runtime *ContractRuntime
+	route   contract.HTTPRouteSpec
+	found   bool
+}
 
 type paramRouteEntry struct {
 	segments []string
@@ -47,6 +57,9 @@ type ContractRuntime struct {
 	svcCtx            *svc.ServiceContext
 	mu                sync.RWMutex
 	whitelistMu       sync.Mutex
+	trustedMu         sync.RWMutex
+	trustedRawCIDRs   []string
+	trustedNets       []*net.IPNet
 	staticRoutes      map[string]contract.HTTPRouteSpec
 	paramRoutes       map[string][]paramRouteEntry
 	publicPaths       map[string]struct{}
@@ -102,36 +115,44 @@ func (c *ContractRuntime) GovernanceMiddleware() func(http.HandlerFunc) http.Han
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if c != nil && r != nil {
-				if route, ok := c.LookupRoute(r); ok {
+				ctx := r.Context()
+				route, ok := c.lookupRouteUncached(r)
+				ctx = context.WithValue(ctx, routeLookupKey{}, routeLookupResult{
+					runtime: c,
+					route:   route,
+					found:   ok,
+				})
+				ctx = httputil.WithClientIP(ctx, httputil.ExtractClientIPWithNets(r, c.trustedProxyNets()))
+				if ok {
 					if route.Binding.NoStore {
 						w.Header().Set("Cache-Control", "no-store")
 					}
-					if route.Binding.OmitAuditPayload && !auditlog.PayloadOmitted(r.Context()) {
-						r = r.WithContext(auditlog.WithPayloadOmitted(r.Context()))
+					if route.Binding.OmitAuditPayload && !auditlog.PayloadOmitted(ctx) {
+						ctx = auditlog.WithPayloadOmitted(ctx)
 					}
-					if route.Binding.MaxBodyBytes > 0 && r.Body != nil {
-						if route.Binding.OmitAuditPayload {
-							r.Body = http.MaxBytesReader(w, r.Body, route.Binding.MaxBodyBytes)
-						} else if r.ContentLength > route.Binding.MaxBodyBytes {
-							response.FailJsonWithStatus(r.Context(), w, http.StatusRequestEntityTooLarge, http.StatusRequestEntityTooLarge, "请求体超过允许大小限制")
-							return
-						}
+					if route.Binding.MaxBodyBytes > 0 && r.Body != nil && !route.Binding.OmitAuditPayload && r.ContentLength > route.Binding.MaxBodyBytes {
+						response.FailJsonWithStatus(ctx, w, http.StatusRequestEntityTooLarge, http.StatusRequestEntityTooLarge, "请求体超过允许大小限制")
+						return
 					}
 					if route.Binding.IdempotentMode == contract.IdempotentBypassReplay {
-						r = r.WithContext(context.WithValue(r.Context(), contractBypassReplayKey{}, true))
+						ctx = context.WithValue(ctx, contractBypassReplayKey{}, true)
 					}
 					if route.Binding.IdempotentMode == contract.IdempotentHeaderKey {
-						r = r.WithContext(context.WithValue(r.Context(), contractHeaderKeyIdempotentKey{}, true))
+						ctx = context.WithValue(ctx, contractHeaderKeyIdempotentKey{}, true)
 					}
 					if route.EffectiveAuth().ExactPermission {
-						r = r.WithContext(context.WithValue(r.Context(), contractExactPermKey{}, true))
+						ctx = context.WithValue(ctx, contractExactPermKey{}, true)
 					}
 					if route.Binding.SkipAudit {
-						r = r.WithContext(context.WithValue(r.Context(), contractSkipAuditKey{}, true))
+						ctx = context.WithValue(ctx, contractSkipAuditKey{}, true)
 					}
 					if route.Binding.SkipErrorLog {
-						r = r.WithContext(context.WithValue(r.Context(), contractSkipErrorLogKey{}, true))
+						ctx = context.WithValue(ctx, contractSkipErrorLogKey{}, true)
 					}
+				}
+				r = r.WithContext(ctx)
+				if ok && route.Binding.MaxBodyBytes > 0 && r.Body != nil && route.Binding.OmitAuditPayload {
+					r.Body = http.MaxBytesReader(w, r.Body, route.Binding.MaxBodyBytes)
 				}
 			}
 			next(w, r)
@@ -140,7 +161,18 @@ func (c *ContractRuntime) GovernanceMiddleware() func(http.HandlerFunc) http.Han
 }
 
 // LookupRoute 根据请求方法与路径查找已登记的契约路由元数据（支持静态路径与 :param 路径参数路由）。
+// 若请求经过 GovernanceMiddleware，将直接复用上下文中同运行时实例缓存的 3 态结果（命中/未命中）避免重复查表。
 func (c *ContractRuntime) LookupRoute(r *http.Request) (contract.HTTPRouteSpec, bool) {
+	if c == nil || r == nil || r.URL == nil {
+		return contract.HTTPRouteSpec{}, false
+	}
+	if cached, ok := r.Context().Value(routeLookupKey{}).(routeLookupResult); ok && cached.runtime == c {
+		return cached.route, cached.found
+	}
+	return c.lookupRouteUncached(r)
+}
+
+func (c *ContractRuntime) lookupRouteUncached(r *http.Request) (contract.HTTPRouteSpec, bool) {
 	if c == nil || r == nil || r.URL == nil {
 		return contract.HTTPRouteSpec{}, false
 	}
@@ -624,15 +656,37 @@ func (c *ContractRuntime) mapError(_ context.Context, profile contract.ErrorProf
 	}
 }
 
+func (c *ContractRuntime) trustedProxyNets() []*net.IPNet {
+	if c == nil || c.svcCtx == nil {
+		return nil
+	}
+	current := c.svcCtx.Config.TrustedProxyCIDRs
+	c.trustedMu.RLock()
+	if slices.Equal(c.trustedRawCIDRs, current) {
+		nets := c.trustedNets
+		c.trustedMu.RUnlock()
+		return nets
+	}
+	c.trustedMu.RUnlock()
+
+	c.trustedMu.Lock()
+	defer c.trustedMu.Unlock()
+	if slices.Equal(c.trustedRawCIDRs, current) {
+		return c.trustedNets
+	}
+	c.trustedRawCIDRs = slices.Clone(current)
+	c.trustedNets = httputil.ParseTrustedCIDRs(current)
+	return c.trustedNets
+}
+
 func (c *ContractRuntime) clientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	var cidrs []string
-	if c != nil && c.svcCtx != nil {
-		cidrs = c.svcCtx.Config.TrustedProxyCIDRs
+	if ip, ok := httputil.ClientIPFromContext(r.Context()); ok {
+		return ip
 	}
-	return emailClientIP(r, cidrs)
+	return httputil.ExtractClientIPWithNets(r, c.trustedProxyNets())
 }
 
 func unavailableMessageForService(logicalService string) string {

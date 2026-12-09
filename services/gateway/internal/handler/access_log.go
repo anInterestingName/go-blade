@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
@@ -31,6 +32,8 @@ var gatewaySensitiveKeys = []string{
 	"contents", "card_content", "csv", "preview_digest", "download_url",
 	"password", "api_key", "apiKey", "secret",
 }
+
+var gatewaySensitiveKeySet = auditlog.NewSensitiveKeySet(gatewaySensitiveKeys...)
 
 type httpAccessMetaKey struct{}
 
@@ -180,9 +183,9 @@ func (w *accessLogResponseWriter) Unwrap() http.ResponseWriter {
 // 覆盖全部 GET 读请求及 401/403/429 拦截请求；严禁采集 Request/Response Body；
 // 对 RawQuery 执行敏感键值脱敏与 rune 安全截断，并按探针/2xx/4xx/5xx 语义分级输出结构化宽事件。
 func httpAccessLogMiddleware(svcCtx *svc.ServiceContext, contractRuntime *ContractRuntime) func(http.HandlerFunc) http.HandlerFunc {
-	var trustedProxies []string
+	var trustedNets []*net.IPNet
 	if svcCtx != nil {
-		trustedProxies = svcCtx.Config.TrustedProxyCIDRs
+		trustedNets = httputil.ParseTrustedCIDRs(svcCtx.Config.TrustedProxyCIDRs)
 	}
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +241,11 @@ func httpAccessLogMiddleware(svcCtx *svc.ServiceContext, contractRuntime *Contra
 				if hasBiz {
 					attrs = append(attrs, logger.Int(logger.FieldBizCode, bizCode))
 				}
-				if clientIP := emailClientIP(r, trustedProxies); clientIP != "" {
+				clientIP, hasClientIP := httputil.ClientIPFromContext(ctx)
+				if !hasClientIP {
+					clientIP = httputil.ExtractClientIPWithNets(r, trustedNets)
+				}
+				if clientIP != "" {
 					attrs = append(attrs, logger.String(logger.FieldClientIP, clientIP))
 				}
 				if tenantID != "" {
@@ -248,7 +255,7 @@ func httpAccessLogMiddleware(svcCtx *svc.ServiceContext, contractRuntime *Contra
 					attrs = append(attrs, logger.String(logger.FieldUserID, strconv.FormatInt(userID, 10)))
 				}
 				if r.URL != nil && r.URL.RawQuery != "" && !auditlog.PayloadOmitted(ctx) {
-					maskedQuery := auditlog.MaskRawQuery(r.URL.RawQuery, gatewaySensitiveKeys...)
+					maskedQuery := gatewaySensitiveKeySet.MaskRawQuery(r.URL.RawQuery)
 					maskedQuery = auditlog.TruncateRunes(maskedQuery, maxAccessLogQueryRunes)
 					if maskedQuery != "" {
 						attrs = append(attrs, logger.String(logger.FieldQuery, maskedQuery))

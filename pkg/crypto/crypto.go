@@ -304,41 +304,204 @@ func MaskByRule(rule, val string) string {
 	}
 }
 
+type maskFieldStep struct {
+	index int
+	rule  string
+	child *maskTypePlan
+}
+
+type maskTypePlan struct {
+	kind      reflect.Kind
+	needsMask bool
+	hasCycle  bool
+	elem      *maskTypePlan
+	fields    []maskFieldStep
+}
+
+type maskVisitKey struct {
+	ptr uintptr
+	typ reflect.Type
+}
+
+var maskPlanCache sync.Map // map[reflect.Type]*maskTypePlan
+
+// TypeNeedsMask 返回指定类型及其可达导出字段是否包含 `mask` 标签或动态接口成员。
+func TypeNeedsMask(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	plan := getMaskTypePlan(t)
+	return plan != nil && plan.needsMask
+}
+
+func getMaskTypePlan(t reflect.Type) *maskTypePlan {
+	if t == nil {
+		return nil
+	}
+	if cached, ok := maskPlanCache.Load(t); ok {
+		return cached.(*maskTypePlan)
+	}
+	nodes := make(map[reflect.Type]*maskTypePlan)
+	visiting := make(map[reflect.Type]bool)
+	var build func(cur reflect.Type) *maskTypePlan
+	build = func(cur reflect.Type) *maskTypePlan {
+		if existing, ok := nodes[cur]; ok {
+			if visiting[cur] {
+				existing.hasCycle = true
+			}
+			return existing
+		}
+		if cached, ok := maskPlanCache.Load(cur); ok {
+			return cached.(*maskTypePlan)
+		}
+		p := &maskTypePlan{kind: cur.Kind()}
+		nodes[cur] = p
+		visiting[cur] = true
+		defer delete(visiting, cur)
+		switch cur.Kind() {
+		case reflect.Interface:
+			p.needsMask = true
+			p.hasCycle = true
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			p.elem = build(cur.Elem())
+		case reflect.Struct:
+			n := cur.NumField()
+			for i := 0; i < n; i++ {
+				ft := cur.Field(i)
+				if !ft.IsExported() {
+					continue
+				}
+				tag := strings.TrimSpace(ft.Tag.Get("mask"))
+				if tag != "" && ft.Type.Kind() == reflect.String {
+					p.needsMask = true
+					p.fields = append(p.fields, maskFieldStep{index: i, rule: tag})
+					continue
+				}
+				if child := build(ft.Type); child != nil {
+					p.fields = append(p.fields, maskFieldStep{index: i, child: child})
+				}
+			}
+		}
+		return p
+	}
+
+	_ = build(t)
+	// 通过不动点传播确保互递归结构体（如树型/图节点）能准确聚合子树的 needsMask 与 hasCycle 标记。
+	changed := true
+	for changed {
+		changed = false
+		for _, p := range nodes {
+			if !p.hasCycle {
+				if p.elem != nil && p.elem.hasCycle {
+					p.hasCycle = true
+					changed = true
+				} else {
+					for _, f := range p.fields {
+						if f.child != nil && f.child.hasCycle {
+							p.hasCycle = true
+							changed = true
+							break
+						}
+					}
+				}
+			}
+			if p.needsMask {
+				continue
+			}
+			if p.elem != nil && p.elem.needsMask {
+				p.needsMask = true
+				changed = true
+				continue
+			}
+			for _, f := range p.fields {
+				if f.rule != "" || (f.child != nil && f.child.needsMask) {
+					p.needsMask = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	for typ, p := range nodes {
+		if !p.needsMask {
+			p.elem = nil
+			p.fields = nil
+		} else if len(p.fields) > 0 {
+			active := p.fields[:0]
+			for _, f := range p.fields {
+				if f.rule != "" || (f.child != nil && f.child.needsMask) {
+					active = append(active, f)
+				}
+			}
+			p.fields = active
+		}
+		actual, _ := maskPlanCache.LoadOrStore(typ, p)
+		nodes[typ] = actual.(*maskTypePlan)
+	}
+	return nodes[t]
+}
+
 // MaskStruct 递归扫描结构体指针（或结构体切片指针）中含有 `mask:"..."` 标签的字符串字段并原地执行脱敏。
 func MaskStruct(target any) {
 	if target == nil {
 		return
 	}
-	maskReflectValue(reflect.ValueOf(target))
+	rv := reflect.ValueOf(target)
+	var visited map[maskVisitKey]struct{}
+	applyMaskPlan(rv, getMaskTypePlan(rv.Type()), &visited)
 }
 
-func maskReflectValue(v reflect.Value) {
-	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+func applyMaskPlan(v reflect.Value, plan *maskTypePlan, visited *map[maskVisitKey]struct{}) {
+	if plan == nil || !plan.needsMask {
+		return
+	}
+	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			return
 		}
+		if plan.hasCycle || *visited != nil {
+			if *visited == nil {
+				*visited = make(map[maskVisitKey]struct{}, 8)
+			}
+			key := maskVisitKey{ptr: v.Pointer(), typ: v.Type()}
+			if _, seen := (*visited)[key]; seen {
+				return
+			}
+			(*visited)[key] = struct{}{}
+		}
 		v = v.Elem()
+		if plan.kind == reflect.Pointer {
+			plan = plan.elem
+			if plan == nil || !plan.needsMask {
+				return
+			}
+		}
+	}
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return
+		}
+		elem := v.Elem()
+		applyMaskPlan(elem, getMaskTypePlan(elem.Type()), visited)
+		return
 	}
 
-	switch v.Kind() {
+	switch plan.kind {
 	case reflect.Struct:
-		t := v.Type()
-		for i := 0; i < v.NumField(); i++ {
-			fieldVal := v.Field(i)
-			fieldType := t.Field(i)
-			if !fieldVal.CanSet() {
+		for _, step := range plan.fields {
+			fv := v.Field(step.index)
+			if !fv.CanSet() {
 				continue
 			}
-			tag := strings.TrimSpace(fieldType.Tag.Get("mask"))
-			if tag != "" && fieldVal.Kind() == reflect.String {
-				fieldVal.SetString(MaskByRule(tag, fieldVal.String()))
+			if step.rule != "" {
+				fv.SetString(MaskByRule(step.rule, fv.String()))
 				continue
 			}
-			maskReflectValue(fieldVal)
+			applyMaskPlan(fv, step.child, visited)
 		}
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
-			maskReflectValue(v.Index(i))
+			applyMaskPlan(v.Index(i), plan.elem, visited)
 		}
 	}
 }

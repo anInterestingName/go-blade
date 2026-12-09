@@ -160,6 +160,8 @@ else
 end
 `
 
+var verifyCaptchaScript = zeroredis.NewScript(verifyCaptchaLuaScript)
+
 // VerifyCaptcha 使用当前 Store 校验指定 key 的验证码是否匹配。
 func (s *Store) VerifyCaptcha(ctx context.Context, key, code string, clear bool) (bool, error) {
 	cleanKey := strings.TrimSpace(key)
@@ -178,7 +180,7 @@ func (s *Store) VerifyCaptcha(ctx context.Context, key, code string, clear bool)
 		clearFlag = "1"
 	}
 
-	res, err := r.EvalCtx(ctx, verifyCaptchaLuaScript, []string{redisKey}, cleanCode, clearFlag)
+	res, err := r.ScriptRunCtx(ctx, verifyCaptchaScript, []string{redisKey}, cleanCode, clearFlag)
 	if err != nil {
 		return false, fmt.Errorf("failed to eval verify captcha script: %w", err)
 	}

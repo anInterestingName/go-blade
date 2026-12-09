@@ -76,6 +76,16 @@ func (w *StatusWriter) Unwrap() http.ResponseWriter {
 // 仅当直连对端 IP 命中 trustedCIDRs 时才按从右向左顺序采信 X-Forwarded-For（最多 20 跳）或 X-Real-Ip；
 // 未配置可信代理或对端不在可信网段内时，直接返回直连对端 IP，防止请求头伪造绕过限流与审计追踪。
 func ExtractClientIP(r *http.Request, trustedCIDRs ...string) string {
+	return ExtractClientIPWithNets(r, ParseTrustedCIDRs(trustedCIDRs))
+}
+
+// ParseTrustedCIDRs 预解析可信反向代理 CIDR 列表，供热路径中间件启动期一次构建、多次复用。
+func ParseTrustedCIDRs(cidrs []string) []*net.IPNet {
+	return parseTrustedCIDRs(cidrs)
+}
+
+// ExtractClientIPWithNets 使用预解析后的可信代理网段提取客户端真实 IP。
+func ExtractClientIPWithNets(r *http.Request, networks []*net.IPNet) string {
 	if r == nil {
 		return ""
 	}
@@ -87,7 +97,6 @@ func ExtractClientIP(r *http.Request, trustedCIDRs ...string) string {
 	if peer == nil {
 		return ""
 	}
-	networks := parseTrustedCIDRs(trustedCIDRs)
 	if !ipInNetworks(peer, networks) {
 		return peer.String()
 	}
@@ -122,6 +131,25 @@ func ExtractClientIP(r *http.Request, trustedCIDRs ...string) string {
 		}
 	}
 	return peer.String()
+}
+
+type clientIPKey struct{}
+
+// WithClientIP 将当前请求解析得到的客户端 IP 缓存至上下文，供下游中间件与业务处理器零开销复用。
+func WithClientIP(ctx context.Context, ip string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, clientIPKey{}, ip)
+}
+
+// ClientIPFromContext 从上下文读取已缓存的客户端 IP；第二个返回值区分“显式写入空值”与“尚未注入”。
+func ClientIPFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	ip, ok := ctx.Value(clientIPKey{}).(string)
+	return ip, ok
 }
 
 func parseTrustedCIDRs(cidrs []string) []*net.IPNet {
@@ -171,7 +199,7 @@ func CaptureRequestBody(r *http.Request, maxCaptureBytes int64) (*http.Request, 
 	if cached, ok := r.Context().Value(bodyCaptureKey{}).(capturedBody); ok {
 		return r, cached.data, cached.truncated
 	}
-	if r.Body == nil {
+	if r.Body == nil || r.Body == http.NoBody {
 		ctx := context.WithValue(r.Context(), bodyCaptureKey{}, capturedBody{})
 		return r.WithContext(ctx), nil, false
 	}

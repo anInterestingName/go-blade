@@ -60,6 +60,7 @@ type MemoryRecorder[T any] struct {
 	mu         sync.RWMutex
 	maxEntries int
 	entries    []T
+	head       int
 	prepare    func(*T)
 }
 
@@ -72,14 +73,18 @@ func NewMemoryRecorder[T any](defaultMax int, prepare func(*T), maxEntries ...in
 	if len(maxEntries) > 0 && maxEntries[0] > 0 {
 		limit = maxEntries[0]
 	}
+	initCap := limit
+	if initCap > 32 {
+		initCap = 32
+	}
 	return &MemoryRecorder[T]{
 		maxEntries: limit,
-		entries:    make([]T, 0, 32),
+		entries:    make([]T, 0, initCap),
 		prepare:    prepare,
 	}
 }
 
-// Record 将条目追加至并发安全的内存切片（超出上限时淘汰最旧记录）。
+// Record 将条目写入并发安全的 O(1) 环形缓冲（超出上限时覆盖最旧记录）。
 func (m *MemoryRecorder[T]) Record(_ context.Context, entry T) error {
 	if m == nil {
 		return nil
@@ -90,23 +95,32 @@ func (m *MemoryRecorder[T]) Record(_ context.Context, entry T) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.entries) >= m.maxEntries {
-		copy(m.entries, m.entries[1:])
-		m.entries[len(m.entries)-1] = entry
+		m.entries[m.head] = entry
+		m.head = (m.head + 1) % m.maxEntries
 		return nil
 	}
 	m.entries = append(m.entries, entry)
 	return nil
 }
 
-// Entries 返回当前已记录的所有条目副本切片（并发安全）。
+// Entries 按从最旧到最新的时间顺序返回当前已记录条目的副本切片（并发安全）。
 func (m *MemoryRecorder[T]) Entries() []T {
 	if m == nil {
 		return nil
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]T, len(m.entries))
-	copy(out, m.entries)
+	n := len(m.entries)
+	out := make([]T, n)
+	if n == 0 {
+		return out
+	}
+	if m.head == 0 {
+		copy(out, m.entries)
+		return out
+	}
+	tail := copy(out, m.entries[m.head:])
+	copy(out[tail:], m.entries[:m.head])
 	return out
 }
 

@@ -391,11 +391,11 @@ func InitSQLiteSchema(ctx context.Context, db *gorm.DB) error {
 		`CREATE INDEX IF NOT EXISTS ix_c_order_settlement_method ON blade_commerce_order (tenant_id, settlement_method, completed_time DESC, id DESC) WHERE is_deleted = 0`,
 		`CREATE INDEX IF NOT EXISTS ix_c_order_credit_source ON blade_commerce_order (tenant_id, credit_source_order_id, id) WHERE is_deleted = 0 AND credit_source_order_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS ix_c_order_credit_sub ON blade_commerce_order (tenant_id, credit_source_subscription_id, id) WHERE is_deleted = 0 AND credit_source_subscription_id IS NOT NULL`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_settlement_entry_active ON blade_commerce_settlement (rtrim(tenant_id), asset_entry_id) WHERE asset_entry_id IS NOT NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_settlement_entry_active ON blade_commerce_settlement (tenant_id, asset_entry_id) WHERE asset_entry_id IS NOT NULL`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_upgrade_quote_token ON blade_commerce_upgrade_quote (tenant_id, quote_token)`,
 		`CREATE INDEX IF NOT EXISTS ix_c_upgrade_quote_buyer ON blade_commerce_upgrade_quote (tenant_id, buyer_id, expires_at DESC) WHERE is_deleted = 0`,
 		`CREATE INDEX IF NOT EXISTS ix_c_upgrade_quote_expired_cleanup ON blade_commerce_upgrade_quote (tenant_id, expires_at, id) WHERE consumed_order_id IS NULL`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_asset_entry_payment_source ON blade_commerce_asset_entry (rtrim(tenant_id), source_type, source_id) WHERE source_type IN ('RECHARGE', 'DIRECT_PAY', 'REFUND_HOLD', 'REFUND_RELEASE')`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_asset_entry_payment_source ON blade_commerce_asset_entry (tenant_id, source_type, source_id) WHERE source_type IN ('RECHARGE', 'DIRECT_PAY', 'REFUND_HOLD', 'REFUND_RELEASE')`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_asset_entry_reversal ON blade_commerce_asset_entry (tenant_id, reversal_of_id) WHERE reversal_of_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS ix_c_asset_entry_account_source ON blade_commerce_asset_entry (tenant_id, account_id, source_type, account_revision DESC)`,
 	}

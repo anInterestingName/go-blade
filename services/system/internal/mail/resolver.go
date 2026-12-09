@@ -17,6 +17,7 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/config"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 )
 
@@ -35,7 +36,7 @@ type RedisStore interface {
 	SetexCtx(ctx context.Context, key, value string, seconds int) error
 	DelCtx(ctx context.Context, keys ...string) (int, error)
 	IncrCtx(ctx context.Context, key string) (int64, error)
-	EvalCtx(ctx context.Context, script string, keys []string, args ...any) (any, error)
+	ScriptRunCtx(ctx context.Context, script *zeroredis.Script, keys []string, args ...any) (any, error)
 }
 
 // ServiceOptions 装配系统邮件领域服务的运行依赖与测试注入点。
