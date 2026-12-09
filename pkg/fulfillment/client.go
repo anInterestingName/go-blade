@@ -140,3 +140,35 @@ func (c *Client) getEntitlementVersion(ctx context.Context, id string, purpose v
 	}
 	return checkVersion(out, id)
 }
+
+// CancelFulfillment 按履约标识请求取消或回退履约记录，禁用自动重试。
+func (c *Client) CancelFulfillment(ctx context.Context, req *v1.CancelFulfillmentRequest) (*v1.CancelFulfillmentResult, error) {
+	if err := checkCancelRequest(req); err != nil {
+		return nil, err
+	}
+	ctx, err := c.call(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.upstream.CancelFulfillment(ctx, req, rpc.WithoutRetry())
+	if err != nil {
+		return nil, err
+	}
+	return checkCancelResult(out, req.GetFulfillmentId())
+}
+
+// GetBuyerFulfillmentActions 批量查询买家履约记录的生命周期类型与可取消状态。
+func (c *Client) GetBuyerFulfillmentActions(ctx context.Context, req *v1.GetBuyerFulfillmentActionsRequest) (*v1.GetBuyerFulfillmentActionsResponse, error) {
+	if err := checkBuyerActionsRequest(req); err != nil {
+		return nil, err
+	}
+	ctx, err := c.call(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.upstream.GetBuyerFulfillmentActions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return checkBuyerActionsResponse(out, req)
+}

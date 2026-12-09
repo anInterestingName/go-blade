@@ -128,7 +128,7 @@ func TestCheckOrderDirectAndMixedSettlementValidation(t *testing.T) {
 			TenantID: "shop", CreateUser: buyerID, CreateDept: 10, CreateTime: ts,
 		}).Error)
 		require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_settlement").Create(&model.Settlement{
-			ID: settleID, OrderID: ordID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: total, AssetEntryID: redEntryID,
+			ID: settleID, OrderID: ordID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: total, AssetEntryID: &redEntryID,
 			TenantID: "shop", CreateUser: buyerID, CreateDept: 10, CreateTime: ts,
 		}).Error)
 		if dpID > 0 {

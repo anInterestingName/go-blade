@@ -44,11 +44,14 @@ func (subscriptionSystemMock) GetUser(ctx context.Context, req *systemv1.GetUser
 
 type subscriptionVPNMock struct {
 	v1.VPNServiceClient
-	grants       int
-	links        int
-	grantErr     error
-	listMineErr  error
-	lastGrantReq *v1.GrantSubscriptionRequest
+	grants        int
+	links         int
+	cancels       int
+	grantErr      error
+	listMineErr   error
+	cancelErr     error
+	lastGrantReq  *v1.GrantSubscriptionRequest
+	lastCancelReq *v1.CancelMyDowngradeRequest
 }
 
 // GrantSubscription 接收网关精确解码的发放请求。
@@ -93,6 +96,23 @@ func (m *subscriptionVPNMock) GetMySubscriptionLink(_ context.Context, in *v1.Su
 		return nil, status.Error(codes.Internal, fixtureSubscriptionLink)
 	}
 	return &v1.SubscriptionLink{Url: fixtureSubscriptionLink}, nil
+}
+
+// CancelMyPendingDowngrade 模拟取消待生效降级预约并返回更新后的订阅视图。
+func (m *subscriptionVPNMock) CancelMyPendingDowngrade(_ context.Context, in *v1.CancelMyDowngradeRequest, _ ...grpc.CallOption) (*v1.SubscriptionView, error) {
+	m.cancels++
+	m.lastCancelReq = in
+	if m.cancelErr != nil {
+		return nil, m.cancelErr
+	}
+	return &v1.SubscriptionView{
+		Id:          in.GetId(),
+		VersionId:   11,
+		State:       "cancelled",
+		ChangeType:  "downgrade",
+		CancelState: "cancelled",
+		CancelledAt: 1700000123,
+	}, nil
 }
 
 // TestVPNSubscriptionRoutes 验证精确动作权限、幂等重投和单独获取链接的可观测边界。
@@ -315,4 +335,18 @@ func TestVPNSubscriptionRoutes_ErrorMappingAndStrictValidation(t *testing.T) {
 		require.Len(t, entries, idx+1)
 		require.NotContains(t, entries[idx].RequestBody, "grant-req-01")
 	}
+
+	// 6. CancelMyPendingDowngrade 路由验证
+	s.VPNClient = client
+	httpCode, env, hdr := call(http.MethodPost, "/mine/cancel-downgrade", `{"id":"9007199254740993"}`, 8)
+	require.Equal(t, http.StatusOK, httpCode)
+	require.Equal(t, "no-store", hdr.Get("Cache-Control"))
+	require.True(t, env.Success)
+	require.Equal(t, 1, client.cancels)
+	require.EqualValues(t, 9007199254740993, client.lastCancelReq.GetId())
+
+	httpCode, env, _ = call(http.MethodPost, "/mine/cancel-downgrade", `{"id":9007199254740993}`, 8)
+	require.Equal(t, http.StatusOK, httpCode)
+	require.False(t, env.Success)
+	require.Equal(t, 400, env.Code)
 }

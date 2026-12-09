@@ -10,6 +10,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/services/auth/internal/logic"
+	"github.com/go-blade/services/auth/internal/svc"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
@@ -104,5 +105,45 @@ func TestLoginProtector_ConcurrentFailures(t *testing.T) {
 	workers.Wait()
 	if !p.IsLocked(context.Background(), "100001", "alice") {
 		t.Fatal("并发记录不得丢失失败次数")
+	}
+}
+
+// TestLoginProtector_DynamicPolicyPerTenant 验证动态策略解析器按租户实时应用不同阈值与 Redis 锁定 TTL。
+func TestLoginProtector_DynamicPolicyPerTenant(t *testing.T) {
+	mr := miniredis.RunT(t)
+	pkgredis.SetRedis(zeroredis.MustNewRedis(zeroredis.RedisConf{Host: mr.Addr(), Type: zeroredis.NodeType}))
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	policies := map[string]logic.LoginSecurityPolicy{
+		"100001": {MaxAttempts: 3, LockDuration: 5 * time.Minute},
+		"100002": {MaxAttempts: 6, LockDuration: 30 * time.Minute},
+	}
+	p := logic.NewLoginProtectorWithPolicy(func(_ context.Context, tenantID string) logic.LoginSecurityPolicy {
+		return policies[tenantID]
+	}, svc.NewLoginFailureStore())
+
+	ctx := context.Background()
+	for i := 1; i <= 2; i++ {
+		if _, locked := p.RecordFailure(ctx, "100001", "alice"); locked {
+			t.Fatalf("租户 100001 第 %d 次失败不应触发锁定", i)
+		}
+	}
+	if _, locked := p.RecordFailure(ctx, "100001", "alice"); !locked {
+		t.Fatal("租户 100001 第 3 次失败必须触发锁定")
+	}
+	if ttlA := mr.TTL("blade:auth:login:fail:100001:alice"); ttlA <= 0 || ttlA > 5*time.Minute {
+		t.Fatalf("租户 100001 TTL 应 <= 5m，得到 %v", ttlA)
+	}
+
+	for i := 1; i <= 5; i++ {
+		if _, locked := p.RecordFailure(ctx, "100002", "alice"); locked {
+			t.Fatalf("租户 100002 第 %d 次失败不应触发锁定", i)
+		}
+	}
+	if _, locked := p.RecordFailure(ctx, "100002", "alice"); !locked {
+		t.Fatal("租户 100002 第 6 次失败必须触发锁定")
+	}
+	if ttlB := mr.TTL("blade:auth:login:fail:100002:alice"); ttlB <= 25*time.Minute || ttlB > 30*time.Minute {
+		t.Fatalf("租户 100002 TTL 应在 (25m, 30m]，得到 %v", ttlB)
 	}
 }

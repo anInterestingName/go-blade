@@ -21,6 +21,7 @@ message EntitlementVersion {
   repeated DisplayItem display_items = 3;
   // 每次履约可提交的最大数量，取值 1 至 100。
   int32 max_quantity = 4;
+  int32 tier = 5;
 }
 
 // ListEntitlementVersionsRequest 请求当前租户可选版本的稳定分页。
@@ -70,6 +71,30 @@ message PurchaseTerms {
   Reservation period = 2;
   // 同商品直接续期，互斥于 period，提交时须携带 product_id。
   DirectRenewal direct_renewal = 3;
+  UpgradeTerms upgrade = 4;
+  DowngradeTerms downgrade = 5;
+}
+
+// UpgradeTerms 描述升级套餐时的源订阅与权益基线快照。
+message UpgradeTerms {
+  string source_subscription_id = 1;
+  string source_order_id = 2;
+  int32 source_tier = 3;
+  int32 target_tier = 4;
+  int64 source_starts_at = 5;
+  int64 source_expires_at = 6;
+  int64 source_quota_bytes = 7;
+  int64 source_used_bytes = 8;
+  int64 previewed_at = 9;
+}
+
+// DowngradeTerms 描述降级套餐预约的源订阅与目标生效周期。
+message DowngradeTerms {
+  string source_subscription_id = 1;
+  int32 source_tier = 2;
+  int32 target_tier = 3;
+  int64 starts_at = 4;
+  int64 expires_at = 5;
 }
 
 // DirectRenewal 固定原订阅及续期前后的服务到期 Unix 秒。
@@ -93,6 +118,12 @@ message PurchasePreview {
   EntitlementVersion version = 4;
   int32 duration_days = 5;
   int64 quota_bytes = 6;
+  int32 target_tier = 7;
+  int32 current_tier = 8;
+  string current_plan_name = 9;
+  repeated string pending_renewal_order_ids = 10;
+  string pending_downgrade_order_id = 11;
+  int64 pending_downgrade_starts_at = 12;
 }
 
 // SubmitFulfillmentRequest 以商城成交快照发起幂等履约。
@@ -141,6 +172,57 @@ message FulfillmentResult {
   Reservation reservation = 6;
   // 面板已确认的续期目标 Unix 秒。仅已交付的直接续期有值，resource_id 为原订阅 ID。
   int64 renewed_expires_at = 7;
+  string change_type = 8;
+  string superseded_subscription_id = 9;
+  string cancel_state = 10;
+}
+
+// CancelStatus 表示取消履约请求的处理状态。
+enum CancelStatus {
+  CANCEL_STATUS_UNSPECIFIED = 0;
+  CANCELLING = 1;
+  CANCELLED = 2;
+  REJECTED = 3;
+}
+
+// CancelFulfillmentRequest 请求按履约标识取消或回退订单关联的履约记录。
+message CancelFulfillmentRequest {
+  string fulfillment_id = 1;
+  string order_id = 2;
+  string buyer_id = 3;
+  string reason = 4;
+}
+
+// CancelFulfillmentResult 返回取消履约的结果。
+message CancelFulfillmentResult {
+  string fulfillment_id = 1;
+  CancelStatus status = 2;
+  string failure_code = 3;
+  int64 refunded_expires_at = 4;
+  string cancel_action = 5;
+}
+
+// GetBuyerFulfillmentActionsRequest 批量查询买家履约记录的当前可执行动作。
+message GetBuyerFulfillmentActionsRequest {
+  string buyer_id = 1;
+  repeated string fulfillment_ids = 2;
+}
+
+// BuyerFulfillmentAction 描述单条履约记录的变更类型与可取消状态。
+message BuyerFulfillmentAction {
+  string fulfillment_id = 1;
+  string change_type = 2;
+  bool cancelable = 3;
+  string cancel_action = 4;
+  string cancel_blocked_reason = 5;
+  int64 starts_at = 6;
+  int64 expires_at = 7;
+  string cancel_state = 8;
+}
+
+// GetBuyerFulfillmentActionsResponse 返回买家履约动作集合。
+message GetBuyerFulfillmentActionsResponse {
+  repeated BuyerFulfillmentAction actions = 1;
 }
 
 // FulfillmentService 仅供持有内网服务身份及对应租户授权的调用方调用。
@@ -192,6 +274,25 @@ service FulfillmentService {
   }
   // GetFulfillment 查询持久结果，当前租户中无该买家对应记录时返回 NotFound。
   rpc GetFulfillment(GetFulfillmentRequest) returns (FulfillmentResult) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+      }
+    };
+  }
+  // CancelFulfillment 按订单履约标识取消或回退未开始或可撤销的履约记录。
+  rpc CancelFulfillment(CancelFulfillmentRequest) returns (CancelFulfillmentResult) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+        retryable: false
+      }
+    };
+  }
+  // GetBuyerFulfillmentActions 批量查询买家履约记录的生命周期类型与可取消状态。
+  rpc GetBuyerFulfillmentActions(GetBuyerFulfillmentActionsRequest) returns (GetBuyerFulfillmentActionsResponse) {
     option (blade.v1.method) = {
       rpc: {
         identity: MACHINE

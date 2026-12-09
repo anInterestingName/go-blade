@@ -79,6 +79,14 @@ func (c stubFulfillmentClient) GetFulfillment(context.Context, *fv1.GetFulfillme
 	return &fv1.FulfillmentResult{}, nil
 }
 
+func (c stubFulfillmentClient) CancelFulfillment(context.Context, *fv1.CancelFulfillmentRequest, ...grpc.CallOption) (*fv1.CancelFulfillmentResult, error) {
+	return &fv1.CancelFulfillmentResult{}, nil
+}
+
+func (c stubFulfillmentClient) GetBuyerFulfillmentActions(context.Context, *fv1.GetBuyerFulfillmentActionsRequest, ...grpc.CallOption) (*fv1.GetBuyerFulfillmentActionsResponse, error) {
+	return &fv1.GetBuyerFulfillmentActionsResponse{}, nil
+}
+
 func TestListProductsOnlyRedeemableDirectPay(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
 	require.NoError(t, err)

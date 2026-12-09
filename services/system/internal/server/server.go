@@ -26,17 +26,20 @@ const maxPageSize = 500
 type SystemServer struct {
 	systemv1.UnimplementedSystemServiceServer
 	settingsv1.UnimplementedSettingsServiceServer
-	svcCtx              *svc.ServiceContext
-	settingsReg         *settings.Registry
-	settingsCallers     map[string]pkgrpc.ServiceCallerPolicy
-	settingsRedis       settingRedisStore
-	settingsTTL         time.Duration
-	settingsInvAttempts int
-	settingsInvBackoff  time.Duration
-	settingsStore       managedSettingStore
-	settingsCache       *settingCache
-	userTranslations    *translation.Resolver[userRelationFields]
-	dictCache           *dictGroupCache
+	svcCtx                 *svc.ServiceContext
+	settingsReg            *settings.Registry
+	settingsCallers        map[string]pkgrpc.ServiceCallerPolicy
+	settingsRedis          settingRedisStore
+	settingsTTL            time.Duration
+	settingsInvAttempts    int
+	settingsInvBackoff     time.Duration
+	settingsStore          managedSettingStore
+	settingsCache          *settingCache
+	settingDocStore        settingDocStore
+	settingDocCache        *settingDocCache
+	settingDocAllowDevHTTP *bool
+	userTranslations       *translation.Resolver[userRelationFields]
+	dictCache              *dictGroupCache
 }
 
 // NewSystemServer 构造 SystemServer 实例。
@@ -45,6 +48,7 @@ func NewSystemServer(svcCtx *svc.ServiceContext, opts ...SystemServerOption) *Sy
 		svcCtx: svcCtx,
 	}
 	s.initSettingsComponents(opts...)
+	s.initSettingDocComponents()
 	s.userTranslations = newUserTranslations(s)
 	if svcCtx.Redis != nil {
 		s.dictCache = newDictGroupCache(svcCtx.Redis)

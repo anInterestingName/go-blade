@@ -2883,6 +2883,7 @@ type EmailConfigResponse struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	Enabled               bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	PasswordEmailRequired bool                   `protobuf:"varint,2,opt,name=password_email_required,json=passwordEmailRequired,proto3" json:"password_email_required,omitempty"`
+	PasswordResetEnabled  bool                   `protobuf:"varint,3,opt,name=password_reset_enabled,json=passwordResetEnabled,proto3" json:"password_reset_enabled,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -2927,6 +2928,13 @@ func (x *EmailConfigResponse) GetEnabled() bool {
 func (x *EmailConfigResponse) GetPasswordEmailRequired() bool {
 	if x != nil {
 		return x.PasswordEmailRequired
+	}
+	return false
+}
+
+func (x *EmailConfigResponse) GetPasswordResetEnabled() bool {
+	if x != nil {
+		return x.PasswordResetEnabled
 	}
 	return false
 }
@@ -3842,10 +3850,11 @@ const file_api_proto_auth_v1_auth_proto_rawDesc = "" +
 	"\x06client\x18\x01 \x01(\v2\x13.auth.v1.ClientInfoR\x06client\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\tR\x06secret\x12\x1a\n" +
 	"\breplayed\x18\x03 \x01(\bR\breplayed\"\x14\n" +
-	"\x12EmailConfigRequest\"g\n" +
+	"\x12EmailConfigRequest\"\x9d\x01\n" +
 	"\x13EmailConfigResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x126\n" +
-	"\x17password_email_required\x18\x02 \x01(\bR\x15passwordEmailRequired\"\xd0\x02\n" +
+	"\x17password_email_required\x18\x02 \x01(\bR\x15passwordEmailRequired\x124\n" +
+	"\x16password_reset_enabled\x18\x03 \x01(\bR\x14passwordResetEnabled\"\xd0\x02\n" +
 	"\x14SendEmailCodeRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12 \n" +
 	"\apurpose\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02 \x01R\apurpose\x12\"\n" +

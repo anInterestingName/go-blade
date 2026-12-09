@@ -165,6 +165,54 @@ func (p Providers) PreviewVPNPurchase(ctx context.Context, buyerID, productID, v
 	return out, nil
 }
 
+// CancelVPNFulfillment 请求 VPN 交付方按履约标识取消未生效续期、预约降级或可撤销订单。
+func (p Providers) CancelVPNFulfillment(ctx context.Context, fulfillmentID, orderID, buyerID, reason string) (*v1.CancelFulfillmentResult, error) {
+	entry, err := p.resolve(ctx, config.VPNProviderCode)
+	if err != nil {
+		return nil, err
+	}
+	out, err := entry.Client.CancelFulfillment(ctx, &v1.CancelFulfillmentRequest{
+		FulfillmentId: fulfillmentID,
+		OrderId:       orderID,
+		BuyerId:       buyerID,
+		Reason:        reason,
+	})
+	switch status.Code(err) {
+	case codes.OK:
+		return out, nil
+	case codes.NotFound:
+		return nil, domain.Fail(xerr.CommerceNotFound)
+	case codes.InvalidArgument:
+		return nil, domain.Invalid()
+	default:
+		return nil, domain.Fail(xerr.CommerceUnavailable)
+	}
+}
+
+// GetBuyerVPNFulfillmentActions 批量查询买家 VPN 履约记录的当前生命周期类型与可取消状态。
+func (p Providers) GetBuyerVPNFulfillmentActions(ctx context.Context, buyerID string, fulfillmentIDs []string) (*v1.GetBuyerFulfillmentActionsResponse, error) {
+	if len(fulfillmentIDs) == 0 {
+		return &v1.GetBuyerFulfillmentActionsResponse{}, nil
+	}
+	entry, err := p.resolve(ctx, config.VPNProviderCode)
+	if err != nil {
+		return nil, err
+	}
+	combined := &v1.GetBuyerFulfillmentActionsResponse{}
+	for start := 0; start < len(fulfillmentIDs); start += 100 {
+		end := min(start+100, len(fulfillmentIDs))
+		out, err := entry.Client.GetBuyerFulfillmentActions(ctx, &v1.GetBuyerFulfillmentActionsRequest{
+			BuyerId:        buyerID,
+			FulfillmentIds: fulfillmentIDs[start:end],
+		})
+		if err != nil {
+			return nil, domain.Fail(xerr.CommerceUnavailable)
+		}
+		combined.Actions = append(combined.Actions, out.GetActions()...)
+	}
+	return combined, nil
+}
+
 // VerifyDraftVersion 校验草稿绑定所需的版本归属及面板资格。
 func (p Providers) VerifyDraftVersion(ctx context.Context, code, id string) (*v1.EntitlementVersion, error) {
 	return p.verifyVersion(ctx, code, id, code == config.VPNProviderCode)

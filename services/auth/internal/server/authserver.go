@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	"github.com/go-blade/pkg/jwt"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/xerr"
@@ -28,6 +29,14 @@ func NewAuthServer(svcCtx *svc.ServiceContext) *AuthServer {
 	return &AuthServer{
 		svcCtx: svcCtx,
 	}
+}
+
+// UseSettingsClient 注入或替换运行时受管设置客户端（供嵌入式或集成测试连接 SettingsService）。
+func (s *AuthServer) UseSettingsClient(client settingsv1.SettingsServiceClient) {
+	if s == nil || s.svcCtx == nil {
+		return
+	}
+	s.svcCtx.UseSettingsClient(client)
 }
 
 // GetCaptcha 处理 gRPC 获取图形验证码请求。

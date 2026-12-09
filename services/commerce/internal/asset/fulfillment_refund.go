@@ -22,11 +22,22 @@ func RefundFulfillment(ctx context.Context, s *domain.Session, task model.Fulfil
 	if err := s.Table("settlement").Where("order_id = ? AND method = ? AND unit = ?", task.OrderID, model.AssetPoints, model.UnitPoint).Take(&settled).Error; err != nil {
 		return err
 	}
-	if settled.Amount <= 0 {
+	if settled.Amount == 0 && settled.AssetEntryID == nil {
+		var ord model.Order
+		if err := s.Live("order").Select("id, total_points, original_points, credit_points, vpn_change_action").Where("id = ? AND buyer_id = ?", task.OrderID, task.BuyerID).Take(&ord).Error; err != nil {
+			return err
+		}
+		if ord.TotalPoints == 0 && ord.VPNChangeAction == "upgrade" && ord.CreditPoints == ord.OriginalPoints && ord.OriginalPoints > 0 {
+			// 0 实付全额折抵升档单无 REDEMPTION 扣款流水，无需写冲正流水。
+			return nil
+		}
+		return errors.New("商城退款的原结算积分无效")
+	}
+	if settled.Amount <= 0 || settled.AssetEntryID == nil || *settled.AssetEntryID <= 0 {
 		return errors.New("商城退款的原结算积分无效")
 	}
 	var debit model.AssetEntry
-	if err := s.Table("asset_entry").Where("id = ? AND source_type = 'REDEMPTION' AND source_id = ? AND delta = ?", settled.AssetEntryID, task.OrderID, -settled.Amount).Take(&debit).Error; err != nil {
+	if err := s.Table("asset_entry").Where("id = ? AND source_type = 'REDEMPTION' AND source_id = ? AND delta = ?", *settled.AssetEntryID, task.OrderID, -settled.Amount).Take(&debit).Error; err != nil {
 		return err
 	}
 	var account model.AssetAccount

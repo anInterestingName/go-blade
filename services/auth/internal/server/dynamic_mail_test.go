@@ -169,6 +169,7 @@ func TestDynamicEmailLoginConfigViaMailService(t *testing.T) {
 	cfg, err = s.GetEmailLoginConfig(authUserCtx, nil)
 	require.NoError(t, err)
 	require.True(t, cfg.GetEnabled())
+	require.True(t, cfg.GetPasswordResetEnabled())
 	fakeMail.mu.Lock()
 	require.False(t, fakeMail.lastStatusCtx, "GetRuntimeStatus 严禁携带用户 Claims")
 	fakeMail.mu.Unlock()
@@ -306,7 +307,7 @@ func TestDynamicMailSceneWiringAllAuthFlows(t *testing.T) {
 			Status:    1,
 			IsDeleted: 0,
 		}).Error)
-		s.svcCtx.Config.Auth.RegisterEnabled = true
+		fakeSettingsFromServer(t, s).setSwitch("100001", authv1.KeyRegisterEnabled, true)
 		enCtx := i18n.WithLocale(ctx, i18n.LocaleEN)
 
 		// 注册 -> auth.register_code
@@ -358,7 +359,7 @@ func TestDynamicMailAsyncFailureRevokesNonceAndFlow(t *testing.T) {
 
 	t.Run("registration code revoked on unaccepted response", func(t *testing.T) {
 		s, ctx, fakeMail := dynamicMailFixture(t, true)
-		s.svcCtx.Config.Auth.RegisterEnabled = true
+		fakeSettingsFromServer(t, s).setSwitch("100001", authv1.KeyRegisterEnabled, true)
 		fakeMail.setSendFailure(nil, true)
 
 		_ = registrationStart(t, s, ctx, "", "fail-reg@example.test")
@@ -427,6 +428,8 @@ func TestServiceContextWiresMailClientOnSystemUpstream(t *testing.T) {
 	t.Cleanup(svcCtx.Close)
 
 	require.NotNil(t, svcCtx.SystemClient)
+	require.NotNil(t, svcCtx.SettingsRPC)
+	require.NotNil(t, svcCtx.SettingsClient)
 	require.NotNil(t, svcCtx.MailClient)
 	_, isSystemSender := svcCtx.MailSender.(*mail.SystemSender)
 	require.True(t, isSystemSender, "配置 System 上游时 MailSender 必须为 *mail.SystemSender")

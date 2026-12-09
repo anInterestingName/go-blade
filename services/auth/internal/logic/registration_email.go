@@ -25,21 +25,11 @@ import (
 )
 
 func (l *RegisterLogic) registrationContext(ctx context.Context, raw string) (context.Context, error) {
-	id := strings.TrimSpace(raw)
-	if id == "" {
-		id = tenant.FromTenant(ctx)
-	}
-	if len(id) > 12 {
-		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "租户ID长度不能超过12位", "Tenant ID must be at most 12 characters long")
-	}
-	cfg, err := l.GetRegisterConfig(id)
+	tenantID, err := l.ensureRegistrationEnabled(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.Enabled {
-		return nil, xerr.NewLocalizedCodeError(ctx, xerr.Forbidden, "当前租户未开放自助注册", "Self-registration is disabled for this tenant")
-	}
-	return tenant.WithTenant(ctx, cfg.DefaultTenantID), nil
+	return tenant.WithTenant(ctx, tenantID), nil
 }
 
 func registrationAccount(raw string) (string, error) {

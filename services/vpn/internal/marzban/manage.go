@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 )
@@ -165,6 +166,27 @@ func (c *Client) ChangeAccount(ctx context.Context, username, createdAt string, 
 	return result.AccountSnapshot, nil
 }
 
+// ResetAccountUsage 重置远端账户当前周期已用流量（保留 lifetime_used_traffic）。
+func (c *Client) ResetAccountUsage(ctx context.Context, username, createdAt string) (AccountSnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	snapshot, err := c.inspectAccount(ctx, username)
+	if err != nil {
+		return AccountSnapshot{}, errors.Join(ErrUnsafeChange, err)
+	}
+	if snapshot.CreatedAt != createdAt || snapshot.Status == "on_hold" || !bytes.Equal(bytes.TrimSpace(snapshot.NextPlan), []byte("null")) {
+		return AccountSnapshot{}, ErrUnsafeChange
+	}
+	result, err := c.writeAccount(ctx, http.MethodPost, "/api/user/"+url.PathEscape(username)+"/reset", "/api/user/:username/reset", nil)
+	if err != nil {
+		return AccountSnapshot{}, err
+	}
+	if result.Username != username || result.CreatedAt != createdAt {
+		return AccountSnapshot{}, ErrResponse
+	}
+	return result.AccountSnapshot, nil
+}
+
 func (c *Client) writeAccount(ctx context.Context, method, path, route string, body any) (writableAccount, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -173,17 +195,23 @@ func (c *Client) writeAccount(ctx context.Context, method, path, route string, b
 	if err != nil {
 		return result, errors.Join(ErrWriteRejected, ErrWriteNotSent)
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return result, ErrWriteRejected
+	var bodyReader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return result, ErrWriteRejected
+		}
+		bodyReader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bodyReader)
 	if err != nil {
 		return result, ErrWriteRejected
 	}
 	req.GetBody = nil
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Authorization", "Bearer "+token.value)
 	resp, err := c.http.DoWithRoute(req, route)
 	if err != nil {

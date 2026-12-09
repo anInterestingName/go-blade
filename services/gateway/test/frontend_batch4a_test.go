@@ -19,6 +19,7 @@ import (
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -294,7 +295,7 @@ func TestGateway_Batch4A_Ticket29_ControlledRegistration(t *testing.T) {
 		return resp.Data.Enabled, resp.Data.DefaultTenantID
 	}
 
-	// 1. 默认未开启 account.registerUser 参数时 enabled=false，且直接提交注册被 403 拒绝
+	// 1. 默认未开启 settings.auth.register.enabled 时 enabled=false，且直接提交注册被 48310 拒绝
 	enabled, defTenant := getConfig("100001")
 	require.False(t, enabled)
 	require.Equal(t, "100001", defTenant)
@@ -312,15 +313,12 @@ func TestGateway_Batch4A_Ticket29_ControlledRegistration(t *testing.T) {
 	var regDisabledResp response.Response[any]
 	decodeRegressionResponse(t, regDisabledW, &regDisabledResp)
 	require.False(t, regDisabledResp.Success)
-	require.Equal(t, 403, regDisabledResp.Code)
+	require.Equal(t, xerr.AuthRegisterDisabled, regDisabledResp.Code)
 
-	// 2. 管理员开启 100001 租户的 account.registerUser = true
-	_, err = g.system.SaveParam(ctx, &systemv1.SaveParamRequest{
-		ParamName:  "是否开放自助注册",
-		ParamKey:   "account.registerUser",
-		ParamValue: "true",
-	})
-	require.NoError(t, err)
+	// 2. 管理员开启 100001 租户的 settings.auth.register.enabled = true
+	require.NoError(t, g.db.Exec(
+		"INSERT INTO blade_param (id,tenant_id,param_name,param_key,param_value,lock_version,status,is_deleted,create_time,update_time) VALUES (96101,'100001','开放自助注册','settings.auth.register.enabled','true',1,1,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+	).Error)
 
 	enabled, _ = getConfig("100001")
 	require.True(t, enabled)

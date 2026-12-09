@@ -202,3 +202,7 @@ Saber 的账户详情按 `vpn:account:state`、`vpn:account:quota`、`vpn:accoun
 
 发布和回退见 [VPN 订阅迁移](database/vpn-subscriptions.md)。
 
+## 存量认领入口下线与套餐生命周期升级
+
+- **存量认领入口隐藏与权限收回**：为统一收口至受控开户与套餐订阅生命周期管理，`Saber` 管理端「VPN 账户」页面已隐藏存量认领入口与弹窗；数据库迁移 `000034` 同步从 `blade_role_menu` 收回 `vpn:account:bind`（`vpn_account_bind`）角色授权。后端历史接口与既有账户归属数据继续保留用于只读兼容与历史订单追溯，不删除存量绑定记录。
+- **套餐等级与生命周期发布手册**：关于套餐分档（`tier`）、升档折抵与 5 分钟报价锁、预约降档、LIFO 退未生效续期、两阶段幂等 `/reset` 的迁移执行、冒烟验收及分场景回滚方案，详见 [VPN 套餐等级与订阅生命周期升级发布与回滚手册](database/vpn-plan-tier-and-lifecycle-rollout.md)。

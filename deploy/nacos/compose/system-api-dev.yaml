@@ -15,6 +15,8 @@ RuntimeSettings:
     - Caller: service-vpn
       Namespaces: [vpn]
       TenantIDs: ["000000"]
+    - Caller: service-auth
+      Namespaces: [auth]
 
 # 邮件配置中心（支持通过 BLADE_MAIL_KEYRING_FILE 注入密钥环文件，生产/测试环境严禁放行本地调试主机）。
 Mail:

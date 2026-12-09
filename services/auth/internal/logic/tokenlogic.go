@@ -6,13 +6,13 @@ import (
 	"errors"
 	"net"
 	"strings"
-	"sync"
 	"time"
 
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/ratelimit"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -31,9 +31,7 @@ type TokenLogic struct {
 }
 
 var (
-	protectorMu      sync.Mutex
-	defaultProtector = NewLoginProtector(DefaultMaxLoginAttempts, DefaultLoginLockDuration)
-	loginIPLimiter   = ratelimit.NewLimiter(ratelimit.Config{Rate: 30, Window: time.Minute, KeyPrefix: "blade:auth:login:ip:"})
+	loginIPLimiter = ratelimit.NewLimiter(ratelimit.Config{Rate: 30, Window: time.Minute, KeyPrefix: "blade:auth:login:ip:"})
 )
 
 type loginIPKey struct{}
@@ -63,22 +61,17 @@ func loginClientIP(ctx context.Context) string {
 }
 
 func (l *TokenLogic) getLoginProtector() *LoginProtector {
-	protectorMu.Lock()
-	defer protectorMu.Unlock()
-	if l != nil && l.svcCtx != nil {
-		maxAtt := l.svcCtx.Config.Auth.MaxLoginAttempts
-		lockSec := l.svcCtx.Config.Auth.LoginLockDuration
-		if maxAtt > 0 || lockSec > 0 {
-			dur := DefaultLoginLockDuration
-			if lockSec > 0 {
-				dur = time.Duration(lockSec) * time.Second
-			}
-			if defaultProtector.maxAttempts != maxAtt && maxAtt > 0 || defaultProtector.lockDuration != dur {
-				defaultProtector = NewLoginProtector(maxAtt, dur)
-			}
-		}
+	var svcCtx *svc.ServiceContext
+	if l != nil {
+		svcCtx = l.svcCtx
 	}
-	return defaultProtector
+	return NewLoginProtectorWithPolicy(func(ctx context.Context, tenantID string) LoginSecurityPolicy {
+		policy := readRuntimeAuthSecurityPolicy(ctx, svcCtx, tenantID, settings.ReadCached)
+		return LoginSecurityPolicy{
+			MaxAttempts:  policy.MaxLoginAttempts,
+			LockDuration: policy.LockDuration,
+		}
+	}, svcCtx.LoginFailureStore())
 }
 
 // GetLoginProtector 获取当前认证服务生效的 LoginProtector 实例。
@@ -171,7 +164,7 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 	// 3b. 防暴力破解前置锁定检查
 	protector := l.getLoginProtector()
 	if protector.IsLocked(l.ctx, tenantID, account) {
-		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageCtx(l.ctx))
+		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
 	}
 
 	// 4. 数据库真实用户凭据与状态校验（严禁任何假账号兜底）
@@ -204,7 +197,7 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 	// 比对 bcrypt 哈希密码（失败时累计连续错误次数，达阈值自动锁定；成功时清除失败记录）
 	if !user.CheckPassword(password) {
 		if _, locked := protector.RecordFailure(l.ctx, tenantID, account); locked {
-			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageCtx(l.ctx))
+			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
 		}
 		return nil, nil, xerr.NewCode(xerr.PasswordError)
 	}
@@ -247,7 +240,7 @@ func (l *TokenLogic) verifyEmailAccount(req *types.TokenReq) (*jwt.TokenPayload,
 	}
 	protector := l.getLoginProtector()
 	if protector.IsLocked(l.ctx, tenantID, account) {
-		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageCtx(l.ctx))
+		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
 	}
 	if l.svcCtx.DB == nil {
 		return nil, nil, xerr.NewErrMsg("认证数据源未就绪")
@@ -267,7 +260,7 @@ func (l *TokenLogic) verifyEmailAccount(req *types.TokenReq) (*jwt.TokenPayload,
 	}
 	if !user.CheckPassword(req.Password) {
 		if _, locked := protector.RecordFailure(l.ctx, tenantID, account); locked {
-			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageCtx(l.ctx))
+			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
 		}
 		return nil, nil, xerr.NewLocalizedCodeError(l.ctx, xerr.PasswordError, "账号或密码错误", "Incorrect account or password")
 	}

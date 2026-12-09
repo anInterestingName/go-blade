@@ -225,6 +225,7 @@ type stubWorkerWriter struct {
 	createFn func(context.Context, string, string, string, marzban.AccountChange) (marzban.AccountSnapshot, error)
 	findFn   func(context.Context, string, string, string, marzban.AccountChange) (marzban.AccountSnapshot, error)
 	changeFn func(context.Context, string, string, marzban.AccountChange) (marzban.AccountSnapshot, error)
+	resetFn  func(context.Context, string, string) (marzban.AccountSnapshot, error)
 }
 
 func (w stubWorkerWriter) CreateAccount(ctx context.Context, username, marker, protocol string, change marzban.AccountChange) (marzban.AccountSnapshot, error) {
@@ -242,6 +243,12 @@ func (w stubWorkerWriter) FindCreatedAccount(ctx context.Context, username, mark
 func (w stubWorkerWriter) ChangeAccount(ctx context.Context, username, createdAt string, change marzban.AccountChange) (marzban.AccountSnapshot, error) {
 	if w.changeFn != nil {
 		return w.changeFn(ctx, username, createdAt, change)
+	}
+	return marzban.AccountSnapshot{}, marzban.ErrUnavailable
+}
+func (w stubWorkerWriter) ResetAccountUsage(ctx context.Context, username, createdAt string) (marzban.AccountSnapshot, error) {
+	if w.resetFn != nil {
+		return w.resetFn(ctx, username, createdAt)
 	}
 	return marzban.AccountSnapshot{}, marzban.ErrUnavailable
 }
@@ -543,6 +550,7 @@ func TestVPNTrafficPeriodChangeAccountFailureRedacted(t *testing.T) {
 	now := time.Now().UTC()
 	futureExpiry := now.Add(24 * time.Hour).Unix()
 	used := int64(100)
+	lifetime := int64(100)
 	quotaMismatch := int64(50)
 	remoteCreated := now.Add(-time.Hour).Format(time.RFC3339Nano)
 	accountID := snowflake.ID(9100)
@@ -577,13 +585,14 @@ func TestVPNTrafficPeriodChangeAccountFailureRedacted(t *testing.T) {
 	panel := stubWorkerPanel{
 		accountFn: func(context.Context, string) (marzban.AccountSnapshot, error) {
 			return marzban.AccountSnapshot{
-				Username:      "bladevpn_9100",
-				CreatedAt:     remoteCreated,
-				Status:        "active",
-				UsedBytes:     &used,
-				QuotaBytes:    &quotaMismatch,
-				ExpiresAt:     &futureExpiry,
-				ResetStrategy: "no_reset",
+				Username:          "bladevpn_9100",
+				CreatedAt:         remoteCreated,
+				Status:            "active",
+				UsedBytes:         &used,
+				LifetimeUsedBytes: &lifetime,
+				QuotaBytes:        &quotaMismatch,
+				ExpiresAt:         &futureExpiry,
+				ResetStrategy:     "no_reset",
 			}, nil
 		},
 	}

@@ -75,7 +75,7 @@ func (x GetPanelStatusResponse_PanelStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use GetPanelStatusResponse_PanelStatus.Descriptor instead.
 func (GetPanelStatusResponse_PanelStatus) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{8, 0}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{9, 0}
 }
 
 // GrantSubscriptionRequest 指定发放目标、不可变版本与实际面板。
@@ -286,9 +286,12 @@ type SubscriptionSummary struct {
 	NextTrafficResetAt  int64                  `protobuf:"varint,4,opt,name=next_traffic_reset_at,json=nextTrafficResetAt,proto3" json:"next_traffic_reset_at,omitempty"`
 	TrafficResetPending bool                   `protobuf:"varint,5,opt,name=traffic_reset_pending,json=trafficResetPending,proto3" json:"traffic_reset_pending,omitempty"`
 	// 当前订阅已确认的服务到期 Unix 秒。
-	ServiceExpiresAt int64 `protobuf:"varint,6,opt,name=service_expires_at,json=serviceExpiresAt,proto3" json:"service_expires_at,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	ServiceExpiresAt    int64             `protobuf:"varint,6,opt,name=service_expires_at,json=serviceExpiresAt,proto3" json:"service_expires_at,omitempty"`
+	PendingDowngrade    *SubscriptionView `protobuf:"bytes,7,opt,name=pending_downgrade,json=pendingDowngrade,proto3" json:"pending_downgrade,omitempty"`
+	PendingRenewalCount int32             `protobuf:"varint,8,opt,name=pending_renewal_count,json=pendingRenewalCount,proto3" json:"pending_renewal_count,omitempty"`
+	HasPendingChange    bool              `protobuf:"varint,9,opt,name=has_pending_change,json=hasPendingChange,proto3" json:"has_pending_change,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SubscriptionSummary) Reset() {
@@ -363,6 +366,27 @@ func (x *SubscriptionSummary) GetServiceExpiresAt() int64 {
 	return 0
 }
 
+func (x *SubscriptionSummary) GetPendingDowngrade() *SubscriptionView {
+	if x != nil {
+		return x.PendingDowngrade
+	}
+	return nil
+}
+
+func (x *SubscriptionSummary) GetPendingRenewalCount() int32 {
+	if x != nil {
+		return x.PendingRenewalCount
+	}
+	return 0
+}
+
+func (x *SubscriptionSummary) GetHasPendingChange() bool {
+	if x != nil {
+		return x.HasPendingChange
+	}
+	return false
+}
+
 // SubscriptionView 保留原套餐快照及脱敏的实时用量。
 type SubscriptionView struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
@@ -380,9 +404,17 @@ type SubscriptionView struct {
 	UsedBytes    *int64                 `protobuf:"varint,12,opt,name=used_bytes,json=usedBytes,proto3,oneof" json:"used_bytes,omitempty"`
 	UsageState   string                 `protobuf:"bytes,13,opt,name=usage_state,json=usageState,proto3" json:"usage_state,omitempty"`
 	// 已确认的服务到期。expires_at 保留订阅起始流量周期的结束时间。
-	ServiceExpiresAt int64 `protobuf:"varint,14,opt,name=service_expires_at,json=serviceExpiresAt,proto3" json:"service_expires_at,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	ServiceExpiresAt     int64  `protobuf:"varint,14,opt,name=service_expires_at,json=serviceExpiresAt,proto3" json:"service_expires_at,omitempty"`
+	PlanTier             int32  `protobuf:"varint,15,opt,name=plan_tier,json=planTier,proto3" json:"plan_tier,omitempty"`
+	ChangeType           string `protobuf:"bytes,16,opt,name=change_type,json=changeType,proto3" json:"change_type,omitempty"`
+	SourceSubscriptionId int64  `protobuf:"varint,17,opt,name=source_subscription_id,json=sourceSubscriptionId,proto3" json:"source_subscription_id,omitempty"`
+	SupersededById       int64  `protobuf:"varint,18,opt,name=superseded_by_id,json=supersededById,proto3" json:"superseded_by_id,omitempty"`
+	SupersededAt         int64  `protobuf:"varint,19,opt,name=superseded_at,json=supersededAt,proto3" json:"superseded_at,omitempty"`
+	CancelState          string `protobuf:"bytes,20,opt,name=cancel_state,json=cancelState,proto3" json:"cancel_state,omitempty"`
+	CancelledAt          int64  `protobuf:"varint,21,opt,name=cancelled_at,json=cancelledAt,proto3" json:"cancelled_at,omitempty"`
+	OrderId              int64  `protobuf:"varint,22,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *SubscriptionView) Reset() {
@@ -513,6 +545,107 @@ func (x *SubscriptionView) GetServiceExpiresAt() int64 {
 	return 0
 }
 
+func (x *SubscriptionView) GetPlanTier() int32 {
+	if x != nil {
+		return x.PlanTier
+	}
+	return 0
+}
+
+func (x *SubscriptionView) GetChangeType() string {
+	if x != nil {
+		return x.ChangeType
+	}
+	return ""
+}
+
+func (x *SubscriptionView) GetSourceSubscriptionId() int64 {
+	if x != nil {
+		return x.SourceSubscriptionId
+	}
+	return 0
+}
+
+func (x *SubscriptionView) GetSupersededById() int64 {
+	if x != nil {
+		return x.SupersededById
+	}
+	return 0
+}
+
+func (x *SubscriptionView) GetSupersededAt() int64 {
+	if x != nil {
+		return x.SupersededAt
+	}
+	return 0
+}
+
+func (x *SubscriptionView) GetCancelState() string {
+	if x != nil {
+		return x.CancelState
+	}
+	return ""
+}
+
+func (x *SubscriptionView) GetCancelledAt() int64 {
+	if x != nil {
+		return x.CancelledAt
+	}
+	return 0
+}
+
+func (x *SubscriptionView) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+// CancelMyDowngradeRequest 指定待取消的降级预约订阅。
+type CancelMyDowngradeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelMyDowngradeRequest) Reset() {
+	*x = CancelMyDowngradeRequest{}
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelMyDowngradeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelMyDowngradeRequest) ProtoMessage() {}
+
+func (x *CancelMyDowngradeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelMyDowngradeRequest.ProtoReflect.Descriptor instead.
+func (*CancelMyDowngradeRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *CancelMyDowngradeRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
 // SubscriptionIDRequest 指定本人订阅。
 type SubscriptionIDRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -523,7 +656,7 @@ type SubscriptionIDRequest struct {
 
 func (x *SubscriptionIDRequest) Reset() {
 	*x = SubscriptionIDRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[5]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -535,7 +668,7 @@ func (x *SubscriptionIDRequest) String() string {
 func (*SubscriptionIDRequest) ProtoMessage() {}
 
 func (x *SubscriptionIDRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[5]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -548,7 +681,7 @@ func (x *SubscriptionIDRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionIDRequest.ProtoReflect.Descriptor instead.
 func (*SubscriptionIDRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *SubscriptionIDRequest) GetId() int64 {
@@ -568,7 +701,7 @@ type SubscriptionLink struct {
 
 func (x *SubscriptionLink) Reset() {
 	*x = SubscriptionLink{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[6]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -580,7 +713,7 @@ func (x *SubscriptionLink) String() string {
 func (*SubscriptionLink) ProtoMessage() {}
 
 func (x *SubscriptionLink) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[6]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -593,7 +726,7 @@ func (x *SubscriptionLink) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionLink.ProtoReflect.Descriptor instead.
 func (*SubscriptionLink) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SubscriptionLink) GetUrl() string {
@@ -612,7 +745,7 @@ type GetPanelStatusRequest struct {
 
 func (x *GetPanelStatusRequest) Reset() {
 	*x = GetPanelStatusRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[7]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -624,7 +757,7 @@ func (x *GetPanelStatusRequest) String() string {
 func (*GetPanelStatusRequest) ProtoMessage() {}
 
 func (x *GetPanelStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[7]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -637,7 +770,7 @@ func (x *GetPanelStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPanelStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetPanelStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{8}
 }
 
 // GetPanelStatusResponse 只暴露面板连通性、版本和采样时间。
@@ -653,7 +786,7 @@ type GetPanelStatusResponse struct {
 
 func (x *GetPanelStatusResponse) Reset() {
 	*x = GetPanelStatusResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[8]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -665,7 +798,7 @@ func (x *GetPanelStatusResponse) String() string {
 func (*GetPanelStatusResponse) ProtoMessage() {}
 
 func (x *GetPanelStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[8]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -678,7 +811,7 @@ func (x *GetPanelStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPanelStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetPanelStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GetPanelStatusResponse) GetStatus() GetPanelStatusResponse_PanelStatus {
@@ -715,7 +848,7 @@ type ListPanelsRequest struct {
 
 func (x *ListPanelsRequest) Reset() {
 	*x = ListPanelsRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[9]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -727,7 +860,7 @@ func (x *ListPanelsRequest) String() string {
 func (*ListPanelsRequest) ProtoMessage() {}
 
 func (x *ListPanelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[9]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -740,7 +873,7 @@ func (x *ListPanelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPanelsRequest.ProtoReflect.Descriptor instead.
 func (*ListPanelsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ListPanelsRequest) GetCurrent() int32 {
@@ -784,7 +917,7 @@ type PanelStatusCounts struct {
 
 func (x *PanelStatusCounts) Reset() {
 	*x = PanelStatusCounts{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[10]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -796,7 +929,7 @@ func (x *PanelStatusCounts) String() string {
 func (*PanelStatusCounts) ProtoMessage() {}
 
 func (x *PanelStatusCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[10]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -809,7 +942,7 @@ func (x *PanelStatusCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PanelStatusCounts.ProtoReflect.Descriptor instead.
 func (*PanelStatusCounts) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PanelStatusCounts) GetAll() int64 {
@@ -854,7 +987,7 @@ type ListPanelsResponse struct {
 
 func (x *ListPanelsResponse) Reset() {
 	*x = ListPanelsResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[11]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -866,7 +999,7 @@ func (x *ListPanelsResponse) String() string {
 func (*ListPanelsResponse) ProtoMessage() {}
 
 func (x *ListPanelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[11]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -879,7 +1012,7 @@ func (x *ListPanelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPanelsResponse.ProtoReflect.Descriptor instead.
 func (*ListPanelsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListPanelsResponse) GetRecords() []*PanelView {
@@ -927,7 +1060,7 @@ type PanelIDRequest struct {
 
 func (x *PanelIDRequest) Reset() {
 	*x = PanelIDRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[12]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -939,7 +1072,7 @@ func (x *PanelIDRequest) String() string {
 func (*PanelIDRequest) ProtoMessage() {}
 
 func (x *PanelIDRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[12]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -952,7 +1085,7 @@ func (x *PanelIDRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PanelIDRequest.ProtoReflect.Descriptor instead.
 func (*PanelIDRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *PanelIDRequest) GetId() int64 {
@@ -973,7 +1106,7 @@ type PanelRevisionRequest struct {
 
 func (x *PanelRevisionRequest) Reset() {
 	*x = PanelRevisionRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[13]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -985,7 +1118,7 @@ func (x *PanelRevisionRequest) String() string {
 func (*PanelRevisionRequest) ProtoMessage() {}
 
 func (x *PanelRevisionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[13]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -998,7 +1131,7 @@ func (x *PanelRevisionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PanelRevisionRequest.ProtoReflect.Descriptor instead.
 func (*PanelRevisionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PanelRevisionRequest) GetId() int64 {
@@ -1033,7 +1166,7 @@ type SavePanelRequest struct {
 
 func (x *SavePanelRequest) Reset() {
 	*x = SavePanelRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[14]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1045,7 +1178,7 @@ func (x *SavePanelRequest) String() string {
 func (*SavePanelRequest) ProtoMessage() {}
 
 func (x *SavePanelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[14]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1058,7 +1191,7 @@ func (x *SavePanelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SavePanelRequest.ProtoReflect.Descriptor instead.
 func (*SavePanelRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SavePanelRequest) GetId() int64 {
@@ -1143,7 +1276,7 @@ type PanelView struct {
 
 func (x *PanelView) Reset() {
 	*x = PanelView{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[15]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1155,7 +1288,7 @@ func (x *PanelView) String() string {
 func (*PanelView) ProtoMessage() {}
 
 func (x *PanelView) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[15]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1168,7 +1301,7 @@ func (x *PanelView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PanelView.ProtoReflect.Descriptor instead.
 func (*PanelView) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PanelView) GetId() int64 {
@@ -1253,7 +1386,7 @@ type ListClaimableAccountsRequest struct {
 
 func (x *ListClaimableAccountsRequest) Reset() {
 	*x = ListClaimableAccountsRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[16]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1265,7 +1398,7 @@ func (x *ListClaimableAccountsRequest) String() string {
 func (*ListClaimableAccountsRequest) ProtoMessage() {}
 
 func (x *ListClaimableAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[16]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1278,7 +1411,7 @@ func (x *ListClaimableAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClaimableAccountsRequest.ProtoReflect.Descriptor instead.
 func (*ListClaimableAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ListClaimableAccountsRequest) GetKeyword() string {
@@ -1313,7 +1446,7 @@ type ListClaimableAccountsResponse struct {
 
 func (x *ListClaimableAccountsResponse) Reset() {
 	*x = ListClaimableAccountsResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[17]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1325,7 +1458,7 @@ func (x *ListClaimableAccountsResponse) String() string {
 func (*ListClaimableAccountsResponse) ProtoMessage() {}
 
 func (x *ListClaimableAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[17]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1338,7 +1471,7 @@ func (x *ListClaimableAccountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClaimableAccountsResponse.ProtoReflect.Descriptor instead.
 func (*ListClaimableAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListClaimableAccountsResponse) GetUsernames() []string {
@@ -1370,7 +1503,7 @@ type BindAccountRequest struct {
 
 func (x *BindAccountRequest) Reset() {
 	*x = BindAccountRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[18]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1382,7 +1515,7 @@ func (x *BindAccountRequest) String() string {
 func (*BindAccountRequest) ProtoMessage() {}
 
 func (x *BindAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[18]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1395,7 +1528,7 @@ func (x *BindAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BindAccountRequest.ProtoReflect.Descriptor instead.
 func (*BindAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *BindAccountRequest) GetUsername() string {
@@ -1444,7 +1577,7 @@ type AccountPreview struct {
 
 func (x *AccountPreview) Reset() {
 	*x = AccountPreview{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[19]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1456,7 +1589,7 @@ func (x *AccountPreview) String() string {
 func (*AccountPreview) ProtoMessage() {}
 
 func (x *AccountPreview) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[19]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1469,7 +1602,7 @@ func (x *AccountPreview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountPreview.ProtoReflect.Descriptor instead.
 func (*AccountPreview) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *AccountPreview) GetSnapshot() *AccountSnapshot {
@@ -1496,7 +1629,7 @@ type AccountIDRequest struct {
 
 func (x *AccountIDRequest) Reset() {
 	*x = AccountIDRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[20]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1508,7 +1641,7 @@ func (x *AccountIDRequest) String() string {
 func (*AccountIDRequest) ProtoMessage() {}
 
 func (x *AccountIDRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[20]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1521,7 +1654,7 @@ func (x *AccountIDRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountIDRequest.ProtoReflect.Descriptor instead.
 func (*AccountIDRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AccountIDRequest) GetId() int64 {
@@ -1548,7 +1681,7 @@ type ListAccountsRequest struct {
 
 func (x *ListAccountsRequest) Reset() {
 	*x = ListAccountsRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[21]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1560,7 +1693,7 @@ func (x *ListAccountsRequest) String() string {
 func (*ListAccountsRequest) ProtoMessage() {}
 
 func (x *ListAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[21]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1573,7 +1706,7 @@ func (x *ListAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountsRequest.ProtoReflect.Descriptor instead.
 func (*ListAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ListAccountsRequest) GetCurrent() int32 {
@@ -1638,7 +1771,7 @@ type AccountSnapshot struct {
 
 func (x *AccountSnapshot) Reset() {
 	*x = AccountSnapshot{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[22]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1650,7 +1783,7 @@ func (x *AccountSnapshot) String() string {
 func (*AccountSnapshot) ProtoMessage() {}
 
 func (x *AccountSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[22]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1663,7 +1796,7 @@ func (x *AccountSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountSnapshot.ProtoReflect.Descriptor instead.
 func (*AccountSnapshot) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *AccountSnapshot) GetStatus() string {
@@ -1711,7 +1844,7 @@ type AccountView struct {
 
 func (x *AccountView) Reset() {
 	*x = AccountView{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[23]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1723,7 +1856,7 @@ func (x *AccountView) String() string {
 func (*AccountView) ProtoMessage() {}
 
 func (x *AccountView) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[23]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1736,7 +1869,7 @@ func (x *AccountView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountView.ProtoReflect.Descriptor instead.
 func (*AccountView) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{23}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *AccountView) GetId() int64 {
@@ -1808,7 +1941,7 @@ type AccountStatusCounts struct {
 
 func (x *AccountStatusCounts) Reset() {
 	*x = AccountStatusCounts{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[24]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1820,7 +1953,7 @@ func (x *AccountStatusCounts) String() string {
 func (*AccountStatusCounts) ProtoMessage() {}
 
 func (x *AccountStatusCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[24]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1833,7 +1966,7 @@ func (x *AccountStatusCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountStatusCounts.ProtoReflect.Descriptor instead.
 func (*AccountStatusCounts) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *AccountStatusCounts) GetAll() int64 {
@@ -1879,7 +2012,7 @@ type ListAccountsResponse struct {
 
 func (x *ListAccountsResponse) Reset() {
 	*x = ListAccountsResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[25]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1891,7 +2024,7 @@ func (x *ListAccountsResponse) String() string {
 func (*ListAccountsResponse) ProtoMessage() {}
 
 func (x *ListAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[25]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1904,7 +2037,7 @@ func (x *ListAccountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountsResponse.ProtoReflect.Descriptor instead.
 func (*ListAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ListAccountsResponse) GetRecords() []*AccountView {
@@ -1959,7 +2092,7 @@ type AccountUsage struct {
 
 func (x *AccountUsage) Reset() {
 	*x = AccountUsage{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[26]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1971,7 +2104,7 @@ func (x *AccountUsage) String() string {
 func (*AccountUsage) ProtoMessage() {}
 
 func (x *AccountUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[26]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1984,7 +2117,7 @@ func (x *AccountUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountUsage.ProtoReflect.Descriptor instead.
 func (*AccountUsage) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *AccountUsage) GetUsedBytes() int64 {
@@ -2012,7 +2145,7 @@ type AccountChangeRequest struct {
 
 func (x *AccountChangeRequest) Reset() {
 	*x = AccountChangeRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[27]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2024,7 +2157,7 @@ func (x *AccountChangeRequest) String() string {
 func (*AccountChangeRequest) ProtoMessage() {}
 
 func (x *AccountChangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[27]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2037,7 +2170,7 @@ func (x *AccountChangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountChangeRequest.ProtoReflect.Descriptor instead.
 func (*AccountChangeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *AccountChangeRequest) GetRequestId() string {
@@ -2106,7 +2239,7 @@ type AccountOperationRequest struct {
 
 func (x *AccountOperationRequest) Reset() {
 	*x = AccountOperationRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[28]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2118,7 +2251,7 @@ func (x *AccountOperationRequest) String() string {
 func (*AccountOperationRequest) ProtoMessage() {}
 
 func (x *AccountOperationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[28]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2131,7 +2264,7 @@ func (x *AccountOperationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountOperationRequest.ProtoReflect.Descriptor instead.
 func (*AccountOperationRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *AccountOperationRequest) GetId() int64 {
@@ -2150,7 +2283,7 @@ type ListAccountOperationsRequest struct {
 
 func (x *ListAccountOperationsRequest) Reset() {
 	*x = ListAccountOperationsRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[29]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2162,7 +2295,7 @@ func (x *ListAccountOperationsRequest) String() string {
 func (*ListAccountOperationsRequest) ProtoMessage() {}
 
 func (x *ListAccountOperationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[29]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2175,7 +2308,7 @@ func (x *ListAccountOperationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountOperationsRequest.ProtoReflect.Descriptor instead.
 func (*ListAccountOperationsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{29}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{30}
 }
 
 // ListAccountOperationsResponse 返回脱敏的操作记录。
@@ -2188,7 +2321,7 @@ type ListAccountOperationsResponse struct {
 
 func (x *ListAccountOperationsResponse) Reset() {
 	*x = ListAccountOperationsResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[30]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2200,7 +2333,7 @@ func (x *ListAccountOperationsResponse) String() string {
 func (*ListAccountOperationsResponse) ProtoMessage() {}
 
 func (x *ListAccountOperationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[30]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2213,7 +2346,7 @@ func (x *ListAccountOperationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountOperationsResponse.ProtoReflect.Descriptor instead.
 func (*ListAccountOperationsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{30}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ListAccountOperationsResponse) GetRecords() []*AccountOperation {
@@ -2240,7 +2373,7 @@ type AccountOperation struct {
 
 func (x *AccountOperation) Reset() {
 	*x = AccountOperation{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[31]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2252,7 +2385,7 @@ func (x *AccountOperation) String() string {
 func (*AccountOperation) ProtoMessage() {}
 
 func (x *AccountOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[31]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2265,7 +2398,7 @@ func (x *AccountOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountOperation.ProtoReflect.Descriptor instead.
 func (*AccountOperation) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{31}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *AccountOperation) GetId() int64 {
@@ -2337,7 +2470,7 @@ type ListPlansRequest struct {
 
 func (x *ListPlansRequest) Reset() {
 	*x = ListPlansRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[32]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2349,7 +2482,7 @@ func (x *ListPlansRequest) String() string {
 func (*ListPlansRequest) ProtoMessage() {}
 
 func (x *ListPlansRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[32]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2362,7 +2495,7 @@ func (x *ListPlansRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPlansRequest.ProtoReflect.Descriptor instead.
 func (*ListPlansRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{32}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ListPlansRequest) GetCurrent() int32 {
@@ -2406,7 +2539,7 @@ type PlanStatusCounts struct {
 
 func (x *PlanStatusCounts) Reset() {
 	*x = PlanStatusCounts{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[33]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2418,7 +2551,7 @@ func (x *PlanStatusCounts) String() string {
 func (*PlanStatusCounts) ProtoMessage() {}
 
 func (x *PlanStatusCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[33]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2431,7 +2564,7 @@ func (x *PlanStatusCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanStatusCounts.ProtoReflect.Descriptor instead.
 func (*PlanStatusCounts) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{33}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *PlanStatusCounts) GetAll() int64 {
@@ -2476,7 +2609,7 @@ type ListPlansResponse struct {
 
 func (x *ListPlansResponse) Reset() {
 	*x = ListPlansResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[34]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2488,7 +2621,7 @@ func (x *ListPlansResponse) String() string {
 func (*ListPlansResponse) ProtoMessage() {}
 
 func (x *ListPlansResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[34]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2501,7 +2634,7 @@ func (x *ListPlansResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPlansResponse.ProtoReflect.Descriptor instead.
 func (*ListPlansResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{34}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ListPlansResponse) GetRecords() []*PlanView {
@@ -2549,7 +2682,7 @@ type PlanIDRequest struct {
 
 func (x *PlanIDRequest) Reset() {
 	*x = PlanIDRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[35]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2561,7 +2694,7 @@ func (x *PlanIDRequest) String() string {
 func (*PlanIDRequest) ProtoMessage() {}
 
 func (x *PlanIDRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[35]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2574,7 +2707,7 @@ func (x *PlanIDRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanIDRequest.ProtoReflect.Descriptor instead.
 func (*PlanIDRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{35}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *PlanIDRequest) GetId() int64 {
@@ -2596,7 +2729,7 @@ type ListPlanVersionsRequest struct {
 
 func (x *ListPlanVersionsRequest) Reset() {
 	*x = ListPlanVersionsRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[36]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2608,7 +2741,7 @@ func (x *ListPlanVersionsRequest) String() string {
 func (*ListPlanVersionsRequest) ProtoMessage() {}
 
 func (x *ListPlanVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[36]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2621,7 +2754,7 @@ func (x *ListPlanVersionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPlanVersionsRequest.ProtoReflect.Descriptor instead.
 func (*ListPlanVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{36}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ListPlanVersionsRequest) GetId() int64 {
@@ -2658,7 +2791,7 @@ type ListPlanVersionsResponse struct {
 
 func (x *ListPlanVersionsResponse) Reset() {
 	*x = ListPlanVersionsResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[37]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2670,7 +2803,7 @@ func (x *ListPlanVersionsResponse) String() string {
 func (*ListPlanVersionsResponse) ProtoMessage() {}
 
 func (x *ListPlanVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[37]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2683,7 +2816,7 @@ func (x *ListPlanVersionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPlanVersionsResponse.ProtoReflect.Descriptor instead.
 func (*ListPlanVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{37}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ListPlanVersionsResponse) GetRecords() []*PlanVersion {
@@ -2721,13 +2854,14 @@ type PlanTerms struct {
 	DurationDays  int32                  `protobuf:"varint,2,opt,name=duration_days,json=durationDays,proto3" json:"duration_days,omitempty"`
 	QuotaBytes    int64                  `protobuf:"varint,3,opt,name=quota_bytes,json=quotaBytes,proto3" json:"quota_bytes,omitempty"`
 	PoolKey       string                 `protobuf:"bytes,4,opt,name=pool_key,json=poolKey,proto3" json:"pool_key,omitempty"`
+	Tier          int32                  `protobuf:"varint,5,opt,name=tier,proto3" json:"tier,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PlanTerms) Reset() {
 	*x = PlanTerms{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[38]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2739,7 +2873,7 @@ func (x *PlanTerms) String() string {
 func (*PlanTerms) ProtoMessage() {}
 
 func (x *PlanTerms) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[38]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2752,7 +2886,7 @@ func (x *PlanTerms) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanTerms.ProtoReflect.Descriptor instead.
 func (*PlanTerms) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{38}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *PlanTerms) GetName() string {
@@ -2783,6 +2917,13 @@ func (x *PlanTerms) GetPoolKey() string {
 	return ""
 }
 
+func (x *PlanTerms) GetTier() int32 {
+	if x != nil {
+		return x.Tier
+	}
+	return 0
+}
+
 // CreatePlanRequest 指定租户内永久保留的编码及首个草稿。
 type CreatePlanRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2794,7 +2935,7 @@ type CreatePlanRequest struct {
 
 func (x *CreatePlanRequest) Reset() {
 	*x = CreatePlanRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[39]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2806,7 +2947,7 @@ func (x *CreatePlanRequest) String() string {
 func (*CreatePlanRequest) ProtoMessage() {}
 
 func (x *CreatePlanRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[39]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2819,7 +2960,7 @@ func (x *CreatePlanRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePlanRequest.ProtoReflect.Descriptor instead.
 func (*CreatePlanRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{39}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *CreatePlanRequest) GetCode() string {
@@ -2847,7 +2988,7 @@ type PlanRevisionRequest struct {
 
 func (x *PlanRevisionRequest) Reset() {
 	*x = PlanRevisionRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[40]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2859,7 +3000,7 @@ func (x *PlanRevisionRequest) String() string {
 func (*PlanRevisionRequest) ProtoMessage() {}
 
 func (x *PlanRevisionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[40]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2872,7 +3013,7 @@ func (x *PlanRevisionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanRevisionRequest.ProtoReflect.Descriptor instead.
 func (*PlanRevisionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{40}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *PlanRevisionRequest) GetId() int64 {
@@ -2900,7 +3041,7 @@ type SavePlanDraftRequest struct {
 
 func (x *SavePlanDraftRequest) Reset() {
 	*x = SavePlanDraftRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[41]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2912,7 +3053,7 @@ func (x *SavePlanDraftRequest) String() string {
 func (*SavePlanDraftRequest) ProtoMessage() {}
 
 func (x *SavePlanDraftRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[41]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2925,7 +3066,7 @@ func (x *SavePlanDraftRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SavePlanDraftRequest.ProtoReflect.Descriptor instead.
 func (*SavePlanDraftRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{41}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SavePlanDraftRequest) GetPlan() *PlanRevisionRequest {
@@ -2951,13 +3092,14 @@ type PlanView struct {
 	Revision      int64                  `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
 	Published     *PlanVersion           `protobuf:"bytes,5,opt,name=published,proto3" json:"published,omitempty"`
 	Draft         *PlanVersion           `protobuf:"bytes,6,opt,name=draft,proto3" json:"draft,omitempty"`
+	Tier          int32                  `protobuf:"varint,7,opt,name=tier,proto3" json:"tier,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PlanView) Reset() {
 	*x = PlanView{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[42]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2969,7 +3111,7 @@ func (x *PlanView) String() string {
 func (*PlanView) ProtoMessage() {}
 
 func (x *PlanView) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[42]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2982,7 +3124,7 @@ func (x *PlanView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanView.ProtoReflect.Descriptor instead.
 func (*PlanView) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{42}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *PlanView) GetId() int64 {
@@ -3027,6 +3169,13 @@ func (x *PlanView) GetDraft() *PlanVersion {
 	return nil
 }
 
+func (x *PlanView) GetTier() int32 {
+	if x != nil {
+		return x.Tier
+	}
+	return 0
+}
+
 // PlanVersion 提供可持久引用的权益版本及 UTC 发布时间。
 type PlanVersion struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -3040,7 +3189,7 @@ type PlanVersion struct {
 
 func (x *PlanVersion) Reset() {
 	*x = PlanVersion{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[43]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3052,7 +3201,7 @@ func (x *PlanVersion) String() string {
 func (*PlanVersion) ProtoMessage() {}
 
 func (x *PlanVersion) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[43]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3065,7 +3214,7 @@ func (x *PlanVersion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanVersion.ProtoReflect.Descriptor instead.
 func (*PlanVersion) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{43}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *PlanVersion) GetId() int64 {
@@ -3109,7 +3258,7 @@ type PanelTenantPageRequest struct {
 
 func (x *PanelTenantPageRequest) Reset() {
 	*x = PanelTenantPageRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[44]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3121,7 +3270,7 @@ func (x *PanelTenantPageRequest) String() string {
 func (*PanelTenantPageRequest) ProtoMessage() {}
 
 func (x *PanelTenantPageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[44]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3134,7 +3283,7 @@ func (x *PanelTenantPageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PanelTenantPageRequest.ProtoReflect.Descriptor instead.
 func (*PanelTenantPageRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{44}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *PanelTenantPageRequest) GetPanelId() int64 {
@@ -3179,7 +3328,7 @@ type SetPanelPlanBindingRequest struct {
 
 func (x *SetPanelPlanBindingRequest) Reset() {
 	*x = SetPanelPlanBindingRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[45]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3191,7 +3340,7 @@ func (x *SetPanelPlanBindingRequest) String() string {
 func (*SetPanelPlanBindingRequest) ProtoMessage() {}
 
 func (x *SetPanelPlanBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[45]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3204,7 +3353,7 @@ func (x *SetPanelPlanBindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetPanelPlanBindingRequest.ProtoReflect.Descriptor instead.
 func (*SetPanelPlanBindingRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{45}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *SetPanelPlanBindingRequest) GetPanelId() int64 {
@@ -3259,7 +3408,7 @@ type PanelPlanBinding struct {
 
 func (x *PanelPlanBinding) Reset() {
 	*x = PanelPlanBinding{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[46]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3271,7 +3420,7 @@ func (x *PanelPlanBinding) String() string {
 func (*PanelPlanBinding) ProtoMessage() {}
 
 func (x *PanelPlanBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[46]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3284,7 +3433,7 @@ func (x *PanelPlanBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PanelPlanBinding.ProtoReflect.Descriptor instead.
 func (*PanelPlanBinding) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{46}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *PanelPlanBinding) GetPanelId() int64 {
@@ -3356,7 +3505,7 @@ type ListPanelPlanBindingsResponse struct {
 
 func (x *ListPanelPlanBindingsResponse) Reset() {
 	*x = ListPanelPlanBindingsResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[47]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3368,7 +3517,7 @@ func (x *ListPanelPlanBindingsResponse) String() string {
 func (*ListPanelPlanBindingsResponse) ProtoMessage() {}
 
 func (x *ListPanelPlanBindingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[47]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3381,7 +3530,7 @@ func (x *ListPanelPlanBindingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPanelPlanBindingsResponse.ProtoReflect.Descriptor instead.
 func (*ListPanelPlanBindingsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{47}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ListPanelPlanBindingsResponse) GetRecords() []*PanelPlanBinding {
@@ -3423,7 +3572,7 @@ type ProvisioningPanelsRequest struct {
 
 func (x *ProvisioningPanelsRequest) Reset() {
 	*x = ProvisioningPanelsRequest{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[48]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3435,7 +3584,7 @@ func (x *ProvisioningPanelsRequest) String() string {
 func (*ProvisioningPanelsRequest) ProtoMessage() {}
 
 func (x *ProvisioningPanelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[48]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3448,7 +3597,7 @@ func (x *ProvisioningPanelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProvisioningPanelsRequest.ProtoReflect.Descriptor instead.
 func (*ProvisioningPanelsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{48}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ProvisioningPanelsRequest) GetPlanId() int64 {
@@ -3477,7 +3626,7 @@ type ProvisioningPanel struct {
 
 func (x *ProvisioningPanel) Reset() {
 	*x = ProvisioningPanel{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[49]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3489,7 +3638,7 @@ func (x *ProvisioningPanel) String() string {
 func (*ProvisioningPanel) ProtoMessage() {}
 
 func (x *ProvisioningPanel) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[49]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3502,7 +3651,7 @@ func (x *ProvisioningPanel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProvisioningPanel.ProtoReflect.Descriptor instead.
 func (*ProvisioningPanel) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{49}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ProvisioningPanel) GetId() int64 {
@@ -3536,7 +3685,7 @@ type ProvisioningPanelsResponse struct {
 
 func (x *ProvisioningPanelsResponse) Reset() {
 	*x = ProvisioningPanelsResponse{}
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[50]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3548,7 +3697,7 @@ func (x *ProvisioningPanelsResponse) String() string {
 func (*ProvisioningPanelsResponse) ProtoMessage() {}
 
 func (x *ProvisioningPanelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[50]
+	mi := &file_api_proto_vpn_v1_vpn_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3561,7 +3710,7 @@ func (x *ProvisioningPanelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProvisioningPanelsResponse.ProtoReflect.Descriptor instead.
 func (*ProvisioningPanelsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{50}
+	return file_api_proto_vpn_v1_vpn_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ProvisioningPanelsResponse) GetPanels() []*ProvisioningPanel {
@@ -3591,14 +3740,17 @@ const file_api_proto_vpn_v1_vpn_proto_rawDesc = "" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x04 \x01(\x05R\x04size\x125\n" +
-	"\asummary\x18\x05 \x01(\v2\x1b.vpn.v1.SubscriptionSummaryR\asummary\"\xc9\x02\n" +
+	"\asummary\x18\x05 \x01(\v2\x1b.vpn.v1.SubscriptionSummaryR\asummary\"\xf2\x03\n" +
 	"\x13SubscriptionSummary\x12?\n" +
 	"\x0ecurrent_period\x18\x01 \x01(\v2\x18.vpn.v1.SubscriptionViewR\rcurrentPeriod\x123\n" +
 	"\x16current_period_ends_at\x18\x02 \x01(\x03R\x13currentPeriodEndsAt\x12'\n" +
 	"\x0fpurchased_until\x18\x03 \x01(\x03R\x0epurchasedUntil\x121\n" +
 	"\x15next_traffic_reset_at\x18\x04 \x01(\x03R\x12nextTrafficResetAt\x122\n" +
 	"\x15traffic_reset_pending\x18\x05 \x01(\bR\x13trafficResetPending\x12,\n" +
-	"\x12service_expires_at\x18\x06 \x01(\x03R\x10serviceExpiresAt\"\xeb\x03\n" +
+	"\x12service_expires_at\x18\x06 \x01(\x03R\x10serviceExpiresAt\x12E\n" +
+	"\x11pending_downgrade\x18\a \x01(\v2\x18.vpn.v1.SubscriptionViewR\x10pendingDowngrade\x122\n" +
+	"\x15pending_renewal_count\x18\b \x01(\x05R\x13pendingRenewalCount\x12,\n" +
+	"\x12has_pending_change\x18\t \x01(\bR\x10hasPendingChange\"\xa7\x06\n" +
 	"\x10SubscriptionView\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1f\n" +
 	"\aplan_id\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x06planId\x12%\n" +
@@ -3620,8 +3772,19 @@ const file_api_proto_vpn_v1_vpn_proto_rawDesc = "" +
 	"used_bytes\x18\f \x01(\x03H\x00R\tusedBytes\x88\x01\x01\x12\x1f\n" +
 	"\vusage_state\x18\r \x01(\tR\n" +
 	"usageState\x12,\n" +
-	"\x12service_expires_at\x18\x0e \x01(\x03R\x10serviceExpiresAtB\r\n" +
-	"\v_used_bytes\"1\n" +
+	"\x12service_expires_at\x18\x0e \x01(\x03R\x10serviceExpiresAt\x12\x1b\n" +
+	"\tplan_tier\x18\x0f \x01(\x05R\bplanTier\x12\x1f\n" +
+	"\vchange_type\x18\x10 \x01(\tR\n" +
+	"changeType\x12<\n" +
+	"\x16source_subscription_id\x18\x11 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x14sourceSubscriptionId\x120\n" +
+	"\x10superseded_by_id\x18\x12 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x0esupersededById\x12#\n" +
+	"\rsuperseded_at\x18\x13 \x01(\x03R\fsupersededAt\x12!\n" +
+	"\fcancel_state\x18\x14 \x01(\tR\vcancelState\x12!\n" +
+	"\fcancelled_at\x18\x15 \x01(\x03R\vcancelledAt\x12!\n" +
+	"\border_id\x18\x16 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\aorderIdB\r\n" +
+	"\v_used_bytes\"4\n" +
+	"\x18CancelMyDowngradeRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\"1\n" +
 	"\x15SubscriptionIDRequest\x12\x18\n" +
 	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\"$\n" +
 	"\x10SubscriptionLink\x12\x10\n" +
@@ -3808,13 +3971,14 @@ const file_api_proto_vpn_v1_vpn_proto_rawDesc = "" +
 	"\arecords\x18\x01 \x03(\v2\x13.vpn.v1.PlanVersionR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x18\n" +
 	"\acurrent\x18\x03 \x01(\x05R\acurrent\x12\x12\n" +
-	"\x04size\x18\x04 \x01(\x05R\x04size\"\x80\x01\n" +
+	"\x04size\x18\x04 \x01(\x05R\x04size\"\x94\x01\n" +
 	"\tPlanTerms\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12#\n" +
 	"\rduration_days\x18\x02 \x01(\x05R\fdurationDays\x12\x1f\n" +
 	"\vquota_bytes\x18\x03 \x01(\x03R\n" +
 	"quotaBytes\x12\x19\n" +
-	"\bpool_key\x18\x04 \x01(\tR\apoolKey\"X\n" +
+	"\bpool_key\x18\x04 \x01(\tR\apoolKey\x12\x12\n" +
+	"\x04tier\x18\x05 \x01(\x05R\x04tier\"X\n" +
 	"\x11CreatePlanRequest\x12\x1a\n" +
 	"\x04code\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x04code\x12'\n" +
 	"\x05terms\x18\x02 \x01(\v2\x11.vpn.v1.PlanTermsR\x05terms\"U\n" +
@@ -3823,14 +3987,15 @@ const file_api_proto_vpn_v1_vpn_proto_rawDesc = "" +
 	"\brevision\x18\x02 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\brevision\"p\n" +
 	"\x14SavePlanDraftRequest\x12/\n" +
 	"\x04plan\x18\x01 \x01(\v2\x1b.vpn.v1.PlanRevisionRequestR\x04plan\x12'\n" +
-	"\x05terms\x18\x02 \x01(\v2\x11.vpn.v1.PlanTermsR\x05terms\"\xce\x01\n" +
+	"\x05terms\x18\x02 \x01(\v2\x11.vpn.v1.PlanTermsR\x05terms\"\xe2\x01\n" +
 	"\bPlanView\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12\"\n" +
 	"\brevision\x18\x04 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\brevision\x121\n" +
 	"\tpublished\x18\x05 \x01(\v2\x13.vpn.v1.PlanVersionR\tpublished\x12)\n" +
-	"\x05draft\x18\x06 \x01(\v2\x13.vpn.v1.PlanVersionR\x05draft\"\x89\x01\n" +
+	"\x05draft\x18\x06 \x01(\v2\x13.vpn.v1.PlanVersionR\x05draft\x12\x12\n" +
+	"\x04tier\x18\a \x01(\x05R\x04tier\"\x89\x01\n" +
 	"\vPlanVersion\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x16\n" +
 	"\x06number\x18\x02 \x01(\x05R\x06number\x12'\n" +
@@ -3872,7 +4037,7 @@ const file_api_proto_vpn_v1_vpn_proto_rawDesc = "" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\"O\n" +
 	"\x1aProvisioningPanelsResponse\x121\n" +
-	"\x06panels\x18\x01 \x03(\v2\x19.vpn.v1.ProvisioningPanelR\x06panels2\xaf'\n" +
+	"\x06panels\x18\x01 \x03(\v2\x19.vpn.v1.ProvisioningPanelR\x06panels2\xf5(\n" +
 	"\n" +
 	"VPNService\x12\x94\x01\n" +
 	"\x0eGetPanelStatus\x12\x1d.vpn.v1.GetPanelStatusRequest\x1a\x1e.vpn.v1.GetPanelStatusResponse\"C\x92\xb5\x18?\n" +
@@ -3970,7 +4135,10 @@ const file_api_proto_vpn_v1_vpn_proto_rawDesc = "" +
 	"\x03GET\x12\x1d/blade-vpn/subscriptions/mine \x03(\x02\xb8\x01\b\xc0\x01\x01\x12\x1b\b\x03\x12\x15vpn:subscription:self \x01\x12\xac\x01\n" +
 	"\x15GetMySubscriptionLink\x12\x1d.vpn.v1.SubscriptionIDRequest\x1a\x18.vpn.v1.SubscriptionLink\"Z\x92\xb5\x18V\n" +
 	"7\n" +
-	"\x03GET\x12\"/blade-vpn/subscriptions/mine/link \x03(\x01b\x02id\xb8\x01\b\xc0\x01\x01\x12\x1b\b\x03\x12\x15vpn:subscription:link \x01\x1a4\x8a\xb5\x180\n" +
+	"\x03GET\x12\"/blade-vpn/subscriptions/mine/link \x03(\x01b\x02id\xb8\x01\b\xc0\x01\x01\x12\x1b\b\x03\x12\x15vpn:subscription:link \x01\x12\xc3\x01\n" +
+	"\x18CancelMyPendingDowngrade\x12 .vpn.v1.CancelMyDowngradeRequest\x1a\x18.vpn.v1.SubscriptionView\"k\x92\xb5\x18g\n" +
+	"D\n" +
+	"\x04POST\x12./blade-vpn/subscriptions/mine/cancel-downgrade \x01(\x02b\x02id\xb8\x01\b\xc0\x01\x01\x12\x1b\b\x03\x12\x15vpn:subscription:self \x01\x1a\x02 \x00\x1a4\x8a\xb5\x180\n" +
 	"\x03vpn\x12\x14blade.rpc.vpn.access\x18\x02 \x01(\x012\r\b\x02\x10\x01\x18\x01 \x80 (\x010\x01B)Z'github.com/go-blade/api/proto/vpn/v1;v1b\x06proto3"
 
 var (
@@ -3986,7 +4154,7 @@ func file_api_proto_vpn_v1_vpn_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_vpn_v1_vpn_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_proto_vpn_v1_vpn_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_api_proto_vpn_v1_vpn_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
 var file_api_proto_vpn_v1_vpn_proto_goTypes = []any{
 	(GetPanelStatusResponse_PanelStatus)(0), // 0: vpn.v1.GetPanelStatusResponse.PanelStatus
 	(*GrantSubscriptionRequest)(nil),        // 1: vpn.v1.GrantSubscriptionRequest
@@ -3994,141 +4162,145 @@ var file_api_proto_vpn_v1_vpn_proto_goTypes = []any{
 	(*ListMySubscriptionsResponse)(nil),     // 3: vpn.v1.ListMySubscriptionsResponse
 	(*SubscriptionSummary)(nil),             // 4: vpn.v1.SubscriptionSummary
 	(*SubscriptionView)(nil),                // 5: vpn.v1.SubscriptionView
-	(*SubscriptionIDRequest)(nil),           // 6: vpn.v1.SubscriptionIDRequest
-	(*SubscriptionLink)(nil),                // 7: vpn.v1.SubscriptionLink
-	(*GetPanelStatusRequest)(nil),           // 8: vpn.v1.GetPanelStatusRequest
-	(*GetPanelStatusResponse)(nil),          // 9: vpn.v1.GetPanelStatusResponse
-	(*ListPanelsRequest)(nil),               // 10: vpn.v1.ListPanelsRequest
-	(*PanelStatusCounts)(nil),               // 11: vpn.v1.PanelStatusCounts
-	(*ListPanelsResponse)(nil),              // 12: vpn.v1.ListPanelsResponse
-	(*PanelIDRequest)(nil),                  // 13: vpn.v1.PanelIDRequest
-	(*PanelRevisionRequest)(nil),            // 14: vpn.v1.PanelRevisionRequest
-	(*SavePanelRequest)(nil),                // 15: vpn.v1.SavePanelRequest
-	(*PanelView)(nil),                       // 16: vpn.v1.PanelView
-	(*ListClaimableAccountsRequest)(nil),    // 17: vpn.v1.ListClaimableAccountsRequest
-	(*ListClaimableAccountsResponse)(nil),   // 18: vpn.v1.ListClaimableAccountsResponse
-	(*BindAccountRequest)(nil),              // 19: vpn.v1.BindAccountRequest
-	(*AccountPreview)(nil),                  // 20: vpn.v1.AccountPreview
-	(*AccountIDRequest)(nil),                // 21: vpn.v1.AccountIDRequest
-	(*ListAccountsRequest)(nil),             // 22: vpn.v1.ListAccountsRequest
-	(*AccountSnapshot)(nil),                 // 23: vpn.v1.AccountSnapshot
-	(*AccountView)(nil),                     // 24: vpn.v1.AccountView
-	(*AccountStatusCounts)(nil),             // 25: vpn.v1.AccountStatusCounts
-	(*ListAccountsResponse)(nil),            // 26: vpn.v1.ListAccountsResponse
-	(*AccountUsage)(nil),                    // 27: vpn.v1.AccountUsage
-	(*AccountChangeRequest)(nil),            // 28: vpn.v1.AccountChangeRequest
-	(*AccountOperationRequest)(nil),         // 29: vpn.v1.AccountOperationRequest
-	(*ListAccountOperationsRequest)(nil),    // 30: vpn.v1.ListAccountOperationsRequest
-	(*ListAccountOperationsResponse)(nil),   // 31: vpn.v1.ListAccountOperationsResponse
-	(*AccountOperation)(nil),                // 32: vpn.v1.AccountOperation
-	(*ListPlansRequest)(nil),                // 33: vpn.v1.ListPlansRequest
-	(*PlanStatusCounts)(nil),                // 34: vpn.v1.PlanStatusCounts
-	(*ListPlansResponse)(nil),               // 35: vpn.v1.ListPlansResponse
-	(*PlanIDRequest)(nil),                   // 36: vpn.v1.PlanIDRequest
-	(*ListPlanVersionsRequest)(nil),         // 37: vpn.v1.ListPlanVersionsRequest
-	(*ListPlanVersionsResponse)(nil),        // 38: vpn.v1.ListPlanVersionsResponse
-	(*PlanTerms)(nil),                       // 39: vpn.v1.PlanTerms
-	(*CreatePlanRequest)(nil),               // 40: vpn.v1.CreatePlanRequest
-	(*PlanRevisionRequest)(nil),             // 41: vpn.v1.PlanRevisionRequest
-	(*SavePlanDraftRequest)(nil),            // 42: vpn.v1.SavePlanDraftRequest
-	(*PlanView)(nil),                        // 43: vpn.v1.PlanView
-	(*PlanVersion)(nil),                     // 44: vpn.v1.PlanVersion
-	(*PanelTenantPageRequest)(nil),          // 45: vpn.v1.PanelTenantPageRequest
-	(*SetPanelPlanBindingRequest)(nil),      // 46: vpn.v1.SetPanelPlanBindingRequest
-	(*PanelPlanBinding)(nil),                // 47: vpn.v1.PanelPlanBinding
-	(*ListPanelPlanBindingsResponse)(nil),   // 48: vpn.v1.ListPanelPlanBindingsResponse
-	(*ProvisioningPanelsRequest)(nil),       // 49: vpn.v1.ProvisioningPanelsRequest
-	(*ProvisioningPanel)(nil),               // 50: vpn.v1.ProvisioningPanel
-	(*ProvisioningPanelsResponse)(nil),      // 51: vpn.v1.ProvisioningPanelsResponse
+	(*CancelMyDowngradeRequest)(nil),        // 6: vpn.v1.CancelMyDowngradeRequest
+	(*SubscriptionIDRequest)(nil),           // 7: vpn.v1.SubscriptionIDRequest
+	(*SubscriptionLink)(nil),                // 8: vpn.v1.SubscriptionLink
+	(*GetPanelStatusRequest)(nil),           // 9: vpn.v1.GetPanelStatusRequest
+	(*GetPanelStatusResponse)(nil),          // 10: vpn.v1.GetPanelStatusResponse
+	(*ListPanelsRequest)(nil),               // 11: vpn.v1.ListPanelsRequest
+	(*PanelStatusCounts)(nil),               // 12: vpn.v1.PanelStatusCounts
+	(*ListPanelsResponse)(nil),              // 13: vpn.v1.ListPanelsResponse
+	(*PanelIDRequest)(nil),                  // 14: vpn.v1.PanelIDRequest
+	(*PanelRevisionRequest)(nil),            // 15: vpn.v1.PanelRevisionRequest
+	(*SavePanelRequest)(nil),                // 16: vpn.v1.SavePanelRequest
+	(*PanelView)(nil),                       // 17: vpn.v1.PanelView
+	(*ListClaimableAccountsRequest)(nil),    // 18: vpn.v1.ListClaimableAccountsRequest
+	(*ListClaimableAccountsResponse)(nil),   // 19: vpn.v1.ListClaimableAccountsResponse
+	(*BindAccountRequest)(nil),              // 20: vpn.v1.BindAccountRequest
+	(*AccountPreview)(nil),                  // 21: vpn.v1.AccountPreview
+	(*AccountIDRequest)(nil),                // 22: vpn.v1.AccountIDRequest
+	(*ListAccountsRequest)(nil),             // 23: vpn.v1.ListAccountsRequest
+	(*AccountSnapshot)(nil),                 // 24: vpn.v1.AccountSnapshot
+	(*AccountView)(nil),                     // 25: vpn.v1.AccountView
+	(*AccountStatusCounts)(nil),             // 26: vpn.v1.AccountStatusCounts
+	(*ListAccountsResponse)(nil),            // 27: vpn.v1.ListAccountsResponse
+	(*AccountUsage)(nil),                    // 28: vpn.v1.AccountUsage
+	(*AccountChangeRequest)(nil),            // 29: vpn.v1.AccountChangeRequest
+	(*AccountOperationRequest)(nil),         // 30: vpn.v1.AccountOperationRequest
+	(*ListAccountOperationsRequest)(nil),    // 31: vpn.v1.ListAccountOperationsRequest
+	(*ListAccountOperationsResponse)(nil),   // 32: vpn.v1.ListAccountOperationsResponse
+	(*AccountOperation)(nil),                // 33: vpn.v1.AccountOperation
+	(*ListPlansRequest)(nil),                // 34: vpn.v1.ListPlansRequest
+	(*PlanStatusCounts)(nil),                // 35: vpn.v1.PlanStatusCounts
+	(*ListPlansResponse)(nil),               // 36: vpn.v1.ListPlansResponse
+	(*PlanIDRequest)(nil),                   // 37: vpn.v1.PlanIDRequest
+	(*ListPlanVersionsRequest)(nil),         // 38: vpn.v1.ListPlanVersionsRequest
+	(*ListPlanVersionsResponse)(nil),        // 39: vpn.v1.ListPlanVersionsResponse
+	(*PlanTerms)(nil),                       // 40: vpn.v1.PlanTerms
+	(*CreatePlanRequest)(nil),               // 41: vpn.v1.CreatePlanRequest
+	(*PlanRevisionRequest)(nil),             // 42: vpn.v1.PlanRevisionRequest
+	(*SavePlanDraftRequest)(nil),            // 43: vpn.v1.SavePlanDraftRequest
+	(*PlanView)(nil),                        // 44: vpn.v1.PlanView
+	(*PlanVersion)(nil),                     // 45: vpn.v1.PlanVersion
+	(*PanelTenantPageRequest)(nil),          // 46: vpn.v1.PanelTenantPageRequest
+	(*SetPanelPlanBindingRequest)(nil),      // 47: vpn.v1.SetPanelPlanBindingRequest
+	(*PanelPlanBinding)(nil),                // 48: vpn.v1.PanelPlanBinding
+	(*ListPanelPlanBindingsResponse)(nil),   // 49: vpn.v1.ListPanelPlanBindingsResponse
+	(*ProvisioningPanelsRequest)(nil),       // 50: vpn.v1.ProvisioningPanelsRequest
+	(*ProvisioningPanel)(nil),               // 51: vpn.v1.ProvisioningPanel
+	(*ProvisioningPanelsResponse)(nil),      // 52: vpn.v1.ProvisioningPanelsResponse
 }
 var file_api_proto_vpn_v1_vpn_proto_depIdxs = []int32{
 	5,  // 0: vpn.v1.ListMySubscriptionsResponse.records:type_name -> vpn.v1.SubscriptionView
 	4,  // 1: vpn.v1.ListMySubscriptionsResponse.summary:type_name -> vpn.v1.SubscriptionSummary
 	5,  // 2: vpn.v1.SubscriptionSummary.current_period:type_name -> vpn.v1.SubscriptionView
-	0,  // 3: vpn.v1.GetPanelStatusResponse.status:type_name -> vpn.v1.GetPanelStatusResponse.PanelStatus
-	16, // 4: vpn.v1.ListPanelsResponse.records:type_name -> vpn.v1.PanelView
-	11, // 5: vpn.v1.ListPanelsResponse.status_counts:type_name -> vpn.v1.PanelStatusCounts
-	9,  // 6: vpn.v1.PanelView.probe:type_name -> vpn.v1.GetPanelStatusResponse
-	23, // 7: vpn.v1.AccountPreview.snapshot:type_name -> vpn.v1.AccountSnapshot
-	23, // 8: vpn.v1.AccountView.snapshot:type_name -> vpn.v1.AccountSnapshot
-	5,  // 9: vpn.v1.AccountView.subscription:type_name -> vpn.v1.SubscriptionView
-	24, // 10: vpn.v1.ListAccountsResponse.records:type_name -> vpn.v1.AccountView
-	25, // 11: vpn.v1.ListAccountsResponse.status_counts:type_name -> vpn.v1.AccountStatusCounts
-	32, // 12: vpn.v1.ListAccountOperationsResponse.records:type_name -> vpn.v1.AccountOperation
-	43, // 13: vpn.v1.ListPlansResponse.records:type_name -> vpn.v1.PlanView
-	34, // 14: vpn.v1.ListPlansResponse.status_counts:type_name -> vpn.v1.PlanStatusCounts
-	44, // 15: vpn.v1.ListPlanVersionsResponse.records:type_name -> vpn.v1.PlanVersion
-	39, // 16: vpn.v1.CreatePlanRequest.terms:type_name -> vpn.v1.PlanTerms
-	41, // 17: vpn.v1.SavePlanDraftRequest.plan:type_name -> vpn.v1.PlanRevisionRequest
-	39, // 18: vpn.v1.SavePlanDraftRequest.terms:type_name -> vpn.v1.PlanTerms
-	44, // 19: vpn.v1.PlanView.published:type_name -> vpn.v1.PlanVersion
-	44, // 20: vpn.v1.PlanView.draft:type_name -> vpn.v1.PlanVersion
-	39, // 21: vpn.v1.PlanVersion.terms:type_name -> vpn.v1.PlanTerms
-	47, // 22: vpn.v1.ListPanelPlanBindingsResponse.records:type_name -> vpn.v1.PanelPlanBinding
-	50, // 23: vpn.v1.ProvisioningPanelsResponse.panels:type_name -> vpn.v1.ProvisioningPanel
-	8,  // 24: vpn.v1.VPNService.GetPanelStatus:input_type -> vpn.v1.GetPanelStatusRequest
-	10, // 25: vpn.v1.VPNService.ListPanels:input_type -> vpn.v1.ListPanelsRequest
-	13, // 26: vpn.v1.VPNService.GetPanel:input_type -> vpn.v1.PanelIDRequest
-	15, // 27: vpn.v1.VPNService.SavePanel:input_type -> vpn.v1.SavePanelRequest
-	14, // 28: vpn.v1.VPNService.DeletePanel:input_type -> vpn.v1.PanelRevisionRequest
-	13, // 29: vpn.v1.VPNService.ProbePanel:input_type -> vpn.v1.PanelIDRequest
-	17, // 30: vpn.v1.VPNService.ListClaimableAccounts:input_type -> vpn.v1.ListClaimableAccountsRequest
-	19, // 31: vpn.v1.VPNService.PreviewAccount:input_type -> vpn.v1.BindAccountRequest
-	19, // 32: vpn.v1.VPNService.BindAccount:input_type -> vpn.v1.BindAccountRequest
-	22, // 33: vpn.v1.VPNService.ListAccounts:input_type -> vpn.v1.ListAccountsRequest
-	21, // 34: vpn.v1.VPNService.GetAccount:input_type -> vpn.v1.AccountIDRequest
-	21, // 35: vpn.v1.VPNService.GetAccountUsage:input_type -> vpn.v1.AccountIDRequest
-	28, // 36: vpn.v1.VPNService.SubmitAccountChange:input_type -> vpn.v1.AccountChangeRequest
-	30, // 37: vpn.v1.VPNService.ListAccountOperations:input_type -> vpn.v1.ListAccountOperationsRequest
-	29, // 38: vpn.v1.VPNService.ReconcileAccountOperation:input_type -> vpn.v1.AccountOperationRequest
-	33, // 39: vpn.v1.VPNService.ListPlans:input_type -> vpn.v1.ListPlansRequest
-	36, // 40: vpn.v1.VPNService.GetPlan:input_type -> vpn.v1.PlanIDRequest
-	37, // 41: vpn.v1.VPNService.ListPlanVersions:input_type -> vpn.v1.ListPlanVersionsRequest
-	40, // 42: vpn.v1.VPNService.CreatePlan:input_type -> vpn.v1.CreatePlanRequest
-	42, // 43: vpn.v1.VPNService.SavePlanDraft:input_type -> vpn.v1.SavePlanDraftRequest
-	41, // 44: vpn.v1.VPNService.PublishPlan:input_type -> vpn.v1.PlanRevisionRequest
-	41, // 45: vpn.v1.VPNService.RetirePlan:input_type -> vpn.v1.PlanRevisionRequest
-	45, // 46: vpn.v1.VPNService.ListPanelPlanBindings:input_type -> vpn.v1.PanelTenantPageRequest
-	45, // 47: vpn.v1.VPNService.ListPanelBindablePlans:input_type -> vpn.v1.PanelTenantPageRequest
-	46, // 48: vpn.v1.VPNService.SetPanelPlanBinding:input_type -> vpn.v1.SetPanelPlanBindingRequest
-	49, // 49: vpn.v1.VPNService.ListProvisioningPanels:input_type -> vpn.v1.ProvisioningPanelsRequest
-	1,  // 50: vpn.v1.VPNService.GrantSubscription:input_type -> vpn.v1.GrantSubscriptionRequest
-	2,  // 51: vpn.v1.VPNService.ListMySubscriptions:input_type -> vpn.v1.ListMySubscriptionsRequest
-	6,  // 52: vpn.v1.VPNService.GetMySubscriptionLink:input_type -> vpn.v1.SubscriptionIDRequest
-	9,  // 53: vpn.v1.VPNService.GetPanelStatus:output_type -> vpn.v1.GetPanelStatusResponse
-	12, // 54: vpn.v1.VPNService.ListPanels:output_type -> vpn.v1.ListPanelsResponse
-	16, // 55: vpn.v1.VPNService.GetPanel:output_type -> vpn.v1.PanelView
-	16, // 56: vpn.v1.VPNService.SavePanel:output_type -> vpn.v1.PanelView
-	16, // 57: vpn.v1.VPNService.DeletePanel:output_type -> vpn.v1.PanelView
-	16, // 58: vpn.v1.VPNService.ProbePanel:output_type -> vpn.v1.PanelView
-	18, // 59: vpn.v1.VPNService.ListClaimableAccounts:output_type -> vpn.v1.ListClaimableAccountsResponse
-	20, // 60: vpn.v1.VPNService.PreviewAccount:output_type -> vpn.v1.AccountPreview
-	24, // 61: vpn.v1.VPNService.BindAccount:output_type -> vpn.v1.AccountView
-	26, // 62: vpn.v1.VPNService.ListAccounts:output_type -> vpn.v1.ListAccountsResponse
-	24, // 63: vpn.v1.VPNService.GetAccount:output_type -> vpn.v1.AccountView
-	27, // 64: vpn.v1.VPNService.GetAccountUsage:output_type -> vpn.v1.AccountUsage
-	32, // 65: vpn.v1.VPNService.SubmitAccountChange:output_type -> vpn.v1.AccountOperation
-	31, // 66: vpn.v1.VPNService.ListAccountOperations:output_type -> vpn.v1.ListAccountOperationsResponse
-	32, // 67: vpn.v1.VPNService.ReconcileAccountOperation:output_type -> vpn.v1.AccountOperation
-	35, // 68: vpn.v1.VPNService.ListPlans:output_type -> vpn.v1.ListPlansResponse
-	43, // 69: vpn.v1.VPNService.GetPlan:output_type -> vpn.v1.PlanView
-	38, // 70: vpn.v1.VPNService.ListPlanVersions:output_type -> vpn.v1.ListPlanVersionsResponse
-	43, // 71: vpn.v1.VPNService.CreatePlan:output_type -> vpn.v1.PlanView
-	43, // 72: vpn.v1.VPNService.SavePlanDraft:output_type -> vpn.v1.PlanView
-	43, // 73: vpn.v1.VPNService.PublishPlan:output_type -> vpn.v1.PlanView
-	43, // 74: vpn.v1.VPNService.RetirePlan:output_type -> vpn.v1.PlanView
-	48, // 75: vpn.v1.VPNService.ListPanelPlanBindings:output_type -> vpn.v1.ListPanelPlanBindingsResponse
-	35, // 76: vpn.v1.VPNService.ListPanelBindablePlans:output_type -> vpn.v1.ListPlansResponse
-	47, // 77: vpn.v1.VPNService.SetPanelPlanBinding:output_type -> vpn.v1.PanelPlanBinding
-	51, // 78: vpn.v1.VPNService.ListProvisioningPanels:output_type -> vpn.v1.ProvisioningPanelsResponse
-	5,  // 79: vpn.v1.VPNService.GrantSubscription:output_type -> vpn.v1.SubscriptionView
-	3,  // 80: vpn.v1.VPNService.ListMySubscriptions:output_type -> vpn.v1.ListMySubscriptionsResponse
-	7,  // 81: vpn.v1.VPNService.GetMySubscriptionLink:output_type -> vpn.v1.SubscriptionLink
-	53, // [53:82] is the sub-list for method output_type
-	24, // [24:53] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	5,  // 3: vpn.v1.SubscriptionSummary.pending_downgrade:type_name -> vpn.v1.SubscriptionView
+	0,  // 4: vpn.v1.GetPanelStatusResponse.status:type_name -> vpn.v1.GetPanelStatusResponse.PanelStatus
+	17, // 5: vpn.v1.ListPanelsResponse.records:type_name -> vpn.v1.PanelView
+	12, // 6: vpn.v1.ListPanelsResponse.status_counts:type_name -> vpn.v1.PanelStatusCounts
+	10, // 7: vpn.v1.PanelView.probe:type_name -> vpn.v1.GetPanelStatusResponse
+	24, // 8: vpn.v1.AccountPreview.snapshot:type_name -> vpn.v1.AccountSnapshot
+	24, // 9: vpn.v1.AccountView.snapshot:type_name -> vpn.v1.AccountSnapshot
+	5,  // 10: vpn.v1.AccountView.subscription:type_name -> vpn.v1.SubscriptionView
+	25, // 11: vpn.v1.ListAccountsResponse.records:type_name -> vpn.v1.AccountView
+	26, // 12: vpn.v1.ListAccountsResponse.status_counts:type_name -> vpn.v1.AccountStatusCounts
+	33, // 13: vpn.v1.ListAccountOperationsResponse.records:type_name -> vpn.v1.AccountOperation
+	44, // 14: vpn.v1.ListPlansResponse.records:type_name -> vpn.v1.PlanView
+	35, // 15: vpn.v1.ListPlansResponse.status_counts:type_name -> vpn.v1.PlanStatusCounts
+	45, // 16: vpn.v1.ListPlanVersionsResponse.records:type_name -> vpn.v1.PlanVersion
+	40, // 17: vpn.v1.CreatePlanRequest.terms:type_name -> vpn.v1.PlanTerms
+	42, // 18: vpn.v1.SavePlanDraftRequest.plan:type_name -> vpn.v1.PlanRevisionRequest
+	40, // 19: vpn.v1.SavePlanDraftRequest.terms:type_name -> vpn.v1.PlanTerms
+	45, // 20: vpn.v1.PlanView.published:type_name -> vpn.v1.PlanVersion
+	45, // 21: vpn.v1.PlanView.draft:type_name -> vpn.v1.PlanVersion
+	40, // 22: vpn.v1.PlanVersion.terms:type_name -> vpn.v1.PlanTerms
+	48, // 23: vpn.v1.ListPanelPlanBindingsResponse.records:type_name -> vpn.v1.PanelPlanBinding
+	51, // 24: vpn.v1.ProvisioningPanelsResponse.panels:type_name -> vpn.v1.ProvisioningPanel
+	9,  // 25: vpn.v1.VPNService.GetPanelStatus:input_type -> vpn.v1.GetPanelStatusRequest
+	11, // 26: vpn.v1.VPNService.ListPanels:input_type -> vpn.v1.ListPanelsRequest
+	14, // 27: vpn.v1.VPNService.GetPanel:input_type -> vpn.v1.PanelIDRequest
+	16, // 28: vpn.v1.VPNService.SavePanel:input_type -> vpn.v1.SavePanelRequest
+	15, // 29: vpn.v1.VPNService.DeletePanel:input_type -> vpn.v1.PanelRevisionRequest
+	14, // 30: vpn.v1.VPNService.ProbePanel:input_type -> vpn.v1.PanelIDRequest
+	18, // 31: vpn.v1.VPNService.ListClaimableAccounts:input_type -> vpn.v1.ListClaimableAccountsRequest
+	20, // 32: vpn.v1.VPNService.PreviewAccount:input_type -> vpn.v1.BindAccountRequest
+	20, // 33: vpn.v1.VPNService.BindAccount:input_type -> vpn.v1.BindAccountRequest
+	23, // 34: vpn.v1.VPNService.ListAccounts:input_type -> vpn.v1.ListAccountsRequest
+	22, // 35: vpn.v1.VPNService.GetAccount:input_type -> vpn.v1.AccountIDRequest
+	22, // 36: vpn.v1.VPNService.GetAccountUsage:input_type -> vpn.v1.AccountIDRequest
+	29, // 37: vpn.v1.VPNService.SubmitAccountChange:input_type -> vpn.v1.AccountChangeRequest
+	31, // 38: vpn.v1.VPNService.ListAccountOperations:input_type -> vpn.v1.ListAccountOperationsRequest
+	30, // 39: vpn.v1.VPNService.ReconcileAccountOperation:input_type -> vpn.v1.AccountOperationRequest
+	34, // 40: vpn.v1.VPNService.ListPlans:input_type -> vpn.v1.ListPlansRequest
+	37, // 41: vpn.v1.VPNService.GetPlan:input_type -> vpn.v1.PlanIDRequest
+	38, // 42: vpn.v1.VPNService.ListPlanVersions:input_type -> vpn.v1.ListPlanVersionsRequest
+	41, // 43: vpn.v1.VPNService.CreatePlan:input_type -> vpn.v1.CreatePlanRequest
+	43, // 44: vpn.v1.VPNService.SavePlanDraft:input_type -> vpn.v1.SavePlanDraftRequest
+	42, // 45: vpn.v1.VPNService.PublishPlan:input_type -> vpn.v1.PlanRevisionRequest
+	42, // 46: vpn.v1.VPNService.RetirePlan:input_type -> vpn.v1.PlanRevisionRequest
+	46, // 47: vpn.v1.VPNService.ListPanelPlanBindings:input_type -> vpn.v1.PanelTenantPageRequest
+	46, // 48: vpn.v1.VPNService.ListPanelBindablePlans:input_type -> vpn.v1.PanelTenantPageRequest
+	47, // 49: vpn.v1.VPNService.SetPanelPlanBinding:input_type -> vpn.v1.SetPanelPlanBindingRequest
+	50, // 50: vpn.v1.VPNService.ListProvisioningPanels:input_type -> vpn.v1.ProvisioningPanelsRequest
+	1,  // 51: vpn.v1.VPNService.GrantSubscription:input_type -> vpn.v1.GrantSubscriptionRequest
+	2,  // 52: vpn.v1.VPNService.ListMySubscriptions:input_type -> vpn.v1.ListMySubscriptionsRequest
+	7,  // 53: vpn.v1.VPNService.GetMySubscriptionLink:input_type -> vpn.v1.SubscriptionIDRequest
+	6,  // 54: vpn.v1.VPNService.CancelMyPendingDowngrade:input_type -> vpn.v1.CancelMyDowngradeRequest
+	10, // 55: vpn.v1.VPNService.GetPanelStatus:output_type -> vpn.v1.GetPanelStatusResponse
+	13, // 56: vpn.v1.VPNService.ListPanels:output_type -> vpn.v1.ListPanelsResponse
+	17, // 57: vpn.v1.VPNService.GetPanel:output_type -> vpn.v1.PanelView
+	17, // 58: vpn.v1.VPNService.SavePanel:output_type -> vpn.v1.PanelView
+	17, // 59: vpn.v1.VPNService.DeletePanel:output_type -> vpn.v1.PanelView
+	17, // 60: vpn.v1.VPNService.ProbePanel:output_type -> vpn.v1.PanelView
+	19, // 61: vpn.v1.VPNService.ListClaimableAccounts:output_type -> vpn.v1.ListClaimableAccountsResponse
+	21, // 62: vpn.v1.VPNService.PreviewAccount:output_type -> vpn.v1.AccountPreview
+	25, // 63: vpn.v1.VPNService.BindAccount:output_type -> vpn.v1.AccountView
+	27, // 64: vpn.v1.VPNService.ListAccounts:output_type -> vpn.v1.ListAccountsResponse
+	25, // 65: vpn.v1.VPNService.GetAccount:output_type -> vpn.v1.AccountView
+	28, // 66: vpn.v1.VPNService.GetAccountUsage:output_type -> vpn.v1.AccountUsage
+	33, // 67: vpn.v1.VPNService.SubmitAccountChange:output_type -> vpn.v1.AccountOperation
+	32, // 68: vpn.v1.VPNService.ListAccountOperations:output_type -> vpn.v1.ListAccountOperationsResponse
+	33, // 69: vpn.v1.VPNService.ReconcileAccountOperation:output_type -> vpn.v1.AccountOperation
+	36, // 70: vpn.v1.VPNService.ListPlans:output_type -> vpn.v1.ListPlansResponse
+	44, // 71: vpn.v1.VPNService.GetPlan:output_type -> vpn.v1.PlanView
+	39, // 72: vpn.v1.VPNService.ListPlanVersions:output_type -> vpn.v1.ListPlanVersionsResponse
+	44, // 73: vpn.v1.VPNService.CreatePlan:output_type -> vpn.v1.PlanView
+	44, // 74: vpn.v1.VPNService.SavePlanDraft:output_type -> vpn.v1.PlanView
+	44, // 75: vpn.v1.VPNService.PublishPlan:output_type -> vpn.v1.PlanView
+	44, // 76: vpn.v1.VPNService.RetirePlan:output_type -> vpn.v1.PlanView
+	49, // 77: vpn.v1.VPNService.ListPanelPlanBindings:output_type -> vpn.v1.ListPanelPlanBindingsResponse
+	36, // 78: vpn.v1.VPNService.ListPanelBindablePlans:output_type -> vpn.v1.ListPlansResponse
+	48, // 79: vpn.v1.VPNService.SetPanelPlanBinding:output_type -> vpn.v1.PanelPlanBinding
+	52, // 80: vpn.v1.VPNService.ListProvisioningPanels:output_type -> vpn.v1.ProvisioningPanelsResponse
+	5,  // 81: vpn.v1.VPNService.GrantSubscription:output_type -> vpn.v1.SubscriptionView
+	3,  // 82: vpn.v1.VPNService.ListMySubscriptions:output_type -> vpn.v1.ListMySubscriptionsResponse
+	8,  // 83: vpn.v1.VPNService.GetMySubscriptionLink:output_type -> vpn.v1.SubscriptionLink
+	5,  // 84: vpn.v1.VPNService.CancelMyPendingDowngrade:output_type -> vpn.v1.SubscriptionView
+	55, // [55:85] is the sub-list for method output_type
+	25, // [25:55] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_vpn_v1_vpn_proto_init() }
@@ -4137,20 +4309,20 @@ func file_api_proto_vpn_v1_vpn_proto_init() {
 		return
 	}
 	file_api_proto_vpn_v1_vpn_proto_msgTypes[4].OneofWrappers = []any{}
-	file_api_proto_vpn_v1_vpn_proto_msgTypes[16].OneofWrappers = []any{}
 	file_api_proto_vpn_v1_vpn_proto_msgTypes[17].OneofWrappers = []any{}
 	file_api_proto_vpn_v1_vpn_proto_msgTypes[18].OneofWrappers = []any{}
-	file_api_proto_vpn_v1_vpn_proto_msgTypes[21].OneofWrappers = []any{}
+	file_api_proto_vpn_v1_vpn_proto_msgTypes[19].OneofWrappers = []any{}
 	file_api_proto_vpn_v1_vpn_proto_msgTypes[22].OneofWrappers = []any{}
-	file_api_proto_vpn_v1_vpn_proto_msgTypes[27].OneofWrappers = []any{}
-	file_api_proto_vpn_v1_vpn_proto_msgTypes[45].OneofWrappers = []any{}
+	file_api_proto_vpn_v1_vpn_proto_msgTypes[23].OneofWrappers = []any{}
+	file_api_proto_vpn_v1_vpn_proto_msgTypes[28].OneofWrappers = []any{}
+	file_api_proto_vpn_v1_vpn_proto_msgTypes[46].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_vpn_v1_vpn_proto_rawDesc), len(file_api_proto_vpn_v1_vpn_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   51,
+			NumMessages:   52,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

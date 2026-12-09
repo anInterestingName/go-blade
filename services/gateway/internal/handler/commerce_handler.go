@@ -12,6 +12,10 @@ import (
 	"strings"
 	"time"
 
+	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/gateway"
+	pkgmiddleware "github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
@@ -185,7 +189,7 @@ func commerceSafeError(err error) error {
 	}
 	st, ok := status.FromError(err)
 	if ok {
-		if code, _, biz := xerr.ParseGrpcBizError(st.Message()); biz && code >= xerr.CommerceUnavailable && code <= xerr.CommerceComboPayDisabled {
+		if code, _, biz := xerr.ParseGrpcBizError(st.Message()); biz && code >= xerr.CommerceUnavailable && code <= xerr.CommerceVPNCancelTooLate {
 			return xerr.NewCodeError(code, xerr.MapErrMsg(code))
 		}
 		switch st.Code() {
@@ -216,4 +220,43 @@ func commerceCall[Req, Resp any](call func(context.Context, *Req, ...grpc.CallOp
 		}
 		return out, commerceSafeError(err)
 	}
+}
+
+func beforeInvokeCancelMyVPNOrder(ctx context.Context, r *http.Request, req *v1.CancelMyVPNOrderRequest) error {
+	if req == nil || r == nil {
+		return nil
+	}
+	if commerceSafeObject(req.GetOrderId()) == "" {
+		return gateway.NewHTTPStatusError(http.StatusBadRequest, commerceInvalid())
+	}
+	if len(r.Header.Values(pkgmiddleware.HeaderBladeIdempotentToken)) > 0 {
+		return gateway.NewHTTPStatusError(http.StatusBadRequest, commerceInvalid())
+	}
+	keys := r.Header.Values(pkgmiddleware.HeaderIdempotencyKey)
+	if len(keys) > 1 {
+		return gateway.NewHTTPStatusError(http.StatusBadRequest, commerceInvalid())
+	}
+	headerKey := ""
+	if len(keys) == 1 {
+		headerKey = strings.TrimSpace(keys[0])
+		if headerKey == "" {
+			return gateway.NewHTTPStatusError(http.StatusBadRequest, commerceInvalid())
+		}
+	}
+	bodyKey := req.GetRequestId()
+	if bodyKey == "" {
+		bodyKey = headerKey
+	}
+	if headerKey != "" && headerKey != bodyKey {
+		return gateway.NewHTTPStatusError(http.StatusBadRequest, commerceInvalid())
+	}
+	if bodyKey != "" {
+		safeReqID := rechargeSafeRequestID(bodyKey)
+		if safeReqID == "" {
+			return gateway.NewHTTPStatusError(http.StatusBadRequest, commerceInvalid())
+		}
+		req.RequestId = safeReqID
+	}
+	auditlog.SetOperationMetadata(ctx, commerceSafeObject(req.GetOrderId()), req.GetRequestId())
+	return nil
 }

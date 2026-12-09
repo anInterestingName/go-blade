@@ -35,9 +35,10 @@ func (p *managementFixture) CreateAccount(_ context.Context, username, marker, p
 	defer p.mu.Unlock()
 	p.createCalls++
 	used := int64(0)
+	lifetime := int64(0)
 	p.created = marzban.AccountSnapshot{
 		Username: username, CreatedAt: "2026-11-20T04:00:00Z", Status: "active",
-		UsedBytes: &used, QuotaBytes: change.QuotaBytes, ExpiresAt: change.ExpiresAt,
+		UsedBytes: &used, LifetimeUsedBytes: &lifetime, QuotaBytes: change.QuotaBytes, ExpiresAt: change.ExpiresAt,
 	}
 	p.marker = marker
 	return marzban.AccountSnapshot{}, marzban.ErrUnavailable
@@ -59,6 +60,10 @@ func (p *managementFixture) ChangeAccount(context.Context, string, string, marzb
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.changeCalls++
+	return marzban.AccountSnapshot{}, marzban.ErrUnavailable
+}
+
+func (p *managementFixture) ResetAccountUsage(context.Context, string, string) (marzban.AccountSnapshot, error) {
 	return marzban.AccountSnapshot{}, marzban.ErrUnavailable
 }
 

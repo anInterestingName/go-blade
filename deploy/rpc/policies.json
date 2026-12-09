@@ -206,10 +206,33 @@
   {
     "target": "system",
     "methods": [
+      "/settings.v1.SettingsService/GetPublicSiteConfig"
+    ],
+    "scope": "blade.rpc.system.manage-settings",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/settings.v1.SettingsService/GetRuntimeAuthSecurityPolicy"
+    ],
+    "scope": "blade.rpc.system.runtime-settings",
+    "callers": [
+      "auth"
+    ],
+    "identity": "either"
+  },
+  {
+    "target": "system",
+    "methods": [
       "/settings.v1.SettingsService/GetRuntimeSetting"
     ],
     "scope": "blade.rpc.system.runtime-settings",
     "callers": [
+      "auth",
       "commerce",
       "vpn"
     ],
@@ -328,6 +351,8 @@
   {
     "target": "vpn",
     "methods": [
+      "/fulfillment.v1.FulfillmentService/CancelFulfillment",
+      "/fulfillment.v1.FulfillmentService/GetBuyerFulfillmentActions",
       "/fulfillment.v1.FulfillmentService/GetEntitlementVersion",
       "/fulfillment.v1.FulfillmentService/GetFulfillment",
       "/fulfillment.v1.FulfillmentService/ListEntitlementVersions",

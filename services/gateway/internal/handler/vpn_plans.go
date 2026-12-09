@@ -20,14 +20,18 @@ type vpnPlanTerms struct {
 	DurationDays int32  `json:"durationDays" validate:"min=1,max=3650" label_en:"Duration days"`
 	QuotaBytes   string `json:"quotaBytes" validate:"required,max=19" label_en:"Quota in bytes"`
 	PoolKey      string `json:"poolKey" validate:"oneof=hk" label_en:"Pool key"`
+	Tier         int32  `json:"tier,omitempty" validate:"min=0,max=1000000" label_en:"Tier"`
 }
 
 func (in vpnPlanTerms) rpcTerms() (*v1.PlanTerms, error) {
+	if in.Tier < 0 || in.Tier > 1000000 {
+		return nil, xerr.NewCodeError(xerr.RequestParamError, "套餐等级必须在 0 至 1000000 之间")
+	}
 	quota, err := snowflake.ParseStrictID(in.QuotaBytes)
 	if err != nil {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "流量必须为正整数字节数")
 	}
-	return &v1.PlanTerms{Name: in.Name, DurationDays: in.DurationDays, QuotaBytes: quota.Int64(), PoolKey: in.PoolKey}, nil
+	return &v1.PlanTerms{Name: in.Name, DurationDays: in.DurationDays, QuotaBytes: quota.Int64(), PoolKey: in.PoolKey, Tier: in.Tier}, nil
 }
 
 type vpnCreatePlan struct {
@@ -87,6 +91,7 @@ type vpnPlanView struct {
 	Code      string              `json:"code"`
 	State     string              `json:"state"`
 	Revision  string              `json:"revision"`
+	Tier      int32               `json:"tier,omitempty"`
 	Published *vpnPlanVersionView `json:"published,omitempty"`
 	Draft     *vpnPlanVersionView `json:"draft,omitempty"`
 }
@@ -181,7 +186,7 @@ func vpnPlanVersionVO(in *v1.PlanVersion) *vpnPlanVersionView {
 	terms := in.GetTerms()
 	return &vpnPlanVersionView{
 		ID: snowflake.ID(in.GetId()), Number: in.GetNumber(), PublishedAt: in.GetPublishedAt(),
-		vpnPlanTerms: vpnPlanTerms{Name: terms.GetName(), DurationDays: terms.GetDurationDays(), QuotaBytes: strconv.FormatInt(terms.GetQuotaBytes(), 10), PoolKey: terms.GetPoolKey()},
+		vpnPlanTerms: vpnPlanTerms{Name: terms.GetName(), DurationDays: terms.GetDurationDays(), QuotaBytes: strconv.FormatInt(terms.GetQuotaBytes(), 10), PoolKey: terms.GetPoolKey(), Tier: terms.GetTier()},
 	}
 }
 
@@ -191,7 +196,7 @@ func vpnPlanVO(in *v1.PlanView) any {
 
 func vpnPlanViewFromProto(in *v1.PlanView) vpnPlanView {
 	return vpnPlanView{
-		ID: snowflake.ID(in.GetId()), Code: in.GetCode(), State: in.GetState(), Revision: strconv.FormatInt(in.GetRevision(), 10),
+		ID: snowflake.ID(in.GetId()), Code: in.GetCode(), State: in.GetState(), Revision: strconv.FormatInt(in.GetRevision(), 10), Tier: in.GetTier(),
 		Published: vpnPlanVersionVO(in.GetPublished()), Draft: vpnPlanVersionVO(in.GetDraft()),
 	}
 }

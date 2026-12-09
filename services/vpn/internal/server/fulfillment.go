@@ -74,7 +74,7 @@ func versionDescription(row catalogVersion) *v1.EntitlementVersion {
 		quota = fmt.Sprintf("%d 字节", row.QuotaBytes)
 	}
 	return &v1.EntitlementVersion{
-		VersionId: strconv.FormatInt(row.ID.Int64(), 10), Title: row.Name, MaxQuantity: 1,
+		VersionId: strconv.FormatInt(row.ID.Int64(), 10), Title: row.Name, MaxQuantity: 1, Tier: row.Tier,
 		DisplayItems: []*v1.DisplayItem{{Label: "期限", Value: fmt.Sprintf("%d 天", row.DurationDays)}, {Label: "流量", Value: quota}},
 	}
 }
@@ -172,14 +172,16 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 		return nil, status.Error(codes.PermissionDenied, "买家不在授权租户内或不可购买")
 	}
 	var out *v1.PurchasePreview
+	var row subscription
+	var sourceCycle subscription
 	err = f.vpn.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		row := subscription{OwnerUserID: buyer, VersionID: version, ProductID: snowflake.ID(fulfillment.ParseID(req.GetProductId()))}
+		row = subscription{OwnerUserID: buyer, VersionID: version, ProductID: snowflake.ID(fulfillment.ParseID(req.GetProductId()))}
 		versionRow, failure, err := f.vpn.prepareSubscription(ctx, tx, &row, false)
 		if err != nil {
 			return err
 		}
-		row.PlanID, row.DurationDays = versionRow.PlanID, versionRow.DurationDays
-		out, err = evaluateCommercePeriod(ctx, tx, row, failure, time.Now().UTC())
+		row.PlanID, row.PlanTier, row.DurationDays = versionRow.PlanID, versionRow.Tier, versionRow.DurationDays
+		out, sourceCycle, err = evaluateCommercePeriod(ctx, tx, row, failure, time.Now().UTC())
 		if err == nil && versionRow.PublishedAt != nil {
 			out.Version, out.DurationDays, out.QuotaBytes = versionDescription(versionRow), versionRow.DurationDays, versionRow.QuotaBytes
 		}
@@ -187,6 +189,25 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, planDBError(err)
+	}
+	if up := out.GetTerms().GetUpgrade(); up != nil {
+		remoteCtx, cancel := accountSnapshotContext(ctx)
+		defer cancel()
+		usedBytes, ok := f.vpn.livePeriodUsage(remoteCtx, row, sourceCycle)
+		if !ok {
+			return &v1.PurchasePreview{
+				Reason:          "usage_unavailable",
+				CommittedUntil:  out.CommittedUntil,
+				Version:         out.Version,
+				DurationDays:    out.DurationDays,
+				QuotaBytes:      out.QuotaBytes,
+				TargetTier:      out.TargetTier,
+				CurrentTier:     out.CurrentTier,
+				CurrentPlanName: out.CurrentPlanName,
+			}, nil
+		}
+		up.SourceUsedBytes = usedBytes
+		up.PreviewedAt = time.Now().Unix()
 	}
 	return out, nil
 }
@@ -296,10 +317,36 @@ func (f *fulfillmentBackend) GetFulfillment(ctx context.Context, req *v1.GetFulf
 }
 
 func (sub subscription) fulfillment() *v1.FulfillmentResult {
-	out := &v1.FulfillmentResult{FulfillmentId: sub.RequestID, Status: fulfillment.Processing}
+	changeType := sub.ChangeType
+	if changeType == "" {
+		if sub.RenewalSubscriptionID != nil {
+			changeType = "renew"
+		} else {
+			changeType = "activate"
+		}
+	}
+	out := &v1.FulfillmentResult{
+		FulfillmentId: sub.RequestID,
+		Status:        fulfillment.Processing,
+		ChangeType:    changeType,
+		CancelState:   cancelStateName(sub.CancelState),
+	}
+	switch sub.CancelState {
+	case cancelCancelling:
+		out.Status = fulfillment.Processing
+		return out
+	case cancelCancelled:
+		out.Status = fulfillment.NotDelivered
+		if sub.FailureCode != "" {
+			out.FailureCode = sub.FailureCode
+		} else {
+			out.FailureCode = "buyer_cancelled"
+		}
+		return out
+	}
 	switch sub.Status {
 	case subscriptionQueued:
-		if sub.RenewalSubscriptionID != nil {
+		if sub.RenewalSubscriptionID != nil || changeType == "upgrade" {
 			break
 		}
 		if sub.HoldsSlot == subscriptionSlotFree && sub.StartsAt > 0 && sub.ExpiresAt > time.Now().Unix() {
@@ -318,6 +365,8 @@ func (sub subscription) fulfillment() *v1.FulfillmentResult {
 		if sub.RenewalSubscriptionID != nil {
 			out.ResourceId = sub.RenewalSubscriptionID.String()
 			out.RenewedExpiresAt = sub.ExpiresAt
+		} else if changeType == "upgrade" && sub.SourceSubscriptionID != nil {
+			out.SupersededSubscriptionId = sub.SourceSubscriptionID.String()
 		}
 	case subscriptionRejected:
 		out.Status = fulfillment.NotDelivered

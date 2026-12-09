@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	authv1 "github.com/go-blade/api/proto/auth/v1"
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	v1 "github.com/go-blade/api/proto/system/v1"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
@@ -106,6 +107,26 @@ func commerceLegacyWildcardAction(action string) bool {
 	}
 }
 
+func isTenantSettingsPermission(action string) bool {
+	switch action {
+	case authv1.PermissionSettingsView,
+		authv1.PermissionSettingsEdit,
+		"system:settings:general:view",
+		"system:settings:general:edit",
+		"system:settings:security:view",
+		"system:settings:security:edit",
+		"system:settings:legal:view",
+		"system:settings:legal:edit",
+		vpnv1.PermissionSettingsView,
+		vpnv1.PermissionSettingsEdit,
+		commercev1.PermissionSettingsView,
+		commercev1.PermissionSettingsEdit:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *SystemServer) resolveBusinessAccess(ctx context.Context, req *v1.ResolveBusinessAccessRequest) (*v1.ResolveBusinessAccessResponse, error) {
 	// 范围仅从当前数据库解析，忽略调用方携带的本地范围。
 	ctx = database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
@@ -177,8 +198,10 @@ func (s *SystemServer) resolveBusinessAccess(ctx context.Context, req *v1.Resolv
 			return nil, status.Error(codes.PermissionDenied, "无操作权限")
 		}
 	}
-	if commercev1.IsPaymentSettingsPermission(req.Permission) || commercev1.IsPromoPermission(req.Permission) {
-		// 支付配置与充值优惠码运营是整租户共享配置，范围由当前租户的精确动作授权确定。
+	if commercev1.IsPaymentSettingsPermission(req.Permission) ||
+		commercev1.IsPromoPermission(req.Permission) ||
+		isTenantSettingsPermission(req.Permission) {
+		// 租户级系统设置、认证/VPN/商城设置、支付配置与充值优惠码运营是整租户共享配置，范围由当前租户的精确动作授权确定。
 		out.AllData = true
 		return out, nil
 	}

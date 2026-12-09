@@ -113,7 +113,9 @@ func mapBizCodeToGrpc(code int) codes.Code {
 		CommerceReversalForbidden, CommerceKeyUnavailable, CommerceFileUnavailable, CommerceDeleteForbidden, CommerceVPNPlanConflict, CommerceRechargeUnavailable,
 		CommercePromoUnavailable, CommercePromoIneligible, CommercePromoExhausted, CommercePromoReserveLimit,
 		CommerceRefundDisabled, CommerceUserRefundDisabled, CommerceRefundWindowExpired, CommerceRefundLimitReached,
-		CommerceDirectPayUnavailable, CommerceDirectOrderRefundBlocked, CommerceBalancePayDisabled, CommerceComboPayDisabled:
+		CommerceDirectPayUnavailable, CommerceDirectOrderRefundBlocked, CommerceBalancePayDisabled, CommerceComboPayDisabled,
+		CommerceUpgradeQuoteExpired, CommerceUpgradeCreditRefundBlocked, CommerceVPNPendingRenewalsRequired,
+		CommerceVPNDowngradePending, CommerceVPNLIFORequired, CommerceVPNCancelDowngradeFirst, CommerceVPNCancelTooLate:
 		return codes.FailedPrecondition
 	case CommercePromoRateLimited:
 		return codes.ResourceExhausted
@@ -147,15 +149,18 @@ func mapBizCodeToGrpc(code int) codes.Code {
 		return codes.Unauthenticated
 	case Forbidden, TenantNotFound, AccountLocked, PromptDataScopeUnavailable, PromptSystemPolicyForbidden:
 		return codes.PermissionDenied
-	case NotFound, UserNotFound, DataNotExist, PromptNotFound, TagCategoryNotFound, TagNotFound:
+	case NotFound, UserNotFound, DataNotExist, PromptNotFound, TagCategoryNotFound, TagNotFound, SettingDocNotFound:
 		return codes.NotFound
 	case DataAlreadyExist, PromptCodeDuplicate, TagCategoryCodeDuplicate, TagCodeDuplicate:
 		return codes.AlreadyExists
-	case PromptConflict, TagConflict, SettingsConflict:
+	case PromptConflict, TagConflict, SettingsConflict, SettingDocConflict:
 		return codes.Aborted
+	case SettingDocInvalid:
+		return codes.InvalidArgument
 	case SettingsInvalidData:
 		return codes.DataLoss
-	case VPNOperatorGrantDisabled, VPNSubscriptionLinkDisabled, VPNAccountManualWriteDisabled:
+	case VPNOperatorGrantDisabled, VPNSubscriptionLinkDisabled, VPNAccountManualWriteDisabled,
+		AuthRegisterDisabled, AuthPasswordResetDisabled, AuthRememberLoginDisabled:
 		return codes.FailedPrecondition
 	case ServiceUnavailable, PromptServiceUnavailable, TagRuntimeUnavailable, SettingsUnavailable:
 		return codes.Unavailable
@@ -338,45 +343,58 @@ var codeMsgMap = map[int]string{
 	VPNOperatorGrantDisabled:      "当前租户已暂停运营发放新的 VPN 订阅",
 	VPNSubscriptionLinkDisabled:   "当前租户已暂停获取原生订阅链接",
 	VPNAccountManualWriteDisabled: "当前租户已暂停提交新的 VPN 人工账户操作",
+	SettingDocNotFound:            "设置文档组不存在或未声明",
+	SettingDocInvalid:             "设置文档参数校验未通过",
+	SettingDocConflict:            "设置文档已被其他操作修改，请加载最新内容后重试",
+	AuthRegisterDisabled:          "当前租户未开放自助注册",
+	AuthPasswordResetDisabled:     "当前租户未开放自助找回密码",
+	AuthRememberLoginDisabled:     "当前租户未开放保持登录会话",
 
-	CommerceUnavailable:              "商城暂不可用",
-	CommerceMethodUnsupported:        "当前仅支持积分兑换",
-	CommerceNotFound:                 "记录不存在或无权访问",
-	CommerceCodeDuplicate:            "编码已被占用",
-	CommerceConflict:                 "记录已变更，请刷新",
-	CommerceSaleChanged:              "成交条件已变化，请重新确认",
-	CommerceNotSaleable:              "商品或规格当前不可兑换",
-	CommercePointsInsufficient:       "可用积分不足",
-	CommerceAccountFrozen:            "积分账户已冻结",
-	CommerceStockInsufficient:        "可用库存不足",
-	CommerceRequestConflict:          "请求号与原操作参数不一致",
-	CommerceReversalForbidden:        "此记录不可撤销或已撤销",
-	CommerceImportInvalid:            "整批导入校验失败",
-	CommerceKeyUnavailable:           "库存交付暂不可用",
-	CommerceFileUnavailable:          "资料暂不可下载，请稍后重试",
-	CommerceDeleteForbidden:          "存在业务引用，不能删除",
-	CommerceScopeUnavailable:         "无法确认当前数据权限",
-	CommerceArithmeticInvalid:        "积分数值超出允许范围",
-	CommerceVPNPlanConflict:          "已有套餐，可在已购周期全部结束后更换",
-	CommerceMultipleSKUs:             "此商品包含多个规格，请在规格管理中逐个编辑",
-	CommerceRechargeUnavailable:      "当前充值或所选支付方式不可用，请刷新后重新选择",
-	CommercePromoUnavailable:         "当前暂未开放优惠码活动",
-	CommercePromoInvalid:             "优惠码无效或已失效",
-	CommercePromoIneligible:          "当前充值金额或方式不满足该优惠码条件",
-	CommercePromoExhausted:           "该优惠码已领完或已达到使用上限",
-	CommercePromoReserveLimit:        "您有一笔待支付的优惠订单，请先完成支付或取消后再试",
-	CommercePromoRateLimited:         "优惠码尝试过于频繁，请稍后再试",
-	CommerceRefundDisabled:           "当前支付服务商未开启退款功能",
-	CommerceUserRefundDisabled:       "当前支付渠道暂不支持用户自助申请退款",
-	CommerceRefundWindowExpired:      "已超过 30 天可申请退款期限",
-	CommerceRefundLimitReached:       "该订单退款申请已达次数上限",
-	CommerceRefundAlreadyHandled:     "该退款申请已被处理或买家已撤销，请刷新后查看",
-	CommerceDirectPayUnavailable:     "商品在线直付暂未开启或当前无可用支付方式",
-	CommerceBalanceSufficient:        "当前可用余额已足够全额支付，请直接使用余额购买",
-	CommerceDirectPayAmountInvalid:   "直付实付金额须在 ¥0.01 至 ¥1,000,000.00 之间",
-	CommerceDirectOrderRefundBlocked: "该笔直付订单已自动成交，请勿直接申请充值退款",
-	CommerceBalancePayDisabled:       "当前已关闭站内余额支付，请使用其他支付方式",
-	CommerceComboPayDisabled:         "当前已关闭余额组合抵扣，请使用全额在线支付",
+	CommerceUnavailable:                "商城暂不可用",
+	CommerceMethodUnsupported:          "当前仅支持积分兑换",
+	CommerceNotFound:                   "记录不存在或无权访问",
+	CommerceCodeDuplicate:              "编码已被占用",
+	CommerceConflict:                   "记录已变更，请刷新",
+	CommerceSaleChanged:                "成交条件已变化，请重新确认",
+	CommerceNotSaleable:                "商品或规格当前不可兑换",
+	CommercePointsInsufficient:         "可用积分不足",
+	CommerceAccountFrozen:              "积分账户已冻结",
+	CommerceStockInsufficient:          "可用库存不足",
+	CommerceRequestConflict:            "请求号与原操作参数不一致",
+	CommerceReversalForbidden:          "此记录不可撤销或已撤销",
+	CommerceImportInvalid:              "整批导入校验失败",
+	CommerceKeyUnavailable:             "库存交付暂不可用",
+	CommerceFileUnavailable:            "资料暂不可下载，请稍后重试",
+	CommerceDeleteForbidden:            "存在业务引用，不能删除",
+	CommerceScopeUnavailable:           "无法确认当前数据权限",
+	CommerceArithmeticInvalid:          "积分数值超出允许范围",
+	CommerceVPNPlanConflict:            "已有套餐，可在已购周期全部结束后更换",
+	CommerceMultipleSKUs:               "此商品包含多个规格，请在规格管理中逐个编辑",
+	CommerceRechargeUnavailable:        "当前充值或所选支付方式不可用，请刷新后重新选择",
+	CommercePromoUnavailable:           "当前暂未开放优惠码活动",
+	CommercePromoInvalid:               "优惠码无效或已失效",
+	CommercePromoIneligible:            "当前充值金额或方式不满足该优惠码条件",
+	CommercePromoExhausted:             "该优惠码已领完或已达到使用上限",
+	CommercePromoReserveLimit:          "您有一笔待支付的优惠订单，请先完成支付或取消后再试",
+	CommercePromoRateLimited:           "优惠码尝试过于频繁，请稍后再试",
+	CommerceRefundDisabled:             "当前支付服务商未开启退款功能",
+	CommerceUserRefundDisabled:         "当前支付渠道暂不支持用户自助申请退款",
+	CommerceRefundWindowExpired:        "已超过 30 天可申请退款期限",
+	CommerceRefundLimitReached:         "该订单退款申请已达次数上限",
+	CommerceRefundAlreadyHandled:       "该退款申请已被处理或买家已撤销，请刷新后查看",
+	CommerceDirectPayUnavailable:       "商品在线直付暂未开启或当前无可用支付方式",
+	CommerceBalanceSufficient:          "当前可用余额已足够全额支付，请直接使用余额购买",
+	CommerceDirectPayAmountInvalid:     "直付实付金额须在 ¥0.01 至 ¥1,000,000.00 之间",
+	CommerceDirectOrderRefundBlocked:   "该笔直付订单已自动成交，请勿直接申请充值退款",
+	CommerceBalancePayDisabled:         "当前已关闭站内余额支付，请使用其他支付方式",
+	CommerceComboPayDisabled:           "当前已关闭余额组合抵扣，请使用全额在线支付",
+	CommerceUpgradeQuoteExpired:        "升级折抵报价已过期，请刷新页面重新确认",
+	CommerceUpgradeCreditRefundBlocked: "当前订阅存在后续关联订单或升级折抵已锁定，暂不支持直接取消",
+	CommerceVPNPendingRenewalsRequired: "您有待生效的续期订单，请先取消待生效续期后再变更套餐",
+	CommerceVPNDowngradePending:        "您已有待生效的降级预约，请先取消降级预约后再操作",
+	CommerceVPNLIFORequired:            "存在更新的待生效周期，请按后进先出顺序先取消后续订单",
+	CommerceVPNCancelDowngradeFirst:    "当前存在待生效的降级预约，请先取消降级预约",
+	CommerceVPNCancelTooLate:           "当前订阅已生效或超出可取消时限，无法自助取消",
 
 	MailUnavailable:            "当前邮件服务未配置或已停用",
 	MailChannelNotFound:        "邮件通道不存在",

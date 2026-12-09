@@ -91,11 +91,22 @@ func mySubscriptionSummary(ctx context.Context, tx *gorm.DB, owner snowflake.ID,
 		return nil, active, err
 	}
 	var unresolved int64
-	if err := subscriptionRows(ctx, tx).Where("owner_user_id = ? AND vpn_account_id = ? AND plan_id > 0 AND renewal_subscription_id IS NULL AND status BETWEEN ? AND ?",
+	if err := subscriptionRows(ctx, tx).Where("owner_user_id = ? AND vpn_account_id = ? AND plan_id > 0 AND renewal_subscription_id IS NULL AND cancel_state = 0 AND status BETWEEN ? AND ?",
 		owner, account.ID, subscriptionSending, subscriptionConfirming).Count(&unresolved).Error; err != nil {
 		return nil, active, err
 	}
 	out := &v1.SubscriptionSummary{CurrentPeriodEndsAt: active.ExpiresAt, PurchasedUntil: dates.PurchasedUntil}
+	var pendingDown subscription
+	err = subscriptionRows(ctx, tx).
+		Where("owner_user_id = ? AND vpn_account_id = ? AND change_type = ? AND cancel_state = 0 AND status = ? AND starts_at > ?",
+			owner, account.ID, "downgrade", subscriptionQueued, now.Unix()).
+		Order("starts_at ASC, id ASC").Take(&pendingDown).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, active, err
+	}
+	if pendingDown.ID != 0 {
+		out.PendingDowngrade = pendingDown.view(now)
+	}
 	if active.ID != 0 {
 		out.ServiceExpiresAt = active.serviceExpiry()
 		cycle, err := currentRenewalTraffic(ctx, tx, active)
@@ -106,8 +117,16 @@ func mySubscriptionSummary(ctx context.Context, tx *gorm.DB, owner snowflake.ID,
 			active.useTrafficCycle(cycle)
 			out.CurrentPeriodEndsAt = cycle.ExpiresAt
 		}
+		var pendingRenewalCount int64
+		if err := subscriptionRows(ctx, tx).
+			Where("renewal_subscription_id = ? AND status = ? AND cancel_state = 0 AND traffic_state = ? AND starts_at > ?",
+				active.ID, subscriptionDelivered, trafficPending, now.Unix()).
+			Count(&pendingRenewalCount).Error; err != nil {
+			return nil, active, err
+		}
+		out.PendingRenewalCount = int32(pendingRenewalCount)
 		var next struct{ StartsAt int64 }
-		err = subscriptionRows(ctx, tx).Where("renewal_subscription_id = ? AND status = ? AND traffic_state IN ?",
+		err = subscriptionRows(ctx, tx).Where("renewal_subscription_id = ? AND status = ? AND cancel_state = 0 AND traffic_state IN ?",
 			active.ID, subscriptionDelivered, []int16{trafficPending, trafficPrepared}).
 			Select("COALESCE(MIN(starts_at), 0) AS starts_at").Scan(&next).Error
 		if err != nil {
@@ -117,6 +136,12 @@ func mySubscriptionSummary(ctx context.Context, tx *gorm.DB, owner snowflake.ID,
 			dates.NextPeriodStart = next.StartsAt
 		}
 	}
+	var pendingUpgrade int64
+	if err := subscriptionRows(ctx, tx).Where("owner_user_id = ? AND vpn_account_id = ? AND change_type = ? AND cancel_state = 0 AND status BETWEEN ? AND ?",
+		owner, account.ID, "upgrade", subscriptionQueued, subscriptionConfirming).Count(&pendingUpgrade).Error; err != nil {
+		return nil, active, err
+	}
+	out.HasPendingChange = out.PendingDowngrade != nil || out.PendingRenewalCount > 0 || pendingUpgrade > 0
 	out.TrafficResetPending = unresolved != 0 || (dates.NextPeriodStart != 0 && dates.NextPeriodStart <= now.Unix())
 	if !out.TrafficResetPending {
 		out.NextTrafficResetAt = dates.NextPeriodStart
@@ -124,12 +149,32 @@ func mySubscriptionSummary(ctx context.Context, tx *gorm.DB, owner snowflake.ID,
 	return out, active, nil
 }
 
+func (s *Server) livePeriodUsage(ctx context.Context, row subscription, sourceCycle subscription) (int64, bool) {
+	account, err := s.subscriptionAccount(ctx, row)
+	if err != nil {
+		return 0, false
+	}
+	panel, err := s.readPanel(ctx, account.PanelKey)
+	if err != nil {
+		return 0, false
+	}
+	snapshot, err := panel.Account(ctx, account.Username)
+	if err != nil || snapshot.CreatedAt != account.RemoteCreatedAt {
+		return 0, false
+	}
+	used := sourceCycle.periodUsage(snapshot.UsedBytes)
+	if used == nil {
+		return 0, false
+	}
+	return *used, true
+}
+
 func currentRenewalTraffic(ctx context.Context, db *gorm.DB, root subscription) (subscription, error) {
 	var cycle subscription
 	if root.ServiceExpiresAt == 0 {
 		return cycle, nil
 	}
-	err := subscriptionRows(ctx, db).Where("renewal_subscription_id = ? AND vpn_account_id = ? AND owner_user_id = ? AND status = ? AND traffic_state = ?",
+	err := subscriptionRows(ctx, db).Where("renewal_subscription_id = ? AND vpn_account_id = ? AND owner_user_id = ? AND status = ? AND cancel_state = 0 AND traffic_state = ?",
 		root.ID, root.VPNAccountID, root.OwnerUserID, subscriptionDelivered, trafficApplied).
 		Order("starts_at DESC, id DESC").Take(&cycle).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -243,9 +288,9 @@ func (s *Server) accountSubscriptions(ctx context.Context, accounts []accountBin
 	}
 	var rows []subscription
 	if err := subscriptionRows(ctx, s.db).
-		Where("vpn_account_id IN ? AND status = ? AND renewal_subscription_id IS NULL", ids, subscriptionDelivered).
+		Where("vpn_account_id IN ? AND status = ? AND renewal_subscription_id IS NULL AND cancel_state = 0 AND superseded_by_id IS NULL", ids, subscriptionDelivered).
 		Select("DISTINCT ON (vpn_account_id) blade_vpn_subscription.*").
-		Order("vpn_account_id, starts_at DESC, id DESC").Find(&rows).Error; err != nil {
+		Order("vpn_account_id, holds_slot DESC, starts_at DESC, id DESC").Find(&rows).Error; err != nil {
 		return nil, status.Error(codes.Unavailable, "账户套餐暂不可查询")
 	}
 	for _, row := range rows {

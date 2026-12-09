@@ -13,6 +13,7 @@ import (
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/model"
@@ -70,6 +71,9 @@ func sessionExpired() error {
 func sessionUnavailable() error {
 	return status.Error(codes.Unavailable, "会话服务暂不可用，请稍后重试")
 }
+func sessionUnavailableWithCtx(ctx context.Context) error {
+	return xerr.ToGrpcError(xerr.NewLocalizedCodeError(ctx, xerr.ServiceUnavailable, "会话服务暂不可用，请稍后重试", "Session service is temporarily unavailable. Please try again later."))
+}
 
 func randomSessionValue() (string, error) {
 	b := make([]byte, 32)
@@ -97,13 +101,30 @@ func parseSessionCredential(raw string) (string, string, bool) {
 	return parts[0], sessionDigest(parts[1]), true
 }
 
-// Config 返回服务端固定期限，配置关闭时不创建任何授权。
+// Config 返回服务端固定期限；需同时开启部署开关 BrowserSessionEnabled 与租户开关 auth.login.remember_enabled（ReadCached，异常 fail-closed）。
 func (s *BrowserSessionLogic) Config(ctx context.Context) *authv1.BrowserSessionConfigResponse {
-	return &authv1.BrowserSessionConfigResponse{Enabled: s.svcCtx.Config.Auth.BrowserSessionEnabled, RememberedSeconds: 30 * 24 * 3600, OrdinarySeconds: 24 * 3600, AccessSeconds: 15 * 60}
+	out := &authv1.BrowserSessionConfigResponse{
+		Enabled:           false,
+		RememberedSeconds: 30 * 24 * 3600,
+		OrdinarySeconds:   24 * 3600,
+		AccessSeconds:     15 * 60,
+	}
+	if !s.svcCtx.Config.Auth.BrowserSessionEnabled {
+		return out
+	}
+	enabled, err := readRuntimeAuthSwitch(ctx, s.svcCtx, "", authv1.RememberLoginEnabled, settings.ReadCached)
+	if err != nil {
+		return out
+	}
+	out.Enabled = enabled
+	return out
 }
 
 // Login 复用完整认证，在用户行锁内校验快照并创建不可顺延的会话。
 func (s *BrowserSessionLogic) Login(ctx context.Context, req *authv1.BrowserSessionLoginRequest) (*authv1.BrowserSessionResponse, error) {
+	if !s.svcCtx.Config.Auth.BrowserSessionEnabled {
+		return nil, xerr.NewLocalizedCodeError(ctx, xerr.AuthRememberLoginDisabled, "当前租户未开放保持登录会话", "Remember-me login sessions are currently disabled for this tenant")
+	}
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
@@ -111,6 +132,17 @@ func (s *BrowserSessionLogic) Login(ctx context.Context, req *authv1.BrowserSess
 		return nil, status.Error(codes.InvalidArgument, "登录材料不能为空")
 	}
 	r := req.Login
+	targetTenant := strings.TrimSpace(r.TenantId)
+	if targetTenant == "" {
+		targetTenant = tenant.FromTenant(ctx)
+	}
+	enabled, err := readRuntimeAuthSwitch(ctx, s.svcCtx, targetTenant, authv1.RememberLoginEnabled, settings.ReadAuthoritative)
+	if err != nil {
+		return nil, sessionUnavailableWithCtx(ctx)
+	}
+	if !enabled {
+		return nil, xerr.NewLocalizedCodeError(ctx, xerr.AuthRememberLoginDisabled, "当前租户未开放保持登录会话", "Remember-me login sessions are currently disabled for this tenant")
+	}
 	// 认证使用同一策略快照；认证期间升级策略时，事务内复核拒绝旧因素。
 	verifiedConfig := s.svcCtx.Config.Auth
 	verificationContext := *s.svcCtx

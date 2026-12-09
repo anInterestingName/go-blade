@@ -1136,6 +1136,31 @@ message RedeemRequest {
 // ShopPurchasePreviewRequest 按商城 SKU 查询当前登录买家的 VPN 结算条件。
 message ShopPurchasePreviewRequest {
   string sku_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 仅用于货架卡片只读估算展示；为 true 时不落库 5 分钟报价锁，也不返回可提交确认串。
+  bool preview_only = 2;
+}
+
+// UpgradeCreditBreakdown 描述套餐升级时的源订阅剩余价值折抵明细。
+message UpgradeCreditBreakdown {
+  string source_order_id = 1;
+  string source_subscription_id = 2;
+  string source_paid_points = 3;
+  int64 source_starts_at = 4;
+  int64 source_expires_at = 5;
+  int64 remaining_seconds = 6;
+  int64 total_seconds = 7;
+  string source_quota_bytes = 8;
+  string source_used_bytes = 9;
+  string remaining_bytes = 10;
+  int32 time_ratio_bps = 11;
+  int32 traffic_ratio_bps = 12;
+  string limiting_factor = 13;
+  string raw_credit_points = 14;
+  string credit_points = 15;
+  string original_points = 16;
+  string payable_points = 17;
+  int64 quoted_at = 18;
+  int64 quote_expires_at = 19;
 }
 
 // ShopPurchasePreview 描述一个 VPN 周期的积分、期限、流量与可预约时间。
@@ -1156,6 +1181,16 @@ message ShopPurchasePreview {
   int64 previous_expires_at = 13;
   // 直接续期后的目标服务到期 Unix 秒。
   int64 renewed_expires_at = 14;
+  UpgradeCreditBreakdown upgrade_credit = 15;
+  int32 current_tier = 16;
+  int32 target_tier = 17;
+  string current_plan_name = 18;
+  int64 downgrade_effective_at = 19;
+  repeated string pending_renewal_order_ids = 20;
+  string pending_downgrade_order_id = 21;
+  int64 pending_downgrade_starts_at = 22;
+  string payable_points = 23;
+  int64 quote_expires_at = 24;
 }
 
 // Order 返回已完成订单安全信息。
@@ -1224,6 +1259,30 @@ message Order {
   string sku_id = 31;
   // 成交快照封面访问路径（基于 order_item 冻结封面生成；历史旧单或无图为空）
   string cover_url = 32;
+  string original_points = 33;
+  string credit_points = 34;
+  string credit_source_order_id = 35;
+  string vpn_change_action = 36;
+  bool upgrade_credit_locked = 37;
+  bool cancelable = 38;
+  string cancel_action = 39;
+  string cancel_blocked_reason = 40;
+  UpgradeCreditBreakdown upgrade_credit = 41;
+}
+
+// CancelMyVPNOrderRequest 请求取消本人 VPN 订单并按规则退还结算资产。
+message CancelMyVPNOrderRequest {
+  string order_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  string request_id = 2;
+}
+
+// CancelMyVPNOrderResult 返回本人 VPN 订单取消与退款处置结果。
+message CancelMyVPNOrderResult {
+  string order_id = 1;
+  string cancel_status = 2;
+  string settlement_status = 3;
+  string refund_points = 4;
+  string failure_code = 5;
 }
 
 // OrderItem 返回不可变成交快照。
@@ -2149,6 +2208,28 @@ service CommerceService {
       auth: {
         access: PERMISSION
         permissions: ["commerce:me:orders"]
+      }
+    };
+  }
+  // CancelMyVPNOrder 对应POST /blade-commerce/me/orders/cancel-vpn，支持取消未生效续期、预约降级或可撤销升级单。
+  rpc CancelMyVPNOrder(CancelMyVPNOrderRequest) returns (CancelMyVPNOrderResult) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-commerce/me/orders/cancel-vpn"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        before_invoke_hook: true
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "order_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["commerce:me:orders", "commerce:shop:redeem"]
+        permission_mode: ANY
+      }
+      rpc: {
+        retryable: false
       }
     };
   }

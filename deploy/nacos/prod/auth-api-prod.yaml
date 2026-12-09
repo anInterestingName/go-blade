@@ -3,14 +3,16 @@ Name: auth-api
 Host: 0.0.0.0
 Port: 8888
 
-# Upstreams.System 复用同一连接调用 SystemService 与 mail.v1.MailService（内部发信/就绪探测需机器 scope: blade.rpc.system.mail-dispatch）。
+# Upstreams.System 复用同一连接调用 SystemService、mail.v1.MailService（blade.rpc.system.mail-dispatch）
+# 与 settings.v1.SettingsService（blade.rpc.system.runtime-settings，读取 auth.* 运行时开关与 auth_security 策略）。
 # 邮箱验证码摘要密钥 EMAIL_HMAC_SECRET (>=32字节) 仍由环境变量/Secret 注入，发信通道与模板统一由 System 托管。
 Upstreams:
   System:
     Timeout: 5000
 
 Auth:
-  RegisterEnabled: false
+  # 自助注册（auth.register.enabled）、找回密码（auth.password_reset.enabled）、保持登录（auth.login.remember_enabled）
+  # 及防爆破与密码最小长度策略（auth_security）已收敛至「系统设置」按租户动态管理；历史 RegisterEnabled 字段不再参与运行期判定。
   BrowserSessionEnabled: true
   BrowserSessionPolicyVersion: 1
   BrowserSessionGraceSeconds: 30

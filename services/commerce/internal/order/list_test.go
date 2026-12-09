@@ -42,6 +42,10 @@ func openOrderTestDB(t *testing.T) *gorm.DB {
 			balance_points INTEGER NOT NULL DEFAULT 0, cash_points INTEGER NOT NULL DEFAULT 0,
 			cash_amount_fen INTEGER NOT NULL DEFAULT 0, cash_method TEXT NOT NULL DEFAULT '',
 			direct_purchase_id INTEGER,
+			original_points INTEGER NOT NULL DEFAULT 0, credit_points INTEGER NOT NULL DEFAULT 0,
+			credit_source_order_id INTEGER, credit_source_subscription_id INTEGER,
+			credit_detail_json TEXT NOT NULL DEFAULT '', upgrade_credit_locked BOOLEAN NOT NULL DEFAULT 0,
+			vpn_change_action TEXT NOT NULL DEFAULT '',
 			unit TEXT NOT NULL, completed_time DATETIME NOT NULL,
 			tenant_id TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 1, is_deleted INTEGER NOT NULL DEFAULT 0,
 			create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL,
@@ -54,7 +58,12 @@ func openOrderTestDB(t *testing.T) *gorm.DB {
 			quantity INTEGER NOT NULL, unit_points INTEGER NOT NULL, total_points INTEGER NOT NULL,
 			use_balance BOOLEAN NOT NULL DEFAULT 0, expected_balance_points INTEGER NOT NULL DEFAULT 0,
 			cash_points INTEGER NOT NULL, cash_amount_fen INTEGER NOT NULL, cash_method TEXT NOT NULL,
-			vpn_confirmation TEXT NOT NULL DEFAULT '', intent_state TEXT NOT NULL DEFAULT 'UNPAID',
+			vpn_confirmation TEXT NOT NULL DEFAULT '',
+			original_points INTEGER NOT NULL DEFAULT 0, credit_points INTEGER NOT NULL DEFAULT 0,
+			credit_source_order_id INTEGER, credit_source_subscription_id INTEGER,
+			credit_detail_json TEXT NOT NULL DEFAULT '', quote_expires_at DATETIME,
+			vpn_change_action TEXT NOT NULL DEFAULT '',
+			intent_state TEXT NOT NULL DEFAULT 'UNPAID',
 			order_id INTEGER, fallback_reason TEXT NOT NULL DEFAULT '', fulfill_attempts INTEGER NOT NULL DEFAULT 0,
 			fulfilled_at DATETIME, tenant_id TEXT NOT NULL,
 			create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL,
@@ -81,7 +90,7 @@ func openOrderTestDB(t *testing.T) *gorm.DB {
 			create_time DATETIME NOT NULL, update_time DATETIME NOT NULL
 		)`,
 		`CREATE TABLE blade_commerce_settlement (
-			id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL, asset_entry_id INTEGER NOT NULL,
+			id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL, asset_entry_id INTEGER,
 			settlement_method TEXT NOT NULL, amount INTEGER NOT NULL, tenant_id TEXT NOT NULL,
 			create_user INTEGER NOT NULL DEFAULT 0, create_dept INTEGER NOT NULL DEFAULT 0, create_time DATETIME NOT NULL
 		)`,

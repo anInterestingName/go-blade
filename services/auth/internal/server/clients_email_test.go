@@ -140,7 +140,8 @@ func authFixtureForDB(t *testing.T, db *gorm.DB) (*AuthServer, *gorm.DB, context
 	backend := &clientBackend{clients: map[string]hydra.ManagedClient{}}
 	sink := &inbox{}
 	ctx := jwt.WithClaims(tenant.WithTenant(context.Background(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 1})
-	server := NewAuthServer(&svc.ServiceContext{Config: cfg, DB: db, JWTHandler: handler, SystemClient: actor, ClientAdmin: backend, MailSender: sink})
+	server := NewAuthServer(&svc.ServiceContext{Config: cfg, DB: db, JWTHandler: handler, SystemClient: actor, ClientAdmin: backend, MailSender: sink, LoginFailures: svc.NewLoginFailureStore()})
+	server.UseSettingsClient(newFakeRuntimeSettingsClient())
 	password, err := model.HashPassword("safe-password")
 	if err != nil {
 		t.Fatal(err)

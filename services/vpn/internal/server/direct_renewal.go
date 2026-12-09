@@ -6,17 +6,33 @@ import (
 	"errors"
 	"time"
 
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/services/vpn/internal/marzban"
 	"gorm.io/gorm"
 )
 
+func hasSubscriptionLifecycleCols(db *gorm.DB) bool {
+	if db == nil || db.Dialector == nil || db.Dialector.Name() != database.DriverPostgres {
+		return true
+	}
+	m := db.Migrator()
+	if m == nil {
+		return true
+	}
+	return m.HasColumn(&subscription{}, "cancel_state")
+}
+
 func renewalRoot(ctx context.Context, db *gorm.DB, row subscription) (subscription, error) {
 	var root subscription
-	err := subscriptionRows(ctx, db).Where(`id = ? AND owner_user_id = ? AND vpn_account_id = ?
+	query := subscriptionRows(ctx, db).Where(`id = ? AND owner_user_id = ? AND vpn_account_id = ?
 		AND panel_id = ? AND panel_key = ? AND product_id = ? AND plan_id = ?
 		AND status = ? AND renewal_subscription_id IS NULL`, row.RenewalSubscriptionID,
 		row.OwnerUserID, row.VPNAccountID, row.PanelID, row.PanelKey, row.ProductID, row.PlanID,
-		subscriptionDelivered).Take(&root).Error
+		subscriptionDelivered)
+	if hasSubscriptionLifecycleCols(db) {
+		query = query.Where("cancel_state = 0 AND superseded_by_id IS NULL")
+	}
+	err := query.Take(&root).Error
 	return root, err
 }
 
@@ -129,8 +145,8 @@ func renewalAccountIdle(ctx context.Context, tx *gorm.DB, row subscription) (boo
 	if err != nil || writing != 0 {
 		return false, err
 	}
-	err = subscriptionRows(ctx, tx).Where("vpn_account_id = ? AND id <> ? AND status BETWEEN ? AND ?",
-		row.VPNAccountID, row.ID, subscriptionSending, subscriptionConfirming).Count(&writing).Error
+	err = subscriptionRows(ctx, tx).Where("vpn_account_id = ? AND id <> ? AND (status BETWEEN ? AND ? OR cancel_state = ? OR reset_state = ?)",
+		row.VPNAccountID, row.ID, subscriptionSending, subscriptionConfirming, cancelCancelling, resetPending).Count(&writing).Error
 	return writing == 0, err
 }
 

@@ -37,11 +37,12 @@ var (
 	managedUsernamePattern = regexp.MustCompile(`(?i)^bladevpn_[0-9]{1,19}$`)
 )
 
-// AccountWriter 提供单块面板的安全变更与创建归属回读。
+// AccountWriter 提供单块面板的安全变更、创建归属回读与流量幂等重置。
 type AccountWriter interface {
 	CreateAccount(context.Context, string, string, string, marzban.AccountChange) (marzban.AccountSnapshot, error)
 	FindCreatedAccount(context.Context, string, string, string, marzban.AccountChange) (marzban.AccountSnapshot, error)
 	ChangeAccount(context.Context, string, string, marzban.AccountChange) (marzban.AccountSnapshot, error)
+	ResetAccountUsage(context.Context, string, string) (marzban.AccountSnapshot, error)
 }
 
 type accountOperation struct {
@@ -216,8 +217,8 @@ func (s *Server) SubmitAccountChange(ctx context.Context, req *v1.AccountChangeR
 func checkAccountOperationSubscription(ctx context.Context, tx *gorm.DB, op accountOperation) error {
 	var count int64
 	rows := subscriptionRows(ctx, tx).Where("vpn_account_id = ?", op.AccountID).Session(&gorm.Session{})
-	if err := rows.Where("(status BETWEEN ? AND ? AND (starts_at <= ? OR renewal_subscription_id IS NOT NULL)) OR traffic_state = ?",
-		subscriptionQueued, subscriptionConfirming, time.Now().Unix(), trafficPrepared).Count(&count).Error; err != nil {
+	if err := rows.Where("(status BETWEEN ? AND ? AND (starts_at <= ? OR renewal_subscription_id IS NOT NULL)) OR traffic_state = ? OR cancel_state = ? OR reset_state = ?",
+		subscriptionQueued, subscriptionConfirming, time.Now().Unix(), trafficPrepared, cancelCancelling, resetPending).Count(&count).Error; err != nil {
 		return err
 	}
 	if count > 0 {

@@ -11,6 +11,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/catalog"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
+	"github.com/go-blade/services/commerce/internal/order"
 	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/go-blade/services/commerce/internal/payment/recharge"
 	"google.golang.org/grpc/codes"
@@ -227,18 +228,18 @@ func (a directCatalogAdapter) VerifyDirectPurchase(ctx context.Context, s *domai
 		out.HasVPN = true
 		out.VPNReason = checked.VPN.GetReason()
 		terms := checked.VPN.GetTerms()
-		period := terms.GetPeriod()
+		out.VPNAction = terms.GetAction()
+		out.VPNVersionID = checked.Binding.VersionID
 		direct := terms.GetDirectRenewal()
-		out.VPNRequiresDigest = direct != nil
-		if out.VPNReason == "" {
-			out.VPNExpectedDigest = domain.Digest(
-				"VPN_PURCHASE_V2",
-				s.Tenant, s.Actor.UserID, checked.SKU.ProductID, checked.SKU.ID,
-				checked.SKU.SaleRevision, checked.SKU.PointsPrice, checked.Binding.VersionID,
-				checked.VPN.GetDurationDays(), checked.VPN.GetQuotaBytes(), terms.GetAction(),
-				period.GetStartsAt(), period.GetExpiresAt(),
-				direct.GetSubscriptionId(), direct.GetPreviousExpiresAt(), direct.GetExpiresAt(),
-			)
+		downgrade := terms.GetDowngrade()
+		upgrade := terms.GetUpgrade()
+		out.VPNRequiresDigest = direct != nil || downgrade != nil || upgrade != nil
+		if upgrade != nil {
+			if subID, parseErr := domain.ID(upgrade.GetSourceSubscriptionId()); parseErr == nil {
+				out.VPNSourceSubscriptionID = subID
+			}
+		} else if out.VPNReason == "" {
+			out.VPNExpectedDigest = order.PurchaseConfirmation(s, checked)
 		}
 	}
 	return out, nil

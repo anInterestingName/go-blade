@@ -100,6 +100,12 @@ func TestToGrpcError_And_ParseGrpcBizError(t *testing.T) {
 		{VPNOperatorGrantDisabled, codes.FailedPrecondition},
 		{VPNSubscriptionLinkDisabled, codes.FailedPrecondition},
 		{VPNAccountManualWriteDisabled, codes.FailedPrecondition},
+		{SettingDocNotFound, codes.NotFound},
+		{SettingDocInvalid, codes.InvalidArgument},
+		{SettingDocConflict, codes.Aborted},
+		{AuthRegisterDisabled, codes.FailedPrecondition},
+		{AuthPasswordResetDisabled, codes.FailedPrecondition},
+		{AuthRememberLoginDisabled, codes.FailedPrecondition},
 		{MailUnavailable, codes.FailedPrecondition},
 		{MailChannelNotFound, codes.NotFound},
 		{MailChannelConflict, codes.Aborted},
@@ -168,6 +174,31 @@ func TestMailGRPCMapping(t *testing.T) {
 		gotCode, gotMsg, ok := ParseGrpcBizError(status.Convert(grpcErr).Message())
 		if !ok || gotCode != code || gotMsg != zh {
 			t.Fatalf("邮件业务码 %d gRPC 编解码还原失败: ok=%v code=%d msg=%q", code, ok, gotCode, gotMsg)
+		}
+	}
+}
+
+// TestSettingsGRPCMapping 验证运行时设置与认证门控业务码 48301..48312 均有中英文安全文案且可经 gRPC 无损还原。
+func TestSettingsGRPCMapping(t *testing.T) {
+	if SettingsInvalidData != 48301 || AuthRememberLoginDisabled != 48312 {
+		t.Fatalf("settings error code range mismatch: [%d..%d]", SettingsInvalidData, AuthRememberLoginDisabled)
+	}
+	for code := SettingsInvalidData; code <= AuthRememberLoginDisabled; code++ {
+		zh := MapErrMsg(code)
+		if zh == "" || zh == MapErrMsg(-1) {
+			t.Fatalf("设置业务码 %d 缺少中文安全文案", code)
+		}
+		en := MapErrMsgLocale("en", code)
+		if en == "" || en == MapErrMsgLocale("en", -1) || en == zh {
+			t.Fatalf("设置业务码 %d 缺少英文安全文案", code)
+		}
+		grpcErr := ToGrpcError(NewCodeError(code, zh))
+		if status.Code(grpcErr) == codes.Internal {
+			t.Fatalf("设置业务码 %d 未映射 gRPC 状态码", code)
+		}
+		gotCode, gotMsg, ok := ParseGrpcBizError(status.Convert(grpcErr).Message())
+		if !ok || gotCode != code || gotMsg != zh {
+			t.Fatalf("设置业务码 %d gRPC 编解码还原失败: ok=%v code=%d msg=%q", code, ok, gotCode, gotMsg)
 		}
 	}
 }

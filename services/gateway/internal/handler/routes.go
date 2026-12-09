@@ -56,13 +56,20 @@ func ensurePaymentNotifyPathNormalizer() {
 	registerPaymentNotifyNormalizerOnce.Do(func() {
 		metrics.RegisterPathNormalizer(func(rawPath string) (string, bool) {
 			const paymentNotifyPrefix = "/blade-commerce/payment/notify/"
-			if !strings.HasPrefix(rawPath, paymentNotifyPrefix) {
+			if strings.HasPrefix(rawPath, paymentNotifyPrefix) {
+				rest := strings.TrimPrefix(rawPath, paymentNotifyPrefix)
+				segs := strings.Split(rest, "/")
+				if len(segs) >= 2 && segs[0] != "" && segs[1] != "" {
+					return "/blade-commerce/payment/notify/:channel/:merchant_id", true
+				}
 				return "", false
 			}
-			rest := strings.TrimPrefix(rawPath, paymentNotifyPrefix)
-			segs := strings.Split(rest, "/")
-			if len(segs) >= 2 && segs[0] != "" && segs[1] != "" {
-				return "/blade-commerce/payment/notify/:channel/:merchant_id", true
+			const settingDocPrefix = "/blade-settings/doc/"
+			if strings.HasPrefix(rawPath, settingDocPrefix) {
+				rest := strings.TrimPrefix(rawPath, settingDocPrefix)
+				if rest != "" && !strings.Contains(rest, "/") {
+					return "/blade-settings/doc/:group", true
+				}
 			}
 			return "", false
 		})
@@ -229,6 +236,8 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		BatchSetCardStatusToVO:       func(r *commercev1.BatchCardOperationResult) any { return commerceBatchCardOperationResultView(r) },
 		BatchSetProductStatus:        handleBatchSetProductStatus(svcCtx),
 		BindFileToVO:                 func(r *commercev1.FileBinding) any { return commerceFileBindingView(r) },
+		CancelMyVPNOrderBeforeInvoke: beforeInvokeCancelMyVPNOrder,
+		CancelMyVPNOrderToVO:         func(r *commercev1.CancelMyVPNOrderResult) any { return commerceCancelMyVPNOrderResultView(r) },
 		DeleteCategoryToVO:           func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
 		DeleteProductToVO:            func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
 		DeleteSKUToVO:                func(r *commercev1.MutationResult) any { return commerceMutationResultView(r) },
@@ -316,6 +325,8 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	if err := registerVPNServiceContractRoutes(server, contractRuntime, func() vpnv1.VPNServiceClient { return svcCtx.VPNClient }, VPNServiceHooks{
 		BindAccountBeforeInvoke:               vpnBindAccountBeforeInvoke,
 		BindAccountToVO:                       vpnAccountVOAny,
+		CancelMyPendingDowngradeBeforeInvoke:  cancelMyPendingDowngradeBeforeInvoke,
+		CancelMyPendingDowngradeToVO:          vpnSubscriptionVO,
 		CreatePlan:                            handleCreatePlan(svcCtx),
 		DeletePanelBeforeInvoke:               deletePanelBeforeInvoke,
 		DeletePanelToVO:                       vpnPanelConfigVO,

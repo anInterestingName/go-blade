@@ -38,8 +38,8 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 58 {
-		t.Fatalf("CommerceService RPC 数量异常: got %d want 58", methods.Len())
+	if methods.Len() != 59 {
+		t.Fatalf("CommerceService RPC 数量异常: got %d want 59", methods.Len())
 	}
 
 	seenHTTP := make(map[string]string, methods.Len())
@@ -67,6 +67,17 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 				commercev1.PermissionOrderView,
 				commercev1.PermissionMyOrders,
 				commercev1.PermissionSettingsView,
+			}
+			if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION ||
+				authOpts.GetPermissionMode() != bladev1.PermissionMode_ANY ||
+				authOpts.GetExactPermission() ||
+				!slices.Equal(authOpts.GetPermissions(), wantPerms) {
+				t.Fatalf("RPC %s 多权限 ANY 授权策略不符合预期: %+v", m.Name(), authOpts)
+			}
+		} else if string(m.Name()) == "CancelMyVPNOrder" {
+			wantPerms := []string{
+				commercev1.PermissionMyOrders,
+				commercev1.PermissionShopRedeem,
 			}
 			if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION ||
 				authOpts.GetPermissionMode() != bladev1.PermissionMode_ANY ||

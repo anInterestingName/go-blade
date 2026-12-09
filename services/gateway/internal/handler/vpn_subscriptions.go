@@ -15,20 +15,28 @@ import (
 const vpnSubscriptionsPath = "/blade-vpn/subscriptions"
 
 type vpnSubscriptionView struct {
-	ID               snowflake.ID `json:"id"`
-	PlanID           snowflake.ID `json:"planId,omitempty"`
-	VersionID        snowflake.ID `json:"versionId"`
-	VersionNo        int32        `json:"versionNo,omitempty"`
-	PlanName         string       `json:"planName,omitempty"`
-	DurationDays     int32        `json:"durationDays,omitempty"`
-	QuotaBytes       string       `json:"quotaBytes"`
-	State            string       `json:"state"`
-	FailureCode      string       `json:"failureCode,omitempty"`
-	StartsAt         int64        `json:"startsAt,omitempty"`
-	ExpiresAt        int64        `json:"expiresAt,omitempty"`
-	ServiceExpiresAt int64        `json:"serviceExpiresAt,omitempty"`
-	UsedBytes        *string      `json:"usedBytes,omitempty"`
-	UsageState       string       `json:"usageState,omitempty"`
+	ID                   snowflake.ID `json:"id"`
+	PlanID               snowflake.ID `json:"planId,omitempty"`
+	VersionID            snowflake.ID `json:"versionId"`
+	VersionNo            int32        `json:"versionNo,omitempty"`
+	PlanName             string       `json:"planName,omitempty"`
+	DurationDays         int32        `json:"durationDays,omitempty"`
+	QuotaBytes           string       `json:"quotaBytes"`
+	State                string       `json:"state"`
+	FailureCode          string       `json:"failureCode,omitempty"`
+	StartsAt             int64        `json:"startsAt,omitempty"`
+	ExpiresAt            int64        `json:"expiresAt,omitempty"`
+	ServiceExpiresAt     int64        `json:"serviceExpiresAt,omitempty"`
+	UsedBytes            *string      `json:"usedBytes,omitempty"`
+	UsageState           string       `json:"usageState,omitempty"`
+	PlanTier             int32        `json:"planTier,omitempty"`
+	ChangeType           string       `json:"changeType,omitempty"`
+	SourceSubscriptionID snowflake.ID `json:"sourceSubscriptionId,omitempty"`
+	SupersededByID       snowflake.ID `json:"supersededById,omitempty"`
+	SupersededAt         int64        `json:"supersededAt,omitempty"`
+	CancelState          string       `json:"cancelState,omitempty"`
+	CancelledAt          int64        `json:"cancelledAt,omitempty"`
+	OrderID              snowflake.ID `json:"orderId,omitempty"`
 }
 
 type vpnSubscriptionSummary struct {
@@ -38,6 +46,9 @@ type vpnSubscriptionSummary struct {
 	ServiceExpiresAt    int64                `json:"serviceExpiresAt,omitempty"`
 	NextTrafficResetAt  int64                `json:"nextTrafficResetAt,omitempty"`
 	TrafficResetPending bool                 `json:"trafficResetPending,omitempty"`
+	PendingDowngrade    *vpnSubscriptionView `json:"pendingDowngrade,omitempty"`
+	PendingRenewalCount int32                `json:"pendingRenewalCount,omitempty"`
+	HasPendingChange    bool                 `json:"hasPendingChange,omitempty"`
 }
 
 type vpnSubscriptionPage struct {
@@ -80,6 +91,13 @@ func getMySubscriptionLinkBeforeInvoke(_ context.Context, _ *http.Request, req *
 	return nil
 }
 
+func cancelMyPendingDowngradeBeforeInvoke(_ context.Context, _ *http.Request, req *v1.CancelMyDowngradeRequest) error {
+	if req.GetId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "订阅 ID 无效")
+	}
+	return nil
+}
+
 func vpnSubscriptionPageVO(out *v1.ListMySubscriptionsResponse) any {
 	rows := make([]vpnSubscriptionView, 0, len(out.GetRecords()))
 	for _, row := range out.GetRecords() {
@@ -93,10 +111,16 @@ func vpnSubscriptionPageVO(out *v1.ListMySubscriptionsResponse) any {
 			ServiceExpiresAt:    summary.GetServiceExpiresAt(),
 			NextTrafficResetAt:  summary.GetNextTrafficResetAt(),
 			TrafficResetPending: summary.GetTrafficResetPending(),
+			PendingRenewalCount: summary.GetPendingRenewalCount(),
+			HasPendingChange:    summary.GetHasPendingChange(),
 		}
 		if current := summary.GetCurrentPeriod(); current != nil {
 			view := vpnSubscriptionViewFromProto(current)
 			page.Summary.CurrentPeriod = &view
+		}
+		if pendingDown := summary.GetPendingDowngrade(); pendingDown != nil {
+			view := vpnSubscriptionViewFromProto(pendingDown)
+			page.Summary.PendingDowngrade = &view
 		}
 	}
 	return page
@@ -109,6 +133,13 @@ func vpnSubscriptionViewFromProto(row *v1.SubscriptionView) vpnSubscriptionView 
 		QuotaBytes: strconv.FormatInt(row.GetQuotaBytes(), 10), State: row.GetState(), FailureCode: row.GetFailureCode(),
 		StartsAt: row.GetStartsAt(), ExpiresAt: row.GetExpiresAt(), ServiceExpiresAt: row.GetServiceExpiresAt(),
 		UsedBytes: vpnOptionalInt64(row.UsedBytes), UsageState: row.GetUsageState(),
+		PlanTier: row.GetPlanTier(), ChangeType: row.GetChangeType(),
+		SourceSubscriptionID: snowflake.ID(row.GetSourceSubscriptionId()),
+		SupersededByID:       snowflake.ID(row.GetSupersededById()),
+		SupersededAt:         row.GetSupersededAt(),
+		CancelState:          row.GetCancelState(),
+		CancelledAt:          row.GetCancelledAt(),
+		OrderID:              snowflake.ID(row.GetOrderId()),
 	}
 }
 

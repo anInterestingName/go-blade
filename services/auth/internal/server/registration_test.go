@@ -39,7 +39,7 @@ func enableRegistrationFixture(t *testing.T, s *AuthServer, sink *inbox) (*AuthS
 		Status:    1,
 		IsDeleted: 0,
 	}).Error)
-	s.svcCtx.Config.Auth.RegisterEnabled = true
+	fakeSettingsFromServer(t, s).setSwitch("", authv1.KeyRegisterEnabled, true)
 	s.svcCtx.Config.Auth.PasswordEmailRequired = true
 	return s, ctx, sink
 }
@@ -288,7 +288,7 @@ func TestRegistrationStrictUserRoleOnly(t *testing.T) {
 		require.NoError(t, db.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", Status: 1}).Error)
 		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 201, TenantID: "100001", RoleName: "运维", RoleAlias: "ops", Sort: 1, Status: 1, IsDeleted: 0}).Error)
 		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 202, TenantID: "100001", RoleName: "超管", RoleAlias: "administrator", Sort: 2, Status: 1, IsDeleted: 0}).Error)
-		s.svcCtx.Config.Auth.RegisterEnabled = true
+		fakeSettingsFromServer(t, s).setSwitch("100001", authv1.KeyRegisterEnabled, true)
 
 		err := registerCandidate(t, s, ctx, sink, "no-user-role@example.test")
 		require.Error(t, err)
@@ -306,7 +306,7 @@ func TestRegistrationStrictUserRoleOnly(t *testing.T) {
 		require.NoError(t, db.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", Status: 1}).Error)
 		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 301, TenantID: "100001", RoleName: "停用普通用户", RoleAlias: "user", Sort: 1, Status: 2, IsDeleted: 0}).Error)
 		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 302, TenantID: "100001", RoleName: "已删普通用户", RoleAlias: "user", Sort: 2, Status: 1, IsDeleted: 1}).Error)
-		s.svcCtx.Config.Auth.RegisterEnabled = true
+		fakeSettingsFromServer(t, s).setSwitch("100001", authv1.KeyRegisterEnabled, true)
 
 		err := registerCandidate(t, s, ctx, sink, "inactive-user-role@example.test")
 		require.Error(t, err)
@@ -324,7 +324,7 @@ func TestRegistrationStrictUserRoleOnly(t *testing.T) {
 		require.NoError(t, db.WithContext(ctx).Create(&model.Tenant{ID: 99, TenantID: "100001", Status: 1}).Error)
 		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 401, TenantID: "100001", RoleName: "审计员", RoleAlias: "auditor", Sort: 1, Status: 1, IsDeleted: 0}).Error)
 		require.NoError(t, db.WithContext(ctx).Create(&model.Role{ID: 402, TenantID: "100001", RoleName: "普通用户", RoleAlias: "user", Sort: 99, Status: 1, IsDeleted: 0}).Error)
-		s.svcCtx.Config.Auth.RegisterEnabled = true
+		fakeSettingsFromServer(t, s).setSwitch("100001", authv1.KeyRegisterEnabled, true)
 
 		err := registerCandidate(t, s, ctx, sink, "active-user-role@example.test")
 		require.NoError(t, err)

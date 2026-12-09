@@ -42,6 +42,8 @@ const (
 	FallbackReasonFileUnavailable = "FILE_UNAVAILABLE"
 	// FallbackReasonAccountFrozen 表示支付等待期间买家余额账户被冻结。
 	FallbackReasonAccountFrozen = "ACCOUNT_FROZEN"
+	// FallbackReasonQuoteExpired 表示升级折抵报价单在渠道实收确认时已过期。
+	FallbackReasonQuoteExpired = "QUOTE_EXPIRED"
 
 	// OrderSceneRecharge 表示主动余额充值收款场景。
 	OrderSceneRecharge = "RECHARGE"
@@ -89,6 +91,20 @@ type DirectPurchase struct {
 	CashMethod string `gorm:"column:cash_method;type:varchar(16);not null" json:"cash_method"`
 	// VPNConfirmation 表示 SERVICE(VPN) 购买预检令牌快照。
 	VPNConfirmation string `gorm:"column:vpn_confirmation;type:varchar(128);not null;default:''" json:"vpn_confirmation"`
+	// OriginalPoints 表示折抵前商品原价积分。
+	OriginalPoints int64 `gorm:"column:original_points;type:bigint;not null;default:0" json:"original_points"`
+	// CreditPoints 表示升级折抵减免积分。
+	CreditPoints int64 `gorm:"column:credit_points;type:bigint;not null;default:0" json:"credit_points"`
+	// CreditSourceOrderID 表示升级折抵来源原订单 ID。
+	CreditSourceOrderID *snowflake.ID `gorm:"column:credit_source_order_id;type:bigint" json:"credit_source_order_id"`
+	// CreditSourceSubscriptionID 表示升级折抵来源源订阅 ID。
+	CreditSourceSubscriptionID *snowflake.ID `gorm:"column:credit_source_subscription_id;type:bigint" json:"credit_source_subscription_id"`
+	// CreditDetailJSON 表示升级折抵计算明细 JSON 快照。
+	CreditDetailJSON string `gorm:"column:credit_detail_json;type:text;not null;default:''" json:"credit_detail_json"`
+	// QuoteExpiresAt 表示升级报价单锁定过期 UTC 时间。
+	QuoteExpiresAt *time.Time `gorm:"column:quote_expires_at;precision:3" json:"quote_expires_at"`
+	// VPNChangeAction 表示 VPN 套餐变更动作。
+	VPNChangeAction string `gorm:"column:vpn_change_action;type:varchar(16);not null;default:''" json:"vpn_change_action"`
 	// IntentState 表示意图状态（UNPAID / CLOSED / PAID_PENDING_FULFILL / COMPLETED / FALLBACK_CREDITED）。
 	IntentState string `gorm:"column:intent_state;type:varchar(24);not null;default:'UNPAID'" json:"intent_state"`
 	// OrderID 表示自动成交后回写的 blade_commerce_order.id。

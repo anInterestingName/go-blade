@@ -78,4 +78,18 @@ const (
 	CommerceBalancePayDisabled = 48237
 	// CommerceComboPayDisabled 表示租户统一支付平台已关闭余额+在线组合抵扣。
 	CommerceComboPayDisabled = 48238
+	// CommerceUpgradeQuoteExpired 表示升级折抵报价已过期，须重新获取预览报价。
+	CommerceUpgradeQuoteExpired = 48239
+	// CommerceUpgradeCreditRefundBlocked 表示源订单升级折抵已锁定或存在后续关联订单，禁止直接退单。
+	CommerceUpgradeCreditRefundBlocked = 48240
+	// CommerceVPNPendingRenewalsRequired 表示存在待生效续期订单，须先取消后再发起套餐变更。
+	CommerceVPNPendingRenewalsRequired = 48241
+	// CommerceVPNDowngradePending 表示已有待生效降级预约，须先取消降级后再操作。
+	CommerceVPNDowngradePending = 48242
+	// CommerceVPNLIFORequired 表示存在更新的待生效周期，须按后进先出顺序先取消后续订单。
+	CommerceVPNLIFORequired = 48243
+	// CommerceVPNCancelDowngradeFirst 表示存在待生效降级预约，须先取消降级预约。
+	CommerceVPNCancelDowngradeFirst = 48244
+	// CommerceVPNCancelTooLate 表示当前订阅已生效或超出可取消窗口，无法自助取消。
+	CommerceVPNCancelTooLate = 48245
 )

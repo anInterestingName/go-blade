@@ -19,6 +19,7 @@ import (
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
+	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/excel"
@@ -27,6 +28,7 @@ import (
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	aitestkit "github.com/go-blade/services/ai/testkit"
@@ -39,7 +41,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/rest"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -87,6 +91,7 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 	sink := &registrationInbox{}
 	authServer, err := authtestkit.NewEmbeddedEmailAuthServer(db, nil, "regression-gateway-secret-32bytes", sink)
 	require.NoError(t, err)
+	authtestkit.AttachSettingsClient(authServer, &regressionDBSettingsClient{db: db})
 	systemServer, err := systestkit.NewEmbeddedSystemServer(db, broker)
 	require.NoError(t, err)
 	resourceServer, err := resourcetestkit.NewEmbeddedResourceServer(db, broker)
@@ -96,6 +101,9 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 	grpcServer := pkgrpc.NewServer(grpc.MaxRecvMsgSize(20*1024*1024 + 4096))
 	authv1.RegisterAuthServiceServer(grpcServer, authServer)
 	systemv1.RegisterSystemServiceServer(grpcServer, systemServer)
+	if settingsSrv, ok := systemServer.(settingsv1.SettingsServiceServer); ok {
+		settingsv1.RegisterSettingsServiceServer(grpcServer, settingsSrv)
+	}
 	resourcev1.RegisterResourceServiceServer(grpcServer, resourceServer)
 	t.Cleanup(func() { grpcServer.Stop(); _ = lis.Close() })
 	conn, err := pkgrpc.Dial(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -123,6 +131,7 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 	svcCtx := svc.NewServiceContext(c, broker)
 	svcCtx.AuthClient = authv1.NewAuthServiceClient(conn)
 	svcCtx.SystemClient = systemv1.NewSystemServiceClient(conn)
+	svcCtx.SettingsClient = settingsv1.NewSettingsServiceClient(conn)
 	svcCtx.ResourceClient = resourcev1.NewResourceServiceClient(conn)
 	svcCtx.AIClient = aiv1.NewAIServiceClient(conn)
 	t.Cleanup(svcCtx.Close)
@@ -135,6 +144,76 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 }
 
 type registrationInbox struct{ receive func(string) }
+
+type regressionDBSettingsClient struct {
+	settingsv1.SettingsServiceClient
+	db *gorm.DB
+}
+
+func (c *regressionDBSettingsClient) GetRuntimeSetting(ctx context.Context, req *settingsv1.GetRuntimeSettingRequest, _ ...grpc.CallOption) (*settingsv1.GetRuntimeSettingResponse, error) {
+	var def settings.Definition
+	found := false
+	for _, d := range authv1.SettingsDefinitions() {
+		if d.Key == req.GetKey() {
+			def = d
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, status.Errorf(codes.NotFound, "unknown auth setting: %s", req.GetKey())
+	}
+	tid := tenant.FromTenant(ctx)
+	var row struct {
+		ParamValue  string
+		LockVersion int64
+	}
+	res := c.db.WithContext(ctx).Table("blade_param").
+		Select("param_value, lock_version").
+		Where("tenant_id = ? AND param_key = ? AND status = 1 AND is_deleted = 0", tid, def.StorageKey()).
+		Limit(1).
+		Find(&row)
+	if res.Error != nil {
+		return nil, status.Error(codes.Unavailable, "settings db error")
+	}
+	if res.RowsAffected == 0 {
+		return &settingsv1.GetRuntimeSettingResponse{
+			Record: &settingsv1.SettingRecord{
+				Key:       def.Key,
+				ValueType: settings.TypeBool,
+				Source:    settings.SourceDefault,
+				Version:   0,
+				Value:     &settingsv1.SettingRecord_BoolValue{BoolValue: def.DefaultBool},
+			},
+		}, nil
+	}
+	val, err := settings.ParseBoolStorageValue(row.ParamValue)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "invalid bool setting value")
+	}
+	ver := row.LockVersion
+	if ver <= 0 {
+		ver = 1
+	}
+	return &settingsv1.GetRuntimeSettingResponse{
+		Record: &settingsv1.SettingRecord{
+			Key:       def.Key,
+			ValueType: settings.TypeBool,
+			Source:    settings.SourceExplicit,
+			Version:   ver,
+			Value:     &settingsv1.SettingRecord_BoolValue{BoolValue: val},
+		},
+	}, nil
+}
+
+func (c *regressionDBSettingsClient) GetRuntimeAuthSecurityPolicy(_ context.Context, _ *settingsv1.GetRuntimeAuthSecurityPolicyRequest, _ ...grpc.CallOption) (*settingsv1.GetRuntimeAuthSecurityPolicyResponse, error) {
+	return &settingsv1.GetRuntimeAuthSecurityPolicyResponse{
+		MaxLoginAttempts:    5,
+		LockDurationMinutes: 15,
+		PasswordMinLength:   8,
+		Version:             0,
+	}, nil
+}
 
 func (s *registrationInbox) Send(_ context.Context, _ string, code string) error {
 	if s.receive != nil {

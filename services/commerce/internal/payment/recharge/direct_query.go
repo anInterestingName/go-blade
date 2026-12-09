@@ -13,40 +13,47 @@ import (
 )
 
 type directPurchaseJoinedRow struct {
-	ID                      snowflake.ID  `gorm:"column:id"`
-	RechargeID              snowflake.ID  `gorm:"column:recharge_id"`
-	BuyerID                 snowflake.ID  `gorm:"column:buyer_id"`
-	BuyerDeptID             snowflake.ID  `gorm:"column:buyer_dept_id"`
-	ProductID               snowflake.ID  `gorm:"column:product_id"`
-	SKUID                   snowflake.ID  `gorm:"column:sku_id"`
-	SaleRevision            int64         `gorm:"column:sale_revision"`
-	DeliveryType            string        `gorm:"column:delivery_type"`
-	ProductName             string        `gorm:"column:product_name"`
-	SKUName                 string        `gorm:"column:sku_name"`
-	Quantity                int32         `gorm:"column:quantity"`
-	UnitPoints              int64         `gorm:"column:unit_points"`
-	TotalPoints             int64         `gorm:"column:total_points"`
-	UseBalance              bool          `gorm:"column:use_balance"`
-	ExpectedBalancePoints   int64         `gorm:"column:expected_balance_points"`
-	CashPoints              int64         `gorm:"column:cash_points"`
-	CashAmountFen           int64         `gorm:"column:cash_amount_fen"`
-	CashMethod              string        `gorm:"column:cash_method"`
-	IntentState             string        `gorm:"column:intent_state"`
-	OrderID                 *snowflake.ID `gorm:"column:order_id"`
-	FallbackReason          string        `gorm:"column:fallback_reason"`
-	CreateTime              time.Time     `gorm:"column:create_time"`
-	UpdateTime              time.Time     `gorm:"column:update_time"`
-	AccountID               snowflake.ID  `gorm:"column:account_id"`
-	CreditState             string        `gorm:"column:credit_state"`
-	CreditFailureCode       string        `gorm:"column:credit_failure_code"`
-	PaymentID               snowflake.ID  `gorm:"column:payment_id"`
-	PaymentState            string        `gorm:"column:payment_state"`
-	ExpiresAt               time.Time     `gorm:"column:expires_at"`
-	PaidAt                  *time.Time    `gorm:"column:paid_at"`
-	CheckoutKind            *string       `gorm:"column:checkout_kind"`
-	CheckoutValue           *string       `gorm:"column:checkout_value"`
-	MerchantAllowRefund     bool          `gorm:"column:merchant_allow_refund"`
-	MerchantAllowUserRefund bool          `gorm:"column:merchant_allow_user_refund"`
+	ID                         snowflake.ID  `gorm:"column:id"`
+	RechargeID                 snowflake.ID  `gorm:"column:recharge_id"`
+	BuyerID                    snowflake.ID  `gorm:"column:buyer_id"`
+	BuyerDeptID                snowflake.ID  `gorm:"column:buyer_dept_id"`
+	ProductID                  snowflake.ID  `gorm:"column:product_id"`
+	SKUID                      snowflake.ID  `gorm:"column:sku_id"`
+	SaleRevision               int64         `gorm:"column:sale_revision"`
+	DeliveryType               string        `gorm:"column:delivery_type"`
+	ProductName                string        `gorm:"column:product_name"`
+	SKUName                    string        `gorm:"column:sku_name"`
+	Quantity                   int32         `gorm:"column:quantity"`
+	UnitPoints                 int64         `gorm:"column:unit_points"`
+	TotalPoints                int64         `gorm:"column:total_points"`
+	UseBalance                 bool          `gorm:"column:use_balance"`
+	ExpectedBalancePoints      int64         `gorm:"column:expected_balance_points"`
+	CashPoints                 int64         `gorm:"column:cash_points"`
+	CashAmountFen              int64         `gorm:"column:cash_amount_fen"`
+	CashMethod                 string        `gorm:"column:cash_method"`
+	OriginalPoints             int64         `gorm:"column:original_points"`
+	CreditPoints               int64         `gorm:"column:credit_points"`
+	CreditSourceOrderID        *snowflake.ID `gorm:"column:credit_source_order_id"`
+	CreditSourceSubscriptionID *snowflake.ID `gorm:"column:credit_source_subscription_id"`
+	CreditDetailJSON           string        `gorm:"column:credit_detail_json"`
+	QuoteExpiresAt             *time.Time    `gorm:"column:quote_expires_at"`
+	VPNChangeAction            string        `gorm:"column:vpn_change_action"`
+	IntentState                string        `gorm:"column:intent_state"`
+	OrderID                    *snowflake.ID `gorm:"column:order_id"`
+	FallbackReason             string        `gorm:"column:fallback_reason"`
+	CreateTime                 time.Time     `gorm:"column:create_time"`
+	UpdateTime                 time.Time     `gorm:"column:update_time"`
+	AccountID                  snowflake.ID  `gorm:"column:account_id"`
+	CreditState                string        `gorm:"column:credit_state"`
+	CreditFailureCode          string        `gorm:"column:credit_failure_code"`
+	PaymentID                  snowflake.ID  `gorm:"column:payment_id"`
+	PaymentState               string        `gorm:"column:payment_state"`
+	ExpiresAt                  time.Time     `gorm:"column:expires_at"`
+	PaidAt                     *time.Time    `gorm:"column:paid_at"`
+	CheckoutKind               *string       `gorm:"column:checkout_kind"`
+	CheckoutValue              *string       `gorm:"column:checkout_value"`
+	MerchantAllowRefund        bool          `gorm:"column:merchant_allow_refund"`
+	MerchantAllowUserRefund    bool          `gorm:"column:merchant_allow_user_refund"`
 }
 
 func validDirectIntentState(state string) bool {
@@ -71,7 +78,10 @@ func directPurchaseJoinedQuery(s *domain.Session) *gorm.DB {
 		Select(`dp.id, dp.recharge_id, dp.buyer_id, dp.buyer_dept_id, dp.product_id, dp.sku_id,
 			dp.sale_revision, dp.delivery_type, dp.product_name, dp.sku_name, dp.quantity,
 			dp.unit_points, dp.total_points, dp.use_balance, dp.expected_balance_points,
-			dp.cash_points, dp.cash_amount_fen, dp.cash_method, dp.intent_state,
+			dp.cash_points, dp.cash_amount_fen, dp.cash_method,
+			dp.original_points, dp.credit_points, dp.credit_source_order_id,
+			dp.credit_source_subscription_id, dp.credit_detail_json, dp.quote_expires_at,
+			dp.vpn_change_action, dp.intent_state,
 			dp.order_id, dp.fallback_reason, dp.create_time, dp.update_time,
 			r.account_id, r.credit_state, r.credit_failure_code,
 			p.id AS payment_id, p.state AS payment_state, p.expires_at, p.paid_at,
@@ -162,29 +172,36 @@ func (s Service) GetMyDirectPurchase(ctx context.Context, rawID string) (*v1.Dir
 
 func (r directPurchaseJoinedRow) toModel() model.DirectPurchase {
 	return model.DirectPurchase{
-		ID:                    r.ID,
-		RechargeID:            r.RechargeID,
-		BuyerID:               r.BuyerID,
-		BuyerDeptID:           r.BuyerDeptID,
-		ProductID:             r.ProductID,
-		SKUID:                 r.SKUID,
-		SaleRevision:          r.SaleRevision,
-		DeliveryType:          r.DeliveryType,
-		ProductName:           r.ProductName,
-		SKUName:               r.SKUName,
-		Quantity:              r.Quantity,
-		UnitPoints:            r.UnitPoints,
-		TotalPoints:           r.TotalPoints,
-		UseBalance:            r.UseBalance,
-		ExpectedBalancePoints: r.ExpectedBalancePoints,
-		CashPoints:            r.CashPoints,
-		CashAmountFen:         r.CashAmountFen,
-		CashMethod:            r.CashMethod,
-		IntentState:           r.IntentState,
-		OrderID:               r.OrderID,
-		FallbackReason:        r.FallbackReason,
-		CreateTime:            r.CreateTime,
-		UpdateTime:            r.UpdateTime,
+		ID:                         r.ID,
+		RechargeID:                 r.RechargeID,
+		BuyerID:                    r.BuyerID,
+		BuyerDeptID:                r.BuyerDeptID,
+		ProductID:                  r.ProductID,
+		SKUID:                      r.SKUID,
+		SaleRevision:               r.SaleRevision,
+		DeliveryType:               r.DeliveryType,
+		ProductName:                r.ProductName,
+		SKUName:                    r.SKUName,
+		Quantity:                   r.Quantity,
+		UnitPoints:                 r.UnitPoints,
+		TotalPoints:                r.TotalPoints,
+		UseBalance:                 r.UseBalance,
+		ExpectedBalancePoints:      r.ExpectedBalancePoints,
+		CashPoints:                 r.CashPoints,
+		CashAmountFen:              r.CashAmountFen,
+		CashMethod:                 r.CashMethod,
+		OriginalPoints:             r.OriginalPoints,
+		CreditPoints:               r.CreditPoints,
+		CreditSourceOrderID:        r.CreditSourceOrderID,
+		CreditSourceSubscriptionID: r.CreditSourceSubscriptionID,
+		CreditDetailJSON:           r.CreditDetailJSON,
+		QuoteExpiresAt:             r.QuoteExpiresAt,
+		VPNChangeAction:            r.VPNChangeAction,
+		IntentState:                r.IntentState,
+		OrderID:                    r.OrderID,
+		FallbackReason:             r.FallbackReason,
+		CreateTime:                 r.CreateTime,
+		UpdateTime:                 r.UpdateTime,
 	}
 }
 

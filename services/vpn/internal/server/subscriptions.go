@@ -20,7 +20,6 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -69,6 +68,16 @@ type subscription struct {
 	RenewalConversion     bool
 	TrafficState          int16
 	TrafficNextAttempt    *time.Time
+	PlanTier              int32
+	ChangeType            string
+	SourceSubscriptionID  *snowflake.ID
+	SupersededByID        *snowflake.ID
+	SupersededAt          int64
+	CancelState           int16
+	CancelledAt           int64
+	CancelReason          string
+	ResetState            int16
+	ResetPreOffset        int64
 	FailureCode           string
 	HoldsSlot             int16
 	NextAttempt           *time.Time
@@ -90,29 +99,63 @@ func (sub subscription) username() string { return "bladevpn_" + strconv.FormatI
 
 func (sub subscription) serviceExpiry() int64 { return max(sub.ServiceExpiresAt, sub.ExpiresAt) }
 
+func optionalSnowflakeInt64(id *snowflake.ID) int64 {
+	if id == nil {
+		return 0
+	}
+	return id.Int64()
+}
+
 func (sub subscription) view(now time.Time) *v1.SubscriptionView {
 	state := "processing"
 	var serviceExpiresAt int64
-	switch sub.Status {
-	case subscriptionQueued:
-		if sub.StartsAt > now.Unix() {
-			state = "scheduled"
+	switch {
+	case sub.CancelState == cancelCancelled:
+		state = "cancelled"
+	case sub.SupersededByID != nil:
+		state = "superseded"
+		if sub.SupersededAt > 0 {
+			serviceExpiresAt = sub.SupersededAt
+		} else {
+			serviceExpiresAt = sub.serviceExpiry()
 		}
-	case subscriptionUncertain, subscriptionConfirming:
-		state = "uncertain"
-	case subscriptionDelivered:
-		serviceExpiresAt = sub.serviceExpiry()
-		state = "active"
-		if sub.serviceExpiry() <= now.Unix() {
-			state = "expired"
+	default:
+		switch sub.Status {
+		case subscriptionQueued:
+			if sub.StartsAt > now.Unix() {
+				state = "scheduled"
+			}
+		case subscriptionUncertain, subscriptionConfirming:
+			state = "uncertain"
+		case subscriptionDelivered:
+			serviceExpiresAt = sub.serviceExpiry()
+			state = "active"
+			if sub.serviceExpiry() <= now.Unix() {
+				state = "expired"
+			}
+		case subscriptionRejected:
+			state = "not_delivered"
 		}
-	case subscriptionRejected:
-		state = "not_delivered"
+	}
+	changeType := sub.ChangeType
+	if changeType == "" {
+		if sub.RenewalSubscriptionID != nil {
+			changeType = "renew"
+		} else {
+			changeType = "activate"
+		}
 	}
 	return &v1.SubscriptionView{
 		Id: sub.ID.Int64(), PlanId: sub.PlanID.Int64(), VersionId: sub.VersionID.Int64(), VersionNo: sub.VersionNo,
 		PlanName: sub.PlanName, DurationDays: sub.DurationDays, QuotaBytes: sub.QuotaBytes,
 		State: state, StartsAt: sub.StartsAt, ExpiresAt: sub.ExpiresAt, FailureCode: sub.FailureCode, ServiceExpiresAt: serviceExpiresAt,
+		PlanTier: sub.PlanTier, ChangeType: changeType,
+		SourceSubscriptionId: optionalSnowflakeInt64(sub.SourceSubscriptionID),
+		SupersededById:       optionalSnowflakeInt64(sub.SupersededByID),
+		SupersededAt:         sub.SupersededAt,
+		CancelState:          cancelStateName(sub.CancelState),
+		CancelledAt:          sub.CancelledAt,
+		OrderId:              sub.OrderID.Int64(),
 	}
 }
 
@@ -239,10 +282,24 @@ func (s *Server) insertSubscription(ctx context.Context, row subscription, failu
 	now := time.Now().UTC()
 	row.ID, row.TenantID = snowflake.NextID(), tenant.FromTenant(ctx)
 	row.CreateTime, row.UpdateTime, row.UpdateUser = now, now, row.CreateUser
+	if row.ChangeType == "" {
+		row.ChangeType = "activate"
+	}
 	if direct := terms.GetDirectRenewal(); direct != nil {
 		target := snowflake.ID(fulfillment.ParseID(direct.GetSubscriptionId()))
 		row.RenewalSubscriptionID = &target
+		row.ChangeType = "renew"
 		row.StartsAt, row.ExpiresAt = direct.GetPreviousExpiresAt(), direct.GetExpiresAt()
+	} else if up := terms.GetUpgrade(); up != nil {
+		src := snowflake.ID(fulfillment.ParseID(up.GetSourceSubscriptionId()))
+		row.ChangeType = "upgrade"
+		row.SourceSubscriptionID = &src
+	} else if down := terms.GetDowngrade(); down != nil {
+		src := snowflake.ID(fulfillment.ParseID(down.GetSourceSubscriptionId()))
+		row.ChangeType = "downgrade"
+		row.SourceSubscriptionID = &src
+	} else if terms.GetPeriod() != nil {
+		row.ChangeType = "renew"
 	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
@@ -259,13 +316,16 @@ func (s *Server) insertSubscription(ctx context.Context, row subscription, failu
 			if err != nil {
 				return err
 			}
-			row.PlanID, row.PlanName, row.VersionNo = version.PlanID, version.Name, version.VersionNo
+			row.PlanID, row.PlanTier, row.PlanName, row.VersionNo = version.PlanID, version.Tier, version.Name, version.VersionNo
 			row.DurationDays, row.QuotaBytes = version.DurationDays, version.QuotaBytes
 			failure = rejected
 			now = time.Now().UTC()
 			if row.Source == subscriptionOperator {
 				if failure == "" {
 					failure, err = allocateSubscriptionPeriod(ctx, tx, &row, now)
+					if failure == "" && row.StartsAt > 0 {
+						row.ChangeType = "renew"
+					}
 				}
 			} else {
 				var preview *fv1.PurchasePreview
@@ -274,17 +334,42 @@ func (s *Server) insertSubscription(ctx context.Context, row subscription, failu
 				if terms.GetPeriod() != nil {
 					candidate.ProductID = 0
 				}
-				preview, err = evaluateCommercePeriod(ctx, tx, candidate, failure, now)
+				preview, _, err = evaluateCommercePeriod(ctx, tx, candidate, failure, now)
 				if err == nil {
 					failure = preview.GetReason()
-					if failure == "" && (terms != nil || candidate.ProductID != 0) && !proto.Equal(terms, preview.GetTerms()) {
+					if failure == "" && (terms != nil || candidate.ProductID != 0) && !samePurchaseTerms(terms, preview.GetTerms()) {
 						failure = "purchase_terms_changed"
 					}
 					if failure == "" {
-						if period := preview.GetTerms().GetPeriod(); period != nil {
-							row.StartsAt, row.ExpiresAt = period.GetStartsAt(), period.GetExpiresAt()
+						switch preview.GetTerms().GetAction() {
+						case "upgrade":
+							up := preview.GetTerms().GetUpgrade()
+							src := snowflake.ID(fulfillment.ParseID(up.GetSourceSubscriptionId()))
+							row.ChangeType = "upgrade"
+							row.SourceSubscriptionID = &src
+							row.StartsAt = now.Unix()
+							row.ExpiresAt = row.StartsAt + int64(row.DurationDays)*86400
+							if row.ExpiresAt > maxAccountExpiry {
+								failure = "schedule_limit"
+							}
+						case "downgrade":
+							down := preview.GetTerms().GetDowngrade()
+							src := snowflake.ID(fulfillment.ParseID(down.GetSourceSubscriptionId()))
+							row.ChangeType = "downgrade"
+							row.SourceSubscriptionID = &src
+							row.StartsAt = down.GetStartsAt()
+							row.ExpiresAt = down.GetExpiresAt()
+						case "renew":
+							row.ChangeType = "renew"
+							if period := preview.GetTerms().GetPeriod(); period != nil {
+								row.StartsAt, row.ExpiresAt = period.GetStartsAt(), period.GetExpiresAt()
+							}
+						default:
+							row.ChangeType = "activate"
 						}
-						err = releaseExpiredSubscription(ctx, tx, row.OwnerUserID, now)
+						if failure == "" {
+							err = releaseExpiredSubscription(ctx, tx, row.OwnerUserID, now)
+						}
 					}
 				}
 			}
@@ -299,9 +384,13 @@ func (s *Server) insertSubscription(ctx context.Context, row subscription, failu
 			row.Status, row.FailureCode = subscriptionRejected, failure
 		} else {
 			row.Status, row.HoldsSlot, row.NextAttempt = subscriptionQueued, subscriptionSlotHeld, &now
-			if row.RenewalSubscriptionID != nil {
+			switch {
+			case row.RenewalSubscriptionID != nil:
 				row.HoldsSlot = subscriptionSlotFree
-			} else if row.StartsAt > 0 {
+			case row.ChangeType == "upgrade":
+				// 升档在交付旧主订阅释放前不得占位，避免冲突 uk_vpn_sub_active_owner 索引。
+				row.HoldsSlot = subscriptionSlotFree
+			case row.ChangeType == "downgrade" || row.StartsAt > 0:
 				start := time.Unix(row.StartsAt, 0).UTC()
 				row.HoldsSlot, row.NextAttempt = subscriptionSlotFree, &start
 			}
@@ -364,7 +453,7 @@ func releaseExpiredSubscription(ctx context.Context, tx *gorm.DB, owner snowflak
 }
 
 func allocateSubscriptionPeriod(ctx context.Context, tx *gorm.DB, row *subscription, now time.Time) (string, error) {
-	pending, err := accountRenewalPending(ctx, tx, *row)
+	pending, err := accountRenewalPending(ctx, tx, *row, now)
 	if err != nil || pending {
 		return "account_pending", err
 	}
@@ -385,7 +474,7 @@ func allocateSubscriptionPeriod(ctx context.Context, tx *gorm.DB, row *subscript
 	}
 	var tail subscription
 	err = subscriptionRows(ctx, tx).Select("expires_at").
-		Where("vpn_account_id = ? AND status = ? AND holds_slot = ? AND expires_at > ? AND renewal_subscription_id IS NULL",
+		Where("vpn_account_id = ? AND status = ? AND holds_slot = ? AND cancel_state = 0 AND superseded_by_id IS NULL AND expires_at > ? AND renewal_subscription_id IS NULL",
 			*row.VPNAccountID, subscriptionQueued, subscriptionSlotFree, now.Unix()).
 		Order("expires_at DESC").Take(&tail).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

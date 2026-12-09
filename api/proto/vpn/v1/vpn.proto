@@ -658,6 +658,28 @@ service VPNService {
       }
     };
   }
+  // CancelMyPendingDowngrade 取消当前用户待生效的降级预约订阅。
+  rpc CancelMyPendingDowngrade(CancelMyDowngradeRequest) returns (SubscriptionView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/subscriptions/mine/cancel-downgrade"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_SUBSCRIPTION
+        before_invoke_hook: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:subscription:self"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
 }
 
 // GrantSubscriptionRequest 指定发放目标、不可变版本与实际面板。
@@ -692,6 +714,9 @@ message SubscriptionSummary {
   bool traffic_reset_pending = 5;
   // 当前订阅已确认的服务到期 Unix 秒。
   int64 service_expires_at = 6;
+  SubscriptionView pending_downgrade = 7;
+  int32 pending_renewal_count = 8;
+  bool has_pending_change = 9;
 }
 
 // SubscriptionView 保留原套餐快照及脱敏的实时用量。
@@ -711,6 +736,19 @@ message SubscriptionView {
   string usage_state = 13;
   // 已确认的服务到期。expires_at 保留订阅起始流量周期的结束时间。
   int64 service_expires_at = 14;
+  int32 plan_tier = 15;
+  string change_type = 16;
+  int64 source_subscription_id = 17 [(blade.v1.field).id_string = true];
+  int64 superseded_by_id = 18 [(blade.v1.field).id_string = true];
+  int64 superseded_at = 19;
+  string cancel_state = 20;
+  int64 cancelled_at = 21;
+  int64 order_id = 22 [(blade.v1.field).id_string = true];
+}
+
+// CancelMyDowngradeRequest 指定待取消的降级预约订阅。
+message CancelMyDowngradeRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
 }
 
 // SubscriptionIDRequest 指定本人订阅。
@@ -983,6 +1021,7 @@ message PlanTerms {
   int32 duration_days = 2;
   int64 quota_bytes = 3;
   string pool_key = 4;
+  int32 tier = 5;
 }
 
 // CreatePlanRequest 指定租户内永久保留的编码及首个草稿。
@@ -1011,6 +1050,7 @@ message PlanView {
   int64 revision = 4 [(blade.v1.field).id_string = true];
   PlanVersion published = 5;
   PlanVersion draft = 6;
+  int32 tier = 7;
 }
 
 // PlanVersion 提供可持久引用的权益版本及 UTC 发布时间。

@@ -65,6 +65,7 @@ const (
 	CommerceService_PreviewShopPurchase_FullMethodName        = "/commerce.v1.CommerceService/PreviewShopPurchase"
 	CommerceService_ListMyOrders_FullMethodName               = "/commerce.v1.CommerceService/ListMyOrders"
 	CommerceService_GetMyOrder_FullMethodName                 = "/commerce.v1.CommerceService/GetMyOrder"
+	CommerceService_CancelMyVPNOrder_FullMethodName           = "/commerce.v1.CommerceService/CancelMyVPNOrder"
 	CommerceService_GetMyDelivery_FullMethodName              = "/commerce.v1.CommerceService/GetMyDelivery"
 	CommerceService_MarkMyDeliveryUsed_FullMethodName         = "/commerce.v1.CommerceService/MarkMyDeliveryUsed"
 	CommerceService_GetMyDownload_FullMethodName              = "/commerce.v1.CommerceService/GetMyDownload"
@@ -174,6 +175,8 @@ type CommerceServiceClient interface {
 	ListMyOrders(ctx context.Context, in *OrderListRequest, opts ...grpc.CallOption) (*OrderList, error)
 	// GetMyOrder 对应GET /blade-commerce/me/order，commerce:me:orders；本人数据仅限本人。
 	GetMyOrder(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*OrderDetail, error)
+	// CancelMyVPNOrder 对应POST /blade-commerce/me/orders/cancel-vpn，支持取消未生效续期、预约降级或可撤销升级单。
+	CancelMyVPNOrder(ctx context.Context, in *CancelMyVPNOrderRequest, opts ...grpc.CallOption) (*CancelMyVPNOrderResult, error)
 	// GetMyDelivery 对应GET /blade-commerce/me/deliveries，commerce:me:delivery；本人数据仅限本人。
 	GetMyDelivery(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*MyDelivery, error)
 	// MarkMyDeliveryUsed 对应POST /blade-commerce/me/deliveries/usage，commerce:me:delivery；本人数据仅限本人。
@@ -644,6 +647,16 @@ func (c *commerceServiceClient) GetMyOrder(ctx context.Context, in *IDRequest, o
 	return out, nil
 }
 
+func (c *commerceServiceClient) CancelMyVPNOrder(ctx context.Context, in *CancelMyVPNOrderRequest, opts ...grpc.CallOption) (*CancelMyVPNOrderResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelMyVPNOrderResult)
+	err := c.cc.Invoke(ctx, CommerceService_CancelMyVPNOrder_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *commerceServiceClient) GetMyDelivery(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*MyDelivery, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(MyDelivery)
@@ -886,6 +899,8 @@ type CommerceServiceServer interface {
 	ListMyOrders(context.Context, *OrderListRequest) (*OrderList, error)
 	// GetMyOrder 对应GET /blade-commerce/me/order，commerce:me:orders；本人数据仅限本人。
 	GetMyOrder(context.Context, *IDRequest) (*OrderDetail, error)
+	// CancelMyVPNOrder 对应POST /blade-commerce/me/orders/cancel-vpn，支持取消未生效续期、预约降级或可撤销升级单。
+	CancelMyVPNOrder(context.Context, *CancelMyVPNOrderRequest) (*CancelMyVPNOrderResult, error)
 	// GetMyDelivery 对应GET /blade-commerce/me/deliveries，commerce:me:delivery；本人数据仅限本人。
 	GetMyDelivery(context.Context, *IDRequest) (*MyDelivery, error)
 	// MarkMyDeliveryUsed 对应POST /blade-commerce/me/deliveries/usage，commerce:me:delivery；本人数据仅限本人。
@@ -1054,6 +1069,9 @@ func (UnimplementedCommerceServiceServer) ListMyOrders(context.Context, *OrderLi
 }
 func (UnimplementedCommerceServiceServer) GetMyOrder(context.Context, *IDRequest) (*OrderDetail, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetMyOrder not implemented")
+}
+func (UnimplementedCommerceServiceServer) CancelMyVPNOrder(context.Context, *CancelMyVPNOrderRequest) (*CancelMyVPNOrderResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelMyVPNOrder not implemented")
 }
 func (UnimplementedCommerceServiceServer) GetMyDelivery(context.Context, *IDRequest) (*MyDelivery, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetMyDelivery not implemented")
@@ -1895,6 +1913,24 @@ func _CommerceService_GetMyOrder_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommerceService_CancelMyVPNOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelMyVPNOrderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommerceServiceServer).CancelMyVPNOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CommerceService_CancelMyVPNOrder_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommerceServiceServer).CancelMyVPNOrder(ctx, req.(*CancelMyVPNOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CommerceService_GetMyDelivery_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(IDRequest)
 	if err := dec(in); err != nil {
@@ -2343,6 +2379,10 @@ var CommerceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetMyOrder",
 			Handler:    _CommerceService_GetMyOrder_Handler,
+		},
+		{
+			MethodName: "CancelMyVPNOrder",
+			Handler:    _CommerceService_CancelMyVPNOrder_Handler,
 		},
 		{
 			MethodName: "GetMyDelivery",

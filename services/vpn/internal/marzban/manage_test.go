@@ -13,7 +13,7 @@ import (
 func panelUser(w http.ResponseWriter, username, state, note string, quota any, nextPlan any, includePlan bool, expires ...int64) {
 	user := map[string]any{
 		"username": username, "status": state, "created_at": "2026-11-20T01:02:03.123456",
-		"data_limit": quota, "expire": nil, "used_traffic": 10,
+		"data_limit": quota, "expire": nil, "used_traffic": 10, "lifetime_used_traffic": 10,
 		"note": note, "admin": map[string]string{"username": "fixture"},
 		"proxies":  map[string]any{"vless": map[string]string{"id": "masked-fixture"}},
 		"inbounds": map[string][]string{"vless": {"test"}},
@@ -207,12 +207,12 @@ func TestVPNSudoPanelAccounts(t *testing.T) {
 				writes.Add(1)
 				state = "disabled"
 			}
-			fmt.Fprintf(w, `{"username":"legacy_user","status":%q,"created_at":%q,"used_traffic":0,"next_plan":null,"admin":{"username":"previous-admin"}}`, state, testRemoteVersion)
+			fmt.Fprintf(w, `{"username":"legacy_user","status":%q,"created_at":%q,"used_traffic":0,"lifetime_used_traffic":0,"next_plan":null,"admin":{"username":"previous-admin"}}`, state, testRemoteVersion)
 		case "/api/user", "/api/user/managed_user":
 			if r.Method == http.MethodPost {
 				w.WriteHeader(http.StatusCreated)
 			}
-			fmt.Fprintf(w, `{"username":"managed_user","status":"active","created_at":%q,"used_traffic":0,"proxies":{"vless":{"id":"fixture"}},"note":%q,"admin":null}`, testRemoteVersion, marker)
+			fmt.Fprintf(w, `{"username":"managed_user","status":"active","created_at":%q,"used_traffic":0,"lifetime_used_traffic":0,"proxies":{"vless":{"id":"fixture"}},"note":%q,"admin":null}`, testRemoteVersion, marker)
 		case "/api/user/no_marker":
 			panelUser(w, "no_marker", "active", "", nil, nil, true)
 		default:
@@ -339,5 +339,46 @@ func TestWriteAccountUnauthorizedInvalidatesTokenAndMarksNotSent(t *testing.T) {
 	}
 	if client.token == nil {
 		t.Fatal("403 不应清空已缓存的管理员令牌")
+	}
+}
+
+// TestVPNResetAccountUsage 验证 ResetAccountUsage 前置安全校验与 POST /reset 解析。
+func TestVPNResetAccountUsage(t *testing.T) {
+	var resets atomic.Int32
+	client := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/admin/token" {
+			emitToken(w, "admin", 0)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/onhold":
+			panelUser(w, "onhold", "on_hold", "", nil, nil, true)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/planned":
+			panelUser(w, "planned", "active", "", nil, map[string]int64{"data_limit": 100}, true)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/resetme":
+			fmt.Fprintf(w, `{"username":"resetme","status":"limited","created_at":%q,"used_traffic":90,"lifetime_used_traffic":150,"data_limit":90,"expire":1800000000,"next_plan":null}`, testRemoteVersion)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/user/resetme/reset":
+			resets.Add(1)
+			fmt.Fprintf(w, `{"username":"resetme","status":"active","created_at":%q,"used_traffic":0,"lifetime_used_traffic":150,"data_limit":90,"expire":1800000000,"next_plan":null}`, testRemoteVersion)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	if _, err := client.ResetAccountUsage(t.Context(), "onhold", testRemoteVersion); !errors.Is(err, ErrUnsafeChange) {
+		t.Fatalf("on_hold 账户应拒绝重置: %v", err)
+	}
+	if _, err := client.ResetAccountUsage(t.Context(), "planned", testRemoteVersion); !errors.Is(err, ErrUnsafeChange) {
+		t.Fatalf("含 next_plan 账户应拒绝重置: %v", err)
+	}
+	if _, err := client.ResetAccountUsage(t.Context(), "resetme", "2020-01-01T00:00:00Z"); !errors.Is(err, ErrUnsafeChange) {
+		t.Fatalf("created_at 不一致应拒绝重置: %v", err)
+	}
+	if resets.Load() != 0 {
+		t.Fatalf("前置校验失败不得调用 /reset: %d", resets.Load())
+	}
+	snap, err := client.ResetAccountUsage(t.Context(), "resetme", testRemoteVersion)
+	if err != nil || resets.Load() != 1 || snap.UsedBytes == nil || *snap.UsedBytes != 0 ||
+		snap.LifetimeUsedBytes == nil || *snap.LifetimeUsedBytes != 150 || snap.Status != "active" {
+		t.Fatalf("ResetAccountUsage 结果异常: %+v %v", snap, err)
 	}
 }

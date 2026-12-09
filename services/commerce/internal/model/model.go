@@ -289,6 +289,20 @@ type Order struct {
 	CashMethod string `gorm:"column:cash_method;type:varchar(16);not null;default:''" json:"cash_method"`
 	// DirectPurchaseID 表示关联的商品直付意图 ID（纯余额单为空）。
 	DirectPurchaseID *snowflake.ID `gorm:"column:direct_purchase_id;type:bigint" json:"direct_purchase_id"`
+	// OriginalPoints 表示折抵前商品原价积分。
+	OriginalPoints int64 `gorm:"column:original_points;type:bigint;not null;default:0" json:"original_points"`
+	// CreditPoints 表示升级折抵减免积分。
+	CreditPoints int64 `gorm:"column:credit_points;type:bigint;not null;default:0" json:"credit_points"`
+	// CreditSourceOrderID 表示升级折抵来源原订单 ID。
+	CreditSourceOrderID *snowflake.ID `gorm:"column:credit_source_order_id;type:bigint" json:"credit_source_order_id"`
+	// CreditSourceSubscriptionID 表示升级折抵来源源订阅 ID。
+	CreditSourceSubscriptionID *snowflake.ID `gorm:"column:credit_source_subscription_id;type:bigint" json:"credit_source_subscription_id"`
+	// CreditDetailJSON 表示升级折抵计算明细 JSON 快照。
+	CreditDetailJSON string `gorm:"column:credit_detail_json;type:text;not null;default:''" json:"credit_detail_json"`
+	// UpgradeCreditLocked 表示本订单已被后续升级消费折抵，禁止再退单。
+	UpgradeCreditLocked bool `gorm:"column:upgrade_credit_locked;type:boolean;not null;default:false" json:"upgrade_credit_locked"`
+	// VPNChangeAction 表示 VPN 套餐变更动作（activate/renew/upgrade/downgrade/空串）。
+	VPNChangeAction string `gorm:"column:vpn_change_action;type:varchar(16);not null;default:''" json:"vpn_change_action"`
 	// CompletedTime 表示完成时间。
 	CompletedTime time.Time `gorm:"column:completed_time;precision:3;not null" json:"completed_time"`
 	// TenantID 表示授权租户。
@@ -458,8 +472,8 @@ type Settlement struct {
 	Unit string `gorm:"column:unit;type:varchar(8);not null" json:"unit"`
 	// Amount 表示成交分值；非货币。
 	Amount int64 `gorm:"column:amount;type:bigint;not null" json:"amount"`
-	// AssetEntryID 表示兑换扣分条目。
-	AssetEntryID snowflake.ID `gorm:"column:asset_entry_id;type:bigint;not null" json:"asset_entry_id"`
+	// AssetEntryID 表示兑换扣分条目（0 元全额折抵升级单为空）。
+	AssetEntryID *snowflake.ID `gorm:"column:asset_entry_id;type:bigint" json:"asset_entry_id"`
 	// TenantID 表示授权租户。
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null" json:"tenant_id"`
 	// CreateUser 表示事实记录主体。

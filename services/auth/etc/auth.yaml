@@ -19,6 +19,9 @@ RpcServer:
   Timeout: 5000
 
 Auth:
+  # 自助注册（auth.register.enabled）、找回密码（auth.password_reset.enabled）、保持登录（auth.login.remember_enabled）
+  # 及防爆破与密码最小长度策略（auth_security）统一由 System 系统设置中心（Upstreams.System / SettingsService）按租户动态管理；
+  # 历史 RegisterEnabled 字段已废弃且不再参与运行期判定，此处仅保留部署级安全开关。
   BrowserSessionEnabled: false
   BrowserSessionPolicyVersion: 1
   BrowserSessionGraceSeconds: 30

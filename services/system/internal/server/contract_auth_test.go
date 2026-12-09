@@ -58,7 +58,7 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 
 	setSvc, ok := reg.Service(settingsv1.SettingsService_ServiceDesc.ServiceName)
 	require.True(t, ok)
-	require.Len(t, setSvc.Methods, 3)
+	require.Len(t, setSvc.Methods, 8)
 
 	mailSvc, ok := reg.Service(mailv1.MailService_ServiceDesc.ServiceName)
 	require.True(t, ok)
@@ -162,7 +162,19 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "either", runtimeSettingRule.Identity)
 	require.Equal(t, "blade.rpc.system.runtime-settings", runtimeSettingRule.Scope)
-	require.Equal(t, []string{"commerce", "vpn"}, runtimeSettingRule.Callers)
+	require.Equal(t, []string{"auth", "commerce", "vpn"}, runtimeSettingRule.Callers)
+
+	runtimeAuthSecRule, ok := findExactRule(settingsv1.SettingsService_GetRuntimeAuthSecurityPolicy_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, "either", runtimeAuthSecRule.Identity)
+	require.Equal(t, "blade.rpc.system.runtime-settings", runtimeAuthSecRule.Scope)
+	require.Equal(t, []string{"auth"}, runtimeAuthSecRule.Callers)
+
+	publicSiteRule, ok := findExactRule(settingsv1.SettingsService_GetPublicSiteConfig_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, "either", publicSiteRule.Identity)
+	require.Equal(t, "blade.rpc.system.manage-settings", publicSiteRule.Scope)
+	require.Equal(t, []string{"gateway"}, publicSiteRule.Callers)
 
 	managedSettingRule, ok := findExactRule(settingsv1.SettingsService_GetManagedSetting_FullMethodName)
 	require.True(t, ok)

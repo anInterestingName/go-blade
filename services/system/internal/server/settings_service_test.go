@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	authv1 "github.com/go-blade/api/proto/auth/v1"
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
@@ -21,6 +22,7 @@ import (
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
@@ -198,14 +200,14 @@ var settingsTestRules = []rpctest.TestMachineRule{
 		Target:   "system",
 		Methods:  []string{settingsv1.SettingsService_GetRuntimeSetting_FullMethodName},
 		Scope:    "blade.rpc.system.runtime-settings",
-		Callers:  []string{"vpn", "demo", "commerce"},
+		Callers:  []string{"auth", "vpn", "demo", "commerce"},
 		Identity: "either",
 	},
 	{
 		Target:   "system",
 		Methods:  []string{settingsv1.SettingsService_GetManagedSetting_FullMethodName, settingsv1.SettingsService_UpdateManagedSetting_FullMethodName},
 		Scope:    "blade.rpc.system.manage-settings",
-		Callers:  []string{"vpn", "demo", "commerce", "gateway"},
+		Callers:  []string{"auth", "vpn", "demo", "commerce", "gateway"},
 		Identity: "user",
 	},
 }
@@ -705,4 +707,536 @@ func TestGormManagedSettingStore_ContextTimeoutMapsToDeadlineExceeded(t *testing
 	_, err := store.Read(expiredCtx, "100001", testDemoSettingDef)
 	require.Equal(t, codes.DeadlineExceeded, status.Code(err))
 	require.ErrorIs(t, settings.MapGRPCError("GetRuntimeSetting", testDemoSettingDef.Key, err), settings.ErrTimeout)
+}
+
+func TestDefaultSettingsRegistry_AuthDefinitions(t *testing.T) {
+	reg := DefaultSettingsRegistry()
+	require.NotNil(t, reg)
+
+	defs := reg.Definitions()
+	require.Len(t, defs, 11, "DefaultSettingsRegistry 应包含 auth(3) + commerce(4) + vpn(4) 共 11 项受管开关")
+
+	wantAuth := []struct {
+		key         string
+		defaultBool bool
+	}{
+		{key: authv1.KeyRegisterEnabled, defaultBool: false},
+		{key: authv1.KeyPasswordResetEnabled, defaultBool: true},
+		{key: authv1.KeyRememberLoginEnabled, defaultBool: true},
+	}
+	for _, tc := range wantAuth {
+		def, ok := reg.Lookup(tc.key)
+		require.True(t, ok, "DefaultSettingsRegistry 缺少认证开关 %s", tc.key)
+		require.Equal(t, authv1.SettingsNamespace, def.Namespace)
+		require.Equal(t, tc.defaultBool, def.DefaultBool)
+		require.True(t, def.AllowServicePrincipal)
+		require.Equal(t, settings.ReadAuthoritative, def.DefaultReadMode)
+		require.Equal(t, []settings.ReadMode{settings.ReadCached, settings.ReadAuthoritative}, def.AllowedReadModes)
+		require.Equal(t, authv1.PermissionSettingsView, def.ViewPermission)
+		require.Equal(t, authv1.PermissionSettingsEdit, def.EditPermission)
+	}
+}
+
+func TestSettingsService_AuthSwitchesAndNamespaceIsolation(t *testing.T) {
+	fixture, _, proxy, _, _ := setupSettingsFixtureDB(t)
+	db := fixture.svcCtx.DB
+
+	// 准备认证开关及系统设置文档精确权限按钮
+	require.NoError(t, db.Create(&[]model.Menu{
+		{ID: 1511, Code: "auth_settings_view", Category: 2, Action: authv1.PermissionSettingsView, Status: 1},
+		{ID: 1512, Code: "auth_settings_edit", Category: 2, Action: authv1.PermissionSettingsEdit, Status: 1},
+		{ID: 1502, Code: "settings_general_view", Category: 2, Action: "system:settings:general:view", Status: 1},
+		{ID: 1503, Code: "settings_general_edit", Category: 2, Action: "system:settings:general:edit", Status: 1},
+		{ID: 1505, Code: "settings_security_view", Category: 2, Action: "system:settings:security:view", Status: 1},
+		{ID: 1506, Code: "settings_security_edit", Category: 2, Action: "system:settings:security:edit", Status: 1},
+		{ID: 1508, Code: "settings_legal_view", Category: 2, Action: "system:settings:legal:view", Status: 1},
+		{ID: 1509, Code: "settings_legal_edit", Category: 2, Action: "system:settings:legal:edit", Status: 1},
+	}).Error)
+
+	// Role 501 (user 100, tenant 100001): auth view+edit + 6 个设置文档权限；
+	// Role 502 (user 101, tenant 100001): 仅 auth view；
+	// Role 503 (user 102, tenant 100001): 仅通配符 *；
+	// Role 504 (user 200, tenant 100002): auth view+edit；
+	// Role 505 (user 104, tenant 100001): DataScopeType=5(本人) 但持有精确 auth:settings:view 与 system:settings:general:edit。
+	require.NoError(t, db.WithContext(tenant.WithTenant(t.Context(), "100001")).Create(&model.Role{
+		ID: 505, TenantID: "100001", RoleName: "设置专员", RoleAlias: "settings_specialist", Status: 1, DataScopeType: 5,
+	}).Error)
+	require.NoError(t, db.WithContext(tenant.WithTenant(t.Context(), "100001")).Create(&model.User{
+		ID: 104, TenantID: "100001", Account: "settings_spec", Name: "设置专员", RoleID: "505", Status: 1,
+	}).Error)
+
+	require.NoError(t, db.Create(&[]model.RoleMenu{
+		{ID: 1701, RoleID: 501, MenuID: 1511}, {ID: 1702, RoleID: 501, MenuID: 1512},
+		{ID: 1703, RoleID: 501, MenuID: 1502}, {ID: 1704, RoleID: 501, MenuID: 1503},
+		{ID: 1705, RoleID: 501, MenuID: 1505}, {ID: 1706, RoleID: 501, MenuID: 1506},
+		{ID: 1707, RoleID: 501, MenuID: 1508}, {ID: 1708, RoleID: 501, MenuID: 1509},
+		{ID: 1709, RoleID: 502, MenuID: 1511},
+		{ID: 1710, RoleID: 504, MenuID: 1511}, {ID: 1711, RoleID: 504, MenuID: 1512},
+		{ID: 1712, RoleID: 505, MenuID: 1511}, {ID: 1713, RoleID: 505, MenuID: 1503},
+	}).Error)
+
+	callers := map[string]rpc.ServiceCallerPolicy{
+		"service-auth":     {Caller: "service-auth", AllowedNamespaces: map[string]struct{}{"auth": {}}},
+		"service-vpn":      {Caller: "service-vpn", AllowedNamespaces: map[string]struct{}{"vpn": {}}},
+		"service-commerce": {Caller: "service-commerce", AllowedNamespaces: map[string]struct{}{"commerce": {}}},
+	}
+	store := &countingSettingStore{inner: newGormManagedSettingStore(db)}
+	srv := NewSystemServer(
+		fixture.svcCtx,
+		WithSettingsCallers(callers),
+		WithSettingsRedisStore(proxy),
+		WithSettingsStore(store),
+		WithSettingsCacheTTL(5*time.Second),
+	)
+
+	issuer := rpctest.NewTestMachineIssuer(t, "auth", "vpn", "commerce", "gateway", "system")
+	srvInt := issuer.ServerInterceptor(t, "system", settingsTestRules)
+	rtMethod := &grpc.UnaryServerInfo{FullMethod: settingsv1.SettingsService_GetRuntimeSetting_FullMethodName}
+
+	callRuntimeMachineOnly := func(callerService, tid, key string, mode settings.ReadMode) (*settingsv1.GetRuntimeSettingResponse, error) {
+		tok := issuer.SignToken(t, callerService, "service-system", jwt.RPCMachineScope, "blade.rpc.system.runtime-settings", jwt.RPCTenantScope(tid))
+		md := metadata.Pairs("authorization", "Bearer "+tok, rpc.MetadataTenantID, tid)
+		inCtx := metadata.NewIncomingContext(t.Context(), md)
+		out, err := rpc.ServerUnaryInterceptor()(inCtx, &settingsv1.GetRuntimeSettingRequest{Key: key, ReadMode: mode}, rtMethod,
+			func(ctx context.Context, req any) (any, error) {
+				return srvInt(ctx, req, rtMethod, func(authCtx context.Context, r any) (any, error) {
+					return srv.GetRuntimeSetting(authCtx, r.(*settingsv1.GetRuntimeSettingRequest))
+				})
+			})
+		if err != nil {
+			return nil, err
+		}
+		return out.(*settingsv1.GetRuntimeSettingResponse), nil
+	}
+
+	// 1. service-auth 使用机器主体（无用户身份）读取全部 3 个 auth.* 开关默认值成功
+	regRes, err := callRuntimeMachineOnly("auth", "100001", authv1.KeyRegisterEnabled, settings.ReadAuthoritative)
+	require.NoError(t, err)
+	require.False(t, regRes.GetRecord().GetBoolValue())
+	require.Equal(t, settings.SourceDefault, regRes.GetRecord().GetSource())
+
+	resetRes, err := callRuntimeMachineOnly("auth", "100001", authv1.KeyPasswordResetEnabled, settings.ReadCached)
+	require.NoError(t, err)
+	require.True(t, resetRes.GetRecord().GetBoolValue())
+	require.Equal(t, settings.SourceDefault, resetRes.GetRecord().GetSource())
+
+	remRes, err := callRuntimeMachineOnly("auth", "100001", authv1.KeyRememberLoginEnabled, settings.ReadAuthoritative)
+	require.NoError(t, err)
+	require.True(t, remRes.GetRecord().GetBoolValue())
+
+	// 2. 跨命名空间严格隔离：vpn/commerce 读 auth.* 拒，auth 读 vpn.*/commerce.* 拒
+	for _, otherCaller := range []string{"vpn", "commerce"} {
+		_, err = callRuntimeMachineOnly(otherCaller, "100001", authv1.KeyRegisterEnabled, settings.ReadAuthoritative)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "%s 不得读取 auth.*", otherCaller)
+	}
+	for _, foreignKey := range []string{vpnv1.KeyCommerceFulfillmentEnabled, commercev1.PaymentRechargeEnabled.Key} {
+		_, err = callRuntimeMachineOnly("auth", "100001", foreignKey, settings.ReadAuthoritative)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "service-auth 不得读取 %s", foreignKey)
+	}
+
+	// service-commerce 不可借 GetManagedSetting/UpdateManagedSetting 读取或修改 auth.*
+	commerceUserCtx := incomingMachineUserCtx(t, issuer, "commerce", "100001", 100)
+	_, err = srv.GetManagedSetting(commerceUserCtx, &settingsv1.GetManagedSettingRequest{Key: authv1.KeyRegisterEnabled})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = srv.UpdateManagedSetting(commerceUserCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             authv1.KeyRegisterEnabled,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: true},
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 3. 管理端精确权限（auth:settings:view/edit）校验与多租户隔离
+	mgrCtx := incomingIdentityCtx(t.Context(), "100001", 100)
+	roCtx := incomingIdentityCtx(t.Context(), "100001", 101)
+	wildCtx := incomingIdentityCtx(t.Context(), "100001", 102)
+	t2MgrCtx := incomingIdentityCtx(t.Context(), "100002", 200)
+
+	_, err = srv.GetManagedSetting(wildCtx, &settingsv1.GetManagedSettingRequest{Key: authv1.KeyRegisterEnabled})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	roRead, err := srv.GetManagedSetting(roCtx, &settingsv1.GetManagedSettingRequest{Key: authv1.KeyRegisterEnabled})
+	require.NoError(t, err)
+	require.False(t, roRead.GetRecord().GetBoolValue())
+
+	_, err = srv.UpdateManagedSetting(roCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             authv1.KeyRegisterEnabled,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: true},
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	updReg, err := srv.UpdateManagedSetting(mgrCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             authv1.KeyRegisterEnabled,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: true},
+	})
+	require.NoError(t, err)
+	require.True(t, updReg.GetRecord().GetBoolValue())
+	require.Equal(t, settings.SourceExplicit, updReg.GetRecord().GetSource())
+	require.EqualValues(t, 1, updReg.GetRecord().GetVersion())
+
+	// 过期版本冲突返回 48302
+	_, err = srv.UpdateManagedSetting(mgrCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             authv1.KeyRegisterEnabled,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: false},
+	})
+	require.ErrorIs(t, settings.MapGRPCError("update", authv1.KeyRegisterEnabled, err), settings.ErrVersionConflict)
+
+	// 租户 100001 运行期读到新值 true，租户 100002 保持缺省 false
+	rtT1, err := callRuntimeMachineOnly("auth", "100001", authv1.KeyRegisterEnabled, settings.ReadAuthoritative)
+	require.NoError(t, err)
+	require.True(t, rtT1.GetRecord().GetBoolValue())
+	require.EqualValues(t, 1, rtT1.GetRecord().GetVersion())
+
+	rtT2, err := srv.GetManagedSetting(t2MgrCtx, &settingsv1.GetManagedSettingRequest{Key: authv1.KeyRegisterEnabled, ReadMode: settings.ReadAuthoritative})
+	require.NoError(t, err)
+	require.False(t, rtT2.GetRecord().GetBoolValue())
+	require.Equal(t, settings.SourceDefault, rtT2.GetRecord().GetSource())
+
+	// 4. ResolveBusinessAccess 对全部新增设置中心权限码执行精确校验与整租户 AllData=true 放行
+	newSettingPerms := []string{
+		authv1.PermissionSettingsView,
+		authv1.PermissionSettingsEdit,
+		"system:settings:general:view",
+		"system:settings:general:edit",
+		"system:settings:security:view",
+		"system:settings:security:edit",
+		"system:settings:legal:view",
+		"system:settings:legal:edit",
+	}
+	for _, perm := range newSettingPerms {
+		// 通配符角色拒绝
+		_, err = srv.ResolveBusinessAccess(wildCtx, &systemv1.ResolveBusinessAccessRequest{Permission: perm})
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "通配符不得绕过 %s", perm)
+
+		// 精确授权角色放行且 AllData=true
+		resolved, resErr := srv.ResolveBusinessAccess(mgrCtx, &systemv1.ResolveBusinessAccessRequest{Permission: perm})
+		require.NoError(t, resErr, "精确授权 %s 应放行", perm)
+		require.True(t, resolved.GetAllowed())
+		require.True(t, resolved.GetAllData())
+	}
+
+	// DataScopeType=5 的非超管专员持有精确设置权限时，同样返回 AllData=true；未获授权的相邻设置权限被拒
+	specCtx := incomingIdentityCtx(t.Context(), "100001", 104)
+	specResolved, err := srv.ResolveBusinessAccess(specCtx, &systemv1.ResolveBusinessAccessRequest{Permission: "system:settings:general:edit"})
+	require.NoError(t, err)
+	require.True(t, specResolved.GetAllowed())
+	require.True(t, specResolved.GetAllData())
+
+	_, err = srv.ResolveBusinessAccess(specCtx, &systemv1.ResolveBusinessAccessRequest{Permission: "system:settings:legal:view"})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
+func TestSettingsService_ListFeatureSettings_ExactRBACAndDomainFilter(t *testing.T) {
+	fixture, _, proxy, mr, _ := setupSettingsFixtureDB(t)
+	db := fixture.svcCtx.DB
+
+	// 准备覆盖 5 组精确权限的按钮定义（复用 fixture 中已存在的 601/602 作为 vpn:settings:view/edit）
+	require.NoError(t, db.Create(&[]model.Menu{
+		{ID: 1601, Code: "feat_auth_view", Category: 2, Action: authv1.PermissionSettingsView, Status: 1},
+		{ID: 1602, Code: "feat_auth_edit", Category: 2, Action: authv1.PermissionSettingsEdit, Status: 1},
+		{ID: 1603, Code: "feat_commerce_view", Category: 2, Action: commercev1.PermissionSettingsView, Status: 1},
+		{ID: 1604, Code: "feat_commerce_edit", Category: 2, Action: commercev1.PermissionSettingsEdit, Status: 1},
+		{ID: 1605, Code: "feat_payment_view", Category: 2, Action: commercev1.PermissionPaymentSettingsView, Status: 1},
+		{ID: 1606, Code: "feat_payment_edit", Category: 2, Action: commercev1.PermissionPaymentSettingsEdit, Status: 1},
+		{ID: 1607, Code: "feat_promo_view", Category: 2, Action: commercev1.PermissionPromoView, Status: 1},
+		{ID: 1608, Code: "feat_promo_edit", Category: 2, Action: commercev1.PermissionPromoEdit, Status: 1},
+	}).Error)
+
+	// 补充角色：
+	// - Role 501 (user 100): 全部 5 组 view + edit（11 项全可见全可改）
+	// - Role 510 (user 110): 混合角色 — auth 只读 + payment 读写 + vpn 只读（共 9 项，不含 commerce sales 与 promo）
+	// - Role 511 (user 111): 仅有 auth:settings:edit 而无 auth:settings:view（应返回空列表）
+	// - Role 503 (user 102): 通配符 *（应返回空列表）
+	require.NoError(t, db.WithContext(tenant.WithTenant(t.Context(), "100001")).Create(&[]model.Role{
+		{ID: 510, TenantID: "100001", RoleName: "混合开关角色", RoleAlias: "mixed_feat", Status: 1, DataScopeType: 5},
+		{ID: 511, TenantID: "100001", RoleName: "仅写无读角色", RoleAlias: "edit_only_feat", Status: 1, DataScopeType: 5},
+	}).Error)
+	require.NoError(t, db.WithContext(tenant.WithTenant(t.Context(), "100001")).Create(&[]model.User{
+		{ID: 110, TenantID: "100001", Account: "mixed_u", Name: "混合角色", RoleID: "510", Status: 1},
+		{ID: 111, TenantID: "100001", Account: "edit_only_u", Name: "仅写角色", RoleID: "511", Status: 1},
+	}).Error)
+
+	require.NoError(t, db.Create(&[]model.RoleMenu{
+		// Role 501: 补齐 auth + commerce + payment + promo（vpn 601/602 已存在）
+		{ID: 1801, RoleID: 501, MenuID: 1601}, {ID: 1802, RoleID: 501, MenuID: 1602},
+		{ID: 1803, RoleID: 501, MenuID: 1603}, {ID: 1804, RoleID: 501, MenuID: 1604},
+		{ID: 1805, RoleID: 501, MenuID: 1605}, {ID: 1806, RoleID: 501, MenuID: 1606},
+		{ID: 1807, RoleID: 501, MenuID: 1607}, {ID: 1808, RoleID: 501, MenuID: 1608},
+		// Role 510: auth view + payment view/edit + vpn view
+		{ID: 1811, RoleID: 510, MenuID: 1601},
+		{ID: 1812, RoleID: 510, MenuID: 1605}, {ID: 1813, RoleID: 510, MenuID: 1606},
+		{ID: 1814, RoleID: 510, MenuID: 601},
+		// Role 511: 仅 auth edit（无 view）
+		{ID: 1821, RoleID: 511, MenuID: 1602},
+	}).Error)
+
+	var readKeysMu sync.Mutex
+	var readKeys []string
+	store := &countingSettingStore{
+		inner: newGormManagedSettingStore(db),
+		onRead: func(_ context.Context, _ string, def settings.Definition) {
+			readKeysMu.Lock()
+			readKeys = append(readKeys, def.Key)
+			readKeysMu.Unlock()
+		},
+	}
+	resetReadLog := func() {
+		readKeysMu.Lock()
+		readKeys = nil
+		readKeysMu.Unlock()
+		store.reads.Store(0)
+	}
+	snapshotReadKeys := func() []string {
+		readKeysMu.Lock()
+		defer readKeysMu.Unlock()
+		return append([]string(nil), readKeys...)
+	}
+
+	srv := NewSystemServer(
+		fixture.svcCtx,
+		WithSettingsRedisStore(proxy),
+		WithSettingsStore(store),
+		WithSettingsCacheTTL(5*time.Second),
+	)
+
+	fullCtx := incomingIdentityCtx(t.Context(), "100001", 100)
+	mixedCtx := incomingIdentityCtx(t.Context(), "100001", 110)
+	editOnlyCtx := incomingIdentityCtx(t.Context(), "100001", 111)
+	wildCtx := incomingIdentityCtx(t.Context(), "100001", 102)
+	frozenUserCtx := incomingIdentityCtx(t.Context(), "100001", 103)
+	frozenTenantCtx := incomingIdentityCtx(t.Context(), "100003", 100)
+
+	// 先显式修改 auth.register.enabled = true (v1)，验证 source/version/updatedAt/updatedBy 透传
+	_, err := srv.UpdateManagedSetting(fullCtx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             authv1.KeyRegisterEnabled,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: true},
+	})
+	require.NoError(t, err)
+
+	// 1. 全权限管理员查询：返回全部 11 项，包含精确 domain / high_risk_close / can_edit / cache_max_age_seconds / source
+	resetReadLog()
+	fullResp, err := srv.ListFeatureSettings(fullCtx, &settingsv1.ListFeatureSettingsRequest{Mode: "cached"})
+	require.NoError(t, err)
+	require.Len(t, fullResp.GetItems(), 11)
+
+	itemByKey := make(map[string]*settingsv1.FeatureSettingItem, len(fullResp.GetItems()))
+	for _, item := range fullResp.GetItems() {
+		itemByKey[item.GetKey()] = item
+		require.True(t, item.GetCanEdit(), "全权限角色对 %s 应具备 canEdit", item.GetKey())
+		require.NotEmpty(t, item.GetDisplayName())
+		require.NotEmpty(t, item.GetDescription())
+	}
+
+	// 验证显式保存项元数据
+	regItem := itemByKey[authv1.KeyRegisterEnabled]
+	require.NotNil(t, regItem)
+	require.Equal(t, "auth", regItem.GetDomain())
+	require.True(t, regItem.GetEnabled())
+	require.Equal(t, "tenant", regItem.GetSource())
+	require.EqualValues(t, 1, regItem.GetVersion())
+	require.NotEmpty(t, regItem.GetUpdatedAt())
+	require.EqualValues(t, 100, regItem.GetUpdatedBy())
+	require.EqualValues(t, 5, regItem.GetCacheMaxAgeSeconds())
+	require.True(t, regItem.GetHighRiskClose())
+
+	// 验证全部 4 项高危开关与其余 7 项非高危开关精确标记
+	highRiskKeys := map[string]bool{
+		authv1.KeyRegisterEnabled:              true,
+		commercev1.PaymentRechargeEnabled.Key:  true,
+		commercev1.PaymentDirectPayEnabled.Key: true,
+		vpnv1.KeyCommerceFulfillmentEnabled:    true,
+	}
+	for key, item := range itemByKey {
+		require.Equal(t, highRiskKeys[key], item.GetHighRiskClose(), "key=%s high_risk_close 不符合 AC-011", key)
+	}
+	// 仅权威读取的支付总闸 cache_max_age_seconds 为 0，且在 mode=cached 下自动回落权威读取不报错
+	require.EqualValues(t, 0, itemByKey[commercev1.PaymentRechargeEnabled.Key].GetCacheMaxAgeSeconds())
+	require.EqualValues(t, 0, itemByKey[commercev1.PaymentDirectPayEnabled.Key].GetCacheMaxAgeSeconds())
+	require.Equal(t, "default", itemByKey[commercev1.PaymentRechargeEnabled.Key].GetSource())
+	require.EqualValues(t, 5, itemByKey[vpnv1.KeyOperatorGrantEnabled].GetCacheMaxAgeSeconds())
+
+	// 2. 二次 cached 查询：可缓存的 9 项命中共享 Redis，仅 2 项权威支付开关回源数据库
+	resetReadLog()
+	_, err = srv.ListFeatureSettings(fullCtx, &settingsv1.ListFeatureSettingsRequest{})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		commercev1.PaymentRechargeEnabled.Key,
+		commercev1.PaymentDirectPayEnabled.Key,
+	}, snapshotReadKeys())
+
+	// 3. 构造陈旧 Redis 缓存，验证 mode=authoritative 穿透缓存读到最新权威值
+	regDataKey, _ := settingCacheKeys("100001", authv1.RegisterEnabled)
+	require.NoError(t, proxy.inner.Set(regDataKey, `{"key":"auth.register.enabled","valueType":1,"value":false,"source":2,"version":1}`))
+	cachedStale, err := srv.ListFeatureSettings(fullCtx, &settingsv1.ListFeatureSettingsRequest{Mode: "cached", Domain: "auth"})
+	require.NoError(t, err)
+	require.Len(t, cachedStale.GetItems(), 3)
+	require.False(t, cachedStale.GetItems()[0].GetEnabled(), "cached 模式应读到共享缓存快照")
+
+	authFresh, err := srv.ListFeatureSettings(fullCtx, &settingsv1.ListFeatureSettingsRequest{Mode: "authoritative", Domain: "auth"})
+	require.NoError(t, err)
+	require.Len(t, authFresh.GetItems(), 3)
+	require.True(t, authFresh.GetItems()[0].GetEnabled(), "authoritative 模式必须穿透陈旧 Redis 返回数据库真实值")
+	mr.Del(regDataKey)
+
+	// 4. 混合权限角色：严格裁剪为 9 项，不读也不返回未授权的 commerce sales / promo
+	resetReadLog()
+	mixedResp, err := srv.ListFeatureSettings(mixedCtx, &settingsv1.ListFeatureSettingsRequest{Mode: "authoritative"})
+	require.NoError(t, err)
+	require.Len(t, mixedResp.GetItems(), 9)
+	for _, item := range mixedResp.GetItems() {
+		require.NotEqual(t, commercev1.FulfillmentVPNSalesEnabled.Key, item.GetKey())
+		require.NotEqual(t, commercev1.PromoRechargeEnabled.Key, item.GetKey())
+		switch item.GetDomain() {
+		case "auth", "vpn":
+			require.False(t, item.GetCanEdit(), "只读域 %s 的 canEdit 必须为 false", item.GetKey())
+		case "commerce":
+			require.True(t, item.GetCanEdit(), "支付读写权限项 %s 的 canEdit 必须为 true", item.GetKey())
+		}
+	}
+	for _, readKey := range snapshotReadKeys() {
+		require.NotEqual(t, commercev1.FulfillmentVPNSalesEnabled.Key, readKey, "不得对未授权开关发起存储读取")
+		require.NotEqual(t, commercev1.PromoRechargeEnabled.Key, readKey, "不得对未授权开关发起存储读取")
+	}
+
+	// 按 domain=commerce 过滤仅返回该角色有权查看的 2 项支付开关
+	mixedCommerce, err := srv.ListFeatureSettings(mixedCtx, &settingsv1.ListFeatureSettingsRequest{Domain: "commerce"})
+	require.NoError(t, err)
+	require.Len(t, mixedCommerce.GetItems(), 2)
+	for _, item := range mixedCommerce.GetItems() {
+		require.Equal(t, "commerce", item.GetDomain())
+		require.True(t, item.GetCanEdit())
+	}
+
+	// 5. 无权角色（通配符 * 与 仅 edit 无 view）返回空列表且零存储读取，绝不泄漏任何开关值
+	resetReadLog()
+	wildResp, err := srv.ListFeatureSettings(wildCtx, &settingsv1.ListFeatureSettingsRequest{})
+	require.NoError(t, err)
+	require.Empty(t, wildResp.GetItems())
+	require.Zero(t, store.reads.Load())
+
+	editOnlyResp, err := srv.ListFeatureSettings(editOnlyCtx, &settingsv1.ListFeatureSettingsRequest{Domain: "auth"})
+	require.NoError(t, err)
+	require.Empty(t, editOnlyResp.GetItems())
+	require.Zero(t, store.reads.Load())
+
+	// 6. 实时撤销数据库权限后立即生效
+	require.NoError(t, db.Delete(&model.RoleMenu{ID: 1814}).Error)
+	afterRevoke, err := srv.ListFeatureSettings(mixedCtx, &settingsv1.ListFeatureSettingsRequest{Domain: "vpn"})
+	require.NoError(t, err)
+	require.Empty(t, afterRevoke.GetItems(), "撤销 vpn:settings:view 后必须立即过滤掉 VPN 开关")
+
+	// 7. 参数校验与失效身份边界
+	_, err = srv.ListFeatureSettings(fullCtx, &settingsv1.ListFeatureSettingsRequest{Mode: "fast"})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	_, err = srv.ListFeatureSettings(fullCtx, &settingsv1.ListFeatureSettingsRequest{Domain: "unknown"})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	_, err = srv.ListFeatureSettings(t.Context(), &settingsv1.ListFeatureSettingsRequest{})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	_, err = srv.ListFeatureSettings(frozenUserCtx, &settingsv1.ListFeatureSettingsRequest{})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	_, err = srv.ListFeatureSettings(frozenTenantCtx, &settingsv1.ListFeatureSettingsRequest{})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+}
+
+func TestSettingsService_LegacyParamIsolationForAuthKeys(t *testing.T) {
+	fixture, _, proxy, _, _ := setupSettingsFixtureDB(t)
+	db := fixture.svcCtx.DB
+	require.NoError(t, db.Create(&[]model.Menu{
+		{ID: 1651, Code: "auth_param_view", Category: 2, Action: authv1.PermissionSettingsView, Status: 1},
+		{ID: 1652, Code: "auth_param_edit", Category: 2, Action: authv1.PermissionSettingsEdit, Status: 1},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.RoleMenu{
+		{ID: 1851, RoleID: 501, MenuID: 1651},
+		{ID: 1852, RoleID: 501, MenuID: 1652},
+	}).Error)
+
+	srv := NewSystemServer(fixture.svcCtx, WithSettingsRedisStore(proxy))
+	ctx := incomingIdentityCtx(t.Context(), "100001", 100)
+
+	// 模拟 000033 迁移后的现场：旧 account.registerUser 已逻辑删除，新 settings.auth.register.enabled 已写入受管记录
+	require.NoError(t, db.WithContext(tenant.WithTenant(t.Context(), "100001")).Create(&model.Param{
+		ID:         snowflake.ID(99001),
+		TenantID:   "100001",
+		ParamName:  "旧注册开关",
+		ParamKey:   "account.registerUser",
+		ParamValue: "false",
+		Status:     1,
+		IsDeleted:  1,
+	}).Error)
+
+	normalResp, err := srv.SaveParam(ctx, &systemv1.SaveParamRequest{
+		ParamName:  "普通站点参数",
+		ParamKey:   "site.notice.banner",
+		ParamValue: "welcome",
+	})
+	require.NoError(t, err)
+
+	// 通过受管入口写入 settings.auth.register.enabled = true
+	_, err = srv.UpdateManagedSetting(ctx, &settingsv1.UpdateManagedSettingRequest{
+		Key:             authv1.KeyRegisterEnabled,
+		ExpectedVersion: 0,
+		Value:           &settingsv1.UpdateManagedSettingRequest_BoolValue{BoolValue: true},
+	})
+	require.NoError(t, err)
+
+	var managed model.Param
+	require.NoError(t, db.WithContext(ctx).Where("param_key = ? AND is_deleted = 0", authv1.RegisterEnabled.StorageKey()).Take(&managed).Error)
+
+	// 1. ListParams 屏蔽 settings.auth.* 且不显示已软删的 account.registerUser
+	listed, err := srv.ListParams(ctx, &systemv1.ListParamsRequest{Current: 1, Size: 20})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, listed.GetTotal())
+	require.Len(t, listed.GetRecords(), 1)
+	require.Equal(t, "site.notice.banner", listed.GetRecords()[0].GetParamKey())
+
+	for _, searchKey := range []string{"settings.auth.", "register", "account.registerUser"} {
+		filtered, listErr := srv.ListParams(ctx, &systemv1.ListParamsRequest{Current: 1, Size: 20, ParamKey: searchKey})
+		require.NoError(t, listErr)
+		require.Zero(t, filtered.GetTotal(), "搜索 %q 不应暴露受管认证开关或已软删旧键", searchKey)
+	}
+
+	// 2. SaveParam 禁止新增、改名或直接编辑 settings.auth.*（含大小写及空白变体）
+	for _, reserved := range []string{
+		authv1.RegisterEnabled.StorageKey(),
+		"SETTINGS.AUTH.PASSWORD_RESET.ENABLED",
+		" \tsettings.auth.login.remember_enabled\n",
+	} {
+		_, err = srv.SaveParam(ctx, &systemv1.SaveParamRequest{
+			ParamName:  "非法写入",
+			ParamKey:   reserved,
+			ParamValue: "false",
+		})
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "SaveParam 必须拒绝保留键 %q", reserved)
+	}
+	_, err = srv.SaveParam(ctx, &systemv1.SaveParamRequest{
+		Id:         managed.ID.Int64(),
+		ParamName:  "尝试篡改受管注册开关",
+		ParamKey:   authv1.RegisterEnabled.StorageKey(),
+		ParamValue: "false",
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 3. DeleteParams 拒绝单删或混删受管认证开关
+	_, err = srv.DeleteParams(ctx, &systemv1.DeleteParamsRequest{Ids: []int64{managed.ID.Int64()}})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = srv.DeleteParams(ctx, &systemv1.DeleteParamsRequest{Ids: []int64{normalResp.GetId(), managed.ID.Int64()}})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 4. 受管读取与聚合查询不受已软删旧 account.registerUser 干扰，仍返回 true (v1)
+	got, err := srv.GetManagedSetting(ctx, &settingsv1.GetManagedSettingRequest{
+		Key:      authv1.KeyRegisterEnabled,
+		ReadMode: settings.ReadAuthoritative,
+	})
+	require.NoError(t, err)
+	require.True(t, got.GetRecord().GetBoolValue())
+	require.EqualValues(t, 1, got.GetRecord().GetVersion())
+
+	feat, err := srv.ListFeatureSettings(ctx, &settingsv1.ListFeatureSettingsRequest{Mode: "authoritative", Domain: "auth"})
+	require.NoError(t, err)
+	require.Len(t, feat.GetItems(), 3)
+	require.Equal(t, authv1.KeyRegisterEnabled, feat.GetItems()[0].GetKey())
+	require.True(t, feat.GetItems()[0].GetEnabled())
 }

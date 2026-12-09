@@ -68,3 +68,9 @@ SQLite迁移测试仅对000017使用等价表达式索引。下述本机迁移�
 通过pkg/migration.Runner成功应用000017。回读确认blade_user.email长度254，active_account/active_email均为STORED GENERATED，uk_user_active_account/uk_user_active_email均为两个字段组成的唯一索引。原有2条用户记录在迁移前后的数据SHA-256完全一致；再次运行Runner.Up无新增执行项，台账最新版本为000017。
 
 本轮未重启Auth、System、Gateway或前端，未向真实邮箱发送验证码。后续由用户重启加载新代码，再开展已登记的页面及真实收件验收。临时Nacos配置缓存已清理。
+
+## 后续演进：统一系统设置中心收口（REQ-2026-055）
+
+- **自助注册开关单一事实源**：PostgreSQL 迁移 `000033_system_settings_center.up.sql` 已将各租户历史有效 `blade_param.account.registerUser` 幂等迁移至受管设置键 `settings.auth.register.enabled`（`lock_version = 1`）并逻辑删除旧行；`services/auth` 已彻底移除对 `blade_param.account.registerUser` 的跨服务直查及静态配置 `Auth.RegisterEnabled` 的运行期判定（`deploy/nacos/*/auth-api-*.yaml` 已同步清理）。
+- **分层读模式与 Fail-Closed**：`GetRegisterConfig` 改由 `SettingsService`（`ReadCached`）读取 `auth.register.enabled` 与动态 `passwordMinLength`（上游不可用 fail-closed 返回 `enabled=false`）；`CheckRegistration`、`SendRegistrationCode`、`Register` 强制使用 `ReadAuthoritative` 校验开关，关闭时返回业务码 `48310`（`AuthRegisterDisabled`），上游不可用返回 `Unavailable`。
+- **找回密码、保持登录与安全策略**：`auth.password_reset.enabled`（`48311`）、`auth.login.remember_enabled`（与 `BrowserSessionEnabled` 双门控，关闭返回 `48312` 且不影响既有会话刷新/登出）以及按租户动态生效的防爆破/密码最小长度策略（`auth_security`）统一由系统设置中心托管，详见 [租户运行时受管配置接入指南](runtime-settings-guide.md)。

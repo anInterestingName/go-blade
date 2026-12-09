@@ -73,7 +73,7 @@ func TestVPNAndFulfillmentContractLoad(t *testing.T) {
 
 	vpnSvc, ok := reg.Service(v1.VPNService_ServiceDesc.ServiceName)
 	require.True(t, ok)
-	require.Len(t, vpnSvc.Methods, 29)
+	require.Len(t, vpnSvc.Methods, 30)
 	require.Equal(t, "vpn", vpnSvc.LogicalService)
 	require.True(t, vpnSvc.GatewayExposed)
 	require.Equal(t, contract.BackendAuthRealtimeResolve, vpnSvc.BackendAuthMode)
@@ -116,7 +116,7 @@ func TestVPNAndFulfillmentContractLoad(t *testing.T) {
 
 	fulSvc, ok := reg.Service(fulfillmentv1.FulfillmentService_ServiceDesc.ServiceName)
 	require.True(t, ok)
-	require.Len(t, fulSvc.Methods, 5)
+	require.Len(t, fulSvc.Methods, 7)
 	require.Equal(t, "vpn", fulSvc.LogicalService)
 	require.False(t, fulSvc.GatewayExposed)
 	require.Equal(t, contract.BackendAuthGatewayDelegated, fulSvc.BackendAuthMode)

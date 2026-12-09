@@ -19,6 +19,7 @@ import (
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -122,8 +123,8 @@ func (s *EmailLogic) emailActor(ctx context.Context, password string) (*model.Us
 	return &user, nil
 }
 
-// GetEmailLoginConfig 返回公开邮箱登录与验证码功能开关：
-// 当接入 System MailService 时实时探测当前租户发信就绪态，否则回退本地 SMTP 配置与数据库检查。
+// GetEmailLoginConfig 返回公开邮箱登录、找回密码开关与验证码功能就绪态：
+// 当接入 System MailService 时实时探测当前租户发信就绪态，并结合受管开关 auth.password_reset.enabled（ReadCached，异常 fail-closed）。
 func (s *EmailLogic) GetEmailLoginConfig(ctx context.Context, req *authv1.EmailConfigRequest) (*authv1.EmailConfigResponse, error) {
 	out := &authv1.EmailConfigResponse{PasswordEmailRequired: s.svcCtx.Config.Auth.PasswordEmailRequired}
 	if s.emailReady(ctx) == nil {
@@ -131,6 +132,11 @@ func (s *EmailLogic) GetEmailLoginConfig(ctx context.Context, req *authv1.EmailC
 			ping, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()
 			out.Enabled = db.PingContext(ping) == nil
+		}
+	}
+	if out.Enabled {
+		if enabled, err := readRuntimeAuthSwitch(ctx, s.svcCtx, "", authv1.PasswordResetEnabled, settings.ReadCached); err == nil {
+			out.PasswordResetEnabled = enabled
 		}
 	}
 	return out, nil

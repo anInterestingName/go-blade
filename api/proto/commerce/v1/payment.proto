@@ -1209,6 +1209,10 @@ message DirectPurchase {
   string expires_at = 21;
   string created_at = 22;
   string updated_at = 23;
+  string original_points = 24;
+  string credit_points = 25;
+  string vpn_change_action = 26;
+  string quote_expires_at = 27;
 }
 
 // DirectPurchaseCheckout 返回直付下单或详情轮询的意图、收银指令与快速成交订单详情。

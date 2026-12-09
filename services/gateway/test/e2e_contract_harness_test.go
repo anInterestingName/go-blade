@@ -688,6 +688,20 @@ func e2eContractNewStackWithHydra(t *testing.T, hydraAdminURL string) *e2eContra
 		tenant_id TEXT NOT NULL DEFAULT '000000',
 		create_time DATETIME NOT NULL
 	)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE IF NOT EXISTS blade_system_setting_doc (
+		id INTEGER PRIMARY KEY,
+		group_key TEXT NOT NULL,
+		payload_json TEXT NOT NULL,
+		lock_version INTEGER NOT NULL DEFAULT 1,
+		tenant_id TEXT NOT NULL DEFAULT '000000',
+		create_user INTEGER NOT NULL DEFAULT 0,
+		create_dept INTEGER NOT NULL DEFAULT 0,
+		create_time DATETIME NOT NULL,
+		update_user INTEGER NOT NULL DEFAULT 0,
+		update_time DATETIME NOT NULL,
+		status INTEGER NOT NULL DEFAULT 1,
+		is_deleted INTEGER NOT NULL DEFAULT 0
+	)`).Error)
 
 	deskServer, err := desktestkit.NewEmbeddedDeskServer(db, broker)
 	require.NoError(t, err)
@@ -954,6 +968,10 @@ func e2eContractSeedDatabase(t *testing.T, db *gorm.DB) {
 		commercev1.PermissionShopView, commercev1.PermissionShopRedeem, commercev1.PermissionMyAssets,
 		commercev1.PermissionMyOrders, commercev1.PermissionMyDelivery,
 		vpnv1.PermissionSettingsView, vpnv1.PermissionSettingsEdit,
+		authv1.PermissionSettingsView, authv1.PermissionSettingsEdit,
+		"system:settings:general:view", "system:settings:general:edit",
+		"system:settings:legal:view", "system:settings:legal:edit",
+		"system:settings:security:view", "system:settings:security:edit",
 		vpnv1.PermissionSubscriptionGrant, vpnv1.PermissionSubscriptionView, vpnv1.PermissionSubscriptionLink,
 		"user:list", "user:add", "user:edit", "user:delete", "user:export", "user:reset",
 		"dept:add", "dept:delete", "role:list", "role:add", "role:delete",

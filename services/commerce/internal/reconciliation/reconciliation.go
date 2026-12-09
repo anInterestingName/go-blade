@@ -203,21 +203,38 @@ func checkOrder(ctx context.Context, s *domain.Session, out *v1.ReconcileResult,
 		}
 		return err
 	}
-	var entry model.AssetEntry
-	err = s.Table("asset_entry").Where("id = ? AND account_id IN (?)", st.AssetEntryID, domain.Scope(ctx, s.Live("asset_account"), "owner_dept_id", "owner_id").Select("id").Where("owner_id = ?", o.BuyerID)).Take(&entry).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
 	entryBad := false
-	entryLoaded := err == nil
-	if err != nil {
-		if restricted(ctx) {
-			out.Truncated = true
-		} else {
-			entryBad = true
+	entryLoaded := false
+	var entry model.AssetEntry
+	if o.TotalPoints == 0 {
+		// 0 实付升档单无 REDEMPTION 账本流水，仅核对结算金额与空条目。
+		entryBad = st.AssetEntryID != nil || st.Amount != 0
+		if !entryBad {
+			var redemptionCount int64
+			if err := s.Table("asset_entry").Where("source_type = 'REDEMPTION' AND source_id = ?", o.ID).Count(&redemptionCount).Error; err != nil {
+				return err
+			}
+			if redemptionCount != 0 {
+				entryBad = true
+			}
 		}
+	} else if st.AssetEntryID == nil || *st.AssetEntryID <= 0 {
+		entryBad = true
 	} else {
-		entryBad = entry.Delta != -o.TotalPoints || entry.SourceType != "REDEMPTION" || entry.SourceID != o.ID
+		err = s.Table("asset_entry").Where("id = ? AND account_id IN (?)", *st.AssetEntryID, domain.Scope(ctx, s.Live("asset_account"), "owner_dept_id", "owner_id").Select("id").Where("owner_id = ?", o.BuyerID)).Take(&entry).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		entryLoaded = err == nil
+		if err != nil {
+			if restricted(ctx) {
+				out.Truncated = true
+			} else {
+				entryBad = true
+			}
+		} else {
+			entryBad = entry.Delta != -o.TotalPoints || entry.SourceType != "REDEMPTION" || entry.SourceID != o.ID
+		}
 	}
 	methodValid := validOrderSettlementFields(o)
 	directBad := false
@@ -228,7 +245,12 @@ func checkOrder(ctx context.Context, s *domain.Session, out *v1.ReconcileResult,
 			return dpErr
 		}
 	}
-	if !methodValid || entryBad || directBad || st.Method != "POINTS" || st.Unit != "POINT" || st.Amount != o.TotalPoints || item.TotalPoints != o.TotalPoints || item.PointsPrice <= 0 || item.Quantity < 1 || item.PointsPrice > math.MaxInt64/int64(item.Quantity) || item.TotalPoints != item.PointsPrice*int64(item.Quantity) {
+	expectedOriginal := o.OriginalPoints
+	if expectedOriginal == 0 && o.CreditPoints == 0 && o.VPNChangeAction != "upgrade" {
+		expectedOriginal = o.TotalPoints
+	}
+	creditValid := o.OriginalPoints >= 0 && o.CreditPoints >= 0 && o.CreditPoints <= expectedOriginal && expectedOriginal-o.CreditPoints == o.TotalPoints
+	if !methodValid || !creditValid || entryBad || directBad || st.Method != "POINTS" || st.Unit != "POINT" || st.Amount != o.TotalPoints || item.TotalPoints != expectedOriginal || item.PointsPrice <= 0 || item.Quantity < 1 || item.PointsPrice > math.MaxInt64/int64(item.Quantity) || item.TotalPoints != item.PointsPrice*int64(item.Quantity) {
 		finding(out, "ORDER_SETTLEMENT", o.ID)
 	}
 	if item.DeliveryType == model.DeliveryService {
@@ -299,8 +321,15 @@ func checkOrder(ctx context.Context, s *domain.Session, out *v1.ReconcileResult,
 }
 
 func validOrderSettlementFields(o model.Order) bool {
-	if o.TotalPoints <= 0 || o.BalancePoints < 0 || o.CashPoints < 0 || o.CashAmountFen < 0 {
+	if o.TotalPoints < 0 || o.BalancePoints < 0 || o.CashPoints < 0 || o.CashAmountFen < 0 {
 		return false
+	}
+	if o.TotalPoints == 0 {
+		if !(o.VPNChangeAction == "upgrade" && o.OriginalPoints > 0 && o.CreditPoints == o.OriginalPoints) {
+			return false
+		}
+		return (o.SettlementMethod == model.AssetPoints || o.SettlementMethod == model.SettlementBalance) &&
+			o.BalancePoints == 0 && o.CashPoints == 0 && o.CashAmountFen == 0 && o.CashMethod == "" && o.DirectPurchaseID == nil
 	}
 	if o.BalancePoints > o.TotalPoints || o.TotalPoints-o.BalancePoints != o.CashPoints || o.CashPoints != o.CashAmountFen {
 		return false
@@ -346,6 +375,8 @@ func checkDirectOrderSettlement(
 		dp.IntentState != model.DirectPurchaseStateCompleted ||
 		dp.OrderID == nil || *dp.OrderID != o.ID ||
 		dp.TotalPoints != o.TotalPoints ||
+		(dp.OriginalPoints > 0 && o.OriginalPoints > 0 && dp.OriginalPoints != o.OriginalPoints) ||
+		dp.CreditPoints != o.CreditPoints ||
 		dp.ExpectedBalancePoints != o.BalancePoints ||
 		dp.CashPoints != o.CashPoints ||
 		dp.CashAmountFen != o.CashAmountFen ||

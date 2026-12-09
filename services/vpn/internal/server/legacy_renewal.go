@@ -59,6 +59,7 @@ func AuditLegacyRenewal(ctx context.Context, db *gorm.DB, buyer snowflake.ID, pr
 	if apply {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
+	hasLifecycleCols := hasSubscriptionLifecycleCols(db)
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if apply {
 			if err := lockAccountOwner(ctx, tx, buyer); err != nil {
@@ -75,11 +76,17 @@ func AuditLegacyRenewal(ctx context.Context, db *gorm.DB, buyer snowflake.ID, pr
 			return err
 		}
 		now := time.Now().UTC()
-		subject := subscription{OwnerUserID: buyer, VPNAccountID: &acct.ID, TenantID: tid}
 		var root subscription
-		err = committedSubscriptionPeriods(ctx, tx, subject, now).
-			Where("status = ? AND starts_at <= ? AND panel_key = ?", subscriptionDelivered, now.Unix(), acct.PanelKey).
-			Order("starts_at DESC, id DESC").Take(&root).Error
+		rootQuery := subscriptionRows(ctx, tx).
+			Where("owner_user_id = ? AND vpn_account_id = ? AND renewal_subscription_id IS NULL AND GREATEST(expires_at, service_expires_at) > ?",
+				buyer, acct.ID, now.Unix()).
+			Where("(status = ? OR (status = ? AND holds_slot = ? AND starts_at > 0))",
+				subscriptionDelivered, subscriptionQueued, subscriptionSlotFree).
+			Where("status = ? AND starts_at <= ? AND panel_key = ?", subscriptionDelivered, now.Unix(), acct.PanelKey)
+		if hasLifecycleCols {
+			rootQuery = rootQuery.Where("cancel_state = 0 AND superseded_by_id IS NULL")
+		}
+		err = rootQuery.Order("starts_at DESC, id DESC").Take(&root).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			out.Reason = "no_current_subscription"
 			return nil
@@ -103,13 +110,36 @@ func AuditLegacyRenewal(ctx context.Context, db *gorm.DB, buyer snowflake.ID, pr
 		if err != nil {
 			return err
 		}
-		idle, err := renewalAccountIdle(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		pending, err := accountRenewalPending(ctx, tx, root)
-		if err != nil {
-			return err
+		var idle, pending bool
+		if hasLifecycleCols {
+			idle, err = renewalAccountIdle(ctx, tx, root)
+			if err != nil {
+				return err
+			}
+			pending, err = accountRenewalPending(ctx, tx, root, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+		} else {
+			var writing int64
+			if err := exactVPNTenant(tx.WithContext(ctx).Model(&accountOperation{}), "tenant_id", root.TenantID).
+				Where("account_id = ? AND status IN (1, 2, 3) AND is_deleted = 0", root.VPNAccountID).Count(&writing).Error; err != nil {
+				return err
+			}
+			if writing == 0 {
+				if err := subscriptionRows(ctx, tx).Where("vpn_account_id = ? AND id <> ? AND status BETWEEN ? AND ?",
+					root.VPNAccountID, root.ID, subscriptionSending, subscriptionConfirming).Count(&writing).Error; err != nil {
+					return err
+				}
+			}
+			idle = writing == 0
+			var count int64
+			if err := subscriptionRows(ctx, tx).Where(`owner_user_id = ? AND vpn_account_id = ? AND renewal_subscription_id IS NOT NULL
+				AND (status BETWEEN ? AND ? OR traffic_state = ?)`,
+				root.OwnerUserID, root.VPNAccountID, subscriptionQueued, subscriptionConfirming, trafficPrepared).Count(&count).Error; err != nil {
+				return err
+			}
+			pending = count > 0
 		}
 		if !idle || pending {
 			out.Reason = "account_pending"

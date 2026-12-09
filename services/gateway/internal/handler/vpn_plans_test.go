@@ -68,11 +68,12 @@ func (m *vpnPlanMock) ListPlans(_ context.Context, in *v1.ListPlansRequest, _ ..
 			Code:     "hk-30",
 			State:    "published",
 			Revision: 2,
+			Tier:     10,
 			Published: &v1.PlanVersion{
 				Id:          9223372036854775806,
 				Number:      1,
 				PublishedAt: "2026-12-03T10:00:00Z",
-				Terms:       &v1.PlanTerms{Name: "HK 套餐", DurationDays: 30, QuotaBytes: 107374182400, PoolKey: "hk"},
+				Terms:       &v1.PlanTerms{Name: "HK 套餐", DurationDays: 30, QuotaBytes: 107374182400, PoolKey: "hk", Tier: 10},
 			},
 		}},
 	}, nil
@@ -87,12 +88,13 @@ func (m *vpnPlanMock) GetPlan(_ context.Context, in *v1.PlanIDRequest, _ ...grpc
 		Code:     "hk-30",
 		State:    "published",
 		Revision: 2,
+		Tier:     10,
 	}, nil
 }
 
 func (m *vpnPlanMock) CreatePlan(_ context.Context, in *v1.CreatePlanRequest, _ ...grpc.CallOption) (*v1.PlanView, error) {
 	m.create = in
-	return &v1.PlanView{Id: 9223372036854775807, Code: in.Code, State: "draft", Revision: 1,
+	return &v1.PlanView{Id: 9223372036854775807, Code: in.Code, State: "draft", Revision: 1, Tier: in.GetTerms().GetTier(),
 		Draft: &v1.PlanVersion{Id: 9223372036854775806, Number: 1, Terms: in.Terms}}, nil
 }
 
@@ -148,6 +150,12 @@ func TestVPNPlanRoutes(t *testing.T) {
 	require.Contains(t, out.Body.String(), `"quotaBytes":"9223372036854775807"`)
 	require.Contains(t, out.Body.String(), `"id":"9223372036854775806"`)
 	require.Equal(t, "no-store", out.Header().Get("Cache-Control"))
+	out = call(http.MethodPost, "/create", strings.Replace(create, `,"poolKey":"hk"`, `,"poolKey":"hk","tier":1000000`, 1), 7)
+	require.Contains(t, out.Body.String(), `"success":true`)
+	require.EqualValues(t, 1000000, mock.create.GetTerms().GetTier())
+	require.Contains(t, out.Body.String(), `"tier":1000000`)
+	out = call(http.MethodPost, "/create", strings.Replace(create, `,"poolKey":"hk"`, `,"poolKey":"hk","tier":1000001`, 1), 7)
+	require.Contains(t, out.Body.String(), `"success":false`)
 	out = call(http.MethodPost, "/create", strings.Replace(create, `,"poolKey":"hk"`, "", 1), 7)
 	require.Contains(t, out.Body.String(), `"success":true`)
 	require.Empty(t, mock.create.GetTerms().GetPoolKey())

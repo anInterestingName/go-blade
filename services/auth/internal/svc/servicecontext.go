@@ -7,8 +7,10 @@ import (
 	"time"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/settings"
 	"google.golang.org/grpc"
 
 	"github.com/go-blade/pkg/database"
@@ -35,6 +37,12 @@ type ServiceContext struct {
 	ClientAdmin hydra.ClientAdmin
 	// SystemClient 每次客户端管理操作实时复核账号和权限。
 	SystemClient systemv1.SystemServiceClient
+	// SettingsRPC 调用 System 托管的 settings.v1.SettingsService 读取运行时开关与租户安全策略。
+	SettingsRPC settingsv1.SettingsServiceClient
+	// SettingsClient 封装类型化布尔受管设置客户端，复用 SettingsRPC。
+	SettingsClient *settings.Client
+	// LoginFailures 维护当前 ServiceContext 隔离的进程内登录失败计数存储（Redis 故障时兜底）。
+	LoginFailures *LoginFailureStore
 	// MailClient 调用 System 托管的 mail.v1.MailService 执行动态发信与运行时就绪探测。
 	MailClient mailv1.MailServiceClient
 	// MailSender 只在接入 MailService 或显式启用本地邮箱功能时配置，测试可注入隔离收件箱。
@@ -97,6 +105,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Redis:          rds,
 		DB:             db,
 		HydraClient:    hydraClient,
+		LoginFailures:  NewLoginFailureStore(),
 	}
 	if c.Auth.HydraAdminURL != "" {
 		result.ClientAdmin = hydra.NewHTTPAdminClient(c.Auth.HydraAdminURL)
@@ -109,6 +118,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		result.systemConn = conn
 		result.SystemClient = systemv1.NewSystemServiceClient(conn)
 		result.UseMailClient(mailv1.NewMailServiceClient(conn))
+		result.UseSettingsClient(settingsv1.NewSettingsServiceClient(conn))
 	} else if c.Email.Enabled && c.Email.Validate() == nil {
 		result.MailSender = &mail.SMTPSender{Config: c.Email}
 		result.MailQueue = mail.NewDispatcher(result.MailSender)
@@ -132,6 +142,27 @@ func (s *ServiceContext) UseMailClient(client mailv1.MailServiceClient) {
 	}
 	s.MailSender = mail.NewSystemSender(client)
 	s.MailQueue = mail.NewDispatcher(s.MailSender)
+}
+
+var fallbackLoginFailureStore = NewLoginFailureStore()
+
+// UseSettingsClient 注入 SettingsServiceClient 并装配类型化运行时设置客户端。
+// 传入 nil 时清空设置客户端，所有运行期受管开关回落至严格 fail-closed 状态。
+func (s *ServiceContext) UseSettingsClient(client settingsv1.SettingsServiceClient) {
+	s.SettingsRPC = client
+	if client == nil {
+		s.SettingsClient = nil
+		return
+	}
+	s.SettingsClient = settings.NewClient(client, settings.ClientConfig{})
+}
+
+// LoginFailureStore 返回当前 ServiceContext 绑定的进程内登录失败计数存储。
+func (s *ServiceContext) LoginFailureStore() *LoginFailureStore {
+	if s != nil && s.LoginFailures != nil {
+		return s.LoginFailures
+	}
+	return fallbackLoginFailureStore
 }
 
 // Close 排空异步邮件投递队列并释放认证服务的系统权限连接。

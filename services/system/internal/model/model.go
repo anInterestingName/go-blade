@@ -4,6 +4,7 @@ package model
 import (
 	"time"
 
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/snowflake"
 )
 
@@ -696,4 +697,20 @@ type SettingAudit struct {
 // TableName 指定受管配置变更审计数据表名。
 func (SettingAudit) TableName() string {
 	return "blade_setting_audit"
+}
+
+// SystemSettingDoc 租户结构化运行时设置文档实体，映射数据库表 `blade_system_setting_doc`。
+type SystemSettingDoc struct {
+	database.TenantEntity
+	// GroupKey 设置文档组键（general / legal / auth_security）。
+	GroupKey string `gorm:"column:group_key;type:varchar(64);not null;index:idx_system_setting_doc_tenant_group" json:"group_key"`
+	// PayloadJSON 强类型 JSON 文档载荷（PostgreSQL 列类型为 jsonb）。
+	PayloadJSON string `gorm:"column:payload_json;type:text;not null" json:"payload_json"`
+	// LockVersion 乐观并发控制版本号（首次显式保存从 1 起递增）。
+	LockVersion int64 `gorm:"column:lock_version;type:bigint;not null;default:1" json:"lock_version"`
+}
+
+// TableName 指定租户结构化设置文档数据表名。
+func (SystemSettingDoc) TableName() string {
+	return "blade_system_setting_doc"
 }

@@ -421,6 +421,7 @@ func exerciseVPNSubscriptions(t *testing.T, db *gorm.DB, plan *v1.PlanView) {
 		checkErr(t, mallRow.Update("status", subscriptionQueued).Error)
 		hk.mu.Lock()
 		hk.users["shared"]["used_traffic"] = int64(90)
+		hk.users["shared"]["lifetime_used_traffic"] = int64(90)
 		hk.mu.Unlock()
 		hk.loseChange.Store(true)
 		dueNow()
@@ -554,6 +555,7 @@ func exerciseVPNSubscriptions(t *testing.T, db *gorm.DB, plan *v1.PlanView) {
 		hk.mu.Lock()
 		hk.users[owned.Username]["status"] = "limited"
 		hk.users[owned.Username]["used_traffic"] = activeRetry.GetQuotaBytes()
+		hk.users[owned.Username]["lifetime_used_traffic"] = activeRetry.GetQuotaBytes()
 		hk.mu.Unlock()
 		firstQuote, err := client.PreviewPurchase(shop, previewRequest)
 		checkErr(t, err)

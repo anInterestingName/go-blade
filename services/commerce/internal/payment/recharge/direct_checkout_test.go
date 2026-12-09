@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
@@ -882,4 +883,127 @@ func TestCheckoutDirectPurchase_ComboPayPolicyGuard(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, pureOut.Intent.UseBalance)
 	require.Equal(t, "1000", pureOut.Intent.CashAmountFen)
+}
+
+// TestCheckoutDirectPurchase_VPNUpgradeAndRefundLock 验证：
+// - 直付/组合支付升档按 UpgradeQuote 折抵后 PayablePoints 计价，并将支付单过期时间裁剪为 min(checkoutTTL, quote.ExpiresAt)
+// - 0实付全额折抵升档拦截返回 CommerceBalanceSufficient (48234)
+// - 直付关联原单 upgrade_credit_locked=true 时拦截 Refund 与 ApplyMyRefundScoped (48240)
+func TestCheckoutDirectPurchase_VPNUpgradeAndRefundLock(t *testing.T) {
+	svc, db, _, _ := setupDirectCheckoutFixture(t)
+	require.NoError(t, db.Exec(`CREATE TABLE IF NOT EXISTS blade_commerce_fulfillment_task (
+		id INTEGER PRIMARY KEY,
+		order_id INTEGER NOT NULL,
+		tenant_id TEXT NOT NULL,
+		state INTEGER NOT NULL,
+		is_deleted INTEGER NOT NULL DEFAULT 0
+	)`).Error)
+	buyerCtx := directPayBuyerCtx(903)
+	adminCtx := database.WithDataScope(directPayBuyerCtx(1), database.DataScope{Type: database.DataScopeAll})
+	now := domain.Now()
+
+	prodID := snowflake.NextID()
+	vpnSKU := snowflake.NextID()
+	require.NoError(t, db.Table("blade_commerce_product").Create(&model.Product{
+		ID: prodID, CategoryID: 1, Code: "VPN-UP-PROD", Name: "VPN 专业版",
+		DeliveryType: model.DeliveryService, Sort: 1, TenantID: "shop",
+		CreateUser: 1, CreateDept: 10, CreateTime: now, UpdateUser: 1, UpdateTime: now, Status: model.ProductPublished,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_sku").Create(&model.SKU{
+		ID: vpnSKU, ProductID: prodID, Code: "VPN-PRO", Name: "30天", PointsPrice: 1500, SaleRevision: 3, LockVersion: 1,
+		Sort: 1, TenantID: "shop", CreateUser: 1, CreateDept: 10, CreateTime: now, UpdateUser: 1, UpdateTime: now, Status: model.SKUEnabled,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_service_binding").Create(&model.ServiceBinding{
+		SKUID: vpnSKU, ProviderCode: "vpn", VersionID: "ver-pro", DisplayJSON: `{"id":"ver-pro"}`,
+		TenantID: "shop", CreateUser: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now,
+	}).Error)
+
+	subID := snowflake.NextID()
+	srcOrderID := snowflake.NextID()
+	require.NoError(t, db.Table("blade_commerce_order").Create(&model.Order{
+		ID: srcOrderID, OrderNo: "P" + srcOrderID.String(), BuyerID: 903, BuyerDeptID: 10,
+		SettlementMethod: model.AssetPoints, Unit: model.UnitPoint,
+		TotalPoints: 500, BalancePoints: 500, OriginalPoints: 500,
+		CompletedTime: now, TenantID: "shop", CreateUser: 903, CreateDept: 10, CreateTime: now, UpdateUser: 903, UpdateTime: now, Status: 1,
+	}).Error)
+
+	// 1. 0实付升档报价单 -> 返回 48234 引导走余额 0 元确认
+	zeroToken := strings.Repeat("b", 64)
+	require.NoError(t, db.Table("blade_commerce_upgrade_quote").Create(&model.UpgradeQuote{
+		ID: snowflake.NextID(), QuoteToken: zeroToken, BuyerID: 903, ProductID: prodID, SKUID: vpnSKU,
+		SaleRevision: 3, VersionID: "ver-pro", SourceSubscriptionID: subID, SourceOrderID: srcOrderID,
+		SourceTier: 1, TargetTier: 2, SourceStartsAt: now.Unix() - 100, SourceExpiresAt: now.Unix() + 1000,
+		OriginalPoints: 1500, CreditPoints: 1500, PayablePoints: 0, DetailJSON: `{"credit_points":1500,"payable_points":0}`,
+		QuotedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+		TenantID: "shop", CreateUser: 903, CreateTime: now, UpdateUser: 903, UpdateTime: now, Status: 1,
+	}).Error)
+	cat := &directCatalogStub{
+		verification: &DirectPurchaseVerification{
+			ProviderCode:            "vpn",
+			HasVPN:                  true,
+			VPNAction:               "upgrade",
+			VPNVersionID:            "ver-pro",
+			VPNSourceSubscriptionID: subID,
+		},
+	}
+	_, err := svc.CheckoutDirectPurchaseWithCatalog(buyerCtx, cat, &v1.CheckoutDirectPurchaseRequest{
+		SkuId: vpnSKU.String(), Quantity: 1, SaleRevision: "3", UseBalance: false,
+		ExpectedCashAmountFen: "1500", Method: channel.Alipay, Terminal: channel.Desktop,
+		RequestId: "vpn-upgrade-zero-req-01", Confirmation: zeroToken,
+	})
+	assertCommerceCode(t, err, xerr.CommerceBalanceSufficient)
+
+	// 2. 正常折抵报价单（1500 - 400 = 1100，报价 90 秒后过期 < 支付默认 15 分钟 TTL）
+	seedAssetAccount(t, db, 903, 200, model.AccountActive)
+	validToken := strings.Repeat("c", 64)
+	quoteExp := now.Add(90 * time.Second).UTC()
+	require.NoError(t, db.Table("blade_commerce_upgrade_quote").Create(&model.UpgradeQuote{
+		ID: snowflake.NextID(), QuoteToken: validToken, BuyerID: 903, ProductID: prodID, SKUID: vpnSKU,
+		SaleRevision: 3, VersionID: "ver-pro", SourceSubscriptionID: subID, SourceOrderID: srcOrderID,
+		SourceTier: 1, TargetTier: 2, SourceStartsAt: now.Unix() - 100, SourceExpiresAt: now.Unix() + 1000,
+		OriginalPoints: 1500, CreditPoints: 400, PayablePoints: 1100, DetailJSON: `{"credit_points":400,"payable_points":1100}`,
+		QuotedAt: now, ExpiresAt: quoteExp,
+		TenantID: "shop", CreateUser: 903, CreateTime: now, UpdateUser: 903, UpdateTime: now, Status: 1,
+	}).Error)
+	out, err := svc.CheckoutDirectPurchaseWithCatalog(buyerCtx, cat, &v1.CheckoutDirectPurchaseRequest{
+		SkuId: vpnSKU.String(), Quantity: 1, SaleRevision: "3", UseBalance: true,
+		ExpectedBalancePoints: "200", ExpectedCashAmountFen: "900",
+		Method: channel.Alipay, Terminal: channel.Desktop,
+		RequestId: "vpn-upgrade-mixed-req-01", Confirmation: validToken,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1500", out.Intent.OriginalPoints)
+	require.Equal(t, "400", out.Intent.CreditPoints)
+	require.Equal(t, "1100", out.Intent.TotalPoints)
+	require.Equal(t, "upgrade", out.Intent.VpnChangeAction)
+	require.Equal(t, quoteExp.UTC().Format(time.RFC3339Nano), out.Intent.QuoteExpiresAt)
+	var payExpRow struct {
+		ExpiresAt time.Time
+	}
+	require.NoError(t, db.Table("blade_commerce_payment_order").Select("expires_at").Where("recharge_id = ?", out.Intent.RechargeId).Take(&payExpRow).Error)
+	require.False(t, payExpRow.ExpiresAt.After(quoteExp.Add(time.Second)), "支付单有效期必须裁剪到不晚于报价单过期时间")
+
+	// 3. 当直付对应成品单 upgrade_credit_locked=true 时，Refund 与 ApplyMyRefundScoped 均返回 48240
+	require.NoError(t, db.Table("blade_commerce_payment_order").
+		Where("recharge_id = ?", out.Intent.RechargeId).
+		Update("state", "PAID").Error)
+	require.NoError(t, db.Table("blade_commerce_recharge_order").
+		Where("id = ?", out.Intent.RechargeId).
+		Update("credit_state", "CREDITED").Error)
+	require.NoError(t, db.Table("blade_commerce_direct_purchase").
+		Where("id = ?", out.Intent.Id).
+		Updates(map[string]any{
+			"intent_state": model.DirectPurchaseStateCompleted,
+			"order_id":     srcOrderID,
+		}).Error)
+	require.NoError(t, db.Table("blade_commerce_order").Where("id = ?", srcOrderID).Update("upgrade_credit_locked", true).Error)
+
+	_, err = svc.Refund(adminCtx, &v1.RefundRechargeRequest{
+		RechargeId: out.Intent.RechargeId, Reason: "管理员试探退款", RequestId: "adm-refund-locked-01",
+	})
+	assertCommerceCode(t, err, xerr.CommerceUpgradeCreditRefundBlocked)
+	_, err = svc.ApplyMyRefundScoped(buyerCtx, &v1.ApplyMyRefundRequest{
+		RechargeId: out.Intent.RechargeId, Reason: "用户申请退款", RequestId: "usr-refund-locked-01",
+	}, true)
+	assertCommerceCode(t, err, xerr.CommerceUpgradeCreditRefundBlocked)
 }

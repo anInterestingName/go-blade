@@ -68,15 +68,25 @@ func (s Service) ApplyMyRefundScoped(ctx context.Context, req *v1.ApplyMyRefundR
 		}
 		if orderScene == model.OrderSceneDirectPurchase {
 			var dp struct {
-				IntentState string `gorm:"column:intent_state"`
+				IntentState string        `gorm:"column:intent_state"`
+				OrderID     *snowflake.ID `gorm:"column:order_id"`
 			}
 			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ? AND buyer_id = ?", rechargeID, tx.Actor.UserID)).
-				Select("intent_state").Take(&dp).Error
+				Select("intent_state, order_id").Take(&dp).Error
 			if errors.Is(dpErr, gorm.ErrRecordNotFound) {
 				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)
 			}
 			if dpErr != nil {
 				return dpErr
+			}
+			if dp.OrderID != nil && *dp.OrderID > 0 {
+				var locked bool
+				if err := tx.Live("order").Select("upgrade_credit_locked").Where("id = ?", *dp.OrderID).Scan(&locked).Error; err != nil {
+					return err
+				}
+				if locked {
+					return domain.Fail(xerr.CommerceUpgradeCreditRefundBlocked)
+				}
 			}
 			if dp.IntentState != model.DirectPurchaseStateFallbackCredited {
 				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)
@@ -1218,12 +1228,19 @@ func loadReviewPostPaidOrders(session *domain.Session, buyerID snowflake.ID, pai
 		}
 		if len(failedIDs) > 0 {
 			var refunded []snowflake.ID
-			if err := session.Table("settlement").Where("order_id IN ?", failedIDs).Where(`EXISTS (
-				SELECT 1 FROM blade_commerce_fulfillment_task t
-				JOIN blade_commerce_asset_entry e ON e.tenant_id = t.tenant_id AND e.source_id = t.id
-				WHERE t.tenant_id = blade_commerce_settlement.tenant_id AND t.order_id = blade_commerce_settlement.order_id
-				AND e.source_type = 'REVERSAL' AND e.reversal_of_id = blade_commerce_settlement.asset_entry_id
-				AND e.delta = blade_commerce_settlement.amount
+			if err := session.Table("settlement").Where("order_id IN ?", failedIDs).Where(`(
+				(blade_commerce_settlement.amount = 0 AND blade_commerce_settlement.asset_entry_id IS NULL AND EXISTS (
+					SELECT 1 FROM blade_commerce_fulfillment_task t
+					WHERE t.tenant_id = blade_commerce_settlement.tenant_id AND t.order_id = blade_commerce_settlement.order_id
+					AND t.state = 4 AND t.next_attempt IS NULL
+				))
+				OR EXISTS (
+					SELECT 1 FROM blade_commerce_fulfillment_task t
+					JOIN blade_commerce_asset_entry e ON e.tenant_id = t.tenant_id AND e.source_id = t.id
+					WHERE t.tenant_id = blade_commerce_settlement.tenant_id AND t.order_id = blade_commerce_settlement.order_id
+					AND e.source_type = 'REVERSAL' AND e.reversal_of_id = blade_commerce_settlement.asset_entry_id
+					AND e.delta = blade_commerce_settlement.amount
+				)
 			)`).Pluck("order_id", &refunded).Error; err != nil {
 				return nil, err
 			}

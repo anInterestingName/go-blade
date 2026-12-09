@@ -75,7 +75,9 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 		checked           *catalog.VerifiedPurchase
 		preFallbackReason string
 	)
-	if preDP.DeliveryType == model.DeliveryService {
+	if preDP.VPNChangeAction == "upgrade" && preDP.QuoteExpiresAt != nil && domain.Now().After(*preDP.QuoteExpiresAt) {
+		preFallbackReason = model.FallbackReasonQuoteExpired
+	} else if preDP.DeliveryType == model.DeliveryService {
 		buyerClaims := &jwt.BladeClaims{
 			TenantID: sysSession.Tenant,
 			UserID:   preDP.BuyerID.Int64(),
@@ -187,6 +189,59 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			}
 		}
 
+		now := domain.Now()
+		var (
+			lockedQuote       *model.UpgradeQuote
+			lockedSourceOrder *model.Order
+		)
+		if dp.VPNChangeAction == "upgrade" && fallbackReason == "" && product != nil && sku != nil {
+			if dp.QuoteExpiresAt != nil && now.After(*dp.QuoteExpiresAt) {
+				fallbackReason = model.FallbackReasonQuoteExpired
+			} else {
+				var quote model.UpgradeQuote
+				qErr := domain.Lock(tx.Live("upgrade_quote").Where("quote_token = ? AND buyer_id = ?", dp.VPNConfirmation, dp.BuyerID)).Take(&quote).Error
+				if errors.Is(qErr, gorm.ErrRecordNotFound) {
+					fallbackReason = model.FallbackReasonSaleChanged
+				} else if qErr != nil {
+					return qErr
+				} else if !quote.ExpiresAt.After(now) {
+					fallbackReason = model.FallbackReasonQuoteExpired
+				} else if quote.SKUID != dp.SKUID || quote.SaleRevision != dp.SaleRevision ||
+					quote.PayablePoints != dp.TotalPoints || quote.OriginalPoints != dp.OriginalPoints || quote.CreditPoints != dp.CreditPoints {
+					fallbackReason = model.FallbackReasonSaleChanged
+				} else if quote.ConsumedOrderID != nil {
+					fallbackReason = model.FallbackReasonVPNConflict
+				} else if checked == nil || checked.VPN == nil || checked.VPN.GetTerms().GetAction() != "upgrade" ||
+					checked.VPN.GetTerms().GetUpgrade() == nil ||
+					checked.VPN.GetTerms().GetUpgrade().GetSourceSubscriptionId() != quote.SourceSubscriptionID.String() {
+					fallbackReason = model.FallbackReasonVPNConflict
+				} else {
+					lockedQuote = &quote
+					if quote.SourceOrderID > 0 {
+						var srcOrder model.Order
+						sErr := domain.Lock(tx.Live("order").Where("id = ? AND buyer_id = ? AND status = 1", quote.SourceOrderID, dp.BuyerID)).Take(&srcOrder).Error
+						if errors.Is(sErr, gorm.ErrRecordNotFound) {
+							fallbackReason = model.FallbackReasonSaleChanged
+						} else if sErr != nil {
+							return sErr
+						} else if srcOrder.UpgradeCreditLocked {
+							fallbackReason = model.FallbackReasonVPNConflict
+						} else {
+							refunded, refErr := isOrderRefunded(tx, srcOrder.ID)
+							if refErr != nil {
+								return refErr
+							}
+							if refunded {
+								fallbackReason = model.FallbackReasonSaleChanged
+							} else {
+								lockedSourceOrder = &srcOrder
+							}
+						}
+					}
+				}
+			}
+		}
+
 		var account *model.AssetAccount
 		switch credit.CreditState {
 		case "PENDING":
@@ -244,6 +299,16 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			}
 		}
 
+		if fallbackReason == "" && lockedQuote != nil {
+			conflict, err := hasActiveUpgradeOrder(tx, dp.BuyerID, lockedQuote.SourceSubscriptionID)
+			if err != nil {
+				return err
+			}
+			if conflict {
+				fallbackReason = model.FallbackReasonVPNConflict
+			}
+		}
+
 		if fallbackReason == "" && account.Available < dp.TotalPoints {
 			fallbackReason = model.FallbackReasonInsufficientBalance
 		}
@@ -282,7 +347,6 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			}
 		}
 
-		now := domain.Now()
 		if fallbackReason != "" {
 			if err := tx.Live("direct_purchase").
 				Where("id = ? AND intent_state = ?", dp.ID, model.DirectPurchaseStatePaidPendingFulfill).
@@ -326,23 +390,55 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 		if balancePoints > 0 {
 			settlementMethod = model.SettlementMixed
 		}
+		originalPoints := dp.OriginalPoints
+		if originalPoints == 0 {
+			originalPoints = dp.TotalPoints
+		}
 		ord := model.Order{
-			ID:               orderID,
-			OrderNo:          "P" + orderID.String(),
-			BuyerID:          dp.BuyerID,
-			BuyerDeptID:      dp.BuyerDeptID,
-			SettlementMethod: settlementMethod,
-			Unit:             model.UnitPoint,
-			TotalPoints:      dp.TotalPoints,
-			BalancePoints:    balancePoints,
-			CashPoints:       dp.CashPoints,
-			CashAmountFen:    dp.CashAmountFen,
-			CashMethod:       dp.CashMethod,
-			DirectPurchaseID: &dp.ID,
-			CompletedTime:    now,
+			ID:                         orderID,
+			OrderNo:                    "P" + orderID.String(),
+			BuyerID:                    dp.BuyerID,
+			BuyerDeptID:                dp.BuyerDeptID,
+			SettlementMethod:           settlementMethod,
+			Unit:                       model.UnitPoint,
+			TotalPoints:                dp.TotalPoints,
+			BalancePoints:              balancePoints,
+			CashPoints:                 dp.CashPoints,
+			CashAmountFen:              dp.CashAmountFen,
+			CashMethod:                 dp.CashMethod,
+			DirectPurchaseID:           &dp.ID,
+			OriginalPoints:             originalPoints,
+			CreditPoints:               dp.CreditPoints,
+			CreditSourceOrderID:        dp.CreditSourceOrderID,
+			CreditSourceSubscriptionID: dp.CreditSourceSubscriptionID,
+			CreditDetailJSON:           dp.CreditDetailJSON,
+			VPNChangeAction:            dp.VPNChangeAction,
+			CompletedTime:              now,
 		}
 		if err := buyerTx.Insert(buyerCtx, &ord); err != nil {
 			return err
+		}
+		if lockedQuote != nil {
+			res := buyerTx.Live("upgrade_quote").
+				Where("id = ? AND consumed_order_id IS NULL", lockedQuote.ID).
+				Updates(buyerTx.Updates(map[string]any{"consumed_order_id": orderID}))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return domain.Fail(xerr.CommerceVPNPlanConflict)
+			}
+		}
+		if lockedSourceOrder != nil {
+			res := buyerTx.Live("order").
+				Where("id = ? AND upgrade_credit_locked = false", lockedSourceOrder.ID).
+				Updates(buyerTx.Updates(map[string]any{"upgrade_credit_locked": true}))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return domain.Fail(xerr.CommerceVPNPlanConflict)
+			}
 		}
 		resolved, err := catalog.ResolveSKUDeliveryWithSession(buyerCtx, &buyerTx, *product, *sku)
 		if err != nil {
@@ -359,7 +455,7 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			DeliveryType:   product.DeliveryType,
 			PointsPrice:    sku.PointsPrice,
 			Quantity:       dp.Quantity,
-			TotalPoints:    dp.TotalPoints,
+			TotalPoints:    sku.PointsPrice * int64(dp.Quantity),
 			UsageGuide:     resolved.UsageGuide,
 			ExchangeNotice: resolved.ExchangeNotice,
 			Refundable:     resolved.Refundable,
@@ -381,7 +477,7 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 		if err != nil {
 			return err
 		}
-		if _, err := settlement.Record(buyerCtx, &buyerTx, ord, *redemptionEntry); err != nil {
+		if _, err := settlement.Record(buyerCtx, &buyerTx, ord, redemptionEntry); err != nil {
 			return err
 		}
 		if product.DeliveryType == model.DeliveryService {
@@ -460,7 +556,10 @@ func classifyServicePrecheckError(err error) (reason string, retryable bool) {
 		return model.FallbackReasonNotSaleable, false
 	case isOrderCode(err, xerr.CommerceSaleChanged):
 		return model.FallbackReasonSaleChanged, false
-	case isOrderCode(err, xerr.CommerceVPNPlanConflict), isOrderCode(err, xerr.CommerceNotSaleable):
+	case isOrderCode(err, xerr.CommerceVPNPlanConflict),
+		isOrderCode(err, xerr.CommerceNotSaleable),
+		isOrderCode(err, xerr.CommerceVPNPendingRenewalsRequired),
+		isOrderCode(err, xerr.CommerceVPNDowngradePending):
 		return model.FallbackReasonVPNConflict, false
 	case isOrderCode(err, xerr.CommerceUnavailable):
 		return "", true

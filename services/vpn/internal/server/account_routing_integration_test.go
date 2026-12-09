@@ -33,16 +33,33 @@ type routingPanelMock struct {
 	hideCreated  atomic.Bool
 	loseCreate   atomic.Bool
 	loseChange   atomic.Bool
+	failChange   atomic.Bool
+	loseReset    atomic.Bool
 	rejectCreate atomic.Bool
+	rejectReset  atomic.Bool
 	creates      atomic.Int32
 	changes      atomic.Int32
+	resets       atomic.Int32
+}
+
+func mockInt64(v any) int64 {
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
 }
 
 func newRoutingPanel(t *testing.T, identity, protocol string) *routingPanelMock {
 	t.Helper()
 	admin := map[string]string{"username": identity}
 	mock := &routingPanelMock{users: map[string]map[string]any{
-		"shared": {"username": "shared", "status": "active", "used_traffic": 0, "data_limit": 10,
+		"shared": {"username": "shared", "status": "active", "used_traffic": 0, "lifetime_used_traffic": 0, "data_limit": 10,
 			"expire": 0, "created_at": testPanelAccountVersion, "admin": admin, "next_plan": nil},
 	}}
 	claims := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"sub":%q,"access":"admin"}`, identity)))
@@ -80,7 +97,7 @@ func newRoutingPanel(t *testing.T, identity, protocol string) *routingPanelMock 
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				return
 			}
-			body["status"], body["used_traffic"], body["created_at"] = "active", 0, testPanelAccountVersion
+			body["status"], body["used_traffic"], body["lifetime_used_traffic"], body["created_at"] = "active", 0, 0, testPanelAccountVersion
 			body["subscription_url"] = "/sub/fixture-native-link"
 			body["admin"], body["next_plan"] = admin, nil
 			mock.mu.Lock()
@@ -97,10 +114,16 @@ func newRoutingPanel(t *testing.T, identity, protocol string) *routingPanelMock 
 			_ = json.NewEncoder(w).Encode(body)
 			return
 		}
-		name, found := strings.CutPrefix(r.URL.Path, "/api/user/")
+		rest, found := strings.CutPrefix(r.URL.Path, "/api/user/")
 		if !found {
 			http.NotFound(w, r)
 			return
+		}
+		name := rest
+		isReset := false
+		if r.Method == http.MethodPost && strings.HasSuffix(rest, "/reset") {
+			name = strings.TrimSuffix(rest, "/reset")
+			isReset = true
 		}
 		if name != "shared" && mock.hideCreated.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -113,7 +136,37 @@ func newRoutingPanel(t *testing.T, identity, protocol string) *routingPanelMock 
 			http.NotFound(w, r)
 			return
 		}
+		if isReset {
+			if mock.rejectReset.Swap(false) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			usedVal := mockInt64(user["used_traffic"])
+			lifeVal := mockInt64(user["lifetime_used_traffic"])
+			if lifeVal < usedVal {
+				lifeVal = usedVal
+			}
+			user["lifetime_used_traffic"] = lifeVal
+			user["used_traffic"] = int64(0)
+			if user["status"] == "limited" {
+				user["status"] = "active"
+			}
+			mock.resets.Add(1)
+			if mock.loseReset.Swap(false) {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+				}
+				return
+			}
+			_ = json.NewEncoder(w).Encode(user)
+			return
+		}
 		if r.Method == http.MethodPut {
+			if mock.failChange.Swap(false) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			var change map[string]any
 			if json.NewDecoder(r.Body).Decode(&change) != nil {
 				w.WriteHeader(http.StatusBadRequest)

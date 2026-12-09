@@ -2,6 +2,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/gateway"
 	"github.com/zeromicro/go-zero/rest"
+	"google.golang.org/grpc"
 )
 
 // SettingsServiceHooks 定义 SettingsService 契约路由所需的逃生舱、VO 适配与前置注入钩子。
@@ -53,9 +55,9 @@ func registerSettingsServiceContractRoutes(
 		}
 	}
 
-	route0, ok := routeByKey["POST /blade-commerce/promo/settings/item"]
+	route0, ok := routeByKey["POST /blade-auth/settings/item"]
 	if !ok {
-		return errors.New("register SettingsService routes: missing contract route POST /blade-commerce/promo/settings/item")
+		return errors.New("register SettingsService routes: missing contract route POST /blade-auth/settings/item")
 	}
 	customHandler0, err := rt.WrapCustomHandler(route0, hooks.UpdateManagedSetting)
 	if err != nil {
@@ -63,9 +65,9 @@ func registerSettingsServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route0.HTTPMethod, Path: gateway.RestPath(route0.Path), Handler: customHandler0}}, gateway.RouteOptions(route0)...)
 
-	route1, ok := routeByKey["GET /blade-commerce/promo/settings/list"]
+	route1, ok := routeByKey["GET /blade-auth/settings/list"]
 	if !ok {
-		return errors.New("register SettingsService routes: missing contract route GET /blade-commerce/promo/settings/list")
+		return errors.New("register SettingsService routes: missing contract route GET /blade-auth/settings/list")
 	}
 	customHandler1, err := rt.WrapCustomHandler(route1, hooks.GetManagedSetting)
 	if err != nil {
@@ -73,9 +75,9 @@ func registerSettingsServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route1.HTTPMethod, Path: gateway.RestPath(route1.Path), Handler: customHandler1}}, gateway.RouteOptions(route1)...)
 
-	route2, ok := routeByKey["POST /blade-commerce/settings/item"]
+	route2, ok := routeByKey["POST /blade-commerce/promo/settings/item"]
 	if !ok {
-		return errors.New("register SettingsService routes: missing contract route POST /blade-commerce/settings/item")
+		return errors.New("register SettingsService routes: missing contract route POST /blade-commerce/promo/settings/item")
 	}
 	customHandler2, err := rt.WrapCustomHandler(route2, hooks.UpdateManagedSetting)
 	if err != nil {
@@ -83,9 +85,9 @@ func registerSettingsServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route2.HTTPMethod, Path: gateway.RestPath(route2.Path), Handler: customHandler2}}, gateway.RouteOptions(route2)...)
 
-	route3, ok := routeByKey["GET /blade-commerce/settings/list"]
+	route3, ok := routeByKey["GET /blade-commerce/promo/settings/list"]
 	if !ok {
-		return errors.New("register SettingsService routes: missing contract route GET /blade-commerce/settings/list")
+		return errors.New("register SettingsService routes: missing contract route GET /blade-commerce/promo/settings/list")
 	}
 	customHandler3, err := rt.WrapCustomHandler(route3, hooks.GetManagedSetting)
 	if err != nil {
@@ -93,9 +95,9 @@ func registerSettingsServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route3.HTTPMethod, Path: gateway.RestPath(route3.Path), Handler: customHandler3}}, gateway.RouteOptions(route3)...)
 
-	route4, ok := routeByKey["POST /blade-vpn/settings/item"]
+	route4, ok := routeByKey["POST /blade-commerce/settings/item"]
 	if !ok {
-		return errors.New("register SettingsService routes: missing contract route POST /blade-vpn/settings/item")
+		return errors.New("register SettingsService routes: missing contract route POST /blade-commerce/settings/item")
 	}
 	customHandler4, err := rt.WrapCustomHandler(route4, hooks.UpdateManagedSetting)
 	if err != nil {
@@ -103,9 +105,9 @@ func registerSettingsServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route4.HTTPMethod, Path: gateway.RestPath(route4.Path), Handler: customHandler4}}, gateway.RouteOptions(route4)...)
 
-	route5, ok := routeByKey["GET /blade-vpn/settings/list"]
+	route5, ok := routeByKey["GET /blade-commerce/settings/list"]
 	if !ok {
-		return errors.New("register SettingsService routes: missing contract route GET /blade-vpn/settings/list")
+		return errors.New("register SettingsService routes: missing contract route GET /blade-commerce/settings/list")
 	}
 	customHandler5, err := rt.WrapCustomHandler(route5, hooks.GetManagedSetting)
 	if err != nil {
@@ -113,25 +115,131 @@ func registerSettingsServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route5.HTTPMethod, Path: gateway.RestPath(route5.Path), Handler: customHandler5}}, gateway.RouteOptions(route5)...)
 
-	route6, ok := routeByKey["GET /blade-vpn/settings/operator-grant"]
+	route6, ok := routeByKey["GET /blade-settings/doc/{group}"]
+	if !ok {
+		return errors.New("register SettingsService routes: missing contract route GET /blade-settings/doc/{group}")
+	}
+	ep6 := &gateway.Endpoint[*settingsv1.GetSettingDocRequest, *settingsv1.SettingDocRecord]{
+		Route:      route6,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *settingsv1.GetSettingDocRequest { return &settingsv1.GetSettingDocRequest{} },
+		Call: func(ctx context.Context, req *settingsv1.GetSettingDocRequest, opts ...grpc.CallOption) (*settingsv1.SettingDocRecord, error) {
+			return clientFn().GetSettingDoc(ctx, req, opts...)
+		},
+	}
+	handler6, err := ep6.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
+
+	route7, ok := routeByKey["POST /blade-settings/doc/{group}"]
+	if !ok {
+		return errors.New("register SettingsService routes: missing contract route POST /blade-settings/doc/{group}")
+	}
+	ep7 := &gateway.Endpoint[*settingsv1.UpdateSettingDocRequest, *settingsv1.SettingDocRecord]{
+		Route:      route7,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *settingsv1.UpdateSettingDocRequest { return &settingsv1.UpdateSettingDocRequest{} },
+		Call: func(ctx context.Context, req *settingsv1.UpdateSettingDocRequest, opts ...grpc.CallOption) (*settingsv1.SettingDocRecord, error) {
+			return clientFn().UpdateSettingDoc(ctx, req, opts...)
+		},
+	}
+	handler7, err := ep7.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
+
+	route8, ok := routeByKey["GET /blade-settings/features"]
+	if !ok {
+		return errors.New("register SettingsService routes: missing contract route GET /blade-settings/features")
+	}
+	ep8 := &gateway.Endpoint[*settingsv1.ListFeatureSettingsRequest, *settingsv1.ListFeatureSettingsResponse]{
+		Route:      route8,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *settingsv1.ListFeatureSettingsRequest { return &settingsv1.ListFeatureSettingsRequest{} },
+		Call: func(ctx context.Context, req *settingsv1.ListFeatureSettingsRequest, opts ...grpc.CallOption) (*settingsv1.ListFeatureSettingsResponse, error) {
+			return clientFn().ListFeatureSettings(ctx, req, opts...)
+		},
+	}
+	handler8, err := ep8.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: handler8}}, gateway.RouteOptions(route8)...)
+
+	route9, ok := routeByKey["POST /blade-settings/features/item"]
+	if !ok {
+		return errors.New("register SettingsService routes: missing contract route POST /blade-settings/features/item")
+	}
+	customHandler9, err := rt.WrapCustomHandler(route9, hooks.UpdateManagedSetting)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: customHandler9}}, gateway.RouteOptions(route9)...)
+
+	route10, ok := routeByKey["GET /blade-system/public/site-config"]
+	if !ok {
+		return errors.New("register SettingsService routes: missing contract route GET /blade-system/public/site-config")
+	}
+	ep10 := &gateway.Endpoint[*settingsv1.GetPublicSiteConfigRequest, *settingsv1.PublicSiteConfig]{
+		Route:      route10,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *settingsv1.GetPublicSiteConfigRequest { return &settingsv1.GetPublicSiteConfigRequest{} },
+		Call: func(ctx context.Context, req *settingsv1.GetPublicSiteConfigRequest, opts ...grpc.CallOption) (*settingsv1.PublicSiteConfig, error) {
+			return clientFn().GetPublicSiteConfig(ctx, req, opts...)
+		},
+	}
+	handler10, err := ep10.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route10.HTTPMethod, Path: gateway.RestPath(route10.Path), Handler: handler10}}, gateway.RouteOptions(route10)...)
+
+	route11, ok := routeByKey["POST /blade-vpn/settings/item"]
+	if !ok {
+		return errors.New("register SettingsService routes: missing contract route POST /blade-vpn/settings/item")
+	}
+	customHandler11, err := rt.WrapCustomHandler(route11, hooks.UpdateManagedSetting)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route11.HTTPMethod, Path: gateway.RestPath(route11.Path), Handler: customHandler11}}, gateway.RouteOptions(route11)...)
+
+	route12, ok := routeByKey["GET /blade-vpn/settings/list"]
+	if !ok {
+		return errors.New("register SettingsService routes: missing contract route GET /blade-vpn/settings/list")
+	}
+	customHandler12, err := rt.WrapCustomHandler(route12, hooks.GetManagedSetting)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route12.HTTPMethod, Path: gateway.RestPath(route12.Path), Handler: customHandler12}}, gateway.RouteOptions(route12)...)
+
+	route13, ok := routeByKey["GET /blade-vpn/settings/operator-grant"]
 	if !ok {
 		return errors.New("register SettingsService routes: missing contract route GET /blade-vpn/settings/operator-grant")
 	}
-	customHandler6, err := rt.WrapCustomHandler(route6, hooks.GetManagedSetting)
+	customHandler13, err := rt.WrapCustomHandler(route13, hooks.GetManagedSetting)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: customHandler6}}, gateway.RouteOptions(route6)...)
+	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: customHandler13}}, gateway.RouteOptions(route13)...)
 
-	route7, ok := routeByKey["POST /blade-vpn/settings/operator-grant"]
+	route14, ok := routeByKey["POST /blade-vpn/settings/operator-grant"]
 	if !ok {
 		return errors.New("register SettingsService routes: missing contract route POST /blade-vpn/settings/operator-grant")
 	}
-	customHandler7, err := rt.WrapCustomHandler(route7, hooks.UpdateManagedSetting)
+	customHandler14, err := rt.WrapCustomHandler(route14, hooks.UpdateManagedSetting)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: customHandler7}}, gateway.RouteOptions(route7)...)
+	server.AddRoutes([]rest.Route{{Method: route14.HTTPMethod, Path: gateway.RestPath(route14.Path), Handler: customHandler14}}, gateway.RouteOptions(route14)...)
 
 	return nil
 }

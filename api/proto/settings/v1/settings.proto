@@ -101,6 +101,232 @@ message UpdateManagedSettingResponse {
   SettingRecord record = 1;
 }
 
+// ListFeatureSettingsRequest 查询当前用户在当前租户下有权查看的功能开关列表。
+message ListFeatureSettingsRequest {
+  // mode 读取模式（"" | "cached" | "authoritative"，缺省 cached）。
+  string mode = 1;
+  // domain 可选业务域过滤（"" | "auth" | "commerce" | "vpn"）。
+  string domain = 2;
+}
+
+// FeatureSettingItem 描述单条按当前用户精确权限裁剪后的功能开关视图。
+message FeatureSettingItem {
+  // key 业务配置键（不含存储保留前缀，如 auth.register.enabled）。
+  string key = 1;
+  // domain 所属业务域分组（auth | commerce | vpn）。
+  string domain = 2;
+  // display_name 管理界面展示名称。
+  string display_name = 3;
+  // description 管理界面功能说明。
+  string description = 4;
+  // enabled 当前生效布尔值。
+  bool enabled = 5;
+  // source 当前值来源（default | tenant）。
+  string source = 6;
+  // version 当前乐观并发版本号（缺省值为 0，首次保存后从 1 开始递增）。
+  int64 version = 7;
+  // updated_at 最近修改时间（RFC3339Nano，缺省为空）。
+  string updated_at = 8;
+  // updated_by 最近修改人 ID（缺省为 0）。
+  int64 updated_by = 9 [(blade.v1.field).id_string = true];
+  // cache_max_age_seconds 常规读取共享缓存最大有效期（秒，不超过 30）。
+  int32 cache_max_age_seconds = 10;
+  // high_risk_close 关闭该开关时是否属于高危操作，需前端弹出二次确认。
+  bool high_risk_close = 11;
+  // can_edit 当前用户是否具备修改该开关的精确权限。
+  bool can_edit = 12;
+}
+
+// ListFeatureSettingsResponse 返回按当前用户精确权限过滤后的功能开关清单。
+message ListFeatureSettingsResponse {
+  // items 当前用户有权查看的功能开关列表。
+  repeated FeatureSettingItem items = 1;
+}
+
+// AppearanceDefaults 定义租户级默认外观与布局偏好（作为新访客与未自定义用户的默认值）。
+message AppearanceDefaults {
+  // theme 默认明暗主题（light | dark | system）。
+  string theme = 1;
+  // color_primary 默认品牌主色（预设色板 Hex）。
+  string color_primary = 2;
+  // sidebar_theme 默认侧边栏色调（auto | dark）。
+  string sidebar_theme = 3;
+  // layout 默认导航布局（side | top | mix）。
+  string layout = 4;
+  // content_width 默认内容区宽度（fluid | fixed）。
+  string content_width = 5;
+  // tag 是否默认展示多标签栏。
+  bool tag = 6;
+  // collapse 是否默认折叠侧边栏。
+  bool collapse = 7;
+  // search 是否默认展示全局搜索入口。
+  bool search = 8;
+}
+
+// GeneralSettingDoc 定义「通用设置」(group = general) 结构化配置文档。
+message GeneralSettingDoc {
+  // site_name 站点名称（必填，不超过 40 字符）。
+  string site_name = 1;
+  // login_headline 登录页主标题（不超过 80 字符）。
+  string login_headline = 2;
+  // login_subtitle 登录页副标题说明（不超过 160 字符）。
+  string login_subtitle = 3;
+  // logo_url 站点 Logo 地址（可空，非空仅允许 http:// 或 https://）。
+  string logo_url = 4;
+  // support_email 客服支持邮箱（可空，非空须为合法邮箱）。
+  string support_email = 5;
+  // copyright 页脚版权文案（不超过 120 字符）。
+  string copyright = 6;
+  // icp_number ICP / 公安备案号（不超过 64 字符）。
+  string icp_number = 7;
+  // icp_url 备案查验跳转链接（可空，非空仅允许 http:// 或 https://）。
+  string icp_url = 8;
+  // appearance 租户默认外观与布局配置。
+  AppearanceDefaults appearance = 9;
+}
+
+// LegalDocumentItem 定义单份法律条款（服务协议或隐私政策）的托管内容与元数据。
+message LegalDocumentItem {
+  // mode 托管模式（markdown | url）。
+  string mode = 1;
+  // title 条款展示标题。
+  string title = 2;
+  // version 条款版本标识（如 v1.0 / 2026-12）。
+  string version = 3;
+  // url 外部条款链接（mode = url 时有效，非 dev 仅允许 https://）。
+  string url = 4;
+  // content 站内受控 Markdown 正文（mode = markdown 时有效，不超过 20000 字符）。
+  string content = 5;
+}
+
+// LegalSettingDoc 定义「登录条款」(group = legal) 结构化配置文档。
+message LegalSettingDoc {
+  // show_links 是否在登录与注册页展示服务协议与隐私政策入口。
+  bool show_links = 1;
+  // require_checkbox_on_register 是否要求访客在注册页显式勾选同意条款。
+  bool require_checkbox_on_register = 2;
+  // show_login_implicit_notice 是否在登录按钮下方展示同意条款隐式提示。
+  bool show_login_implicit_notice = 3;
+  // terms 服务协议文档配置。
+  LegalDocumentItem terms = 4;
+  // privacy 隐私政策文档配置。
+  LegalDocumentItem privacy = 5;
+}
+
+// AuthSecuritySettingDoc 定义「安全认证数值策略」(group = auth_security) 结构化配置文档。
+message AuthSecuritySettingDoc {
+  // max_login_attempts 连续登录失败触发临时锁定的最大次数（强边界 [3, 20]，默认 5）。
+  int32 max_login_attempts = 1;
+  // lock_duration_minutes 触发防爆破锁定后的临时锁定时长（分钟，强边界 [5, 120]，默认 15）。
+  int32 lock_duration_minutes = 2;
+  // password_min_length 新注册与重置密码的最小长度（强边界 [8, 32]，默认 8）。
+  int32 password_min_length = 3;
+}
+
+// SettingDocRecord 描述单个结构化设置文档组的生效载荷与乐观并发元数据。
+message SettingDocRecord {
+  // group 设置文档组键（general | legal | auth_security）。
+  string group = 1;
+  // source 当前值来源（default | tenant）。
+  string source = 2;
+  // version 当前乐观并发版本号（默认未落库时为 0，显式保存后从 1 递增）。
+  int64 version = 3;
+  // updated_at 最近修改时间（RFC3339Nano，缺省为空）。
+  string updated_at = 4;
+  // updated_by 最近修改人 ID（缺省为 0）。
+  int64 updated_by = 5 [(blade.v1.field).id_string = true];
+  // cache_max_age_seconds 常规读取共享缓存最大有效期（秒，不超过 30）。
+  int32 cache_max_age_seconds = 6;
+  // payload 对应 group 的强类型文档载荷。
+  oneof payload {
+    GeneralSettingDoc general = 10;
+    LegalSettingDoc legal = 11;
+    AuthSecuritySettingDoc auth_security = 12;
+  }
+}
+
+// GetSettingDocRequest 管理端读取指定设置文档组的请求。
+message GetSettingDocRequest {
+  // group 设置文档组键（general | legal | auth_security），由路径参数 {group} 绑定。
+  string group = 1 [(blade.v1.field).required = true];
+  // mode 读取模式（"" | "cached" | "authoritative"，缺省 cached）。
+  string mode = 2;
+}
+
+// UpdateSettingDocRequest 管理端带乐观版本锁提交设置文档更新的请求。
+message UpdateSettingDocRequest {
+  // group 设置文档组键（general | legal | auth_security），由路径参数 {group} 绑定。
+  string group = 1 [(blade.v1.field).required = true];
+  // expected_version 期望的当前乐观并发版本号（首次显式保存传入 0）。
+  int64 expected_version = 2 [(blade.v1.field).required = true];
+  // payload 与 group 对应的强类型文档载荷。
+  oneof payload {
+    GeneralSettingDoc general = 10;
+    LegalSettingDoc legal = 11;
+    AuthSecuritySettingDoc auth_security = 12;
+  }
+}
+
+// GetRuntimeAuthSecurityPolicyRequest 定义认证服务运行期读取租户安全数值策略的内部请求。
+message GetRuntimeAuthSecurityPolicyRequest {
+  // read_mode 期望读模式；未指定时默认使用 READ_MODE_CACHED。
+  ReadMode read_mode = 1;
+}
+
+// GetRuntimeAuthSecurityPolicyResponse 返回当前租户生效的防爆破与密码长度安全策略。
+message GetRuntimeAuthSecurityPolicyResponse {
+  // max_login_attempts 连续失败锁定阈值（[3, 20]，默认 5）。
+  int32 max_login_attempts = 1;
+  // lock_duration_minutes 账号临时锁定时长（分钟，[5, 120]，默认 15）。
+  int32 lock_duration_minutes = 2;
+  // password_min_length 密码最小长度（[8, 32]，默认 8）。
+  int32 password_min_length = 3;
+  // version 当前乐观并发版本号（默认未落库时为 0）。
+  int64 version = 4;
+}
+
+// PublicSiteDocVersions 记录公开站点配置所消费的各设置文档版本号，用于前端快照比对与缓存刷新。
+message PublicSiteDocVersions {
+  // general 通用设置文档版本号（未显式配置时为 0）。
+  int64 general = 1;
+  // legal 登录条款文档版本号（未显式配置时为 0）。
+  int64 legal = 2;
+}
+
+// GetPublicSiteConfigRequest 定义匿名访客或已登录用户拉取租户公开站点配置的请求。
+message GetPublicSiteConfigRequest {
+  // tenant_id 可选目标租户编号（留空时取请求头 Blade-Tenant-Id 或默认管理租户 "000000"）。
+  string tenant_id = 1 [(blade.v1.field).query_aliases = "tenant_id"];
+}
+
+// PublicSiteConfig 仅包含允许匿名公开读取的租户站点品牌、默认外观与登录条款白名单字段。
+message PublicSiteConfig {
+  // tenant_id 实际生效的目标租户编号。
+  string tenant_id = 1;
+  // site_name 站点名称。
+  string site_name = 2;
+  // login_headline 登录页主标题。
+  string login_headline = 3;
+  // login_subtitle 登录页副标题。
+  string login_subtitle = 4;
+  // logo_url 站点 Logo 地址。
+  string logo_url = 5;
+  // support_email 客服支持邮箱。
+  string support_email = 6;
+  // copyright 页脚版权文案。
+  string copyright = 7;
+  // icp_number ICP / 公安备案号。
+  string icp_number = 8;
+  // icp_url 备案查验跳转链接。
+  string icp_url = 9;
+  // appearance 租户默认外观与布局偏好。
+  AppearanceDefaults appearance = 10;
+  // legal 租户公开登录条款与策略配置。
+  LegalSettingDoc legal = 11;
+  // doc_versions 通用设置与登录条款的文档版本号，供前端快照防闪烁比对。
+  PublicSiteDocVersions doc_versions = 12;
+}
+
 // SettingsService 提供多租户受管配置的运行期读取与管理端版本化读写服务。
 service SettingsService {
   option (blade.v1.service) = {
@@ -127,7 +353,7 @@ service SettingsService {
       }
       rpc: {
         identity: EITHER
-        callers: ["commerce", "vpn"]
+        callers: ["auth", "commerce", "vpn"]
         scope: "blade.rpc.system.runtime-settings"
       }
     };
@@ -163,6 +389,15 @@ service SettingsService {
           response_mode: RESPONSE_MODE_CUSTOM
           custom_handler: true
           permissions_override: ["commerce:promo:view"]
+          exact_permission_override: true
+        }
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-auth/settings/list"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["auth:settings:view"]
           exact_permission_override: true
         }
       }
@@ -212,6 +447,31 @@ service SettingsService {
           permissions_override: ["commerce:promo:edit"]
           exact_permission_override: true
         }
+        additional_bindings: {
+          method: "POST"
+          path: "/blade-auth/settings/item"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: ["auth:settings:edit"]
+          exact_permission_override: true
+        }
+        additional_bindings: {
+          method: "POST"
+          path: "/blade-settings/features/item"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+          permissions_override: [
+            "auth:settings:edit",
+            "vpn:settings:edit",
+            "commerce:settings:edit",
+            "commerce:payment:settings:edit",
+            "commerce:promo:edit"
+          ]
+          permission_mode_override: ANY
+          exact_permission_override: true
+        }
       }
       auth: {
         access: PERMISSION
@@ -223,6 +483,118 @@ service SettingsService {
         identity: USER
         callers: ["commerce"]
         scope: "blade.rpc.system.manage-settings"
+      }
+    };
+  }
+
+  // ListFeatureSettings 按当前用户实时持有的精确权限码过滤返回跨模块功能开关清单。
+  rpc ListFeatureSettings(ListFeatureSettingsRequest) returns (ListFeatureSettingsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-settings/features"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        no_store: true
+        omit_audit_payload: true
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+
+  // GetSettingDoc 按设置组键实时复核精确查看权限后读取租户结构化设置文档。
+  rpc GetSettingDoc(GetSettingDocRequest) returns (SettingDocRecord) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-settings/doc/{group}"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        no_store: true
+        omit_audit_payload: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: [
+          "system:settings:general:view",
+          "system:settings:legal:view",
+          "system:settings:security:view"
+        ]
+        permission_mode: ANY
+        exact_permission: true
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+
+  // UpdateSettingDoc 按设置组键校验精确编辑权限、边界规则与期望版本后原子提交设置文档并写入审计。
+  rpc UpdateSettingDoc(UpdateSettingDocRequest) returns (SettingDocRecord) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-settings/doc/{group}"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        no_store: true
+        omit_audit_payload: true
+        audit_object_field: "group"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: [
+          "system:settings:general:edit",
+          "system:settings:legal:edit",
+          "system:settings:security:edit"
+        ]
+        permission_mode: ANY
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // GetRuntimeAuthSecurityPolicy 仅供 auth 服务运行期读取租户防爆破与密码长度策略（不经网关暴露）。
+  rpc GetRuntimeAuthSecurityPolicy(GetRuntimeAuthSecurityPolicyRequest) returns (GetRuntimeAuthSecurityPolicyResponse) {
+    option (blade.v1.method) = {
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        identity: EITHER
+        callers: ["auth"]
+        scope: "blade.rpc.system.runtime-settings"
+        retryable: true
+      }
+    };
+  }
+
+  // GetPublicSiteConfig 面向匿名访客与前端壳层返回当前租户公开白名单站点配置。
+  rpc GetPublicSiteConfig(GetPublicSiteConfigRequest) returns (PublicSiteConfig) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-system/public/site-config"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        no_store: true
+        omit_audit_payload: true
+      }
+      auth: {
+        access: PUBLIC
+        tenant_mode: OPTIONAL
+      }
+      rpc: {
+        identity: EITHER
+        retryable: true
       }
     };
   }

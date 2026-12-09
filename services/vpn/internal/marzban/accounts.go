@@ -21,13 +21,14 @@ func ValidUsername(username string) bool { return usernamePattern.MatchString(us
 // ValidUsernameSearch 校验用户名片段，空值用于读取首批候选。
 func ValidUsernameSearch(keyword string) bool { return usernameSearchPattern.MatchString(keyword) }
 
-// AccountSnapshot 保存账户标识、状态、用量、配额、到期时间和重置策略。
+// AccountSnapshot 保存账户标识、状态、用量、累计用量、配额、到期时间和重置策略。
 type AccountSnapshot struct {
-	Username   string `json:"username"`
-	Status     string `json:"status"`
-	UsedBytes  *int64 `json:"used_traffic"`
-	QuotaBytes *int64 `json:"data_limit"`
-	ExpiresAt  *int64 `json:"expire"`
+	Username          string `json:"username"`
+	Status            string `json:"status"`
+	UsedBytes         *int64 `json:"used_traffic"`
+	LifetimeUsedBytes *int64 `json:"lifetime_used_traffic"`
+	QuotaBytes        *int64 `json:"data_limit"`
+	ExpiresAt         *int64 `json:"expire"`
 	// ResetStrategy 是面板当前流量计数器的自动重置策略。
 	ResetStrategy string `json:"data_limit_reset_strategy"`
 	CreatedAt     string `json:"created_at"`
@@ -45,6 +46,7 @@ func (a *AccountSnapshot) normalize() bool {
 	switch a.Status {
 	case "active", "disabled", "limited", "expired", "on_hold":
 		return a.UsedBytes != nil && *a.UsedBytes >= 0 &&
+			(a.LifetimeUsedBytes == nil || (*a.LifetimeUsedBytes >= 0 && *a.LifetimeUsedBytes >= *a.UsedBytes)) &&
 			(a.QuotaBytes == nil || *a.QuotaBytes >= 0) &&
 			(a.ExpiresAt == nil || *a.ExpiresAt >= 0)
 	default:

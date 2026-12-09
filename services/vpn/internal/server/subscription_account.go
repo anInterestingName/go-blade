@@ -22,6 +22,9 @@ func (s *Server) subscriptionAccount(ctx context.Context, row subscription) (acc
 
 func (s *Server) dispatchSubscriptionToAccount(ctx context.Context, row subscription, panel Panel, writer AccountWriter) {
 	now := time.Now().UTC()
+	if row.CancelState != cancelNone {
+		return
+	}
 	if row.ExpiresAt != 0 && row.ExpiresAt <= now.Unix() {
 		s.rejectSubscription(ctx, row, "cycle_elapsed")
 		return
@@ -42,11 +45,12 @@ func (s *Server) dispatchSubscriptionToAccount(ctx context.Context, row subscrip
 	if err != nil {
 		return
 	}
-	if snapshot.UsedBytes == nil || *snapshot.UsedBytes > math.MaxInt64-row.QuotaBytes {
+	resetState, resetPreOffset, ok := prepareResetFields(snapshot)
+	if !ok || *snapshot.UsedBytes > math.MaxInt64-row.QuotaBytes {
 		s.rejectSubscription(ctx, row, "account_unavailable")
 		return
 	}
-	row.UsageBaseline = *snapshot.UsedBytes
+	row.ResetState, row.ResetPreOffset, row.UsageBaseline = resetState, resetPreOffset, 0
 	if row.StartsAt == 0 {
 		row.StartsAt = time.Now().Unix()
 		row.ExpiresAt = row.StartsAt + int64(row.DurationDays)*86400
@@ -68,7 +72,9 @@ func (s *Server) dispatchSubscriptionToAccount(ctx context.Context, row subscrip
 			return s.transitionSubscription(ctx, tx, row, subscriptionRejected, rejectionFields("panel_unavailable")).Error
 		}
 		res := s.transitionSubscription(ctx, tx, row, subscriptionSending, map[string]any{
-			"usage_baseline": row.UsageBaseline, "starts_at": row.StartsAt, "expires_at": row.ExpiresAt, "holds_slot": subscriptionSlotHeld,
+			"reset_state": row.ResetState, "reset_pre_offset": row.ResetPreOffset,
+			"usage_baseline": 0, "starts_at": row.StartsAt, "expires_at": row.ExpiresAt,
+			"holds_slot": subscriptionSlotHeld,
 		})
 		started = res.RowsAffected == 1
 		return res.Error
@@ -77,11 +83,11 @@ func (s *Server) dispatchSubscriptionToAccount(ctx context.Context, row subscrip
 		return
 	}
 	row.Status = subscriptionSending
-	s.applySubscriptionToAccount(ctx, row, panel, writer, true)
+	s.applySubscriptionToAccount(ctx, row, panel, writer, true, &snapshot)
 }
 
 func canDispatchSubscriptionToAccount(ctx context.Context, tx *gorm.DB, row subscription, now time.Time) (bool, error) {
-	pending, err := accountRenewalPending(ctx, tx, row)
+	pending, err := accountRenewalPending(ctx, tx, row, now)
 	if err != nil || pending {
 		return false, err
 	}
@@ -97,35 +103,47 @@ func canDispatchSubscriptionToAccount(ctx context.Context, tx *gorm.DB, row subs
 		return false, err
 	}
 	err = subscriptionRows(ctx, tx).Where(`((holds_slot = 1 AND is_deleted = 0 AND owner_user_id = ?) OR
-		(vpn_account_id = ? AND id <> ? AND starts_at < ? AND status BETWEEN ? AND ?))`,
+		(vpn_account_id = ? AND id <> ? AND cancel_state = 0 AND starts_at < ? AND status BETWEEN ? AND ?))`,
 		row.OwnerUserID, *row.VPNAccountID, row.ID, row.StartsAt, subscriptionQueued, subscriptionConfirming).Count(&count).Error
 	return count == 0, err
 }
 
-func (s *Server) applySubscriptionToAccount(ctx context.Context, row subscription, panel Panel, writer AccountWriter, fresh bool) {
+func (s *Server) applySubscriptionToAccount(ctx context.Context, row subscription, panel Panel, writer AccountWriter, fresh bool, snapOpt *marzban.AccountSnapshot) {
 	account, err := s.subscriptionAccount(ctx, row)
 	if err != nil {
 		return
 	}
 	quota := row.QuotaBytes
-	if quota != 0 {
-		quota += row.UsageBaseline
-	}
-	// 绝对目标在发送前已落库。重试先由适配器读回核对，已生效的变更无需再发。
+	// 干净配额与重置状态在发送前已落库。重试先由面板读回核对，已生效的 /reset 或配额变更无需再发。
 	change := marzban.AccountChange{QuotaBytes: &quota, ExpiresAt: &row.ExpiresAt, DisableAutomaticReset: true}
 	if row.ExpiresAt > time.Now().Unix() {
-		_, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+		if row.ResetState == resetPending {
+			_, err = s.executeResetTraffic(ctx, &row, panel, writer, account, snapOpt)
+		}
+		if err == nil {
+			_, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+		}
 	} else {
 		snapshot, readErr := panel.Account(ctx, account.Username)
 		if readErr != nil || snapshot.CreatedAt != account.RemoteCreatedAt || !change.Matches(snapshot) {
 			return
+		}
+		if row.ResetState == resetPending {
+			applied, resetErr := isResetApplied(snapshot, row.ResetPreOffset)
+			if resetErr != nil || !applied {
+				return
+			}
+			row.ResetState = resetDone
 		}
 	}
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
 	if err == nil {
 		s.transitionSubscription(save, s.db, row, subscriptionDelivered, map[string]any{
-			"remote_created_at": account.RemoteCreatedAt, "next_attempt": nil, "lease_token": 0,
+			"remote_created_at": account.RemoteCreatedAt,
+			"reset_state":       row.ResetState,
+			"next_attempt":      nil,
+			"lease_token":       0,
 		})
 		return
 	}

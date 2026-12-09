@@ -311,7 +311,7 @@ func TestPaymentServer_DirectPurchaseDetailInlineAndRefundAnyPermission(t *testi
 	}).Error)
 	require.NoError(t, tdb.Table("blade_commerce_settlement").Create(&model.Settlement{
 		ID: settleID, OrderID: ordID, Method: model.AssetPoints, Unit: model.UnitPoint,
-		Amount: 500, AssetEntryID: entryID, TenantID: "shop",
+		Amount: 500, AssetEntryID: &entryID, TenantID: "shop",
 		CreateUser: 8, CreateDept: 10, CreateTime: now,
 	}).Error)
 	require.NoError(t, tdb.Table("blade_commerce_recharge_order").Create(map[string]any{

@@ -130,6 +130,7 @@ func TestRegistryAndDefinitionValidation(t *testing.T) {
 }
 
 type stubSettingsRPC struct {
+	settingsv1.SettingsServiceClient
 	runtimeFn func(context.Context, *settingsv1.GetRuntimeSettingRequest) (*settingsv1.GetRuntimeSettingResponse, error)
 	managedFn func(context.Context, *settingsv1.GetManagedSettingRequest) (*settingsv1.GetManagedSettingResponse, error)
 	updateFn  func(context.Context, *settingsv1.UpdateManagedSettingRequest) (*settingsv1.UpdateManagedSettingResponse, error)

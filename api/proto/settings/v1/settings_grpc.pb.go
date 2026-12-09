@@ -21,9 +21,14 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SettingsService_GetRuntimeSetting_FullMethodName    = "/settings.v1.SettingsService/GetRuntimeSetting"
-	SettingsService_GetManagedSetting_FullMethodName    = "/settings.v1.SettingsService/GetManagedSetting"
-	SettingsService_UpdateManagedSetting_FullMethodName = "/settings.v1.SettingsService/UpdateManagedSetting"
+	SettingsService_GetRuntimeSetting_FullMethodName            = "/settings.v1.SettingsService/GetRuntimeSetting"
+	SettingsService_GetManagedSetting_FullMethodName            = "/settings.v1.SettingsService/GetManagedSetting"
+	SettingsService_UpdateManagedSetting_FullMethodName         = "/settings.v1.SettingsService/UpdateManagedSetting"
+	SettingsService_ListFeatureSettings_FullMethodName          = "/settings.v1.SettingsService/ListFeatureSettings"
+	SettingsService_GetSettingDoc_FullMethodName                = "/settings.v1.SettingsService/GetSettingDoc"
+	SettingsService_UpdateSettingDoc_FullMethodName             = "/settings.v1.SettingsService/UpdateSettingDoc"
+	SettingsService_GetRuntimeAuthSecurityPolicy_FullMethodName = "/settings.v1.SettingsService/GetRuntimeAuthSecurityPolicy"
+	SettingsService_GetPublicSiteConfig_FullMethodName          = "/settings.v1.SettingsService/GetPublicSiteConfig"
 )
 
 // SettingsServiceClient is the client API for SettingsService service.
@@ -38,6 +43,16 @@ type SettingsServiceClient interface {
 	GetManagedSetting(ctx context.Context, in *GetManagedSettingRequest, opts ...grpc.CallOption) (*GetManagedSettingResponse, error)
 	// UpdateManagedSetting 校验管理员账号、编辑权限与期望版本号后原子提交配置并写入审计。
 	UpdateManagedSetting(ctx context.Context, in *UpdateManagedSettingRequest, opts ...grpc.CallOption) (*UpdateManagedSettingResponse, error)
+	// ListFeatureSettings 按当前用户实时持有的精确权限码过滤返回跨模块功能开关清单。
+	ListFeatureSettings(ctx context.Context, in *ListFeatureSettingsRequest, opts ...grpc.CallOption) (*ListFeatureSettingsResponse, error)
+	// GetSettingDoc 按设置组键实时复核精确查看权限后读取租户结构化设置文档。
+	GetSettingDoc(ctx context.Context, in *GetSettingDocRequest, opts ...grpc.CallOption) (*SettingDocRecord, error)
+	// UpdateSettingDoc 按设置组键校验精确编辑权限、边界规则与期望版本后原子提交设置文档并写入审计。
+	UpdateSettingDoc(ctx context.Context, in *UpdateSettingDocRequest, opts ...grpc.CallOption) (*SettingDocRecord, error)
+	// GetRuntimeAuthSecurityPolicy 仅供 auth 服务运行期读取租户防爆破与密码长度策略（不经网关暴露）。
+	GetRuntimeAuthSecurityPolicy(ctx context.Context, in *GetRuntimeAuthSecurityPolicyRequest, opts ...grpc.CallOption) (*GetRuntimeAuthSecurityPolicyResponse, error)
+	// GetPublicSiteConfig 面向匿名访客与前端壳层返回当前租户公开白名单站点配置。
+	GetPublicSiteConfig(ctx context.Context, in *GetPublicSiteConfigRequest, opts ...grpc.CallOption) (*PublicSiteConfig, error)
 }
 
 type settingsServiceClient struct {
@@ -78,6 +93,56 @@ func (c *settingsServiceClient) UpdateManagedSetting(ctx context.Context, in *Up
 	return out, nil
 }
 
+func (c *settingsServiceClient) ListFeatureSettings(ctx context.Context, in *ListFeatureSettingsRequest, opts ...grpc.CallOption) (*ListFeatureSettingsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListFeatureSettingsResponse)
+	err := c.cc.Invoke(ctx, SettingsService_ListFeatureSettings_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *settingsServiceClient) GetSettingDoc(ctx context.Context, in *GetSettingDocRequest, opts ...grpc.CallOption) (*SettingDocRecord, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SettingDocRecord)
+	err := c.cc.Invoke(ctx, SettingsService_GetSettingDoc_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *settingsServiceClient) UpdateSettingDoc(ctx context.Context, in *UpdateSettingDocRequest, opts ...grpc.CallOption) (*SettingDocRecord, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SettingDocRecord)
+	err := c.cc.Invoke(ctx, SettingsService_UpdateSettingDoc_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *settingsServiceClient) GetRuntimeAuthSecurityPolicy(ctx context.Context, in *GetRuntimeAuthSecurityPolicyRequest, opts ...grpc.CallOption) (*GetRuntimeAuthSecurityPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRuntimeAuthSecurityPolicyResponse)
+	err := c.cc.Invoke(ctx, SettingsService_GetRuntimeAuthSecurityPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *settingsServiceClient) GetPublicSiteConfig(ctx context.Context, in *GetPublicSiteConfigRequest, opts ...grpc.CallOption) (*PublicSiteConfig, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PublicSiteConfig)
+	err := c.cc.Invoke(ctx, SettingsService_GetPublicSiteConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SettingsServiceServer is the server API for SettingsService service.
 // All implementations must embed UnimplementedSettingsServiceServer
 // for forward compatibility.
@@ -90,6 +155,16 @@ type SettingsServiceServer interface {
 	GetManagedSetting(context.Context, *GetManagedSettingRequest) (*GetManagedSettingResponse, error)
 	// UpdateManagedSetting 校验管理员账号、编辑权限与期望版本号后原子提交配置并写入审计。
 	UpdateManagedSetting(context.Context, *UpdateManagedSettingRequest) (*UpdateManagedSettingResponse, error)
+	// ListFeatureSettings 按当前用户实时持有的精确权限码过滤返回跨模块功能开关清单。
+	ListFeatureSettings(context.Context, *ListFeatureSettingsRequest) (*ListFeatureSettingsResponse, error)
+	// GetSettingDoc 按设置组键实时复核精确查看权限后读取租户结构化设置文档。
+	GetSettingDoc(context.Context, *GetSettingDocRequest) (*SettingDocRecord, error)
+	// UpdateSettingDoc 按设置组键校验精确编辑权限、边界规则与期望版本后原子提交设置文档并写入审计。
+	UpdateSettingDoc(context.Context, *UpdateSettingDocRequest) (*SettingDocRecord, error)
+	// GetRuntimeAuthSecurityPolicy 仅供 auth 服务运行期读取租户防爆破与密码长度策略（不经网关暴露）。
+	GetRuntimeAuthSecurityPolicy(context.Context, *GetRuntimeAuthSecurityPolicyRequest) (*GetRuntimeAuthSecurityPolicyResponse, error)
+	// GetPublicSiteConfig 面向匿名访客与前端壳层返回当前租户公开白名单站点配置。
+	GetPublicSiteConfig(context.Context, *GetPublicSiteConfigRequest) (*PublicSiteConfig, error)
 	mustEmbedUnimplementedSettingsServiceServer()
 }
 
@@ -108,6 +183,21 @@ func (UnimplementedSettingsServiceServer) GetManagedSetting(context.Context, *Ge
 }
 func (UnimplementedSettingsServiceServer) UpdateManagedSetting(context.Context, *UpdateManagedSettingRequest) (*UpdateManagedSettingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateManagedSetting not implemented")
+}
+func (UnimplementedSettingsServiceServer) ListFeatureSettings(context.Context, *ListFeatureSettingsRequest) (*ListFeatureSettingsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListFeatureSettings not implemented")
+}
+func (UnimplementedSettingsServiceServer) GetSettingDoc(context.Context, *GetSettingDocRequest) (*SettingDocRecord, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSettingDoc not implemented")
+}
+func (UnimplementedSettingsServiceServer) UpdateSettingDoc(context.Context, *UpdateSettingDocRequest) (*SettingDocRecord, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateSettingDoc not implemented")
+}
+func (UnimplementedSettingsServiceServer) GetRuntimeAuthSecurityPolicy(context.Context, *GetRuntimeAuthSecurityPolicyRequest) (*GetRuntimeAuthSecurityPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRuntimeAuthSecurityPolicy not implemented")
+}
+func (UnimplementedSettingsServiceServer) GetPublicSiteConfig(context.Context, *GetPublicSiteConfigRequest) (*PublicSiteConfig, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPublicSiteConfig not implemented")
 }
 func (UnimplementedSettingsServiceServer) mustEmbedUnimplementedSettingsServiceServer() {}
 func (UnimplementedSettingsServiceServer) testEmbeddedByValue()                         {}
@@ -184,6 +274,96 @@ func _SettingsService_UpdateManagedSetting_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SettingsService_ListFeatureSettings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListFeatureSettingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SettingsServiceServer).ListFeatureSettings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SettingsService_ListFeatureSettings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SettingsServiceServer).ListFeatureSettings(ctx, req.(*ListFeatureSettingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SettingsService_GetSettingDoc_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSettingDocRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SettingsServiceServer).GetSettingDoc(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SettingsService_GetSettingDoc_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SettingsServiceServer).GetSettingDoc(ctx, req.(*GetSettingDocRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SettingsService_UpdateSettingDoc_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateSettingDocRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SettingsServiceServer).UpdateSettingDoc(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SettingsService_UpdateSettingDoc_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SettingsServiceServer).UpdateSettingDoc(ctx, req.(*UpdateSettingDocRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SettingsService_GetRuntimeAuthSecurityPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRuntimeAuthSecurityPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SettingsServiceServer).GetRuntimeAuthSecurityPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SettingsService_GetRuntimeAuthSecurityPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SettingsServiceServer).GetRuntimeAuthSecurityPolicy(ctx, req.(*GetRuntimeAuthSecurityPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SettingsService_GetPublicSiteConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPublicSiteConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SettingsServiceServer).GetPublicSiteConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SettingsService_GetPublicSiteConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SettingsServiceServer).GetPublicSiteConfig(ctx, req.(*GetPublicSiteConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SettingsService_ServiceDesc is the grpc.ServiceDesc for SettingsService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -202,6 +382,26 @@ var SettingsService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateManagedSetting",
 			Handler:    _SettingsService_UpdateManagedSetting_Handler,
+		},
+		{
+			MethodName: "ListFeatureSettings",
+			Handler:    _SettingsService_ListFeatureSettings_Handler,
+		},
+		{
+			MethodName: "GetSettingDoc",
+			Handler:    _SettingsService_GetSettingDoc_Handler,
+		},
+		{
+			MethodName: "UpdateSettingDoc",
+			Handler:    _SettingsService_UpdateSettingDoc_Handler,
+		},
+		{
+			MethodName: "GetRuntimeAuthSecurityPolicy",
+			Handler:    _SettingsService_GetRuntimeAuthSecurityPolicy_Handler,
+		},
+		{
+			MethodName: "GetPublicSiteConfig",
+			Handler:    _SettingsService_GetPublicSiteConfig_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -637,6 +637,1401 @@ func (x *UpdateManagedSettingResponse) GetRecord() *SettingRecord {
 	return nil
 }
 
+// ListFeatureSettingsRequest 查询当前用户在当前租户下有权查看的功能开关列表。
+type ListFeatureSettingsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// mode 读取模式（"" | "cached" | "authoritative"，缺省 cached）。
+	Mode string `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	// domain 可选业务域过滤（"" | "auth" | "commerce" | "vpn"）。
+	Domain        string `protobuf:"bytes,2,opt,name=domain,proto3" json:"domain,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListFeatureSettingsRequest) Reset() {
+	*x = ListFeatureSettingsRequest{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListFeatureSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListFeatureSettingsRequest) ProtoMessage() {}
+
+func (x *ListFeatureSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListFeatureSettingsRequest.ProtoReflect.Descriptor instead.
+func (*ListFeatureSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ListFeatureSettingsRequest) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *ListFeatureSettingsRequest) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+// FeatureSettingItem 描述单条按当前用户精确权限裁剪后的功能开关视图。
+type FeatureSettingItem struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// key 业务配置键（不含存储保留前缀，如 auth.register.enabled）。
+	Key string `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// domain 所属业务域分组（auth | commerce | vpn）。
+	Domain string `protobuf:"bytes,2,opt,name=domain,proto3" json:"domain,omitempty"`
+	// display_name 管理界面展示名称。
+	DisplayName string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	// description 管理界面功能说明。
+	Description string `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
+	// enabled 当前生效布尔值。
+	Enabled bool `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	// source 当前值来源（default | tenant）。
+	Source string `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`
+	// version 当前乐观并发版本号（缺省值为 0，首次保存后从 1 开始递增）。
+	Version int64 `protobuf:"varint,7,opt,name=version,proto3" json:"version,omitempty"`
+	// updated_at 最近修改时间（RFC3339Nano，缺省为空）。
+	UpdatedAt string `protobuf:"bytes,8,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	// updated_by 最近修改人 ID（缺省为 0）。
+	UpdatedBy int64 `protobuf:"varint,9,opt,name=updated_by,json=updatedBy,proto3" json:"updated_by,omitempty"`
+	// cache_max_age_seconds 常规读取共享缓存最大有效期（秒，不超过 30）。
+	CacheMaxAgeSeconds int32 `protobuf:"varint,10,opt,name=cache_max_age_seconds,json=cacheMaxAgeSeconds,proto3" json:"cache_max_age_seconds,omitempty"`
+	// high_risk_close 关闭该开关时是否属于高危操作，需前端弹出二次确认。
+	HighRiskClose bool `protobuf:"varint,11,opt,name=high_risk_close,json=highRiskClose,proto3" json:"high_risk_close,omitempty"`
+	// can_edit 当前用户是否具备修改该开关的精确权限。
+	CanEdit       bool `protobuf:"varint,12,opt,name=can_edit,json=canEdit,proto3" json:"can_edit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FeatureSettingItem) Reset() {
+	*x = FeatureSettingItem{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FeatureSettingItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FeatureSettingItem) ProtoMessage() {}
+
+func (x *FeatureSettingItem) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FeatureSettingItem.ProtoReflect.Descriptor instead.
+func (*FeatureSettingItem) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *FeatureSettingItem) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *FeatureSettingItem) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *FeatureSettingItem) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *FeatureSettingItem) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *FeatureSettingItem) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *FeatureSettingItem) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *FeatureSettingItem) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *FeatureSettingItem) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return ""
+}
+
+func (x *FeatureSettingItem) GetUpdatedBy() int64 {
+	if x != nil {
+		return x.UpdatedBy
+	}
+	return 0
+}
+
+func (x *FeatureSettingItem) GetCacheMaxAgeSeconds() int32 {
+	if x != nil {
+		return x.CacheMaxAgeSeconds
+	}
+	return 0
+}
+
+func (x *FeatureSettingItem) GetHighRiskClose() bool {
+	if x != nil {
+		return x.HighRiskClose
+	}
+	return false
+}
+
+func (x *FeatureSettingItem) GetCanEdit() bool {
+	if x != nil {
+		return x.CanEdit
+	}
+	return false
+}
+
+// ListFeatureSettingsResponse 返回按当前用户精确权限过滤后的功能开关清单。
+type ListFeatureSettingsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// items 当前用户有权查看的功能开关列表。
+	Items         []*FeatureSettingItem `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListFeatureSettingsResponse) Reset() {
+	*x = ListFeatureSettingsResponse{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListFeatureSettingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListFeatureSettingsResponse) ProtoMessage() {}
+
+func (x *ListFeatureSettingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListFeatureSettingsResponse.ProtoReflect.Descriptor instead.
+func (*ListFeatureSettingsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ListFeatureSettingsResponse) GetItems() []*FeatureSettingItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+// AppearanceDefaults 定义租户级默认外观与布局偏好（作为新访客与未自定义用户的默认值）。
+type AppearanceDefaults struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// theme 默认明暗主题（light | dark | system）。
+	Theme string `protobuf:"bytes,1,opt,name=theme,proto3" json:"theme,omitempty"`
+	// color_primary 默认品牌主色（预设色板 Hex）。
+	ColorPrimary string `protobuf:"bytes,2,opt,name=color_primary,json=colorPrimary,proto3" json:"color_primary,omitempty"`
+	// sidebar_theme 默认侧边栏色调（auto | dark）。
+	SidebarTheme string `protobuf:"bytes,3,opt,name=sidebar_theme,json=sidebarTheme,proto3" json:"sidebar_theme,omitempty"`
+	// layout 默认导航布局（side | top | mix）。
+	Layout string `protobuf:"bytes,4,opt,name=layout,proto3" json:"layout,omitempty"`
+	// content_width 默认内容区宽度（fluid | fixed）。
+	ContentWidth string `protobuf:"bytes,5,opt,name=content_width,json=contentWidth,proto3" json:"content_width,omitempty"`
+	// tag 是否默认展示多标签栏。
+	Tag bool `protobuf:"varint,6,opt,name=tag,proto3" json:"tag,omitempty"`
+	// collapse 是否默认折叠侧边栏。
+	Collapse bool `protobuf:"varint,7,opt,name=collapse,proto3" json:"collapse,omitempty"`
+	// search 是否默认展示全局搜索入口。
+	Search        bool `protobuf:"varint,8,opt,name=search,proto3" json:"search,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppearanceDefaults) Reset() {
+	*x = AppearanceDefaults{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppearanceDefaults) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppearanceDefaults) ProtoMessage() {}
+
+func (x *AppearanceDefaults) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppearanceDefaults.ProtoReflect.Descriptor instead.
+func (*AppearanceDefaults) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AppearanceDefaults) GetTheme() string {
+	if x != nil {
+		return x.Theme
+	}
+	return ""
+}
+
+func (x *AppearanceDefaults) GetColorPrimary() string {
+	if x != nil {
+		return x.ColorPrimary
+	}
+	return ""
+}
+
+func (x *AppearanceDefaults) GetSidebarTheme() string {
+	if x != nil {
+		return x.SidebarTheme
+	}
+	return ""
+}
+
+func (x *AppearanceDefaults) GetLayout() string {
+	if x != nil {
+		return x.Layout
+	}
+	return ""
+}
+
+func (x *AppearanceDefaults) GetContentWidth() string {
+	if x != nil {
+		return x.ContentWidth
+	}
+	return ""
+}
+
+func (x *AppearanceDefaults) GetTag() bool {
+	if x != nil {
+		return x.Tag
+	}
+	return false
+}
+
+func (x *AppearanceDefaults) GetCollapse() bool {
+	if x != nil {
+		return x.Collapse
+	}
+	return false
+}
+
+func (x *AppearanceDefaults) GetSearch() bool {
+	if x != nil {
+		return x.Search
+	}
+	return false
+}
+
+// GeneralSettingDoc 定义「通用设置」(group = general) 结构化配置文档。
+type GeneralSettingDoc struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// site_name 站点名称（必填，不超过 40 字符）。
+	SiteName string `protobuf:"bytes,1,opt,name=site_name,json=siteName,proto3" json:"site_name,omitempty"`
+	// login_headline 登录页主标题（不超过 80 字符）。
+	LoginHeadline string `protobuf:"bytes,2,opt,name=login_headline,json=loginHeadline,proto3" json:"login_headline,omitempty"`
+	// login_subtitle 登录页副标题说明（不超过 160 字符）。
+	LoginSubtitle string `protobuf:"bytes,3,opt,name=login_subtitle,json=loginSubtitle,proto3" json:"login_subtitle,omitempty"`
+	// logo_url 站点 Logo 地址（可空，非空仅允许 http:// 或 https://）。
+	LogoUrl string `protobuf:"bytes,4,opt,name=logo_url,json=logoUrl,proto3" json:"logo_url,omitempty"`
+	// support_email 客服支持邮箱（可空，非空须为合法邮箱）。
+	SupportEmail string `protobuf:"bytes,5,opt,name=support_email,json=supportEmail,proto3" json:"support_email,omitempty"`
+	// copyright 页脚版权文案（不超过 120 字符）。
+	Copyright string `protobuf:"bytes,6,opt,name=copyright,proto3" json:"copyright,omitempty"`
+	// icp_number ICP / 公安备案号（不超过 64 字符）。
+	IcpNumber string `protobuf:"bytes,7,opt,name=icp_number,json=icpNumber,proto3" json:"icp_number,omitempty"`
+	// icp_url 备案查验跳转链接（可空，非空仅允许 http:// 或 https://）。
+	IcpUrl string `protobuf:"bytes,8,opt,name=icp_url,json=icpUrl,proto3" json:"icp_url,omitempty"`
+	// appearance 租户默认外观与布局配置。
+	Appearance    *AppearanceDefaults `protobuf:"bytes,9,opt,name=appearance,proto3" json:"appearance,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GeneralSettingDoc) Reset() {
+	*x = GeneralSettingDoc{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GeneralSettingDoc) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GeneralSettingDoc) ProtoMessage() {}
+
+func (x *GeneralSettingDoc) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GeneralSettingDoc.ProtoReflect.Descriptor instead.
+func (*GeneralSettingDoc) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *GeneralSettingDoc) GetSiteName() string {
+	if x != nil {
+		return x.SiteName
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetLoginHeadline() string {
+	if x != nil {
+		return x.LoginHeadline
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetLoginSubtitle() string {
+	if x != nil {
+		return x.LoginSubtitle
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetLogoUrl() string {
+	if x != nil {
+		return x.LogoUrl
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetSupportEmail() string {
+	if x != nil {
+		return x.SupportEmail
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetCopyright() string {
+	if x != nil {
+		return x.Copyright
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetIcpNumber() string {
+	if x != nil {
+		return x.IcpNumber
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetIcpUrl() string {
+	if x != nil {
+		return x.IcpUrl
+	}
+	return ""
+}
+
+func (x *GeneralSettingDoc) GetAppearance() *AppearanceDefaults {
+	if x != nil {
+		return x.Appearance
+	}
+	return nil
+}
+
+// LegalDocumentItem 定义单份法律条款（服务协议或隐私政策）的托管内容与元数据。
+type LegalDocumentItem struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// mode 托管模式（markdown | url）。
+	Mode string `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	// title 条款展示标题。
+	Title string `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
+	// version 条款版本标识（如 v1.0 / 2026-12）。
+	Version string `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	// url 外部条款链接（mode = url 时有效，非 dev 仅允许 https://）。
+	Url string `protobuf:"bytes,4,opt,name=url,proto3" json:"url,omitempty"`
+	// content 站内受控 Markdown 正文（mode = markdown 时有效，不超过 20000 字符）。
+	Content       string `protobuf:"bytes,5,opt,name=content,proto3" json:"content,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LegalDocumentItem) Reset() {
+	*x = LegalDocumentItem{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LegalDocumentItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LegalDocumentItem) ProtoMessage() {}
+
+func (x *LegalDocumentItem) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LegalDocumentItem.ProtoReflect.Descriptor instead.
+func (*LegalDocumentItem) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *LegalDocumentItem) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *LegalDocumentItem) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *LegalDocumentItem) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *LegalDocumentItem) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *LegalDocumentItem) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+// LegalSettingDoc 定义「登录条款」(group = legal) 结构化配置文档。
+type LegalSettingDoc struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// show_links 是否在登录与注册页展示服务协议与隐私政策入口。
+	ShowLinks bool `protobuf:"varint,1,opt,name=show_links,json=showLinks,proto3" json:"show_links,omitempty"`
+	// require_checkbox_on_register 是否要求访客在注册页显式勾选同意条款。
+	RequireCheckboxOnRegister bool `protobuf:"varint,2,opt,name=require_checkbox_on_register,json=requireCheckboxOnRegister,proto3" json:"require_checkbox_on_register,omitempty"`
+	// show_login_implicit_notice 是否在登录按钮下方展示同意条款隐式提示。
+	ShowLoginImplicitNotice bool `protobuf:"varint,3,opt,name=show_login_implicit_notice,json=showLoginImplicitNotice,proto3" json:"show_login_implicit_notice,omitempty"`
+	// terms 服务协议文档配置。
+	Terms *LegalDocumentItem `protobuf:"bytes,4,opt,name=terms,proto3" json:"terms,omitempty"`
+	// privacy 隐私政策文档配置。
+	Privacy       *LegalDocumentItem `protobuf:"bytes,5,opt,name=privacy,proto3" json:"privacy,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LegalSettingDoc) Reset() {
+	*x = LegalSettingDoc{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LegalSettingDoc) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LegalSettingDoc) ProtoMessage() {}
+
+func (x *LegalSettingDoc) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LegalSettingDoc.ProtoReflect.Descriptor instead.
+func (*LegalSettingDoc) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *LegalSettingDoc) GetShowLinks() bool {
+	if x != nil {
+		return x.ShowLinks
+	}
+	return false
+}
+
+func (x *LegalSettingDoc) GetRequireCheckboxOnRegister() bool {
+	if x != nil {
+		return x.RequireCheckboxOnRegister
+	}
+	return false
+}
+
+func (x *LegalSettingDoc) GetShowLoginImplicitNotice() bool {
+	if x != nil {
+		return x.ShowLoginImplicitNotice
+	}
+	return false
+}
+
+func (x *LegalSettingDoc) GetTerms() *LegalDocumentItem {
+	if x != nil {
+		return x.Terms
+	}
+	return nil
+}
+
+func (x *LegalSettingDoc) GetPrivacy() *LegalDocumentItem {
+	if x != nil {
+		return x.Privacy
+	}
+	return nil
+}
+
+// AuthSecuritySettingDoc 定义「安全认证数值策略」(group = auth_security) 结构化配置文档。
+type AuthSecuritySettingDoc struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// max_login_attempts 连续登录失败触发临时锁定的最大次数（强边界 [3, 20]，默认 5）。
+	MaxLoginAttempts int32 `protobuf:"varint,1,opt,name=max_login_attempts,json=maxLoginAttempts,proto3" json:"max_login_attempts,omitempty"`
+	// lock_duration_minutes 触发防爆破锁定后的临时锁定时长（分钟，强边界 [5, 120]，默认 15）。
+	LockDurationMinutes int32 `protobuf:"varint,2,opt,name=lock_duration_minutes,json=lockDurationMinutes,proto3" json:"lock_duration_minutes,omitempty"`
+	// password_min_length 新注册与重置密码的最小长度（强边界 [8, 32]，默认 8）。
+	PasswordMinLength int32 `protobuf:"varint,3,opt,name=password_min_length,json=passwordMinLength,proto3" json:"password_min_length,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *AuthSecuritySettingDoc) Reset() {
+	*x = AuthSecuritySettingDoc{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthSecuritySettingDoc) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthSecuritySettingDoc) ProtoMessage() {}
+
+func (x *AuthSecuritySettingDoc) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthSecuritySettingDoc.ProtoReflect.Descriptor instead.
+func (*AuthSecuritySettingDoc) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *AuthSecuritySettingDoc) GetMaxLoginAttempts() int32 {
+	if x != nil {
+		return x.MaxLoginAttempts
+	}
+	return 0
+}
+
+func (x *AuthSecuritySettingDoc) GetLockDurationMinutes() int32 {
+	if x != nil {
+		return x.LockDurationMinutes
+	}
+	return 0
+}
+
+func (x *AuthSecuritySettingDoc) GetPasswordMinLength() int32 {
+	if x != nil {
+		return x.PasswordMinLength
+	}
+	return 0
+}
+
+// SettingDocRecord 描述单个结构化设置文档组的生效载荷与乐观并发元数据。
+type SettingDocRecord struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// group 设置文档组键（general | legal | auth_security）。
+	Group string `protobuf:"bytes,1,opt,name=group,proto3" json:"group,omitempty"`
+	// source 当前值来源（default | tenant）。
+	Source string `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	// version 当前乐观并发版本号（默认未落库时为 0，显式保存后从 1 递增）。
+	Version int64 `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	// updated_at 最近修改时间（RFC3339Nano，缺省为空）。
+	UpdatedAt string `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	// updated_by 最近修改人 ID（缺省为 0）。
+	UpdatedBy int64 `protobuf:"varint,5,opt,name=updated_by,json=updatedBy,proto3" json:"updated_by,omitempty"`
+	// cache_max_age_seconds 常规读取共享缓存最大有效期（秒，不超过 30）。
+	CacheMaxAgeSeconds int32 `protobuf:"varint,6,opt,name=cache_max_age_seconds,json=cacheMaxAgeSeconds,proto3" json:"cache_max_age_seconds,omitempty"`
+	// payload 对应 group 的强类型文档载荷。
+	//
+	// Types that are valid to be assigned to Payload:
+	//
+	//	*SettingDocRecord_General
+	//	*SettingDocRecord_Legal
+	//	*SettingDocRecord_AuthSecurity
+	Payload       isSettingDocRecord_Payload `protobuf_oneof:"payload"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SettingDocRecord) Reset() {
+	*x = SettingDocRecord{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SettingDocRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SettingDocRecord) ProtoMessage() {}
+
+func (x *SettingDocRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SettingDocRecord.ProtoReflect.Descriptor instead.
+func (*SettingDocRecord) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *SettingDocRecord) GetGroup() string {
+	if x != nil {
+		return x.Group
+	}
+	return ""
+}
+
+func (x *SettingDocRecord) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *SettingDocRecord) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *SettingDocRecord) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return ""
+}
+
+func (x *SettingDocRecord) GetUpdatedBy() int64 {
+	if x != nil {
+		return x.UpdatedBy
+	}
+	return 0
+}
+
+func (x *SettingDocRecord) GetCacheMaxAgeSeconds() int32 {
+	if x != nil {
+		return x.CacheMaxAgeSeconds
+	}
+	return 0
+}
+
+func (x *SettingDocRecord) GetPayload() isSettingDocRecord_Payload {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *SettingDocRecord) GetGeneral() *GeneralSettingDoc {
+	if x != nil {
+		if x, ok := x.Payload.(*SettingDocRecord_General); ok {
+			return x.General
+		}
+	}
+	return nil
+}
+
+func (x *SettingDocRecord) GetLegal() *LegalSettingDoc {
+	if x != nil {
+		if x, ok := x.Payload.(*SettingDocRecord_Legal); ok {
+			return x.Legal
+		}
+	}
+	return nil
+}
+
+func (x *SettingDocRecord) GetAuthSecurity() *AuthSecuritySettingDoc {
+	if x != nil {
+		if x, ok := x.Payload.(*SettingDocRecord_AuthSecurity); ok {
+			return x.AuthSecurity
+		}
+	}
+	return nil
+}
+
+type isSettingDocRecord_Payload interface {
+	isSettingDocRecord_Payload()
+}
+
+type SettingDocRecord_General struct {
+	General *GeneralSettingDoc `protobuf:"bytes,10,opt,name=general,proto3,oneof"`
+}
+
+type SettingDocRecord_Legal struct {
+	Legal *LegalSettingDoc `protobuf:"bytes,11,opt,name=legal,proto3,oneof"`
+}
+
+type SettingDocRecord_AuthSecurity struct {
+	AuthSecurity *AuthSecuritySettingDoc `protobuf:"bytes,12,opt,name=auth_security,json=authSecurity,proto3,oneof"`
+}
+
+func (*SettingDocRecord_General) isSettingDocRecord_Payload() {}
+
+func (*SettingDocRecord_Legal) isSettingDocRecord_Payload() {}
+
+func (*SettingDocRecord_AuthSecurity) isSettingDocRecord_Payload() {}
+
+// GetSettingDocRequest 管理端读取指定设置文档组的请求。
+type GetSettingDocRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// group 设置文档组键（general | legal | auth_security），由路径参数 {group} 绑定。
+	Group string `protobuf:"bytes,1,opt,name=group,proto3" json:"group,omitempty"`
+	// mode 读取模式（"" | "cached" | "authoritative"，缺省 cached）。
+	Mode          string `protobuf:"bytes,2,opt,name=mode,proto3" json:"mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetSettingDocRequest) Reset() {
+	*x = GetSettingDocRequest{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSettingDocRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSettingDocRequest) ProtoMessage() {}
+
+func (x *GetSettingDocRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSettingDocRequest.ProtoReflect.Descriptor instead.
+func (*GetSettingDocRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetSettingDocRequest) GetGroup() string {
+	if x != nil {
+		return x.Group
+	}
+	return ""
+}
+
+func (x *GetSettingDocRequest) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+// UpdateSettingDocRequest 管理端带乐观版本锁提交设置文档更新的请求。
+type UpdateSettingDocRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// group 设置文档组键（general | legal | auth_security），由路径参数 {group} 绑定。
+	Group string `protobuf:"bytes,1,opt,name=group,proto3" json:"group,omitempty"`
+	// expected_version 期望的当前乐观并发版本号（首次显式保存传入 0）。
+	ExpectedVersion int64 `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3" json:"expected_version,omitempty"`
+	// payload 与 group 对应的强类型文档载荷。
+	//
+	// Types that are valid to be assigned to Payload:
+	//
+	//	*UpdateSettingDocRequest_General
+	//	*UpdateSettingDocRequest_Legal
+	//	*UpdateSettingDocRequest_AuthSecurity
+	Payload       isUpdateSettingDocRequest_Payload `protobuf_oneof:"payload"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateSettingDocRequest) Reset() {
+	*x = UpdateSettingDocRequest{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateSettingDocRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateSettingDocRequest) ProtoMessage() {}
+
+func (x *UpdateSettingDocRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateSettingDocRequest.ProtoReflect.Descriptor instead.
+func (*UpdateSettingDocRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *UpdateSettingDocRequest) GetGroup() string {
+	if x != nil {
+		return x.Group
+	}
+	return ""
+}
+
+func (x *UpdateSettingDocRequest) GetExpectedVersion() int64 {
+	if x != nil {
+		return x.ExpectedVersion
+	}
+	return 0
+}
+
+func (x *UpdateSettingDocRequest) GetPayload() isUpdateSettingDocRequest_Payload {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *UpdateSettingDocRequest) GetGeneral() *GeneralSettingDoc {
+	if x != nil {
+		if x, ok := x.Payload.(*UpdateSettingDocRequest_General); ok {
+			return x.General
+		}
+	}
+	return nil
+}
+
+func (x *UpdateSettingDocRequest) GetLegal() *LegalSettingDoc {
+	if x != nil {
+		if x, ok := x.Payload.(*UpdateSettingDocRequest_Legal); ok {
+			return x.Legal
+		}
+	}
+	return nil
+}
+
+func (x *UpdateSettingDocRequest) GetAuthSecurity() *AuthSecuritySettingDoc {
+	if x != nil {
+		if x, ok := x.Payload.(*UpdateSettingDocRequest_AuthSecurity); ok {
+			return x.AuthSecurity
+		}
+	}
+	return nil
+}
+
+type isUpdateSettingDocRequest_Payload interface {
+	isUpdateSettingDocRequest_Payload()
+}
+
+type UpdateSettingDocRequest_General struct {
+	General *GeneralSettingDoc `protobuf:"bytes,10,opt,name=general,proto3,oneof"`
+}
+
+type UpdateSettingDocRequest_Legal struct {
+	Legal *LegalSettingDoc `protobuf:"bytes,11,opt,name=legal,proto3,oneof"`
+}
+
+type UpdateSettingDocRequest_AuthSecurity struct {
+	AuthSecurity *AuthSecuritySettingDoc `protobuf:"bytes,12,opt,name=auth_security,json=authSecurity,proto3,oneof"`
+}
+
+func (*UpdateSettingDocRequest_General) isUpdateSettingDocRequest_Payload() {}
+
+func (*UpdateSettingDocRequest_Legal) isUpdateSettingDocRequest_Payload() {}
+
+func (*UpdateSettingDocRequest_AuthSecurity) isUpdateSettingDocRequest_Payload() {}
+
+// GetRuntimeAuthSecurityPolicyRequest 定义认证服务运行期读取租户安全数值策略的内部请求。
+type GetRuntimeAuthSecurityPolicyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// read_mode 期望读模式；未指定时默认使用 READ_MODE_CACHED。
+	ReadMode      ReadMode `protobuf:"varint,1,opt,name=read_mode,json=readMode,proto3,enum=settings.v1.ReadMode" json:"read_mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRuntimeAuthSecurityPolicyRequest) Reset() {
+	*x = GetRuntimeAuthSecurityPolicyRequest{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRuntimeAuthSecurityPolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRuntimeAuthSecurityPolicyRequest) ProtoMessage() {}
+
+func (x *GetRuntimeAuthSecurityPolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRuntimeAuthSecurityPolicyRequest.ProtoReflect.Descriptor instead.
+func (*GetRuntimeAuthSecurityPolicyRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *GetRuntimeAuthSecurityPolicyRequest) GetReadMode() ReadMode {
+	if x != nil {
+		return x.ReadMode
+	}
+	return ReadMode_READ_MODE_UNSPECIFIED
+}
+
+// GetRuntimeAuthSecurityPolicyResponse 返回当前租户生效的防爆破与密码长度安全策略。
+type GetRuntimeAuthSecurityPolicyResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// max_login_attempts 连续失败锁定阈值（[3, 20]，默认 5）。
+	MaxLoginAttempts int32 `protobuf:"varint,1,opt,name=max_login_attempts,json=maxLoginAttempts,proto3" json:"max_login_attempts,omitempty"`
+	// lock_duration_minutes 账号临时锁定时长（分钟，[5, 120]，默认 15）。
+	LockDurationMinutes int32 `protobuf:"varint,2,opt,name=lock_duration_minutes,json=lockDurationMinutes,proto3" json:"lock_duration_minutes,omitempty"`
+	// password_min_length 密码最小长度（[8, 32]，默认 8）。
+	PasswordMinLength int32 `protobuf:"varint,3,opt,name=password_min_length,json=passwordMinLength,proto3" json:"password_min_length,omitempty"`
+	// version 当前乐观并发版本号（默认未落库时为 0）。
+	Version       int64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRuntimeAuthSecurityPolicyResponse) Reset() {
+	*x = GetRuntimeAuthSecurityPolicyResponse{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRuntimeAuthSecurityPolicyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRuntimeAuthSecurityPolicyResponse) ProtoMessage() {}
+
+func (x *GetRuntimeAuthSecurityPolicyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRuntimeAuthSecurityPolicyResponse.ProtoReflect.Descriptor instead.
+func (*GetRuntimeAuthSecurityPolicyResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *GetRuntimeAuthSecurityPolicyResponse) GetMaxLoginAttempts() int32 {
+	if x != nil {
+		return x.MaxLoginAttempts
+	}
+	return 0
+}
+
+func (x *GetRuntimeAuthSecurityPolicyResponse) GetLockDurationMinutes() int32 {
+	if x != nil {
+		return x.LockDurationMinutes
+	}
+	return 0
+}
+
+func (x *GetRuntimeAuthSecurityPolicyResponse) GetPasswordMinLength() int32 {
+	if x != nil {
+		return x.PasswordMinLength
+	}
+	return 0
+}
+
+func (x *GetRuntimeAuthSecurityPolicyResponse) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+// PublicSiteDocVersions 记录公开站点配置所消费的各设置文档版本号，用于前端快照比对与缓存刷新。
+type PublicSiteDocVersions struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// general 通用设置文档版本号（未显式配置时为 0）。
+	General int64 `protobuf:"varint,1,opt,name=general,proto3" json:"general,omitempty"`
+	// legal 登录条款文档版本号（未显式配置时为 0）。
+	Legal         int64 `protobuf:"varint,2,opt,name=legal,proto3" json:"legal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublicSiteDocVersions) Reset() {
+	*x = PublicSiteDocVersions{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublicSiteDocVersions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublicSiteDocVersions) ProtoMessage() {}
+
+func (x *PublicSiteDocVersions) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublicSiteDocVersions.ProtoReflect.Descriptor instead.
+func (*PublicSiteDocVersions) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *PublicSiteDocVersions) GetGeneral() int64 {
+	if x != nil {
+		return x.General
+	}
+	return 0
+}
+
+func (x *PublicSiteDocVersions) GetLegal() int64 {
+	if x != nil {
+		return x.Legal
+	}
+	return 0
+}
+
+// GetPublicSiteConfigRequest 定义匿名访客或已登录用户拉取租户公开站点配置的请求。
+type GetPublicSiteConfigRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// tenant_id 可选目标租户编号（留空时取请求头 Blade-Tenant-Id 或默认管理租户 "000000"）。
+	TenantId      string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPublicSiteConfigRequest) Reset() {
+	*x = GetPublicSiteConfigRequest{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPublicSiteConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPublicSiteConfigRequest) ProtoMessage() {}
+
+func (x *GetPublicSiteConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPublicSiteConfigRequest.ProtoReflect.Descriptor instead.
+func (*GetPublicSiteConfigRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *GetPublicSiteConfigRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+// PublicSiteConfig 仅包含允许匿名公开读取的租户站点品牌、默认外观与登录条款白名单字段。
+type PublicSiteConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// tenant_id 实际生效的目标租户编号。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// site_name 站点名称。
+	SiteName string `protobuf:"bytes,2,opt,name=site_name,json=siteName,proto3" json:"site_name,omitempty"`
+	// login_headline 登录页主标题。
+	LoginHeadline string `protobuf:"bytes,3,opt,name=login_headline,json=loginHeadline,proto3" json:"login_headline,omitempty"`
+	// login_subtitle 登录页副标题。
+	LoginSubtitle string `protobuf:"bytes,4,opt,name=login_subtitle,json=loginSubtitle,proto3" json:"login_subtitle,omitempty"`
+	// logo_url 站点 Logo 地址。
+	LogoUrl string `protobuf:"bytes,5,opt,name=logo_url,json=logoUrl,proto3" json:"logo_url,omitempty"`
+	// support_email 客服支持邮箱。
+	SupportEmail string `protobuf:"bytes,6,opt,name=support_email,json=supportEmail,proto3" json:"support_email,omitempty"`
+	// copyright 页脚版权文案。
+	Copyright string `protobuf:"bytes,7,opt,name=copyright,proto3" json:"copyright,omitempty"`
+	// icp_number ICP / 公安备案号。
+	IcpNumber string `protobuf:"bytes,8,opt,name=icp_number,json=icpNumber,proto3" json:"icp_number,omitempty"`
+	// icp_url 备案查验跳转链接。
+	IcpUrl string `protobuf:"bytes,9,opt,name=icp_url,json=icpUrl,proto3" json:"icp_url,omitempty"`
+	// appearance 租户默认外观与布局偏好。
+	Appearance *AppearanceDefaults `protobuf:"bytes,10,opt,name=appearance,proto3" json:"appearance,omitempty"`
+	// legal 租户公开登录条款与策略配置。
+	Legal *LegalSettingDoc `protobuf:"bytes,11,opt,name=legal,proto3" json:"legal,omitempty"`
+	// doc_versions 通用设置与登录条款的文档版本号，供前端快照防闪烁比对。
+	DocVersions   *PublicSiteDocVersions `protobuf:"bytes,12,opt,name=doc_versions,json=docVersions,proto3" json:"doc_versions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublicSiteConfig) Reset() {
+	*x = PublicSiteConfig{}
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublicSiteConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublicSiteConfig) ProtoMessage() {}
+
+func (x *PublicSiteConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_settings_v1_settings_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublicSiteConfig.ProtoReflect.Descriptor instead.
+func (*PublicSiteConfig) Descriptor() ([]byte, []int) {
+	return file_api_proto_settings_v1_settings_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *PublicSiteConfig) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetSiteName() string {
+	if x != nil {
+		return x.SiteName
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetLoginHeadline() string {
+	if x != nil {
+		return x.LoginHeadline
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetLoginSubtitle() string {
+	if x != nil {
+		return x.LoginSubtitle
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetLogoUrl() string {
+	if x != nil {
+		return x.LogoUrl
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetSupportEmail() string {
+	if x != nil {
+		return x.SupportEmail
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetCopyright() string {
+	if x != nil {
+		return x.Copyright
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetIcpNumber() string {
+	if x != nil {
+		return x.IcpNumber
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetIcpUrl() string {
+	if x != nil {
+		return x.IcpUrl
+	}
+	return ""
+}
+
+func (x *PublicSiteConfig) GetAppearance() *AppearanceDefaults {
+	if x != nil {
+		return x.Appearance
+	}
+	return nil
+}
+
+func (x *PublicSiteConfig) GetLegal() *LegalSettingDoc {
+	if x != nil {
+		return x.Legal
+	}
+	return nil
+}
+
+func (x *PublicSiteConfig) GetDocVersions() *PublicSiteDocVersions {
+	if x != nil {
+		return x.DocVersions
+	}
+	return nil
+}
+
 var File_api_proto_settings_v1_settings_proto protoreflect.FileDescriptor
 
 const file_api_proto_settings_v1_settings_proto_rawDesc = "" +
@@ -672,7 +2067,121 @@ const file_api_proto_settings_v1_settings_proto_rawDesc = "" +
 	"bool_value\x18\x03 \x01(\bH\x00R\tboolValueB\a\n" +
 	"\x05value\"R\n" +
 	"\x1cUpdateManagedSettingResponse\x122\n" +
-	"\x06record\x18\x01 \x01(\v2\x1a.settings.v1.SettingRecordR\x06record*<\n" +
+	"\x06record\x18\x01 \x01(\v2\x1a.settings.v1.SettingRecordR\x06record\"H\n" +
+	"\x1aListFeatureSettingsRequest\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x16\n" +
+	"\x06domain\x18\x02 \x01(\tR\x06domain\"\x8b\x03\n" +
+	"\x12FeatureSettingItem\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x16\n" +
+	"\x06domain\x18\x02 \x01(\tR\x06domain\x12!\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12 \n" +
+	"\vdescription\x18\x04 \x01(\tR\vdescription\x12\x18\n" +
+	"\aenabled\x18\x05 \x01(\bR\aenabled\x12\x16\n" +
+	"\x06source\x18\x06 \x01(\tR\x06source\x12\x18\n" +
+	"\aversion\x18\a \x01(\x03R\aversion\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\b \x01(\tR\tupdatedAt\x12%\n" +
+	"\n" +
+	"updated_by\x18\t \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\tupdatedBy\x121\n" +
+	"\x15cache_max_age_seconds\x18\n" +
+	" \x01(\x05R\x12cacheMaxAgeSeconds\x12&\n" +
+	"\x0fhigh_risk_close\x18\v \x01(\bR\rhighRiskClose\x12\x19\n" +
+	"\bcan_edit\x18\f \x01(\bR\acanEdit\"T\n" +
+	"\x1bListFeatureSettingsResponse\x125\n" +
+	"\x05items\x18\x01 \x03(\v2\x1f.settings.v1.FeatureSettingItemR\x05items\"\xf7\x01\n" +
+	"\x12AppearanceDefaults\x12\x14\n" +
+	"\x05theme\x18\x01 \x01(\tR\x05theme\x12#\n" +
+	"\rcolor_primary\x18\x02 \x01(\tR\fcolorPrimary\x12#\n" +
+	"\rsidebar_theme\x18\x03 \x01(\tR\fsidebarTheme\x12\x16\n" +
+	"\x06layout\x18\x04 \x01(\tR\x06layout\x12#\n" +
+	"\rcontent_width\x18\x05 \x01(\tR\fcontentWidth\x12\x10\n" +
+	"\x03tag\x18\x06 \x01(\bR\x03tag\x12\x1a\n" +
+	"\bcollapse\x18\a \x01(\bR\bcollapse\x12\x16\n" +
+	"\x06search\x18\b \x01(\bR\x06search\"\xd5\x02\n" +
+	"\x11GeneralSettingDoc\x12\x1b\n" +
+	"\tsite_name\x18\x01 \x01(\tR\bsiteName\x12%\n" +
+	"\x0elogin_headline\x18\x02 \x01(\tR\rloginHeadline\x12%\n" +
+	"\x0elogin_subtitle\x18\x03 \x01(\tR\rloginSubtitle\x12\x19\n" +
+	"\blogo_url\x18\x04 \x01(\tR\alogoUrl\x12#\n" +
+	"\rsupport_email\x18\x05 \x01(\tR\fsupportEmail\x12\x1c\n" +
+	"\tcopyright\x18\x06 \x01(\tR\tcopyright\x12\x1d\n" +
+	"\n" +
+	"icp_number\x18\a \x01(\tR\ticpNumber\x12\x17\n" +
+	"\aicp_url\x18\b \x01(\tR\x06icpUrl\x12?\n" +
+	"\n" +
+	"appearance\x18\t \x01(\v2\x1f.settings.v1.AppearanceDefaultsR\n" +
+	"appearance\"\x83\x01\n" +
+	"\x11LegalDocumentItem\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x14\n" +
+	"\x05title\x18\x02 \x01(\tR\x05title\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\x12\x10\n" +
+	"\x03url\x18\x04 \x01(\tR\x03url\x12\x18\n" +
+	"\acontent\x18\x05 \x01(\tR\acontent\"\x9e\x02\n" +
+	"\x0fLegalSettingDoc\x12\x1d\n" +
+	"\n" +
+	"show_links\x18\x01 \x01(\bR\tshowLinks\x12?\n" +
+	"\x1crequire_checkbox_on_register\x18\x02 \x01(\bR\x19requireCheckboxOnRegister\x12;\n" +
+	"\x1ashow_login_implicit_notice\x18\x03 \x01(\bR\x17showLoginImplicitNotice\x124\n" +
+	"\x05terms\x18\x04 \x01(\v2\x1e.settings.v1.LegalDocumentItemR\x05terms\x128\n" +
+	"\aprivacy\x18\x05 \x01(\v2\x1e.settings.v1.LegalDocumentItemR\aprivacy\"\xaa\x01\n" +
+	"\x16AuthSecuritySettingDoc\x12,\n" +
+	"\x12max_login_attempts\x18\x01 \x01(\x05R\x10maxLoginAttempts\x122\n" +
+	"\x15lock_duration_minutes\x18\x02 \x01(\x05R\x13lockDurationMinutes\x12.\n" +
+	"\x13password_min_length\x18\x03 \x01(\x05R\x11passwordMinLength\"\x9c\x03\n" +
+	"\x10SettingDocRecord\x12\x14\n" +
+	"\x05group\x18\x01 \x01(\tR\x05group\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x03R\aversion\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\x04 \x01(\tR\tupdatedAt\x12%\n" +
+	"\n" +
+	"updated_by\x18\x05 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\tupdatedBy\x121\n" +
+	"\x15cache_max_age_seconds\x18\x06 \x01(\x05R\x12cacheMaxAgeSeconds\x12:\n" +
+	"\ageneral\x18\n" +
+	" \x01(\v2\x1e.settings.v1.GeneralSettingDocH\x00R\ageneral\x124\n" +
+	"\x05legal\x18\v \x01(\v2\x1c.settings.v1.LegalSettingDocH\x00R\x05legal\x12J\n" +
+	"\rauth_security\x18\f \x01(\v2#.settings.v1.AuthSecuritySettingDocH\x00R\fauthSecurityB\t\n" +
+	"\apayload\"H\n" +
+	"\x14GetSettingDocRequest\x12\x1c\n" +
+	"\x05group\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x05group\x12\x12\n" +
+	"\x04mode\x18\x02 \x01(\tR\x04mode\"\xb3\x02\n" +
+	"\x17UpdateSettingDocRequest\x12\x1c\n" +
+	"\x05group\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x05group\x121\n" +
+	"\x10expected_version\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02\b\x01R\x0fexpectedVersion\x12:\n" +
+	"\ageneral\x18\n" +
+	" \x01(\v2\x1e.settings.v1.GeneralSettingDocH\x00R\ageneral\x124\n" +
+	"\x05legal\x18\v \x01(\v2\x1c.settings.v1.LegalSettingDocH\x00R\x05legal\x12J\n" +
+	"\rauth_security\x18\f \x01(\v2#.settings.v1.AuthSecuritySettingDocH\x00R\fauthSecurityB\t\n" +
+	"\apayload\"Y\n" +
+	"#GetRuntimeAuthSecurityPolicyRequest\x122\n" +
+	"\tread_mode\x18\x01 \x01(\x0e2\x15.settings.v1.ReadModeR\breadMode\"\xd2\x01\n" +
+	"$GetRuntimeAuthSecurityPolicyResponse\x12,\n" +
+	"\x12max_login_attempts\x18\x01 \x01(\x05R\x10maxLoginAttempts\x122\n" +
+	"\x15lock_duration_minutes\x18\x02 \x01(\x05R\x13lockDurationMinutes\x12.\n" +
+	"\x13password_min_length\x18\x03 \x01(\x05R\x11passwordMinLength\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\x03R\aversion\"G\n" +
+	"\x15PublicSiteDocVersions\x12\x18\n" +
+	"\ageneral\x18\x01 \x01(\x03R\ageneral\x12\x14\n" +
+	"\x05legal\x18\x02 \x01(\x03R\x05legal\"J\n" +
+	"\x1aGetPublicSiteConfigRequest\x12,\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\x0f\x9a\xb5\x18\v:\ttenant_idR\btenantId\"\xec\x03\n" +
+	"\x10PublicSiteConfig\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1b\n" +
+	"\tsite_name\x18\x02 \x01(\tR\bsiteName\x12%\n" +
+	"\x0elogin_headline\x18\x03 \x01(\tR\rloginHeadline\x12%\n" +
+	"\x0elogin_subtitle\x18\x04 \x01(\tR\rloginSubtitle\x12\x19\n" +
+	"\blogo_url\x18\x05 \x01(\tR\alogoUrl\x12#\n" +
+	"\rsupport_email\x18\x06 \x01(\tR\fsupportEmail\x12\x1c\n" +
+	"\tcopyright\x18\a \x01(\tR\tcopyright\x12\x1d\n" +
+	"\n" +
+	"icp_number\x18\b \x01(\tR\ticpNumber\x12\x17\n" +
+	"\aicp_url\x18\t \x01(\tR\x06icpUrl\x12?\n" +
+	"\n" +
+	"appearance\x18\n" +
+	" \x01(\v2\x1f.settings.v1.AppearanceDefaultsR\n" +
+	"appearance\x122\n" +
+	"\x05legal\x18\v \x01(\v2\x1c.settings.v1.LegalSettingDocR\x05legal\x12E\n" +
+	"\fdoc_versions\x18\f \x01(\v2\".settings.v1.PublicSiteDocVersionsR\vdocVersions*<\n" +
 	"\tValueType\x12\x1a\n" +
 	"\x16VALUE_TYPE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fVALUE_TYPE_BOOL\x10\x01*X\n" +
@@ -683,21 +2192,37 @@ const file_api_proto_settings_v1_settings_proto_rawDesc = "" +
 	"\vValueSource\x12\x1c\n" +
 	"\x18VALUE_SOURCE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14VALUE_SOURCE_DEFAULT\x10\x01\x12\x19\n" +
-	"\x15VALUE_SOURCE_EXPLICIT\x10\x022\xca\b\n" +
-	"\x0fSettingsService\x12\xa2\x01\n" +
-	"\x11GetRuntimeSetting\x12%.settings.v1.GetRuntimeSettingRequest\x1a&.settings.v1.GetRuntimeSettingResponse\">\x92\xb5\x18:\x12\x02\b\x02\x1a4\b\x04\x12\bcommerce\x12\x03vpn\x1a!blade.rpc.system.runtime-settings\x12\x9d\x03\n" +
-	"\x11GetManagedSetting\x12%.settings.v1.GetManagedSettingRequest\x1a&.settings.v1.GetManagedSettingResponse\"\xb8\x02\x92\xb5\x18\xb3\x02\n" +
-	"\xcd\x01\n" +
+	"\x15VALUE_SOURCE_EXPLICIT\x10\x022\xea\x12\n" +
+	"\x0fSettingsService\x12\xa8\x01\n" +
+	"\x11GetRuntimeSetting\x12%.settings.v1.GetRuntimeSettingRequest\x1a&.settings.v1.GetRuntimeSettingResponse\"D\x92\xb5\x18@\x12\x02\b\x02\x1a:\b\x04\x12\x04auth\x12\bcommerce\x12\x03vpn\x1a!blade.rpc.system.runtime-settings\x12\xdd\x03\n" +
+	"\x11GetManagedSetting\x12%.settings.v1.GetManagedSettingRequest\x1a&.settings.v1.GetManagedSettingResponse\"\xf8\x02\x92\xb5\x18\xf3\x02\n" +
+	"\x8d\x02\n" +
 	"\x03GET\x12\x18/blade-vpn/settings/list\x1a/\n" +
 	"\x03GET\x12\"/blade-vpn/settings/operator-grant \x05(\x030\x01\x1a*\n" +
 	"\x03GET\x12\x1d/blade-commerce/settings/list \x05(\x030\x01\x1aI\n" +
-	"\x03GET\x12#/blade-commerce/promo/settings/list \x05(\x030\x01\x82\x01\x13commerce:promo:view\x90\x01\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:view\x12\x16commerce:settings:view\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x12\xaa\x03\n" +
-	"\x14UpdateManagedSetting\x12(.settings.v1.UpdateManagedSettingRequest\x1a).settings.v1.UpdateManagedSettingResponse\"\xbc\x02\x92\xb5\x18\xb7\x02\n" +
-	"\xd1\x01\n" +
+	"\x03GET\x12#/blade-commerce/promo/settings/list \x05(\x030\x01\x82\x01\x13commerce:promo:view\x90\x01\x01\x1a>\n" +
+	"\x03GET\x12\x19/blade-auth/settings/list \x05(\x030\x01\x82\x01\x12auth:settings:view\x90\x01\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:view\x12\x16commerce:settings:view\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x12\x98\x05\n" +
+	"\x14UpdateManagedSetting\x12(.settings.v1.UpdateManagedSettingRequest\x1a).settings.v1.UpdateManagedSettingResponse\"\xaa\x04\x92\xb5\x18\xa5\x04\n" +
+	"\xbf\x03\n" +
 	"\x04POST\x12\x18/blade-vpn/settings/item\x1a0\n" +
 	"\x04POST\x12\"/blade-vpn/settings/operator-grant \x05(\x030\x01\x1a+\n" +
 	"\x04POST\x12\x1d/blade-commerce/settings/item \x05(\x030\x01\x1aJ\n" +
-	"\x04POST\x12#/blade-commerce/promo/settings/item \x05(\x030\x01\x82\x01\x13commerce:promo:edit\x90\x01\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:edit\x12\x16commerce:settings:edit\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x1aE\x8a\xb5\x18A\n" +
+	"\x04POST\x12#/blade-commerce/promo/settings/item \x05(\x030\x01\x82\x01\x13commerce:promo:edit\x90\x01\x01\x1a?\n" +
+	"\x04POST\x12\x19/blade-auth/settings/item \x05(\x030\x01\x82\x01\x12auth:settings:edit\x90\x01\x01\x1a\xaa\x01\n" +
+	"\x04POST\x12\x1d/blade-settings/features/item \x05(\x030\x01\x82\x01\x12auth:settings:edit\x82\x01\x11vpn:settings:edit\x82\x01\x16commerce:settings:edit\x82\x01\x1ecommerce:payment:settings:edit\x82\x01\x13commerce:promo:edit\x88\x01\x02\x90\x01\x01 \x05(\x030\x01\x121\b\x03\x12\x11vpn:settings:edit\x12\x16commerce:settings:edit\x18\x02 \x01\x1a.\b\x02\x12\bcommerce\x1a blade.rpc.system.manage-settings\x12\x9f\x01\n" +
+	"\x13ListFeatureSettings\x12'.settings.v1.ListFeatureSettingsRequest\x1a(.settings.v1.ListFeatureSettingsResponse\"5\x92\xb5\x181\n" +
+	"'\n" +
+	"\x03GET\x12\x18/blade-settings/features \x03(\x01@\x01H\x01\x12\x02\b\x02\x1a\x02 \x01\x12\xea\x01\n" +
+	"\rGetSettingDoc\x12!.settings.v1.GetSettingDocRequest\x1a\x1d.settings.v1.SettingDocRecord\"\x96\x01\x92\xb5\x18\x91\x01\n" +
+	"*\n" +
+	"\x03GET\x12\x1b/blade-settings/doc/{group} \x03(\x01@\x01H\x01\x12_\b\x03\x12\x1csystem:settings:general:view\x12\x1asystem:settings:legal:view\x12\x1dsystem:settings:security:view\x18\x02 \x01\x1a\x02 \x01\x12\xf8\x01\n" +
+	"\x10UpdateSettingDoc\x12$.settings.v1.UpdateSettingDocRequest\x1a\x1d.settings.v1.SettingDocRecord\"\x9e\x01\x92\xb5\x18\x99\x01\n" +
+	"2\n" +
+	"\x04POST\x12\x1b/blade-settings/doc/{group} \x01(\x01@\x01H\x01b\x05group\x12_\b\x03\x12\x1csystem:settings:general:edit\x12\x1asystem:settings:legal:edit\x12\x1dsystem:settings:security:edit\x18\x02 \x01\x1a\x02 \x00\x12\xbc\x01\n" +
+	"\x1cGetRuntimeAuthSecurityPolicy\x120.settings.v1.GetRuntimeAuthSecurityPolicyRequest\x1a1.settings.v1.GetRuntimeAuthSecurityPolicyResponse\"7\x92\xb5\x183\x12\x02\b\x02\x1a-\b\x04\x12\x04auth\x1a!blade.rpc.system.runtime-settings \x01\x12\xa0\x01\n" +
+	"\x13GetPublicSiteConfig\x12'.settings.v1.GetPublicSiteConfigRequest\x1a\x1d.settings.v1.PublicSiteConfig\"A\x92\xb5\x18=\n" +
+	"/\n" +
+	"\x03GET\x12 /blade-system/public/site-config \x03(\x01@\x01H\x01\x12\x04\b\x010\x03\x1a\x04\b\x04 \x01\x1aE\x8a\xb5\x18A\n" +
 	"\x06system\x12 blade.rpc.system.manage-settings\x18\x02 \x01(\x022\x0f\b\x02\x10\x01\x18\x01 \x80\x80\x80\x02(\x010\x01B6Z4github.com/go-blade/api/proto/settings/v1;settingsv1b\x06proto3"
 
 var (
@@ -713,18 +2238,34 @@ func file_api_proto_settings_v1_settings_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_settings_v1_settings_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_api_proto_settings_v1_settings_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_api_proto_settings_v1_settings_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_api_proto_settings_v1_settings_proto_goTypes = []any{
-	(ValueType)(0),                       // 0: settings.v1.ValueType
-	(ReadMode)(0),                        // 1: settings.v1.ReadMode
-	(ValueSource)(0),                     // 2: settings.v1.ValueSource
-	(*SettingRecord)(nil),                // 3: settings.v1.SettingRecord
-	(*GetRuntimeSettingRequest)(nil),     // 4: settings.v1.GetRuntimeSettingRequest
-	(*GetRuntimeSettingResponse)(nil),    // 5: settings.v1.GetRuntimeSettingResponse
-	(*GetManagedSettingRequest)(nil),     // 6: settings.v1.GetManagedSettingRequest
-	(*GetManagedSettingResponse)(nil),    // 7: settings.v1.GetManagedSettingResponse
-	(*UpdateManagedSettingRequest)(nil),  // 8: settings.v1.UpdateManagedSettingRequest
-	(*UpdateManagedSettingResponse)(nil), // 9: settings.v1.UpdateManagedSettingResponse
+	(ValueType)(0),                               // 0: settings.v1.ValueType
+	(ReadMode)(0),                                // 1: settings.v1.ReadMode
+	(ValueSource)(0),                             // 2: settings.v1.ValueSource
+	(*SettingRecord)(nil),                        // 3: settings.v1.SettingRecord
+	(*GetRuntimeSettingRequest)(nil),             // 4: settings.v1.GetRuntimeSettingRequest
+	(*GetRuntimeSettingResponse)(nil),            // 5: settings.v1.GetRuntimeSettingResponse
+	(*GetManagedSettingRequest)(nil),             // 6: settings.v1.GetManagedSettingRequest
+	(*GetManagedSettingResponse)(nil),            // 7: settings.v1.GetManagedSettingResponse
+	(*UpdateManagedSettingRequest)(nil),          // 8: settings.v1.UpdateManagedSettingRequest
+	(*UpdateManagedSettingResponse)(nil),         // 9: settings.v1.UpdateManagedSettingResponse
+	(*ListFeatureSettingsRequest)(nil),           // 10: settings.v1.ListFeatureSettingsRequest
+	(*FeatureSettingItem)(nil),                   // 11: settings.v1.FeatureSettingItem
+	(*ListFeatureSettingsResponse)(nil),          // 12: settings.v1.ListFeatureSettingsResponse
+	(*AppearanceDefaults)(nil),                   // 13: settings.v1.AppearanceDefaults
+	(*GeneralSettingDoc)(nil),                    // 14: settings.v1.GeneralSettingDoc
+	(*LegalDocumentItem)(nil),                    // 15: settings.v1.LegalDocumentItem
+	(*LegalSettingDoc)(nil),                      // 16: settings.v1.LegalSettingDoc
+	(*AuthSecuritySettingDoc)(nil),               // 17: settings.v1.AuthSecuritySettingDoc
+	(*SettingDocRecord)(nil),                     // 18: settings.v1.SettingDocRecord
+	(*GetSettingDocRequest)(nil),                 // 19: settings.v1.GetSettingDocRequest
+	(*UpdateSettingDocRequest)(nil),              // 20: settings.v1.UpdateSettingDocRequest
+	(*GetRuntimeAuthSecurityPolicyRequest)(nil),  // 21: settings.v1.GetRuntimeAuthSecurityPolicyRequest
+	(*GetRuntimeAuthSecurityPolicyResponse)(nil), // 22: settings.v1.GetRuntimeAuthSecurityPolicyResponse
+	(*PublicSiteDocVersions)(nil),                // 23: settings.v1.PublicSiteDocVersions
+	(*GetPublicSiteConfigRequest)(nil),           // 24: settings.v1.GetPublicSiteConfigRequest
+	(*PublicSiteConfig)(nil),                     // 25: settings.v1.PublicSiteConfig
 }
 var file_api_proto_settings_v1_settings_proto_depIdxs = []int32{
 	0,  // 0: settings.v1.SettingRecord.value_type:type_name -> settings.v1.ValueType
@@ -734,17 +2275,41 @@ var file_api_proto_settings_v1_settings_proto_depIdxs = []int32{
 	1,  // 4: settings.v1.GetManagedSettingRequest.read_mode:type_name -> settings.v1.ReadMode
 	3,  // 5: settings.v1.GetManagedSettingResponse.record:type_name -> settings.v1.SettingRecord
 	3,  // 6: settings.v1.UpdateManagedSettingResponse.record:type_name -> settings.v1.SettingRecord
-	4,  // 7: settings.v1.SettingsService.GetRuntimeSetting:input_type -> settings.v1.GetRuntimeSettingRequest
-	6,  // 8: settings.v1.SettingsService.GetManagedSetting:input_type -> settings.v1.GetManagedSettingRequest
-	8,  // 9: settings.v1.SettingsService.UpdateManagedSetting:input_type -> settings.v1.UpdateManagedSettingRequest
-	5,  // 10: settings.v1.SettingsService.GetRuntimeSetting:output_type -> settings.v1.GetRuntimeSettingResponse
-	7,  // 11: settings.v1.SettingsService.GetManagedSetting:output_type -> settings.v1.GetManagedSettingResponse
-	9,  // 12: settings.v1.SettingsService.UpdateManagedSetting:output_type -> settings.v1.UpdateManagedSettingResponse
-	10, // [10:13] is the sub-list for method output_type
-	7,  // [7:10] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	11, // 7: settings.v1.ListFeatureSettingsResponse.items:type_name -> settings.v1.FeatureSettingItem
+	13, // 8: settings.v1.GeneralSettingDoc.appearance:type_name -> settings.v1.AppearanceDefaults
+	15, // 9: settings.v1.LegalSettingDoc.terms:type_name -> settings.v1.LegalDocumentItem
+	15, // 10: settings.v1.LegalSettingDoc.privacy:type_name -> settings.v1.LegalDocumentItem
+	14, // 11: settings.v1.SettingDocRecord.general:type_name -> settings.v1.GeneralSettingDoc
+	16, // 12: settings.v1.SettingDocRecord.legal:type_name -> settings.v1.LegalSettingDoc
+	17, // 13: settings.v1.SettingDocRecord.auth_security:type_name -> settings.v1.AuthSecuritySettingDoc
+	14, // 14: settings.v1.UpdateSettingDocRequest.general:type_name -> settings.v1.GeneralSettingDoc
+	16, // 15: settings.v1.UpdateSettingDocRequest.legal:type_name -> settings.v1.LegalSettingDoc
+	17, // 16: settings.v1.UpdateSettingDocRequest.auth_security:type_name -> settings.v1.AuthSecuritySettingDoc
+	1,  // 17: settings.v1.GetRuntimeAuthSecurityPolicyRequest.read_mode:type_name -> settings.v1.ReadMode
+	13, // 18: settings.v1.PublicSiteConfig.appearance:type_name -> settings.v1.AppearanceDefaults
+	16, // 19: settings.v1.PublicSiteConfig.legal:type_name -> settings.v1.LegalSettingDoc
+	23, // 20: settings.v1.PublicSiteConfig.doc_versions:type_name -> settings.v1.PublicSiteDocVersions
+	4,  // 21: settings.v1.SettingsService.GetRuntimeSetting:input_type -> settings.v1.GetRuntimeSettingRequest
+	6,  // 22: settings.v1.SettingsService.GetManagedSetting:input_type -> settings.v1.GetManagedSettingRequest
+	8,  // 23: settings.v1.SettingsService.UpdateManagedSetting:input_type -> settings.v1.UpdateManagedSettingRequest
+	10, // 24: settings.v1.SettingsService.ListFeatureSettings:input_type -> settings.v1.ListFeatureSettingsRequest
+	19, // 25: settings.v1.SettingsService.GetSettingDoc:input_type -> settings.v1.GetSettingDocRequest
+	20, // 26: settings.v1.SettingsService.UpdateSettingDoc:input_type -> settings.v1.UpdateSettingDocRequest
+	21, // 27: settings.v1.SettingsService.GetRuntimeAuthSecurityPolicy:input_type -> settings.v1.GetRuntimeAuthSecurityPolicyRequest
+	24, // 28: settings.v1.SettingsService.GetPublicSiteConfig:input_type -> settings.v1.GetPublicSiteConfigRequest
+	5,  // 29: settings.v1.SettingsService.GetRuntimeSetting:output_type -> settings.v1.GetRuntimeSettingResponse
+	7,  // 30: settings.v1.SettingsService.GetManagedSetting:output_type -> settings.v1.GetManagedSettingResponse
+	9,  // 31: settings.v1.SettingsService.UpdateManagedSetting:output_type -> settings.v1.UpdateManagedSettingResponse
+	12, // 32: settings.v1.SettingsService.ListFeatureSettings:output_type -> settings.v1.ListFeatureSettingsResponse
+	18, // 33: settings.v1.SettingsService.GetSettingDoc:output_type -> settings.v1.SettingDocRecord
+	18, // 34: settings.v1.SettingsService.UpdateSettingDoc:output_type -> settings.v1.SettingDocRecord
+	22, // 35: settings.v1.SettingsService.GetRuntimeAuthSecurityPolicy:output_type -> settings.v1.GetRuntimeAuthSecurityPolicyResponse
+	25, // 36: settings.v1.SettingsService.GetPublicSiteConfig:output_type -> settings.v1.PublicSiteConfig
+	29, // [29:37] is the sub-list for method output_type
+	21, // [21:29] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_settings_v1_settings_proto_init() }
@@ -758,13 +2323,23 @@ func file_api_proto_settings_v1_settings_proto_init() {
 	file_api_proto_settings_v1_settings_proto_msgTypes[5].OneofWrappers = []any{
 		(*UpdateManagedSettingRequest_BoolValue)(nil),
 	}
+	file_api_proto_settings_v1_settings_proto_msgTypes[15].OneofWrappers = []any{
+		(*SettingDocRecord_General)(nil),
+		(*SettingDocRecord_Legal)(nil),
+		(*SettingDocRecord_AuthSecurity)(nil),
+	}
+	file_api_proto_settings_v1_settings_proto_msgTypes[17].OneofWrappers = []any{
+		(*UpdateSettingDocRequest_General)(nil),
+		(*UpdateSettingDocRequest_Legal)(nil),
+		(*UpdateSettingDocRequest_AuthSecurity)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_settings_v1_settings_proto_rawDesc), len(file_api_proto_settings_v1_settings_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   7,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

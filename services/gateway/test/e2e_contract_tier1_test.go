@@ -795,7 +795,24 @@ func TestE2EContractTier1_FeatureCoverage(t *testing.T) {
 		adminTok := s.mintToken(t, "000000", 1001, "10", "administrator", "admin")
 		wSet := s.doHTTP(t, http.MethodGet, "/blade-vpn/settings/list", adminTok, "000000", "", "")
 		require.Equal(t, http.StatusOK, wSet.Code)
+		require.Equal(t, "no-store", wSet.Header().Get("Cache-Control"))
 		require.Contains(t, wSet.Body.String(), `"displayName"`)
+
+		wFeatures := s.doHTTP(t, http.MethodGet, "/blade-settings/features?mode=cached", adminTok, "000000", "", "")
+		require.Equal(t, http.StatusOK, wFeatures.Code)
+		require.Equal(t, "no-store", wFeatures.Header().Get("Cache-Control"))
+		require.Contains(t, wFeatures.Body.String(), `"canEdit":true`)
+
+		wDoc := s.doHTTP(t, http.MethodGet, "/blade-settings/doc/general", adminTok, "000000", "", "")
+		require.Equal(t, http.StatusOK, wDoc.Code)
+		require.Equal(t, "no-store", wDoc.Header().Get("Cache-Control"))
+		require.Contains(t, wDoc.Body.String(), `"siteName":"staratlas"`)
+
+		wPub := s.doHTTP(t, http.MethodGet, "/blade-system/public/site-config", "", "", "", "")
+		require.Equal(t, http.StatusOK, wPub.Code)
+		require.Equal(t, "no-store", wPub.Header().Get("Cache-Control"))
+		require.Contains(t, wPub.Body.String(), `"docVersions"`)
+		require.NotContains(t, wPub.Body.String(), `"authSecurity"`)
 	})
 
 	t.Run("F09_FulfillmentHiddenFromGatewayAndMachineOnly", func(t *testing.T) {

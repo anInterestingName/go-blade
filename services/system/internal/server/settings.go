@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
+	authv1 "github.com/go-blade/api/proto/auth/v1"
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
@@ -27,13 +29,20 @@ import (
 
 // DefaultSettingsRegistry 返回 System 服务端默认登记的全部业务域受管设置声明集合。
 func DefaultSettingsRegistry() *settings.Registry {
-	definitions := append(vpnv1.SettingsDefinitions(), commercev1.SettingsDefinitions()...)
-	reg, err := settings.NewRegistry(append(
+	authDefs := authv1.SettingsDefinitions()
+	commerceDefs := commercev1.SettingsDefinitions()
+	vpnDefs := vpnv1.SettingsDefinitions()
+	definitions := make([]settings.Definition, 0, len(authDefs)+len(commerceDefs)+3+len(vpnDefs))
+	definitions = append(definitions, authDefs...)
+	definitions = append(definitions, commerceDefs...)
+	definitions = append(
 		definitions,
 		commercev1.PaymentRechargeEnabled,
 		commercev1.PaymentDirectPayEnabled,
 		commercev1.PromoRechargeEnabled,
-	)...)
+	)
+	definitions = append(definitions, vpnDefs...)
+	reg, err := settings.NewRegistry(definitions...)
 	if err != nil {
 		panic(err)
 	}
@@ -267,6 +276,143 @@ func (s *SystemServer) UpdateManagedSetting(ctx context.Context, req *settingsv1
 	}, nil
 }
 
+// ListFeatureSettings 按当前用户在当前租户下实时持有的精确权限码过滤返回跨模块功能开关清单。
+func (s *SystemServer) ListFeatureSettings(ctx context.Context, req *settingsv1.ListFeatureSettingsRequest) (*settingsv1.ListFeatureSettingsResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	if err := validateBusinessIdentity(ctx); err != nil {
+		return nil, err
+	}
+	requestedMode, err := parseFeatureSettingsReadMode(req.GetMode())
+	if err != nil {
+		return nil, err
+	}
+	domainFilter, err := s.parseFeatureSettingsDomain(req.GetDomain())
+	if err != nil {
+		return nil, err
+	}
+
+	_, perms, err := s.resolveManagedSettingActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	permSet := make(map[string]struct{}, len(perms))
+	for _, p := range perms {
+		permSet[p] = struct{}{}
+	}
+
+	defs := s.settingsReg.Definitions()
+	items := make([]*settingsv1.FeatureSettingItem, 0, len(defs))
+	tid := tenant.FromTenant(ctx)
+	for _, def := range defs {
+		if def.Type != settings.TypeBool {
+			continue
+		}
+		if domainFilter != "" && def.Namespace != domainFilter {
+			continue
+		}
+		if _, canView := permSet[def.ViewPermission]; !canView {
+			continue
+		}
+		effectiveMode := requestedMode
+		if effectiveMode == settings.ReadCached && !def.AllowsReadMode(settings.ReadCached) {
+			effectiveMode = def.DefaultReadMode
+		}
+		mode, modeErr := def.ResolveReadMode(effectiveMode)
+		if modeErr != nil {
+			return nil, status.Error(codes.InvalidArgument, modeErr.Error())
+		}
+		res, readErr := s.readSettingByMode(ctx, tid, def, mode)
+		if readErr != nil {
+			return nil, readErr
+		}
+		_, canEdit := permSet[def.EditPermission]
+		items = append(items, &settingsv1.FeatureSettingItem{
+			Key:                def.Key,
+			Domain:             def.Namespace,
+			DisplayName:        def.DisplayName,
+			Description:        def.Description,
+			Enabled:            res.Value,
+			Source:             featureSettingSource(res.Source),
+			Version:            res.Version,
+			UpdatedAt:          res.UpdatedAt,
+			UpdatedBy:          res.UpdatedBy,
+			CacheMaxAgeSeconds: s.featureSettingCacheMaxAgeSeconds(def),
+			HighRiskClose:      isHighRiskCloseFeatureSetting(def.Key),
+			CanEdit:            canEdit,
+		})
+	}
+
+	return &settingsv1.ListFeatureSettingsResponse{
+		Items: items,
+	}, nil
+}
+
+func parseFeatureSettingsReadMode(raw string) (settings.ReadMode, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "cached":
+		return settings.ReadCached, nil
+	case "authoritative":
+		return settings.ReadAuthoritative, nil
+	default:
+		return settings.ReadUnspecified, status.Error(codes.InvalidArgument, "读取模式仅支持 cached 或 authoritative")
+	}
+}
+
+func (s *SystemServer) parseFeatureSettingsDomain(raw string) (string, error) {
+	domain := strings.TrimSpace(raw)
+	if domain == "" {
+		return "", nil
+	}
+	switch domain {
+	case authv1.SettingsNamespace, commercev1.SettingsNamespace, vpnv1.SettingsNamespace:
+		return domain, nil
+	}
+	for _, def := range s.settingsReg.Definitions() {
+		if def.Namespace == domain {
+			return domain, nil
+		}
+	}
+	return "", status.Error(codes.InvalidArgument, "不支持的业务域筛选")
+}
+
+func featureSettingSource(src settings.ValueSource) string {
+	if src == settings.SourceExplicit {
+		return "tenant"
+	}
+	return "default"
+}
+
+func (s *SystemServer) featureSettingCacheMaxAgeSeconds(def settings.Definition) int32 {
+	if !def.AllowsReadMode(settings.ReadCached) {
+		return 0
+	}
+	ttl := s.settingsTTL
+	if ttl <= 0 || ttl > config.MaxRuntimeSettingCacheTTL {
+		ttl = config.MaxRuntimeSettingCacheTTL
+	}
+	secs := int32((ttl + time.Second - 1) / time.Second)
+	maxSecs := int32(config.MaxRuntimeSettingCacheTTL / time.Second)
+	if secs > maxSecs {
+		return maxSecs
+	}
+	return secs
+}
+
+func isHighRiskCloseFeatureSetting(key string) bool {
+	switch key {
+	case authv1.KeyRegisterEnabled,
+		commercev1.PaymentRechargeEnabled.Key,
+		commercev1.PaymentDirectPayEnabled.Key,
+		vpnv1.KeyCommerceFulfillmentEnabled:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *SystemServer) readSettingByMode(ctx context.Context, tenantID string, def settings.Definition, mode settings.ReadMode) (settings.BoolResult, error) {
 	if s.settingsStore == nil {
 		return settings.BoolResult{}, status.Error(codes.Unavailable, "设置存储未就绪")
@@ -285,33 +431,30 @@ func (s *SystemServer) readSettingByMode(ctx context.Context, tenantID string, d
 	})
 }
 
-func (s *SystemServer) ensureManagedSettingAccess(ctx context.Context, requiredPermission string) (settingsActor, error) {
+func (s *SystemServer) resolveManagedSettingActor(ctx context.Context) (settingsActor, []string, error) {
 	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
-		return settingsActor{}, status.Error(codes.Unavailable, "权限服务暂不可用")
+		return settingsActor{}, nil, status.Error(codes.Unavailable, "权限服务暂不可用")
 	}
 	accessCtx := database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
 	var operating model.Tenant
 	if err := s.svcCtx.DB.WithContext(accessCtx).Where("tenant_id = ? AND status = 1 AND is_deleted = 0", tenant.FromTenant(ctx)).Take(&operating).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return settingsActor{}, status.Error(codes.Unauthenticated, "租户不可用")
+			return settingsActor{}, nil, status.Error(codes.Unauthenticated, "租户不可用")
 		}
-		return settingsActor{}, status.Error(codes.Unavailable, "权限服务暂不可用")
+		return settingsActor{}, nil, status.Error(codes.Unavailable, "权限服务暂不可用")
 	}
 
 	actor, err := s.currentActor(accessCtx)
 	if err != nil {
 		switch status.Code(err) {
 		case codes.NotFound, codes.PermissionDenied, codes.Unauthenticated:
-			return settingsActor{}, status.Error(codes.Unauthenticated, "账号已失效")
+			return settingsActor{}, nil, status.Error(codes.Unauthenticated, "账号已失效")
 		default:
-			return settingsActor{}, status.Error(codes.Unavailable, "权限服务暂不可用")
+			return settingsActor{}, nil, status.Error(codes.Unavailable, "权限服务暂不可用")
 		}
 	}
 	if actor.GetUser() == nil || actor.User.TenantId != tenant.FromTenant(ctx) {
-		return settingsActor{}, status.Error(codes.Unauthenticated, "身份无效")
-	}
-	if !slices.Contains(actor.GetPermissions(), requiredPermission) {
-		return settingsActor{}, status.Error(codes.PermissionDenied, "无设置操作权限")
+		return settingsActor{}, nil, status.Error(codes.Unauthenticated, "身份无效")
 	}
 
 	return settingsActor{
@@ -319,7 +462,18 @@ func (s *SystemServer) ensureManagedSettingAccess(ctx context.Context, requiredP
 		DeptID:  actor.User.DeptId,
 		Account: actor.User.Account,
 		TraceID: trace.TraceIDFromContext(ctx),
-	}, nil
+	}, actor.GetPermissions(), nil
+}
+
+func (s *SystemServer) ensureManagedSettingAccess(ctx context.Context, requiredPermission string) (settingsActor, error) {
+	actor, perms, err := s.resolveManagedSettingActor(ctx)
+	if err != nil {
+		return settingsActor{}, err
+	}
+	if !slices.Contains(perms, requiredPermission) {
+		return settingsActor{}, status.Error(codes.PermissionDenied, "无设置操作权限")
+	}
+	return actor, nil
 }
 
 func toProtoSettingRecord(def settings.Definition, res settings.BoolResult) *settingsv1.SettingRecord {

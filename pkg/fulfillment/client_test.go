@@ -47,6 +47,29 @@ func (p *testProvider) SubmitFulfillment(ctx context.Context, req *v1.SubmitFulf
 		return &v1.FulfillmentResult{FulfillmentId: req.GetFulfillmentId(), Status: fulfillment.Delivered,
 			ResourceId: "61", RenewedExpiresAt: 86410}, nil
 	}
+	if up := req.GetPurchaseTerms().GetUpgrade(); up != nil {
+		res := &v1.FulfillmentResult{
+			FulfillmentId:            req.GetFulfillmentId(),
+			Status:                   fulfillment.Delivered,
+			ResourceId:               "71",
+			ChangeType:               "upgrade",
+			SupersededSubscriptionId: up.GetSourceSubscriptionId(),
+			CancelState:              "none",
+		}
+		if req.GetFulfillmentId() == "901" {
+			res.ChangeType = "downgrade"
+		}
+		return res, nil
+	}
+	if req.GetPurchaseTerms().GetDowngrade() != nil {
+		return &v1.FulfillmentResult{
+			FulfillmentId: req.GetFulfillmentId(),
+			Status:        fulfillment.Delivered,
+			ResourceId:    "72",
+			ChangeType:    "downgrade",
+			CancelState:   "none",
+		}, nil
+	}
 	return &v1.FulfillmentResult{FulfillmentId: req.GetFulfillmentId(), Status: fulfillment.Processing}, nil
 }
 
@@ -85,7 +108,104 @@ func (*testProvider) PreviewPurchase(ctx context.Context, req *v1.PreviewPurchas
 			SubscriptionId: "61", PreviousExpiresAt: 10, ExpiresAt: 86410,
 		}}
 	}
+	if req.GetProductId() == "52" {
+		out.Version.Tier = 2
+		out.TargetTier = 2
+		out.CurrentTier = 1
+		out.CurrentPlanName = "标准版"
+		out.Terms = &v1.PurchaseTerms{
+			Action: "upgrade",
+			Upgrade: &v1.UpgradeTerms{
+				SourceSubscriptionId: "61",
+				SourceOrderId:        "20",
+				SourceTier:           1,
+				TargetTier:           2,
+				SourceStartsAt:       10,
+				SourceExpiresAt:      86410,
+				SourceQuotaBytes:     1024,
+				SourceUsedBytes:      256,
+				PreviewedAt:          100,
+			},
+		}
+	}
+	if req.GetProductId() == "53" {
+		out.Version.Tier = 1
+		out.TargetTier = 1
+		out.CurrentTier = 2
+		out.CurrentPlanName = "专业版"
+		out.CommittedUntil = 86410
+		out.DurationDays = 1
+		out.Terms = &v1.PurchaseTerms{
+			Action: "downgrade",
+			Downgrade: &v1.DowngradeTerms{
+				SourceSubscriptionId: "62",
+				SourceTier:           2,
+				TargetTier:           1,
+				StartsAt:             86410,
+				ExpiresAt:            172810,
+			},
+		}
+	}
+	if req.GetProductId() == "54" {
+		out.Terms = nil
+		out.Reason = "pending_renewals_exist"
+		out.PendingRenewalOrderIds = []string{"201", "202"}
+		out.PendingDowngradeOrderId = "203"
+		out.PendingDowngradeStartsAt = 86410
+	}
 	return out, nil
+}
+
+// CancelFulfillment 模拟取消履约与拒绝、不可重试故障及异常回包。
+func (p *testProvider) CancelFulfillment(ctx context.Context, req *v1.CancelFulfillmentRequest) (*v1.CancelFulfillmentResult, error) {
+	p.calls.Add(1)
+	if jwt.FromClaims(ctx) != nil || tenant.FromTenant(ctx) != "shop" {
+		return nil, status.Error(codes.PermissionDenied, "错误的身份")
+	}
+	switch req.GetFulfillmentId() {
+	case "801":
+		return nil, status.Error(codes.Unavailable, "模拟取消临时故障")
+	case "802":
+		return &v1.CancelFulfillmentResult{FulfillmentId: "999", Status: fulfillment.CancelStatusCancelled}, nil
+	case "803":
+		return &v1.CancelFulfillmentResult{
+			FulfillmentId: req.GetFulfillmentId(),
+			Status:        fulfillment.CancelStatusRejected,
+			FailureCode:   "cancel_too_late",
+		}, nil
+	default:
+		return &v1.CancelFulfillmentResult{
+			FulfillmentId:     req.GetFulfillmentId(),
+			Status:            fulfillment.CancelStatusCancelled,
+			RefundedExpiresAt: 1700000000,
+			CancelAction:      "cancel_downgrade",
+		}, nil
+	}
+}
+
+// GetBuyerFulfillmentActions 模拟批量返回买家履约可取消动作及非法回包。
+func (*testProvider) GetBuyerFulfillmentActions(ctx context.Context, req *v1.GetBuyerFulfillmentActionsRequest) (*v1.GetBuyerFulfillmentActionsResponse, error) {
+	if jwt.FromClaims(ctx) != nil || tenant.FromTenant(ctx) != "shop" {
+		return nil, status.Error(codes.PermissionDenied, "错误的身份")
+	}
+	if len(req.GetFulfillmentIds()) == 1 && req.GetFulfillmentIds()[0] == "999" {
+		return &v1.GetBuyerFulfillmentActionsResponse{
+			Actions: []*v1.BuyerFulfillmentAction{{FulfillmentId: "123"}},
+		}, nil
+	}
+	actions := make([]*v1.BuyerFulfillmentAction, 0, len(req.GetFulfillmentIds()))
+	for _, fid := range req.GetFulfillmentIds() {
+		actions = append(actions, &v1.BuyerFulfillmentAction{
+			FulfillmentId: fid,
+			ChangeType:    "downgrade",
+			Cancelable:    true,
+			CancelAction:  "cancel_downgrade",
+			StartsAt:      1700000000,
+			ExpiresAt:     1702592000,
+			CancelState:   "none",
+		})
+	}
+	return &v1.GetBuyerFulfillmentActionsResponse{Actions: actions}, nil
 }
 
 // ListEntitlementVersions 返回包含重复版本的模拟响应。
@@ -302,4 +422,108 @@ func TestDirectRenewalContract(t *testing.T) {
 	req.ProductId = ""
 	_, err = client.SubmitFulfillment(ctx, req)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// TestUpgradeDowngradeAndCancelContracts 验证升级/降级履约契约以及 CancelFulfillment 与 GetBuyerFulfillmentActions。
+func TestUpgradeDowngradeAndCancelContracts(t *testing.T) {
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
+	provider := &testProvider{}
+	target := serve(t, fulfillment.NewProviderServer(provider, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
+	conn := dialAuthenticated(t, issuer, target, 2)
+	client := fulfillment.NewClient(v1.NewFulfillmentServiceClient(conn), []string{"shop"})
+	ctx := tenant.WithTenant(t.Context(), "shop")
+
+	// 1. Upgrade preview + submit
+	upPreview, err := client.PreviewPurchase(ctx, &v1.PreviewPurchaseRequest{
+		BuyerId: "31", VersionId: "v1", Quantity: 1, ProductId: "52",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, upPreview.GetTargetTier())
+	require.Equal(t, "upgrade", upPreview.GetTerms().GetAction())
+	upRes, err := client.SubmitFulfillment(ctx, &v1.SubmitFulfillmentRequest{
+		FulfillmentId: "900", OrderId: "21", BuyerId: "31", VersionId: "v1", Quantity: 1, ProductId: "52",
+		PurchaseTerms: upPreview.GetTerms(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "upgrade", upRes.GetChangeType())
+	require.Equal(t, "61", upRes.GetSupersededSubscriptionId())
+
+	// change_type mismatch rejected
+	_, err = client.SubmitFulfillment(ctx, &v1.SubmitFulfillmentRequest{
+		FulfillmentId: "901", OrderId: "21", BuyerId: "31", VersionId: "v1", Quantity: 1, ProductId: "52",
+		PurchaseTerms: upPreview.GetTerms(),
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+
+	// 2. Downgrade preview + submit
+	downPreview, err := client.PreviewPurchase(ctx, &v1.PreviewPurchaseRequest{
+		BuyerId: "31", VersionId: "v1", Quantity: 1, ProductId: "53",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "downgrade", downPreview.GetTerms().GetAction())
+	downRes, err := client.SubmitFulfillment(ctx, &v1.SubmitFulfillmentRequest{
+		FulfillmentId: "902", OrderId: "22", BuyerId: "31", VersionId: "v1", Quantity: 1, ProductId: "53",
+		PurchaseTerms: downPreview.GetTerms(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "downgrade", downRes.GetChangeType())
+
+	// 3. Blocked preview with pending renewals/downgrade info
+	blocked, err := client.PreviewPurchase(ctx, &v1.PreviewPurchaseRequest{
+		BuyerId: "31", VersionId: "v1", Quantity: 1, ProductId: "54",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "pending_renewals_exist", blocked.GetReason())
+	require.Equal(t, []string{"201", "202"}, blocked.GetPendingRenewalOrderIds())
+
+	// 4. CancelFulfillment: no auto-retry on Unavailable, rejected/success/tampered check
+	callsBefore := provider.calls.Load()
+	_, err = client.CancelFulfillment(ctx, &v1.CancelFulfillmentRequest{
+		FulfillmentId: "801", OrderId: "22", BuyerId: "31", Reason: "buyer_cancel",
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.EqualValues(t, callsBefore+1, provider.calls.Load())
+
+	_, err = client.CancelFulfillment(ctx, &v1.CancelFulfillmentRequest{
+		FulfillmentId: "802", OrderId: "22", BuyerId: "31",
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+
+	rej, err := client.CancelFulfillment(ctx, &v1.CancelFulfillmentRequest{
+		FulfillmentId: "803", OrderId: "22", BuyerId: "31",
+	})
+	require.NoError(t, err)
+	require.Equal(t, fulfillment.CancelStatusRejected, rej.GetStatus())
+	require.Equal(t, "cancel_too_late", rej.GetFailureCode())
+
+	okCancel, err := client.CancelFulfillment(ctx, &v1.CancelFulfillmentRequest{
+		FulfillmentId: "804", OrderId: "22", BuyerId: "31", Reason: "buyer_cancel",
+	})
+	require.NoError(t, err)
+	require.Equal(t, fulfillment.CancelStatusCancelled, okCancel.GetStatus())
+	require.Equal(t, "cancel_downgrade", okCancel.GetCancelAction())
+
+	_, err = client.CancelFulfillment(ctx, &v1.CancelFulfillmentRequest{
+		FulfillmentId: "0804", OrderId: "22", BuyerId: "31",
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// 5. GetBuyerFulfillmentActions
+	acts, err := client.GetBuyerFulfillmentActions(ctx, &v1.GetBuyerFulfillmentActionsRequest{
+		BuyerId: "31", FulfillmentIds: []string{"701", "702"},
+	})
+	require.NoError(t, err)
+	require.Len(t, acts.GetActions(), 2)
+	require.True(t, acts.GetActions()[0].GetCancelable())
+	require.Equal(t, "cancel_downgrade", acts.GetActions()[0].GetCancelAction())
+
+	_, err = client.GetBuyerFulfillmentActions(ctx, &v1.GetBuyerFulfillmentActionsRequest{
+		BuyerId: "31", FulfillmentIds: []string{"701", "701"},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	_, err = client.GetBuyerFulfillmentActions(ctx, &v1.GetBuyerFulfillmentActionsRequest{
+		BuyerId: "31", FulfillmentIds: []string{"999"},
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
 }

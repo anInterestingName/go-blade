@@ -57,15 +57,25 @@ func (s Service) Refund(ctx context.Context, req *v1.RefundRechargeRequest) (*v1
 		}
 		if loadRechargeOrderScene(tx, id) == model.OrderSceneDirectPurchase {
 			var dp struct {
-				IntentState string `gorm:"column:intent_state"`
+				IntentState string        `gorm:"column:intent_state"`
+				OrderID     *snowflake.ID `gorm:"column:order_id"`
 			}
 			dpErr := domain.Lock(tx.Live("direct_purchase").Where("recharge_id = ?", id)).
-				Select("intent_state").Take(&dp).Error
+				Select("intent_state, order_id").Take(&dp).Error
 			if errors.Is(dpErr, gorm.ErrRecordNotFound) {
 				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)
 			}
 			if dpErr != nil {
 				return dpErr
+			}
+			if dp.OrderID != nil && *dp.OrderID > 0 {
+				var locked bool
+				if err := tx.Live("order").Select("upgrade_credit_locked").Where("id = ?", *dp.OrderID).Scan(&locked).Error; err != nil {
+					return err
+				}
+				if locked {
+					return domain.Fail(xerr.CommerceUpgradeCreditRefundBlocked)
+				}
 			}
 			if dp.IntentState != model.DirectPurchaseStateFallbackCredited {
 				return domain.Fail(xerr.CommerceDirectOrderRefundBlocked)

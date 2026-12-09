@@ -4,6 +4,7 @@ package order
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/asset"
 	"github.com/go-blade/services/commerce/internal/catalog"
+	"github.com/go-blade/services/commerce/internal/config"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/fulfillment"
 	"github.com/go-blade/services/commerce/internal/inventory"
@@ -29,6 +31,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/settlement"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/gorm"
 )
 
@@ -89,16 +92,27 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 		}
 		return o.Get(ctx, replay.ResultID.String(), true)
 	}
+	balancePayAllowed := true
 	if o.BalancePay != nil {
 		allowed, err := o.BalancePay.BalancePayAllowed(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if !allowed {
-			return nil, domain.Fail(xerr.CommerceBalancePayDisabled)
-		}
+		balancePayAllowed = allowed
 	}
 	checked, err := o.Catalog.VerifyPurchase(ctx, s, skuID, rev, r.Quantity)
+	if !balancePayAllowed && (err != nil || checked == nil || checked.VPN == nil || checked.VPN.GetTerms().GetAction() != "upgrade") {
+		if err != nil {
+			replay, replayErr := s.Replay(ctx, "REDEEM", r.RequestId, digest)
+			if replayErr != nil {
+				return nil, replayErr
+			}
+			if replay != nil {
+				return o.Get(ctx, replay.ResultID.String(), true)
+			}
+		}
+		return nil, domain.Fail(xerr.CommerceBalancePayDisabled)
+	}
 	if err == nil {
 		err = checkVPNConfirmation(s, checked, r.Confirmation)
 	}
@@ -142,16 +156,112 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 		if sku.PointsPrice > math.MaxInt64/int64(r.Quantity) {
 			return domain.Fail(xerr.CommerceArithmeticInvalid)
 		}
-		total := sku.PointsPrice * int64(r.Quantity)
-		account, err := asset.LockAccount(writeCtx, tx, snowflake.ID(s.Actor.UserID), snowflake.ID(s.Actor.DeptID), false)
-		if err != nil {
-			return err
+		originalTotal := sku.PointsPrice * int64(r.Quantity)
+		totalPayable := originalTotal
+		var (
+			creditPoints        int64
+			creditSourceOrderID *snowflake.ID
+			creditSourceSubID   *snowflake.ID
+			creditDetailJSON    string
+			vpnChangeAction     string
+			lockedQuote         *model.UpgradeQuote
+			lockedSourceOrder   *model.Order
+		)
+		if p.DeliveryType == model.DeliveryService && checked != nil && checked.VPN != nil {
+			terms := checked.VPN.GetTerms()
+			vpnChangeAction = terms.GetAction()
+			if vpnChangeAction == "upgrade" {
+				up := terms.GetUpgrade()
+				if up == nil {
+					return domain.Fail(xerr.CommerceSaleChanged)
+				}
+				subID, parseErr := domain.ID(up.GetSourceSubscriptionId())
+				if parseErr != nil {
+					return domain.Fail(xerr.CommerceSaleChanged)
+				}
+				// 严格锁序：product -> sku -> upgrade_quote -> source_order -> asset_account
+				var quote model.UpgradeQuote
+				if err := domain.Lock(tx.Live("upgrade_quote").Where("quote_token = ? AND buyer_id = ?", r.Confirmation, s.Actor.UserID)).Take(&quote).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return domain.Fail(xerr.CommerceSaleChanged)
+					}
+					return err
+				}
+				if quote.SKUID != sku.ID || quote.SaleRevision != sku.SaleRevision || quote.VersionID != checked.Binding.VersionID ||
+					quote.SourceSubscriptionID != subID || quote.OriginalPoints != originalTotal {
+					return domain.Fail(xerr.CommerceSaleChanged)
+				}
+				if quote.ConsumedOrderID != nil {
+					return domain.Fail(xerr.CommerceVPNPlanConflict)
+				}
+				now := domain.Now()
+				if !quote.ExpiresAt.After(now) {
+					return domain.Fail(xerr.CommerceUpgradeQuoteExpired)
+				}
+				if quote.SourceOrderID > 0 {
+					var srcOrder model.Order
+					if err := domain.Lock(tx.Live("order").Where("id = ? AND buyer_id = ? AND status = 1", quote.SourceOrderID, s.Actor.UserID)).Take(&srcOrder).Error; err != nil {
+						if errors.Is(err, gorm.ErrRecordNotFound) {
+							return domain.Fail(xerr.CommerceSaleChanged)
+						}
+						return err
+					}
+					if srcOrder.UpgradeCreditLocked {
+						return domain.Fail(xerr.CommerceVPNPlanConflict)
+					}
+					refunded, refErr := isOrderRefunded(tx, srcOrder.ID)
+					if refErr != nil {
+						return refErr
+					}
+					if refunded {
+						return domain.Fail(xerr.CommerceSaleChanged)
+					}
+					lockedSourceOrder = &srcOrder
+					srcOID := quote.SourceOrderID
+					creditSourceOrderID = &srcOID
+				}
+				lockedQuote = &quote
+				totalPayable = quote.PayablePoints
+				if !balancePayAllowed && totalPayable > 0 {
+					return domain.Fail(xerr.CommerceBalancePayDisabled)
+				}
+				creditPoints = quote.CreditPoints
+				creditSourceSubID = &subID
+				creditDetailJSON = quote.DetailJSON
+			}
 		}
-		if account.Status != model.AccountActive {
-			return domain.Fail(xerr.CommerceAccountFrozen)
-		}
-		if account.Available < total {
-			return domain.Fail(xerr.CommercePointsInsufficient)
+
+		var account *model.AssetAccount
+		if lockedQuote != nil {
+			// 升档场景创建或锁定买家账户行，保证同买家同订阅并发双升档在 PG 严格串行化。
+			account, err = asset.LockAccount(writeCtx, tx, snowflake.ID(s.Actor.UserID), snowflake.ID(s.Actor.DeptID), totalPayable == 0)
+			if err != nil {
+				return err
+			}
+			if account.Status != model.AccountActive {
+				return domain.Fail(xerr.CommerceAccountFrozen)
+			}
+			if totalPayable > 0 && account.Available < totalPayable {
+				return domain.Fail(xerr.CommercePointsInsufficient)
+			}
+			conflict, err := hasActiveUpgradeOrder(tx, snowflake.ID(s.Actor.UserID), *creditSourceSubID)
+			if err != nil {
+				return err
+			}
+			if conflict {
+				return domain.Fail(xerr.CommerceVPNPlanConflict)
+			}
+		} else {
+			account, err = asset.LockAccount(writeCtx, tx, snowflake.ID(s.Actor.UserID), snowflake.ID(s.Actor.DeptID), false)
+			if err != nil {
+				return err
+			}
+			if account.Status != model.AccountActive {
+				return domain.Fail(xerr.CommerceAccountFrozen)
+			}
+			if account.Available < totalPayable {
+				return domain.Fail(xerr.CommercePointsInsufficient)
+			}
 		}
 		var cards []model.Card
 		var binding model.ProductAsset
@@ -165,15 +275,53 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 				return domain.Fail(xerr.CommerceFileUnavailable)
 			}
 		}
-		ord := model.Order{ID: id, OrderNo: "P" + id.String(), BuyerID: snowflake.ID(s.Actor.UserID), BuyerDeptID: snowflake.ID(s.Actor.DeptID), SettlementMethod: model.AssetPoints, Unit: model.UnitPoint, TotalPoints: total, BalancePoints: total, CompletedTime: domain.Now()}
+		ord := model.Order{
+			ID:                         id,
+			OrderNo:                    "P" + id.String(),
+			BuyerID:                    snowflake.ID(s.Actor.UserID),
+			BuyerDeptID:                snowflake.ID(s.Actor.DeptID),
+			SettlementMethod:           model.AssetPoints,
+			Unit:                       model.UnitPoint,
+			TotalPoints:                totalPayable,
+			BalancePoints:              totalPayable,
+			OriginalPoints:             originalTotal,
+			CreditPoints:               creditPoints,
+			CreditSourceOrderID:        creditSourceOrderID,
+			CreditSourceSubscriptionID: creditSourceSubID,
+			CreditDetailJSON:           creditDetailJSON,
+			VPNChangeAction:            vpnChangeAction,
+			CompletedTime:              domain.Now(),
+		}
 		if err := tx.Insert(writeCtx, &ord); err != nil {
 			return err
+		}
+		if lockedQuote != nil {
+			res := tx.Live("upgrade_quote").
+				Where("id = ? AND consumed_order_id IS NULL", lockedQuote.ID).
+				Updates(tx.Updates(map[string]any{"consumed_order_id": id}))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return domain.Fail(xerr.CommerceVPNPlanConflict)
+			}
+		}
+		if lockedSourceOrder != nil {
+			res := tx.Live("order").
+				Where("id = ? AND upgrade_credit_locked = false", lockedSourceOrder.ID).
+				Updates(tx.Updates(map[string]any{"upgrade_credit_locked": true}))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return domain.Fail(xerr.CommerceVPNPlanConflict)
+			}
 		}
 		resolved, err := catalog.ResolveSKUDeliveryWithSession(writeCtx, tx, *p, *sku)
 		if err != nil {
 			return err
 		}
-		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: total, UsageGuide: resolved.UsageGuide, ExchangeNotice: resolved.ExchangeNotice, Refundable: resolved.Refundable, CoverAttachID: catalog.ResolveEffectiveCoverID(p.CoverAttachID, sku.CoverAttachID)}
+		item := model.OrderItem{OrderID: id, ProductID: p.ID, SKUID: sku.ID, ProductName: p.Name, SKUName: sku.Name, SKUCode: sku.Code, SaleRevision: sku.SaleRevision, DeliveryType: p.DeliveryType, PointsPrice: sku.PointsPrice, Quantity: r.Quantity, TotalPoints: originalTotal, UsageGuide: resolved.UsageGuide, ExchangeNotice: resolved.ExchangeNotice, Refundable: resolved.Refundable, CoverAttachID: catalog.ResolveEffectiveCoverID(p.CoverAttachID, sku.CoverAttachID)}
 		if p.DeliveryType == model.DeliveryCard {
 			item.UsageButtonText = resolved.UsageButtonText
 			item.RedeemURL = resolved.RedeemURL
@@ -185,11 +333,14 @@ func (o Service) Redeem(ctx context.Context, r *v1.RedeemRequest) (*v1.OrderDeta
 		if err := tx.Insert(writeCtx, &item); err != nil {
 			return err
 		}
-		entry, err := asset.Change(writeCtx, tx, account, snowflake.NextID(), -total, "REDEMPTION", id, "积分兑换", nil)
-		if err != nil {
-			return err
+		var entry *model.AssetEntry
+		if totalPayable > 0 {
+			entry, err = asset.Change(writeCtx, tx, account, snowflake.NextID(), -totalPayable, "REDEMPTION", id, "积分兑换", nil)
+			if err != nil {
+				return err
+			}
 		}
-		if _, err := settlement.Record(writeCtx, tx, ord, *entry); err != nil {
+		if _, err := settlement.Record(writeCtx, tx, ord, entry); err != nil {
 			return err
 		}
 		if p.DeliveryType == model.DeliveryService {
@@ -209,26 +360,61 @@ func orderVO(r model.Order) *v1.Order {
 		balancePoints == 0 && r.CashPoints == 0 && r.DirectPurchaseID == nil && r.TotalPoints > 0 {
 		balancePoints = r.TotalPoints
 	}
+	originalPoints := r.OriginalPoints
+	if originalPoints == 0 && r.CreditPoints == 0 && r.VPNChangeAction != "upgrade" {
+		originalPoints = r.TotalPoints
+	}
 	out := &v1.Order{
-		Id:                r.ID.String(),
-		OrderNo:           r.OrderNo,
-		BuyerId:           r.BuyerID.String(),
-		TotalPoints:       strconv.FormatInt(r.TotalPoints, 10),
-		SettlementMethod:  r.SettlementMethod,
-		Unit:              r.Unit,
-		Status:            int32(r.Status),
-		CompletedTime:     r.CompletedTime.UTC().Format(time.RFC3339Nano),
-		SettlementStatus:  "SETTLED",
-		FulfillmentStatus: "DELIVERED",
-		BalancePoints:     strconv.FormatInt(balancePoints, 10),
-		CashPoints:        strconv.FormatInt(r.CashPoints, 10),
-		CashAmountFen:     strconv.FormatInt(r.CashAmountFen, 10),
-		CashMethod:        r.CashMethod,
+		Id:                  r.ID.String(),
+		OrderNo:             r.OrderNo,
+		BuyerId:             r.BuyerID.String(),
+		TotalPoints:         strconv.FormatInt(r.TotalPoints, 10),
+		SettlementMethod:    r.SettlementMethod,
+		Unit:                r.Unit,
+		Status:              int32(r.Status),
+		CompletedTime:       r.CompletedTime.UTC().Format(time.RFC3339Nano),
+		SettlementStatus:    "SETTLED",
+		FulfillmentStatus:   "DELIVERED",
+		BalancePoints:       strconv.FormatInt(balancePoints, 10),
+		CashPoints:          strconv.FormatInt(r.CashPoints, 10),
+		CashAmountFen:       strconv.FormatInt(r.CashAmountFen, 10),
+		CashMethod:          r.CashMethod,
+		OriginalPoints:      strconv.FormatInt(originalPoints, 10),
+		CreditPoints:        strconv.FormatInt(r.CreditPoints, 10),
+		VpnChangeAction:     r.VPNChangeAction,
+		UpgradeCreditLocked: r.UpgradeCreditLocked,
 	}
 	if r.DirectPurchaseID != nil && *r.DirectPurchaseID > 0 {
 		out.DirectPurchaseId = r.DirectPurchaseID.String()
 	}
+	if r.CreditSourceOrderID != nil && *r.CreditSourceOrderID > 0 {
+		out.CreditSourceOrderId = r.CreditSourceOrderID.String()
+	}
+	if r.CreditDetailJSON != "" {
+		out.UpgradeCredit = parseUpgradeCreditDetail(r.CreditDetailJSON)
+	}
 	return out
+}
+
+func parseUpgradeCreditDetail(raw string) *v1.UpgradeCreditBreakdown {
+	var parsed UpgradeCreditResult
+	if err := json.Unmarshal([]byte(raw), &parsed); err == nil && parsed.LimitingFactor != "" {
+		return parsed.ToProto()
+	}
+	var pb v1.UpgradeCreditBreakdown
+	if err := protojson.Unmarshal([]byte(raw), &pb); err == nil {
+		return &pb
+	}
+	return nil
+}
+
+func hasActiveUpgradeOrder(tx *domain.Session, buyerID, sourceSubID snowflake.ID) (bool, error) {
+	var count int64
+	err := tx.Live("order").
+		Where("buyer_id = ? AND status = 1 AND vpn_change_action = 'upgrade' AND credit_source_subscription_id = ?", buyerID, sourceSubID).
+		Where("NOT EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = blade_commerce_order.tenant_id AND t.order_id = blade_commerce_order.id AND t.state = ?)", int32(pkgfulfillment.NotDelivered)).
+		Count(&count).Error
+	return count > 0, err
 }
 
 func attachOrderRechargeIDs(s *domain.Session, rows []model.Order, views []*v1.Order) error {
@@ -338,7 +524,11 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 	if item.CoverAttachID != nil && *item.CoverAttachID > 0 {
 		v.CoverUrl = catalog.CoverURL(*item.CoverAttachID)
 	}
-	out := &v1.OrderDetail{Order: orderVO(ord), Item: v, SettlementId: settled.ID.String(), AssetEntryId: settled.AssetEntryID.String()}
+	assetEntryID := ""
+	if settled.AssetEntryID != nil && *settled.AssetEntryID > 0 {
+		assetEntryID = settled.AssetEntryID.String()
+	}
+	out := &v1.OrderDetail{Order: orderVO(ord), Item: v, SettlementId: settled.ID.String(), AssetEntryId: assetEntryID}
 	if err := attachOrderRechargeIDs(s, []model.Order{ord}, []*v1.Order{out.Order}); err != nil {
 		return nil, err
 	}
@@ -405,12 +595,17 @@ func (o Service) Get(ctx context.Context, rawID string, buyer bool) (*v1.OrderDe
 			out.Order.FailureCode = task.FailureCode
 		}
 		out.Fulfillment = &v1.ServiceFulfillment{Id: task.ID.String(), Status: out.Order.FulfillmentStatus, EntitlementVersion: &version, FailureCode: task.FailureCode}
+		if buyer && task.ProviderCode == config.VPNProviderCode {
+			o.attachBuyerVPNFulfillmentActions(ctx, ord.BuyerID.String(), []model.FulfillmentTask{task}, []model.Order{ord}, []*v1.Order{out.Order})
+		}
 	}
-	if !buyer {
+	if !buyer && settled.AssetEntryID != nil && *settled.AssetEntryID > 0 {
 		var entry model.AssetEntry
-		if err := s.Table("asset_entry").Select("account_id").Where("id = ?", settled.AssetEntryID).Take(&entry).Error; err == nil && entry.AccountID != 0 {
+		if err := s.Table("asset_entry").Select("account_id").Where("id = ?", *settled.AssetEntryID).Take(&entry).Error; err == nil && entry.AccountID != 0 {
 			out.AccountId = entry.AccountID.String()
 		}
+	}
+	if !buyer {
 		o.Directory.attach(ctx, []*v1.Order{out.Order}, nil)
 	}
 	return out, nil
@@ -604,7 +799,7 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 	if buyer {
 		taskQuery = taskQuery.Where("buyer_id = ?", s.Actor.UserID)
 	}
-	if err := taskQuery.Select("order_id", "state", "failure_code", "provider_code", "display_json").Find(&tasks).Error; err != nil {
+	if err := taskQuery.Select("id", "order_id", "state", "failure_code", "provider_code", "display_json").Find(&tasks).Error; err != nil {
 		return nil, err
 	}
 	taskByOrder := make(map[snowflake.ID]model.FulfillmentTask, len(tasks))
@@ -673,10 +868,81 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 	if err := attachOrderRechargeIDs(s, rows, out.Records); err != nil {
 		return nil, err
 	}
-	if !buyer {
+	if buyer {
+		vpnTasks := make([]model.FulfillmentTask, 0, len(rows))
+		vpnOrders := make([]model.Order, 0, len(rows))
+		vpnViews := make([]*v1.Order, 0, len(rows))
+		for i, row := range rows {
+			if task, ok := taskByOrder[row.ID]; ok && task.ProviderCode == config.VPNProviderCode {
+				vpnTasks = append(vpnTasks, task)
+				vpnOrders = append(vpnOrders, row)
+				vpnViews = append(vpnViews, out.Records[i])
+			}
+		}
+		if len(vpnTasks) > 0 {
+			o.attachBuyerVPNFulfillmentActions(ctx, strconv.FormatInt(s.Actor.UserID, 10), vpnTasks, vpnOrders, vpnViews)
+		}
+	} else {
 		o.Directory.attach(ctx, out.Records, prefetched)
 	}
 	return out, nil
+}
+
+func (o Service) attachBuyerVPNFulfillmentActions(
+	ctx context.Context,
+	buyerID string,
+	tasks []model.FulfillmentTask,
+	orders []model.Order,
+	views []*v1.Order,
+) {
+	actionByTask := make(map[string]*fv1.BuyerFulfillmentAction)
+	fids := make([]string, 0, len(tasks))
+	seen := make(map[string]struct{}, len(tasks))
+	for _, task := range tasks {
+		if task.ProviderCode != config.VPNProviderCode || task.ID <= 0 || task.State == int32(pkgfulfillment.NotDelivered) {
+			continue
+		}
+		fid := task.ID.String()
+		if _, exists := seen[fid]; !exists {
+			seen[fid] = struct{}{}
+			fids = append(fids, fid)
+		}
+	}
+	if len(fids) > 0 {
+		queryCtx, cancel := context.WithTimeout(rpc.WithRetryDisabled(ctx), 2*time.Second)
+		resp, err := o.Catalog.Providers.GetBuyerVPNFulfillmentActions(queryCtx, buyerID, fids)
+		cancel()
+		if err != nil {
+			orderLogger.Warn(ctx, "批量查询买家 VPN 履约可取消状态失败，优雅降级为空状态",
+				logger.Event("commerce.order.vpn_actions.degraded"),
+				logger.String(logger.FieldGRPCCode, status.Code(err).String()),
+			)
+		} else if resp != nil {
+			for _, act := range resp.GetActions() {
+				actionByTask[act.GetFulfillmentId()] = act
+			}
+		}
+	}
+	for i, task := range tasks {
+		if i >= len(views) || i >= len(orders) || views[i] == nil {
+			continue
+		}
+		if act, ok := actionByTask[task.ID.String()]; ok {
+			views[i].Cancelable = act.GetCancelable()
+			views[i].CancelAction = act.GetCancelAction()
+			views[i].CancelBlockedReason = act.GetCancelBlockedReason()
+			if views[i].VpnChangeAction == "" && act.GetChangeType() != "" {
+				views[i].VpnChangeAction = act.GetChangeType()
+			}
+		}
+		if task.State == int32(pkgfulfillment.NotDelivered) {
+			views[i].Cancelable = false
+		}
+		if orders[i].UpgradeCreditLocked {
+			views[i].Cancelable = false
+			views[i].CancelBlockedReason = "UPGRADE_CREDIT_LOCKED"
+		}
+	}
 }
 
 // Delivery 主动取货再次校验本人完成订单及每份交付，重复读取不会记账或分配库存。

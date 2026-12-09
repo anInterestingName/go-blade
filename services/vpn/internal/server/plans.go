@@ -33,6 +33,7 @@ var planCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
 type catalogPlan struct {
 	ID                 snowflake.ID `gorm:"primaryKey;autoIncrement:false"`
 	Code               string
+	Tier               int32
 	PublishedVersionID *snowflake.ID
 	DraftVersionID     *snowflake.ID
 	DefaultPanelID     *snowflake.ID `gorm:"->"`
@@ -61,6 +62,7 @@ type catalogVersion struct {
 	DurationDays int32
 	QuotaBytes   int64
 	PoolKey      string
+	Tier         int32
 	PublishedAt  *time.Time
 	TenantID     string
 	CreateUser   snowflake.ID
@@ -311,7 +313,7 @@ func (s *Server) PublishPlan(ctx context.Context, req *v1.PlanRevisionRequest) (
 			return err
 		}
 		plan.Draft.PublishedAt = &now
-		plan.Status, plan.PublishedVersionID, plan.Published = planPublished, plan.DraftVersionID, plan.Draft
+		plan.Status, plan.Tier, plan.PublishedVersionID, plan.Published = planPublished, plan.Draft.Tier, plan.DraftVersionID, plan.Draft
 		plan.DraftVersionID, plan.Draft = nil, nil
 		return nil
 	})
@@ -354,7 +356,7 @@ func (s *Server) mutatePlan(ctx context.Context, permission string, req *v1.Plan
 		}
 		plan.Revision++
 		return planRows(tx, tid).Where("id = ?", plan.ID).Updates(map[string]any{
-			"revision": plan.Revision, "status": plan.Status, "published_version_id": plan.PublishedVersionID,
+			"revision": plan.Revision, "status": plan.Status, "tier": plan.Tier, "published_version_id": plan.PublishedVersionID,
 			"draft_version_id": plan.DraftVersionID, "update_user": actor.GetUserId(), "update_time": now,
 		}).Error
 	})
@@ -368,22 +370,23 @@ func validatePlanTerms(in *v1.PlanTerms) (catalogVersion, error) {
 	name := strings.TrimSpace(in.GetName())
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 || strings.ContainsFunc(name, unicode.IsControl) ||
 		in.GetDurationDays() < 1 || in.GetDurationDays() > 3650 || in.GetQuotaBytes() <= 0 ||
+		in.GetTier() < 0 || in.GetTier() > 1000000 ||
 		(in.GetPoolKey() != "" && in.GetPoolKey() != panelKey) {
-		return catalogVersion{}, status.Error(codes.InvalidArgument, "套餐名称、期限、流量或资源池无效")
+		return catalogVersion{}, status.Error(codes.InvalidArgument, "套餐名称、期限、流量、等级或资源池无效")
 	}
-	return catalogVersion{Name: name, DurationDays: in.GetDurationDays(), QuotaBytes: in.GetQuotaBytes(), PoolKey: in.GetPoolKey()}, nil
+	return catalogVersion{Name: name, DurationDays: in.GetDurationDays(), QuotaBytes: in.GetQuotaBytes(), PoolKey: in.GetPoolKey(), Tier: in.GetTier()}, nil
 }
 
 func (plan *catalogPlan) saveDraft(tx *gorm.DB, terms catalogVersion, actor *systemv1.ResolveBusinessAccessResponse, now time.Time) error {
 	if plan.Draft != nil {
 		if err := plan.updateDraft(tx, map[string]any{
 			"name": terms.Name, "duration_days": terms.DurationDays, "quota_bytes": terms.QuotaBytes,
-			"pool_key": terms.PoolKey, "update_user": actor.GetUserId(), "update_time": now,
+			"pool_key": terms.PoolKey, "tier": terms.Tier, "update_user": actor.GetUserId(), "update_time": now,
 		}); err != nil {
 			return err
 		}
-		plan.Draft.Name, plan.Draft.DurationDays, plan.Draft.QuotaBytes, plan.Draft.PoolKey =
-			terms.Name, terms.DurationDays, terms.QuotaBytes, terms.PoolKey
+		plan.Draft.Name, plan.Draft.DurationDays, plan.Draft.QuotaBytes, plan.Draft.PoolKey, plan.Draft.Tier =
+			terms.Name, terms.DurationDays, terms.QuotaBytes, terms.PoolKey, terms.Tier
 		return nil
 	}
 	terms.ID, terms.PlanID, terms.TenantID = snowflake.NextID(), plan.ID, plan.TenantID
@@ -407,7 +410,7 @@ func (plan *catalogPlan) updateDraft(tx *gorm.DB, values map[string]any) error {
 }
 
 func (plan catalogPlan) view() *v1.PlanView {
-	return &v1.PlanView{Id: plan.ID.Int64(), Code: plan.Code, State: planState(plan.Status), Revision: plan.Revision,
+	return &v1.PlanView{Id: plan.ID.Int64(), Code: plan.Code, State: planState(plan.Status), Revision: plan.Revision, Tier: plan.Tier,
 		Draft: plan.Draft.view(), Published: plan.Published.view()}
 }
 
@@ -427,7 +430,7 @@ func (version *catalogVersion) view() *v1.PlanVersion {
 		return nil
 	}
 	out := &v1.PlanVersion{Id: version.ID.Int64(), Number: version.VersionNo, Terms: &v1.PlanTerms{
-		Name: version.Name, DurationDays: version.DurationDays, QuotaBytes: version.QuotaBytes, PoolKey: version.PoolKey,
+		Name: version.Name, DurationDays: version.DurationDays, QuotaBytes: version.QuotaBytes, PoolKey: version.PoolKey, Tier: version.Tier,
 	}}
 	if version.PublishedAt != nil {
 		out.PublishedAt = version.PublishedAt.UTC().Format(time.RFC3339Nano)

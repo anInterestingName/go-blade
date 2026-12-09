@@ -48,6 +48,7 @@ const (
 	VPNService_GrantSubscription_FullMethodName         = "/vpn.v1.VPNService/GrantSubscription"
 	VPNService_ListMySubscriptions_FullMethodName       = "/vpn.v1.VPNService/ListMySubscriptions"
 	VPNService_GetMySubscriptionLink_FullMethodName     = "/vpn.v1.VPNService/GetMySubscriptionLink"
+	VPNService_CancelMyPendingDowngrade_FullMethodName  = "/vpn.v1.VPNService/CancelMyPendingDowngrade"
 )
 
 // VPNServiceClient is the client API for VPNService service.
@@ -114,6 +115,8 @@ type VPNServiceClient interface {
 	ListMySubscriptions(ctx context.Context, in *ListMySubscriptionsRequest, opts ...grpc.CallOption) (*ListMySubscriptionsResponse, error)
 	// GetMySubscriptionLink 单独向订阅所有者返回原生客户端链接。
 	GetMySubscriptionLink(ctx context.Context, in *SubscriptionIDRequest, opts ...grpc.CallOption) (*SubscriptionLink, error)
+	// CancelMyPendingDowngrade 取消当前用户待生效的降级预约订阅。
+	CancelMyPendingDowngrade(ctx context.Context, in *CancelMyDowngradeRequest, opts ...grpc.CallOption) (*SubscriptionView, error)
 }
 
 type vPNServiceClient struct {
@@ -414,6 +417,16 @@ func (c *vPNServiceClient) GetMySubscriptionLink(ctx context.Context, in *Subscr
 	return out, nil
 }
 
+func (c *vPNServiceClient) CancelMyPendingDowngrade(ctx context.Context, in *CancelMyDowngradeRequest, opts ...grpc.CallOption) (*SubscriptionView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SubscriptionView)
+	err := c.cc.Invoke(ctx, VPNService_CancelMyPendingDowngrade_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // VPNServiceServer is the server API for VPNService service.
 // All implementations must embed UnimplementedVPNServiceServer
 // for forward compatibility.
@@ -478,6 +491,8 @@ type VPNServiceServer interface {
 	ListMySubscriptions(context.Context, *ListMySubscriptionsRequest) (*ListMySubscriptionsResponse, error)
 	// GetMySubscriptionLink 单独向订阅所有者返回原生客户端链接。
 	GetMySubscriptionLink(context.Context, *SubscriptionIDRequest) (*SubscriptionLink, error)
+	// CancelMyPendingDowngrade 取消当前用户待生效的降级预约订阅。
+	CancelMyPendingDowngrade(context.Context, *CancelMyDowngradeRequest) (*SubscriptionView, error)
 	mustEmbedUnimplementedVPNServiceServer()
 }
 
@@ -574,6 +589,9 @@ func (UnimplementedVPNServiceServer) ListMySubscriptions(context.Context, *ListM
 }
 func (UnimplementedVPNServiceServer) GetMySubscriptionLink(context.Context, *SubscriptionIDRequest) (*SubscriptionLink, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetMySubscriptionLink not implemented")
+}
+func (UnimplementedVPNServiceServer) CancelMyPendingDowngrade(context.Context, *CancelMyDowngradeRequest) (*SubscriptionView, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelMyPendingDowngrade not implemented")
 }
 func (UnimplementedVPNServiceServer) mustEmbedUnimplementedVPNServiceServer() {}
 func (UnimplementedVPNServiceServer) testEmbeddedByValue()                    {}
@@ -1118,6 +1136,24 @@ func _VPNService_GetMySubscriptionLink_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VPNService_CancelMyPendingDowngrade_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelMyDowngradeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).CancelMyPendingDowngrade(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_CancelMyPendingDowngrade_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).CancelMyPendingDowngrade(ctx, req.(*CancelMyDowngradeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // VPNService_ServiceDesc is the grpc.ServiceDesc for VPNService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1240,6 +1276,10 @@ var VPNService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetMySubscriptionLink",
 			Handler:    _VPNService_GetMySubscriptionLink_Handler,
+		},
+		{
+			MethodName: "CancelMyPendingDowngrade",
+			Handler:    _VPNService_CancelMyPendingDowngrade_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

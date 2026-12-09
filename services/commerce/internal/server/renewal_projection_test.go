@@ -54,6 +54,11 @@ func (c *reservedVPNClient) GetFulfillment(_ context.Context, _ *fv1.GetFulfillm
 	return c.result, c.pollErr
 }
 
+// GetBuyerFulfillmentActions 返回空的买家履约可操作状态。
+func (c *reservedVPNClient) GetBuyerFulfillmentActions(_ context.Context, _ *fv1.GetBuyerFulfillmentActionsRequest, _ ...grpc.CallOption) (*fv1.GetBuyerFulfillmentActionsResponse, error) {
+	return &fv1.GetBuyerFulfillmentActionsResponse{}, nil
+}
+
 // TestVPNOrderRenewalProjection 验证从成交约定到预约回查、生效及失去联系时的订单进度。
 func TestVPNOrderRenewalProjection(t *testing.T) {
 	exerciseVPNOrderRenewalProjection(t, service(t, sqliteDB(t)))

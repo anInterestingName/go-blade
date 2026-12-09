@@ -43,6 +43,7 @@ var ServiceTables = map[string][]string{
 		"blade_role",
 		"blade_role_menu",
 		"blade_setting_audit",
+		"blade_system_setting_doc",
 		"blade_tag",
 		"blade_tag_category",
 		"blade_tenant",
@@ -119,6 +120,7 @@ var ServiceTables = map[string][]string{
 		"blade_commerce_settlement",
 		"blade_commerce_shop_policy",
 		"blade_commerce_sku",
+		"blade_commerce_upgrade_quote",
 	},
 }
 

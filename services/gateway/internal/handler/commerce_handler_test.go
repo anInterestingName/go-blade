@@ -190,6 +190,8 @@ func TestCommerceAllRoutes(t *testing.T) {
 				body = `{"batch_id":"9007199254740993","action":"disable_available"}`
 			case "TransferCards":
 				body = `{"ids":["9007199254740993"],"target_sku_id":"9007199254740994"}`
+			case "CancelMyVPNOrder":
+				body = `{"order_id":"9007199254740993","request_id":"matrix_request_0001"}`
 			}
 			send := func(token string) *httptest.ResponseRecorder {
 				if route.RPC == "UploadProductCover" {
@@ -326,16 +328,21 @@ func TestCommercePurchasePreviewBridge(t *testing.T) {
 	identity.action = cv1.PermissionShopRedeem
 	path := "/blade-commerce/shop/preview?sku_id=9007199254740993"
 	for _, invalid := range []string{
-		path + "&buyer_id=4", path + "&sku_id=4", "/blade-commerce/shop/preview?sku_id=0",
+		path + "&buyer_id=4", path + "&sku_id=4", "/blade-commerce/shop/preview?sku_id=0", path + "&preview_only=invalid",
 	} {
 		w := commerceDo(server, "GET", invalid, "", "buyer", "")
 		require.Contains(t, w.Body.String(), `"success":false`)
 		require.Zero(t, mock.calls)
 	}
-	w := commerceDo(server, "GET", path, "", "buyer", "")
+	w := commerceDo(server, "GET", path+"&preview_only=true", "", "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.True(t, mock.last.(*cv1.ShopPurchasePreviewRequest).GetPreviewOnly())
+
+	w = commerceDo(server, "GET", path, "", "buyer", "")
 	require.Equal(t, 200, w.Code)
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	require.Equal(t, "9007199254740993", mock.last.(*cv1.ShopPurchasePreviewRequest).GetSkuId())
+	require.False(t, mock.last.(*cv1.ShopPurchasePreviewRequest).GetPreviewOnly())
 	var payload struct {
 		Data commercePurchasePreviewVO `json:"data"`
 	}
@@ -659,7 +666,7 @@ func TestCommerceShopListSKUsAndDeliveryFilter(t *testing.T) {
 	require.Contains(t, string(prodRaw), `"available_stock":"12"`)
 }
 
-// TestCommerceSafeErrorBounds 验证 48220~48238 商城业务错误码透传且越界错误码收敛至 48201。
+// TestCommerceSafeErrorBounds 验证 48220~48245 商城业务错误码透传且越界错误码收敛至 48201。
 func TestCommerceSafeErrorBounds(t *testing.T) {
 	for _, code := range []int{
 		xerr.CommerceMultipleSKUs,
@@ -681,6 +688,13 @@ func TestCommerceSafeErrorBounds(t *testing.T) {
 		xerr.CommerceDirectOrderRefundBlocked,
 		xerr.CommerceBalancePayDisabled,
 		xerr.CommerceComboPayDisabled,
+		xerr.CommerceUpgradeQuoteExpired,
+		xerr.CommerceUpgradeCreditRefundBlocked,
+		xerr.CommerceVPNPendingRenewalsRequired,
+		xerr.CommerceVPNDowngradePending,
+		xerr.CommerceVPNLIFORequired,
+		xerr.CommerceVPNCancelDowngradeFirst,
+		xerr.CommerceVPNCancelTooLate,
 	} {
 		err := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(code, "internal details")))
 		ce, ok := err.(*xerr.CodeError)
@@ -689,7 +703,7 @@ func TestCommerceSafeErrorBounds(t *testing.T) {
 		require.Equal(t, xerr.MapErrMsg(code), ce.GetMsg())
 	}
 
-	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceComboPayDisabled+1, "internal details")))
+	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceVPNCancelTooLate+1, "internal details")))
 	ce, ok := outOfRange.(*xerr.CodeError)
 	require.True(t, ok)
 	require.Equal(t, xerr.CommerceUnavailable, ce.GetCode())
@@ -1919,4 +1933,35 @@ func TestCommerceSKUCoverAndShelfDisplayBridge(t *testing.T) {
 	require.Contains(t, doc.Components.Schemas["SKU"].Properties, "effective_cover_url")
 	require.Contains(t, doc.Components.Schemas["Order"].Properties, "cover_url")
 	require.Contains(t, doc.Components.Schemas["OrderItem"].Properties, "cover_url")
+}
+
+// TestCancelMyVPNOrderRoute 验证取消本人 VPN 订单路由的权限、严格校验、幂等键注入与 VO 映射。
+func TestCancelMyVPNOrderRoute(t *testing.T) {
+	server, _, mock, identity := commerceHTTP(t)
+	identity.action = cv1.PermissionMyOrders
+
+	w := commerceDo(server, "POST", "/blade-commerce/me/orders/cancel-vpn", `{"order_id":"9007199254740993","request_id":"cancel-vpn-order-0001"}`, "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"cancel_status":"CANCELLED"`)
+	require.Contains(t, w.Body.String(), `"refund_points":"100"`)
+	req, ok := mock.last.(*cv1.CancelMyVPNOrderRequest)
+	require.True(t, ok)
+	require.Equal(t, "9007199254740993", req.GetOrderId())
+	require.Equal(t, "cancel-vpn-order-0001", req.GetRequestId())
+
+	// 仅授权 commerce:shop:redeem 亦可访问 (permission_mode: ANY)
+	identity.action = cv1.PermissionShopRedeem
+	w = commerceDo(server, "POST", "/blade-commerce/me/orders/cancel-vpn", `{"order_id":"9007199254740994"}`, "buyer", "")
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"success":true`)
+
+	// 无权限拒绝
+	identity.action = cv1.PermissionCatalogView
+	w = commerceDo(server, "POST", "/blade-commerce/me/orders/cancel-vpn", `{"order_id":"9007199254740994"}`, "buyer", "")
+	require.Equal(t, 403, w.Code)
+
+	// 非法 order_id 拒绝
+	identity.action = cv1.PermissionMyOrders
+	w = commerceDo(server, "POST", "/blade-commerce/me/orders/cancel-vpn", `{"order_id":"0"}`, "buyer", "")
+	require.Contains(t, w.Body.String(), `"code":400`)
 }

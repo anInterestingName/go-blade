@@ -92,3 +92,9 @@ func (*Request) BeforeUpdate(*gorm.DB) error { return ErrManagedWrite }
 
 // BeforeDelete 拒绝Request的普通物理删除，保留关联与历史事实。
 func (*Request) BeforeDelete(*gorm.DB) error { return ErrManagedWrite }
+
+// BeforeUpdate 拒绝UpgradeQuote的通用模型更新，专用写入使用带完整条件的列白名单。
+func (*UpgradeQuote) BeforeUpdate(*gorm.DB) error { return ErrManagedWrite }
+
+// BeforeDelete 拒绝UpgradeQuote的普通物理删除，保留关联与历史事实。
+func (*UpgradeQuote) BeforeDelete(*gorm.DB) error { return ErrManagedWrite }

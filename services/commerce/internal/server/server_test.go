@@ -98,7 +98,7 @@ func actor(uid int64) context.Context {
 func cloneRedeem(r *v1.RedeemRequest) *v1.RedeemRequest { return proto.Clone(r).(*v1.RedeemRequest) }
 
 func models() []any {
-	return []any{&model.Category{}, &model.Product{}, &model.ShopPolicy{}, &model.SKU{}, &model.ProductAsset{}, &model.CardBatch{}, &model.AssetAccount{}, &model.Order{}, &model.OrderItem{}, &model.Card{}, &model.AssetEntry{}, &model.Settlement{}, &model.Entitlement{}, &model.Delivery{}, &model.Request{}, &model.ServiceBinding{}, &model.FulfillmentTask{}, &model.DirectPurchase{}}
+	return []any{&model.Category{}, &model.Product{}, &model.ShopPolicy{}, &model.SKU{}, &model.ProductAsset{}, &model.CardBatch{}, &model.AssetAccount{}, &model.Order{}, &model.OrderItem{}, &model.Card{}, &model.AssetEntry{}, &model.Settlement{}, &model.Entitlement{}, &model.Delivery{}, &model.Request{}, &model.ServiceBinding{}, &model.FulfillmentTask{}, &model.DirectPurchase{}, &model.UpgradeQuote{}}
 }
 
 func sqliteDB(t *testing.T) *gorm.DB {

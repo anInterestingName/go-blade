@@ -96,8 +96,8 @@ func TestIntegration_AcceptanceRegistration(t *testing.T) {
 	const guestEmail = "runtime_guest@example.test"
 	form := map[string]any{"tenantId": a.tenant, "email": guestEmail, "name": "合成访客", "password": "Synthetic#123", "confirmPassword": "Synthetic#123", "captchaKey": data.Key, "captchaCode": code}
 	disabled := a.request(http.MethodPost, "/blade-auth/register", form)
-	require.Equal(t, xerr.Forbidden, disabled.Code)
-	require.NoError(t, a.db.Exec("INSERT INTO blade_param (id,tenant_id,param_name,param_key,param_value,is_deleted) VALUES (96005,'310002','注册开关','account.registerUser','true',0)").Error)
+	require.Equal(t, xerr.AuthRegisterDisabled, disabled.Code)
+	require.NoError(t, a.db.Exec("INSERT INTO blade_param (id,tenant_id,param_name,param_key,param_value,lock_version,status,is_deleted) VALUES (96005,'310002','开放自助注册','settings.auth.register.enabled','true',1,1,0)").Error)
 	replayed := a.request(http.MethodPost, "/blade-auth/register", form)
 	require.Equal(t, xerr.CaptchaError, replayed.Code)
 	captcha = a.request(http.MethodGet, "/blade-auth/oauth/captcha", nil)

@@ -1012,7 +1012,11 @@ message ClientMutationResponse { ClientInfo client = 1; string secret = 2; bool 
 // EmailConfigRequest 查询邮箱能力或当前绑定。
 message EmailConfigRequest {}
 // EmailConfigResponse 公开功能开关。
-message EmailConfigResponse { bool enabled = 1; bool password_email_required = 2; }
+message EmailConfigResponse {
+  bool enabled = 1;
+  bool password_email_required = 2;
+  bool password_reset_enabled = 3;
+}
 // SendEmailCodeRequest 不允许浏览器指定目标用户，IP由可信网关提取。
 message SendEmailCodeRequest {
   string email = 1;

@@ -245,6 +245,7 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 	panelWrites := panel.changes.Load()
 	panel.mu.Lock()
 	panel.users[initial.username()]["used_traffic"] = initial.QuotaBytes
+	panel.users[initial.username()]["lifetime_used_traffic"] = initial.QuotaBytes
 	panel.users[initial.username()]["status"] = "limited"
 	panel.mu.Unlock()
 

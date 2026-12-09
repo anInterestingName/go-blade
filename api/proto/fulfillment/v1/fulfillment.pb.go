@@ -135,6 +135,59 @@ func (FulfillmentStatus) EnumDescriptor() ([]byte, []int) {
 	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{1}
 }
 
+// CancelStatus 表示取消履约请求的处理状态。
+type CancelStatus int32
+
+const (
+	CancelStatus_CANCEL_STATUS_UNSPECIFIED CancelStatus = 0
+	CancelStatus_CANCELLING                CancelStatus = 1
+	CancelStatus_CANCELLED                 CancelStatus = 2
+	CancelStatus_REJECTED                  CancelStatus = 3
+)
+
+// Enum value maps for CancelStatus.
+var (
+	CancelStatus_name = map[int32]string{
+		0: "CANCEL_STATUS_UNSPECIFIED",
+		1: "CANCELLING",
+		2: "CANCELLED",
+		3: "REJECTED",
+	}
+	CancelStatus_value = map[string]int32{
+		"CANCEL_STATUS_UNSPECIFIED": 0,
+		"CANCELLING":                1,
+		"CANCELLED":                 2,
+		"REJECTED":                  3,
+	}
+)
+
+func (x CancelStatus) Enum() *CancelStatus {
+	p := new(CancelStatus)
+	*p = x
+	return p
+}
+
+func (x CancelStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CancelStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_enumTypes[2].Descriptor()
+}
+
+func (CancelStatus) Type() protoreflect.EnumType {
+	return &file_api_proto_fulfillment_v1_fulfillment_proto_enumTypes[2]
+}
+
+func (x CancelStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CancelStatus.Descriptor instead.
+func (CancelStatus) EnumDescriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{2}
+}
+
 // DisplayItem 是可直接向买家展示的纯文本标签和值。
 type DisplayItem struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -197,6 +250,7 @@ type EntitlementVersion struct {
 	DisplayItems []*DisplayItem `protobuf:"bytes,3,rep,name=display_items,json=displayItems,proto3" json:"display_items,omitempty"`
 	// 每次履约可提交的最大数量，取值 1 至 100。
 	MaxQuantity   int32 `protobuf:"varint,4,opt,name=max_quantity,json=maxQuantity,proto3" json:"max_quantity,omitempty"`
+	Tier          int32 `protobuf:"varint,5,opt,name=tier,proto3" json:"tier,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -255,6 +309,13 @@ func (x *EntitlementVersion) GetDisplayItems() []*DisplayItem {
 func (x *EntitlementVersion) GetMaxQuantity() int32 {
 	if x != nil {
 		return x.MaxQuantity
+	}
+	return 0
+}
+
+func (x *EntitlementVersion) GetTier() int32 {
+	if x != nil {
+		return x.Tier
 	}
 	return 0
 }
@@ -514,7 +575,9 @@ type PurchaseTerms struct {
 	// 旧预约在固定时段开始时交付。
 	Period *Reservation `protobuf:"bytes,2,opt,name=period,proto3" json:"period,omitempty"`
 	// 同商品直接续期，互斥于 period，提交时须携带 product_id。
-	DirectRenewal *DirectRenewal `protobuf:"bytes,3,opt,name=direct_renewal,json=directRenewal,proto3" json:"direct_renewal,omitempty"`
+	DirectRenewal *DirectRenewal  `protobuf:"bytes,3,opt,name=direct_renewal,json=directRenewal,proto3" json:"direct_renewal,omitempty"`
+	Upgrade       *UpgradeTerms   `protobuf:"bytes,4,opt,name=upgrade,proto3" json:"upgrade,omitempty"`
+	Downgrade     *DowngradeTerms `protobuf:"bytes,5,opt,name=downgrade,proto3" json:"downgrade,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -570,6 +633,206 @@ func (x *PurchaseTerms) GetDirectRenewal() *DirectRenewal {
 	return nil
 }
 
+func (x *PurchaseTerms) GetUpgrade() *UpgradeTerms {
+	if x != nil {
+		return x.Upgrade
+	}
+	return nil
+}
+
+func (x *PurchaseTerms) GetDowngrade() *DowngradeTerms {
+	if x != nil {
+		return x.Downgrade
+	}
+	return nil
+}
+
+// UpgradeTerms 描述升级套餐时的源订阅与权益基线快照。
+type UpgradeTerms struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	SourceSubscriptionId string                 `protobuf:"bytes,1,opt,name=source_subscription_id,json=sourceSubscriptionId,proto3" json:"source_subscription_id,omitempty"`
+	SourceOrderId        string                 `protobuf:"bytes,2,opt,name=source_order_id,json=sourceOrderId,proto3" json:"source_order_id,omitempty"`
+	SourceTier           int32                  `protobuf:"varint,3,opt,name=source_tier,json=sourceTier,proto3" json:"source_tier,omitempty"`
+	TargetTier           int32                  `protobuf:"varint,4,opt,name=target_tier,json=targetTier,proto3" json:"target_tier,omitempty"`
+	SourceStartsAt       int64                  `protobuf:"varint,5,opt,name=source_starts_at,json=sourceStartsAt,proto3" json:"source_starts_at,omitempty"`
+	SourceExpiresAt      int64                  `protobuf:"varint,6,opt,name=source_expires_at,json=sourceExpiresAt,proto3" json:"source_expires_at,omitempty"`
+	SourceQuotaBytes     int64                  `protobuf:"varint,7,opt,name=source_quota_bytes,json=sourceQuotaBytes,proto3" json:"source_quota_bytes,omitempty"`
+	SourceUsedBytes      int64                  `protobuf:"varint,8,opt,name=source_used_bytes,json=sourceUsedBytes,proto3" json:"source_used_bytes,omitempty"`
+	PreviewedAt          int64                  `protobuf:"varint,9,opt,name=previewed_at,json=previewedAt,proto3" json:"previewed_at,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *UpgradeTerms) Reset() {
+	*x = UpgradeTerms{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpgradeTerms) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpgradeTerms) ProtoMessage() {}
+
+func (x *UpgradeTerms) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpgradeTerms.ProtoReflect.Descriptor instead.
+func (*UpgradeTerms) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *UpgradeTerms) GetSourceSubscriptionId() string {
+	if x != nil {
+		return x.SourceSubscriptionId
+	}
+	return ""
+}
+
+func (x *UpgradeTerms) GetSourceOrderId() string {
+	if x != nil {
+		return x.SourceOrderId
+	}
+	return ""
+}
+
+func (x *UpgradeTerms) GetSourceTier() int32 {
+	if x != nil {
+		return x.SourceTier
+	}
+	return 0
+}
+
+func (x *UpgradeTerms) GetTargetTier() int32 {
+	if x != nil {
+		return x.TargetTier
+	}
+	return 0
+}
+
+func (x *UpgradeTerms) GetSourceStartsAt() int64 {
+	if x != nil {
+		return x.SourceStartsAt
+	}
+	return 0
+}
+
+func (x *UpgradeTerms) GetSourceExpiresAt() int64 {
+	if x != nil {
+		return x.SourceExpiresAt
+	}
+	return 0
+}
+
+func (x *UpgradeTerms) GetSourceQuotaBytes() int64 {
+	if x != nil {
+		return x.SourceQuotaBytes
+	}
+	return 0
+}
+
+func (x *UpgradeTerms) GetSourceUsedBytes() int64 {
+	if x != nil {
+		return x.SourceUsedBytes
+	}
+	return 0
+}
+
+func (x *UpgradeTerms) GetPreviewedAt() int64 {
+	if x != nil {
+		return x.PreviewedAt
+	}
+	return 0
+}
+
+// DowngradeTerms 描述降级套餐预约的源订阅与目标生效周期。
+type DowngradeTerms struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	SourceSubscriptionId string                 `protobuf:"bytes,1,opt,name=source_subscription_id,json=sourceSubscriptionId,proto3" json:"source_subscription_id,omitempty"`
+	SourceTier           int32                  `protobuf:"varint,2,opt,name=source_tier,json=sourceTier,proto3" json:"source_tier,omitempty"`
+	TargetTier           int32                  `protobuf:"varint,3,opt,name=target_tier,json=targetTier,proto3" json:"target_tier,omitempty"`
+	StartsAt             int64                  `protobuf:"varint,4,opt,name=starts_at,json=startsAt,proto3" json:"starts_at,omitempty"`
+	ExpiresAt            int64                  `protobuf:"varint,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *DowngradeTerms) Reset() {
+	*x = DowngradeTerms{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DowngradeTerms) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DowngradeTerms) ProtoMessage() {}
+
+func (x *DowngradeTerms) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DowngradeTerms.ProtoReflect.Descriptor instead.
+func (*DowngradeTerms) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *DowngradeTerms) GetSourceSubscriptionId() string {
+	if x != nil {
+		return x.SourceSubscriptionId
+	}
+	return ""
+}
+
+func (x *DowngradeTerms) GetSourceTier() int32 {
+	if x != nil {
+		return x.SourceTier
+	}
+	return 0
+}
+
+func (x *DowngradeTerms) GetTargetTier() int32 {
+	if x != nil {
+		return x.TargetTier
+	}
+	return 0
+}
+
+func (x *DowngradeTerms) GetStartsAt() int64 {
+	if x != nil {
+		return x.StartsAt
+	}
+	return 0
+}
+
+func (x *DowngradeTerms) GetExpiresAt() int64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
 // DirectRenewal 固定原订阅及续期前后的服务到期 Unix 秒。
 type DirectRenewal struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
@@ -582,7 +845,7 @@ type DirectRenewal struct {
 
 func (x *DirectRenewal) Reset() {
 	*x = DirectRenewal{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[7]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -594,7 +857,7 @@ func (x *DirectRenewal) String() string {
 func (*DirectRenewal) ProtoMessage() {}
 
 func (x *DirectRenewal) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[7]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -607,7 +870,7 @@ func (x *DirectRenewal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DirectRenewal.ProtoReflect.Descriptor instead.
 func (*DirectRenewal) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DirectRenewal) GetSubscriptionId() string {
@@ -642,7 +905,7 @@ type Reservation struct {
 
 func (x *Reservation) Reset() {
 	*x = Reservation{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[8]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -654,7 +917,7 @@ func (x *Reservation) String() string {
 func (*Reservation) ProtoMessage() {}
 
 func (x *Reservation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[8]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -667,7 +930,7 @@ func (x *Reservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reservation.ProtoReflect.Descriptor instead.
 func (*Reservation) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Reservation) GetStartsAt() int64 {
@@ -686,20 +949,26 @@ func (x *Reservation) GetExpiresAt() int64 {
 
 // PurchasePreview 返回允许的购买约定或稳定的阻止原因。
 type PurchasePreview struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Terms          *PurchaseTerms         `protobuf:"bytes,1,opt,name=terms,proto3" json:"terms,omitempty"`
-	Reason         string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	CommittedUntil int64                  `protobuf:"varint,3,opt,name=committed_until,json=committedUntil,proto3" json:"committed_until,omitempty"`
-	Version        *EntitlementVersion    `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`
-	DurationDays   int32                  `protobuf:"varint,5,opt,name=duration_days,json=durationDays,proto3" json:"duration_days,omitempty"`
-	QuotaBytes     int64                  `protobuf:"varint,6,opt,name=quota_bytes,json=quotaBytes,proto3" json:"quota_bytes,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	Terms                    *PurchaseTerms         `protobuf:"bytes,1,opt,name=terms,proto3" json:"terms,omitempty"`
+	Reason                   string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	CommittedUntil           int64                  `protobuf:"varint,3,opt,name=committed_until,json=committedUntil,proto3" json:"committed_until,omitempty"`
+	Version                  *EntitlementVersion    `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`
+	DurationDays             int32                  `protobuf:"varint,5,opt,name=duration_days,json=durationDays,proto3" json:"duration_days,omitempty"`
+	QuotaBytes               int64                  `protobuf:"varint,6,opt,name=quota_bytes,json=quotaBytes,proto3" json:"quota_bytes,omitempty"`
+	TargetTier               int32                  `protobuf:"varint,7,opt,name=target_tier,json=targetTier,proto3" json:"target_tier,omitempty"`
+	CurrentTier              int32                  `protobuf:"varint,8,opt,name=current_tier,json=currentTier,proto3" json:"current_tier,omitempty"`
+	CurrentPlanName          string                 `protobuf:"bytes,9,opt,name=current_plan_name,json=currentPlanName,proto3" json:"current_plan_name,omitempty"`
+	PendingRenewalOrderIds   []string               `protobuf:"bytes,10,rep,name=pending_renewal_order_ids,json=pendingRenewalOrderIds,proto3" json:"pending_renewal_order_ids,omitempty"`
+	PendingDowngradeOrderId  string                 `protobuf:"bytes,11,opt,name=pending_downgrade_order_id,json=pendingDowngradeOrderId,proto3" json:"pending_downgrade_order_id,omitempty"`
+	PendingDowngradeStartsAt int64                  `protobuf:"varint,12,opt,name=pending_downgrade_starts_at,json=pendingDowngradeStartsAt,proto3" json:"pending_downgrade_starts_at,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *PurchasePreview) Reset() {
 	*x = PurchasePreview{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[9]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -711,7 +980,7 @@ func (x *PurchasePreview) String() string {
 func (*PurchasePreview) ProtoMessage() {}
 
 func (x *PurchasePreview) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[9]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -724,7 +993,7 @@ func (x *PurchasePreview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PurchasePreview.ProtoReflect.Descriptor instead.
 func (*PurchasePreview) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PurchasePreview) GetTerms() *PurchaseTerms {
@@ -769,6 +1038,48 @@ func (x *PurchasePreview) GetQuotaBytes() int64 {
 	return 0
 }
 
+func (x *PurchasePreview) GetTargetTier() int32 {
+	if x != nil {
+		return x.TargetTier
+	}
+	return 0
+}
+
+func (x *PurchasePreview) GetCurrentTier() int32 {
+	if x != nil {
+		return x.CurrentTier
+	}
+	return 0
+}
+
+func (x *PurchasePreview) GetCurrentPlanName() string {
+	if x != nil {
+		return x.CurrentPlanName
+	}
+	return ""
+}
+
+func (x *PurchasePreview) GetPendingRenewalOrderIds() []string {
+	if x != nil {
+		return x.PendingRenewalOrderIds
+	}
+	return nil
+}
+
+func (x *PurchasePreview) GetPendingDowngradeOrderId() string {
+	if x != nil {
+		return x.PendingDowngradeOrderId
+	}
+	return ""
+}
+
+func (x *PurchasePreview) GetPendingDowngradeStartsAt() int64 {
+	if x != nil {
+		return x.PendingDowngradeStartsAt
+	}
+	return 0
+}
+
 // SubmitFulfillmentRequest 以商城成交快照发起幂等履约。
 type SubmitFulfillmentRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -787,7 +1098,7 @@ type SubmitFulfillmentRequest struct {
 
 func (x *SubmitFulfillmentRequest) Reset() {
 	*x = SubmitFulfillmentRequest{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[10]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -799,7 +1110,7 @@ func (x *SubmitFulfillmentRequest) String() string {
 func (*SubmitFulfillmentRequest) ProtoMessage() {}
 
 func (x *SubmitFulfillmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[10]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -812,7 +1123,7 @@ func (x *SubmitFulfillmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitFulfillmentRequest.ProtoReflect.Descriptor instead.
 func (*SubmitFulfillmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SubmitFulfillmentRequest) GetFulfillmentId() string {
@@ -875,7 +1186,7 @@ type GetFulfillmentRequest struct {
 
 func (x *GetFulfillmentRequest) Reset() {
 	*x = GetFulfillmentRequest{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[11]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -887,7 +1198,7 @@ func (x *GetFulfillmentRequest) String() string {
 func (*GetFulfillmentRequest) ProtoMessage() {}
 
 func (x *GetFulfillmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[11]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -900,7 +1211,7 @@ func (x *GetFulfillmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFulfillmentRequest.ProtoReflect.Descriptor instead.
 func (*GetFulfillmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *GetFulfillmentRequest) GetFulfillmentId() string {
@@ -931,14 +1242,17 @@ type FulfillmentResult struct {
 	// 由交付方确认的预约时段，独立于回查调度。
 	Reservation *Reservation `protobuf:"bytes,6,opt,name=reservation,proto3" json:"reservation,omitempty"`
 	// 面板已确认的续期目标 Unix 秒。仅已交付的直接续期有值，resource_id 为原订阅 ID。
-	RenewedExpiresAt int64 `protobuf:"varint,7,opt,name=renewed_expires_at,json=renewedExpiresAt,proto3" json:"renewed_expires_at,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	RenewedExpiresAt         int64  `protobuf:"varint,7,opt,name=renewed_expires_at,json=renewedExpiresAt,proto3" json:"renewed_expires_at,omitempty"`
+	ChangeType               string `protobuf:"bytes,8,opt,name=change_type,json=changeType,proto3" json:"change_type,omitempty"`
+	SupersededSubscriptionId string `protobuf:"bytes,9,opt,name=superseded_subscription_id,json=supersededSubscriptionId,proto3" json:"superseded_subscription_id,omitempty"`
+	CancelState              string `protobuf:"bytes,10,opt,name=cancel_state,json=cancelState,proto3" json:"cancel_state,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *FulfillmentResult) Reset() {
 	*x = FulfillmentResult{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -950,7 +1264,7 @@ func (x *FulfillmentResult) String() string {
 func (*FulfillmentResult) ProtoMessage() {}
 
 func (x *FulfillmentResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -963,7 +1277,7 @@ func (x *FulfillmentResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FulfillmentResult.ProtoReflect.Descriptor instead.
 func (*FulfillmentResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *FulfillmentResult) GetFulfillmentId() string {
@@ -1015,6 +1329,372 @@ func (x *FulfillmentResult) GetRenewedExpiresAt() int64 {
 	return 0
 }
 
+func (x *FulfillmentResult) GetChangeType() string {
+	if x != nil {
+		return x.ChangeType
+	}
+	return ""
+}
+
+func (x *FulfillmentResult) GetSupersededSubscriptionId() string {
+	if x != nil {
+		return x.SupersededSubscriptionId
+	}
+	return ""
+}
+
+func (x *FulfillmentResult) GetCancelState() string {
+	if x != nil {
+		return x.CancelState
+	}
+	return ""
+}
+
+// CancelFulfillmentRequest 请求按履约标识取消或回退订单关联的履约记录。
+type CancelFulfillmentRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FulfillmentId string                 `protobuf:"bytes,1,opt,name=fulfillment_id,json=fulfillmentId,proto3" json:"fulfillment_id,omitempty"`
+	OrderId       string                 `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	BuyerId       string                 `protobuf:"bytes,3,opt,name=buyer_id,json=buyerId,proto3" json:"buyer_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelFulfillmentRequest) Reset() {
+	*x = CancelFulfillmentRequest{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelFulfillmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelFulfillmentRequest) ProtoMessage() {}
+
+func (x *CancelFulfillmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelFulfillmentRequest.ProtoReflect.Descriptor instead.
+func (*CancelFulfillmentRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *CancelFulfillmentRequest) GetFulfillmentId() string {
+	if x != nil {
+		return x.FulfillmentId
+	}
+	return ""
+}
+
+func (x *CancelFulfillmentRequest) GetOrderId() string {
+	if x != nil {
+		return x.OrderId
+	}
+	return ""
+}
+
+func (x *CancelFulfillmentRequest) GetBuyerId() string {
+	if x != nil {
+		return x.BuyerId
+	}
+	return ""
+}
+
+func (x *CancelFulfillmentRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// CancelFulfillmentResult 返回取消履约的结果。
+type CancelFulfillmentResult struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	FulfillmentId     string                 `protobuf:"bytes,1,opt,name=fulfillment_id,json=fulfillmentId,proto3" json:"fulfillment_id,omitempty"`
+	Status            CancelStatus           `protobuf:"varint,2,opt,name=status,proto3,enum=fulfillment.v1.CancelStatus" json:"status,omitempty"`
+	FailureCode       string                 `protobuf:"bytes,3,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
+	RefundedExpiresAt int64                  `protobuf:"varint,4,opt,name=refunded_expires_at,json=refundedExpiresAt,proto3" json:"refunded_expires_at,omitempty"`
+	CancelAction      string                 `protobuf:"bytes,5,opt,name=cancel_action,json=cancelAction,proto3" json:"cancel_action,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *CancelFulfillmentResult) Reset() {
+	*x = CancelFulfillmentResult{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelFulfillmentResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelFulfillmentResult) ProtoMessage() {}
+
+func (x *CancelFulfillmentResult) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelFulfillmentResult.ProtoReflect.Descriptor instead.
+func (*CancelFulfillmentResult) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *CancelFulfillmentResult) GetFulfillmentId() string {
+	if x != nil {
+		return x.FulfillmentId
+	}
+	return ""
+}
+
+func (x *CancelFulfillmentResult) GetStatus() CancelStatus {
+	if x != nil {
+		return x.Status
+	}
+	return CancelStatus_CANCEL_STATUS_UNSPECIFIED
+}
+
+func (x *CancelFulfillmentResult) GetFailureCode() string {
+	if x != nil {
+		return x.FailureCode
+	}
+	return ""
+}
+
+func (x *CancelFulfillmentResult) GetRefundedExpiresAt() int64 {
+	if x != nil {
+		return x.RefundedExpiresAt
+	}
+	return 0
+}
+
+func (x *CancelFulfillmentResult) GetCancelAction() string {
+	if x != nil {
+		return x.CancelAction
+	}
+	return ""
+}
+
+// GetBuyerFulfillmentActionsRequest 批量查询买家履约记录的当前可执行动作。
+type GetBuyerFulfillmentActionsRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	BuyerId        string                 `protobuf:"bytes,1,opt,name=buyer_id,json=buyerId,proto3" json:"buyer_id,omitempty"`
+	FulfillmentIds []string               `protobuf:"bytes,2,rep,name=fulfillment_ids,json=fulfillmentIds,proto3" json:"fulfillment_ids,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetBuyerFulfillmentActionsRequest) Reset() {
+	*x = GetBuyerFulfillmentActionsRequest{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBuyerFulfillmentActionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBuyerFulfillmentActionsRequest) ProtoMessage() {}
+
+func (x *GetBuyerFulfillmentActionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBuyerFulfillmentActionsRequest.ProtoReflect.Descriptor instead.
+func (*GetBuyerFulfillmentActionsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *GetBuyerFulfillmentActionsRequest) GetBuyerId() string {
+	if x != nil {
+		return x.BuyerId
+	}
+	return ""
+}
+
+func (x *GetBuyerFulfillmentActionsRequest) GetFulfillmentIds() []string {
+	if x != nil {
+		return x.FulfillmentIds
+	}
+	return nil
+}
+
+// BuyerFulfillmentAction 描述单条履约记录的变更类型与可取消状态。
+type BuyerFulfillmentAction struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	FulfillmentId       string                 `protobuf:"bytes,1,opt,name=fulfillment_id,json=fulfillmentId,proto3" json:"fulfillment_id,omitempty"`
+	ChangeType          string                 `protobuf:"bytes,2,opt,name=change_type,json=changeType,proto3" json:"change_type,omitempty"`
+	Cancelable          bool                   `protobuf:"varint,3,opt,name=cancelable,proto3" json:"cancelable,omitempty"`
+	CancelAction        string                 `protobuf:"bytes,4,opt,name=cancel_action,json=cancelAction,proto3" json:"cancel_action,omitempty"`
+	CancelBlockedReason string                 `protobuf:"bytes,5,opt,name=cancel_blocked_reason,json=cancelBlockedReason,proto3" json:"cancel_blocked_reason,omitempty"`
+	StartsAt            int64                  `protobuf:"varint,6,opt,name=starts_at,json=startsAt,proto3" json:"starts_at,omitempty"`
+	ExpiresAt           int64                  `protobuf:"varint,7,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	CancelState         string                 `protobuf:"bytes,8,opt,name=cancel_state,json=cancelState,proto3" json:"cancel_state,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *BuyerFulfillmentAction) Reset() {
+	*x = BuyerFulfillmentAction{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuyerFulfillmentAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuyerFulfillmentAction) ProtoMessage() {}
+
+func (x *BuyerFulfillmentAction) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BuyerFulfillmentAction.ProtoReflect.Descriptor instead.
+func (*BuyerFulfillmentAction) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *BuyerFulfillmentAction) GetFulfillmentId() string {
+	if x != nil {
+		return x.FulfillmentId
+	}
+	return ""
+}
+
+func (x *BuyerFulfillmentAction) GetChangeType() string {
+	if x != nil {
+		return x.ChangeType
+	}
+	return ""
+}
+
+func (x *BuyerFulfillmentAction) GetCancelable() bool {
+	if x != nil {
+		return x.Cancelable
+	}
+	return false
+}
+
+func (x *BuyerFulfillmentAction) GetCancelAction() string {
+	if x != nil {
+		return x.CancelAction
+	}
+	return ""
+}
+
+func (x *BuyerFulfillmentAction) GetCancelBlockedReason() string {
+	if x != nil {
+		return x.CancelBlockedReason
+	}
+	return ""
+}
+
+func (x *BuyerFulfillmentAction) GetStartsAt() int64 {
+	if x != nil {
+		return x.StartsAt
+	}
+	return 0
+}
+
+func (x *BuyerFulfillmentAction) GetExpiresAt() int64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
+func (x *BuyerFulfillmentAction) GetCancelState() string {
+	if x != nil {
+		return x.CancelState
+	}
+	return ""
+}
+
+// GetBuyerFulfillmentActionsResponse 返回买家履约动作集合。
+type GetBuyerFulfillmentActionsResponse struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Actions       []*BuyerFulfillmentAction `protobuf:"bytes,1,rep,name=actions,proto3" json:"actions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBuyerFulfillmentActionsResponse) Reset() {
+	*x = GetBuyerFulfillmentActionsResponse{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBuyerFulfillmentActionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBuyerFulfillmentActionsResponse) ProtoMessage() {}
+
+func (x *GetBuyerFulfillmentActionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBuyerFulfillmentActionsResponse.ProtoReflect.Descriptor instead.
+func (*GetBuyerFulfillmentActionsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *GetBuyerFulfillmentActionsResponse) GetActions() []*BuyerFulfillmentAction {
+	if x != nil {
+		return x.Actions
+	}
+	return nil
+}
+
 var File_api_proto_fulfillment_v1_fulfillment_proto protoreflect.FileDescriptor
 
 const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
@@ -1022,13 +1702,14 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"*api/proto/fulfillment/v1/fulfillment.proto\x12\x0efulfillment.v1\x1a!api/proto/blade/v1/contract.proto\"9\n" +
 	"\vDisplayItem\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"\xae\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xc2\x01\n" +
 	"\x12EntitlementVersion\x12\x1d\n" +
 	"\n" +
 	"version_id\x18\x01 \x01(\tR\tversionId\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12@\n" +
 	"\rdisplay_items\x18\x03 \x03(\v2\x1b.fulfillment.v1.DisplayItemR\fdisplayItems\x12!\n" +
-	"\fmax_quantity\x18\x04 \x01(\x05R\vmaxQuantity\"N\n" +
+	"\fmax_quantity\x18\x04 \x01(\x05R\vmaxQuantity\x12\x12\n" +
+	"\x04tier\x18\x05 \x01(\x05R\x04tier\"N\n" +
 	"\x1eListEntitlementVersionsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\"\xa3\x01\n" +
@@ -1047,11 +1728,34 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"version_id\x18\x02 \x01(\tR\tversionId\x12\x1a\n" +
 	"\bquantity\x18\x03 \x01(\x05R\bquantity\x12\x1d\n" +
 	"\n" +
-	"product_id\x18\x04 \x01(\tR\tproductId\"\xa2\x01\n" +
+	"product_id\x18\x04 \x01(\tR\tproductId\"\x98\x02\n" +
 	"\rPurchaseTerms\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x123\n" +
 	"\x06period\x18\x02 \x01(\v2\x1b.fulfillment.v1.ReservationR\x06period\x12D\n" +
-	"\x0edirect_renewal\x18\x03 \x01(\v2\x1d.fulfillment.v1.DirectRenewalR\rdirectRenewal\"\x87\x01\n" +
+	"\x0edirect_renewal\x18\x03 \x01(\v2\x1d.fulfillment.v1.DirectRenewalR\rdirectRenewal\x126\n" +
+	"\aupgrade\x18\x04 \x01(\v2\x1c.fulfillment.v1.UpgradeTermsR\aupgrade\x12<\n" +
+	"\tdowngrade\x18\x05 \x01(\v2\x1e.fulfillment.v1.DowngradeTermsR\tdowngrade\"\x81\x03\n" +
+	"\fUpgradeTerms\x124\n" +
+	"\x16source_subscription_id\x18\x01 \x01(\tR\x14sourceSubscriptionId\x12&\n" +
+	"\x0fsource_order_id\x18\x02 \x01(\tR\rsourceOrderId\x12\x1f\n" +
+	"\vsource_tier\x18\x03 \x01(\x05R\n" +
+	"sourceTier\x12\x1f\n" +
+	"\vtarget_tier\x18\x04 \x01(\x05R\n" +
+	"targetTier\x12(\n" +
+	"\x10source_starts_at\x18\x05 \x01(\x03R\x0esourceStartsAt\x12*\n" +
+	"\x11source_expires_at\x18\x06 \x01(\x03R\x0fsourceExpiresAt\x12,\n" +
+	"\x12source_quota_bytes\x18\a \x01(\x03R\x10sourceQuotaBytes\x12*\n" +
+	"\x11source_used_bytes\x18\b \x01(\x03R\x0fsourceUsedBytes\x12!\n" +
+	"\fpreviewed_at\x18\t \x01(\x03R\vpreviewedAt\"\xc4\x01\n" +
+	"\x0eDowngradeTerms\x124\n" +
+	"\x16source_subscription_id\x18\x01 \x01(\tR\x14sourceSubscriptionId\x12\x1f\n" +
+	"\vsource_tier\x18\x02 \x01(\x05R\n" +
+	"sourceTier\x12\x1f\n" +
+	"\vtarget_tier\x18\x03 \x01(\x05R\n" +
+	"targetTier\x12\x1b\n" +
+	"\tstarts_at\x18\x04 \x01(\x03R\bstartsAt\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x05 \x01(\x03R\texpiresAt\"\x87\x01\n" +
 	"\rDirectRenewal\x12'\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12.\n" +
 	"\x13previous_expires_at\x18\x02 \x01(\x03R\x11previousExpiresAt\x12\x1d\n" +
@@ -1060,7 +1764,7 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"\vReservation\x12\x1b\n" +
 	"\tstarts_at\x18\x01 \x01(\x03R\bstartsAt\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\x02 \x01(\x03R\texpiresAt\"\x8b\x02\n" +
+	"expires_at\x18\x02 \x01(\x03R\texpiresAt\"\xb2\x04\n" +
 	"\x0fPurchasePreview\x123\n" +
 	"\x05terms\x18\x01 \x01(\v2\x1d.fulfillment.v1.PurchaseTermsR\x05terms\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12'\n" +
@@ -1068,7 +1772,15 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"\aversion\x18\x04 \x01(\v2\".fulfillment.v1.EntitlementVersionR\aversion\x12#\n" +
 	"\rduration_days\x18\x05 \x01(\x05R\fdurationDays\x12\x1f\n" +
 	"\vquota_bytes\x18\x06 \x01(\x03R\n" +
-	"quotaBytes\"\x97\x02\n" +
+	"quotaBytes\x12\x1f\n" +
+	"\vtarget_tier\x18\a \x01(\x05R\n" +
+	"targetTier\x12!\n" +
+	"\fcurrent_tier\x18\b \x01(\x05R\vcurrentTier\x12*\n" +
+	"\x11current_plan_name\x18\t \x01(\tR\x0fcurrentPlanName\x129\n" +
+	"\x19pending_renewal_order_ids\x18\n" +
+	" \x03(\tR\x16pendingRenewalOrderIds\x12;\n" +
+	"\x1apending_downgrade_order_id\x18\v \x01(\tR\x17pendingDowngradeOrderId\x12=\n" +
+	"\x1bpending_downgrade_starts_at\x18\f \x01(\x03R\x18pendingDowngradeStartsAt\"\x97\x02\n" +
 	"\x18SubmitFulfillmentRequest\x12%\n" +
 	"\x0efulfillment_id\x18\x01 \x01(\tR\rfulfillmentId\x12\x19\n" +
 	"\border_id\x18\x02 \x01(\tR\aorderId\x12\x19\n" +
@@ -1081,7 +1793,7 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"product_id\x18\a \x01(\tR\tproductId\"Y\n" +
 	"\x15GetFulfillmentRequest\x12%\n" +
 	"\x0efulfillment_id\x18\x01 \x01(\tR\rfulfillmentId\x12\x19\n" +
-	"\bbuyer_id\x18\x02 \x01(\tR\abuyerId\"\xca\x02\n" +
+	"\bbuyer_id\x18\x02 \x01(\tR\abuyerId\"\xcc\x03\n" +
 	"\x11FulfillmentResult\x12%\n" +
 	"\x0efulfillment_id\x18\x01 \x01(\tR\rfulfillmentId\x129\n" +
 	"\x06status\x18\x02 \x01(\x0e2!.fulfillment.v1.FulfillmentStatusR\x06status\x12\x1f\n" +
@@ -1090,7 +1802,41 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"\ffailure_code\x18\x04 \x01(\tR\vfailureCode\x12\"\n" +
 	"\rnext_check_at\x18\x05 \x01(\x03R\vnextCheckAt\x12=\n" +
 	"\vreservation\x18\x06 \x01(\v2\x1b.fulfillment.v1.ReservationR\vreservation\x12,\n" +
-	"\x12renewed_expires_at\x18\a \x01(\x03R\x10renewedExpiresAt*\xaa\x01\n" +
+	"\x12renewed_expires_at\x18\a \x01(\x03R\x10renewedExpiresAt\x12\x1f\n" +
+	"\vchange_type\x18\b \x01(\tR\n" +
+	"changeType\x12<\n" +
+	"\x1asuperseded_subscription_id\x18\t \x01(\tR\x18supersededSubscriptionId\x12!\n" +
+	"\fcancel_state\x18\n" +
+	" \x01(\tR\vcancelState\"\x8f\x01\n" +
+	"\x18CancelFulfillmentRequest\x12%\n" +
+	"\x0efulfillment_id\x18\x01 \x01(\tR\rfulfillmentId\x12\x19\n" +
+	"\border_id\x18\x02 \x01(\tR\aorderId\x12\x19\n" +
+	"\bbuyer_id\x18\x03 \x01(\tR\abuyerId\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xee\x01\n" +
+	"\x17CancelFulfillmentResult\x12%\n" +
+	"\x0efulfillment_id\x18\x01 \x01(\tR\rfulfillmentId\x124\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x1c.fulfillment.v1.CancelStatusR\x06status\x12!\n" +
+	"\ffailure_code\x18\x03 \x01(\tR\vfailureCode\x12.\n" +
+	"\x13refunded_expires_at\x18\x04 \x01(\x03R\x11refundedExpiresAt\x12#\n" +
+	"\rcancel_action\x18\x05 \x01(\tR\fcancelAction\"g\n" +
+	"!GetBuyerFulfillmentActionsRequest\x12\x19\n" +
+	"\bbuyer_id\x18\x01 \x01(\tR\abuyerId\x12'\n" +
+	"\x0ffulfillment_ids\x18\x02 \x03(\tR\x0efulfillmentIds\"\xb8\x02\n" +
+	"\x16BuyerFulfillmentAction\x12%\n" +
+	"\x0efulfillment_id\x18\x01 \x01(\tR\rfulfillmentId\x12\x1f\n" +
+	"\vchange_type\x18\x02 \x01(\tR\n" +
+	"changeType\x12\x1e\n" +
+	"\n" +
+	"cancelable\x18\x03 \x01(\bR\n" +
+	"cancelable\x12#\n" +
+	"\rcancel_action\x18\x04 \x01(\tR\fcancelAction\x122\n" +
+	"\x15cancel_blocked_reason\x18\x05 \x01(\tR\x13cancelBlockedReason\x12\x1b\n" +
+	"\tstarts_at\x18\x06 \x01(\x03R\bstartsAt\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\a \x01(\x03R\texpiresAt\x12!\n" +
+	"\fcancel_state\x18\b \x01(\tR\vcancelState\"f\n" +
+	"\"GetBuyerFulfillmentActionsResponse\x12@\n" +
+	"\aactions\x18\x01 \x03(\v2&.fulfillment.v1.BuyerFulfillmentActionR\aactions*\xaa\x01\n" +
 	"\x19EntitlementVersionPurpose\x12+\n" +
 	"'ENTITLEMENT_VERSION_PURPOSE_UNSPECIFIED\x10\x00\x121\n" +
 	"-ENTITLEMENT_VERSION_PURPOSE_SALES_ELIGIBILITY\x10\x01\x12-\n" +
@@ -1100,13 +1846,21 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"\x1dFULFILLMENT_STATUS_PROCESSING\x10\x01\x12 \n" +
 	"\x1cFULFILLMENT_STATUS_UNCERTAIN\x10\x02\x12 \n" +
 	"\x1cFULFILLMENT_STATUS_DELIVERED\x10\x03\x12$\n" +
-	" FULFILLMENT_STATUS_NOT_DELIVERED\x10\x042\xa6\x05\n" +
+	" FULFILLMENT_STATUS_NOT_DELIVERED\x10\x04*Z\n" +
+	"\fCancelStatus\x12\x1d\n" +
+	"\x19CANCEL_STATUS_UNSPECIFIED\x10\x00\x12\x0e\n" +
+	"\n" +
+	"CANCELLING\x10\x01\x12\r\n" +
+	"\tCANCELLED\x10\x02\x12\f\n" +
+	"\bREJECTED\x10\x032\xbe\a\n" +
 	"\x12FulfillmentService\x12\x8e\x01\n" +
 	"\x17ListEntitlementVersions\x12..fulfillment.v1.ListEntitlementVersionsRequest\x1a/.fulfillment.v1.ListEntitlementVersionsResponse\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12}\n" +
 	"\x15GetEntitlementVersion\x12,.fulfillment.v1.GetEntitlementVersionRequest\x1a\".fulfillment.v1.EntitlementVersion\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12n\n" +
 	"\x0fPreviewPurchase\x12&.fulfillment.v1.PreviewPurchaseRequest\x1a\x1f.fulfillment.v1.PurchasePreview\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12v\n" +
 	"\x11SubmitFulfillment\x12(.fulfillment.v1.SubmitFulfillmentRequest\x1a!.fulfillment.v1.FulfillmentResult\"\x14\x92\xb5\x18\x10\x1a\x0e\b\x03\x12\bcommerce \x00\x12n\n" +
-	"\x0eGetFulfillment\x12%.fulfillment.v1.GetFulfillmentRequest\x1a!.fulfillment.v1.FulfillmentResult\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x1a(\x8a\xb5\x18$\n" +
+	"\x0eGetFulfillment\x12%.fulfillment.v1.GetFulfillmentRequest\x1a!.fulfillment.v1.FulfillmentResult\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12|\n" +
+	"\x11CancelFulfillment\x12(.fulfillment.v1.CancelFulfillmentRequest\x1a'.fulfillment.v1.CancelFulfillmentResult\"\x14\x92\xb5\x18\x10\x1a\x0e\b\x03\x12\bcommerce \x00\x12\x97\x01\n" +
+	"\x1aGetBuyerFulfillmentActions\x121.fulfillment.v1.GetBuyerFulfillmentActionsRequest\x1a2.fulfillment.v1.GetBuyerFulfillmentActionsResponse\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x1a(\x8a\xb5\x18$\n" +
 	"\x03vpn\x12\x19blade.rpc.vpn.fulfillment\x18\x03(\x02B<Z:github.com/go-blade/api/proto/fulfillment/v1;fulfillmentv1b\x06proto3"
 
 var (
@@ -1121,51 +1875,67 @@ func file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP() []byte {
 	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescData
 }
 
-var file_api_proto_fulfillment_v1_fulfillment_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_api_proto_fulfillment_v1_fulfillment_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_api_proto_fulfillment_v1_fulfillment_proto_goTypes = []any{
-	(EntitlementVersionPurpose)(0),          // 0: fulfillment.v1.EntitlementVersionPurpose
-	(FulfillmentStatus)(0),                  // 1: fulfillment.v1.FulfillmentStatus
-	(*DisplayItem)(nil),                     // 2: fulfillment.v1.DisplayItem
-	(*EntitlementVersion)(nil),              // 3: fulfillment.v1.EntitlementVersion
-	(*ListEntitlementVersionsRequest)(nil),  // 4: fulfillment.v1.ListEntitlementVersionsRequest
-	(*ListEntitlementVersionsResponse)(nil), // 5: fulfillment.v1.ListEntitlementVersionsResponse
-	(*GetEntitlementVersionRequest)(nil),    // 6: fulfillment.v1.GetEntitlementVersionRequest
-	(*PreviewPurchaseRequest)(nil),          // 7: fulfillment.v1.PreviewPurchaseRequest
-	(*PurchaseTerms)(nil),                   // 8: fulfillment.v1.PurchaseTerms
-	(*DirectRenewal)(nil),                   // 9: fulfillment.v1.DirectRenewal
-	(*Reservation)(nil),                     // 10: fulfillment.v1.Reservation
-	(*PurchasePreview)(nil),                 // 11: fulfillment.v1.PurchasePreview
-	(*SubmitFulfillmentRequest)(nil),        // 12: fulfillment.v1.SubmitFulfillmentRequest
-	(*GetFulfillmentRequest)(nil),           // 13: fulfillment.v1.GetFulfillmentRequest
-	(*FulfillmentResult)(nil),               // 14: fulfillment.v1.FulfillmentResult
+	(EntitlementVersionPurpose)(0),             // 0: fulfillment.v1.EntitlementVersionPurpose
+	(FulfillmentStatus)(0),                     // 1: fulfillment.v1.FulfillmentStatus
+	(CancelStatus)(0),                          // 2: fulfillment.v1.CancelStatus
+	(*DisplayItem)(nil),                        // 3: fulfillment.v1.DisplayItem
+	(*EntitlementVersion)(nil),                 // 4: fulfillment.v1.EntitlementVersion
+	(*ListEntitlementVersionsRequest)(nil),     // 5: fulfillment.v1.ListEntitlementVersionsRequest
+	(*ListEntitlementVersionsResponse)(nil),    // 6: fulfillment.v1.ListEntitlementVersionsResponse
+	(*GetEntitlementVersionRequest)(nil),       // 7: fulfillment.v1.GetEntitlementVersionRequest
+	(*PreviewPurchaseRequest)(nil),             // 8: fulfillment.v1.PreviewPurchaseRequest
+	(*PurchaseTerms)(nil),                      // 9: fulfillment.v1.PurchaseTerms
+	(*UpgradeTerms)(nil),                       // 10: fulfillment.v1.UpgradeTerms
+	(*DowngradeTerms)(nil),                     // 11: fulfillment.v1.DowngradeTerms
+	(*DirectRenewal)(nil),                      // 12: fulfillment.v1.DirectRenewal
+	(*Reservation)(nil),                        // 13: fulfillment.v1.Reservation
+	(*PurchasePreview)(nil),                    // 14: fulfillment.v1.PurchasePreview
+	(*SubmitFulfillmentRequest)(nil),           // 15: fulfillment.v1.SubmitFulfillmentRequest
+	(*GetFulfillmentRequest)(nil),              // 16: fulfillment.v1.GetFulfillmentRequest
+	(*FulfillmentResult)(nil),                  // 17: fulfillment.v1.FulfillmentResult
+	(*CancelFulfillmentRequest)(nil),           // 18: fulfillment.v1.CancelFulfillmentRequest
+	(*CancelFulfillmentResult)(nil),            // 19: fulfillment.v1.CancelFulfillmentResult
+	(*GetBuyerFulfillmentActionsRequest)(nil),  // 20: fulfillment.v1.GetBuyerFulfillmentActionsRequest
+	(*BuyerFulfillmentAction)(nil),             // 21: fulfillment.v1.BuyerFulfillmentAction
+	(*GetBuyerFulfillmentActionsResponse)(nil), // 22: fulfillment.v1.GetBuyerFulfillmentActionsResponse
 }
 var file_api_proto_fulfillment_v1_fulfillment_proto_depIdxs = []int32{
-	2,  // 0: fulfillment.v1.EntitlementVersion.display_items:type_name -> fulfillment.v1.DisplayItem
-	3,  // 1: fulfillment.v1.ListEntitlementVersionsResponse.records:type_name -> fulfillment.v1.EntitlementVersion
+	3,  // 0: fulfillment.v1.EntitlementVersion.display_items:type_name -> fulfillment.v1.DisplayItem
+	4,  // 1: fulfillment.v1.ListEntitlementVersionsResponse.records:type_name -> fulfillment.v1.EntitlementVersion
 	0,  // 2: fulfillment.v1.GetEntitlementVersionRequest.purpose:type_name -> fulfillment.v1.EntitlementVersionPurpose
-	10, // 3: fulfillment.v1.PurchaseTerms.period:type_name -> fulfillment.v1.Reservation
-	9,  // 4: fulfillment.v1.PurchaseTerms.direct_renewal:type_name -> fulfillment.v1.DirectRenewal
-	8,  // 5: fulfillment.v1.PurchasePreview.terms:type_name -> fulfillment.v1.PurchaseTerms
-	3,  // 6: fulfillment.v1.PurchasePreview.version:type_name -> fulfillment.v1.EntitlementVersion
-	8,  // 7: fulfillment.v1.SubmitFulfillmentRequest.purchase_terms:type_name -> fulfillment.v1.PurchaseTerms
-	1,  // 8: fulfillment.v1.FulfillmentResult.status:type_name -> fulfillment.v1.FulfillmentStatus
-	10, // 9: fulfillment.v1.FulfillmentResult.reservation:type_name -> fulfillment.v1.Reservation
-	4,  // 10: fulfillment.v1.FulfillmentService.ListEntitlementVersions:input_type -> fulfillment.v1.ListEntitlementVersionsRequest
-	6,  // 11: fulfillment.v1.FulfillmentService.GetEntitlementVersion:input_type -> fulfillment.v1.GetEntitlementVersionRequest
-	7,  // 12: fulfillment.v1.FulfillmentService.PreviewPurchase:input_type -> fulfillment.v1.PreviewPurchaseRequest
-	12, // 13: fulfillment.v1.FulfillmentService.SubmitFulfillment:input_type -> fulfillment.v1.SubmitFulfillmentRequest
-	13, // 14: fulfillment.v1.FulfillmentService.GetFulfillment:input_type -> fulfillment.v1.GetFulfillmentRequest
-	5,  // 15: fulfillment.v1.FulfillmentService.ListEntitlementVersions:output_type -> fulfillment.v1.ListEntitlementVersionsResponse
-	3,  // 16: fulfillment.v1.FulfillmentService.GetEntitlementVersion:output_type -> fulfillment.v1.EntitlementVersion
-	11, // 17: fulfillment.v1.FulfillmentService.PreviewPurchase:output_type -> fulfillment.v1.PurchasePreview
-	14, // 18: fulfillment.v1.FulfillmentService.SubmitFulfillment:output_type -> fulfillment.v1.FulfillmentResult
-	14, // 19: fulfillment.v1.FulfillmentService.GetFulfillment:output_type -> fulfillment.v1.FulfillmentResult
-	15, // [15:20] is the sub-list for method output_type
-	10, // [10:15] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	13, // 3: fulfillment.v1.PurchaseTerms.period:type_name -> fulfillment.v1.Reservation
+	12, // 4: fulfillment.v1.PurchaseTerms.direct_renewal:type_name -> fulfillment.v1.DirectRenewal
+	10, // 5: fulfillment.v1.PurchaseTerms.upgrade:type_name -> fulfillment.v1.UpgradeTerms
+	11, // 6: fulfillment.v1.PurchaseTerms.downgrade:type_name -> fulfillment.v1.DowngradeTerms
+	9,  // 7: fulfillment.v1.PurchasePreview.terms:type_name -> fulfillment.v1.PurchaseTerms
+	4,  // 8: fulfillment.v1.PurchasePreview.version:type_name -> fulfillment.v1.EntitlementVersion
+	9,  // 9: fulfillment.v1.SubmitFulfillmentRequest.purchase_terms:type_name -> fulfillment.v1.PurchaseTerms
+	1,  // 10: fulfillment.v1.FulfillmentResult.status:type_name -> fulfillment.v1.FulfillmentStatus
+	13, // 11: fulfillment.v1.FulfillmentResult.reservation:type_name -> fulfillment.v1.Reservation
+	2,  // 12: fulfillment.v1.CancelFulfillmentResult.status:type_name -> fulfillment.v1.CancelStatus
+	21, // 13: fulfillment.v1.GetBuyerFulfillmentActionsResponse.actions:type_name -> fulfillment.v1.BuyerFulfillmentAction
+	5,  // 14: fulfillment.v1.FulfillmentService.ListEntitlementVersions:input_type -> fulfillment.v1.ListEntitlementVersionsRequest
+	7,  // 15: fulfillment.v1.FulfillmentService.GetEntitlementVersion:input_type -> fulfillment.v1.GetEntitlementVersionRequest
+	8,  // 16: fulfillment.v1.FulfillmentService.PreviewPurchase:input_type -> fulfillment.v1.PreviewPurchaseRequest
+	15, // 17: fulfillment.v1.FulfillmentService.SubmitFulfillment:input_type -> fulfillment.v1.SubmitFulfillmentRequest
+	16, // 18: fulfillment.v1.FulfillmentService.GetFulfillment:input_type -> fulfillment.v1.GetFulfillmentRequest
+	18, // 19: fulfillment.v1.FulfillmentService.CancelFulfillment:input_type -> fulfillment.v1.CancelFulfillmentRequest
+	20, // 20: fulfillment.v1.FulfillmentService.GetBuyerFulfillmentActions:input_type -> fulfillment.v1.GetBuyerFulfillmentActionsRequest
+	6,  // 21: fulfillment.v1.FulfillmentService.ListEntitlementVersions:output_type -> fulfillment.v1.ListEntitlementVersionsResponse
+	4,  // 22: fulfillment.v1.FulfillmentService.GetEntitlementVersion:output_type -> fulfillment.v1.EntitlementVersion
+	14, // 23: fulfillment.v1.FulfillmentService.PreviewPurchase:output_type -> fulfillment.v1.PurchasePreview
+	17, // 24: fulfillment.v1.FulfillmentService.SubmitFulfillment:output_type -> fulfillment.v1.FulfillmentResult
+	17, // 25: fulfillment.v1.FulfillmentService.GetFulfillment:output_type -> fulfillment.v1.FulfillmentResult
+	19, // 26: fulfillment.v1.FulfillmentService.CancelFulfillment:output_type -> fulfillment.v1.CancelFulfillmentResult
+	22, // 27: fulfillment.v1.FulfillmentService.GetBuyerFulfillmentActions:output_type -> fulfillment.v1.GetBuyerFulfillmentActionsResponse
+	21, // [21:28] is the sub-list for method output_type
+	14, // [14:21] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_fulfillment_v1_fulfillment_proto_init() }
@@ -1178,8 +1948,8 @@ func file_api_proto_fulfillment_v1_fulfillment_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc), len(file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   13,
+			NumEnums:      3,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

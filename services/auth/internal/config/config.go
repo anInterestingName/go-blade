@@ -92,9 +92,12 @@ type AuthConfig struct {
 	JWKSIssuer            string `json:"jwksIssuer,optional"`
 	JWKSAudience          string `json:"jwksAudience,optional"`
 	HydraAdminURL         string `json:",optional"`
-	MaxLoginAttempts      int    `json:"maxLoginAttempts,optional"`
-	LoginLockDuration     int64  `json:"loginLockDuration,optional"`
-	RegisterEnabled       bool   `json:"registerEnabled,optional"`
+	// MaxLoginAttempts 仅保留为历史配置兼容与本地兜底参考，运行期由 System 安全认证策略（auth_security）按租户动态下发。
+	MaxLoginAttempts int `json:"maxLoginAttempts,optional"`
+	// LoginLockDuration 仅保留为历史配置兼容与本地兜底参考，运行期由 System 安全认证策略（auth_security）按租户动态下发。
+	LoginLockDuration int64 `json:"loginLockDuration,optional"`
+	// Deprecated: 自助注册开关已统一收敛至 System 受管设置 auth.register.enabled，本字段仅保留以兼容历史 YAML 反序列化，不再参与运行期判定。
+	RegisterEnabled bool `json:"registerEnabled,optional"`
 	// ClientScopes 定义客户端可申请的协议 scope 白名单，不授予业务 RBAC。
 	ClientScopes []string `json:",optional"`
 	// ClientAudiences 定义供客户端管理员授予的精确受众白名单。

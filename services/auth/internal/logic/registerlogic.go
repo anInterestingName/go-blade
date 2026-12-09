@@ -10,16 +10,20 @@ import (
 	"strings"
 	"time"
 
+	authv1 "github.com/go-blade/api/proto/auth/v1"
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/lock"
 	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
 	"github.com/go-blade/services/auth/internal/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
 
@@ -32,8 +36,6 @@ const (
 	DefaultRegisterPasswordMinLen = 8
 	// DefaultRegisterPasswordMaxLen 注册密码最大长度。
 	DefaultRegisterPasswordMaxLen = 64
-	// RegisterParamKey 控制是否开放自助注册的动态参数键名。
-	RegisterParamKey = "account.registerUser"
 )
 
 var registerAccountPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -77,25 +79,45 @@ func (l *RegisterLogic) GetRegisterConfig(rawTenantID string) (*types.RegisterCo
 	}
 
 	// 1. 校验租户是否真实存在且处于正常状态
-	if !l.isTenantActive(tenantID) {
+	if !l.isTenantActive(l.ctx, tenantID) {
 		return resp, nil
 	}
 
-	// 2. 查询当前租户或全局默认租户下的 account.registerUser 动态参数
-	enabled, found := l.queryRegisterParam(tenantID)
-	if found {
+	// 2. 通过 System 受管设置中心读取 auth.register.enabled（ReadCached）；上游未就绪或异常严格 fail-closed 返回 false。
+	if enabled, err := readRuntimeAuthSwitch(l.ctx, l.svcCtx, tenantID, authv1.RegisterEnabled, settings.ReadCached); err == nil {
 		resp.Enabled = enabled
-		return resp, nil
 	}
-	if tenantID != tenant.DefaultTenantID {
-		if fallbackEnabled, ok := l.queryRegisterParam(tenant.DefaultTenantID); ok {
-			resp.Enabled = fallbackEnabled
-			return resp, nil
-		}
-	}
-
-	resp.Enabled = l.svcCtx.Config.Auth.RegisterEnabled
+	// 3. 同步填充当前租户生效的密码最小长度（ReadCached，异常时回落安全默认值 8）。
+	policy := readRuntimeAuthSecurityPolicy(l.ctx, l.svcCtx, tenantID, settings.ReadCached)
+	resp.PasswordMinLength = policy.PasswordMinLength
 	return resp, nil
+}
+
+func (l *RegisterLogic) ensureRegistrationEnabled(ctx context.Context, rawTenantID string) (string, error) {
+	tenantID := strings.TrimSpace(rawTenantID)
+	if tenantID == "" {
+		tenantID = tenant.FromTenant(ctx)
+	}
+	if tenantID == "" {
+		tenantID = tenant.DefaultTenantID
+	}
+	if len(tenantID) > 12 {
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "租户ID长度不能超过12位", "Tenant ID must be at most 12 characters long")
+	}
+	if l.svcCtx == nil || l.svcCtx.DB == nil {
+		return "", status.Error(codes.Unavailable, "认证数据源未就绪")
+	}
+	if !l.isTenantActive(ctx, tenantID) {
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.AuthRegisterDisabled, "当前租户未开放自助注册", "Self-service registration is currently disabled for this tenant")
+	}
+	enabled, err := readRuntimeAuthSwitch(ctx, l.svcCtx, tenantID, authv1.RegisterEnabled, settings.ReadAuthoritative)
+	if err != nil {
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.ServiceUnavailable, "注册配置服务暂不可用，请稍后重试", "Registration settings service is temporarily unavailable. Please try again later.")
+	}
+	if !enabled {
+		return "", xerr.NewLocalizedCodeError(ctx, xerr.AuthRegisterDisabled, "当前租户未开放自助注册", "Self-service registration is currently disabled for this tenant")
+	}
+	return tenantID, nil
 }
 
 // Register 执行受控访客自助注册：强制单次消费验证码、校验租户可注册性、密码强度与账号唯一性，仅授予最低默认普通角色。
@@ -141,13 +163,13 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (*types.RegisterResp, e
 		return nil, xerr.NewErrMsg("认证数据源未就绪")
 	}
 
-	// 2. 校验当前租户是否允许自助注册
-	cfg, _ := l.GetRegisterConfig(tenantID)
-	if cfg == nil || !cfg.Enabled {
-		return nil, xerr.NewLocalizedCodeError(l.ctx, xerr.Forbidden, "当前租户未开放自助注册", "Self-registration is disabled for this tenant")
+	// 2. 权威校验当前租户是否开放自助注册（ReadAuthoritative，不可用严格 fail-closed）
+	tenantID, err = l.ensureRegistrationEnabled(l.ctx, tenantID)
+	if err != nil {
+		return nil, err
 	}
 	emailLogic := NewEmailLogic(l.svcCtx)
-	if err := emailLogic.emailReady(tenant.WithTenant(l.ctx, cfg.DefaultTenantID)); err != nil {
+	if err := emailLogic.emailReady(tenant.WithTenant(l.ctx, tenantID)); err != nil {
 		return nil, err
 	}
 	email, err := normalizeEmail(req.Email)
@@ -186,10 +208,15 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (*types.RegisterResp, e
 	if password != confirmPassword {
 		return nil, xerr.NewLocalizedCodeError(l.ctx, xerr.RequestParamError, "两次输入的密码不一致", "The passwords do not match")
 	}
-	if !isValidRegisterPassword(password, account, cfg.PasswordMinLength, cfg.PasswordMaxLength) {
+	policy, err := readRuntimeAuthSecurityPolicyStrict(l.ctx, l.svcCtx, tenantID, settings.ReadAuthoritative)
+	if err != nil {
+		return nil, xerr.NewLocalizedCodeError(l.ctx, xerr.ServiceUnavailable, "安全策略配置服务暂不可用，请稍后重试", "Security policy service is temporarily unavailable. Please try again later.")
+	}
+	minPwdLen := policy.PasswordMinLength
+	if !isValidRegisterPassword(password, account, minPwdLen, DefaultRegisterPasswordMaxLen) {
 		return nil, xerr.NewCodeError(
 			xerr.RequestParamError,
-			fmt.Sprintf(i18n.Text(l.ctx, "密码需为 %d-%d 位，且同时包含字母和数字，不能与账号相同", "Use %d–%d characters with letters and digits. Choose a password different from your account name."), cfg.PasswordMinLength, cfg.PasswordMaxLength),
+			fmt.Sprintf(i18n.Text(l.ctx, "密码需为 %d-%d 位，且同时包含字母和数字，不能与账号相同", "Use %d–%d characters with letters and digits. Choose a password different from your account name."), minPwdLen, DefaultRegisterPasswordMaxLen),
 		)
 	}
 
@@ -245,44 +272,30 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (*types.RegisterResp, e
 	}, nil
 }
 
-func (l *RegisterLogic) isTenantActive(tenantID string) bool {
+func (l *RegisterLogic) isTenantActive(ctx context.Context, tenantID string) bool {
 	if l.svcCtx == nil || l.svcCtx.DB == nil {
 		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if !l.svcCtx.DB.Migrator().HasTable(&model.Tenant{}) {
 		return tenantID == tenant.DefaultTenantID
 	}
 	var t model.Tenant
-	err := l.svcCtx.DB.WithContext(l.ctx).
+	err := l.svcCtx.DB.WithContext(ctx).
 		Where("tenant_id = ? AND is_deleted = 0", tenantID).
 		First(&t).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) && tenantID == tenant.DefaultTenantID {
 			var total int64
-			if cErr := l.svcCtx.DB.WithContext(l.ctx).Model(&model.Tenant{}).Count(&total).Error; cErr == nil && total == 0 {
+			if cErr := l.svcCtx.DB.WithContext(ctx).Model(&model.Tenant{}).Count(&total).Error; cErr == nil && total == 0 {
 				return true
 			}
 		}
 		return false
 	}
 	return t.Status == 1
-}
-
-func (l *RegisterLogic) queryRegisterParam(tenantID string) (bool, bool) {
-	if l.svcCtx == nil || l.svcCtx.DB == nil || !l.svcCtx.DB.Migrator().HasTable(&model.Param{}) {
-		return false, false
-	}
-	dbCtx := tenant.WithTenant(l.ctx, tenantID)
-	var p model.Param
-	err := l.svcCtx.DB.WithContext(dbCtx).
-		Where("param_key = ? AND status = 1 AND is_deleted = 0", RegisterParamKey).
-		Order("id desc").
-		First(&p).Error
-	if err != nil {
-		return false, false
-	}
-	val := strings.ToLower(strings.TrimSpace(p.ParamValue))
-	return val == "true" || val == "1" || val == "yes" || val == "enabled", true
 }
 
 func (l *RegisterLogic) resolveDefaultUserRoleID(dbCtx context.Context) (string, error) {

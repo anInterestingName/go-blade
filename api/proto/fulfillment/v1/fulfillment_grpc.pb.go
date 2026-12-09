@@ -21,11 +21,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	FulfillmentService_ListEntitlementVersions_FullMethodName = "/fulfillment.v1.FulfillmentService/ListEntitlementVersions"
-	FulfillmentService_GetEntitlementVersion_FullMethodName   = "/fulfillment.v1.FulfillmentService/GetEntitlementVersion"
-	FulfillmentService_PreviewPurchase_FullMethodName         = "/fulfillment.v1.FulfillmentService/PreviewPurchase"
-	FulfillmentService_SubmitFulfillment_FullMethodName       = "/fulfillment.v1.FulfillmentService/SubmitFulfillment"
-	FulfillmentService_GetFulfillment_FullMethodName          = "/fulfillment.v1.FulfillmentService/GetFulfillment"
+	FulfillmentService_ListEntitlementVersions_FullMethodName    = "/fulfillment.v1.FulfillmentService/ListEntitlementVersions"
+	FulfillmentService_GetEntitlementVersion_FullMethodName      = "/fulfillment.v1.FulfillmentService/GetEntitlementVersion"
+	FulfillmentService_PreviewPurchase_FullMethodName            = "/fulfillment.v1.FulfillmentService/PreviewPurchase"
+	FulfillmentService_SubmitFulfillment_FullMethodName          = "/fulfillment.v1.FulfillmentService/SubmitFulfillment"
+	FulfillmentService_GetFulfillment_FullMethodName             = "/fulfillment.v1.FulfillmentService/GetFulfillment"
+	FulfillmentService_CancelFulfillment_FullMethodName          = "/fulfillment.v1.FulfillmentService/CancelFulfillment"
+	FulfillmentService_GetBuyerFulfillmentActions_FullMethodName = "/fulfillment.v1.FulfillmentService/GetBuyerFulfillmentActions"
 )
 
 // FulfillmentServiceClient is the client API for FulfillmentService service.
@@ -44,6 +46,10 @@ type FulfillmentServiceClient interface {
 	SubmitFulfillment(ctx context.Context, in *SubmitFulfillmentRequest, opts ...grpc.CallOption) (*FulfillmentResult, error)
 	// GetFulfillment 查询持久结果，当前租户中无该买家对应记录时返回 NotFound。
 	GetFulfillment(ctx context.Context, in *GetFulfillmentRequest, opts ...grpc.CallOption) (*FulfillmentResult, error)
+	// CancelFulfillment 按订单履约标识取消或回退未开始或可撤销的履约记录。
+	CancelFulfillment(ctx context.Context, in *CancelFulfillmentRequest, opts ...grpc.CallOption) (*CancelFulfillmentResult, error)
+	// GetBuyerFulfillmentActions 批量查询买家履约记录的生命周期类型与可取消状态。
+	GetBuyerFulfillmentActions(ctx context.Context, in *GetBuyerFulfillmentActionsRequest, opts ...grpc.CallOption) (*GetBuyerFulfillmentActionsResponse, error)
 }
 
 type fulfillmentServiceClient struct {
@@ -104,6 +110,26 @@ func (c *fulfillmentServiceClient) GetFulfillment(ctx context.Context, in *GetFu
 	return out, nil
 }
 
+func (c *fulfillmentServiceClient) CancelFulfillment(ctx context.Context, in *CancelFulfillmentRequest, opts ...grpc.CallOption) (*CancelFulfillmentResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelFulfillmentResult)
+	err := c.cc.Invoke(ctx, FulfillmentService_CancelFulfillment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *fulfillmentServiceClient) GetBuyerFulfillmentActions(ctx context.Context, in *GetBuyerFulfillmentActionsRequest, opts ...grpc.CallOption) (*GetBuyerFulfillmentActionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetBuyerFulfillmentActionsResponse)
+	err := c.cc.Invoke(ctx, FulfillmentService_GetBuyerFulfillmentActions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // FulfillmentServiceServer is the server API for FulfillmentService service.
 // All implementations must embed UnimplementedFulfillmentServiceServer
 // for forward compatibility.
@@ -120,6 +146,10 @@ type FulfillmentServiceServer interface {
 	SubmitFulfillment(context.Context, *SubmitFulfillmentRequest) (*FulfillmentResult, error)
 	// GetFulfillment 查询持久结果，当前租户中无该买家对应记录时返回 NotFound。
 	GetFulfillment(context.Context, *GetFulfillmentRequest) (*FulfillmentResult, error)
+	// CancelFulfillment 按订单履约标识取消或回退未开始或可撤销的履约记录。
+	CancelFulfillment(context.Context, *CancelFulfillmentRequest) (*CancelFulfillmentResult, error)
+	// GetBuyerFulfillmentActions 批量查询买家履约记录的生命周期类型与可取消状态。
+	GetBuyerFulfillmentActions(context.Context, *GetBuyerFulfillmentActionsRequest) (*GetBuyerFulfillmentActionsResponse, error)
 	mustEmbedUnimplementedFulfillmentServiceServer()
 }
 
@@ -144,6 +174,12 @@ func (UnimplementedFulfillmentServiceServer) SubmitFulfillment(context.Context, 
 }
 func (UnimplementedFulfillmentServiceServer) GetFulfillment(context.Context, *GetFulfillmentRequest) (*FulfillmentResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetFulfillment not implemented")
+}
+func (UnimplementedFulfillmentServiceServer) CancelFulfillment(context.Context, *CancelFulfillmentRequest) (*CancelFulfillmentResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelFulfillment not implemented")
+}
+func (UnimplementedFulfillmentServiceServer) GetBuyerFulfillmentActions(context.Context, *GetBuyerFulfillmentActionsRequest) (*GetBuyerFulfillmentActionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetBuyerFulfillmentActions not implemented")
 }
 func (UnimplementedFulfillmentServiceServer) mustEmbedUnimplementedFulfillmentServiceServer() {}
 func (UnimplementedFulfillmentServiceServer) testEmbeddedByValue()                            {}
@@ -256,6 +292,42 @@ func _FulfillmentService_GetFulfillment_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _FulfillmentService_CancelFulfillment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelFulfillmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FulfillmentServiceServer).CancelFulfillment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FulfillmentService_CancelFulfillment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FulfillmentServiceServer).CancelFulfillment(ctx, req.(*CancelFulfillmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FulfillmentService_GetBuyerFulfillmentActions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetBuyerFulfillmentActionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FulfillmentServiceServer).GetBuyerFulfillmentActions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FulfillmentService_GetBuyerFulfillmentActions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FulfillmentServiceServer).GetBuyerFulfillmentActions(ctx, req.(*GetBuyerFulfillmentActionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // FulfillmentService_ServiceDesc is the grpc.ServiceDesc for FulfillmentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -282,6 +354,14 @@ var FulfillmentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetFulfillment",
 			Handler:    _FulfillmentService_GetFulfillment_Handler,
+		},
+		{
+			MethodName: "CancelFulfillment",
+			Handler:    _FulfillmentService_CancelFulfillment_Handler,
+		},
+		{
+			MethodName: "GetBuyerFulfillmentActions",
+			Handler:    _FulfillmentService_GetBuyerFulfillmentActions_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

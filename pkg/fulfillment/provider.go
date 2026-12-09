@@ -131,3 +131,35 @@ func (s *ProviderServer) ListEntitlementVersions(ctx context.Context, req *v1.Li
 	}
 	return checkPage(out, current, size)
 }
+
+// CancelFulfillment 核验调用方身份、租户和参数后委派业务执行取消履约。
+func (s *ProviderServer) CancelFulfillment(ctx context.Context, req *v1.CancelFulfillmentRequest) (*v1.CancelFulfillmentResult, error) {
+	ctx, err := s.authorize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCancelRequest(req); err != nil {
+		return nil, err
+	}
+	out, err := s.backend.CancelFulfillment(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return checkCancelResult(out, req.GetFulfillmentId())
+}
+
+// GetBuyerFulfillmentActions 核验调用方身份、租户和参数后批量返回买家履约动作。
+func (s *ProviderServer) GetBuyerFulfillmentActions(ctx context.Context, req *v1.GetBuyerFulfillmentActionsRequest) (*v1.GetBuyerFulfillmentActionsResponse, error) {
+	ctx, err := s.authorize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkBuyerActionsRequest(req); err != nil {
+		return nil, err
+	}
+	out, err := s.backend.GetBuyerFulfillmentActions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return checkBuyerActionsResponse(out, req)
+}

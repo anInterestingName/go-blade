@@ -149,12 +149,17 @@ func (w Worker) taskTable(queryCtx context.Context, db *gorm.DB) *gorm.DB {
 
 // Run 持续消费到期任务，在商城停机时取消调用并等候可恢复租约。
 func (w Worker) Run(ctx context.Context) {
+	var lastQuoteCleanup time.Time
 	job.RunLoop(ctx, job.LoopConfig{
 		Name:       "commerce_service_fulfillment",
 		Service:    "commerce",
 		Interval:   time.Second,
 		RunOnStart: false,
 	}, func(loopCtx context.Context) (bool, error) {
+		if lastQuoteCleanup.IsZero() || time.Since(lastQuoteCleanup) >= upgradeQuoteCleanupInterval {
+			lastQuoteCleanup = time.Now()
+			_, _ = w.CleanupExpiredUpgradeQuotes(loopCtx, domain.Now())
+		}
 		if w.isPostgres() {
 			var worked bool
 			processed := 0
@@ -345,6 +350,7 @@ func (w Worker) processClaimedTask(ctx context.Context, task model.FulfillmentTa
 	backoff := fulfillmentRetryBackoff(elapsed)
 	retry := now.Add(backoff)
 	changes := map[string]any{"state": int32(fulfillment.Uncertain), "next_attempt": retry, "update_time": now}
+	shouldRefund := result.GetStatus() == fulfillment.NotDelivered
 	switch result.GetStatus() {
 	case fulfillment.Processing:
 		changes["state"] = int32(fulfillment.Processing)
@@ -365,17 +371,29 @@ func (w Worker) processClaimedTask(ctx context.Context, task model.FulfillmentTa
 			changes["next_attempt"] = scheduled
 		}
 	case fulfillment.Delivered:
-		changes["state"], changes["resource_id"], changes["next_attempt"] = int32(fulfillment.Delivered), result.GetResourceId(), nil
-		if expiry := result.GetRenewedExpiresAt(); expiry != 0 && task.ProviderCode == config.VPNProviderCode {
-			snapshot, err := withTaskSnapshotField(task.DisplayJSON, renewedExpiryField, expiry)
-			if err != nil {
-				logFulfillmentTaskError(ctx, w.Tenant, &task, "encode_renewed_expiry_snapshot", fulfillmentErrorCategory(err))
-				return err
+		switch strings.ToLower(result.GetCancelState()) {
+		case "cancelling":
+			changes["state"], changes["next_attempt"] = int32(fulfillment.Processing), now.Add(fulfillmentBaseRetryDelay)
+		case "cancelled":
+			failureCode := result.GetFailureCode()
+			if failureCode == "" {
+				failureCode = "buyer_cancelled"
 			}
-			changes["display_json"] = snapshot
+			changes["state"], changes["resource_id"], changes["failure_code"], changes["next_attempt"] = int32(fulfillment.NotDelivered), "", failureCode, next
+			shouldRefund = true
+		default:
+			changes["state"], changes["resource_id"], changes["next_attempt"] = int32(fulfillment.Delivered), result.GetResourceId(), nil
+			if expiry := result.GetRenewedExpiresAt(); expiry != 0 && task.ProviderCode == config.VPNProviderCode {
+				snapshot, err := withTaskSnapshotField(task.DisplayJSON, renewedExpiryField, expiry)
+				if err != nil {
+					logFulfillmentTaskError(ctx, w.Tenant, &task, "encode_renewed_expiry_snapshot", fulfillmentErrorCategory(err))
+					return err
+				}
+				changes["display_json"] = snapshot
+			}
 		}
 	case fulfillment.NotDelivered:
-		changes["state"], changes["failure_code"], changes["next_attempt"] = int32(fulfillment.NotDelivered), result.GetFailureCode(), next
+		changes["state"], changes["resource_id"], changes["failure_code"], changes["next_attempt"] = int32(fulfillment.NotDelivered), "", result.GetFailureCode(), next
 	default:
 		if elapsed >= fulfillmentStaleAlertThreshold {
 			stage := dispatchStage
@@ -411,7 +429,7 @@ func (w Worker) processClaimedTask(ctx context.Context, task model.FulfillmentTa
 		logFulfillmentTaskError(ctx, w.Tenant, &task, "save_task_result", fulfillmentErrorCategory(saved.Error))
 		return saved.Error
 	}
-	if saved.RowsAffected != 1 || result.GetStatus() != fulfillment.NotDelivered {
+	if saved.RowsAffected != 1 || !shouldRefund {
 		return nil
 	}
 	if err := w.refund(ctx, task, token); err != nil {
@@ -421,17 +439,54 @@ func (w Worker) processClaimedTask(ctx context.Context, task model.FulfillmentTa
 	return nil
 }
 
-// refund 把退款入账与结束重试放在同一事务。失败时保留已确认的履约结论和可过期租约。
+// refund 把退款入账、解锁升级源单与结束重试放在同一事务。失败时保留已确认的履约结论和可过期租约。
 func (w Worker) refund(ctx context.Context, task model.FulfillmentTask, token snowflake.ID) error {
 	s := domain.Session{DB: w.DB, Tenant: w.Tenant}
 	return s.Transaction(ctx, func(tx *domain.Session) error {
-		finish := tx.Table("fulfillment_task").Where("id = ? AND lease_token = ? AND state = ? AND next_attempt IS NOT NULL AND failure_code <> '' AND resource_id = ''",
-			task.ID, token, int32(fulfillment.NotDelivered)).Updates(map[string]any{"next_attempt": nil, "update_time": domain.Now()})
+		finish := tx.Table("fulfillment_task").Where("id = ? AND lease_token = ? AND state = ? AND next_attempt IS NOT NULL AND failure_code <> '' AND (resource_id = '' OR failure_code = 'buyer_cancelled')",
+			task.ID, token, int32(fulfillment.NotDelivered)).Updates(map[string]any{"resource_id": "", "next_attempt": nil, "update_time": domain.Now()})
 		if finish.Error != nil || finish.RowsAffected != 1 {
 			return finish.Error
 		}
+		if err := unlockUpgradeSourceOrder(tx, task.OrderID, task.BuyerID); err != nil {
+			return err
+		}
 		return asset.RefundFulfillment(ctx, tx, task)
 	})
+}
+
+func unlockUpgradeSourceOrder(tx *domain.Session, orderID, buyerID snowflake.ID) error {
+	var ord model.Order
+	if err := domain.Lock(tx.Live("order").Where("id = ? AND buyer_id = ?", orderID, buyerID)).
+		Select("id, vpn_change_action, credit_source_order_id").Take(&ord).Error; err != nil {
+		return err
+	}
+	if ord.VPNChangeAction != "upgrade" || ord.CreditSourceOrderID == nil || *ord.CreditSourceOrderID <= 0 {
+		return nil
+	}
+	var src model.Order
+	if err := domain.Lock(tx.Live("order").Where("id = ? AND buyer_id = ?", *ord.CreditSourceOrderID, buyerID)).
+		Select("id, upgrade_credit_locked").Take(&src).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if !src.UpgradeCreditLocked {
+		return nil
+	}
+	var activeCount int64
+	if err := tx.Live("order").
+		Where("id <> ? AND buyer_id = ? AND status = 1 AND vpn_change_action = 'upgrade' AND credit_source_order_id = ?", orderID, buyerID, src.ID).
+		Where("NOT EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = blade_commerce_order.tenant_id AND t.order_id = blade_commerce_order.id AND t.state = ?)", int32(fulfillment.NotDelivered)).
+		Count(&activeCount).Error; err != nil {
+		return err
+	}
+	if activeCount > 0 {
+		return nil
+	}
+	return tx.Live("order").Where("id = ? AND upgrade_credit_locked = true", src.ID).
+		Updates(map[string]any{"upgrade_credit_locked": false, "update_time": domain.Now()}).Error
 }
 
 func (w Worker) dispatch(ctx context.Context, task *model.FulfillmentTask) (*fv1.FulfillmentResult, string, string) {

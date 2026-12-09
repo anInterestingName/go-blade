@@ -124,6 +124,16 @@ func (s *Store) checkReferences(ctx context.Context, entity any) error {
 		if batch.SKUID != e.SKUID {
 			return ErrReference
 		}
+	case *model.Order:
+		if e.CreditSourceOrderID != nil {
+			var srcOrder model.Order
+			if err := s.reference(ctx, *e.CreditSourceOrderID, &srcOrder); err != nil {
+				return err
+			}
+			if srcOrder.BuyerID != e.BuyerID {
+				return ErrReference
+			}
+		}
 	case *model.OrderItem:
 		var order model.Order
 		if err := s.reference(ctx, e.OrderID, &order); err != nil {
@@ -164,17 +174,52 @@ func (s *Store) checkReferences(ctx context.Context, entity any) error {
 		if err := s.reference(ctx, e.OrderID, &order); err != nil {
 			return err
 		}
+		if e.AssetEntryID == nil {
+			if !(e.Amount == 0 && order.TotalPoints == 0 && order.VPNChangeAction == "upgrade" && order.CreditPoints == order.OriginalPoints && order.OriginalPoints > 0) {
+				return ErrReference
+			}
+			return nil
+		}
+		if *e.AssetEntryID <= 0 {
+			return ErrReference
+		}
 		// JOIN 每张表都带显式租户；账户仍必须未删除，扣款来源必须对应本订单。
 		var count int64
 		err := s.db.WithContext(ctx).Raw(`SELECT COUNT(*) FROM blade_commerce_asset_entry e
 		JOIN blade_commerce_asset_account a ON a.id = e.account_id AND a.tenant_id = e.tenant_id
 		WHERE e.tenant_id = ? AND a.tenant_id = ? AND a.is_deleted = 0 AND e.id = ?
-		AND a.owner_id = ? AND e.source_type = 'REDEMPTION' AND e.source_id = ?`, s.operatingTenant, s.operatingTenant, e.AssetEntryID, order.BuyerID, e.OrderID).Scan(&count).Error
+		AND a.owner_id = ? AND e.source_type = 'REDEMPTION' AND e.source_id = ?`, s.operatingTenant, s.operatingTenant, *e.AssetEntryID, order.BuyerID, e.OrderID).Scan(&count).Error
 		if err != nil {
 			return err
 		}
 		if count != 1 {
 			return ErrReference
+		}
+	case *model.UpgradeQuote:
+		sku, product, err := s.skuParent(ctx, e.SKUID)
+		if err != nil {
+			return err
+		}
+		if sku.ProductID != e.ProductID || product.DeliveryType != model.DeliveryService {
+			return ErrReference
+		}
+		if e.SourceOrderID > 0 {
+			var srcOrder model.Order
+			if err := s.reference(ctx, e.SourceOrderID, &srcOrder); err != nil {
+				return err
+			}
+			if srcOrder.BuyerID != e.BuyerID {
+				return ErrReference
+			}
+		}
+		if e.ConsumedOrderID != nil {
+			var ord model.Order
+			if err := s.reference(ctx, *e.ConsumedOrderID, &ord); err != nil {
+				return err
+			}
+			if ord.BuyerID != e.BuyerID {
+				return ErrReference
+			}
 		}
 	case *model.Entitlement:
 		var item model.OrderItem

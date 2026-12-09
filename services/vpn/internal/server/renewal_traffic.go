@@ -157,6 +157,9 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", id, row.TenantID, row.PanelKey, "load_claimed_traffic", vpnWorkerErrorCategory(err))
 		return err
 	}
+	if row.CancelState != cancelNone {
+		return nil
+	}
 	if row.TrafficState == trafficPending && row.ExpiresAt <= now.Unix() {
 		if err := updateTrafficState(ctx, s.db, row, trafficElapsed); err != nil {
 			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
@@ -212,10 +215,17 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		}
 		return nil
 	}
-	quota := row.QuotaBytes
-	if quota != 0 {
-		quota += row.UsageBaseline
+	if row.ResetState == resetPending {
+		resetSnap, resetErr := s.executeResetTraffic(ctx, &row, panel, writer, account, &snapshot)
+		if resetErr != nil {
+			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_reset_account", vpnWorkerErrorCategory(resetErr))
+			return resetErr
+		}
+		if resetSnap != nil {
+			snapshot = *resetSnap
+		}
 	}
+	quota := row.QuotaBytes
 	change := marzban.AccountChange{QuotaBytes: &quota, DisableAutomaticReset: true}
 	if !change.Matches(snapshot) {
 		snapshot, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
@@ -238,8 +248,8 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 }
 
 func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, snapshot marzban.AccountSnapshot) (bool, error) {
-	if snapshot.UsedBytes == nil || snapshot.ExpiresAt == nil || *snapshot.UsedBytes < 0 ||
-		*snapshot.UsedBytes > math.MaxInt64-row.QuotaBytes {
+	resetState, resetPreOffset, ok := prepareResetFields(snapshot)
+	if !ok || snapshot.ExpiresAt == nil || *snapshot.UsedBytes > math.MaxInt64-row.QuotaBytes {
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_prepare_period", "invalid_usage_snapshot")
 		return false, marzban.ErrResponse
 	}
@@ -267,8 +277,15 @@ func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, sn
 		if err != nil || count != 0 {
 			return err
 		}
-		res := subscriptionRows(ctx, tx).Where("id = ? AND lease_token = ? AND traffic_state = ?", row.ID, row.LeaseToken, trafficPending).
-			Updates(map[string]any{"traffic_state": trafficPrepared, "usage_baseline": *snapshot.UsedBytes, "update_time": time.Now().UTC(), "update_user": 0})
+		res := subscriptionRows(ctx, tx).Where("id = ? AND lease_token = ? AND traffic_state = ? AND cancel_state = ?", row.ID, row.LeaseToken, trafficPending, cancelNone).
+			Updates(map[string]any{
+				"traffic_state":    trafficPrepared,
+				"reset_state":      resetState,
+				"reset_pre_offset": resetPreOffset,
+				"usage_baseline":   0,
+				"update_time":      time.Now().UTC(),
+				"update_user":      0,
+			})
 		started = res.RowsAffected == 1
 		return res.Error
 	})
@@ -277,7 +294,7 @@ func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, sn
 		return false, err
 	}
 	if started {
-		row.TrafficState, row.UsageBaseline = trafficPrepared, *snapshot.UsedBytes
+		row.TrafficState, row.ResetState, row.ResetPreOffset, row.UsageBaseline = trafficPrepared, resetState, resetPreOffset, 0
 		return true, nil
 	}
 	return false, nil

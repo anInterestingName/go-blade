@@ -4873,6 +4873,10 @@ type DirectPurchase struct {
 	ExpiresAt                string                 `protobuf:"bytes,21,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	CreatedAt                string                 `protobuf:"bytes,22,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt                string                 `protobuf:"bytes,23,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	OriginalPoints           string                 `protobuf:"bytes,24,opt,name=original_points,json=originalPoints,proto3" json:"original_points,omitempty"`
+	CreditPoints             string                 `protobuf:"bytes,25,opt,name=credit_points,json=creditPoints,proto3" json:"credit_points,omitempty"`
+	VpnChangeAction          string                 `protobuf:"bytes,26,opt,name=vpn_change_action,json=vpnChangeAction,proto3" json:"vpn_change_action,omitempty"`
+	QuoteExpiresAt           string                 `protobuf:"bytes,27,opt,name=quote_expires_at,json=quoteExpiresAt,proto3" json:"quote_expires_at,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -5064,6 +5068,34 @@ func (x *DirectPurchase) GetCreatedAt() string {
 func (x *DirectPurchase) GetUpdatedAt() string {
 	if x != nil {
 		return x.UpdatedAt
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetOriginalPoints() string {
+	if x != nil {
+		return x.OriginalPoints
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetCreditPoints() string {
+	if x != nil {
+		return x.CreditPoints
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetVpnChangeAction() string {
+	if x != nil {
+		return x.VpnChangeAction
+	}
+	return ""
+}
+
+func (x *DirectPurchase) GetQuoteExpiresAt() string {
+	if x != nil {
+		return x.QuoteExpiresAt
 	}
 	return ""
 }
@@ -5773,7 +5805,7 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"request_id\x18\t \x01(\tR\trequestId\x12\"\n" +
 	"\fconfirmation\x18\n" +
 	" \x01(\tR\fconfirmation\x12#\n" +
-	"\tclient_ip\x18\v \x01(\tB\x06\x9a\xb5\x18\x02 \x01R\bclientIp\"\xcc\x06\n" +
+	"\tclient_ip\x18\v \x01(\tB\x06\x9a\xb5\x18\x02 \x01R\bclientIp\"\xf0\a\n" +
 	"\x0eDirectPurchase\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vrecharge_id\x18\x02 \x01(\tR\n" +
@@ -5806,7 +5838,11 @@ const file_api_proto_commerce_v1_payment_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x16 \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\x17 \x01(\tR\tupdatedAt\"\xc0\x01\n" +
+	"updated_at\x18\x17 \x01(\tR\tupdatedAt\x12'\n" +
+	"\x0foriginal_points\x18\x18 \x01(\tR\x0eoriginalPoints\x12#\n" +
+	"\rcredit_points\x18\x19 \x01(\tR\fcreditPoints\x12*\n" +
+	"\x11vpn_change_action\x18\x1a \x01(\tR\x0fvpnChangeAction\x12(\n" +
+	"\x10quote_expires_at\x18\x1b \x01(\tR\x0equoteExpiresAt\"\xc0\x01\n" +
 	"\x16DirectPurchaseCheckout\x123\n" +
 	"\x06intent\x18\x01 \x01(\v2\x1b.commerce.v1.DirectPurchaseR\x06intent\x12A\n" +
 	"\vinstruction\x18\x02 \x01(\v2\x1f.commerce.v1.PaymentInstructionR\vinstruction\x12.\n" +

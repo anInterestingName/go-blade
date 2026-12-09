@@ -470,6 +470,16 @@ func (s *Server) GetMyOrder(ctx context.Context, r *v1.IDRequest) (*v1.OrderDeta
 	return result, domain.PublicError(err)
 }
 
+// CancelMyVPNOrder 校验本人订单或兑换权限后，取消未生效 VPN 订单并按规则退还积分余额。
+func (s *Server) CancelMyVPNOrder(ctx context.Context, r *v1.CancelMyVPNOrderRequest) (*v1.CancelMyVPNOrderResult, error) {
+	ctx, _, err := s.authorizeAny(ctx, "", v1.PermissionMyOrders, v1.PermissionShopRedeem)
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.order.CancelMyVPNOrder(ctx, r)
+	return result, domain.PublicError(err)
+}
+
 // GetMyDelivery 执行对应本人领域操作并返回安全契约。
 func (s *Server) GetMyDelivery(ctx context.Context, r *v1.IDRequest) (*v1.MyDelivery, error) {
 	ctx, _, err := s.authorize(ctx, v1.PermissionMyDelivery, "")

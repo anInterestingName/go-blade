@@ -71,6 +71,16 @@ func (s *Server) processDueSubscriptions(ctx context.Context) (bool, error) {
 	if trafficErr != nil && firstErr == nil {
 		firstErr = trafficErr
 	}
+	if ctx.Err() != nil {
+		return worked, ctx.Err()
+	}
+	cancelWorked, cancelErr := s.processPendingCancellations(ctx)
+	if cancelWorked {
+		worked = true
+	}
+	if cancelErr != nil && firstErr == nil {
+		firstErr = cancelErr
+	}
 	return worked, firstErr
 }
 
@@ -214,9 +224,15 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 		logVPNSubscriptionReason(ctx, row, "operation_panel", "writer_unavailable")
 		return marzban.ErrUnavailable
 	}
+	if row.CancelState != cancelNone {
+		return nil
+	}
 	if row.RenewalSubscriptionID != nil {
 		s.processDirectRenewal(ctx, row, panel, writer)
 		return nil
+	}
+	if row.ChangeType == "upgrade" {
+		return s.processUpgradeSubscription(ctx, row, panel, writer)
 	}
 	switch row.Status {
 	case subscriptionQueued:
@@ -246,7 +262,7 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 		return s.dispatchSubscription(ctx, row, writer)
 	case subscriptionSending, subscriptionUncertain:
 		if row.VPNAccountID != nil {
-			s.applySubscriptionToAccount(ctx, row, panel, writer, false)
+			s.applySubscriptionToAccount(ctx, row, panel, writer, false, nil)
 			return nil
 		}
 		change := marzban.AccountChange{QuotaBytes: &row.QuotaBytes, ExpiresAt: &row.ProvisionalExpiry}

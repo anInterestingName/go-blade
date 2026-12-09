@@ -32,6 +32,7 @@ type commerceMock struct {
 	shopPolicy        *v1.ShopPolicy
 	buyerShopPolicy   *v1.ShopPolicy
 	batchResult       *v1.BatchProductMutationResult
+	cancelVPNResult   *v1.CancelMyVPNOrderResult
 }
 
 // SaveProductOneStop 记录一站式上货请求。
@@ -555,4 +556,19 @@ func (m *commerceMock) BatchDeleteProducts(_ context.Context, req *v1.BatchDelet
 		return m.batchResult, m.err
 	}
 	return &v1.BatchProductMutationResult{}, m.err
+}
+
+// CancelMyVPNOrder 记录取消本人 VPN 订单请求。
+func (m *commerceMock) CancelMyVPNOrder(_ context.Context, req *v1.CancelMyVPNOrderRequest, _ ...grpc.CallOption) (*v1.CancelMyVPNOrderResult, error) {
+	m.calls++
+	m.last = req
+	if m.cancelVPNResult != nil {
+		return m.cancelVPNResult, m.err
+	}
+	return &v1.CancelMyVPNOrderResult{
+		OrderId:          req.GetOrderId(),
+		CancelStatus:     "CANCELLED",
+		SettlementStatus: "REFUNDED",
+		RefundPoints:     "100",
+	}, m.err
 }

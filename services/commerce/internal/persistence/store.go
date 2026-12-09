@@ -145,6 +145,18 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 			return ErrInvalidWrite
 		}
 	case *model.Order:
+		if e.OriginalPoints < 0 || e.CreditPoints < 0 || e.TotalPoints < 0 {
+			return ErrInvalidWrite
+		}
+		if e.OriginalPoints == 0 {
+			e.OriginalPoints = e.TotalPoints
+		}
+		if e.CreditPoints > e.OriginalPoints || e.OriginalPoints-e.CreditPoints != e.TotalPoints {
+			return ErrInvalidWrite
+		}
+		if e.TotalPoints == 0 && !(e.CreditPoints == e.OriginalPoints && e.OriginalPoints > 0 && e.VPNChangeAction == "upgrade") {
+			return ErrInvalidWrite
+		}
 		switch e.SettlementMethod {
 		case model.AssetPoints, model.SettlementBalance:
 			if e.CashPoints != 0 || e.CashAmountFen != 0 || e.DirectPurchaseID != nil {
@@ -154,7 +166,7 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 				e.BalancePoints = e.TotalPoints
 			}
 		case model.SettlementDirectPay, model.SettlementMixed:
-			if e.DirectPurchaseID == nil || *e.DirectPurchaseID <= 0 || e.CashPoints <= 0 || e.CashAmountFen != e.CashPoints {
+			if e.TotalPoints == 0 || e.DirectPurchaseID == nil || *e.DirectPurchaseID <= 0 || e.CashPoints <= 0 || e.CashAmountFen != e.CashPoints {
 				return ErrInvalidWrite
 			}
 		default:
@@ -164,6 +176,15 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 			return ErrInvalidWrite
 		}
 	case *model.DirectPurchase:
+		if e.OriginalPoints < 0 || e.CreditPoints < 0 {
+			return ErrInvalidWrite
+		}
+		if e.OriginalPoints == 0 {
+			e.OriginalPoints = e.TotalPoints
+		}
+		if e.CreditPoints > e.OriginalPoints || e.OriginalPoints-e.CreditPoints != e.TotalPoints {
+			return ErrInvalidWrite
+		}
 		if e.RechargeID <= 0 || e.BuyerID <= 0 || e.ProductID <= 0 || e.SKUID <= 0 || e.SaleRevision <= 0 ||
 			e.Quantity < 1 || e.TotalPoints <= 0 || e.CashPoints <= 0 || e.CashAmountFen != e.CashPoints {
 			return ErrInvalidWrite
@@ -176,7 +197,20 @@ func (s *Store) Create(ctx context.Context, entity any) error {
 			return ErrInvalidWrite
 		}
 	case *model.Settlement:
-		if e.Method != model.AssetPoints || e.Unit != model.UnitPoint {
+		if e.Method != model.AssetPoints || e.Unit != model.UnitPoint || e.Amount < 0 {
+			return ErrInvalidWrite
+		}
+		if e.Amount == 0 && e.AssetEntryID != nil {
+			return ErrInvalidWrite
+		}
+		if e.Amount > 0 && (e.AssetEntryID == nil || *e.AssetEntryID <= 0) {
+			return ErrInvalidWrite
+		}
+	case *model.UpgradeQuote:
+		if e.QuoteToken == "" || e.BuyerID <= 0 || e.ProductID <= 0 || e.SKUID <= 0 || e.SaleRevision <= 0 ||
+			e.VersionID == "" || e.SourceSubscriptionID <= 0 || e.SourceOrderID < 0 || e.SourceTier < 0 || e.TargetTier <= e.SourceTier ||
+			e.OriginalPoints <= 0 || e.CreditPoints < 0 || e.PayablePoints < 0 || e.CreditPoints > e.OriginalPoints ||
+			e.OriginalPoints-e.CreditPoints != e.PayablePoints || e.QuotedAt.IsZero() || !e.ExpiresAt.After(e.QuotedAt) {
 			return ErrInvalidWrite
 		}
 	}
@@ -242,6 +276,8 @@ func tableName(entity any) (string, bool) {
 		return e.TableName(), true
 	case *model.DirectPurchase:
 		return e.TableName(), true
+	case *model.UpgradeQuote:
+		return e.TableName(), true
 	default:
 		return "", false
 	}
@@ -269,6 +305,7 @@ func InitSQLiteSchema(ctx context.Context, db *gorm.DB) error {
 		&model.Delivery{},
 		&model.Request{},
 		&model.DirectPurchase{},
+		&model.UpgradeQuote{},
 	}
 	for _, entity := range entities {
 		stmt := &gorm.Statement{DB: db}
@@ -295,7 +332,7 @@ func InitSQLiteSchema(ctx context.Context, db *gorm.DB) error {
 		}
 	}
 
-	// 若历史 SQLite 测试库已先建出 blade_commerce_order / blade_commerce_recharge_order，补齐直付增量列。
+	// 若历史 SQLite 测试库已先建出 blade_commerce_order / blade_commerce_direct_purchase / blade_commerce_recharge_order，补齐增量列。
 	orderCols := []struct {
 		name string
 		ddl  string
@@ -305,10 +342,36 @@ func InitSQLiteSchema(ctx context.Context, db *gorm.DB) error {
 		{"cash_amount_fen", "bigint NOT NULL DEFAULT 0"},
 		{"cash_method", "varchar(16) NOT NULL DEFAULT ''"},
 		{"direct_purchase_id", "bigint NULL"},
+		{"original_points", "bigint NOT NULL DEFAULT 0"},
+		{"credit_points", "bigint NOT NULL DEFAULT 0"},
+		{"credit_source_order_id", "bigint NULL"},
+		{"credit_source_subscription_id", "bigint NULL"},
+		{"credit_detail_json", "text NOT NULL DEFAULT ''"},
+		{"upgrade_credit_locked", "boolean NOT NULL DEFAULT false"},
+		{"vpn_change_action", "varchar(16) NOT NULL DEFAULT ''"},
 	}
 	for _, col := range orderCols {
 		if !db.Migrator().HasColumn(&model.Order{}, col.name) {
 			if err := db.WithContext(ctx).Exec("ALTER TABLE blade_commerce_order ADD COLUMN " + col.name + " " + col.ddl).Error; err != nil {
+				return err
+			}
+		}
+	}
+	dpCols := []struct {
+		name string
+		ddl  string
+	}{
+		{"original_points", "bigint NOT NULL DEFAULT 0"},
+		{"credit_points", "bigint NOT NULL DEFAULT 0"},
+		{"credit_source_order_id", "bigint NULL"},
+		{"credit_source_subscription_id", "bigint NULL"},
+		{"credit_detail_json", "text NOT NULL DEFAULT ''"},
+		{"quote_expires_at", "datetime NULL"},
+		{"vpn_change_action", "varchar(16) NOT NULL DEFAULT ''"},
+	}
+	for _, col := range dpCols {
+		if !db.Migrator().HasColumn(&model.DirectPurchase{}, col.name) {
+			if err := db.WithContext(ctx).Exec("ALTER TABLE blade_commerce_direct_purchase ADD COLUMN " + col.name + " " + col.ddl).Error; err != nil {
 				return err
 			}
 		}
@@ -326,7 +389,14 @@ func InitSQLiteSchema(ctx context.Context, db *gorm.DB) error {
 		`CREATE INDEX IF NOT EXISTS ix_c_direct_purchase_state ON blade_commerce_direct_purchase (tenant_id, intent_state, create_time DESC, id DESC) WHERE is_deleted = 0`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_c_order_direct_purchase ON blade_commerce_order (tenant_id, direct_purchase_id) WHERE direct_purchase_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS ix_c_order_settlement_method ON blade_commerce_order (tenant_id, settlement_method, completed_time DESC, id DESC) WHERE is_deleted = 0`,
+		`CREATE INDEX IF NOT EXISTS ix_c_order_credit_source ON blade_commerce_order (tenant_id, credit_source_order_id, id) WHERE is_deleted = 0 AND credit_source_order_id IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS ix_c_order_credit_sub ON blade_commerce_order (tenant_id, credit_source_subscription_id, id) WHERE is_deleted = 0 AND credit_source_subscription_id IS NOT NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_settlement_entry_active ON blade_commerce_settlement (rtrim(tenant_id), asset_entry_id) WHERE asset_entry_id IS NOT NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_upgrade_quote_token ON blade_commerce_upgrade_quote (tenant_id, quote_token)`,
+		`CREATE INDEX IF NOT EXISTS ix_c_upgrade_quote_buyer ON blade_commerce_upgrade_quote (tenant_id, buyer_id, expires_at DESC) WHERE is_deleted = 0`,
+		`CREATE INDEX IF NOT EXISTS ix_c_upgrade_quote_expired_cleanup ON blade_commerce_upgrade_quote (tenant_id, expires_at, id) WHERE consumed_order_id IS NULL`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_asset_entry_payment_source ON blade_commerce_asset_entry (rtrim(tenant_id), source_type, source_id) WHERE source_type IN ('RECHARGE', 'DIRECT_PAY', 'REFUND_HOLD', 'REFUND_RELEASE')`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_c_asset_entry_reversal ON blade_commerce_asset_entry (tenant_id, reversal_of_id) WHERE reversal_of_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS ix_c_asset_entry_account_source ON blade_commerce_asset_entry (tenant_id, account_id, source_type, account_revision DESC)`,
 	}
 	if db.Migrator().HasTable("blade_commerce_recharge_order") {

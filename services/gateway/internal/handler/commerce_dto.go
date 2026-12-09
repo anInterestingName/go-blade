@@ -262,6 +262,55 @@ func (r *commerceRedeemRequest) rpc(ctx context.Context) (*v1.RedeemRequest, err
 	}, nil
 }
 
+type commerceUpgradeCreditBreakdownVO struct {
+	SourceOrderID        commerceID `json:"source_order_id,omitempty"`
+	SourceSubscriptionID commerceID `json:"source_subscription_id,omitempty"`
+	SourcePaidPoints     string     `json:"source_paid_points,omitempty"`
+	SourceStartsAt       int64      `json:"source_starts_at,omitempty"`
+	SourceExpiresAt      int64      `json:"source_expires_at,omitempty"`
+	RemainingSeconds     int64      `json:"remaining_seconds,omitempty"`
+	TotalSeconds         int64      `json:"total_seconds,omitempty"`
+	SourceQuotaBytes     string     `json:"source_quota_bytes,omitempty"`
+	SourceUsedBytes      string     `json:"source_used_bytes,omitempty"`
+	RemainingBytes       string     `json:"remaining_bytes,omitempty"`
+	TimeRatioBps         int32      `json:"time_ratio_bps,omitempty"`
+	TrafficRatioBps      int32      `json:"traffic_ratio_bps,omitempty"`
+	LimitingFactor       string     `json:"limiting_factor,omitempty"`
+	RawCreditPoints      string     `json:"raw_credit_points,omitempty"`
+	CreditPoints         string     `json:"credit_points,omitempty"`
+	OriginalPoints       string     `json:"original_points,omitempty"`
+	PayablePoints        string     `json:"payable_points,omitempty"`
+	QuotedAt             int64      `json:"quoted_at,omitempty"`
+	QuoteExpiresAt       int64      `json:"quote_expires_at,omitempty"`
+}
+
+func commerceUpgradeCreditBreakdownView(r *v1.UpgradeCreditBreakdown) *commerceUpgradeCreditBreakdownVO {
+	if r == nil {
+		return nil
+	}
+	return &commerceUpgradeCreditBreakdownVO{
+		SourceOrderID:        commerceViewID(r.GetSourceOrderId()),
+		SourceSubscriptionID: commerceViewID(r.GetSourceSubscriptionId()),
+		SourcePaidPoints:     r.GetSourcePaidPoints(),
+		SourceStartsAt:       r.GetSourceStartsAt(),
+		SourceExpiresAt:      r.GetSourceExpiresAt(),
+		RemainingSeconds:     r.GetRemainingSeconds(),
+		TotalSeconds:         r.GetTotalSeconds(),
+		SourceQuotaBytes:     r.GetSourceQuotaBytes(),
+		SourceUsedBytes:      r.GetSourceUsedBytes(),
+		RemainingBytes:       r.GetRemainingBytes(),
+		TimeRatioBps:         r.GetTimeRatioBps(),
+		TrafficRatioBps:      r.GetTrafficRatioBps(),
+		LimitingFactor:       r.GetLimitingFactor(),
+		RawCreditPoints:      r.GetRawCreditPoints(),
+		CreditPoints:         r.GetCreditPoints(),
+		OriginalPoints:       r.GetOriginalPoints(),
+		PayablePoints:        r.GetPayablePoints(),
+		QuotedAt:             r.GetQuotedAt(),
+		QuoteExpiresAt:       r.GetQuoteExpiresAt(),
+	}
+}
+
 type commercePurchasePreviewVO struct {
 	// PointsPrice 是本次购买一期所需积分。
 	PointsPrice string `json:"points_price"`
@@ -290,7 +339,17 @@ type commercePurchasePreviewVO struct {
 	// QuotaBytes 是成交版本的流量字节数，零为不限。
 	QuotaBytes string `json:"quota_bytes,omitempty"`
 	// Confirmation 是可购买时提供给兑换请求的确认标识。
-	Confirmation string `json:"confirmation,omitempty"`
+	Confirmation             string                            `json:"confirmation,omitempty"`
+	UpgradeCredit            *commerceUpgradeCreditBreakdownVO `json:"upgrade_credit,omitempty"`
+	CurrentTier              int32                             `json:"current_tier,omitempty"`
+	TargetTier               int32                             `json:"target_tier,omitempty"`
+	CurrentPlanName          string                            `json:"current_plan_name,omitempty"`
+	DowngradeEffectiveAt     int64                             `json:"downgrade_effective_at,omitempty"`
+	PendingRenewalOrderIDs   []string                          `json:"pending_renewal_order_ids,omitempty"`
+	PendingDowngradeOrderID  string                            `json:"pending_downgrade_order_id,omitempty"`
+	PendingDowngradeStartsAt int64                             `json:"pending_downgrade_starts_at,omitempty"`
+	PayablePoints            string                            `json:"payable_points,omitempty"`
+	QuoteExpiresAt           int64                             `json:"quote_expires_at,omitempty"`
 }
 
 func commercePurchasePreviewView(r *v1.ShopPurchasePreview) commercePurchasePreviewVO {
@@ -299,7 +358,11 @@ func commercePurchasePreviewView(r *v1.ShopPurchasePreview) commercePurchasePrev
 		Action: r.GetAction(), Reason: r.GetReason(), StartsAt: r.GetStartsAt(), ExpiresAt: r.GetExpiresAt(),
 		PreviousExpiresAt: r.GetPreviousExpiresAt(), RenewedExpiresAt: r.GetRenewedExpiresAt(),
 		CommittedUntil: r.GetCommittedUntil(), DurationDays: r.GetDurationDays(), QuotaBytes: r.GetQuotaBytes(),
-		Confirmation: r.GetConfirmation(),
+		Confirmation: r.GetConfirmation(), UpgradeCredit: commerceUpgradeCreditBreakdownView(r.GetUpgradeCredit()),
+		CurrentTier: r.GetCurrentTier(), TargetTier: r.GetTargetTier(), CurrentPlanName: r.GetCurrentPlanName(),
+		DowngradeEffectiveAt: r.GetDowngradeEffectiveAt(), PendingRenewalOrderIDs: r.GetPendingRenewalOrderIds(),
+		PendingDowngradeOrderID: r.GetPendingDowngradeOrderId(), PendingDowngradeStartsAt: r.GetPendingDowngradeStartsAt(),
+		PayablePoints: r.GetPayablePoints(), QuoteExpiresAt: r.GetQuoteExpiresAt(),
 	}
 }
 
@@ -1206,7 +1269,34 @@ type commerceOrderVO struct {
 	// RechargeID 表示关联收款单ID。
 	RechargeID commerceID `json:"recharge_id,omitempty"`
 	// CoverURL 表示订单成交时的冻结封面访问路径（历史旧单或无图省略）。
-	CoverURL string `json:"cover_url,omitempty"`
+	CoverURL            string                            `json:"cover_url,omitempty"`
+	OriginalPoints      string                            `json:"original_points,omitempty"`
+	CreditPoints        string                            `json:"credit_points,omitempty"`
+	CreditSourceOrderID commerceID                        `json:"credit_source_order_id,omitempty"`
+	VPNChangeAction     string                            `json:"vpn_change_action,omitempty"`
+	UpgradeCreditLocked bool                              `json:"upgrade_credit_locked,omitempty"`
+	Cancelable          bool                              `json:"cancelable,omitempty"`
+	CancelAction        string                            `json:"cancel_action,omitempty"`
+	CancelBlockedReason string                            `json:"cancel_blocked_reason,omitempty"`
+	UpgradeCredit       *commerceUpgradeCreditBreakdownVO `json:"upgrade_credit,omitempty"`
+}
+
+type commerceCancelMyVPNOrderResultVO struct {
+	OrderID          commerceID `json:"order_id"`
+	CancelStatus     string     `json:"cancel_status"`
+	SettlementStatus string     `json:"settlement_status"`
+	RefundPoints     string     `json:"refund_points"`
+	FailureCode      string     `json:"failure_code,omitempty"`
+}
+
+func commerceCancelMyVPNOrderResultView(r *v1.CancelMyVPNOrderResult) any {
+	return commerceCancelMyVPNOrderResultVO{
+		OrderID:          commerceViewID(r.GetOrderId()),
+		CancelStatus:     r.GetCancelStatus(),
+		SettlementStatus: r.GetSettlementStatus(),
+		RefundPoints:     r.GetRefundPoints(),
+		FailureCode:      r.GetFailureCode(),
+	}
 }
 
 type commerceReservationVO struct {
@@ -1215,7 +1305,7 @@ type commerceReservationVO struct {
 }
 
 func commerceOrderView(r *v1.Order) commerceOrderVO {
-	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductID: commerceViewID(r.GetProductId()), SKUID: commerceViewID(r.GetSkuId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable(), BalancePoints: r.GetBalancePoints(), CashPoints: r.GetCashPoints(), CashAmountFen: r.GetCashAmountFen(), CashMethod: r.GetCashMethod(), DirectPurchaseID: commerceViewID(r.GetDirectPurchaseId()), RechargeID: commerceViewID(r.GetRechargeId()), CoverURL: r.GetCoverUrl()}
+	out := commerceOrderVO{ID: commerceViewID(r.GetId()), OrderNo: r.GetOrderNo(), BuyerID: commerceViewID(r.GetBuyerId()), TotalPoints: r.GetTotalPoints(), SettlementMethod: r.GetSettlementMethod(), Unit: r.GetUnit(), Status: r.GetStatus(), CompletedTime: r.GetCompletedTime(), SettlementStatus: r.GetSettlementStatus(), FulfillmentStatus: r.GetFulfillmentStatus(), RenewalStatus: r.GetRenewalStatus(), ProductID: commerceViewID(r.GetProductId()), SKUID: commerceViewID(r.GetSkuId()), ProductName: r.GetProductName(), SKUName: r.GetSkuName(), Quantity: r.GetQuantity(), DeliveryType: r.GetDeliveryType(), BuyerAccount: r.GetBuyerAccount(), BuyerName: r.GetBuyerName(), FailureCode: r.GetFailureCode(), Translations: translationFieldsView(r.GetTranslations()), CardUsedCount: r.GetCardUsedCount(), Refundable: r.GetRefundable(), BalancePoints: r.GetBalancePoints(), CashPoints: r.GetCashPoints(), CashAmountFen: r.GetCashAmountFen(), CashMethod: r.GetCashMethod(), DirectPurchaseID: commerceViewID(r.GetDirectPurchaseId()), RechargeID: commerceViewID(r.GetRechargeId()), CoverURL: r.GetCoverUrl(), OriginalPoints: r.GetOriginalPoints(), CreditPoints: r.GetCreditPoints(), CreditSourceOrderID: commerceViewID(r.GetCreditSourceOrderId()), VPNChangeAction: r.GetVpnChangeAction(), UpgradeCreditLocked: r.GetUpgradeCreditLocked(), Cancelable: r.GetCancelable(), CancelAction: r.GetCancelAction(), CancelBlockedReason: r.GetCancelBlockedReason(), UpgradeCredit: commerceUpgradeCreditBreakdownView(r.GetUpgradeCredit())}
 	if period := r.GetReservation(); period != nil {
 		out.Reservation = &commerceReservationVO{StartsAt: period.GetStartsAt(), ExpiresAt: period.GetExpiresAt()}
 	}
@@ -1703,15 +1793,19 @@ func handleRedeem(s *svc.ServiceContext) http.HandlerFunc {
 
 func handlePreviewShopPurchase(s *svc.ServiceContext) http.HandlerFunc {
 	return HandleQueryToGRPC(func() any { return s.CommerceClient }, "商城服务暂不可用", func(r *http.Request) (*v1.ShopPurchasePreviewRequest, error) {
-		if err := commerceQuery(r, "sku_id"); err != nil {
+		if err := commerceQuery(r, "sku_id", "preview_only"); err != nil {
 			return nil, err
 		}
 		id := commerceSafeObject(r.URL.Query().Get("sku_id"))
 		if id == "" {
 			return nil, commerceInvalid()
 		}
+		previewOnly, err := commerceQueryBool(r, "preview_only")
+		if err != nil {
+			return nil, err
+		}
 		auditlog.SetOperationMetadata(r.Context(), id, "")
-		return &v1.ShopPurchasePreviewRequest{SkuId: id}, nil
+		return &v1.ShopPurchasePreviewRequest{SkuId: id, PreviewOnly: previewOnly}, nil
 	}, commerceCall(func(ctx context.Context, r *v1.ShopPurchasePreviewRequest, opts ...grpc.CallOption) (*v1.ShopPurchasePreview, error) {
 		return s.CommerceClient.PreviewShopPurchase(ctx, r, opts...)
 	}), commercePurchasePreviewView)

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
+	pkgfulfillment "github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/asset"
@@ -37,12 +38,15 @@ var directConfirmationPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // DirectPurchaseVerification 保存服务型商品直付在写事务外的履约资格预检快照。
 type DirectPurchaseVerification struct {
-	ProviderCode      string
-	HasVPN            bool
-	VPNReason         string
-	VPNRequiresDigest bool
-	VPNExpectedDigest string
-	Payload           any
+	ProviderCode            string
+	HasVPN                  bool
+	VPNReason               string
+	VPNAction               string
+	VPNVersionID            string
+	VPNSourceSubscriptionID snowflake.ID
+	VPNRequiresDigest       bool
+	VPNExpectedDigest       string
+	Payload                 any
 }
 
 // DirectPurchaseCatalog 为商品直付下单提供目录锁、可售性及服务履约资格核验接口。
@@ -170,7 +174,8 @@ func (s Service) CheckoutDirectPurchaseWithCatalog(
 	}
 
 	now := domain.Now()
-	expiresAt := now.Add(checkoutTTL)
+	baseExpiresAt := now.Add(checkoutTTL)
+	expiresAt := baseExpiresAt
 	var (
 		replayed         bool
 		directPurchaseID snowflake.ID
@@ -181,7 +186,9 @@ func (s Service) CheckoutDirectPurchaseWithCatalog(
 	)
 
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
-		// 严格锁序：product -> sku -> asset_account；直付下单期不锁卡密表。
+		txNow := domain.Now()
+		txExpiresAt := baseExpiresAt
+		// 严格锁序：product -> sku -> upgrade_quote -> source_order -> asset_account；直付下单期不锁卡密表。
 		product, sku, err := cat.LockSaleableSKU(ctx, tx, parsed.skuID, checked)
 		if err != nil {
 			return err
@@ -199,7 +206,66 @@ func (s Service) CheckoutDirectPurchaseWithCatalog(
 		if sku.PointsPrice > math.MaxInt64/qty {
 			return domain.Fail(xerr.CommerceArithmeticInvalid)
 		}
-		totalPoints := sku.PointsPrice * qty
+		originalPoints := sku.PointsPrice * qty
+		totalPoints := originalPoints
+		var (
+			creditPoints        int64
+			creditSourceOrderID *snowflake.ID
+			creditSourceSubID   *snowflake.ID
+			creditDetailJSON    string
+			quoteExpiresAt      *time.Time
+			vpnChangeAction     string
+		)
+		if checked != nil && checked.HasVPN {
+			vpnChangeAction = checked.VPNAction
+		}
+		isUpgrade := product.DeliveryType == model.DeliveryService && checked != nil && checked.HasVPN && checked.VPNAction == "upgrade"
+		if isUpgrade {
+			var quote model.UpgradeQuote
+			if err := domain.Lock(tx.Live("upgrade_quote").Where("quote_token = ? AND buyer_id = ?", parsed.confirmation, session.Actor.UserID)).Take(&quote).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return domain.Fail(xerr.CommerceSaleChanged)
+				}
+				return err
+			}
+			if quote.SKUID != sku.ID || quote.SaleRevision != sku.SaleRevision || quote.VersionID != checked.VPNVersionID ||
+				quote.SourceSubscriptionID != checked.VPNSourceSubscriptionID || quote.OriginalPoints != originalPoints {
+				return domain.Fail(xerr.CommerceSaleChanged)
+			}
+			if quote.ConsumedOrderID != nil {
+				return domain.Fail(xerr.CommerceVPNPlanConflict)
+			}
+			if !quote.ExpiresAt.After(txNow) {
+				return domain.Fail(xerr.CommerceUpgradeQuoteExpired)
+			}
+			if quote.SourceOrderID > 0 {
+				var srcOrder model.Order
+				if err := domain.Lock(tx.Live("order").Where("id = ? AND buyer_id = ? AND status = 1", quote.SourceOrderID, session.Actor.UserID)).Take(&srcOrder).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return domain.Fail(xerr.CommerceSaleChanged)
+					}
+					return err
+				}
+				if srcOrder.UpgradeCreditLocked {
+					return domain.Fail(xerr.CommerceVPNPlanConflict)
+				}
+				srcOID := quote.SourceOrderID
+				creditSourceOrderID = &srcOID
+			}
+			if quote.PayablePoints == 0 {
+				return domain.Fail(xerr.CommerceBalanceSufficient)
+			}
+			totalPoints = quote.PayablePoints
+			creditPoints = quote.CreditPoints
+			subID := quote.SourceSubscriptionID
+			creditSourceSubID = &subID
+			creditDetailJSON = quote.DetailJSON
+			qExp := quote.ExpiresAt
+			quoteExpiresAt = &qExp
+			if qExp.Before(txExpiresAt) {
+				txExpiresAt = qExp
+			}
+		}
 
 		switch product.DeliveryType {
 		case model.DeliveryCard:
@@ -232,6 +298,18 @@ func (s Service) CheckoutDirectPurchaseWithCatalog(
 		}
 		if account.Status != model.AccountActive {
 			return domain.Fail(xerr.CommerceAccountFrozen)
+		}
+		if isUpgrade && creditSourceSubID != nil {
+			var activeCount int64
+			if err := tx.Live("order").
+				Where("buyer_id = ? AND status = 1 AND vpn_change_action = 'upgrade' AND credit_source_subscription_id = ?", session.Actor.UserID, *creditSourceSubID).
+				Where("NOT EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = blade_commerce_order.tenant_id AND t.order_id = blade_commerce_order.id AND t.state = ?)", int32(pkgfulfillment.NotDelivered)).
+				Count(&activeCount).Error; err != nil {
+				return err
+			}
+			if activeCount > 0 {
+				return domain.Fail(xerr.CommerceVPNPlanConflict)
+			}
 		}
 
 		// 锁定买家账户后二次幂等核验，收敛并发重放。
@@ -329,39 +407,47 @@ func (s Service) CheckoutDirectPurchaseWithCatalog(
 		}
 
 		dp := model.DirectPurchase{
-			ID:                    directPurchaseID,
-			RechargeID:            rechargeID,
-			BuyerID:               snowflake.ID(session.Actor.UserID),
-			BuyerDeptID:           snowflake.ID(session.Actor.DeptID),
-			ProductID:             product.ID,
-			SKUID:                 sku.ID,
-			SaleRevision:          sku.SaleRevision,
-			DeliveryType:          product.DeliveryType,
-			ProductName:           product.Name,
-			SKUName:               sku.Name,
-			Quantity:              parsed.quantity,
-			UnitPoints:            sku.PointsPrice,
-			TotalPoints:           totalPoints,
-			UseBalance:            parsed.useBalance,
-			ExpectedBalancePoints: usedBalancePoints,
-			CashPoints:            cashPoints,
-			CashAmountFen:         cashAmountFen,
-			CashMethod:            parsed.method,
-			VPNConfirmation:       parsed.confirmation,
-			IntentState:           model.DirectPurchaseStateUnpaid,
-			TenantID:              session.Tenant,
-			CreateUser:            snowflake.ID(session.Actor.UserID),
-			CreateDept:            snowflake.ID(session.Actor.DeptID),
-			CreateTime:            now,
-			UpdateUser:            snowflake.ID(session.Actor.UserID),
-			UpdateTime:            now,
-			Status:                1,
-			IsDeleted:             0,
+			ID:                         directPurchaseID,
+			RechargeID:                 rechargeID,
+			BuyerID:                    snowflake.ID(session.Actor.UserID),
+			BuyerDeptID:                snowflake.ID(session.Actor.DeptID),
+			ProductID:                  product.ID,
+			SKUID:                      sku.ID,
+			SaleRevision:               sku.SaleRevision,
+			DeliveryType:               product.DeliveryType,
+			ProductName:                product.Name,
+			SKUName:                    sku.Name,
+			Quantity:                   parsed.quantity,
+			UnitPoints:                 sku.PointsPrice,
+			TotalPoints:                totalPoints,
+			UseBalance:                 parsed.useBalance,
+			ExpectedBalancePoints:      usedBalancePoints,
+			CashPoints:                 cashPoints,
+			CashAmountFen:              cashAmountFen,
+			CashMethod:                 parsed.method,
+			VPNConfirmation:            parsed.confirmation,
+			OriginalPoints:             originalPoints,
+			CreditPoints:               creditPoints,
+			CreditSourceOrderID:        creditSourceOrderID,
+			CreditSourceSubscriptionID: creditSourceSubID,
+			CreditDetailJSON:           creditDetailJSON,
+			QuoteExpiresAt:             quoteExpiresAt,
+			VPNChangeAction:            vpnChangeAction,
+			IntentState:                model.DirectPurchaseStateUnpaid,
+			TenantID:                   session.Tenant,
+			CreateUser:                 snowflake.ID(session.Actor.UserID),
+			CreateDept:                 snowflake.ID(session.Actor.DeptID),
+			CreateTime:                 now,
+			UpdateUser:                 snowflake.ID(session.Actor.UserID),
+			UpdateTime:                 now,
+			Status:                     1,
+			IsDeleted:                  0,
 		}
 		if err := tx.Live("direct_purchase").Create(&dp).Error; err != nil {
 			return err
 		}
 
+		expiresAt = txExpiresAt
 		paymentRow := map[string]any{
 			"id":                 paymentID,
 			"recharge_id":        rechargeID,
@@ -373,7 +459,7 @@ func (s Service) CheckoutDirectPurchaseWithCatalog(
 			"terminal":           parsed.terminal,
 			"merchant_order_no":  paymentID.String(),
 			"state":              "CREATED",
-			"expires_at":         expiresAt,
+			"expires_at":         txExpiresAt,
 			"next_check_at":      now.Add(firstCheckDelay),
 			"tenant_id":          session.Tenant,
 			"create_time":        now,
@@ -552,10 +638,20 @@ func checkDirectVPNConfirmation(checked *DirectPurchaseVerification, raw string)
 	}
 	switch checked.VPNReason {
 	case "":
+		if checked.VPNAction == "upgrade" {
+			if !directConfirmationPattern.MatchString(raw) {
+				return domain.Fail(xerr.CommerceSaleChanged)
+			}
+			return nil
+		}
 		if (raw != "" || checked.VPNRequiresDigest) && raw != checked.VPNExpectedDigest {
 			return domain.Fail(xerr.CommerceSaleChanged)
 		}
 		return nil
+	case "pending_renewals_must_refund":
+		return domain.Fail(xerr.CommerceVPNPendingRenewalsRequired)
+	case "downgrade_pending":
+		return domain.Fail(xerr.CommerceVPNDowngradePending)
 	case "plan_conflict", "plan_change_scheduled", "product_conflict":
 		return domain.Fail(xerr.CommerceVPNPlanConflict)
 	case "commerce_fulfillment_disabled", "version_not_found", "version_unavailable", "account_unavailable",
@@ -652,6 +748,10 @@ func loadDirectPurchaseCheckout(session *domain.Session, directPurchaseID snowfl
 }
 
 func directPurchaseVO(dp model.DirectPurchase, expiresAt time.Time) *v1.DirectPurchase {
+	originalPoints := dp.OriginalPoints
+	if originalPoints == 0 && dp.TotalPoints > 0 {
+		originalPoints = dp.TotalPoints
+	}
 	out := &v1.DirectPurchase{
 		Id:                    dp.ID.String(),
 		RechargeId:            dp.RechargeID.String(),
@@ -672,6 +772,12 @@ func directPurchaseVO(dp model.DirectPurchase, expiresAt time.Time) *v1.DirectPu
 		ExpiresAt:             expiresAt.UTC().Format(time.RFC3339Nano),
 		CreatedAt:             dp.CreateTime.UTC().Format(time.RFC3339Nano),
 		UpdatedAt:             dp.UpdateTime.UTC().Format(time.RFC3339Nano),
+		OriginalPoints:        strconv.FormatInt(originalPoints, 10),
+		CreditPoints:          strconv.FormatInt(dp.CreditPoints, 10),
+		VpnChangeAction:       dp.VPNChangeAction,
+	}
+	if dp.QuoteExpiresAt != nil {
+		out.QuoteExpiresAt = dp.QuoteExpiresAt.UTC().Format(time.RFC3339Nano)
 	}
 	if dp.OrderID != nil {
 		out.OrderId = dp.OrderID.String()

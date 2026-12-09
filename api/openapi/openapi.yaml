@@ -21,14 +21,14 @@ tags:
     description: ai.v1.AIService（逻辑服务：ai）
   - name: AuthService
     description: auth.v1.AuthService（逻辑服务：auth）
+  - name: SettingsService
+    description: settings.v1.SettingsService（逻辑服务：system）
   - name: CommerceService
     description: commerce.v1.CommerceService（逻辑服务：commerce）
   - name: CommercePaymentService
     description: commerce.v1.CommercePaymentService（逻辑服务：commerce）
   - name: CommercePromoService
     description: commerce.v1.CommercePromoService（逻辑服务：commerce）
-  - name: SettingsService
-    description: settings.v1.SettingsService（逻辑服务：system）
   - name: DeskService
     description: desk.v1.DeskService（逻辑服务：desk）
   - name: ReportService
@@ -542,6 +542,26 @@ components:
           type: string
           example: 操作成功
         data: {}
+    AppearanceDefaults:
+      type: object
+      additionalProperties: false
+      properties:
+        theme:
+          type: string
+        colorPrimary:
+          type: string
+        sidebarTheme:
+          type: string
+        layout:
+          type: string
+        contentWidth:
+          type: string
+        tag:
+          type: boolean
+        collapse:
+          type: boolean
+        search:
+          type: boolean
     ApplyMyRefundRequest:
       type: object
       required: [recharge_id, reason]
@@ -663,6 +683,19 @@ components:
           type: string
         created_at:
           type: string
+    AuthSecuritySettingDoc:
+      type: object
+      additionalProperties: false
+      properties:
+        maxLoginAttempts:
+          type: integer
+          format: int32
+        lockDurationMinutes:
+          type: integer
+          format: int32
+        passwordMinLength:
+          type: integer
+          format: int32
     AuthV1_ClientMutationRequest:
       type: object
       additionalProperties: false
@@ -1212,6 +1245,15 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    CancelMyDowngradeRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     CancelMyRechargeRequest:
       type: object
       additionalProperties: false
@@ -1234,6 +1276,47 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    CancelMyVPNOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [order_id]
+      properties:
+        order_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        request_id:
+          type: string
+    CancelMyVPNOrderResult:
+      type: object
+      additionalProperties: false
+      properties:
+        order_id:
+          type: string
+        cancel_status:
+          type: string
+        settlement_status:
+          type: string
+        refund_points:
+          type: string
+        failure_code:
+          type: string
+    CancelMyVPNOrderResultVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/CancelMyVPNOrderResult'
+          nullable: true
     CardFormat:
       type: object
       additionalProperties: false
@@ -2872,6 +2955,14 @@ components:
           type: string
         updated_at:
           type: string
+        original_points:
+          type: string
+        credit_points:
+          type: string
+        vpn_change_action:
+          type: string
+        quote_expires_at:
+          type: string
     DirectPurchaseCheckout:
       type: object
       additionalProperties: false
@@ -3069,6 +3160,8 @@ components:
           type: boolean
         passwordEmailRequired:
           type: boolean
+        passwordResetEnabled:
+          type: boolean
     EmailConfigResponseResponse:
       type: object
       required: [code, success, msg, data]
@@ -3126,6 +3219,9 @@ components:
           items:
             $ref: '#/components/schemas/DisplayItem'
         max_quantity:
+          type: integer
+          format: int32
+        tier:
           type: integer
           format: int32
     Entry:
@@ -3288,6 +3384,38 @@ components:
           allOf:
             - $ref: '#/components/schemas/ExportPromoBatchCodesReply'
           nullable: true
+    FeatureSettingItem:
+      type: object
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+        domain:
+          type: string
+        displayName:
+          type: string
+        description:
+          type: string
+        enabled:
+          type: boolean
+        source:
+          type: string
+        version:
+          type: string
+          format: int64
+        updatedAt:
+          type: string
+        updatedBy:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        cacheMaxAgeSeconds:
+          type: integer
+          format: int32
+        highRiskClose:
+          type: boolean
+        canEdit:
+          type: boolean
     FileBinding:
       type: object
       additionalProperties: false
@@ -3354,6 +3482,28 @@ components:
           allOf:
             - $ref: '#/components/schemas/FulfillmentProviders'
           nullable: true
+    GeneralSettingDoc:
+      type: object
+      additionalProperties: false
+      properties:
+        siteName:
+          type: string
+        loginHeadline:
+          type: string
+        loginSubtitle:
+          type: string
+        logoUrl:
+          type: string
+        supportEmail:
+          type: string
+        copyright:
+          type: string
+        icpNumber:
+          type: string
+        icpUrl:
+          type: string
+        appearance:
+          $ref: '#/components/schemas/AppearanceDefaults'
     GetAuditLogResponse:
       type: object
       additionalProperties: false
@@ -4452,6 +4602,34 @@ components:
           allOf:
             - $ref: '#/components/schemas/InventorySKUOptions'
           nullable: true
+    LegalDocumentItem:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+        title:
+          type: string
+        version:
+          type: string
+        url:
+          type: string
+        content:
+          type: string
+    LegalSettingDoc:
+      type: object
+      additionalProperties: false
+      properties:
+        showLinks:
+          type: boolean
+        requireCheckboxOnRegister:
+          type: boolean
+        showLoginImplicitNotice:
+          type: boolean
+        terms:
+          $ref: '#/components/schemas/LegalDocumentItem'
+        privacy:
+          $ref: '#/components/schemas/LegalDocumentItem'
     ListAccountOperationsResponse:
       type: object
       additionalProperties: false
@@ -4739,6 +4917,29 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/ListErrorLogsResponse'
+          nullable: true
+    ListFeatureSettingsResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureSettingItem'
+    ListFeatureSettingsResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListFeatureSettingsResponse'
           nullable: true
     ListMailChannelsResponse:
       type: object
@@ -6346,6 +6547,24 @@ components:
           type: string
         cover_url:
           type: string
+        original_points:
+          type: string
+        credit_points:
+          type: string
+        credit_source_order_id:
+          type: string
+        vpn_change_action:
+          type: string
+        upgrade_credit_locked:
+          type: boolean
+        cancelable:
+          type: boolean
+        cancel_action:
+          type: string
+        cancel_blocked_reason:
+          type: string
+        upgrade_credit:
+          $ref: '#/components/schemas/UpgradeCreditBreakdown'
     OrderBuyerOptions:
       type: object
       additionalProperties: false
@@ -7038,6 +7257,9 @@ components:
           format: int64
         poolKey:
           type: string
+        tier:
+          type: integer
+          format: int32
     PlanVersion:
       type: object
       additionalProperties: false
@@ -7073,6 +7295,9 @@ components:
           $ref: '#/components/schemas/PlanVersion'
         draft:
           $ref: '#/components/schemas/PlanVersion'
+        tier:
+          type: integer
+          format: int32
     PlanViewResponse:
       type: object
       required: [code, success, msg, data]
@@ -8190,6 +8415,59 @@ components:
           allOf:
             - $ref: '#/components/schemas/ProvisioningPanelsResponse'
           nullable: true
+    PublicSiteConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        tenantId:
+          type: string
+        siteName:
+          type: string
+        loginHeadline:
+          type: string
+        loginSubtitle:
+          type: string
+        logoUrl:
+          type: string
+        supportEmail:
+          type: string
+        copyright:
+          type: string
+        icpNumber:
+          type: string
+        icpUrl:
+          type: string
+        appearance:
+          $ref: '#/components/schemas/AppearanceDefaults'
+        legal:
+          $ref: '#/components/schemas/LegalSettingDoc'
+        docVersions:
+          $ref: '#/components/schemas/PublicSiteDocVersions'
+    PublicSiteConfigResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PublicSiteConfig'
+          nullable: true
+    PublicSiteDocVersions:
+      type: object
+      additionalProperties: false
+      properties:
+        general:
+          type: string
+          format: int64
+        legal:
+          type: string
+          format: int64
     PublishPromptRequest:
       type: object
       additionalProperties: false
@@ -10890,6 +11168,47 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    SettingDocRecord:
+      type: object
+      additionalProperties: false
+      properties:
+        group:
+          type: string
+        source:
+          type: string
+        version:
+          type: string
+          format: int64
+        updatedAt:
+          type: string
+        updatedBy:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        cacheMaxAgeSeconds:
+          type: integer
+          format: int32
+        general:
+          $ref: '#/components/schemas/GeneralSettingDoc'
+        legal:
+          $ref: '#/components/schemas/LegalSettingDoc'
+        authSecurity:
+          $ref: '#/components/schemas/AuthSecuritySettingDoc'
+    SettingDocRecordResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/SettingDocRecord'
+          nullable: true
     SettingRecord:
       type: object
       additionalProperties: false
@@ -10913,6 +11232,89 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    SettingsV1_AppearanceDefaults:
+      type: object
+      additionalProperties: false
+      properties:
+        theme:
+          type: string
+        colorPrimary:
+          type: string
+        sidebarTheme:
+          type: string
+        layout:
+          type: string
+        contentWidth:
+          type: string
+        tag:
+          type: boolean
+        collapse:
+          type: boolean
+        search:
+          type: boolean
+    SettingsV1_AuthSecuritySettingDoc:
+      type: object
+      additionalProperties: false
+      properties:
+        maxLoginAttempts:
+          type: integer
+          format: int32
+        lockDurationMinutes:
+          type: integer
+          format: int32
+        passwordMinLength:
+          type: integer
+          format: int32
+    SettingsV1_GeneralSettingDoc:
+      type: object
+      additionalProperties: false
+      properties:
+        siteName:
+          type: string
+        loginHeadline:
+          type: string
+        loginSubtitle:
+          type: string
+        logoUrl:
+          type: string
+        supportEmail:
+          type: string
+        copyright:
+          type: string
+        icpNumber:
+          type: string
+        icpUrl:
+          type: string
+        appearance:
+          $ref: '#/components/schemas/SettingsV1_AppearanceDefaults'
+    SettingsV1_LegalDocumentItem:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+        title:
+          type: string
+        version:
+          type: string
+        url:
+          type: string
+        content:
+          type: string
+    SettingsV1_LegalSettingDoc:
+      type: object
+      additionalProperties: false
+      properties:
+        showLinks:
+          type: boolean
+        requireCheckboxOnRegister:
+          type: boolean
+        showLoginImplicitNotice:
+          type: boolean
+        terms:
+          $ref: '#/components/schemas/SettingsV1_LegalDocumentItem'
+        privacy:
+          $ref: '#/components/schemas/SettingsV1_LegalDocumentItem'
     ShopCover:
       type: object
       additionalProperties: false
@@ -11008,6 +11410,33 @@ components:
         renewed_expires_at:
           type: string
           format: int64
+        upgrade_credit:
+          $ref: '#/components/schemas/UpgradeCreditBreakdown'
+        current_tier:
+          type: integer
+          format: int32
+        target_tier:
+          type: integer
+          format: int32
+        current_plan_name:
+          type: string
+        downgrade_effective_at:
+          type: string
+          format: int64
+        pending_renewal_order_ids:
+          type: array
+          items:
+            type: string
+        pending_downgrade_order_id:
+          type: string
+        pending_downgrade_starts_at:
+          type: string
+          format: int64
+        payable_points:
+          type: string
+        quote_expires_at:
+          type: string
+          format: int64
     ShopPurchasePreviewResponse:
       type: object
       required: [code, success, msg, data]
@@ -11064,6 +11493,13 @@ components:
         serviceExpiresAt:
           type: string
           format: int64
+        pendingDowngrade:
+          $ref: '#/components/schemas/SubscriptionView'
+        pendingRenewalCount:
+          type: integer
+          format: int32
+        hasPendingChange:
+          type: boolean
     SubscriptionView:
       type: object
       additionalProperties: false
@@ -11109,6 +11545,31 @@ components:
         serviceExpiresAt:
           type: string
           format: int64
+        planTier:
+          type: integer
+          format: int32
+        changeType:
+          type: string
+        sourceSubscriptionId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        supersededById:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        supersededAt:
+          type: string
+          format: int64
+        cancelState:
+          type: string
+        cancelledAt:
+          type: string
+          format: int64
+        orderId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     SubscriptionViewVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -11458,6 +11919,22 @@ components:
           type: string
         changeNote:
           type: string
+    UpdateSettingDocRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion]
+      properties:
+        group:
+          type: string
+        expectedVersion:
+          type: string
+          format: int64
+        general:
+          $ref: '#/components/schemas/SettingsV1_GeneralSettingDoc'
+        legal:
+          $ref: '#/components/schemas/SettingsV1_LegalSettingDoc'
+        authSecurity:
+          $ref: '#/components/schemas/SettingsV1_AuthSecuritySettingDoc'
     UpdateTagCategoryRequest:
       type: object
       required: [id, categoryName, selectionMode, maxSelectCount, lockVersion]
@@ -11539,6 +12016,56 @@ components:
           allOf:
             - $ref: '#/components/schemas/UpdateUserInfoResponse'
           nullable: true
+    UpgradeCreditBreakdown:
+      type: object
+      additionalProperties: false
+      properties:
+        source_order_id:
+          type: string
+        source_subscription_id:
+          type: string
+        source_paid_points:
+          type: string
+        source_starts_at:
+          type: string
+          format: int64
+        source_expires_at:
+          type: string
+          format: int64
+        remaining_seconds:
+          type: string
+          format: int64
+        total_seconds:
+          type: string
+          format: int64
+        source_quota_bytes:
+          type: string
+        source_used_bytes:
+          type: string
+        remaining_bytes:
+          type: string
+        time_ratio_bps:
+          type: integer
+          format: int32
+        traffic_ratio_bps:
+          type: integer
+          format: int32
+        limiting_factor:
+          type: string
+        raw_credit_points:
+          type: string
+        credit_points:
+          type: string
+        original_points:
+          type: string
+        payable_points:
+          type: string
+        quoted_at:
+          type: string
+          format: int64
+        quote_expires_at:
+          type: string
+          format: int64
     UploadProductCoverRequest:
       type: object
       properties:
@@ -11752,6 +12279,10 @@ components:
           nullable: true
         poolKey:
           type: string
+          nullable: true
+        tier:
+          type: integer
+          format: int32
           nullable: true
   securitySchemes:
     BladeAuth:
@@ -13309,6 +13840,88 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-auth/settings/item:
+    post:
+      operationId: SettingsService_UpdateManagedSetting_POST
+      tags: [SettingsService]
+      summary: SettingsService.UpdateManagedSetting
+      x-rpc: /settings.v1.SettingsService/UpdateManagedSetting
+      x-access: permission
+      x-permissions: ['auth:settings:edit']
+      x-exact-permission: true
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateManagedSettingRequest'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateManagedSettingResponseResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-auth/settings/list:
+    get:
+      operationId: SettingsService_GetManagedSetting_GET
+      tags: [SettingsService]
+      summary: SettingsService.GetManagedSetting
+      x-rpc: /settings.v1.SettingsService/GetManagedSetting
+      x-access: permission
+      x-permissions: ['auth:settings:view']
+      x-exact-permission: true
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetManagedSettingResponseResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/asset/account/list:
     get:
       operationId: CommerceService_ListAccounts
@@ -14546,6 +15159,46 @@ paths:
               schema:
                 type: string
                 format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-commerce/me/orders/cancel-vpn:
+    post:
+      operationId: CommerceService_CancelMyVPNOrder
+      tags: [CommerceService]
+      summary: CommerceService.CancelMyVPNOrder
+      x-rpc: /commerce.v1.CommerceService/CancelMyVPNOrder
+      x-access: permission
+      x-permissions: ['commerce:me:orders', 'commerce:shop:redeem']
+      x-permission-mode: any
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelMyVPNOrderRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelMyVPNOrderResultVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -17210,7 +17863,7 @@ paths:
           description: 上游业务服务或授权服务暂不可用
   /blade-commerce/promo/settings/item:
     post:
-      operationId: SettingsService_UpdateManagedSetting_POST
+      operationId: SettingsService_UpdateManagedSetting_b3
       tags: [SettingsService]
       summary: SettingsService.UpdateManagedSetting
       x-rpc: /settings.v1.SettingsService/UpdateManagedSetting
@@ -17254,7 +17907,7 @@ paths:
           description: 上游业务服务或授权服务暂不可用
   /blade-commerce/promo/settings/list:
     get:
-      operationId: SettingsService_GetManagedSetting_GET
+      operationId: SettingsService_GetManagedSetting_b3
       tags: [SettingsService]
       summary: SettingsService.GetManagedSetting
       x-rpc: /settings.v1.SettingsService/GetManagedSetting
@@ -18937,6 +19590,180 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-settings/doc/{group}:
+    get:
+      operationId: SettingsService_GetSettingDoc
+      tags: [SettingsService]
+      summary: SettingsService.GetSettingDoc
+      x-rpc: /settings.v1.SettingsService/GetSettingDoc
+      x-access: permission
+      x-permissions: ['system:settings:general:view', 'system:settings:legal:view', 'system:settings:security:view']
+      x-permission-mode: any
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: group
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingDocRecordResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+    post:
+      operationId: SettingsService_UpdateSettingDoc
+      tags: [SettingsService]
+      summary: SettingsService.UpdateSettingDoc
+      x-rpc: /settings.v1.SettingsService/UpdateSettingDoc
+      x-access: permission
+      x-permissions: ['system:settings:general:edit', 'system:settings:legal:edit', 'system:settings:security:edit']
+      x-permission-mode: any
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: group
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSettingDocRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingDocRecordResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-settings/features:
+    get:
+      operationId: SettingsService_ListFeatureSettings
+      tags: [SettingsService]
+      summary: SettingsService.ListFeatureSettings
+      x-rpc: /settings.v1.SettingsService/ListFeatureSettings
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: domain
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListFeatureSettingsResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-settings/features/item:
+    post:
+      operationId: SettingsService_UpdateManagedSetting_b5
+      tags: [SettingsService]
+      summary: SettingsService.UpdateManagedSetting
+      x-rpc: /settings.v1.SettingsService/UpdateManagedSetting
+      x-access: permission
+      x-permissions: ['auth:settings:edit', 'vpn:settings:edit', 'commerce:settings:edit', 'commerce:payment:settings:edit', 'commerce:promo:edit']
+      x-permission-mode: any
+      x-exact-permission: true
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateManagedSettingRequest'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateManagedSettingResponseResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-system/dept/remove:
     post:
       operationId: SystemService_DeleteDepts
@@ -20601,6 +21428,36 @@ paths:
           description: 未认证或令牌失效
         "403":
           description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-system/public/site-config:
+    get:
+      operationId: SettingsService_GetPublicSiteConfig
+      tags: [SettingsService]
+      summary: SettingsService.GetPublicSiteConfig
+      x-rpc: /settings.v1.SettingsService/GetPublicSiteConfig
+      x-access: public
+      security: []
+      parameters:
+        - name: tenantId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicSiteConfigResponse'
+        "413":
+          description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
   /blade-system/region/list:
@@ -23921,6 +24778,46 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ListMySubscriptionsResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/subscriptions/mine/cancel-downgrade:
+    post:
+      operationId: VPNService_CancelMyPendingDowngrade
+      tags: [VPNService]
+      summary: VPNService.CancelMyPendingDowngrade
+      x-rpc: /vpn.v1.VPNService/CancelMyPendingDowngrade
+      x-access: permission
+      x-permissions: ['vpn:subscription:self']
+      x-exact-permission: true
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelMyDowngradeRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionViewVOResponse'
         "401":
           description: 未认证或令牌失效
         "403":

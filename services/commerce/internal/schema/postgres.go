@@ -39,6 +39,7 @@ var postgresCommerceTables = []string{
 	"blade_commerce_promo_batch", "blade_commerce_promo_campaign", "blade_commerce_promo_code", "blade_commerce_promo_usage",
 	"blade_commerce_recharge_order", "blade_commerce_recharge_package",
 	"blade_commerce_request", "blade_commerce_service_binding", "blade_commerce_settlement", "blade_commerce_shop_policy", "blade_commerce_sku",
+	"blade_commerce_upgrade_quote",
 }
 
 func expectedPostgreSQL() (postgresManifest, error) {

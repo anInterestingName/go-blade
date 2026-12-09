@@ -93,14 +93,16 @@ func (p *concurrentVPNPanel) CreateAccount(_ context.Context, username, _ string
 		expiry = &v
 	}
 	used := int64(0)
+	lifetime := int64(0)
 	snap := marzban.AccountSnapshot{
-		Username:      username,
-		CreatedAt:     createdAt,
-		Status:        "active",
-		UsedBytes:     &used,
-		QuotaBytes:    quota,
-		ExpiresAt:     expiry,
-		ResetStrategy: "no_reset",
+		Username:          username,
+		CreatedAt:         createdAt,
+		Status:            "active",
+		UsedBytes:         &used,
+		LifetimeUsedBytes: &lifetime,
+		QuotaBytes:        quota,
+		ExpiresAt:         expiry,
+		ResetStrategy:     "no_reset",
 	}
 	p.mu.Lock()
 	p.accounts[username] = snap
@@ -148,6 +150,24 @@ func (p *concurrentVPNPanel) ChangeAccount(_ context.Context, username, createdA
 	if change.QuotaBytes != nil {
 		p.totalTrafficChange.Add(1)
 	}
+	return snap, nil
+}
+
+func (p *concurrentVPNPanel) ResetAccountUsage(_ context.Context, username, createdAt string) (marzban.AccountSnapshot, error) {
+	done := p.trackInFlight()
+	defer done()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	snap, ok := p.accounts[username]
+	if !ok || snap.CreatedAt != createdAt {
+		return marzban.AccountSnapshot{}, marzban.ErrNotFound
+	}
+	zero := int64(0)
+	snap.UsedBytes = &zero
+	if snap.Status == "limited" {
+		snap.Status = "active"
+	}
+	p.accounts[username] = snap
 	return snap, nil
 }
 

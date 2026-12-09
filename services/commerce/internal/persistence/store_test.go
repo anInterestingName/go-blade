@@ -217,7 +217,7 @@ func createCardFacts(t *testing.T, db *gorm.DB) facts {
 	}
 	f.entry = model.AssetEntry{AccountID: f.account.ID, AccountRevision: 1, Delta: -10, BeforeValue: 10, AfterValue: 0, SourceType: "REDEMPTION", SourceID: f.order.ID, Reason: "test"}
 	create(&f.entry)
-	f.settlement = model.Settlement{OrderID: f.order.ID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: 10, AssetEntryID: f.entry.ID}
+	f.settlement = model.Settlement{OrderID: f.order.ID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: 10, AssetEntryID: &f.entry.ID}
 	create(&f.settlement)
 	f.delivery = model.Delivery{OrderItemID: f.item.ID, UnitNo: 1, DeliveryType: model.DeliveryCard, CardID: &f.card.ID}
 	create(&f.delivery)
@@ -246,7 +246,8 @@ func exerciseFacts(t *testing.T, db *gorm.DB) {
 	if err := s.Create(ctx, &wrong); !errors.Is(err, ErrReference) {
 		t.Fatal(err)
 	}
-	wrongSettlement := model.Settlement{OrderID: f.order.ID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: 10, AssetEntryID: snowflake.NextID()}
+	wrongEntryID := snowflake.NextID()
+	wrongSettlement := model.Settlement{OrderID: f.order.ID, Method: model.AssetPoints, Unit: model.UnitPoint, Amount: 10, AssetEntryID: &wrongEntryID}
 	if err := s.Create(ctx, &wrongSettlement); !errors.Is(err, ErrReference) {
 		t.Fatal(err)
 	}

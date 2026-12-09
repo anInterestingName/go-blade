@@ -43,7 +43,7 @@ func setupInventoryPanelMock(t *testing.T, identity string, bytes int64) *invent
 	}
 	claims := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"sub":%q,"access":%q}`, identity, access)))
 	token := "header." + claims + ".signature"
-	snapshot := fmt.Sprintf(`{"username":"shared","status":"active","used_traffic":%d,"data_limit":987,"expire":1800000000,"created_at":%q}`, bytes, testPanelAccountVersion)
+	snapshot := fmt.Sprintf(`{"username":"shared","status":"active","used_traffic":%d,"lifetime_used_traffic":%d,"data_limit":987,"expire":1800000000,"created_at":%q}`, bytes, bytes, testPanelAccountVersion)
 	mock.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mock.calls.Add(1)
 		if mock.failing.Load() {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,7 +16,9 @@ import (
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/auth/internal/mail"
 	"github.com/go-blade/services/auth/internal/model"
 	"google.golang.org/grpc/codes"
@@ -31,15 +34,22 @@ func invalidPasswordReset(ctx context.Context) error {
 }
 
 func passwordResetUnavailable(ctx context.Context) error {
-	return status.Error(codes.Unavailable, i18n.Text(ctx, "密码重置暂不可用，请稍后重试", "Password reset is temporarily unavailable. Please try again later."))
+	return xerr.ToGrpcError(xerr.NewLocalizedCodeError(ctx, xerr.ServiceUnavailable, "密码重置暂不可用，请稍后重试", "Password reset is temporarily unavailable. Please try again later."))
 }
 
 func (s *EmailLogic) passwordResetReady(ctx context.Context, requestedTenant string) error {
-	if err := s.emailReady(ctx); err != nil {
-		return err
-	}
 	if requestedTenant != "" && requestedTenant != tenant.FromTenant(ctx) {
 		return status.Error(codes.PermissionDenied, i18n.Text(ctx, "租户信息不匹配", "The tenant does not match the request"))
+	}
+	enabled, err := readRuntimeAuthSwitch(ctx, s.svcCtx, tenant.FromTenant(ctx), authv1.PasswordResetEnabled, settings.ReadAuthoritative)
+	if err != nil {
+		return passwordResetUnavailable(ctx)
+	}
+	if !enabled {
+		return xerr.ToGrpcError(xerr.NewLocalizedCodeError(ctx, xerr.AuthPasswordResetDisabled, "当前租户未开放自助找回密码", "Self-service password reset is currently disabled for this tenant"))
+	}
+	if err := s.emailReady(ctx); err != nil {
+		return err
 	}
 	if s.svcCtx.MailQueue == nil {
 		return passwordResetUnavailable(ctx)
@@ -170,10 +180,22 @@ func (s *EmailLogic) ConfirmPasswordReset(ctx context.Context, req *authv1.Confi
 	if err != nil || len(req.GetTransaction()) != 64 || !digits(req.GetEmailCode(), 6) {
 		return nil, invalidPasswordReset(ctx)
 	}
+	policy, err := readRuntimeAuthSecurityPolicyStrict(ctx, s.svcCtx, tenant.FromTenant(ctx), settings.ReadAuthoritative)
+	if err != nil {
+		return nil, passwordResetUnavailable(ctx)
+	}
+	minPwdLen := policy.PasswordMinLength
 	password := req.GetNewPassword()
 	if password != req.GetConfirmPassword() || !utf8.ValidString(password) ||
-		!isValidRegisterPassword(password, email, DefaultRegisterPasswordMinLen, DefaultRegisterPasswordMaxLen) {
-		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "新密码与确认密码必须一致，且为 8–64 字节、包含英文字母和数字，并且与邮箱不同", "The passwords must match. Use 8–64 bytes with letters and digits, and choose a password different from your email address."))
+		!isValidRegisterPassword(password, email, minPwdLen, DefaultRegisterPasswordMaxLen) {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			fmt.Sprintf(
+				i18n.Text(ctx, "新密码与确认密码必须一致，且为 %d–%d 字节、包含英文字母和数字，并且与邮箱不同", "The passwords must match. Use %d–%d bytes with letters and digits, and choose a password different from your email address."),
+				minPwdLen,
+				DefaultRegisterPasswordMaxLen,
+			),
+		)
 	}
 
 	tenantID := tenant.FromTenant(ctx)

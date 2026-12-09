@@ -112,12 +112,13 @@ func TestResolveAccountViewsLargePanelBatchAndTimeout(t *testing.T) {
 			users := make([]map[string]any, 0, len(names))
 			for _, name := range names {
 				users = append(users, map[string]any{
-					"username":     name,
-					"status":       "active",
-					"used_traffic": 100,
-					"data_limit":   1000,
-					"expire":       1900000000,
-					"created_at":   "2026-11-20T01:02:03.123456",
+					"username":              name,
+					"status":                "active",
+					"used_traffic":          100,
+					"lifetime_used_traffic": 100,
+					"data_limit":            1000,
+					"expire":                1900000000,
+					"created_at":            "2026-11-20T01:02:03.123456",
 				})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total": len(users), "users": users})

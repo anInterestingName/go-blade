@@ -14,7 +14,7 @@ import (
 
 const testRemoteVersion = "2026-11-20T01:02:03.123456Z"
 
-const testRemoteAccount = `{"username":"fixture_a","status":"active","used_traffic":0,"data_limit":null,"expire":0,"created_at":"2026-11-20T01:02:03.123456","subscription_url":"/secret","links":["vless://secret"]}`
+const testRemoteAccount = `{"username":"fixture_a","status":"active","used_traffic":0,"lifetime_used_traffic":0,"data_limit":null,"expire":0,"created_at":"2026-11-20T01:02:03.123456","subscription_url":"/secret","links":["vless://secret"]}`
 
 // TestVPNAccountReads 验证定向批量查询、空授权、脱敏映射和远端同名重建检查。
 func TestVPNAccountReads(t *testing.T) {
@@ -131,12 +131,13 @@ func TestAccountsBatchingAndURLLimit(t *testing.T) {
 				users := make([]map[string]any, 0, len(names)+1)
 				for _, name := range names {
 					users = append(users, map[string]any{
-						"username":     name,
-						"status":       "active",
-						"used_traffic": 12,
-						"data_limit":   100,
-						"expire":       1800000000,
-						"created_at":   testRemoteVersion,
+						"username":              name,
+						"status":                "active",
+						"used_traffic":          12,
+						"lifetime_used_traffic": 12,
+						"data_limit":            100,
+						"expire":                1800000000,
+						"created_at":            testRemoteVersion,
 					})
 				}
 				// 额外返回非本批请求的用户，验证不会干扰分批合并。
@@ -145,10 +146,11 @@ func TestAccountsBatchingAndURLLimit(t *testing.T) {
 					extra = "user_000"
 				}
 				users = append(users, map[string]any{
-					"username":     extra,
-					"status":       "active",
-					"used_traffic": 99,
-					"created_at":   testRemoteVersion,
+					"username":              extra,
+					"status":                "active",
+					"used_traffic":          99,
+					"lifetime_used_traffic": 99,
+					"created_at":            testRemoteVersion,
 				})
 				_ = json.NewEncoder(w).Encode(map[string]any{"total": 500, "users": users})
 			default:
@@ -192,7 +194,7 @@ func TestAccountsBatchingAndURLLimit(t *testing.T) {
 			users := make([]map[string]any, 0, len(names))
 			for _, name := range names {
 				users = append(users, map[string]any{
-					"username": name, "status": "active", "used_traffic": 1, "created_at": testRemoteVersion,
+					"username": name, "status": "active", "used_traffic": 1, "lifetime_used_traffic": 1, "created_at": testRemoteVersion,
 				})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total": 50, "users": users})
@@ -227,7 +229,7 @@ func TestAccountsBatchingAndURLLimit(t *testing.T) {
 			users := make([]map[string]any, 0, len(names))
 			for _, name := range names {
 				users = append(users, map[string]any{
-					"username": name, "status": "active", "used_traffic": 1, "created_at": testRemoteVersion,
+					"username": name, "status": "active", "used_traffic": 1, "lifetime_used_traffic": 1, "created_at": testRemoteVersion,
 				})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total": 80, "users": users})
@@ -244,4 +246,39 @@ func TestAccountsBatchingAndURLLimit(t *testing.T) {
 			t.Fatalf("非法用户名应直接返回 ErrResponse，实际: %v", err)
 		}
 	})
+}
+
+// TestLifetimeUsedTrafficNormalize 验证 lifetime_used_traffic 校验边界。
+func TestLifetimeUsedTrafficNormalize(t *testing.T) {
+	intPtr := func(v int64) *int64 { return &v }
+	valid := AccountSnapshot{
+		Username:          "u1",
+		Status:            "active",
+		UsedBytes:         intPtr(10),
+		LifetimeUsedBytes: intPtr(25),
+		CreatedAt:         testRemoteVersion,
+	}
+	if !valid.normalize() {
+		t.Fatal("合法 lifetime_used_traffic >= used_traffic 应通过 normalize")
+	}
+	negative := AccountSnapshot{
+		Username:          "u2",
+		Status:            "active",
+		UsedBytes:         intPtr(0),
+		LifetimeUsedBytes: intPtr(-1),
+		CreatedAt:         testRemoteVersion,
+	}
+	if negative.normalize() {
+		t.Fatal("负数 lifetime_used_traffic 应被 normalize 拒绝")
+	}
+	smaller := AccountSnapshot{
+		Username:          "u3",
+		Status:            "active",
+		UsedBytes:         intPtr(50),
+		LifetimeUsedBytes: intPtr(40),
+		CreatedAt:         testRemoteVersion,
+	}
+	if smaller.normalize() {
+		t.Fatal("lifetime_used_traffic < used_traffic 应被 normalize 拒绝")
+	}
 }

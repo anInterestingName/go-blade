@@ -19,6 +19,10 @@ type VPNServiceHooks struct {
 	BindAccountBeforeInvoke func(context.Context, *http.Request, *v1.BindAccountRequest) error
 	// BindAccountToVO 将 /vpn.v1.VPNService/BindAccount 的响应适配为兼容 VO。
 	BindAccountToVO func(*v1.AccountView) any
+	// CancelMyPendingDowngradeBeforeInvoke 在 /vpn.v1.VPNService/CancelMyPendingDowngrade 发起 RPC 前注入或校验服务端受控字段。
+	CancelMyPendingDowngradeBeforeInvoke func(context.Context, *http.Request, *v1.CancelMyDowngradeRequest) error
+	// CancelMyPendingDowngradeToVO 将 /vpn.v1.VPNService/CancelMyPendingDowngrade 的响应适配为兼容 VO。
+	CancelMyPendingDowngradeToVO func(*v1.SubscriptionView) any
 	// CreatePlan 提供 /vpn.v1.VPNService/CreatePlan 的 custom_handler 逃生舱处理函数。
 	CreatePlan http.HandlerFunc
 	// DeletePanelBeforeInvoke 在 /vpn.v1.VPNService/DeletePanel 发起 RPC 前注入或校验服务端受控字段。
@@ -142,6 +146,12 @@ func registerVPNServiceContractRoutes(
 	}
 	if hooks.BindAccountToVO == nil {
 		return errors.New("register VPNService routes: hooks.BindAccountToVO is required")
+	}
+	if hooks.CancelMyPendingDowngradeBeforeInvoke == nil {
+		return errors.New("register VPNService routes: hooks.CancelMyPendingDowngradeBeforeInvoke is required")
+	}
+	if hooks.CancelMyPendingDowngradeToVO == nil {
+		return errors.New("register VPNService routes: hooks.CancelMyPendingDowngradeToVO is required")
 	}
 	if hooks.CreatePlan == nil {
 		return errors.New("register VPNService routes: hooks.CreatePlan is required")
@@ -911,12 +921,33 @@ func registerVPNServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route30.HTTPMethod, Path: gateway.RestPath(route30.Path), Handler: handler30}}, gateway.RouteOptions(route30)...)
 
-	route31, ok := routeByKey["GET /blade-vpn/subscriptions/mine/link"]
+	route31, ok := routeByKey["POST /blade-vpn/subscriptions/mine/cancel-downgrade"]
+	if !ok {
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/subscriptions/mine/cancel-downgrade")
+	}
+	ep31 := &gateway.Endpoint[*v1.CancelMyDowngradeRequest, *v1.SubscriptionView]{
+		Route:      route31,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *v1.CancelMyDowngradeRequest { return &v1.CancelMyDowngradeRequest{} },
+		Call: func(ctx context.Context, req *v1.CancelMyDowngradeRequest, opts ...grpc.CallOption) (*v1.SubscriptionView, error) {
+			return clientFn().CancelMyPendingDowngrade(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.CancelMyPendingDowngradeBeforeInvoke,
+		ToVO:         hooks.CancelMyPendingDowngradeToVO,
+	}
+	handler31, err := ep31.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: handler31}}, gateway.RouteOptions(route31)...)
+
+	route32, ok := routeByKey["GET /blade-vpn/subscriptions/mine/link"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/subscriptions/mine/link")
 	}
-	ep31 := &gateway.Endpoint[*v1.SubscriptionIDRequest, *v1.SubscriptionLink]{
-		Route:      route31,
+	ep32 := &gateway.Endpoint[*v1.SubscriptionIDRequest, *v1.SubscriptionLink]{
+		Route:      route32,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.SubscriptionIDRequest { return &v1.SubscriptionIDRequest{} },
@@ -925,11 +956,11 @@ func registerVPNServiceContractRoutes(
 		},
 		BeforeInvoke: hooks.GetMySubscriptionLinkBeforeInvoke,
 	}
-	handler31, err := ep31.BuildHandler()
+	handler32, err := ep32.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: handler31}}, gateway.RouteOptions(route31)...)
+	server.AddRoutes([]rest.Route{{Method: route32.HTTPMethod, Path: gateway.RestPath(route32.Path), Handler: handler32}}, gateway.RouteOptions(route32)...)
 
 	return nil
 }
