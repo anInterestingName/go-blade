@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/i18n"
@@ -322,27 +323,63 @@ func cleanObjectKey(objectKey string) (string, error) {
 	return cleaned, nil
 }
 
-// readBounded 流式读取数据并严格校验文件大小上限（防止客户端伪造 size 绕过限制）。
-func readBounded(ctx context.Context, reader io.Reader, declaredSize int64, maxFileSize int64) ([]byte, error) {
+var ossCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	},
+}
+
+func validateUploadBounds(ctx context.Context, reader io.Reader, declaredSize, maxFileSize int64) (int64, error) {
 	if maxFileSize <= 0 {
 		maxFileSize = DefaultMaxFileSize
 	}
 	if declaredSize > maxFileSize {
-		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), maxFileSize))
+		return 0, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), maxFileSize))
 	}
 	if reader == nil {
-		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "文件内容不能为空", "The file is empty")
+		return 0, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "文件内容不能为空", "The file is empty")
 	}
+	return maxFileSize, nil
+}
 
-	limited := io.LimitReader(reader, maxFileSize+1)
-	data, err := io.ReadAll(limited)
+// readBounded 流式读取数据并严格校验文件大小上限（防止客户端伪造 size 绕过限制）。
+func readBounded(ctx context.Context, reader io.Reader, declaredSize int64, maxFileSize int64) ([]byte, error) {
+	limit, err := validateUploadBounds(ctx, reader, declaredSize, maxFileSize)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > maxFileSize {
-		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), maxFileSize))
+
+	var buf bytes.Buffer
+	if declaredSize > 0 {
+		initCap := declaredSize
+		if initCap > 1<<20 {
+			initCap = 1 << 20
+		}
+		buf.Grow(int(initCap))
 	}
-	return data, nil
+
+	chunkPtr := ossCopyBufPool.Get().(*[]byte)
+	defer ossCopyBufPool.Put(chunkPtr)
+	chunk := *chunkPtr
+
+	limited := io.LimitReader(reader, limit+1)
+	for {
+		n, readErr := limited.Read(chunk)
+		if n > 0 {
+			buf.Write(chunk[:n])
+			if int64(buf.Len()) > limit {
+				return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), limit))
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+	}
+	return buf.Bytes(), nil
 }
 
 // resolveContentType 忽略不可信的客户端 MIME 声明，按白名单扩展名与文件魔数推断安全的 Content-Type。

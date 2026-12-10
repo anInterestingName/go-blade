@@ -346,6 +346,96 @@ func TestS3Provider_WithMockS3Server(t *testing.T) {
 	}
 }
 
+func TestS3Provider_StreamingLargeSeekableAndNonSeekable(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		storage = make(map[string][]byte)
+	)
+	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contentSha := r.Header.Get("X-Amz-Content-Sha256")
+		switch r.Method {
+		case http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if sha256Hex(body) != contentSha {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte("X-Amz-Content-Sha256 mismatch"))
+				return
+			}
+			mu.Lock()
+			storage[r.URL.Path] = body
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			mu.Lock()
+			data, ok := storage[r.URL.Path]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte("<Error><Code>NoSuchKey</Code></Error>"))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+		}
+	}))
+	defer mockS3.Close()
+
+	provider, err := NewS3Provider(Config{
+		Driver:               DriverMinIO,
+		Endpoint:             mockS3.URL,
+		AccessKey:            "test-ak",
+		SecretKey:            "test-sk",
+		BucketName:           "blade-bucket",
+		MaxFileSize:          2 * 1024 * 1024,
+		AllowPrivateEndpoint: true,
+	})
+	if err != nil {
+		t.Fatalf("NewS3Provider failed: %v", err)
+	}
+	tr, ok := provider.httpClient.Transport.(*http.Transport)
+	if !ok || tr.MaxIdleConnsPerHost != 64 {
+		t.Fatalf("expected S3 transport MaxIdleConnsPerHost=64, got %+v", provider.httpClient.Transport)
+	}
+
+	ctx := tenant.WithTenant(context.Background(), "200002")
+	largePayload := bytes.Repeat([]byte("S3-STREAM-"), 80*1024) // ~800 KiB > 512 KiB threshold
+
+	// 1. Seekable 流上传（io.ReadSeeker）
+	fSeek, err := provider.PutObject(ctx, "seekable.txt", bytes.NewReader(largePayload), int64(len(largePayload)), "text/plain")
+	if err != nil {
+		t.Fatalf("seekable S3 PutObject failed: %v", err)
+	}
+	if fSeek.Size != int64(len(largePayload)) {
+		t.Fatalf("expected size %d, got %d", len(largePayload), fSeek.Size)
+	}
+
+	// 2. Non-seekable 流上传（io.Pipe / struct{io.Reader}）
+	nonSeekReader := struct{ io.Reader }{Reader: bytes.NewReader(largePayload)}
+	fStream, err := provider.PutObject(ctx, "stream.txt", nonSeekReader, -1, "text/plain")
+	if err != nil {
+		t.Fatalf("non-seekable S3 PutObject failed: %v", err)
+	}
+	rc, err := provider.GetObject(ctx, fStream.Name)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, largePayload) {
+		t.Fatalf("downloaded payload mismatch (got=%d want=%d)", len(got), len(largePayload))
+	}
+
+	// 3. 非 Seekable 超限流应被拦截（2MB+）
+	oversize := struct{ io.Reader }{Reader: bytes.NewReader(bytes.Repeat([]byte("X"), 2*1024*1024+10))}
+	if _, err := provider.PutObject(ctx, "oversize.txt", oversize, -1, "text/plain"); err == nil {
+		t.Fatal("expected oversized non-seekable stream to be rejected")
+	}
+}
+
 // TestS3Provider_RequiresCredentials 验证 S3/MinIO 驱动不再静默填充默认 minioadmin 凭据。
 func TestS3Provider_RequiresCredentials(t *testing.T) {
 	cases := []struct {

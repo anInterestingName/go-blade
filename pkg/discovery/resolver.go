@@ -130,20 +130,52 @@ func (r *nacosResolver) Close() {
 
 func (r *nacosResolver) watch(retry bool) {
 	defer close(r.done)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	resetTimer := func() {
+		if timer == nil {
+			timer = time.NewTimer(time.Second)
+		} else {
+			timer.Reset(time.Second)
+		}
+		timerC = timer.C
+	}
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timerC = nil
+		}
+	}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	if retry {
+		resetTimer()
+	}
+
 	for {
 		select {
 		case <-r.stop:
 			return
-		case <-ticker.C:
-			select {
-			case <-r.refresh:
-				retry = true
-			default:
-			}
+		case <-r.refresh:
+			stopTimer()
+			retry = !r.resolve()
 			if retry {
-				retry = !r.resolve()
+				resetTimer()
+			}
+		case <-timerC:
+			timerC = nil
+			retry = !r.resolve()
+			if retry {
+				resetTimer()
 			}
 		}
 	}

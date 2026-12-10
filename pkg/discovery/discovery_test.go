@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ type mockNamingClient struct {
 	instances                   []model.Instance
 	subscribed                  *vo.SubscribeParam
 	subscribeErr                error
-	queries                     int
+	queries                     atomic.Int32
 	queryErr                    error
 	invalidQueries              int
 	callbacks                   *naming_cache.SubscribeCallback
@@ -45,8 +46,8 @@ func (m *mockNamingClient) DeregisterInstance(param vo.DeregisterInstanceParam) 
 }
 
 func (m *mockNamingClient) SelectAllInstances(param vo.SelectAllInstancesParam) ([]model.Instance, error) {
-	m.queries++
-	if m.queries <= m.invalidQueries {
+	q := int(m.queries.Add(1))
+	if q <= m.invalidQueries {
 		return nil, m.queryErr
 	}
 	return m.instances, nil
@@ -271,4 +272,25 @@ func TestNacosResolverRecoversAfterInitialFailure(t *testing.T) {
 		defer cc.mu.Unlock()
 		return len(cc.state.Addresses) == 1 && len(cc.errs) == 2
 	}, 4*time.Second, 20*time.Millisecond)
+}
+
+func TestNacosResolver_DoesNotSpinWhenHealthyAndResolvesImmediately(t *testing.T) {
+	client := &mockNamingClient{
+		instances: []model.Instance{{Ip: "10.0.0.1", Port: 9001, Healthy: true, Enable: true, Weight: 1}},
+	}
+	cc := &mockClientConn{}
+	target := resolver.Target{URL: url.URL{Scheme: SchemeNacos, Path: "/service-auth"}}
+	r, err := NewNacosResolverBuilder(client, "").Build(target, cc, resolver.BuildOptions{})
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+
+	// 健康态下不应存在每秒空转轮询；等待 1.2s 后 SelectAllInstances 仍应保持初始 1 次。
+	time.Sleep(1200 * time.Millisecond)
+	assert.Equal(t, int32(1), client.queries.Load())
+
+	// 主动 ResolveNow 应立即触发解析而无需等待 1s tick。
+	r.ResolveNow(resolver.ResolveNowOptions{})
+	require.Eventually(t, func() bool {
+		return client.queries.Load() == 2
+	}, 200*time.Millisecond, 5*time.Millisecond)
 }

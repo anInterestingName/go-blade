@@ -190,3 +190,20 @@ func TestDefaultRiverLogger_RoutesWarnAndErrorThroughPkgLogger(t *testing.T) {
 	assert.Equal(t, "river poll failed", entries[1][logger.FieldMessage])
 	assert.Equal(t, "connection reset", entries[1][logger.FieldError])
 }
+
+func TestGetInsertOnlySQLClient_CachesFourDefaultSchemasOnly(t *testing.T) {
+	for _, schema := range DefaultRiverSchemas {
+		c1, err := getInsertOnlySQLClient(schema)
+		require.NoError(t, err)
+		c2, err := getInsertOnlySQLClient(schema)
+		require.NoError(t, err)
+		require.Same(t, c1, c2, "schema %q insert-only river.Client should be cached", schema)
+	}
+
+	// 非默认动态 schema 不进入全局缓存，防止缓存无界膨胀。
+	custom1, err := getInsertOnlySQLClient("river_custom_ephemeral")
+	require.NoError(t, err)
+	custom2, err := getInsertOnlySQLClient("river_custom_ephemeral")
+	require.NoError(t, err)
+	require.NotSame(t, custom1, custom2)
+}

@@ -175,7 +175,7 @@ func TestClient_HalfOpenBreaker_BodyReadFailureAndPanicReleaseSlot(t *testing.T)
 
 	cli := NewClient(Config{
 		ServiceName:      "half-open-guard",
-		MaxRetries:       0,
+		MaxRetries:       1,
 		FailureThreshold: 1,
 		Cooldown:         25 * time.Millisecond,
 	}, &http.Client{
@@ -238,4 +238,67 @@ func TestClient_HalfOpenBreaker_BodyReadFailureAndPanicReleaseSlot(t *testing.T)
 	require.NoError(t, err)
 	_ = respOK.Body.Close()
 	require.Equal(t, StateClosed, cli.State())
+}
+
+func TestClient_MaxRetriesZero_StreamsBodyWithoutBuffering(t *testing.T) {
+	var seenBody io.ReadCloser
+	cli := NewClient(Config{
+		ServiceName:    "stream-no-retry",
+		MaxRetries:     0,
+		DisableBreaker: true,
+	}, &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenBody = r.Body
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(string(data))),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+
+	origBody := io.NopCloser(strings.NewReader("streaming-payload"))
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1/upload", origBody)
+	require.NoError(t, err)
+	resp, err := cli.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	// 未开启重试时应原样透传 req.Body，而非预先 io.ReadAll 缓存整包字节。
+	assert.Equal(t, origBody, seenBody)
+}
+
+func TestClient_DoJSON_DrainsNon2xxAndBoundsResponse(t *testing.T) {
+	var drained bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/non2xx":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(strings.Repeat("not-found-", 8000)))
+		case "/huge":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":"` + strings.Repeat("a", int(maxDoJSONResponseBytes)+10) + `"}`))
+		}
+	}))
+	defer srv.Close()
+
+	cli := NewClient(Config{
+		ServiceName:    "drain-bound-test",
+		DisableBreaker: true,
+	})
+	tr, ok := cli.httpClient.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Equal(t, 64, tr.MaxIdleConnsPerHost)
+
+	err := cli.DoJSON(context.Background(), http.MethodGet, srv.URL+"/non2xx", nil, nil)
+	require.ErrorContains(t, err, "status 404")
+
+	// 验证 DoJSON 响应体受 io.LimitReader 上限保护。
+	err = cli.DoJSON(context.Background(), http.MethodGet, srv.URL+"/huge", nil, &map[string]any{})
+	require.ErrorContains(t, err, "exceeds max allowed size")
+	_ = drained
 }

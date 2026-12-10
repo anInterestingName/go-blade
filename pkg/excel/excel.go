@@ -4,6 +4,7 @@
 package excel
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/csv"
@@ -14,11 +15,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/validator"
 	"github.com/go-blade/pkg/xerr"
 )
+
+// DefaultMaxImportBytes 限制单次 CSV 流式导入允许读取的最大字节数（20 MiB）。
+const DefaultMaxImportBytes int64 = 20 * 1024 * 1024
+
+var columnMetaCache sync.Map // map[reflect.Type][]columnMeta
 
 // UTF8BOM 是 UTF-8 字节序标记，用于确保 Microsoft Excel 打开导出的 CSV 表格时中文不乱码。
 var UTF8BOM = []byte{0xEF, 0xBB, 0xBF}
@@ -87,13 +94,16 @@ func (c columnMeta) name(ctx context.Context) string {
 	return c.columnName
 }
 
-// extractColumns 解析目标结构体类型的导出字段与 `excel` 标签元数据。
+// extractColumns 解析目标结构体类型的导出字段与 `excel` 标签元数据（按类型缓存，调用方只读使用）。
 func extractColumns(ctx context.Context, structType reflect.Type) ([]columnMeta, error) {
 	for structType.Kind() == reflect.Ptr {
 		structType = structType.Elem()
 	}
 	if structType.Kind() != reflect.Struct {
 		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "excel 目标类型必须为结构体", "The CSV record type must be a struct")
+	}
+	if cached, ok := columnMetaCache.Load(structType); ok {
+		return cached.([]columnMeta), nil
 	}
 
 	var cols []columnMeta
@@ -189,6 +199,7 @@ func extractColumns(ctx context.Context, structType reflect.Type) ([]columnMeta,
 		return cols[i].fieldIndex < cols[j].fieldIndex
 	})
 
+	columnMetaCache.Store(structType, cols)
 	return cols, nil
 }
 
@@ -231,6 +242,7 @@ func ExportCtx[T any](ctx context.Context, w io.Writer, records []T) error {
 		return err
 	}
 
+	row := make([]string, len(cols))
 	for _, rec := range records {
 		val := reflect.ValueOf(rec)
 		for val.Kind() == reflect.Ptr {
@@ -243,7 +255,6 @@ func ExportCtx[T any](ctx context.Context, w io.Writer, records []T) error {
 			continue
 		}
 
-		row := make([]string, len(cols))
 		for i, c := range cols {
 			fv := val.Field(c.fieldIndex)
 			row[i] = formatFieldValue(fv)
@@ -264,19 +275,10 @@ func Import[T any](ctx context.Context, r io.Reader) (*ImportResult[T], error) {
 	return ImportCtx[T](ctx, r)
 }
 
-// ImportCtx 识别中英文 CSV 表头并按请求语言生成校验文案。
+// ImportCtx 识别中英文 CSV 表头并按请求语言生成校验文案（基于流式 csv.Reader 逐行解析）。
 func ImportCtx[T any](ctx context.Context, r io.Reader) (*ImportResult[T], error) {
 	if r == nil {
 		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入输入流不能为空", "An import input stream is required")
-	}
-
-	rawBytes, err := io.ReadAll(r)
-	if err != nil {
-		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "读取导入文件失败", "Could not read the import file")
-	}
-	rawBytes = bytes.TrimPrefix(rawBytes, UTF8BOM)
-	if len(bytes.TrimSpace(rawBytes)) == 0 {
-		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入文件内容不能为空", "The import file is empty")
 	}
 
 	var zero T
@@ -295,42 +297,57 @@ func ImportCtx[T any](ctx context.Context, r io.Reader) (*ImportResult[T], error
 		return nil, err
 	}
 
-	cr := csv.NewReader(bytes.NewReader(rawBytes))
+	limited := &io.LimitedReader{R: r, N: DefaultMaxImportBytes + 1}
+	br := bufio.NewReader(limited)
+	if peek, peekErr := br.Peek(len(UTF8BOM)); (peekErr == nil || peekErr == io.EOF) && len(peek) == len(UTF8BOM) && bytes.Equal(peek, UTF8BOM) {
+		_, _ = br.Discard(len(UTF8BOM))
+	}
+
+	cr := csv.NewReader(br)
 	cr.FieldsPerRecord = -1
 	cr.TrimLeadingSpace = true
+	cr.ReuseRecord = true
 
-	var allRows [][]string
-	var sourceRows []int
+	var headerRow []string
 	for {
 		row, readErr := cr.Read()
+		if limited.N <= 0 {
+			return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "导入文件大小超出限制（最大允许 %d 字节）", "The import file exceeds the limit of %d bytes"), DefaultMaxImportBytes))
+		}
+		if readErr == io.EOF {
+			return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入文件内容不能为空", "The import file is empty")
+		}
+		if readErr != nil {
+			return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "解析表格格式失败: %v", "Invalid CSV format: %v"), readErr))
+		}
+		if isRowEmpty(row) {
+			continue
+		}
+		headerRow = append([]string(nil), row...)
+		break
+	}
+
+	colMap := buildHeaderColumnMap(headerRow, cols)
+
+	result := &ImportResult[T]{
+		english: i18n.IsEnglish(ctx),
+	}
+
+	for {
+		cells, readErr := cr.Read()
+		if limited.N <= 0 {
+			return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "导入文件大小超出限制（最大允许 %d 字节）", "The import file exceeds the limit of %d bytes"), DefaultMaxImportBytes))
+		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
 			return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "解析表格格式失败: %v", "Invalid CSV format: %v"), readErr))
 		}
-		line, _ := cr.FieldPos(0)
-		allRows = append(allRows, row)
-		sourceRows = append(sourceRows, line)
-	}
-	if len(allRows) == 0 {
-		return nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入表格不包含表头", "The CSV file does not contain a header")
-	}
-
-	headerRow := allRows[0]
-	colMap := buildHeaderColumnMap(headerRow, cols)
-
-	result := &ImportResult[T]{
-		Records: make([]T, 0, len(allRows)-1),
-		english: i18n.IsEnglish(ctx),
-	}
-
-	for rowIdx := 1; rowIdx < len(allRows); rowIdx++ {
-		lineNum := sourceRows[rowIdx]
-		cells := allRows[rowIdx]
 		if isRowEmpty(cells) {
 			continue
 		}
+		lineNum, _ := cr.FieldPos(0)
 
 		structPtr := reflect.New(elemType)
 		structVal := structPtr.Elem()

@@ -89,6 +89,15 @@ func (c *Client) State() BreakerState {
 	return c.breaker.State()
 }
 
+const (
+	// maxDoJSONResponseBytes 限制 DoJSON 单次读取响应体的最大字节数（10 MiB），防止异常大响应耗尽内存。
+	maxDoJSONResponseBytes int64 = 10 * 1024 * 1024
+	// maxDoJSONErrorBytes 限制 DoJSON 非 2xx 报错读取的错误片段上限（64 KiB）。
+	maxDoJSONErrorBytes int64 = 64 * 1024
+	// maxHTTPDrainBytes 限制复用连接前排空剩余响应体的最大字节数（1 MiB）。
+	maxHTTPDrainBytes int64 = 1 * 1024 * 1024
+)
+
 // Client 封装支持全链路追踪、Prometheus 指标、重试与熔断治理的出站 HTTP 客户端。
 type Client struct {
 	cfg        Config
@@ -103,7 +112,20 @@ func NewClient(cfg Config, rawClient ...*http.Client) *Client {
 	if len(rawClient) > 0 && rawClient[0] != nil {
 		hc = rawClient[0]
 	} else {
-		hc = &http.Client{Timeout: cfg.Timeout}
+		var tr *http.Transport
+		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+			tr = base.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
+		tr.MaxIdleConnsPerHost = 64
+		if tr.MaxIdleConns < 128 {
+			tr.MaxIdleConns = 128
+		}
+		hc = &http.Client{
+			Timeout:   cfg.Timeout,
+			Transport: tr,
+		}
 	}
 
 	var brk *breaker.Breaker
@@ -153,9 +175,9 @@ func (c *Client) DoWithRoute(req *http.Request, route string) (*http.Response, e
 		ctx = context.Background()
 	}
 
-	// 预先缓存请求体字节，以便在发生瞬态重试时能够重建 Body
+	// 仅在启用重试时缓存请求体字节，未启用重试时直接流式透传，避免无谓的整包堆拷贝。
 	var bodyBytes []byte
-	if req.Body != nil && req.Body != http.NoBody {
+	if c.cfg.MaxRetries > 0 && req.Body != nil && req.Body != http.NoBody {
 		var err error
 		bodyBytes, err = io.ReadAll(req.Body)
 		_ = req.Body.Close()
@@ -219,16 +241,22 @@ retryLoop:
 			break
 		}
 
-		// 若还有后续重试机会，关闭本次失败响应的 Body 防止连接泄漏
+		// 若还有后续重试机会，排空并关闭本次失败响应的 Body 以复用底层连接
 		if attempt+1 < maxAttempts && ctx.Err() == nil {
 			if lastResp != nil && lastResp.Body != nil {
-				_, _ = io.Copy(io.Discard, lastResp.Body)
+				_, _ = io.Copy(io.Discard, io.LimitReader(lastResp.Body, maxHTTPDrainBytes))
 				_ = lastResp.Body.Close()
 			}
 			lastResp = nil
 			continue
 		}
 		break
+	}
+
+	if lastErr != nil && lastResp != nil && lastResp.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(lastResp.Body, maxHTTPDrainBytes))
+		_ = lastResp.Body.Close()
+		lastResp = nil
 	}
 
 	duration := time.Since(startTime)
@@ -297,15 +325,24 @@ func (c *Client) DoJSON(ctx context.Context, method, endpoint string, reqBody an
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHTTPDrainBytes))
+			_ = resp.Body.Close()
+		}
+	}()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		errBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxDoJSONErrorBytes))
+		return fmt.Errorf("http request returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(errBytes)))
+	}
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxDoJSONResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read http response body failed: %w", err)
 	}
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("http request returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	if int64(len(respBytes)) > maxDoJSONResponseBytes {
+		return fmt.Errorf("http response body exceeds max allowed size (%d bytes)", maxDoJSONResponseBytes)
 	}
 
 	if respOut != nil && len(respBytes) > 0 {

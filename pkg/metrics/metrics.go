@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-blade/pkg/httputil"
@@ -1011,8 +1012,9 @@ func ObserveCacheOperation(namespace, operation string, duration time.Duration) 
 type PathNormalizer func(rawPath string) (string, bool)
 
 var (
-	pathNormalizersMu sync.RWMutex
-	pathNormalizers   []PathNormalizer
+	pathNormalizersMu  sync.Mutex
+	pathNormalizers    []PathNormalizer
+	pathNormalizersPtr atomic.Pointer[[]PathNormalizer]
 )
 
 // RegisterPathNormalizer 注册自定义路径归一化规则，用于在默认动态段折叠前归一化特定业务路径前缀。
@@ -1022,7 +1024,11 @@ func RegisterPathNormalizer(fn PathNormalizer) {
 	}
 	pathNormalizersMu.Lock()
 	defer pathNormalizersMu.Unlock()
-	pathNormalizers = append(pathNormalizers, fn)
+	next := make([]PathNormalizer, len(pathNormalizers)+1)
+	copy(next, pathNormalizers)
+	next[len(pathNormalizers)] = fn
+	pathNormalizers = next
+	pathNormalizersPtr.Store(&next)
 }
 
 // ResetPathNormalizers 清空已注册的自定义路径归一化规则（主要用于单元测试隔离）。
@@ -1030,6 +1036,7 @@ func ResetPathNormalizers() {
 	pathNormalizersMu.Lock()
 	defer pathNormalizersMu.Unlock()
 	pathNormalizers = nil
+	pathNormalizersPtr.Store(nil)
 }
 
 // NormalizePath 对 URL Path 执行防高基数归一化处理：
@@ -1039,33 +1046,67 @@ func NormalizePath(rawPath string) string {
 	if trimmed == "" || trimmed == "/" {
 		return "/"
 	}
-	prefixed := trimmed
-	if !strings.HasPrefix(prefixed, "/") {
-		prefixed = "/" + prefixed
-	}
-	pathNormalizersMu.RLock()
-	normalizers := make([]PathNormalizer, len(pathNormalizers))
-	copy(normalizers, pathNormalizers)
-	pathNormalizersMu.RUnlock()
-	for _, fn := range normalizers {
-		if normalized, ok := fn(prefixed); ok {
-			return normalized
+	if ptr := pathNormalizersPtr.Load(); ptr != nil && len(*ptr) > 0 {
+		prefixed := trimmed
+		if !strings.HasPrefix(prefixed, "/") {
+			prefixed = "/" + prefixed
+		}
+		for _, fn := range *ptr {
+			if normalized, ok := fn(prefixed); ok {
+				return normalized
+			}
 		}
 	}
-	parts := strings.Split(trimmed, "/")
-	for i, seg := range parts {
-		if seg == "" {
-			continue
+
+	hasDynamic := false
+	for i := 0; i < len(trimmed); {
+		slash := strings.IndexByte(trimmed[i:], '/')
+		var seg string
+		if slash < 0 {
+			seg = trimmed[i:]
+			i = len(trimmed)
+		} else {
+			seg = trimmed[i : i+slash]
+			i += slash + 1
 		}
-		if isDynamicPathSegment(seg) {
-			parts[i] = ":id"
+		if seg != "" && isDynamicPathSegment(seg) {
+			hasDynamic = true
+			break
 		}
 	}
-	normalized := strings.Join(parts, "/")
-	if !strings.HasPrefix(normalized, "/") {
-		normalized = "/" + normalized
+	if !hasDynamic {
+		if strings.HasPrefix(trimmed, "/") {
+			return trimmed
+		}
+		return "/" + trimmed
 	}
-	return normalized
+
+	var b strings.Builder
+	b.Grow(len(trimmed) + 1)
+	if !strings.HasPrefix(trimmed, "/") {
+		b.WriteByte('/')
+	}
+	for i := 0; i <= len(trimmed); {
+		slash := strings.IndexByte(trimmed[i:], '/')
+		var seg string
+		hasMore := slash >= 0
+		if !hasMore {
+			seg = trimmed[i:]
+		} else {
+			seg = trimmed[i : i+slash]
+		}
+		if seg != "" && isDynamicPathSegment(seg) {
+			b.WriteString(":id")
+		} else {
+			b.WriteString(seg)
+		}
+		if !hasMore {
+			break
+		}
+		b.WriteByte('/')
+		i += slash + 1
+	}
+	return b.String()
 }
 
 func isDynamicPathSegment(seg string) bool {

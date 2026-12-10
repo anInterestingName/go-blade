@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/xerr"
@@ -279,15 +280,76 @@ func buildResendPayload(cfg ChannelConfig, msg Message) (resendSendPayload, erro
 	return p, nil
 }
 
-func newResendHTTPClient(serverName string, opts DialOptions) (*http.Client, func()) {
-	transport := &http.Transport{
-		DialContext:           SafeDialContext(opts),
-		TLSClientConfig:       buildTLSConfig(serverName, opts),
-		TLSHandshakeTimeout:   effectiveDialTimeout(opts),
-		ResponseHeaderTimeout: effectiveIOTimeout(opts),
-		ForceAttemptHTTP2:     true,
-		DisableKeepAlives:     true,
+const maxResendTransportCache = 64
+
+type resendTransportKey struct {
+	serverName          string
+	allowLocalDebugHost bool
+	dialTimeout         time.Duration
+	ioTimeout           time.Duration
+}
+
+var (
+	resendTransportMu    sync.Mutex
+	resendTransportCache = make(map[resendTransportKey]*http.Transport)
+)
+
+func getOrCreateResendTransport(serverName string, opts DialOptions) (*http.Transport, func()) {
+	// 携带自定义 Lookup 或自定义 TLSConfig（常见于单测 CA 注入）时严格使用独立连接池，防止跨配置/跨测试串扰。
+	if opts.Lookup != nil || opts.TLSConfig != nil {
+		tr := &http.Transport{
+			DialContext:           SafeDialContext(opts),
+			TLSClientConfig:       buildTLSConfig(serverName, opts),
+			TLSHandshakeTimeout:   effectiveDialTimeout(opts),
+			ResponseHeaderTimeout: effectiveIOTimeout(opts),
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          64,
+			MaxIdleConnsPerHost:   64,
+			IdleConnTimeout:       90 * time.Second,
+		}
+		return tr, tr.CloseIdleConnections
 	}
+
+	key := resendTransportKey{
+		serverName:          serverName,
+		allowLocalDebugHost: opts.AllowLocalDebugHost,
+		dialTimeout:         effectiveDialTimeout(opts),
+		ioTimeout:           effectiveIOTimeout(opts),
+	}
+
+	resendTransportMu.Lock()
+	defer resendTransportMu.Unlock()
+	if tr, ok := resendTransportCache[key]; ok {
+		return tr, func() {}
+	}
+	if len(resendTransportCache) >= maxResendTransportCache {
+		for k, old := range resendTransportCache {
+			old.CloseIdleConnections()
+			delete(resendTransportCache, k)
+		}
+	}
+
+	isolatedOpts := DialOptions{
+		AllowLocalDebugHost: opts.AllowLocalDebugHost,
+		DialTimeout:         key.dialTimeout,
+		IOTimeout:           key.ioTimeout,
+	}
+	tr := &http.Transport{
+		DialContext:           SafeDialContext(isolatedOpts),
+		TLSClientConfig:       buildTLSConfig(serverName, isolatedOpts),
+		TLSHandshakeTimeout:   key.dialTimeout,
+		ResponseHeaderTimeout: key.ioTimeout,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+	}
+	resendTransportCache[key] = tr
+	return tr, func() {}
+}
+
+func newResendHTTPClient(serverName string, opts DialOptions) (*http.Client, func()) {
+	transport, closeTransport := getOrCreateResendTransport(serverName, opts)
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   effectiveIOTimeout(opts),
@@ -301,7 +363,7 @@ func newResendHTTPClient(serverName string, opts DialOptions) (*http.Client, fun
 			}
 		},
 	}
-	return client, transport.CloseIdleConnections
+	return client, closeTransport
 }
 
 func probeHTTPSHandshake(ctx context.Context, host, port string, opts DialOptions) error {
@@ -339,7 +401,10 @@ func probeResendAuth(ctx context.Context, client *http.Client, origin, secret st
 	if err != nil {
 		return "", unwrapResendTransportError(err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		_ = resp.Body.Close()
+	}()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -373,7 +438,10 @@ func postResendEmail(ctx context.Context, client *http.Client, origin, secret st
 	if err != nil {
 		return "", 0, unwrapResendTransportError(err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		_ = resp.Body.Close()
+	}()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {

@@ -146,8 +146,9 @@ func newMachineSecurity(profile string, transport *internalTransport, service, i
 		return nil, errors.New("内网 OAuth2 签发方必须为以 / 结尾且不含查询参数或凭据的根地址")
 	}
 	httpTransport := &http.Transport{
-		MaxIdleConns:    16,
-		IdleConnTimeout: 30 * time.Second,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 64,
+		IdleConnTimeout:     30 * time.Second,
 	}
 	if !isDev {
 		if u.Scheme != "https" || transport == nil {

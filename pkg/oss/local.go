@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/xerr"
 )
 
@@ -167,15 +168,13 @@ func (p *LocalProvider) PutObject(ctx context.Context, originalFilename string, 
 		return nil, err
 	}
 
-	data, err := readBounded(ctx, reader, size, p.cfg.MaxFileSize)
-	if err != nil {
-		return nil, err
-	}
-
-	actualSize := int64(len(data))
-	resolvedCT := resolveContentType(contentType, originalFilename, data)
-
+	var actualSize int64
+	var resolvedCT string
 	if p.useFilesystem() {
+		limit, err := validateUploadBounds(ctx, reader, size, p.cfg.MaxFileSize)
+		if err != nil {
+			return nil, err
+		}
 		fullPath, err := p.resolveLocalFilePath(objectKey)
 		if err != nil {
 			return nil, err
@@ -183,10 +182,65 @@ func (p *LocalProvider) PutObject(ctx context.Context, originalFilename string, 
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(fullPath, data, 0o644); err != nil {
+		tmpFile, err := os.CreateTemp(filepath.Dir(fullPath), ".upload-*")
+		if err != nil {
 			return nil, err
 		}
+		tmpPath := tmpFile.Name()
+		committed := false
+		defer func() {
+			_ = tmpFile.Close()
+			if !committed {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+
+		chunkPtr := ossCopyBufPool.Get().(*[]byte)
+		defer ossCopyBufPool.Put(chunkPtr)
+		chunk := *chunkPtr
+
+		var headBuf [512]byte
+		var headLen int
+		limited := io.LimitReader(reader, limit+1)
+		for {
+			n, readErr := limited.Read(chunk)
+			if n > 0 {
+				actualSize += int64(n)
+				if actualSize > limit {
+					return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), limit))
+				}
+				if headLen < len(headBuf) {
+					headLen += copy(headBuf[headLen:], chunk[:n])
+				}
+				if _, wErr := tmpFile.Write(chunk[:n]); wErr != nil {
+					return nil, wErr
+				}
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+		}
+		if err := tmpFile.Chmod(0o644); err != nil {
+			return nil, err
+		}
+		if err := tmpFile.Close(); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(tmpPath, fullPath); err != nil {
+			return nil, err
+		}
+		committed = true
+		resolvedCT = resolveContentType(contentType, originalFilename, headBuf[:headLen])
 	} else {
+		data, err := readBounded(ctx, reader, size, p.cfg.MaxFileSize)
+		if err != nil {
+			return nil, err
+		}
+		actualSize = int64(len(data))
+		resolvedCT = resolveContentType(contentType, originalFilename, data)
 		p.mu.Lock()
 		p.objects[objectKey] = memoryObject{
 			data:        data,
@@ -238,9 +292,8 @@ func (p *LocalProvider) GetObject(ctx context.Context, objectKey string) (io.Rea
 	if !exists {
 		return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
 	}
-	copied := make([]byte, len(obj.data))
-	copy(copied, obj.data)
-	return io.NopCloser(bytes.NewReader(copied)), nil
+	// obj.data 写入后保持只读不可变，直接返回 bytes.NewReader 避免下载路径整包拷贝。
+	return io.NopCloser(bytes.NewReader(obj.data)), nil
 }
 
 // DeleteObject 从内存或本地磁盘删除指定 objectKey 的对象。

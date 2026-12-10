@@ -2,11 +2,12 @@
 package middleware
 
 import (
-	"fmt"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/lock"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/tenant"
@@ -51,10 +52,15 @@ func IdempotentMiddleware(ttl time.Duration) func(http.HandlerFunc) http.Handler
 			if hdrTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); hdrTenant != "" && tenantID == tenant.DefaultTenantID {
 				tenantID = hdrTenant
 			}
-			lockKey := fmt.Sprintf("%s%s:%s:%s:%s", IdempotentKeyPrefix, tenantID, strings.ToUpper(r.Method), r.URL.Path, token)
+			lockKey := IdempotentKeyPrefix + tenantID + ":" + normalizeWriteMethod(r.Method) + ":" + r.URL.Path + ":" + token
 			_, err := lock.Acquire(r.Context(), lockKey, ttl)
 			if err != nil {
-				response.FailJsonWithStatus(r.Context(), w, http.StatusConflict, xerr.RequestParamError, "请勿重复提交请求")
+				if errors.Is(err, lock.ErrLockNotAcquired) {
+					response.FailJsonWithStatus(r.Context(), w, http.StatusConflict, xerr.RequestParamError, "请勿重复提交请求")
+					return
+				}
+				response.FailJsonWithStatus(r.Context(), w, http.StatusServiceUnavailable, xerr.ServiceUnavailable,
+					i18n.Text(r.Context(), "幂等保护服务暂不可用，请稍后重试", "Idempotency protection service unavailable, please try again later"))
 				return
 			}
 
@@ -63,7 +69,20 @@ func IdempotentMiddleware(ttl time.Duration) func(http.HandlerFunc) http.Handler
 	}
 }
 
+func normalizeWriteMethod(method string) string {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return method
+	default:
+		return strings.ToUpper(method)
+	}
+}
+
 func isWriteMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
 	switch strings.ToUpper(method) {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		return true

@@ -2,7 +2,9 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/go-blade/pkg/lock"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/xerr"
@@ -140,5 +143,59 @@ func TestIdempotentMiddleware_BlockDuplicateSubmission(t *testing.T) {
 	handler(recTenantB, reqTenantB)
 	if recTenantB.Code != http.StatusOK {
 		t.Fatalf("expected tenant 200002 with same idempotency key to succeed without cross-tenant collision, got %d", recTenantB.Code)
+	}
+}
+
+func TestIdempotentMiddleware_FailClosedWhenLockBackendFails(t *testing.T) {
+	mr := setupIdempotentTestRedis(t)
+	// 关闭 miniredis 模拟底层锁服务不可用，验证幂等中间件 Fail-Closed（绝不放行下游）
+	mr.Close()
+
+	mw := IdempotentMiddleware(5 * time.Second)
+	called := 0
+	handler := mw(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		response.OkJson(r.Context(), w, "ok")
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orders", nil)
+	req.Header.Set(HeaderIdempotencyKey, "token-fail-closed")
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 ServiceUnavailable on lock backend error, got %d", rec.Code)
+	}
+	if called != 0 {
+		t.Fatalf("expected downstream handler NOT to be called when lock fails, got %d", called)
+	}
+
+	// 验证内存锁满容量时同样 Fail-Closed 且不触发 409 误报
+	pkgredis.SetRedis(nil)
+	ctx := context.Background()
+	held := make([]*lock.Lock, 0, lock.DefaultMaxMemoryLocks)
+	t.Cleanup(func() {
+		for _, l := range held {
+			_ = l.Unlock(ctx)
+		}
+	})
+	for i := 0; i < lock.DefaultMaxMemoryLocks; i++ {
+		l, err := lock.Acquire(ctx, fmt.Sprintf("idem:fill:%d", i), 30*time.Second)
+		if err != nil {
+			t.Fatalf("fill lock %d failed: %v", i, err)
+		}
+		held = append(held, l)
+	}
+
+	reqFull := httptest.NewRequest(http.MethodPost, "/api/v1/orders", nil)
+	reqFull.Header.Set(HeaderIdempotencyKey, "token-when-full")
+	recFull := httptest.NewRecorder()
+	handler(recFull, reqFull)
+
+	if recFull.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 ServiceUnavailable when memory lock capacity exceeded, got %d", recFull.Code)
+	}
+	if called != 0 {
+		t.Fatalf("expected downstream handler NOT to be called when memory lock full, got %d", called)
 	}
 }

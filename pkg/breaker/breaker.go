@@ -5,6 +5,7 @@ package breaker
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -61,6 +62,8 @@ func (c *Config) applyDefaults() {
 
 // Breaker 是并发安全的轻量级三态自适应熔断器，用于保护上游免受下游雪崩影响。
 type Breaker struct {
+	// fastState 高 32 位存 State，低 32 位存 consecutiveFailures，仅在 StateClosed && consecutiveFailures == 0 时走无锁快路径。
+	fastState           atomic.Uint64
 	mu                  sync.Mutex
 	cfg                 Config
 	state               State
@@ -70,13 +73,23 @@ type Breaker struct {
 	openedAt            time.Time
 }
 
+func packFastState(state State, failures int) uint64 {
+	return (uint64(uint32(state)) << 32) | uint64(uint32(failures))
+}
+
+func (b *Breaker) syncFastState() {
+	b.fastState.Store(packFastState(b.state, b.consecutiveFailures))
+}
+
 // New 根据配置创建并初始化 Breaker 实例。
 func New(cfg Config) *Breaker {
 	cfg.applyDefaults()
-	return &Breaker{
+	b := &Breaker{
 		cfg:   cfg,
 		state: StateClosed,
 	}
+	b.syncFastState()
+	return b
 }
 
 // State 获取熔断器当前的实时状态（若处于 StateOpen 且已超过冷却期，自动演进至 StateHalfOpen）。
@@ -91,6 +104,7 @@ func (b *Breaker) State() State {
 		b.state = StateHalfOpen
 		b.halfOpenSuccesses = 0
 		b.halfOpenInFlight = 0
+		b.syncFastState()
 	}
 	return b.state
 }
@@ -98,6 +112,9 @@ func (b *Breaker) State() State {
 // Allow 判断当前请求是否允许放行；若熔断器开启且未过冷却期或半开探测名额已满，返回 ErrOpen。
 func (b *Breaker) Allow() error {
 	if b == nil {
+		return nil
+	}
+	if State(b.fastState.Load()>>32) == StateClosed {
 		return nil
 	}
 	b.mu.Lock()
@@ -111,6 +128,7 @@ func (b *Breaker) Allow() error {
 			b.state = StateHalfOpen
 			b.halfOpenSuccesses = 0
 			b.halfOpenInFlight = 1
+			b.syncFastState()
 			return nil
 		}
 		return ErrOpen
@@ -139,6 +157,10 @@ func (b *Breaker) RecordSuccess() {
 	if b == nil {
 		return
 	}
+	// 仅当状态为 StateClosed 且连续失败计数为 0 时走原子快路径；若曾发生偶发失败则必须加锁清零。
+	if b.fastState.Load() == packFastState(StateClosed, 0) {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -163,6 +185,7 @@ func (b *Breaker) RecordSuccess() {
 		b.halfOpenSuccesses = 0
 		b.halfOpenInFlight = 0
 	}
+	b.syncFastState()
 }
 
 // RecordFailure 记录一次系统级故障并按阈值触发熔断。
@@ -190,4 +213,5 @@ func (b *Breaker) RecordFailure() {
 	case StateOpen:
 		b.openedAt = time.Now()
 	}
+	b.syncFastState()
 }

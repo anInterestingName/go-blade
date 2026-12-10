@@ -364,6 +364,16 @@ func TestNormalizePath_AntiHighCardinality(t *testing.T) {
 	assert.Equal(t, "/blade-custom/callback/:channel/:merchant_id", NormalizePath("/blade-custom/callback/WECHAT/9007199254740999"))
 	assert.Equal(t, "/blade-custom/callback/:channel/:merchant_id", NormalizePath("blade-custom/callback/ALIPAY/random-merchant"))
 	assert.Equal(t, "/blade-custom/callback/single", NormalizePath("/blade-custom/callback/single"))
+
+	ResetPathNormalizers()
+	assert.Equal(t, "/users/:id/", NormalizePath("users/12345/"))
+	assert.Equal(t, "/a//:id", NormalizePath("/a//999"))
+	allocs := testing.AllocsPerRun(100, func() {
+		if NormalizePath("/blade-system/user/list") != "/blade-system/user/list" {
+			t.Fatal("unexpected normalized path")
+		}
+	})
+	assert.Zero(t, allocs, "无自定义路径规则且无动态段时 NormalizePath 应零堆分配")
 }
 
 func TestGrafanaDashboard_PromQLMetricsAlignment(t *testing.T) {

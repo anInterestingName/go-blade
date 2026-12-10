@@ -3,10 +3,12 @@ package sse
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,4 +257,61 @@ func TestEvent_Format_SanitizesControlCharsAndNormalizesCR(t *testing.T) {
 			"data: c\n\n",
 		string(byteEv.Format()),
 	)
+}
+
+type countingMarshalPayload struct {
+	calls *atomic.Int32
+	Msg   string `json:"msg"`
+}
+
+func (p countingMarshalPayload) MarshalJSON() ([]byte, error) {
+	p.calls.Add(1)
+	return json.Marshal(struct {
+		Msg string `json:"msg"`
+	}{Msg: p.Msg})
+}
+
+func TestHub_SecondaryIndexesAndPreEncodedFrame(t *testing.T) {
+	hub := NewHub()
+	c1, unreg1 := hub.Register("t1", 101)
+	c2, unreg2 := hub.Register("t1", 102)
+	c3, unreg3 := hub.Register("t1", 101)
+	_, unregOther := hub.Register("t2", 101)
+
+	var marshalCalls atomic.Int32
+	n := hub.BroadcastToTenant("t1", Event{
+		ID:    "evt-pre",
+		Event: "notice.published",
+		Data:  countingMarshalPayload{calls: &marshalCalls, Msg: "once"},
+	})
+	require.Equal(t, 3, n)
+	require.Equal(t, int32(1), marshalCalls.Load(), "广播给 3 个同租户客户端时载荷仅应编码 1 次")
+
+	ev1 := <-c1.Events
+	ev2 := <-c2.Events
+	ev3 := <-c3.Events
+	// 再次调用 Format() 应直接复用预编码字节，不重复 MarshalJSON
+	require.Equal(t, "id: evt-pre\nevent: notice.published\ndata: {\"msg\":\"once\"}\n\n", string(ev1.Format()))
+	require.Equal(t, ev1.Format(), ev2.Format())
+	require.Equal(t, ev1.Format(), ev3.Format())
+	require.Equal(t, int32(1), marshalCalls.Load())
+
+	// 无在线客户端时跳过编码
+	nZero := hub.BroadcastToTenant("empty-tenant", Event{
+		Event: "notice.published",
+		Data:  countingMarshalPayload{calls: &marshalCalls, Msg: "skip"},
+	})
+	require.Equal(t, 0, nZero)
+	require.Equal(t, int32(1), marshalCalls.Load())
+
+	// 注销清理二级索引不留空洞
+	unreg1()
+	unreg2()
+	unreg3()
+	unregOther()
+
+	hub.mu.RLock()
+	require.Empty(t, hub.byTenant)
+	require.Empty(t, hub.byUser)
+	hub.mu.RUnlock()
 }

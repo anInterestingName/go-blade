@@ -4,6 +4,7 @@ package rpc
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/url"
 	"regexp"
@@ -429,9 +430,18 @@ func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 				break
 			}
 
-			// 仅当错误为瞬态 Unavailable、仍有剩余重试次数且父级 Context 未取消时执行重试
+			// 仅当错误为瞬态 Unavailable、仍有剩余重试次数且父级 Context 未取消时执行带抖动的退避重试
 			if status.Code(lastErr) != codes.Unavailable || attempt+1 >= maxAttempts || ctx.Err() != nil {
 				break
+			}
+			backoff := 15*time.Millisecond + time.Duration(rand.Int64N(int64(35*time.Millisecond)+1))
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				lastErr = status.FromContextError(ctx.Err()).Err()
+				attempt = maxAttempts // 终止外层重试循环，交由下方熔断记录
 			}
 		}
 

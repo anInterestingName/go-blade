@@ -22,6 +22,8 @@ type Event struct {
 	Event string `json:"event,omitempty"`
 	// Data 事件业务数据载荷
 	Data any `json:"data"`
+
+	formatted []byte
 }
 
 var (
@@ -31,6 +33,9 @@ var (
 
 // Format 将 Event 编码为符合 W3C Server-Sent Events 协议规范的文本字节流。
 func (e Event) Format() []byte {
+	if len(e.formatted) > 0 {
+		return e.formatted
+	}
 	var b strings.Builder
 	if e.ID != "" {
 		b.WriteString("id: ")
@@ -98,10 +103,17 @@ func WithResyncPayload(payload any) HubOption {
 	}
 }
 
+type tenantUserKey struct {
+	tenantID string
+	userID   int64
+}
+
 // Hub 维护所有在线 SSE 客户端连接，支持按租户广播、按用户单播与全局广播。
 type Hub struct {
 	mu            sync.RWMutex
 	clients       map[string]*Client
+	byTenant      map[string]map[string]*Client
+	byUser        map[tenantUserKey]map[string]*Client
 	resyncPayload any
 }
 
@@ -109,6 +121,8 @@ type Hub struct {
 func NewHub(opts ...HubOption) *Hub {
 	h := &Hub{
 		clients:       make(map[string]*Client),
+		byTenant:      make(map[string]map[string]*Client),
+		byUser:        make(map[tenantUserKey]map[string]*Client),
 		resyncPayload: DefaultResyncPayload,
 	}
 	for _, opt := range opts {
@@ -154,12 +168,42 @@ func (h *Hub) Register(tenantID string, userID int64) (*Client, func()) {
 
 	h.mu.Lock()
 	h.clients[client.ID] = client
+	tMap := h.byTenant[cleanTenant]
+	if tMap == nil {
+		tMap = make(map[string]*Client)
+		h.byTenant[cleanTenant] = tMap
+	}
+	tMap[client.ID] = client
+	if userID > 0 {
+		uk := tenantUserKey{tenantID: cleanTenant, userID: userID}
+		uMap := h.byUser[uk]
+		if uMap == nil {
+			uMap = make(map[string]*Client)
+			h.byUser[uk] = uMap
+		}
+		uMap[client.ID] = client
+	}
 	h.mu.Unlock()
 
 	unregister := func() {
 		h.mu.Lock()
 		if _, exists := h.clients[client.ID]; exists {
 			delete(h.clients, client.ID)
+			if tMap := h.byTenant[cleanTenant]; tMap != nil {
+				delete(tMap, client.ID)
+				if len(tMap) == 0 {
+					delete(h.byTenant, cleanTenant)
+				}
+			}
+			if userID > 0 {
+				uk := tenantUserKey{tenantID: cleanTenant, userID: userID}
+				if uMap := h.byUser[uk]; uMap != nil {
+					delete(uMap, client.ID)
+					if len(uMap) == 0 {
+						delete(h.byUser, uk)
+					}
+				}
+			}
 			close(client.Events)
 		}
 		h.mu.Unlock()
@@ -183,15 +227,19 @@ func (h *Hub) BroadcastToTenant(tenantID string, ev Event) int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
+	targets := h.byTenant[cleanTenant]
+	if len(targets) == 0 {
+		return 0
+	}
+	ev.formatted = ev.Format()
+
 	delivered := 0
-	for _, c := range h.clients {
-		if c.TenantID == cleanTenant {
-			select {
-			case c.Events <- ev:
-				delivered++
-			default:
-				c.disconnect.Do(func() { close(c.Done) })
-			}
+	for _, c := range targets {
+		select {
+		case c.Events <- ev:
+			delivered++
+		default:
+			c.disconnect.Do(func() { close(c.Done) })
 		}
 	}
 	return delivered
@@ -213,15 +261,19 @@ func (h *Hub) SendToUser(tenantID string, userID int64, ev Event) int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
+	targets := h.byUser[tenantUserKey{tenantID: cleanTenant, userID: userID}]
+	if len(targets) == 0 {
+		return 0
+	}
+	ev.formatted = ev.Format()
+
 	delivered := 0
-	for _, c := range h.clients {
-		if c.TenantID == cleanTenant && c.UserID == userID {
-			select {
-			case c.Events <- ev:
-				delivered++
-			default:
-				c.disconnect.Do(func() { close(c.Done) })
-			}
+	for _, c := range targets {
+		select {
+		case c.Events <- ev:
+			delivered++
+		default:
+			c.disconnect.Do(func() { close(c.Done) })
 		}
 	}
 	return delivered

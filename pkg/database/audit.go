@@ -71,6 +71,32 @@ func (p *AuditPlugin) Initialize(db *gorm.DB) error {
 	return nil
 }
 
+var (
+	immutableCreateCols = []string{AuditColumnCreateUser, AuditColumnCreateDept, AuditColumnCreateTime}
+	snowflakeIDType     = reflect.TypeOf(snowflake.ID(0))
+	int64Type           = reflect.TypeOf(int64(0))
+)
+
+type auditCreateFields struct {
+	createUser *schema.Field
+	updateUser *schema.Field
+	createDept *schema.Field
+	createTime *schema.Field
+	updateTime *schema.Field
+	isDeleted  *schema.Field
+}
+
+func resolveAuditCreateFields(s *schema.Schema) auditCreateFields {
+	return auditCreateFields{
+		createUser: s.LookUpField(AuditColumnCreateUser),
+		updateUser: s.LookUpField(AuditColumnUpdateUser),
+		createDept: s.LookUpField(AuditColumnCreateDept),
+		createTime: s.LookUpField(AuditColumnCreateTime),
+		updateTime: s.LookUpField(AuditColumnUpdateTime),
+		isDeleted:  s.LookUpField(AuditColumnIsDeleted),
+	}
+}
+
 // createCallback 插入前置钩子：支持单条结构体与批量切片/数组模型插入的审计字段自动填充。
 func (p *AuditPlugin) createCallback(db *gorm.DB) {
 	stmt := db.Statement
@@ -89,20 +115,21 @@ func (p *AuditPlugin) createCallback(db *gorm.DB) {
 		val = val.Elem()
 	}
 
+	fields := resolveAuditCreateFields(stmt.Schema)
 	switch val.Kind() {
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < val.Len(); i++ {
-			p.applyCreateAuditToStruct(stmt.Context, stmt.Schema, val.Index(i), claims, now)
+			p.applyCreateAuditToStruct(stmt.Context, &fields, val.Index(i), claims, now)
 		}
 	case reflect.Struct:
-		p.applyCreateAuditToStruct(stmt.Context, stmt.Schema, val, claims, now)
+		p.applyCreateAuditToStruct(stmt.Context, &fields, val, claims, now)
 	}
 }
 
 // applyCreateAuditToStruct 对单个结构体实例按需填充创建期审计字段（仅在字段为零值时注入，不覆盖显式赋值）。
 func (p *AuditPlugin) applyCreateAuditToStruct(
 	ctx context.Context,
-	s *schema.Schema,
+	fields *auditCreateFields,
 	val reflect.Value,
 	claims *jwt.BladeClaims,
 	now time.Time,
@@ -119,19 +146,19 @@ func (p *AuditPlugin) applyCreateAuditToStruct(
 
 	if claims != nil {
 		if claims.UserID > 0 {
-			setIntFieldIfZero(ctx, s.LookUpField(AuditColumnCreateUser), val, claims.UserID)
-			setIntFieldIfZero(ctx, s.LookUpField(AuditColumnUpdateUser), val, claims.UserID)
+			setIntFieldIfZero(ctx, fields.createUser, val, claims.UserID)
+			setIntFieldIfZero(ctx, fields.updateUser, val, claims.UserID)
 		}
 		if claims.DeptID > 0 {
-			setIntFieldIfZero(ctx, s.LookUpField(AuditColumnCreateDept), val, claims.DeptID)
+			setIntFieldIfZero(ctx, fields.createDept, val, claims.DeptID)
 		}
 	}
 
-	setTimeFieldIfZero(ctx, s.LookUpField(AuditColumnCreateTime), val, now)
-	setTimeFieldIfZero(ctx, s.LookUpField(AuditColumnUpdateTime), val, now)
+	setTimeFieldIfZero(ctx, fields.createTime, val, now)
+	setTimeFieldIfZero(ctx, fields.updateTime, val, now)
 
 	// 初始化逻辑删除标记 is_deleted = 0；不再强行改写合法零值 status。
-	setIntFieldIfZero(ctx, s.LookUpField(AuditColumnIsDeleted), val, 0)
+	setIntFieldIfZero(ctx, fields.isDeleted, val, 0)
 }
 
 // updateCallback 更新前置钩子：保护创建期只读元数据，并刷新 update_user 与 update_time。
@@ -178,13 +205,26 @@ func (p *AuditPlugin) updateCallback(db *gorm.DB) {
 
 // protectImmutableCreateColumns 阻止普通更新路径覆盖 create_user、create_dept、create_time。
 func protectImmutableCreateColumns(stmt *gorm.Statement) {
-	immutableCols := []string{AuditColumnCreateUser, AuditColumnCreateDept, AuditColumnCreateTime}
-	stmt.Omit(immutableCols...)
+	stmt.Omit(immutableCreateCols...)
+
+	destMap, isDestMap := stmt.Dest.(map[string]any)
+	if len(stmt.Selects) == 0 && !isDestMap {
+		return
+	}
+
+	var fieldNames [3]string
+	if stmt.Schema != nil {
+		for i, col := range immutableCreateCols {
+			if f := stmt.Schema.LookUpField(col); f != nil {
+				fieldNames[i] = f.Name
+			}
+		}
+	}
 
 	if len(stmt.Selects) > 0 {
-		filtered := make([]string, 0, len(stmt.Selects))
+		filtered := stmt.Selects[:0]
 		for _, sel := range stmt.Selects {
-			if isImmutableCreateKey(stmt.Schema, sel) {
+			if isImmutableCreateKey(sel, fieldNames) {
 				continue
 			}
 			filtered = append(filtered, sel)
@@ -192,25 +232,23 @@ func protectImmutableCreateColumns(stmt *gorm.Statement) {
 		stmt.Selects = filtered
 	}
 
-	if d, ok := stmt.Dest.(map[string]any); ok {
-		for k := range d {
-			if isImmutableCreateKey(stmt.Schema, k) {
-				delete(d, k)
+	if isDestMap {
+		for k := range destMap {
+			if isImmutableCreateKey(k, fieldNames) {
+				delete(destMap, k)
 			}
 		}
 	}
 }
 
-func isImmutableCreateKey(s *schema.Schema, key string) bool {
+func isImmutableCreateKey(key string, fieldNames [3]string) bool {
 	trimmed := strings.TrimSpace(key)
-	for _, col := range []string{AuditColumnCreateUser, AuditColumnCreateDept, AuditColumnCreateTime} {
+	for i, col := range immutableCreateCols {
 		if strings.EqualFold(trimmed, col) {
 			return true
 		}
-		if s != nil {
-			if f := s.LookUpField(col); f != nil && strings.EqualFold(trimmed, f.Name) {
-				return true
-			}
+		if fieldNames[i] != "" && strings.EqualFold(trimmed, fieldNames[i]) {
+			return true
 		}
 	}
 	return false
@@ -237,8 +275,11 @@ func convertIntValueForField(field *schema.Field, v int64) any {
 	for ft.Kind() == reflect.Pointer {
 		ft = ft.Elem()
 	}
-	if ft == reflect.TypeOf(snowflake.ID(0)) {
+	if ft == snowflakeIDType {
 		return snowflake.ID(v)
+	}
+	if ft == int64Type {
+		return v
 	}
 	switch ft.Kind() {
 	case reflect.Int64:

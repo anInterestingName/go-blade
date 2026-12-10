@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
@@ -31,6 +31,10 @@ func FromClaims(ctx context.Context) *jwt.BladeClaims {
 	return jwt.FromClaims(ctx)
 }
 
+func hasPathPrefix(path, prefix string) bool {
+	return path == prefix || (len(path) > len(prefix) && path[len(prefix)] == '/' && strings.HasPrefix(path, prefix))
+}
+
 // MatchWhitelist 判断请求路径 path 是否匹配白名单规则 pattern。
 // 支持精确匹配、/* 通配后缀及目录前缀边界匹配，避免 /oauth/captcha 误放行 /oauth/captcha_secret。
 func MatchWhitelist(path, pattern string) bool {
@@ -45,7 +49,7 @@ func MatchWhitelist(path, pattern string) bool {
 		if prefix == "" {
 			return true
 		}
-		return path == prefix || strings.HasPrefix(path, prefix+"/")
+		return hasPathPrefix(path, prefix)
 	}
 	if path == pattern {
 		return true
@@ -54,7 +58,7 @@ func MatchWhitelist(path, pattern string) bool {
 	if clean == "" {
 		return path == "/"
 	}
-	return path == clean || strings.HasPrefix(path, clean+"/")
+	return hasPathPrefix(path, clean)
 }
 
 // BuildWhitelist 将内置基础白名单与自定义白名单合并、裁剪空白并去重。
@@ -89,9 +93,8 @@ type AuthMiddlewareOptions struct {
 type DynamicAuthMiddleware struct {
 	validator           jwt.TokenValidator
 	forbiddenHTTPStatus int
-	mu                  sync.RWMutex
-	whitelist           []string
-	optionalAuthPaths   []string
+	whitelist           atomic.Pointer[[]string]
+	optionalAuthPaths   atomic.Pointer[[]string]
 }
 
 // NewDynamicAuthMiddleware 构造支持任意 TokenValidator 与运行时热更新白名单的 HTTP 鉴权中间件。
@@ -119,9 +122,7 @@ func (m *DynamicAuthMiddleware) UpdateWhitelist(whitelist []string) {
 		return
 	}
 	cleaned := BuildWhitelist(nil, whitelist)
-	m.mu.Lock()
-	m.whitelist = cleaned
-	m.mu.Unlock()
+	m.whitelist.Store(&cleaned)
 }
 
 // Whitelist 返回当前生效的免鉴权白名单副本。
@@ -129,10 +130,12 @@ func (m *DynamicAuthMiddleware) Whitelist() []string {
 	if m == nil {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]string, len(m.whitelist))
-	copy(out, m.whitelist)
+	ptr := m.whitelist.Load()
+	if ptr == nil {
+		return nil
+	}
+	out := make([]string, len(*ptr))
+	copy(out, *ptr)
 	return out
 }
 
@@ -142,9 +145,7 @@ func (m *DynamicAuthMiddleware) UpdateOptionalAuthPaths(paths []string) {
 		return
 	}
 	cleaned := BuildWhitelist(nil, paths)
-	m.mu.Lock()
-	m.optionalAuthPaths = cleaned
-	m.mu.Unlock()
+	m.optionalAuthPaths.Store(&cleaned)
 }
 
 // OptionalAuthPaths 返回当前生效的可选鉴权公开路径副本。
@@ -152,10 +153,12 @@ func (m *DynamicAuthMiddleware) OptionalAuthPaths() []string {
 	if m == nil {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]string, len(m.optionalAuthPaths))
-	copy(out, m.optionalAuthPaths)
+	ptr := m.optionalAuthPaths.Load()
+	if ptr == nil {
+		return nil
+	}
+	out := make([]string, len(*ptr))
+	copy(out, *ptr)
 	return out
 }
 
@@ -166,8 +169,8 @@ func (m *DynamicAuthMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
 		path := r.URL.Path
 		tokenStr := extractBearerToken(r)
 
-		authenticatedOptional := m.isOptionalAuthPath(path) && tokenStr != ""
-		if m.isWhitelisted(path) && !authenticatedOptional {
+		authenticatedOptional := tokenStr != "" && m.isOptionalAuthPath(path)
+		if !authenticatedOptional && m.isWhitelisted(path) {
 			if headerTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); headerTenant != "" && tenant.IsValidTenantID(headerTenant) {
 				ctx = tenant.WithTenant(ctx, headerTenant)
 			}
@@ -225,9 +228,11 @@ func (m *DynamicAuthMiddleware) isWhitelisted(path string) bool {
 	if m == nil {
 		return false
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, pattern := range m.whitelist {
+	ptr := m.whitelist.Load()
+	if ptr == nil {
+		return false
+	}
+	for _, pattern := range *ptr {
 		if MatchWhitelist(path, pattern) {
 			return true
 		}
@@ -239,9 +244,11 @@ func (m *DynamicAuthMiddleware) isOptionalAuthPath(path string) bool {
 	if m == nil {
 		return false
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, pattern := range m.optionalAuthPaths {
+	ptr := m.optionalAuthPaths.Load()
+	if ptr == nil {
+		return false
+	}
+	for _, pattern := range *ptr {
 		if MatchWhitelist(path, pattern) {
 			return true
 		}
@@ -263,21 +270,21 @@ func extractBearerToken(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	for _, header := range []string{HeaderBladeAuth, HeaderAuthorization} {
-		raw := strings.TrimSpace(r.Header.Get(header))
-		if raw == "" {
-			continue
-		}
-		if len(raw) >= 7 && strings.EqualFold(raw[:7], "Bearer ") {
-			token := strings.TrimSpace(raw[7:])
-			if token != "" {
-				return token
-			}
-			continue
-		}
-		return raw
+	if token := parseAuthHeaderValue(r.Header.Get(HeaderBladeAuth)); token != "" {
+		return token
 	}
-	return ""
+	return parseAuthHeaderValue(r.Header.Get(HeaderAuthorization))
+}
+
+func parseAuthHeaderValue(headerVal string) string {
+	raw := strings.TrimSpace(headerVal)
+	if raw == "" {
+		return ""
+	}
+	if len(raw) >= 7 && strings.EqualFold(raw[:7], "Bearer ") {
+		return strings.TrimSpace(raw[7:])
+	}
+	return raw
 }
 
 func isNilTokenValidator(v jwt.TokenValidator) bool {

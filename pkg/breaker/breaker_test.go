@@ -88,3 +88,20 @@ func TestBreaker_NilSafetyAndConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestBreaker_RecordSuccess_ResetsOccasionalFailureCounter(t *testing.T) {
+	b := New(Config{FailureThreshold: 3})
+	// 2 次偶发失败 -> 1 次成功（必须加锁清零 consecutiveFailures，不能走无锁快路径跳过清零）
+	b.RecordFailure()
+	b.RecordFailure()
+	require.Equal(t, StateClosed, b.State())
+	b.RecordSuccess()
+	require.Equal(t, packFastState(StateClosed, 0), b.fastState.Load())
+
+	// 再来 2 次失败仍不能熔断，说明前面确实被清零了
+	b.RecordFailure()
+	b.RecordFailure()
+	require.Equal(t, StateClosed, b.State())
+	b.RecordFailure()
+	require.Equal(t, StateOpen, b.State())
+}

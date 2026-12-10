@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/go-blade/pkg/i18n"
@@ -58,34 +59,193 @@ func (m *validationMessages) validate(v any) error {
 	return m.validateStructValue(val)
 }
 
-// validateStructValue 递归校验结构体各个导出字段。
-func (m *validationMessages) validateStructValue(val reflect.Value) error {
-	typ := val.Type()
-	numField := val.NumField()
+type parsedRule struct {
+	name     string
+	param    string
+	intVal   int
+	i64Val   int64
+	u64Val   uint64
+	f64Val   float64
+	intValid bool
+	i64Valid bool
+	u64Valid bool
+	f64Valid bool
+	oneOf    []string
+	oneOfStr string
+}
 
+type cachedFieldMeta struct {
+	index       int
+	labelZH     string
+	labelEN     string
+	hasRequired bool
+	rules       []parsedRule
+	canNest     bool
+}
+
+var structMetaCache sync.Map // map[reflect.Type][]cachedFieldMeta
+
+func getStructFieldMeta(typ reflect.Type) []cachedFieldMeta {
+	if cached, ok := structMetaCache.Load(typ); ok {
+		return cached.([]cachedFieldMeta)
+	}
+
+	numField := typ.NumField()
+	fields := make([]cachedFieldMeta, 0, numField)
 	for i := 0; i < numField; i++ {
 		fieldType := typ.Field(i)
-		// 忽略非导出字段
 		if fieldType.PkgPath != "" {
 			continue
 		}
-
-		fieldVal := val.Field(i)
 		tag := strings.TrimSpace(fieldType.Tag.Get("validate"))
 		if tag == "-" {
 			continue
 		}
 
-		label := m.extractFieldLabel(fieldType)
+		var jsonLabel string
+		if jsonTag := strings.TrimSpace(fieldType.Tag.Get("json")); jsonTag != "" {
+			name, _, _ := strings.Cut(jsonTag, ",")
+			name = strings.TrimSpace(name)
+			if name != "" && name != "-" {
+				jsonLabel = name
+			}
+		}
+		fallbackLabel := jsonLabel
+		if fallbackLabel == "" {
+			fallbackLabel = fieldType.Name
+		}
+		labelZH := strings.TrimSpace(fieldType.Tag.Get("label"))
+		if labelZH == "" {
+			labelZH = fallbackLabel
+		}
+		labelEN := strings.TrimSpace(fieldType.Tag.Get("label_en"))
+		if labelEN == "" {
+			labelEN = fallbackLabel
+		}
 
+		var hasRequired bool
+		var rules []parsedRule
 		if tag != "" {
-			if err := m.validateFieldByTag(fieldVal, label, tag); err != nil {
+			rawRules := strings.Split(tag, ",")
+			rules = make([]parsedRule, 0, len(rawRules))
+			for _, rawRule := range rawRules {
+				rule := strings.TrimSpace(rawRule)
+				if rule == "" {
+					continue
+				}
+				if rule == "required" {
+					hasRequired = true
+					continue
+				}
+				name, param, _ := strings.Cut(rule, "=")
+				name = strings.TrimSpace(name)
+				param = strings.TrimSpace(param)
+				pr := parsedRule{
+					name:  name,
+					param: param,
+				}
+				switch name {
+				case "min", "max":
+					if iv, err := strconv.Atoi(param); err == nil {
+						pr.intVal = iv
+						pr.intValid = true
+					}
+					if i64, err := strconv.ParseInt(param, 10, 64); err == nil {
+						pr.i64Val = i64
+						pr.i64Valid = true
+					}
+					if u64, err := strconv.ParseUint(param, 10, 64); err == nil {
+						pr.u64Val = u64
+						pr.u64Valid = true
+					}
+					if f64, err := strconv.ParseFloat(param, 64); err == nil {
+						pr.f64Val = f64
+						pr.f64Valid = true
+					}
+				case "len":
+					if iv, err := strconv.Atoi(param); err == nil {
+						pr.intVal = iv
+						pr.intValid = true
+					}
+				case "oneof":
+					pr.oneOf = strings.Fields(param)
+					if len(pr.oneOf) > 0 {
+						pr.oneOfStr = strings.Join(pr.oneOf, " ")
+					}
+				}
+				rules = append(rules, pr)
+			}
+		}
+
+		k := fieldType.Type.Kind()
+		canNest := k == reflect.Struct || k == reflect.Ptr || k == reflect.Slice || k == reflect.Array
+		if !hasRequired && len(rules) == 0 && !canNest {
+			continue
+		}
+
+		fields = append(fields, cachedFieldMeta{
+			index:       i,
+			labelZH:     labelZH,
+			labelEN:     labelEN,
+			hasRequired: hasRequired,
+			rules:       rules,
+			canNest:     canNest,
+		})
+	}
+
+	actual, _ := structMetaCache.LoadOrStore(typ, fields)
+	return actual.([]cachedFieldMeta)
+}
+
+// validateStructValue 递归校验结构体各个导出字段。
+func (m *validationMessages) validateStructValue(val reflect.Value) error {
+	fields := getStructFieldMeta(val.Type())
+	useEN := m.labelTag == "label_en"
+
+	for i := range fields {
+		fm := &fields[i]
+		fieldVal := val.Field(fm.index)
+
+		if fm.hasRequired || len(fm.rules) > 0 {
+			label := fm.labelZH
+			if useEN {
+				label = fm.labelEN
+			}
+			if err := m.validateFieldMeta(fieldVal, label, fm); err != nil {
 				return err
 			}
 		}
 
-		// 处理嵌套结构体或结构体指针的递归校验
-		if err := m.validateNested(fieldVal); err != nil {
+		if fm.canNest {
+			if err := m.validateNested(fieldVal); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func (m *validationMessages) validateFieldMeta(fieldVal reflect.Value, label string, fm *cachedFieldMeta) error {
+	isNilPtr := false
+	v := fieldVal
+	for v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			isNilPtr = true
+			break
+		}
+		v = v.Elem()
+	}
+
+	if isNilPtr || isEmptyValue(v) {
+		if fm.hasRequired {
+			return m.fieldError(m.required, label)
+		}
+		return nil
+	}
+
+	for i := range fm.rules {
+		if err := m.applyParsedRule(v, label, &fm.rules[i]); err != nil {
 			return err
 		}
 	}
@@ -125,69 +285,151 @@ func (m *validationMessages) validateNested(fieldVal reflect.Value) error {
 	return nil
 }
 
-// extractFieldLabel 优先使用当前语种的显示标签，其次使用 JSON 名称或字段名。
-func (m *validationMessages) extractFieldLabel(field reflect.StructField) string {
-	if label := strings.TrimSpace(field.Tag.Get(m.labelTag)); label != "" {
-		return label
+// applyParsedRule 对非空字段执行预解析后的单条校验规则。
+func (m *validationMessages) applyParsedRule(v reflect.Value, label string, rule *parsedRule) error {
+	switch rule.name {
+	case "min":
+		return m.checkMinParsed(v, label, rule)
+	case "max":
+		return m.checkMaxParsed(v, label, rule)
+	case "len":
+		return m.checkLenParsed(v, label, rule)
+	case "email":
+		return m.checkEmail(v, label)
+	case "phone":
+		return m.checkPhone(v, label)
+	case "oneof":
+		return m.checkOneOfParsed(v, label, rule)
+	default:
+		return nil
 	}
-	if jsonTag := strings.TrimSpace(field.Tag.Get("json")); jsonTag != "" {
-		name, _, _ := strings.Cut(jsonTag, ",")
-		name = strings.TrimSpace(name)
-		if name != "" && name != "-" {
-			return name
-		}
-	}
-	return field.Name
 }
 
-// validateFieldByTag 按照逗号分隔的规则列表校验单个字段。
-func (m *validationMessages) validateFieldByTag(fieldVal reflect.Value, label, tag string) error {
-	rules := strings.Split(tag, ",")
-
-	// 解引用指针查看是否有值
-	isNilPtr := false
-	v := fieldVal
-	for v.Kind() == reflect.Ptr {
-		if v.IsNil() {
-			isNilPtr = true
-			break
+func (m *validationMessages) checkMinParsed(v reflect.Value, label string, rule *parsedRule) error {
+	switch v.Kind() {
+	case reflect.String:
+		if !rule.intValid {
+			return m.fieldError(m.invalidRule, label)
 		}
-		v = v.Elem()
+		if utf8.RuneCountInString(v.String()) < rule.intVal {
+			return m.fieldError(m.minLength, label, rule.intVal)
+		}
+	case reflect.Slice, reflect.Array, reflect.Map:
+		if !rule.intValid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Len() < rule.intVal {
+			return m.fieldError(m.minItems, label, rule.intVal)
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if !rule.i64Valid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Int() < rule.i64Val {
+			return m.fieldError(m.minValue, label, rule.i64Val)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if !rule.u64Valid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Uint() < rule.u64Val {
+			return m.fieldError(m.minValue, label, rule.u64Val)
+		}
+	case reflect.Float32, reflect.Float64:
+		if !rule.f64Valid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Float() < rule.f64Val {
+			return m.fieldError(m.minValue, label, rule.param)
+		}
 	}
+	return nil
+}
 
-	hasRequired := false
-	for _, rawRule := range rules {
-		rule := strings.TrimSpace(rawRule)
-		if rule == "required" {
-			hasRequired = true
-			break
+func (m *validationMessages) checkMaxParsed(v reflect.Value, label string, rule *parsedRule) error {
+	switch v.Kind() {
+	case reflect.String:
+		if !rule.intValid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if utf8.RuneCountInString(v.String()) > rule.intVal {
+			return m.fieldError(m.maxLength, label, rule.intVal)
+		}
+	case reflect.Slice, reflect.Array, reflect.Map:
+		if !rule.intValid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Len() > rule.intVal {
+			return m.fieldError(m.maxItems, label, rule.intVal)
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if !rule.i64Valid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Int() > rule.i64Val {
+			return m.fieldError(m.maxValue, label, rule.i64Val)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if !rule.u64Valid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Uint() > rule.u64Val {
+			return m.fieldError(m.maxValue, label, rule.u64Val)
+		}
+	case reflect.Float32, reflect.Float64:
+		if !rule.f64Valid {
+			return m.fieldError(m.invalidRule, label)
+		}
+		if v.Float() > rule.f64Val {
+			return m.fieldError(m.maxValue, label, rule.param)
 		}
 	}
+	return nil
+}
 
-	if isNilPtr || isEmptyValue(v) {
-		if hasRequired {
-			return m.fieldError(m.required, label)
+func (m *validationMessages) checkLenParsed(v reflect.Value, label string, rule *parsedRule) error {
+	if !rule.intValid {
+		return m.fieldError(m.invalidRule, label)
+	}
+	switch v.Kind() {
+	case reflect.String:
+		if utf8.RuneCountInString(v.String()) != rule.intVal {
+			return m.fieldError(m.exactLength, label, rule.intVal)
 		}
-		// 非必填且为空值时，跳过后续格式与范围校验
+	case reflect.Slice, reflect.Array, reflect.Map:
+		if v.Len() != rule.intVal {
+			return m.fieldError(m.exactItems, label, rule.intVal)
+		}
+	}
+	return nil
+}
+
+func (m *validationMessages) checkOneOfParsed(v reflect.Value, label string, rule *parsedRule) error {
+	if len(rule.oneOf) == 0 {
 		return nil
 	}
 
-	for _, rawRule := range rules {
-		rule := strings.TrimSpace(rawRule)
-		if rule == "" || rule == "required" {
-			continue
-		}
+	var current string
+	switch v.Kind() {
+	case reflect.String:
+		current = v.String()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		current = strconv.FormatInt(v.Int(), 10)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		current = strconv.FormatUint(v.Uint(), 10)
+	case reflect.Float32, reflect.Float64:
+		current = strconv.FormatFloat(v.Float(), 'f', -1, 64)
+	default:
+		current = fmt.Sprintf("%v", v.Interface())
+	}
 
-		name, param, _ := strings.Cut(rule, "=")
-		name = strings.TrimSpace(name)
-		param = strings.TrimSpace(param)
-
-		if err := m.applyRule(v, label, name, param); err != nil {
-			return err
+	for _, opt := range rule.oneOf {
+		if current == opt {
+			return nil
 		}
 	}
 
-	return nil
+	return m.fieldError(m.allowedValues, label, rule.oneOfStr)
 }
 
 // isEmptyValue 判断字段值是否为空（零值）。
@@ -212,137 +454,6 @@ func isEmptyValue(v reflect.Value) bool {
 	return false
 }
 
-// applyRule 对非空字段执行具体的单条校验规则。
-func (m *validationMessages) applyRule(v reflect.Value, label, ruleName, param string) error {
-	switch ruleName {
-	case "min":
-		return m.checkMin(v, label, param)
-	case "max":
-		return m.checkMax(v, label, param)
-	case "len":
-		return m.checkLen(v, label, param)
-	case "email":
-		return m.checkEmail(v, label)
-	case "phone":
-		return m.checkPhone(v, label)
-	case "oneof":
-		return m.checkOneOf(v, label, param)
-	default:
-		return nil
-	}
-}
-
-func (m *validationMessages) checkMin(v reflect.Value, label, param string) error {
-	switch v.Kind() {
-	case reflect.String:
-		minVal, err := strconv.Atoi(param)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if utf8.RuneCountInString(v.String()) < minVal {
-			return m.fieldError(m.minLength, label, minVal)
-		}
-	case reflect.Slice, reflect.Array, reflect.Map:
-		minVal, err := strconv.Atoi(param)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Len() < minVal {
-			return m.fieldError(m.minItems, label, minVal)
-		}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		minVal, err := strconv.ParseInt(param, 10, 64)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Int() < minVal {
-			return m.fieldError(m.minValue, label, minVal)
-		}
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		minVal, err := strconv.ParseUint(param, 10, 64)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Uint() < minVal {
-			return m.fieldError(m.minValue, label, minVal)
-		}
-	case reflect.Float32, reflect.Float64:
-		minVal, err := strconv.ParseFloat(param, 64)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Float() < minVal {
-			return m.fieldError(m.minValue, label, param)
-		}
-	}
-	return nil
-}
-
-func (m *validationMessages) checkMax(v reflect.Value, label, param string) error {
-	switch v.Kind() {
-	case reflect.String:
-		maxVal, err := strconv.Atoi(param)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if utf8.RuneCountInString(v.String()) > maxVal {
-			return m.fieldError(m.maxLength, label, maxVal)
-		}
-	case reflect.Slice, reflect.Array, reflect.Map:
-		maxVal, err := strconv.Atoi(param)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Len() > maxVal {
-			return m.fieldError(m.maxItems, label, maxVal)
-		}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		maxVal, err := strconv.ParseInt(param, 10, 64)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Int() > maxVal {
-			return m.fieldError(m.maxValue, label, maxVal)
-		}
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		maxVal, err := strconv.ParseUint(param, 10, 64)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Uint() > maxVal {
-			return m.fieldError(m.maxValue, label, maxVal)
-		}
-	case reflect.Float32, reflect.Float64:
-		maxVal, err := strconv.ParseFloat(param, 64)
-		if err != nil {
-			return m.fieldError(m.invalidRule, label)
-		}
-		if v.Float() > maxVal {
-			return m.fieldError(m.maxValue, label, param)
-		}
-	}
-	return nil
-}
-
-func (m *validationMessages) checkLen(v reflect.Value, label, param string) error {
-	expectedLen, err := strconv.Atoi(param)
-	if err != nil {
-		return m.fieldError(m.invalidRule, label)
-	}
-
-	switch v.Kind() {
-	case reflect.String:
-		if utf8.RuneCountInString(v.String()) != expectedLen {
-			return m.fieldError(m.exactLength, label, expectedLen)
-		}
-	case reflect.Slice, reflect.Array, reflect.Map:
-		if v.Len() != expectedLen {
-			return m.fieldError(m.exactItems, label, expectedLen)
-		}
-	}
-	return nil
-}
-
 func (m *validationMessages) checkEmail(v reflect.Value, label string) error {
 	if v.Kind() != reflect.String {
 		return nil
@@ -363,33 +474,4 @@ func (m *validationMessages) checkPhone(v reflect.Value, label string) error {
 		return m.fieldError(m.invalidFormat, label)
 	}
 	return nil
-}
-
-func (m *validationMessages) checkOneOf(v reflect.Value, label, param string) error {
-	options := strings.Fields(param)
-	if len(options) == 0 {
-		return nil
-	}
-
-	var current string
-	switch v.Kind() {
-	case reflect.String:
-		current = v.String()
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		current = strconv.FormatInt(v.Int(), 10)
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		current = strconv.FormatUint(v.Uint(), 10)
-	case reflect.Float32, reflect.Float64:
-		current = strconv.FormatFloat(v.Float(), 'f', -1, 64)
-	default:
-		current = fmt.Sprintf("%v", v.Interface())
-	}
-
-	for _, opt := range options {
-		if current == opt {
-			return nil
-		}
-	}
-
-	return m.fieldError(m.allowedValues, label, strings.Join(options, " "))
 }

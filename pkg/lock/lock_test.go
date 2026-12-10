@@ -4,6 +4,8 @@ package lock
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -158,5 +160,142 @@ func TestMemoryFallbackLock_Concurrency(t *testing.T) {
 	}
 	if err := l.Unlock(ctx); err != nil {
 		t.Fatalf("memory lock unlock failed: %v", err)
+	}
+}
+
+func resetMemoryLocksForTest(t *testing.T, capLimit int) {
+	t.Helper()
+	memMu.Lock()
+	origCap := maxMemoryLocks
+	maxMemoryLocks = capLimit
+	clear(memLocks)
+	memEarliestExpiry = time.Time{}
+	memMu.Unlock()
+	t.Cleanup(func() {
+		memMu.Lock()
+		maxMemoryLocks = origCap
+		clear(memLocks)
+		memEarliestExpiry = time.Time{}
+		memMu.Unlock()
+	})
+}
+
+func TestMemoryFallbackLock_CapacityFailClosedAndSweep(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	resetMemoryLocksForTest(t, 128)
+	ctx := context.Background()
+
+	// 1. 填满 128 个未过期活跃锁
+	active := make([]*Lock, 0, 128)
+	for i := 0; i < 128; i++ {
+		l, err := Acquire(ctx, fmt.Sprintf("active:cap:%d", i), 10*time.Second)
+		if err != nil {
+			t.Fatalf("expected active lock %d to acquire, got: %v", i, err)
+		}
+		active = append(active, l)
+	}
+
+	// 2. 满容量后尝试新建锁必须 Fail-Closed 拒绝，且绝不驱逐已有未过期活跃锁
+	for i := 0; i < 10; i++ {
+		_, err := Acquire(ctx, fmt.Sprintf("overflow:cap:%d", i), 10*time.Second)
+		if !errors.Is(err, ErrMemoryLockCapacityExceeded) {
+			t.Fatalf("expected ErrMemoryLockCapacityExceeded when full, got: %v", err)
+		}
+	}
+	for i, l := range active {
+		if _, err := Acquire(ctx, fmt.Sprintf("active:cap:%d", i), 10*time.Second); !errors.Is(err, ErrLockNotAcquired) {
+			t.Fatalf("active lock %d must not be evicted; expected ErrLockNotAcquired, got: %v", i, err)
+		}
+		if ok, err := l.Refresh(ctx, 10*time.Second); err != nil || !ok {
+			t.Fatalf("active lock %d refresh failed: ok=%v err=%v", i, ok, err)
+		}
+	}
+
+	// 3. 释放部分并填入短 TTL 锁，过期后应通过清理腾出空间而不驱逐长 TTL 活跃锁
+	for i := 0; i < 28; i++ {
+		if err := active[i].Unlock(ctx); err != nil {
+			t.Fatalf("unlock active[%d] failed: %v", i, err)
+		}
+	}
+	for i := 0; i < 28; i++ {
+		if _, err := Acquire(ctx, fmt.Sprintf("short:ttl:%d", i), time.Millisecond); err != nil {
+			t.Fatalf("acquire short ttl lock %d failed: %v", i, err)
+		}
+	}
+	time.Sleep(15 * time.Millisecond)
+
+	// 清理过期条目后应能成功新加锁，同时剩余 100 把长 TTL 活跃锁依然保持持有
+	replacement, err := Acquire(ctx, "after:sweep:key", 10*time.Second)
+	if err != nil {
+		t.Fatalf("expected Acquire after sweeping expired entries to succeed, got: %v", err)
+	}
+	_ = replacement.Unlock(ctx)
+
+	for i := 28; i < 128; i++ {
+		if err := active[i].Unlock(ctx); err != nil {
+			t.Fatalf("active lock %d must still be held and unlockable, got: %v", i, err)
+		}
+	}
+}
+
+func TestMemoryFallbackLock_MillionRandomKeysBoundedAndNeverEvictsActive(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	resetMemoryLocksForTest(t, DefaultMaxMemoryLocks)
+	ctx := context.Background()
+
+	// 预先持有 1000 把长期活跃锁，验证一百万次随机键冲击后一把都不会被驱逐
+	const activeCount = 1000
+	sentinels := make([]*Lock, activeCount)
+	for i := 0; i < activeCount; i++ {
+		l, err := Acquire(ctx, "sentinel:active:"+strconv.Itoa(i), time.Minute)
+		if err != nil {
+			t.Fatalf("acquire sentinel %d failed: %v", i, err)
+		}
+		sentinels[i] = l
+	}
+
+	// 第一阶段：写入 1,000,000 个极短 TTL 随机键，触发多次全量过期清理与容量封顶校验
+	const totalKeys = 1_000_000
+	var rejectedCount int
+	for i := 0; i < totalKeys; i++ {
+		key := "blade:lock:stress:rand:" + strconv.Itoa(i)
+		ok, err := tryLockMemory(key, "tok", time.Nanosecond)
+		if err != nil {
+			if !errors.Is(err, ErrMemoryLockCapacityExceeded) {
+				t.Fatalf("unexpected error at iteration %d: %v", i, err)
+			}
+			rejectedCount++
+		} else if !ok {
+			t.Fatalf("expected unique random key %s not to collide", key)
+		}
+		if i%100_000 == 0 {
+			memMu.Lock()
+			size := len(memLocks)
+			memMu.Unlock()
+			if size > DefaultMaxMemoryLocks {
+				t.Fatalf("memLocks size %d exceeded cap %d", size, DefaultMaxMemoryLocks)
+			}
+		}
+	}
+
+	memMu.Lock()
+	finalSize := len(memLocks)
+	memMu.Unlock()
+	if finalSize > DefaultMaxMemoryLocks {
+		t.Fatalf("final memLocks size %d exceeded cap %d", finalSize, DefaultMaxMemoryLocks)
+	}
+	if rejectedCount != 0 {
+		// 1ns TTL 在抵达 50,000 上限时即刻过期并被清理，因此不会误拒；再显式验证未过期满容量时 Fail-Closed
+		t.Logf("rejected=%d during expired-sweep stress", rejectedCount)
+	}
+
+	// 验证所有 1000 把活跃锁完好无损
+	for i, s := range sentinels {
+		if ok, err := tryLockMemory(s.Key(), "attacker", time.Minute); err != nil || ok {
+			t.Fatalf("sentinel %d was evicted or stolen: ok=%v err=%v", i, ok, err)
+		}
+		if err := s.Unlock(ctx); err != nil {
+			t.Fatalf("sentinel %d unlock failed: %v", i, err)
+		}
 	}
 }

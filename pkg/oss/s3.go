@@ -12,12 +12,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-blade/pkg/httputil"
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/xerr"
 )
 
@@ -69,6 +71,7 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 		DialContext:           httputil.SafeDialContext(remoteOpts),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -90,6 +93,166 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 	}, nil
 }
 
+const s3InMemoryThreshold int64 = 512 * 1024
+
+type s3UploadPayload struct {
+	body        io.ReadCloser
+	contentType string
+	size        int64
+	sha256Hex   string
+	cleanup     func()
+}
+
+func (p *S3Provider) prepareS3UploadPayload(ctx context.Context, originalFilename string, reader io.Reader, declaredSize int64, contentType string) (*s3UploadPayload, error) {
+	limit, err := validateUploadBounds(ctx, reader, declaredSize, p.cfg.MaxFileSize)
+	if err != nil {
+		return nil, err
+	}
+
+	chunkPtr := ossCopyBufPool.Get().(*[]byte)
+	defer ossCopyBufPool.Put(chunkPtr)
+	chunk := *chunkPtr
+
+	var headBuf [512]byte
+	var headLen int
+	captureHead := func(b []byte) {
+		if headLen >= len(headBuf) || len(b) == 0 {
+			return
+		}
+		n := copy(headBuf[headLen:], b)
+		headLen += n
+	}
+
+	// 优先对 io.ReadSeeker 走零整包堆分配流式哈希 + Seek 回放路径。
+	if rs, ok := reader.(io.ReadSeeker); ok {
+		if startPos, seekErr := rs.Seek(0, io.SeekCurrent); seekErr == nil {
+			hasher := sha256.New()
+			var actualSize int64
+			limited := io.LimitReader(rs, limit+1)
+			for {
+				n, readErr := limited.Read(chunk)
+				if n > 0 {
+					actualSize += int64(n)
+					if actualSize > limit {
+						return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), limit))
+					}
+					captureHead(chunk[:n])
+					_, _ = hasher.Write(chunk[:n])
+				}
+				if readErr == io.EOF {
+					break
+				}
+				if readErr != nil {
+					return nil, readErr
+				}
+			}
+			if _, err := rs.Seek(startPos, io.SeekStart); err != nil {
+				return nil, err
+			}
+			var body io.ReadCloser = http.NoBody
+			if actualSize > 0 {
+				body = io.NopCloser(io.LimitReader(rs, actualSize))
+			}
+			return &s3UploadPayload{
+				body:        body,
+				contentType: resolveContentType(contentType, originalFilename, headBuf[:headLen]),
+				size:        actualSize,
+				sha256Hex:   hex.EncodeToString(hasher.Sum(nil)),
+				cleanup:     func() {},
+			}, nil
+		}
+	}
+
+	// 非 Seekable 流：小文件（<= 512 KiB）直接内存缓冲，大文件落盘临时文件流式上传，彻底消除 20 MB 堆多倍拷贝。
+	hasher := sha256.New()
+	var smallBuf bytes.Buffer
+	if declaredSize > 0 && declaredSize <= s3InMemoryThreshold {
+		smallBuf.Grow(int(declaredSize))
+	}
+	var tmpFile *os.File
+	cleanupTmp := func() {
+		if tmpFile != nil {
+			name := tmpFile.Name()
+			_ = tmpFile.Close()
+			_ = os.Remove(name)
+		}
+	}
+
+	var actualSize int64
+	limited := io.LimitReader(reader, limit+1)
+	for {
+		n, readErr := limited.Read(chunk)
+		if n > 0 {
+			actualSize += int64(n)
+			if actualSize > limit {
+				cleanupTmp()
+				return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), limit))
+			}
+			captureHead(chunk[:n])
+			_, _ = hasher.Write(chunk[:n])
+
+			if tmpFile == nil && actualSize <= s3InMemoryThreshold {
+				smallBuf.Write(chunk[:n])
+			} else {
+				if tmpFile == nil {
+					f, tmpErr := os.CreateTemp("", "blade-s3-upload-*")
+					if tmpErr != nil {
+						return nil, tmpErr
+					}
+					tmpFile = f
+					if smallBuf.Len() > 0 {
+						if _, wErr := tmpFile.Write(smallBuf.Bytes()); wErr != nil {
+							cleanupTmp()
+							return nil, wErr
+						}
+						smallBuf.Reset()
+					}
+				}
+				if _, wErr := tmpFile.Write(chunk[:n]); wErr != nil {
+					cleanupTmp()
+					return nil, wErr
+				}
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			cleanupTmp()
+			return nil, readErr
+		}
+	}
+
+	resolvedCT := resolveContentType(contentType, originalFilename, headBuf[:headLen])
+	payloadHash := hex.EncodeToString(hasher.Sum(nil))
+	if tmpFile != nil {
+		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+			cleanupTmp()
+			return nil, err
+		}
+		return &s3UploadPayload{
+			body:        io.NopCloser(io.LimitReader(tmpFile, actualSize)),
+			contentType: resolvedCT,
+			size:        actualSize,
+			sha256Hex:   payloadHash,
+			cleanup:     cleanupTmp,
+		}, nil
+	}
+
+	data := smallBuf.Bytes()
+	var body io.ReadCloser = http.NoBody
+	if len(data) > 0 {
+		body = io.NopCloser(bytes.NewReader(data))
+	}
+	return &s3UploadPayload{
+		body:        body,
+		contentType: resolvedCT,
+		size:        actualSize,
+		sha256Hex:   payloadHash,
+		cleanup:     func() {},
+	}, nil
+}
+
 // PutObject 使用 AWS Signature Version 4 签名向 S3/MinIO 发起 PUT Object 请求。
 func (p *S3Provider) PutObject(ctx context.Context, originalFilename string, reader io.Reader, size int64, contentType string) (*OssFile, error) {
 	if ctx == nil {
@@ -101,30 +264,28 @@ func (p *S3Provider) PutObject(ctx context.Context, originalFilename string, rea
 		return nil, err
 	}
 
-	data, err := readBounded(ctx, reader, size, p.cfg.MaxFileSize)
+	prepared, err := p.prepareS3UploadPayload(ctx, originalFilename, reader, size, contentType)
 	if err != nil {
 		return nil, err
 	}
-
-	actualSize := int64(len(data))
-	resolvedCT := resolveContentType(contentType, originalFilename, data)
+	defer prepared.cleanup()
 
 	targetURL, canonicalURI := p.buildObjectURL(objectKey)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, prepared.body)
 	if err != nil {
 		return nil, err
 	}
 
-	req.ContentLength = actualSize
-	req.Header.Set("Content-Type", resolvedCT)
-	p.signRequestV4(req, canonicalURI, data)
+	req.ContentLength = prepared.size
+	req.Header.Set("Content-Type", prepared.contentType)
+	p.signRequestV4Hash(req, canonicalURI, prepared.sha256Hex)
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 	}()
 
@@ -138,8 +299,8 @@ func (p *S3Provider) PutObject(ctx context.Context, originalFilename string, rea
 		Domain:       p.cfg.Endpoint,
 		Name:         objectKey,
 		OriginalName: originalFilename,
-		Size:         actualSize,
-		ContentType:  resolvedCT,
+		Size:         prepared.size,
+		ContentType:  prepared.contentType,
 	}, nil
 }
 
@@ -168,11 +329,13 @@ func (p *S3Provider) GetObject(ctx context.Context, objectKey string) (io.ReadCl
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		_ = resp.Body.Close()
 		return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("s3 GetObject failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
 	}
@@ -204,7 +367,7 @@ func (p *S3Provider) DeleteObject(ctx context.Context, objectKey string) error {
 		return err
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 	}()
 
@@ -259,11 +422,14 @@ func (p *S3Provider) buildObjectURL(objectKey string) (fullURL string, canonical
 
 // signRequestV4 对标准 HTTP 请求注入 AWS Signature Version 4 请求头（Authorization, X-Amz-Date, X-Amz-Content-Sha256）。
 func (p *S3Provider) signRequestV4(req *http.Request, canonicalURI string, payload []byte) {
+	p.signRequestV4Hash(req, canonicalURI, sha256Hex(payload))
+}
+
+func (p *S3Provider) signRequestV4Hash(req *http.Request, canonicalURI string, payloadHash string) {
 	now := p.nowFunc().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 
-	payloadHash := sha256Hex(payload)
 	host := p.endpoint.Host
 	req.Host = host
 	req.Header.Set("Host", host)

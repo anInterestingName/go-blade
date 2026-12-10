@@ -4,6 +4,7 @@ package excel
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -121,8 +122,54 @@ func TestImport_SourceRowsAndMalformedCSV(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []int{3, 6}, result.RecordRows)
 	require.Len(t, result.Records, 2)
-	for _, input := range []string{"", "登录账号,用户姓名\nalice,\"unterminated"} {
+	for _, input := range []string{"", "   \n  ", "登录账号,用户姓名\nalice,\"unterminated"} {
 		_, err := Import[sampleUserRow](context.Background(), strings.NewReader(input))
 		require.Error(t, err)
 	}
+}
+
+type zeroCopyStreamReader struct {
+	header []byte
+	row    []byte
+	rows   int
+	offset int
+	sent   int
+}
+
+func (r *zeroCopyStreamReader) Read(p []byte) (int, error) {
+	if r.sent == 0 {
+		n := copy(p, r.header[r.offset:])
+		r.offset += n
+		if r.offset >= len(r.header) {
+			r.sent = 1
+			r.offset = 0
+		}
+		return n, nil
+	}
+	if r.sent > r.rows {
+		return 0, io.EOF
+	}
+	n := copy(p, r.row[r.offset:])
+	r.offset += n
+	if r.offset >= len(r.row) {
+		r.sent++
+		r.offset = 0
+	}
+	return n, nil
+}
+
+func TestImportCtx_OversizeStreamBoundedByLimitReader(t *testing.T) {
+	type item struct {
+		Name string `excel:"column:Name;index:0" validate:"required"`
+	}
+	// 构造超出 DefaultMaxImportBytes (20 MiB) 的流，验证 ImportCtx 通过 io.LimitReader 立即截断拒绝而非全量 ReadAll OOM。
+	row := []byte(strings.Repeat("a", 1020) + "\n")
+	huge := &zeroCopyStreamReader{
+		header: append(append([]byte(nil), UTF8BOM...), []byte("Name\n")...),
+		row:    row,
+		rows:   int(DefaultMaxImportBytes/int64(len(row))) + 100,
+	}
+	_, err := ImportCtx[item](context.Background(), huge)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "超出限制")
 }

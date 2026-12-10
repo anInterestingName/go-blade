@@ -804,3 +804,37 @@ func TestResendProvider_Send_Diagnose_And_SSRF(t *testing.T) {
 	require.Error(t, prodErr)
 	require.NotContains(t, fmt.Sprint(prodErr), cfg.Secret)
 }
+
+func TestResendHTTPTransport_ReuseAndIsolation(t *testing.T) {
+	c1, close1 := newResendHTTPClient("api.resend.com", DialOptions{})
+	defer close1()
+	c2, close2 := newResendHTTPClient("api.resend.com", DialOptions{})
+	defer close2()
+
+	tr1, ok := c1.Transport.(*http.Transport)
+	require.True(t, ok)
+	tr2, ok := c2.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.Same(t, tr1, tr2, "同 serverName 与 DialOptions 应复用同一 Transport")
+	require.Equal(t, 64, tr1.MaxIdleConnsPerHost)
+	require.False(t, tr1.DisableKeepAlives)
+
+	// 不同 serverName / AllowLocalDebugHost / 自定义 TLSConfig / Lookup 必须严格隔离
+	cDiffHost, closeDiffHost := newResendHTTPClient("eu.api.resend.com", DialOptions{})
+	defer closeDiffHost()
+	require.NotSame(t, tr1, cDiffHost.Transport)
+
+	cLocal, closeLocal := newResendHTTPClient("api.resend.com", DialOptions{AllowLocalDebugHost: true})
+	defer closeLocal()
+	require.NotSame(t, tr1, cLocal.Transport)
+
+	cCustomTLS, closeCustomTLS := newResendHTTPClient("api.resend.com", DialOptions{TLSConfig: &tls.Config{}})
+	defer closeCustomTLS()
+	require.NotSame(t, tr1, cCustomTLS.Transport)
+
+	// 复用传输仍严格执行 SafeDialContext SSRF 防护
+	_, dialErr := tr1.DialContext(t.Context(), "tcp", "127.0.0.1:443")
+	assertSSRFBlocked(t, dialErr)
+	_, metaErr := tr1.DialContext(t.Context(), "tcp", "169.254.169.254:443")
+	assertSSRFBlocked(t, metaErr)
+}

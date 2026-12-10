@@ -521,14 +521,47 @@ func insertInGormTx(ctx context.Context, tx *gorm.DB, schema string, args river.
 	if err != nil {
 		return nil, err
 	}
-	sqlDB, err := tx.DB()
-	if err != nil {
-		return nil, fmt.Errorf("resolve sql.DB from gorm tx failed: %w", err)
-	}
-	return insertInSQLTx(ctx, sqlDB, sqlTx, schema, args, opts)
+	return insertInSQLTx(ctx, nil, sqlTx, schema, args, opts)
 }
 
-func insertInSQLTx(ctx context.Context, sqlDB *sql.DB, sqlTx *sql.Tx, schema string, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
+var sqlInsertClientCache sync.Map // map[string]*river.Client[*sql.Tx]，仅缓存 4 个受管 Schema（不引用 *sql.DB）
+
+func isDefaultRiverSchema(schema string) bool {
+	return schema == RiverSchemaAuth ||
+		schema == RiverSchemaCommerce ||
+		schema == RiverSchemaSystem ||
+		schema == RiverSchemaDesk
+}
+
+func getInsertOnlySQLClient(schema string) (*river.Client[*sql.Tx], error) {
+	if isDefaultRiverSchema(schema) {
+		if cached, ok := sqlInsertClientCache.Load(schema); ok {
+			return cached.(*river.Client[*sql.Tx]), nil
+		}
+		client, err := river.NewClient(riverdatabasesql.New(nil), &river.Config{
+			Schema:              schema,
+			SkipUnknownJobCheck: true,
+			Logger:              defaultRiverLogger(),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create river sql insert client for schema %q failed: %w", schema, err)
+		}
+		actual, _ := sqlInsertClientCache.LoadOrStore(schema, client)
+		return actual.(*river.Client[*sql.Tx]), nil
+	}
+
+	client, err := river.NewClient(riverdatabasesql.New(nil), &river.Config{
+		Schema:              schema,
+		SkipUnknownJobCheck: true,
+		Logger:              defaultRiverLogger(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create river sql insert client for schema %q failed: %w", schema, err)
+	}
+	return client, nil
+}
+
+func insertInSQLTx(ctx context.Context, _ *sql.DB, sqlTx *sql.Tx, schema string, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -538,13 +571,9 @@ func insertInSQLTx(ctx context.Context, sqlDB *sql.DB, sqlTx *sql.Tx, schema str
 	if sqlTx == nil {
 		return nil, ErrNotInGormTx
 	}
-	client, err := river.NewClient(riverdatabasesql.New(sqlDB), &river.Config{
-		Schema:              schema,
-		SkipUnknownJobCheck: true,
-		Logger:              defaultRiverLogger(),
-	})
+	client, err := getInsertOnlySQLClient(schema)
 	if err != nil {
-		return nil, fmt.Errorf("create river sql insert client for schema %q failed: %w", schema, err)
+		return nil, err
 	}
 	return client.InsertTx(ctx, sqlTx, args, opts)
 }

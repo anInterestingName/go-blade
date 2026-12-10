@@ -23,6 +23,8 @@ const (
 	DefaultLockKeyPrefix = "blade:lock:"
 	// DefaultLockTTL 分布式锁未显式指定有效期时的默认过期时间（10秒）。
 	DefaultLockTTL = 10 * time.Second
+	// DefaultMaxMemoryLocks 进程内内存回退锁表的默认最大容量上限，防止随机键耗尽内存。
+	DefaultMaxMemoryLocks = 50000
 )
 
 var (
@@ -32,6 +34,8 @@ var (
 	ErrLockNotAcquired = errors.New("lock is already held by another holder")
 	// ErrLockNotHeld 表示释放或续期锁时，当前实例并非该锁的持有者（或锁已过期）。
 	ErrLockNotHeld = errors.New("lock is not held by current instance or has expired")
+	// ErrMemoryLockCapacityExceeded 表示进程内内存锁表已达容量上限且无过期条目可清理，按 Fail-Closed 拒绝新建锁。
+	ErrMemoryLockCapacityExceeded = errors.New("in-memory lock capacity exceeded")
 )
 
 // unlockLuaScript 原子比对持有者 Token 并删除锁，防止锁超时后误删其他协程/节点的锁。
@@ -80,8 +84,10 @@ type memoryEntry struct {
 }
 
 var (
-	memMu    sync.Mutex
-	memLocks = make(map[string]memoryEntry)
+	memMu             sync.Mutex
+	memLocks          = make(map[string]memoryEntry)
+	maxMemoryLocks    = DefaultMaxMemoryLocks
+	memEarliestExpiry time.Time
 )
 
 // Lock 分布式锁实例。
@@ -160,7 +166,7 @@ func (l *Lock) TryLock(ctx context.Context) (bool, error) {
 		return ok, nil
 	}
 
-	return tryLockMemory(l.key, l.token, l.ttl), nil
+	return tryLockMemory(l.key, l.token, l.ttl)
 }
 
 // Refresh 原子校验持有者 Token 并延长锁的有效期。
@@ -233,22 +239,53 @@ func generateToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func tryLockMemory(key, token string, ttl time.Duration) bool {
+func tryLockMemory(key, token string, ttl time.Duration) (bool, error) {
 	now := time.Now()
 	memMu.Lock()
 	defer memMu.Unlock()
 
 	if entry, exists := memLocks[key]; exists {
 		if now.Before(entry.expireAt) {
-			return false
+			return false, nil
+		}
+		exp := now.Add(ttl)
+		memLocks[key] = memoryEntry{
+			token:    token,
+			expireAt: exp,
+		}
+		if memEarliestExpiry.IsZero() || exp.Before(memEarliestExpiry) {
+			memEarliestExpiry = exp
+		}
+		return true, nil
+	}
+
+	if len(memLocks) >= maxMemoryLocks {
+		if memEarliestExpiry.IsZero() || !now.Before(memEarliestExpiry) {
+			var nextEarliest time.Time
+			for k, e := range memLocks {
+				if !now.Before(e.expireAt) {
+					delete(memLocks, k)
+				} else if nextEarliest.IsZero() || e.expireAt.Before(nextEarliest) {
+					nextEarliest = e.expireAt
+				}
+			}
+			memEarliestExpiry = nextEarliest
+		}
+		// 严禁驱逐未过期活跃锁：清理过期条目后仍满则 Fail-Closed 拒绝新加锁。
+		if len(memLocks) >= maxMemoryLocks {
+			return false, ErrMemoryLockCapacityExceeded
 		}
 	}
 
+	exp := now.Add(ttl)
 	memLocks[key] = memoryEntry{
 		token:    token,
-		expireAt: now.Add(ttl),
+		expireAt: exp,
 	}
-	return true
+	if memEarliestExpiry.IsZero() || exp.Before(memEarliestExpiry) {
+		memEarliestExpiry = exp
+	}
+	return true, nil
 }
 
 func refreshMemory(key, token string, ttl time.Duration) bool {
@@ -284,5 +321,8 @@ func unlockMemory(key, token string) bool {
 	}
 
 	delete(memLocks, key)
+	if len(memLocks) == 0 {
+		memEarliestExpiry = time.Time{}
+	}
 	return true
 }
