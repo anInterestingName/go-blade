@@ -202,3 +202,28 @@ func TestSettingsGRPCMapping(t *testing.T) {
 		}
 	}
 }
+
+// TestResourceGRPCMapping 验证资源域业务码 48501..48510 均有中英文安全文案且可经 gRPC 无损还原。
+func TestResourceGRPCMapping(t *testing.T) {
+	if ResourceUploadSessionNotFound != 48501 || ResourcePublicEndpointInvalid != 48510 {
+		t.Fatalf("resource error code range mismatch: [%d..%d]", ResourceUploadSessionNotFound, ResourcePublicEndpointInvalid)
+	}
+	for code := ResourceUploadSessionNotFound; code <= ResourcePublicEndpointInvalid; code++ {
+		zh := MapErrMsg(code)
+		if zh == "" || zh == MapErrMsg(-1) {
+			t.Fatalf("资源业务码 %d 缺少中文安全文案", code)
+		}
+		en := MapErrMsgLocale("en", code)
+		if en == "" || en == MapErrMsgLocale("en", -1) || en == zh {
+			t.Fatalf("资源业务码 %d 缺少英文安全文案", code)
+		}
+		grpcErr := ToGrpcError(NewCodeError(code, zh))
+		if status.Code(grpcErr) == codes.Internal {
+			t.Fatalf("资源业务码 %d 未映射 gRPC 状态码", code)
+		}
+		gotCode, gotMsg, ok := ParseGrpcBizError(status.Convert(grpcErr).Message())
+		if !ok || gotCode != code || gotMsg != zh {
+			t.Fatalf("资源业务码 %d gRPC 编解码还原失败: ok=%v code=%d msg=%q", code, ok, gotCode, gotMsg)
+		}
+	}
+}

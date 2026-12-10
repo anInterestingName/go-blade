@@ -135,6 +135,13 @@ func mapBizCodeToGrpc(code int) codes.Code {
 		return codes.ResourceExhausted
 	case MailKeyringUnavailable, MailDeliveryFailed:
 		return codes.Unavailable
+	case ResourceUploadSizeMismatch, ResourceUploadContentInvalid, ResourcePublicEndpointInvalid:
+		return codes.InvalidArgument
+	case ResourceUploadSessionNotFound, ResourceUploadObjectMissing:
+		return codes.NotFound
+	case ResourceUploadSessionExpired, ResourceUploadSessionStateInvalid,
+		ResourceAttachDisabled, ResourceAttachPurposeImmutable, ResourceStorageChanged:
+		return codes.FailedPrecondition
 	case OK:
 		return codes.OK
 	case RequestParamError, CaptchaError,
@@ -409,6 +416,17 @@ var codeMsgMap = map[int]string{
 	MailHeaderInjection:        "邮件头字段包含非法换行或控制字符",
 	MailTestRateLimited:        "测试邮件发送过于频繁，请稍后再试",
 	MailDeliveryFailed:         "邮件投递失败，请检查通道诊断信息",
+
+	ResourceUploadSessionNotFound:     "上传会话不存在或无权访问",
+	ResourceUploadSessionExpired:      "上传会话已过期，请重新发起上传",
+	ResourceUploadSessionStateInvalid: "当前上传会话状态不允许执行该操作",
+	ResourceUploadObjectMissing:       "存储中未找到已上传的文件对象，请重新上传",
+	ResourceUploadSizeMismatch:        "上传文件实际大小与声明不符或超出限制",
+	ResourceUploadContentInvalid:      "上传文件内容类型或扩展名未通过安全校验",
+	ResourceAttachDisabled:            "该附件已停用，暂不支持预览、下载或生成临时链接",
+	ResourceAttachPurposeImmutable:    "受保护用途附件不允许通过普通管理接口操作",
+	ResourceStorageChanged:            "存储配置已变更或停用，请重新发起上传",
+	ResourcePublicEndpointInvalid:     "公开访问端点必须是合法的 HTTP(S) 地址且不能包含凭据、查询参数或锚点",
 }
 
 // MapErrMsg 根据错误码获取标准错误提示。

@@ -17,12 +17,16 @@ import (
 type ResourceServiceHooks struct {
 	// BindAttachmentStorageToVO 将 /resource.v1.ResourceService/BindAttachmentStorage 的响应适配为兼容 VO。
 	BindAttachmentStorageToVO func(*resourcev1.BindAttachmentStorageResponse) any
+	// CompleteDirectUploadToVO 将 /resource.v1.ResourceService/CompleteDirectUpload 的响应适配为兼容 VO。
+	CompleteDirectUploadToVO func(*resourcev1.CompleteDirectUploadResponse) any
 	// DeleteAttachesToVO 将 /resource.v1.ResourceService/DeleteAttaches 的响应适配为兼容 VO。
 	DeleteAttachesToVO func(*resourcev1.DeleteAttachesResponse) any
 	// DeleteOssConfigsToVO 将 /resource.v1.ResourceService/DeleteOssConfigs 的响应适配为兼容 VO。
 	DeleteOssConfigsToVO func(*resourcev1.DeleteOssConfigsResponse) any
 	// EnableOssConfig 提供 /resource.v1.ResourceService/EnableOssConfig 的 custom_handler 逃生舱处理函数。
 	EnableOssConfig http.HandlerFunc
+	// GetAttachDetailToVO 将 /resource.v1.ResourceService/GetAttachDetail 的响应适配为兼容 VO。
+	GetAttachDetailToVO func(*resourcev1.GetAttachDetailResponse) any
 	// GetFile 提供 /resource.v1.ResourceService/GetFile 的 custom_handler 逃生舱处理函数。
 	GetFile http.HandlerFunc
 	// GetPresignedURL 提供 /resource.v1.ResourceService/GetPresignedURL 的 custom_handler 逃生舱处理函数。
@@ -37,6 +41,10 @@ type ResourceServiceHooks struct {
 	ListOssConfigsToVO func(*resourcev1.ListOssConfigsResponse) any
 	// PutFile 提供 /resource.v1.ResourceService/PutFile 的 custom_handler 逃生舱处理函数。
 	PutFile http.HandlerFunc
+	// UpdateAttachToVO 将 /resource.v1.ResourceService/UpdateAttach 的响应适配为兼容 VO。
+	UpdateAttachToVO func(*resourcev1.UpdateAttachResponse) any
+	// UpdateAttachStatusToVO 将 /resource.v1.ResourceService/UpdateAttachStatus 的响应适配为兼容 VO。
+	UpdateAttachStatusToVO func(*resourcev1.UpdateAttachStatusResponse) any
 }
 
 // registerResourceServiceContractRoutes 按契约注册 resource.v1.ResourceService 的全部网关 HTTP 路由。
@@ -58,6 +66,9 @@ func registerResourceServiceContractRoutes(
 	if hooks.BindAttachmentStorageToVO == nil {
 		return errors.New("register ResourceService routes: hooks.BindAttachmentStorageToVO is required")
 	}
+	if hooks.CompleteDirectUploadToVO == nil {
+		return errors.New("register ResourceService routes: hooks.CompleteDirectUploadToVO is required")
+	}
 	if hooks.DeleteAttachesToVO == nil {
 		return errors.New("register ResourceService routes: hooks.DeleteAttachesToVO is required")
 	}
@@ -66,6 +77,9 @@ func registerResourceServiceContractRoutes(
 	}
 	if hooks.EnableOssConfig == nil {
 		return errors.New("register ResourceService routes: hooks.EnableOssConfig is required")
+	}
+	if hooks.GetAttachDetailToVO == nil {
+		return errors.New("register ResourceService routes: hooks.GetAttachDetailToVO is required")
 	}
 	if hooks.GetFile == nil {
 		return errors.New("register ResourceService routes: hooks.GetFile is required")
@@ -87,6 +101,12 @@ func registerResourceServiceContractRoutes(
 	}
 	if hooks.PutFile == nil {
 		return errors.New("register ResourceService routes: hooks.PutFile is required")
+	}
+	if hooks.UpdateAttachToVO == nil {
+		return errors.New("register ResourceService routes: hooks.UpdateAttachToVO is required")
+	}
+	if hooks.UpdateAttachStatusToVO == nil {
+		return errors.New("register ResourceService routes: hooks.UpdateAttachStatusToVO is required")
 	}
 
 	reg, err := contract.Load(resourcev1.File_api_proto_resource_v1_resource_proto)
@@ -130,12 +150,32 @@ func registerResourceServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route1.HTTPMethod, Path: gateway.RestPath(route1.Path), Handler: customHandler1}}, gateway.RouteOptions(route1)...)
 
-	route2, ok := routeByKey["GET /blade-resource/attach/list"]
+	route2, ok := routeByKey["GET /blade-resource/attach/detail"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/attach/detail")
+	}
+	ep2 := &gateway.Endpoint[*resourcev1.GetAttachDetailRequest, *resourcev1.GetAttachDetailResponse]{
+		Route:      route2,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.GetAttachDetailRequest { return &resourcev1.GetAttachDetailRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.GetAttachDetailRequest, opts ...grpc.CallOption) (*resourcev1.GetAttachDetailResponse, error) {
+			return clientFn().GetAttachDetail(ctx, req, opts...)
+		},
+		ToVO: hooks.GetAttachDetailToVO,
+	}
+	handler2, err := ep2.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route2.HTTPMethod, Path: gateway.RestPath(route2.Path), Handler: handler2}}, gateway.RouteOptions(route2)...)
+
+	route3, ok := routeByKey["GET /blade-resource/attach/list"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/attach/list")
 	}
-	ep2 := &gateway.Endpoint[*resourcev1.ListAttachesRequest, *resourcev1.ListAttachesResponse]{
-		Route:      route2,
+	ep3 := &gateway.Endpoint[*resourcev1.ListAttachesRequest, *resourcev1.ListAttachesResponse]{
+		Route:      route3,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *resourcev1.ListAttachesRequest { return &resourcev1.ListAttachesRequest{} },
@@ -145,18 +185,18 @@ func registerResourceServiceContractRoutes(
 		BeforeInvoke: hooks.ListAttachesBeforeInvoke,
 		ToVO:         hooks.ListAttachesToVO,
 	}
-	handler2, err := ep2.BuildHandler()
+	handler3, err := ep3.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route2.HTTPMethod, Path: gateway.RestPath(route2.Path), Handler: handler2}}, gateway.RouteOptions(route2)...)
+	server.AddRoutes([]rest.Route{{Method: route3.HTTPMethod, Path: gateway.RestPath(route3.Path), Handler: handler3}}, gateway.RouteOptions(route3)...)
 
-	route3, ok := routeByKey["POST /blade-resource/attach/remove"]
+	route4, ok := routeByKey["POST /blade-resource/attach/remove"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/attach/remove")
 	}
-	ep3 := &gateway.Endpoint[*resourcev1.DeleteAttachesRequest, *resourcev1.DeleteAttachesResponse]{
-		Route:      route3,
+	ep4 := &gateway.Endpoint[*resourcev1.DeleteAttachesRequest, *resourcev1.DeleteAttachesResponse]{
+		Route:      route4,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *resourcev1.DeleteAttachesRequest { return &resourcev1.DeleteAttachesRequest{} },
@@ -165,48 +205,184 @@ func registerResourceServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteAttachesToVO,
 	}
-	handler3, err := ep3.BuildHandler()
+	handler4, err := ep4.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route3.HTTPMethod, Path: gateway.RestPath(route3.Path), Handler: handler3}}, gateway.RouteOptions(route3)...)
+	server.AddRoutes([]rest.Route{{Method: route4.HTTPMethod, Path: gateway.RestPath(route4.Path), Handler: handler4}}, gateway.RouteOptions(route4)...)
 
-	route4, ok := routeByKey["POST /blade-resource/oss/enable"]
+	route5, ok := routeByKey["POST /blade-resource/attach/status"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/attach/status")
+	}
+	ep5 := &gateway.Endpoint[*resourcev1.UpdateAttachStatusRequest, *resourcev1.UpdateAttachStatusResponse]{
+		Route:      route5,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.UpdateAttachStatusRequest { return &resourcev1.UpdateAttachStatusRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.UpdateAttachStatusRequest, opts ...grpc.CallOption) (*resourcev1.UpdateAttachStatusResponse, error) {
+			return clientFn().UpdateAttachStatus(ctx, req, opts...)
+		},
+		ToVO: hooks.UpdateAttachStatusToVO,
+	}
+	handler5, err := ep5.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route5.HTTPMethod, Path: gateway.RestPath(route5.Path), Handler: handler5}}, gateway.RouteOptions(route5)...)
+
+	route6, ok := routeByKey["GET /blade-resource/attach/summary"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/attach/summary")
+	}
+	ep6 := &gateway.Endpoint[*resourcev1.GetAttachSummaryRequest, *resourcev1.GetAttachSummaryResponse]{
+		Route:      route6,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.GetAttachSummaryRequest { return &resourcev1.GetAttachSummaryRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.GetAttachSummaryRequest, opts ...grpc.CallOption) (*resourcev1.GetAttachSummaryResponse, error) {
+			return clientFn().GetAttachSummary(ctx, req, opts...)
+		},
+	}
+	handler6, err := ep6.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
+
+	route7, ok := routeByKey["POST /blade-resource/attach/update"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/attach/update")
+	}
+	ep7 := &gateway.Endpoint[*resourcev1.UpdateAttachRequest, *resourcev1.UpdateAttachResponse]{
+		Route:      route7,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.UpdateAttachRequest { return &resourcev1.UpdateAttachRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.UpdateAttachRequest, opts ...grpc.CallOption) (*resourcev1.UpdateAttachResponse, error) {
+			return clientFn().UpdateAttach(ctx, req, opts...)
+		},
+		ToVO: hooks.UpdateAttachToVO,
+	}
+	handler7, err := ep7.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
+
+	route8, ok := routeByKey["POST /blade-resource/oss/enable"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/oss/enable")
 	}
-	customHandler4, err := rt.WrapCustomHandler(route4, hooks.EnableOssConfig)
+	customHandler8, err := rt.WrapCustomHandler(route8, hooks.EnableOssConfig)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route4.HTTPMethod, Path: gateway.RestPath(route4.Path), Handler: customHandler4}}, gateway.RouteOptions(route4)...)
+	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: customHandler8}}, gateway.RouteOptions(route8)...)
 
-	route5, ok := routeByKey["GET /blade-resource/oss/endpoint/presigned-url"]
+	route9, ok := routeByKey["POST /blade-resource/oss/endpoint/direct-upload/abort"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/oss/endpoint/direct-upload/abort")
+	}
+	ep9 := &gateway.Endpoint[*resourcev1.AbortDirectUploadRequest, *resourcev1.AbortDirectUploadResponse]{
+		Route:      route9,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.AbortDirectUploadRequest { return &resourcev1.AbortDirectUploadRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.AbortDirectUploadRequest, opts ...grpc.CallOption) (*resourcev1.AbortDirectUploadResponse, error) {
+			return clientFn().AbortDirectUpload(ctx, req, opts...)
+		},
+	}
+	handler9, err := ep9.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
+
+	route10, ok := routeByKey["POST /blade-resource/oss/endpoint/direct-upload/complete"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/oss/endpoint/direct-upload/complete")
+	}
+	ep10 := &gateway.Endpoint[*resourcev1.CompleteDirectUploadRequest, *resourcev1.CompleteDirectUploadResponse]{
+		Route:      route10,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.CompleteDirectUploadRequest { return &resourcev1.CompleteDirectUploadRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.CompleteDirectUploadRequest, opts ...grpc.CallOption) (*resourcev1.CompleteDirectUploadResponse, error) {
+			return clientFn().CompleteDirectUpload(ctx, req, opts...)
+		},
+		ToVO: hooks.CompleteDirectUploadToVO,
+	}
+	handler10, err := ep10.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route10.HTTPMethod, Path: gateway.RestPath(route10.Path), Handler: handler10}}, gateway.RouteOptions(route10)...)
+
+	route11, ok := routeByKey["POST /blade-resource/oss/endpoint/direct-upload/init"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/oss/endpoint/direct-upload/init")
+	}
+	ep11 := &gateway.Endpoint[*resourcev1.InitDirectUploadRequest, *resourcev1.InitDirectUploadResponse]{
+		Route:      route11,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.InitDirectUploadRequest { return &resourcev1.InitDirectUploadRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.InitDirectUploadRequest, opts ...grpc.CallOption) (*resourcev1.InitDirectUploadResponse, error) {
+			return clientFn().InitDirectUpload(ctx, req, opts...)
+		},
+	}
+	handler11, err := ep11.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route11.HTTPMethod, Path: gateway.RestPath(route11.Path), Handler: handler11}}, gateway.RouteOptions(route11)...)
+
+	route12, ok := routeByKey["GET /blade-resource/oss/endpoint/presigned-url"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/oss/endpoint/presigned-url")
 	}
-	customHandler5, err := rt.WrapCustomHandler(route5, hooks.GetPresignedURL)
+	customHandler12, err := rt.WrapCustomHandler(route12, hooks.GetPresignedURL)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route5.HTTPMethod, Path: gateway.RestPath(route5.Path), Handler: customHandler5}}, gateway.RouteOptions(route5)...)
+	server.AddRoutes([]rest.Route{{Method: route12.HTTPMethod, Path: gateway.RestPath(route12.Path), Handler: customHandler12}}, gateway.RouteOptions(route12)...)
 
-	route6, ok := routeByKey["POST /blade-resource/oss/endpoint/put-file"]
+	route13, ok := routeByKey["POST /blade-resource/oss/endpoint/put-file"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/oss/endpoint/put-file")
 	}
-	customHandler6, err := rt.WrapCustomHandler(route6, hooks.PutFile)
+	customHandler13, err := rt.WrapCustomHandler(route13, hooks.PutFile)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: customHandler6}}, gateway.RouteOptions(route6)...)
+	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: customHandler13}}, gateway.RouteOptions(route13)...)
 
-	route7, ok := routeByKey["GET /blade-resource/oss/list"]
+	route14, ok := routeByKey["GET /blade-resource/oss/endpoint/upload-channel"]
+	if !ok {
+		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/oss/endpoint/upload-channel")
+	}
+	ep14 := &gateway.Endpoint[*resourcev1.GetUploadChannelRequest, *resourcev1.GetUploadChannelResponse]{
+		Route:      route14,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *resourcev1.GetUploadChannelRequest { return &resourcev1.GetUploadChannelRequest{} },
+		Call: func(ctx context.Context, req *resourcev1.GetUploadChannelRequest, opts ...grpc.CallOption) (*resourcev1.GetUploadChannelResponse, error) {
+			return clientFn().GetUploadChannel(ctx, req, opts...)
+		},
+	}
+	handler14, err := ep14.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route14.HTTPMethod, Path: gateway.RestPath(route14.Path), Handler: handler14}}, gateway.RouteOptions(route14)...)
+
+	route15, ok := routeByKey["GET /blade-resource/oss/list"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route GET /blade-resource/oss/list")
 	}
-	ep7 := &gateway.Endpoint[*resourcev1.ListOssConfigsRequest, *resourcev1.ListOssConfigsResponse]{
-		Route:      route7,
+	ep15 := &gateway.Endpoint[*resourcev1.ListOssConfigsRequest, *resourcev1.ListOssConfigsResponse]{
+		Route:      route15,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *resourcev1.ListOssConfigsRequest { return &resourcev1.ListOssConfigsRequest{} },
@@ -216,18 +392,18 @@ func registerResourceServiceContractRoutes(
 		BeforeInvoke: hooks.ListOssConfigsBeforeInvoke,
 		ToVO:         hooks.ListOssConfigsToVO,
 	}
-	handler7, err := ep7.BuildHandler()
+	handler15, err := ep15.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
+	server.AddRoutes([]rest.Route{{Method: route15.HTTPMethod, Path: gateway.RestPath(route15.Path), Handler: handler15}}, gateway.RouteOptions(route15)...)
 
-	route8, ok := routeByKey["POST /blade-resource/oss/remove"]
+	route16, ok := routeByKey["POST /blade-resource/oss/remove"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/oss/remove")
 	}
-	ep8 := &gateway.Endpoint[*resourcev1.DeleteOssConfigsRequest, *resourcev1.DeleteOssConfigsResponse]{
-		Route:      route8,
+	ep16 := &gateway.Endpoint[*resourcev1.DeleteOssConfigsRequest, *resourcev1.DeleteOssConfigsResponse]{
+		Route:      route16,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *resourcev1.DeleteOssConfigsRequest { return &resourcev1.DeleteOssConfigsRequest{} },
@@ -236,18 +412,18 @@ func registerResourceServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteOssConfigsToVO,
 	}
-	handler8, err := ep8.BuildHandler()
+	handler16, err := ep16.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: handler8}}, gateway.RouteOptions(route8)...)
+	server.AddRoutes([]rest.Route{{Method: route16.HTTPMethod, Path: gateway.RestPath(route16.Path), Handler: handler16}}, gateway.RouteOptions(route16)...)
 
-	route9, ok := routeByKey["POST /blade-resource/oss/submit"]
+	route17, ok := routeByKey["POST /blade-resource/oss/submit"]
 	if !ok {
 		return errors.New("register ResourceService routes: missing contract route POST /blade-resource/oss/submit")
 	}
-	ep9 := &gateway.Endpoint[*resourcev1.SaveOssConfigRequest, *resourcev1.SaveOssConfigResponse]{
-		Route:      route9,
+	ep17 := &gateway.Endpoint[*resourcev1.SaveOssConfigRequest, *resourcev1.SaveOssConfigResponse]{
+		Route:      route17,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *resourcev1.SaveOssConfigRequest { return &resourcev1.SaveOssConfigRequest{} },
@@ -255,11 +431,11 @@ func registerResourceServiceContractRoutes(
 			return clientFn().SaveOssConfig(ctx, req, opts...)
 		},
 	}
-	handler9, err := ep9.BuildHandler()
+	handler17, err := ep17.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
+	server.AddRoutes([]rest.Route{{Method: route17.HTTPMethod, Path: gateway.RestPath(route17.Path), Handler: handler17}}, gateway.RouteOptions(route17)...)
 
 	return nil
 }

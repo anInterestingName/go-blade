@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -561,4 +564,114 @@ func TestValidateCommerceCover_ValidateOutsideForUpdateAndTOCTOU(t *testing.T) {
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	require.NoError(t, db.Callback().Query().Remove("test:cover_drift"))
 	require.NoError(t, db.Callback().Query().Remove("test:cover_for_update_order"))
+}
+
+// TestValidateCommerceCover_S3StatHeadInsideForUpdateAndTOCTOU 验证 P1-9 修复：
+// 对 S3/MinIO 封面仅在 FOR UPDATE 锁外发起 1 次 GET，锁内改用 HTTP HEAD 探测（0 次二次 GET），并在 HEAD 404 时拒绝标注封面。
+func TestValidateCommerceCover_S3StatHeadInsideForUpdateAndTOCTOU(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "cover-s3-head.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
+
+	s, _ := privateResourceForDB(t, db)
+	s.svcCtx.Config.OSS.AllowPrivateEndpoint = true
+	ctx := commerceIdentity(resourceActor())
+
+	var mu sync.Mutex
+	objects := make(map[string][]byte)
+	var getCalls, headCalls atomic.Int32
+
+	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			body, readErr := io.ReadAll(r.Body)
+			if readErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			objects[r.URL.Path] = body
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			getCalls.Add(1)
+			mu.Lock()
+			data, ok := objects[r.URL.Path]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+		case http.MethodHead:
+			headCalls.Add(1)
+			mu.Lock()
+			data, ok := objects[r.URL.Path]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer mockS3.Close()
+
+	savedCfg, err := s.SaveOssConfig(ctx, &v1.SaveOssConfigRequest{
+		Category:   "s3",
+		OssCode:    "cover-s3",
+		Endpoint:   mockS3.URL,
+		BucketName: "covers",
+		AccessKey:  "ak-test",
+		SecretKey:  "sk-test",
+	})
+	require.NoError(t, err)
+	_, err = s.EnableOssConfig(ctx, &v1.EnableOssConfigRequest{Id: savedCfg.Id})
+	require.NoError(t, err)
+
+	up1, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "s3-cover1.png", Content: sampleCover(t)})
+	require.NoError(t, err)
+
+	getCalls.Store(0)
+	headCalls.Store(0)
+	resp, err := s.ValidateCommerceCover(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up1.Attach.Id})
+	require.NoError(t, err)
+	require.Equal(t, up1.Attach.Id, resp.AttachId)
+	require.EqualValues(t, 1, getCalls.Load(), "S3 封面仅允许在 FOR UPDATE 锁外发起 1 次 GET 预读")
+	require.EqualValues(t, 1, headCalls.Load(), "S3 封面在 FOR UPDATE 锁内必须仅发起 1 次轻量 HEAD 探测")
+
+	// 验证 S3 TOCTOU：锁外 GET 成功后远端对象被删除，锁内 HEAD 返回 404 时必须拒绝标为 public_cover。
+	up2, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "s3-cover2.png", Content: sampleCover(t)})
+	require.NoError(t, err)
+	var deleted atomic.Bool
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:s3_cover_toctou_delete", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "blade_attach" {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok && lk.Strength == "UPDATE" && deleted.CompareAndSwap(false, true) {
+				mu.Lock()
+				delete(objects, "/covers/"+up2.Attach.Name)
+				mu.Unlock()
+			}
+		}
+	}))
+	defer func() { _ = db.Callback().Query().Remove("test:s3_cover_toctou_delete") }()
+
+	_, err = s.ValidateCommerceCover(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up2.Attach.Id})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	var row2 model.Attach
+	require.NoError(t, db.WithContext(ctx).Where("id = ?", up2.Attach.Id).Take(&row2).Error)
+	require.Equal(t, "general", row2.Purpose)
 }

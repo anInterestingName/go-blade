@@ -14,6 +14,7 @@ import (
 	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/resource/internal/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -44,9 +45,17 @@ func storageFingerprint(c oss.Config) string {
 }
 
 func modelStorageConfig(m model.OssConfig, base oss.Config) oss.Config {
+	usePathStyle := m.UsePathStyle != 0
+	directMaxFileSize := m.MaxFileSize
+	if directMaxFileSize <= 0 {
+		directMaxFileSize = base.DirectMaxFileSize
+	}
 	c := oss.Config{
 		Driver:               normalizeDriver(m.Category),
 		Endpoint:             m.Endpoint,
+		PublicEndpoint:       m.PublicEndpoint,
+		UsePathStyle:         &usePathStyle,
+		DirectMaxFileSize:    directMaxFileSize,
 		AccessKey:            m.AccessKey,
 		SecretKey:            m.SecretKey.String(),
 		BucketName:           m.BucketName,
@@ -103,6 +112,11 @@ func validateStorage(ctx context.Context, m model.OssConfig, base oss.Config) er
 		}); err != nil {
 			return status.Error(codes.InvalidArgument, err.Error())
 		}
+		if strings.TrimSpace(c.PublicEndpoint) != "" {
+			if _, err := oss.ValidatePublicEndpoint(c.PublicEndpoint); err != nil {
+				return xerr.ToGrpcError(err)
+			}
+		}
 	default:
 		return status.Error(codes.InvalidArgument, "不支持的存储驱动")
 	}
@@ -122,7 +136,18 @@ func (s *ResourceServer) providerForModelConfig(ctx context.Context, row model.O
 }
 
 func (s *ResourceServer) uploadStorage(ctx context.Context, db *gorm.DB, code string) (oss.Provider, model.Attach, error) {
-	identity := model.Attach{StorageFingerprint: storageFingerprint(s.svcCtx.Config.OSS)}
+	p, identity, _, err := s.uploadStorageWithConfig(ctx, db, code)
+	return p, identity, err
+}
+
+func (s *ResourceServer) uploadStorageWithConfig(ctx context.Context, db *gorm.DB, code string) (oss.Provider, model.Attach, oss.Config, error) {
+	p, identity, cfg, _, err := s.uploadStorageWithConfigAndCode(ctx, db, code)
+	return p, identity, cfg, err
+}
+
+func (s *ResourceServer) uploadStorageWithConfigAndCode(ctx context.Context, db *gorm.DB, code string) (oss.Provider, model.Attach, oss.Config, string, error) {
+	defaultCfg := s.svcCtx.Config.OSS
+	identity := model.Attach{StorageFingerprint: storageFingerprint(defaultCfg)}
 	if db != nil {
 		var row model.OssConfig
 		q := db.WithContext(ctx).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx))
@@ -133,23 +158,23 @@ func (s *ResourceServer) uploadStorage(ctx context.Context, db *gorm.DB, code st
 		}
 		err := q.Order("id desc").First(&row).Error
 		if err == nil {
-			cfg := modelStorageConfig(row, s.svcCtx.Config.OSS)
+			cfg := modelStorageConfig(row, defaultCfg)
 			p, err := s.providerForModelConfig(ctx, row, cfg)
 			identity.StorageConfigID = row.ID
 			identity.StorageFingerprint = storageFingerprint(cfg)
-			return p, identity, err
+			return p, identity, cfg, row.OssCode, err
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, identity, status.Error(codes.Unavailable, "存储配置读取失败")
+			return nil, identity, oss.Config{}, "", status.Error(codes.Unavailable, "存储配置读取失败")
 		}
 		if code != "" {
-			return nil, identity, status.Error(codes.NotFound, "指定存储配置不存在")
+			return nil, identity, oss.Config{}, "", status.Error(codes.NotFound, "指定存储配置不存在")
 		}
 	}
 	if s.svcCtx.DefaultProvider == nil {
-		return nil, identity, status.Error(codes.Unavailable, "默认存储不可用")
+		return nil, identity, oss.Config{}, "", status.Error(codes.Unavailable, "默认存储不可用")
 	}
-	return s.svcCtx.DefaultProvider, identity, nil
+	return s.svcCtx.DefaultProvider, identity, defaultCfg, "", nil
 }
 
 func (s *ResourceServer) attachmentProvider(ctx context.Context, a model.Attach) (oss.Provider, error) {

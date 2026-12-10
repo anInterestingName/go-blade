@@ -73,6 +73,7 @@ func handlePutFile(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		if ossCode == "" {
 			ossCode = strings.TrimSpace(r.FormValue("code"))
 		}
+		remark := r.FormValue("remark")
 
 		rpcResp, err := svcCtx.ResourceClient.PutFile(ctx, &resourcev1.PutFileRequest{
 			OriginalFilename: header.Filename,
@@ -80,6 +81,7 @@ func handlePutFile(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			Size:             int64(len(data)),
 			ContentType:      contentType,
 			OssCode:          ossCode,
+			Remark:           remark,
 		})
 		if err != nil {
 			response.ResultResponse(ctx, w, nil, err)
@@ -91,25 +93,33 @@ func handlePutFile(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			response.ResultResponse(ctx, w, nil, nil)
 			return
 		}
-		vo := &AttachInfoVO{
-			ID:              snowflake.ID(a.GetId()),
-			TenantID:        a.GetTenantId(),
-			Link:            a.GetLink(),
-			Domain:          a.GetDomain(),
-			Name:            a.GetName(),
-			OriginalName:    a.GetOriginalName(),
-			Extension:       a.GetExtension(),
-			Size:            a.GetAttachSize(),
-			AttachSize:      a.GetAttachSize(),
-			ContentType:     a.GetContentType(),
-			Status:          a.GetStatus(),
-			CreateUser:      snowflake.ID(a.GetCreateUser()),
-			CreateDept:      snowflake.ID(a.GetCreateDept()),
-			CreateTime:      a.GetCreateTime(),
-			StorageConfigID: snowflake.ID(a.GetStorageConfigId()),
-			StorageState:    a.GetStorageState(),
-		}
-		response.ResultResponse(ctx, w, vo, nil)
+		response.ResultResponse(ctx, w, toAttachInfoVO(a), nil)
+	}
+}
+
+func toAttachInfoVO(a *resourcev1.AttachInfo) *AttachInfoVO {
+	if a == nil {
+		return nil
+	}
+	return &AttachInfoVO{
+		ID:              snowflake.ID(a.GetId()),
+		TenantID:        a.GetTenantId(),
+		Link:            a.GetLink(),
+		Domain:          a.GetDomain(),
+		Name:            a.GetName(),
+		OriginalName:    a.GetOriginalName(),
+		Extension:       a.GetExtension(),
+		Size:            a.GetAttachSize(),
+		AttachSize:      a.GetAttachSize(),
+		ContentType:     a.GetContentType(),
+		Remark:          a.GetRemark(),
+		Status:          a.GetStatus(),
+		CreateUser:      snowflake.ID(a.GetCreateUser()),
+		CreateDept:      snowflake.ID(a.GetCreateDept()),
+		CreateTime:      a.GetCreateTime(),
+		UpdateTime:      a.GetUpdateTime(),
+		StorageConfigID: snowflake.ID(a.GetStorageConfigId()),
+		StorageState:    a.GetStorageState(),
 	}
 }
 
@@ -138,8 +148,26 @@ func handleGetPresignedURL(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		if objectKey == "" {
 			objectKey = strings.TrimSpace(query.Get("name"))
 		}
+		var attachID int64
+		rawAttachID := strings.TrimSpace(query.Get("attach_id"))
+		if rawAttachID == "" {
+			rawAttachID = strings.TrimSpace(query.Get("attachId"))
+		}
+		if rawAttachID != "" {
+			parsedID, err := strconv.ParseInt(rawAttachID, 10, 64)
+			if err != nil || parsedID <= 0 {
+				response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "无效的 attach_id 参数", "Invalid attach_id parameter"))
+				return
+			}
+			attachID = parsedID
+		}
+		disposition := strings.ToLower(strings.TrimSpace(query.Get("disposition")))
+		if disposition != "" && disposition != "attachment" && disposition != "inline" {
+			response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "无效的 disposition 参数", "Invalid disposition parameter"))
+			return
+		}
 		if method == "" {
-			if objectKey != "" {
+			if objectKey != "" || attachID > 0 {
 				method = http.MethodGet
 			} else {
 				method = http.MethodPut
@@ -157,20 +185,24 @@ func handleGetPresignedURL(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 
 		rpcResp, err := svcCtx.ResourceClient.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
-			Method:    method,
-			Filename:  filename,
-			ObjectKey: objectKey,
-			Expires:   expires,
+			Method:      method,
+			Filename:    filename,
+			ObjectKey:   objectKey,
+			Expires:     expires,
+			AttachId:    attachID,
+			Disposition: disposition,
 		})
 		if err != nil {
 			response.ResultResponse(ctx, w, nil, err)
 			return
 		}
-		response.ResultResponse(ctx, w, &oss.PresignedURLData{
-			ObjectKey: rpcResp.GetObjectKey(),
-			URL:       rpcResp.GetUrl(),
-			Method:    rpcResp.GetMethod(),
-			Expires:   rpcResp.GetExpires(),
+		response.ResultResponse(ctx, w, &PresignedURLVO{
+			ObjectKey:     rpcResp.GetObjectKey(),
+			URL:           rpcResp.GetUrl(),
+			Method:        rpcResp.GetMethod(),
+			Expires:       rpcResp.GetExpires(),
+			Direct:        rpcResp.GetDirect(),
+			StorageDriver: rpcResp.GetStorageDriver(),
 		}, nil)
 	}
 }
@@ -185,6 +217,7 @@ func listAttachesBeforeInvoke(_ context.Context, _ *http.Request, req *resourcev
 	}
 	req.OriginalName = strings.TrimSpace(req.OriginalName)
 	req.Extension = strings.TrimSpace(req.Extension)
+	req.StorageState = strings.TrimSpace(req.StorageState)
 	return nil
 }
 
@@ -192,27 +225,9 @@ func listAttachesBeforeInvoke(_ context.Context, _ *http.Request, req *resourcev
 func toListAttachesVO(rpcResp *resourcev1.ListAttachesResponse) *response.IPage[*AttachInfoVO] {
 	records := make([]*AttachInfoVO, 0, len(rpcResp.GetRecords()))
 	for _, a := range rpcResp.GetRecords() {
-		if a == nil {
-			continue
+		if vo := toAttachInfoVO(a); vo != nil {
+			records = append(records, vo)
 		}
-		records = append(records, &AttachInfoVO{
-			ID:              snowflake.ID(a.GetId()),
-			TenantID:        a.GetTenantId(),
-			Link:            a.GetLink(),
-			Domain:          a.GetDomain(),
-			Name:            a.GetName(),
-			OriginalName:    a.GetOriginalName(),
-			Extension:       a.GetExtension(),
-			Size:            a.GetAttachSize(),
-			AttachSize:      a.GetAttachSize(),
-			ContentType:     a.GetContentType(),
-			Status:          a.GetStatus(),
-			CreateUser:      snowflake.ID(a.GetCreateUser()),
-			CreateDept:      snowflake.ID(a.GetCreateDept()),
-			CreateTime:      a.GetCreateTime(),
-			StorageConfigID: snowflake.ID(a.GetStorageConfigId()),
-			StorageState:    a.GetStorageState(),
-		})
 	}
 	return response.NewIPage(records, rpcResp.GetTotal(), rpcResp.GetCurrent(), rpcResp.GetSize())
 }
@@ -247,19 +262,22 @@ func toListOssConfigsVO(rpcResp *resourcev1.ListOssConfigsResponse) *response.IP
 			continue
 		}
 		vo := &OssConfigInfoVO{
-			ID:         snowflake.ID(c.GetId()),
-			TenantID:   c.GetTenantId(),
-			Category:   c.GetCategory(),
-			OssCode:    c.GetOssCode(),
-			Endpoint:   c.GetEndpoint(),
-			AccessKey:  c.GetAccessKey(),
-			SecretKey:  c.GetSecretKey(),
-			BucketName: c.GetBucketName(),
-			Region:     c.GetRegion(),
-			BaseDir:    c.GetBaseDir(),
-			Remark:     c.GetRemark(),
-			Status:     c.GetStatus(),
-			CreateTime: c.GetCreateTime(),
+			ID:             snowflake.ID(c.GetId()),
+			TenantID:       c.GetTenantId(),
+			Category:       c.GetCategory(),
+			OssCode:        c.GetOssCode(),
+			Endpoint:       c.GetEndpoint(),
+			PublicEndpoint: c.GetPublicEndpoint(),
+			UsePathStyle:   c.GetUsePathStyle(),
+			MaxFileSize:    c.GetMaxFileSize(),
+			AccessKey:      c.GetAccessKey(),
+			SecretKey:      c.GetSecretKey(),
+			BucketName:     c.GetBucketName(),
+			Region:         c.GetRegion(),
+			BaseDir:        c.GetBaseDir(),
+			Remark:         c.GetRemark(),
+			Status:         c.GetStatus(),
+			CreateTime:     c.GetCreateTime(),
 		}
 		crypto.MaskStruct(vo)
 		records = append(records, vo)

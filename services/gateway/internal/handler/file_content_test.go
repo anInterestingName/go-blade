@@ -14,10 +14,12 @@ import (
 
 type stubResourceFileClient struct {
 	resourcev1.ResourceServiceClient
-	resp *resourcev1.GetFileResponse
+	resp    *resourcev1.GetFileResponse
+	lastReq *resourcev1.GetFileRequest
 }
 
-func (c stubResourceFileClient) GetFile(context.Context, *resourcev1.GetFileRequest, ...grpc.CallOption) (*resourcev1.GetFileResponse, error) {
+func (c *stubResourceFileClient) GetFile(_ context.Context, req *resourcev1.GetFileRequest, _ ...grpc.CallOption) (*resourcev1.GetFileResponse, error) {
+	c.lastReq = req
 	return c.resp, nil
 }
 
@@ -82,14 +84,16 @@ func TestHandleFileContent_PDFAndXSSDefense(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			client := &stubResourceFileClient{resp: tc.resp}
 			svcCtx := &svc.ServiceContext{
-				ResourceClient: stubResourceFileClient{resp: tc.resp},
+				ResourceClient: client,
 			}
 			req := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/content?key=000000/20261206/1_test", nil)
 			rec := httptest.NewRecorder()
 			handleFileContent(svcCtx).ServeHTTP(rec, req)
 
 			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, "", client.lastReq.GetDisposition())
 			require.Equal(t, tc.wantContentType, rec.Header().Get("Content-Type"))
 			require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 			require.Equal(t, "default-src 'none'; sandbox", rec.Header().Get("Content-Security-Policy"))
@@ -101,4 +105,44 @@ func TestHandleFileContent_PDFAndXSSDefense(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("download=1 forces attachment header for image and forwards disposition to GetFile", func(t *testing.T) {
+		client := &stubResourceFileClient{
+			resp: &resourcev1.GetFileResponse{
+				Content:      []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D},
+				ContentType:  "image/png",
+				OriginalName: "产品截图.png",
+			},
+		}
+		svcCtx := &svc.ServiceContext{ResourceClient: client}
+		req := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/content?key=000000/20261210/1_pic.png&expires=1800000000&signature=abc&download=1", nil)
+		rec := httptest.NewRecorder()
+		handleFileContent(svcCtx).ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "attachment", client.lastReq.GetDisposition())
+		require.Equal(t, "image/png", rec.Header().Get("Content-Type"))
+		require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+		require.Equal(t, "default-src 'none'; sandbox", rec.Header().Get("Content-Security-Policy"))
+		require.Contains(t, rec.Header().Get("Content-Disposition"), "attachment")
+		require.Contains(t, rec.Header().Get("Content-Disposition"), "filename*=")
+	})
+
+	t.Run("download=true also forces attachment header", func(t *testing.T) {
+		client := &stubResourceFileClient{
+			resp: &resourcev1.GetFileResponse{
+				Content:      []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D},
+				ContentType:  "image/png",
+				OriginalName: "avatar.png",
+			},
+		}
+		svcCtx := &svc.ServiceContext{ResourceClient: client}
+		req := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/content?key=000000/20261210/1_pic.png&download=true", nil)
+		rec := httptest.NewRecorder()
+		handleFileContent(svcCtx).ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "attachment", client.lastReq.GetDisposition())
+		require.Contains(t, rec.Header().Get("Content-Disposition"), "attachment")
+	})
 }

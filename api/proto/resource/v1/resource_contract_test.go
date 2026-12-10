@@ -40,8 +40,8 @@ func TestResourceServiceContractAnnotations(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 15 {
-		t.Fatalf("ResourceService RPC 数量异常: got %d want 15", methods.Len())
+	if methods.Len() != 23 {
+		t.Fatalf("ResourceService RPC 数量异常: got %d want 23", methods.Len())
 	}
 
 	commerceInternal := map[string]bool{

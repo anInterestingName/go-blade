@@ -38,6 +38,10 @@ message AttachInfo {
   int64 storage_config_id = 14 [(blade.v1.field).id_string = true];
   // 归属类型：config、default、unbound。
   string storage_state = 15;
+  // 附件备注说明
+  string remark = 16;
+  // 最近修改时间
+  string update_time = 17;
 }
 
 // OssConfigInfo 多租户对象存储配置实体，映射数据库表 blade_oss。
@@ -68,6 +72,12 @@ message OssConfigInfo {
   int32 status = 12;
   // 创建时间
   string create_time = 13;
+  // 外部公开访问端点（空字符串表示回退使用 endpoint）
+  string public_endpoint = 14;
+  // URL 路径风格（1: Path-Style, 0: Virtual-Hosted-Style）
+  int32 use_path_style = 15;
+  // 租户级直传单文件上限字节数（0 表示使用服务默认上限）
+  int64 max_file_size = 16;
 }
 
 // PutFileRequest 上传文件并持久化 blade_attach 元数据请求。
@@ -82,6 +92,8 @@ message PutFileRequest {
   string content_type = 4;
   // 可选指定 OSS 配置编码（为空时使用当前租户已启用的配置或系统默认 Provider）
   string oss_code = 5;
+  // 可选附件备注说明
+  string remark = 6;
 }
 
 // PutFileResponse 上传文件并持久化 blade_attach 元数据响应。
@@ -100,6 +112,10 @@ message GetPresignedURLRequest {
   string object_key = 3;
   // 过期秒数（默认 900 秒）
   int64 expires = 4;
+  // 目标附件主键 ID（GET 下载时优先按 ID 检索）
+  int64 attach_id = 5 [(blade.v1.field).id_string = true];
+  // 响应内容处置方式（"attachment" 或 "inline"，缺省保持默认兼容）
+  string disposition = 6;
 }
 
 // GetPresignedURLResponse 获取对象预签名上传或下载 URL 响应。
@@ -112,6 +128,10 @@ message GetPresignedURLResponse {
   string method = 3;
   // 有效期秒数
   int64 expires = 4;
+  // 是否为对象存储直连预签名 URL（true 为 S3/MinIO 直链，false 为站内/Local 代理）
+  bool direct = 5;
+  // 实际使用的存储驱动标识（如 "minio", "s3", "local", "memory"）
+  string storage_driver = 6;
 }
 
 // ListAttachesRequest 分页查询附件列表请求。
@@ -120,10 +140,14 @@ message ListAttachesRequest {
   int64 current = 1;
   // 每页条数
   int64 size = 2;
-  // 原始文件名模糊匹配
+  // 原始文件名或备注模糊匹配
   string original_name = 3 [(blade.v1.field) = {query_aliases: ["originalName", "name"]}];
   // 扩展名精确过滤
   string extension = 4;
+  // 业务状态过滤（0: 全部, 1: 正常, 2: 停用）
+  int32 status = 5;
+  // 存储归属状态过滤（"config", "default", "unbound"）
+  string storage_state = 6 [(blade.v1.field).query_aliases = "storageState"];
 }
 
 // ListAttachesResponse 分页查询附件列表响应。
@@ -208,6 +232,12 @@ message SaveOssConfigRequest {
   string remark = 10;
   // 状态 (1: 待启用, 2: 启用中)
   int32 status = 11;
+  // 外部公开访问端点
+  string public_endpoint = 12;
+  // URL 路径风格（1: Path-Style, 0: Virtual-Hosted-Style，未传默认 1）
+  optional int32 use_path_style = 13;
+  // 租户级直传单文件上限字节数（0 或 1 MiB..500 MiB）
+  int64 max_file_size = 14;
 }
 
 // SaveOssConfigResponse 新增或修改多租户 OSS 配置响应。
@@ -245,6 +275,8 @@ message GetFileRequest {
   string object_key = 1;
   int64 expires = 2;
   string signature = 3;
+  // 响应内容处置方式（如 "attachment" 或 "inline"，支持 Local download=1 验签）
+  string disposition = 4;
 }
 
 // GetFileResponse 返回文件内容和可信元数据。
@@ -275,6 +307,138 @@ message PutCommerceCoverRequest {
 message GetCommerceCoverResponse {
   string content_type = 1;
   bytes content = 2;
+}
+
+// InitDirectUploadRequest 初始化预签名直传会话请求。
+message InitDirectUploadRequest {
+  // 原始文件名
+  string original_filename = 1 [(blade.v1.field).required = true];
+  // 文件声明字节大小
+  int64 size = 2 [(blade.v1.field).required = true];
+  // 文件 MIME Content-Type
+  string content_type = 3;
+  // 可选附件备注说明
+  string remark = 4;
+  // 可选指定 OSS 配置编码（为空时使用当前租户已启用的配置或系统默认 Provider）
+  string oss_code = 5;
+}
+
+// InitDirectUploadResponse 初始化预签名直传会话响应。
+message InitDirectUploadResponse {
+  // 上传模式："presigned_put" 或 "proxy"
+  string mode = 1;
+  // 上传会话主键 ID
+  int64 upload_id = 2 [(blade.v1.field).id_string = true];
+  // 多租户隔离对象存储 Key
+  string object_key = 3;
+  // 预签名 PUT 目标 URL
+  string upload_url = 4;
+  // 直传 HTTP 方法（如 "PUT"）
+  string method = 5;
+  // 直传时需透传的签名白名单请求头
+  map<string, string> required_headers = 6;
+  // 预签名链接过期秒数
+  int64 expires = 7;
+  // 当前通道生效的单文件最大字节上限
+  int64 max_file_size = 8;
+  // proxy 模式回落代理上传路径
+  string proxy_url = 9;
+}
+
+// CompleteDirectUploadRequest 确认直传完成并校验落库请求。
+message CompleteDirectUploadRequest {
+  // 上传会话主键 ID
+  int64 upload_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// CompleteDirectUploadResponse 确认直传完成响应。
+message CompleteDirectUploadResponse {
+  // 落库生成的附件元数据详情
+  AttachInfo attach = 1;
+}
+
+// AbortDirectUploadRequest 主动中止直传会话并清理远端对象请求。
+message AbortDirectUploadRequest {
+  // 上传会话主键 ID
+  int64 upload_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// AbortDirectUploadResponse 主动中止直传会话响应。
+message AbortDirectUploadResponse {
+  // 是否中止成功
+  bool success = 1;
+}
+
+// GetAttachDetailRequest 查询单条附件详情请求。
+message GetAttachDetailRequest {
+  // 附件主键 ID
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// GetAttachDetailResponse 查询单条附件详情响应。
+message GetAttachDetailResponse {
+  // 附件元数据详情
+  AttachInfo attach = 1;
+}
+
+// UpdateAttachRequest 编辑附件展示文件名与备注请求（不改底层对象 Key）。
+message UpdateAttachRequest {
+  // 附件主键 ID
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 更新后的展示文件名
+  string original_name = 2 [(blade.v1.field).required = true];
+  // 更新后的备注说明
+  string remark = 3;
+}
+
+// UpdateAttachResponse 编辑附件元数据响应。
+message UpdateAttachResponse {
+  // 更新后的附件元数据详情
+  AttachInfo attach = 1;
+}
+
+// UpdateAttachStatusRequest 切换附件启用/停用状态请求。
+message UpdateAttachStatusRequest {
+  // 附件主键 ID
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  // 目标状态（1: 正常, 2: 停用）
+  int32 status = 2 [(blade.v1.field).required = true];
+}
+
+// UpdateAttachStatusResponse 切换附件状态响应。
+message UpdateAttachStatusResponse {
+  // 更新后的附件元数据详情
+  AttachInfo attach = 1;
+}
+
+// GetUploadChannelRequest 查询当前租户有效上传通道能力请求。
+message GetUploadChannelRequest {}
+
+// GetUploadChannelResponse 返回当前租户有效上传通道能力（不含任何密钥、内网端点或桶名）。
+message GetUploadChannelResponse {
+  // 上传模式："presigned_put" 或 "proxy"
+  string mode = 1;
+  // 当前生效存储驱动标识（如 "minio", "s3", "local", "memory"）
+  string storage_driver = 2;
+  // 当前生效 OSS 配置编码（使用默认部署存储时为空）
+  string oss_code = 3;
+  // 当前通道生效的单文件最大字节上限
+  int64 max_file_size = 4;
+}
+
+// GetAttachSummaryRequest 查询附件各状态汇总计数请求。
+message GetAttachSummaryRequest {}
+
+// GetAttachSummaryResponse 返回附件汇总计数响应。
+message GetAttachSummaryResponse {
+  // 全部可见附件数（排除 commerce_private）
+  int64 all = 1;
+  // 启用中附件数 (status = 1)
+  int64 enabled = 2;
+  // 已停用附件数 (status = 2)
+  int64 disabled = 3;
+  // 待核对归属附件数 (storage_fingerprint = '')
+  int64 unbound = 4;
 }
 
 service ResourceService {
@@ -550,6 +714,161 @@ service ResourceService {
       }
       rpc: {
         retryable: false
+      }
+    };
+  }
+
+  // InitDirectUpload 初始化预签名直传会话或返回本地代理上传指引。
+  rpc InitDirectUpload(InitDirectUploadRequest) returns (InitDirectUploadResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/oss/endpoint/direct-upload/init"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // CompleteDirectUpload 核验直传对象大小与文件内容后幂等创建附件元数据。
+  rpc CompleteDirectUpload(CompleteDirectUploadRequest) returns (CompleteDirectUploadResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/oss/endpoint/direct-upload/complete"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "upload_id"
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // AbortDirectUpload 主动中止挂起中的直传会话并尽力清理远端对象。
+  rpc AbortDirectUpload(AbortDirectUploadRequest) returns (AbortDirectUploadResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/oss/endpoint/direct-upload/abort"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "upload_id"
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // GetAttachDetail 查询单条附件元数据详情（排除受保护用途记录）。
+  rpc GetAttachDetail(GetAttachDetailRequest) returns (GetAttachDetailResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-resource/attach/detail"
+        request_mode: QUERY
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["attach:list"]
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+
+  // UpdateAttach 编辑附件展示文件名与备注说明（严禁修改底层对象 Key）。
+  rpc UpdateAttach(UpdateAttachRequest) returns (UpdateAttachResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/attach/update"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["attach:edit"]
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // UpdateAttachStatus 切换附件启用/停用状态。
+  rpc UpdateAttachStatus(UpdateAttachStatusRequest) returns (UpdateAttachStatusResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-resource/attach/status"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["attach:edit"]
+      }
+      rpc: {
+        retryable: false
+      }
+    };
+  }
+
+  // GetUploadChannel 查询当前租户有效上传通道与单文件大小上限（不返回任何密钥、内网端点或桶名）。
+  rpc GetUploadChannel(GetUploadChannelRequest) returns (GetUploadChannelResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-resource/oss/endpoint/upload-channel"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        retryable: true
+      }
+    };
+  }
+
+  // GetAttachSummary 一次查询附件全部、启用、停用与未绑定汇总计数。
+  rpc GetAttachSummary(GetAttachSummaryRequest) returns (GetAttachSummaryResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-resource/attach/summary"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["attach:list"]
+        tenant_mode: REQUIRED
+      }
+      rpc: {
+        retryable: true
       }
     };
   }

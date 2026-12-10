@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +33,10 @@ const (
 
 	// DefaultMaxFileSize 默认单文件最大上传字节数限制（20MB）
 	DefaultMaxFileSize int64 = 20 * 1024 * 1024
+	// DefaultDirectMaxFileSize 默认客户端直传单文件最大字节数限制（100 MiB）
+	DefaultDirectMaxFileSize int64 = 100 * 1024 * 1024
+	// MaxDirectMaxFileSize 客户端直传单文件允许配置的最大上限（500 MiB）
+	MaxDirectMaxFileSize int64 = 500 * 1024 * 1024
 	// DefaultBucketName 默认存储桶名称
 	DefaultBucketName = "blade"
 	// DefaultRegion 默认 S3 区域名称
@@ -41,6 +47,8 @@ const (
 	MaxPresignExpiresSeconds int64 = 604800
 	// MaxPresignExpires 预签名 URL 最大有效期时长（7 天）
 	MaxPresignExpires = time.Duration(MaxPresignExpiresSeconds) * time.Second
+	// defaultHeadReadBytes ReadObjectHead 未指定上限时的默认读取字节数（512 字节）
+	defaultHeadReadBytes int64 = 512
 )
 
 // DefaultAllowedExts 默认允许上传的安全文件扩展名白名单（全小写，含点号）。
@@ -56,6 +64,12 @@ type Config struct {
 	Driver string `json:"driver,default=local"`
 	// Endpoint 对象存储服务访问端点（如 "http://127.0.0.1:9000"）
 	Endpoint string `json:"endpoint,optional"`
+	// PublicEndpoint 客户端直传与预签名下载对外暴露的根地址（如 "https://oss.example.com"）；为空时自动回落至 Endpoint
+	PublicEndpoint string `json:"publicEndpoint,optional"`
+	// UsePathStyle S3 协议是否使用 Path-Style 路径风格；为 nil 时默认 true（兼容 MinIO 与存量配置）
+	UsePathStyle *bool `json:"usePathStyle,optional"`
+	// DirectMaxFileSize 客户端预签名直传单文件最大字节数（默认 100 MiB，上限 500 MiB）
+	DirectMaxFileSize int64 `json:"directMaxFileSize,optional"`
 	// AccessKey 访问密钥 ID
 	AccessKey string `json:"accessKey,optional"`
 	// SecretKey 秘密访问密钥
@@ -88,6 +102,15 @@ func (c Config) normalize() Config {
 		cfg.Driver = DriverLocal
 	}
 	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	cfg.PublicEndpoint = strings.TrimRight(strings.TrimSpace(cfg.PublicEndpoint), "/")
+	if cfg.PublicEndpoint == "" {
+		cfg.PublicEndpoint = cfg.Endpoint
+	}
+	pathStyle := true
+	if cfg.UsePathStyle != nil {
+		pathStyle = *cfg.UsePathStyle
+	}
+	cfg.UsePathStyle = &pathStyle
 	cfg.BucketName = strings.TrimSpace(cfg.BucketName)
 	if cfg.BucketName == "" {
 		cfg.BucketName = DefaultBucketName
@@ -98,6 +121,11 @@ func (c Config) normalize() Config {
 	}
 	if cfg.MaxFileSize <= 0 {
 		cfg.MaxFileSize = DefaultMaxFileSize
+	}
+	if cfg.DirectMaxFileSize <= 0 {
+		cfg.DirectMaxFileSize = DefaultDirectMaxFileSize
+	} else if cfg.DirectMaxFileSize > MaxDirectMaxFileSize {
+		cfg.DirectMaxFileSize = MaxDirectMaxFileSize
 	}
 	if len(cfg.AllowedExts) == 0 {
 		cfg.AllowedExts = append([]string(nil), DefaultAllowedExts...)
@@ -157,6 +185,82 @@ type PresignedURLData struct {
 	Method string `json:"method"`
 	// Expires 有效期秒数
 	Expires int64 `json:"expires"`
+}
+
+// UsePathStyleEnabled 返回当前配置是否启用 S3 Path-Style 路径风格（nil 默认为 true）。
+func (c Config) UsePathStyleEnabled() bool {
+	return c.UsePathStyle == nil || *c.UsePathStyle
+}
+
+// ValidatePublicEndpoint 校验对外预签名根地址是否为合法 HTTP(S) URL，禁止 UserInfo、Query 与 Fragment。
+func ValidatePublicEndpoint(raw string) (*url.URL, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00?#") {
+		return nil, xerr.NewCodeError(xerr.ResourcePublicEndpointInvalid, "PublicEndpoint 须为合法的 HTTP(S) 根地址且不得包含凭据、查询参数或锚点")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, xerr.NewCodeError(xerr.ResourcePublicEndpointInvalid, "PublicEndpoint 地址解析失败")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if (scheme != "http" && scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
+		return nil, xerr.NewCodeError(xerr.ResourcePublicEndpointInvalid, "PublicEndpoint 仅支持合法的 http:// 或 https:// 地址")
+	}
+	if strings.ContainsAny(parsed.Hostname(), " \t\\") {
+		return nil, xerr.NewCodeError(xerr.ResourcePublicEndpointInvalid, "PublicEndpoint 主机名无效")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.RawFragment != "" {
+		return nil, xerr.NewCodeError(xerr.ResourcePublicEndpointInvalid, "PublicEndpoint 不得包含 UserInfo、Query 或 Fragment")
+	}
+	if port := strings.TrimSpace(parsed.Port()); port != "" {
+		p, pErr := strconv.Atoi(port)
+		if pErr != nil || p < 1 || p > 65535 {
+			return nil, xerr.NewCodeError(xerr.ResourcePublicEndpointInvalid, "PublicEndpoint 端口号无效")
+		}
+	}
+	parsed.Scheme = scheme
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	return parsed, nil
+}
+
+// PresignPutOptions 定义客户端直传预签名 PUT URL 的可选约束参数。
+type PresignPutOptions struct {
+	// ContentLength 客户端申报的文件字节数；大于 0 时将 content-length 纳入签名头
+	ContentLength int64
+	// ContentType 可选的客户端上传 Content-Type 约束
+	ContentType string
+}
+
+// PresignGetOptions 定义预签名 GET 下载 URL 的可选响应头覆盖参数。
+type PresignGetOptions struct {
+	// ResponseContentDisposition 可选的响应 Content-Disposition 覆盖值（如 RFC 5987 attachment）
+	ResponseContentDisposition string
+	// ResponseContentType 可选的响应 Content-Type 覆盖值
+	ResponseContentType string
+}
+
+// ObjectInfo 表示对象元数据轻量探测结果（不含响应体内容）。
+type ObjectInfo struct {
+	Size        int64
+	ContentType string
+}
+
+// ObjectStatter 是可选的对象元数据探测接口；S3/MinIO 通过 HTTP HEAD 实现，Local/Memory 通过本地元信息实现。
+type ObjectStatter interface {
+	StatObject(ctx context.Context, objectKey string) (*ObjectInfo, error)
+}
+
+// ObjectHeadReader 是可选的对象头部字节有界读取接口（用于文件头魔数嗅探）。
+type ObjectHeadReader interface {
+	ReadObjectHead(ctx context.Context, objectKey string, maxBytes int64) ([]byte, error)
+}
+
+// DirectPresigner 是支持带强约束参数的客户端直传与受控下载预签名的可选接口（S3/MinIO 实现）。
+type DirectPresigner interface {
+	// PresignedPutURLWithOptions 生成带约束条件的客户端直传 PUT 预签名 URL，并返回客户端必须携带的请求头集合。
+	PresignedPutURLWithOptions(ctx context.Context, originalFilename string, expires time.Duration, opts PresignPutOptions) (objectKey string, uploadURL string, requiredHeaders map[string]string, err error)
+	// PresignedGetURLWithOptions 生成支持响应头覆盖的受控下载 GET 预签名 URL。
+	PresignedGetURLWithOptions(ctx context.Context, objectKey string, expires time.Duration, opts PresignGetOptions) (downloadURL string, err error)
 }
 
 // Provider 定义统一对象存储抽象接口。
@@ -380,6 +484,11 @@ func readBounded(ctx context.Context, reader io.Reader, declaredSize int64, maxF
 		}
 	}
 	return buf.Bytes(), nil
+}
+
+// ResolveSafeContentType 忽略不可信的客户端 MIME 声明，按白名单扩展名与文件魔数推断安全的 Content-Type。
+func ResolveSafeContentType(declaredContentType, filename string, data []byte) string {
+	return resolveContentType(declaredContentType, filename, data)
 }
 
 // resolveContentType 忽略不可信的客户端 MIME 声明，按白名单扩展名与文件魔数推断安全的 Content-Type。

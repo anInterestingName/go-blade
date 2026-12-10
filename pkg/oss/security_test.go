@@ -26,6 +26,9 @@ func TestResolveContentType_IgnoresClientMIMEAndChecksMagic(t *testing.T) {
 	require.Equal(t, "application/octet-stream", resolveContentType("image/png", "fake.png", htmlBytes))
 	require.Equal(t, "application/octet-stream", resolveContentType("text/html", "note.txt", htmlBytes))
 	require.Equal(t, "application/octet-stream", resolveContentType("image/svg+xml", "icon.svg", []byte("<svg onload=alert(1)>")))
+	require.Equal(t, "application/pdf", ResolveSafeContentType("text/html", "report.pdf", pdfBytes))
+	require.Equal(t, "image/png", ResolveSafeContentType("text/html", "avatar.png", pngBytes))
+	require.Equal(t, "application/octet-stream", ResolveSafeContentType("image/png", "fake.png", htmlBytes))
 }
 
 func TestS3Provider_SSRFAndRedirectBlocked(t *testing.T) {

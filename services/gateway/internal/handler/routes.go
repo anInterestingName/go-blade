@@ -569,9 +569,11 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 	// 5. Resource 资源与附件管理微服务代理路由 (/blade-resource/**)
 	if err := registerResourceServiceContractRoutes(server, contractRuntime, func() resourcev1.ResourceServiceClient { return svcCtx.ResourceClient }, ResourceServiceHooks{
 		BindAttachmentStorageToVO:  func(r *resourcev1.BindAttachmentStorageResponse) any { return toBindAttachmentStorageVO(r) },
+		CompleteDirectUploadToVO:   func(r *resourcev1.CompleteDirectUploadResponse) any { return toAttachInfoVO(r.GetAttach()) },
 		DeleteAttachesToVO:         func(r *resourcev1.DeleteAttachesResponse) any { return toAttachDeleteVO(r) },
 		DeleteOssConfigsToVO:       func(r *resourcev1.DeleteOssConfigsResponse) any { return r.GetAffected() },
 		EnableOssConfig:            handleEnableOssConfig(svcCtx),
+		GetAttachDetailToVO:        func(r *resourcev1.GetAttachDetailResponse) any { return toAttachInfoVO(r.GetAttach()) },
 		GetFile:                    handleFileContent(svcCtx),
 		GetPresignedURL:            handleGetPresignedURL(svcCtx),
 		ListAttachesBeforeInvoke:   listAttachesBeforeInvoke,
@@ -579,6 +581,8 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		ListOssConfigsBeforeInvoke: listOssConfigsBeforeInvoke,
 		ListOssConfigsToVO:         func(r *resourcev1.ListOssConfigsResponse) any { return toListOssConfigsVO(r) },
 		PutFile:                    handlePutFile(svcCtx),
+		UpdateAttachToVO:           func(r *resourcev1.UpdateAttachResponse) any { return toAttachInfoVO(r.GetAttach()) },
+		UpdateAttachStatusToVO:     func(r *resourcev1.UpdateAttachStatusResponse) any { return toAttachInfoVO(r.GetAttach()) },
 	}); err != nil {
 		panic(err)
 	}

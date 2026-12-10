@@ -34,6 +34,14 @@ const (
 	ResourceService_SaveOssConfig_FullMethodName         = "/resource.v1.ResourceService/SaveOssConfig"
 	ResourceService_DeleteOssConfigs_FullMethodName      = "/resource.v1.ResourceService/DeleteOssConfigs"
 	ResourceService_EnableOssConfig_FullMethodName       = "/resource.v1.ResourceService/EnableOssConfig"
+	ResourceService_InitDirectUpload_FullMethodName      = "/resource.v1.ResourceService/InitDirectUpload"
+	ResourceService_CompleteDirectUpload_FullMethodName  = "/resource.v1.ResourceService/CompleteDirectUpload"
+	ResourceService_AbortDirectUpload_FullMethodName     = "/resource.v1.ResourceService/AbortDirectUpload"
+	ResourceService_GetAttachDetail_FullMethodName       = "/resource.v1.ResourceService/GetAttachDetail"
+	ResourceService_UpdateAttach_FullMethodName          = "/resource.v1.ResourceService/UpdateAttach"
+	ResourceService_UpdateAttachStatus_FullMethodName    = "/resource.v1.ResourceService/UpdateAttachStatus"
+	ResourceService_GetUploadChannel_FullMethodName      = "/resource.v1.ResourceService/GetUploadChannel"
+	ResourceService_GetAttachSummary_FullMethodName      = "/resource.v1.ResourceService/GetAttachSummary"
 )
 
 // ResourceServiceClient is the client API for ResourceService service.
@@ -70,6 +78,22 @@ type ResourceServiceClient interface {
 	DeleteOssConfigs(ctx context.Context, in *DeleteOssConfigsRequest, opts ...grpc.CallOption) (*DeleteOssConfigsResponse, error)
 	// EnableOssConfig 启用指定的多租户 OSS 存储配置（将同租户其他配置置为待启用）。
 	EnableOssConfig(ctx context.Context, in *EnableOssConfigRequest, opts ...grpc.CallOption) (*EnableOssConfigResponse, error)
+	// InitDirectUpload 初始化预签名直传会话或返回本地代理上传指引。
+	InitDirectUpload(ctx context.Context, in *InitDirectUploadRequest, opts ...grpc.CallOption) (*InitDirectUploadResponse, error)
+	// CompleteDirectUpload 核验直传对象大小与文件内容后幂等创建附件元数据。
+	CompleteDirectUpload(ctx context.Context, in *CompleteDirectUploadRequest, opts ...grpc.CallOption) (*CompleteDirectUploadResponse, error)
+	// AbortDirectUpload 主动中止挂起中的直传会话并尽力清理远端对象。
+	AbortDirectUpload(ctx context.Context, in *AbortDirectUploadRequest, opts ...grpc.CallOption) (*AbortDirectUploadResponse, error)
+	// GetAttachDetail 查询单条附件元数据详情（排除受保护用途记录）。
+	GetAttachDetail(ctx context.Context, in *GetAttachDetailRequest, opts ...grpc.CallOption) (*GetAttachDetailResponse, error)
+	// UpdateAttach 编辑附件展示文件名与备注说明（严禁修改底层对象 Key）。
+	UpdateAttach(ctx context.Context, in *UpdateAttachRequest, opts ...grpc.CallOption) (*UpdateAttachResponse, error)
+	// UpdateAttachStatus 切换附件启用/停用状态。
+	UpdateAttachStatus(ctx context.Context, in *UpdateAttachStatusRequest, opts ...grpc.CallOption) (*UpdateAttachStatusResponse, error)
+	// GetUploadChannel 查询当前租户有效上传通道与单文件大小上限（不返回任何密钥、内网端点或桶名）。
+	GetUploadChannel(ctx context.Context, in *GetUploadChannelRequest, opts ...grpc.CallOption) (*GetUploadChannelResponse, error)
+	// GetAttachSummary 一次查询附件全部、启用、停用与未绑定汇总计数。
+	GetAttachSummary(ctx context.Context, in *GetAttachSummaryRequest, opts ...grpc.CallOption) (*GetAttachSummaryResponse, error)
 }
 
 type resourceServiceClient struct {
@@ -230,6 +254,86 @@ func (c *resourceServiceClient) EnableOssConfig(ctx context.Context, in *EnableO
 	return out, nil
 }
 
+func (c *resourceServiceClient) InitDirectUpload(ctx context.Context, in *InitDirectUploadRequest, opts ...grpc.CallOption) (*InitDirectUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InitDirectUploadResponse)
+	err := c.cc.Invoke(ctx, ResourceService_InitDirectUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *resourceServiceClient) CompleteDirectUpload(ctx context.Context, in *CompleteDirectUploadRequest, opts ...grpc.CallOption) (*CompleteDirectUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteDirectUploadResponse)
+	err := c.cc.Invoke(ctx, ResourceService_CompleteDirectUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *resourceServiceClient) AbortDirectUpload(ctx context.Context, in *AbortDirectUploadRequest, opts ...grpc.CallOption) (*AbortDirectUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AbortDirectUploadResponse)
+	err := c.cc.Invoke(ctx, ResourceService_AbortDirectUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *resourceServiceClient) GetAttachDetail(ctx context.Context, in *GetAttachDetailRequest, opts ...grpc.CallOption) (*GetAttachDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAttachDetailResponse)
+	err := c.cc.Invoke(ctx, ResourceService_GetAttachDetail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *resourceServiceClient) UpdateAttach(ctx context.Context, in *UpdateAttachRequest, opts ...grpc.CallOption) (*UpdateAttachResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateAttachResponse)
+	err := c.cc.Invoke(ctx, ResourceService_UpdateAttach_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *resourceServiceClient) UpdateAttachStatus(ctx context.Context, in *UpdateAttachStatusRequest, opts ...grpc.CallOption) (*UpdateAttachStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateAttachStatusResponse)
+	err := c.cc.Invoke(ctx, ResourceService_UpdateAttachStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *resourceServiceClient) GetUploadChannel(ctx context.Context, in *GetUploadChannelRequest, opts ...grpc.CallOption) (*GetUploadChannelResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetUploadChannelResponse)
+	err := c.cc.Invoke(ctx, ResourceService_GetUploadChannel_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *resourceServiceClient) GetAttachSummary(ctx context.Context, in *GetAttachSummaryRequest, opts ...grpc.CallOption) (*GetAttachSummaryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAttachSummaryResponse)
+	err := c.cc.Invoke(ctx, ResourceService_GetAttachSummary_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ResourceServiceServer is the server API for ResourceService service.
 // All implementations must embed UnimplementedResourceServiceServer
 // for forward compatibility.
@@ -264,6 +368,22 @@ type ResourceServiceServer interface {
 	DeleteOssConfigs(context.Context, *DeleteOssConfigsRequest) (*DeleteOssConfigsResponse, error)
 	// EnableOssConfig 启用指定的多租户 OSS 存储配置（将同租户其他配置置为待启用）。
 	EnableOssConfig(context.Context, *EnableOssConfigRequest) (*EnableOssConfigResponse, error)
+	// InitDirectUpload 初始化预签名直传会话或返回本地代理上传指引。
+	InitDirectUpload(context.Context, *InitDirectUploadRequest) (*InitDirectUploadResponse, error)
+	// CompleteDirectUpload 核验直传对象大小与文件内容后幂等创建附件元数据。
+	CompleteDirectUpload(context.Context, *CompleteDirectUploadRequest) (*CompleteDirectUploadResponse, error)
+	// AbortDirectUpload 主动中止挂起中的直传会话并尽力清理远端对象。
+	AbortDirectUpload(context.Context, *AbortDirectUploadRequest) (*AbortDirectUploadResponse, error)
+	// GetAttachDetail 查询单条附件元数据详情（排除受保护用途记录）。
+	GetAttachDetail(context.Context, *GetAttachDetailRequest) (*GetAttachDetailResponse, error)
+	// UpdateAttach 编辑附件展示文件名与备注说明（严禁修改底层对象 Key）。
+	UpdateAttach(context.Context, *UpdateAttachRequest) (*UpdateAttachResponse, error)
+	// UpdateAttachStatus 切换附件启用/停用状态。
+	UpdateAttachStatus(context.Context, *UpdateAttachStatusRequest) (*UpdateAttachStatusResponse, error)
+	// GetUploadChannel 查询当前租户有效上传通道与单文件大小上限（不返回任何密钥、内网端点或桶名）。
+	GetUploadChannel(context.Context, *GetUploadChannelRequest) (*GetUploadChannelResponse, error)
+	// GetAttachSummary 一次查询附件全部、启用、停用与未绑定汇总计数。
+	GetAttachSummary(context.Context, *GetAttachSummaryRequest) (*GetAttachSummaryResponse, error)
 	mustEmbedUnimplementedResourceServiceServer()
 }
 
@@ -318,6 +438,30 @@ func (UnimplementedResourceServiceServer) DeleteOssConfigs(context.Context, *Del
 }
 func (UnimplementedResourceServiceServer) EnableOssConfig(context.Context, *EnableOssConfigRequest) (*EnableOssConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EnableOssConfig not implemented")
+}
+func (UnimplementedResourceServiceServer) InitDirectUpload(context.Context, *InitDirectUploadRequest) (*InitDirectUploadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InitDirectUpload not implemented")
+}
+func (UnimplementedResourceServiceServer) CompleteDirectUpload(context.Context, *CompleteDirectUploadRequest) (*CompleteDirectUploadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteDirectUpload not implemented")
+}
+func (UnimplementedResourceServiceServer) AbortDirectUpload(context.Context, *AbortDirectUploadRequest) (*AbortDirectUploadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AbortDirectUpload not implemented")
+}
+func (UnimplementedResourceServiceServer) GetAttachDetail(context.Context, *GetAttachDetailRequest) (*GetAttachDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAttachDetail not implemented")
+}
+func (UnimplementedResourceServiceServer) UpdateAttach(context.Context, *UpdateAttachRequest) (*UpdateAttachResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateAttach not implemented")
+}
+func (UnimplementedResourceServiceServer) UpdateAttachStatus(context.Context, *UpdateAttachStatusRequest) (*UpdateAttachStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateAttachStatus not implemented")
+}
+func (UnimplementedResourceServiceServer) GetUploadChannel(context.Context, *GetUploadChannelRequest) (*GetUploadChannelResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetUploadChannel not implemented")
+}
+func (UnimplementedResourceServiceServer) GetAttachSummary(context.Context, *GetAttachSummaryRequest) (*GetAttachSummaryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAttachSummary not implemented")
 }
 func (UnimplementedResourceServiceServer) mustEmbedUnimplementedResourceServiceServer() {}
 func (UnimplementedResourceServiceServer) testEmbeddedByValue()                         {}
@@ -610,6 +754,150 @@ func _ResourceService_EnableOssConfig_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ResourceService_InitDirectUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InitDirectUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).InitDirectUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_InitDirectUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).InitDirectUpload(ctx, req.(*InitDirectUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ResourceService_CompleteDirectUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteDirectUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).CompleteDirectUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_CompleteDirectUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).CompleteDirectUpload(ctx, req.(*CompleteDirectUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ResourceService_AbortDirectUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AbortDirectUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).AbortDirectUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_AbortDirectUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).AbortDirectUpload(ctx, req.(*AbortDirectUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ResourceService_GetAttachDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAttachDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).GetAttachDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_GetAttachDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).GetAttachDetail(ctx, req.(*GetAttachDetailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ResourceService_UpdateAttach_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateAttachRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).UpdateAttach(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_UpdateAttach_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).UpdateAttach(ctx, req.(*UpdateAttachRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ResourceService_UpdateAttachStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateAttachStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).UpdateAttachStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_UpdateAttachStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).UpdateAttachStatus(ctx, req.(*UpdateAttachStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ResourceService_GetUploadChannel_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetUploadChannelRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).GetUploadChannel(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_GetUploadChannel_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).GetUploadChannel(ctx, req.(*GetUploadChannelRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ResourceService_GetAttachSummary_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAttachSummaryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ResourceServiceServer).GetAttachSummary(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ResourceService_GetAttachSummary_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ResourceServiceServer).GetAttachSummary(ctx, req.(*GetAttachSummaryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ResourceService_ServiceDesc is the grpc.ServiceDesc for ResourceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -676,6 +964,38 @@ var ResourceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EnableOssConfig",
 			Handler:    _ResourceService_EnableOssConfig_Handler,
+		},
+		{
+			MethodName: "InitDirectUpload",
+			Handler:    _ResourceService_InitDirectUpload_Handler,
+		},
+		{
+			MethodName: "CompleteDirectUpload",
+			Handler:    _ResourceService_CompleteDirectUpload_Handler,
+		},
+		{
+			MethodName: "AbortDirectUpload",
+			Handler:    _ResourceService_AbortDirectUpload_Handler,
+		},
+		{
+			MethodName: "GetAttachDetail",
+			Handler:    _ResourceService_GetAttachDetail_Handler,
+		},
+		{
+			MethodName: "UpdateAttach",
+			Handler:    _ResourceService_UpdateAttach_Handler,
+		},
+		{
+			MethodName: "UpdateAttachStatus",
+			Handler:    _ResourceService_UpdateAttachStatus_Handler,
+		},
+		{
+			MethodName: "GetUploadChannel",
+			Handler:    _ResourceService_GetUploadChannel_Handler,
+		},
+		{
+			MethodName: "GetAttachSummary",
+			Handler:    _ResourceService_GetAttachSummary_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

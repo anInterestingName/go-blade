@@ -36,11 +36,28 @@ type LocalProvider struct {
 	objects map[string]memoryObject
 }
 
+var (
+	_ Provider         = (*LocalProvider)(nil)
+	_ ObjectStatter    = (*LocalProvider)(nil)
+	_ ObjectHeadReader = (*LocalProvider)(nil)
+)
+
 // NewLocalProvider 构造并返回一个 LocalProvider 实例。
 func NewLocalProvider(cfg Config) (*LocalProvider, error) {
+	hasExplicitPublic := strings.TrimSpace(cfg.PublicEndpoint) != ""
 	normalized := cfg.normalize()
+	if hasExplicitPublic {
+		parsedPublic, err := ValidatePublicEndpoint(normalized.PublicEndpoint)
+		if err != nil {
+			return nil, err
+		}
+		normalized.PublicEndpoint = strings.TrimRight(parsedPublic.String(), "/")
+	}
 	if normalized.Endpoint == "" {
 		normalized.Endpoint = "http://127.0.0.1:8000"
+	}
+	if normalized.PublicEndpoint == "" {
+		normalized.PublicEndpoint = normalized.Endpoint
 	}
 	if normalized.SecretKey == "" {
 		key := make([]byte, 32)
@@ -296,6 +313,94 @@ func (p *LocalProvider) GetObject(ctx context.Context, objectKey string) (io.Rea
 	return io.NopCloser(bytes.NewReader(obj.data)), nil
 }
 
+// StatObject 轻量检查内存或本地磁盘对象是否存在，并返回对象大小与类型。
+func (p *LocalProvider) StatObject(ctx context.Context, objectKey string) (*ObjectInfo, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
+	if err != nil {
+		return nil, err
+	}
+
+	if p.useFilesystem() {
+		fullPath, err := p.resolveLocalFilePath(cleanedKey)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(fullPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
+			}
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
+		}
+		return &ObjectInfo{
+			Size: info.Size(),
+		}, nil
+	}
+
+	p.mu.RLock()
+	obj, exists := p.objects[cleanedKey]
+	p.mu.RUnlock()
+	if !exists {
+		return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
+	}
+	return &ObjectInfo{
+		Size:        int64(len(obj.data)),
+		ContentType: obj.contentType,
+	}, nil
+}
+
+// ReadObjectHead 读取本地磁盘或内存对象前 maxBytes 字节供魔数探测，避免全量加载大文件。
+func (p *LocalProvider) ReadObjectHead(ctx context.Context, objectKey string, maxBytes int64) ([]byte, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = defaultHeadReadBytes
+	}
+
+	if p.useFilesystem() {
+		fullPath, err := p.resolveLocalFilePath(cleanedKey)
+		if err != nil {
+			return nil, err
+		}
+		f, err := os.Open(fullPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
+			}
+			return nil, err
+		}
+		defer f.Close()
+		return io.ReadAll(io.LimitReader(f, maxBytes))
+	}
+
+	p.mu.RLock()
+	obj, exists := p.objects[cleanedKey]
+	p.mu.RUnlock()
+	if !exists {
+		return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
+	}
+	n := len(obj.data)
+	if int64(n) > maxBytes {
+		n = int(maxBytes)
+	}
+	out := make([]byte, n)
+	copy(out, obj.data[:n])
+	return out, nil
+}
+
 // DeleteObject 从内存或本地磁盘删除指定 objectKey 的对象。
 func (p *LocalProvider) DeleteObject(ctx context.Context, objectKey string) error {
 	if ctx != nil && ctx.Err() != nil {
@@ -343,6 +448,12 @@ func (p *LocalProvider) PresignedPutURL(ctx context.Context, originalFilename st
 
 // PresignedGetURL 为指定 objectKey 生成带有 HMAC-SHA256 签名的本地预签名下载 URL。
 func (p *LocalProvider) PresignedGetURL(ctx context.Context, objectKey string, expires time.Duration) (string, error) {
+	return p.PresignedGetURLWithOptions(ctx, objectKey, expires, PresignGetOptions{})
+}
+
+// PresignedGetURLWithOptions 为指定 objectKey 生成支持可选下载处置标记的本地预签名 GET URL。
+// 当 disposition 为 "attachment" 时附加 download=1 并将其纳入 5 段 HMAC 签名载荷；为 "" 或 "inline" 时保持原 4 段载荷向后兼容。
+func (p *LocalProvider) PresignedGetURLWithOptions(ctx context.Context, objectKey string, expires time.Duration, opts PresignGetOptions) (string, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -351,11 +462,30 @@ func (p *LocalProvider) PresignedGetURL(ctx context.Context, objectKey string, e
 	if err != nil {
 		return "", err
 	}
-	return p.buildSignedURL("GET", cleanedKey, expires)
+	disp, err := normalizeLocalDisposition(opts.ResponseContentDisposition)
+	if err != nil {
+		return "", err
+	}
+	return p.buildSignedURLWithDisposition("GET", cleanedKey, expires, disp)
+}
+
+func normalizeLocalDisposition(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" || trimmed == "inline" || strings.HasPrefix(trimmed, "inline;") {
+		return "", nil
+	}
+	if trimmed == "attachment" || strings.HasPrefix(trimmed, "attachment;") {
+		return "attachment", nil
+	}
+	return "", xerr.NewCodeError(xerr.RequestParamError, "不支持的 Content-Disposition 类型")
 }
 
 // buildSignedURL 使用 HMAC-SHA256 构造带有过期时间戳与签名的 URL。
 func (p *LocalProvider) buildSignedURL(method string, objectKey string, expires time.Duration) (string, error) {
+	return p.buildSignedURLWithDisposition(method, objectKey, expires, "")
+}
+
+func (p *LocalProvider) buildSignedURLWithDisposition(method string, objectKey string, expires time.Duration, disposition string) (string, error) {
 	if expires == 0 {
 		expires = DefaultPresignExpires
 	}
@@ -363,7 +493,12 @@ func (p *LocalProvider) buildSignedURL(method string, objectKey string, expires 
 		return "", xerr.NewCodeError(xerr.RequestParamError, "预签名有效期必须在 1 至 604800 秒之间")
 	}
 	expUnix := time.Now().UTC().Add(expires).Unix()
-	payload := fmt.Sprintf("%s\n%s\n%s\n%d", strings.ToUpper(method), p.cfg.BucketName, objectKey, expUnix)
+	var payload string
+	if disposition == "" {
+		payload = fmt.Sprintf("%s\n%s\n%s\n%d", strings.ToUpper(method), p.cfg.BucketName, objectKey, expUnix)
+	} else {
+		payload = fmt.Sprintf("%s\n%s\n%s\n%d\n%s", strings.ToUpper(method), p.cfg.BucketName, objectKey, expUnix, disposition)
+	}
 
 	mac := hmac.New(sha256.New, []byte(p.cfg.SecretKey))
 	_, _ = mac.Write([]byte(payload))
@@ -374,12 +509,24 @@ func (p *LocalProvider) buildSignedURL(method string, objectKey string, expires 
 	q.Set("X-Blade-AccessKey", p.cfg.AccessKey)
 	q.Set("X-Blade-Expires", strconv.FormatInt(expUnix, 10))
 	q.Set("X-Blade-Signature", sig)
+	if disposition == "attachment" {
+		q.Set("download", "1")
+	}
 
-	return fmt.Sprintf("%s/%s/%s?%s", p.cfg.Endpoint, p.cfg.BucketName, escapeObjectKeyPath(objectKey), q.Encode()), nil
+	baseURL := p.cfg.PublicEndpoint
+	if baseURL == "" {
+		baseURL = p.cfg.Endpoint
+	}
+	return fmt.Sprintf("%s/%s/%s?%s", baseURL, p.cfg.BucketName, escapeObjectKeyPath(objectKey), q.Encode()), nil
 }
 
 // VerifyGetSignature 校验本地对象的短期读取签名，签名绑定方法、桶、完整租户路径和过期时间。
 func (p *LocalProvider) VerifyGetSignature(ctx context.Context, objectKey string, expires int64, signature string) error {
+	return p.VerifyGetSignatureWithDisposition(ctx, objectKey, expires, signature, "")
+}
+
+// VerifyGetSignatureWithDisposition 校验本地对象的短期读取签名，同时校验下载处置标记（""/"inline" 走 4 段，"attachment" 走 5 段）。
+func (p *LocalProvider) VerifyGetSignatureWithDisposition(ctx context.Context, objectKey string, expires int64, signature string, disposition string) error {
 	key, err := cleanTenantObjectKey(ctx, objectKey)
 	if err != nil {
 		return err
@@ -391,7 +538,16 @@ func (p *LocalProvider) VerifyGetSignature(ctx context.Context, objectKey string
 	if err != nil {
 		return xerr.NewCodeError(xerr.Forbidden, "资源签名无效")
 	}
-	payload := fmt.Sprintf("GET\n%s\n%s\n%d", p.cfg.BucketName, key, expires)
+	normDisp, dispErr := normalizeLocalDisposition(disposition)
+	if dispErr != nil {
+		return xerr.NewCodeError(xerr.Forbidden, "资源签名无效")
+	}
+	var payload string
+	if normDisp == "" {
+		payload = fmt.Sprintf("GET\n%s\n%s\n%d", p.cfg.BucketName, key, expires)
+	} else {
+		payload = fmt.Sprintf("GET\n%s\n%s\n%d\n%s", p.cfg.BucketName, key, expires, normDisp)
+	}
 	mac := hmac.New(sha256.New, []byte(p.cfg.SecretKey))
 	_, _ = mac.Write([]byte(payload))
 	if !hmac.Equal(provided, mac.Sum(nil)) {

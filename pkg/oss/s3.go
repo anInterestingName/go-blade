@@ -30,17 +30,26 @@ const (
 	unsignedPayload  = "UNSIGNED-PAYLOAD"
 )
 
+var (
+	_ Provider         = (*S3Provider)(nil)
+	_ ObjectStatter    = (*S3Provider)(nil)
+	_ ObjectHeadReader = (*S3Provider)(nil)
+	_ DirectPresigner  = (*S3Provider)(nil)
+)
+
 // S3Provider 实现基于标准 HTTP 与 AWS Signature Version 4 的 S3 / MinIO 存储驱动。
 // 零第三方 SDK 依赖，100% 兼容 MinIO、AWS S3 及阿里云 OSS 等 S3 协议兼容存储。
 type S3Provider struct {
-	cfg        Config
-	endpoint   *url.URL
-	httpClient *http.Client
-	nowFunc    func() time.Time
+	cfg             Config
+	endpoint        *url.URL
+	presignEndpoint *url.URL
+	httpClient      *http.Client
+	nowFunc         func() time.Time
 }
 
 // NewS3Provider 构造并返回一个 S3Provider 实例。
 func NewS3Provider(cfg Config) (*S3Provider, error) {
+	hasExplicitPublic := strings.TrimSpace(cfg.PublicEndpoint) != ""
 	normalized := cfg.normalize()
 	if normalized.Endpoint == "" {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "S3/MinIO 存储驱动缺少 endpoint 配置")
@@ -48,6 +57,14 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 	parsedURL, err := url.Parse(normalized.Endpoint)
 	if err != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("无效的 S3 endpoint 地址: %s", normalized.Endpoint))
+	}
+	presignURL := parsedURL
+	if hasExplicitPublic {
+		presignURL, err = ValidatePublicEndpoint(normalized.PublicEndpoint)
+		if err != nil {
+			return nil, err
+		}
+		normalized.PublicEndpoint = strings.TrimRight(presignURL.String(), "/")
 	}
 	normalized.AccessKey = strings.TrimSpace(normalized.AccessKey)
 	if normalized.AccessKey == "" {
@@ -62,7 +79,10 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 		AllowPrivateEndpoint: normalized.AllowPrivateEndpoint,
 		AllowedEndpointHosts: normalized.AllowedEndpointHosts,
 	}
-	if err := httputil.ValidateRemoteEndpoint(context.Background(), normalized.Endpoint, remoteOpts); err != nil {
+	validateCtx, cancelValidate := context.WithTimeout(context.Background(), 3*time.Second)
+	err = httputil.ValidateRemoteEndpoint(validateCtx, normalized.Endpoint, remoteOpts)
+	cancelValidate()
+	if err != nil {
 		return nil, err
 	}
 
@@ -78,8 +98,9 @@ func NewS3Provider(cfg Config) (*S3Provider, error) {
 	}
 
 	return &S3Provider{
-		cfg:      normalized,
-		endpoint: parsedURL,
+		cfg:             normalized,
+		endpoint:        parsedURL,
+		presignEndpoint: presignURL,
 		httpClient: &http.Client{
 			Timeout:   60 * time.Second,
 			Transport: transport,
@@ -270,8 +291,7 @@ func (p *S3Provider) PutObject(ctx context.Context, originalFilename string, rea
 	}
 	defer prepared.cleanup()
 
-	targetURL, canonicalURI := p.buildObjectURL(objectKey)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, prepared.body)
+	req, targetURL, canonicalURI, err := p.newInternalRequest(ctx, http.MethodPut, objectKey, prepared.body)
 	if err != nil {
 		return nil, err
 	}
@@ -315,8 +335,7 @@ func (p *S3Provider) GetObject(ctx context.Context, objectKey string) (io.ReadCl
 		return nil, err
 	}
 
-	targetURL, canonicalURI := p.buildObjectURL(cleanedKey)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	req, _, canonicalURI, err := p.newInternalRequest(ctx, http.MethodGet, cleanedKey, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +362,99 @@ func (p *S3Provider) GetObject(ctx context.Context, objectKey string) (io.ReadCl
 	return resp.Body, nil
 }
 
+// StatObject 使用 AWS Signature Version 4 签名向 S3/MinIO 发起轻量 HEAD Object 请求探测对象存在性与大小。
+func (p *S3Provider) StatObject(ctx context.Context, objectKey string) (*ObjectInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
+	if err != nil {
+		return nil, err
+	}
+
+	req, _, canonicalURI, err := p.newInternalRequest(ctx, http.MethodHead, cleanedKey, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	p.signRequestV4(req, canonicalURI, nil)
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("s3 StatObject failed with status %d", resp.StatusCode)
+	}
+
+	return &ObjectInfo{
+		Size:        resp.ContentLength,
+		ContentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
+	}, nil
+}
+
+// ReadObjectHead 使用 Range 请求向内网 S3/MinIO 端点仅读取对象前 maxBytes 字节供魔数探测，兼容 200 与 206 响应。
+func (p *S3Provider) ReadObjectHead(ctx context.Context, objectKey string, maxBytes int64) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	cleanedKey, err := cleanTenantObjectKey(ctx, objectKey)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = defaultHeadReadBytes
+	}
+
+	req, _, canonicalURI, err := p.newInternalRequest(ctx, http.MethodGet, cleanedKey, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", maxBytes-1))
+	p.signRequestV4(req, canonicalURI, nil)
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4*1024))
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, xerr.NewCodeError(xerr.NotFound, "请求的对象文件不存在")
+	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		if strings.HasSuffix(strings.TrimSpace(resp.Header.Get("Content-Range")), "/0") {
+			return []byte{}, nil
+		}
+		return nil, fmt.Errorf("s3 ReadObjectHead failed with status %d", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return nil, fmt.Errorf("s3 ReadObjectHead failed with status %d", resp.StatusCode)
+	}
+
+	head, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return nil, err
+	}
+	return head, nil
+}
+
 // DeleteObject 使用 AWS Signature Version 4 签名向 S3/MinIO 发起 DELETE Object 请求。
 func (p *S3Provider) DeleteObject(ctx context.Context, objectKey string) error {
 	if ctx == nil {
@@ -354,8 +466,7 @@ func (p *S3Provider) DeleteObject(ctx context.Context, objectKey string) error {
 		return err
 	}
 
-	targetURL, canonicalURI := p.buildObjectURL(cleanedKey)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, targetURL, nil)
+	req, _, canonicalURI, err := p.newInternalRequest(ctx, http.MethodDelete, cleanedKey, nil)
 	if err != nil {
 		return err
 	}
@@ -380,23 +491,68 @@ func (p *S3Provider) DeleteObject(ctx context.Context, objectKey string) error {
 
 // PresignedPutURL 生成多租户隔离的对象 Key 以及标准 S3 Query-String Presigned PUT URL（AWS4-HMAC-SHA256）。
 func (p *S3Provider) PresignedPutURL(ctx context.Context, originalFilename string, expires time.Duration) (string, string, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return "", "", ctx.Err()
-	}
-
-	objectKey, err := buildTenantObjectKeyWithExts(ctx, originalFilename, p.cfg.AllowedExts)
-	if err != nil {
-		return "", "", err
-	}
-	signedURL, err := p.presignURL(http.MethodPut, objectKey, expires)
+	objectKey, signedURL, _, err := p.PresignedPutURLWithOptions(ctx, originalFilename, expires, PresignPutOptions{})
 	if err != nil {
 		return "", "", err
 	}
 	return objectKey, signedURL, nil
 }
 
+// PresignedPutURLWithOptions 生成带强约束参数的客户端直传 PUT 预签名 URL，并返回客户端需携带的请求头集合。
+func (p *S3Provider) PresignedPutURLWithOptions(ctx context.Context, originalFilename string, expires time.Duration, opts PresignPutOptions) (string, string, map[string]string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", "", nil, ctx.Err()
+	}
+	if opts.ContentLength < 0 {
+		return "", "", nil, xerr.NewCodeError(xerr.RequestParamError, "文件大小不能为负数")
+	}
+	maxDirect := p.cfg.DirectMaxFileSize
+	if maxDirect <= 0 {
+		maxDirect = DefaultDirectMaxFileSize
+	}
+	if opts.ContentLength > maxDirect {
+		return "", "", nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("直传文件大小超出限制（最大允许 %d 字节）", maxDirect))
+	}
+
+	objectKey, err := buildTenantObjectKeyWithExts(ctx, originalFilename, p.cfg.AllowedExts)
+	if err != nil {
+		return "", "", nil, err
+	}
+
+	signedHeaders := make(map[string]string)
+	requiredHeaders := make(map[string]string)
+	if opts.ContentLength > 0 {
+		lenStr := strconv.FormatInt(opts.ContentLength, 10)
+		signedHeaders["content-length"] = lenStr
+		requiredHeaders["content-length"] = lenStr
+	}
+	if ct := strings.TrimSpace(opts.ContentType); ct != "" {
+		if strings.ContainsAny(ct, "\r\n\x00") {
+			return "", "", nil, xerr.NewCodeError(xerr.RequestParamError, "Content-Type 包含非法字符")
+		}
+		signedHeaders["content-type"] = ct
+		requiredHeaders["content-type"] = ct
+	}
+
+	signedURL, err := p.presignURLWithParams(presignParams{
+		method:        http.MethodPut,
+		objectKey:     objectKey,
+		expires:       expires,
+		signedHeaders: signedHeaders,
+	})
+	if err != nil {
+		return "", "", nil, err
+	}
+	return objectKey, signedURL, requiredHeaders, nil
+}
+
 // PresignedGetURL 生成指定对象的标准 S3 Query-String Presigned GET URL（AWS4-HMAC-SHA256）。
 func (p *S3Provider) PresignedGetURL(ctx context.Context, objectKey string, expires time.Duration) (string, error) {
+	return p.PresignedGetURLWithOptions(ctx, objectKey, expires, PresignGetOptions{})
+}
+
+// PresignedGetURLWithOptions 生成支持 response-content-disposition 等响应头覆写的 S3 Query-String Presigned GET URL。
+func (p *S3Provider) PresignedGetURLWithOptions(ctx context.Context, objectKey string, expires time.Duration, opts PresignGetOptions) (string, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -405,19 +561,62 @@ func (p *S3Provider) PresignedGetURL(ctx context.Context, objectKey string, expi
 	if err != nil {
 		return "", err
 	}
-	return p.presignURL(http.MethodGet, cleanedKey, expires)
+
+	extraQuery := url.Values{}
+	if disp := strings.TrimSpace(opts.ResponseContentDisposition); disp != "" {
+		if strings.ContainsAny(disp, "\r\n\x00") {
+			return "", xerr.NewCodeError(xerr.RequestParamError, "响应头参数包含非法字符")
+		}
+		extraQuery.Set("response-content-disposition", disp)
+	}
+	if ct := strings.TrimSpace(opts.ResponseContentType); ct != "" {
+		if strings.ContainsAny(ct, "\r\n\x00") {
+			return "", xerr.NewCodeError(xerr.RequestParamError, "响应头参数包含非法字符")
+		}
+		extraQuery.Set("response-content-type", ct)
+	}
+
+	return p.presignURLWithParams(presignParams{
+		method:     http.MethodGet,
+		objectKey:  cleanedKey,
+		expires:    expires,
+		extraQuery: extraQuery,
+	})
 }
 
-// buildObjectURL 构建 Path-Style 的 S3 对象完整 URL 与规范化 URI 路径。
+func (p *S3Provider) newInternalRequest(ctx context.Context, method, objectKey string, body io.Reader) (*http.Request, string, string, error) {
+	targetURL, canonicalURI, hostHeader := p.buildObjectURLFor(p.endpoint, objectKey)
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
+	if err != nil {
+		return nil, "", "", err
+	}
+	req.Host = hostHeader
+	req.Header.Set("Host", hostHeader)
+	return req, targetURL, canonicalURI, nil
+}
+
+// buildObjectURL 使用内网端点构建 S3 对象完整 URL 与规范化 URI 路径。
 func (p *S3Provider) buildObjectURL(objectKey string) (fullURL string, canonicalURI string) {
-	basePath := strings.TrimRight(p.endpoint.Path, "/")
+	fullURL, canonicalURI, _ = p.buildObjectURLFor(p.endpoint, objectKey)
+	return fullURL, canonicalURI
+}
+
+// buildObjectURLFor 根据给定端点与路径风格（Path-Style 或 Virtual-Hosted-Style）构建目标 URL、CanonicalURI 与 Host 头。
+func (p *S3Provider) buildObjectURLFor(base *url.URL, objectKey string) (fullURL string, canonicalURI string, hostHeader string) {
+	basePath := strings.TrimRight(base.Path, "/")
 	escapedKey := escapeObjectKeyPath(objectKey)
-	canonicalURI = fmt.Sprintf("%s/%s/%s", basePath, s3URIEscape(p.cfg.BucketName, true), escapedKey)
+	if p.cfg.UsePathStyleEnabled() {
+		hostHeader = base.Host
+		canonicalURI = fmt.Sprintf("%s/%s/%s", basePath, s3URIEscape(p.cfg.BucketName, true), escapedKey)
+	} else {
+		hostHeader = fmt.Sprintf("%s.%s", p.cfg.BucketName, base.Host)
+		canonicalURI = fmt.Sprintf("%s/%s", basePath, escapedKey)
+	}
 	if !strings.HasPrefix(canonicalURI, "/") {
 		canonicalURI = "/" + canonicalURI
 	}
-	fullURL = fmt.Sprintf("%s://%s%s", p.endpoint.Scheme, p.endpoint.Host, canonicalURI)
-	return fullURL, canonicalURI
+	fullURL = fmt.Sprintf("%s://%s%s", base.Scheme, hostHeader, canonicalURI)
+	return fullURL, canonicalURI, hostHeader
 }
 
 // signRequestV4 对标准 HTTP 请求注入 AWS Signature Version 4 请求头（Authorization, X-Amz-Date, X-Amz-Content-Sha256）。
@@ -430,7 +629,10 @@ func (p *S3Provider) signRequestV4Hash(req *http.Request, canonicalURI string, p
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 
-	host := p.endpoint.Host
+	host := strings.TrimSpace(req.Host)
+	if host == "" {
+		host = p.endpoint.Host
+	}
 	req.Host = host
 	req.Header.Set("Host", host)
 	req.Header.Set("X-Amz-Date", amzDate)
@@ -443,6 +645,9 @@ func (p *S3Provider) signRequestV4Hash(req *http.Request, canonicalURI string, p
 	}
 	if ct := strings.TrimSpace(req.Header.Get("Content-Type")); ct != "" {
 		headersToSign["content-type"] = ct
+	}
+	if rng := strings.TrimSpace(req.Header.Get("Range")); rng != "" {
+		headersToSign["range"] = rng
 	}
 
 	var signedHeaderNames []string
@@ -492,8 +697,25 @@ func (p *S3Provider) signRequestV4Hash(req *http.Request, canonicalURI string, p
 	req.Header.Set("Authorization", authHeader)
 }
 
+type presignParams struct {
+	method        string
+	objectKey     string
+	expires       time.Duration
+	signedHeaders map[string]string
+	extraQuery    url.Values
+}
+
 // presignURL 生成符合 AWS Signature Version 4 规范的 Query-String 预签名 URL。
 func (p *S3Provider) presignURL(method string, objectKey string, expires time.Duration) (string, error) {
+	return p.presignURLWithParams(presignParams{
+		method:    method,
+		objectKey: objectKey,
+		expires:   expires,
+	})
+}
+
+func (p *S3Provider) presignURLWithParams(params presignParams) (string, error) {
+	expires := params.expires
 	if expires <= 0 {
 		expires = DefaultPresignExpires
 	}
@@ -501,8 +723,8 @@ func (p *S3Provider) presignURL(method string, objectKey string, expires time.Du
 	if expSeconds <= 0 {
 		expSeconds = 1
 	}
-	if expSeconds > 604800 {
-		expSeconds = 604800 // S3 V4 预签名最长 7 天
+	if expSeconds > MaxPresignExpiresSeconds {
+		expSeconds = MaxPresignExpiresSeconds // S3 V4 预签名最长 7 天
 	}
 
 	now := p.nowFunc().UTC()
@@ -510,23 +732,55 @@ func (p *S3Provider) presignURL(method string, objectKey string, expires time.Du
 	dateStamp := now.Format("20060102")
 	credentialScope := fmt.Sprintf("%s/%s/%s/%s", dateStamp, p.cfg.Region, awsV4Service, awsV4RequestType)
 
-	targetURL, canonicalURI := p.buildObjectURL(objectKey)
+	presignBase := p.presignEndpoint
+	if presignBase == nil {
+		presignBase = p.endpoint
+	}
+	targetURL, canonicalURI, signHost := p.buildObjectURLFor(presignBase, params.objectKey)
+
+	headersToSign := map[string]string{
+		"host": signHost,
+	}
+	for k, v := range params.signedHeaders {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		tv := strings.TrimSpace(v)
+		if lk != "" && tv != "" {
+			headersToSign[lk] = tv
+		}
+	}
+	signedHeaderNames := make([]string, 0, len(headersToSign))
+	for k := range headersToSign {
+		signedHeaderNames = append(signedHeaderNames, k)
+	}
+	sort.Strings(signedHeaderNames)
+
+	var canonicalHeaders strings.Builder
+	for _, k := range signedHeaderNames {
+		canonicalHeaders.WriteString(k)
+		canonicalHeaders.WriteByte(':')
+		canonicalHeaders.WriteString(headersToSign[k])
+		canonicalHeaders.WriteByte('\n')
+	}
+	signedHeaders := strings.Join(signedHeaderNames, ";")
+
 	query := url.Values{}
+	for k, vs := range params.extraQuery {
+		for _, v := range vs {
+			query.Add(k, v)
+		}
+	}
 	query.Set("X-Amz-Algorithm", awsV4Algorithm)
 	query.Set("X-Amz-Credential", fmt.Sprintf("%s/%s", p.cfg.AccessKey, credentialScope))
 	query.Set("X-Amz-Date", amzDate)
 	query.Set("X-Amz-Expires", strconv.FormatInt(expSeconds, 10))
-	query.Set("X-Amz-SignedHeaders", "host")
+	query.Set("X-Amz-SignedHeaders", signedHeaders)
 
 	canonicalQuery := buildCanonicalQueryString(query)
-	canonicalHeaders := fmt.Sprintf("host:%s\n", p.endpoint.Host)
-	signedHeaders := "host"
-
 	canonicalRequest := strings.Join([]string{
-		method,
+		params.method,
 		canonicalURI,
 		canonicalQuery,
-		canonicalHeaders,
+		canonicalHeaders.String(),
 		signedHeaders,
 		unsignedPayload,
 	}, "\n")

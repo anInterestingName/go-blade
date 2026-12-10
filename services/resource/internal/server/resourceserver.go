@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -60,6 +62,10 @@ func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileReq
 	if originalFilename == "" {
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "文件名不能为空", "File name is required"))
 	}
+	remark, err := validateAttachRemark(ctx, req.GetRemark())
+	if err != nil {
+		return nil, err
+	}
 
 	provider, identity, err := s.uploadStorage(ctx, s.svcCtx.DB, req.GetOssCode())
 	if err != nil {
@@ -98,6 +104,7 @@ func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileReq
 		Extension:          ext,
 		AttachSize:         ossFile.Size,
 		ContentType:        ossFile.ContentType,
+		Remark:             remark,
 		Status:             1,
 	}
 	if purpose == publicCover {
@@ -185,7 +192,7 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 
 	method := strings.ToUpper(strings.TrimSpace(req.GetMethod()))
 	if method == "" {
-		if strings.TrimSpace(req.GetObjectKey()) != "" {
+		if strings.TrimSpace(req.GetObjectKey()) != "" || req.GetAttachId() > 0 {
 			method = http.MethodGet
 		} else {
 			method = http.MethodPut
@@ -202,7 +209,7 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 
 	switch method {
 	case http.MethodPut:
-		if req.GetObjectKey() != "" {
+		if req.GetObjectKey() != "" || req.GetAttachId() > 0 {
 			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "直传不允许覆盖既有对象", "Direct upload cannot overwrite an existing object"))
 		}
 		filename := strings.TrimSpace(req.GetFilename())
@@ -225,33 +232,85 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 		}, nil
 
 	case http.MethodGet:
-		objectKey := strings.TrimSpace(req.GetObjectKey())
-		if objectKey == "" {
-			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "缺少 objectKey 参数", "The objectKey parameter is required"))
+		if req.GetAttachId() < 0 {
+			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "附件 ID 无效", "Invalid attachment ID"))
 		}
-		attach, aErr := s.findAttachment(ctx, objectKey)
+		objectKey := strings.TrimSpace(req.GetObjectKey())
+		if req.GetAttachId() == 0 && objectKey == "" {
+			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "缺少 attach_id 或 object_key 参数", "The attach_id or object_key parameter is required"))
+		}
+		disposition := strings.ToLower(strings.TrimSpace(req.GetDisposition()))
+		if disposition != "" && disposition != "attachment" && disposition != "inline" {
+			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "disposition 仅支持 attachment 或 inline", "disposition must be attachment or inline"))
+		}
+
+		attach, aErr := s.findAttachmentForPresign(ctx, req.GetAttachId(), objectKey)
 		if aErr != nil {
 			return nil, aErr
 		}
 		if attach.Purpose == commercePrivate {
-			return nil, status.Error(codes.PermissionDenied, i18n.Text(ctx, "私有资料须通过购买权益下载", "A purchase entitlement is required to download this private file"))
+			return nil, status.Error(codes.PermissionDenied, fmt.Sprintf("BIZ_ERR:%d:%s",
+				xerr.ResourceAttachPurposeImmutable,
+				i18n.Text(ctx, "私有资料须通过购买权益下载", "A purchase entitlement is required to download this private file"),
+			))
 		}
-		provider, aErr := s.attachmentProvider(ctx, attach)
+		if attach.Status != 1 {
+			return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.ResourceAttachDisabled, xerr.MapErrMsgCtx(ctx, xerr.ResourceAttachDisabled)))
+		}
+		provider, cfg, aErr := s.attachmentProviderConfigDB(ctx, s.svcCtx.DB, attach)
 		if aErr != nil {
 			return nil, aErr
 		}
-		downloadURL, pErr := provider.PresignedGetURL(ctx, objectKey, expires)
+
+		var (
+			downloadURL   string
+			pErr          error
+			direct        bool
+			storageDriver = cfg.Driver
+		)
+		if dp, ok := provider.(oss.DirectPresigner); ok {
+			safeCT := normalizePresignResponseContentType(attach.ContentType)
+			opts := oss.PresignGetOptions{
+				ResponseContentType: safeCT,
+			}
+			if disposition == "attachment" {
+				opts.ResponseContentDisposition = formatAttachmentContentDisposition(attach.OriginalName)
+			} else if disposition == "inline" {
+				if isSafeInlineContentType(safeCT) {
+					opts.ResponseContentDisposition = "inline"
+				} else {
+					opts.ResponseContentDisposition = formatAttachmentContentDisposition(attach.OriginalName)
+				}
+			}
+			downloadURL, pErr = dp.PresignedGetURLWithOptions(ctx, attach.Name, expires, opts)
+			direct = true
+		} else if local, ok := provider.(*oss.LocalProvider); ok {
+			var opts oss.PresignGetOptions
+			if disposition != "" {
+				opts.ResponseContentDisposition = disposition
+			}
+			rawURL, err := local.PresignedGetURLWithOptions(ctx, attach.Name, expires, opts)
+			if err != nil {
+				pErr = err
+			} else {
+				downloadURL = localSignedLink(attach.Name, rawURL)
+			}
+			direct = false
+			storageDriver = oss.DriverLocal
+		} else {
+			downloadURL, pErr = provider.PresignedGetURL(ctx, attach.Name, expires)
+			direct = false
+		}
 		if pErr != nil {
 			return nil, xerr.ToGrpcError(pErr)
 		}
-		if _, local := provider.(*oss.LocalProvider); local {
-			downloadURL = localSignedLink(objectKey, downloadURL)
-		}
 		return &resourcev1.GetPresignedURLResponse{
-			ObjectKey: objectKey,
-			Url:       downloadURL,
-			Method:    http.MethodGet,
-			Expires:   int64(expires.Seconds()),
+			ObjectKey:     attach.Name,
+			Url:           downloadURL,
+			Method:        http.MethodGet,
+			Expires:       int64(expires.Seconds()),
+			Direct:        direct,
+			StorageDriver: storageDriver,
 		}, nil
 
 	default:
@@ -271,13 +330,33 @@ func (s *ResourceServer) ListAttaches(ctx context.Context, req *resourcev1.ListA
 	}
 	current, size := database.NormalizePage(reqCurrent, reqSize, 10, 100)
 
-	db := s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).Where("is_deleted = 0 AND purpose <> ?", commercePrivate)
+	db := s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).
+		Where("tenant_id = ? AND is_deleted = 0 AND purpose <> ?", tenant.FromTenant(ctx), commercePrivate)
 	if req != nil {
 		if orig := strings.TrimSpace(req.GetOriginalName()); orig != "" {
-			db = db.Where("original_name LIKE ?", "%"+orig+"%")
+			pattern := "%" + orig + "%"
+			db = db.Where("(original_name LIKE ? OR remark LIKE ?)", pattern, pattern)
 		}
 		if ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.GetExtension())), "."); ext != "" {
 			db = db.Where("extension = ?", ext)
+		}
+		if st := req.GetStatus(); st != 0 {
+			if st != 1 && st != 2 {
+				return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "状态筛选仅支持 0、1 或 2", "Status filter must be 0, 1, or 2"))
+			}
+			db = db.Where("status = ?", st)
+		}
+		if storageState := strings.ToLower(strings.TrimSpace(req.GetStorageState())); storageState != "" {
+			switch storageState {
+			case "unbound":
+				db = db.Where("storage_fingerprint = ''")
+			case "default":
+				db = db.Where("storage_fingerprint <> '' AND storage_config_id = 0")
+			case "config":
+				db = db.Where("storage_fingerprint <> '' AND storage_config_id > 0")
+			default:
+				return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "存储归属状态仅支持 config、default 或 unbound", "storage_state must be config, default, or unbound"))
+			}
 		}
 	}
 
@@ -371,10 +450,111 @@ func (s *ResourceServer) ListOssConfigs(ctx context.Context, req *resourcev1.Lis
 	}, nil
 }
 
+// GetUploadChannel 查询当前租户有效上传通道能力与单文件上限（严禁返回任何密钥、内网端点或桶名）。
+func (s *ResourceServer) GetUploadChannel(ctx context.Context, _ *resourcev1.GetUploadChannelRequest) (*resourcev1.GetUploadChannelResponse, error) {
+	if _, err := jwt.RequireTenantClaims(ctx); err != nil {
+		return nil, err
+	}
+	provider, _, cfg, ossCode, err := s.uploadStorageWithConfigAndCode(ctx, s.svcCtx.DB, "")
+	if err != nil {
+		return nil, err
+	}
+	storageDriver := normalizeDriver(cfg.Driver)
+	if storageDriver == "" {
+		storageDriver = oss.DriverMemory
+	}
+	if _, isDirect := provider.(oss.DirectPresigner); isDirect {
+		return &resourcev1.GetUploadChannelResponse{
+			Mode:          "presigned_put",
+			StorageDriver: storageDriver,
+			OssCode:       ossCode,
+			MaxFileSize:   effectiveDirectMaxFileSize(cfg),
+		}, nil
+	}
+	return &resourcev1.GetUploadChannelResponse{
+		Mode:          "proxy",
+		StorageDriver: storageDriver,
+		OssCode:       ossCode,
+		MaxFileSize:   oss.DefaultMaxFileSize,
+	}, nil
+}
+
+// GetAttachSummary 单条 SQL 聚合查询当前租户非受保护附件的全部、启用、停用与未绑定汇总计数。
+func (s *ResourceServer) GetAttachSummary(ctx context.Context, _ *resourcev1.GetAttachSummaryRequest) (*resourcev1.GetAttachSummaryResponse, error) {
+	if s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "resource database not initialized")
+	}
+
+	type attachSummaryRow struct {
+		Total    int64 `gorm:"column:total"`
+		Enabled  int64 `gorm:"column:enabled"`
+		Disabled int64 `gorm:"column:disabled"`
+		Unbound  int64 `gorm:"column:unbound"`
+	}
+	var row attachSummaryRow
+	err := s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).
+		Select(
+			"COUNT(*) AS total",
+			"COALESCE(SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END), 0) AS enabled",
+			"COALESCE(SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END), 0) AS disabled",
+			"COALESCE(SUM(CASE WHEN storage_fingerprint = '' THEN 1 ELSE 0 END), 0) AS unbound",
+		).
+		Where("tenant_id = ? AND is_deleted = 0 AND purpose <> ?", tenant.FromTenant(ctx), commercePrivate).
+		Scan(&row).Error
+	if err != nil {
+		logger.Component("resource.server").Error(ctx, "query attach summary failed",
+			logger.Event("resource.attach.summary.failed"),
+			logger.Err(err),
+		)
+		return nil, status.Error(codes.Internal, "query attach summary failed")
+	}
+	return &resourcev1.GetAttachSummaryResponse{
+		All:      row.Total,
+		Enabled:  row.Enabled,
+		Disabled: row.Disabled,
+		Unbound:  row.Unbound,
+	}, nil
+}
+
+func normalizePresignResponseContentType(raw string) string {
+	ct := strings.TrimSpace(raw)
+	if ct == "" || strings.ContainsAny(ct, "\r\n\x00") {
+		return "application/octet-stream"
+	}
+	base, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		base = strings.Split(ct, ";")[0]
+	}
+	base = strings.ToLower(strings.TrimSpace(base))
+	if !isSafeInlineContentType(base) {
+		return "application/octet-stream"
+	}
+	return base
+}
+
+func isSafeInlineContentType(ct string) bool {
+	base, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		base = strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	} else {
+		base = strings.ToLower(strings.TrimSpace(base))
+	}
+	switch base {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf":
+		return true
+	default:
+		return false
+	}
+}
+
 func toProtoAttach(a model.Attach) *resourcev1.AttachInfo {
 	createTime := ""
 	if !a.CreateTime.IsZero() {
 		createTime = a.CreateTime.Format("2006-01-02 15:04:05")
+	}
+	updateTime := ""
+	if !a.UpdateTime.IsZero() {
+		updateTime = a.UpdateTime.Format("2006-01-02 15:04:05")
 	}
 	return &resourcev1.AttachInfo{
 		Id:              a.ID.Int64(),
@@ -392,6 +572,8 @@ func toProtoAttach(a model.Attach) *resourcev1.AttachInfo {
 		CreateTime:      createTime,
 		StorageConfigId: a.StorageConfigID.Int64(),
 		StorageState:    attachmentStorageState(a),
+		Remark:          a.Remark,
+		UpdateTime:      updateTime,
 	}
 }
 
@@ -401,18 +583,21 @@ func toProtoOssConfig(c model.OssConfig) *resourcev1.OssConfigInfo {
 		createTime = c.CreateTime.Format("2006-01-02 15:04:05")
 	}
 	return &resourcev1.OssConfigInfo{
-		Id:         c.ID.Int64(),
-		TenantId:   c.TenantID,
-		Category:   c.Category,
-		OssCode:    c.OssCode,
-		Endpoint:   c.Endpoint,
-		AccessKey:  c.AccessKey,
-		SecretKey:  maskedSecret(c.SecretKey.String()),
-		BucketName: c.BucketName,
-		Region:     c.Region,
-		BaseDir:    c.BaseDir,
-		Remark:     c.Remark,
-		Status:     int32(c.Status),
-		CreateTime: createTime,
+		Id:             c.ID.Int64(),
+		TenantId:       c.TenantID,
+		Category:       c.Category,
+		OssCode:        c.OssCode,
+		Endpoint:       c.Endpoint,
+		AccessKey:      c.AccessKey,
+		SecretKey:      maskedSecret(c.SecretKey.String()),
+		BucketName:     c.BucketName,
+		Region:         c.Region,
+		BaseDir:        c.BaseDir,
+		Remark:         c.Remark,
+		Status:         int32(c.Status),
+		CreateTime:     createTime,
+		PublicEndpoint: c.PublicEndpoint,
+		UsePathStyle:   int32(c.UsePathStyle),
+		MaxFileSize:    c.MaxFileSize,
 	}
 }

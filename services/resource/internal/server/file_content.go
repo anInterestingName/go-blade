@@ -29,10 +29,14 @@ func localSignedLink(key, signedURL string) string {
 	if err != nil {
 		return ""
 	}
+	pq := parsed.Query()
 	q := url.Values{}
 	q.Set("key", key)
-	q.Set("expires", parsed.Query().Get("X-Blade-Expires"))
-	q.Set("signature", parsed.Query().Get("X-Blade-Signature"))
+	q.Set("expires", pq.Get("X-Blade-Expires"))
+	q.Set("signature", pq.Get("X-Blade-Signature"))
+	if dl := pq.Get("download"); dl != "" {
+		q.Set("download", dl)
+	}
 	return "/blade-resource/attach/content?" + q.Encode()
 }
 
@@ -83,7 +87,7 @@ func (s *ResourceServer) GetFile(ctx context.Context, req *resourcev1.GetFileReq
 			if !ok {
 				return nil, status.Error(codes.InvalidArgument, "该存储驱动不支持本地签名读取")
 			}
-			if err := local.VerifyGetSignature(ctx, key, req.Expires, req.Signature); err != nil {
+			if err := local.VerifyGetSignatureWithDisposition(ctx, key, req.Expires, req.Signature, req.GetDisposition()); err != nil {
 				return nil, xerr.ToGrpcError(err)
 			}
 		}

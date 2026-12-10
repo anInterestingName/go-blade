@@ -54,6 +54,36 @@ components:
         default: "000000"
       description: 租户编号（默认顶级管理租户 000000）
   schemas:
+    AbortDirectUploadRequest:
+      type: object
+      additionalProperties: false
+      required: [upload_id]
+      properties:
+        upload_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    AbortDirectUploadResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        success:
+          type: boolean
+    AbortDirectUploadResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/AbortDirectUploadResponse'
+          nullable: true
     AcceptConsentChallengeRequest:
       type: object
       properties:
@@ -644,6 +674,10 @@ components:
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         storage_state:
+          type: string
+        remark:
+          type: string
+        update_time:
           type: string
     AuditLogInfo:
       type: object
@@ -1905,6 +1939,37 @@ components:
           nullable: true
         revision:
           type: string
+          nullable: true
+    CompleteDirectUploadRequest:
+      type: object
+      additionalProperties: false
+      required: [upload_id]
+      properties:
+        upload_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    CompleteDirectUploadResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        attach:
+          $ref: '#/components/schemas/AttachInfo'
+    CompleteDirectUploadResponseVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/CompleteDirectUploadResponse'
           nullable: true
     ConfirmPasswordResetRequest:
       type: object
@@ -3504,6 +3569,59 @@ components:
           type: string
         appearance:
           $ref: '#/components/schemas/AppearanceDefaults'
+    GetAttachDetailResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        attach:
+          $ref: '#/components/schemas/AttachInfo'
+    GetAttachDetailResponseVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetAttachDetailResponse'
+          nullable: true
+    GetAttachSummaryResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        all:
+          type: string
+          format: int64
+        enabled:
+          type: string
+          format: int64
+        disabled:
+          type: string
+          format: int64
+        unbound:
+          type: string
+          format: int64
+    GetAttachSummaryResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetAttachSummaryResponse'
+          nullable: true
     GetAuditLogResponse:
       type: object
       additionalProperties: false
@@ -3831,6 +3949,10 @@ components:
         expires:
           type: string
           format: int64
+        direct:
+          type: boolean
+        storage_driver:
+          type: string
     GetPresignedURLResponseResponse:
       type: object
       required: [code, success, msg, data]
@@ -4161,6 +4283,34 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/GetTopMenuMenuIdsResponse'
+          nullable: true
+    GetUploadChannelResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+        storage_driver:
+          type: string
+        oss_code:
+          type: string
+        max_file_size:
+          type: string
+          format: int64
+    GetUploadChannelResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetUploadChannelResponse'
           nullable: true
     GetUserDetailResponse:
       type: object
@@ -4509,6 +4659,65 @@ components:
           type: string
         create_time:
           type: string
+    InitDirectUploadRequest:
+      type: object
+      additionalProperties: false
+      required: [original_filename, size]
+      properties:
+        original_filename:
+          type: string
+        size:
+          type: string
+          format: int64
+        content_type:
+          type: string
+        remark:
+          type: string
+        oss_code:
+          type: string
+    InitDirectUploadResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+        upload_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        object_key:
+          type: string
+        upload_url:
+          type: string
+        method:
+          type: string
+        required_headers:
+          type: object
+          additionalProperties:
+            type: string
+        expires:
+          type: string
+          format: int64
+        max_file_size:
+          type: string
+          format: int64
+        proxy_url:
+          type: string
+    InitDirectUploadResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/InitDirectUploadResponse'
+          nullable: true
     InventorySKUOption:
       type: object
       additionalProperties: false
@@ -6789,6 +6998,14 @@ components:
           format: int32
         create_time:
           type: string
+        public_endpoint:
+          type: string
+        use_path_style:
+          type: integer
+          format: int32
+        max_file_size:
+          type: string
+          format: int64
     PanelIDRequest:
       type: object
       additionalProperties: false
@@ -8500,6 +8717,8 @@ components:
         content_type:
           type: string
         oss_code:
+          type: string
+        remark:
           type: string
     PutFileResponse:
       type: object
@@ -10243,6 +10462,17 @@ components:
           type: integer
           format: int32
           nullable: true
+        public_endpoint:
+          type: string
+          nullable: true
+        use_path_style:
+          type: integer
+          format: int32
+          nullable: true
+        max_file_size:
+          type: string
+          format: int64
+          nullable: true
     SaveOssConfigResponse:
       type: object
       additionalProperties: false
@@ -11820,6 +12050,75 @@ components:
           type: string
         label:
           type: string
+    UpdateAttachRequest:
+      type: object
+      additionalProperties: false
+      required: [id, original_name]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        original_name:
+          type: string
+        remark:
+          type: string
+    UpdateAttachResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        attach:
+          $ref: '#/components/schemas/AttachInfo'
+    UpdateAttachResponseVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/UpdateAttachResponse'
+          nullable: true
+    UpdateAttachStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        status:
+          type: integer
+          format: int32
+    UpdateAttachStatusResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        attach:
+          $ref: '#/components/schemas/AttachInfo'
+    UpdateAttachStatusResponseVOResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      x-vo-adapter: true
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/UpdateAttachStatusResponse'
+          nullable: true
     UpdateMailPolicyRequest:
       type: object
       additionalProperties: false
@@ -19274,6 +19573,41 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-resource/attach/detail:
+    get:
+      operationId: ResourceService_GetAttachDetail
+      tags: [ResourceService]
+      summary: ResourceService.GetAttachDetail
+      x-rpc: /resource.v1.ResourceService/GetAttachDetail
+      x-access: permission
+      x-permissions: ['attach:list']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetAttachDetailResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-resource/attach/list:
     get:
       operationId: ResourceService_ListAttaches
@@ -19305,6 +19639,17 @@ paths:
           schema:
             type: string
         - name: extension
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: storage_state
           in: query
           required: false
           schema:
@@ -19364,6 +19709,101 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-resource/attach/status:
+    post:
+      operationId: ResourceService_UpdateAttachStatus
+      tags: [ResourceService]
+      summary: ResourceService.UpdateAttachStatus
+      x-rpc: /resource.v1.ResourceService/UpdateAttachStatus
+      x-access: permission
+      x-permissions: ['attach:edit']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAttachStatusRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateAttachStatusResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-resource/attach/summary:
+    get:
+      operationId: ResourceService_GetAttachSummary
+      tags: [ResourceService]
+      summary: ResourceService.GetAttachSummary
+      x-rpc: /resource.v1.ResourceService/GetAttachSummary
+      x-access: permission
+      x-permissions: ['attach:list']
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetAttachSummaryResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-resource/attach/update:
+    post:
+      operationId: ResourceService_UpdateAttach
+      tags: [ResourceService]
+      summary: ResourceService.UpdateAttach
+      x-rpc: /resource.v1.ResourceService/UpdateAttach
+      x-access: permission
+      x-permissions: ['attach:edit']
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAttachRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateAttachResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-resource/oss/enable:
     post:
       operationId: ResourceService_EnableOssConfig
@@ -19394,6 +19834,103 @@ paths:
               schema:
                 type: string
                 format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-resource/oss/endpoint/direct-upload/abort:
+    post:
+      operationId: ResourceService_AbortDirectUpload
+      tags: [ResourceService]
+      summary: ResourceService.AbortDirectUpload
+      x-rpc: /resource.v1.ResourceService/AbortDirectUpload
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AbortDirectUploadRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AbortDirectUploadResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-resource/oss/endpoint/direct-upload/complete:
+    post:
+      operationId: ResourceService_CompleteDirectUpload
+      tags: [ResourceService]
+      summary: ResourceService.CompleteDirectUpload
+      x-rpc: /resource.v1.ResourceService/CompleteDirectUpload
+      x-access: authenticated
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteDirectUploadRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompleteDirectUploadResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-resource/oss/endpoint/direct-upload/init:
+    post:
+      operationId: ResourceService_InitDirectUpload
+      tags: [ResourceService]
+      summary: ResourceService.InitDirectUpload
+      x-rpc: /resource.v1.ResourceService/InitDirectUpload
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitDirectUploadRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InitDirectUploadResponseResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19462,6 +19999,32 @@ paths:
               schema:
                 type: string
                 format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-resource/oss/endpoint/upload-channel:
+    get:
+      operationId: ResourceService_GetUploadChannel
+      tags: [ResourceService]
+      summary: ResourceService.GetUploadChannel
+      x-rpc: /resource.v1.ResourceService/GetUploadChannel
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetUploadChannelResponseResponse'
         "401":
           description: 未认证或令牌失效
         "403":

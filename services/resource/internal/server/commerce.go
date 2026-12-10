@@ -183,10 +183,23 @@ func (s *ResourceServer) statCoverObject(ctx context.Context, db *gorm.DB, a mod
 			return err
 		}
 	}
-	r, err := p.GetObject(ctx, a.Name)
+	statCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if statter, ok := p.(oss.ObjectStatter); ok {
+		info, statErr := statter.StatObject(statCtx, a.Name)
+		if statErr != nil {
+			return status.Error(codes.Unavailable, "封面暂不可用")
+		}
+		if info.Size >= 0 && info.Size != a.AttachSize {
+			return status.Error(codes.FailedPrecondition, "封面内容不可用")
+		}
+		return nil
+	}
+	r, err := p.GetObject(statCtx, a.Name)
 	if err != nil {
 		return status.Error(codes.Unavailable, "封面暂不可用")
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, 64*1024))
 	_ = r.Close()
 	return nil
 }

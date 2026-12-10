@@ -12,18 +12,26 @@ import (
 	"gorm.io/gorm"
 )
 
-// NewEmbeddedResourceServer 使用指定的共享 GORM 数据库与 MQ Broker 构造真实的 ResourceServiceServer 实例并自动迁移附件与 OSS 配置表模型。
+// NewEmbeddedResourceServer 使用指定的共享 GORM 数据库与 MQ Broker 构造真实的 ResourceServiceServer 实例并自动迁移附件、上传会话与 OSS 配置表模型。
 func NewEmbeddedResourceServer(db *gorm.DB, broker mq.Broker) (resourcev1.ResourceServiceServer, error) {
-	if db != nil {
-		if err := db.AutoMigrate(&model.Attach{}, &model.OssConfig{}); err != nil {
+	return NewEmbeddedResourceServerWithOSS(db, broker, oss.Config{
+		Driver: oss.DriverMemory,
+	})
+}
+
+// NewEmbeddedResourceServerWithOSS 允许自定义 OSS 基础配置（例如测试环境中启用 AllowPrivateEndpoint 联调本地 Mock S3）。
+func NewEmbeddedResourceServerWithOSS(db *gorm.DB, broker mq.Broker, ossCfg oss.Config) (resourcev1.ResourceServiceServer, error) {
+	if db != nil && db.Dialector != nil && db.Dialector.Name() != "postgres" {
+		if err := db.AutoMigrate(&model.Attach{}, &model.OssConfig{}, &model.AttachUploadSession{}); err != nil {
 			return nil, err
 		}
 	}
+	if ossCfg.Driver == "" {
+		ossCfg.Driver = oss.DriverMemory
+	}
 	c := config.Config{
 		CryptoMasterKey: "testkit-resource-crypto-master-key",
-		OSS: oss.Config{
-			Driver: oss.DriverMemory,
-		},
+		OSS:             ossCfg,
 	}
 	if broker == nil {
 		enabled := false

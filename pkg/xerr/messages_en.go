@@ -129,4 +129,15 @@ var codeMsgMapEN = map[int]string{
 	MailHeaderInjection:        "Mail header fields cannot contain line breaks or control characters",
 	MailTestRateLimited:        "Too many test email attempts. Please try again later.",
 	MailDeliveryFailed:         "Email delivery failed. Check the mail channel diagnostics.",
+
+	ResourceUploadSessionNotFound:     "Upload session not found or access denied",
+	ResourceUploadSessionExpired:      "Upload session has expired. Please start a new upload.",
+	ResourceUploadSessionStateInvalid: "This operation is not allowed for the current upload session state",
+	ResourceUploadObjectMissing:       "Uploaded object was not found in storage. Please upload again.",
+	ResourceUploadSizeMismatch:        "Uploaded object size does not match the declared size or exceeds the limit",
+	ResourceUploadContentInvalid:      "Uploaded file content or extension failed security validation",
+	ResourceAttachDisabled:            "This attachment is disabled and cannot be previewed, downloaded, or shared",
+	ResourceAttachPurposeImmutable:    "Protected attachment purpose cannot be accessed or modified through standard attachment APIs",
+	ResourceStorageChanged:            "Storage configuration has changed or been disabled. Please restart the upload.",
+	ResourcePublicEndpointInvalid:     "Public endpoint must be a valid HTTP(S) URL without credentials, query parameters, or fragments",
 }

@@ -54,7 +54,11 @@ type AttachInfo struct {
 	// 上传时绑定的配置 ID，0 表示默认存储或待核对的存量记录。
 	StorageConfigId int64 `protobuf:"varint,14,opt,name=storage_config_id,json=storageConfigId,proto3" json:"storage_config_id,omitempty"`
 	// 归属类型：config、default、unbound。
-	StorageState  string `protobuf:"bytes,15,opt,name=storage_state,json=storageState,proto3" json:"storage_state,omitempty"`
+	StorageState string `protobuf:"bytes,15,opt,name=storage_state,json=storageState,proto3" json:"storage_state,omitempty"`
+	// 附件备注说明
+	Remark string `protobuf:"bytes,16,opt,name=remark,proto3" json:"remark,omitempty"`
+	// 最近修改时间
+	UpdateTime    string `protobuf:"bytes,17,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -194,6 +198,20 @@ func (x *AttachInfo) GetStorageState() string {
 	return ""
 }
 
+func (x *AttachInfo) GetRemark() string {
+	if x != nil {
+		return x.Remark
+	}
+	return ""
+}
+
+func (x *AttachInfo) GetUpdateTime() string {
+	if x != nil {
+		return x.UpdateTime
+	}
+	return ""
+}
+
 // OssConfigInfo 多租户对象存储配置实体，映射数据库表 blade_oss。
 type OssConfigInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -222,7 +240,13 @@ type OssConfigInfo struct {
 	// 状态 (1: 待启用, 2: 当前启用中)
 	Status int32 `protobuf:"varint,12,opt,name=status,proto3" json:"status,omitempty"`
 	// 创建时间
-	CreateTime    string `protobuf:"bytes,13,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	CreateTime string `protobuf:"bytes,13,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 外部公开访问端点（空字符串表示回退使用 endpoint）
+	PublicEndpoint string `protobuf:"bytes,14,opt,name=public_endpoint,json=publicEndpoint,proto3" json:"public_endpoint,omitempty"`
+	// URL 路径风格（1: Path-Style, 0: Virtual-Hosted-Style）
+	UsePathStyle int32 `protobuf:"varint,15,opt,name=use_path_style,json=usePathStyle,proto3" json:"use_path_style,omitempty"`
+	// 租户级直传单文件上限字节数（0 表示使用服务默认上限）
+	MaxFileSize   int64 `protobuf:"varint,16,opt,name=max_file_size,json=maxFileSize,proto3" json:"max_file_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -348,6 +372,27 @@ func (x *OssConfigInfo) GetCreateTime() string {
 	return ""
 }
 
+func (x *OssConfigInfo) GetPublicEndpoint() string {
+	if x != nil {
+		return x.PublicEndpoint
+	}
+	return ""
+}
+
+func (x *OssConfigInfo) GetUsePathStyle() int32 {
+	if x != nil {
+		return x.UsePathStyle
+	}
+	return 0
+}
+
+func (x *OssConfigInfo) GetMaxFileSize() int64 {
+	if x != nil {
+		return x.MaxFileSize
+	}
+	return 0
+}
+
 // PutFileRequest 上传文件并持久化 blade_attach 元数据请求。
 type PutFileRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -360,7 +405,9 @@ type PutFileRequest struct {
 	// 文件 MIME Content-Type
 	ContentType string `protobuf:"bytes,4,opt,name=content_type,json=contentType,proto3" json:"content_type,omitempty"`
 	// 可选指定 OSS 配置编码（为空时使用当前租户已启用的配置或系统默认 Provider）
-	OssCode       string `protobuf:"bytes,5,opt,name=oss_code,json=ossCode,proto3" json:"oss_code,omitempty"`
+	OssCode string `protobuf:"bytes,5,opt,name=oss_code,json=ossCode,proto3" json:"oss_code,omitempty"`
+	// 可选附件备注说明
+	Remark        string `protobuf:"bytes,6,opt,name=remark,proto3" json:"remark,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -430,6 +477,13 @@ func (x *PutFileRequest) GetOssCode() string {
 	return ""
 }
 
+func (x *PutFileRequest) GetRemark() string {
+	if x != nil {
+		return x.Remark
+	}
+	return ""
+}
+
 // PutFileResponse 上传文件并持久化 blade_attach 元数据响应。
 type PutFileResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -486,7 +540,11 @@ type GetPresignedURLRequest struct {
 	// 对象存储 Key（GET 下载时必填）
 	ObjectKey string `protobuf:"bytes,3,opt,name=object_key,json=objectKey,proto3" json:"object_key,omitempty"`
 	// 过期秒数（默认 900 秒）
-	Expires       int64 `protobuf:"varint,4,opt,name=expires,proto3" json:"expires,omitempty"`
+	Expires int64 `protobuf:"varint,4,opt,name=expires,proto3" json:"expires,omitempty"`
+	// 目标附件主键 ID（GET 下载时优先按 ID 检索）
+	AttachId int64 `protobuf:"varint,5,opt,name=attach_id,json=attachId,proto3" json:"attach_id,omitempty"`
+	// 响应内容处置方式（"attachment" 或 "inline"，缺省保持默认兼容）
+	Disposition   string `protobuf:"bytes,6,opt,name=disposition,proto3" json:"disposition,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -549,6 +607,20 @@ func (x *GetPresignedURLRequest) GetExpires() int64 {
 	return 0
 }
 
+func (x *GetPresignedURLRequest) GetAttachId() int64 {
+	if x != nil {
+		return x.AttachId
+	}
+	return 0
+}
+
+func (x *GetPresignedURLRequest) GetDisposition() string {
+	if x != nil {
+		return x.Disposition
+	}
+	return ""
+}
+
 // GetPresignedURLResponse 获取对象预签名上传或下载 URL 响应。
 type GetPresignedURLResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -559,7 +631,11 @@ type GetPresignedURLResponse struct {
 	// 对应的 HTTP 方法 ("PUT" 或 "GET")
 	Method string `protobuf:"bytes,3,opt,name=method,proto3" json:"method,omitempty"`
 	// 有效期秒数
-	Expires       int64 `protobuf:"varint,4,opt,name=expires,proto3" json:"expires,omitempty"`
+	Expires int64 `protobuf:"varint,4,opt,name=expires,proto3" json:"expires,omitempty"`
+	// 是否为对象存储直连预签名 URL（true 为 S3/MinIO 直链，false 为站内/Local 代理）
+	Direct bool `protobuf:"varint,5,opt,name=direct,proto3" json:"direct,omitempty"`
+	// 实际使用的存储驱动标识（如 "minio", "s3", "local", "memory"）
+	StorageDriver string `protobuf:"bytes,6,opt,name=storage_driver,json=storageDriver,proto3" json:"storage_driver,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -622,6 +698,20 @@ func (x *GetPresignedURLResponse) GetExpires() int64 {
 	return 0
 }
 
+func (x *GetPresignedURLResponse) GetDirect() bool {
+	if x != nil {
+		return x.Direct
+	}
+	return false
+}
+
+func (x *GetPresignedURLResponse) GetStorageDriver() string {
+	if x != nil {
+		return x.StorageDriver
+	}
+	return ""
+}
+
 // ListAttachesRequest 分页查询附件列表请求。
 type ListAttachesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -629,10 +719,14 @@ type ListAttachesRequest struct {
 	Current int64 `protobuf:"varint,1,opt,name=current,proto3" json:"current,omitempty"`
 	// 每页条数
 	Size int64 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
-	// 原始文件名模糊匹配
+	// 原始文件名或备注模糊匹配
 	OriginalName string `protobuf:"bytes,3,opt,name=original_name,json=originalName,proto3" json:"original_name,omitempty"`
 	// 扩展名精确过滤
-	Extension     string `protobuf:"bytes,4,opt,name=extension,proto3" json:"extension,omitempty"`
+	Extension string `protobuf:"bytes,4,opt,name=extension,proto3" json:"extension,omitempty"`
+	// 业务状态过滤（0: 全部, 1: 正常, 2: 停用）
+	Status int32 `protobuf:"varint,5,opt,name=status,proto3" json:"status,omitempty"`
+	// 存储归属状态过滤（"config", "default", "unbound"）
+	StorageState  string `protobuf:"bytes,6,opt,name=storage_state,json=storageState,proto3" json:"storage_state,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -691,6 +785,20 @@ func (x *ListAttachesRequest) GetOriginalName() string {
 func (x *ListAttachesRequest) GetExtension() string {
 	if x != nil {
 		return x.Extension
+	}
+	return ""
+}
+
+func (x *ListAttachesRequest) GetStatus() int32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+func (x *ListAttachesRequest) GetStorageState() string {
+	if x != nil {
+		return x.StorageState
 	}
 	return ""
 }
@@ -1101,7 +1209,13 @@ type SaveOssConfigRequest struct {
 	// 备注
 	Remark string `protobuf:"bytes,10,opt,name=remark,proto3" json:"remark,omitempty"`
 	// 状态 (1: 待启用, 2: 启用中)
-	Status        int32 `protobuf:"varint,11,opt,name=status,proto3" json:"status,omitempty"`
+	Status int32 `protobuf:"varint,11,opt,name=status,proto3" json:"status,omitempty"`
+	// 外部公开访问端点
+	PublicEndpoint string `protobuf:"bytes,12,opt,name=public_endpoint,json=publicEndpoint,proto3" json:"public_endpoint,omitempty"`
+	// URL 路径风格（1: Path-Style, 0: Virtual-Hosted-Style，未传默认 1）
+	UsePathStyle *int32 `protobuf:"varint,13,opt,name=use_path_style,json=usePathStyle,proto3,oneof" json:"use_path_style,omitempty"`
+	// 租户级直传单文件上限字节数（0 或 1 MiB..500 MiB）
+	MaxFileSize   int64 `protobuf:"varint,14,opt,name=max_file_size,json=maxFileSize,proto3" json:"max_file_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1209,6 +1323,27 @@ func (x *SaveOssConfigRequest) GetRemark() string {
 func (x *SaveOssConfigRequest) GetStatus() int32 {
 	if x != nil {
 		return x.Status
+	}
+	return 0
+}
+
+func (x *SaveOssConfigRequest) GetPublicEndpoint() string {
+	if x != nil {
+		return x.PublicEndpoint
+	}
+	return ""
+}
+
+func (x *SaveOssConfigRequest) GetUsePathStyle() int32 {
+	if x != nil && x.UsePathStyle != nil {
+		return *x.UsePathStyle
+	}
+	return 0
+}
+
+func (x *SaveOssConfigRequest) GetMaxFileSize() int64 {
+	if x != nil {
+		return x.MaxFileSize
 	}
 	return 0
 }
@@ -1445,10 +1580,12 @@ func (x *EnableOssConfigResponse) GetSuccess() bool {
 
 // GetFileRequest 读取当前租户的文件，或使用短期对象签名读取本地资源。
 type GetFileRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ObjectKey     string                 `protobuf:"bytes,1,opt,name=object_key,json=objectKey,proto3" json:"object_key,omitempty"`
-	Expires       int64                  `protobuf:"varint,2,opt,name=expires,proto3" json:"expires,omitempty"`
-	Signature     string                 `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ObjectKey string                 `protobuf:"bytes,1,opt,name=object_key,json=objectKey,proto3" json:"object_key,omitempty"`
+	Expires   int64                  `protobuf:"varint,2,opt,name=expires,proto3" json:"expires,omitempty"`
+	Signature string                 `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
+	// 响应内容处置方式（如 "attachment" 或 "inline"，支持 Local download=1 验签）
+	Disposition   string `protobuf:"bytes,4,opt,name=disposition,proto3" json:"disposition,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1500,6 +1637,13 @@ func (x *GetFileRequest) GetExpires() int64 {
 func (x *GetFileRequest) GetSignature() string {
 	if x != nil {
 		return x.Signature
+	}
+	return ""
+}
+
+func (x *GetFileRequest) GetDisposition() string {
+	if x != nil {
+		return x.Disposition
 	}
 	return ""
 }
@@ -1769,6 +1913,913 @@ func (x *GetCommerceCoverResponse) GetContent() []byte {
 	return nil
 }
 
+// InitDirectUploadRequest 初始化预签名直传会话请求。
+type InitDirectUploadRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 原始文件名
+	OriginalFilename string `protobuf:"bytes,1,opt,name=original_filename,json=originalFilename,proto3" json:"original_filename,omitempty"`
+	// 文件声明字节大小
+	Size int64 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	// 文件 MIME Content-Type
+	ContentType string `protobuf:"bytes,3,opt,name=content_type,json=contentType,proto3" json:"content_type,omitempty"`
+	// 可选附件备注说明
+	Remark string `protobuf:"bytes,4,opt,name=remark,proto3" json:"remark,omitempty"`
+	// 可选指定 OSS 配置编码（为空时使用当前租户已启用的配置或系统默认 Provider）
+	OssCode       string `protobuf:"bytes,5,opt,name=oss_code,json=ossCode,proto3" json:"oss_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InitDirectUploadRequest) Reset() {
+	*x = InitDirectUploadRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InitDirectUploadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InitDirectUploadRequest) ProtoMessage() {}
+
+func (x *InitDirectUploadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InitDirectUploadRequest.ProtoReflect.Descriptor instead.
+func (*InitDirectUploadRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *InitDirectUploadRequest) GetOriginalFilename() string {
+	if x != nil {
+		return x.OriginalFilename
+	}
+	return ""
+}
+
+func (x *InitDirectUploadRequest) GetSize() int64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *InitDirectUploadRequest) GetContentType() string {
+	if x != nil {
+		return x.ContentType
+	}
+	return ""
+}
+
+func (x *InitDirectUploadRequest) GetRemark() string {
+	if x != nil {
+		return x.Remark
+	}
+	return ""
+}
+
+func (x *InitDirectUploadRequest) GetOssCode() string {
+	if x != nil {
+		return x.OssCode
+	}
+	return ""
+}
+
+// InitDirectUploadResponse 初始化预签名直传会话响应。
+type InitDirectUploadResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 上传模式："presigned_put" 或 "proxy"
+	Mode string `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	// 上传会话主键 ID
+	UploadId int64 `protobuf:"varint,2,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	// 多租户隔离对象存储 Key
+	ObjectKey string `protobuf:"bytes,3,opt,name=object_key,json=objectKey,proto3" json:"object_key,omitempty"`
+	// 预签名 PUT 目标 URL
+	UploadUrl string `protobuf:"bytes,4,opt,name=upload_url,json=uploadUrl,proto3" json:"upload_url,omitempty"`
+	// 直传 HTTP 方法（如 "PUT"）
+	Method string `protobuf:"bytes,5,opt,name=method,proto3" json:"method,omitempty"`
+	// 直传时需透传的签名白名单请求头
+	RequiredHeaders map[string]string `protobuf:"bytes,6,rep,name=required_headers,json=requiredHeaders,proto3" json:"required_headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// 预签名链接过期秒数
+	Expires int64 `protobuf:"varint,7,opt,name=expires,proto3" json:"expires,omitempty"`
+	// 当前通道生效的单文件最大字节上限
+	MaxFileSize int64 `protobuf:"varint,8,opt,name=max_file_size,json=maxFileSize,proto3" json:"max_file_size,omitempty"`
+	// proxy 模式回落代理上传路径
+	ProxyUrl      string `protobuf:"bytes,9,opt,name=proxy_url,json=proxyUrl,proto3" json:"proxy_url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InitDirectUploadResponse) Reset() {
+	*x = InitDirectUploadResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InitDirectUploadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InitDirectUploadResponse) ProtoMessage() {}
+
+func (x *InitDirectUploadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InitDirectUploadResponse.ProtoReflect.Descriptor instead.
+func (*InitDirectUploadResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *InitDirectUploadResponse) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *InitDirectUploadResponse) GetUploadId() int64 {
+	if x != nil {
+		return x.UploadId
+	}
+	return 0
+}
+
+func (x *InitDirectUploadResponse) GetObjectKey() string {
+	if x != nil {
+		return x.ObjectKey
+	}
+	return ""
+}
+
+func (x *InitDirectUploadResponse) GetUploadUrl() string {
+	if x != nil {
+		return x.UploadUrl
+	}
+	return ""
+}
+
+func (x *InitDirectUploadResponse) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *InitDirectUploadResponse) GetRequiredHeaders() map[string]string {
+	if x != nil {
+		return x.RequiredHeaders
+	}
+	return nil
+}
+
+func (x *InitDirectUploadResponse) GetExpires() int64 {
+	if x != nil {
+		return x.Expires
+	}
+	return 0
+}
+
+func (x *InitDirectUploadResponse) GetMaxFileSize() int64 {
+	if x != nil {
+		return x.MaxFileSize
+	}
+	return 0
+}
+
+func (x *InitDirectUploadResponse) GetProxyUrl() string {
+	if x != nil {
+		return x.ProxyUrl
+	}
+	return ""
+}
+
+// CompleteDirectUploadRequest 确认直传完成并校验落库请求。
+type CompleteDirectUploadRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 上传会话主键 ID
+	UploadId      int64 `protobuf:"varint,1,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteDirectUploadRequest) Reset() {
+	*x = CompleteDirectUploadRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteDirectUploadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteDirectUploadRequest) ProtoMessage() {}
+
+func (x *CompleteDirectUploadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteDirectUploadRequest.ProtoReflect.Descriptor instead.
+func (*CompleteDirectUploadRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *CompleteDirectUploadRequest) GetUploadId() int64 {
+	if x != nil {
+		return x.UploadId
+	}
+	return 0
+}
+
+// CompleteDirectUploadResponse 确认直传完成响应。
+type CompleteDirectUploadResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 落库生成的附件元数据详情
+	Attach        *AttachInfo `protobuf:"bytes,1,opt,name=attach,proto3" json:"attach,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteDirectUploadResponse) Reset() {
+	*x = CompleteDirectUploadResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteDirectUploadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteDirectUploadResponse) ProtoMessage() {}
+
+func (x *CompleteDirectUploadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteDirectUploadResponse.ProtoReflect.Descriptor instead.
+func (*CompleteDirectUploadResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *CompleteDirectUploadResponse) GetAttach() *AttachInfo {
+	if x != nil {
+		return x.Attach
+	}
+	return nil
+}
+
+// AbortDirectUploadRequest 主动中止直传会话并清理远端对象请求。
+type AbortDirectUploadRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 上传会话主键 ID
+	UploadId      int64 `protobuf:"varint,1,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AbortDirectUploadRequest) Reset() {
+	*x = AbortDirectUploadRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AbortDirectUploadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AbortDirectUploadRequest) ProtoMessage() {}
+
+func (x *AbortDirectUploadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AbortDirectUploadRequest.ProtoReflect.Descriptor instead.
+func (*AbortDirectUploadRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *AbortDirectUploadRequest) GetUploadId() int64 {
+	if x != nil {
+		return x.UploadId
+	}
+	return 0
+}
+
+// AbortDirectUploadResponse 主动中止直传会话响应。
+type AbortDirectUploadResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 是否中止成功
+	Success       bool `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AbortDirectUploadResponse) Reset() {
+	*x = AbortDirectUploadResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AbortDirectUploadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AbortDirectUploadResponse) ProtoMessage() {}
+
+func (x *AbortDirectUploadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AbortDirectUploadResponse.ProtoReflect.Descriptor instead.
+func (*AbortDirectUploadResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *AbortDirectUploadResponse) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+// GetAttachDetailRequest 查询单条附件详情请求。
+type GetAttachDetailRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 附件主键 ID
+	Id            int64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAttachDetailRequest) Reset() {
+	*x = GetAttachDetailRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAttachDetailRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAttachDetailRequest) ProtoMessage() {}
+
+func (x *GetAttachDetailRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAttachDetailRequest.ProtoReflect.Descriptor instead.
+func (*GetAttachDetailRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *GetAttachDetailRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+// GetAttachDetailResponse 查询单条附件详情响应。
+type GetAttachDetailResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 附件元数据详情
+	Attach        *AttachInfo `protobuf:"bytes,1,opt,name=attach,proto3" json:"attach,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAttachDetailResponse) Reset() {
+	*x = GetAttachDetailResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAttachDetailResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAttachDetailResponse) ProtoMessage() {}
+
+func (x *GetAttachDetailResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAttachDetailResponse.ProtoReflect.Descriptor instead.
+func (*GetAttachDetailResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *GetAttachDetailResponse) GetAttach() *AttachInfo {
+	if x != nil {
+		return x.Attach
+	}
+	return nil
+}
+
+// UpdateAttachRequest 编辑附件展示文件名与备注请求（不改底层对象 Key）。
+type UpdateAttachRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 附件主键 ID
+	Id int64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// 更新后的展示文件名
+	OriginalName string `protobuf:"bytes,2,opt,name=original_name,json=originalName,proto3" json:"original_name,omitempty"`
+	// 更新后的备注说明
+	Remark        string `protobuf:"bytes,3,opt,name=remark,proto3" json:"remark,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateAttachRequest) Reset() {
+	*x = UpdateAttachRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAttachRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAttachRequest) ProtoMessage() {}
+
+func (x *UpdateAttachRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAttachRequest.ProtoReflect.Descriptor instead.
+func (*UpdateAttachRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *UpdateAttachRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *UpdateAttachRequest) GetOriginalName() string {
+	if x != nil {
+		return x.OriginalName
+	}
+	return ""
+}
+
+func (x *UpdateAttachRequest) GetRemark() string {
+	if x != nil {
+		return x.Remark
+	}
+	return ""
+}
+
+// UpdateAttachResponse 编辑附件元数据响应。
+type UpdateAttachResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 更新后的附件元数据详情
+	Attach        *AttachInfo `protobuf:"bytes,1,opt,name=attach,proto3" json:"attach,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateAttachResponse) Reset() {
+	*x = UpdateAttachResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAttachResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAttachResponse) ProtoMessage() {}
+
+func (x *UpdateAttachResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAttachResponse.ProtoReflect.Descriptor instead.
+func (*UpdateAttachResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *UpdateAttachResponse) GetAttach() *AttachInfo {
+	if x != nil {
+		return x.Attach
+	}
+	return nil
+}
+
+// UpdateAttachStatusRequest 切换附件启用/停用状态请求。
+type UpdateAttachStatusRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 附件主键 ID
+	Id int64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// 目标状态（1: 正常, 2: 停用）
+	Status        int32 `protobuf:"varint,2,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateAttachStatusRequest) Reset() {
+	*x = UpdateAttachStatusRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAttachStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAttachStatusRequest) ProtoMessage() {}
+
+func (x *UpdateAttachStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAttachStatusRequest.ProtoReflect.Descriptor instead.
+func (*UpdateAttachStatusRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *UpdateAttachStatusRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *UpdateAttachStatusRequest) GetStatus() int32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+// UpdateAttachStatusResponse 切换附件状态响应。
+type UpdateAttachStatusResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 更新后的附件元数据详情
+	Attach        *AttachInfo `protobuf:"bytes,1,opt,name=attach,proto3" json:"attach,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateAttachStatusResponse) Reset() {
+	*x = UpdateAttachStatusResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAttachStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAttachStatusResponse) ProtoMessage() {}
+
+func (x *UpdateAttachStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAttachStatusResponse.ProtoReflect.Descriptor instead.
+func (*UpdateAttachStatusResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *UpdateAttachStatusResponse) GetAttach() *AttachInfo {
+	if x != nil {
+		return x.Attach
+	}
+	return nil
+}
+
+// GetUploadChannelRequest 查询当前租户有效上传通道能力请求。
+type GetUploadChannelRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetUploadChannelRequest) Reset() {
+	*x = GetUploadChannelRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetUploadChannelRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetUploadChannelRequest) ProtoMessage() {}
+
+func (x *GetUploadChannelRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetUploadChannelRequest.ProtoReflect.Descriptor instead.
+func (*GetUploadChannelRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{37}
+}
+
+// GetUploadChannelResponse 返回当前租户有效上传通道能力（不含任何密钥、内网端点或桶名）。
+type GetUploadChannelResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 上传模式："presigned_put" 或 "proxy"
+	Mode string `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	// 当前生效存储驱动标识（如 "minio", "s3", "local", "memory"）
+	StorageDriver string `protobuf:"bytes,2,opt,name=storage_driver,json=storageDriver,proto3" json:"storage_driver,omitempty"`
+	// 当前生效 OSS 配置编码（使用默认部署存储时为空）
+	OssCode string `protobuf:"bytes,3,opt,name=oss_code,json=ossCode,proto3" json:"oss_code,omitempty"`
+	// 当前通道生效的单文件最大字节上限
+	MaxFileSize   int64 `protobuf:"varint,4,opt,name=max_file_size,json=maxFileSize,proto3" json:"max_file_size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetUploadChannelResponse) Reset() {
+	*x = GetUploadChannelResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetUploadChannelResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetUploadChannelResponse) ProtoMessage() {}
+
+func (x *GetUploadChannelResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetUploadChannelResponse.ProtoReflect.Descriptor instead.
+func (*GetUploadChannelResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *GetUploadChannelResponse) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *GetUploadChannelResponse) GetStorageDriver() string {
+	if x != nil {
+		return x.StorageDriver
+	}
+	return ""
+}
+
+func (x *GetUploadChannelResponse) GetOssCode() string {
+	if x != nil {
+		return x.OssCode
+	}
+	return ""
+}
+
+func (x *GetUploadChannelResponse) GetMaxFileSize() int64 {
+	if x != nil {
+		return x.MaxFileSize
+	}
+	return 0
+}
+
+// GetAttachSummaryRequest 查询附件各状态汇总计数请求。
+type GetAttachSummaryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAttachSummaryRequest) Reset() {
+	*x = GetAttachSummaryRequest{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAttachSummaryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAttachSummaryRequest) ProtoMessage() {}
+
+func (x *GetAttachSummaryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAttachSummaryRequest.ProtoReflect.Descriptor instead.
+func (*GetAttachSummaryRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{39}
+}
+
+// GetAttachSummaryResponse 返回附件汇总计数响应。
+type GetAttachSummaryResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 全部可见附件数（排除 commerce_private）
+	All int64 `protobuf:"varint,1,opt,name=all,proto3" json:"all,omitempty"`
+	// 启用中附件数 (status = 1)
+	Enabled int64 `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	// 已停用附件数 (status = 2)
+	Disabled int64 `protobuf:"varint,3,opt,name=disabled,proto3" json:"disabled,omitempty"`
+	// 待核对归属附件数 (storage_fingerprint = ”)
+	Unbound       int64 `protobuf:"varint,4,opt,name=unbound,proto3" json:"unbound,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAttachSummaryResponse) Reset() {
+	*x = GetAttachSummaryResponse{}
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAttachSummaryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAttachSummaryResponse) ProtoMessage() {}
+
+func (x *GetAttachSummaryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAttachSummaryResponse.ProtoReflect.Descriptor instead.
+func (*GetAttachSummaryResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *GetAttachSummaryResponse) GetAll() int64 {
+	if x != nil {
+		return x.All
+	}
+	return 0
+}
+
+func (x *GetAttachSummaryResponse) GetEnabled() int64 {
+	if x != nil {
+		return x.Enabled
+	}
+	return 0
+}
+
+func (x *GetAttachSummaryResponse) GetDisabled() int64 {
+	if x != nil {
+		return x.Disabled
+	}
+	return 0
+}
+
+func (x *GetAttachSummaryResponse) GetUnbound() int64 {
+	if x != nil {
+		return x.Unbound
+	}
+	return 0
+}
+
 // RegisterCommerceAssetRequest 指定同租户附件引用。
 type RegisterCommerceAssetRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1779,7 +2830,7 @@ type RegisterCommerceAssetRequest struct {
 
 func (x *RegisterCommerceAssetRequest) Reset() {
 	*x = RegisterCommerceAssetRequest{}
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[25]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1791,7 +2842,7 @@ func (x *RegisterCommerceAssetRequest) String() string {
 func (*RegisterCommerceAssetRequest) ProtoMessage() {}
 
 func (x *RegisterCommerceAssetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[25]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1804,7 +2855,7 @@ func (x *RegisterCommerceAssetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterCommerceAssetRequest.ProtoReflect.Descriptor instead.
 func (*RegisterCommerceAssetRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *RegisterCommerceAssetRequest) GetAttachId() int64 {
@@ -1827,7 +2878,7 @@ type RegisterCommerceAssetResponse struct {
 
 func (x *RegisterCommerceAssetResponse) Reset() {
 	*x = RegisterCommerceAssetResponse{}
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[26]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1839,7 +2890,7 @@ func (x *RegisterCommerceAssetResponse) String() string {
 func (*RegisterCommerceAssetResponse) ProtoMessage() {}
 
 func (x *RegisterCommerceAssetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[26]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1852,7 +2903,7 @@ func (x *RegisterCommerceAssetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterCommerceAssetResponse.ProtoReflect.Descriptor instead.
 func (*RegisterCommerceAssetResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *RegisterCommerceAssetResponse) GetAttachId() int64 {
@@ -1897,7 +2948,7 @@ type SignCommerceAssetRequest struct {
 
 func (x *SignCommerceAssetRequest) Reset() {
 	*x = SignCommerceAssetRequest{}
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[27]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1909,7 +2960,7 @@ func (x *SignCommerceAssetRequest) String() string {
 func (*SignCommerceAssetRequest) ProtoMessage() {}
 
 func (x *SignCommerceAssetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[27]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1922,7 +2973,7 @@ func (x *SignCommerceAssetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignCommerceAssetRequest.ProtoReflect.Descriptor instead.
 func (*SignCommerceAssetRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *SignCommerceAssetRequest) GetAttachId() int64 {
@@ -1971,7 +3022,7 @@ type SignCommerceAssetResponse struct {
 
 func (x *SignCommerceAssetResponse) Reset() {
 	*x = SignCommerceAssetResponse{}
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[28]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1983,7 +3034,7 @@ func (x *SignCommerceAssetResponse) String() string {
 func (*SignCommerceAssetResponse) ProtoMessage() {}
 
 func (x *SignCommerceAssetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[28]
+	mi := &file_api_proto_resource_v1_resource_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1996,7 +3047,7 @@ func (x *SignCommerceAssetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignCommerceAssetResponse.ProtoReflect.Descriptor instead.
 func (*SignCommerceAssetResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_resource_v1_resource_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *SignCommerceAssetResponse) GetUrl() string {
@@ -2017,7 +3068,7 @@ var File_api_proto_resource_v1_resource_proto protoreflect.FileDescriptor
 
 const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\n" +
-	"$api/proto/resource/v1/resource.proto\x12\vresource.v1\x1a!api/proto/blade/v1/contract.proto\"\xec\x03\n" +
+	"$api/proto/resource/v1/resource.proto\x12\vresource.v1\x1a!api/proto/blade/v1/contract.proto\"\xa5\x04\n" +
 	"\n" +
 	"AttachInfo\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1b\n" +
@@ -2039,7 +3090,10 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\vcreate_time\x18\r \x01(\tR\n" +
 	"createTime\x122\n" +
 	"\x11storage_config_id\x18\x0e \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x0fstorageConfigId\x12#\n" +
-	"\rstorage_state\x18\x0f \x01(\tR\fstorageState\"\x88\x03\n" +
+	"\rstorage_state\x18\x0f \x01(\tR\fstorageState\x12\x16\n" +
+	"\x06remark\x18\x10 \x01(\tR\x06remark\x12\x1f\n" +
+	"\vupdate_time\x18\x11 \x01(\tR\n" +
+	"updateTime\"\xfb\x03\n" +
 	"\rOssConfigInfo\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1a\n" +
@@ -2058,32 +3112,42 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\x06remark\x18\v \x01(\tR\x06remark\x12\x16\n" +
 	"\x06status\x18\f \x01(\x05R\x06status\x12\x1f\n" +
 	"\vcreate_time\x18\r \x01(\tR\n" +
-	"createTime\"\xa9\x01\n" +
+	"createTime\x12'\n" +
+	"\x0fpublic_endpoint\x18\x0e \x01(\tR\x0epublicEndpoint\x12$\n" +
+	"\x0euse_path_style\x18\x0f \x01(\x05R\fusePathStyle\x12\"\n" +
+	"\rmax_file_size\x18\x10 \x01(\x03R\vmaxFileSize\"\xc1\x01\n" +
 	"\x0ePutFileRequest\x12+\n" +
 	"\x11original_filename\x18\x01 \x01(\tR\x10originalFilename\x12\x18\n" +
 	"\acontent\x18\x02 \x01(\fR\acontent\x12\x12\n" +
 	"\x04size\x18\x03 \x01(\x03R\x04size\x12!\n" +
 	"\fcontent_type\x18\x04 \x01(\tR\vcontentType\x12\x19\n" +
-	"\boss_code\x18\x05 \x01(\tR\aossCode\"B\n" +
+	"\boss_code\x18\x05 \x01(\tR\aossCode\x12\x16\n" +
+	"\x06remark\x18\x06 \x01(\tR\x06remark\"B\n" +
 	"\x0fPutFileResponse\x12/\n" +
-	"\x06attach\x18\x01 \x01(\v2\x17.resource.v1.AttachInfoR\x06attach\"\x85\x01\n" +
+	"\x06attach\x18\x01 \x01(\v2\x17.resource.v1.AttachInfoR\x06attach\"\xcc\x01\n" +
 	"\x16GetPresignedURLRequest\x12\x16\n" +
 	"\x06method\x18\x01 \x01(\tR\x06method\x12\x1a\n" +
 	"\bfilename\x18\x02 \x01(\tR\bfilename\x12\x1d\n" +
 	"\n" +
 	"object_key\x18\x03 \x01(\tR\tobjectKey\x12\x18\n" +
-	"\aexpires\x18\x04 \x01(\x03R\aexpires\"|\n" +
+	"\aexpires\x18\x04 \x01(\x03R\aexpires\x12#\n" +
+	"\tattach_id\x18\x05 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\battachId\x12 \n" +
+	"\vdisposition\x18\x06 \x01(\tR\vdisposition\"\xbb\x01\n" +
 	"\x17GetPresignedURLResponse\x12\x1d\n" +
 	"\n" +
 	"object_key\x18\x01 \x01(\tR\tobjectKey\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x16\n" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12\x18\n" +
-	"\aexpires\x18\x04 \x01(\x03R\aexpires\"\xa0\x01\n" +
+	"\aexpires\x18\x04 \x01(\x03R\aexpires\x12\x16\n" +
+	"\x06direct\x18\x05 \x01(\bR\x06direct\x12%\n" +
+	"\x0estorage_driver\x18\x06 \x01(\tR\rstorageDriver\"\xf1\x01\n" +
 	"\x13ListAttachesRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12=\n" +
 	"\roriginal_name\x18\x03 \x01(\tB\x18\x9a\xb5\x18\x14:\foriginalName:\x04nameR\foriginalName\x12\x1c\n" +
-	"\textension\x18\x04 \x01(\tR\textension\"\x8d\x01\n" +
+	"\textension\x18\x04 \x01(\tR\textension\x12\x16\n" +
+	"\x06status\x18\x05 \x01(\x05R\x06status\x127\n" +
+	"\rstorage_state\x18\x06 \x01(\tB\x12\x9a\xb5\x18\x0e:\fstorageStateR\fstorageState\"\x8d\x01\n" +
 	"\x14ListAttachesResponse\x121\n" +
 	"\arecords\x18\x01 \x03(\v2\x17.resource.v1.AttachInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
@@ -2107,7 +3171,7 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\arecords\x18\x01 \x03(\v2\x1a.resource.v1.OssConfigInfoR\arecords\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x03R\x05total\x12\x12\n" +
 	"\x04size\x18\x03 \x01(\x03R\x04size\x12\x18\n" +
-	"\acurrent\x18\x04 \x01(\x03R\acurrent\"\xdb\x02\n" +
+	"\acurrent\x18\x04 \x01(\x03R\acurrent\"\xe6\x03\n" +
 	"\x14SaveOssConfigRequest\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\"\n" +
 	"\bcategory\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\bcategory\x12!\n" +
@@ -2123,7 +3187,11 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\bbase_dir\x18\t \x01(\tR\abaseDir\x12\x16\n" +
 	"\x06remark\x18\n" +
 	" \x01(\tR\x06remark\x12\x16\n" +
-	"\x06status\x18\v \x01(\x05R\x06status\"/\n" +
+	"\x06status\x18\v \x01(\x05R\x06status\x12'\n" +
+	"\x0fpublic_endpoint\x18\f \x01(\tR\x0epublicEndpoint\x12)\n" +
+	"\x0euse_path_style\x18\r \x01(\x05H\x00R\fusePathStyle\x88\x01\x01\x12\"\n" +
+	"\rmax_file_size\x18\x0e \x01(\x03R\vmaxFileSizeB\x11\n" +
+	"\x0f_use_path_style\"/\n" +
 	"\x15SaveOssConfigResponse\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\"3\n" +
 	"\x17DeleteOssConfigsRequest\x12\x18\n" +
@@ -2133,12 +3201,13 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\x16EnableOssConfigRequest\x12\x18\n" +
 	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\"3\n" +
 	"\x17EnableOssConfigResponse\x12\x18\n" +
-	"\asuccess\x18\x01 \x01(\bR\asuccess\"g\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\"\x89\x01\n" +
 	"\x0eGetFileRequest\x12\x1d\n" +
 	"\n" +
 	"object_key\x18\x01 \x01(\tR\tobjectKey\x12\x18\n" +
 	"\aexpires\x18\x02 \x01(\x03R\aexpires\x12\x1c\n" +
-	"\tsignature\x18\x03 \x01(\tR\tsignature\"s\n" +
+	"\tsignature\x18\x03 \x01(\tR\tsignature\x12 \n" +
+	"\vdisposition\x18\x04 \x01(\tR\vdisposition\"s\n" +
 	"\x0fGetFileResponse\x12\x18\n" +
 	"\acontent\x18\x01 \x01(\fR\acontent\x12!\n" +
 	"\fcontent_type\x18\x02 \x01(\tR\vcontentType\x12#\n" +
@@ -2153,7 +3222,63 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\acontent\x18\x02 \x01(\fR\acontent\"W\n" +
 	"\x18GetCommerceCoverResponse\x12!\n" +
 	"\fcontent_type\x18\x01 \x01(\tR\vcontentType\x12\x18\n" +
-	"\acontent\x18\x02 \x01(\fR\acontent\";\n" +
+	"\acontent\x18\x02 \x01(\fR\acontent\"\xc0\x01\n" +
+	"\x17InitDirectUploadRequest\x123\n" +
+	"\x11original_filename\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x10originalFilename\x12\x1a\n" +
+	"\x04size\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02\b\x01R\x04size\x12!\n" +
+	"\fcontent_type\x18\x03 \x01(\tR\vcontentType\x12\x16\n" +
+	"\x06remark\x18\x04 \x01(\tR\x06remark\x12\x19\n" +
+	"\boss_code\x18\x05 \x01(\tR\aossCode\"\xaf\x03\n" +
+	"\x18InitDirectUploadResponse\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\tR\x04mode\x12#\n" +
+	"\tupload_id\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\buploadId\x12\x1d\n" +
+	"\n" +
+	"object_key\x18\x03 \x01(\tR\tobjectKey\x12\x1d\n" +
+	"\n" +
+	"upload_url\x18\x04 \x01(\tR\tuploadUrl\x12\x16\n" +
+	"\x06method\x18\x05 \x01(\tR\x06method\x12e\n" +
+	"\x10required_headers\x18\x06 \x03(\v2:.resource.v1.InitDirectUploadResponse.RequiredHeadersEntryR\x0frequiredHeaders\x12\x18\n" +
+	"\aexpires\x18\a \x01(\x03R\aexpires\x12\"\n" +
+	"\rmax_file_size\x18\b \x01(\x03R\vmaxFileSize\x12\x1b\n" +
+	"\tproxy_url\x18\t \x01(\tR\bproxyUrl\x1aB\n" +
+	"\x14RequiredHeadersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"D\n" +
+	"\x1bCompleteDirectUploadRequest\x12%\n" +
+	"\tupload_id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\buploadId\"O\n" +
+	"\x1cCompleteDirectUploadResponse\x12/\n" +
+	"\x06attach\x18\x01 \x01(\v2\x17.resource.v1.AttachInfoR\x06attach\"A\n" +
+	"\x18AbortDirectUploadRequest\x12%\n" +
+	"\tupload_id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\buploadId\"5\n" +
+	"\x19AbortDirectUploadResponse\x12\x18\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\"2\n" +
+	"\x16GetAttachDetailRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\"J\n" +
+	"\x17GetAttachDetailResponse\x12/\n" +
+	"\x06attach\x18\x01 \x01(\v2\x17.resource.v1.AttachInfoR\x06attach\"t\n" +
+	"\x13UpdateAttachRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12+\n" +
+	"\roriginal_name\x18\x02 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\foriginalName\x12\x16\n" +
+	"\x06remark\x18\x03 \x01(\tR\x06remark\"G\n" +
+	"\x14UpdateAttachResponse\x12/\n" +
+	"\x06attach\x18\x01 \x01(\v2\x17.resource.v1.AttachInfoR\x06attach\"U\n" +
+	"\x19UpdateAttachStatusRequest\x12\x18\n" +
+	"\x02id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\x02id\x12\x1e\n" +
+	"\x06status\x18\x02 \x01(\x05B\x06\x9a\xb5\x18\x02\b\x01R\x06status\"M\n" +
+	"\x1aUpdateAttachStatusResponse\x12/\n" +
+	"\x06attach\x18\x01 \x01(\v2\x17.resource.v1.AttachInfoR\x06attach\"\x19\n" +
+	"\x17GetUploadChannelRequest\"\x94\x01\n" +
+	"\x18GetUploadChannelResponse\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\tR\x04mode\x12%\n" +
+	"\x0estorage_driver\x18\x02 \x01(\tR\rstorageDriver\x12\x19\n" +
+	"\boss_code\x18\x03 \x01(\tR\aossCode\x12\"\n" +
+	"\rmax_file_size\x18\x04 \x01(\x03R\vmaxFileSize\"\x19\n" +
+	"\x17GetAttachSummaryRequest\"|\n" +
+	"\x18GetAttachSummaryResponse\x12\x10\n" +
+	"\x03all\x18\x01 \x01(\x03R\x03all\x12\x18\n" +
+	"\aenabled\x18\x02 \x01(\x03R\aenabled\x12\x1a\n" +
+	"\bdisabled\x18\x03 \x01(\x03R\bdisabled\x12\x18\n" +
+	"\aunbound\x18\x04 \x01(\x03R\aunbound\";\n" +
 	"\x1cRegisterCommerceAssetRequest\x12\x1b\n" +
 	"\tattach_id\x18\x01 \x01(\x03R\battachId\"\xb1\x01\n" +
 	"\x1dRegisterCommerceAssetResponse\x12\x1b\n" +
@@ -2170,7 +3295,7 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"\x19SignCommerceAssetResponse\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x1d\n" +
 	"\n" +
-	"expires_in\x18\x02 \x01(\x05R\texpiresIn2\xd1\x13\n" +
+	"expires_in\x18\x02 \x01(\x05R\texpiresIn2\xd0\x1e\n" +
 	"\x0fResourceService\x12\xaa\x01\n" +
 	"\x15RegisterCommerceAsset\x12).resource.v1.RegisterCommerceAssetRequest\x1a*.resource.v1.RegisterCommerceAssetResponse\":\x92\xb5\x186\x12\x02\b\x02\x1a0\b\x02\x12\bcommerce\x1a\"blade.rpc.resource.commerce-assets\x12\x9e\x01\n" +
 	"\x11SignCommerceAsset\x12%.resource.v1.SignCommerceAssetRequest\x1a&.resource.v1.SignCommerceAssetResponse\":\x92\xb5\x186\x12\x02\b\x02\x1a0\b\x02\x12\bcommerce\x1a\"blade.rpc.resource.commerce-assets\x12\xaa\x01\n" +
@@ -2208,7 +3333,31 @@ const file_api_proto_resource_v1_resource_proto_rawDesc = "" +
 	"oss:delete\x1a\x02 \x00\x12\x9d\x01\n" +
 	"\x0fEnableOssConfig\x12#.resource.v1.EnableOssConfigRequest\x1a$.resource.v1.EnableOssConfigResponse\"?\x92\xb5\x18;\n" +
 	"(\n" +
-	"\x04POST\x12\x1a/blade-resource/oss/enable \x05(\x030\x01\x12\v\b\x03\x12\aoss:add\x1a\x02 \x00\x1a<\x8a\xb5\x188\n" +
+	"\x04POST\x12\x1a/blade-resource/oss/enable \x05(\x030\x01\x12\v\b\x03\x12\aoss:add\x1a\x02 \x00\x12\xaa\x01\n" +
+	"\x10InitDirectUpload\x12$.resource.v1.InitDirectUploadRequest\x1a%.resource.v1.InitDirectUploadResponse\"I\x92\xb5\x18E\n" +
+	";\n" +
+	"\x04POST\x12//blade-resource/oss/endpoint/direct-upload/init \x01(\x01\x12\x02\b\x02\x1a\x02 \x00\x12\xc5\x01\n" +
+	"\x14CompleteDirectUpload\x12(.resource.v1.CompleteDirectUploadRequest\x1a).resource.v1.CompleteDirectUploadResponse\"X\x92\xb5\x18T\n" +
+	"J\n" +
+	"\x04POST\x123/blade-resource/oss/endpoint/direct-upload/complete \x01(\x02b\tupload_id\x12\x02\b\x02\x1a\x02 \x00\x12\xb9\x01\n" +
+	"\x11AbortDirectUpload\x12%.resource.v1.AbortDirectUploadRequest\x1a&.resource.v1.AbortDirectUploadResponse\"U\x92\xb5\x18Q\n" +
+	"G\n" +
+	"\x04POST\x120/blade-resource/oss/endpoint/direct-upload/abort \x01(\x01b\tupload_id\x12\x02\b\x02\x1a\x02 \x00\x12\xa5\x01\n" +
+	"\x0fGetAttachDetail\x12#.resource.v1.GetAttachDetailRequest\x1a$.resource.v1.GetAttachDetailResponse\"G\x92\xb5\x18C\n" +
+	",\n" +
+	"\x03GET\x12\x1d/blade-resource/attach/detail \x03(\x02b\x02id\x12\x0f\b\x03\x12\vattach:list\x1a\x02 \x01\x12\x9d\x01\n" +
+	"\fUpdateAttach\x12 .resource.v1.UpdateAttachRequest\x1a!.resource.v1.UpdateAttachResponse\"H\x92\xb5\x18D\n" +
+	"-\n" +
+	"\x04POST\x12\x1d/blade-resource/attach/update \x01(\x02b\x02id\x12\x0f\b\x03\x12\vattach:edit\x1a\x02 \x00\x12\xaf\x01\n" +
+	"\x12UpdateAttachStatus\x12&.resource.v1.UpdateAttachStatusRequest\x1a'.resource.v1.UpdateAttachStatusResponse\"H\x92\xb5\x18D\n" +
+	"-\n" +
+	"\x04POST\x12\x1d/blade-resource/attach/status \x01(\x02b\x02id\x12\x0f\b\x03\x12\vattach:edit\x1a\x02 \x00\x12\xa7\x01\n" +
+	"\x10GetUploadChannel\x12$.resource.v1.GetUploadChannelRequest\x1a%.resource.v1.GetUploadChannelResponse\"F\x92\xb5\x18B\n" +
+	"6\n" +
+	"\x03GET\x12+/blade-resource/oss/endpoint/upload-channel \x03(\x01\x12\x04\b\x020\x01\x1a\x02 \x01\x12\xa7\x01\n" +
+	"\x10GetAttachSummary\x12$.resource.v1.GetAttachSummaryRequest\x1a%.resource.v1.GetAttachSummaryResponse\"F\x92\xb5\x18B\n" +
+	")\n" +
+	"\x03GET\x12\x1e/blade-resource/attach/summary \x03(\x01\x12\x11\b\x03\x12\vattach:list0\x01\x1a\x02 \x01\x1a<\x8a\xb5\x188\n" +
 	"\bresource\x12\x19blade.rpc.resource.access\x18\x02 \x01(\x022\v\b\x01 \x80\x80\x80\x02(\x010\x01B6Z4github.com/go-blade/api/proto/resource/v1;resourcev1b\x06proto3"
 
 var (
@@ -2223,7 +3372,7 @@ func file_api_proto_resource_v1_resource_proto_rawDescGZIP() []byte {
 	return file_api_proto_resource_v1_resource_proto_rawDescData
 }
 
-var file_api_proto_resource_v1_resource_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_api_proto_resource_v1_resource_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
 var file_api_proto_resource_v1_resource_proto_goTypes = []any{
 	(*AttachInfo)(nil),                    // 0: resource.v1.AttachInfo
 	(*OssConfigInfo)(nil),                 // 1: resource.v1.OssConfigInfo
@@ -2250,10 +3399,27 @@ var file_api_proto_resource_v1_resource_proto_goTypes = []any{
 	(*BindAttachmentStorageResponse)(nil), // 22: resource.v1.BindAttachmentStorageResponse
 	(*PutCommerceCoverRequest)(nil),       // 23: resource.v1.PutCommerceCoverRequest
 	(*GetCommerceCoverResponse)(nil),      // 24: resource.v1.GetCommerceCoverResponse
-	(*RegisterCommerceAssetRequest)(nil),  // 25: resource.v1.RegisterCommerceAssetRequest
-	(*RegisterCommerceAssetResponse)(nil), // 26: resource.v1.RegisterCommerceAssetResponse
-	(*SignCommerceAssetRequest)(nil),      // 27: resource.v1.SignCommerceAssetRequest
-	(*SignCommerceAssetResponse)(nil),     // 28: resource.v1.SignCommerceAssetResponse
+	(*InitDirectUploadRequest)(nil),       // 25: resource.v1.InitDirectUploadRequest
+	(*InitDirectUploadResponse)(nil),      // 26: resource.v1.InitDirectUploadResponse
+	(*CompleteDirectUploadRequest)(nil),   // 27: resource.v1.CompleteDirectUploadRequest
+	(*CompleteDirectUploadResponse)(nil),  // 28: resource.v1.CompleteDirectUploadResponse
+	(*AbortDirectUploadRequest)(nil),      // 29: resource.v1.AbortDirectUploadRequest
+	(*AbortDirectUploadResponse)(nil),     // 30: resource.v1.AbortDirectUploadResponse
+	(*GetAttachDetailRequest)(nil),        // 31: resource.v1.GetAttachDetailRequest
+	(*GetAttachDetailResponse)(nil),       // 32: resource.v1.GetAttachDetailResponse
+	(*UpdateAttachRequest)(nil),           // 33: resource.v1.UpdateAttachRequest
+	(*UpdateAttachResponse)(nil),          // 34: resource.v1.UpdateAttachResponse
+	(*UpdateAttachStatusRequest)(nil),     // 35: resource.v1.UpdateAttachStatusRequest
+	(*UpdateAttachStatusResponse)(nil),    // 36: resource.v1.UpdateAttachStatusResponse
+	(*GetUploadChannelRequest)(nil),       // 37: resource.v1.GetUploadChannelRequest
+	(*GetUploadChannelResponse)(nil),      // 38: resource.v1.GetUploadChannelResponse
+	(*GetAttachSummaryRequest)(nil),       // 39: resource.v1.GetAttachSummaryRequest
+	(*GetAttachSummaryResponse)(nil),      // 40: resource.v1.GetAttachSummaryResponse
+	(*RegisterCommerceAssetRequest)(nil),  // 41: resource.v1.RegisterCommerceAssetRequest
+	(*RegisterCommerceAssetResponse)(nil), // 42: resource.v1.RegisterCommerceAssetResponse
+	(*SignCommerceAssetRequest)(nil),      // 43: resource.v1.SignCommerceAssetRequest
+	(*SignCommerceAssetResponse)(nil),     // 44: resource.v1.SignCommerceAssetResponse
+	nil,                                   // 45: resource.v1.InitDirectUploadResponse.RequiredHeadersEntry
 }
 var file_api_proto_resource_v1_resource_proto_depIdxs = []int32{
 	0,  // 0: resource.v1.PutFileResponse.attach:type_name -> resource.v1.AttachInfo
@@ -2261,41 +3427,62 @@ var file_api_proto_resource_v1_resource_proto_depIdxs = []int32{
 	10, // 2: resource.v1.DeleteAttachesResponse.results:type_name -> resource.v1.AttachDeleteResult
 	1,  // 3: resource.v1.ListOssConfigsResponse.records:type_name -> resource.v1.OssConfigInfo
 	0,  // 4: resource.v1.BindAttachmentStorageResponse.attach:type_name -> resource.v1.AttachInfo
-	25, // 5: resource.v1.ResourceService.RegisterCommerceAsset:input_type -> resource.v1.RegisterCommerceAssetRequest
-	27, // 6: resource.v1.ResourceService.SignCommerceAsset:input_type -> resource.v1.SignCommerceAssetRequest
-	25, // 7: resource.v1.ResourceService.ValidateCommerceCover:input_type -> resource.v1.RegisterCommerceAssetRequest
-	23, // 8: resource.v1.ResourceService.PutCommerceCover:input_type -> resource.v1.PutCommerceCoverRequest
-	25, // 9: resource.v1.ResourceService.GetCommerceCover:input_type -> resource.v1.RegisterCommerceAssetRequest
-	21, // 10: resource.v1.ResourceService.BindAttachmentStorage:input_type -> resource.v1.BindAttachmentStorageRequest
-	2,  // 11: resource.v1.ResourceService.PutFile:input_type -> resource.v1.PutFileRequest
-	19, // 12: resource.v1.ResourceService.GetFile:input_type -> resource.v1.GetFileRequest
-	4,  // 13: resource.v1.ResourceService.GetPresignedURL:input_type -> resource.v1.GetPresignedURLRequest
-	6,  // 14: resource.v1.ResourceService.ListAttaches:input_type -> resource.v1.ListAttachesRequest
-	8,  // 15: resource.v1.ResourceService.DeleteAttaches:input_type -> resource.v1.DeleteAttachesRequest
-	11, // 16: resource.v1.ResourceService.ListOssConfigs:input_type -> resource.v1.ListOssConfigsRequest
-	13, // 17: resource.v1.ResourceService.SaveOssConfig:input_type -> resource.v1.SaveOssConfigRequest
-	15, // 18: resource.v1.ResourceService.DeleteOssConfigs:input_type -> resource.v1.DeleteOssConfigsRequest
-	17, // 19: resource.v1.ResourceService.EnableOssConfig:input_type -> resource.v1.EnableOssConfigRequest
-	26, // 20: resource.v1.ResourceService.RegisterCommerceAsset:output_type -> resource.v1.RegisterCommerceAssetResponse
-	28, // 21: resource.v1.ResourceService.SignCommerceAsset:output_type -> resource.v1.SignCommerceAssetResponse
-	26, // 22: resource.v1.ResourceService.ValidateCommerceCover:output_type -> resource.v1.RegisterCommerceAssetResponse
-	26, // 23: resource.v1.ResourceService.PutCommerceCover:output_type -> resource.v1.RegisterCommerceAssetResponse
-	24, // 24: resource.v1.ResourceService.GetCommerceCover:output_type -> resource.v1.GetCommerceCoverResponse
-	22, // 25: resource.v1.ResourceService.BindAttachmentStorage:output_type -> resource.v1.BindAttachmentStorageResponse
-	3,  // 26: resource.v1.ResourceService.PutFile:output_type -> resource.v1.PutFileResponse
-	20, // 27: resource.v1.ResourceService.GetFile:output_type -> resource.v1.GetFileResponse
-	5,  // 28: resource.v1.ResourceService.GetPresignedURL:output_type -> resource.v1.GetPresignedURLResponse
-	7,  // 29: resource.v1.ResourceService.ListAttaches:output_type -> resource.v1.ListAttachesResponse
-	9,  // 30: resource.v1.ResourceService.DeleteAttaches:output_type -> resource.v1.DeleteAttachesResponse
-	12, // 31: resource.v1.ResourceService.ListOssConfigs:output_type -> resource.v1.ListOssConfigsResponse
-	14, // 32: resource.v1.ResourceService.SaveOssConfig:output_type -> resource.v1.SaveOssConfigResponse
-	16, // 33: resource.v1.ResourceService.DeleteOssConfigs:output_type -> resource.v1.DeleteOssConfigsResponse
-	18, // 34: resource.v1.ResourceService.EnableOssConfig:output_type -> resource.v1.EnableOssConfigResponse
-	20, // [20:35] is the sub-list for method output_type
-	5,  // [5:20] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	45, // 5: resource.v1.InitDirectUploadResponse.required_headers:type_name -> resource.v1.InitDirectUploadResponse.RequiredHeadersEntry
+	0,  // 6: resource.v1.CompleteDirectUploadResponse.attach:type_name -> resource.v1.AttachInfo
+	0,  // 7: resource.v1.GetAttachDetailResponse.attach:type_name -> resource.v1.AttachInfo
+	0,  // 8: resource.v1.UpdateAttachResponse.attach:type_name -> resource.v1.AttachInfo
+	0,  // 9: resource.v1.UpdateAttachStatusResponse.attach:type_name -> resource.v1.AttachInfo
+	41, // 10: resource.v1.ResourceService.RegisterCommerceAsset:input_type -> resource.v1.RegisterCommerceAssetRequest
+	43, // 11: resource.v1.ResourceService.SignCommerceAsset:input_type -> resource.v1.SignCommerceAssetRequest
+	41, // 12: resource.v1.ResourceService.ValidateCommerceCover:input_type -> resource.v1.RegisterCommerceAssetRequest
+	23, // 13: resource.v1.ResourceService.PutCommerceCover:input_type -> resource.v1.PutCommerceCoverRequest
+	41, // 14: resource.v1.ResourceService.GetCommerceCover:input_type -> resource.v1.RegisterCommerceAssetRequest
+	21, // 15: resource.v1.ResourceService.BindAttachmentStorage:input_type -> resource.v1.BindAttachmentStorageRequest
+	2,  // 16: resource.v1.ResourceService.PutFile:input_type -> resource.v1.PutFileRequest
+	19, // 17: resource.v1.ResourceService.GetFile:input_type -> resource.v1.GetFileRequest
+	4,  // 18: resource.v1.ResourceService.GetPresignedURL:input_type -> resource.v1.GetPresignedURLRequest
+	6,  // 19: resource.v1.ResourceService.ListAttaches:input_type -> resource.v1.ListAttachesRequest
+	8,  // 20: resource.v1.ResourceService.DeleteAttaches:input_type -> resource.v1.DeleteAttachesRequest
+	11, // 21: resource.v1.ResourceService.ListOssConfigs:input_type -> resource.v1.ListOssConfigsRequest
+	13, // 22: resource.v1.ResourceService.SaveOssConfig:input_type -> resource.v1.SaveOssConfigRequest
+	15, // 23: resource.v1.ResourceService.DeleteOssConfigs:input_type -> resource.v1.DeleteOssConfigsRequest
+	17, // 24: resource.v1.ResourceService.EnableOssConfig:input_type -> resource.v1.EnableOssConfigRequest
+	25, // 25: resource.v1.ResourceService.InitDirectUpload:input_type -> resource.v1.InitDirectUploadRequest
+	27, // 26: resource.v1.ResourceService.CompleteDirectUpload:input_type -> resource.v1.CompleteDirectUploadRequest
+	29, // 27: resource.v1.ResourceService.AbortDirectUpload:input_type -> resource.v1.AbortDirectUploadRequest
+	31, // 28: resource.v1.ResourceService.GetAttachDetail:input_type -> resource.v1.GetAttachDetailRequest
+	33, // 29: resource.v1.ResourceService.UpdateAttach:input_type -> resource.v1.UpdateAttachRequest
+	35, // 30: resource.v1.ResourceService.UpdateAttachStatus:input_type -> resource.v1.UpdateAttachStatusRequest
+	37, // 31: resource.v1.ResourceService.GetUploadChannel:input_type -> resource.v1.GetUploadChannelRequest
+	39, // 32: resource.v1.ResourceService.GetAttachSummary:input_type -> resource.v1.GetAttachSummaryRequest
+	42, // 33: resource.v1.ResourceService.RegisterCommerceAsset:output_type -> resource.v1.RegisterCommerceAssetResponse
+	44, // 34: resource.v1.ResourceService.SignCommerceAsset:output_type -> resource.v1.SignCommerceAssetResponse
+	42, // 35: resource.v1.ResourceService.ValidateCommerceCover:output_type -> resource.v1.RegisterCommerceAssetResponse
+	42, // 36: resource.v1.ResourceService.PutCommerceCover:output_type -> resource.v1.RegisterCommerceAssetResponse
+	24, // 37: resource.v1.ResourceService.GetCommerceCover:output_type -> resource.v1.GetCommerceCoverResponse
+	22, // 38: resource.v1.ResourceService.BindAttachmentStorage:output_type -> resource.v1.BindAttachmentStorageResponse
+	3,  // 39: resource.v1.ResourceService.PutFile:output_type -> resource.v1.PutFileResponse
+	20, // 40: resource.v1.ResourceService.GetFile:output_type -> resource.v1.GetFileResponse
+	5,  // 41: resource.v1.ResourceService.GetPresignedURL:output_type -> resource.v1.GetPresignedURLResponse
+	7,  // 42: resource.v1.ResourceService.ListAttaches:output_type -> resource.v1.ListAttachesResponse
+	9,  // 43: resource.v1.ResourceService.DeleteAttaches:output_type -> resource.v1.DeleteAttachesResponse
+	12, // 44: resource.v1.ResourceService.ListOssConfigs:output_type -> resource.v1.ListOssConfigsResponse
+	14, // 45: resource.v1.ResourceService.SaveOssConfig:output_type -> resource.v1.SaveOssConfigResponse
+	16, // 46: resource.v1.ResourceService.DeleteOssConfigs:output_type -> resource.v1.DeleteOssConfigsResponse
+	18, // 47: resource.v1.ResourceService.EnableOssConfig:output_type -> resource.v1.EnableOssConfigResponse
+	26, // 48: resource.v1.ResourceService.InitDirectUpload:output_type -> resource.v1.InitDirectUploadResponse
+	28, // 49: resource.v1.ResourceService.CompleteDirectUpload:output_type -> resource.v1.CompleteDirectUploadResponse
+	30, // 50: resource.v1.ResourceService.AbortDirectUpload:output_type -> resource.v1.AbortDirectUploadResponse
+	32, // 51: resource.v1.ResourceService.GetAttachDetail:output_type -> resource.v1.GetAttachDetailResponse
+	34, // 52: resource.v1.ResourceService.UpdateAttach:output_type -> resource.v1.UpdateAttachResponse
+	36, // 53: resource.v1.ResourceService.UpdateAttachStatus:output_type -> resource.v1.UpdateAttachStatusResponse
+	38, // 54: resource.v1.ResourceService.GetUploadChannel:output_type -> resource.v1.GetUploadChannelResponse
+	40, // 55: resource.v1.ResourceService.GetAttachSummary:output_type -> resource.v1.GetAttachSummaryResponse
+	33, // [33:56] is the sub-list for method output_type
+	10, // [10:33] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_resource_v1_resource_proto_init() }
@@ -2303,13 +3490,14 @@ func file_api_proto_resource_v1_resource_proto_init() {
 	if File_api_proto_resource_v1_resource_proto != nil {
 		return
 	}
+	file_api_proto_resource_v1_resource_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_resource_v1_resource_proto_rawDesc), len(file_api_proto_resource_v1_resource_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   29,
+			NumMessages:   46,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -71,6 +71,7 @@ var ServiceTables = map[string][]string{
 	},
 	"resource": {
 		"blade_attach",
+		"blade_attach_upload_session",
 		"blade_oss",
 	},
 	"ai": {

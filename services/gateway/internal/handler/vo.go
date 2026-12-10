@@ -344,6 +344,8 @@ type AttachInfoVO struct {
 	AttachSize int64 `json:"attach_size"`
 	// ContentType 文件 MIME 类型
 	ContentType string `json:"content_type"`
+	// Remark 附件备注说明
+	Remark string `json:"remark"`
 	// Status 状态
 	Status int32 `json:"status"`
 	// CreateUser 上传人 ID
@@ -352,6 +354,8 @@ type AttachInfoVO struct {
 	CreateDept snowflake.ID `json:"create_dept"`
 	// CreateTime 创建时间
 	CreateTime string `json:"create_time"`
+	// UpdateTime 最近修改时间
+	UpdateTime string `json:"update_time"`
 }
 
 // OssConfigInfoVO 定义网关输出的多租户 OSS 配置视图对象（SecretKey 标记 mask:"secret" 自动脱敏）。
@@ -366,6 +370,12 @@ type OssConfigInfoVO struct {
 	OssCode string `json:"oss_code"`
 	// Endpoint 访问端点
 	Endpoint string `json:"endpoint"`
+	// PublicEndpoint 外部公开访问端点
+	PublicEndpoint string `json:"public_endpoint"`
+	// UsePathStyle URL 路径风格（1: Path-Style, 0: Virtual-Hosted-Style）
+	UsePathStyle int32 `json:"use_path_style"`
+	// MaxFileSize 租户级直传单文件上限字节数
+	MaxFileSize int64 `json:"max_file_size"`
 	// AccessKey 访问密钥 ID
 	AccessKey string `json:"access_key"`
 	// SecretKey 秘密访问密钥（输出自动脱敏为 ******）
@@ -382,6 +392,22 @@ type OssConfigInfoVO struct {
 	Status int32 `json:"status"`
 	// CreateTime 创建时间
 	CreateTime string `json:"create_time"`
+}
+
+// PresignedURLVO 定义网关输出的预签名上传或下载响应视图对象。
+type PresignedURLVO struct {
+	// ObjectKey 多租户隔离的对象存储 Key
+	ObjectKey string `json:"object_key"`
+	// URL 预签名上传或下载链接
+	URL string `json:"url"`
+	// Method 对应的 HTTP 方法 ("PUT" 或 "GET")
+	Method string `json:"method"`
+	// Expires 有效期秒数
+	Expires int64 `json:"expires"`
+	// Direct 是否为对象存储直连预签名 URL
+	Direct bool `json:"direct"`
+	// StorageDriver 实际使用的存储驱动标识
+	StorageDriver string `json:"storage_driver"`
 }
 
 // PostInfoVO 定义网关输出的系统岗位视图对象（雪花 ID 序列化为字符串）。

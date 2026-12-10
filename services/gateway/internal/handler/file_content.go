@@ -23,13 +23,24 @@ func handleFileContent(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.ServiceUnavailable, errResourceUnavailable))
 			return
 		}
-		out, err := svcCtx.ResourceClient.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: r.URL.Query().Get("key"), Expires: parseQueryInt64(r, "expires", 0), Signature: r.URL.Query().Get("signature")}, grpc.MaxCallRecvMsgSize(int(oss.DefaultMaxFileSize)+4096))
+		download := strings.TrimSpace(r.URL.Query().Get("download"))
+		forceDownload := download == "1" || strings.EqualFold(download, "true")
+		disposition := ""
+		if forceDownload {
+			disposition = "attachment"
+		}
+		out, err := svcCtx.ResourceClient.GetFile(ctx, &resourcev1.GetFileRequest{
+			ObjectKey:   r.URL.Query().Get("key"),
+			Expires:     parseQueryInt64(r, "expires", 0),
+			Signature:   r.URL.Query().Get("signature"),
+			Disposition: disposition,
+		}, grpc.MaxCallRecvMsgSize(int(oss.DefaultMaxFileSize)+4096))
 		if err != nil {
 			response.ResultResponse(ctx, w, nil, err)
 			return
 		}
 		contentType := resolveResponseContentType(out.ContentType, out.Content)
-		if !isInlineMediaContentType(contentType) {
+		if forceDownload || !isInlineMediaContentType(contentType) {
 			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": out.OriginalName}))
 		}
 		w.Header().Set("Content-Type", contentType)

@@ -145,7 +145,7 @@ func e2eContractExpectedServices() []e2eContractProtoInventory {
 		},
 		{
 			RelPath: "api/proto/resource/v1/resource.proto", Package: "resource.v1",
-			Service: "ResourceService", ExpectedRPCs: 15, LogicalService: "resource",
+			Service: "ResourceService", ExpectedRPCs: 23, LogicalService: "resource",
 			GatewayExposed: true, BackendAuth: "GATEWAY_DELEGATED", JSONNaming: "SNAKE_CASE",
 		},
 		{

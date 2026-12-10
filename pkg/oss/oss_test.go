@@ -4,12 +4,14 @@ package oss
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -506,4 +508,82 @@ func FuzzBuildTenantObjectKey_NoPathTraversal(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestProviders_StatObject_S3HeadAndLocal(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "200002")
+
+	// 1. S3Provider.StatObject 必须发起 HTTP HEAD（零 GET 传输），正确映射 200 / 404。
+	var headCalls, getCalls atomic.Int32
+	storage := map[string][]byte{
+		"/blade-bucket/200002/20261210/1_cover.png": []byte("png-bytes"),
+	}
+	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			headCalls.Add(1)
+			data, ok := storage[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			getCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer mockS3.Close()
+
+	s3p, err := NewS3Provider(Config{
+		Driver:               DriverS3,
+		Endpoint:             mockS3.URL,
+		AccessKey:            "test-ak",
+		SecretKey:            "test-sk",
+		BucketName:           "blade-bucket",
+		AllowPrivateEndpoint: true,
+	})
+	if err != nil {
+		t.Fatalf("NewS3Provider failed: %v", err)
+	}
+	info, err := s3p.StatObject(ctx, "200002/20261210/1_cover.png")
+	if err != nil || info == nil || info.Size != 9 || info.ContentType != "image/png" {
+		t.Fatalf("S3 StatObject unexpected: info=%+v err=%v", info, err)
+	}
+	if _, err := s3p.StatObject(ctx, "200002/20261210/missing.png"); err == nil {
+		t.Fatalf("expected 404 error from S3 StatObject")
+	}
+	if headCalls.Load() != 2 || getCalls.Load() != 0 {
+		t.Fatalf("expected 2 HEAD calls and 0 GET calls, got head=%d get=%d", headCalls.Load(), getCalls.Load())
+	}
+
+	// 2. LocalProvider (local & memory) StatObject
+	localP, err := NewLocalProvider(Config{Driver: DriverLocal, BaseDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalProvider failed: %v", err)
+	}
+	upLocal, err := localP.PutObject(ctx, "a.png", bytes.NewReader([]byte("hello")), 5, "image/png")
+	if err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+	localInfo, err := localP.StatObject(ctx, upLocal.Name)
+	if err != nil || localInfo.Size != 5 {
+		t.Fatalf("Local StatObject failed: info=%+v err=%v", localInfo, err)
+	}
+	memP, err := NewLocalProvider(Config{Driver: DriverMemory})
+	if err != nil {
+		t.Fatalf("NewLocalProvider memory failed: %v", err)
+	}
+	upMem, err := memP.PutObject(ctx, "b.png", bytes.NewReader([]byte("abcdef")), 6, "image/png")
+	if err != nil {
+		t.Fatalf("memory PutObject failed: %v", err)
+	}
+	memInfo, err := memP.StatObject(ctx, upMem.Name)
+	if err != nil || memInfo.Size != 6 {
+		t.Fatalf("Memory StatObject failed: info=%+v err=%v", memInfo, err)
+	}
 }

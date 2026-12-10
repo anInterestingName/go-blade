@@ -8,10 +8,12 @@ import (
 
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	"github.com/go-blade/pkg/crypto"
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/resource/internal/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -143,6 +145,25 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 	if req.Status != 0 && req.Status != 1 {
 		return nil, status.Error(codes.InvalidArgument, "请通过启用操作切换存储")
 	}
+
+	if req.UsePathStyle != nil && *req.UsePathStyle != 0 && *req.UsePathStyle != 1 {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "use_path_style 仅支持 0 或 1", "use_path_style must be 0 or 1"))
+	}
+
+	const minDirectMaxFileSize int64 = 1024 * 1024
+	if req.MaxFileSize != 0 && (req.MaxFileSize < minDirectMaxFileSize || req.MaxFileSize > oss.MaxDirectMaxFileSize) {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "直传单文件上限须为 0 或 1 MiB 至 500 MiB", "max_file_size must be 0 or between 1 MiB and 500 MiB"))
+	}
+
+	publicEndpoint := strings.TrimSpace(req.PublicEndpoint)
+	if publicEndpoint != "" {
+		parsedPublic, err := oss.ValidatePublicEndpoint(publicEndpoint)
+		if err != nil {
+			return nil, xerr.ToGrpcError(err)
+		}
+		publicEndpoint = strings.TrimRight(parsedPublic.String(), "/")
+	}
+
 	var preExisting model.OssConfig
 	if req.Id > 0 {
 		if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), req.Id).First(&preExisting).Error; err != nil {
@@ -152,8 +173,15 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 			return nil, status.Error(codes.Internal, "存储配置读取失败")
 		}
 	}
+	usePathStyle := 1
+	if req.UsePathStyle != nil {
+		usePathStyle = int(*req.UsePathStyle)
+	} else if req.Id > 0 {
+		usePathStyle = preExisting.UsePathStyle
+	}
 	entity := model.OssConfig{ID: preExisting.ID, TenantID: tenant.FromTenant(ctx), Category: normalizeDriver(req.Category),
 		OssCode: strings.TrimSpace(req.OssCode), Endpoint: strings.TrimRight(strings.TrimSpace(req.Endpoint), "/"),
+		PublicEndpoint: publicEndpoint, UsePathStyle: usePathStyle, MaxFileSize: req.MaxFileSize,
 		AccessKey: strings.TrimSpace(req.AccessKey), SecretKey: crypto.EncryptedString(strings.TrimSpace(req.SecretKey)),
 		BucketName: strings.TrimSpace(req.BucketName), Region: strings.TrimSpace(req.Region), BaseDir: strings.TrimSpace(req.BaseDir),
 		Remark: strings.TrimSpace(req.Remark), Status: 1}
@@ -188,6 +216,9 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 			if existing.Category != preExisting.Category ||
 				existing.OssCode != preExisting.OssCode ||
 				existing.Endpoint != preExisting.Endpoint ||
+				existing.PublicEndpoint != preExisting.PublicEndpoint ||
+				existing.UsePathStyle != preExisting.UsePathStyle ||
+				existing.MaxFileSize != preExisting.MaxFileSize ||
 				existing.AccessKey != preExisting.AccessKey ||
 				existing.SecretKey != preExisting.SecretKey ||
 				existing.BucketName != preExisting.BucketName ||
@@ -205,8 +236,18 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 		}
 		if req.Id <= 0 {
 			entity.ID = snowflake.NextID()
+			wantUsePathStyle := entity.UsePathStyle
 			if err := tx.Create(&entity).Error; err != nil {
 				return err
+			}
+			// GORM Create 对带 default:1 标签的零值字段会跳过写入并通过 RETURNING 回填为 1，需在创建前记录期望值并显式落盘 0。
+			if wantUsePathStyle == 0 {
+				if err := tx.Model(&model.OssConfig{}).
+					Where("tenant_id = ? AND id = ?", entity.TenantID, entity.ID).
+					UpdateColumn("use_path_style", 0).Error; err != nil {
+					return err
+				}
+				entity.UsePathStyle = 0
 			}
 		} else {
 			if err := tx.Model(&model.Attach{}).Where("tenant_id = ? AND (storage_config_id = ? OR storage_fingerprint = '') AND is_deleted = 0", entity.TenantID, entity.ID).Count(&count).Error; err != nil {
@@ -220,6 +261,7 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 			}
 			// 保留原审计字段和启用状态，避免提交表单绕过排他启用。
 			existing.Category, existing.OssCode, existing.Endpoint = entity.Category, entity.OssCode, entity.Endpoint
+			existing.PublicEndpoint, existing.UsePathStyle, existing.MaxFileSize = entity.PublicEndpoint, entity.UsePathStyle, entity.MaxFileSize
 			existing.AccessKey, existing.SecretKey = entity.AccessKey, entity.SecretKey
 			existing.BucketName, existing.Region, existing.BaseDir = entity.BucketName, entity.Region, entity.BaseDir
 			existing.Remark = entity.Remark
@@ -325,6 +367,9 @@ func (s *ResourceServer) EnableOssConfig(ctx context.Context, req *resourcev1.En
 		if target.Category != preTarget.Category ||
 			target.OssCode != preTarget.OssCode ||
 			target.Endpoint != preTarget.Endpoint ||
+			target.PublicEndpoint != preTarget.PublicEndpoint ||
+			target.UsePathStyle != preTarget.UsePathStyle ||
+			target.MaxFileSize != preTarget.MaxFileSize ||
 			target.AccessKey != preTarget.AccessKey ||
 			target.SecretKey != preTarget.SecretKey ||
 			target.BucketName != preTarget.BucketName ||

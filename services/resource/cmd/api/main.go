@@ -43,13 +43,16 @@ func main() {
 		)
 		os.Exit(1)
 	}
-	err := serviceboot.RunRPCService(ctx, serviceName, c.BaseServiceConfig, func(_ context.Context, checks *health.Checker, _ *lifecycle.Manager) (serviceboot.RPCEndpoint, serviceboot.RPCServiceHooks, error) {
+	err := serviceboot.RunRPCService(ctx, serviceName, c.BaseServiceConfig, func(runCtx context.Context, checks *health.Checker, lc *lifecycle.Manager) (serviceboot.RPCEndpoint, serviceboot.RPCServiceHooks, error) {
 		svcCtx := svc.NewServiceContext(c)
 		hooks := serviceboot.RPCServiceHooks{
 			DB:           svcCtx.DB,
 			DBDriverName: c.DB.DriverName(),
 			RedisEnabled: c.Redis.IsEnabled(),
 			MQBroker:     svcCtx.MQBroker,
+		}
+		if _, err := server.StartUploadSessionCleanup(runCtx, svcCtx, lc); err != nil {
+			return serviceboot.RPCEndpoint{}, hooks, fmt.Errorf("启动过期直传会话清理器失败: %w", err)
 		}
 		authInterceptor, err := server.NewResourceContractAuthInterceptor()
 		if err != nil {

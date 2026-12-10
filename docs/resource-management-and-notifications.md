@@ -35,3 +35,53 @@ Saber随主布局启动通知流，公告页可关闭和手动重试。使用统
 Saber REQ-2026-018 的12项完整手工用例仍未执行；上述后端子步骤通过不代表整项通过。真实浏览器 Console/Network、主题/视口、Token恢复/退出/切租户、慢消费者及MySQL并发切换仍须按文档执行。
 
 生产发布、外部账号接入和旧业务库迁移均未执行。回退应保留新增归属数据，禁止退回忽略对象失败或按当前配置删除历史文件的实现。
+
+---
+
+## 预签名直传、下载分流与文件记录管理（`REQ-2026-057`）
+
+### 1. 迁移 `000038` 与权限号段
+
+- 部署前先执行 `000038_resource_presign_and_attach_crud.up.sql`（严格保持 0 外键、0 业务 `CHECK`、0 触发器、0 生成列），再更新 `service-resource`、`service-gateway` 与 `Saber` 前端：
+  - `blade_oss` 增补 `public_endpoint`、`use_path_style`（默认 `1` Path-Style）与 `max_file_size`（`0` 表示默认 `100 MiB`，允许 `[1 MiB, 500 MiB]`）；
+  - `blade_attach` 增补 `remark` 与部分索引 `idx_attach_tenant_status_id (tenant_id, status, id DESC) WHERE is_deleted = 0`；
+  - 新建 `blade_attach_upload_session` 及部分索引 `ux_attach_upload_session_key`、`idx_attach_upload_session_pending`；
+  - `blade_menu` 新增 `1123598815738681520`（`attach:add`）与 `1123598815738681521`（`attach:edit`）挂于 `1123598815738675378`，条件将 `1123598815738675332`（`attach:delete`）收敛至同一父节点，且 `blade_role_menu` 仅向默认管理员角色幂等补授；`000038.down.sql` 回滚时条件将 `1123598815738675332` 还原至 `parent_id = 1123598815738675200, sort = 9`。
+
+### 2. 双模预签名直传闭环与并发安全
+
+1. **通道能力探测与双模初始化**：
+   - `GET /blade-resource/oss/endpoint/upload-channel`（`AUTHENTICATED`）读取当前租户有效配置，仅返回 `mode`（`presigned_put` / `proxy`）、`storage_driver`、`oss_code` 与 `max_file_size`，严禁返回密钥、内网端点或桶名；
+   - **双模初始化（`POST /blade-resource/oss/endpoint/direct-upload/init`）**：
+     - 当激活通道为 `s3` / `minio`（实现 `oss.DirectPresigner`）时，校验文件大小不超过配置上限（默认 `100 MiB`，封顶 `500 MiB`）后写入 `blade_attach_upload_session`（`status=1 pending`，默认 15 分钟过期，绑定 `create_user`、`storage_config_id` 与 `storage_fingerprint`），签发包含 `content-length;host` 的 SigV4 `PUT` 预签名链接（优先使用 `public_endpoint`，回退内网 `endpoint`），返回 `mode="presigned_put"`；
+     - 当激活通道为 `local` / `memory` 时，校验 `size <= oss.DefaultMaxFileSize`（`20 MiB`），不写上传会话表，直接返回 `mode="proxy"` 与 `proxy_url="/blade-resource/oss/endpoint/put-file"` 引导前端自动回落代理上传（`PutFile` 同时支持并校验 `remark` 落盘）。
+2. **浏览器直传与中止（`AbortDirectUpload`）**：
+   - 前端对 `presigned_put` 使用独立原生 `XMLHttpRequest` 直接 `PUT` 到 `upload_url`（不经全局 Axios，不携带 `Blade-Auth`/`Blade-Tenant-Id`/`Accept-Language`，透传 `required_headers` 时跳过浏览器禁止头 `content-length` 与 `host`）；
+   - 用户取消时调用 `POST /blade-resource/oss/endpoint/direct-upload/abort`：**先在短事务内加 `FOR UPDATE` 校验归属与 `status == 1` 并原子更新 `status: 1 -> 3`（`RowsAffected == 1`）**，仅在事务提交成功后才在事务外尽力删除远端对象（404 视为已清理），彻底避免与 `CompleteDirectUpload` 并发丢文件。
+3. **直传确认与并发锁序（`POST /blade-resource/oss/endpoint/direct-upload/complete`）**：
+   - 严格校验 `tenant_id` 与 `create_user == 当前登录用户 ID`（不匹配返回 `48501`）；对已 `completed` 会话重复调用幂等返回对应 `AttachInfo`；事务外预检若 `!session.ExpiresAt.After(now)` 则原子 CAS `status: 1 -> 4`，仅当 `RowsAffected == 1` 时补偿清理远端对象并返回 `48502`（`RowsAffected == 0` 绝不删对象并复查最新状态）；
+   - **事务外**按原绑定 `Provider` 执行 `StatObject` 核验对象存在（`48504`）与实际字节数匹配（不符立即补偿删对象并返回 `48505`），再调用 `ReadObjectHead(512B)`（S3 使用 `Range: bytes=0-511`）结合 `oss.ResolveSafeContentType` 核验文件头魔数（非法立即补偿删对象并返回 `48506`）；
+   - **短事务内**先对 `blade_oss` 加 `FOR SHARE` 核验 `storage_fingerprint` 未漂移（漂移返回 `48509`），再对 `blade_attach_upload_session` 加 `FOR UPDATE` 二次复核 `!locked.ExpiresAt.After(txNow)`（若过期则提交 `status=4` 且绝不插入 `blade_attach`，事务外清理对象并返回 `48502`），确认未过期后 CAS 更新 `status: 1 -> 2` 并插入 `blade_attach`。
+4. **过期会话清理器（`UploadSessionCleaner`）**：
+   - 由 `lifecycle.Manager` 托管周期执行（默认每 5 分钟、分布式锁互斥、单批上限 50 条、默认 `30s` 安全宽限期 `gracePeriod`），扫描 `expires_at < now - grace` 的 `pending` 会话；
+   - **先执行原子 CAS `status: 1 -> 4`**，仅当 `RowsAffected == 1` 时才在事务外解析原 `Provider` 尽力删除远端残留对象（404 视为已清理，瞬态失败记 `Warn` 由桶生命周期兜底）。
+
+### 3. 下载分流、文件记录 CRUD 与指纹稳定性
+
+- **预签名下载与强制下载响应头**：
+  - `GET /blade-resource/oss/endpoint/presigned-url` 支持 `attach_id`（优先）或 `objectKey` 与 `disposition`（`attachment` / `inline`），拦截已停用（`48507`）、`unbound` 与 `commerce_private`（`48508`）记录，返回 `direct` 与 `storage_driver`；
+  - S3/MinIO 返回 `direct=true`：强制签入 `response-content-type`（取 `attach.ContentType`，为空兜底 `application/octet-stream`）；`disposition="attachment"` 签入基于最新展示名的 RFC 5987 `response-content-disposition`，`disposition="inline"` 仅对安全白名单（`image/png`、`image/jpeg`、`image/gif`、`image/webp`、`application/pdf`）放行 `inline`，其余类型一律强制降级为 `attachment`；前端直链下载不经 Axios Blob 读入内存；
+  - Local 返回 `direct=false` 与站内签名代理链接（`attachment` 时附带 `download=1` 并走 5 段 HMAC 验签，空/`inline` 保持 4 段向后兼容）；网关 `/blade-resource/attach/content` 在 `download=1` / `download=true` 时即使对 `image/*` 与 `application/pdf` 也强制输出 `Content-Disposition: attachment`，并保持 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: default-src 'none'; sandbox`。
+- **附件详情、汇总、改名、启停与配置更新**：
+  - `GET /blade-resource/attach/summary`（`attach:list`）单条 SQL 聚合返回 `all`、`enabled`、`disabled`、`unbound` 计数（排除 `commerce_private`）；
+  - `GET /blade-resource/attach/detail`（`attach:list`）、`POST /blade-resource/attach/update`（`attach:edit`）、`POST /blade-resource/attach/status`（`attach:edit`）均隔离 `commerce_private`（`48508`）；`UpdateAttach` 仅修改经过安全文件名与白名单扩展名校验的 `original_name`、`extension` 与 `remark`，禁止跨类型更改既有附件扩展名，底层 `name`（多租户对象 Key）永不改写；
+  - `SaveOssConfig` 编辑已有配置时若省略 `use_path_style`，保留原数据库中的 `use_path_style` 值（新增未传默认 `1`）。
+- **`storageFingerprint` 稳定性**：
+  - `storageFingerprint` 仍仅基于 `driver + endpoint + bucket + region + baseDir` 计算，不纳入 `public_endpoint`、`use_path_style` 或 `max_file_size`；修改外网域名或直传上限不会导致存量附件指纹失配。
+
+### 4. 对象存储 CORS 与桶生命周期运维建议
+
+- **CORS 放行**：启用浏览器预签名直传的 S3/MinIO 存储桶必须配置 CORS 规则：允许站点来源（`AllowedOrigins`），放行 `PUT`、`GET`、`HEAD` 方法，允许业务请求所需的非禁止头（如 `Content-Type`），并按需暴露 `ETag`、`Content-Length`、`Content-Disposition` 响应头。
+- **PublicEndpoint 与 Path-Style**：内网 `endpoint` 供 `service-resource` 服务端执行 `StatObject`/`ReadObjectHead`/`DeleteObject`（受 `httputil.SafeDialContext` 防 SSRF 保护）；`public_endpoint` 仅允许合法 `http`/`https` 根地址（禁止凭据、Query 与 Fragment，非法返回 `48510`）用于浏览器预签名签发；MinIO 等保持 `use_path_style=1`，阿里云 OSS / AWS S3 虚拟主机风格配置为 `use_path_style=0`。
+- **桶生命周期兜底**：除应用层 `UploadSessionCleaner` 与 `AbortDirectUpload` 清理未确认对象外，建议在对象存储侧为未完成分片/临时前缀配置兜底生命周期规则，同时避免误删已落库业务前缀。
+
