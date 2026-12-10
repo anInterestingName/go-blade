@@ -10,8 +10,8 @@ import (
 	"time"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/database"
-	"github.com/go-blade/pkg/logger"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -22,12 +22,11 @@ import (
 )
 
 const (
-	mailPlatformVersionKey      = "blade:system:mail:platform_ver"
-	mailResolvedCacheKeyPrefix  = "blade:system:mail:resolved:"
-	mailBrandCacheKeyPrefix     = "blade:system:mail:brand:"
-	mailTemplateCacheKeyPrefix  = "blade:system:mail:template:"
-	mailTestRateLimitKeyPrefix  = "blade:system:mail:test_rl:"
-	mailCacheInvalidationWindow = 2 * time.Second
+	mailTestRateLimitKeyPrefix = "blade:system:mail:test_rl:"
+	mailResolvedMaxValueBytes  = 8 * 1024
+	mailBrandMaxValueBytes     = 16 * 1024
+	mailTemplateMaxValueBytes  = 64 * 1024
+	mailTemplateNegativeTTL    = 30 * time.Second
 )
 
 // RedisStore 抽象邮件配置缓存与诊断试发频控所需的最小 Redis 操作集（*zeroredis.Redis 原生满足）。
@@ -55,6 +54,51 @@ type rateLimitWindow struct {
 	expireAt time.Time
 }
 
+type mailResolvedKeyedCodec struct{}
+
+func (mailResolvedKeyedCodec) EncodeKey(_ string, val ResolvedChannel) ([]byte, error) {
+	return json.Marshal(val)
+}
+
+func (mailResolvedKeyedCodec) DecodeKey(key string, data []byte) (ResolvedChannel, error) {
+	var out ResolvedChannel
+	if err := json.Unmarshal(data, &out); err != nil {
+		return ResolvedChannel{}, err
+	}
+	start := strings.IndexByte(key, '{')
+	end := strings.IndexByte(key, '}')
+	if start >= 0 && end > start+1 {
+		tid := key[start+1 : end]
+		if out.TenantID != tid {
+			return ResolvedChannel{}, fmt.Errorf("cached resolved channel tenant mismatch")
+		}
+	}
+	return out, nil
+}
+
+type mailTemplateKeyedCodec struct{}
+
+func (mailTemplateKeyedCodec) EncodeKey(_ string, val cachedTemplateRecord) ([]byte, error) {
+	return json.Marshal(val)
+}
+
+func (mailTemplateKeyedCodec) DecodeKey(key string, data []byte) (cachedTemplateRecord, error) {
+	var out cachedTemplateRecord
+	if err := json.Unmarshal(data, &out); err != nil {
+		return cachedTemplateRecord{}, err
+	}
+	idx := strings.Index(key, "}:")
+	if idx >= 0 {
+		rest := key[idx+2:]
+		if sceneCode, normLocale, ok := strings.Cut(rest, ":"); ok {
+			if out.SceneCode != sceneCode || out.Locale != normLocale {
+				return cachedTemplateRecord{}, fmt.Errorf("cached mail template key mismatch")
+			}
+		}
+	}
+	return out, nil
+}
+
 // Service 封装系统微服务的邮件通道管理、两级租户策略解析、Redis ≤30s 非敏感缓存失效与四段诊断核心逻辑。
 type Service struct {
 	db              *gorm.DB
@@ -62,6 +106,9 @@ type Service struct {
 	keyring         *Keyring
 	cfg             config.MailConfig
 	cacheTTL        time.Duration
+	resolvedCache   *cache.Cache[ResolvedChannel]
+	brandCache      *cache.Cache[cachedBrandRecord]
+	templateCache   *cache.Cache[cachedTemplateRecord]
 	dialOpts        pkgmail.DialOptions
 	providerFactory func(providerName string) (pkgmail.Provider, error)
 	testRateLimit   int
@@ -87,12 +134,60 @@ func NewService(opts ServiceOptions) *Service {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	cacheTTL := opts.Config.ResolveCacheTTL()
+	if cacheTTL <= 0 || cacheTTL > config.MaxMailCacheTTL {
+		cacheTTL = config.MaxMailCacheTTL
+	}
+	var remote cache.RemoteStore
+	if opts.Redis != nil {
+		remote = opts.Redis
+	}
+
 	return &Service{
-		db:              opts.DB,
-		redis:           opts.Redis,
-		keyring:         opts.Keyring,
-		cfg:             opts.Config,
-		cacheTTL:        opts.Config.ResolveCacheTTL(),
+		db:       opts.DB,
+		redis:    opts.Redis,
+		keyring:  opts.Keyring,
+		cfg:      opts.Config,
+		cacheTTL: cacheTTL,
+		resolvedCache: cache.NewCache[ResolvedChannel](cache.Options{
+			Service:            "system",
+			Domain:             "mail_resolved",
+			Namespace:          "system:mail_resolved",
+			EnableGlobalEpoch:  true,
+			DefaultTTL:         cacheTTL,
+			MaxTTL:             config.MaxMailCacheTTL,
+			NegativeTTL:        -1,
+			DisableLocalMemory: true,
+			LocalL1TTL:         0,
+			MaxValueBytes:      mailResolvedMaxValueBytes,
+			Remote:             remote,
+			KeyedCodec:         mailResolvedKeyedCodec{},
+		}),
+		brandCache: cache.NewCache[cachedBrandRecord](cache.Options{
+			Service:            "system",
+			Domain:             "mail_brand",
+			Namespace:          "system:mail_brand",
+			DefaultTTL:         cacheTTL,
+			MaxTTL:             config.MaxMailCacheTTL,
+			NegativeTTL:        -1,
+			DisableLocalMemory: true,
+			LocalL1TTL:         0,
+			MaxValueBytes:      mailBrandMaxValueBytes,
+			Remote:             remote,
+		}),
+		templateCache: cache.NewCache[cachedTemplateRecord](cache.Options{
+			Service:            "system",
+			Domain:             "mail_template",
+			Namespace:          "system:mail_template",
+			DefaultTTL:         cacheTTL,
+			MaxTTL:             config.MaxMailCacheTTL,
+			NegativeTTL:        mailTemplateNegativeTTL,
+			DisableLocalMemory: true,
+			LocalL1TTL:         0,
+			MaxValueBytes:      mailTemplateMaxValueBytes,
+			Remote:             remote,
+			KeyedCodec:         mailTemplateKeyedCodec{},
+		}),
 		dialOpts:        dialOpts,
 		providerFactory: providerFactory,
 		testRateLimit:   opts.Config.ResolveTestRateLimitPerMinute(),
@@ -183,42 +278,12 @@ func (s *Service) ResolveEffectiveChannel(ctx context.Context, tenantID string) 
 		return ResolvedChannel{}, xerr.NewCodeError(xerr.RequestParamError, "租户标识无效")
 	}
 
-	platformVer := s.readPlatformVersion(ctx)
-	cacheKey := resolvedCacheKey(tid, platformVer)
-	if s.redis != nil {
-		if raw, err := s.redis.GetCtx(ctx, cacheKey); err == nil && raw != "" {
-			var cached ResolvedChannel
-			if jsonErr := json.Unmarshal([]byte(raw), &cached); jsonErr == nil && cached.TenantID == tid {
-				return cached, nil
-			}
-			_, _ = s.redis.DelCtx(ctx, cacheKey)
-		}
+	if s.resolvedCache == nil || s.redis == nil {
+		return s.resolveEffectiveChannelFromDB(ctx, tid)
 	}
-
-	resolved, err := s.resolveEffectiveChannelFromDB(ctx, tid)
-	if err != nil {
-		return ResolvedChannel{}, err
-	}
-
-	if s.redis != nil {
-		if encoded, err := json.Marshal(resolved); err == nil {
-			ttlSec := int(s.cacheTTL.Seconds())
-			if ttlSec <= 0 {
-				ttlSec = 1
-			}
-			if ttlSec > int(config.MaxMailCacheTTL.Seconds()) {
-				ttlSec = int(config.MaxMailCacheTTL.Seconds())
-			}
-			if setErr := s.redis.SetexCtx(ctx, cacheKey, string(encoded), ttlSec); setErr != nil {
-				logger.Component("system.mail").Warn(ctx, "cache resolved channel failed",
-					logger.Event("system.mail.resolved_cache.set_failed"),
-					logger.String("target_tenant_id", tid),
-					logger.Err(setErr),
-				)
-			}
-		}
-	}
-	return resolved, nil
+	return s.resolvedCache.GetOrLoadInScopeWithGeneration(ctx, tid, "cfg", s.cacheTTL, func(loadCtx context.Context) (ResolvedChannel, error) {
+		return s.resolveEffectiveChannelFromDB(loadCtx, tid)
+	})
 }
 
 func (s *Service) resolveEffectiveChannelFromDB(ctx context.Context, tenantID string) (ResolvedChannel, error) {
@@ -449,6 +514,8 @@ func (s *Service) UpdateMailPolicy(ctx context.Context, tenantID, channelMode st
 	userID, deptID, _ := extractActor(ctx)
 	now := s.now()
 	writeCtx := mailDBCtx(ctx, tid)
+	var committedRevision int64
+	var changed bool
 
 	err := s.db.WithContext(writeCtx).Transaction(func(tx *gorm.DB) error {
 		var rows []BrandProfileModel
@@ -485,6 +552,8 @@ func (s *Service) UpdateMailPolicy(ctx context.Context, tenantID, channelMode st
 				}
 				return xerr.NewCode(xerr.MailUnavailable)
 			}
+			committedRevision = 1
+			changed = true
 			return nil
 		}
 
@@ -493,14 +562,16 @@ func (s *Service) UpdateMailPolicy(ctx context.Context, tenantID, channelMode st
 			return xerr.NewCode(xerr.MailChannelConflict)
 		}
 		if existing.ChannelMode == targetMode {
+			committedRevision = existing.Revision
 			return nil
 		}
 
+		nextRev := existing.Revision + 1
 		res := tx.Model(&BrandProfileModel{}).
 			Where("id = ? AND tenant_id = ? AND is_deleted = 0 AND revision = ?", existing.ID, tid, expectedRevision).
 			Updates(map[string]any{
 				"channel_mode": targetMode,
-				"revision":     existing.Revision + 1,
+				"revision":     nextRev,
 				"update_user":  userID,
 				"update_time":  now,
 			})
@@ -510,14 +581,18 @@ func (s *Service) UpdateMailPolicy(ctx context.Context, tenantID, channelMode st
 		if res.RowsAffected != 1 {
 			return xerr.NewCode(xerr.MailChannelConflict)
 		}
+		committedRevision = nextRev
+		changed = true
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	s.InvalidateTenantCache(ctx, tid)
-	s.InvalidateBrandCache(ctx, tid)
+	if changed {
+		s.InvalidateTenantCache(ctx, tid)
+		s.invalidateBrandCache(ctx, tid, committedRevision)
+	}
 	return s.GetMailOverview(ctx, tid, locale)
 }
 
@@ -711,96 +786,67 @@ func (s *Service) OpenResolvedChannelConfig(ctx context.Context, resolved Resolv
 	return cfg, secretBytes, nil
 }
 
-// InvalidateTenantCache 在通道或策略变更提交后立即失效对应租户缓存；
-// 若变更发生在平台管理租户 000000，则原子递增全局平台版本号，使全部继承租户立即失效而无需扫描键空间。
+// InvalidateTenantCache 在通道或策略变更提交后通过 O(1) Epoch 立即失效对应租户缓存；
+// 若变更发生在平台管理租户 000000，则递增全局 Epoch（InvalidateAll），使全部继承租户立即失效而无需扫描键空间。
 func (s *Service) InvalidateTenantCache(ctx context.Context, tenantID string) {
-	if s == nil || s.redis == nil {
+	if s == nil || s.redis == nil || s.resolvedCache == nil {
 		return
 	}
 	tid := strings.TrimSpace(tenantID)
 	if tid == "" {
 		return
 	}
-	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailCacheInvalidationWindow)
-	defer cancel()
-
-	curVer := s.readPlatformVersion(invCtx)
-	if _, err := s.redis.DelCtx(invCtx, resolvedCacheKey(tid, curVer)); err != nil {
-		logger.Component("system.mail").Error(ctx, "invalidate resolved channel cache failed",
-			logger.Event("system.mail.resolved_cache.invalidate_failed"),
-			logger.String("target_tenant_id", tid),
-			logger.Err(err),
-		)
-	}
 	if tid == tenant.DefaultTenantID {
-		if nextVer, err := s.redis.IncrCtx(invCtx, mailPlatformVersionKey); err != nil {
-			logger.Component("system.mail").Error(ctx, "bump platform mail cache version failed",
-				logger.Event("system.mail.platform_version.bump_failed"),
-				logger.Err(err),
-			)
-		} else {
-			_, _ = s.redis.DelCtx(invCtx, resolvedCacheKey(tid, fmt.Sprintf("%d", nextVer)))
-		}
+		_ = s.resolvedCache.InvalidateAll(ctx)
+		return
 	}
+	_ = s.resolvedCache.InvalidateScope(ctx, tid)
 }
 
-// BrandCacheKey 返回指定租户品牌外观缓存键名（供 BE-04 复用）。
+// BrandCacheKey 返回指定租户品牌外观缓存键名。
 func BrandCacheKey(tenantID string) string {
-	return mailBrandCacheKeyPrefix + strings.TrimSpace(tenantID)
+	tid := strings.TrimSpace(tenantID)
+	key, err := cache.FormatKey("system", "mail_brand", tid, "profile")
+	if err != nil {
+		return "blade:system:mail_brand:{" + tid + "}:profile"
+	}
+	return key
 }
 
-// TemplateCacheKey 返回指定租户、场景与语言模板缓存键名（供 BE-04 复用）。
+// TemplateCacheKey 返回指定租户、场景与语言模板缓存键名。
 func TemplateCacheKey(tenantID, sceneCode, locale string) string {
-	return mailTemplateCacheKeyPrefix + strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(sceneCode) + ":" + pkgmail.NormalizeLocale(locale)
+	tid := strings.TrimSpace(tenantID)
+	sc := strings.TrimSpace(sceneCode)
+	loc := pkgmail.NormalizeLocale(locale)
+	key, err := cache.FormatKey("system", "mail_template", tid, sc+":"+loc)
+	if err != nil {
+		return "blade:system:mail_template:{" + tid + "}:" + sc + ":" + loc
+	}
+	return key
 }
 
-// InvalidateBrandCache 立即失效指定租户的品牌外观缓存（供策略更新与 BE-04 品牌保存复用）。
+// InvalidateBrandCache 立即失效指定租户的品牌外观缓存。
 func (s *Service) InvalidateBrandCache(ctx context.Context, tenantID string) {
-	if s == nil || s.redis == nil || strings.TrimSpace(tenantID) == "" {
-		return
-	}
-	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailCacheInvalidationWindow)
-	defer cancel()
-	if _, err := s.redis.DelCtx(invCtx, BrandCacheKey(tenantID)); err != nil {
-		logger.Component("system.mail").Error(ctx, "invalidate brand cache failed",
-			logger.Event("system.mail.brand_cache.invalidate_failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.Err(err),
-		)
-	}
+	s.invalidateBrandCache(ctx, tenantID, 0)
 }
 
-// InvalidateTemplateCache 立即失效指定租户、场景与语言的模板缓存（供 BE-04 保存/恢复默认复用）。
+func (s *Service) invalidateBrandCache(ctx context.Context, tenantID string, committedRevision int64) {
+	if s == nil || s.redis == nil || s.brandCache == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	_ = s.brandCache.InvalidateRevision(ctx, BrandCacheKey(tenantID), committedRevision)
+}
+
+// InvalidateTemplateCache 立即失效指定租户、场景与语言的模板缓存。
 func (s *Service) InvalidateTemplateCache(ctx context.Context, tenantID, sceneCode, locale string) {
-	if s == nil || s.redis == nil || strings.TrimSpace(tenantID) == "" {
+	s.invalidateTemplateCache(ctx, tenantID, sceneCode, locale, 0)
+}
+
+func (s *Service) invalidateTemplateCache(ctx context.Context, tenantID, sceneCode, locale string, committedRevision int64) {
+	if s == nil || s.redis == nil || s.templateCache == nil || strings.TrimSpace(tenantID) == "" {
 		return
 	}
-	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailCacheInvalidationWindow)
-	defer cancel()
-	if _, err := s.redis.DelCtx(invCtx, TemplateCacheKey(tenantID, sceneCode, locale)); err != nil {
-		logger.Component("system.mail").Error(ctx, "invalidate template cache failed",
-			logger.Event("system.mail.template_cache.invalidate_failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("scene_code", sceneCode),
-			logger.String("locale", locale),
-			logger.Err(err),
-		)
-	}
-}
-
-func (s *Service) readPlatformVersion(ctx context.Context) string {
-	if s == nil || s.redis == nil {
-		return "0"
-	}
-	v, err := s.redis.GetCtx(ctx, mailPlatformVersionKey)
-	if err != nil || strings.TrimSpace(v) == "" {
-		return "0"
-	}
-	return strings.TrimSpace(v)
-}
-
-func resolvedCacheKey(tenantID, platformVer string) string {
-	return mailResolvedCacheKeyPrefix + tenantID + ":pv" + platformVer
+	_ = s.templateCache.InvalidateRevision(ctx, TemplateCacheKey(tenantID, sceneCode, locale), committedRevision)
 }
 
 // loadEffectiveBrandProfile 读取租户生效品牌外观（命中 Redis ≤30s 缓存，未配置时返回系统默认值）。

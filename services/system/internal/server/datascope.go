@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
@@ -13,12 +14,26 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+type customScopeDeptIDsContextKey struct{}
+
+func withCustomScopeDeptIDs(ctx context.Context, deptIDs []int64) context.Context {
+	return context.WithValue(ctx, customScopeDeptIDsContextKey{}, deptIDs)
+}
+
+func customScopeDeptIDsFromContext(ctx context.Context) ([]int64, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	deptIDs, ok := ctx.Value(customScopeDeptIDsContextKey{}).([]int64)
+	return deptIDs, ok
+}
+
 func (s *SystemServer) resolveUserDataScope(ctx context.Context) (context.Context, error) {
-	actor, err := s.currentActor(ctx)
+	actor, actorCtx, err := s.currentActorWithScope(ctx)
 	if err != nil {
 		return ctx, err
 	}
-	return s.resolveUserDataScopeForActor(ctx, actor)
+	return s.resolveUserDataScopeForActor(actorCtx, actor)
 }
 
 func (s *SystemServer) resolveUserDataScopeForActor(ctx context.Context, actor *systemv1.GetUserResponse) (context.Context, error) {
@@ -33,11 +48,8 @@ func (s *SystemServer) resolveUserDataScopeForActor(ctx context.Context, actor *
 	if len(ids) == 0 {
 		return ctx, status.Error(codes.PermissionDenied, "未分配有效角色")
 	}
-	var roles []model.Role
-	if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND id IN ? AND status = 1 AND is_deleted = 0", user.TenantId, ids).Find(&roles).Error; err != nil {
-		return ctx, status.Error(codes.Internal, "查询数据权限失败")
-	}
-	if len(roles) == 0 {
+	dsTypes := actor.GetDataScopeTypes()
+	if len(dsTypes) == 0 {
 		return ctx, status.Error(codes.PermissionDenied, "未分配有效角色")
 	}
 	scope := database.DataScope{Type: database.DataScopeUnion, UserID: user.Id}
@@ -49,14 +61,33 @@ func (s *SystemServer) resolveUserDataScopeForActor(ctx context.Context, actor *
 		}
 	}
 	all := false
-	for _, role := range roles {
-		switch database.DataScopeType(role.DataScopeType) {
+	hasCustom := slices.Contains(dsTypes, int32(database.DataScopeCustom))
+	var customDeptIDs []int64
+	if hasCustom {
+		if cachedDepts, ok := customScopeDeptIDsFromContext(ctx); ok {
+			customDeptIDs = cachedDepts
+		} else {
+			var roles []model.Role
+			if err := s.svcCtx.DB.WithContext(ctx).
+				Select("data_scope_dept_ids").
+				Where("tenant_id = ? AND id IN ? AND status = 1 AND is_deleted = 0 AND data_scope_type = ?", user.TenantId, ids, int(database.DataScopeCustom)).
+				Find(&roles).Error; err != nil {
+				return ctx, status.Error(codes.Internal, "查询数据权限失败")
+			}
+			for _, role := range roles {
+				customDeptIDs = append(customDeptIDs, parseRoleIDList(role.DataScopeDeptIDs)...)
+			}
+		}
+		for _, id := range customDeptIDs {
+			addDept(id)
+		}
+	}
+	for _, dsType := range dsTypes {
+		switch database.DataScopeType(dsType) {
 		case database.DataScopeAll:
 			all = true
 		case database.DataScopeCustom:
-			for _, id := range parseRoleIDList(role.DataScopeDeptIDs) {
-				addDept(id)
-			}
+			// 已通过 customDeptIDs 统一合并
 		case database.DataScopeDept:
 			addDept(user.DeptId)
 		case database.DataScopeDeptAndChild:

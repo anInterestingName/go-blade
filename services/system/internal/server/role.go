@@ -122,6 +122,7 @@ func (s *SystemServer) SaveRole(ctx context.Context, req *systemv1.SaveRoleReque
 			)
 			return nil, status.Error(codes.Internal, "create role failed")
 		}
+		s.invalidateRBACActorScope(ctx, tenant.FromTenant(ctx))
 		return &systemv1.SaveRoleResponse{Id: role.ID.Int64()}, nil
 	}
 
@@ -165,6 +166,7 @@ func (s *SystemServer) SaveRole(ctx context.Context, req *systemv1.SaveRoleReque
 		return nil, status.Error(codes.Internal, "update role failed")
 	}
 
+	s.invalidateRBACActorScope(ctx, tenant.FromTenant(ctx))
 	return &systemv1.SaveRoleResponse{Id: req.Id}, nil
 }
 
@@ -256,6 +258,7 @@ func (s *SystemServer) DeleteRoles(ctx context.Context, req *systemv1.DeleteRole
 		return nil, status.Error(codes.Internal, "delete roles failed")
 	}
 	if affected > 0 {
+		s.invalidateRBACActorScope(ctx, tenant.FromTenant(ctx))
 		if hasOutbox {
 			s.flushOutboxOnce(ctx)
 		} else {
@@ -336,6 +339,7 @@ func (s *SystemServer) GrantRoleMenus(ctx context.Context, req *systemv1.GrantRo
 		return nil, status.Error(codes.Internal, "grant role menus failed")
 	}
 
+	s.invalidateRBACActorScope(ctx, tenant.FromTenant(ctx))
 	return &systemv1.GrantRoleMenusResponse{Success: true}, nil
 }
 
@@ -484,6 +488,7 @@ func (s *SystemServer) GrantRoleDataScope(ctx context.Context, req *systemv1.Gra
 		return nil, status.Error(codes.Internal, "grant role data scope failed")
 	}
 
+	s.invalidateRBACActorScope(ctx, tenant.FromTenant(ctx))
 	return &systemv1.GrantRoleDataScopeResponse{Success: true}, nil
 }
 

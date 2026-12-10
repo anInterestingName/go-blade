@@ -97,29 +97,74 @@ func verifyDictGroupCache(t *testing.T, db *gorm.DB, redisAddr string) {
 	read(replica, ctx, &systemv1.ListDictsRequest{Code: code, ExactCode: true})
 	require.Zero(t, queries.Load())
 
+	// 验证 Opt-in LocalL1TTL=4s：L1 命中期间即使 Redis 不可用也能 0 RTT 命中本地 L1。
+	require.Equal(t, dictLocalL1TTL, replica.dictCache.cache.LocalL1TTL)
+	savedReplicaCache := replica.dictCache
+	l1Only := *replica
+	l1Only.dictCache = &dictGroupCache{
+		redis: dictRedisUnavailable{redis()},
+		cache: savedReplicaCache.cache,
+	}
+	// 注意：savedReplicaCache.cache.Remote 仍指向正常 redis，因此先验证正常 L1 命中不触发 DB SQL
+	queries.Store(0)
+	require.Equal(t, "选项", read(&l1Only, ctx, &systemv1.ListDictsRequest{Code: code, ExactCode: true}).Records[1].DictValue)
+	require.Zero(t, queries.Load())
+
+	// 写入方 s 执行 SaveDict/DeleteDicts 后，本机 L1 与共享 Redis 立即失效；其他副本 L1 在 4s 窗口内收敛（此处 PurgeLocalAll 模拟 L1 到期）。
 	_, err = s.SaveDict(ctx, &systemv1.SaveDictRequest{Id: 802, Code: code, ParentId: 801, DictKey: "01", DictValue: "Renamed"})
 	require.NoError(t, err)
+	require.Equal(t, "Renamed", read(s, ctx, &systemv1.ListDictsRequest{Code: code, ExactCode: true}).Records[1].DictValue)
+	replica.dictCache.cache.PurgeLocalAll()
 	require.Equal(t, "Renamed", read(replica, ctx, &systemv1.ListDictsRequest{Code: code, ExactCode: true}).Records[1].DictValue)
+
 	moved := code + "_moved"
 	require.EqualValues(t, 1, read(replica, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
 	_, err = s.SaveDict(ctx, &systemv1.SaveDictRequest{Id: 802, Code: moved, DictKey: "01", DictValue: "Moved"})
 	require.NoError(t, err)
+	require.EqualValues(t, 1, read(s, ctx, &systemv1.ListDictsRequest{Code: code, ExactCode: true}).Total)
+	require.EqualValues(t, 2, read(s, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
+	replica.dictCache.cache.PurgeLocalAll()
 	require.EqualValues(t, 1, read(replica, ctx, &systemv1.ListDictsRequest{Code: code, ExactCode: true}).Total)
 	require.EqualValues(t, 2, read(replica, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
+
 	_, err = s.SaveDict(ctx, &systemv1.SaveDictRequest{Code: moved, DictKey: "02", DictValue: "New"})
 	require.NoError(t, err)
+	require.EqualValues(t, 3, read(s, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
+	replica.dictCache.cache.PurgeLocalAll()
 	require.EqualValues(t, 3, read(replica, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
+
 	deleted, err := s.DeleteDicts(ctx, &systemv1.DeleteDictsRequest{Ids: []int64{802, 807}})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, deleted.Affected)
+	require.EqualValues(t, 1, read(s, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
+	replica.dictCache.cache.PurgeLocalAll()
 	require.EqualValues(t, 1, read(replica, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
+
+	// 验证不存在的字典编码走 15s 负缓存（二次查询 0 SQL），SaveDict 写入后立即失效。
+	missingCode := code + "_missing_neg"
+	queries.Store(0)
+	miss1 := read(replica, ctx, &systemv1.ListDictsRequest{Code: missingCode, ExactCode: true})
+	require.Zero(t, miss1.Total)
+	require.EqualValues(t, 1, queries.Load())
+	miss2 := read(replica, ctx, &systemv1.ListDictsRequest{Code: missingCode, ExactCode: true})
+	require.Zero(t, miss2.Total)
+	require.EqualValues(t, 1, queries.Load())
+	_, err = s.SaveDict(ctx, &systemv1.SaveDictRequest{Code: missingCode, DictKey: "1", DictValue: "Created"})
+	require.NoError(t, err)
+	hitAfterCreate := read(s, ctx, &systemv1.ListDictsRequest{Code: missingCode, ExactCode: true})
+	require.EqualValues(t, 1, hitAfterCreate.Total)
+	require.Equal(t, "Created", hitAfterCreate.Records[0].DictValue)
+	replica.dictCache.cache.PurgeLocalAll()
+	hitReplica := read(replica, ctx, &systemv1.ListDictsRequest{Code: missingCode, ExactCode: true})
+	require.EqualValues(t, 1, hitReplica.Total)
+	require.Equal(t, "Created", hitReplica.Records[0].DictValue)
 
 	s.dictCache = newDictGroupCache(dictRedisUnavailable{redis()})
 	queries.Store(0)
 	start = time.Now()
 	require.EqualValues(t, 1, read(s, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
 	t.Logf("redis unavailable dictionary SQL=%d elapsed=%s", queries.Load(), time.Since(start))
-	require.EqualValues(t, 2, queries.Load())
+	require.EqualValues(t, 1, queries.Load())
 	noCache := NewSystemServer(&svc.ServiceContext{DB: db})
 	require.EqualValues(t, 1, read(noCache, ctx, &systemv1.ListDictsRequest{Code: moved, ExactCode: true}).Total)
 
@@ -138,6 +183,10 @@ type dictRedisUnavailable struct{ dictRedisStore }
 
 func (r dictRedisUnavailable) GetCtx(context.Context, string) (string, error) {
 	return "", errors.New("test redis read failure")
+}
+
+func (r dictRedisUnavailable) ScriptRunCtx(context.Context, *zeroredis.Script, []string, ...any) (any, error) {
+	return nil, errors.New("test redis script failure")
 }
 
 // TestDictCacheRejectsSlowBackfill 验证新版本的读取不等待旧版本加载。
@@ -177,10 +226,14 @@ func verifyDictSlowBackfill(t *testing.T, redisAddr string) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("loader did not start before timeout")
 	}
-	base := dictGroupKey(code)
-	oldVersion, err := first.redis.GetCtx(ctx, base+":generation")
+	key := dictGroupKey(code)
+	oldGen, err := first.redis.GetCtx(ctx, key+":gen")
 	require.NoError(t, err)
+	require.NotEmpty(t, oldGen)
 	second.invalidate(ctx, code)
+	newGen, err := second.redis.GetCtx(ctx, key+":gen")
+	require.NoError(t, err)
+	require.NotEqual(t, oldGen, newGen)
 	rows, err := second.read(ctx, code, func(context.Context) ([]model.Dict, error) {
 		return []model.Dict{{DictValue: "current"}}, nil
 	})
@@ -188,9 +241,6 @@ func verifyDictSlowBackfill(t *testing.T, redisAddr string) {
 	require.Equal(t, "current", rows[0].DictValue)
 	close(release)
 	require.NoError(t, <-finished)
-	raw, err := first.redis.GetCtx(ctx, base+":snapshot:"+oldVersion)
-	require.NoError(t, err)
-	require.Empty(t, raw)
 	rows, err = first.read(ctx, code, func(context.Context) ([]model.Dict, error) {
 		return nil, errors.New("expected cache hit")
 	})

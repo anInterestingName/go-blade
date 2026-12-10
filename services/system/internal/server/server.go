@@ -10,6 +10,7 @@ import (
 	"github.com/go-blade/api/events"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
@@ -18,6 +19,7 @@ import (
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/translation"
+	"github.com/go-blade/services/system/internal/model"
 	"github.com/go-blade/services/system/internal/svc"
 	"gorm.io/gorm"
 )
@@ -42,6 +44,10 @@ type SystemServer struct {
 	settingDocAllowDevHTTP *bool
 	userTranslations       *translation.Resolver[userRelationFields]
 	dictCache              *dictGroupCache
+	rbacActorCache         *cache.Cache[svc.RBACActorSnapshot]
+	deptTreeCache          *cache.Cache[[]model.Dept]
+	platformMenusCache     *cache.Cache[svc.PlatformExclusiveMenus]
+	tenantActiveCache      *cache.Cache[bool]
 }
 
 // NewSystemServer 构造 SystemServer 实例。
@@ -52,10 +58,42 @@ func NewSystemServer(svcCtx *svc.ServiceContext, opts ...SystemServerOption) *Sy
 	s.initSettingsComponents(opts...)
 	s.initSettingDocComponents()
 	s.userTranslations = newUserTranslations(s)
-	if svcCtx.Redis != nil {
-		s.dictCache = newDictGroupCache(svcCtx.Redis)
+	if svcCtx != nil {
+		if svcCtx.Redis != nil {
+			s.dictCache = newDictGroupCache(svcCtx.Redis)
+		}
+		if svcCtx.RBACActorCache != nil {
+			s.rbacActorCache = svcCtx.RBACActorCache
+		} else {
+			s.rbacActorCache = svc.NewRBACActorCache(svcCtx.Redis)
+		}
+		if svcCtx.DeptTreeCache != nil {
+			s.deptTreeCache = svcCtx.DeptTreeCache
+		} else {
+			s.deptTreeCache = svc.NewDeptTreeCache(svcCtx.Redis)
+		}
+		if svcCtx.PlatformMenusCache != nil {
+			s.platformMenusCache = svcCtx.PlatformMenusCache
+		} else {
+			s.platformMenusCache = svc.NewPlatformMenusCache(svcCtx.Redis)
+		}
+		if svcCtx.TenantActiveCache != nil {
+			s.tenantActiveCache = svcCtx.TenantActiveCache
+		} else {
+			s.tenantActiveCache = svc.NewTenantActiveCache(svcCtx.Redis)
+		}
 	}
 	return s
+}
+
+// withDB 浅拷贝 SystemServer 与 ServiceContext 并替换 DB 为指定事务句柄，复用所有共享客户端、注册表与缓存实例。
+func (s *SystemServer) withDB(tx *gorm.DB) *SystemServer {
+	if s == nil {
+		return nil
+	}
+	clone := *s
+	clone.svcCtx = s.svcCtx.WithDB(tx)
+	return &clone
 }
 
 type sysTableCacheKey struct {
@@ -112,16 +150,31 @@ func (s *SystemServer) executeWithRBACOutbox(
 	userIDs []int64,
 	bizFn func(tx *gorm.DB) error,
 ) error {
-	tenantID := tenant.FromTenant(ctx)
+	tenantID := rbacChangedTenant(tenant.FromTenant(ctx), action)
+	return s.executeWithRBACOutboxForTenant(ctx, tenantID, action, roleIDs, userIDs, bizFn)
+}
+
+func (s *SystemServer) executeWithRBACOutboxForTenant(
+	ctx context.Context,
+	eventTenantID string,
+	action string,
+	roleIDs []int64,
+	userIDs []int64,
+	bizFn func(tx *gorm.DB) error,
+) error {
+	keyTenant := eventTenantID
+	if keyTenant == "" {
+		keyTenant = tenant.FromTenant(ctx)
+	}
 	ev := events.RBACChangedEvent{
-		TenantID: rbacChangedTenant(tenantID, action),
+		TenantID: eventTenantID,
 		Action:   action,
 		RoleIDs:  roleIDs,
 		UserIDs:  userIDs,
 	}
 
 	if s.svcCtx.MQBroker != nil && sysHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox") {
-		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, events.TopicRBACChanged, ev, bizFn, mq.WithKey(tenantID)); err != nil {
+		if err := mq.ExecuteInTx(ctx, s.svcCtx.DB, events.TopicRBACChanged, ev, bizFn, mq.WithKey(keyTenant)); err != nil {
 			return err
 		}
 		s.flushOutboxOnce(ctx)
@@ -131,7 +184,7 @@ func (s *SystemServer) executeWithRBACOutbox(
 	if err := s.svcCtx.DB.WithContext(ctx).Transaction(bizFn); err != nil {
 		return err
 	}
-	s.publishRBACChanged(ctx, action, roleIDs, userIDs)
+	s.publishRBACChangedForTenant(ctx, eventTenantID, action, roleIDs, userIDs)
 	return nil
 }
 
@@ -144,6 +197,10 @@ func (s *SystemServer) flushOutboxOnce(ctx context.Context) {
 
 // publishRBACChanged 向消息队列发布 RBAC 权限变更广播事件，通知所有网关实例实时失效权限缓存。
 func (s *SystemServer) publishRBACChanged(ctx context.Context, action string, roleIDs []int64, userIDs []int64) {
+	s.publishRBACChangedForTenant(ctx, rbacChangedTenant(tenant.FromTenant(ctx), action), action, roleIDs, userIDs)
+}
+
+func (s *SystemServer) publishRBACChangedForTenant(ctx context.Context, eventTenantID, action string, roleIDs []int64, userIDs []int64) {
 	if s == nil || s.svcCtx == nil {
 		return
 	}
@@ -151,14 +208,17 @@ func (s *SystemServer) publishRBACChanged(ctx context.Context, action string, ro
 	if broker == nil {
 		return
 	}
-	tenantID := tenant.FromTenant(ctx)
+	keyTenant := eventTenantID
+	if keyTenant == "" {
+		keyTenant = tenant.FromTenant(ctx)
+	}
 	ev := events.RBACChangedEvent{
-		TenantID: rbacChangedTenant(tenantID, action),
+		TenantID: eventTenantID,
 		Action:   action,
 		RoleIDs:  roleIDs,
 		UserIDs:  userIDs,
 	}
-	if err := broker.Publish(ctx, events.TopicRBACChanged, ev, mq.WithKey(tenantID)); err != nil {
+	if err := broker.Publish(ctx, events.TopicRBACChanged, ev, mq.WithKey(keyTenant)); err != nil {
 		logger.Component("system.rbac").Error(ctx, "publish rbac changed event failed",
 			logger.Event("system.rbac.publish.failed"),
 			logger.String("action", action),

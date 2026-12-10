@@ -12,9 +12,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -781,6 +783,12 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 
 	// ==================== 5.6 系统动态参数 (blade_param) CRUD 与缓存联动测试 ====================
 	t.Run("System_Param_CRUD_And_Cache", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		rds := zeroredis.MustNewRedis(zeroredis.RedisConf{Host: mr.Addr(), Type: zeroredis.NodeType})
+		origRemote := svcCtx.ParamCache.Remote
+		svcCtx.ParamCache.Remote = rds
+		t.Cleanup(func() { svcCtx.ParamCache.Remote = origRemote })
+
 		saveParamResp, err := client.SaveParam(ctxAdmin, &systemv1.SaveParamRequest{
 			ParamName:  "初始密码配置",
 			ParamKey:   "account.initPassword",
@@ -790,8 +798,13 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		require.NoError(t, err)
 		require.Greater(t, saveParamResp.Id, int64(0))
 
-		// 验证 ParamCache 已同步写入
-		cachedVal, hit, err := svcCtx.ParamCache.Get(ctxAdmin, "000000:account.initPassword")
+		// 触发租户初始密码解析回源并写入 Scope Epoch + Generation 纯 L2 缓存
+		_, err = client.ResetPassword(ctxAdmin, &systemv1.ResetPasswordRequest{
+			UserIds: []int64{888002},
+		})
+		require.NoError(t, err)
+
+		cachedVal, hit, err := svcCtx.ParamCache.GetInScope(ctxAdmin, "000000", "account.initPassword")
 		require.NoError(t, err)
 		assert.True(t, hit)
 		assert.Equal(t, "Blade@2026", cachedVal)
@@ -806,14 +819,14 @@ func TestSystemService_CRUD_And_Pagination(t *testing.T) {
 		require.Len(t, listParamResp.Records, 1)
 		assert.Equal(t, "Blade@2026", listParamResp.Records[0].ParamValue)
 
-		// 删除参数并验证缓存已清理
+		// 删除参数并通过 O(1) InvalidateScope 使缓存立即失效
 		delParamResp, err := client.DeleteParams(ctxAdmin, &systemv1.DeleteParamsRequest{
 			Ids: []int64{saveParamResp.Id},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), delParamResp.Affected)
 
-		_, hitAfterDel, _ := svcCtx.ParamCache.Get(ctxAdmin, "000000:account.initPassword")
+		_, hitAfterDel, _ := svcCtx.ParamCache.GetInScope(ctxAdmin, "000000", "account.initPassword")
 		assert.False(t, hitAfterDel)
 	})
 

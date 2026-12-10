@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-blade/api/events"
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/cache"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
@@ -20,6 +24,7 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/system/internal/model"
+	"github.com/go-blade/services/system/internal/svc"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -56,27 +61,96 @@ func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest
 		return &systemv1.GetUserResponse{User: &systemv1.UserInfo{Id: user.ID.Int64(), DeptId: user.DeptID.Int64(), TenantId: user.TenantID, Status: int32(user.Status)}}, nil
 	}
 
+	snap, err := s.getUserSnapshot(ctx, req.UserId, req.IdentityOnly)
+	if err != nil {
+		return nil, err
+	}
+	return &systemv1.GetUserResponse{
+		User:           snap.User,
+		Roles:          snap.Roles,
+		Permissions:    snap.Permissions,
+		DataScopeTypes: snap.DataScopeTypes,
+	}, nil
+}
+
+func (s *SystemServer) getUserSnapshot(ctx context.Context, userID int64, identityOnly bool) (svc.RBACActorSnapshot, error) {
+	tid := tenant.FromTenant(ctx)
+	uidKey := strconv.FormatInt(userID, 10)
+	var snap svc.RBACActorSnapshot
+	var err error
+	if s.rbacActorCache != nil && tid != "" {
+		if identityOnly {
+			var hit bool
+			snap, hit, err = s.rbacActorCache.GetInScope(ctx, tid, uidKey)
+			if errors.Is(err, cache.ErrNotFound) {
+				return svc.RBACActorSnapshot{}, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
+			}
+			if err == nil && hit {
+				snap = svc.CloneRBACActorSnapshot(snap)
+				if snap.User.GetStatus() != 1 {
+					return svc.RBACActorSnapshot{}, status.Error(codes.PermissionDenied, "账号已被冻结")
+				}
+				return snap, nil
+			}
+			snap, err = s.loadUserSnapshotFromDB(ctx, userID, true)
+		} else {
+			snap, err = s.rbacActorCache.GetOrLoadInScopeWithGeneration(ctx, tid, uidKey, 45*time.Second, func(loadCtx context.Context) (svc.RBACActorSnapshot, error) {
+				return s.loadUserSnapshotFromDB(loadCtx, userID, false)
+			})
+			if errors.Is(err, cache.ErrNotFound) {
+				return svc.RBACActorSnapshot{}, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
+			}
+			if err == nil {
+				snap = svc.CloneRBACActorSnapshot(snap)
+			}
+		}
+	} else {
+		snap, err = s.loadUserSnapshotFromDB(ctx, userID, identityOnly)
+		if errors.Is(err, cache.ErrNotFound) {
+			return svc.RBACActorSnapshot{}, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
+		}
+	}
+	if err != nil {
+		return svc.RBACActorSnapshot{}, err
+	}
+	if snap.User == nil || snap.User.GetStatus() != 1 {
+		return svc.RBACActorSnapshot{}, status.Error(codes.PermissionDenied, "账号已被冻结")
+	}
+	if identityOnly {
+		snap.Permissions = nil
+	}
+	return snap, nil
+}
+
+func (s *SystemServer) loadUserSnapshotFromDB(ctx context.Context, userID int64, identityOnly bool) (svc.RBACActorSnapshot, error) {
 	var user model.User
-	err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", req.UserId).First(&user).Error
+	err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", userID).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
+			return svc.RBACActorSnapshot{}, cache.ErrNotFound
 		}
 		logger.Component("system.user").Error(ctx, "query user failed",
 			logger.Event("system.user.get.failed"),
 			logger.Err(err),
 		)
-		return nil, status.Error(codes.Internal, "query user failed")
+		return svc.RBACActorSnapshot{}, status.Error(codes.Internal, "query user failed")
 	}
 
 	if user.Status != 1 {
-		return nil, status.Error(codes.PermissionDenied, "账号已被冻结")
+		return svc.RBACActorSnapshot{
+			User: &systemv1.UserInfo{
+				Id:       user.ID.Int64(),
+				TenantId: user.TenantID,
+				Status:   int32(user.Status),
+			},
+		}, nil
 	}
 
 	roleIDs := parseRoleIDList(user.RoleID)
 	var roles []string
 	var permissions []string
 	var dataScopeTypes []int32
+	var customScopeDeptIDs []int64
 
 	if len(roleIDs) > 0 {
 		var roleModels []model.Role
@@ -85,71 +159,107 @@ func (s *SystemServer) GetUser(ctx context.Context, req *systemv1.GetUserRequest
 				logger.Event("system.user.roles_query.failed"),
 				logger.Err(err),
 			)
-			return nil, status.Error(codes.Internal, "query roles failed")
+			return svc.RBACActorSnapshot{}, status.Error(codes.Internal, "query roles failed")
 		}
 		validRoleIDs := make([]int64, 0, len(roleModels))
 		for _, r := range roleModels {
 			validRoleIDs = append(validRoleIDs, r.ID.Int64())
 			dataScopeTypes = append(dataScopeTypes, int32(r.DataScopeType))
+			if r.DataScopeType == int(database.DataScopeCustom) {
+				customScopeDeptIDs = append(customScopeDeptIDs, parseRoleIDList(r.DataScopeDeptIDs)...)
+			}
 			if alias := strings.TrimSpace(r.RoleAlias); alias != "" {
 				roles = append(roles, alias)
 			}
 		}
-		if req.IdentityOnly {
-			return &systemv1.GetUserResponse{User: toUserInfo(&user), Roles: roles, DataScopeTypes: dataScopeTypes}, nil
+		if identityOnly {
+			return svc.RBACActorSnapshot{
+				User:               toUserInfo(&user),
+				Roles:              roles,
+				DataScopeTypes:     dataScopeTypes,
+				CustomScopeDeptIDs: customScopeDeptIDs,
+			}, nil
 		}
 
 		if len(validRoleIDs) > 0 {
-			var roleMenus []model.RoleMenu
-			if err := s.svcCtx.DB.WithContext(ctx).Where("role_id IN ?", validRoleIDs).Find(&roleMenus).Error; err != nil {
-				logger.Component("system.user").Error(ctx, "query role_menu failed",
-					logger.Event("system.user.role_menu_query.failed"),
+			var btnMenus []model.Menu
+			roleMenuSubQuery := s.svcCtx.DB.Model(&model.RoleMenu{}).Select("menu_id").Where("role_id IN ?", validRoleIDs)
+			if err := s.svcCtx.DB.WithContext(ctx).
+				Where("id IN (?) AND category = 2 AND status = 1 AND is_deleted = 0", roleMenuSubQuery).
+				Order("sort asc, id asc").
+				Find(&btnMenus).Error; err != nil {
+				logger.Component("system.user").Error(ctx, "query button permissions failed",
+					logger.Event("system.user.permissions_query.failed"),
 					logger.Err(err),
 				)
-				return nil, status.Error(codes.Internal, "query role menus failed")
+				return svc.RBACActorSnapshot{}, status.Error(codes.Internal, "query permissions failed")
 			}
-
-			menuIDs := extractMenuIDs(roleMenus)
-			if len(menuIDs) > 0 {
-				var btnMenus []model.Menu
-				if err := s.svcCtx.DB.WithContext(ctx).Where("id IN ? AND category = 2 AND status = 1 AND is_deleted = 0", menuIDs).Order("sort asc, id asc").Find(&btnMenus).Error; err != nil {
-					logger.Component("system.user").Error(ctx, "query button permissions failed",
-						logger.Event("system.user.permissions_query.failed"),
-						logger.Err(err),
-					)
-					return nil, status.Error(codes.Internal, "query permissions failed")
+			var excludedMenus map[int64]bool
+			if len(btnMenus) > 0 && user.TenantID != tenant.DefaultTenantID {
+				var exErr error
+				excludedMenus, exErr = s.loadPlatformExclusiveMenuIDs(ctx)
+				if exErr != nil {
+					return svc.RBACActorSnapshot{}, exErr
 				}
-				var excludedMenus map[int64]bool
-				if user.TenantID != tenant.DefaultTenantID {
-					var exErr error
-					excludedMenus, exErr = s.loadPlatformExclusiveMenuIDs(ctx)
-					if exErr != nil {
-						return nil, exErr
-					}
+			}
+			seen := make(map[string]struct{}, len(btnMenus))
+			for _, m := range btnMenus {
+				if user.TenantID != tenant.DefaultTenantID && (excludedMenus[m.ID.Int64()] || isPlatformExclusiveMenuItem(m)) {
+					continue
 				}
-				seen := make(map[string]struct{}, len(btnMenus))
-				for _, m := range btnMenus {
-					if user.TenantID != tenant.DefaultTenantID && (excludedMenus[m.ID.Int64()] || isPlatformExclusiveMenuItem(m)) {
-						continue
-					}
-					act := strings.TrimSpace(m.Action)
-					if act != "" && (act != vpnv1.PermissionAccountBind || user.TenantID == tenant.DefaultTenantID) {
-						if _, exists := seen[act]; !exists {
-							seen[act] = struct{}{}
-							permissions = append(permissions, act)
-						}
+				act := strings.TrimSpace(m.Action)
+				if act != "" && (act != vpnv1.PermissionAccountBind || user.TenantID == tenant.DefaultTenantID) {
+					if _, exists := seen[act]; !exists {
+						seen[act] = struct{}{}
+						permissions = append(permissions, act)
 					}
 				}
 			}
 		}
 	}
 
-	return &systemv1.GetUserResponse{
-		User:           toUserInfo(&user),
-		Roles:          roles,
-		Permissions:    permissions,
-		DataScopeTypes: dataScopeTypes,
+	return svc.RBACActorSnapshot{
+		User:               toUserInfo(&user),
+		Roles:              roles,
+		Permissions:        permissions,
+		DataScopeTypes:     dataScopeTypes,
+		CustomScopeDeptIDs: customScopeDeptIDs,
 	}, nil
+}
+
+func (s *SystemServer) invalidateRBACActorUsers(ctx context.Context, tenantID string, userIDs ...int64) {
+	if s == nil || s.rbacActorCache == nil || strings.TrimSpace(tenantID) == "" || len(userIDs) == 0 {
+		return
+	}
+	if len(userIDs) > 20 {
+		_ = s.rbacActorCache.InvalidateScope(ctx, tenantID)
+		return
+	}
+	seen := make(map[int64]struct{}, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		if _, ok := seen[uid]; ok {
+			continue
+		}
+		seen[uid] = struct{}{}
+		_ = s.rbacActorCache.InvalidateKeyInScope(ctx, tenantID, strconv.FormatInt(uid, 10))
+	}
+}
+
+func (s *SystemServer) invalidateRBACActorScope(ctx context.Context, tenantID string) {
+	if s == nil || s.rbacActorCache == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	_ = s.rbacActorCache.InvalidateScope(ctx, tenantID)
+}
+
+func (s *SystemServer) invalidateRBACActorAll(ctx context.Context) {
+	if s == nil || s.rbacActorCache == nil {
+		return
+	}
+	_ = s.rbacActorCache.InvalidateAll(ctx)
 }
 
 // GetUserRoutes 获取当前用户的菜单树与按钮权限列表。
@@ -418,11 +528,11 @@ func (s *SystemServer) ListUsers(ctx context.Context, req *systemv1.ListUsersReq
 	}
 	current, size := normalizePage(req.GetCurrent(), req.GetSize())
 
-	actor, err := s.currentActor(ctx)
+	actor, actorCtx, err := s.currentIdentityActorWithScope(ctx)
 	if err != nil {
 		return nil, err
 	}
-	scopedCtx, scopeErr := s.resolveUserDataScopeForActor(ctx, actor)
+	scopedCtx, scopeErr := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
@@ -482,7 +592,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
-	actor, actorErr := s.currentActor(ctx)
+	actor, actorCtx, actorErr := s.currentActorWithScope(ctx)
 	if actorErr != nil {
 		return nil, actorErr
 	}
@@ -493,7 +603,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 	if !isSuperAdmin(strings.Join(actor.Roles, ",")) && !hasPermission(actor.Permissions, action) {
 		return nil, status.Error(codes.PermissionDenied, "无权维护用户")
 	}
-	roleIDs, err := s.validateUserRoles(ctx, req.Id, req.RoleId)
+	roleIDs, err := s.validateUserRolesWithActor(ctx, actor, req.Id, req.RoleId)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +629,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		if err := s.validateUserUniqueness(ctx, 0, account, email); err != nil {
 			return nil, err
 		}
-		scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+		scopedCtx, scopeErr := s.resolveUserDataScopeForActor(actorCtx, actor)
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
@@ -581,6 +691,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 			)
 			return nil, status.Error(codes.Internal, "create user failed")
 		}
+		s.invalidateRBACActorUsers(ctx, tenant.FromTenant(ctx), user.ID.Int64())
 		return &systemv1.SaveUserResponse{Id: user.ID.Int64()}, nil
 	}
 
@@ -598,7 +709,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 	if err := s.protectAdminUsersWithActor(ctx, actor, []int64{existing.ID.Int64()}); err != nil {
 		return nil, err
 	}
-	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+	scopedCtx, scopeErr := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
@@ -690,6 +801,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		return nil, err
 	}
 
+	s.invalidateRBACActorUsers(ctx, tenant.FromTenant(ctx), req.Id)
 	return &systemv1.SaveUserResponse{Id: req.Id}, nil
 }
 
@@ -701,10 +813,14 @@ func (s *SystemServer) DeleteUsers(ctx context.Context, req *systemv1.DeleteUser
 	if req == nil || len(req.Ids) == 0 {
 		return &systemv1.DeleteUsersResponse{Affected: 0}, nil
 	}
-	if err := s.protectAdminUsers(ctx, req.Ids); err != nil {
+	actor, actorCtx, actorErr := s.currentIdentityActorWithScope(ctx)
+	if actorErr != nil {
+		return nil, actorErr
+	}
+	if err := s.protectAdminUsersWithActor(ctx, actor, req.Ids); err != nil {
 		return nil, err
 	}
-	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+	scopedCtx, scopeErr := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
@@ -732,6 +848,7 @@ func (s *SystemServer) DeleteUsers(ctx context.Context, req *systemv1.DeleteUser
 		return nil, status.Error(codes.Internal, "delete users failed")
 	}
 	if affected > 0 {
+		s.invalidateRBACActorUsers(ctx, tenant.FromTenant(ctx), req.Ids...)
 		if hasOutbox {
 			s.flushOutboxOnce(ctx)
 		} else {
@@ -748,24 +865,36 @@ func (s *SystemServer) resolveTenantInitPassword(ctx context.Context) string {
 	if s == nil || s.svcCtx == nil {
 		return fallbackPwd
 	}
-	cacheKey := tenant.FromTenant(ctx) + ":" + paramKey
-	if s.svcCtx.ParamCache != nil {
-		if val, hit, err := s.svcCtx.ParamCache.Get(ctx, cacheKey); err == nil && hit && strings.TrimSpace(val) != "" {
-			return strings.TrimSpace(val)
+	tid := tenant.FromTenant(ctx)
+	loadFromDB := func(loadCtx context.Context) (string, error) {
+		if !sysHasTable(s.svcCtx.DB, &model.Param{}, "blade_param") {
+			return "", cache.ErrNotFound
 		}
-	}
-	if sysHasTable(s.svcCtx.DB, &model.Param{}, "blade_param") {
 		var p model.Param
-		if err := s.svcCtx.DB.WithContext(ctx).
+		if err := s.svcCtx.DB.WithContext(loadCtx).
 			Where("param_key = ? AND is_deleted = 0", paramKey).
 			Order("id desc").
-			First(&p).Error; err == nil && strings.TrimSpace(p.ParamValue) != "" {
-			resolved := strings.TrimSpace(p.ParamValue)
-			if s.svcCtx.ParamCache != nil {
-				_ = s.svcCtx.ParamCache.Set(ctx, cacheKey, resolved, 0)
+			First(&p).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", cache.ErrNotFound
 			}
-			return resolved
+			return "", err
 		}
+		resolved := strings.TrimSpace(p.ParamValue)
+		if resolved == "" {
+			return "", cache.ErrNotFound
+		}
+		return resolved, nil
+	}
+	if s.svcCtx.ParamCache != nil && tid != "" {
+		val, err := s.svcCtx.ParamCache.GetOrLoadInScopeWithGeneration(ctx, tid, paramKey, 0, loadFromDB)
+		if err == nil && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
+		}
+		return fallbackPwd
+	}
+	if val, err := loadFromDB(ctx); err == nil && strings.TrimSpace(val) != "" {
+		return strings.TrimSpace(val)
 	}
 	return fallbackPwd
 }
@@ -840,6 +969,7 @@ func (s *SystemServer) UpdatePassword(ctx context.Context, req *systemv1.UpdateP
 		return nil, status.Error(codes.Aborted, "密码已变化，请重新认证")
 	}
 
+	s.invalidateRBACActorUsers(ctx, tenant.FromTenant(ctx), userID)
 	return &systemv1.UpdatePasswordResponse{Success: true}, nil
 }
 
@@ -851,10 +981,14 @@ func (s *SystemServer) ResetPassword(ctx context.Context, req *systemv1.ResetPas
 	if req == nil || len(req.GetUserIds()) == 0 {
 		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.RequestParamError, "待重置的用户 ID 列表不能为空"))
 	}
-	if err := s.protectAdminUsers(ctx, req.UserIds); err != nil {
+	actor, actorCtx, actorErr := s.currentIdentityActorWithScope(ctx)
+	if actorErr != nil {
+		return nil, actorErr
+	}
+	if err := s.protectAdminUsersWithActor(ctx, actor, req.UserIds); err != nil {
 		return nil, err
 	}
-	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+	scopedCtx, scopeErr := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
@@ -904,6 +1038,7 @@ func (s *SystemServer) ResetPassword(ctx context.Context, req *systemv1.ResetPas
 		return nil, status.Error(codes.Internal, "reset password failed")
 	}
 	if affected > 0 {
+		s.invalidateRBACActorUsers(ctx, tenant.FromTenant(ctx), validIDs...)
 		if hasOutbox {
 			s.flushOutboxOnce(ctx)
 		} else {

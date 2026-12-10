@@ -6,9 +6,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/go-blade/api/events"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -17,6 +22,62 @@ import (
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+func (s *SystemServer) isTenantActive(ctx context.Context, tenantID string) (bool, error) {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return false, nil
+	}
+	checkCtx := database.WithDataScope(tenant.WithTenant(ctx, tid), database.DataScope{Type: database.DataScopeAll})
+	load := func(loadCtx context.Context) (bool, error) {
+		var operating model.Tenant
+		err := s.svcCtx.DB.WithContext(loadCtx).
+			Select("id", "tenant_id").
+			Where("tenant_id = ? AND status = 1 AND is_deleted = 0", tid).
+			Take(&operating).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, cache.ErrNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		return operating.TenantID == tid, nil
+	}
+	if s.tenantActiveCache != nil {
+		if key, kErr := cache.FormatKey("system", "tenant_active", tid, "ok"); kErr == nil {
+			active, err := s.tenantActiveCache.GetOrLoadWithGeneration(checkCtx, key, 30*time.Second, load)
+			if errors.Is(err, cache.ErrNotFound) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			return active, nil
+		}
+	}
+	active, err := load(checkCtx)
+	if errors.Is(err, cache.ErrNotFound) {
+		return false, nil
+	}
+	return active, err
+}
+
+func (s *SystemServer) invalidateTenantActiveCache(ctx context.Context, tenantID string) {
+	tid := strings.TrimSpace(tenantID)
+	if s == nil || s.tenantActiveCache == nil || tid == "" {
+		return
+	}
+	if key, err := cache.FormatKey("system", "tenant_active", tid, "ok"); err == nil {
+		_ = s.tenantActiveCache.InvalidateKey(ctx, key)
+	}
+}
+
+func (s *SystemServer) invalidateTenantDerivedCaches(ctx context.Context, tenantID string) {
+	s.invalidateTenantActiveCache(ctx, tenantID)
+	if s != nil && s.settingDocCache != nil && s.settingsRedis != nil {
+		s.settingDocCache.InvalidatePublicSite(ctx, tenantID)
+	}
+}
 
 // GetTenant 查询指定租户的配置与元数据。
 func (s *SystemServer) GetTenant(ctx context.Context, req *systemv1.GetTenantRequest) (*systemv1.GetTenantResponse, error) {
@@ -190,6 +251,7 @@ func (s *SystemServer) SaveTenant(ctx context.Context, req *systemv1.SaveTenantR
 			)
 			return nil, status.Error(codes.Internal, "create tenant failed")
 		}
+		s.invalidateTenantDerivedCaches(ctx, t.TenantID)
 		return &systemv1.SaveTenantResponse{
 			Id:       t.ID.Int64(),
 			TenantId: t.TenantID,
@@ -218,14 +280,28 @@ func (s *SystemServer) SaveTenant(ctx context.Context, req *systemv1.SaveTenantR
 		"status":            tenantStatus,
 		"security_revision": gorm.Expr("security_revision + 1"),
 	}
-	if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Tenant{}).Where("id = ? AND is_deleted = 0", req.Id).Updates(updates).Error; err != nil {
+	statusChanged := tenantStatus != existing.Status
+	updateFn := func(tx *gorm.DB) error {
+		return tx.Model(&model.Tenant{}).Where("id = ? AND is_deleted = 0", req.Id).Updates(updates).Error
+	}
+	var updateErr error
+	if statusChanged {
+		updateErr = s.executeWithRBACOutboxForTenant(ctx, existing.TenantID, "save_tenant", nil, nil, updateFn)
+	} else {
+		updateErr = updateFn(s.svcCtx.DB.WithContext(ctx))
+	}
+	if updateErr != nil {
 		logger.Component("system.tenant").Error(ctx, "update tenant failed",
 			logger.Event("system.tenant.update.failed"),
-			logger.Err(err),
+			logger.Err(updateErr),
 		)
 		return nil, status.Error(codes.Internal, "update tenant failed")
 	}
 
+	s.invalidateTenantDerivedCaches(ctx, existing.TenantID)
+	if statusChanged {
+		s.invalidateRBACActorScope(ctx, existing.TenantID)
+	}
 	return &systemv1.SaveTenantResponse{
 		Id:       existing.ID.Int64(),
 		TenantId: existing.TenantID,
@@ -251,17 +327,67 @@ func (s *SystemServer) DeleteTenants(ctx context.Context, req *systemv1.DeleteTe
 	if protected > 0 {
 		return nil, status.Error(codes.InvalidArgument, "管理租户不可删除")
 	}
-	res := s.svcCtx.DB.WithContext(ctx).
-		Model(&model.Tenant{}).
-		Where("id IN ? AND tenant_id <> ? AND is_deleted = 0", req.Ids, tenant.DefaultTenantID).
-		Updates(map[string]any{"is_deleted": 1, "security_revision": gorm.Expr("security_revision + 1")})
-	if res.Error != nil {
+	var affected int64
+	var deletedTenants []string
+	hasOutbox := s.svcCtx.MQBroker != nil && sysHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
+	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []model.Tenant
+		if err := tx.Select("id", "tenant_id").
+			Where("id IN ? AND tenant_id <> ? AND is_deleted = 0", req.Ids, tenant.DefaultTenantID).
+			Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		res := tx.Model(&model.Tenant{}).
+			Where("id IN ? AND tenant_id <> ? AND is_deleted = 0", req.Ids, tenant.DefaultTenantID).
+			Updates(map[string]any{"is_deleted": 1, "security_revision": gorm.Expr("security_revision + 1")})
+		if res.Error != nil {
+			return res.Error
+		}
+		affected = res.RowsAffected
+		if affected == 0 {
+			return nil
+		}
+		seenTenant := make(map[string]struct{}, len(rows))
+		for _, row := range rows {
+			if row.TenantID == "" {
+				continue
+			}
+			if _, ok := seenTenant[row.TenantID]; !ok {
+				seenTenant[row.TenantID] = struct{}{}
+				deletedTenants = append(deletedTenants, row.TenantID)
+				if hasOutbox {
+					ev := events.RBACChangedEvent{TenantID: row.TenantID, Action: "delete_tenants"}
+					if err := mq.PublishInTx(ctx, tx, events.TopicRBACChanged, ev, mq.WithKey(row.TenantID)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		logger.Component("system.tenant").Error(ctx, "delete tenants failed",
 			logger.Event("system.tenant.delete.failed"),
-			logger.Err(res.Error),
+			logger.Err(err),
 		)
 		return nil, status.Error(codes.Internal, "delete tenants failed")
 	}
 
-	return &systemv1.DeleteTenantsResponse{Affected: res.RowsAffected}, nil
+	if affected > 0 {
+		for _, tid := range deletedTenants {
+			s.invalidateTenantDerivedCaches(ctx, tid)
+			s.invalidateRBACActorScope(ctx, tid)
+			if !hasOutbox {
+				s.publishRBACChangedForTenant(ctx, tid, "delete_tenants", nil, nil)
+			}
+		}
+		if hasOutbox {
+			s.flushOutboxOnce(ctx)
+		}
+	}
+
+	return &systemv1.DeleteTenantsResponse{Affected: affected}, nil
 }

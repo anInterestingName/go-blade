@@ -137,7 +137,7 @@ func (s *SystemServer) initSettingsComponents(opts ...SystemServerOption) {
 	if s.settingsTTL <= 0 || s.settingsTTL > config.MaxRuntimeSettingCacheTTL {
 		s.settingsTTL = config.MaxRuntimeSettingCacheTTL
 	}
-	s.settingsCache = newSettingCache(s.settingsRedis, s.settingsTTL, s.settingsInvAttempts, s.settingsInvBackoff)
+	s.settingsCache = newSettingCache(s.settingsReg, s.settingsRedis, s.settingsTTL, s.settingsInvAttempts, s.settingsInvBackoff)
 }
 
 // GetRuntimeSetting 校验受信调用方命名空间与租户业务身份后返回运行期生效配置。

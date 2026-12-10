@@ -5,12 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
+	"strings"
 	"time"
 
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	"github.com/go-blade/pkg/cache"
-	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/services/system/internal/config"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -18,11 +17,10 @@ import (
 )
 
 const (
-	settingDocCacheKeyPrefix = "blade:system:settingdoc:"
-	publicSiteCacheKeyPrefix = "blade:system:publicsite:"
-	settingDocMetricNS       = "setting_doc"
-	publicSiteMetricNS       = "public_site"
-	publicSiteMetricKey      = "public.site_config"
+	settingDocMetricNS  = "setting_doc"
+	publicSiteMetricNS  = "public_site"
+	publicSiteMetricKey = "public.site_config"
+	publicSiteLocalL1   = 4 * time.Second
 )
 
 type cachedSettingDocEntry struct {
@@ -35,14 +33,52 @@ type cachedSettingDocEntry struct {
 	Payload            json.RawMessage `json:"payload"`
 }
 
+type settingDocKeyedCodec struct{}
+
+func (settingDocKeyedCodec) EncodeKey(_ string, rec *settingsv1.SettingDocRecord) ([]byte, error) {
+	return encodeCachedSettingDoc(rec)
+}
+
+func (settingDocKeyedCodec) DecodeKey(key string, data []byte) (*settingsv1.SettingDocRecord, error) {
+	idx := strings.LastIndexByte(key, ':')
+	if idx < 0 || idx+1 >= len(key) {
+		return nil, fmt.Errorf("invalid setting doc cache key %q", key)
+	}
+	group := key[idx+1:]
+	return decodeCachedSettingDoc(group, string(data))
+}
+
+type publicSiteKeyedCodec struct{}
+
+func (publicSiteKeyedCodec) EncodeKey(_ string, cfg *settingsv1.PublicSiteConfig) ([]byte, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("nil public site config")
+	}
+	return (protojson.MarshalOptions{EmitDefaultValues: true}).Marshal(cfg)
+}
+
+func (publicSiteKeyedCodec) DecodeKey(key string, data []byte) (*settingsv1.PublicSiteConfig, error) {
+	start := strings.IndexByte(key, '{')
+	end := strings.IndexByte(key, '}')
+	if start < 0 || end <= start+1 {
+		return nil, fmt.Errorf("invalid public site cache key %q", key)
+	}
+	tenantID := key[start+1 : end]
+	cfg := &settingsv1.PublicSiteConfig{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: false}).Unmarshal(data, cfg); err != nil {
+		return nil, err
+	}
+	if cfg.GetTenantId() != tenantID {
+		return nil, fmt.Errorf("public site tenant mismatch: got %q want %q", cfg.GetTenantId(), tenantID)
+	}
+	return cfg, nil
+}
+
 type settingDocCache struct {
-	store                   settingRedisStore
-	ttl                     time.Duration
-	docSF                   *cache.Singleflight[*settingsv1.SettingDocRecord]
-	publicSF                *cache.Singleflight[*settingsv1.PublicSiteConfig]
-	invalidationMaxAttempts int
-	invalidationBaseBackoff time.Duration
-	nowFn                   func() time.Time
+	store      settingRedisStore
+	ttl        time.Duration
+	docCache   *cache.Cache[*settingsv1.SettingDocRecord]
+	publicSite *cache.Cache[*settingsv1.PublicSiteConfig]
 }
 
 func newSettingDocCache(store settingRedisStore, ttl time.Duration, maxAttempts int, baseBackoff time.Duration) *settingDocCache {
@@ -55,38 +91,70 @@ func newSettingDocCache(store settingRedisStore, ttl time.Duration, maxAttempts 
 	if baseBackoff <= 0 {
 		baseBackoff = defaultInvalidationBaseBackoff
 	}
-	flightTimeout := 10 * time.Second
-	if ttl > flightTimeout {
-		flightTimeout = ttl
+	var remote cache.RemoteStore
+	publicL1 := publicSiteLocalL1
+	publicDisableLocal := false
+	if store != nil {
+		remote = &settingsCountingRemoteStore{inner: store}
+	} else {
+		publicL1 = 0
+		publicDisableLocal = true
 	}
+
 	return &settingDocCache{
-		store:                   store,
-		ttl:                     ttl,
-		docSF:                   cache.NewSingleflight[*settingsv1.SettingDocRecord](flightTimeout),
-		publicSF:                cache.NewSingleflight[*settingsv1.PublicSiteConfig](flightTimeout),
-		invalidationMaxAttempts: maxAttempts,
-		invalidationBaseBackoff: baseBackoff,
-		nowFn:                   func() time.Time { return time.Now().UTC() },
+		store: store,
+		ttl:   ttl,
+		docCache: cache.NewCache[*settingsv1.SettingDocRecord](cache.Options{
+			Service:                 "system",
+			Domain:                  "setting_doc",
+			Namespace:               "system:setting_doc",
+			DefaultTTL:              ttl,
+			MaxTTL:                  config.MaxRuntimeSettingCacheTTL,
+			NegativeTTL:             -1,
+			DisableLocalMemory:      true,
+			LocalL1TTL:              0,
+			MaxValueBytes:           64 * 1024,
+			InvalidationMaxAttempts: maxAttempts,
+			InvalidationBaseBackoff: baseBackoff,
+			Remote:                  remote,
+			KeyedCodec:              settingDocKeyedCodec{},
+			Clone:                   cloneSettingDocRecord,
+		}),
+		publicSite: cache.NewCache[*settingsv1.PublicSiteConfig](cache.Options{
+			Service:                 "system",
+			Domain:                  "public_site",
+			Namespace:               "system:public_site",
+			DefaultTTL:              ttl,
+			MaxTTL:                  config.MaxRuntimeSettingCacheTTL,
+			NegativeTTL:             -1,
+			LocalL1TTL:              publicL1,
+			DisableLocalMemory:      publicDisableLocal,
+			MaxValueBytes:           32 * 1024,
+			InvalidationMaxAttempts: maxAttempts,
+			InvalidationBaseBackoff: baseBackoff,
+			Remote:                  remote,
+			KeyedCodec:              publicSiteKeyedCodec{},
+			Clone:                   clonePublicSiteConfig,
+		}),
 	}
 }
 
 func settingDocCacheKeys(tenantID, group string) (dataKey, fenceKey string) {
-	dataKey = settingDocCacheKeyPrefix + tenantID + ":" + group
-	fenceKey = dataKey + ":inv"
+	dataKey, err := cache.FormatKey("system", "setting_doc", tenantID, group)
+	if err != nil {
+		dataKey = "blade:system:setting_doc:{" + tenantID + "}:" + group
+	}
+	fenceKey = dataKey + ":rev"
 	return dataKey, fenceKey
 }
 
 func publicSiteCacheKeys(tenantID string) (dataKey, fenceKey string) {
-	dataKey = publicSiteCacheKeyPrefix + tenantID
-	fenceKey = dataKey + ":inv"
-	return dataKey, fenceKey
-}
-
-func (c *settingDocCache) now() time.Time {
-	if c != nil && c.nowFn != nil {
-		return c.nowFn()
+	dataKey, err := cache.FormatKey("system", "public_site", tenantID, "cfg")
+	if err != nil {
+		dataKey = "blade:system:public_site:{" + tenantID + "}:cfg"
 	}
-	return time.Now().UTC()
+	fenceKey = dataKey + ":gen"
+	return dataKey, fenceKey
 }
 
 func (c *settingDocCache) maxAgeSeconds() int32 {
@@ -108,340 +176,144 @@ func (c *settingDocCache) GetDoc(
 	group string,
 	loader func(context.Context) (*settingsv1.SettingDocRecord, error),
 ) (*settingsv1.SettingDocRecord, error) {
-	dataKey, fenceKey := settingDocCacheKeys(tenantID, group)
 	metricKey := settingDocAuditKey(group)
-	redisReady := c != nil && c.store != nil
-
-	if redisReady {
-		if rec, hit, statusLabel := c.tryReadDocRedis(ctx, tenantID, group, dataKey); hit {
-			metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", statusLabel)
-			return rec, nil
-		} else if statusLabel != "miss" {
-			metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", statusLabel)
-		}
-	} else {
+	if c == nil || c.store == nil || c.docCache == nil {
 		metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", "redis_disabled")
-	}
-
-	sf := c.docSF
-	if sf == nil {
-		sf = cache.NewSingleflight[*settingsv1.SettingDocRecord](config.MaxRuntimeSettingCacheTTL)
-	}
-	rec, err := sf.Do(ctx, dataKey, func(loadCtx context.Context) (*settingsv1.SettingDocRecord, error) {
-		if redisReady {
-			if cachedRec, hit, _ := c.tryReadDocRedis(loadCtx, tenantID, group, dataKey); hit {
-				metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", "hit")
-				return cachedRec, nil
-			}
-		}
-
-		loadStart := c.now()
-		loaded, err := loader(loadCtx)
+		loaded, err := loader(ctx)
 		if err != nil {
 			metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", "db_error")
 			return nil, err
 		}
-
-		if redisReady {
-			remaining := c.ttl - c.now().Sub(loadStart)
-			if remaining <= 0 {
-				metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", "skip_stale_backfill")
-				logger.Component("system.setting_doc_cache").Info(loadCtx, "skip slow setting doc cache backfill",
-					logger.Event("system.setting_doc_cache.skip_slow_backfill"),
-					logger.String("target_tenant_id", tenantID),
-					logger.String("group", group),
-					logger.DurationMs(c.now().Sub(loadStart)),
-					logger.Int64("ttl_ms", c.ttl.Milliseconds()),
-				)
-				return cloneSettingDocRecord(loaded), nil
-			}
-			c.backfillDocRedis(loadCtx, tenantID, group, dataKey, fenceKey, loaded, remaining)
-		}
-
 		metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", "miss")
 		return cloneSettingDocRecord(loaded), nil
+	}
+
+	dataKey, _ := settingDocCacheKeys(tenantID, group)
+	tracker := &settingsOpTracker{}
+	opCtx := withSettingsOpTracker(ctx, tracker)
+
+	rec, err := c.docCache.GetOrLoadWithRevision(opCtx, dataKey, c.ttl, func(loadCtx context.Context) (cache.RevisionedValue[*settingsv1.SettingDocRecord], error) {
+		tracker.loaderRan.Store(true)
+		start := time.Now()
+		loaded, loadErr := loader(loadCtx)
+		if loadErr != nil {
+			tracker.loaderErr.Store(true)
+			return cache.RevisionedValue[*settingsv1.SettingDocRecord]{}, loadErr
+		}
+		if c.ttl-time.Since(start) <= 0 {
+			tracker.staleSkip.Store(true)
+		}
+		return cache.RevisionedValue[*settingsv1.SettingDocRecord]{
+			Value:   loaded,
+			Version: loaded.GetVersion(),
+		}, nil
 	})
 	if err != nil {
+		metrics.RecordSettingsRead(settingDocMetricNS, metricKey, "cached", "db_error")
 		return nil, err
 	}
+	recordSettingsReadMetric(settingDocMetricNS, metricKey, tracker)
 	return cloneSettingDocRecord(rec), nil
-}
-
-func (c *settingDocCache) tryReadDocRedis(ctx context.Context, tenantID, group, dataKey string) (*settingsv1.SettingDocRecord, bool, string) {
-	raw, err := c.store.GetCtx(ctx, dataKey)
-	if err != nil {
-		logger.Component("system.setting_doc_cache").Warn(ctx, "setting doc cache redis get failed",
-			logger.Event("system.setting_doc_cache.get.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("group", group),
-			logger.Err(err),
-		)
-		return nil, false, "redis_error"
-	}
-	if raw == "" {
-		return nil, false, "miss"
-	}
-	rec, err := decodeCachedSettingDoc(group, raw)
-	if err != nil {
-		logger.Component("system.setting_doc_cache").Warn(ctx, "corrupt setting doc cache entry detected",
-			logger.Event("system.setting_doc_cache.corrupt"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("group", group),
-			logger.Err(err),
-		)
-		_, _ = c.store.DelCtx(ctx, dataKey)
-		return nil, false, "corrupt_fallback"
-	}
-	return rec, true, "hit"
-}
-
-func (c *settingDocCache) backfillDocRedis(
-	ctx context.Context,
-	tenantID string,
-	group string,
-	dataKey string,
-	fenceKey string,
-	rec *settingsv1.SettingDocRecord,
-	remaining time.Duration,
-) {
-	encoded, err := encodeCachedSettingDoc(rec)
-	if err != nil {
-		logger.Component("system.setting_doc_cache").Error(ctx, "marshal setting doc cache payload failed",
-			logger.Event("system.setting_doc_cache.marshal.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("group", group),
-			logger.Err(err),
-		)
-		return
-	}
-	ttlMs := remaining.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1
-	}
-	if _, err := c.store.EvalCtx(
-		ctx,
-		settingCacheBackfillLua,
-		[]string{dataKey, fenceKey},
-		string(encoded),
-		strconv.FormatInt(rec.GetVersion(), 10),
-		strconv.FormatInt(ttlMs, 10),
-	); err != nil {
-		logger.Component("system.setting_doc_cache").Warn(ctx, "setting doc cache backfill failed",
-			logger.Event("system.setting_doc_cache.backfill.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("group", group),
-			logger.Err(err),
-		)
-	}
 }
 
 // InvalidateDoc 在数据库事务提交后原子推进文档组失效栅栏并精确删除缓存键。
 func (c *settingDocCache) InvalidateDoc(ctx context.Context, tenantID, group string, committedVersion int64) {
 	metricKey := settingDocAuditKey(group)
-	if c == nil || c.store == nil {
+	if c == nil || c.store == nil || c.docCache == nil {
 		metrics.RecordSettingsInvalidation(settingDocMetricNS, metricKey, "disabled")
 		return
 	}
-	dataKey, fenceKey := settingDocCacheKeys(tenantID, group)
-	c.invalidateWithFence(ctx, tenantID, settingDocMetricNS, metricKey, dataKey, fenceKey, committedVersion)
+	dataKey, _ := settingDocCacheKeys(tenantID, group)
+	tracker := &settingsOpTracker{}
+	opCtx := withSettingsOpTracker(ctx, tracker)
+
+	if err := c.docCache.InvalidateRevision(opCtx, dataKey, committedVersion); err != nil {
+		metrics.RecordSettingsInvalidation(settingDocMetricNS, metricKey, "failed")
+		return
+	}
+	if tracker.invAttempts.Load() > 1 {
+		metrics.RecordSettingsInvalidation(settingDocMetricNS, metricKey, "retry_ok")
+		return
+	}
+	metrics.RecordSettingsInvalidation(settingDocMetricNS, metricKey, "ok")
 }
 
-// GetPublicSite 从共享 Redis 缓存读取脱敏后的公开站点配置；未命中时经 Singleflight 回源加载并以起始时间戳栅栏回填。
+// GetPublicSite 从 L1 + 共享 Redis 缓存读取脱敏后的公开站点配置；未命中时经 Singleflight + Generation 栅栏回填。
 func (c *settingDocCache) GetPublicSite(
 	ctx context.Context,
 	tenantID string,
 	loader func(context.Context) (*settingsv1.PublicSiteConfig, error),
 ) (*settingsv1.PublicSiteConfig, error) {
-	dataKey, fenceKey := publicSiteCacheKeys(tenantID)
-	redisReady := c != nil && c.store != nil
-
-	if redisReady {
-		if cfg, hit, statusLabel := c.tryReadPublicSiteRedis(ctx, tenantID, dataKey); hit {
-			metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", statusLabel)
-			return cfg, nil
-		} else if statusLabel != "miss" {
-			metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", statusLabel)
-		}
-	} else {
+	if c == nil || c.store == nil || c.publicSite == nil {
 		metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", "redis_disabled")
-	}
-
-	sf := c.publicSF
-	if sf == nil {
-		sf = cache.NewSingleflight[*settingsv1.PublicSiteConfig](config.MaxRuntimeSettingCacheTTL)
-	}
-	cfg, err := sf.Do(ctx, dataKey, func(loadCtx context.Context) (*settingsv1.PublicSiteConfig, error) {
-		if redisReady {
-			if cachedCfg, hit, _ := c.tryReadPublicSiteRedis(loadCtx, tenantID, dataKey); hit {
-				metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", "hit")
-				return cachedCfg, nil
-			}
-		}
-
-		loadStart := c.now()
-		loaded, err := loader(loadCtx)
+		loaded, err := loader(ctx)
 		if err != nil {
 			metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", "db_error")
 			return nil, err
 		}
-
-		if redisReady {
-			remaining := c.ttl - c.now().Sub(loadStart)
-			if remaining <= 0 {
-				metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", "skip_stale_backfill")
-				return clonePublicSiteConfig(loaded), nil
-			}
-			c.backfillPublicSiteRedis(loadCtx, tenantID, dataKey, fenceKey, loaded, loadStart.UnixMicro(), remaining)
-		}
-
 		metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", "miss")
 		return clonePublicSiteConfig(loaded), nil
+	}
+
+	dataKey, _ := publicSiteCacheKeys(tenantID)
+	tracker := &settingsOpTracker{}
+	opCtx := withSettingsOpTracker(ctx, tracker)
+
+	cfg, err := c.publicSite.GetOrLoadWithGeneration(opCtx, dataKey, c.ttl, func(loadCtx context.Context) (*settingsv1.PublicSiteConfig, error) {
+		tracker.loaderRan.Store(true)
+		start := time.Now()
+		loaded, loadErr := loader(loadCtx)
+		if loadErr != nil {
+			tracker.loaderErr.Store(true)
+			return nil, loadErr
+		}
+		if c.ttl-time.Since(start) <= 0 {
+			tracker.staleSkip.Store(true)
+		}
+		return loaded, nil
 	})
 	if err != nil {
+		metrics.RecordSettingsRead(publicSiteMetricNS, publicSiteMetricKey, "cached", "db_error")
 		return nil, err
 	}
+	recordSettingsReadMetric(publicSiteMetricNS, publicSiteMetricKey, tracker)
 	return clonePublicSiteConfig(cfg), nil
 }
 
-func (c *settingDocCache) tryReadPublicSiteRedis(ctx context.Context, tenantID, dataKey string) (*settingsv1.PublicSiteConfig, bool, string) {
-	raw, err := c.store.GetCtx(ctx, dataKey)
-	if err != nil {
-		logger.Component("system.setting_doc_cache").Warn(ctx, "public site config cache redis get failed",
-			logger.Event("system.setting_doc_cache.public_get.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.Err(err),
-		)
-		return nil, false, "redis_error"
-	}
-	if raw == "" {
-		return nil, false, "miss"
-	}
-	cfg := &settingsv1.PublicSiteConfig{}
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: false}).Unmarshal([]byte(raw), cfg); err != nil || cfg.GetTenantId() != tenantID {
-		logger.Component("system.setting_doc_cache").Warn(ctx, "corrupt public site config cache entry detected",
-			logger.Event("system.setting_doc_cache.public_corrupt"),
-			logger.String("target_tenant_id", tenantID),
-			logger.Err(err),
-		)
-		_, _ = c.store.DelCtx(ctx, dataKey)
-		return nil, false, "corrupt_fallback"
-	}
-	return cfg, true, "hit"
-}
-
-func (c *settingDocCache) backfillPublicSiteRedis(
-	ctx context.Context,
-	tenantID string,
-	dataKey string,
-	fenceKey string,
-	cfg *settingsv1.PublicSiteConfig,
-	loadStartMicros int64,
-	remaining time.Duration,
-) {
-	encoded, err := (protojson.MarshalOptions{EmitDefaultValues: true}).Marshal(cfg)
-	if err != nil {
-		logger.Component("system.setting_doc_cache").Error(ctx, "marshal public site config cache payload failed",
-			logger.Event("system.setting_doc_cache.public_marshal.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.Err(err),
-		)
-		return
-	}
-	ttlMs := remaining.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1
-	}
-	if _, err := c.store.EvalCtx(
-		ctx,
-		settingCacheBackfillLua,
-		[]string{dataKey, fenceKey},
-		string(encoded),
-		strconv.FormatInt(loadStartMicros, 10),
-		strconv.FormatInt(ttlMs, 10),
-	); err != nil {
-		logger.Component("system.setting_doc_cache").Warn(ctx, "public site config cache backfill failed",
-			logger.Event("system.setting_doc_cache.public_backfill.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.Err(err),
-		)
-	}
-}
-
-// InvalidatePublicSite 在 general 或 legal 文档写入提交后立即删除租户公开站点缓存并推进时间戳栅栏。
+// InvalidatePublicSite 在 general/legal 文档或租户状态变更提交后立即失效 L1 与共享 Redis 公开站点缓存。
 func (c *settingDocCache) InvalidatePublicSite(ctx context.Context, tenantID string) {
-	if c == nil || c.store == nil {
+	if c == nil || c.store == nil || c.publicSite == nil {
 		metrics.RecordSettingsInvalidation(publicSiteMetricNS, publicSiteMetricKey, "disabled")
 		return
 	}
-	dataKey, fenceKey := publicSiteCacheKeys(tenantID)
-	fenceMicros := c.now().UnixMicro()
-	c.invalidateWithFence(ctx, tenantID, publicSiteMetricNS, publicSiteMetricKey, dataKey, fenceKey, fenceMicros)
+	dataKey, _ := publicSiteCacheKeys(tenantID)
+	tracker := &settingsOpTracker{}
+	opCtx := withSettingsOpTracker(ctx, tracker)
+
+	if err := c.publicSite.InvalidateKey(opCtx, dataKey); err != nil {
+		metrics.RecordSettingsInvalidation(publicSiteMetricNS, publicSiteMetricKey, "failed")
+		return
+	}
+	if tracker.invAttempts.Load() > 1 {
+		metrics.RecordSettingsInvalidation(publicSiteMetricNS, publicSiteMetricKey, "retry_ok")
+		return
+	}
+	metrics.RecordSettingsInvalidation(publicSiteMetricNS, publicSiteMetricKey, "ok")
 }
 
-func (c *settingDocCache) invalidateWithFence(
-	ctx context.Context,
-	tenantID string,
-	metricNS string,
-	metricKey string,
-	dataKey string,
-	fenceKey string,
-	fenceVersion int64,
-) {
-	ttlMs := c.ttl.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = config.MaxRuntimeSettingCacheTTL.Milliseconds()
+func recordSettingsReadMetric(metricNS, metricKey string, tracker *settingsOpTracker) {
+	switch {
+	case !tracker.loaderRan.Load():
+		metrics.RecordSettingsRead(metricNS, metricKey, "cached", "hit")
+	case tracker.staleSkip.Load():
+		metrics.RecordSettingsRead(metricNS, metricKey, "cached", "skip_stale_backfill")
+	case tracker.corruptDel.Load():
+		metrics.RecordSettingsRead(metricNS, metricKey, "cached", "corrupt_fallback")
+	case tracker.getErr.Load():
+		metrics.RecordSettingsRead(metricNS, metricKey, "cached", "redis_error")
+	default:
+		metrics.RecordSettingsRead(metricNS, metricKey, "cached", "miss")
 	}
-
-	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	var lastErr error
-	for attempt := 1; attempt <= c.invalidationMaxAttempts; attempt++ {
-		_, err := c.store.EvalCtx(
-			invCtx,
-			settingCacheInvalidateLua,
-			[]string{dataKey, fenceKey},
-			strconv.FormatInt(fenceVersion, 10),
-			strconv.FormatInt(ttlMs, 10),
-		)
-		if err == nil {
-			if attempt == 1 {
-				metrics.RecordSettingsInvalidation(metricNS, metricKey, "ok")
-			} else {
-				metrics.RecordSettingsInvalidation(metricNS, metricKey, "retry_ok")
-				logger.Component("system.setting_doc_cache").Info(ctx, "setting doc cache invalidation succeeded after retry",
-					logger.Event("system.setting_doc_cache.invalidate.retry_ok"),
-					logger.String("target_tenant_id", tenantID),
-					logger.String("namespace", metricNS),
-					logger.String("key", metricKey),
-					logger.Int("attempts", attempt),
-				)
-			}
-			return
-		}
-		lastErr = err
-		if attempt < c.invalidationMaxAttempts {
-			wait := c.invalidationBaseBackoff << (attempt - 1)
-			timer := time.NewTimer(wait)
-			select {
-			case <-invCtx.Done():
-				timer.Stop()
-				lastErr = fmt.Errorf("%w (%v)", err, invCtx.Err())
-				attempt = c.invalidationMaxAttempts
-			case <-timer.C:
-			}
-		}
-	}
-
-	metrics.RecordSettingsInvalidation(metricNS, metricKey, "failed")
-	logger.Component("system.setting_doc_cache").Error(ctx, "setting doc cache invalidation exhausted retries",
-		logger.Event("system.setting_doc_cache.invalidate.exhausted"),
-		logger.String("target_tenant_id", tenantID),
-		logger.String("namespace", metricNS),
-		logger.String("key", metricKey),
-		logger.Int("attempts", c.invalidationMaxAttempts),
-		logger.Err(lastErr),
-	)
 }
 
 func encodeCachedSettingDoc(rec *settingsv1.SettingDocRecord) ([]byte, error) {

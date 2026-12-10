@@ -13,7 +13,6 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/go-blade/services/system/internal/svc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -51,7 +50,7 @@ func (s *SystemServer) ListVPNOptions(ctx context.Context, req *v1.ListVPNOption
 	ctx = database.WithSensitiveSQL(database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll}))
 	out := &v1.ListVPNOptionsResponse{}
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		policy, err := NewSystemServer(&svc.ServiceContext{DB: tx}).resolveBusinessAccess(ctx, &v1.ResolveBusinessAccessRequest{
+		policy, err := s.withDB(tx).resolveBusinessAccess(ctx, &v1.ResolveBusinessAccessRequest{
 			Permission: permission, TargetTenantId: target,
 		})
 		if err != nil {

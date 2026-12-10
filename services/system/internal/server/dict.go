@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
@@ -39,14 +40,17 @@ func (s *SystemServer) ListDicts(ctx context.Context, req *systemv1.ListDictsReq
 		if ctx.Err() != nil {
 			return nil, status.FromContextError(ctx.Err()).Err()
 		}
-		if err != nil {
+		if errors.Is(err, cache.ErrNotFound) {
+			return dictPage(nil, 0, current, size), nil
+		}
+		if err != nil && !errors.Is(err, errDictGroupTooLarge) {
 			logger.Component("system.dict").Warn(ctx, "load dictionary group from cache failed",
 				logger.Event("system.dict.cache_load.failed"),
 				logger.String("code", code),
 				logger.Err(err),
 			)
 		}
-		if len(rows) > 0 {
+		if err == nil && len(rows) > 0 {
 			total := int64(len(rows))
 			if current-1 > (total-1)/size {
 				return dictPage(nil, total, current, size), nil

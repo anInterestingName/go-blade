@@ -92,6 +92,13 @@ func (f *faultyRedisProxy) GetCtx(ctx context.Context, key string) (string, erro
 	return f.inner.GetCtx(ctx, key)
 }
 
+func (f *faultyRedisProxy) SetexCtx(ctx context.Context, key, value string, seconds int) error {
+	if f.failGets.Load() {
+		return errors.New("simulated redis setex outage")
+	}
+	return f.inner.SetexCtx(ctx, key, value, seconds)
+}
+
 func (f *faultyRedisProxy) DelCtx(ctx context.Context, keys ...string) (int, error) {
 	if f.failGets.Load() {
 		return 0, errors.New("simulated redis del outage")
@@ -99,17 +106,17 @@ func (f *faultyRedisProxy) DelCtx(ctx context.Context, keys ...string) (int, err
 	return f.inner.DelCtx(ctx, keys...)
 }
 
-func (f *faultyRedisProxy) EvalCtx(ctx context.Context, script string, keys []string, args ...any) (any, error) {
+func (f *faultyRedisProxy) ScriptRunCtx(ctx context.Context, script *zeroredis.Script, keys []string, args ...any) (any, error) {
 	for {
 		cur := f.failEvalCount.Load()
 		if cur <= 0 {
 			break
 		}
 		if f.failEvalCount.CompareAndSwap(cur, cur-1) {
-			return nil, errors.New("simulated redis eval failure")
+			return nil, errors.New("simulated redis script failure")
 		}
 	}
-	return f.inner.EvalCtx(ctx, script, keys, args...)
+	return f.inner.ScriptRunCtx(ctx, script, keys, args...)
 }
 
 func setupSettingsFixtureDB(t *testing.T) (*SystemServer, *countingSettingStore, *faultyRedisProxy, *miniredis.Miniredis, map[string]rpc.ServiceCallerPolicy) {

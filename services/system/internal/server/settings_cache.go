@@ -4,61 +4,85 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	"github.com/go-blade/pkg/cache"
-	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/services/system/internal/config"
+	goredis "github.com/redis/go-redis/v9"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 const (
-	settingCacheKeyPrefix          = "blade:system:setting:"
 	defaultInvalidationMaxAttempts = 3
 	defaultInvalidationBaseBackoff = 50 * time.Millisecond
 )
 
-// settingCacheBackfillLua 原子校对失效栅栏版本后写入共享 Redis，防止慢回填覆盖更新后提交的更高版本。
-// KEYS[1]: 数据缓存键
-// KEYS[2]: 失效栅栏版本键 (:inv)
-// ARGV[1]: JSON 序列化载荷
-// ARGV[2]: 本次加载记录版本号
-// ARGV[3]: 剩余过期毫秒数 (PX)
-const settingCacheBackfillLua = `
-local fence = tonumber(redis.call("GET", KEYS[2]) or "-1")
-local ver = tonumber(ARGV[2])
-if fence >= 0 and ver < fence then
-	return 0
-end
-redis.call("SET", KEYS[1], ARGV[1], "PX", tonumber(ARGV[3]))
-return 1
-`
-
-// settingCacheInvalidateLua 在数据库事务提交后原子推进栅栏版本号并精确删除对应租户和键的缓存项。
-// KEYS[1]: 数据缓存键
-// KEYS[2]: 失效栅栏版本键 (:inv)
-// ARGV[1]: 本次提交后的最新版本号
-// ARGV[2]: 栅栏保护保留毫秒数 (PX)
-const settingCacheInvalidateLua = `
-local cur = tonumber(redis.call("GET", KEYS[2]) or "-1")
-local nxt = tonumber(ARGV[1])
-if nxt > cur then
-	redis.call("SET", KEYS[2], tostring(nxt), "PX", tonumber(ARGV[2]))
-else
-	redis.call("PEXPIRE", KEYS[2], tonumber(ARGV[2]))
-end
-redis.call("DEL", KEYS[1])
-return 1
-`
-
 type settingRedisStore interface {
-	GetCtx(ctx context.Context, key string) (string, error)
-	DelCtx(ctx context.Context, keys ...string) (int, error)
-	EvalCtx(ctx context.Context, script string, keys []string, args ...any) (any, error)
+	cache.RemoteStore
+	ScriptRunCtx(ctx context.Context, script *zeroredis.Script, keys []string, args ...any) (any, error)
+}
+
+type settingsOpTracker struct {
+	invAttempts atomic.Int32
+	getErr      atomic.Bool
+	corruptDel  atomic.Bool
+	loaderRan   atomic.Bool
+	loaderErr   atomic.Bool
+	staleSkip   atomic.Bool
+}
+
+type settingsOpTrackerKey struct{}
+
+func withSettingsOpTracker(ctx context.Context, tracker *settingsOpTracker) context.Context {
+	return context.WithValue(ctx, settingsOpTrackerKey{}, tracker)
+}
+
+func settingsOpTrackerFromContext(ctx context.Context) *settingsOpTracker {
+	if ctx == nil {
+		return nil
+	}
+	tracker, _ := ctx.Value(settingsOpTrackerKey{}).(*settingsOpTracker)
+	return tracker
+}
+
+// settingsCountingRemoteStore 包装 settingRedisStore 以精确统计失效重试次数及读路径腐蚀/异常状态，保持既有指标维度不变。
+type settingsCountingRemoteStore struct {
+	inner settingRedisStore
+}
+
+func (s *settingsCountingRemoteStore) GetCtx(ctx context.Context, key string) (string, error) {
+	val, err := s.inner.GetCtx(ctx, key)
+	if err != nil && !errors.Is(err, goredis.Nil) {
+		if tracker := settingsOpTrackerFromContext(ctx); tracker != nil {
+			tracker.getErr.Store(true)
+		}
+	}
+	return val, err
+}
+
+func (s *settingsCountingRemoteStore) SetexCtx(ctx context.Context, key, value string, seconds int) error {
+	return s.inner.SetexCtx(ctx, key, value, seconds)
+}
+
+func (s *settingsCountingRemoteStore) DelCtx(ctx context.Context, keys ...string) (int, error) {
+	if tracker := settingsOpTrackerFromContext(ctx); tracker != nil && !tracker.loaderRan.Load() {
+		tracker.corruptDel.Store(true)
+	}
+	return s.inner.DelCtx(ctx, keys...)
+}
+
+func (s *settingsCountingRemoteStore) ScriptRunCtx(ctx context.Context, script *zeroredis.Script, keys []string, args ...any) (any, error) {
+	if tracker := settingsOpTrackerFromContext(ctx); tracker != nil {
+		tracker.invAttempts.Add(1)
+	}
+	return s.inner.ScriptRunCtx(ctx, script, keys, args...)
 }
 
 type cachedSettingPayload struct {
@@ -71,15 +95,80 @@ type cachedSettingPayload struct {
 	UpdatedBy int64  `json:"updatedBy,omitempty"`
 }
 
-type settingCache struct {
-	store                   settingRedisStore
-	ttl                     time.Duration
-	sf                      *cache.Singleflight[settings.BoolResult]
-	invalidationMaxAttempts int
-	invalidationBaseBackoff time.Duration
+type settingKeyedCodec struct {
+	reg *settings.Registry
 }
 
-func newSettingCache(store settingRedisStore, ttl time.Duration, maxAttempts int, baseBackoff time.Duration) *settingCache {
+func (c settingKeyedCodec) EncodeKey(_ string, res settings.BoolResult) ([]byte, error) {
+	payload := cachedSettingPayload{
+		Key:       res.Key,
+		ValueType: int32(settings.TypeBool),
+		Value:     res.Value,
+		Source:    int32(res.Source),
+		Version:   res.Version,
+		UpdatedAt: res.UpdatedAt,
+		UpdatedBy: res.UpdatedBy,
+	}
+	return json.Marshal(payload)
+}
+
+func (c settingKeyedCodec) DecodeKey(key string, data []byte) (settings.BoolResult, error) {
+	expectedKey := extractSettingKeyFromCacheKey(key)
+	if c.reg != nil && expectedKey != "" {
+		if def, ok := c.reg.Lookup(expectedKey); ok {
+			return decodeCachedSetting(def, string(data))
+		}
+	}
+	var payload cachedSettingPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return settings.BoolResult{}, err
+	}
+	if expectedKey != "" && payload.Key != expectedKey {
+		return settings.BoolResult{}, fmt.Errorf("cached key mismatch")
+	}
+	src := settingsv1.ValueSource(payload.Source)
+	switch src {
+	case settings.SourceDefault:
+		if payload.Version != 0 {
+			return settings.BoolResult{}, fmt.Errorf("corrupt default source cache entry")
+		}
+	case settings.SourceExplicit:
+		if payload.Version < 1 {
+			return settings.BoolResult{}, fmt.Errorf("corrupt explicit source version")
+		}
+	default:
+		return settings.BoolResult{}, fmt.Errorf("unknown cached source %d", payload.Source)
+	}
+	return settings.BoolResult{
+		Key:       payload.Key,
+		Value:     payload.Value,
+		Source:    src,
+		Version:   payload.Version,
+		UpdatedAt: payload.UpdatedAt,
+		UpdatedBy: payload.UpdatedBy,
+	}, nil
+}
+
+func extractSettingKeyFromCacheKey(key string) string {
+	idx := strings.Index(key, "}:")
+	if idx < 0 {
+		return ""
+	}
+	rest := key[idx+2:]
+	_, settingKey, ok := strings.Cut(rest, ":")
+	if !ok {
+		return ""
+	}
+	return settingKey
+}
+
+type settingCache struct {
+	store settingRedisStore
+	ttl   time.Duration
+	cache *cache.Cache[settings.BoolResult]
+}
+
+func newSettingCache(reg *settings.Registry, store settingRedisStore, ttl time.Duration, maxAttempts int, baseBackoff time.Duration) *settingCache {
 	if ttl <= 0 || ttl > config.MaxRuntimeSettingCacheTTL {
 		ttl = config.MaxRuntimeSettingCacheTTL
 	}
@@ -89,22 +178,37 @@ func newSettingCache(store settingRedisStore, ttl time.Duration, maxAttempts int
 	if baseBackoff <= 0 {
 		baseBackoff = defaultInvalidationBaseBackoff
 	}
-	flightTimeout := 10 * time.Second
-	if ttl > flightTimeout {
-		flightTimeout = ttl
+	var remote cache.RemoteStore
+	if store != nil {
+		remote = &settingsCountingRemoteStore{inner: store}
 	}
 	return &settingCache{
-		store:                   store,
-		ttl:                     ttl,
-		sf:                      cache.NewSingleflight[settings.BoolResult](flightTimeout),
-		invalidationMaxAttempts: maxAttempts,
-		invalidationBaseBackoff: baseBackoff,
+		store: store,
+		ttl:   ttl,
+		cache: cache.NewCache[settings.BoolResult](cache.Options{
+			Service:                 "system",
+			Domain:                  "setting",
+			Namespace:               "system:setting",
+			DefaultTTL:              ttl,
+			MaxTTL:                  config.MaxRuntimeSettingCacheTTL,
+			NegativeTTL:             -1,
+			DisableLocalMemory:      true,
+			LocalL1TTL:              0,
+			MaxValueBytes:           4 * 1024,
+			InvalidationMaxAttempts: maxAttempts,
+			InvalidationBaseBackoff: baseBackoff,
+			Remote:                  remote,
+			KeyedCodec:              settingKeyedCodec{reg: reg},
+		}),
 	}
 }
 
 func settingCacheKeys(tenantID string, def settings.Definition) (dataKey, fenceKey string) {
-	dataKey = settingCacheKeyPrefix + tenantID + ":" + def.Namespace + ":" + def.Key
-	fenceKey = dataKey + ":inv"
+	dataKey, err := cache.FormatKey("system", "setting", tenantID, def.Namespace+":"+def.Key)
+	if err != nil {
+		dataKey = "blade:system:setting:{" + tenantID + "}:" + def.Namespace + ":" + def.Key
+	}
+	fenceKey = dataKey + ":rev"
 	return dataKey, fenceKey
 }
 
@@ -114,201 +218,75 @@ func (c *settingCache) Get(
 	def settings.Definition,
 	loader func(context.Context) (settings.BoolResult, error),
 ) (settings.BoolResult, error) {
-	dataKey, fenceKey := settingCacheKeys(tenantID, def)
-	redisReady := c != nil && c.store != nil
-
-	if redisReady {
-		if val, hit, status := c.tryReadRedis(ctx, tenantID, def, dataKey); hit {
-			metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", status)
-			return val, nil
-		} else if status != "miss" {
-			metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", status)
-		}
-	} else {
+	if c == nil || c.store == nil || c.cache == nil {
 		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "redis_disabled")
-	}
-
-	sf := c.sf
-	if sf == nil {
-		sf = cache.NewSingleflight[settings.BoolResult](config.MaxRuntimeSettingCacheTTL)
-	}
-	return sf.Do(ctx, dataKey, func(loadCtx context.Context) (settings.BoolResult, error) {
-		if redisReady {
-			if val, hit, _ := c.tryReadRedis(loadCtx, tenantID, def, dataKey); hit {
-				metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "hit")
-				return val, nil
-			}
-		}
-
-		loadStart := time.Now()
-		loaded, err := loader(loadCtx)
+		loaded, err := loader(ctx)
 		if err != nil {
 			metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "db_error")
 			return settings.BoolResult{}, err
 		}
-
-		if redisReady {
-			remaining := c.ttl - time.Since(loadStart)
-			if remaining <= 0 {
-				metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "skip_stale_backfill")
-				logger.Component("system.settings_cache").Info(loadCtx, "skip slow settings cache backfill",
-					logger.Event("system.settings_cache.skip_slow_backfill"),
-					logger.String("target_tenant_id", tenantID),
-					logger.String("key", def.Key),
-					logger.DurationMs(time.Since(loadStart)),
-					logger.Int64("ttl_ms", c.ttl.Milliseconds()),
-				)
-				return loaded, nil
-			}
-			c.backfillRedis(loadCtx, tenantID, def, dataKey, fenceKey, loaded, remaining)
-		}
-
 		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "miss")
 		return loaded, nil
+	}
+
+	dataKey, _ := settingCacheKeys(tenantID, def)
+	tracker := &settingsOpTracker{}
+	opCtx := withSettingsOpTracker(ctx, tracker)
+
+	val, err := c.cache.GetOrLoadWithRevision(opCtx, dataKey, c.ttl, func(loadCtx context.Context) (cache.RevisionedValue[settings.BoolResult], error) {
+		tracker.loaderRan.Store(true)
+		start := time.Now()
+		loaded, loadErr := loader(loadCtx)
+		if loadErr != nil {
+			tracker.loaderErr.Store(true)
+			return cache.RevisionedValue[settings.BoolResult]{}, loadErr
+		}
+		if c.ttl-time.Since(start) <= 0 {
+			tracker.staleSkip.Store(true)
+		}
+		return cache.RevisionedValue[settings.BoolResult]{
+			Value:   loaded,
+			Version: loaded.Version,
+		}, nil
 	})
-}
-
-func (c *settingCache) tryReadRedis(ctx context.Context, tenantID string, def settings.Definition, dataKey string) (settings.BoolResult, bool, string) {
-	raw, err := c.store.GetCtx(ctx, dataKey)
 	if err != nil {
-		logger.Component("system.settings_cache").Warn(ctx, "settings cache redis get failed",
-			logger.Event("system.settings_cache.get.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("key", def.Key),
-			logger.Err(err),
-		)
-		return settings.BoolResult{}, false, "redis_error"
+		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "db_error")
+		return settings.BoolResult{}, err
 	}
-	if raw == "" {
-		return settings.BoolResult{}, false, "miss"
+	switch {
+	case !tracker.loaderRan.Load():
+		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "hit")
+	case tracker.staleSkip.Load():
+		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "skip_stale_backfill")
+	case tracker.corruptDel.Load():
+		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "corrupt_fallback")
+	case tracker.getErr.Load():
+		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "redis_error")
+	default:
+		metrics.RecordSettingsRead(def.Namespace, def.Key, "cached", "miss")
 	}
-	res, err := decodeCachedSetting(def, raw)
-	if err != nil {
-		logger.Component("system.settings_cache").Warn(ctx, "corrupt settings cache entry detected",
-			logger.Event("system.settings_cache.corrupt"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("key", def.Key),
-			logger.Err(err),
-		)
-		_, _ = c.store.DelCtx(ctx, dataKey)
-		return settings.BoolResult{}, false, "corrupt_fallback"
-	}
-	return res, true, "hit"
-}
-
-func (c *settingCache) backfillRedis(
-	ctx context.Context,
-	tenantID string,
-	def settings.Definition,
-	dataKey string,
-	fenceKey string,
-	res settings.BoolResult,
-	remaining time.Duration,
-) {
-	payload := cachedSettingPayload{
-		Key:       res.Key,
-		ValueType: int32(def.Type),
-		Value:     res.Value,
-		Source:    int32(res.Source),
-		Version:   res.Version,
-		UpdatedAt: res.UpdatedAt,
-		UpdatedBy: res.UpdatedBy,
-	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		logger.Component("system.settings_cache").Error(ctx, "marshal settings cache payload failed",
-			logger.Event("system.settings_cache.marshal.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("key", def.Key),
-			logger.Err(err),
-		)
-		return
-	}
-	ttlMs := remaining.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1
-	}
-	if _, err := c.store.EvalCtx(
-		ctx,
-		settingCacheBackfillLua,
-		[]string{dataKey, fenceKey},
-		string(encoded),
-		strconv.FormatInt(res.Version, 10),
-		strconv.FormatInt(ttlMs, 10),
-	); err != nil {
-		logger.Component("system.settings_cache").Warn(ctx, "settings cache backfill failed",
-			logger.Event("system.settings_cache.backfill.failed"),
-			logger.String("target_tenant_id", tenantID),
-			logger.String("key", def.Key),
-			logger.Err(err),
-		)
-	}
+	return val, nil
 }
 
 // Invalidate 在数据库事务成功提交后精确清理对应租户和配置键的共享缓存，并按有界重试策略保障最终收敛。
 func (c *settingCache) Invalidate(ctx context.Context, tenantID string, def settings.Definition, committedVersion int64) {
-	if c == nil || c.store == nil {
+	if c == nil || c.store == nil || c.cache == nil {
 		metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "disabled")
 		return
 	}
-	dataKey, fenceKey := settingCacheKeys(tenantID, def)
-	ttlMs := c.ttl.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = config.MaxRuntimeSettingCacheTTL.Milliseconds()
+	dataKey, _ := settingCacheKeys(tenantID, def)
+	tracker := &settingsOpTracker{}
+	opCtx := withSettingsOpTracker(ctx, tracker)
+
+	if err := c.cache.InvalidateRevision(opCtx, dataKey, committedVersion); err != nil {
+		metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "failed")
+		return
 	}
-
-	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	var lastErr error
-	for attempt := 1; attempt <= c.invalidationMaxAttempts; attempt++ {
-		_, err := c.store.EvalCtx(
-			invCtx,
-			settingCacheInvalidateLua,
-			[]string{dataKey, fenceKey},
-			strconv.FormatInt(committedVersion, 10),
-			strconv.FormatInt(ttlMs, 10),
-		)
-		if err == nil {
-			if attempt == 1 {
-				metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "ok")
-			} else {
-				metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "retry_ok")
-				logger.Component("system.settings_cache").Info(ctx, "settings cache invalidation succeeded after retry",
-					logger.Event("system.settings_cache.invalidate.retry_ok"),
-					logger.String("target_tenant_id", tenantID),
-					logger.String("namespace", def.Namespace),
-					logger.String("key", def.Key),
-					logger.Int64("setting_version", committedVersion),
-					logger.Int("attempts", attempt),
-				)
-			}
-			return
-		}
-		lastErr = err
-		if attempt < c.invalidationMaxAttempts {
-			wait := c.invalidationBaseBackoff << (attempt - 1)
-			timer := time.NewTimer(wait)
-			select {
-			case <-invCtx.Done():
-				timer.Stop()
-				lastErr = fmt.Errorf("%w (%v)", err, invCtx.Err())
-				attempt = c.invalidationMaxAttempts
-			case <-timer.C:
-			}
-		}
+	if tracker.invAttempts.Load() > 1 {
+		metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "retry_ok")
+		return
 	}
-
-	metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "failed")
-	logger.Component("system.settings_cache").Error(ctx, "settings cache invalidation exhausted retries",
-		logger.Event("system.settings_cache.invalidate.exhausted"),
-		logger.String("target_tenant_id", tenantID),
-		logger.String("namespace", def.Namespace),
-		logger.String("key", def.Key),
-		logger.Int64("setting_version", committedVersion),
-		logger.Int("attempts", c.invalidationMaxAttempts),
-		logger.Err(lastErr),
-	)
+	metrics.RecordSettingsInvalidation(def.Namespace, def.Key, "ok")
 }
 
 func decodeCachedSetting(def settings.Definition, raw string) (settings.BoolResult, error) {

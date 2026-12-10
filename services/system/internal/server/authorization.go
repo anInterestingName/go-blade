@@ -16,18 +16,40 @@ import (
 )
 
 func (s *SystemServer) currentActor(ctx context.Context) (*systemv1.GetUserResponse, error) {
+	actor, _, err := s.currentActorWithScope(ctx)
+	return actor, err
+}
+
+func (s *SystemServer) currentActorWithScope(ctx context.Context) (*systemv1.GetUserResponse, context.Context, error) {
+	return s.loadActorWithScope(ctx, false)
+}
+
+func (s *SystemServer) currentIdentityActorWithScope(ctx context.Context) (*systemv1.GetUserResponse, context.Context, error) {
+	return s.loadActorWithScope(ctx, true)
+}
+
+func (s *SystemServer) loadActorWithScope(ctx context.Context, identityOnly bool) (*systemv1.GetUserResponse, context.Context, error) {
 	claims, err := jwt.RequireTenantClaims(ctx)
 	if err != nil {
-		return nil, status.Error(codes.Unauthenticated, "缺少有效用户身份")
+		return nil, ctx, status.Error(codes.Unauthenticated, "缺少有效用户身份")
 	}
-	actor, err := s.GetUser(ctx, &systemv1.GetUserRequest{UserId: claims.UserID})
+	if s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, ctx, status.Error(codes.Internal, "system database not initialized")
+	}
+	snap, err := s.getUserSnapshot(ctx, claims.UserID, identityOnly)
 	if err != nil {
-		return nil, err
+		return nil, ctx, err
 	}
-	if actor.GetUser().GetTenantId() != claims.TenantID {
-		return nil, status.Error(codes.Unauthenticated, "缺少有效用户身份")
+	if snap.User.GetTenantId() != claims.TenantID {
+		return nil, ctx, status.Error(codes.Unauthenticated, "缺少有效用户身份")
 	}
-	return actor, nil
+	actor := &systemv1.GetUserResponse{
+		User:           snap.User,
+		Roles:          snap.Roles,
+		Permissions:    snap.Permissions,
+		DataScopeTypes: snap.DataScopeTypes,
+	}
+	return actor, withCustomScopeDeptIDs(ctx, snap.CustomScopeDeptIDs), nil
 }
 
 func normalizeRoleIDs(raw string) (string, []int64, error) {
@@ -57,6 +79,14 @@ func actorCanRead(actor *systemv1.GetUserResponse, permission string) bool {
 }
 
 func (s *SystemServer) validateUserRoles(ctx context.Context, targetID int64, raw string) (string, error) {
+	actor, err := s.currentActor(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.validateUserRolesWithActor(ctx, actor, targetID, raw)
+}
+
+func (s *SystemServer) validateUserRolesWithActor(ctx context.Context, actor *systemv1.GetUserResponse, targetID int64, raw string) (string, error) {
 	normalized, ids, err := normalizeRoleIDs(raw)
 	if err != nil {
 		return "", err
@@ -69,10 +99,6 @@ func (s *SystemServer) validateUserRoles(ctx context.Context, targetID int64, ra
 		if count != int64(len(ids)) {
 			return "", status.Error(codes.InvalidArgument, "角色不存在或不属于当前租户")
 		}
-	}
-	actor, err := s.currentActor(ctx)
-	if err != nil {
-		return "", err
 	}
 	if isSuperAdmin(strings.Join(actor.Roles, ",")) {
 		return normalized, nil

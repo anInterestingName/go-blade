@@ -15,7 +15,6 @@ import (
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/go-blade/services/system/internal/svc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -51,7 +50,7 @@ func (s *SystemServer) ListCommerceUsers(ctx context.Context, req *v1.ListCommer
 	ctx = database.WithSensitiveSQL(database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll}))
 	out := &v1.ListCommerceUsersResponse{}
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		bound := NewSystemServer(&svc.ServiceContext{DB: tx})
+		bound := s.withDB(tx)
 		tenantID := tenant.FromTenant(ctx)
 		q := tx.Model(&model.User{}).Select("id", "dept_id", "account", "name", "status").Where("tenant_id = ? AND is_deleted = 0 AND id > ?", tenantID, req.AfterId)
 		if caller {

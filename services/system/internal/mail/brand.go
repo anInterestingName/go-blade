@@ -2,17 +2,15 @@ package mail
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
-	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/cache"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
-	"github.com/go-blade/services/system/internal/config"
 	"gorm.io/gorm"
 )
 
@@ -161,7 +159,7 @@ func (s *Service) SaveBrandProfile(ctx context.Context, tenantID string, req *ma
 	}
 
 	// 品牌配置与租户发信策略共用 blade_mail_brand_profile.revision，提交后同步失效品牌与策略解析缓存。
-	s.InvalidateBrandCache(ctx, tid)
+	s.invalidateBrandCache(ctx, tid, saved.Revision)
 	s.InvalidateTenantCache(ctx, tid)
 
 	return brandRecordToProto(cachedBrandRecord{
@@ -222,61 +220,43 @@ func normalizeAndValidateBrandRequest(req *mailv1.SaveMailBrandProfileRequest) (
 }
 
 func (s *Service) loadTenantBrandRecord(ctx context.Context, tenantID string) (cachedBrandRecord, error) {
-	cacheKey := BrandCacheKey(tenantID)
-	if s.redis != nil {
-		if raw, err := s.redis.GetCtx(ctx, cacheKey); err == nil && raw != "" {
-			var cached cachedBrandRecord
-			if jsonErr := json.Unmarshal([]byte(raw), &cached); jsonErr == nil {
-				return cached, nil
+	load := func(loadCtx context.Context) (cache.RevisionedValue[cachedBrandRecord], error) {
+		row, found, err := s.findBrandProfileRow(loadCtx, tenantID)
+		if err != nil {
+			return cache.RevisionedValue[cachedBrandRecord]{}, err
+		}
+		var rec cachedBrandRecord
+		if found {
+			rec = cachedBrandRecord{
+				Found:           true,
+				ChannelMode:     normalizeStoredChannelMode(tenantID, row.ChannelMode),
+				BrandName:       strings.TrimSpace(row.BrandName),
+				LogoURL:         strings.TrimSpace(row.LogoURL),
+				PrimaryColor:    strings.TrimSpace(row.PrimaryColor),
+				DefaultFromName: strings.TrimSpace(row.DefaultFromName),
+				FooterText:      row.FooterText,
+				SupportEmail:    strings.TrimSpace(row.SupportEmail),
+				SupportURL:      strings.TrimSpace(row.SupportURL),
+				Revision:        row.Revision,
+				UpdateTime:      formatRFC3339(row.UpdateTime),
 			}
-			_, _ = s.redis.DelCtx(ctx, cacheKey)
-		}
-	}
-
-	row, found, err := s.findBrandProfileRow(ctx, tenantID)
-	if err != nil {
-		return cachedBrandRecord{}, err
-	}
-
-	var rec cachedBrandRecord
-	if found {
-		rec = cachedBrandRecord{
-			Found:           true,
-			ChannelMode:     normalizeStoredChannelMode(tenantID, row.ChannelMode),
-			BrandName:       strings.TrimSpace(row.BrandName),
-			LogoURL:         strings.TrimSpace(row.LogoURL),
-			PrimaryColor:    strings.TrimSpace(row.PrimaryColor),
-			DefaultFromName: strings.TrimSpace(row.DefaultFromName),
-			FooterText:      row.FooterText,
-			SupportEmail:    strings.TrimSpace(row.SupportEmail),
-			SupportURL:      strings.TrimSpace(row.SupportURL),
-			Revision:        row.Revision,
-			UpdateTime:      formatRFC3339(row.UpdateTime),
-		}
-	} else {
-		def := pkgmail.DefaultBrandProfile()
-		rec = cachedBrandRecord{
-			Found:        false,
-			ChannelMode:  defaultChannelModeForTenant(tenantID),
-			BrandName:    def.BrandName,
-			PrimaryColor: def.PrimaryColor,
-			Revision:     0,
-		}
-	}
-
-	if s.redis != nil {
-		if encoded, marshalErr := json.Marshal(rec); marshalErr == nil {
-			ttlSec := s.cacheTTLSeconds()
-			if setErr := s.redis.SetexCtx(ctx, cacheKey, string(encoded), ttlSec); setErr != nil {
-				logger.Component("system.mail").Warn(ctx, "cache brand profile failed",
-					logger.Event("system.mail.brand_cache.set_failed"),
-					logger.String("target_tenant_id", tenantID),
-					logger.Err(setErr),
-				)
+		} else {
+			def := pkgmail.DefaultBrandProfile()
+			rec = cachedBrandRecord{
+				Found:        false,
+				ChannelMode:  defaultChannelModeForTenant(tenantID),
+				BrandName:    def.BrandName,
+				PrimaryColor: def.PrimaryColor,
+				Revision:     0,
 			}
 		}
+		return cache.RevisionedValue[cachedBrandRecord]{Value: rec, Version: rec.Revision}, nil
 	}
-	return rec, nil
+	if s.brandCache == nil || s.redis == nil {
+		rv, err := load(ctx)
+		return rv.Value, err
+	}
+	return s.brandCache.GetOrLoadWithRevision(ctx, BrandCacheKey(tenantID), s.cacheTTL, load)
 }
 
 // loadEffectiveBrandProfileForSend 在真实投递场景按「本租户覆盖 -> (继承平台模式下的 000000 品牌) -> 系统默认」解析生效品牌外观。
@@ -345,16 +325,4 @@ func normalizeStoredChannelMode(tenantID, mode string) string {
 		return pkgmail.ChannelModeCustom
 	}
 	return trimmed
-}
-
-func (s *Service) cacheTTLSeconds() int {
-	ttlSec := int(s.cacheTTL.Seconds())
-	if ttlSec <= 0 {
-		ttlSec = 1
-	}
-	maxSec := int(config.MaxMailCacheTTL.Seconds())
-	if ttlSec > maxSec {
-		ttlSec = maxSec
-	}
-	return ttlSec
 }

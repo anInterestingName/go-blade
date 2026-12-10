@@ -47,13 +47,17 @@ type errorLogTableState struct {
 	exists bool
 }
 
-// ServiceContext 存放系统微服务的 GORM 数据库、Redis、参数缓存、受管设置授权配置、事务发件箱转发器与消息队列 Broker 依赖。
+// ServiceContext 存放系统微服务的 GORM 数据库、Redis、参数与领域缓存、受管设置授权配置、事务发件箱转发器与消息队列 Broker 依赖。
 type ServiceContext struct {
 	Config                 config.Config
 	DB                     *gorm.DB
 	Redis                  *zeroredis.Redis
 	MQBroker               mq.Broker
 	ParamCache             *cache.Cache[string]
+	RBACActorCache         *cache.Cache[RBACActorSnapshot]
+	DeptTreeCache          *cache.Cache[[]model.Dept]
+	PlatformMenusCache     *cache.Cache[PlatformExclusiveMenus]
+	TenantActiveCache      *cache.Cache[bool]
 	OutboxRelay            *mq.OutboxRelay
 	outboxRunner           *mq.OutboxRelayRunner
 	RuntimeSettingCacheTTL time.Duration
@@ -61,6 +65,30 @@ type ServiceContext struct {
 	MailKeyring            *sysmail.Keyring
 	MailService            *sysmail.Service
 	errorLogTable          atomic.Pointer[errorLogTableState]
+}
+
+// WithDB 浅拷贝 ServiceContext 并替换 DB 为指定事务会话，复用其余共享客户端与缓存实例。
+func (s *ServiceContext) WithDB(tx *gorm.DB) *ServiceContext {
+	if s == nil {
+		return &ServiceContext{DB: tx}
+	}
+	return &ServiceContext{
+		Config:                 s.Config,
+		DB:                     tx,
+		Redis:                  s.Redis,
+		MQBroker:               s.MQBroker,
+		ParamCache:             s.ParamCache,
+		RBACActorCache:         s.RBACActorCache,
+		DeptTreeCache:          s.DeptTreeCache,
+		PlatformMenusCache:     s.PlatformMenusCache,
+		TenantActiveCache:      s.TenantActiveCache,
+		OutboxRelay:            s.OutboxRelay,
+		outboxRunner:           s.outboxRunner,
+		RuntimeSettingCacheTTL: s.RuntimeSettingCacheTTL,
+		RuntimeSettingCallers:  s.RuntimeSettingCallers,
+		MailKeyring:            s.MailKeyring,
+		MailService:            s.MailService,
+	}
 }
 
 // NewServiceContext 初始化 ServiceContext 实例并挂载审计日志 MQ 消费者。
@@ -116,10 +144,11 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		panic(fmt.Sprintf("init system mq broker failed: %v", mqErr))
 	}
 
-	paramCache := cache.NewCache[string](cache.Options{
-		Prefix:     "blade:system:param:",
-		DefaultTTL: 10 * time.Minute,
-	})
+	paramCache := NewParamCache(rds)
+	rbacActorCache := NewRBACActorCache(rds)
+	deptTreeCache := NewDeptTreeCache(rds)
+	platformMenusCache := NewPlatformMenusCache(rds)
+	tenantActiveCache := NewTenantActiveCache(rds)
 
 	svcCtx := &ServiceContext{
 		Config:                 c,
@@ -127,6 +156,10 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		Redis:                  rds,
 		MQBroker:               broker,
 		ParamCache:             paramCache,
+		RBACActorCache:         rbacActorCache,
+		DeptTreeCache:          deptTreeCache,
+		PlatformMenusCache:     platformMenusCache,
+		TenantActiveCache:      tenantActiveCache,
 		RuntimeSettingCacheTTL: settingCacheTTL,
 		RuntimeSettingCallers:  settingCallers,
 		MailKeyring:            mailKeyring,

@@ -21,14 +21,14 @@ func (s *SystemServer) GetDepartmentMonthlyReport(ctx context.Context, req *syst
 	if err != nil || start.Year() < 2000 || start.Year() > 2100 {
 		return nil, status.Error(codes.InvalidArgument, "月份格式应为YYYY-MM，范围2000–2100")
 	}
-	actor, err := s.currentActor(ctx)
+	actor, actorCtx, err := s.currentActorWithScope(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !isSuperAdmin(strings.Join(actor.Roles, ",")) && !hasPermission(actor.Permissions, "report:preview") {
 		return nil, status.Error(codes.PermissionDenied, "无报表预览权限")
 	}
-	scoped, err := s.resolveUserDataScope(ctx)
+	scoped, err := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if err != nil {
 		return nil, err
 	}

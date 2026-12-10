@@ -58,17 +58,21 @@ func TestResolver_TwoTierPolicyEnvFallbackAndCacheInvalidation(t *testing.T) {
 
 	// 校验 Redis 缓存已落入、TTL <= 30s 且绝不含任何凭据明文。
 	keys := env.mr.Keys()
-	require.NotEmpty(t, keys)
+	var resolvedDataKeys int
 	for _, k := range keys {
-		if strings.HasPrefix(k, mailResolvedCacheKeyPrefix) {
-			ttl := env.mr.TTL(k)
-			require.Greater(t, ttl, time.Duration(0))
-			require.LessOrEqual(t, ttl, 30*time.Second)
+		if strings.HasPrefix(k, "blade:system:mail_resolved:") {
 			val, getErr := env.mr.Get(k)
 			require.NoError(t, getErr)
 			require.NotContains(t, val, "fallback-secret-never-in-redis")
+			if !strings.HasSuffix(k, ":gen") && !strings.HasSuffix(k, ":epoch") {
+				resolvedDataKeys++
+				ttl := env.mr.TTL(k)
+				require.Greater(t, ttl, time.Duration(0))
+				require.LessOrEqual(t, ttl, 30*time.Second)
+			}
 		}
 	}
+	require.GreaterOrEqual(t, resolvedDataKeys, 1)
 
 	// 3. 平台 000000 新增并启用 RESEND_API 通道后，000000 立即切换为 CUSTOM，且继承租户 100001 立即感知（缓存即时失效）。
 	platCh, err := env.svc.SaveChannel(platCtx, "000000", &mailv1.SaveMailChannelRequest{
@@ -96,7 +100,7 @@ func TestResolver_TwoTierPolicyEnvFallbackAndCacheInvalidation(t *testing.T) {
 
 	// 再次校验全部 Redis 键值均不含平台通道凭据。
 	for _, k := range env.mr.Keys() {
-		if strings.HasPrefix(k, mailResolvedCacheKeyPrefix) {
+		if strings.HasPrefix(k, "blade:system:mail_resolved:") {
 			val, getErr := env.mr.Get(k)
 			require.NoError(t, getErr)
 			require.NotContains(t, val, "re_platform_secret_must_not_cache")

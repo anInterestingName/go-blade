@@ -1310,16 +1310,7 @@ func (s *SystemServer) GetPublicSiteConfig(
 }
 
 func (s *SystemServer) isActiveTenantForPublicConfig(ctx context.Context, tenantID string) (bool, error) {
-	checkCtx := database.WithDataScope(tenant.WithTenant(ctx, tenantID), database.DataScope{Type: database.DataScopeAll})
-	var count int64
-	if err := s.svcCtx.DB.WithContext(checkCtx).
-		Model(&model.Tenant{}).
-		Where("tenant_id = ? AND status = 1 AND is_deleted = 0", tenantID).
-		Limit(1).
-		Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	return s.isTenantActive(ctx, tenantID)
 }
 
 func buildDefaultPublicSiteConfig(tenantID string) *settingsv1.PublicSiteConfig {

@@ -18,7 +18,6 @@ import (
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
-	"github.com/go-blade/services/system/internal/svc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -56,7 +55,7 @@ func (s *SystemServer) ResolveBusinessAccess(ctx context.Context, req *v1.Resolv
 	var result *v1.ResolveBusinessAccessResponse
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var e error
-		result, e = NewSystemServer(&svc.ServiceContext{DB: tx}).resolveBusinessAccess(ctx, req)
+		result, e = s.withDB(tx).resolveBusinessAccess(ctx, req)
 		return e
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	return result, err
@@ -133,14 +132,14 @@ func (s *SystemServer) resolveBusinessAccess(ctx context.Context, req *v1.Resolv
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Unavailable, "权限服务暂不可用")
 	}
-	var operating model.Tenant
-	if err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND status = 1 AND is_deleted = 0", tenant.FromTenant(ctx)).Take(&operating).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, status.Error(codes.Unauthenticated, "租户不可用")
-		}
+	active, err := s.isTenantActive(ctx, tenant.FromTenant(ctx))
+	if err != nil {
 		return nil, status.Error(codes.Unavailable, "权限服务暂不可用")
 	}
-	actor, err := s.currentActor(ctx)
+	if !active {
+		return nil, status.Error(codes.Unauthenticated, "租户不可用")
+	}
+	actor, actorCtx, err := s.currentActorWithScope(ctx)
 	if err != nil {
 		switch status.Code(err) {
 		case codes.NotFound, codes.PermissionDenied, codes.Unauthenticated:
@@ -209,7 +208,7 @@ func (s *SystemServer) resolveBusinessAccess(ctx context.Context, req *v1.Resolv
 		out.IncludeSelf = true
 		return out, nil
 	}
-	scoped, err := s.resolveUserDataScope(ctx)
+	scoped, err := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -227,15 +226,11 @@ func (s *SystemServer) resolveBusinessAccess(ctx context.Context, req *v1.Resolv
 }
 
 func (s *SystemServer) checkBusinessTargetTenant(ctx context.Context, tenantID string) error {
-	var target model.Tenant
-	err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND status = 1 AND is_deleted = 0", tenantID).Take(&target).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return status.Error(codes.PermissionDenied, "目标租户不可用")
-	}
+	active, err := s.isTenantActive(ctx, tenantID)
 	if err != nil {
 		return status.Error(codes.Unavailable, "权限服务暂不可用")
 	}
-	if target.TenantID != tenantID {
+	if !active {
 		return status.Error(codes.PermissionDenied, "目标租户不可用")
 	}
 	return nil

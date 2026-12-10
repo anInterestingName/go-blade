@@ -313,4 +313,29 @@ func TestTemplates_ListSaveSanitizePreviewResetAndOptimisticLock(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, reSaved.GetIsCustomized())
 	require.Equal(t, int64(1), reSaved.GetRevision())
+
+	// 8. 未自定义场景模板走 ErrNotFound 30s 负缓存，SaveTemplate 后立即失效。
+	tplKey := TemplateCacheKey("100001", pkgmail.SceneAuthLoginCode, pkgmail.LocaleENUS)
+	tpl1, err := env.svc.loadTenantTemplateRecord(ctx, "100001", pkgmail.SceneAuthLoginCode, pkgmail.LocaleENUS)
+	require.NoError(t, err)
+	require.False(t, tpl1.Found)
+	require.True(t, env.mr.Exists(tplKey))
+	negTTL := env.mr.TTL(tplKey)
+	require.Greater(t, negTTL, time.Duration(0))
+	require.LessOrEqual(t, negTTL, 30*time.Second)
+
+	_, err = env.svc.SaveTemplate(actorCtx("100001", 2, "tenant-admin"), "100001", &mailv1.SaveMailTemplateRequest{
+		SceneCode:  pkgmail.SceneAuthLoginCode,
+		Locale:     pkgmail.LocaleENUS,
+		Format:     pkgmail.FormatTEXT,
+		EditMode:   pkgmail.EditModeStructured,
+		Subject:    "Code {{code}}",
+		CustomText: "Your code is {{code}}",
+		Revision:   0,
+	})
+	require.NoError(t, err)
+	tpl2, err := env.svc.loadTenantTemplateRecord(ctx, "100001", pkgmail.SceneAuthLoginCode, pkgmail.LocaleENUS)
+	require.NoError(t, err)
+	require.True(t, tpl2.Found)
+	require.Equal(t, "Code {{code}}", tpl2.Subject)
 }

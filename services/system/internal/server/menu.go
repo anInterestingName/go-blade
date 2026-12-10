@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/go-blade/api/events"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
+	"github.com/go-blade/services/system/internal/svc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -119,6 +122,8 @@ func (s *SystemServer) SaveMenu(ctx context.Context, req *systemv1.SaveMenuReque
 			)
 			return nil, status.Error(codes.Internal, "create menu failed")
 		}
+		s.invalidatePlatformMenusCache(ctx)
+		s.invalidateRBACActorAll(ctx)
 		return &systemv1.SaveMenuResponse{Id: menu.ID.Int64()}, nil
 	}
 
@@ -155,6 +160,8 @@ func (s *SystemServer) SaveMenu(ctx context.Context, req *systemv1.SaveMenuReque
 		return nil, status.Error(codes.Internal, "update menu failed")
 	}
 
+	s.invalidatePlatformMenusCache(ctx)
+	s.invalidateRBACActorAll(ctx)
 	return &systemv1.SaveMenuResponse{Id: req.Id}, nil
 }
 
@@ -211,6 +218,8 @@ func (s *SystemServer) DeleteMenus(ctx context.Context, req *systemv1.DeleteMenu
 		return nil, status.Error(codes.Internal, "delete menus failed")
 	}
 	if affected > 0 {
+		s.invalidatePlatformMenusCache(ctx)
+		s.invalidateRBACActorAll(ctx)
 		if hasOutbox {
 			s.flushOutboxOnce(ctx)
 		} else {
@@ -307,35 +316,82 @@ func collectPlatformExclusiveMenuIDs(menus []model.Menu) map[int64]bool {
 	return excluded
 }
 
+var platformMenusCacheKey = func() string {
+	key, err := cache.FormatKey("system", "platform_menus", "global", "ids")
+	if err != nil {
+		panic(err)
+	}
+	return key
+}()
+
+func (s *SystemServer) invalidatePlatformMenusCache(ctx context.Context) {
+	if s == nil || s.platformMenusCache == nil {
+		return
+	}
+	_ = s.platformMenusCache.InvalidateKey(ctx, platformMenusCacheKey)
+}
+
 func (s *SystemServer) loadPlatformExclusiveMenuFilter(ctx context.Context) (map[int64]bool, map[int64]bool, error) {
-	var allMenus []model.Menu
-	if err := s.svcCtx.DB.WithContext(ctx).
-		Select("id", "parent_id", "path", "category", "action").
-		Where("is_deleted = 0").
-		Find(&allMenus).Error; err != nil {
-		return nil, nil, status.Error(codes.Internal, "查询菜单权限配置失败")
-	}
-	excluded := collectPlatformExclusiveMenuIDs(allMenus)
-	baseIDs := make(map[int64]bool)
-	for _, m := range allMenus {
-		p := strings.TrimRight(strings.TrimSpace(m.Path), "/")
-		if p == baseMenuGroupPath && m.ParentID == 0 {
-			baseIDs[m.ID.Int64()] = true
+	load := func(loadCtx context.Context) (svc.PlatformExclusiveMenus, error) {
+		var allMenus []model.Menu
+		if err := s.svcCtx.DB.WithContext(loadCtx).
+			Select("id", "parent_id", "path", "category", "action").
+			Where("is_deleted = 0").
+			Find(&allMenus).Error; err != nil {
+			return svc.PlatformExclusiveMenus{}, status.Error(codes.Internal, "查询菜单权限配置失败")
 		}
-	}
-	emptyBase := make(map[int64]bool)
-	if len(baseIDs) > 0 {
-		hasChild := make(map[int64]bool, len(baseIDs))
+		excluded := collectPlatformExclusiveMenuIDs(allMenus)
+		baseIDs := make(map[int64]bool)
 		for _, m := range allMenus {
-			if !excluded[m.ID.Int64()] && baseIDs[m.ParentID.Int64()] {
-				hasChild[m.ParentID.Int64()] = true
+			p := strings.TrimRight(strings.TrimSpace(m.Path), "/")
+			if p == baseMenuGroupPath && m.ParentID == 0 {
+				baseIDs[m.ID.Int64()] = true
 			}
 		}
-		for id := range baseIDs {
-			if !hasChild[id] {
-				emptyBase[id] = true
+		emptyBase := make(map[int64]bool)
+		if len(baseIDs) > 0 {
+			hasChild := make(map[int64]bool, len(baseIDs))
+			for _, m := range allMenus {
+				if !excluded[m.ID.Int64()] && baseIDs[m.ParentID.Int64()] {
+					hasChild[m.ParentID.Int64()] = true
+				}
+			}
+			for id := range baseIDs {
+				if !hasChild[id] {
+					emptyBase[id] = true
+				}
 			}
 		}
+		out := svc.PlatformExclusiveMenus{
+			Excluded:  make([]int64, 0, len(excluded)),
+			EmptyBase: make([]int64, 0, len(emptyBase)),
+		}
+		for id := range excluded {
+			out.Excluded = append(out.Excluded, id)
+		}
+		for id := range emptyBase {
+			out.EmptyBase = append(out.EmptyBase, id)
+		}
+		return out, nil
+	}
+
+	var data svc.PlatformExclusiveMenus
+	var err error
+	if s.platformMenusCache != nil {
+		data, err = s.platformMenusCache.GetOrLoadWithGeneration(ctx, platformMenusCacheKey, 5*time.Minute, load)
+	} else {
+		data, err = load(ctx)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	excluded := make(map[int64]bool, len(data.Excluded))
+	for _, id := range data.Excluded {
+		excluded[id] = true
+	}
+	emptyBase := make(map[int64]bool, len(data.EmptyBase))
+	for _, id := range data.EmptyBase {
+		emptyBase[id] = true
 	}
 	return excluded, emptyBase, nil
 }

@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
-	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/cache"
 	pkgmail "github.com/go-blade/pkg/mail"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -232,7 +232,7 @@ func (s *Service) SaveTemplate(ctx context.Context, tenantID string, req *mailv1
 		return nil, err
 	}
 
-	s.InvalidateTemplateCache(ctx, tid, spec.SceneCode, spec.Locale)
+	s.invalidateTemplateCache(ctx, tid, spec.SceneCode, spec.Locale, saved.Revision)
 	return templateModelToProto(scene, saved), nil
 }
 
@@ -333,6 +333,7 @@ func (s *Service) ResetTemplate(ctx context.Context, tenantID string, req *mailv
 	now := s.now()
 	writeCtx := mailDBCtx(ctx, tid)
 
+	var committedRev int64
 	err := s.db.WithContext(writeCtx).Transaction(func(tx *gorm.DB) error {
 		var existing TemplateModel
 		err := withForUpdate(tx.Model(&TemplateModel{})).
@@ -351,11 +352,12 @@ func (s *Service) ResetTemplate(ctx context.Context, tenantID string, req *mailv
 			return xerr.NewCode(xerr.MailTemplateConflict)
 		}
 
+		nextRev := existing.Revision + 1
 		res := tx.Model(&TemplateModel{}).
 			Where("id = ? AND tenant_id = ? AND is_deleted = 0 AND revision = ?", existing.ID, tid, existing.Revision).
 			Updates(map[string]any{
 				"is_deleted":  int16(1),
-				"revision":    existing.Revision + 1,
+				"revision":    nextRev,
 				"update_user": userID,
 				"update_time": now,
 			})
@@ -365,13 +367,14 @@ func (s *Service) ResetTemplate(ctx context.Context, tenantID string, req *mailv
 		if res.RowsAffected != 1 {
 			return xerr.NewCode(xerr.MailTemplateConflict)
 		}
+		committedRev = nextRev
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	s.InvalidateTemplateCache(ctx, tid, sceneCode, locale)
+	s.invalidateTemplateCache(ctx, tid, sceneCode, locale, committedRev)
 	defSpec, err := pkgmail.DefaultTemplate(sceneCode, locale)
 	if err != nil {
 		return nil, err
@@ -455,36 +458,27 @@ func normalizeAndValidateTemplateInput(
 
 func (s *Service) loadTenantTemplateRecord(ctx context.Context, tenantID, sceneCode, locale string) (cachedTemplateRecord, error) {
 	normLocale := pkgmail.NormalizeLocale(locale)
-	cacheKey := TemplateCacheKey(tenantID, sceneCode, normLocale)
-	if s.redis != nil {
-		if raw, err := s.redis.GetCtx(ctx, cacheKey); err == nil && raw != "" {
-			var cached cachedTemplateRecord
-			if jsonErr := json.Unmarshal([]byte(raw), &cached); jsonErr == nil && cached.SceneCode == sceneCode && cached.Locale == normLocale {
-				return cached, nil
-			}
-			_, _ = s.redis.DelCtx(ctx, cacheKey)
-		}
-	}
-
-	var row TemplateModel
-	err := s.db.WithContext(mailDBCtx(ctx, tenantID)).
-		Where("tenant_id = ? AND scene_code = ? AND locale = ? AND is_deleted = 0", tenantID, sceneCode, normLocale).
-		Take(&row).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return cachedTemplateRecord{}, xerr.NewCode(xerr.MailUnavailable)
-	}
-
-	rec := cachedTemplateRecord{
+	notFoundRecord := cachedTemplateRecord{
 		Found:     false,
 		SceneCode: sceneCode,
 		Locale:    normLocale,
 	}
-	if err == nil {
+	load := func(loadCtx context.Context) (cache.RevisionedValue[cachedTemplateRecord], error) {
+		var row TemplateModel
+		err := s.db.WithContext(loadCtx).
+			Where("tenant_id = ? AND scene_code = ? AND locale = ? AND is_deleted = 0", tenantID, sceneCode, normLocale).
+			Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return cache.RevisionedValue[cachedTemplateRecord]{}, cache.ErrNotFound
+		}
+		if err != nil {
+			return cache.RevisionedValue[cachedTemplateRecord]{}, xerr.NewCode(xerr.MailUnavailable)
+		}
 		var st pkgmail.StructuredTemplate
 		if strings.TrimSpace(row.StructuredPayload) != "" {
 			_ = json.Unmarshal([]byte(row.StructuredPayload), &st)
 		}
-		rec = cachedTemplateRecord{
+		rec := cachedTemplateRecord{
 			Found:      true,
 			ID:         row.ID,
 			SceneCode:  row.SceneCode,
@@ -498,22 +492,23 @@ func (s *Service) loadTenantTemplateRecord(ctx context.Context, tenantID, sceneC
 			Revision:   row.Revision,
 			UpdateTime: formatRFC3339(row.UpdateTime),
 		}
+		return cache.RevisionedValue[cachedTemplateRecord]{Value: rec, Version: rec.Revision}, nil
 	}
 
-	if s.redis != nil {
-		if encoded, marshalErr := json.Marshal(rec); marshalErr == nil {
-			if setErr := s.redis.SetexCtx(ctx, cacheKey, string(encoded), s.cacheTTLSeconds()); setErr != nil {
-				logger.Component("system.mail").Warn(ctx, "cache mail template failed",
-					logger.Event("system.mail.template_cache.set_failed"),
-					logger.String("target_tenant_id", tenantID),
-					logger.String("scene_code", sceneCode),
-					logger.String("locale", normLocale),
-					logger.Err(setErr),
-				)
-			}
+	if s.templateCache == nil || s.redis == nil {
+		rv, err := load(mailDBCtx(ctx, tenantID))
+		if errors.Is(err, cache.ErrNotFound) {
+			return notFoundRecord, nil
 		}
+		return rv.Value, err
 	}
-	return rec, nil
+	rec, err := s.templateCache.GetOrLoadWithRevision(mailDBCtx(ctx, tenantID), TemplateCacheKey(tenantID, sceneCode, normLocale), s.cacheTTL, func(loadCtx context.Context) (cache.RevisionedValue[cachedTemplateRecord], error) {
+		return load(mailDBCtx(loadCtx, tenantID))
+	})
+	if errors.Is(err, cache.ErrNotFound) {
+		return notFoundRecord, nil
+	}
+	return rec, err
 }
 
 // loadEffectiveTemplateForSend 按「本租户自定义覆盖 -> (继承平台模式下的 000000 覆盖) -> 系统内置默认模板」解析发信模板。

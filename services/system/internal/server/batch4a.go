@@ -223,7 +223,7 @@ func (s *SystemServer) ResolveUnlockUsers(ctx context.Context, req *systemv1.Res
 		return nil, status.Error(codes.InvalidArgument, "待解锁的用户ID列表不能为空")
 	}
 
-	actor, err := s.currentActor(ctx)
+	actor, actorCtx, err := s.currentActorWithScope(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -245,11 +245,11 @@ func (s *SystemServer) ResolveUnlockUsers(ctx context.Context, req *systemv1.Res
 		}
 	}
 
-	if err := s.protectAdminUsers(ctx, validIDs); err != nil {
+	if err := s.protectAdminUsersWithActor(ctx, actor, validIDs); err != nil {
 		return nil, err
 	}
 
-	scopedCtx, scopeErr := s.resolveUserDataScope(ctx)
+	scopedCtx, scopeErr := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
@@ -1042,10 +1042,32 @@ func (s *SystemServer) GetUserTopMenus(ctx context.Context, req *systemv1.GetUse
 		return &systemv1.GetUserTopMenusResponse{List: []*systemv1.TopMenuInfo{}}, nil
 	}
 
+	topIDs := make([]int64, len(topMenus))
+	for i := range topMenus {
+		topIDs[i] = topMenus[i].ID.Int64()
+	}
+	authSet := make(map[int64]struct{}, len(authorizedRoutes))
+	for _, r := range authorizedRoutes {
+		if r != nil {
+			authSet[r.GetId()] = struct{}{}
+		}
+	}
+	var settings []model.TopMenuSetting
+	if err := s.svcCtx.DB.WithContext(ctx).
+		Select("top_menu_id", "menu_id").
+		Where("top_menu_id IN ?", topIDs).
+		Find(&settings).Error; err != nil {
+		return nil, status.Error(codes.Internal, "查询顶部菜单关联失败")
+	}
+	visibleSet := make(map[int64]bool, len(topMenus))
+	for _, st := range settings {
+		if _, ok := authSet[st.MenuID.Int64()]; ok {
+			visibleSet[st.TopMenuID.Int64()] = true
+		}
+	}
 	visibleGroups := make([]*systemv1.TopMenuInfo, 0, len(topMenus))
 	for i := range topMenus {
-		filtered, err := s.filterRoutesByTopMenu(ctx, topMenus[i].ID.Int64(), authorizedRoutes)
-		if err == nil && len(filtered) > 0 {
+		if visibleSet[topMenus[i].ID.Int64()] {
 			visibleGroups = append(visibleGroups, toTopMenuInfo(&topMenus[i]))
 		}
 	}

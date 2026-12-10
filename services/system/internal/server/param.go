@@ -129,8 +129,8 @@ func (s *SystemServer) SaveParam(ctx context.Context, req *systemv1.SaveParamReq
 			)
 			return nil, status.Error(codes.Internal, "create param failed")
 		}
-		if s.svcCtx.ParamCache != nil {
-			_ = s.svcCtx.ParamCache.Set(ctx, tid+":"+paramKey, paramValue, 0)
+		if s.svcCtx.ParamCache != nil && tid != "" {
+			_ = s.svcCtx.ParamCache.InvalidateKeyInScope(ctx, tid, paramKey)
 		}
 		return &systemv1.SaveParamResponse{Id: param.ID.Int64()}, nil
 	}
@@ -174,10 +174,12 @@ func (s *SystemServer) SaveParam(ctx context.Context, req *systemv1.SaveParamReq
 		return nil, status.Error(codes.NotFound, "系统参数不存在")
 	}
 
-	if s.svcCtx.ParamCache != nil {
-		_ = s.svcCtx.ParamCache.Delete(ctx, tid+":"+existing.ParamKey)
+	if s.svcCtx.ParamCache != nil && tid != "" {
+		if existing.ParamKey != "" && existing.ParamKey != paramKey {
+			_ = s.svcCtx.ParamCache.InvalidateKeyInScope(ctx, tid, existing.ParamKey)
+		}
 		if paramKey != "" {
-			_ = s.svcCtx.ParamCache.Set(ctx, tid+":"+paramKey, paramValue, 0)
+			_ = s.svcCtx.ParamCache.InvalidateKeyInScope(ctx, tid, paramKey)
 		}
 	}
 	return &systemv1.SaveParamResponse{Id: req.Id}, nil
@@ -212,7 +214,6 @@ func (s *SystemServer) DeleteParams(ctx context.Context, req *systemv1.DeletePar
 	}
 
 	var affected int64
-	var deletedKeys []string
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var rows []model.Param
 		q := paramTenantFilter(tx, tx.Model(&model.Param{}), tid).Where("id IN ? AND is_deleted = 0", ids)
@@ -226,7 +227,6 @@ func (s *SystemServer) DeleteParams(ctx context.Context, req *systemv1.DeletePar
 				return status.Error(codes.PermissionDenied, "受管配置键禁止通过通用参数接口删除")
 			}
 			allowedIDs = append(allowedIDs, row.ID)
-			deletedKeys = append(deletedKeys, tid+":"+row.ParamKey)
 		}
 		if len(allowedIDs) == 0 {
 			return nil
@@ -255,9 +255,8 @@ func (s *SystemServer) DeleteParams(ctx context.Context, req *systemv1.DeletePar
 		return nil, status.Error(codes.Internal, "delete params failed")
 	}
 
-	if s.svcCtx.ParamCache != nil && affected > 0 {
-		_ = s.svcCtx.ParamCache.Delete(ctx, deletedKeys...)
-		_ = s.svcCtx.ParamCache.DeleteByPrefix(ctx, tid+":")
+	if s.svcCtx.ParamCache != nil && affected > 0 && tid != "" {
+		_ = s.svcCtx.ParamCache.InvalidateScope(ctx, tid)
 	}
 	return &systemv1.DeleteParamsResponse{Affected: affected}, nil
 }

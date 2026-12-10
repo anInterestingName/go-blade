@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
+	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -20,13 +22,18 @@ func (s *SystemServer) GetDeptTree(ctx context.Context, req *systemv1.GetDeptTre
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
 
-	query := s.svcCtx.DB.WithContext(ctx).Model(&model.Dept{}).Where("is_deleted = 0")
-	if name := strings.TrimSpace(req.GetDeptName()); name != "" {
-		query = query.Where("dept_name LIKE ?", "%"+name+"%")
-	}
-
+	name := strings.TrimSpace(req.GetDeptName())
 	var depts []model.Dept
-	if err := query.Order("sort asc, id asc").Find(&depts).Error; err != nil {
+	var err error
+	if name == "" {
+		depts, err = s.loadTenantDepts(ctx)
+	} else {
+		err = s.svcCtx.DB.WithContext(ctx).Model(&model.Dept{}).
+			Where("is_deleted = 0 AND dept_name LIKE ?", "%"+name+"%").
+			Order("sort asc, id asc").
+			Find(&depts).Error
+	}
+	if err != nil {
 		logger.Component("system.dept").Error(ctx, "query depts failed",
 			logger.Event("system.dept.list.failed"),
 			logger.Err(err),
@@ -37,6 +44,32 @@ func (s *SystemServer) GetDeptTree(ctx context.Context, req *systemv1.GetDeptTre
 	return &systemv1.GetDeptTreeResponse{
 		Tree: buildDeptTree(depts),
 	}, nil
+}
+
+func (s *SystemServer) loadTenantDepts(ctx context.Context) ([]model.Dept, error) {
+	load := func(loadCtx context.Context) ([]model.Dept, error) {
+		var depts []model.Dept
+		if err := s.svcCtx.DB.WithContext(loadCtx).
+			Model(&model.Dept{}).
+			Where("is_deleted = 0").
+			Order("sort asc, id asc").
+			Find(&depts).Error; err != nil {
+			return nil, err
+		}
+		return depts, nil
+	}
+	tid := tenant.FromTenant(ctx)
+	if s.deptTreeCache != nil && tid != "" {
+		return s.deptTreeCache.GetOrLoadInScopeWithGeneration(ctx, tid, "all", 5*time.Minute, load)
+	}
+	return load(ctx)
+}
+
+func (s *SystemServer) invalidateDeptTreeCache(ctx context.Context, tenantID string) {
+	if s == nil || s.deptTreeCache == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	_ = s.deptTreeCache.InvalidateScope(ctx, tenantID)
 }
 
 // SaveDept 新增或更新部门信息。
@@ -78,6 +111,7 @@ func (s *SystemServer) SaveDept(ctx context.Context, req *systemv1.SaveDeptReque
 			)
 			return nil, status.Error(codes.Internal, "create dept failed")
 		}
+		s.invalidateDeptTreeCache(ctx, tenant.FromTenant(ctx))
 		return &systemv1.SaveDeptResponse{Id: dept.ID.Int64()}, nil
 	}
 
@@ -116,6 +150,7 @@ func (s *SystemServer) SaveDept(ctx context.Context, req *systemv1.SaveDeptReque
 		return nil, status.Error(codes.Internal, "update dept failed")
 	}
 
+	s.invalidateDeptTreeCache(ctx, tenant.FromTenant(ctx))
 	return &systemv1.SaveDeptResponse{Id: req.Id}, nil
 }
 
@@ -151,6 +186,9 @@ func (s *SystemServer) DeleteDepts(ctx context.Context, req *systemv1.DeleteDept
 		return nil, status.Error(codes.Internal, "delete depts failed")
 	}
 
+	if res.RowsAffected > 0 {
+		s.invalidateDeptTreeCache(ctx, tenant.FromTenant(ctx))
+	}
 	return &systemv1.DeleteDeptsResponse{Affected: res.RowsAffected}, nil
 }
 
@@ -193,8 +231,8 @@ func (s *SystemServer) collectDeptAndChildIDs(ctx context.Context, rootDeptID in
 	if rootDeptID <= 0 {
 		return nil, nil
 	}
-	var depts []model.Dept
-	if err := s.svcCtx.DB.WithContext(ctx).Where("is_deleted = 0").Find(&depts).Error; err != nil {
+	depts, err := s.loadTenantDepts(ctx)
+	if err != nil {
 		return nil, status.Error(codes.Internal, "查询部门范围失败")
 	}
 	childrenMap := make(map[int64][]int64, len(depts))
