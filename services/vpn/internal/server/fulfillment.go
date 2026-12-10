@@ -195,16 +195,7 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 		defer cancel()
 		usedBytes, ok := f.vpn.livePeriodUsage(remoteCtx, row, sourceCycle)
 		if !ok {
-			return &v1.PurchasePreview{
-				Reason:          "usage_unavailable",
-				CommittedUntil:  out.CommittedUntil,
-				Version:         out.Version,
-				DurationDays:    out.DurationDays,
-				QuotaBytes:      out.QuotaBytes,
-				TargetTier:      out.TargetTier,
-				CurrentTier:     out.CurrentTier,
-				CurrentPlanName: out.CurrentPlanName,
-			}, nil
+			return upgradeUsageUnavailablePreview(out), nil
 		}
 		up.SourceUsedBytes = usedBytes
 		up.PreviewedAt = time.Now().Unix()
@@ -212,36 +203,300 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 	return out, nil
 }
 
+func upgradeUsageUnavailablePreview(out *v1.PurchasePreview) *v1.PurchasePreview {
+	return &v1.PurchasePreview{
+		Reason:          "usage_unavailable",
+		CommittedUntil:  out.CommittedUntil,
+		Version:         out.Version,
+		DurationDays:    out.DurationDays,
+		QuotaBytes:      out.QuotaBytes,
+		TargetTier:      out.TargetTier,
+		CurrentTier:     out.CurrentTier,
+		CurrentPlanName: out.CurrentPlanName,
+	}
+}
+
+type batchParsedItem struct {
+	productID snowflake.ID
+	versionID snowflake.ID
+	rawItem   *v1.PreviewPurchaseBatchItem
+}
+
+type batchRoutePlanPanel struct {
+	PlanID         snowflake.ID `gorm:"column:plan_id"`
+	ID             snowflake.ID `gorm:"column:id"`
+	PanelKey       string       `gorm:"column:panel_key"`
+	CreateProtocol string       `gorm:"column:create_protocol"`
+}
+
 // PreviewPurchaseBatch 在只读快照中批量核验指定买家的购买资格。
 func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.PreviewPurchaseBatchRequest) (*v1.PreviewPurchaseBatchResponse, error) {
 	if err := f.checkAvailable(); err != nil {
 		return nil, err
 	}
-	results := make([]*v1.PreviewPurchaseBatchResult, 0, len(req.GetItems()))
-	for _, item := range req.GetItems() {
-		preview, err := f.PreviewPurchase(ctx, &v1.PreviewPurchaseRequest{
-			BuyerId:   req.GetBuyerId(),
-			ProductId: item.GetProductId(),
-			VersionId: item.GetVersionId(),
-			Quantity:  item.GetQuantity(),
-		})
-		if err != nil {
-			if status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition {
-				results = append(results, &v1.PreviewPurchaseBatchResult{
-					ProductId: item.GetProductId(),
-					VersionId: item.GetVersionId(),
-					Reason:    "version_unavailable",
-					Eligible:  false,
-				})
-				continue
-			}
-			return nil, err
+	items := req.GetItems()
+	parsed := make([]batchParsedItem, 0, len(items))
+	for _, item := range items {
+		versionID := snowflake.ID(fulfillment.ParseID(item.GetVersionId()))
+		if item.GetQuantity() != 1 || versionID == 0 {
+			return nil, status.Error(codes.InvalidArgument, "VPN 权益版本或购买数量无效")
 		}
-		reason := preview.GetReason()
+		parsed = append(parsed, batchParsedItem{
+			productID: snowflake.ID(fulfillment.ParseID(item.GetProductId())),
+			versionID: versionID,
+			rawItem:   item,
+		})
+	}
+	enabled, err := f.commerceFulfillmentEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		results := make([]*v1.PreviewPurchaseBatchResult, 0, len(parsed))
+		for _, item := range parsed {
+			preview := &v1.PurchasePreview{Reason: commerceFulfillmentDisabled}
+			results = append(results, &v1.PreviewPurchaseBatchResult{
+				ProductId: item.rawItem.GetProductId(),
+				VersionId: item.rawItem.GetVersionId(),
+				Preview:   preview,
+				Reason:    commerceFulfillmentDisabled,
+				Eligible:  false,
+			})
+		}
+		return &v1.PreviewPurchaseBatchResponse{Results: results}, nil
+	}
+	buyer := snowflake.ID(fulfillment.ParseID(req.GetBuyerId()))
+	if _, reason, err := f.purchaseBuyer(ctx, buyer); err != nil {
+		return nil, err
+	} else if reason != "" {
+		return nil, status.Error(codes.PermissionDenied, "买家不在授权租户内或不可购买")
+	}
+	if len(parsed) == 0 {
+		return &v1.PreviewPurchaseBatchResponse{Results: []*v1.PreviewPurchaseBatchResult{}}, nil
+	}
+
+	type evaluatedBatchItem struct {
+		item        batchParsedItem
+		row         subscription
+		sourceCycle subscription
+		preview     *v1.PurchasePreview
+	}
+
+	evaluated := make([]evaluatedBatchItem, len(parsed))
+	now := time.Now().UTC()
+	tid := tenant.FromTenant(ctx)
+
+	err = f.vpn.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var account accountBinding
+		err := ownerAccounts(ctx, tx, buyer).Take(&account).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		baseAccountFailure := ""
+		hasWritingOp := false
+		if account.ID == 0 {
+			pending, err := pendingManualCreation(ctx, tx, buyer)
+			if err != nil {
+				return err
+			}
+			if pending {
+				baseAccountFailure = "account_pending"
+			}
+		} else if account.Status != 1 {
+			baseAccountFailure = "account_unavailable"
+		} else {
+			var writing int64
+			operations := exactVPNTenant(tx.WithContext(ctx).Model(&accountOperation{}), "tenant_id", tid)
+			if err := operations.Where("account_id = ? AND status IN (1, 2, 3) AND is_deleted = 0", account.ID).Count(&writing).Error; err != nil {
+				return err
+			}
+			hasWritingOp = writing != 0
+		}
+
+		uniqueVersionIDs := make([]snowflake.ID, 0, len(parsed))
+		seenVersions := make(map[snowflake.ID]struct{}, len(parsed))
+		for _, item := range parsed {
+			if _, ok := seenVersions[item.versionID]; !ok {
+				seenVersions[item.versionID] = struct{}{}
+				uniqueVersionIDs = append(uniqueVersionIDs, item.versionID)
+			}
+		}
+		var versions []catalogVersion
+		if err := exactVPNTenant(tx, "tenant_id", tid).Where("id IN ?", uniqueVersionIDs).Find(&versions).Error; err != nil {
+			return err
+		}
+		versionByID := make(map[snowflake.ID]catalogVersion, len(versions))
+		uniquePlanIDs := make([]snowflake.ID, 0, len(versions))
+		seenPlans := make(map[snowflake.ID]struct{}, len(versions))
+		for _, v := range versions {
+			versionByID[v.ID] = v
+			if _, ok := seenPlans[v.PlanID]; !ok {
+				seenPlans[v.PlanID] = struct{}{}
+				uniquePlanIDs = append(uniquePlanIDs, v.PlanID)
+			}
+		}
+
+		planByID := make(map[snowflake.ID]catalogPlan, len(uniquePlanIDs))
+		publishedPlanIDs := make([]snowflake.ID, 0, len(uniquePlanIDs))
+		if len(uniquePlanIDs) > 0 {
+			var plans []catalogPlan
+			if err := planRows(tx, tid).Where("id IN ?", uniquePlanIDs).Find(&plans).Error; err != nil {
+				return err
+			}
+			for _, p := range plans {
+				planByID[p.ID] = p
+				if p.Status == planPublished {
+					publishedPlanIDs = append(publishedPlanIDs, p.ID)
+				}
+			}
+		}
+
+		candidatesByPlanID := make(map[snowflake.ID][]panelRow, len(publishedPlanIDs))
+		if len(publishedPlanIDs) > 0 {
+			query := provisionableBindings(tx, tid)
+			if account.PanelKey != "" {
+				query = enabledPanelBindings(tx, tid).Where("h.panel_key = ?", account.PanelKey)
+			}
+			var candidates []batchRoutePlanPanel
+			if err := query.Where("b.plan_id IN ?", publishedPlanIDs).
+				Select("b.plan_id, h.id, h.panel_key, h.create_protocol").
+				Find(&candidates).Error; err != nil {
+				return err
+			}
+			for _, cand := range candidates {
+				candidatesByPlanID[cand.PlanID] = append(candidatesByPlanID[cand.PlanID], panelRow{
+					ID:             cand.ID,
+					PanelKey:       cand.PanelKey,
+					CreateProtocol: cand.CreateProtocol,
+				})
+			}
+		}
+
+		var buyerState commerceBuyerPeriodState
+		if baseAccountFailure == "" && !hasWritingOp {
+			var accountIDPtr *snowflake.ID
+			if account.ID != 0 {
+				accountIDPtr = &account.ID
+			}
+			buyerState, err = loadCommerceBuyerPeriodState(ctx, tx, buyer, accountIDPtr, now, account.ID != 0)
+			if err != nil {
+				return err
+			}
+		}
+
+		for i, item := range parsed {
+			row := subscription{
+				OwnerUserID: buyer,
+				VersionID:   item.versionID,
+				ProductID:   item.productID,
+			}
+			versionRow, hasVersion := versionByID[item.versionID]
+			var panel panelRow
+			rejected := ""
+			if !hasVersion {
+				rejected = "version_not_found"
+			} else {
+				plan, hasPlan := planByID[versionRow.PlanID]
+				if !hasPlan || plan.Status != planPublished || versionRow.PublishedAt == nil {
+					rejected = "version_unavailable"
+				} else {
+					candidates := candidatesByPlanID[plan.ID]
+					switch {
+					case len(candidates) == 1:
+						panel = candidates[0]
+					case account.PanelKey != "":
+						rejected = "account_panel_mismatch"
+					default:
+						matched := false
+						for _, cand := range candidates {
+							if plan.DefaultPanelID != nil && cand.ID == *plan.DefaultPanelID {
+								panel = cand
+								matched = true
+								break
+							}
+						}
+						if !matched {
+							rejected = "panel_unavailable"
+							if len(candidates) > 1 {
+								rejected = "default_panel_required"
+							}
+						}
+					}
+				}
+			}
+
+			failure := baseAccountFailure
+			if failure == "" {
+				failure = rejected
+			}
+			if account.ID != 0 && (failure == "" || failure == "account_panel_mismatch") {
+				row.VPNAccountID = &account.ID
+				row.RemoteCreatedAt = account.RemoteCreatedAt
+				if hasWritingOp {
+					failure = "account_pending"
+				}
+			}
+			if failure == "" {
+				row.PanelID, row.PanelKey, row.Protocol = panel.ID, panel.PanelKey, panel.CreateProtocol
+			}
+			row.PlanID, row.PlanTier, row.DurationDays = versionRow.PlanID, versionRow.Tier, versionRow.DurationDays
+
+			out, sourceCycle := evaluateCommercePeriodFromState(buyerState, row, failure, now)
+			if versionRow.PublishedAt != nil {
+				out.Version, out.DurationDays, out.QuotaBytes = versionDescription(versionRow), versionRow.DurationDays, versionRow.QuotaBytes
+			}
+			evaluated[i] = evaluatedBatchItem{
+				item:        item,
+				row:         row,
+				sourceCycle: sourceCycle,
+				preview:     out,
+			}
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, planDBError(err)
+	}
+
+	type liveUsageResult struct {
+		used int64
+		ok   bool
+	}
+	var usageCache map[snowflake.ID]liveUsageResult
+	var remoteCtx context.Context
+	var cancel context.CancelFunc
+	defer func() {
+		if cancel != nil {
+			cancel()
+		}
+	}()
+
+	results := make([]*v1.PreviewPurchaseBatchResult, 0, len(evaluated))
+	for _, entry := range evaluated {
+		out := entry.preview
+		if up := out.GetTerms().GetUpgrade(); up != nil {
+			if usageCache == nil {
+				usageCache = make(map[snowflake.ID]liveUsageResult, 1)
+				remoteCtx, cancel = accountSnapshotContext(ctx)
+			}
+			cached, seen := usageCache[entry.sourceCycle.ID]
+			if !seen {
+				usedBytes, ok := f.vpn.livePeriodUsage(remoteCtx, entry.row, entry.sourceCycle)
+				cached = liveUsageResult{used: usedBytes, ok: ok}
+				usageCache[entry.sourceCycle.ID] = cached
+			}
+			if !cached.ok {
+				out = upgradeUsageUnavailablePreview(out)
+			} else {
+				up.SourceUsedBytes = cached.used
+				up.PreviewedAt = time.Now().Unix()
+			}
+		}
+		reason := out.GetReason()
 		results = append(results, &v1.PreviewPurchaseBatchResult{
-			ProductId: item.GetProductId(),
-			VersionId: item.GetVersionId(),
-			Preview:   preview,
+			ProductId: entry.item.rawItem.GetProductId(),
+			VersionId: entry.item.rawItem.GetVersionId(),
+			Preview:   out,
 			Reason:    reason,
 			Eligible:  reason == "",
 		})

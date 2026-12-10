@@ -70,6 +70,8 @@ type Server struct {
 	workerLimitMu        sync.Mutex
 	panelLimiters        map[string]chan struct{}
 	accountLocks         map[string]*accountLockEntry
+	accountSummaryOnce   sync.Once
+	accountSummaryStore  *accountSummaryCache
 }
 
 // ServerOption 自定义 VPN 服务的装配选项。

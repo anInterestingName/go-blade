@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -216,7 +218,60 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 	if !policy.GetAllData() && !policy.GetIncludeSelf() && len(policy.GetDeptIds()) == 0 {
 		return out, nil
 	}
-	var rows []accountBinding
+
+	filterSpec := accountListFilterSpec{
+		targetKey:      targetKey,
+		panelKeyFilter: panelKeyFilter,
+		keyword:        keyword,
+	}
+
+	if filterStatus == "" || filterStatus == "all" {
+		var pageRows []accountBinding
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			baseQ := scopedAccounts(ctx, tx)
+			if req.GetIncludeSummary() && req.PanelId == nil {
+				var panelKeys []string
+				if err := baseQ.Session(&gorm.Session{}).
+					Where("panel_key <> ''").
+					Distinct("panel_key").
+					Order("panel_key ASC").
+					Pluck("panel_key", &panelKeys).Error; err != nil {
+					return err
+				}
+				out.PanelKeys = panelKeys
+			}
+			query := filterSpec.apply(baseQ.Session(&gorm.Session{}))
+			if err := query.Count(&out.Total).Error; err != nil {
+				return err
+			}
+			return query.Order("id DESC").Limit(int(size)).Offset(int((current - 1) * size)).Find(&pageRows).Error
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "账户列表暂不可用")
+		}
+		if len(pageRows) > 0 {
+			views, err := s.resolveAccountViews(ctx, pageRows)
+			if err != nil {
+				return nil, err
+			}
+			out.Records = views
+		}
+		if !req.GetIncludeSummary() || out.Total == 0 {
+			return out, nil
+		}
+		if int64(len(out.Records)) == out.Total {
+			out.StatusCounts = tallyAccountStatusCounts(out.Records)
+			return out, nil
+		}
+		pageViewsByID := make(map[snowflake.ID]*v1.AccountView, len(out.Records))
+		for _, view := range out.Records {
+			pageViewsByID[snowflake.ID(view.GetId())] = view
+		}
+		out.StatusCounts = s.resolveAccountSummaryCounts(ctx, policy, filterSpec, out.Total, pageViewsByID)
+		return out, nil
+	}
+
+	var localTotal int64
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		baseQ := scopedAccounts(ctx, tx)
 		if req.GetIncludeSummary() && req.PanelId == nil {
@@ -230,43 +285,100 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 			}
 			out.PanelKeys = panelKeys
 		}
-		query := baseQ.Session(&gorm.Session{})
-		if targetKey != "" {
-			query = query.Where("panel_key = ?", targetKey)
-		} else if panelKeyFilter != "" {
-			query = query.Where("panel_key = ?", panelKeyFilter)
-		}
-		if keyword != "" {
-			like := "%" + strings.ToLower(keyword) + "%"
-			query = query.Where("(LOWER(username) LIKE ? OR LOWER(panel_key) LIKE ? OR CAST(owner_user_id AS TEXT) LIKE ?)", like, like, like)
-		}
-		if includeSummary {
-			return query.Order("id DESC").Find(&rows).Error
-		}
-		if err := query.Count(&out.Total).Error; err != nil {
-			return err
-		}
-		return query.Order("id DESC").Limit(int(size)).Offset(int((current - 1) * size)).Find(&rows).Error
+		return filterSpec.apply(baseQ.Session(&gorm.Session{})).Count(&localTotal).Error
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "账户列表暂不可用")
 	}
-	if len(rows) == 0 {
+	if localTotal == 0 {
 		return out, nil
 	}
-	views, err := s.resolveAccountViews(ctx, rows)
+
+	counts := &v1.AccountStatusCounts{}
+	offset := int64(current-1) * int64(size)
+	var matched int64
+	err = s.scanAccountBindingsChunked(ctx, filterSpec, func(chunk []accountBinding) error {
+		views, err := s.resolveAccountViews(ctx, chunk)
+		if err != nil {
+			return err
+		}
+		for _, view := range views {
+			bucket := classifyAccountBucket(view)
+			counts.All++
+			switch bucket {
+			case "active":
+				counts.Active++
+			case "warn":
+				counts.Warn++
+			default:
+				counts.Abnormal++
+			}
+			if bucket == filterStatus {
+				if matched >= offset && matched < offset+int64(size) {
+					out.Records = append(out.Records, view)
+				}
+				matched++
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !includeSummary {
-		out.Records = views
-		return out, nil
+	out.StatusCounts = counts
+	out.Total = matched
+	return out, nil
+}
+
+type accountListFilterSpec struct {
+	targetKey      string
+	panelKeyFilter string
+	keyword        string
+}
+
+func (f accountListFilterSpec) apply(query *gorm.DB) *gorm.DB {
+	if f.targetKey != "" {
+		query = query.Where("panel_key = ?", f.targetKey)
+	} else if f.panelKeyFilter != "" {
+		query = query.Where("panel_key = ?", f.panelKeyFilter)
 	}
+	if f.keyword != "" {
+		like := "%" + strings.ToLower(f.keyword) + "%"
+		query = query.Where("(LOWER(username) LIKE ? OR LOWER(panel_key) LIKE ? OR CAST(owner_user_id AS TEXT) LIKE ?)", like, like, like)
+	}
+	return query
+}
+
+func (s *Server) scanAccountBindingsChunked(ctx context.Context, filterSpec accountListFilterSpec, visit func([]accountBinding) error) error {
+	var lastID snowflake.ID
+	hasCursor := false
+	for {
+		var chunk []accountBinding
+		query := filterSpec.apply(scopedAccounts(ctx, s.db.WithContext(ctx)))
+		if hasCursor {
+			query = query.Where("id < ?", lastID)
+		}
+		if err := query.Order("id DESC").Limit(accountScanChunkSize).Find(&chunk).Error; err != nil {
+			return status.Error(codes.Unavailable, "账户列表暂不可用")
+		}
+		if len(chunk) == 0 {
+			return nil
+		}
+		if err := visit(chunk); err != nil {
+			return err
+		}
+		if len(chunk) < accountScanChunkSize {
+			return nil
+		}
+		lastID = chunk[len(chunk)-1].ID
+		hasCursor = true
+	}
+}
+
+func tallyAccountStatusCounts(views []*v1.AccountView) *v1.AccountStatusCounts {
 	counts := &v1.AccountStatusCounts{All: int64(len(views))}
-	filtered := make([]*v1.AccountView, 0, len(views))
 	for _, view := range views {
-		bucket := classifyAccountBucket(view)
-		switch bucket {
+		switch classifyAccountBucket(view) {
 		case "active":
 			counts.Active++
 		case "warn":
@@ -274,18 +386,233 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 		default:
 			counts.Abnormal++
 		}
-		if filterStatus == "" || filterStatus == "all" || bucket == filterStatus {
-			filtered = append(filtered, view)
+	}
+	return counts
+}
+
+func cloneAccountStatusCounts(c *v1.AccountStatusCounts) *v1.AccountStatusCounts {
+	if c == nil {
+		return nil
+	}
+	return &v1.AccountStatusCounts{
+		All:      c.All,
+		Active:   c.Active,
+		Warn:     c.Warn,
+		Abnormal: c.Abnormal,
+	}
+}
+
+type accountSummaryEntry struct {
+	counts    *v1.AccountStatusCounts
+	updatedAt time.Time
+}
+
+type accountSummaryFlight struct {
+	done   chan struct{}
+	counts *v1.AccountStatusCounts
+}
+
+type accountSummaryCache struct {
+	mu       sync.Mutex
+	entries  map[string]accountSummaryEntry
+	inFlight map[string]*accountSummaryFlight
+}
+
+func (s *Server) getAccountSummaryCache() *accountSummaryCache {
+	s.accountSummaryOnce.Do(func() {
+		s.accountSummaryStore = &accountSummaryCache{
+			entries:  make(map[string]accountSummaryEntry),
+			inFlight: make(map[string]*accountSummaryFlight),
+		}
+	})
+	return s.accountSummaryStore
+}
+
+func (c *accountSummaryCache) getFresh(key string, ttl time.Duration) (*v1.AccountStatusCounts, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || time.Since(entry.updatedAt) >= ttl {
+		return nil, false
+	}
+	return cloneAccountStatusCounts(entry.counts), true
+}
+
+func (c *accountSummaryCache) getAny(key string) (*v1.AccountStatusCounts, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	return cloneAccountStatusCounts(entry.counts), true
+}
+
+func (c *accountSummaryCache) startOrJoin(key string) (*accountSummaryFlight, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if flight, ok := c.inFlight[key]; ok {
+		return flight, false
+	}
+	flight := &accountSummaryFlight{done: make(chan struct{})}
+	c.inFlight[key] = flight
+	return flight, true
+}
+
+func (c *accountSummaryCache) finish(key string, flight *accountSummaryFlight, counts *v1.AccountStatusCounts) {
+	c.mu.Lock()
+	delete(c.inFlight, key)
+	if counts != nil {
+		if len(c.entries) >= maxAccountSummaryCacheEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range c.entries {
+				if oldestKey == "" || v.updatedAt.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.updatedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(c.entries, oldestKey)
+			}
+		}
+		c.entries[key] = accountSummaryEntry{
+			counts:    cloneAccountStatusCounts(counts),
+			updatedAt: time.Now(),
+		}
+		flight.counts = cloneAccountStatusCounts(counts)
+	}
+	c.mu.Unlock()
+	close(flight.done)
+}
+
+func accountSummaryCacheKey(ctx context.Context, policy *systemv1.ResolveBusinessAccessResponse, filterSpec accountListFilterSpec) string {
+	depts := slices.Clone(policy.GetDeptIds())
+	slices.Sort(depts)
+	var b strings.Builder
+	b.WriteString(tenant.FromTenant(ctx))
+	b.WriteByte('|')
+	if policy.GetAllData() {
+		b.WriteString("all")
+	} else {
+		if policy.GetIncludeSelf() {
+			fmt.Fprintf(&b, "u:%d", policy.GetUserId())
+		}
+		for _, d := range depts {
+			fmt.Fprintf(&b, ",d:%d", d)
 		}
 	}
-	out.StatusCounts = counts
-	out.Total = int64(len(filtered))
-	offset := int((current - 1) * size)
-	if offset < len(filtered) {
-		end := min(offset+int(size), len(filtered))
-		out.Records = filtered[offset:end]
+	b.WriteByte('|')
+	b.WriteString(filterSpec.targetKey)
+	b.WriteByte('|')
+	b.WriteString(filterSpec.panelKeyFilter)
+	b.WriteByte('|')
+	b.WriteString(filterSpec.keyword)
+	return b.String()
+}
+
+func (s *Server) computeAccountSummaryCounts(ctx context.Context, filterSpec accountListFilterSpec, pageViewsByID map[snowflake.ID]*v1.AccountView) (*v1.AccountStatusCounts, error) {
+	counts := &v1.AccountStatusCounts{}
+	err := s.scanAccountBindingsChunked(ctx, filterSpec, func(chunk []accountBinding) error {
+		needResolve := make([]accountBinding, 0, len(chunk))
+		for _, row := range chunk {
+			if view, ok := pageViewsByID[row.ID]; ok {
+				counts.All++
+				switch classifyAccountBucket(view) {
+				case "active":
+					counts.Active++
+				case "warn":
+					counts.Warn++
+				default:
+					counts.Abnormal++
+				}
+				continue
+			}
+			needResolve = append(needResolve, row)
+		}
+		if len(needResolve) == 0 {
+			return nil
+		}
+		views, err := s.resolveAccountViews(ctx, needResolve)
+		if err != nil {
+			return err
+		}
+		for _, view := range views {
+			counts.All++
+			switch classifyAccountBucket(view) {
+			case "active":
+				counts.Active++
+			case "warn":
+				counts.Warn++
+			default:
+				counts.Abnormal++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return counts, nil
+}
+
+func (s *Server) resolveAccountSummaryCounts(
+	ctx context.Context,
+	policy *systemv1.ResolveBusinessAccessResponse,
+	filterSpec accountListFilterSpec,
+	localTotal int64,
+	pageViewsByID map[snowflake.ID]*v1.AccountView,
+) *v1.AccountStatusCounts {
+	if localTotal <= syncAccountSummaryThreshold {
+		counts, err := s.computeAccountSummaryCounts(ctx, filterSpec, pageViewsByID)
+		if err != nil {
+			return &v1.AccountStatusCounts{All: localTotal}
+		}
+		return counts
+	}
+
+	cacheStore := s.getAccountSummaryCache()
+	key := accountSummaryCacheKey(ctx, policy, filterSpec)
+	if fresh, ok := cacheStore.getFresh(key, accountSummaryCacheTTL); ok {
+		return fresh
+	}
+
+	flight, isLeader := cacheStore.startOrJoin(key)
+	if isLeader {
+		bgCtx, bgCancel := context.WithTimeout(context.WithoutCancel(ctx), accountSummaryAsyncTimeout)
+		go func() {
+			defer bgCancel()
+			counts, err := s.computeAccountSummaryCounts(bgCtx, filterSpec, pageViewsByID)
+			if err != nil {
+				cacheStore.finish(key, flight, nil)
+				return
+			}
+			cacheStore.finish(key, flight, counts)
+		}()
+	}
+
+	waitBudget := accountSummarySyncWait
+	if deadline, ok := ctx.Deadline(); ok {
+		rem := time.Until(deadline) / 2
+		if rem < waitBudget {
+			waitBudget = rem
+		}
+	}
+	if waitBudget > 0 {
+		timer := time.NewTimer(waitBudget)
+		defer timer.Stop()
+		select {
+		case <-flight.done:
+			if flight.counts != nil {
+				return cloneAccountStatusCounts(flight.counts)
+			}
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	if stale, ok := cacheStore.getAny(key); ok {
+		return stale
+	}
+	return &v1.AccountStatusCounts{All: localTotal}
 }
 
 func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding) ([]*v1.AccountView, error) {
@@ -297,8 +624,10 @@ func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding)
 	defer cancel()
 	type panelBatch struct {
 		names  []string
+		seen   map[string]struct{}
 		id     int64
 		remote map[string]marzban.AccountSnapshot
+		failed map[string]error
 		err    error
 	}
 	batches := make(map[string]*panelBatch)
@@ -306,10 +635,13 @@ func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding)
 	for _, row := range rows {
 		batch := batches[row.PanelKey]
 		if batch == nil {
-			batch = &panelBatch{}
+			batch = &panelBatch{seen: make(map[string]struct{})}
 			batches[row.PanelKey] = batch
 		}
-		batch.names = append(batch.names, row.Username)
+		if _, dup := batch.seen[row.Username]; !dup {
+			batch.seen[row.Username] = struct{}{}
+			batch.names = append(batch.names, row.Username)
+		}
 	}
 	var pending sync.WaitGroup
 	for key, batch := range batches {
@@ -317,9 +649,7 @@ func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding)
 			id, panel, err := s.resolvePanel(remoteCtx, key)
 			batch.id, batch.err = id, err
 			if err == nil {
-				panelCtx, panelCancel := s.panelAccountsContext(remoteCtx, len(batch.names))
-				defer panelCancel()
-				batch.remote, batch.err = panel.Accounts(panelCtx, batch.names)
+				batch.remote, batch.failed = s.fetchPanelSnapshots(remoteCtx, panel, batch.names)
 			}
 		})
 	}
@@ -329,7 +659,7 @@ func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding)
 		batch := batches[row.PanelKey]
 		snapshot, found := batch.remote[row.Username]
 		state := "missing"
-		if batch.err != nil {
+		if batch.err != nil || batch.failed[row.Username] != nil {
 			state = "unavailable"
 		} else if found && snapshot.CreatedAt == row.RemoteCreatedAt {
 			state = "available"
@@ -340,6 +670,79 @@ func (s *Server) resolveAccountViews(ctx context.Context, rows []accountBinding)
 		views = append(views, view)
 	}
 	return views, nil
+}
+
+func (s *Server) fetchPanelSnapshots(ctx context.Context, panel Panel, names []string) (map[string]marzban.AccountSnapshot, map[string]error) {
+	unique := make([]string, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if _, dup := seen[name]; !dup {
+			seen[name] = struct{}{}
+			unique = append(unique, name)
+		}
+	}
+	out := make(map[string]marzban.AccountSnapshot, len(unique))
+	failed := make(map[string]error)
+	if len(unique) == 0 {
+		return out, failed
+	}
+
+	chunkCount := (len(unique) + panelAccountBatchSize - 1) / panelAccountBatchSize
+	if chunkCount == 1 {
+		panelCtx, panelCancel := s.panelAccountsContext(ctx, len(unique))
+		defer panelCancel()
+		snapMap, err := panel.Accounts(panelCtx, unique)
+		if err != nil {
+			for _, name := range unique {
+				failed[name] = err
+			}
+			return out, failed
+		}
+		return snapMap, failed
+	}
+
+	type chunkResult struct {
+		names []string
+		snaps map[string]marzban.AccountSnapshot
+		err   error
+	}
+	results := make([]chunkResult, chunkCount)
+	sem := make(chan struct{}, maxPanelBatchConcurrency)
+	var wg sync.WaitGroup
+	for idx := range chunkCount {
+		start := idx * panelAccountBatchSize
+		end := min(start+panelAccountBatchSize, len(unique))
+		chunk := unique[start:end]
+		wg.Add(1)
+		go func(i int, batchNames []string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[i] = chunkResult{names: batchNames, err: ctx.Err()}
+				return
+			}
+			chunkCtx, chunkCancel := s.panelAccountsContext(ctx, len(batchNames))
+			defer chunkCancel()
+			snaps, err := panel.Accounts(chunkCtx, batchNames)
+			results[i] = chunkResult{names: batchNames, snaps: snaps, err: err}
+		}(idx, chunk)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		if res.err != nil {
+			for _, name := range res.names {
+				failed[name] = res.err
+			}
+			continue
+		}
+		for k, v := range res.snaps {
+			out[k] = v
+		}
+	}
+	return out, failed
 }
 
 func isAccountHighUsage(snapshot *v1.AccountSnapshot) bool {
@@ -404,10 +807,17 @@ func (s *Server) GetAccount(ctx context.Context, req *v1.AccountIDRequest) (*v1.
 }
 
 const (
-	panelAccountBatchSize    = 50
-	defaultPanelBatchTimeout = 2600 * time.Millisecond
-	panelBatchTimeoutSlack   = 200 * time.Millisecond
-	maxPanelAccountsTimeout  = 10 * time.Second
+	panelAccountBatchSize         = 50
+	maxPanelBatchConcurrency      = 6
+	accountScanChunkSize          = 200
+	syncAccountSummaryThreshold   = 500
+	accountSummaryCacheTTL        = 15 * time.Second
+	accountSummarySyncWait        = 2500 * time.Millisecond
+	accountSummaryAsyncTimeout    = 15 * time.Second
+	maxAccountSummaryCacheEntries = 256
+	defaultPanelBatchTimeout      = 2600 * time.Millisecond
+	panelBatchTimeoutSlack        = 200 * time.Millisecond
+	maxPanelAccountsTimeout       = 10 * time.Second
 )
 
 func accountSnapshotContext(ctx context.Context) (context.Context, context.CancelFunc) {

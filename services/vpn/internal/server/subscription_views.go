@@ -4,13 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
+	"github.com/go-blade/services/vpn/internal/marzban"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -60,15 +63,26 @@ func (s *Server) ListMySubscriptions(ctx context.Context, req *v1.ListMySubscrip
 	if hasAccount {
 		cachedAccount = &account
 	}
+	targets := make([]subscription, 0, len(rows)+1)
 	if active.ID != 0 {
-		out.Summary.CurrentPeriod = s.subscriptionUsageViewWithAccount(remoteCtx, active, now, cachedAccount)
+		targets = append(targets, active)
 	}
 	for _, row := range rows {
 		if row.ID == active.ID {
-			out.Records = append(out.Records, out.Summary.CurrentPeriod)
 			continue
 		}
-		out.Records = append(out.Records, s.subscriptionUsageViewWithAccount(remoteCtx, row, now, cachedAccount))
+		targets = append(targets, row)
+	}
+	targetViews := s.subscriptionUsageViewsWithAccount(remoteCtx, targets, now, cachedAccount)
+	viewsByID := make(map[snowflake.ID]*v1.SubscriptionView, len(targets))
+	for i, target := range targets {
+		viewsByID[target.ID] = targetViews[i]
+	}
+	if active.ID != 0 {
+		out.Summary.CurrentPeriod = viewsByID[active.ID]
+	}
+	for _, row := range rows {
+		out.Records = append(out.Records, viewsByID[row.ID])
 	}
 	return out, nil
 }
@@ -265,38 +279,137 @@ func (s *Server) subscriptionUsageView(ctx context.Context, row subscription, no
 }
 
 func (s *Server) subscriptionUsageViewWithAccount(ctx context.Context, row subscription, now time.Time, cachedAccount *accountBinding) *v1.SubscriptionView {
-	view := row.view(now)
-	if view.State != "active" {
-		return view
+	return s.subscriptionUsageViewsWithAccount(ctx, []subscription{row}, now, cachedAccount)[0]
+}
+
+func (s *Server) subscriptionUsageViewsWithAccount(ctx context.Context, rows []subscription, now time.Time, cachedAccount *accountBinding) []*v1.SubscriptionView {
+	views := make([]*v1.SubscriptionView, len(rows))
+	if len(rows) == 0 {
+		return views
 	}
-	view.UsageState = "unavailable"
-	var account accountBinding
-	var err error
-	if cachedAccount != nil && row.VPNAccountID != nil && cachedAccount.ID == *row.VPNAccountID &&
-		cachedAccount.PanelKey == row.PanelKey && cachedAccount.Status == 1 {
-		account = *cachedAccount
-	} else {
-		account, err = s.subscriptionAccount(ctx, row)
-		if err != nil {
-			return view
+	activeIndices := make([]int, 0, len(rows))
+	resolvedAccounts := make(map[int]accountBinding, len(rows))
+	missingIDs := make([]snowflake.ID, 0, len(rows))
+	seenMissing := make(map[snowflake.ID]struct{}, len(rows))
+
+	for i, row := range rows {
+		view := row.view(now)
+		views[i] = view
+		if view.State != "active" {
+			continue
+		}
+		view.UsageState = "unavailable"
+		activeIndices = append(activeIndices, i)
+		if cachedAccount != nil && row.VPNAccountID != nil && cachedAccount.ID == *row.VPNAccountID &&
+			cachedAccount.PanelKey == row.PanelKey && cachedAccount.Status == 1 {
+			resolvedAccounts[i] = *cachedAccount
+			continue
+		}
+		if row.VPNAccountID != nil {
+			if _, ok := seenMissing[*row.VPNAccountID]; !ok {
+				seenMissing[*row.VPNAccountID] = struct{}{}
+				missingIDs = append(missingIDs, *row.VPNAccountID)
+			}
 		}
 	}
-	panel, err := s.readPanel(ctx, account.PanelKey)
-	if err != nil {
-		return view
+
+	if len(missingIDs) > 0 && s.db != nil {
+		var bindings []accountBinding
+		batchCtx := database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
+		if err := exactVPNTenant(s.db.WithContext(batchCtx).Model(&accountBinding{}), "tenant_id", tenant.FromTenant(ctx)).
+			Where("id IN ? AND status = 1 AND is_deleted = 0", missingIDs).
+			Find(&bindings).Error; err == nil {
+			byID := make(map[snowflake.ID]accountBinding, len(bindings))
+			for _, b := range bindings {
+				byID[b.ID] = b
+			}
+			for _, i := range activeIndices {
+				if _, ok := resolvedAccounts[i]; ok {
+					continue
+				}
+				row := rows[i]
+				if row.VPNAccountID == nil {
+					continue
+				}
+				if b, ok := byID[*row.VPNAccountID]; ok && b.OwnerUserID == row.OwnerUserID && b.PanelKey == row.PanelKey {
+					resolvedAccounts[i] = b
+				}
+			}
+		}
 	}
-	snapshot, err := panel.Account(ctx, account.Username)
-	if err != nil || snapshot.CreatedAt != account.RemoteCreatedAt {
-		return view
+
+	type panelFetchBatch struct {
+		names     []string
+		seen      map[string]struct{}
+		snapshots map[string]marzban.AccountSnapshot
+		failed    map[string]error
+		panelErr  error
 	}
-	view.UsedBytes = row.periodUsage(snapshot.UsedBytes)
-	if view.UsedBytes != nil {
-		view.UsageState = "available"
+	batches := make(map[string]*panelFetchBatch)
+	for _, i := range activeIndices {
+		account, ok := resolvedAccounts[i]
+		if !ok {
+			continue
+		}
+		batch := batches[account.PanelKey]
+		if batch == nil {
+			batch = &panelFetchBatch{seen: make(map[string]struct{})}
+			batches[account.PanelKey] = batch
+		}
+		if _, dup := batch.seen[account.Username]; !dup {
+			batch.seen[account.Username] = struct{}{}
+			batch.names = append(batch.names, account.Username)
+		}
 	}
-	if snapshot.Status == "disabled" || snapshot.Status == "limited" {
-		view.State = snapshot.Status
+
+	var pending sync.WaitGroup
+	for key, batch := range batches {
+		pending.Go(func() {
+			panel, err := s.readPanel(ctx, key)
+			if err != nil {
+				batch.panelErr = err
+				return
+			}
+			if len(batch.names) == 1 {
+				snapshot, err := panel.Account(ctx, batch.names[0])
+				if err != nil {
+					batch.failed = map[string]error{batch.names[0]: err}
+					return
+				}
+				batch.snapshots = map[string]marzban.AccountSnapshot{batch.names[0]: snapshot}
+				return
+			}
+			batch.snapshots, batch.failed = s.fetchPanelSnapshots(ctx, panel, batch.names)
+		})
 	}
-	return view
+	pending.Wait()
+
+	for _, i := range activeIndices {
+		account, ok := resolvedAccounts[i]
+		if !ok {
+			continue
+		}
+		batch := batches[account.PanelKey]
+		if batch == nil || batch.panelErr != nil {
+			continue
+		}
+		if batch.failed[account.Username] != nil {
+			continue
+		}
+		snapshot, found := batch.snapshots[account.Username]
+		if !found || snapshot.CreatedAt != account.RemoteCreatedAt {
+			continue
+		}
+		view := views[i]
+		view.UsedBytes = rows[i].periodUsage(snapshot.UsedBytes)
+		if view.UsedBytes != nil {
+			view.UsageState = "available"
+		}
+		if snapshot.Status == "disabled" || snapshot.Status == "limited" {
+			view.State = snapshot.Status
+		}
+	}
+	return views
 }
 
 // GetMySubscriptionLink 校验独立动作权限、本人归属、有效期及面板账户身份。
@@ -357,21 +470,78 @@ func (s *Server) accountSubscriptions(ctx context.Context, accounts []accountBin
 		ids = append(ids, row.ID)
 	}
 	var rows []subscription
-	if err := subscriptionRows(ctx, s.db).
-		Where("vpn_account_id IN ? AND status = ? AND renewal_subscription_id IS NULL AND cancel_state = 0 AND superseded_by_id IS NULL", ids, subscriptionDelivered).
-		Select("DISTINCT ON (vpn_account_id) blade_vpn_subscription.*").
-		Order("vpn_account_id, holds_slot DESC, starts_at DESC, id DESC").Find(&rows).Error; err != nil {
-		return nil, status.Error(codes.Unavailable, "账户套餐暂不可查询")
+	baseQ := subscriptionRows(ctx, s.db).
+		Where("vpn_account_id IN ? AND status = ? AND renewal_subscription_id IS NULL AND cancel_state = 0 AND superseded_by_id IS NULL", ids, subscriptionDelivered)
+	if s.db.Dialector.Name() == database.DriverPostgres {
+		if err := baseQ.
+			Select("DISTINCT ON (vpn_account_id) blade_vpn_subscription.*").
+			Order("vpn_account_id, holds_slot DESC, starts_at DESC, id DESC").
+			Find(&rows).Error; err != nil {
+			return nil, status.Error(codes.Unavailable, "账户套餐暂不可查询")
+		}
+	} else {
+		var candidates []subscription
+		if err := baseQ.
+			Order("vpn_account_id ASC, holds_slot DESC, starts_at DESC, id DESC").
+			Find(&candidates).Error; err != nil {
+			return nil, status.Error(codes.Unavailable, "账户套餐暂不可查询")
+		}
+		seen := make(map[snowflake.ID]struct{}, len(ids))
+		for _, cand := range candidates {
+			if cand.VPNAccountID == nil {
+				continue
+			}
+			if _, ok := seen[*cand.VPNAccountID]; ok {
+				continue
+			}
+			seen[*cand.VPNAccountID] = struct{}{}
+			rows = append(rows, cand)
+		}
 	}
+
+	rootByID := make(map[snowflake.ID]subscription, len(rows))
+	rootIDs := make([]snowflake.ID, 0, len(rows))
 	for _, row := range rows {
-		cycle, err := currentRenewalTraffic(ctx, s.db, row)
-		if err != nil {
+		if row.ServiceExpiresAt != 0 {
+			rootByID[row.ID] = row
+			rootIDs = append(rootIDs, row.ID)
+		}
+	}
+
+	cycleByRoot := make(map[snowflake.ID]subscription, len(rootIDs))
+	if len(rootIDs) > 0 {
+		var cycles []subscription
+		if err := subscriptionRows(ctx, s.db).
+			Where("renewal_subscription_id IN ? AND status = ? AND cancel_state = 0 AND traffic_state = ?",
+				rootIDs, subscriptionDelivered, trafficApplied).
+			Order("renewal_subscription_id ASC, starts_at DESC, id DESC").
+			Find(&cycles).Error; err != nil {
 			return nil, status.Error(codes.Unavailable, "账户流量周期暂不可查询")
 		}
-		if cycle.ID != 0 {
+		for _, cycle := range cycles {
+			if cycle.RenewalSubscriptionID == nil {
+				continue
+			}
+			rootID := *cycle.RenewalSubscriptionID
+			if _, exists := cycleByRoot[rootID]; exists {
+				continue
+			}
+			root, ok := rootByID[rootID]
+			if !ok || root.VPNAccountID == nil || cycle.VPNAccountID == nil ||
+				*cycle.VPNAccountID != *root.VPNAccountID || cycle.OwnerUserID != root.OwnerUserID {
+				continue
+			}
+			cycleByRoot[rootID] = cycle
+		}
+	}
+
+	for _, row := range rows {
+		if cycle, ok := cycleByRoot[row.ID]; ok && cycle.ID != 0 {
 			row.useTrafficCycle(cycle)
 		}
-		out[*row.VPNAccountID] = row
+		if row.VPNAccountID != nil {
+			out[*row.VPNAccountID] = row
+		}
 	}
 	return out, nil
 }
