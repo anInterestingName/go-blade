@@ -828,3 +828,77 @@ func TestSubscriptionUsageViewsDeduplicatesAndBatchesPanelCalls(t *testing.T) {
 	require.Equal(t, int64(300), sgViews[0].GetUsedBytes())
 	require.Equal(t, int64(200), sgViews[1].GetUsedBytes())
 }
+
+// TestMySubscriptionSummaryExcludesUncommittedRows 验证 mySubscriptionSummaryWithAccount 仅聚合已交付或已占槽排期的订阅周期，排除待核实、失败及未排期占位行。
+func TestMySubscriptionSummaryExcludesUncommittedRows(t *testing.T) {
+	db, _ := openPerfSQLiteDB(t, "sub_summary_committed.db")
+	now := time.Now().UTC().Truncate(time.Second)
+	const tid = "shop"
+	ctx := tenant.WithTenant(context.Background(), tid)
+
+	acctID := snowflake.ID(6001)
+	require.NoError(t, db.WithContext(ctx).Create(&accountBinding{
+		ID: acctID, PanelKey: "hk", Username: "summary_user", RemoteCreatedAt: "2026-12-01T00:00:00Z",
+		OwnerUserID: 99, OwnerDeptID: 1, TenantID: tid, Status: 1, CreateTime: now, UpdateTime: now,
+	}).Error)
+
+	activeStart := now.Add(-time.Hour).Unix()
+	activeEnd := now.Add(24 * time.Hour).Unix()
+	queuedStart := activeEnd
+	queuedEnd := activeEnd + 30*86400
+	uncommittedEnd := activeEnd + 90*86400
+	unscheduledStart := activeEnd - 1800
+
+	rows := []subscription{
+		{
+			ID: 9001, OwnerUserID: 99, VPNAccountID: &acctID, PanelKey: "hk", PlanID: 101,
+			StartsAt: activeStart, ExpiresAt: activeEnd, ServiceExpiresAt: activeEnd,
+			Status: subscriptionDelivered, HoldsSlot: subscriptionSlotFree, TenantID: tid, CreateTime: now, UpdateTime: now,
+		},
+		{
+			ID: 9002, OwnerUserID: 99, VPNAccountID: &acctID, PanelKey: "hk", PlanID: 101,
+			StartsAt: queuedStart, ExpiresAt: queuedEnd, ServiceExpiresAt: queuedEnd,
+			Status: subscriptionQueued, HoldsSlot: subscriptionSlotFree, TenantID: tid, CreateTime: now, UpdateTime: now,
+		},
+		{
+			ID: 9003, OwnerUserID: 99, VPNAccountID: &acctID, PanelKey: "hk", PlanID: 101,
+			StartsAt: queuedEnd, ExpiresAt: uncommittedEnd, ServiceExpiresAt: uncommittedEnd,
+			Status: subscriptionUncertain, HoldsSlot: subscriptionSlotFree, TenantID: tid, CreateTime: now, UpdateTime: now,
+		},
+		{
+			ID: 9004, OwnerUserID: 99, VPNAccountID: &acctID, PanelKey: "hk", PlanID: 101,
+			StartsAt: queuedEnd, ExpiresAt: uncommittedEnd, ServiceExpiresAt: uncommittedEnd,
+			Status: subscriptionRejected, HoldsSlot: subscriptionSlotFree, TenantID: tid, CreateTime: now, UpdateTime: now,
+		},
+		{
+			ID: 9005, OwnerUserID: 99, VPNAccountID: &acctID, PanelKey: "hk", PlanID: 101,
+			StartsAt: unscheduledStart, ExpiresAt: uncommittedEnd, ServiceExpiresAt: uncommittedEnd,
+			Status: subscriptionQueued, HoldsSlot: 1, TenantID: tid, CreateTime: now, UpdateTime: now,
+		},
+		{
+			ID: 9006, OwnerUserID: 99, VPNAccountID: &acctID, PanelKey: "hk", PlanID: 101,
+			StartsAt: 0, ExpiresAt: uncommittedEnd, ServiceExpiresAt: uncommittedEnd,
+			Status: subscriptionQueued, HoldsSlot: subscriptionSlotFree, TenantID: tid, CreateTime: now, UpdateTime: now,
+		},
+	}
+	for i := range rows {
+		require.NoError(t, db.WithContext(ctx).Create(&rows[i]).Error)
+	}
+
+	summary, active, _, total, hasAccount, err := mySubscriptionSummaryWithAccount(ctx, db, 99, now)
+	require.NoError(t, err)
+	require.True(t, hasAccount)
+	require.Equal(t, int64(6), total)
+	require.Equal(t, snowflake.ID(9001), active.ID)
+	require.Equal(t, queuedEnd, summary.GetPurchasedUntil())
+	require.True(t, summary.GetTrafficResetPending(), "含 subscriptionUncertain 时应标记待核实重置")
+	require.Zero(t, summary.GetNextTrafficResetAt())
+
+	// 消除待核实状态后，NextTrafficResetAt 应仅取 committed 且 holds_slot=0 && starts_at>0 的排期起点。
+	require.NoError(t, db.WithContext(ctx).Model(&subscription{}).Where("id = ?", 9003).Update("status", subscriptionRejected).Error)
+	summary, _, _, _, _, err = mySubscriptionSummaryWithAccount(ctx, db, 99, now)
+	require.NoError(t, err)
+	require.Equal(t, queuedEnd, summary.GetPurchasedUntil())
+	require.False(t, summary.GetTrafficResetPending())
+	require.Equal(t, queuedStart, summary.GetNextTrafficResetAt())
+}

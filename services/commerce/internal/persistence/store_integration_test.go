@@ -65,7 +65,7 @@ func TestPostgreSQLCommerceUniqueConstraints(t *testing.T) {
 	if err := s.Create(ctx, &order); err != nil {
 		t.Fatal(err)
 	}
-	expect(clone("blade_commerce_settlement", f.settlement.ID, map[string]any{"order_id": order.ID}), "23505", "uq_c_settlement_entry")
+	expect(clone("blade_commerce_settlement", f.settlement.ID, map[string]any{"order_id": order.ID}), "23505", "uq_c_settlement_entry_active")
 	manual := model.AssetEntry{AccountID: f.account.ID, AccountRevision: 2, Delta: 1, BeforeValue: 0, AfterValue: 1, SourceType: "MANUAL", SourceID: snowflake.NextID(), Reason: "synthetic manual"}
 	if err := s.Create(ctx, &manual); err != nil {
 		t.Fatal(err)

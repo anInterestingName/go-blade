@@ -514,6 +514,19 @@ Upstreams:
   Timeout: 10000
 `
 	switch service {
+	case "system":
+		config += `RuntimeSettings:
+  Callers:
+    - Caller: service-commerce
+      Namespaces: [commerce, commerce-roster]
+      TenantIDs: ["000000"]
+    - Caller: service-vpn
+      Namespaces: [vpn]
+      TenantIDs: ["000000"]
+    - Caller: service-auth
+      Namespaces: [auth]
+`
+
 	case "auth", "desk", "ai":
 		config += `Upstreams:
   System:

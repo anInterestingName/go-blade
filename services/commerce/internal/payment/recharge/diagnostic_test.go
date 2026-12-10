@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +33,45 @@ type diagnosticStubAdapter struct {
 
 func (a diagnosticStubAdapter) QueryPayment(ctx context.Context, orderNo string) (channel.Payment, error) {
 	return a.queryFn(ctx, orderNo)
+}
+
+type armedDeadlineContext struct {
+	context.Context
+	done    chan struct{}
+	expired atomic.Bool
+	once    sync.Once
+}
+
+func newArmedDeadlineContext(parent context.Context) *armedDeadlineContext {
+	return &armedDeadlineContext{
+		Context: parent,
+		done:    make(chan struct{}),
+	}
+}
+
+func (c *armedDeadlineContext) Deadline() (time.Time, bool) {
+	if c.expired.Load() {
+		return time.Now().Add(-time.Second), true
+	}
+	return c.Context.Deadline()
+}
+
+func (c *armedDeadlineContext) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *armedDeadlineContext) Err() error {
+	if c.expired.Load() {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func (c *armedDeadlineContext) expire() {
+	c.expired.Store(true)
+	c.once.Do(func() {
+		close(c.done)
+	})
 }
 
 func newDiagnosticTestEnv(t *testing.T, notifyOrigin string) (Service, *gorm.DB, context.Context) {
@@ -571,16 +612,20 @@ func TestDiagnoseMerchantProtocolErrorClassifications(t *testing.T) {
 			})
 			require.NoError(t, err)
 
+			runCtx := ctx
+			var armedCtx *armedDeadlineContext
+			if tc.name == "timeout_wrapped_as_unknown" {
+				armedCtx = newArmedDeadlineContext(ctx)
+				runCtx = armedCtx
+			}
 			svc.NewAdapter = func(channel.Merchant) (channel.Adapter, error) {
+				if armedCtx != nil {
+					// 在全部前置 DB/网关/Webhook 校验通过后、进入协议探针前确定性触发超时，消除 -race 下的墙钟抖动。
+					armedCtx.expire()
+				}
 				return diagnosticStubAdapter{queryFn: tc.queryFn}, nil
 			}
 
-			runCtx := ctx
-			if tc.name == "timeout_wrapped_as_unknown" {
-				var cancel context.CancelFunc
-				runCtx, cancel = context.WithTimeout(ctx, 25*time.Millisecond)
-				defer cancel()
-			}
 			diag, err := svc.diagnoseMerchant(runCtx, saved.Id, func(context.Context, string) error { return nil })
 			require.NoError(t, err)
 			require.False(t, diag.Healthy)

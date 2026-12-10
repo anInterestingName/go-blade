@@ -88,6 +88,13 @@ func TestNacosIntegrationConfigs(t *testing.T) {
 		t.Fatal("resource 配置缺少 MinIO 允许主机或 CryptoMasterKey")
 	}
 
+	sysCfg := nacosServiceConfig("system")
+	if !strings.Contains(sysCfg, "RuntimeSettings:") ||
+		!strings.Contains(sysCfg, "Caller: service-auth") ||
+		!strings.Contains(sysCfg, "Namespaces: [auth]") {
+		t.Fatalf("system 配置缺少 service-auth 的 RuntimeSettings 授权:\n%s", sysCfg)
+	}
+
 	for _, expectedTenant := range []string{"000000", "100001", "100002", "200001", "200002", "300001", "330001"} {
 		if !strings.Contains(integrationRPCTenants, expectedTenant) {
 			t.Fatalf("integrationRPCTenants 缺少测试租户 %s", expectedTenant)

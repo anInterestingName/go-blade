@@ -120,12 +120,12 @@ func mySubscriptionSummaryWithAccount(
 	if err := subscriptionRows(ctx, tx).Where("owner_user_id = ?", owner).
 		Select(
 			"COALESCE(SUM(CASE WHEN plan_id > 0 AND renewal_subscription_id IS NULL THEN 1 ELSE 0 END), 0) AS total_count, "+
-				"COALESCE(MAX(CASE WHEN vpn_account_id = ? AND renewal_subscription_id IS NULL AND cancel_state = 0 AND superseded_by_id IS NULL AND ("+maxExpiryExpr+") > ? AND plan_id > 0 THEN ("+maxExpiryExpr+") END), 0) AS purchased_until, "+
-				"COALESCE(MIN(CASE WHEN vpn_account_id = ? AND renewal_subscription_id IS NULL AND cancel_state = 0 AND superseded_by_id IS NULL AND ("+maxExpiryExpr+") > ? AND plan_id > 0 AND status = ? THEN starts_at END), 0) AS next_period_start, "+
+				"COALESCE(MAX(CASE WHEN vpn_account_id = ? AND renewal_subscription_id IS NULL AND cancel_state = 0 AND superseded_by_id IS NULL AND ("+maxExpiryExpr+") > ? AND plan_id > 0 AND (status = ? OR (status = ? AND holds_slot = ? AND starts_at > 0)) THEN ("+maxExpiryExpr+") END), 0) AS purchased_until, "+
+				"COALESCE(MIN(CASE WHEN vpn_account_id = ? AND renewal_subscription_id IS NULL AND cancel_state = 0 AND superseded_by_id IS NULL AND ("+maxExpiryExpr+") > ? AND plan_id > 0 AND status = ? AND holds_slot = ? AND starts_at > 0 THEN starts_at END), 0) AS next_period_start, "+
 				"COALESCE(SUM(CASE WHEN vpn_account_id = ? AND plan_id > 0 AND renewal_subscription_id IS NULL AND cancel_state = 0 AND status BETWEEN ? AND ? THEN 1 ELSE 0 END), 0) AS unresolved, "+
 				"COALESCE(SUM(CASE WHEN vpn_account_id = ? AND change_type = ? AND cancel_state = 0 AND status BETWEEN ? AND ? THEN 1 ELSE 0 END), 0) AS pending_upgrade",
-			account.ID, nowUnix,
-			account.ID, nowUnix, subscriptionQueued,
+			account.ID, nowUnix, subscriptionDelivered, subscriptionQueued, subscriptionSlotFree,
+			account.ID, nowUnix, subscriptionQueued, subscriptionSlotFree,
 			account.ID, subscriptionSending, subscriptionConfirming,
 			account.ID, "upgrade", subscriptionQueued, subscriptionConfirming,
 		).Scan(&agg).Error; err != nil {
