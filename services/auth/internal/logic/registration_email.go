@@ -122,26 +122,36 @@ func (l *RegisterLogic) registrationCheckRate(ctx context.Context, ip string) er
 	if ip == "" || len(ip) > 100 {
 		return xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "缺少可信客户端IP", "A trusted client IP address is required")
 	}
+	unavailableErr := xerr.NewErrMsg("查重服务暂不可用")
+	if l == nil || l.svcCtx == nil {
+		return unavailableErr
+	}
 	// 与发信限频隔离，正常填写表单不会消耗验证码发送额度。
 	now := time.Now().Unix()
 	e := NewEmailLogic(l.svcCtx)
-	for _, limit := range []struct {
-		key     string
-		maximum int64
-	}{
-		{e.emailHash("registration-check", tenant.FromTenant(ctx), ip), 30},
-		{e.emailHash("registration-check", tenant.FromTenant(ctx)), 300},
-	} {
-		row := model.EmailRate{Key: limit.key, TenantID: tenant.FromTenant(ctx), Count: 1, ExpiresAt: now + 60}
+	tid := tenant.FromTenant(ctx)
+	rules := []emailRateLimitRule{
+		{key: e.emailHash("registration-check", tid, ip), window: 60, max: 30},
+		{key: e.emailHash("registration-check", tid), window: 60, max: 300},
+	}
+	limitedErr := xerr.NewLocalizedCodeError(ctx, xerr.TooManyRequests, "检查过于频繁，请稍后重试", "Too many checks. Please try again later.")
+	if l.svcCtx.Redis != nil {
+		return limitEmailRateRulesRedis(ctx, l.svcCtx.Redis, rules, now, unavailableErr, limitedErr)
+	}
+	if l.svcCtx.DB == nil {
+		return unavailableErr
+	}
+	for _, limit := range rules {
+		row := model.EmailRate{Key: limit.key, TenantID: tid, Count: 1, ExpiresAt: now + limit.window}
 		err := l.svcCtx.DB.WithContext(ctx).Clauses(emailRateUpsert(now, row.ExpiresAt)).Create(&row).Error
 		if err != nil {
-			return xerr.NewErrMsg("查重服务暂不可用")
+			return unavailableErr
 		}
 		if err = l.svcCtx.DB.WithContext(ctx).Where(emailKey(limit.key)).First(&row).Error; err != nil {
-			return xerr.NewErrMsg("查重服务暂不可用")
+			return unavailableErr
 		}
-		if row.Count > limit.maximum {
-			return xerr.NewLocalizedCodeError(ctx, xerr.TooManyRequests, "检查过于频繁，请稍后重试", "Too many checks. Please try again later.")
+		if row.Count > limit.max {
+			return limitedErr
 		}
 	}
 	return nil

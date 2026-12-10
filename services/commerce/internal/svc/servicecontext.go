@@ -31,6 +31,7 @@ import (
 	"github.com/go-blade/services/commerce/internal/persistence"
 	"github.com/go-blade/services/commerce/internal/schema"
 	"github.com/go-blade/services/commerce/internal/servicefulfillment"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"gorm.io/gorm"
@@ -45,6 +46,8 @@ type ServiceContext struct {
 	Config config.Config
 	// DB 是同库本地事务的连接池，不在请求中执行 DDL。
 	DB *gorm.DB
+	// Redis 是可选共享 Redis 客户端（启用 Redis 时注入，供跨副本共享水位等状态使用）。
+	Redis *zeroredis.Redis
 	// Store 是带经营租户与写入约束的内部持久化入口。
 	Store *persistence.Store
 	// CardKeys 是已校验的持久卡密密钥环，缺失时库存不就绪。
@@ -148,6 +151,9 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 	if c.Redis.Enabled != nil && *c.Redis.Enabled {
 		if err = d.initRedis(c.Redis); err != nil {
 			return nil, errors.New("commerce Redis initialization failed")
+		}
+		if rds, rErr := redis.GetRedis(); rErr == nil {
+			s.Redis = rds
 		}
 		pingRedis := d.pingRedis
 		if pingRedis == nil {

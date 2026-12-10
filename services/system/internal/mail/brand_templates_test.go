@@ -281,7 +281,13 @@ func TestTemplates_ListSaveSanitizePreviewResetAndOptimisticLock(t *testing.T) {
 	require.Equal(t, []string{"code"}, prevMissing.GetMissingRequiredVariables())
 	require.Equal(t, []string{"badVar"}, prevMissing.GetUnknownVariables())
 
-	// 7. ResetTemplate：逻辑删除租户覆盖并失效缓存，随后允许再次自定义覆盖（验证部分唯一索引兼容）。
+	// 7. ResetTemplate：逻辑删除租户覆盖并失效缓存，随后允许再次自定义覆盖（验证部分唯一索引与 P1-7 Generation 写栅栏兼容）。
+	// 先预热当前 revision=2 的自定义模板至 Redis。
+	warmTpl, err := env.svc.loadTenantTemplateRecord(ctx, "000000", pkgmail.SceneAuthLoginCode, pkgmail.LocaleZHCN)
+	require.NoError(t, err)
+	require.True(t, warmTpl.Found)
+	require.Equal(t, int64(2), warmTpl.Revision)
+
 	_, err = env.svc.ResetTemplate(ctx, "000000", &mailv1.ResetMailTemplateRequest{
 		SceneCode: pkgmail.SceneAuthLoginCode,
 		Locale:    pkgmail.LocaleZHCN,
@@ -300,6 +306,12 @@ func TestTemplates_ListSaveSanitizePreviewResetAndOptimisticLock(t *testing.T) {
 	require.Zero(t, resetResp.GetRevision())
 	require.Equal(t, pkgmail.FormatHTML, resetResp.GetFormat())
 
+	// P1-7 关键路径：Reset 后空查回源命中负缓存（Found=false），紧接着 SaveTemplate 重建（revision 归 1），
+	// 不得因历史 revision=2 触发 stale_skip，再次读取必须立即可见新模板。
+	resetLoaded, err := env.svc.loadTenantTemplateRecord(ctx, "000000", pkgmail.SceneAuthLoginCode, pkgmail.LocaleZHCN)
+	require.NoError(t, err)
+	require.False(t, resetLoaded.Found)
+
 	// 恢复默认后再次自定义应成功创建新行（revision=0 -> 1）。
 	reSaved, err := env.svc.SaveTemplate(ctx, "000000", &mailv1.SaveMailTemplateRequest{
 		SceneCode:  pkgmail.SceneAuthLoginCode,
@@ -313,6 +325,12 @@ func TestTemplates_ListSaveSanitizePreviewResetAndOptimisticLock(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, reSaved.GetIsCustomized())
 	require.Equal(t, int64(1), reSaved.GetRevision())
+
+	reloaded, err := env.svc.loadTenantTemplateRecord(ctx, "000000", pkgmail.SceneAuthLoginCode, pkgmail.LocaleZHCN)
+	require.NoError(t, err)
+	require.True(t, reloaded.Found, "重建 revision=1 模板后缓存不得被历史版本栅栏 stale_skip")
+	require.Equal(t, int64(1), reloaded.Revision)
+	require.Equal(t, "【{{brandName}}】重新自定义", reloaded.Subject)
 
 	// 8. 未自定义场景模板走 ErrNotFound 30s 负缓存，SaveTemplate 后立即失效。
 	tplKey := TemplateCacheKey("100001", pkgmail.SceneAuthLoginCode, pkgmail.LocaleENUS)

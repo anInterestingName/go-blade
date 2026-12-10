@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -48,25 +47,22 @@ func (s *SystemServer) ListVPNOptions(ctx context.Context, req *v1.ListVPNOption
 		return nil, status.Error(codes.Unavailable, "VPN 选择项暂不可用")
 	}
 	ctx = database.WithSensitiveSQL(database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll}))
+	policy, err := s.resolveBusinessAccess(ctx, &v1.ResolveBusinessAccessRequest{
+		Permission: permission, TargetTenantId: target,
+	})
+	if err != nil {
+		return nil, err
+	}
 	out := &v1.ListVPNOptionsResponse{}
-	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		policy, err := s.withDB(tx).resolveBusinessAccess(ctx, &v1.ResolveBusinessAccessRequest{
-			Permission: permission, TargetTenantId: target,
-		})
-		if err != nil {
-			return err
-		}
-		selectScopedUsers := permission == vpnv1.PermissionAccountCreate || permission == vpnv1.PermissionSubscriptionGrant
-		if selectScopedUsers {
-			target = tenant.FromTenant(ctx)
-		}
-		if target == "" {
-			out.Tenants, err = listVPNTenantOptions(ctx, tx, keyword)
-		} else {
-			out.Users, err = listVPNUserOptions(ctx, tx, target, keyword, policy, selectScopedUsers)
-		}
-		return err
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	selectScopedUsers := permission == vpnv1.PermissionAccountCreate || permission == vpnv1.PermissionSubscriptionGrant
+	if selectScopedUsers {
+		target = tenant.FromTenant(ctx)
+	}
+	if target == "" {
+		out.Tenants, err = listVPNTenantOptions(ctx, s.svcCtx.DB, keyword)
+	} else {
+		out.Users, err = listVPNUserOptions(ctx, s.svcCtx.DB, target, keyword, policy, selectScopedUsers)
+	}
 	if err != nil {
 		if _, ok := status.FromError(err); ok {
 			return nil, err

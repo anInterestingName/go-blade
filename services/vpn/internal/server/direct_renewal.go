@@ -206,7 +206,7 @@ func (s *Server) confirmDirectRenewal(ctx context.Context, row subscription) {
 		}).Error
 	})
 	if err == nil && row.VPNAccountID != nil && row.RenewalSubscriptionID != nil {
-		s.invalidateSubLink(ctx, row.TenantID, *row.VPNAccountID, *row.RenewalSubscriptionID)
+		s.invalidateSubLink(ctx, row.TenantID, row.PanelKey, *row.VPNAccountID, *row.RenewalSubscriptionID)
 	}
 }
 

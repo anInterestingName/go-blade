@@ -67,10 +67,69 @@ func regionTreeCacheKey(parentFilter string) (string, bool) {
 	if parentFilter == "" {
 		return "tree:all", true
 	}
-	return "tree:" + parentFilter, true
+	return "sub:" + parentFilter, true
+}
+
+func findRegionSubtree(nodes []*systemv1.RegionInfo, parentFilter string) []*systemv1.RegionInfo {
+	if parentFilter == "" {
+		return nodes
+	}
+	if children, found := findRegionChildrenByCode(nodes, parentFilter); found {
+		return children
+	}
+	var matched []*systemv1.RegionInfo
+	collectRegionsByParentCode(nodes, parentFilter, &matched)
+	return matched
+}
+
+func findRegionChildrenByCode(nodes []*systemv1.RegionInfo, code string) ([]*systemv1.RegionInfo, bool) {
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		if node.Code == code {
+			return node.Children, true
+		}
+		if children, found := findRegionChildrenByCode(node.Children, code); found {
+			return children, true
+		}
+	}
+	return nil, false
+}
+
+func collectRegionsByParentCode(nodes []*systemv1.RegionInfo, parentCode string, out *[]*systemv1.RegionInfo) {
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		if node.ParentCode == parentCode {
+			*out = append(*out, node)
+		}
+		collectRegionsByParentCode(node.Children, parentCode, out)
+	}
 }
 
 func (s *SystemServer) loadRegionTree(ctx context.Context, parentFilter string) ([]*systemv1.RegionInfo, error) {
+	if parentFilter != "" {
+		if cacheKey, ok := regionTreeCacheKey(parentFilter); ok && s.regionTreeCache != nil {
+			tree, err := s.regionTreeCache.GetOrLoadInScopeWithGeneration(ctx, regionTreeCacheScope, cacheKey, 30*time.Minute, func(loadCtx context.Context) ([]*systemv1.RegionInfo, error) {
+				// 优先从全局 tree:all 派生子树，避免每个父编码冷缓存重复全表扫描 blade_region。
+				allTree, err := s.loadRegionTree(loadCtx, "")
+				if err != nil {
+					return nil, err
+				}
+				sub := findRegionSubtree(allTree, parentFilter)
+				if len(sub) == 0 {
+					return nil, cache.ErrNotFound
+				}
+				return sub, nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			return svc.CloneRegionTree(tree), nil
+		}
+	}
 	load := func(loadCtx context.Context) ([]*systemv1.RegionInfo, error) {
 		var regions []model.Region
 		if err := s.svcCtx.DB.WithContext(loadCtx).Model(&model.Region{}).

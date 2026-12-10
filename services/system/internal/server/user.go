@@ -82,33 +82,30 @@ func (s *SystemServer) getUserSnapshot(ctx context.Context, userID int64, identi
 		if identityOnly {
 			var hit bool
 			snap, hit, err = s.rbacActorCache.GetInScope(ctx, tid, uidKey)
-			if errors.Is(err, cache.ErrNotFound) {
-				return svc.RBACActorSnapshot{}, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
-			}
 			if err == nil && hit {
 				snap = svc.CloneRBACActorSnapshot(snap)
-				if snap.User.GetStatus() != 1 {
+				if snap.User == nil || snap.User.GetStatus() != 1 {
 					return svc.RBACActorSnapshot{}, status.Error(codes.PermissionDenied, "账号已被冻结")
 				}
+				snap.Permissions = nil
 				return snap, nil
 			}
-			snap, err = s.loadUserSnapshotFromDB(ctx, userID, true)
+			if !errors.Is(err, cache.ErrNotFound) {
+				snap, err = s.loadUserSnapshotFromDB(ctx, userID, true)
+			}
 		} else {
 			snap, err = s.rbacActorCache.GetOrLoadInScopeWithGeneration(ctx, tid, uidKey, 45*time.Second, func(loadCtx context.Context) (svc.RBACActorSnapshot, error) {
 				return s.loadUserSnapshotFromDB(loadCtx, userID, false)
 			})
-			if errors.Is(err, cache.ErrNotFound) {
-				return svc.RBACActorSnapshot{}, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
-			}
 			if err == nil {
 				snap = svc.CloneRBACActorSnapshot(snap)
 			}
 		}
 	} else {
 		snap, err = s.loadUserSnapshotFromDB(ctx, userID, identityOnly)
-		if errors.Is(err, cache.ErrNotFound) {
-			return svc.RBACActorSnapshot{}, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
-		}
+	}
+	if errors.Is(err, cache.ErrNotFound) {
+		return svc.RBACActorSnapshot{}, status.Error(codes.NotFound, i18n.Text(ctx, "用户不存在", "User not found"))
 	}
 	if err != nil {
 		return svc.RBACActorSnapshot{}, err
@@ -123,6 +120,7 @@ func (s *SystemServer) getUserSnapshot(ctx context.Context, userID int64, identi
 }
 
 func (s *SystemServer) loadUserSnapshotFromDB(ctx context.Context, userID int64, identityOnly bool) (svc.RBACActorSnapshot, error) {
+	ctx = database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
 	var user model.User
 	err := s.svcCtx.DB.WithContext(ctx).Where("id = ? AND is_deleted = 0", userID).First(&user).Error
 	if err != nil {
@@ -867,6 +865,7 @@ func (s *SystemServer) resolveTenantInitPassword(ctx context.Context) string {
 	}
 	tid := tenant.FromTenant(ctx)
 	loadFromDB := func(loadCtx context.Context) (string, error) {
+		loadCtx = database.WithDataScope(loadCtx, database.DataScope{Type: database.DataScopeAll})
 		if !sysHasTable(s.svcCtx.DB, &model.Param{}, "blade_param") {
 			return "", cache.ErrNotFound
 		}

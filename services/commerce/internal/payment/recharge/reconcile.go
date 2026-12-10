@@ -190,54 +190,71 @@ func transactionDiscrepancyKind(row orderRow, fact channel.Payment) string {
 
 func reconcileTransactions(ctx context.Context, session *domain.Session, route configuration.Route, adapter channel.Adapter, since time.Time) error {
 	var errs error
-	var lastID snowflake.ID
 	recheckBefore := domain.Now().Add(-reconcileRecheckInterval)
-	for {
-		if ctx.Err() != nil {
-			return errors.Join(errs, ctx.Err())
-		}
-		var rows []orderRow
-		if err := orderQuery(session).
-			Where("p.merchant_id = ? AND p.paid_at >= ? AND p.state = 'PAID' AND (p.reconciled_at IS NULL OR p.reconciled_at <= ?) AND p.id > ?",
-				route.MerchantID, since, recheckBefore, lastID).
-			Order("p.id ASC").Limit(reconcilePageSize).Find(&rows).Error; err != nil {
-			return errors.Join(errs, err)
-		}
-		if len(rows) == 0 {
-			break
-		}
-		reconciledIDs := make([]snowflake.ID, 0, len(rows))
-		for _, row := range rows {
-			lastID = row.PaymentID
+	passes := []struct {
+		where string
+		args  []any
+	}{
+		{
+			where: "p.merchant_id = ? AND p.paid_at >= ? AND p.state = 'PAID' AND p.reconciled_at IS NULL AND p.id > ?",
+			args:  []any{route.MerchantID, since},
+		},
+		{
+			where: "p.merchant_id = ? AND p.paid_at >= ? AND p.state = 'PAID' AND p.reconciled_at IS NOT NULL AND p.reconciled_at <= ? AND p.id > ?",
+			args:  []any{route.MerchantID, since, recheckBefore},
+		},
+	}
+	for _, pass := range passes {
+		var lastID snowflake.ID
+		for {
 			if ctx.Err() != nil {
+				return errors.Join(errs, ctx.Err())
+			}
+			var rows []orderRow
+			args := append(append([]any(nil), pass.args...), lastID)
+			if err := orderQuery(session).
+				Where(pass.where, args...).
+				Order("p.id ASC").Limit(reconcilePageSize).Find(&rows).Error; err != nil {
+				return errors.Join(errs, err)
+			}
+			if len(rows) == 0 {
 				break
 			}
-			fact, err := adapter.QueryPayment(ctx, row.MerchantOrderNo)
-			if err != nil {
-				errs = errors.Join(errs, err)
-				continue
-			}
-			if kind := transactionDiscrepancyKind(row, fact); kind != "" {
-				if dErr := recordDiscrepancy(session, row.Channel, row.MerchantID, row.PaymentID, kind, row.MerchantOrderNo); dErr != nil {
-					errs = errors.Join(errs, dErr)
+			reconciledIDs := make([]snowflake.ID, 0, len(rows))
+			for _, row := range rows {
+				lastID = row.PaymentID
+				if ctx.Err() != nil {
+					break
+				}
+				fact, err := adapter.QueryPayment(ctx, row.MerchantOrderNo)
+				if err != nil {
+					errs = errors.Join(errs, err)
 					continue
 				}
+				if fact.State != channel.PaymentUnknown {
+					if kind := transactionDiscrepancyKind(row, fact); kind != "" {
+						if dErr := recordDiscrepancy(session, row.Channel, row.MerchantID, row.PaymentID, kind, row.MerchantOrderNo); dErr != nil {
+							errs = errors.Join(errs, dErr)
+							continue
+						}
+					}
+					reconciledIDs = append(reconciledIDs, row.PaymentID)
+				}
 			}
-			reconciledIDs = append(reconciledIDs, row.PaymentID)
-		}
-		if len(reconciledIDs) > 0 {
-			now := domain.Now()
-			if err := session.Table("payment_order").
-				Where("id IN ?", reconciledIDs).
-				Updates(map[string]any{"reconciled_at": now, "update_time": now}).Error; err != nil {
-				errs = errors.Join(errs, err)
+			if len(reconciledIDs) > 0 {
+				now := domain.Now()
+				if err := session.Table("payment_order").
+					Where("id IN ?", reconciledIDs).
+					Updates(map[string]any{"reconciled_at": now, "update_time": now}).Error; err != nil {
+					errs = errors.Join(errs, err)
+				}
 			}
-		}
-		if ctx.Err() != nil {
-			return errors.Join(errs, ctx.Err())
-		}
-		if len(rows) < reconcilePageSize {
-			break
+			if ctx.Err() != nil {
+				return errors.Join(errs, ctx.Err())
+			}
+			if len(rows) < reconcilePageSize {
+				break
+			}
 		}
 	}
 	return errors.Join(errs, reconcileRefundFacts(ctx, session, route, adapter, since))
@@ -248,70 +265,85 @@ func reconcileRefundFacts(ctx context.Context, session *domain.Session, route co
 		return nil
 	}
 	var errs error
-	var lastID snowflake.ID
 	recheckBefore := domain.Now().Add(-reconcileRecheckInterval)
-	for {
-		if ctx.Err() != nil {
-			return errors.Join(errs, ctx.Err())
-		}
-		var rows []struct {
-			ID               snowflake.ID
-			PaymentID        snowflake.ID
-			MerchantRefundNo string
-			ChannelRefundNo  string
-			MerchantOrderNo  string
-			ChannelTradeNo   string
-			AmountFen        int64
-		}
-		if err := session.DB.Table("blade_commerce_payment_refund AS f").
-			Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id AND p.merchant_id = f.merchant_id").
-			Joins("JOIN blade_commerce_recharge_order AS r ON r.tenant_id = p.tenant_id AND r.id = p.recharge_id AND r.is_deleted = 0").
-			Where("f.tenant_id = ? AND f.merchant_id = ? AND f.state = 'SUCCEEDED' AND f.refunded_at >= ? AND (f.reconciled_at IS NULL OR f.reconciled_at <= ?) AND f.id > ?",
-				session.Tenant, route.MerchantID, since, recheckBefore, lastID).
-			Order("f.id ASC").Limit(reconcilePageSize).
-			Select("f.id, f.payment_id, f.merchant_refund_no, COALESCE(f.channel_refund_no, '') AS channel_refund_no, p.merchant_order_no, p.channel_trade_no, r.amount_fen").
-			Find(&rows).Error; err != nil {
-			return errors.Join(errs, err)
-		}
-		if len(rows) == 0 {
-			break
-		}
-		reconciledIDs := make([]snowflake.ID, 0, len(rows))
-		for _, row := range rows {
-			lastID = row.ID
+	passes := []struct {
+		where string
+		args  []any
+	}{
+		{
+			where: "f.tenant_id = ? AND f.merchant_id = ? AND f.state = 'SUCCEEDED' AND f.refunded_at >= ? AND f.reconciled_at IS NULL AND f.id > ?",
+			args:  []any{session.Tenant, route.MerchantID, since},
+		},
+		{
+			where: "f.tenant_id = ? AND f.merchant_id = ? AND f.state = 'SUCCEEDED' AND f.refunded_at >= ? AND f.reconciled_at IS NOT NULL AND f.reconciled_at <= ? AND f.id > ?",
+			args:  []any{session.Tenant, route.MerchantID, since, recheckBefore},
+		},
+	}
+	for _, pass := range passes {
+		var lastID snowflake.ID
+		for {
 			if ctx.Err() != nil {
+				return errors.Join(errs, ctx.Err())
+			}
+			var rows []struct {
+				ID               snowflake.ID
+				PaymentID        snowflake.ID
+				MerchantRefundNo string
+				ChannelRefundNo  string
+				MerchantOrderNo  string
+				ChannelTradeNo   string
+				AmountFen        int64
+			}
+			args := append(append([]any(nil), pass.args...), lastID)
+			if err := session.DB.Table("blade_commerce_payment_refund AS f").
+				Joins("JOIN blade_commerce_payment_order AS p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id AND p.merchant_id = f.merchant_id").
+				Joins("JOIN blade_commerce_recharge_order AS r ON r.tenant_id = p.tenant_id AND r.id = p.recharge_id AND r.is_deleted = 0").
+				Where(pass.where, args...).
+				Order("f.id ASC").Limit(reconcilePageSize).
+				Select("f.id, f.payment_id, f.merchant_refund_no, COALESCE(f.channel_refund_no, '') AS channel_refund_no, p.merchant_order_no, p.channel_trade_no, r.amount_fen").
+				Find(&rows).Error; err != nil {
+				return errors.Join(errs, err)
+			}
+			if len(rows) == 0 {
 				break
 			}
-			req := channel.RefundRequest{OrderNo: row.MerchantOrderNo, TradeNo: row.ChannelTradeNo,
-				RefundNo: row.MerchantRefundNo, AmountFen: row.AmountFen}
-			fact, err := adapter.QueryRefund(ctx, req)
-			if err != nil {
-				errs = errors.Join(errs, err)
-				continue
-			}
-			if fact.State != channel.RefundUnknown {
-				if fact.State != channel.RefundSucceeded || !validRefundFact(req, fact) || fact.ChannelNumber != row.ChannelRefundNo {
-					if dErr := recordDiscrepancy(session, route.Channel, route.MerchantID, row.PaymentID, "REFUND_MISMATCH", row.MerchantRefundNo); dErr != nil {
-						errs = errors.Join(errs, dErr)
-						continue
-					}
+			reconciledIDs := make([]snowflake.ID, 0, len(rows))
+			for _, row := range rows {
+				lastID = row.ID
+				if ctx.Err() != nil {
+					break
 				}
-				reconciledIDs = append(reconciledIDs, row.ID)
+				req := channel.RefundRequest{OrderNo: row.MerchantOrderNo, TradeNo: row.ChannelTradeNo,
+					RefundNo: row.MerchantRefundNo, AmountFen: row.AmountFen}
+				fact, err := adapter.QueryRefund(ctx, req)
+				if err != nil {
+					errs = errors.Join(errs, err)
+					continue
+				}
+				if fact.State != channel.RefundUnknown {
+					if fact.State != channel.RefundSucceeded || !validRefundFact(req, fact) || fact.ChannelNumber != row.ChannelRefundNo {
+						if dErr := recordDiscrepancy(session, route.Channel, route.MerchantID, row.PaymentID, "REFUND_MISMATCH", row.MerchantRefundNo); dErr != nil {
+							errs = errors.Join(errs, dErr)
+							continue
+						}
+					}
+					reconciledIDs = append(reconciledIDs, row.ID)
+				}
 			}
-		}
-		if len(reconciledIDs) > 0 {
-			now := domain.Now()
-			if err := session.Table("payment_refund").
-				Where("id IN ?", reconciledIDs).
-				Updates(map[string]any{"reconciled_at": now, "update_time": now}).Error; err != nil {
-				errs = errors.Join(errs, err)
+			if len(reconciledIDs) > 0 {
+				now := domain.Now()
+				if err := session.Table("payment_refund").
+					Where("id IN ?", reconciledIDs).
+					Updates(map[string]any{"reconciled_at": now, "update_time": now}).Error; err != nil {
+					errs = errors.Join(errs, err)
+				}
 			}
-		}
-		if ctx.Err() != nil {
-			return errors.Join(errs, ctx.Err())
-		}
-		if len(rows) < reconcilePageSize {
-			break
+			if ctx.Err() != nil {
+				return errors.Join(errs, ctx.Err())
+			}
+			if len(rows) < reconcilePageSize {
+				break
+			}
 		}
 	}
 	return errs

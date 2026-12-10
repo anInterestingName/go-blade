@@ -509,6 +509,22 @@ func TestPreviewPurchaseBatchSingleGetUserAndSingleTx(t *testing.T) {
 		require.Equal(t, commerceFulfillmentDisabled, res.GetReason())
 		require.False(t, res.GetEligible())
 	}
+
+	// 验证批量项中混入合法非数字 VersionId（如测试/历史非雪花引用 "legacy-non-numeric"）时，仅该项返回 version_not_found，不阻断同批其余有效项。
+	settingsReader.enabled = true
+	mixedResp, err := backend.PreviewPurchaseBatch(ctx, &fulfillmentv1.PreviewPurchaseBatchRequest{
+		BuyerId: fmt.Sprintf("%d", buyerID),
+		Items: []*fulfillmentv1.PreviewPurchaseBatchItem{
+			{ProductId: "5001", VersionId: v1ID.String(), Quantity: 1},
+			{ProductId: "5009", VersionId: "legacy-non-numeric", Quantity: 1},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, mixedResp.GetResults(), 2)
+	require.True(t, mixedResp.GetResults()[0].GetEligible())
+	require.Empty(t, mixedResp.GetResults()[0].GetReason())
+	require.False(t, mixedResp.GetResults()[1].GetEligible())
+	require.Equal(t, "version_not_found", mixedResp.GetResults()[1].GetReason())
 }
 
 // TestListAccountsBoundedPaginationAndConcurrentPanelBatches 验证 ListAccounts 在 includeSummary/status 筛选时按有界分片扫描且并发拉取 50 用户批次。

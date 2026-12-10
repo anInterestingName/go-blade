@@ -16,6 +16,7 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 )
 
@@ -27,6 +28,8 @@ type Service struct {
 	Tenant string
 	// Directory 提供商城列表所需的用户摘要。
 	Directory UserDirectory
+	// Redis 是可选共享 Redis 客户端，用于多副本共享用户目录增量同步水位。
+	Redis *zeroredis.Redis
 }
 
 // LockAccount 按固定唯一键锁账户，开户只允许由已验证的目标主体触发。

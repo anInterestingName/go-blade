@@ -433,6 +433,7 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 	var recipient, code string
 	var releaseRateKey string
 	var releaseWindowExpiresAt int64
+	boundEmail := false
 	out := &authv1.EmailCodeResponse{Accepted: true, NextAction: "login"}
 	valid := false
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -511,6 +512,7 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 			if err := s.bindFlowEmail(ctx, tx, &u, row.Email); err != nil {
 				return err
 			}
+			boundEmail = true
 			if row.Purpose == "enroll" {
 				// 绑定码与发送窗口使用同一签发时间。仅释放这次绑定占用的窗口，保留后续发信的窗口。
 				windowExpiresAt := row.ExpiresAt - emailFlowLifetimeSeconds + emailRecipientWindowSeconds
@@ -535,13 +537,18 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 	if !valid {
 		return nil, nil, flowInvalid(ctx)
 	}
+	if boundEmail && user != nil && s.svcCtx != nil {
+		s.svcCtx.InvalidateUserAuthCaches(ctx, user.TenantID, user.ID.Int64())
+	}
 	if releaseRateKey != "" {
-		if relErr := s.releaseEmailRecipientRate(ctx, releaseRateKey, releaseWindowExpiresAt); relErr != nil {
+		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		if relErr := s.releaseEmailRecipientRate(relCtx, releaseRateKey, releaseWindowExpiresAt); relErr != nil {
 			logger.Component("auth.email_flow").Warn(ctx, "release email recipient rate window failed",
 				logger.Event("auth.email_flow.rate_release.failed"),
 				logger.Err(relErr),
 			)
 		}
+		relCancel()
 	}
 	if next != nil {
 		// 第二阶段实际收件人也使用共享邮箱窗口；不重复累计IP和租户窗口。

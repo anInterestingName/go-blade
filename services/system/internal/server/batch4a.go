@@ -144,6 +144,8 @@ func (s *SystemServer) UpdateUserInfo(ctx context.Context, req *systemv1.UpdateU
 	if updated.Name != name || updated.RealName != realName || updated.Email != email || updated.Phone != phone || updated.Avatar != avatar {
 		return nil, status.Error(codes.Aborted, "个人资料已变化，请重新加载")
 	}
+	s.invalidateRBACActorUsers(ctx, updated.TenantID, updated.ID.Int64())
+	s.publishRBACChangedForTenant(ctx, updated.TenantID, "update_user_info", nil, []int64{updated.ID.Int64()})
 	return &systemv1.UpdateUserInfoResponse{
 		User: toUserInfo(&updated),
 	}, nil

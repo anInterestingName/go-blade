@@ -2613,6 +2613,8 @@ message ListCommerceUsersRequest {
   string keyword = 3;
   // 按精确用户ID集合批量查询（最多100条）
   repeated int64 owner_ids = 4 [(blade.v1.field).id_string = true];
+  // 按更新时间增量过滤（UTC 毫秒时间戳；>0 仅返回 update_time >= 该时刻的同租户未删除用户，0 不过滤）
+  int64 updated_after_unix_ms = 5;
 }
 
 // CommerceUser 返回积分管理所需的用户摘要。
@@ -2628,6 +2630,8 @@ message CommerceUser {
 message ListCommerceUsersResponse {
   repeated CommerceUser users = 1;
   int64 next_after_id = 2 [(blade.v1.field).id_string = true];
+  // 服务端查库发起前记录的 UTC 毫秒时间戳，供调用方按单时钟域推进下轮增量水位
+  int64 server_time_unix_ms = 3;
 }
 
 // ReferencedUserPurpose 声明业务服务装配用户名称的具体用途。

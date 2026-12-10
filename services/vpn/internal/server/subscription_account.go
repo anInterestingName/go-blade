@@ -146,7 +146,7 @@ func (s *Server) applySubscriptionToAccount(ctx context.Context, row subscriptio
 			"lease_token":       0,
 		})
 		if res.Error == nil && res.RowsAffected == 1 {
-			s.invalidateSubLinksForAccount(save, row.TenantID, account.ID)
+			s.invalidateSubLinksForAccount(save, row.TenantID, account.PanelKey, account.ID)
 		}
 		return
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/payment/channel"
+	"github.com/go-blade/services/commerce/internal/payment/configuration"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -302,4 +303,233 @@ func TestCompensatePendingRefundNotifications_PerfBE09_PaginationSingleLookupAnd
 	require.NoError(t, svc.CompensatePendingRefundNotifications(context.Background()))
 	require.Len(t, desk.sent, 1)
 	require.Equal(t, newID.Int64(), desk.sent[0].GetBizId())
+}
+
+// TestDirectFulfillDispatcher_DrainBeforeSubmitRaceAndTimeoutCancel 验证 P1-8 修复：
+// 1) Drain 早于 Submit 时，Submit 立即返回 false 且不启动孤儿 worker；
+// 2) 并发 Submit + Drain 无 data race / panic；
+// 3) Drain 超时取消时，池级 baseCtx 联动取消正在阻塞的异步任务。
+func TestDirectFulfillDispatcher_DrainBeforeSubmitRaceAndTimeoutCancel(t *testing.T) {
+	// 1. 先 Drain 再 Submit
+	d1 := NewDirectFulfillDispatcher(4, 8)
+	require.NoError(t, d1.Drain(context.Background()))
+	var ran atomic.Bool
+	require.False(t, d1.Submit(context.Background(), func(context.Context) { ran.Store(true) }))
+	require.False(t, ran.Load())
+
+	// 2. 并发 Submit + Drain（-race）
+	for round := 0; round < 32; round++ {
+		d := NewDirectFulfillDispatcher(4, 16)
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = d.Submit(context.Background(), func(context.Context) {})
+			}()
+		}
+		drainErrCh := make(chan error, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			drainErrCh <- d.Drain(context.Background())
+		}()
+		wg.Wait()
+		require.NoError(t, <-drainErrCh)
+		require.False(t, d.Submit(context.Background(), func(context.Context) {}))
+	}
+
+	// 3. Drain 超时取消阻塞中的任务上下文
+	d3 := NewDirectFulfillDispatcher(1, 2)
+	started := make(chan struct{})
+	taskCanceled := make(chan struct{})
+	require.True(t, d3.Submit(context.WithoutCancel(context.Background()), func(taskCtx context.Context) {
+		close(started)
+		<-taskCtx.Done()
+		close(taskCanceled)
+	}))
+	<-started
+
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer drainCancel()
+	err := d3.Drain(drainCtx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	select {
+	case <-taskCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("Drain 超时后必须取消在途 taskCtx 防止访问已关闭资源")
+	}
+}
+
+// TestReconcileTransactions_PaymentUnknownDoesNotMarkReconciledAt 验证 PaymentUnknown 结果不写入 reconciled_at。
+func TestReconcileTransactions_PaymentUnknownDoesNotMarkReconciledAt(t *testing.T) {
+	svc, db := unitSQLiteService(t)
+	ctx, session := svc.systemSession(context.Background())
+	now := domain.Now()
+	since := now.Add(-24 * time.Hour)
+
+	require.NoError(t, db.Table("blade_commerce_recharge_order").Create(map[string]any{
+		"id": 91001, "buyer_id": 701, "buyer_dept_id": 8, "account_id": 21001,
+		"request_id": "req-unknown-reconcile", "request_hash": make([]byte, 32),
+		"package_name": "测试包", "amount_fen": 100, "currency": channel.CNY, "points": 100,
+		"credit_state": "CREDITED", "tenant_id": "shop",
+		"create_user": 701, "create_dept": 8, "create_time": now, "update_user": 701, "update_time": now,
+	}).Error)
+	require.NoError(t, db.Table("blade_commerce_payment_order").Create(map[string]any{
+		"id": 92001, "recharge_id": 91001, "merchant_id": 9605, "channel": channel.EpayV2,
+		"merchant_revision": 1, "credential_version": 1, "method": channel.Alipay, "terminal": channel.Desktop,
+		"merchant_order_no": "MORD_UNKNOWN_1", "channel_trade_no": "TR_UNKNOWN_1", "state": "PAID",
+		"paid_at": now, "expires_at": now.Add(time.Hour),
+		"tenant_id": "shop", "create_time": now, "update_time": now,
+	}).Error)
+
+	adapter := &perfReconcileAdapter{
+		expectedPaid: map[string]channel.Payment{
+			"MORD_UNKNOWN_1": {State: channel.PaymentUnknown},
+		},
+	}
+	err := reconcileTransactions(ctx, session, configuration.Route{MerchantID: 9605, Channel: channel.EpayV2}, adapter, since)
+	require.NoError(t, err)
+
+	var row struct {
+		ReconciledAt *time.Time
+	}
+	require.NoError(t, db.Table("blade_commerce_payment_order").Select("reconciled_at").Where("id = ?", 92001).Take(&row).Error)
+	require.Nil(t, row.ReconciledAt, "PaymentUnknown 不得写入 reconciled_at")
+}
+
+// TestDirectFulfillDispatcher_DrainTimeoutCancelsQueuedTasks 验证 Drain 超时取消 poolCtx 后，
+// 队列中尚未开始的排队任务在阻塞任务释放后全部跳过执行（0 次执行）。
+func TestDirectFulfillDispatcher_DrainTimeoutCancelsQueuedTasks(t *testing.T) {
+	d := NewDirectFulfillDispatcher(1, 4)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	blockingDone := make(chan struct{})
+	require.True(t, d.Submit(context.Background(), func(context.Context) {
+		close(started)
+		<-release
+		close(blockingDone)
+	}))
+	<-started
+
+	var queuedExecuted atomic.Int32
+	for i := 0; i < 3; i++ {
+		require.True(t, d.Submit(context.Background(), func(context.Context) {
+			queuedExecuted.Add(1)
+		}))
+	}
+
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer drainCancel()
+	err := d.Drain(drainCtx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	close(release)
+	<-blockingDone
+	d.wg.Wait()
+
+	require.EqualValues(t, 0, queuedExecuted.Load(), "Drain 超时取消 poolCtx 后，3 个排队任务必须 0 次执行")
+}
+
+// TestReconcile_TwoPassCursorCoverageSingleQueryEach 验证拆分为 IS NULL 与 IS NOT NULL 两段游标分页后，
+// 单轮对账精准覆盖两类付款单与退款单（含交叉 ID、Unknown 保留 NULL 与近期已对账跳过），且每条符合条件的记录仅查单 1 次。
+func TestReconcile_TwoPassCursorCoverageSingleQueryEach(t *testing.T) {
+	svc, db := unitSQLiteService(t)
+	ctx, session := svc.systemSession(context.Background())
+	now := domain.Now()
+	since := now.Add(-48 * time.Hour)
+	recentRecheck := now.Add(-2 * time.Hour)
+	staleRecheck := now.Add(-25 * time.Hour)
+
+	const merchantID = snowflake.ID(9620)
+	adapter := &perfReconcileAdapter{
+		expectedPaid:    make(map[string]channel.Payment),
+		expectedRefunds: make(map[string]channel.Refund),
+	}
+
+	// 交叉构造 Pass 2 (stale) 与 Pass 1 (NULL) 的 ID，验证两段独立游标互不遗漏、且 Pass 1 更新后不被 Pass 2 重复查单。
+	cases := []struct {
+		idOffset int64
+		recAt    *time.Time
+		unknown  bool
+	}{
+		{idOffset: 1, recAt: &staleRecheck},
+		{idOffset: 2, recAt: nil},
+		{idOffset: 3, recAt: &recentRecheck},
+		{idOffset: 4, recAt: nil, unknown: true},
+		{idOffset: 5, recAt: &staleRecheck},
+		{idOffset: 6, recAt: nil},
+	}
+
+	for _, tc := range cases {
+		rid := 95000 + tc.idOffset
+		pid := 96000 + tc.idOffset
+		rfid := 97000 + tc.idOffset
+		orderNo := fmt.Sprintf("TWOPASS_ORD_%d", tc.idOffset)
+		tradeNo := fmt.Sprintf("TWOPASS_TR_%d", tc.idOffset)
+		refundNo := fmt.Sprintf("TWOPASS_RF_%d", tc.idOffset)
+		chRefNo := fmt.Sprintf("TWOPASS_CHRF_%d", tc.idOffset)
+
+		require.NoError(t, db.Table("blade_commerce_recharge_order").Create(map[string]any{
+			"id": rid, "buyer_id": 701, "buyer_dept_id": 8, "account_id": 22000 + tc.idOffset,
+			"request_id": "req-" + orderNo, "request_hash": make([]byte, 32),
+			"package_name": "两段对账包", "amount_fen": 1000, "currency": channel.CNY, "points": 1000,
+			"credit_state": "CREDITED", "tenant_id": "shop", "create_time": now, "update_time": now,
+		}).Error)
+		require.NoError(t, db.Table("blade_commerce_payment_order").Create(map[string]any{
+			"id": pid, "recharge_id": rid, "merchant_id": merchantID, "channel": channel.EpayV2,
+			"merchant_revision": 1, "credential_version": 1, "method": channel.Alipay, "terminal": channel.Desktop,
+			"merchant_order_no": orderNo, "channel_trade_no": tradeNo, "state": "PAID",
+			"paid_at": now.Add(-30 * time.Minute), "reconciled_at": tc.recAt, "expires_at": now.Add(time.Hour),
+			"tenant_id": "shop", "create_time": now, "update_time": now,
+		}).Error)
+		require.NoError(t, db.Table("blade_commerce_payment_refund").Create(map[string]any{
+			"id": rfid, "payment_id": pid, "merchant_id": merchantID,
+			"request_id": "req-" + refundNo, "reason": "twopass",
+			"merchant_refund_no": refundNo, "channel_refund_no": chRefNo,
+			"state": "SUCCEEDED", "refunded_at": now.Add(-20 * time.Minute), "reconciled_at": tc.recAt,
+			"initiator_type": "ADMIN", "hold_mode": "NONE", "revision": 2,
+			"tenant_id": "shop", "create_time": now, "update_time": now,
+		}).Error)
+
+		if tc.unknown {
+			adapter.expectedPaid[orderNo] = channel.Payment{State: channel.PaymentUnknown}
+			adapter.expectedRefunds[refundNo] = channel.Refund{State: channel.RefundUnknown}
+		} else {
+			adapter.expectedPaid[orderNo] = channel.Payment{
+				OrderNo: orderNo, TradeNo: tradeNo, AmountFen: 1000, Currency: channel.CNY,
+				State: channel.PaymentPaid, PaidAt: now.Add(-30 * time.Minute),
+			}
+			adapter.expectedRefunds[refundNo] = channel.Refund{
+				OrderNo: orderNo, TradeNo: tradeNo, RefundNo: refundNo, ChannelNumber: chRefNo,
+				AmountFen: 1000, Currency: channel.CNY, State: channel.RefundSucceeded, RefundedAt: now.Add(-20 * time.Minute),
+			}
+		}
+	}
+
+	route := configuration.Route{MerchantID: merchantID, Channel: channel.EpayV2}
+	require.NoError(t, reconcileTransactions(ctx, session, route, adapter, since))
+
+	// Pass 1 (IS NULL): 2, 4, 6; Pass 2 (IS NOT NULL AND <= recheckBefore): 1, 5; 3 在窗口内跳过。
+	expectedPayOrder := []string{
+		"TWOPASS_ORD_2", "TWOPASS_ORD_4", "TWOPASS_ORD_6",
+		"TWOPASS_ORD_1", "TWOPASS_ORD_5",
+	}
+	expectedRefOrder := []string{
+		"TWOPASS_RF_2", "TWOPASS_RF_4", "TWOPASS_RF_6",
+		"TWOPASS_RF_1", "TWOPASS_RF_5",
+	}
+	require.Equal(t, expectedPayOrder, adapter.paymentQueries, "付款对账应先 Pass 1 (NULL) 再 Pass 2 (recheck)，且每条仅查 1 次")
+	require.Equal(t, expectedRefOrder, adapter.refundQueries, "退款对账应先 Pass 1 (NULL) 再 Pass 2 (recheck)，且每条仅查 1 次")
+
+	// Unknown 记录保持 NULL，其余符合条件记录均已更新 reconciled_at。
+	var nullCount int64
+	require.NoError(t, db.Table("blade_commerce_payment_order").
+		Where("merchant_id = ? AND reconciled_at IS NULL", merchantID).Count(&nullCount).Error)
+	require.EqualValues(t, 1, nullCount)
+	var refundNullCount int64
+	require.NoError(t, db.Table("blade_commerce_payment_refund").
+		Where("merchant_id = ? AND reconciled_at IS NULL", merchantID).Count(&refundNullCount).Error)
+	require.EqualValues(t, 1, refundNullCount)
 }

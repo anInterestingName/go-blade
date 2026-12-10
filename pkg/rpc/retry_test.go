@@ -93,3 +93,49 @@ func TestClientResilienceInterceptor_JitteredBackoffAndCancel(t *testing.T) {
 	require.Equal(t, codes.Canceled, status.Code(err))
 	require.Less(t, time.Since(start), 45*time.Millisecond)
 }
+
+// TestClientResilienceInterceptor_BackoffCancelDoesNotRecordBreakerSuccess 验证退避期取消 Context 时不会将下游 Unavailable 误记为熔断成功。
+func TestClientResilienceInterceptor_BackoffCancelDoesNotRecordBreakerSuccess(t *testing.T) {
+	unavail := status.Error(codes.Unavailable, "downstream unavailable")
+
+	t.Run("StateClosed", func(t *testing.T) {
+		breaker := NewCircuitBreaker(BreakerConfig{FailureThreshold: 2, OpenTimeout: 100 * time.Millisecond})
+		interceptor := ClientResilienceInterceptor(ClientConfig{MaxRetries: 2, Breaker: breaker})
+
+		// 先记 1 次失败，熔断器仍处于闭合态。
+		breaker.RecordFailure()
+		require.Equal(t, StateClosed, breaker.State())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := interceptor(ctx, "/example.Service/ClosedCancelBackoff", nil, nil, nil, func(callCtx context.Context, method string, req, reply any, connection *grpc.ClientConn, options ...grpc.CallOption) error {
+			time.AfterFunc(2*time.Millisecond, cancel)
+			return unavail
+		})
+		require.Equal(t, codes.Canceled, status.Code(err))
+		require.Equal(t, StateOpen, breaker.State())
+	})
+
+	t.Run("StateHalfOpen", func(t *testing.T) {
+		breaker := NewCircuitBreaker(BreakerConfig{
+			FailureThreshold: 1,
+			OpenTimeout:      20 * time.Millisecond,
+			HalfOpenMaxCalls: 1,
+		})
+		interceptor := ClientResilienceInterceptor(ClientConfig{MaxRetries: 2, Breaker: breaker})
+
+		breaker.RecordFailure()
+		require.Equal(t, StateOpen, breaker.State())
+		time.Sleep(25 * time.Millisecond)
+		require.Equal(t, StateHalfOpen, breaker.State())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := interceptor(ctx, "/example.Service/HalfOpenCancelBackoff", nil, nil, nil, func(callCtx context.Context, method string, req, reply any, connection *grpc.ClientConn, options ...grpc.CallOption) error {
+			time.AfterFunc(2*time.Millisecond, cancel)
+			return unavail
+		})
+		require.Equal(t, codes.Canceled, status.Code(err))
+		require.Equal(t, StateOpen, breaker.State())
+	})
+}

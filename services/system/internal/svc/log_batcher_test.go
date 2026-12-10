@@ -21,6 +21,7 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
@@ -341,4 +342,214 @@ func TestLogConsumers_ShutdownFlushDrainsBufferedLogs(t *testing.T) {
 	require.NoError(t, auditHandler(context.Background(), mq.Message{ID: "799999", Topic: auditlog.AuditEventTopic, Payload: latePayload}))
 	require.NoError(t, db.WithContext(tenant.WithCrossTenant(context.Background())).Model(&model.AuditLog{}).Count(&storedAudit).Error)
 	require.Equal(t, int64(auditN+1), storedAudit)
+}
+
+// TestLogConsumers_RedisStreamBatchThroughput_And_TenantFallback 验证 P1-2 修复：
+// 真实 RedisStreamBroker 通过 BatchBroker.SubscribeBatch 整批拉取并投递 300 条审计日志，
+// 远低于 2s 内全部入库且 DB 批次调用次数 << 300，XPending 清零，同时保留 msg.TenantID 兜底透传。
+func TestLogConsumers_RedisStreamBatchThroughput_And_TenantFallback(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	mr := miniredis.RunT(t)
+	_, err := pkgredis.InitRedis(pkgredis.Config{Host: mr.Addr(), Type: zeroredis.NodeType})
+	require.NoError(t, err)
+
+	db := openLogBatchTestDB(t, "audit_stream_batch_300.db")
+	var createCalls atomic.Int32
+	require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:count_stream_batch_create", func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == (model.AuditLog{}).TableName() {
+			createCalls.Add(1)
+		}
+	}))
+
+	broker, err := mq.NewRedisStreamBroker(mq.Config{
+		Driver:       mq.DriverRedis,
+		ServiceName:  "service-system-batch",
+		BlockTimeout: 30 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	svcCtx := &ServiceContext{DB: db, MQBroker: broker}
+	svcCtx.RegisterAuditLogConsumer()
+	t.Cleanup(func() {
+		_ = svcCtx.CloseLogConsumers(context.Background())
+		_ = broker.Close(context.Background())
+	})
+
+	const total = 300
+	start := time.Now()
+	for i := 0; i < total; i++ {
+		tid := "100001"
+		entryTenant := "100001"
+		if i == 0 {
+			// 验证 entry.TenantID 为空时 SubscribeBatch 仍从 msg.TenantID 继承 "shop"。
+			tid = "shop"
+			entryTenant = ""
+		}
+		pubCtx := tenant.WithTenant(context.Background(), tid)
+		require.NoError(t, broker.Publish(pubCtx, auditlog.AuditEventTopic, auditlog.Entry{
+			ID:          snowflake.ID(900000 + int64(i)),
+			TenantID:    entryTenant,
+			ServiceName: "service-gateway",
+			Method:      "GET",
+			Path:        fmt.Sprintf("/blade-system/throughput/%d", i),
+			StatusCode:  200,
+		}))
+	}
+
+	require.Eventually(t, func() bool {
+		var cnt int64
+		if qErr := db.WithContext(tenant.WithCrossTenant(context.Background())).Model(&model.AuditLog{}).Count(&cnt).Error; qErr != nil {
+			return false
+		}
+		return cnt == total
+	}, 2*time.Second, 15*time.Millisecond, "300 条审计日志应通过 SubscribeBatch 微批在 2s 内全部落库")
+
+	elapsed := time.Since(start)
+	require.Less(t, elapsed, 2*time.Second)
+	require.Less(t, createCalls.Load(), int32(60), "微批聚合应显著降低 DB CreateInBatches 调用次数")
+
+	var first model.AuditLog
+	require.NoError(t, db.WithContext(tenant.WithCrossTenant(context.Background())).Where("id = ?", snowflake.ID(900000)).Take(&first).Error)
+	require.Equal(t, "shop", first.TenantID, "SubscribeBatch 中 entry.TenantID 为空时必须继承 msg.TenantID")
+
+	// 确保所有消费消息均已 XAck，Pending 为 0。
+	inspectCli := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = inspectCli.Close() })
+	require.Eventually(t, func() bool {
+		res, pErr := inspectCli.XPending(context.Background(), mq.RedisStreamKeyPrefix+auditlog.AuditEventTopic, "service-system-audit").Result()
+		return pErr == nil && res != nil && res.Count == 0
+	}, 2*time.Second, 15*time.Millisecond)
+}
+
+// TestLogBatcher_P1_3_FlushCloseRace_And_PoisonIsolation 验证 P1-3 修复：
+// 1) 高并发 Flush + Close 无死锁无 data race；
+// 2) \x00 与非法 UTF-8 控制字符被安全清洗；
+// 3) 10 条批次中含 1 条不可恢复毒丸时二分隔离，其余 9 条成功落盘且仅毒丸返回错误。
+func TestLogBatcher_P1_3_FlushCloseRace_And_PoisonIsolation(t *testing.T) {
+	// 1. 并发 Flush + Close 竞态压测（100 轮）
+	for round := 0; round < 100; round++ {
+		b := newLogBatcher[int](10, 5*time.Millisecond, func(_ context.Context, batch []int) []error {
+			return make([]error, len(batch))
+		})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			_ = b.Submit(context.Background(), 1)
+		}()
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := b.Flush(ctx); err != nil {
+				t.Errorf("round %d Flush failed: %v", round, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := b.Close(ctx); err != nil {
+				t.Errorf("round %d Close failed: %v", round, err)
+			}
+		}()
+		wg.Wait()
+	}
+
+	// 2. \x00 与非法 UTF-8 清洗 + 10 条含 1 毒丸二分隔离
+	db := openLogBatchTestDB(t, "poison_isolation.db")
+	svcCtx := &ServiceContext{DB: db}
+
+	poisonID := snowflake.ID(950004)
+	poisonErr := errors.New("simulated malformed row")
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:inject_single_poison", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != (model.AuditLog{}).TableName() {
+			return
+		}
+		if rows, ok := tx.Statement.Dest.(*[]model.AuditLog); ok && rows != nil {
+			for _, row := range *rows {
+				if row.ID == poisonID {
+					_ = tx.AddError(poisonErr)
+					return
+				}
+			}
+		}
+	}))
+
+	records := make([]model.AuditLog, 10)
+	for i := 0; i < 10; i++ {
+		records[i] = model.AuditLog{
+			ID:          snowflake.ID(950000 + int64(i)),
+			TenantID:    "100001",
+			Method:      "POST",
+			Path:        fmt.Sprintf("/poison/%d\x00bad\xff", i),
+			RequestBody: "body\x00with\xffinvalid",
+		}
+	}
+	errs := svcCtx.persistAuditLogBatch(context.Background(), records)
+	require.Len(t, errs, 10)
+	for i := 0; i < 10; i++ {
+		if i == 4 {
+			require.Error(t, errs[i], "毒丸记录必须返回 error 阻止 XAck")
+		} else {
+			require.NoError(t, errs[i], "同批正常记录第 %d 条应隔离落库成功并返回 nil", i)
+		}
+	}
+
+	var rows []model.AuditLog
+	require.NoError(t, db.WithContext(tenant.WithCrossTenant(context.Background())).Order("id asc").Find(&rows).Error)
+	require.Len(t, rows, 9)
+	require.Equal(t, "/poison/0bad", rows[0].Path)
+	require.Equal(t, "bodywithinvalid", rows[0].RequestBody)
+}
+
+// TestLogBatcher_ClosedBypassTimeout 验证关闭后旁路直写：
+// 1) 调用方 ctx 无 deadline 时自动注入 defaultLogBatchPersistTimeout (15s) 并在返回后 cancel；
+// 2) 调用方 ctx 已有更短 deadline 时保留原有 deadline。
+func TestLogBatcher_ClosedBypassTimeout(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		capturedCtxs []context.Context
+		deadlines    []time.Time
+		hasDeadlines []bool
+	)
+	b := newLogBatcher[int](10, 50*time.Millisecond, func(ctx context.Context, batch []int) []error {
+		dl, ok := ctx.Deadline()
+		mu.Lock()
+		capturedCtxs = append(capturedCtxs, ctx)
+		deadlines = append(deadlines, dl)
+		hasDeadlines = append(hasDeadlines, ok)
+		mu.Unlock()
+		return make([]error, len(batch))
+	})
+
+	require.NoError(t, b.Close(context.Background()))
+
+	// 1. 无 deadline 的 ctx：应注入约 15s 超时并在 Submit 返回后释放 cancel
+	beforeNoDL := time.Now()
+	require.NoError(t, b.Submit(context.Background(), 1))
+
+	mu.Lock()
+	require.Len(t, capturedCtxs, 1)
+	require.True(t, hasDeadlines[0], "closed 旁路直写无 deadline 的 ctx 必须自动设置超时")
+	remain := deadlines[0].Sub(beforeNoDL)
+	require.Greater(t, remain, defaultLogBatchPersistTimeout-2*time.Second)
+	require.LessOrEqual(t, remain, defaultLogBatchPersistTimeout+time.Second)
+	require.ErrorIs(t, capturedCtxs[0].Err(), context.Canceled, "Submit 返回后 defer cancel() 必须已触发")
+	mu.Unlock()
+
+	// 2. 已有更短 deadline 的 ctx：应保留原 deadline
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelShort()
+	wantDL, _ := shortCtx.Deadline()
+
+	require.NoError(t, b.Submit(shortCtx, 2))
+
+	mu.Lock()
+	require.Len(t, capturedCtxs, 2)
+	require.True(t, hasDeadlines[1])
+	require.WithinDuration(t, wantDL, deadlines[1], 10*time.Millisecond)
+	mu.Unlock()
 }

@@ -226,7 +226,7 @@ func (c *InboxCleaner) RunOnce(ctx context.Context) (TableCleanupResult, error) 
 	cutoff := c.now().Add(-c.cfg.Retention())
 	batchSize := c.cfg.EffectiveBatchSize()
 	maxBatches := c.cfg.EffectiveMaxBatches()
-	const cond = "create_time <= ? AND is_read = ? AND action_status <> ?"
+	const cond = "is_deleted = 0 AND is_read = true AND action_status <> 'OPEN' AND create_time <= ?"
 
 	for result.Batches < maxBatches {
 		if err := ctx.Err(); err != nil {
@@ -235,7 +235,7 @@ func (c *InboxCleaner) RunOnce(ctx context.Context) (TableCleanupResult, error) 
 		var ids []int64
 		if err := c.db.WithContext(crossCtx).
 			Table(table).
-			Where(cond, cutoff, true, model.InboxActionStatusOpen).
+			Where(cond, cutoff).
 			Order("create_time ASC, id ASC").
 			Limit(batchSize).
 			Pluck("id", &ids).Error; err != nil {
@@ -247,7 +247,7 @@ func (c *InboxCleaner) RunOnce(ctx context.Context) (TableCleanupResult, error) 
 
 		delTx := c.db.WithContext(crossCtx).
 			Table(table).
-			Where("id IN ? AND "+cond, ids, cutoff, true, model.InboxActionStatusOpen).
+			Where("id IN ? AND "+cond, ids, cutoff).
 			Delete(&struct{}{})
 		if delTx.Error != nil {
 			return result, fmt.Errorf("删除过期已读收件箱批次失败: %w", delTx.Error)
@@ -262,7 +262,7 @@ func (c *InboxCleaner) RunOnce(ctx context.Context) (TableCleanupResult, error) 
 			var probe []int64
 			if err := c.db.WithContext(crossCtx).
 				Table(table).
-				Where(cond, cutoff, true, model.InboxActionStatusOpen).
+				Where(cond, cutoff).
 				Order("create_time ASC, id ASC").
 				Limit(1).
 				Pluck("id", &probe).Error; err != nil {

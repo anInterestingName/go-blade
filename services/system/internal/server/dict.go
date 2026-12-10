@@ -7,6 +7,7 @@ import (
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/cache"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
@@ -33,6 +34,7 @@ func (s *SystemServer) ListDicts(ctx context.Context, req *systemv1.ListDictsReq
 	}
 	if exact && value == "" && req.GetParentId() <= 0 && s.dictCache != nil {
 		rows, err := s.dictCache.read(ctx, code, func(loadCtx context.Context) ([]model.Dict, error) {
+			loadCtx = database.WithDataScope(loadCtx, database.DataScope{Type: database.DataScopeAll})
 			var group []model.Dict
 			err := s.dictQuery(loadCtx, code, true).Order("sort asc, id asc").Limit(maxPageSize + 1).Find(&group).Error
 			return group, err

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/httpclient"
@@ -22,29 +23,59 @@ const sybDateTime = "20060102150405"
 
 type allinpayAdapter struct {
 	merchant, app string
+	privateSDKKey string
+	publicSDKKey  string
+	orgID         string
 	pub           *rsa.PublicKey
+	http          *httpclient.Client
+	sdkOnce       sync.Once
 	sdk           *allinpay.Client
+	sdkErr        error
 }
 
 func newAllinpay(m Merchant, hc *httpclient.Client) (*allinpayAdapter, error) {
-	client, err := allinpay.NewClient(m.MerchantRef, m.AppRef, sdkKey(m.Fields["private_key"]), sdkKey(m.Fields["public_key"]), true)
-	if err != nil {
+	privSDK := sdkKey(m.Fields["private_key"])
+	pubSDK := sdkKey(m.Fields["public_key"])
+	pub := publicKey(m.Fields["public_key"])
+	if m.MerchantRef == "" || m.AppRef == "" || privSDK == "" || pubSDK == "" || privateKey(m.Fields["private_key"]) == nil || pub == nil {
 		return nil, ErrCredentials
 	}
-	client.SetOrgId(m.Fields["org_id"])
-	a := &allinpayAdapter{merchant: m.MerchantRef, app: m.AppRef, pub: publicKey(m.Fields["public_key"]), sdk: client}
-	x := sdkClient(hc, a.verifyResponse)
-	transport := x.HttpClient.Transport
-	x.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		// 收银宝的请求签名覆盖表单字段。GoPay 的 Close API 仍使用旧接口路径。
-		if req.URL.Path == "/apiweb/unitorder/close" {
-			req = req.Clone(req.Context())
-			req.URL.Path = "/apiweb/tranx/close"
+	return &allinpayAdapter{
+		merchant:      m.MerchantRef,
+		app:           m.AppRef,
+		privateSDKKey: privSDK,
+		publicSDKKey:  pubSDK,
+		orgID:         m.Fields["org_id"],
+		pub:           pub,
+		http:          hc,
+	}, nil
+}
+
+func (a *allinpayAdapter) clientSDK() (*allinpay.Client, error) {
+	a.sdkOnce.Do(func() {
+		client, err := allinpay.NewClient(a.merchant, a.app, a.privateSDKKey, a.publicSDKKey, true)
+		if err != nil {
+			a.sdkErr = ErrCredentials
+			return
 		}
-		return transport.RoundTrip(req)
-	}))
-	client.SetHttpClient(x)
-	return a, nil
+		client.SetOrgId(a.orgID)
+		x := sdkClient(a.http, a.verifyResponse)
+		transport := x.HttpClient.Transport
+		x.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			// 收银宝的请求签名覆盖表单字段。GoPay 的 Close API 仍使用旧接口路径。
+			if req.URL.Path == "/apiweb/unitorder/close" {
+				req = req.Clone(req.Context())
+				req.URL.Path = "/apiweb/tranx/close"
+			}
+			return transport.RoundTrip(req)
+		}))
+		client.SetHttpClient(x)
+		a.sdk = client
+	})
+	if a.sdkErr != nil {
+		return nil, a.sdkErr
+	}
+	return a.sdk, nil
 }
 
 func (a *allinpayAdapter) verifyFields(fields gopay.BodyMap) bool {
@@ -89,7 +120,11 @@ func (a *allinpayAdapter) Checkout(ctx context.Context, r CheckoutRequest) (Chec
 			return Checkout{State: PaymentUnknown}, ErrRequest
 		}
 	}
-	response, err := a.sdk.Pay(ctx, gopay.BodyMap{
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return Checkout{State: PaymentUnknown}, err
+	}
+	response, err := sdk.Pay(ctx, gopay.BodyMap{
 		"version": "11", "reqsn": r.OrderNo, "paytype": payType, "trxamt": strconv.FormatInt(r.AmountFen, 10),
 		"body": r.Subject, "notify_url": r.NotifyURL, "expiretime": r.ExpiresAt.In(chinaTime).Format(sybDateTime),
 	})
@@ -153,7 +188,11 @@ func (a *allinpayAdapter) QueryPayment(ctx context.Context, order string) (Payme
 	if !orderNumber.MatchString(order) {
 		return Payment{State: PaymentUnknown}, ErrRequest
 	}
-	row, err := a.sdk.Query(ctx, allinpay.OrderTypeReqSN, order)
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return Payment{State: PaymentUnknown}, err
+	}
+	row, err := sdk.Query(ctx, allinpay.OrderTypeReqSN, order)
 	if err != nil {
 		return Payment{State: PaymentUnknown}, channelError(err)
 	}
@@ -177,7 +216,11 @@ func (a *allinpayAdapter) ClosePayment(ctx context.Context, order string) (Payme
 	if !orderNumber.MatchString(order) {
 		return PaymentUnknown, ErrRequest
 	}
-	row, err := a.sdk.Close(ctx, gopay.BodyMap{"oldreqsn": order, "version": "11"})
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return PaymentUnknown, err
+	}
+	row, err := sdk.Close(ctx, gopay.BodyMap{"oldreqsn": order, "version": "11"})
 	if err != nil {
 		return PaymentUnknown, channelError(err)
 	}
@@ -224,7 +267,11 @@ func (a *allinpayAdapter) Refund(ctx context.Context, r RefundRequest) (Refund, 
 	} else {
 		body.Set("oldreqsn", r.OrderNo)
 	}
-	row, err := a.sdk.Refund(ctx, body)
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return Refund{State: RefundUnknown}, err
+	}
+	row, err := sdk.Refund(ctx, body)
 	if err != nil {
 		return Refund{State: RefundUnknown}, channelError(err)
 	}
@@ -261,7 +308,11 @@ func (a *allinpayAdapter) QueryRefund(ctx context.Context, r RefundRequest) (Ref
 	if err := validateRefund(r); err != nil {
 		return Refund{State: RefundUnknown}, err
 	}
-	row, err := a.sdk.Query(ctx, allinpay.OrderTypeReqSN, r.RefundNo)
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return Refund{State: RefundUnknown}, err
+	}
+	row, err := sdk.Query(ctx, allinpay.OrderTypeReqSN, r.RefundNo)
 	if err != nil {
 		return Refund{State: RefundUnknown}, channelError(err)
 	}

@@ -710,17 +710,38 @@ func handleImportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		var reader io.Reader
 		ct := strings.ToLower(r.Header.Get("Content-Type"))
 		if strings.Contains(ct, "multipart/form-data") {
-			if err := r.ParseMultipartForm(oss.DefaultMaxFileSize); err != nil {
+			mr, err := r.MultipartReader()
+			if err != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(err, &maxBytesErr) {
+					response.ResultResponse(ctx, w, nil, classifyImportReadError(ctx, err))
+					return
+				}
 				response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "解析上传表格表单失败", "Could not read the CSV upload form"))
 				return
 			}
-			if r.MultipartForm != nil {
-				defer func() {
-					_ = r.MultipartForm.RemoveAll()
-				}()
+			var file io.ReadCloser
+			for {
+				part, partErr := mr.NextPart()
+				if errors.Is(partErr, io.EOF) {
+					break
+				}
+				if partErr != nil {
+					var maxBytesErr *http.MaxBytesError
+					if errors.As(partErr, &maxBytesErr) {
+						response.ResultResponse(ctx, w, nil, classifyImportReadError(ctx, partErr))
+						return
+					}
+					response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "解析上传表格表单失败", "Could not read the CSV upload form"))
+					return
+				}
+				if part.FormName() == "file" {
+					file = part
+					break
+				}
+				_ = part.Close()
 			}
-			file, _, err := r.FormFile("file")
-			if err != nil {
+			if file == nil {
 				response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "未找到上传文件字段 file", "The upload form must include a file field"))
 				return
 			}

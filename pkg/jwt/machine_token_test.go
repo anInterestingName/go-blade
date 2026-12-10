@@ -313,4 +313,8 @@ func TestMachineTokenSource_CustomTimeoutAppliedToDefaultClient(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 15*time.Second, source.fetchTimeout)
 	require.Equal(t, 15*time.Second, source.client.Timeout)
+	tr, ok := source.client.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.Equal(t, 64, tr.MaxIdleConnsPerHost)
+	require.GreaterOrEqual(t, tr.MaxIdleConns, 128)
 }

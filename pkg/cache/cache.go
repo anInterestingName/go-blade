@@ -79,6 +79,8 @@ type Options struct {
 	ReadTimeout time.Duration
 	// WriteTimeout 单次 Redis 写操作额外超时上限（0 默认 300ms；< 0 关闭额外超时）。
 	WriteTimeout time.Duration
+	// LoaderTimeout Singleflight 异步回源执行超时上限（<= 0 默认使用 10s，绝不随 DefaultTTL 自动放大）。
+	LoaderTimeout time.Duration
 	// InvalidateTimeout 失效重试总超时预算（0 默认 2s；< 0 不施加额外超时），始终脱离请求取消信号。
 	InvalidateTimeout time.Duration
 	// InvalidationMaxAttempts 失效最大重试次数（<= 0 默认 3）。
@@ -129,6 +131,8 @@ type Cache[T any] struct {
 	ReadTimeout time.Duration
 	// WriteTimeout 单次 Redis 写超时
 	WriteTimeout time.Duration
+	// LoaderTimeout Singleflight 异步回源执行超时上限（<= 0 默认使用 10s）
+	LoaderTimeout time.Duration
 	// InvalidateTimeout 失效重试总超时
 	InvalidateTimeout time.Duration
 	// InvalidationMaxAttempts 失效最大尝试次数
@@ -301,6 +305,7 @@ func NewCache[T any](opts Options) *Cache[T] {
 		TTLJitterRatio:          jitter,
 		ReadTimeout:             readTimeout,
 		WriteTimeout:            writeTimeout,
+		LoaderTimeout:           opts.LoaderTimeout,
 		InvalidateTimeout:       invalidateTimeout,
 		InvalidationMaxAttempts: maxAttempts,
 		InvalidationBaseBackoff: baseBackoff,
@@ -332,9 +337,9 @@ func isTypedNil(v any) bool {
 
 func (c *Cache[T]) singleflight() *Singleflight[T] {
 	c.flightOnce.Do(func() {
-		flightTimeout := defaultFlightTimeout
-		if c.DefaultTTL > flightTimeout {
-			flightTimeout = c.DefaultTTL
+		flightTimeout := c.LoaderTimeout
+		if flightTimeout <= 0 {
+			flightTimeout = defaultFlightTimeout
 		}
 		c.flight = newSingleflightWithClone[T](flightTimeout, c.cloneFn)
 	})
@@ -383,6 +388,17 @@ func (c *Cache[T]) resolveTTL(ttl time.Duration) time.Duration {
 	return d
 }
 
+// capRemoteTTLForL1 在同时配置 MaxTTL 与 Opt-in LocalL1TTL 时扣减 L1 窗口，保证 Redis 剩余 TTL + LocalL1TTL <= MaxTTL。
+func (c *Cache[T]) capRemoteTTLForL1(d time.Duration) time.Duration {
+	if c.LocalL1TTL > 0 && c.MaxTTL > c.LocalL1TTL {
+		l2Cap := c.MaxTTL - c.LocalL1TTL
+		if d > l2Cap {
+			d = l2Cap
+		}
+	}
+	return d
+}
+
 func (c *Cache[T]) applyJitter(d time.Duration) time.Duration {
 	if d <= 0 {
 		d = DefaultTTL
@@ -415,9 +431,18 @@ func (c *Cache[T]) withWriteTimeout(ctx context.Context) (context.Context, conte
 }
 
 func (c *Cache[T]) withInvalidateTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	base := context.WithoutCancel(ctx)
-	if c.InvalidateTimeout > 0 {
-		return context.WithTimeout(base, c.InvalidateTimeout)
+	timeout := c.InvalidateTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem > 0 && (timeout <= 0 || rem < timeout) {
+			timeout = rem
+		}
+	}
+	if timeout > 0 {
+		return context.WithTimeout(base, timeout)
 	}
 	return base, func() {}
 }
@@ -574,6 +599,7 @@ func (c *Cache[T]) Set(ctx context.Context, key string, val T, ttl time.Duration
 	d := c.applyJitter(c.resolveTTL(ttl))
 
 	if rds := c.remoteStore(); rds != nil {
+		d = c.capRemoteTTLForL1(d)
 		start := time.Now()
 		writeCtx, cancel := c.withWriteTimeout(ctx)
 		rErr := execSetPX(writeCtx, rds, fk, string(b), d)

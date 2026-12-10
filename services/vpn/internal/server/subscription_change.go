@@ -232,7 +232,7 @@ func (s *Server) applyUpgradeSubscription(ctx context.Context, row subscription,
 		return
 	}
 	if row.VPNAccountID != nil {
-		s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, *row.SourceSubscriptionID)
-		s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, row.ID)
+		s.invalidateSubLink(save, row.TenantID, row.PanelKey, *row.VPNAccountID, *row.SourceSubscriptionID)
+		s.invalidateSubLink(save, row.TenantID, row.PanelKey, *row.VPNAccountID, row.ID)
 	}
 }

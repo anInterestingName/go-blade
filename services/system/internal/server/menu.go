@@ -9,6 +9,7 @@ import (
 	"github.com/go-blade/api/events"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/cache"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
@@ -333,6 +334,7 @@ func (s *SystemServer) invalidatePlatformMenusCache(ctx context.Context) {
 
 func (s *SystemServer) loadPlatformExclusiveMenuFilter(ctx context.Context) (map[int64]bool, map[int64]bool, error) {
 	load := func(loadCtx context.Context) (svc.PlatformExclusiveMenus, error) {
+		loadCtx = database.WithDataScope(loadCtx, database.DataScope{Type: database.DataScopeAll})
 		var allMenus []model.Menu
 		if err := s.svcCtx.DB.WithContext(loadCtx).
 			Select("id", "parent_id", "path", "category", "action").

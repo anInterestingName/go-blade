@@ -175,12 +175,13 @@ func NewRegionTreeCache(rds *zeroredis.Redis) *cache.Cache[[]*systemv1.RegionInf
 		disableLocal = true
 	}
 	return cache.NewCache[[]*systemv1.RegionInfo](cache.Options{
-		Service:            "system",
-		Domain:             "region",
-		Namespace:          "system:region_tree",
-		DefaultTTL:         30 * time.Minute,
-		NegativeTTL:        60 * time.Second,
-		MaxValueBytes:      512 * 1024,
+		Service:     "system",
+		Domain:      "region",
+		Namespace:   "system:region_tree",
+		DefaultTTL:  30 * time.Minute,
+		NegativeTTL: 60 * time.Second,
+		// 全量省市区树序列化后约数百 KiB 至 1 MiB 级，放宽上限至 2 MiB 避免正常全量树触发 ErrValueTooLarge。
+		MaxValueBytes:      2 * 1024 * 1024,
 		LocalL1TTL:         l1TTL,
 		DisableLocalMemory: disableLocal,
 		Remote:             remote,

@@ -11,6 +11,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	"github.com/go-blade/pkg/cache"
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -255,4 +256,102 @@ func TestLimitEmailRate_DBFallbackWhenRedisNil(t *testing.T) {
 	depErr := noDeps.limitEmailRate(ctx, "fallback@example.test", "192.0.2.99", emailRateAll, now)
 	require.Error(t, depErr)
 	assert.Equal(t, codes.Unavailable, status.Code(depErr))
+}
+
+func TestRegistrationCheckRate_RedisZeroDBWrites(t *testing.T) {
+	emailLogic, mr, _ := newEmailRateTestFixture(t, true)
+	ctx := tenant.WithTenant(context.Background(), "100001")
+	reg := NewRegisterLogic(ctx, emailLogic.svcCtx)
+
+	for i := 0; i < 30; i++ {
+		require.NoError(t, reg.registrationCheckRate(ctx, "198.51.100.88"))
+	}
+
+	var dbCount int64
+	require.NoError(t, emailLogic.svcCtx.DB.WithContext(ctx).Model(&model.EmailRate{}).Count(&dbCount).Error)
+	assert.Zero(t, dbCount, "P1-10: 启用 Redis 时 registrationCheckRate 不得写入数据库 blade_auth_email_rate")
+
+	ipKey := emailRateRedisKey(emailLogic.emailHash("registration-check", "100001", "198.51.100.88"))
+	require.True(t, mr.Exists(ipKey))
+	assert.Equal(t, "30", mr.HGet(ipKey, "count"))
+
+	rateErr := reg.registrationCheckRate(ctx, "198.51.100.88")
+	require.Error(t, rateErr)
+	var biz *xerr.CodeError
+	require.ErrorAs(t, rateErr, &biz)
+	assert.Equal(t, xerr.TooManyRequests, biz.GetCode())
+}
+
+func TestConsumeFlow_BindEmailInvalidatesSystemAndGatewayUserCaches(t *testing.T) {
+	logic, _, sink := newEmailRateTestFixture(t, true)
+	ctx := tenant.WithTenant(context.Background(), "100001")
+
+	hash, err := model.HashPassword("safe-password")
+	require.NoError(t, err)
+	require.NoError(t, logic.svcCtx.DB.WithContext(ctx).Create(&model.User{
+		ID:       1,
+		TenantID: "100001",
+		Account:  "alice",
+		Password: hash,
+		Status:   1,
+	}).Error)
+
+	// 在共享 miniredis 中预热与 System(system:rbac) 和 Gateway(gateway:user_id) 同键空间的用户缓存。
+	sysCache := cache.NewCache[string](cache.Options{
+		Service:            "system",
+		Domain:             "rbac",
+		Namespace:          "system:rbac",
+		EnableGlobalEpoch:  true,
+		DefaultTTL:         time.Minute,
+		DisableLocalMemory: true,
+		LocalL1TTL:         0,
+		Remote:             logic.svcCtx.Redis,
+	})
+	gwCache := cache.NewCache[string](cache.Options{
+		Service:            "gateway",
+		Domain:             "user_id",
+		Namespace:          "gateway:user_identity",
+		EnableGlobalEpoch:  true,
+		DefaultTTL:         time.Minute,
+		DisableLocalMemory: true,
+		LocalL1TTL:         0,
+		Remote:             logic.svcCtx.Redis,
+	})
+	_, err = sysCache.GetOrLoadInScopeWithGeneration(ctx, "100001", "1", time.Minute, func(context.Context) (string, error) {
+		return "alice-old-rbac", nil
+	})
+	require.NoError(t, err)
+	_, err = gwCache.GetOrLoadInScopeWithGeneration(ctx, "100001", "1", time.Minute, func(context.Context) (string, error) {
+		return "alice-old-gw", nil
+	})
+	require.NoError(t, err)
+
+	capRes, capErr := pkgcaptcha.GenerateCaptcha(ctx, time.Minute)
+	require.NoError(t, capErr)
+	startResp, err := logic.sendFlow(ctx, &authv1.SendEmailCodeRequest{
+		Purpose:     "enroll",
+		Account:     "alice",
+		Email:       "alice.bound@example.test",
+		Password:    "safe-password",
+		CaptchaKey:  capRes.Key,
+		CaptchaCode: capRes.Code,
+		ClientIp:    "192.0.2.44",
+	})
+	require.NoError(t, err)
+
+	_, _, err = logic.consumeFlow(ctx, &authv1.VerifyEmailCodeRequest{
+		Purpose:     "enroll",
+		Account:     "alice",
+		Password:    "safe-password",
+		Transaction: startResp.Transaction,
+		Code:        sink.lastCode,
+	}, "")
+	require.NoError(t, err)
+
+	_, hitSys, err := sysCache.GetInScope(ctx, "100001", "1")
+	require.NoError(t, err)
+	assert.False(t, hitSys, "P1-6: 邮箱绑定完成后必须立即失效 System(system:rbac) 单用户缓存")
+	_, hitGW, err := gwCache.GetInScope(ctx, "100001", "1")
+	require.NoError(t, err)
+	assert.False(t, hitGW, "P1-6: 邮箱绑定完成后必须立即失效 Gateway(gateway:user_id) 单用户缓存")
 }

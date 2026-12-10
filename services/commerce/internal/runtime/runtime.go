@@ -166,7 +166,7 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 		}
 	}
 	periodicServices := CommercePeriodicServices{
-		Accounts: asset.Service{DB: s.DB, Tenant: s.Config.OperatingTenantID, Directory: s.UserDirectory},
+		Accounts: asset.Service{DB: s.DB, Tenant: s.Config.OperatingTenantID, Directory: s.UserDirectory, Redis: s.Redis},
 		Payments: payments,
 	}
 	if s.DB != nil && s.DB.Dialector != nil && s.DB.Dialector.Name() == database.DriverPostgres && HasEnabledCommerceBackgroundJobs(s, periodicServices) {

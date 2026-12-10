@@ -32,9 +32,11 @@ type directFulfillTask struct {
 type DirectFulfillDispatcher struct {
 	workers   int
 	queueSize int
-	startOnce sync.Once
 	mu        sync.Mutex
+	started   bool
 	closed    bool
+	baseCtx   context.Context
+	cancel    context.CancelFunc
 	queue     chan directFulfillTask
 	wg        sync.WaitGroup
 }
@@ -55,41 +57,66 @@ func NewDirectFulfillDispatcher(workers, queueSize int) *DirectFulfillDispatcher
 
 var defaultDirectFulfillDispatcher = NewDirectFulfillDispatcher(defaultDirectFulfillWorkers, defaultDirectFulfillQueueSize)
 
-func (d *DirectFulfillDispatcher) ensureStarted() {
-	d.startOnce.Do(func() {
-		workers := d.workers
-		if workers <= 0 {
-			workers = defaultDirectFulfillWorkers
-		}
-		queueSize := d.queueSize
-		if queueSize <= 0 {
-			queueSize = defaultDirectFulfillQueueSize
-		}
-		d.queue = make(chan directFulfillTask, queueSize)
-		for range workers {
-			d.wg.Add(1)
-			go func() {
-				defer d.wg.Done()
-				for task := range d.queue {
-					d.runTask(task)
+// startLocked 必须在持有 d.mu 且确认 !d.closed 后调用，确保停机后的 Submit 绝不创建孤儿队列或泄漏工作协程。
+func (d *DirectFulfillDispatcher) startLocked() {
+	if d.started {
+		return
+	}
+	workers := d.workers
+	if workers <= 0 {
+		workers = defaultDirectFulfillWorkers
+	}
+	queueSize := d.queueSize
+	if queueSize <= 0 {
+		queueSize = defaultDirectFulfillQueueSize
+	}
+	baseCtx, cancel := context.WithCancel(context.Background())
+	d.baseCtx = baseCtx
+	d.cancel = cancel
+	d.queue = make(chan directFulfillTask, queueSize)
+	d.started = true
+	for range workers {
+		d.wg.Add(1)
+		go func(q <-chan directFulfillTask, poolCtx context.Context) {
+			defer d.wg.Done()
+			for task := range q {
+				if poolCtx != nil && poolCtx.Err() != nil {
+					return
 				}
-			}()
-		}
-	})
+				d.runTask(task, poolCtx)
+			}
+		}(d.queue, baseCtx)
+	}
 }
 
-func (d *DirectFulfillDispatcher) runTask(task directFulfillTask) {
+func (d *DirectFulfillDispatcher) runTask(task directFulfillTask, poolCtx context.Context) {
 	if task.fn == nil {
 		return
 	}
+	if poolCtx != nil && poolCtx.Err() != nil {
+		return
+	}
+	taskCtx := task.ctx
+	if taskCtx == nil {
+		taskCtx = context.Background()
+	}
+	if poolCtx != nil {
+		var cancelTask context.CancelFunc
+		taskCtx, cancelTask = context.WithCancel(taskCtx)
+		stopAfter := context.AfterFunc(poolCtx, cancelTask)
+		defer func() {
+			stopAfter()
+			cancelTask()
+		}()
+	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			directFulfillLogger.Error(task.ctx, "直付实收异步成交发生异常",
+			directFulfillLogger.Error(taskCtx, "直付实收异步成交发生异常",
 				logger.Event("commerce.direct_fulfill.panic"),
 			)
 		}
 	}()
-	task.fn(task.ctx)
+	task.fn(taskCtx)
 }
 
 // Submit 非阻塞投递异步成交任务；队列已满或调度器已停机时返回 false，由后台轮询接手兜底。
@@ -97,10 +124,15 @@ func (d *DirectFulfillDispatcher) Submit(ctx context.Context, fn func(context.Co
 	if d == nil || fn == nil {
 		return false
 	}
-	d.ensureStarted()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed || d.queue == nil {
+	if d.closed {
+		return false
+	}
+	if !d.started {
+		d.startLocked()
+	}
+	if d.queue == nil {
 		return false
 	}
 	select {
@@ -111,7 +143,7 @@ func (d *DirectFulfillDispatcher) Submit(ctx context.Context, fn func(context.Co
 	}
 }
 
-// Drain 拒绝新任务并排空队列与在途工作协程，直到全部完成或 ctx 超时取消。
+// Drain 拒绝新任务并排空队列与在途工作协程；全部完成或 ctx 超时取消时触发池级取消防止停机阶段继续访问已关闭依赖。
 func (d *DirectFulfillDispatcher) Drain(ctx context.Context) error {
 	if d == nil {
 		return nil
@@ -123,6 +155,7 @@ func (d *DirectFulfillDispatcher) Drain(ctx context.Context) error {
 			close(d.queue)
 		}
 	}
+	cancel := d.cancel
 	d.mu.Unlock()
 
 	done := make(chan struct{})
@@ -132,12 +165,21 @@ func (d *DirectFulfillDispatcher) Drain(ctx context.Context) error {
 	}()
 	if ctx == nil {
 		<-done
+		if cancel != nil {
+			cancel()
+		}
 		return nil
 	}
 	select {
 	case <-done:
+		if cancel != nil {
+			cancel()
+		}
 		return nil
 	case <-ctx.Done():
+		if cancel != nil {
+			cancel()
+		}
 		return ctx.Err()
 	}
 }

@@ -4,13 +4,16 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/snowflake"
@@ -18,7 +21,9 @@ import (
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/stretchr/testify/require"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -305,4 +310,142 @@ func TestSyncUserAccounts_PerfBE09_SnapshotDiffAndFallback(t *testing.T) {
 	require.NoError(t, svc.SyncUserAccounts(context.Background()))
 	require.NoError(t, db.WithContext(adminCtx).Table("blade_commerce_asset_account").Where("owner_id = ?", 2001).Select("owner_dept_id").Scan(&gotDept).Error)
 	require.EqualValues(t, 30, gotDept)
+}
+
+type incrementalUserEntry struct {
+	user        *systemv1.CommerceUser
+	updatedAtMs int64
+}
+
+type incrementalUserDirectoryStub struct {
+	mu           sync.Mutex
+	entries      []incrementalUserEntry
+	reqs         []*systemv1.ListCommerceUsersRequest
+	serverTimeMs atomic.Int64
+}
+
+func (c *incrementalUserDirectoryStub) ListCommerceUsers(_ context.Context, req *systemv1.ListCommerceUsersRequest, _ ...grpc.CallOption) (*systemv1.ListCommerceUsersResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cloned, ok := proto.Clone(req).(*systemv1.ListCommerceUsersRequest); ok {
+		c.reqs = append(c.reqs, cloned)
+	}
+	cutoff := req.GetUpdatedAfterUnixMs()
+	var out []*systemv1.CommerceUser
+	for _, entry := range c.entries {
+		if entry.user.GetId() <= req.GetAfterId() {
+			continue
+		}
+		if cutoff > 0 && entry.updatedAtMs < cutoff {
+			continue
+		}
+		if cloned, ok := proto.Clone(entry.user).(*systemv1.CommerceUser); ok {
+			out = append(out, cloned)
+		}
+	}
+	return &systemv1.ListCommerceUsersResponse{
+		Users:            out,
+		ServerTimeUnixMs: c.serverTimeMs.Load(),
+	}, nil
+}
+
+func (c *incrementalUserDirectoryStub) resetReqs() []*systemv1.ListCommerceUsersRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prev := c.reqs
+	c.reqs = nil
+	return prev
+}
+
+// TestSyncUserAccounts_SharedRedisWatermarkAcrossReplicas 验证多副本通过 Redis 共享增量水位、冷 Pod 增量下推以及 30m 过期全量兜底。
+func TestSyncUserAccounts_SharedRedisWatermarkAcrossReplicas(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rds := zeroredis.MustNewRedis(zeroredis.RedisConf{
+		Host: mr.Addr(),
+		Type: zeroredis.NodeType,
+	})
+
+	dbA, _ := openAssetPerfTestDB(t)
+	dbB, _ := openAssetPerfTestDB(t)
+	adminCtx := database.WithSensitiveSQL(jwt.WithClaims(tenant.WithTenant(context.Background(), "shop"), &jwt.BladeClaims{TenantID: "shop", UserID: 1, DeptID: 10, Category: jwt.TokenTypeAccess}))
+
+	baseMs := time.Now().UTC().UnixMilli()
+	oldUpdatedMs := baseMs - int64((2 * time.Minute).Milliseconds())
+	stub := &incrementalUserDirectoryStub{
+		entries: []incrementalUserEntry{
+			{user: &systemv1.CommerceUser{Id: 3001, DeptId: 10, Account: "u3001", Name: "甲", Status: 1}, updatedAtMs: oldUpdatedMs},
+			{user: &systemv1.CommerceUser{Id: 3002, DeptId: 20, Account: "u3002", Name: "乙", Status: 1}, updatedAtMs: oldUpdatedMs},
+		},
+	}
+	stub.serverTimeMs.Store(baseMs)
+
+	// 1. Pod A 首次全量同步并写入 Redis 共享水位。
+	svcA := Service{DB: dbA, Tenant: "shop", Directory: UserDirectory{Client: stub, BackgroundSync: true}, Redis: rds}
+	require.NoError(t, svcA.SyncUserAccounts(context.Background()))
+	reqsA := stub.resetReqs()
+	require.Len(t, reqsA, 1)
+	require.EqualValues(t, 0, reqsA[0].GetUpdatedAfterUnixMs(), "Pod A 首次无水位应触发全量同步")
+
+	wmKey, err := cache.FormatKey("commerce", "user_sync", "shop", "watermark")
+	require.NoError(t, err)
+	wmCache := getUserSyncWatermarkCache(rds)
+	wm, hit, err := wmCache.Get(context.Background(), wmKey)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.EqualValues(t, baseMs, wm.WatermarkMs)
+	require.Greater(t, wm.LastFullSyncMs, int64(0))
+
+	// 2. 模拟新变更：3001 变更部门至 40，新增 3003；3002 保持历史旧时间。
+	// Pod B 持有全新 DB 句柄（本地状态为空），共用 miniredis 后应仅发 1 次带 UpdatedAfterUnixMs > 0 的增量 RPC。
+	t1Ms := baseMs + 2000
+	stub.mu.Lock()
+	stub.entries[0].user.DeptId = 40
+	stub.entries[0].updatedAtMs = t1Ms
+	stub.entries = append(stub.entries, incrementalUserEntry{
+		user:        &systemv1.CommerceUser{Id: 3003, DeptId: 50, Account: "u3003", Name: "丙", Status: 1},
+		updatedAtMs: t1Ms,
+	})
+	stub.mu.Unlock()
+	stub.serverTimeMs.Store(t1Ms)
+
+	svcB := Service{DB: dbB, Tenant: "shop", Directory: UserDirectory{Client: stub, BackgroundSync: true}, Redis: rds}
+	require.NoError(t, svcB.SyncUserAccounts(context.Background()))
+	reqsB := stub.resetReqs()
+	require.Len(t, reqsB, 1)
+	require.Greater(t, reqsB[0].GetUpdatedAfterUnixMs(), int64(0), "Pod B 命中共享水位应下推增量 UpdatedAfterUnixMs")
+	require.EqualValues(t, baseMs-userSyncOverlapWindow.Milliseconds(), reqsB[0].GetUpdatedAfterUnixMs())
+
+	// 验证 Pod B 仅落库增量用户 3001(dept=40) 与 3003(dept=50)，未扫描历史未变更用户 3002。
+	var dept3001, dept3003, count3002 int64
+	require.NoError(t, dbB.WithContext(adminCtx).Table("blade_commerce_asset_account").Where("owner_id = ?", 3001).Select("owner_dept_id").Scan(&dept3001).Error)
+	require.EqualValues(t, 40, dept3001)
+	require.NoError(t, dbB.WithContext(adminCtx).Table("blade_commerce_asset_account").Where("owner_id = ?", 3003).Select("owner_dept_id").Scan(&dept3003).Error)
+	require.EqualValues(t, 50, dept3003)
+	require.NoError(t, dbB.WithContext(adminCtx).Table("blade_commerce_asset_account").Where("owner_id = ?", 3002).Count(&count3002).Error)
+	require.Zero(t, count3002)
+
+	// 验证共享水位已推进至 t1Ms，且 LastFullSyncMs 仍保留上次全量时间。
+	wm2, hit2, err := wmCache.Get(context.Background(), wmKey)
+	require.NoError(t, err)
+	require.True(t, hit2)
+	require.EqualValues(t, t1Ms, wm2.WatermarkMs)
+	require.EqualValues(t, wm.LastFullSyncMs, wm2.LastFullSyncMs)
+
+	// 3. 推进 Redis LastFullSyncMs 超出 30 分钟兜底间隔后，Pod B 自动回退 UpdatedAfterUnixMs == 0 全量同步。
+	expiredFullMs := time.Now().UTC().Add(-fullSyncFallbackInterval - time.Minute).UnixMilli()
+	require.NoError(t, wmCache.Set(context.Background(), wmKey, userSyncWatermark{
+		WatermarkMs:    t1Ms,
+		LastFullSyncMs: expiredFullMs,
+	}, 0))
+	t2Ms := time.Now().UTC().UnixMilli()
+	stub.serverTimeMs.Store(t2Ms)
+
+	require.NoError(t, svcB.SyncUserAccounts(context.Background()))
+	reqsFallback := stub.resetReqs()
+	require.Len(t, reqsFallback, 1)
+	require.EqualValues(t, 0, reqsFallback[0].GetUpdatedAfterUnixMs(), "共享水位 LastFullSyncMs 过期后必须回退全量兜底")
+
+	var dept3002 int64
+	require.NoError(t, dbB.WithContext(adminCtx).Table("blade_commerce_asset_account").Where("owner_id = ?", 3002).Select("owner_dept_id").Scan(&dept3002).Error)
+	require.EqualValues(t, 20, dept3002)
 }

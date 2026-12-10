@@ -393,10 +393,13 @@ func (f *fulfillmentBackend) CancelFulfillment(ctx context.Context, req *fv1.Can
 		return nil, planDBError(err)
 	}
 	if immediate != nil {
+		if immediate.Status == fulfillment.CancelStatusCancelled && row.VPNAccountID != nil {
+			f.vpn.invalidateSubLink(ctx, row.TenantID, row.PanelKey, *row.VPNAccountID, row.ID)
+			if row.RenewalSubscriptionID != nil {
+				f.vpn.invalidateSubLink(ctx, row.TenantID, row.PanelKey, *row.VPNAccountID, *row.RenewalSubscriptionID)
+			}
+		}
 		return immediate, nil
-	}
-	if row.CancelState == cancelCancelled && row.VPNAccountID != nil {
-		f.vpn.invalidateSubLink(ctx, row.TenantID, *row.VPNAccountID, row.ID)
 	}
 
 	cancelFailed := true
@@ -496,7 +499,7 @@ func (s *Server) reconcileCancellingRenewal(ctx context.Context, row *subscripti
 		row.LeaseToken = 0
 		s.clearCancelFailure(row.ID)
 		if row.VPNAccountID != nil && row.RenewalSubscriptionID != nil {
-			s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, *row.RenewalSubscriptionID)
+			s.invalidateSubLink(save, row.TenantID, row.PanelKey, *row.VPNAccountID, *row.RenewalSubscriptionID)
 		}
 	}
 	return err
@@ -680,7 +683,7 @@ func (s *Server) CancelMyPendingDowngrade(ctx context.Context, req *v1.CancelMyD
 		return nil, planDBError(err)
 	}
 	if row.VPNAccountID != nil {
-		s.invalidateSubLink(ctx, row.TenantID, *row.VPNAccountID, row.ID)
+		s.invalidateSubLink(ctx, row.TenantID, row.PanelKey, *row.VPNAccountID, row.ID)
 	}
 	return row.view(now), nil
 }
@@ -694,45 +697,75 @@ func (s *Server) processPendingCancellations(ctx context.Context) (bool, error) 
 
 func (s *Server) processPendingCancellationsPG(ctx context.Context) (bool, error) {
 	var worked bool
+	var errMu sync.Mutex
 	var firstErr error
-	failedSeen := make(map[snowflake.ID]struct{})
-	var failedIDs []snowflake.ID
+	claimedSeen := make(map[snowflake.ID]struct{})
+	var claimedIDs []snowflake.ID
+	sem := make(chan struct{}, subscriptionPGDispatchConcurrency)
+	var wg sync.WaitGroup
+
 	for range subscriptionBatchLimit {
 		if ctx.Err() != nil {
-			return worked, ctx.Err()
+			wg.Wait()
+			errMu.Lock()
+			retErr := firstErr
+			errMu.Unlock()
+			if retErr == nil {
+				retErr = ctx.Err()
+			}
+			return worked, retErr
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			errMu.Lock()
+			retErr := firstErr
+			errMu.Unlock()
+			if retErr == nil {
+				retErr = ctx.Err()
+			}
+			return worked, retErr
 		}
 		now := time.Now().UTC()
 		token := snowflake.NextID()
-		claimed, ok, err := s.claimNextCancellationPG(ctx, token, now, failedIDs)
+		claimed, ok, err := s.claimNextCancellationPG(ctx, token, now, claimedIDs)
 		if err != nil {
+			<-sem
 			if !errors.Is(ctx.Err(), context.Canceled) {
 				logVPNWorkerError(ctx, "VPN 取消补偿任务认领失败", 0, "", "", "claim_cancellation", vpnWorkerErrorCategory(err))
 			}
+			errMu.Lock()
 			if firstErr == nil {
 				firstErr = err
 			}
-			return worked, firstErr
+			errMu.Unlock()
+			break
 		}
 		if !ok {
-			return worked, firstErr
+			<-sem
+			break
 		}
-		if _, seen := failedSeen[claimed.ID]; seen {
+		if _, seen := claimedSeen[claimed.ID]; seen {
 			releaseCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			_ = subscriptionRows(tenant.WithTenant(releaseCtx, claimed.TenantID), s.db).
 				Where("id = ? AND lease_token = ? AND cancel_state = ?", claimed.ID, token, cancelCancelling).
 				Updates(map[string]any{"lease_token": 0, "update_time": time.Now().UTC(), "update_user": 0}).Error
 			stop()
-			return worked, firstErr
+			<-sem
+			break
 		}
+		claimedSeen[claimed.ID] = struct{}{}
+		claimedIDs = append(claimedIDs, claimed.ID)
 		worked = true
-		if itemErr := s.processClaimedCancellation(tenant.WithTenant(ctx, claimed.TenantID), claimed.ID, token); itemErr != nil {
-			failedSeen[claimed.ID] = struct{}{}
-			failedIDs = append(failedIDs, claimed.ID)
-			if firstErr == nil {
-				firstErr = itemErr
-			}
-		}
+		item := claimed
+		leaseToken := token
+		wg.Add(1)
+		go runPGWorkerTask(ctx, sem, &wg, &errMu, &firstErr, item, "process_cancellation", func() error {
+			return s.processClaimedCancellation(tenant.WithTenant(ctx, item.TenantID), item.ID, leaseToken)
+		})
 	}
+	wg.Wait()
 	return worked, firstErr
 }
 

@@ -226,7 +226,7 @@ func (s *SystemServer) DeleteRoles(ctx context.Context, req *systemv1.DeleteRole
 			var boundUsers []model.User
 			if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).
 				Select("id").
-				Where("is_deleted = 0 AND role_id IS NOT NULL AND TRIM(role_id) <> ''").
+				Where("is_deleted = 0 AND role_id <> ''").
 				Where("string_to_array(role_id, ',') && ?::text[]", pgTextArray(targetRoleIDs)).
 				Limit(1).
 				Find(&boundUsers).Error; err != nil {

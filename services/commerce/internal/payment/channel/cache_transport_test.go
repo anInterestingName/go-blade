@@ -2,6 +2,7 @@
 package channel
 
 import (
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -11,7 +12,11 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/go-pay/gopay"
+	"github.com/go-pay/gopay/allinpay"
+	wechat "github.com/go-pay/gopay/wechat/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -144,4 +149,102 @@ func TestAlipayCheckout_ConcurrentIsolatedClients(t *testing.T) {
 		require.Equal(t, fmt.Sprintf("https://example.test/return?seq=%d", i), q.Get("return_url"))
 		require.Contains(t, q.Get("biz_content"), fmt.Sprintf(`"out_trade_no":"PAY_CONC_%02d"`, i))
 	}
+}
+
+// TestAllinpayAndWeChat_LazySDKOnceAndConcurrentInit 验证通联与微信适配器构造及通知验签零 SDK 初始化，且并发调用 clientSDK() 仅初始化同一实例。
+func TestAllinpayAndWeChat_LazySDKOnceAndConcurrentInit(t *testing.T) {
+	const workers = 16
+
+	t.Run("allinpay", func(t *testing.T) {
+		m, k := fixtureMerchant(t, Allinpay)
+		raw, err := NewFactory().New(m)
+		require.NoError(t, err)
+		adapter, ok := raw.(*allinpayAdapter)
+		require.True(t, ok)
+		require.Nil(t, adapter.sdk, "NewFactory().New 构造后不应立即初始化 GoPay SDK")
+
+		fields := gopay.BodyMap{
+			"cusid":      m.MerchantRef,
+			"appid":      m.AppRef,
+			"cusorderid": "PAY_lazy_allin",
+			"initamt":    "1234",
+			"trxid":      "trade-lazy-allin",
+			"paytime":    "20261201092500",
+			"trxstatus":  "0000",
+			"signtype":   "RSA",
+		}
+		fields.Set("sign", fixtureSignature(t, k, crypto.SHA1, fields.EncodeAliPaySignParams()))
+		p, err := adapter.VerifyPaymentNotice(t.Context(), fixtureForm(fields))
+		require.NoError(t, err)
+		require.Equal(t, PaymentPaid, p.State)
+		require.Nil(t, adapter.sdk, "合法回调验签后仍不应构造 GoPay SDK")
+
+		fields.Set("cusorderid", "PAY_forged_allin")
+		_, err = adapter.VerifyPaymentNotice(t.Context(), fixtureForm(fields))
+		require.ErrorIs(t, err, ErrSignature)
+		require.Nil(t, adapter.sdk, "伪造回调验签失败重试后仍不应构造 GoPay SDK")
+
+		start := make(chan struct{})
+		clients := make([]*allinpay.Client, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Go(func() {
+				<-start
+				clients[i], errs[i] = adapter.clientSDK()
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		for i := 0; i < workers; i++ {
+			require.NoError(t, errs[i], "worker %d", i)
+			require.NotNil(t, clients[i], "worker %d", i)
+			require.Same(t, clients[0], clients[i], "worker %d", i)
+		}
+	})
+
+	t.Run("wechat", func(t *testing.T) {
+		m, k := fixtureMerchant(t, WeChat)
+		raw, err := NewFactory().New(m)
+		require.NoError(t, err)
+		adapter, ok := raw.(*weChatAdapter)
+		require.True(t, ok)
+		require.Nil(t, adapter.sdk, "NewFactory().New 构造后不应立即初始化 GoPay SDK")
+
+		const pay = `{"appid":"fixture-app","mchid":"fixture-seller","out_trade_no":"PAY_lazy_wx","trade_state":"SUCCESS","trade_type":"NATIVE","transaction_id":"trade-lazy-wx","amount":{"total":1234,"currency":"CNY"},"success_time":"2026-12-01T09:25:00+08:00"}`
+		noticeRaw := encryptedWeChatNotice(t, m.Fields["api_v3_key"], pay)
+		notice := Notice{
+			Header: weChatHeader(t, k, m.Fields["platform_serial"], noticeRaw, time.Now()),
+			Body:   []byte(noticeRaw),
+		}
+		p, err := adapter.VerifyPaymentNotice(t.Context(), notice)
+		require.NoError(t, err)
+		require.Equal(t, PaymentPaid, p.State)
+		require.Nil(t, adapter.sdk, "合法回调验签后仍不应构造 GoPay SDK")
+
+		notice.Body = append(notice.Body, ' ')
+		_, err = adapter.VerifyPaymentNotice(t.Context(), notice)
+		require.ErrorIs(t, err, ErrSignature)
+		require.Nil(t, adapter.sdk, "伪造回调验签失败重试后仍不应构造 GoPay SDK")
+
+		start := make(chan struct{})
+		clients := make([]*wechat.ClientV3, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Go(func() {
+				<-start
+				clients[i], errs[i] = adapter.clientSDK()
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		for i := 0; i < workers; i++ {
+			require.NoError(t, errs[i], "worker %d", i)
+			require.NotNil(t, clients[i], "worker %d", i)
+			require.Same(t, clients[0], clients[i], "worker %d", i)
+		}
+	})
 }

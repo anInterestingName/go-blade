@@ -16,6 +16,7 @@ import (
 	v1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -442,7 +443,7 @@ func (c *accountSummaryCache) getAny(key string) (*v1.AccountStatusCounts, bool)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
-	if !ok {
+	if !ok || time.Since(entry.updatedAt) >= maxAccountSummaryStaleAge {
 		return nil, false
 	}
 	return cloneAccountStatusCounts(entry.counts), true
@@ -580,13 +581,21 @@ func (s *Server) resolveAccountSummaryCounts(
 	if isLeader {
 		bgCtx, bgCancel := context.WithTimeout(context.WithoutCancel(ctx), accountSummaryAsyncTimeout)
 		go func() {
-			defer bgCancel()
+			var resultCounts *v1.AccountStatusCounts
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Component("vpn.accounts").Error(bgCtx, "compute account summary panicked",
+						logger.Event("vpn.accounts.summary.panic"),
+					)
+					resultCounts = nil
+				}
+				cacheStore.finish(key, flight, resultCounts)
+				bgCancel()
+			}()
 			counts, err := s.computeAccountSummaryCounts(bgCtx, filterSpec, pageViewsByID)
-			if err != nil {
-				cacheStore.finish(key, flight, nil)
-				return
+			if err == nil {
+				resultCounts = counts
 			}
-			cacheStore.finish(key, flight, counts)
 		}()
 	}
 
@@ -812,6 +821,7 @@ const (
 	accountScanChunkSize          = 200
 	syncAccountSummaryThreshold   = 500
 	accountSummaryCacheTTL        = 15 * time.Second
+	maxAccountSummaryStaleAge     = 5 * time.Minute
 	accountSummarySyncWait        = 2500 * time.Millisecond
 	accountSummaryAsyncTimeout    = 15 * time.Second
 	maxAccountSummaryCacheEntries = 256

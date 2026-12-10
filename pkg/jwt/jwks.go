@@ -94,6 +94,21 @@ func (c *jwksClaims) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// defaultJWTPooledTransport 克隆标准库默认传输层并提升每主机连接池上限，供 JWKS 与机器令牌客户端共用。
+func defaultJWTPooledTransport() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.MaxIdleConnsPerHost = 64
+	if tr.MaxIdleConns < 128 {
+		tr.MaxIdleConns = 128
+	}
+	return tr
+}
+
 // NewJWKSValidator 创建并初始化一个 JWKS 公钥验签器。
 // jwksURL: Hydra 的公钥端点，例如 "http://localhost:4444/.well-known/jwks.json"。如果为空则需要手动 SetPublicKey 注入。
 // cacheTTL: 远程 JWKS 公钥缓存有效期（推荐 1 小时）。
@@ -105,7 +120,7 @@ func NewJWKSValidator(jwksURL string, cacheTTL time.Duration) *JWKSValidator {
 		jwksURL:         jwksURL,
 		cacheTTL:        cacheTTL,
 		refreshCooldown: defaultJWKSRefreshCooldown,
-		httpClient:      &http.Client{Timeout: 10 * time.Second},
+		httpClient:      &http.Client{Timeout: 10 * time.Second, Transport: defaultJWTPooledTransport()},
 		keys:            make(map[string]*rsa.PublicKey),
 	}
 }

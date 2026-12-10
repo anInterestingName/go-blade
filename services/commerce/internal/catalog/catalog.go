@@ -14,6 +14,7 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
+	"github.com/go-blade/pkg/fulfillment"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/commerce/internal/config"
@@ -881,6 +882,9 @@ func (c Service) filterRedeemableServiceProducts(ctx context.Context, s *domain.
 				continue
 			}
 			if binding.ProviderCode == config.VPNProviderCode {
+				if fulfillment.ValidateVersionRef(binding.VersionID) != nil {
+					continue
+				}
 				k := versionKey{left: pid, right: binding.VersionID}
 				if _, exists := vpnSeen[k]; !exists {
 					vpnSeen[k] = struct{}{}

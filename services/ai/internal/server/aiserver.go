@@ -1579,7 +1579,7 @@ func (s *AIServer) RenderPrompt(ctx context.Context, req *aiv1.RenderPromptReque
 				CurrentVersionNo: prompt.CurrentVersionNo,
 				LockVersion:      prompt.LockVersion,
 			},
-			Version: prompt.LockVersion,
+			Version: promptMetaFenceVersion(prompt.LockVersion),
 		}, nil
 	})
 	if err != nil {

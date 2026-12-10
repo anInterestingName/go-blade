@@ -493,6 +493,68 @@ func (b *MemoryBroker) Subscribe(topic string, handler HandlerFunc, opts ...Subs
 	return nil
 }
 
+// SubscribeBatch 注册集群竞争批量消费者；支持 MemoryBroker 本地批聚合处理。
+func (b *MemoryBroker) SubscribeBatch(topic string, handler BatchHandlerFunc, opts ...SubscribeOption) error {
+	cleanTopic := strings.TrimSpace(topic)
+	if cleanTopic == "" {
+		return ErrEmptyTopic
+	}
+	if handler == nil {
+		return ErrNilHandler
+	}
+	subOpts := BuildSubscribeOptions(b.cfg.ServiceName, opts...)
+	if subOpts.Broadcast {
+		return errors.New("mq batch subscribe does not support broadcast mode")
+	}
+	subOpts.consumeMode = metrics.MQConsumeModeMemory
+	subOpts.collector = b.cfg.Metrics
+	batchSize := resolveBatchSize(subOpts)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBrokerClosed
+	}
+	topicGroups, ok := b.groups[cleanTopic]
+	if !ok {
+		topicGroups = make(map[string]*memoryGroupConsumer)
+		b.groups[cleanTopic] = topicGroups
+	}
+	gc, exists := topicGroups[subOpts.Group]
+	if !exists {
+		gc = &memoryGroupConsumer{
+			topic:   cleanTopic,
+			group:   subOpts.Group,
+			subOpts: subOpts,
+			queue:   make(chan Message, b.cfg.BufferSize),
+		}
+		topicGroups[subOpts.Group] = gc
+	}
+
+	b.wg.Add(1)
+	go func(consumer *memoryGroupConsumer, h BatchHandlerFunc, maxBatch int, sOpts SubscribeOptions) {
+		defer b.wg.Done()
+		batch := make([]Message, 0, maxBatch)
+		for first := range consumer.queue {
+			batch = append(batch[:0], first)
+			for len(batch) < maxBatch {
+				select {
+				case next, ok := <-consumer.queue:
+					if !ok {
+						goto flush
+					}
+					batch = append(batch, next)
+				default:
+					goto flush
+				}
+			}
+		flush:
+			_ = executeBatchWithOutcome(context.Background(), b, batch, sOpts, h)
+		}
+	}(gc, handler, batchSize, subOpts)
+	return nil
+}
+
 // Close 优雅停止内存消息队列并等待所有在途消费任务处理完成。
 func (b *MemoryBroker) Close(ctx context.Context) error {
 	if ctx == nil {
@@ -872,6 +934,52 @@ func (b *RedisStreamBroker) Subscribe(topic string, handler HandlerFunc, opts ..
 	return nil
 }
 
+// SubscribeBatch 注册 Redis Streams 批量消费者，每次 XReadGroup 拉取整批消息一次性交付 handler 处理并批量 XAck。
+func (b *RedisStreamBroker) SubscribeBatch(topic string, handler BatchHandlerFunc, opts ...SubscribeOption) error {
+	cleanTopic := strings.TrimSpace(topic)
+	if cleanTopic == "" {
+		return ErrEmptyTopic
+	}
+	if handler == nil {
+		return ErrNilHandler
+	}
+
+	subOpts := BuildSubscribeOptions(b.cfg.ServiceName, opts...)
+	if subOpts.Broadcast {
+		return errors.New("mq batch subscribe does not support broadcast mode")
+	}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return ErrBrokerClosed
+	}
+	b.consumerSeq++
+	seq := b.consumerSeq
+	stopFetchCh := b.stopFetchCh
+	consumeCtx := b.consumeCtx
+	b.mu.Unlock()
+
+	if err := b.fallback.SubscribeBatch(cleanTopic, handler, opts...); err != nil {
+		return err
+	}
+
+	subOpts.collector = b.cfg.Metrics
+	subOpts.consumeMode = metrics.MQConsumeModeQueue
+	consumerName := fmt.Sprintf("%s-consumer-%d-%s", b.cfg.ServiceName, seq, snowflake.GenIDString())
+
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return ErrBrokerClosed
+	}
+	b.wg.Add(1)
+	b.mu.RUnlock()
+
+	go b.consumeStreamBatchLoop(stopFetchCh, consumeCtx, cleanTopic, subOpts, consumerName, handler)
+	return nil
+}
+
 func (b *RedisStreamBroker) effectivePollInterval() time.Duration {
 	pollInterval := b.cfg.BlockTimeout
 	if pollInterval <= 0 {
@@ -1158,6 +1266,223 @@ func (b *RedisStreamBroker) consumeStreamLoop(
 			return
 		}
 	}
+}
+
+func (b *RedisStreamBroker) consumeStreamBatchLoop(
+	stopFetchCh <-chan struct{},
+	consumeCtx context.Context,
+	topic string,
+	subOpts SubscribeOptions,
+	consumerName string,
+	handler BatchHandlerFunc,
+) {
+	defer b.wg.Done()
+	streamKey := RedisStreamKeyPrefix + topic
+	groupCreated := false
+	var lastCli redis.UniversalClient
+
+	batchSize := int64(resolveBatchSize(subOpts))
+	pollInterval := b.effectivePollInterval()
+	reclaimInterval := b.cfg.ReclaimInterval
+	if reclaimInterval <= 0 {
+		reclaimInterval = 5 * time.Second
+	}
+	var lastReclaimAt time.Time
+
+	fetchCtx, cancelFetch := context.WithCancel(context.Background())
+	defer cancelFetch()
+	go func() {
+		select {
+		case <-stopFetchCh:
+			cancelFetch()
+		case <-fetchCtx.Done():
+		}
+	}()
+
+	defer func() {
+		if lastCli != nil && groupCreated {
+			cleanupConsumerIfNoPending(lastCli, streamKey, subOpts.Group, consumerName)
+		}
+	}()
+
+	for {
+		select {
+		case <-stopFetchCh:
+			return
+		default:
+		}
+
+		cli, fetchCli := b.resolveRedisClients()
+		if cli == nil || fetchCli == nil {
+			lastCli = nil
+			groupCreated = false
+			if !waitPollInterval(stopFetchCh, pollInterval) {
+				return
+			}
+			continue
+		}
+		if cli != lastCli {
+			groupCreated = false
+			lastCli = cli
+			lastReclaimAt = time.Time{}
+		}
+
+		if !groupCreated {
+			err := cli.XGroupCreateMkStream(fetchCtx, streamKey, subOpts.Group, "0").Err()
+			if err != nil && !strings.Contains(err.Error(), "BUSYGROUP") {
+				if errors.Is(err, context.Canceled) || fetchCtx.Err() != nil {
+					return
+				}
+				if !waitPollInterval(stopFetchCh, pollInterval) {
+					return
+				}
+				continue
+			}
+			groupCreated = true
+		}
+
+		if lastReclaimAt.IsZero() || time.Since(lastReclaimAt) >= reclaimInterval {
+			lastReclaimAt = time.Now()
+			b.inspectStreamBacklog(fetchCtx, cli, streamKey, topic, subOpts.Group, false)
+			if noGroup := b.reclaimPendingBatch(fetchCtx, consumeCtx, cli, streamKey, topic, subOpts, consumerName, handler); noGroup {
+				groupCreated = false
+				continue
+			}
+			if fetchCtx.Err() != nil || consumeCtx.Err() != nil {
+				return
+			}
+		}
+
+		streams, err := fetchCli.XReadGroup(fetchCtx, &redis.XReadGroupArgs{
+			Group:    subOpts.Group,
+			Consumer: consumerName,
+			Streams:  []string{streamKey, ">"},
+			Count:    batchSize,
+			Block:    pollInterval,
+		}).Result()
+
+		if err != nil {
+			if errors.Is(err, redis.Nil) {
+				continue
+			}
+			if errors.Is(err, context.Canceled) || fetchCtx.Err() != nil {
+				return
+			}
+			select {
+			case <-stopFetchCh:
+				return
+			default:
+			}
+			if strings.Contains(err.Error(), "NOGROUP") {
+				groupCreated = false
+			}
+			if !waitPollInterval(stopFetchCh, pollInterval) {
+				return
+			}
+			continue
+		}
+
+		var batchXMsgs []redis.XMessage
+		for _, s := range streams {
+			batchXMsgs = append(batchXMsgs, s.Messages...)
+		}
+		if len(batchXMsgs) == 0 {
+			continue
+		}
+		msgs := make([]Message, len(batchXMsgs))
+		for i, xmsg := range batchXMsgs {
+			msgs[i] = decodeRedisStreamMessage(topic, xmsg)
+		}
+		outcomes := executeBatchWithOutcome(consumeCtx, b, msgs, subOpts, handler)
+		ackIDs := make([]string, 0, len(batchXMsgs))
+		for i, outcome := range outcomes {
+			if outcome.shouldAck() {
+				ackIDs = append(ackIDs, batchXMsgs[i].ID)
+			}
+		}
+		if len(ackIDs) > 0 {
+			ackQueueMessages(cli, streamKey, subOpts.Group, ackIDs...)
+		}
+		if consumeCtx.Err() != nil {
+			return
+		}
+	}
+}
+
+func (b *RedisStreamBroker) reclaimPendingBatch(
+	fetchCtx context.Context,
+	consumeCtx context.Context,
+	cli redis.UniversalClient,
+	streamKey string,
+	topic string,
+	subOpts SubscribeOptions,
+	consumerName string,
+	handler BatchHandlerFunc,
+) bool {
+	if fetchCtx.Err() != nil || consumeCtx.Err() != nil {
+		return false
+	}
+	batchSize := b.cfg.ReclaimBatchSize
+	if batchSize <= 0 {
+		batchSize = resolveBatchSize(subOpts)
+	}
+	minIdle := b.cfg.PendingIdleTimeout
+	if minIdle <= 0 {
+		minIdle = 30 * time.Second
+	}
+
+	msgs, _, err := cli.XAutoClaim(fetchCtx, &redis.XAutoClaimArgs{
+		Stream:   streamKey,
+		Group:    subOpts.Group,
+		Consumer: consumerName,
+		MinIdle:  minIdle,
+		Start:    "0-0",
+		Count:    int64(batchSize),
+	}).Result()
+	if err != nil {
+		return strings.Contains(err.Error(), "NOGROUP")
+	}
+	if len(msgs) == 0 {
+		return false
+	}
+
+	maxDeliveries := int64(b.resolveMaxDeliveries(subOpts))
+	collector := resolveCollector(b.cfg.Metrics)
+	var ackIDs []string
+	var eligibleXMsgs []redis.XMessage
+	var eligibleMsgs []Message
+
+	for _, xmsg := range msgs {
+		if consumeCtx.Err() != nil {
+			break
+		}
+		deliveryCount, pErr := getMessageDeliveryCount(consumeCtx, cli, streamKey, subOpts.Group, xmsg.ID)
+		if pErr == nil && deliveryCount == 0 {
+			continue
+		}
+		collector.RecordMQConsume(b.cfg.ServiceName, topic, metrics.MQConsumeModeQueue, metrics.MQConsumeResultReclaimed, -1)
+		if pErr == nil && deliveryCount > maxDeliveries {
+			if b.handlePoisonPillMessage(consumeCtx, cli, streamKey, topic, subOpts, xmsg, deliveryCount, maxDeliveries) {
+				ackIDs = append(ackIDs, xmsg.ID)
+			}
+			continue
+		}
+		eligibleXMsgs = append(eligibleXMsgs, xmsg)
+		eligibleMsgs = append(eligibleMsgs, decodeRedisStreamMessage(topic, xmsg))
+	}
+
+	if len(eligibleMsgs) > 0 && consumeCtx.Err() == nil {
+		outcomes := executeBatchWithOutcome(consumeCtx, b, eligibleMsgs, subOpts, handler)
+		for i, outcome := range outcomes {
+			if outcome.shouldAck() {
+				ackIDs = append(ackIDs, eligibleXMsgs[i].ID)
+			}
+		}
+	}
+	if len(ackIDs) > 0 {
+		ackQueueMessages(cli, streamKey, subOpts.Group, ackIDs...)
+	}
+	return false
 }
 
 func (b *RedisStreamBroker) resolveMaxDeliveries(subOpts SubscribeOptions) int {

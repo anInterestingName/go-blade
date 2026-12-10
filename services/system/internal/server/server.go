@@ -92,13 +92,20 @@ func NewSystemServer(svcCtx *svc.ServiceContext, opts ...SystemServerOption) *Sy
 	return s
 }
 
-// withDB 浅拷贝 SystemServer 与 ServiceContext 并替换 DB 为指定事务句柄，复用所有共享客户端、注册表与缓存实例。
+// withDB 浅拷贝 SystemServer 与 ServiceContext 并替换 DB 为指定事务句柄；
+// 为防止事务快照句柄（如 REPEATABLE READ）进入共享缓存 Singleflight 造成回滚连坐或旧快照脏回填，事务克隆体禁用所有共享缓存实例。
 func (s *SystemServer) withDB(tx *gorm.DB) *SystemServer {
 	if s == nil {
 		return nil
 	}
 	clone := *s
 	clone.svcCtx = s.svcCtx.WithDB(tx)
+	clone.dictCache = nil
+	clone.rbacActorCache = nil
+	clone.deptTreeCache = nil
+	clone.regionTreeCache = nil
+	clone.platformMenusCache = nil
+	clone.tenantActiveCache = nil
 	return &clone
 }
 

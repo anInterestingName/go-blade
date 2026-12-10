@@ -174,7 +174,7 @@ func resolveNotificationRecipientsTx(ctx context.Context, tx *gorm.DB, tenantID,
 		var users []model.User
 		if err := tx.WithContext(ctx).
 			Select("id", "tenant_id").
-			Where("tenant_id = ? AND status = 1 AND is_deleted = 0 AND role_id IS NOT NULL AND TRIM(role_id) <> ''", tenantID).
+			Where("tenant_id = ? AND status = 1 AND is_deleted = 0 AND role_id <> ''", tenantID).
 			Where("string_to_array(role_id, ',') && ?::text[]", pgTextArray(eligibleRoleIDs)).
 			Order("id ASC").
 			Find(&users).Error; err != nil {

@@ -141,7 +141,8 @@ func NewMachineTokenSource(cfg MachineTokenSourceConfig, opts ...MachineTokenSou
 	}
 	if s.client == nil {
 		s.client = &http.Client{
-			Timeout: s.fetchTimeout,
+			Timeout:   s.fetchTimeout,
+			Transport: defaultJWTPooledTransport(),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

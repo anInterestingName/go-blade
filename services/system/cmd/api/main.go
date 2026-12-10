@@ -86,7 +86,7 @@ func main() {
 			svcCtx.StopOutboxRelay()
 			return nil
 		})
-		lc.Register("system-log-consumers-close", lifecycle.PhaseMessageQueue, func(stopCtx context.Context) error {
+		lc.Register("system-log-consumers-close", lifecycle.PhaseBackgroundWorker, func(stopCtx context.Context) error {
 			return svcCtx.CloseLogConsumers(stopCtx)
 		})
 		return serviceboot.RPCEndpoint{Server: endpoint.server, Listener: endpoint.listener, Instance: instPtr}, hooks, nil

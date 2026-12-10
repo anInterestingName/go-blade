@@ -4,6 +4,8 @@ package svc
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/cache"
+	"github.com/go-blade/pkg/logger"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
 	"google.golang.org/grpc"
@@ -153,7 +156,79 @@ var (
 	fallbackLoginFailureStore = NewLoginFailureStore()
 	fallbackEmailConfigCache  = NewEmailConfigCache(nil)
 	emailConfigCacheByRedis   sync.Map
+	userAuthCacheByRedis      sync.Map
 )
+
+type userAuthCacheInvalidators struct {
+	systemRBAC        *cache.Cache[struct{}]
+	gatewayUserIDCard *cache.Cache[struct{}]
+}
+
+func getUserAuthCacheInvalidators(rds *redis.Redis) userAuthCacheInvalidators {
+	if existing, ok := userAuthCacheByRedis.Load(rds); ok {
+		return existing.(userAuthCacheInvalidators)
+	}
+	created := userAuthCacheInvalidators{
+		systemRBAC: cache.NewCache[struct{}](cache.Options{
+			Service:            "system",
+			Domain:             "rbac",
+			Namespace:          "system:rbac",
+			EnableGlobalEpoch:  true,
+			DisableLocalMemory: true,
+			LocalL1TTL:         0,
+			Remote:             rds,
+		}),
+		gatewayUserIDCard: cache.NewCache[struct{}](cache.Options{
+			Service:            "gateway",
+			Domain:             "user_id",
+			Namespace:          "gateway:user_identity",
+			EnableGlobalEpoch:  true,
+			DisableLocalMemory: true,
+			LocalL1TTL:         0,
+			Remote:             rds,
+		}),
+	}
+	actual, _ := userAuthCacheByRedis.LoadOrStore(rds, created)
+	return actual.(userAuthCacheInvalidators)
+}
+
+// InvalidateUserAuthCaches 主动失效共享 Redis L2 中 System(system:rbac) 与 Gateway(gateway:user_id) 的单用户身份缓存。
+// 架构契约：service-auth 当前不装配 MQBroker，因此改绑邮箱等用户身份变更直接精准失效共享 Redis 中的上述两域缓存，不经 MQ 事件广播。
+func (s *ServiceContext) InvalidateUserAuthCaches(ctx context.Context, tenantID string, userID int64) {
+	if s == nil || s.Redis == nil || userID <= 0 {
+		return
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+
+	uid := strconv.FormatInt(userID, 10)
+	invalidators := getUserAuthCacheInvalidators(s.Redis)
+	if err := invalidators.systemRBAC.InvalidateKeyInScope(invCtx, tid, uid); err != nil {
+		logger.Component("auth.svc").Warn(invCtx, "invalidate system rbac cache after email bind failed",
+			logger.Event("auth.cache.invalidate_failed"),
+			logger.String("domain", "system:rbac"),
+			logger.String(logger.FieldTenantID, tid),
+			logger.Int64("user_id", userID),
+			logger.Err(err),
+		)
+	}
+	if err := invalidators.gatewayUserIDCard.InvalidateKeyInScope(invCtx, tid, uid); err != nil {
+		logger.Component("auth.svc").Warn(invCtx, "invalidate gateway user identity cache after email bind failed",
+			logger.Event("auth.cache.invalidate_failed"),
+			logger.String("domain", "gateway:user_id"),
+			logger.String(logger.FieldTenantID, tid),
+			logger.Int64("user_id", userID),
+			logger.Err(err),
+		)
+	}
+}
 
 const (
 	emailLoginConfigCacheTTL      = 20 * time.Second

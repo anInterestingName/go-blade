@@ -2,14 +2,15 @@
 package cache
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode"
-
-	pkgcrypto "github.com/go-blade/pkg/crypto"
 )
 
 const encryptedValuePrefix = "enc:v1:"
@@ -64,16 +65,16 @@ type EncryptedCodecOptions[T any] struct {
 	BindKeyAAD *bool
 }
 
-// EncryptedCodec 封装基于 pkg/crypto.EncryptAAD / DecryptAAD 的多密钥轮转加密编解码器。
+// EncryptedCodec 封装基于 AES-256-GCM + AAD 的多密钥轮转加密编解码器，构造期预创建 cipher.AEAD 实例以消除热路径重复分配。
 // 密文格式为 "enc:v1:<kid>:<base64.RawStdEncoding>"；配置该编解码器时将强制关闭 L1 本地缓存。
 type EncryptedCodec[T any] struct {
 	activeKeyID string
-	keys        map[string][]byte
+	aeads       map[string]cipher.AEAD
 	inner       Codec[T]
 	bindKeyAAD  bool
 }
 
-// NewEncryptedCodec 校验密钥环并构造多密钥轮转加密缓存编解码器。
+// NewEncryptedCodec 校验密钥环、预创建并发安全的 cipher.AEAD 实例并构造多密钥轮转加密缓存编解码器。
 func NewEncryptedCodec[T any](opts EncryptedCodecOptions[T]) (*EncryptedCodec[T], error) {
 	active := strings.TrimSpace(opts.ActiveKeyID)
 	if err := validateKeyID(active); err != nil {
@@ -83,7 +84,7 @@ func NewEncryptedCodec[T any](opts EncryptedCodecOptions[T]) (*EncryptedCodec[T]
 		return nil, errors.New("cache: encrypted codec keys cannot be empty")
 	}
 
-	copied := make(map[string][]byte, len(opts.Keys))
+	aeads := make(map[string]cipher.AEAD, len(opts.Keys))
 	for kid, rawKey := range opts.Keys {
 		if err := validateKeyID(kid); err != nil {
 			return nil, fmt.Errorf("cache: invalid key id %q: %w", kid, err)
@@ -93,9 +94,17 @@ func NewEncryptedCodec[T any](opts EncryptedCodecOptions[T]) (*EncryptedCodec[T]
 		}
 		clone := make([]byte, 32)
 		copy(clone, rawKey)
-		copied[kid] = clone
+		block, err := aes.NewCipher(clone)
+		if err != nil {
+			return nil, fmt.Errorf("cache: init aes cipher %q: %w", kid, err)
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, fmt.Errorf("cache: init gcm %q: %w", kid, err)
+		}
+		aeads[kid] = aead
 	}
-	if _, exists := copied[active]; !exists {
+	if _, exists := aeads[active]; !exists {
 		return nil, fmt.Errorf("cache: active key id %q not found in keyring", active)
 	}
 
@@ -110,7 +119,7 @@ func NewEncryptedCodec[T any](opts EncryptedCodecOptions[T]) (*EncryptedCodec[T]
 
 	return &EncryptedCodec[T]{
 		activeKeyID: active,
-		keys:        copied,
+		aeads:       aeads,
 		inner:       inner,
 		bindKeyAAD:  bindKeyAAD,
 	}, nil
@@ -144,7 +153,7 @@ func (e *EncryptedCodec[T]) EncodeKey(key string, val T) ([]byte, error) {
 	if e == nil {
 		return nil, errors.New("cache: encrypted codec is nil")
 	}
-	activeKey, ok := e.keys[e.activeKeyID]
+	aead, ok := e.aeads[e.activeKeyID]
 	if !ok {
 		return nil, fmt.Errorf("%w: active key unavailable", ErrDecryptFailed)
 	}
@@ -152,10 +161,11 @@ func (e *EncryptedCodec[T]) EncodeKey(key string, val T) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	cipherBytes, err := pkgcrypto.EncryptAAD(activeKey, plain, e.buildAAD(e.activeKeyID, key))
-	if err != nil {
-		return nil, err
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, errors.New("nonce generation failed")
 	}
+	cipherBytes := aead.Seal(nonce, nonce, plain, e.buildAAD(e.activeKeyID, key))
 	encoded := encryptedValuePrefix + e.activeKeyID + ":" + base64.RawStdEncoding.EncodeToString(cipherBytes)
 	return []byte(encoded), nil
 }
@@ -175,7 +185,7 @@ func (e *EncryptedCodec[T]) DecodeKey(key string, data []byte) (T, error) {
 	if !ok || kid == "" || b64Payload == "" {
 		return zero, fmt.Errorf("%w: malformed ciphertext envelope", ErrDecryptFailed)
 	}
-	secretKey, exists := e.keys[kid]
+	aead, exists := e.aeads[kid]
 	if !exists {
 		return zero, fmt.Errorf("%w: unknown key id %q", ErrDecryptFailed, kid)
 	}
@@ -183,9 +193,13 @@ func (e *EncryptedCodec[T]) DecodeKey(key string, data []byte) (T, error) {
 	if err != nil {
 		return zero, fmt.Errorf("%w: invalid base64 payload", ErrDecryptFailed)
 	}
-	plain, err := pkgcrypto.DecryptAAD(secretKey, cipherBytes, e.buildAAD(kid, key))
+	if len(cipherBytes) < aead.NonceSize()+aead.Overhead() {
+		return zero, fmt.Errorf("%w: invalid authenticated ciphertext", ErrDecryptFailed)
+	}
+	nonceSize := aead.NonceSize()
+	plain, err := aead.Open(nil, cipherBytes[:nonceSize], cipherBytes[nonceSize:], e.buildAAD(kid, key))
 	if err != nil {
-		return zero, fmt.Errorf("%w: %v", ErrDecryptFailed, err)
+		return zero, fmt.Errorf("%w: cipher authentication failed", ErrDecryptFailed)
 	}
 	val, err := e.inner.Decode(plain)
 	if err != nil {

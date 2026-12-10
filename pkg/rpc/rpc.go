@@ -402,6 +402,7 @@ func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 		}
 
 		var lastErr error
+		var breakerErr error
 		maxAttempts := maxRetries + 1
 		if ctx.Value(noRetryContextKey{}) == true {
 			maxAttempts = 1
@@ -422,6 +423,7 @@ func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 			}
 
 			lastErr = invoker(callCtx, method, req, reply, cc, opts...)
+			breakerErr = lastErr
 			if cancel != nil {
 				cancel()
 			}
@@ -440,13 +442,14 @@ func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 			case <-timer.C:
 			case <-ctx.Done():
 				timer.Stop()
+				// 保留 breakerErr 为下游真实的 Unavailable，避免调用方退避期取消误记为熔断成功。
 				lastErr = status.FromContextError(ctx.Err()).Err()
 				attempt = maxAttempts // 终止外层重试循环，交由下方熔断记录
 			}
 		}
 
 		if breaker != nil {
-			breaker.RecordResult(lastErr)
+			breaker.RecordResult(breakerErr)
 			recorded = true
 		}
 		return lastErr

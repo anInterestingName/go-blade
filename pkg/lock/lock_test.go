@@ -299,3 +299,32 @@ func TestMemoryFallbackLock_MillionRandomKeysBoundedAndNeverEvictsActive(t *test
 		}
 	}
 }
+
+func TestMemoryFallbackLock_RefreshUpdatesEarliestExpiry(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	resetMemoryLocksForTest(t, 2)
+	ctx := context.Background()
+
+	// 先持有一把较长 TTL 的锁（memEarliestExpiry 设为 +10s），再刷新为极短 TTL（2ms），之后填满第 2 槽位。
+	l1, err := Acquire(ctx, "refresh:shorten:1", 10*time.Second)
+	if err != nil {
+		t.Fatalf("acquire l1 failed: %v", err)
+	}
+	ok, err := l1.Refresh(ctx, 2*time.Millisecond)
+	if err != nil || !ok {
+		t.Fatalf("refresh l1 failed: ok=%v err=%v", ok, err)
+	}
+	l2, err := Acquire(ctx, "refresh:active:2", 10*time.Second)
+	if err != nil {
+		t.Fatalf("acquire l2 failed: %v", err)
+	}
+	defer func() { _ = l2.Unlock(ctx) }()
+
+	time.Sleep(15 * time.Millisecond)
+
+	l3, err := Acquire(ctx, "refresh:reclaim:3", 10*time.Second)
+	if err != nil {
+		t.Fatalf("expected expired refreshed lock to be swept instead of failing closed, got: %v", err)
+	}
+	_ = l3.Unlock(ctx)
+}

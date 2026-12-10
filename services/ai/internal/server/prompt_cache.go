@@ -192,6 +192,13 @@ func (s *AIServer) ensureCaches() {
 	})
 }
 
+func promptMetaFenceVersion(lockVersion int64) int64 {
+	if lockVersion < 0 {
+		return 1
+	}
+	return lockVersion + 1
+}
+
 func (s *AIServer) invalidatePromptMeta(ctx context.Context, tenantID, code string, lockVersion int64) {
 	if s == nil {
 		return
@@ -201,7 +208,7 @@ func (s *AIServer) invalidatePromptMeta(ctx context.Context, tenantID, code stri
 	if err != nil {
 		return
 	}
-	if invErr := s.metaCache.InvalidateRevision(ctx, key, lockVersion); invErr != nil {
+	if invErr := s.metaCache.InvalidateRevision(ctx, key, promptMetaFenceVersion(lockVersion)); invErr != nil {
 		logger.Component("ai.prompt").Warn(ctx, "invalidate prompt meta cache failed",
 			logger.Event("ai.prompt.meta_cache.invalidate_failed"),
 			logger.String("prompt_code", code),

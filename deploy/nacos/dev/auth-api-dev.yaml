@@ -29,6 +29,20 @@ Auth:
     BatchSize: 500
     MaxBatchesPerRun: 20
     GracePeriodSeconds: 3600
+  # 过期单次邮箱验证码（blade_auth_email_code）清理。
+  EmailCodeCleanup:
+    Enabled: true
+    IntervalSeconds: 3600
+    BatchSize: 500
+    MaxBatchesPerRun: 20
+    GracePeriodSeconds: 3600
+  # 过期邮箱发送频控窗口（blade_auth_email_rate）清理。
+  EmailRateCleanup:
+    Enabled: true
+    IntervalSeconds: 3600
+    BatchSize: 500
+    MaxBatchesPerRun: 20
+    GracePeriodSeconds: 3600
   ClientScopes: [blade.api.read, openid, profile, offline_access]
   ClientAudiences: []
   ClientRedirectURIs: []

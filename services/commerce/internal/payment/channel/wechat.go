@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/httpclient"
@@ -22,24 +24,59 @@ import (
 
 type weChatAdapter struct {
 	merchant, app  string
+	merchantSerial string
 	apiKey, serial string
+	privateKeyPEM  string
+	publicKeyPEM   string
 	pub            *rsa.PublicKey
+	http           *httpclient.Client
+	sdkOnce        sync.Once
 	sdk            *wechat.ClientV3
+	sdkErr         error
 }
 
 func newWeChat(m Merchant, hc *httpclient.Client) (*weChatAdapter, error) {
-	client, err := wechat.NewClientV3(m.MerchantRef, m.Fields["merchant_serial"], m.Fields["api_v3_key"], m.Fields["private_key"])
-	if err != nil {
-		return nil, ErrCredentials
-	}
+	merchantSerial := m.Fields["merchant_serial"]
+	apiKey := m.Fields["api_v3_key"]
 	serial := m.Fields["platform_serial"]
-	if err := client.AutoVerifySignByPublicKey([]byte(m.Fields["public_key"]), serial); err != nil {
+	privatePEM := m.Fields["private_key"]
+	publicPEM := m.Fields["public_key"]
+	pub := publicKey(publicPEM)
+	if m.MerchantRef == "" || strings.TrimSpace(merchantSerial) == "" || len(apiKey) != 32 ||
+		strings.TrimSpace(serial) == "" || privateKey(privatePEM) == nil || pub == nil {
 		return nil, ErrCredentials
 	}
-	w := &weChatAdapter{merchant: m.MerchantRef, app: m.AppRef, sdk: client,
-		apiKey: m.Fields["api_v3_key"], serial: serial, pub: publicKey(m.Fields["public_key"])}
-	client.SetHttpClient(sdkClient(hc, w.verifyResponse))
-	return w, nil
+	return &weChatAdapter{
+		merchant:       m.MerchantRef,
+		app:            m.AppRef,
+		merchantSerial: merchantSerial,
+		apiKey:         apiKey,
+		serial:         serial,
+		privateKeyPEM:  privatePEM,
+		publicKeyPEM:   publicPEM,
+		pub:            pub,
+		http:           hc,
+	}, nil
+}
+
+func (w *weChatAdapter) clientSDK() (*wechat.ClientV3, error) {
+	w.sdkOnce.Do(func() {
+		client, err := wechat.NewClientV3(w.merchant, w.merchantSerial, w.apiKey, w.privateKeyPEM)
+		if err != nil {
+			w.sdkErr = ErrCredentials
+			return
+		}
+		if err := client.AutoVerifySignByPublicKey([]byte(w.publicKeyPEM), w.serial); err != nil {
+			w.sdkErr = ErrCredentials
+			return
+		}
+		client.SetHttpClient(sdkClient(w.http, w.verifyResponse))
+		w.sdk = client
+	})
+	if w.sdkErr != nil {
+		return nil, w.sdkErr
+	}
+	return w.sdk, nil
 }
 
 func (w *weChatAdapter) verifyResponse(req *http.Request, resp *http.Response) error {
@@ -86,7 +123,11 @@ func (w *weChatAdapter) Checkout(ctx context.Context, r CheckoutRequest) (Checko
 	if err := validateCheckout(WeChat, r); err != nil {
 		return Checkout{State: PaymentUnknown}, err
 	}
-	response, err := w.sdk.V3TransactionNative(ctx, gopay.BodyMap{
+	sdk, err := w.clientSDK()
+	if err != nil {
+		return Checkout{State: PaymentUnknown}, err
+	}
+	response, err := sdk.V3TransactionNative(ctx, gopay.BodyMap{
 		"appid": w.app, "mchid": w.merchant, "out_trade_no": r.OrderNo, "description": r.Subject,
 		"notify_url": r.NotifyURL, "time_expire": r.ExpiresAt.UTC().Format(time.RFC3339),
 		"amount": gopay.BodyMap{"total": r.AmountFen, "currency": CNY},
@@ -110,7 +151,11 @@ func (w *weChatAdapter) QueryPayment(ctx context.Context, order string) (Payment
 	if !orderNumber.MatchString(order) {
 		return Payment{State: PaymentUnknown}, ErrRequest
 	}
-	response, err := w.sdk.V3TransactionQueryOrder(ctx, wechat.OutTradeNo, order)
+	sdk, err := w.clientSDK()
+	if err != nil {
+		return Payment{State: PaymentUnknown}, err
+	}
+	response, err := sdk.V3TransactionQueryOrder(ctx, wechat.OutTradeNo, order)
 	if err != nil {
 		return Payment{State: PaymentUnknown}, channelError(err)
 	}
@@ -169,7 +214,11 @@ func (w *weChatAdapter) ClosePayment(ctx context.Context, order string) (Payment
 	if !orderNumber.MatchString(order) {
 		return PaymentUnknown, ErrRequest
 	}
-	response, err := w.sdk.V3TransactionCloseOrder(ctx, order)
+	sdk, err := w.clientSDK()
+	if err != nil {
+		return PaymentUnknown, err
+	}
+	response, err := sdk.V3TransactionCloseOrder(ctx, order)
 	if err != nil {
 		return PaymentUnknown, channelError(err)
 	}
@@ -221,7 +270,11 @@ func (w *weChatAdapter) Refund(ctx context.Context, r RefundRequest) (Refund, er
 	if err := validateRefund(r); err != nil {
 		return Refund{State: RefundUnknown}, err
 	}
-	response, err := w.sdk.V3Refund(ctx, gopay.BodyMap{
+	sdk, err := w.clientSDK()
+	if err != nil {
+		return Refund{State: RefundUnknown}, err
+	}
+	response, err := sdk.V3Refund(ctx, gopay.BodyMap{
 		"out_trade_no": r.OrderNo, "out_refund_no": r.RefundNo, "reason": r.Reason,
 		"amount": gopay.BodyMap{"refund": r.AmountFen, "total": r.AmountFen, "currency": CNY},
 	})
@@ -250,7 +303,11 @@ func (w *weChatAdapter) QueryRefund(ctx context.Context, r RefundRequest) (Refun
 	if err := validateRefund(r); err != nil {
 		return Refund{State: RefundUnknown}, err
 	}
-	response, err := w.sdk.V3RefundQuery(ctx, r.RefundNo, nil)
+	sdk, err := w.clientSDK()
+	if err != nil {
+		return Refund{State: RefundUnknown}, err
+	}
+	response, err := sdk.V3RefundQuery(ctx, r.RefundNo, nil)
 	if err != nil {
 		return Refund{State: RefundUnknown}, channelError(err)
 	}
@@ -292,7 +349,11 @@ func (w *weChatAdapter) TradeBill(ctx context.Context, day time.Time) ([]byte, e
 	if day.IsZero() {
 		return nil, ErrRequest
 	}
-	response, err := w.sdk.V3BillTradeBill(ctx, gopay.BodyMap{
+	sdk, err := w.clientSDK()
+	if err != nil {
+		return nil, err
+	}
+	response, err := sdk.V3BillTradeBill(ctx, gopay.BodyMap{
 		"bill_date": day.In(chinaTime).Format(time.DateOnly), "bill_type": "ALL",
 	})
 	if err != nil {
@@ -310,7 +371,7 @@ func (w *weChatAdapter) TradeBill(ctx context.Context, day time.Time) ([]byte, e
 	if !ok || u.Path != "/v3/billdownload/file" || bill.HashType != "SHA1" || err != nil || len(expected) != sha1.Size {
 		return nil, ErrMismatch
 	}
-	raw, err := w.sdk.V3BillDownLoadBill(ctx, bill.DownloadUrl)
+	raw, err := sdk.V3BillDownLoadBill(ctx, bill.DownloadUrl)
 	if err != nil {
 		return nil, channelError(err)
 	}

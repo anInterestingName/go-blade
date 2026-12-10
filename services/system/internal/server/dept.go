@@ -7,6 +7,7 @@ import (
 	"time"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -48,6 +49,7 @@ func (s *SystemServer) GetDeptTree(ctx context.Context, req *systemv1.GetDeptTre
 
 func (s *SystemServer) loadTenantDepts(ctx context.Context) ([]model.Dept, error) {
 	load := func(loadCtx context.Context) ([]model.Dept, error) {
+		loadCtx = database.WithDataScope(loadCtx, database.DataScope{Type: database.DataScopeAll})
 		var depts []model.Dept
 		if err := s.svcCtx.DB.WithContext(loadCtx).
 			Model(&model.Dept{}).

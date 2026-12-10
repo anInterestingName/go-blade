@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/jwt"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/rpc"
@@ -206,7 +208,7 @@ func TestVPNCacheSubLinkEncryptedFailClosedAndInvalidation(t *testing.T) {
 	require.Equal(t, "https://panel.example.invalid/sub/secret-token-v1", got1.Url)
 	require.EqualValues(t, 1, linkHits.Load())
 
-	cacheKey, err := subLinkCacheKey(tid, acctID, subID)
+	cacheKey, err := subLinkScopedRedisKey(testPanelKey, 0, tid, acctID, subID)
 	require.NoError(t, err)
 	rawRedisVal, err := mr.Get(cacheKey)
 	require.NoError(t, err)
@@ -720,4 +722,213 @@ func TestSubscriptionWorkerThreeIndependentLoopsAndBounds(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("RunSubscriptionWorker 未在取消上下文后及时退出")
 	}
+}
+
+// TestVPNCache_PanelUpdateDeleteCrossTenantSubLinkInvalidation 验证 P1-5 修复：
+// 平台租户 "000000" 修改或删除面板后，必须跨租户清理业务租户 "shop" 的全部活跃 sub_link 密文缓存。
+func TestVPNCache_PanelUpdateDeleteCrossTenantSubLinkInvalidation(t *testing.T) {
+	mr, rds := newTestMiniRedis(t)
+	db := openSQLiteCollateCompatDB(t, "cross_tenant_sub_link.db")
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	autoMigrateTestVPNTables(t, db)
+
+	var subLink atomic.Value
+	subLink.Store("https://panel.example.invalid/sub/shop-v1")
+	var linkHits atomic.Int32
+	panelHTTP, caPath := newTestMarzbanSubServer(t, &subLink, &linkHits, nil)
+
+	keyJSON := fmt.Sprintf(`{"active":1,"keys":{"1":%q}}`, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
+	storeCfg := config.PanelStoreConfig{
+		KeyringJSON:    keyJSON,
+		CAFile:         caPath,
+		AllowedOrigins: []string{panelHTTP.URL},
+		Timeout:        2 * time.Second,
+	}
+	settingsStub := &cacheTestSettings{}
+	settingsStub.allowLink.Store(true)
+
+	srv := NewServer(cacheTestAccess{}, nil, db, rds)
+	require.NoError(t, srv.EnablePanelStore(storeCfg, true))
+	t.Cleanup(srv.ClosePanelStore)
+	srv.EnableAccountManagement(nil, "")
+	srv.EnableSubscriptions()
+	srv.SetRuntimeSettings(settingsStub)
+
+	// 平台租户 "000000" 创建 sg 面板。
+	const testPanelKey = "sg"
+	platformCtx := testAuthCtx(t.Context(), tenant.DefaultTenantID, 7)
+	panelView, err := srv.SavePanel(platformCtx, &v1.SavePanelRequest{
+		Key:            testPanelKey,
+		Name:           "SG Panel",
+		Origin:         panelHTTP.URL,
+		Username:       "panel-admin",
+		Password:       "panel-secret",
+		Enabled:        true,
+		CreateProtocol: "vless",
+	})
+	require.NoError(t, err)
+	panelID := snowflake.ID(panelView.Id)
+
+	// 业务租户 "shop" 与 "vip" 持有活跃订阅，同时写入同面板过期/被替换/已取消历史行，预热 sub_link Redis 密文缓存。
+	const tid = "shop"
+	const tidVIP = "vip"
+	ownerID := snowflake.ID(88)
+	acctID := snowflake.ID(1001)
+	subID := snowflake.ID(2001)
+	vipOwnerID := snowflake.ID(89)
+	vipAcctID := snowflake.ID(1002)
+	vipSubID := snowflake.ID(2002)
+	now := time.Now().UTC()
+	future := now.Add(48 * time.Hour).Unix()
+	shopCtx := testAuthCtx(t.Context(), tid, ownerID.Int64())
+	vipCtx := testAuthCtx(t.Context(), tidVIP, vipOwnerID.Int64())
+	require.NoError(t, db.WithContext(shopCtx).Create(&accountBinding{
+		ID: acctID, TenantID: tid, OwnerUserID: ownerID, PanelKey: testPanelKey, Username: "bladevpn_88", RemoteCreatedAt: "2026-12-01T00:00:00Z", CreateTime: now, UpdateTime: now, Status: 1,
+	}).Error)
+	require.NoError(t, db.WithContext(shopCtx).Create(&subscription{
+		ID: subID, TenantID: tid, OwnerUserID: ownerID, VPNAccountID: &acctID,
+		PanelID: panelID, PanelKey: testPanelKey, PlanID: 1, VersionID: 1,
+		Status: subscriptionDelivered, CancelState: cancelNone, StartsAt: now.Unix() - 60, ExpiresAt: future, ServiceExpiresAt: future,
+		CreateTime: now, UpdateTime: now,
+		Source: "operator", RequestID: "cross-tenant-sub-1", QuotaBytes: 1024, DurationDays: 30, HoldsSlot: 1,
+	}).Error)
+	// 同面板过期、被替换及已取消历史行（不应干扰 O(1) Scope Epoch 失效）
+	supersededAt := now.Unix() - 1800
+	require.NoError(t, db.WithContext(shopCtx).Create(&subscription{
+		ID: snowflake.ID(2011), TenantID: tid, OwnerUserID: snowflake.ID(188), VPNAccountID: &acctID,
+		PanelID: panelID, PanelKey: testPanelKey, PlanID: 1, VersionID: 1,
+		Status: subscriptionDelivered, CancelState: cancelNone, StartsAt: now.Unix() - 7200, ExpiresAt: now.Unix() - 3600, ServiceExpiresAt: now.Unix() - 3600,
+		CreateTime: now, UpdateTime: now,
+		Source: "operator", RequestID: "cross-tenant-expired-1", QuotaBytes: 1024, DurationDays: 30, HoldsSlot: 0,
+	}).Error)
+	require.NoError(t, db.WithContext(shopCtx).Create(&subscription{
+		ID: snowflake.ID(2012), TenantID: tid, OwnerUserID: snowflake.ID(189), VPNAccountID: &acctID,
+		PanelID: panelID, PanelKey: testPanelKey, PlanID: 1, VersionID: 1,
+		Status: subscriptionDelivered, CancelState: cancelNone, SupersededByID: &subID, SupersededAt: supersededAt,
+		StartsAt: now.Unix() - 7200, ExpiresAt: future, ServiceExpiresAt: supersededAt,
+		CreateTime: now, UpdateTime: now,
+		Source: "operator", RequestID: "cross-tenant-superseded-1", QuotaBytes: 1024, DurationDays: 30, HoldsSlot: 0,
+	}).Error)
+	require.NoError(t, db.WithContext(shopCtx).Create(&subscription{
+		ID: snowflake.ID(2013), TenantID: tid, OwnerUserID: snowflake.ID(190), VPNAccountID: &acctID,
+		PanelID: panelID, PanelKey: testPanelKey, PlanID: 1, VersionID: 1,
+		Status: subscriptionDelivered, CancelState: cancelCancelled, StartsAt: now.Unix() - 3600, ExpiresAt: future, ServiceExpiresAt: future,
+		CreateTime: now, UpdateTime: now,
+		Source: "operator", RequestID: "cross-tenant-cancelled-1", QuotaBytes: 1024, DurationDays: 30, HoldsSlot: 0,
+	}).Error)
+	require.NoError(t, db.WithContext(vipCtx).Create(&accountBinding{
+		ID: vipAcctID, TenantID: tidVIP, OwnerUserID: vipOwnerID, PanelKey: testPanelKey, Username: "bladevpn_89", RemoteCreatedAt: "2026-12-01T00:00:00Z", CreateTime: now, UpdateTime: now, Status: 1,
+	}).Error)
+	require.NoError(t, db.WithContext(vipCtx).Create(&subscription{
+		ID: vipSubID, TenantID: tidVIP, OwnerUserID: vipOwnerID, VPNAccountID: &vipAcctID,
+		PanelID: panelID, PanelKey: testPanelKey, PlanID: 1, VersionID: 1,
+		Status: subscriptionDelivered, CancelState: cancelNone, StartsAt: now.Unix() - 60, ExpiresAt: future, ServiceExpiresAt: future,
+		CreateTime: now, UpdateTime: now,
+		Source: "operator", RequestID: "cross-tenant-vip-1", QuotaBytes: 1024, DurationDays: 30, HoldsSlot: 1,
+	}).Error)
+
+	got1, err := srv.GetMySubscriptionLink(shopCtx, &v1.SubscriptionIDRequest{Id: subID.Int64()})
+	require.NoError(t, err)
+	require.Equal(t, "https://panel.example.invalid/sub/shop-v1", got1.Url)
+	gotVIP1, err := srv.GetMySubscriptionLink(vipCtx, &v1.SubscriptionIDRequest{Id: vipSubID.Int64()})
+	require.NoError(t, err)
+	require.Equal(t, "https://panel.example.invalid/sub/shop-v1", gotVIP1.Url)
+	require.EqualValues(t, 2, linkHits.Load())
+
+	cacheKey0, err := subLinkScopedRedisKey(testPanelKey, 0, tid, acctID, subID)
+	require.NoError(t, err)
+	require.True(t, mr.Exists(cacheKey0), "预热后 shop sub_link e0 缓存键必须存在")
+	vipCacheKey0, err := subLinkScopedRedisKey(testPanelKey, 0, tidVIP, vipAcctID, vipSubID)
+	require.NoError(t, err)
+	require.True(t, mr.Exists(vipCacheKey0), "预热后 vip sub_link e0 缓存键必须存在")
+
+	epochKey, err := cache.FormatKey("vpn", "sub_link", testPanelKey, "epoch")
+	require.NoError(t, err)
+	require.False(t, mr.Exists(epochKey), "初始未失效时 Scope Epoch 键不应存在")
+
+	// 平台租户 "000000" 禁用面板（Status=2） -> 必须 O(1) 推进面板 Scope Epoch，使全部租户活跃 sub_link 失效。
+	subLink.Store("https://panel.example.invalid/sub/shop-v2")
+	disabled, err := srv.SavePanel(platformCtx, &v1.SavePanelRequest{
+		Id:             panelID.Int64(),
+		Revision:       panelView.Revision,
+		Key:            testPanelKey,
+		Name:           "SG Panel Disabled",
+		Origin:         panelHTTP.URL,
+		Enabled:        false,
+		CreateProtocol: "vless",
+	})
+	require.NoError(t, err)
+	require.True(t, mr.Exists(epochKey), "P1-2: 平台租户禁用面板后必须创建/递增 panel_key Scope Epoch 键")
+	epoch1Raw, err := mr.Get(epochKey)
+	require.NoError(t, err)
+	epoch1, err := strconv.ParseInt(epoch1Raw, 10, 64)
+	require.NoError(t, err)
+	require.Greater(t, epoch1, int64(0))
+
+	// 重新启用并再次读取，必须回源获取 shop-v2 并写入 epoch1 新键（不命中残留 e0）。
+	reEnabled, err := srv.SavePanel(platformCtx, &v1.SavePanelRequest{
+		Id:             panelID.Int64(),
+		Revision:       disabled.Revision,
+		Key:            testPanelKey,
+		Name:           "SG Panel Enabled",
+		Origin:         panelHTTP.URL,
+		Enabled:        true,
+		CreateProtocol: "vless",
+	})
+	require.NoError(t, err)
+	got2, err := srv.GetMySubscriptionLink(shopCtx, &v1.SubscriptionIDRequest{Id: subID.Int64()})
+	require.NoError(t, err)
+	require.Equal(t, "https://panel.example.invalid/sub/shop-v2", got2.Url)
+	gotVIP2, err := srv.GetMySubscriptionLink(vipCtx, &v1.SubscriptionIDRequest{Id: vipSubID.Int64()})
+	require.NoError(t, err)
+	require.Equal(t, "https://panel.example.invalid/sub/shop-v2", gotVIP2.Url)
+	require.EqualValues(t, 4, linkHits.Load())
+
+	cacheKey1, err := subLinkScopedRedisKey(testPanelKey, epoch1, tid, acctID, subID)
+	require.NoError(t, err)
+	require.True(t, mr.Exists(cacheKey1), "推进 Epoch 后新读取必须落入 e<epoch1> 缓存键")
+
+	// 变更凭据（resetProbe）同样必须递增 Scope Epoch，使 epoch1 活跃订阅立即失效。
+	subLink.Store("https://panel.example.invalid/sub/shop-v3")
+	rotated, err := srv.SavePanel(platformCtx, &v1.SavePanelRequest{
+		Id:             panelID.Int64(),
+		Revision:       reEnabled.Revision,
+		Key:            testPanelKey,
+		Name:           "SG Panel Creds Rotated",
+		Origin:         panelHTTP.URL,
+		Username:       "panel-admin",
+		Password:       "panel-secret-rotated",
+		Enabled:        true,
+		CreateProtocol: "vless",
+	})
+	require.NoError(t, err)
+	epoch2Raw, err := mr.Get(epochKey)
+	require.NoError(t, err)
+	epoch2, err := strconv.ParseInt(epoch2Raw, 10, 64)
+	require.NoError(t, err)
+	require.Greater(t, epoch2, epoch1, "P1-2: 变更面板凭据后 Scope Epoch 必须严格递增")
+
+	got3, err := srv.GetMySubscriptionLink(shopCtx, &v1.SubscriptionIDRequest{Id: subID.Int64()})
+	require.NoError(t, err)
+	require.Equal(t, "https://panel.example.invalid/sub/shop-v3", got3.Url)
+	require.EqualValues(t, 5, linkHits.Load(), "递增 Epoch 后活跃订阅必须穿透旧 e<epoch1> 缓存并回源")
+	cacheKey2, err := subLinkScopedRedisKey(testPanelKey, epoch2, tid, acctID, subID)
+	require.NoError(t, err)
+	require.True(t, mr.Exists(cacheKey2), "新订阅链接必须写入 e<epoch2> 缓存键")
+
+	// 模拟 Redis 不可达时，SavePanel 必须在 <4s 有界时间内返回，不得阻塞主流程。
+	mr.Close()
+	start := time.Now()
+	_, err = srv.SavePanel(platformCtx, &v1.SavePanelRequest{
+		Id:             panelID.Int64(),
+		Revision:       rotated.Revision,
+		Key:            testPanelKey,
+		Name:           "SG Panel Redis Down",
+		Origin:         panelHTTP.URL,
+		Enabled:        false,
+		CreateProtocol: "vless",
+	})
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	require.Less(t, elapsed, 4*time.Second, "Redis 不可达时 SavePanel 必须在 <4s 有界时间内返回，实际耗时: %s", elapsed)
 }

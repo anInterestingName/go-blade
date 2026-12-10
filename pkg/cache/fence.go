@@ -14,6 +14,41 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
+const defaultMaxLocalMetaEntries = 10000
+
+func (c *Cache[T]) localMetaCap() int {
+	if c != nil && c.MaxLocalEntries > defaultMaxLocalMetaEntries {
+		return c.MaxLocalEntries
+	}
+	return defaultMaxLocalMetaEntries
+}
+
+func (c *Cache[T]) ensureBoundedLocalScopeEpochsLocked(scope string) {
+	if c.localScopeEpochs == nil {
+		c.localScopeEpochs = make(map[string]int64)
+		return
+	}
+	if _, exists := c.localScopeEpochs[scope]; exists {
+		return
+	}
+	if len(c.localScopeEpochs) >= c.localMetaCap() {
+		clear(c.localScopeEpochs)
+	}
+}
+
+func (c *Cache[T]) ensureBoundedLocalRevFenceLocked(fk string) {
+	if c.localRevFence == nil {
+		c.localRevFence = make(map[string]int64)
+		return
+	}
+	if _, exists := c.localRevFence[fk]; exists {
+		return
+	}
+	if len(c.localRevFence) >= c.localMetaCap() {
+		clear(c.localRevFence)
+	}
+}
+
 // RevisionedValue 表示携带单调递增修订版本号的缓存回源结果，用于与数据库版本栅栏比对。
 type RevisionedValue[T any] struct {
 	Value   T
@@ -33,6 +68,34 @@ func (c *Cache[T]) computeFenceTTL(ttl time.Duration) time.Duration {
 }
 
 type backfillWriter func(ctx context.Context, rds RemoteStore, payload string, remaining time.Duration, isNeg bool) (written bool, err error)
+
+// executeLoadNoBackfill 在 Redis epoch/generation 获取失败降级直通数据源时，保留回源耗时与结果指标但不回填任何缓存。
+func (c *Cache[T]) executeLoadNoBackfill(runCtx context.Context, loader func(context.Context) (T, error)) (T, error) {
+	var zero T
+	loadStart := time.Now()
+	panicked := true
+	defer func() {
+		if panicked {
+			metrics.ObserveCacheOperation(c.namespace, metrics.CacheOperationLoad, time.Since(loadStart))
+			metrics.RecordCacheLoad(c.namespace, metrics.CacheLoadPanic)
+		}
+	}()
+
+	loadedVal, err := loader(runCtx)
+	panicked = false
+	metrics.ObserveCacheOperation(c.namespace, metrics.CacheOperationLoad, time.Since(loadStart))
+
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			metrics.RecordCacheLoad(c.namespace, metrics.CacheLoadNotFound)
+			return zero, err
+		}
+		metrics.RecordCacheLoad(c.namespace, metrics.CacheLoadError)
+		return zero, err
+	}
+	metrics.RecordCacheLoad(c.namespace, metrics.CacheLoadOK)
+	return loadedVal, nil
+}
 
 func (c *Cache[T]) executeLoadAndBackfill(
 	runCtx context.Context,
@@ -97,14 +160,19 @@ func (c *Cache[T]) executeLoadAndBackfill(
 
 	rds := c.remoteStore()
 	if rds != nil {
+		l2Remaining := c.capRemoteTTLForL1(ttlToUse) - time.Since(loadStart)
+		if l2Remaining <= 0 {
+			metrics.RecordCacheLoad(c.namespace, metrics.CacheLoadStaleSkip)
+			return loadedVal, nil
+		}
 		writeStart := time.Now()
 		writeCtx, cancel := c.withWriteTimeout(runCtx)
 		var written bool
 		var wErr error
 		if customWriter != nil {
-			written, wErr = customWriter(writeCtx, rds, string(encoded), remaining, false)
+			written, wErr = customWriter(writeCtx, rds, string(encoded), l2Remaining, false)
 		} else {
-			wErr = execSetPX(writeCtx, rds, dataKey, string(encoded), remaining)
+			wErr = execSetPX(writeCtx, rds, dataKey, string(encoded), l2Remaining)
 			written = wErr == nil
 		}
 		cancel()
@@ -127,8 +195,8 @@ func (c *Cache[T]) executeLoadAndBackfill(
 		metrics.RecordCacheLoad(c.namespace, metrics.CacheLoadOK)
 		if c.LocalL1TTL > 0 {
 			l1TTL := c.LocalL1TTL
-			if remaining < l1TTL {
-				l1TTL = remaining
+			if l2Remaining < l1TTL {
+				l1TTL = l2Remaining
 			}
 			c.writeLocal(dataKey, scope, loadedVal, false, l1TTL)
 		}
@@ -168,13 +236,18 @@ func (c *Cache[T]) backfillNegative(
 
 	rds := c.remoteStore()
 	if rds != nil {
+		l2Remaining := c.capRemoteTTLForL1(negTTL) - time.Since(loadStart)
+		if l2Remaining <= 0 {
+			metrics.RecordCacheLoad(c.namespace, metrics.CacheLoadStaleSkip)
+			return
+		}
 		writeCtx, cancel := c.withWriteTimeout(runCtx)
 		var written bool
 		var wErr error
 		if customWriter != nil {
-			written, wErr = customWriter(writeCtx, rds, negativeSentinel, remaining, true)
+			written, wErr = customWriter(writeCtx, rds, negativeSentinel, l2Remaining, true)
 		} else {
-			wErr = execSetPX(writeCtx, rds, dataKey, negativeSentinel, remaining)
+			wErr = execSetPX(writeCtx, rds, dataKey, negativeSentinel, l2Remaining)
 			written = wErr == nil
 		}
 		cancel()
@@ -186,8 +259,8 @@ func (c *Cache[T]) backfillNegative(
 		}
 		if c.LocalL1TTL > 0 {
 			l1TTL := c.LocalL1TTL
-			if remaining < l1TTL {
-				l1TTL = remaining
+			if l2Remaining < l1TTL {
+				l1TTL = l2Remaining
 			}
 			var zero T
 			c.writeLocal(dataKey, scope, zero, true, l1TTL)
@@ -251,6 +324,7 @@ func (c *Cache[T]) runGenerationFlight(
 
 	rds := c.remoteStore()
 	var genToken string
+	var acquireFailed bool
 	if rds != nil {
 		genTTL := c.computeFenceTTL(ttl)
 		for attempt := 0; attempt < 2; attempt++ {
@@ -260,6 +334,7 @@ func (c *Cache[T]) runGenerationFlight(
 			cancel()
 			metrics.ObserveCacheOperation(c.namespace, metrics.CacheOperationGet, time.Since(readStart))
 			if err != nil {
+				acquireFailed = true
 				metrics.RecordCacheRequest(c.namespace, metrics.CacheRequestError)
 				cacheLogger.Warn(runCtx, "cache generation acquire failed, degrading to loader without backfill",
 					logger.Event("cache.generation.acquire_error"),
@@ -300,6 +375,10 @@ func (c *Cache[T]) runGenerationFlight(
 			metrics.RecordCacheRequest(c.namespace, metrics.CacheRequestLocalHit)
 			return val, nil
 		}
+	}
+
+	if acquireFailed {
+		return c.executeLoadNoBackfill(runCtx, loader)
 	}
 
 	var writer backfillWriter
@@ -381,9 +460,7 @@ func (c *Cache[T]) GetOrLoadWithRevision(
 			if cur, exists := c.localRevFence[fk]; exists && loadedRev < cur {
 				return false, nil
 			}
-			if c.localRevFence == nil {
-				c.localRevFence = make(map[string]int64)
-			}
+			c.ensureBoundedLocalRevFenceLocked(fk)
 			if cur, exists := c.localRevFence[fk]; !exists || loadedRev > cur {
 				c.localRevFence[fk] = loadedRev
 			}
@@ -405,9 +482,7 @@ func (c *Cache[T]) InvalidateRevision(ctx context.Context, key string, committed
 	rds := c.remoteStore()
 	if rds == nil {
 		c.mu.Lock()
-		if c.localRevFence == nil {
-			c.localRevFence = make(map[string]int64)
-		}
+		c.ensureBoundedLocalRevFenceLocked(fk)
 		if cur, exists := c.localRevFence[fk]; !exists || committedRev > cur {
 			c.localRevFence[fk] = committedRev
 		}
@@ -503,9 +578,7 @@ func (c *Cache[T]) tryWriteScopedL1(dataKey, scope string, g, s int64, val T, is
 	expiresAt := time.Now().Add(l1TTL)
 
 	c.mu.Lock()
-	if c.localScopeEpochs == nil {
-		c.localScopeEpochs = make(map[string]int64)
-	}
+	c.ensureBoundedLocalScopeEpochsLocked(scope)
 	curS := c.localScopeEpochs[scope]
 	if s < curS {
 		c.mu.Unlock()
@@ -679,8 +752,8 @@ func (c *Cache[T]) getOrLoadInScope(
 			var eErr error
 			g, s, eErr = c.resolveRemoteEpochs(runCtx, rds, scope)
 			if eErr != nil {
-				// Epoch 读取失败时直接透传回源但不写脏缓存
-				return loader(runCtx)
+				// Epoch 读取失败时直接透传回源并记录 load 指标，但不写脏缓存
+				return c.executeLoadNoBackfill(runCtx, loader)
 			}
 		} else {
 			g, s = c.readLocalEpochs(scope)
@@ -701,9 +774,7 @@ func (c *Cache[T]) getOrLoadInScope(
 		if (loadErr == nil || errors.Is(loadErr, ErrNotFound)) && c.LocalL1TTL > 0 {
 			c.advanceLocalGlobalEpoch(g)
 			c.mu.Lock()
-			if c.localScopeEpochs == nil {
-				c.localScopeEpochs = make(map[string]int64)
-			}
+			c.ensureBoundedLocalScopeEpochsLocked(scope)
 			if s > c.localScopeEpochs[scope] {
 				c.localScopeEpochs[scope] = s
 			}
@@ -782,9 +853,7 @@ func (c *Cache[T]) InvalidateScope(ctx context.Context, scope string) error {
 
 	if bumped > 0 {
 		c.mu.Lock()
-		if c.localScopeEpochs == nil {
-			c.localScopeEpochs = make(map[string]int64)
-		}
+		c.ensureBoundedLocalScopeEpochsLocked(scope)
 		if bumped > c.localScopeEpochs[scope] {
 			c.localScopeEpochs[scope] = bumped
 		}

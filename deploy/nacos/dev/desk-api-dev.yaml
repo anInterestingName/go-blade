@@ -40,3 +40,19 @@ OutboxCleanup:
   BatchSize: 500
   MaxBatchesPerRun: 20
   AlertPendingAgeSeconds: 600
+
+# 过期报表设计会话（blade_report_design_session）定期物理清理。
+ReportSessionCleanup:
+  Enabled: true
+  IntervalSeconds: 3600
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+  GracePeriodSeconds: 3600
+
+# 个人定向收件箱（blade_desk_inbox）已读且非 OPEN 条目定期物理清理（严格保留未读与 OPEN 待办）。
+InboxCleanup:
+  Enabled: true
+  IntervalSeconds: 3600
+  RetentionDays: 30
+  BatchSize: 500
+  MaxBatchesPerRun: 20

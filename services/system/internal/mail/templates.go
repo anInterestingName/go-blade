@@ -463,16 +463,16 @@ func (s *Service) loadTenantTemplateRecord(ctx context.Context, tenantID, sceneC
 		SceneCode: sceneCode,
 		Locale:    normLocale,
 	}
-	load := func(loadCtx context.Context) (cache.RevisionedValue[cachedTemplateRecord], error) {
+	load := func(loadCtx context.Context) (cachedTemplateRecord, error) {
 		var row TemplateModel
 		err := s.db.WithContext(loadCtx).
 			Where("tenant_id = ? AND scene_code = ? AND locale = ? AND is_deleted = 0", tenantID, sceneCode, normLocale).
 			Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return cache.RevisionedValue[cachedTemplateRecord]{}, cache.ErrNotFound
+			return cachedTemplateRecord{}, cache.ErrNotFound
 		}
 		if err != nil {
-			return cache.RevisionedValue[cachedTemplateRecord]{}, xerr.NewCode(xerr.MailUnavailable)
+			return cachedTemplateRecord{}, xerr.NewCode(xerr.MailUnavailable)
 		}
 		var st pkgmail.StructuredTemplate
 		if strings.TrimSpace(row.StructuredPayload) != "" {
@@ -492,17 +492,17 @@ func (s *Service) loadTenantTemplateRecord(ctx context.Context, tenantID, sceneC
 			Revision:   row.Revision,
 			UpdateTime: formatRFC3339(row.UpdateTime),
 		}
-		return cache.RevisionedValue[cachedTemplateRecord]{Value: rec, Version: rec.Revision}, nil
+		return rec, nil
 	}
 
 	if s.templateCache == nil || s.redis == nil {
-		rv, err := load(mailDBCtx(ctx, tenantID))
+		rec, err := load(mailDBCtx(ctx, tenantID))
 		if errors.Is(err, cache.ErrNotFound) {
 			return notFoundRecord, nil
 		}
-		return rv.Value, err
+		return rec, err
 	}
-	rec, err := s.templateCache.GetOrLoadWithRevision(mailDBCtx(ctx, tenantID), TemplateCacheKey(tenantID, sceneCode, normLocale), s.cacheTTL, func(loadCtx context.Context) (cache.RevisionedValue[cachedTemplateRecord], error) {
+	rec, err := s.templateCache.GetOrLoadWithGeneration(mailDBCtx(ctx, tenantID), TemplateCacheKey(tenantID, sceneCode, normLocale), s.cacheTTL, func(loadCtx context.Context) (cachedTemplateRecord, error) {
 		return load(mailDBCtx(loadCtx, tenantID))
 	})
 	if errors.Is(err, cache.ErrNotFound) {

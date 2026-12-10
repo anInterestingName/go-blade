@@ -323,3 +323,18 @@ func TestNacosV3_EnsureNamespace(t *testing.T) {
 	require.ErrorContains(t, err, "code=500")
 	require.False(t, created)
 }
+
+func TestBuildHTTPClient_TransportPoolAndProxyDisabled(t *testing.T) {
+	client, _, err := BuildHTTPClient(t.Context(), ServerEndpoint{
+		Scheme: "http",
+		IPAddr: "127.0.0.1",
+		Port:   8848,
+	}, ClientOptions{IsDev: true})
+	require.NoError(t, err)
+
+	tr, ok := client.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.Nil(t, tr.Proxy)
+	require.Equal(t, 64, tr.MaxIdleConnsPerHost)
+	require.GreaterOrEqual(t, tr.MaxIdleConns, 128)
+}

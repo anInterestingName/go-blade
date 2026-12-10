@@ -122,6 +122,9 @@ func TestInboxCleaner_DeletesOnlyOldReadNonOpenAndPreservesUnreadAndOpen(t *test
 		}
 	}
 
+	deletedRow := makeInbox(40, "000000", true, model.InboxActionStatusHandled, oldTime)
+	deletedRow.IsDeleted = 1
+
 	items := []model.InboxItem{
 		// 应被清理：超期 + 已读 + 非 OPEN（HANDLED / INFO，跨租户）
 		makeInbox(1, "000000", true, model.InboxActionStatusHandled, oldTime),
@@ -137,6 +140,8 @@ func TestInboxCleaner_DeletesOnlyOldReadNonOpenAndPreservesUnreadAndOpen(t *test
 		// 必须严格保留：未超期的已读闭环条目
 		makeInbox(30, "000000", true, model.InboxActionStatusHandled, freshTime),
 		makeInbox(31, "100002", true, model.InboxActionStatusInfo, freshTime),
+		// 必须保留（不命中 ix_desk_inbox_cleanup is_deleted = 0 谓词）
+		deletedRow,
 	}
 	require.NoError(t, crossDB.Create(&items).Error)
 
@@ -160,7 +165,7 @@ func TestInboxCleaner_DeletesOnlyOldReadNonOpenAndPreservesUnreadAndOpen(t *test
 	assert.Equal(t, 1, res1.Batches)
 	assert.True(t, res1.Truncated)
 
-	// 3. 下一轮删除剩余 1 条，并严格保留全部未读、OPEN 及未超期条目
+	// 3. 下一轮删除剩余 1 条，并严格保留全部未读、OPEN、未超期及已逻辑删除条目
 	res2, err := cleaner.RunOnce(tenant.WithTenant(context.Background(), "000000"))
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res2.Deleted)
@@ -169,7 +174,7 @@ func TestInboxCleaner_DeletesOnlyOldReadNonOpenAndPreservesUnreadAndOpen(t *test
 
 	var remainingIDs []int64
 	require.NoError(t, crossDB.Table((model.InboxItem{}).TableName()).Order("id ASC").Pluck("id", &remainingIDs).Error)
-	assert.Equal(t, []int64{10, 11, 12, 20, 21, 30, 31}, remainingIDs)
+	assert.Equal(t, []int64{10, 11, 12, 20, 21, 30, 31, 40}, remainingIDs)
 }
 
 func TestStartDeskBackgroundJobs_AllThreeJobsRegisteredInFallback(t *testing.T) {

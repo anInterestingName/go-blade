@@ -10599,9 +10599,11 @@ type ListCommerceUsersRequest struct {
 	OwnerId int64                  `protobuf:"varint,2,opt,name=owner_id,json=ownerId,proto3" json:"owner_id,omitempty"`
 	Keyword string                 `protobuf:"bytes,3,opt,name=keyword,proto3" json:"keyword,omitempty"`
 	// 按精确用户ID集合批量查询（最多100条）
-	OwnerIds      []int64 `protobuf:"varint,4,rep,packed,name=owner_ids,json=ownerIds,proto3" json:"owner_ids,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	OwnerIds []int64 `protobuf:"varint,4,rep,packed,name=owner_ids,json=ownerIds,proto3" json:"owner_ids,omitempty"`
+	// 按更新时间增量过滤（UTC 毫秒时间戳；>0 仅返回 update_time >= 该时刻的同租户未删除用户，0 不过滤）
+	UpdatedAfterUnixMs int64 `protobuf:"varint,5,opt,name=updated_after_unix_ms,json=updatedAfterUnixMs,proto3" json:"updated_after_unix_ms,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ListCommerceUsersRequest) Reset() {
@@ -10660,6 +10662,13 @@ func (x *ListCommerceUsersRequest) GetOwnerIds() []int64 {
 		return x.OwnerIds
 	}
 	return nil
+}
+
+func (x *ListCommerceUsersRequest) GetUpdatedAfterUnixMs() int64 {
+	if x != nil {
+		return x.UpdatedAfterUnixMs
+	}
+	return 0
 }
 
 // CommerceUser 返回积分管理所需的用户摘要。
@@ -10741,11 +10750,13 @@ func (x *CommerceUser) GetStatus() int32 {
 
 // ListCommerceUsersResponse 返回用户摘要及下一批游标。
 type ListCommerceUsersResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Users         []*CommerceUser        `protobuf:"bytes,1,rep,name=users,proto3" json:"users,omitempty"`
-	NextAfterId   int64                  `protobuf:"varint,2,opt,name=next_after_id,json=nextAfterId,proto3" json:"next_after_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Users       []*CommerceUser        `protobuf:"bytes,1,rep,name=users,proto3" json:"users,omitempty"`
+	NextAfterId int64                  `protobuf:"varint,2,opt,name=next_after_id,json=nextAfterId,proto3" json:"next_after_id,omitempty"`
+	// 服务端查库发起前记录的 UTC 毫秒时间戳，供调用方按单时钟域推进下轮增量水位
+	ServerTimeUnixMs int64 `protobuf:"varint,3,opt,name=server_time_unix_ms,json=serverTimeUnixMs,proto3" json:"server_time_unix_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ListCommerceUsersResponse) Reset() {
@@ -10788,6 +10799,13 @@ func (x *ListCommerceUsersResponse) GetUsers() []*CommerceUser {
 func (x *ListCommerceUsersResponse) GetNextAfterId() int64 {
 	if x != nil {
 		return x.NextAfterId
+	}
+	return 0
+}
+
+func (x *ListCommerceUsersResponse) GetServerTimeUnixMs() int64 {
+	if x != nil {
+		return x.ServerTimeUnixMs
 	}
 	return 0
 }
@@ -11909,21 +11927,23 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\tnew_users\x18\x04 \x01(\x03R\bnewUsers\x12!\n" +
 	"\factive_users\x18\x05 \x01(\x03R\vactiveUsers\"\\\n" +
 	"\x1fDepartmentMonthlyReportResponse\x129\n" +
-	"\x04rows\x18\x01 \x03(\v2%.system.v1.DepartmentMonthlyReportRowR\x04rows\"\x9f\x01\n" +
+	"\x04rows\x18\x01 \x03(\v2%.system.v1.DepartmentMonthlyReportRowR\x04rows\"\xd2\x01\n" +
 	"\x18ListCommerceUsersRequest\x12!\n" +
 	"\bafter_id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\aafterId\x12!\n" +
 	"\bowner_id\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\aownerId\x12\x18\n" +
 	"\akeyword\x18\x03 \x01(\tR\akeyword\x12#\n" +
-	"\towner_ids\x18\x04 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\bownerIds\"\x8d\x01\n" +
+	"\towner_ids\x18\x04 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\bownerIds\x121\n" +
+	"\x15updated_after_unix_ms\x18\x05 \x01(\x03R\x12updatedAfterUnixMs\"\x8d\x01\n" +
 	"\fCommerceUser\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1f\n" +
 	"\adept_id\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x06deptId\x12\x18\n" +
 	"\aaccount\x18\x03 \x01(\tR\aaccount\x12\x12\n" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x16\n" +
-	"\x06status\x18\x05 \x01(\x05R\x06status\"v\n" +
+	"\x06status\x18\x05 \x01(\x05R\x06status\"\xa5\x01\n" +
 	"\x19ListCommerceUsersResponse\x12-\n" +
 	"\x05users\x18\x01 \x03(\v2\x17.system.v1.CommerceUserR\x05users\x12*\n" +
-	"\rnext_after_id\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\vnextAfterId\"\x95\x01\n" +
+	"\rnext_after_id\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\vnextAfterId\x12-\n" +
+	"\x13server_time_unix_ms\x18\x03 \x01(\x03R\x10serverTimeUnixMs\"\x95\x01\n" +
 	"\"ResolveReferencedUserLabelsRequest\x12:\n" +
 	"\apurpose\x18\x01 \x01(\x0e2 .system.v1.ReferencedUserPurposeR\apurpose\x12\x19\n" +
 	"\buser_ids\x18\x02 \x03(\tR\auserIds\x12\x18\n" +

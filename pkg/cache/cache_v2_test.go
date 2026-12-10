@@ -779,3 +779,174 @@ func TestCacheV2_BoundedLRU_ZeroLockFlag_And_MaxValueBytes(t *testing.T) {
 	assert.Contains(t, capWarn.Raw(), "cache.backfill.oversize_skip")
 	assert.Contains(t, scrapeDefaultMetrics(t), `blade_cache_loads_total{namespace="test:big",result="oversize_skip"}`)
 }
+
+// 9. P1-1 LoaderTimeout 解耦与 P2（AEAD 预创建互通、Epoch/Acquire 降级指标不误记 stale_skip、MaxTTL-LocalL1TTL 封顶、局部元数据有界）
+func TestCacheV2_LoaderTimeout_AEADCompat_Metrics_And_L1L2MaxTTL(t *testing.T) {
+	ctx := context.Background()
+
+	// 9.1 Singleflight LoaderTimeout 不受 DefaultTTL=30m 放大
+	_, rds := newTestRedis(t)
+	sfCache := NewCache[string](Options{
+		Service:            "system",
+		Domain:             "timeout_test",
+		Namespace:          "test:sf_timeout",
+		DefaultTTL:         30 * time.Minute,
+		LoaderTimeout:      80 * time.Millisecond,
+		DisableLocalMemory: true,
+		Remote:             rds,
+	})
+	var calls atomic.Int32
+	_, err := sfCache.GetOrLoad(ctx, "blade:system:timeout_test:{t1}:k", 0, func(loadCtx context.Context) (string, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			<-loadCtx.Done()
+			return "", loadCtx.Err()
+		}
+		return "recovered", nil
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	got, err := sfCache.GetOrLoad(ctx, "blade:system:timeout_test:{t1}:k", 0, func(context.Context) (string, error) {
+		calls.Add(1)
+		return "recovered", nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "recovered", got)
+	assert.Equal(t, int32(2), calls.Load())
+
+	// 9.2 MaxTTL + Opt-in LocalL1TTL 自动扣减 L2 TTL，保证 Redis TTL + LocalL1TTL <= MaxTTL
+	mr, rds2 := newTestRedis(t)
+	l1l2 := NewCache[string](Options{
+		Service:        "system",
+		Domain:         "public_site",
+		Namespace:      "test:l1l2_cap",
+		DefaultTTL:     30 * time.Second,
+		MaxTTL:         30 * time.Second,
+		LocalL1TTL:     4 * time.Second,
+		TTLJitterRatio: -1,
+		Remote:         rds2,
+	})
+	fk, fErr := FormatKey("system", "public_site", "t1", "cfg")
+	require.NoError(t, fErr)
+	val, err := l1l2.GetOrLoadWithGeneration(ctx, fk, 30*time.Second, func(context.Context) (string, error) {
+		return "v1", nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "v1", val)
+	redisTTL := mr.TTL(fk)
+	assert.Greater(t, redisTTL, 20*time.Second)
+	assert.LessOrEqual(t, redisTTL, 26*time.Second)
+
+	// 9.3 EncryptedCodec 与 pkgcrypto.DecryptAAD 线上格式 100% 互通
+	keyBytes := bytes.Repeat([]byte{0x42}, 32)
+	codec, err := NewEncryptedCodec[string](EncryptedCodecOptions[string]{
+		ActiveKeyID: "1",
+		Keys:        map[string][]byte{"1": keyBytes},
+	})
+	require.NoError(t, err)
+	enc, err := codec.EncodeKey("blade:vpn:sub_link:{shop}:1:2", "https://sub.example.test/abc")
+	require.NoError(t, err)
+	dec, err := codec.DecodeKey("blade:vpn:sub_link:{shop}:1:2", enc)
+	require.NoError(t, err)
+	assert.Equal(t, "https://sub.example.test/abc", dec)
+
+	// 9.4 execGenAcquire / resolveRemoteEpochs 失败时不误记 stale_skip，且记录 load 指标
+	mrBroken, rdsBroken := newTestRedis(t)
+	mrBroken.Close()
+	brokenCache := NewCache[string](Options{
+		Service:            "system",
+		Domain:             "broken_metrics",
+		Namespace:          "test:broken_metrics",
+		DisableLocalMemory: true,
+		Remote:             rdsBroken,
+	})
+	_, err = brokenCache.GetOrLoadInScopeWithGeneration(ctx, "t1", "k1", time.Minute, func(context.Context) (string, error) {
+		return "fallback", nil
+	})
+	require.NoError(t, err)
+	metricsBody := scrapeDefaultMetrics(t)
+	assert.Contains(t, metricsBody, `blade_cache_loads_total{namespace="test:broken_metrics",result="ok"} 1`)
+	assert.Contains(t, metricsBody, `blade_cache_operation_duration_seconds_count{namespace="test:broken_metrics",operation="load"} 1`)
+	assert.NotContains(t, metricsBody, `blade_cache_loads_total{namespace="test:broken_metrics",result="stale_skip"}`)
+
+	// 9.5 localScopeEpochs 与 localRevFence 容量封顶
+	bounded := NewCache[string](Options{
+		Service:            "system",
+		Domain:             "meta_cap",
+		Namespace:          "test:meta_cap",
+		MaxLocalEntries:    1,
+		DisableLocalMemory: true,
+	})
+	bounded.mu.Lock()
+	for i := 0; i < defaultMaxLocalMetaEntries+50; i++ {
+		s := fmt.Sprintf("scope-%d", i)
+		bounded.ensureBoundedLocalScopeEpochsLocked(s)
+		bounded.localScopeEpochs[s] = int64(i + 1)
+		bounded.ensureBoundedLocalRevFenceLocked(s)
+		bounded.localRevFence[s] = int64(i + 1)
+	}
+	assert.LessOrEqual(t, len(bounded.localScopeEpochs), defaultMaxLocalMetaEntries)
+	assert.LessOrEqual(t, len(bounded.localRevFence), defaultMaxLocalMetaEntries)
+	bounded.mu.Unlock()
+}
+
+// 10. withInvalidateTimeout 尊重活跃上游截止时间上限，同时在已取消/已过期上下文下保留 InvalidateTimeout 完成失效
+func TestCacheV2_WithInvalidateTimeout_BoundsLiveDeadlineAndIgnoresCanceled(t *testing.T) {
+	// 10.1 传入 150ms 活超时的 ctx（小于 InvalidateTimeout=2s）遵守 ~150ms 上限
+	cBounded := NewCache[string](Options{
+		Prefix:                  "blade:test:invlimit:",
+		InvalidateTimeout:       2 * time.Second,
+		InvalidationMaxAttempts: 5,
+		InvalidationBaseBackoff: 80 * time.Millisecond,
+		Remote:                  &flakyTimeoutStore{delFailLeft: 100},
+		Namespace:               "test:invlimit",
+	})
+	liveCtx, liveCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer liveCancel()
+
+	invCtx, invCancel := cBounded.withInvalidateTimeout(liveCtx)
+	deadline, hasDeadline := invCtx.Deadline()
+	invCancel()
+	require.True(t, hasDeadline)
+	rem := time.Until(deadline)
+	assert.LessOrEqual(t, rem, 160*time.Millisecond)
+	assert.Greater(t, rem, 50*time.Millisecond)
+
+	start := time.Now()
+	err := cBounded.InvalidateKey(liveCtx, "k-live")
+	elapsed := time.Since(start)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, elapsed, 400*time.Millisecond, "live upstream deadline (~150ms) must bound invalidation retry")
+
+	// 10.2 传入已取消或已过期 ctx 时仍使用 InvalidateTimeout 完成失效
+	mr, rds := newTestRedis(t)
+	cRedis := NewCache[string](Options{
+		Prefix:            "blade:test:invdetached:",
+		InvalidateTimeout: 2 * time.Second,
+		Remote:            rds,
+		Namespace:         "test:invdetached",
+	})
+	require.NoError(t, cRedis.Set(context.Background(), "k-canceled", "v1", time.Minute))
+	require.NoError(t, cRedis.Set(context.Background(), "k-expired", "v2", time.Minute))
+
+	canceledCtx, cancelFn := context.WithCancel(context.Background())
+	cancelFn()
+	invCanceled, cancelInv1 := cRedis.withInvalidateTimeout(canceledCtx)
+	cDeadline, ok1 := invCanceled.Deadline()
+	assert.NoError(t, invCanceled.Err())
+	require.True(t, ok1)
+	assert.Greater(t, time.Until(cDeadline), 1500*time.Millisecond)
+	cancelInv1()
+	require.NoError(t, cRedis.InvalidateKey(canceledCtx, "k-canceled"))
+	assert.False(t, mr.Exists("blade:test:invdetached:k-canceled"))
+
+	expiredCtx, expCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expCancel()
+	invExpired, cancelInv2 := cRedis.withInvalidateTimeout(expiredCtx)
+	eDeadline, ok2 := invExpired.Deadline()
+	assert.NoError(t, invExpired.Err())
+	require.True(t, ok2)
+	assert.Greater(t, time.Until(eDeadline), 1500*time.Millisecond)
+	cancelInv2()
+	require.NoError(t, cRedis.InvalidateKey(expiredCtx, "k-expired"))
+	assert.False(t, mr.Exists("blade:test:invdetached:k-expired"))
+}

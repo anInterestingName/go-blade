@@ -55,7 +55,7 @@ func TestGateway_CoreManagedUserDetailAndPagination(t *testing.T) {
 	require.NoError(t, g.db.Exec("INSERT INTO blade_menu(id,code,name,category,action) VALUES(77001,'core_user_list','用户查询',2,'user:list')").Error)
 	require.NoError(t, g.db.Exec("INSERT INTO blade_role_menu(id,role_id,menu_id) VALUES(77001,?,77001)", role.Id).Error)
 	if g.ctx.PermCache != nil {
-		require.NoError(t, g.ctx.PermCache.DeleteByPrefix(ctx, ""))
+		require.NoError(t, g.ctx.PermCache.InvalidateAll(ctx))
 	}
 	var detail response.Response[struct {
 		ID           string                       `json:"id"`

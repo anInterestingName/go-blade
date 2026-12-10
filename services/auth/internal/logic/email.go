@@ -307,6 +307,17 @@ func (s *EmailLogic) limitEmailRate(ctx context.Context, email, ip string, scope
 }
 
 func (s *EmailLogic) limitEmailRateRedis(ctx context.Context, rds *zeroredis.Redis, limits []emailRateLimitRule, now int64) error {
+	return limitEmailRateRulesRedis(
+		ctx,
+		rds,
+		limits,
+		now,
+		status.Error(codes.Unavailable, "邮箱频控服务不可用"),
+		xerr.ToGrpcError(xerr.NewCodeError(xerr.TooManyRequests, "验证码发送过于频繁，请稍后重试")),
+	)
+}
+
+func limitEmailRateRulesRedis(ctx context.Context, rds *zeroredis.Redis, limits []emailRateLimitRule, now int64, unavailableErr, limitedErr error) error {
 	nowArg := strconv.FormatInt(now, 10)
 	for _, limit := range limits {
 		res, err := rds.ScriptRunCtx(
@@ -318,7 +329,7 @@ func (s *EmailLogic) limitEmailRateRedis(ctx context.Context, rds *zeroredis.Red
 			strconv.FormatInt(limit.max, 10),
 		)
 		if err != nil {
-			return status.Error(codes.Unavailable, "邮箱频控服务不可用")
+			return unavailableErr
 		}
 		allowed := false
 		switch v := res.(type) {
@@ -327,10 +338,10 @@ func (s *EmailLogic) limitEmailRateRedis(ctx context.Context, rds *zeroredis.Red
 		case int:
 			allowed = v == 1
 		default:
-			return status.Error(codes.Unavailable, "邮箱频控服务不可用")
+			return unavailableErr
 		}
 		if !allowed {
-			return xerr.ToGrpcError(xerr.NewCodeError(xerr.TooManyRequests, "验证码发送过于频繁，请稍后重试"))
+			return limitedErr
 		}
 	}
 	return nil

@@ -842,11 +842,11 @@ func (s *Service) InvalidateTemplateCache(ctx context.Context, tenantID, sceneCo
 	s.invalidateTemplateCache(ctx, tenantID, sceneCode, locale, 0)
 }
 
-func (s *Service) invalidateTemplateCache(ctx context.Context, tenantID, sceneCode, locale string, committedRevision int64) {
+func (s *Service) invalidateTemplateCache(ctx context.Context, tenantID, sceneCode, locale string, _ int64) {
 	if s == nil || s.redis == nil || s.templateCache == nil || strings.TrimSpace(tenantID) == "" {
 		return
 	}
-	_ = s.templateCache.InvalidateRevision(ctx, TemplateCacheKey(tenantID, sceneCode, locale), committedRevision)
+	_ = s.templateCache.InvalidateKey(ctx, TemplateCacheKey(tenantID, sceneCode, locale))
 }
 
 // loadEffectiveBrandProfile 读取租户生效品牌外观（命中 Redis ≤30s 缓存，未配置时返回系统默认值）。

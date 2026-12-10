@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/excel"
 	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
@@ -401,4 +403,55 @@ func TestHandleImportUsers_ValidationZeroWritesAndBoundedConcurrency(t *testing.
 		require.Equal(t, "1003", envelope.Data.IDs[1])
 		require.Equal(t, "1024", envelope.Data.IDs[len(envelope.Data.IDs)-1])
 	})
+
+	t.Run("multipart_oversized_field_before_file_returns_size_limit_error", func(t *testing.T) {
+		var saveCalls atomic.Int32
+		stub := &userCSVStub{
+			saveFn: func(_ context.Context, _ *systemv1.SaveUserRequest) (*systemv1.SaveUserResponse, error) {
+				saveCalls.Add(1)
+				return &systemv1.SaveUserResponse{Id: 999}, nil
+			},
+		}
+
+		const boundary = "oversizedFieldBoundary"
+		body := io.MultiReader(
+			strings.NewReader("--"+boundary+"\r\nContent-Disposition: form-data; name=\"extra\"\r\n\r\n"),
+			&repeatedByteReader{b: 'a', remaining: oss.DefaultMaxFileSize + 4096},
+			strings.NewReader("\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n登录账号,用户姓名,电子邮箱\nu1,甲,u1@example.test\r\n--"+boundary+"--\r\n"),
+		)
+
+		req := httptest.NewRequest(http.MethodPost, "/blade-system/user/import", body)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+		rec := httptest.NewRecorder()
+		handleImportUsers(&svc.ServiceContext{SystemClient: stub})(rec, req)
+
+		require.Zero(t, saveCalls.Load())
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var envelope response.Response[json.RawMessage]
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+		require.False(t, envelope.Success)
+		require.Equal(t, xerr.RequestParamError, envelope.Code)
+		require.Equal(t, "导入文件大小超出限制", envelope.Msg)
+	})
+}
+
+type repeatedByteReader struct {
+	b         byte
+	remaining int64
+}
+
+func (r *repeatedByteReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := len(p)
+	if int64(n) > r.remaining {
+		n = int(r.remaining)
+	}
+	for i := 0; i < n; i++ {
+		p[i] = r.b
+	}
+	r.remaining -= int64(n)
+	return n, nil
 }

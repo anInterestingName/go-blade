@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -120,4 +121,32 @@ func TestValidateRemoteHost_And_DNSRebindingBlockedAtDial(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, ErrStageSSRF, de.Stage)
 	require.Equal(t, "SSRF_BLOCKED", de.ErrorCode)
+}
+
+func TestResendTransportCache_CaseNormalizationAndSingleLRU(t *testing.T) {
+	resendTransportMu.Lock()
+	clear(resendTransportCache)
+	resendTransportMu.Unlock()
+	t.Cleanup(func() {
+		resendTransportMu.Lock()
+		for k, entry := range resendTransportCache {
+			if entry != nil && entry.tr != nil {
+				entry.tr.CloseIdleConnections()
+			}
+			delete(resendTransportCache, k)
+		}
+		resendTransportMu.Unlock()
+	})
+
+	trUpper, _ := getOrCreateResendTransport("API.Resend.COM", DialOptions{})
+	trLower, _ := getOrCreateResendTransport(" api.resend.com ", DialOptions{})
+	require.Same(t, trUpper, trLower, "大小写不同的同主机应归一化命中同一 Transport")
+
+	for i := 0; i < maxResendTransportCache+5; i++ {
+		_, _ = getOrCreateResendTransport(fmt.Sprintf("host-%d.example.com", i), DialOptions{})
+	}
+	resendTransportMu.Lock()
+	cacheLen := len(resendTransportCache)
+	resendTransportMu.Unlock()
+	require.Equal(t, maxResendTransportCache, cacheLen, "满容量时应逐条淘汰最久未使用条目而非全量清空")
 }

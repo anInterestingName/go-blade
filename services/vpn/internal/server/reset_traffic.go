@@ -75,6 +75,6 @@ func (s *Server) executeResetTraffic(
 		return nil, err
 	}
 	row.ResetState = resetDone
-	s.invalidateSubLinksForAccount(save, row.TenantID, account.ID)
+	s.invalidateSubLinksForAccount(save, row.TenantID, account.PanelKey, account.ID)
 	return snapOpt, nil
 }

@@ -357,8 +357,8 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	return svcCtx
 }
 
-// RegisterRBACCacheInvalidationSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅 `"blade.system.rbac.changed"` 主题。
-// 当 System 服务发生角色授权、角色/菜单修改或用户权限变更时，通过 O(1) Epoch 失效对应租户（或全量）的 PermCache 与 UserIdentityCache 缓存。
+// RegisterRBACCacheInvalidationSubscriber 以集群消费组模式订阅 `"blade.system.rbac.changed"` 主题。
+// PermCache 与 UserIdentityCache 均为纯 L2 共享 Redis 缓存，多网关副本仅需单实例推进一次 Epoch / 键失效，避免 N 倍重复写入。
 func (s *ServiceContext) RegisterRBACCacheInvalidationSubscriber() {
 	if s == nil || s.MQBroker == nil || (s.PermCache == nil && s.UserIdentityCache == nil) {
 		return
@@ -373,7 +373,9 @@ func (s *ServiceContext) RegisterRBACCacheInvalidationSubscriber() {
 			return s.InvalidateRBACCaches(ctx, "")
 		}
 		var firstErr error
-		if s.PermCache != nil {
+		// service-auth 当前不装配 MQBroker，改绑邮箱由其直接精准失效共享 Redis(system:rbac 与 gateway:user_id)；
+		// 此处保留 "bind_email" 过滤分支作为前向事件契约兼容（改绑邮箱仅变更身份摘要，不触发角色菜单权限整域失效）。
+		if s.PermCache != nil && ev.Action != "update_user_info" && ev.Action != "bind_email" {
 			if err := s.PermCache.InvalidateScope(ctx, tenantID); err != nil {
 				firstErr = err
 			}
@@ -384,7 +386,7 @@ func (s *ServiceContext) RegisterRBACCacheInvalidationSubscriber() {
 			}
 		}
 		return firstErr
-	}, mq.WithGroup("service-gateway-rbac"), mq.WithBroadcast())
+	}, mq.WithGroup("service-gateway-rbac"))
 }
 
 // InvalidateRBACCaches 通过 O(1) Epoch 失效指定租户（tenantID 为空时全量）的 PermCache 与 UserIdentityCache 缓存。
@@ -425,7 +427,8 @@ func (s *ServiceContext) invalidateUserIdentityByEvent(ctx context.Context, tena
 		return nil
 	}
 	switch ev.Action {
-	case "save_user", "delete_users", "reset_password":
+	// service-auth 当前不装配 MQBroker（改绑邮箱由其直接精准失效共享 Redis），此处保留 "bind_email" 分支作前向事件契约兼容。
+	case "save_user", "delete_users", "reset_password", "update_user_info", "bind_email":
 		if len(ev.UserIDs) > 0 && len(ev.UserIDs) <= 20 {
 			var firstErr error
 			invalidated := 0

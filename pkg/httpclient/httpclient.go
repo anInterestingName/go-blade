@@ -105,26 +105,37 @@ type Client struct {
 	breaker    *breaker.Breaker
 }
 
+// defaultPooledTransport 克隆标准库默认传输层并提升每主机连接池上限。
+func defaultPooledTransport() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.MaxIdleConnsPerHost = 64
+	if tr.MaxIdleConns < 128 {
+		tr.MaxIdleConns = 128
+	}
+	return tr
+}
+
 // NewClient 根据 Config（及可选自定义底层 *http.Client）创建治理型 HTTP Client。
 func NewClient(cfg Config, rawClient ...*http.Client) *Client {
 	cfg.applyDefaults()
 	var hc *http.Client
 	if len(rawClient) > 0 && rawClient[0] != nil {
-		hc = rawClient[0]
-	} else {
-		var tr *http.Transport
-		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-			tr = base.Clone()
+		if rawClient[0].Transport == nil {
+			copied := *rawClient[0]
+			copied.Transport = defaultPooledTransport()
+			hc = &copied
 		} else {
-			tr = &http.Transport{}
+			hc = rawClient[0]
 		}
-		tr.MaxIdleConnsPerHost = 64
-		if tr.MaxIdleConns < 128 {
-			tr.MaxIdleConns = 128
-		}
+	} else {
 		hc = &http.Client{
 			Timeout:   cfg.Timeout,
-			Transport: tr,
+			Transport: defaultPooledTransport(),
 		}
 	}
 

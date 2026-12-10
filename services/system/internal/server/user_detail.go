@@ -20,14 +20,14 @@ func (s *SystemServer) GetUserDetail(ctx context.Context, req *systemv1.GetUserD
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Internal, "系统数据库不可用")
 	}
-	actor, err := s.currentActor(ctx)
+	actor, actorCtx, err := s.currentActorWithScope(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !actorCanRead(actor, "user:list") && !actorCanRead(actor, "user:edit") {
 		return nil, status.Error(codes.PermissionDenied, "无权查询目标用户")
 	}
-	scopedCtx, err := s.resolveUserDataScopeForActor(ctx, actor)
+	scopedCtx, err := s.resolveUserDataScopeForActor(actorCtx, actor)
 	if err != nil {
 		return nil, err
 	}

@@ -289,12 +289,18 @@ type resendTransportKey struct {
 	ioTimeout           time.Duration
 }
 
+type resendTransportEntry struct {
+	tr       *http.Transport
+	lastUsed time.Time
+}
+
 var (
 	resendTransportMu    sync.Mutex
-	resendTransportCache = make(map[resendTransportKey]*http.Transport)
+	resendTransportCache = make(map[resendTransportKey]*resendTransportEntry)
 )
 
 func getOrCreateResendTransport(serverName string, opts DialOptions) (*http.Transport, func()) {
+	serverName = strings.ToLower(strings.TrimSpace(serverName))
 	// 携带自定义 Lookup 或自定义 TLSConfig（常见于单测 CA 注入）时严格使用独立连接池，防止跨配置/跨测试串扰。
 	if opts.Lookup != nil || opts.TLSConfig != nil {
 		tr := &http.Transport{
@@ -317,15 +323,27 @@ func getOrCreateResendTransport(serverName string, opts DialOptions) (*http.Tran
 		ioTimeout:           effectiveIOTimeout(opts),
 	}
 
+	now := time.Now()
 	resendTransportMu.Lock()
 	defer resendTransportMu.Unlock()
-	if tr, ok := resendTransportCache[key]; ok {
-		return tr, func() {}
+	if entry, ok := resendTransportCache[key]; ok {
+		entry.lastUsed = now
+		return entry.tr, func() {}
 	}
 	if len(resendTransportCache) >= maxResendTransportCache {
-		for k, old := range resendTransportCache {
-			old.CloseIdleConnections()
-			delete(resendTransportCache, k)
+		var oldestKey resendTransportKey
+		var oldestTime time.Time
+		first := true
+		for k, entry := range resendTransportCache {
+			if first || entry.lastUsed.Before(oldestTime) {
+				oldestKey, oldestTime, first = k, entry.lastUsed, false
+			}
+		}
+		if !first {
+			if old := resendTransportCache[oldestKey]; old != nil && old.tr != nil {
+				old.tr.CloseIdleConnections()
+			}
+			delete(resendTransportCache, oldestKey)
 		}
 	}
 
@@ -344,7 +362,7 @@ func getOrCreateResendTransport(serverName string, opts DialOptions) (*http.Tran
 		MaxIdleConnsPerHost:   64,
 		IdleConnTimeout:       90 * time.Second,
 	}
-	resendTransportCache[key] = tr
+	resendTransportCache[key] = &resendTransportEntry{tr: tr, lastUsed: now}
 	return tr, func() {}
 }
 

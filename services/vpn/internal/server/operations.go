@@ -511,8 +511,8 @@ func (s *Server) finishOperation(ctx context.Context, op accountOperation, state
 		return s.currentOperation(ctx, op)
 	}
 	op.Status, op.Reason, op.UpdateTime = state, reason, now
-	if state == operationConfigured && op.Action != "create" && op.AccountID != 0 {
-		s.invalidateSubLinksForAccount(ctx, op.TenantID, op.AccountID)
+	if (state == operationConfigured || state == operationUnverified) && op.Action != "create" && op.AccountID != 0 {
+		s.invalidateSubLinksForAccount(ctx, op.TenantID, op.PanelKey, op.AccountID)
 	}
 	return op.view(), nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/go-blade/api/events"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/cache"
@@ -317,4 +318,63 @@ func TestEnsurePermissions_CachesIdentityAndUsesCacheErrNotFound(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, 2, sysMock.getUserCalls)
 	_ = cache.ErrNotFound
+}
+
+func TestEnsurePermissions_UnknownErrorReturns503WithoutNegativeCache(t *testing.T) {
+	sysMock := &authCacheSystemMock{
+		role:         "staff",
+		routeButtons: []string{"commerce:catalog:view"},
+		userErr:      status.Error(codes.Unknown, "unmapped ErrNotFound"),
+	}
+	s, _ := newGatewayCacheServiceContext(t, sysMock, true)
+	claims := &jwt.BladeClaims{
+		TenantID: "shop",
+		UserID:   88,
+	}
+	baseCtx := jwt.WithClaims(tenant.WithTenant(context.Background(), "shop"), claims)
+
+	for i := 0; i < 2; i++ {
+		_, httpCode, codeErr := resolveIdentityAndPermissions(baseCtx, s, claims, false)
+		require.NotNil(t, codeErr)
+		require.Equal(t, http.StatusServiceUnavailable, httpCode)
+	}
+	require.Equal(t, 2, sysMock.getUserCalls, "codes.Unknown 严禁写入负缓存，应返回 503 且每次重新回源")
+}
+
+func TestRBACSubscriber_UpdateUserInfo_SkipsPermCacheAndInvalidatesSingleUser(t *testing.T) {
+	sysMock := &authCacheSystemMock{}
+	s, _ := newGatewayCacheServiceContext(t, sysMock, true)
+	ctx := context.Background()
+
+	_, err := s.PermCache.GetOrLoadInScope(ctx, "100001", "10:20", time.Minute, func(context.Context) ([]string, error) {
+		return []string{"role:add"}, nil
+	})
+	require.NoError(t, err)
+	_, err = s.UserIdentityCache.GetOrLoadInScopeWithGeneration(ctx, "100001", "10", time.Minute, func(context.Context) (svc.UserIdentitySnapshot, error) {
+		return svc.UserIdentitySnapshot{ID: 10, TenantID: "100001", Status: 1}, nil
+	})
+	require.NoError(t, err)
+	_, err = s.UserIdentityCache.GetOrLoadInScopeWithGeneration(ctx, "100001", "11", time.Minute, func(context.Context) (svc.UserIdentitySnapshot, error) {
+		return svc.UserIdentitySnapshot{ID: 11, TenantID: "100001", Status: 1}, nil
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, s.MQBroker.Publish(ctx, events.TopicRBACChanged, events.RBACChangedEvent{
+		TenantID: "100001",
+		Action:   "update_user_info",
+		UserIDs:  []int64{10},
+	}))
+
+	require.Eventually(t, func() bool {
+		_, hit10, _ := s.UserIdentityCache.GetInScope(ctx, "100001", "10")
+		return !hit10
+	}, 2*time.Second, 10*time.Millisecond)
+
+	_, hit11, err := s.UserIdentityCache.GetInScope(ctx, "100001", "11")
+	require.NoError(t, err)
+	assert.True(t, hit11, "单用户 update_user_info 不得误删同租户其他用户的身份缓存")
+
+	_, hitPerm, err := s.PermCache.GetInScope(ctx, "100001", "10:20")
+	require.NoError(t, err)
+	assert.True(t, hitPerm, "资料更新事件不得失效角色权限 PermCache")
 }

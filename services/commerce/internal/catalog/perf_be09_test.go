@@ -248,3 +248,91 @@ func TestCatalogOnlyRedeemableAndGetProduct_PerfBE09(t *testing.T) {
 	mu.Unlock()
 	require.Contains(t, joinedSQL, "LEFT JOIN (", "商品列表价格与健康汇总应走预聚合 LEFT JOIN")
 }
+
+type failInvalidIDFulfillmentClient struct {
+	countingFulfillmentClient
+}
+
+func (c *failInvalidIDFulfillmentClient) PreviewPurchaseBatch(ctx context.Context, req *fv1.PreviewPurchaseBatchRequest, opts ...grpc.CallOption) (*fv1.PreviewPurchaseBatchResponse, error) {
+	for _, it := range req.GetItems() {
+		if err := fulfillment.ValidateVersionRef(it.GetVersionId()); err != nil {
+			return nil, err
+		}
+	}
+	return c.countingFulfillmentClient.PreviewPurchaseBatch(ctx, req, opts...)
+}
+
+// TestOnlyRedeemable_SkipsInvalidVPNVersionIDWithoutFailingBatch 验证单个损坏 VersionID SKU 绑定不会令整批 PreviewVPNPurchaseBatch 失败。
+func TestOnlyRedeemable_SkipsInvalidVPNVersionIDWithoutFailingBatch(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: gormlogger.Discard})
+	require.NoError(t, err)
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.Use(database.NewAuditPlugin()))
+	require.NoError(t, db.Use(database.NewDataScopePlugin()))
+	require.NoError(t, persistence.InitSQLiteSchema(context.Background(), db))
+	require.NoError(t, db.Migrator().AutoMigrate(&model.ServiceBinding{}))
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	writeCtx := database.WithSensitiveSQL(tenant.WithTenant(context.Background(), "shop"))
+	ctx := jwt.WithClaims(database.WithDataScope(tenant.WithTenant(context.Background(), "shop"), database.DataScope{Type: database.DataScopeAll}), &jwt.BladeClaims{
+		TenantID: "shop", UserID: 700, DeptID: 1, Category: jwt.TokenTypeAccess,
+	})
+	cat := model.Category{
+		ID: 100, Name: "网络工具", Sort: 1, LockVersion: 1, TenantID: "shop",
+		CreateUser: 1, CreateDept: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now, Status: model.CategoryEnabled,
+	}
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_category").Create(&cat).Error)
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_asset_account").Create(&model.AssetAccount{
+		ID: 7001, OwnerID: 700, OwnerDeptID: 1, AssetType: model.AssetPoints,
+		Available: 5000, LockVersion: 1, StateRevision: 1, TenantID: "shop",
+		CreateUser: 700, CreateDept: 1, CreateTime: now, UpdateUser: 700, UpdateTime: now, Status: model.AccountActive,
+	}).Error)
+
+	// 有效 VPN 商品 + 含非法空白字符损坏 VersionID 绑定的异常 VPN 商品。
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_product").Create(&model.Product{
+		ID: 1001, CategoryID: cat.ID, Code: "vpn-ok-1", Name: "正常VPN商品", DeliveryType: model.DeliveryService,
+		Highlights: []string{}, NoticeMode: "default", Sort: 1, LockVersion: 1,
+		TenantID: "shop", CreateUser: 1, CreateDept: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now,
+		Status: model.ProductPublished,
+	}).Error)
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_sku").Create(&model.SKU{
+		ID: 1101, ProductID: 1001, Code: "sku-ok-1", Name: "30天", PointsPrice: 1000, SaleRevision: 1, LockVersion: 1, Sort: 1,
+		TenantID: "shop", CreateUser: 1, CreateDept: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now, Status: model.SKUEnabled,
+	}).Error)
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_service_binding").Create(&model.ServiceBinding{
+		SKUID: 1101, ProviderCode: config.VPNProviderCode, VersionID: "123456", DisplayJSON: `{"version_id":"123456"}`,
+		TenantID: "shop", CreateUser: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now,
+	}).Error)
+
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_product").Create(&model.Product{
+		ID: 1002, CategoryID: cat.ID, Code: "vpn-bad-1", Name: "坏绑定VPN商品", DeliveryType: model.DeliveryService,
+		Highlights: []string{}, NoticeMode: "default", Sort: 2, LockVersion: 1,
+		TenantID: "shop", CreateUser: 1, CreateDept: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now,
+		Status: model.ProductPublished,
+	}).Error)
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_sku").Create(&model.SKU{
+		ID: 1102, ProductID: 1002, Code: "sku-bad-1", Name: "异常档", PointsPrice: 1000, SaleRevision: 1, LockVersion: 1, Sort: 1,
+		TenantID: "shop", CreateUser: 1, CreateDept: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now, Status: model.SKUEnabled,
+	}).Error)
+	require.NoError(t, db.WithContext(writeCtx).Table("blade_commerce_service_binding").Create(&model.ServiceBinding{
+		SKUID: 1102, ProviderCode: config.VPNProviderCode, VersionID: "bad version with space", DisplayJSON: `{"version_id":"bad"}`,
+		TenantID: "shop", CreateUser: 1, CreateTime: now, UpdateUser: 1, UpdateTime: now,
+	}).Error)
+
+	fc := &failInvalidIDFulfillmentClient{}
+	svc := Service{
+		DB: db, Tenant: "shop", BalancePay: stubBalancePayChecker{allowed: true},
+		Providers: servicefulfillment.Providers{
+			config.VPNProviderCode: {
+				Config:   config.FulfillmentProvider{Name: "VPN", TenantIDs: []string{"shop"}, SalesEnabled: true},
+				Client:   fulfillment.NewClient(fc, []string{"shop"}),
+				Settings: stubVPNSalesSettings{},
+			},
+		},
+	}
+	res, err := svc.ListProducts(ctx, &v1.ProductListRequest{Current: 1, Size: 20, OnlyRedeemable: true}, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, res.Total)
+	require.Len(t, res.Records, 1)
+	require.Equal(t, "1001", res.Records[0].Id)
+}

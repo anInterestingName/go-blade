@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/database"
@@ -30,31 +31,63 @@ func (s *Server) processDueTraffic(ctx context.Context) (bool, error) {
 
 func (s *Server) processDueTrafficPG(ctx context.Context) (bool, error) {
 	var worked bool
+	var errMu sync.Mutex
 	var firstErr error
+	sem := make(chan struct{}, subscriptionPGDispatchConcurrency)
+	var wg sync.WaitGroup
+
 	for range subscriptionBatchLimit {
 		if ctx.Err() != nil {
-			return worked, ctx.Err()
+			wg.Wait()
+			errMu.Lock()
+			retErr := firstErr
+			errMu.Unlock()
+			if retErr == nil {
+				retErr = ctx.Err()
+			}
+			return worked, retErr
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			errMu.Lock()
+			retErr := firstErr
+			errMu.Unlock()
+			if retErr == nil {
+				retErr = ctx.Err()
+			}
+			return worked, retErr
 		}
 		now := time.Now().UTC()
 		token := snowflake.NextID()
 		claimed, ok, err := s.claimNextTrafficPG(ctx, token, now)
 		if err != nil {
+			<-sem
 			if !errors.Is(ctx.Err(), context.Canceled) {
 				logVPNWorkerError(ctx, "VPN 流量周期任务认领失败", 0, "", "", "claim_traffic", vpnWorkerErrorCategory(err))
 			}
+			errMu.Lock()
 			if firstErr == nil {
 				firstErr = err
 			}
-			return worked, firstErr
+			errMu.Unlock()
+			break
 		}
 		if !ok {
-			return worked, firstErr
+			<-sem
+			break
 		}
 		worked = true
-		if itemErr := s.processClaimedTrafficPeriod(tenant.WithTenant(ctx, claimed.TenantID), claimed.ID, token, now); itemErr != nil && firstErr == nil {
-			firstErr = itemErr
-		}
+		item := claimed
+		leaseToken := token
+		claimedAt := now
+		wg.Add(1)
+		go runPGWorkerTask(ctx, sem, &wg, &errMu, &firstErr, item, "process_traffic", func() error {
+			return s.processClaimedTrafficPeriod(tenant.WithTenant(ctx, item.TenantID), item.ID, leaseToken, claimedAt)
+		})
 	}
+	wg.Wait()
 	return worked, firstErr
 }
 
@@ -255,7 +288,7 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		if row.RenewalSubscriptionID != nil {
 			subID = *row.RenewalSubscriptionID
 		}
-		s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, subID)
+		s.invalidateSubLink(save, row.TenantID, row.PanelKey, *row.VPNAccountID, subID)
 	}
 	return nil
 }

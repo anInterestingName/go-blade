@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 	"strconv"
@@ -52,13 +51,7 @@ func (s *SystemServer) ResolveBusinessAccess(ctx context.Context, req *v1.Resolv
 	if s.svcCtx.DB == nil {
 		return nil, status.Error(codes.Unavailable, "权限服务暂不可用")
 	}
-	var result *v1.ResolveBusinessAccessResponse
-	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var e error
-		result, e = s.withDB(tx).resolveBusinessAccess(ctx, req)
-		return e
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	return result, err
+	return s.resolveBusinessAccess(ctx, req)
 }
 
 func validateBusinessIdentity(ctx context.Context) error {

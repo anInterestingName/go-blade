@@ -422,7 +422,7 @@ func TestGetDepartmentMonthlyReport_SQLAggregationAnd5000Limit(t *testing.T) {
 
 // TestRegionTreeCacheAndPagination 验证：
 // 1. NewRegionTreeCache 配置参数（Service/Domain/Namespace/L1=5s/L2=30m/Neg=60s/MaxBytes=512KB，无 Redis 禁用 L1）；
-// 2. GetRegionTree 写入 blade:system:region:{global}:e<s>:tree:<parent>、L1+L2 命中、负缓存与 Name 搜索直查；
+// 2. GetRegionTree 写入 blade:system:region:{global}:e<s>:tree:all 与 sub:<parent>、L1+L2 命中、负缓存与 Name 搜索直查；
 // 3. SaveRegion / DeleteRegions 调用 InvalidateScope("global") 递增 Epoch 实现跨副本失效；
 // 4. ListRegions 支持分页并返回 Total，Current<=0 && Size<=0 保持全量兼容。
 func TestRegionTreeCacheAndPagination(t *testing.T) {
@@ -444,7 +444,7 @@ func TestRegionTreeCacheAndPagination(t *testing.T) {
 		require.False(t, s1.regionTreeCache.DisableLocalMemory)
 		require.Equal(t, 30*time.Minute, s1.regionTreeCache.DefaultTTL)
 		require.Equal(t, 60*time.Second, s1.regionTreeCache.NegativeTTL)
-		require.Equal(t, 512*1024, s1.regionTreeCache.MaxValueBytes)
+		require.Equal(t, 2*1024*1024, s1.regionTreeCache.MaxValueBytes)
 
 		ctx := tenant.WithTenant(t.Context(), tenant.DefaultTenantID)
 		require.NoError(t, db.WithContext(ctx).Create(&[]model.Region{
@@ -475,21 +475,23 @@ func TestRegionTreeCacheAndPagination(t *testing.T) {
 		require.Len(t, resp2.GetTree(), 1)
 		require.Zero(t, sqlCount.Load(), "L1 与 L2 缓存命中时必须 0 SQL")
 
-		// 指定 parentCode 同样按 tree:<parent> 缓存
+		// 指定 parentCode 从已预热的 tree:all 派生并写入 sub:<parent> 缓存（0 次额外全表扫描）
+		sqlCount.Store(0)
 		subResp, err := s1.GetRegionTree(ctx, &v1.GetRegionTreeRequest{ParentCode: "310000"})
 		require.NoError(t, err)
 		require.Len(t, subResp.GetTree(), 1)
 		require.Equal(t, "310100", subResp.GetTree()[0].GetCode())
-		require.True(t, mr.Exists("blade:system:region:{global}:e0:tree:310000"))
+		require.Zero(t, sqlCount.Load(), "tree:all 已预热时派生子树不得额外扫描数据库")
+		require.True(t, mr.Exists("blade:system:region:{global}:e0:sub:310000"))
 
-		// 3. 负缓存命中（60s NegativeTTL）
+		// 3. 负缓存命中（60s NegativeTTL，且 tree:all 已预热时不触发全表扫描）
 		sqlCount.Store(0)
 		negResp1, err := s1.GetRegionTree(ctx, &v1.GetRegionTreeRequest{ParentCode: "999999"})
 		require.NoError(t, err)
 		require.Empty(t, negResp1.GetTree())
-		require.Equal(t, int32(1), sqlCount.Load())
-		require.True(t, mr.Exists("blade:system:region:{global}:e0:tree:999999"))
-		ttl := mr.TTL("blade:system:region:{global}:e0:tree:999999")
+		require.Zero(t, sqlCount.Load())
+		require.True(t, mr.Exists("blade:system:region:{global}:e0:sub:999999"))
+		ttl := mr.TTL("blade:system:region:{global}:e0:sub:999999")
 		require.Greater(t, ttl, 30*time.Second)
 		require.LessOrEqual(t, ttl, 70*time.Second)
 
@@ -627,4 +629,165 @@ func TestRegionTreeCacheAndPagination(t *testing.T) {
 		require.EqualValues(t, 6, sizeOnly.GetTotal())
 		require.Len(t, sizeOnly.GetRecords(), 3)
 	})
+}
+
+func TestRegionTree_ParentCodeAll_NoDeadlockAndEmptyTree(t *testing.T) {
+	keyAll, ok := regionTreeCacheKey("")
+	require.True(t, ok)
+	require.Equal(t, "tree:all", keyAll)
+	keyParentAll, ok := regionTreeCacheKey("all")
+	require.True(t, ok)
+	require.Equal(t, "sub:all", keyParentAll)
+
+	var sqlCount atomic.Int32
+	db := openSystemCacheTestDB(t, "region_parent_all.db", &sqlCount)
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.AutoMigrate(&model.Region{}))
+
+	baseCtx := tenant.WithTenant(t.Context(), tenant.DefaultTenantID)
+	require.NoError(t, db.WithContext(baseCtx).Create(&[]model.Region{
+		{Code: "310000", ParentCode: "00", Ancestors: "0,00", Name: "上海市", RegionLevel: 1, Sort: 1},
+		{Code: "310100", ParentCode: "310000", Ancestors: "0,00,310000", Name: "市辖区", RegionLevel: 2, Sort: 1},
+		{Code: "310101", ParentCode: "310100", Ancestors: "0,00,310000,310100", Name: "黄浦区", RegionLevel: 3, Sort: 1},
+	}).Error)
+
+	t.Run("ColdCache_NoSelfDeadlock", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		rds := zeroredis.MustNewRedis(zeroredis.RedisConf{Host: mr.Addr(), Type: zeroredis.NodeType})
+		s := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds})
+
+		ctx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+		defer cancel()
+
+		resp, err := s.GetRegionTree(ctx, &v1.GetRegionTreeRequest{ParentCode: "all"})
+		require.NoError(t, err)
+		require.Empty(t, resp.GetTree())
+		require.True(t, mr.Exists("blade:system:region:{global}:e0:tree:all"))
+		require.True(t, mr.Exists("blade:system:region:{global}:e0:sub:all"))
+	})
+
+	t.Run("WarmCache_DoesNotReturnFullTree", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		rds := zeroredis.MustNewRedis(zeroredis.RedisConf{Host: mr.Addr(), Type: zeroredis.NodeType})
+		s1 := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds})
+		s2 := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds})
+
+		// 先预热整棵树（tree:all）。
+		fullResp, err := s1.GetRegionTree(baseCtx, &v1.GetRegionTreeRequest{})
+		require.NoError(t, err)
+		require.Len(t, fullResp.GetTree(), 1)
+		require.True(t, mr.Exists("blade:system:region:{global}:e0:tree:all"))
+
+		// 热 tree:all + 冷 sub:all：必须快速返回空树，绝不能误返全树或自死锁。
+		sqlCount.Store(0)
+		ctx1, cancel1 := context.WithTimeout(baseCtx, 2*time.Second)
+		defer cancel1()
+		subResp1, err := s2.GetRegionTree(ctx1, &v1.GetRegionTreeRequest{ParentCode: "all"})
+		require.NoError(t, err)
+		require.Empty(t, subResp1.GetTree())
+		require.Zero(t, sqlCount.Load())
+		require.True(t, mr.Exists("blade:system:region:{global}:e0:sub:all"))
+
+		// 热 tree:all + 热 sub:all：再次查询仍返回空树，且全树查询不受影响。
+		ctx2, cancel2 := context.WithTimeout(baseCtx, 2*time.Second)
+		defer cancel2()
+		subResp2, err := s1.GetRegionTree(ctx2, &v1.GetRegionTreeRequest{ParentCode: "all"})
+		require.NoError(t, err)
+		require.Empty(t, subResp2.GetTree())
+		require.Zero(t, sqlCount.Load())
+
+		fullAgain, err := s2.GetRegionTree(ctx2, &v1.GetRegionTreeRequest{})
+		require.NoError(t, err)
+		require.Len(t, fullAgain.GetTree(), 1)
+		require.Equal(t, "310000", fullAgain.GetTree()[0].GetCode())
+	})
+}
+
+func TestRegionTree_FindRegionSubtree_FallbackEquivalence(t *testing.T) {
+	var sqlCount atomic.Int32
+	db := openSystemCacheTestDB(t, "region_subtree_fallback.db", &sqlCount)
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.AutoMigrate(&model.Region{}))
+
+	ctx := tenant.WithTenant(t.Context(), tenant.DefaultTenantID)
+	require.NoError(t, db.WithContext(ctx).Create(&[]model.Region{
+		{Code: "00", ParentCode: "0", Ancestors: "0", Name: "中国", RegionLevel: 0, Sort: 1},
+		{Code: "310000", ParentCode: "00", Ancestors: "0,00", Name: "上海市", RegionLevel: 1, Sort: 1},
+		{Code: "310100", ParentCode: "310000", Ancestors: "0,00,310000", Name: "市辖区", RegionLevel: 2, Sort: 1},
+		{Code: "310101", ParentCode: "310100", Ancestors: "0,00,310000,310100", Name: "黄浦区", RegionLevel: 3, Sort: 1},
+		{Code: "990100", ParentCode: "990000", Ancestors: "0,990000", Name: "孤儿区划1", RegionLevel: 2, Sort: 1},
+		{Code: "990200", ParentCode: "990000", Ancestors: "0,990000", Name: "孤儿区划2", RegionLevel: 2, Sort: 2},
+	}).Error)
+
+	mr := miniredis.RunT(t)
+	rds := zeroredis.MustNewRedis(zeroredis.RedisConf{Host: mr.Addr(), Type: zeroredis.NodeType})
+
+	sCached := NewSystemServer(&svc.ServiceContext{DB: db, Redis: rds})
+	sNoRedis := NewSystemServer(&svc.ServiceContext{DB: db})
+	sDirect := NewSystemServer(&svc.ServiceContext{DB: db})
+	sDirect.regionTreeCache = nil
+
+	var flattenCodes func(nodes []*v1.RegionInfo) []string
+	flattenCodes = func(nodes []*v1.RegionInfo) []string {
+		out := make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			desc := fmt.Sprintf("%s(%s):[%s]", n.GetCode(), n.GetParentCode(), strings.Join(flattenCodes(n.GetChildren()), ","))
+			out = append(out, desc)
+		}
+		return out
+	}
+
+	cases := []struct {
+		parentCode string
+		wantCodes  []string
+	}{
+		{parentCode: "0", wantCodes: []string{"00"}},
+		{parentCode: "00", wantCodes: []string{"310000"}},
+		{parentCode: "310000", wantCodes: []string{"310100"}},
+		{parentCode: "310101", wantCodes: []string{}},
+		{parentCode: "990000", wantCodes: []string{"990100", "990200"}},
+		{parentCode: "missing", wantCodes: []string{}},
+	}
+
+	for _, tc := range cases {
+		directResp, err := sDirect.GetRegionTree(ctx, &v1.GetRegionTreeRequest{ParentCode: tc.parentCode})
+		require.NoError(t, err, "parentCode=%s", tc.parentCode)
+
+		noRedisResp, err := sNoRedis.GetRegionTree(ctx, &v1.GetRegionTreeRequest{ParentCode: tc.parentCode})
+		require.NoError(t, err, "parentCode=%s", tc.parentCode)
+
+		cachedColdResp, err := sCached.GetRegionTree(ctx, &v1.GetRegionTreeRequest{ParentCode: tc.parentCode})
+		require.NoError(t, err, "parentCode=%s", tc.parentCode)
+
+		cachedWarmResp, err := sCached.GetRegionTree(ctx, &v1.GetRegionTreeRequest{ParentCode: tc.parentCode})
+		require.NoError(t, err, "parentCode=%s", tc.parentCode)
+
+		expected := flattenCodes(directResp.GetTree())
+		require.Equal(t, expected, flattenCodes(noRedisResp.GetTree()), "no-Redis path mismatch for parentCode=%s", tc.parentCode)
+		require.Equal(t, expected, flattenCodes(cachedColdResp.GetTree()), "cold-Redis path mismatch for parentCode=%s", tc.parentCode)
+		require.Equal(t, expected, flattenCodes(cachedWarmResp.GetTree()), "warm-Redis path mismatch for parentCode=%s", tc.parentCode)
+
+		gotTopCodes := make([]string, 0, len(cachedWarmResp.GetTree()))
+		for _, n := range cachedWarmResp.GetTree() {
+			gotTopCodes = append(gotTopCodes, n.GetCode())
+		}
+		require.Equal(t, tc.wantCodes, gotTopCodes, "parentCode=%s", tc.parentCode)
+	}
+
+	// 验证叶子节点命中 node.Code == parentFilter 时即使 0 子节点也不走 ParentCode 兜底。
+	syntheticTree := []*v1.RegionInfo{
+		{
+			Code:       "leaf",
+			ParentCode: "00",
+			Children:   nil,
+		},
+		{
+			Code:       "orphan_referencing_leaf",
+			ParentCode: "leaf",
+		},
+	}
+	require.Empty(t, findRegionSubtree(syntheticTree, "leaf"), "命中叶子节点时不得继续走 ParentCode 兜底")
+	orphanMatches := findRegionSubtree(syntheticTree, "00")
+	require.Len(t, orphanMatches, 1)
+	require.Equal(t, "leaf", orphanMatches[0].GetCode())
 }

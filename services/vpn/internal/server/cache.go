@@ -180,8 +180,13 @@ func panelVerCacheKey(panelID int64) (string, error) {
 	return cache.FormatKey("vpn", "panel_ver", "global", strconv.FormatInt(panelID, 10))
 }
 
-func subLinkCacheKey(tid string, acctID, subID snowflake.ID) (string, error) {
-	return cache.FormatKey("vpn", "sub_link", tid, acctID.String()+":"+subID.String())
+func subLinkItemKey(tid string, acctID, subID snowflake.ID) string {
+	return tid + ":" + acctID.String() + ":" + subID.String()
+}
+
+// subLinkScopedRedisKey 仅供测试与校验构造按 panel_key 分片与 epoch 隔离的 Redis 数据键。
+func subLinkScopedRedisKey(panelKey string, epoch int64, tid string, acctID, subID snowflake.ID) (string, error) {
+	return cache.FormatKey("vpn", "sub_link", panelKey, "e"+strconv.FormatInt(epoch, 10)+":"+subLinkItemKey(tid, acctID, subID))
 }
 
 func (s *Server) loadCachedPanelByKey(ctx context.Context, key string) (panelRow, error) {
@@ -240,7 +245,7 @@ func (s *Server) cachedPanelVersion(ctx context.Context, panelID int64, panel Pa
 	if kErr != nil {
 		return panel.Version(ctx)
 	}
-	ver, err := s.panelVerCache.GetOrLoad(ctx, cacheKey, 0, func(loadCtx context.Context) (string, error) {
+	ver, err := s.panelVerCache.GetOrLoadWithGeneration(ctx, cacheKey, 0, func(loadCtx context.Context) (string, error) {
 		v, err := panel.Version(loadCtx)
 		if err != nil {
 			if errors.Is(err, marzban.ErrNotFound) {
@@ -308,15 +313,16 @@ func (s *Server) cachedSubscriptionLink(ctx context.Context, tid string, account
 		}
 		return link, err
 	}
-	cacheKey, kErr := subLinkCacheKey(tid, account.ID, subID)
-	if kErr != nil {
+	panelKey := account.PanelKey
+	itemKey := subLinkItemKey(tid, account.ID, subID)
+	if _, kErr := cache.FormatKey("vpn", "sub_link", panelKey, itemKey); kErr != nil {
 		link, err := s.fetchLiveSubscriptionURL(ctx, account)
 		if errors.Is(err, marzban.ErrNotFound) {
 			return "", status.Error(codes.NotFound, "订阅账户不存在")
 		}
 		return link, err
 	}
-	link, err := s.subLinkCache.GetOrLoadWithGeneration(ctx, cacheKey, 0, func(loadCtx context.Context) (string, error) {
+	link, err := s.subLinkCache.GetOrLoadInScopeWithGeneration(ctx, panelKey, itemKey, 0, func(loadCtx context.Context) (string, error) {
 		val, err := s.fetchLiveSubscriptionURL(loadCtx, account)
 		if err != nil {
 			if errors.Is(err, marzban.ErrNotFound) {
@@ -335,35 +341,40 @@ func (s *Server) cachedSubscriptionLink(ctx context.Context, tid string, account
 	return link, nil
 }
 
-func (s *Server) invalidateSubLink(ctx context.Context, tid string, acctID, subID snowflake.ID) {
-	if s == nil || s.subLinkCache == nil || acctID <= 0 || subID <= 0 {
+func (s *Server) invalidateSubLink(ctx context.Context, tid, panelKey string, acctID, subID snowflake.ID) {
+	if s == nil || s.subLinkCache == nil || panelKey == "" || acctID <= 0 || subID <= 0 {
 		return
 	}
-	cacheKey, err := subLinkCacheKey(tid, acctID, subID)
-	if err != nil {
+	itemKey := subLinkItemKey(tid, acctID, subID)
+	if _, err := cache.FormatKey("vpn", "sub_link", panelKey, itemKey); err != nil {
 		return
 	}
-	if err := s.subLinkCache.InvalidateKey(ctx, cacheKey); err != nil {
+	if err := s.subLinkCache.InvalidateKeyInScope(ctx, panelKey, itemKey); err != nil {
 		vpnCacheLogger.Warn(ctx, "清理 VPN 订阅链接缓存失败",
 			logger.Event("vpn.cache.invalidate_failed"),
 			logger.String("domain", "sub_link"),
 			logger.String(logger.FieldTenantID, tid),
+			logger.String("panel_key", panelKey),
 			logger.Err(err),
 		)
 	}
 }
 
-func (s *Server) invalidateSubLinksForAccount(ctx context.Context, tid string, acctID snowflake.ID) {
+func (s *Server) invalidateSubLinksForAccount(ctx context.Context, tid, panelKey string, acctID snowflake.ID) {
 	if s == nil || s.subLinkCache == nil || s.db == nil || acctID <= 0 || !s.hasRemoteCache() {
 		return
 	}
 	lookupCtx, cancel := context.WithTimeout(database.WithSensitiveSQL(context.WithoutCancel(ctx)), 2*time.Second)
 	defer cancel()
 	scoped := tenant.WithTenant(lookupCtx, tid)
-	var subIDs []snowflake.ID
+	var rows []struct {
+		ID       snowflake.ID
+		PanelKey string
+	}
 	if err := subscriptionRows(scoped, s.db).
+		Select("id, panel_key").
 		Where("vpn_account_id = ? AND renewal_subscription_id IS NULL", acctID).
-		Pluck("id", &subIDs).Error; err != nil {
+		Find(&rows).Error; err != nil {
 		vpnCacheLogger.Warn(lookupCtx, "查询待清理 VPN 订阅链接键失败",
 			logger.Event("vpn.cache.invalidate_lookup_failed"),
 			logger.String("domain", "sub_link"),
@@ -372,38 +383,27 @@ func (s *Server) invalidateSubLinksForAccount(ctx context.Context, tid string, a
 		)
 		return
 	}
-	for _, subID := range subIDs {
-		s.invalidateSubLink(lookupCtx, tid, acctID, subID)
+	for _, row := range rows {
+		pk := row.PanelKey
+		if pk == "" {
+			pk = panelKey
+		}
+		s.invalidateSubLink(lookupCtx, tid, pk, acctID, row.ID)
 	}
 }
 
 func (s *Server) invalidateSubLinksForPanel(ctx context.Context, panelKey string) {
-	if s == nil || s.subLinkCache == nil || s.db == nil || panelKey == "" || !s.hasRemoteCache() {
+	if s == nil || s.subLinkCache == nil || panelKey == "" || !s.hasRemoteCache() {
 		return
 	}
-	lookupCtx, cancel := context.WithTimeout(
-		database.WithSensitiveSQL(database.WithDataScope(context.WithoutCancel(ctx), database.DataScope{Type: database.DataScopeAll})),
-		2*time.Second,
-	)
+	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	var rows []struct {
-		TenantID     string
-		VPNAccountID snowflake.ID
-		ID           snowflake.ID
-	}
-	if err := s.db.WithContext(lookupCtx).Table("blade_vpn_subscription").
-		Select("tenant_id, vpn_account_id, id").
-		Where("panel_key = ? AND vpn_account_id IS NOT NULL AND renewal_subscription_id IS NULL AND is_deleted = 0", panelKey).
-		Find(&rows).Error; err != nil {
-		vpnCacheLogger.Warn(lookupCtx, "查询面板关联待清理订阅链接键失败",
-			logger.Event("vpn.cache.invalidate_lookup_failed"),
+	if err := s.subLinkCache.InvalidateScope(invCtx, panelKey); err != nil {
+		vpnCacheLogger.Warn(invCtx, "清理面板关联 VPN 订阅链接缓存失败",
+			logger.Event("vpn.cache.invalidate_panel_failed"),
 			logger.String("domain", "sub_link"),
 			logger.String("panel_key", panelKey),
 			logger.Err(err),
 		)
-		return
-	}
-	for _, row := range rows {
-		s.invalidateSubLink(lookupCtx, row.TenantID, row.VPNAccountID, row.ID)
 	}
 }

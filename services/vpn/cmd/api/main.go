@@ -114,6 +114,14 @@ func run(ctx context.Context, cfg config.Config) error {
 	}
 	defer listener.Close()
 	checks := health.NewChecker()
+	var rds *zeroredis.Redis
+	if cfg.Redis.IsEnabled() {
+		rds, err = pkgredis.InitRedis(cfg.Redis)
+		if err != nil {
+			return err
+		}
+		checks.Register("redis", pkgredis.PingContext)
+	}
 	var db *gorm.DB
 	if cfg.InventoryEnabled || cfg.PanelStore != nil {
 		db, err = database.InitGorm(cfg.DB)
@@ -140,14 +148,6 @@ func run(ctx context.Context, cfg config.Config) error {
 		}
 		return nil
 	})
-	var rds *zeroredis.Redis
-	if cfg.Redis.IsEnabled() {
-		rds, err = pkgredis.InitRedis(cfg.Redis)
-		if err != nil {
-			return err
-		}
-		checks.Register("redis", pkgredis.PingContext)
-	}
 	var legacy server.Panel
 	if panel != nil {
 		legacy = panel

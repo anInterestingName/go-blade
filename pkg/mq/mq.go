@@ -99,6 +99,10 @@ func (m Message) DecodeJSON(target any) error {
 // 当返回 nil 时表示消费成功并自动提交 ACK/Offset；当返回非 nil 错误或发生 Panic 时触发重试或死信转发。
 type HandlerFunc func(ctx context.Context, msg Message) error
 
+// BatchHandlerFunc 定义批量消息消费者的处理函数签名。
+// 返回切片长度应与 msgs 对齐：errs[i] == nil 表示第 i 条消息消费成功并允许 ACK，非 nil 表示失败需重试或转发死信。
+type BatchHandlerFunc func(ctx context.Context, msgs []Message) []error
+
 // PublishOptions 定义发布单条消息时的可选策略参数。
 type PublishOptions struct {
 	// Key 消息分区路由键
@@ -160,6 +164,8 @@ type SubscribeOptions struct {
 	RetryBackoff time.Duration
 	// DisableDLQ 消费重试耗尽后是否禁用死信队列 (<topic>.dlq) 自动转发
 	DisableDLQ bool
+	// BatchSize 批量消费每次拉取的最大消息条数（仅 BatchBroker.SubscribeBatch 生效，<=0 默认 100，上限 500）
+	BatchSize int
 
 	serviceName string
 	consumeMode string
@@ -209,6 +215,22 @@ func WithDisableDLQ(disable bool) SubscribeOption {
 	return func(o *SubscribeOptions) {
 		o.DisableDLQ = disable
 	}
+}
+
+// WithBatchSize 设置 BatchBroker.SubscribeBatch 单次拉取并交付处理的最大消息条数（上限 500）。
+func WithBatchSize(batchSize int) SubscribeOption {
+	return func(o *SubscribeOptions) {
+		if batchSize > 0 {
+			o.BatchSize = batchSize
+		}
+	}
+}
+
+// BatchBroker 是可选的批量消费扩展接口，支持一次拉取并提交整批消息处理与批量 ACK。
+type BatchBroker interface {
+	Broker
+	// SubscribeBatch 注册集群竞争批量消费者（不支持 WithBroadcast）。
+	SubscribeBatch(topic string, handler BatchHandlerFunc, opts ...SubscribeOption) error
 }
 
 // Broker 定义统一的可插拔消息队列核心接口契约。
@@ -726,4 +748,152 @@ func invokeConsumerSafely(ctx context.Context, msg Message, handler HandlerFunc)
 		}
 	}()
 	return handler(ctx, msg), false
+}
+
+func resolveBatchSize(subOpts SubscribeOptions) int {
+	if subOpts.BatchSize <= 0 {
+		return 100
+	}
+	if subOpts.BatchSize > 500 {
+		return 500
+	}
+	return subOpts.BatchSize
+}
+
+func invokeBatchConsumerSafely(ctx context.Context, msgs []Message, handler BatchHandlerFunc) (errs []error, panicked bool) {
+	errs = make([]error, len(msgs))
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			pErr := fmt.Errorf("batch consumer panic: %v", r)
+			for i := range errs {
+				errs[i] = pErr
+			}
+		}
+	}()
+	got := handler(ctx, msgs)
+	for i := range msgs {
+		if i < len(got) {
+			errs[i] = got[i]
+		} else {
+			errs[i] = errors.New("mq batch handler returned truncated errors")
+		}
+	}
+	return errs, false
+}
+
+func executeBatchWithOutcome(ctx context.Context, broker Broker, msgs []Message, subOpts SubscribeOptions, handler BatchHandlerFunc) []consumeOutcome {
+	outcomes := make([]consumeOutcome, len(msgs))
+	if len(msgs) == 0 {
+		return outcomes
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	collector := resolveCollector(subOpts.collector)
+	serviceName := subOpts.serviceName
+	mode := resolveConsumeMode(broker, subOpts)
+
+	maxAttempts := subOpts.MaxRetries + 1
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	backoff := subOpts.RetryBackoff
+	if backoff <= 0 {
+		backoff = 10 * time.Millisecond
+	}
+
+	pending := make([]int, len(msgs))
+	for i := range msgs {
+		pending[i] = i
+		outcomes[i] = consumeOutcomeAborted
+	}
+	lastErrs := make([]error, len(msgs))
+	consumeStart := time.Now()
+
+	for attempt := 0; attempt < maxAttempts && len(pending) > 0; attempt++ {
+		if ctx.Err() != nil {
+			return outcomes
+		}
+		if attempt > 0 {
+			wait := backoff * time.Duration(1<<(attempt-1))
+			if wait > time.Second {
+				wait = time.Second
+			}
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return outcomes
+			}
+		}
+
+		subset := make([]Message, len(pending))
+		for k, origIdx := range pending {
+			subset[k] = msgs[origIdx]
+		}
+		attemptStart := time.Now()
+		errs, panicked := invokeBatchConsumerSafely(ctx, subset, handler)
+		attemptDur := time.Since(attemptStart)
+
+		canceled := ctx.Err() != nil
+		nextPending := pending[:0]
+		for k, origIdx := range pending {
+			err := errs[k]
+			msg := msgs[origIdx]
+			if err == nil {
+				outcomes[origIdx] = consumeOutcomeSuccess
+				collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultOK, attemptDur)
+				continue
+			}
+			if canceled {
+				// 上下文已取消时保留 consumeOutcomeAborted，不记失败日志、不重试且不转入 DLQ
+				continue
+			}
+			lastErrs[origIdx] = err
+			if panicked {
+				collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultPanic, attemptDur)
+			} else if attempt < maxAttempts-1 {
+				collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultRetry, attemptDur)
+			}
+			logger.Component("mq.consumer").Error(ctx, "consume batch message failed",
+				logger.Event("mq.consume.failed"),
+				logger.String("topic", msg.Topic),
+				logger.String("msg_id", msg.ID),
+				logger.Int("attempt", attempt+1),
+				logger.Int("max_attempts", maxAttempts),
+				logger.Err(err),
+			)
+			nextPending = append(nextPending, origIdx)
+		}
+		if canceled {
+			return outcomes
+		}
+		pending = nextPending
+	}
+
+	for _, origIdx := range pending {
+		msg := msgs[origIdx]
+		lastErr := lastErrs[origIdx]
+		msgCtx, span := ExtractMessageContext(ctx, msg)
+		if !subOpts.DisableDLQ && broker != nil && !strings.HasSuffix(msg.Topic, DLQTopicSuffix) {
+			reason := "batch consume failed"
+			if lastErr != nil {
+				reason = lastErr.Error()
+			}
+			if pubErr := publishToDLQ(msgCtx, broker, msg, subOpts.MaxRetries, reason); pubErr != nil {
+				span.End()
+				if ctx.Err() != nil {
+					outcomes[origIdx] = consumeOutcomeAborted
+				} else {
+					outcomes[origIdx] = consumeOutcomeDLQFailed
+				}
+				continue
+			}
+			collector.RecordMQConsume(serviceName, msg.Topic, mode, metrics.MQConsumeResultDLQ, time.Since(consumeStart))
+		}
+		span.End()
+		outcomes[origIdx] = consumeOutcomeDeadLettered
+	}
+	return outcomes
 }

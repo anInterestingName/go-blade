@@ -273,7 +273,6 @@ func TestClient_MaxRetriesZero_StreamsBodyWithoutBuffering(t *testing.T) {
 }
 
 func TestClient_DoJSON_DrainsNon2xxAndBoundsResponse(t *testing.T) {
-	var drained bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/non2xx":
@@ -300,5 +299,18 @@ func TestClient_DoJSON_DrainsNon2xxAndBoundsResponse(t *testing.T) {
 	// 验证 DoJSON 响应体受 io.LimitReader 上限保护。
 	err = cli.DoJSON(context.Background(), http.MethodGet, srv.URL+"/huge", nil, &map[string]any{})
 	require.ErrorContains(t, err, "exceeds max allowed size")
-	_ = drained
+}
+
+func TestNewClient_RawClientNilTransportGetsPooledCopyWithoutMutatingCaller(t *testing.T) {
+	raw := &http.Client{Timeout: 7 * time.Second}
+	cli := NewClient(Config{ServiceName: "raw-nil-transport"}, raw)
+
+	assert.Nil(t, raw.Transport)
+	assert.NotSame(t, raw, cli.httpClient)
+	assert.Equal(t, 7*time.Second, cli.httpClient.Timeout)
+
+	tr, ok := cli.httpClient.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Equal(t, 64, tr.MaxIdleConnsPerHost)
+	assert.GreaterOrEqual(t, tr.MaxIdleConns, 128)
 }

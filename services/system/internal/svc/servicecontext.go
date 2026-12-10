@@ -74,7 +74,8 @@ type ServiceContext struct {
 	errorLogBatcher        atomic.Pointer[logBatcher[model.ErrorLog]]
 }
 
-// WithDB 浅拷贝 ServiceContext 并替换 DB 为指定事务会话，复用其余共享客户端与缓存实例。
+// WithDB 浅拷贝 ServiceContext 并替换 DB 为指定事务会话；
+// 为防止短生命周期事务句柄（如 REPEATABLE READ）进入共享缓存 Singleflight 造成回滚连坐或旧快照脏回填，事务克隆体显式置空全部共享缓存字段。
 func (s *ServiceContext) WithDB(tx *gorm.DB) *ServiceContext {
 	if s == nil {
 		return &ServiceContext{DB: tx}
@@ -84,12 +85,12 @@ func (s *ServiceContext) WithDB(tx *gorm.DB) *ServiceContext {
 		DB:                     tx,
 		Redis:                  s.Redis,
 		MQBroker:               s.MQBroker,
-		ParamCache:             s.ParamCache,
-		RBACActorCache:         s.RBACActorCache,
-		DeptTreeCache:          s.DeptTreeCache,
-		RegionTreeCache:        s.RegionTreeCache,
-		PlatformMenusCache:     s.PlatformMenusCache,
-		TenantActiveCache:      s.TenantActiveCache,
+		ParamCache:             nil,
+		RBACActorCache:         nil,
+		DeptTreeCache:          nil,
+		RegionTreeCache:        nil,
+		PlatformMenusCache:     nil,
+		TenantActiveCache:      nil,
 		OutboxRelay:            s.OutboxRelay,
 		outboxRunner:           s.outboxRunner,
 		RuntimeSettingCacheTTL: s.RuntimeSettingCacheTTL,
@@ -252,76 +253,211 @@ func normalizeLogTenantID(ctx context.Context, entryTenantID string) string {
 	return tenantID
 }
 
-func deduplicateAuditLogs(records []model.AuditLog) []model.AuditLog {
-	if len(records) <= 1 {
-		return records
+func sanitizeLogString(s string) string {
+	if s == "" {
+		return ""
 	}
-	seen := make(map[snowflake.ID]struct{}, len(records))
+	if strings.ContainsRune(s, '\x00') {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
+	return strings.ToValidUTF8(s, "")
+}
+
+func sanitizeAuditLogRecord(rec model.AuditLog) model.AuditLog {
+	rec.TenantID = sanitizeLogString(rec.TenantID)
+	rec.ServiceName = sanitizeLogString(rec.ServiceName)
+	rec.Account = sanitizeLogString(rec.Account)
+	rec.Method = sanitizeLogString(rec.Method)
+	rec.Path = sanitizeLogString(rec.Path)
+	rec.QueryParams = sanitizeLogString(rec.QueryParams)
+	rec.RequestBody = sanitizeLogString(rec.RequestBody)
+	rec.ClientIP = sanitizeLogString(rec.ClientIP)
+	rec.TraceID = sanitizeLogString(rec.TraceID)
+	return rec
+}
+
+func sanitizeErrorLogRecord(rec model.ErrorLog) model.ErrorLog {
+	rec.TenantID = sanitizeLogString(rec.TenantID)
+	rec.ServiceName = sanitizeLogString(rec.ServiceName)
+	rec.Account = sanitizeLogString(rec.Account)
+	rec.Method = sanitizeLogString(rec.Method)
+	rec.Path = sanitizeLogString(rec.Path)
+	rec.QueryParams = sanitizeLogString(rec.QueryParams)
+	rec.RequestBody = sanitizeLogString(rec.RequestBody)
+	rec.ErrorType = sanitizeLogString(rec.ErrorType)
+	rec.ErrorMsg = sanitizeLogString(rec.ErrorMsg)
+	rec.StackTrace = sanitizeLogString(rec.StackTrace)
+	rec.ClientIP = sanitizeLogString(rec.ClientIP)
+	rec.TraceID = sanitizeLogString(rec.TraceID)
+	return rec
+}
+
+func deduplicateAuditLogs(records []model.AuditLog) ([]model.AuditLog, []int) {
+	origToUnique := make([]int, len(records))
+	if len(records) == 0 {
+		return nil, origToUnique
+	}
+	seen := make(map[snowflake.ID]int, len(records))
 	out := make([]model.AuditLog, 0, len(records))
-	for _, rec := range records {
-		if _, ok := seen[rec.ID]; ok {
+	for i, rec := range records {
+		rec = sanitizeAuditLogRecord(rec)
+		if idx, ok := seen[rec.ID]; ok {
+			origToUnique[i] = idx
 			continue
 		}
-		seen[rec.ID] = struct{}{}
+		idx := len(out)
+		seen[rec.ID] = idx
+		origToUnique[i] = idx
 		out = append(out, rec)
 	}
-	return out
+	return out, origToUnique
 }
 
-func deduplicateErrorLogs(records []model.ErrorLog) []model.ErrorLog {
-	if len(records) <= 1 {
-		return records
+func deduplicateErrorLogs(records []model.ErrorLog) ([]model.ErrorLog, []int) {
+	origToUnique := make([]int, len(records))
+	if len(records) == 0 {
+		return nil, origToUnique
 	}
-	seen := make(map[snowflake.ID]struct{}, len(records))
+	seen := make(map[snowflake.ID]int, len(records))
 	out := make([]model.ErrorLog, 0, len(records))
-	for _, rec := range records {
-		if _, ok := seen[rec.ID]; ok {
+	for i, rec := range records {
+		rec = sanitizeErrorLogRecord(rec)
+		if idx, ok := seen[rec.ID]; ok {
+			origToUnique[i] = idx
 			continue
 		}
-		seen[rec.ID] = struct{}{}
+		idx := len(out)
+		seen[rec.ID] = idx
+		origToUnique[i] = idx
 		out = append(out, rec)
 	}
-	return out
+	return out, origToUnique
 }
 
-func (s *ServiceContext) persistAuditLogBatch(ctx context.Context, records []model.AuditLog) error {
-	if s == nil || s.DB == nil || len(records) == 0 {
-		return nil
+// persistBatchWithPoisonIsolation 先尝试整批入库；若整体失败则通过二分拆批精准隔离毒丸记录，
+// 确保同批健康日志正常落库并允许 XAck，仅毒丸索引收到非 nil 错误。
+func persistBatchWithPoisonIsolation[T any](
+	ctx context.Context,
+	unique []T,
+	origToUnique []int,
+	insertFn func([]T) error,
+) []error {
+	origErrs := make([]error, len(origToUnique))
+	if len(unique) == 0 {
+		return origErrs
 	}
-	deduped := deduplicateAuditLogs(records)
+
+	uniqueErrs := make([]error, len(unique))
+	consecutiveLeafFails := 0
+	var abortedErr error
+
+	var runSplit func(start, end int)
+	runSplit = func(start, end int) {
+		if start >= end {
+			return
+		}
+		if abortedErr != nil {
+			for i := start; i < end; i++ {
+				uniqueErrs[i] = abortedErr
+			}
+			return
+		}
+		err := insertFn(unique[start:end])
+		if err == nil {
+			consecutiveLeafFails = 0
+			return
+		}
+		if end-start == 1 || ctx.Err() != nil {
+			for i := start; i < end; i++ {
+				uniqueErrs[i] = err
+			}
+			if end-start == 1 {
+				consecutiveLeafFails++
+				// 若连续 3 条单条写入均失败，判定为 DB 整体故障而非零星毒丸，提前中止拆分避免放大 DB 压力。
+				if consecutiveLeafFails >= 3 {
+					abortedErr = err
+				}
+			}
+			return
+		}
+		mid := start + (end-start)/2
+		runSplit(start, mid)
+		runSplit(mid, end)
+	}
+
+	runSplit(0, len(unique))
+	for origIdx, uIdx := range origToUnique {
+		origErrs[origIdx] = uniqueErrs[uIdx]
+	}
+	return origErrs
+}
+
+func (s *ServiceContext) persistAuditLogBatch(ctx context.Context, records []model.AuditLog) []error {
+	errs := make([]error, len(records))
+	if s == nil || s.DB == nil || len(records) == 0 {
+		return errs
+	}
+	unique, origToUnique := deduplicateAuditLogs(records)
 	writeCtx := tenant.WithCrossTenant(ctx)
-	if err := s.DB.WithContext(writeCtx).
-		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
-		CreateInBatches(&deduped, len(deduped)).Error; err != nil {
+	errs = persistBatchWithPoisonIsolation(writeCtx, unique, origToUnique, func(batch []model.AuditLog) error {
+		return s.DB.WithContext(writeCtx).
+			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+			CreateInBatches(&batch, len(batch)).Error
+	})
+	var firstErr error
+	var failedCount int
+	for _, err := range errs {
+		if err != nil {
+			failedCount++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if firstErr != nil {
 		svcLogger.Error(ctx, "persist audit log batch failed",
 			logger.Event("system.audit_consumer.persist_failed"),
-			logger.Int("batch_size", len(deduped)),
-			logger.Int64("first_log_id", deduped[0].ID.Int64()),
-			logger.Err(err),
+			logger.Int("batch_size", len(unique)),
+			logger.Int("failed_count", failedCount),
+			logger.Int64("first_log_id", unique[0].ID.Int64()),
+			logger.Err(firstErr),
 		)
-		return err
 	}
-	return nil
+	return errs
 }
 
-func (s *ServiceContext) persistErrorLogBatch(ctx context.Context, records []model.ErrorLog) error {
+func (s *ServiceContext) persistErrorLogBatch(ctx context.Context, records []model.ErrorLog) []error {
+	errs := make([]error, len(records))
 	if s == nil || s.DB == nil || len(records) == 0 {
-		return nil
+		return errs
 	}
-	deduped := deduplicateErrorLogs(records)
+	unique, origToUnique := deduplicateErrorLogs(records)
 	writeCtx := tenant.WithCrossTenant(ctx)
-	if err := s.DB.WithContext(writeCtx).
-		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
-		CreateInBatches(&deduped, len(deduped)).Error; err != nil {
+	errs = persistBatchWithPoisonIsolation(writeCtx, unique, origToUnique, func(batch []model.ErrorLog) error {
+		return s.DB.WithContext(writeCtx).
+			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+			CreateInBatches(&batch, len(batch)).Error
+	})
+	var firstErr error
+	var failedCount int
+	for _, err := range errs {
+		if err != nil {
+			failedCount++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if firstErr != nil {
 		svcLogger.Error(ctx, "persist error log batch failed",
 			logger.Event("system.errorlog_consumer.persist_failed"),
-			logger.Int("batch_size", len(deduped)),
-			logger.Int64("first_log_id", deduped[0].ID.Int64()),
-			logger.Err(err),
+			logger.Int("batch_size", len(unique)),
+			logger.Int("failed_count", failedCount),
+			logger.Int64("first_log_id", unique[0].ID.Int64()),
+			logger.Err(firstErr),
 		)
-		return err
 	}
-	return nil
+	return errs
 }
 
 // FlushLogConsumers 立即刷盘当前已缓冲的审计与异常日志记录。
@@ -362,8 +498,94 @@ func (s *ServiceContext) CloseLogConsumers(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+func decodeAuditLogRecord(ctx context.Context, msg mq.Message) (model.AuditLog, bool) {
+	var entry auditlog.Entry
+	if err := msg.DecodeJSON(&entry); err != nil {
+		svcLogger.Error(ctx, "decode audit log message failed",
+			logger.Event("system.audit_consumer.decode_failed"),
+			logger.String("msg_id", msg.ID),
+			logger.Err(err),
+		)
+		return model.AuditLog{}, false
+	}
+	id := entry.ID
+	if id == 0 {
+		if messageID, err := strconv.ParseInt(msg.ID, 10, 64); err == nil && messageID > 0 {
+			id = snowflake.ID(messageID)
+		} else {
+			id = snowflake.NextID()
+		}
+	}
+	msgCtx := ctx
+	if tid := strings.TrimSpace(msg.TenantID); tid != "" {
+		msgCtx = tenant.WithTenant(ctx, tid)
+	}
+	tenantID := normalizeLogTenantID(msgCtx, entry.TenantID)
+	createdAt := normalizeLogTimestamp(entry.CreatedAt)
+	return sanitizeAuditLogRecord(model.AuditLog{
+		ID:          id,
+		TenantID:    tenantID,
+		ServiceName: logpipeline.TruncateRunes(entry.ServiceName, maxLogServiceNameRunes),
+		UserID:      entry.UserID,
+		Account:     logpipeline.TruncateRunes(entry.Account, maxLogAccountRunes),
+		Method:      logpipeline.TruncateRunes(entry.Method, maxLogMethodRunes),
+		Path:        logpipeline.TruncateRunes(entry.Path, maxLogPathRunes),
+		QueryParams: logpipeline.TruncateRunes(entry.Query, maxLogQueryParamsRunes),
+		RequestBody: entry.RequestBody,
+		StatusCode:  entry.StatusCode,
+		DurationMs:  entry.DurationMs,
+		ClientIP:    logpipeline.TruncateRunes(entry.ClientIP, maxLogClientIPRunes),
+		TraceID:     logpipeline.TruncateRunes(entry.TraceID, maxLogTraceIDRunes),
+		CreatedAt:   createdAt,
+	}), true
+}
+
+func decodeErrorLogRecord(ctx context.Context, msg mq.Message) (model.ErrorLog, bool) {
+	var entry errorlog.Entry
+	if err := msg.DecodeJSON(&entry); err != nil {
+		svcLogger.Error(ctx, "decode error log message failed",
+			logger.Event("system.errorlog_consumer.decode_failed"),
+			logger.String("msg_id", msg.ID),
+			logger.Err(err),
+		)
+		return model.ErrorLog{}, false
+	}
+	id := entry.ID
+	if id == 0 {
+		if messageID, err := strconv.ParseInt(msg.ID, 10, 64); err == nil && messageID > 0 {
+			id = snowflake.ID(messageID)
+		} else {
+			id = snowflake.NextID()
+		}
+	}
+	msgCtx := ctx
+	if tid := strings.TrimSpace(msg.TenantID); tid != "" {
+		msgCtx = tenant.WithTenant(ctx, tid)
+	}
+	tenantID := normalizeLogTenantID(msgCtx, entry.TenantID)
+	createdAt := normalizeLogTimestamp(entry.CreatedAt)
+	return sanitizeErrorLogRecord(model.ErrorLog{
+		ID:          id,
+		TenantID:    tenantID,
+		ServiceName: logpipeline.TruncateRunes(entry.ServiceName, maxLogServiceNameRunes),
+		UserID:      entry.UserID,
+		Account:     logpipeline.TruncateRunes(entry.Account, maxLogAccountRunes),
+		Method:      logpipeline.TruncateRunes(entry.Method, maxLogMethodRunes),
+		Path:        logpipeline.TruncateRunes(entry.Path, maxLogPathRunes),
+		QueryParams: logpipeline.TruncateRunes(entry.Query, maxLogQueryParamsRunes),
+		RequestBody: entry.RequestBody,
+		StatusCode:  entry.StatusCode,
+		ErrorType:   logpipeline.TruncateRunes(entry.ErrorType, maxLogErrorTypeRunes),
+		ErrorMsg:    entry.ErrorMsg,
+		StackTrace:  entry.StackTrace,
+		ClientIP:    logpipeline.TruncateRunes(entry.ClientIP, maxLogClientIPRunes),
+		TraceID:     logpipeline.TruncateRunes(entry.TraceID, maxLogTraceIDRunes),
+		CreatedAt:   createdAt,
+	}), true
+}
+
 // RegisterAuditLogConsumer 在当前 ServiceContext 的 MQBroker 上注册 `"blade.audit.api"` 集群消费者组，
-// 异步消费网关及各服务产生的脱敏操作审计日志，并通过微批缓冲持久化落盘至 `blade_log_api` 表。
+// 异步消费网关及各服务产生的脱敏操作审计日志，优先走 BatchBroker 整批订阅 + 微批落盘至 `blade_log_api` 表。
 func (s *ServiceContext) RegisterAuditLogConsumer() {
 	if s == nil || s.MQBroker == nil {
 		return
@@ -372,64 +594,60 @@ func (s *ServiceContext) RegisterAuditLogConsumer() {
 	if old := s.auditLogBatcher.Swap(batcher); old != nil {
 		_ = old.Close(context.Background())
 	}
+	workers := s.logConsumerWorkers()
+	if bb, ok := s.MQBroker.(mq.BatchBroker); ok {
+		batchHandler := func(ctx context.Context, msgs []mq.Message) []error {
+			errs := make([]error, len(msgs))
+			if s.DB == nil {
+				return errs
+			}
+			records := make([]model.AuditLog, 0, len(msgs))
+			validIdx := make([]int, 0, len(msgs))
+			for i, msg := range msgs {
+				rec, ok := decodeAuditLogRecord(ctx, msg)
+				if !ok {
+					continue
+				}
+				records = append(records, rec)
+				validIdx = append(validIdx, i)
+			}
+			if len(records) == 0 {
+				return errs
+			}
+			recErrs := batcher.SubmitBatch(ctx, records)
+			for k, origIdx := range validIdx {
+				if k < len(recErrs) {
+					errs[origIdx] = recErrs[k]
+				}
+			}
+			return errs
+		}
+		for i := 0; i < workers; i++ {
+			_ = bb.SubscribeBatch(auditlog.AuditEventTopic, batchHandler, mq.WithGroup("service-system-audit"), mq.WithBatchSize(defaultLogBatchSize))
+		}
+		return
+	}
 	handler := func(ctx context.Context, msg mq.Message) error {
 		if s.DB == nil {
 			return nil
 		}
-		var entry auditlog.Entry
-		if err := msg.DecodeJSON(&entry); err != nil {
-			svcLogger.Error(ctx, "decode audit log message failed",
-				logger.Event("system.audit_consumer.decode_failed"),
-				logger.String("msg_id", msg.ID),
-				logger.Err(err),
-			)
+		rec, ok := decodeAuditLogRecord(ctx, msg)
+		if !ok {
 			return nil
 		}
-
-		id := entry.ID
-		if id == 0 {
-			if messageID, err := strconv.ParseInt(msg.ID, 10, 64); err == nil && messageID > 0 {
-				id = snowflake.ID(messageID)
-			} else {
-				id = snowflake.NextID()
-			}
-		}
-		tenantID := normalizeLogTenantID(ctx, entry.TenantID)
-		createdAt := normalizeLogTimestamp(entry.CreatedAt)
-
-		record := model.AuditLog{
-			ID:          id,
-			TenantID:    tenantID,
-			ServiceName: logpipeline.TruncateRunes(entry.ServiceName, maxLogServiceNameRunes),
-			UserID:      entry.UserID,
-			Account:     logpipeline.TruncateRunes(entry.Account, maxLogAccountRunes),
-			Method:      logpipeline.TruncateRunes(entry.Method, maxLogMethodRunes),
-			Path:        logpipeline.TruncateRunes(entry.Path, maxLogPathRunes),
-			QueryParams: logpipeline.TruncateRunes(entry.Query, maxLogQueryParamsRunes),
-			RequestBody: entry.RequestBody,
-			StatusCode:  entry.StatusCode,
-			DurationMs:  entry.DurationMs,
-			ClientIP:    logpipeline.TruncateRunes(entry.ClientIP, maxLogClientIPRunes),
-			TraceID:     logpipeline.TruncateRunes(entry.TraceID, maxLogTraceIDRunes),
-			CreatedAt:   createdAt,
-		}
-
-		return batcher.Submit(ctx, record)
+		return batcher.Submit(ctx, rec)
 	}
-	workers := s.logConsumerWorkers()
 	for i := 0; i < workers; i++ {
 		_ = s.MQBroker.Subscribe(auditlog.AuditEventTopic, handler, mq.WithGroup("service-system-audit"))
 	}
 }
 
 // RegisterErrorLogConsumer 在当前 ServiceContext 的 MQBroker 上注册 `"blade.log.error"` 集群消费者组，
-// 异步消费网关及各服务上报的系统异常/Panic 日志，并通过微批缓冲持久化落盘至 `blade_log_error` 表。
+// 异步消费网关及各服务上报的系统异常/Panic 日志，优先走 BatchBroker 整批订阅 + 微批落盘至 `blade_log_error` 表。
 func (s *ServiceContext) RegisterErrorLogConsumer() {
 	if s == nil || s.MQBroker == nil {
 		return
 	}
-	// 启动阶段若 DB 已就绪且存在 blade_log_error 表则预先缓存，避免消费热路径逐条执行 HasTable 元数据查询；
-	// 若 DB 在测试环境中后置注入或尚未建表，则由 hasErrorLogTable 按 *gorm.DB 实例延迟探测并缓存。
 	if s.DB != nil && s.DB.Migrator().HasTable(&model.ErrorLog{}) {
 		s.errorLogTable.Store(&errorLogTableState{db: s.DB, exists: true})
 	}
@@ -437,53 +655,49 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 	if old := s.errorLogBatcher.Swap(batcher); old != nil {
 		_ = old.Close(context.Background())
 	}
+	workers := s.logConsumerWorkers()
+	if bb, ok := s.MQBroker.(mq.BatchBroker); ok {
+		batchHandler := func(ctx context.Context, msgs []mq.Message) []error {
+			errs := make([]error, len(msgs))
+			if !s.hasErrorLogTable() {
+				return errs
+			}
+			records := make([]model.ErrorLog, 0, len(msgs))
+			validIdx := make([]int, 0, len(msgs))
+			for i, msg := range msgs {
+				rec, ok := decodeErrorLogRecord(ctx, msg)
+				if !ok {
+					continue
+				}
+				records = append(records, rec)
+				validIdx = append(validIdx, i)
+			}
+			if len(records) == 0 {
+				return errs
+			}
+			recErrs := batcher.SubmitBatch(ctx, records)
+			for k, origIdx := range validIdx {
+				if k < len(recErrs) {
+					errs[origIdx] = recErrs[k]
+				}
+			}
+			return errs
+		}
+		for i := 0; i < workers; i++ {
+			_ = bb.SubscribeBatch(errorlog.ErrorLogEventTopic, batchHandler, mq.WithGroup("service-system-errorlog"), mq.WithBatchSize(defaultLogBatchSize))
+		}
+		return
+	}
 	handler := func(ctx context.Context, msg mq.Message) error {
 		if !s.hasErrorLogTable() {
 			return nil
 		}
-		var entry errorlog.Entry
-		if err := msg.DecodeJSON(&entry); err != nil {
-			svcLogger.Error(ctx, "decode error log message failed",
-				logger.Event("system.errorlog_consumer.decode_failed"),
-				logger.String("msg_id", msg.ID),
-				logger.Err(err),
-			)
+		rec, ok := decodeErrorLogRecord(ctx, msg)
+		if !ok {
 			return nil
 		}
-
-		id := entry.ID
-		if id == 0 {
-			if messageID, err := strconv.ParseInt(msg.ID, 10, 64); err == nil && messageID > 0 {
-				id = snowflake.ID(messageID)
-			} else {
-				id = snowflake.NextID()
-			}
-		}
-		tenantID := normalizeLogTenantID(ctx, entry.TenantID)
-		createdAt := normalizeLogTimestamp(entry.CreatedAt)
-
-		record := model.ErrorLog{
-			ID:          id,
-			TenantID:    tenantID,
-			ServiceName: logpipeline.TruncateRunes(entry.ServiceName, maxLogServiceNameRunes),
-			UserID:      entry.UserID,
-			Account:     logpipeline.TruncateRunes(entry.Account, maxLogAccountRunes),
-			Method:      logpipeline.TruncateRunes(entry.Method, maxLogMethodRunes),
-			Path:        logpipeline.TruncateRunes(entry.Path, maxLogPathRunes),
-			QueryParams: logpipeline.TruncateRunes(entry.Query, maxLogQueryParamsRunes),
-			RequestBody: entry.RequestBody,
-			StatusCode:  entry.StatusCode,
-			ErrorType:   logpipeline.TruncateRunes(entry.ErrorType, maxLogErrorTypeRunes),
-			ErrorMsg:    entry.ErrorMsg,
-			StackTrace:  entry.StackTrace,
-			ClientIP:    logpipeline.TruncateRunes(entry.ClientIP, maxLogClientIPRunes),
-			TraceID:     logpipeline.TruncateRunes(entry.TraceID, maxLogTraceIDRunes),
-			CreatedAt:   createdAt,
-		}
-
-		return batcher.Submit(ctx, record)
+		return batcher.Submit(ctx, rec)
 	}
-	workers := s.logConsumerWorkers()
 	for i := 0; i < workers; i++ {
 		_ = s.MQBroker.Subscribe(errorlog.ErrorLogEventTopic, handler, mq.WithGroup("service-system-errorlog"))
 	}

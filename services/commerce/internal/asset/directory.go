@@ -11,14 +11,17 @@ import (
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/job"
+	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/commerce/internal/domain"
 	"github.com/go-blade/services/commerce/internal/model"
 	"github.com/go-blade/services/commerce/internal/persistence"
 	"github.com/riverqueue/river"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -148,8 +151,11 @@ func (a Service) CheckUnpostedAccount(ctx context.Context, id snowflake.ID) (boo
 }
 
 const (
-	accountQueryBatchSize    = 500
-	fullSyncFallbackInterval = 30 * time.Minute
+	accountQueryBatchSize       = 500
+	fullSyncFallbackInterval    = 30 * time.Minute
+	userSyncOverlapWindow       = 5 * time.Second
+	userSyncStateTTL            = 24 * time.Hour
+	maxLocalSyncSnapshotEntries = 50000
 )
 
 // ListUserAccounts 从用户目录与积分表组合分页，并按记账前后的部门规则过滤。
@@ -440,6 +446,11 @@ func (a Service) listAllScopeUserAccounts(
 	return out, nil
 }
 
+type userSyncWatermark struct {
+	WatermarkMs    int64 `json:"watermark_ms"`
+	LastFullSyncMs int64 `json:"last_full_sync_ms"`
+}
+
 type userSyncStateKey struct {
 	db     weak.Pointer[gorm.DB]
 	tenant string
@@ -448,13 +459,36 @@ type userSyncStateKey struct {
 type userSyncState struct {
 	mu           sync.Mutex
 	lastFullSync time.Time
+	watermarkMs  int64
 	users        map[int64]int64
 }
 
 var (
-	userSyncRegistryMu sync.Mutex
-	userSyncRegistry   = make(map[userSyncStateKey]*userSyncState)
+	directoryLogger         = logger.Component("commerce.asset.directory")
+	userSyncRegistryMu      sync.Mutex
+	userSyncRegistry        = make(map[userSyncStateKey]*userSyncState)
+	userSyncWatermarkCaches sync.Map // map[*zeroredis.Redis]*cache.Cache[userSyncWatermark]
 )
+
+func getUserSyncWatermarkCache(rds *zeroredis.Redis) *cache.Cache[userSyncWatermark] {
+	if rds == nil {
+		return nil
+	}
+	if cached, ok := userSyncWatermarkCaches.Load(rds); ok {
+		return cached.(*cache.Cache[userSyncWatermark])
+	}
+	created := cache.NewCache[userSyncWatermark](cache.Options{
+		Service:            "commerce",
+		Domain:             "user_sync",
+		Namespace:          "commerce:user_sync",
+		DefaultTTL:         userSyncStateTTL,
+		DisableLocalMemory: true,
+		LocalL1TTL:         0,
+		Remote:             rds,
+	})
+	actual, _ := userSyncWatermarkCaches.LoadOrStore(rds, created)
+	return actual.(*cache.Cache[userSyncWatermark])
+}
 
 func getUserSyncState(db *gorm.DB, tenantID string) *userSyncState {
 	key := userSyncStateKey{db: weak.Make(db), tenant: tenantID}
@@ -504,11 +538,58 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	now := time.Now()
-	needFull := state.lastFullSync.IsZero() || now.Sub(state.lastFullSync) >= fullSyncFallbackInterval
+	now := time.Now().UTC()
+	nowMs := now.UnixMilli()
+	var lastFullSyncMs int64
+	if !state.lastFullSync.IsZero() {
+		lastFullSyncMs = state.lastFullSync.UnixMilli()
+	}
+	watermarkMs := state.watermarkMs
+
+	var wmCache *cache.Cache[userSyncWatermark]
+	var wmKey string
+	if a.Redis != nil {
+		if k, keyErr := cache.FormatKey("commerce", "user_sync", a.Tenant, "watermark"); keyErr == nil {
+			wmCache = getUserSyncWatermarkCache(a.Redis)
+			wmKey = k
+			if wm, hit, rErr := wmCache.Get(ctx, wmKey); rErr != nil {
+				directoryLogger.Warn(ctx, "commerce user sync watermark load failed",
+					logger.Event("commerce.user_sync.watermark.load_failed"),
+					logger.String("tenant_id", a.Tenant),
+					logger.Err(rErr),
+				)
+			} else if hit && wm.LastFullSyncMs > 0 {
+				watermarkMs = wm.WatermarkMs
+				lastFullSyncMs = wm.LastFullSyncMs
+			}
+		} else {
+			directoryLogger.Warn(ctx, "commerce user sync watermark key format failed",
+				logger.Event("commerce.user_sync.watermark.key_invalid"),
+				logger.String("tenant_id", a.Tenant),
+				logger.Err(keyErr),
+			)
+		}
+	}
+
+	needFull := lastFullSyncMs <= 0 || watermarkMs <= 0 || nowMs-lastFullSyncMs >= fullSyncFallbackInterval.Milliseconds()
 
 	query := &systemv1.ListCommerceUsersRequest{}
-	nextSnapshot := make(map[int64]int64, len(state.users))
+	if !needFull {
+		cutoff := watermarkMs - userSyncOverlapWindow.Milliseconds()
+		if cutoff < 1 {
+			cutoff = 1
+		}
+		query.UpdatedAfterUnixMs = cutoff
+	}
+
+	var nextSnapshot map[int64]int64
+	if needFull {
+		capHint := len(state.users)
+		if capHint > maxLocalSyncSnapshotEntries {
+			capHint = maxLocalSyncSnapshotEntries
+		}
+		nextSnapshot = make(map[int64]int64, capHint)
+	}
 	var pending []model.AssetAccount
 	store := persistence.New(a.DB, a.Tenant)
 
@@ -520,12 +601,18 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 			return err
 		}
 		for _, row := range pending {
-			state.users[row.OwnerID.Int64()] = row.OwnerDeptID.Int64()
+			uid := row.OwnerID.Int64()
+			deptID := row.OwnerDeptID.Int64()
+			if _, exists := state.users[uid]; exists || len(state.users) < maxLocalSyncSnapshotEntries {
+				state.users[uid] = deptID
+			}
 		}
 		pending = pending[:0]
 		return nil
 	}
 
+	capturedWatermark := false
+	var nextWatermarkMs int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -534,14 +621,24 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if !capturedWatermark {
+			capturedWatermark = true
+			if srvMs := batch.GetServerTimeUnixMs(); srvMs > 0 {
+				nextWatermarkMs = srvMs
+			} else {
+				nextWatermarkMs = nowMs
+			}
+		}
 		for _, user := range batch.GetUsers() {
 			if user == nil || user.GetId() <= 0 {
 				continue
 			}
 			uid := user.GetId()
 			deptID := user.GetDeptId()
-			nextSnapshot[uid] = deptID
 			if needFull {
+				if _, exists := nextSnapshot[uid]; exists || len(nextSnapshot) < maxLocalSyncSnapshotEntries {
+					nextSnapshot[uid] = deptID
+				}
 				pending = append(pending, model.AssetAccount{OwnerID: snowflake.ID(uid), OwnerDeptID: snowflake.ID(deptID)})
 			} else if prevDept, seen := state.users[uid]; !seen || prevDept != deptID {
 				pending = append(pending, model.AssetAccount{OwnerID: snowflake.ID(uid), OwnerDeptID: snowflake.ID(deptID)})
@@ -560,9 +657,28 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 	if err := flushPending(); err != nil {
 		return err
 	}
-	state.users = nextSnapshot
+	if nextWatermarkMs <= 0 {
+		nextWatermarkMs = nowMs
+	}
 	if needFull {
+		state.users = nextSnapshot
 		state.lastFullSync = now
+		lastFullSyncMs = nowMs
+	}
+	state.watermarkMs = nextWatermarkMs
+
+	if wmCache != nil && wmKey != "" {
+		wm := userSyncWatermark{
+			WatermarkMs:    nextWatermarkMs,
+			LastFullSyncMs: lastFullSyncMs,
+		}
+		if wErr := wmCache.Set(ctx, wmKey, wm, 0); wErr != nil {
+			directoryLogger.Warn(ctx, "commerce user sync watermark persist failed",
+				logger.Event("commerce.user_sync.watermark.persist_failed"),
+				logger.String("tenant_id", a.Tenant),
+				logger.Err(wErr),
+			)
+		}
 	}
 	return nil
 }

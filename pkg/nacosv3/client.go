@@ -81,8 +81,17 @@ func BuildHTTPClient(ctx context.Context, server ServerEndpoint, opts ClientOpti
 	if scheme == "" {
 		scheme = "http"
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
 	transport.Proxy = nil
+	transport.MaxIdleConnsPerHost = 64
+	if transport.MaxIdleConns < 128 {
+		transport.MaxIdleConns = 128
+	}
 	switch scheme {
 	case "https":
 		if strings.TrimSpace(opts.FallbackCAPEM) != "" {

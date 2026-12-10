@@ -225,3 +225,11 @@ func TestJWKSValidator_SingleflightAndCooldown(t *testing.T) {
 	require.Equal(t, privKey2.PublicKey.N, pub2.N)
 	require.Equal(t, int32(2), fetches.Load())
 }
+
+func TestNewJWKSValidator_DefaultPooledTransport(t *testing.T) {
+	v := NewJWKSValidator("http://127.0.0.1:4444/.well-known/jwks.json", time.Minute)
+	tr, ok := v.httpClient.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.Equal(t, 64, tr.MaxIdleConnsPerHost)
+	require.GreaterOrEqual(t, tr.MaxIdleConns, 128)
+}

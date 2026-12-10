@@ -79,10 +79,17 @@ func (s *settingsCountingRemoteStore) DelCtx(ctx context.Context, keys ...string
 }
 
 func (s *settingsCountingRemoteStore) ScriptRunCtx(ctx context.Context, script *zeroredis.Script, keys []string, args ...any) (any, error) {
-	if tracker := settingsOpTrackerFromContext(ctx); tracker != nil {
+	tracker := settingsOpTrackerFromContext(ctx)
+	if tracker != nil && !tracker.loaderRan.Load() {
 		tracker.invAttempts.Add(1)
 	}
-	return s.inner.ScriptRunCtx(ctx, script, keys, args...)
+	res, err := s.inner.ScriptRunCtx(ctx, script, keys, args...)
+	if err == nil && tracker != nil && tracker.loaderRan.Load() {
+		if n, ok := res.(int64); ok && n == 0 {
+			tracker.staleSkip.Store(true)
+		}
+	}
+	return res, err
 }
 
 type cachedSettingPayload struct {

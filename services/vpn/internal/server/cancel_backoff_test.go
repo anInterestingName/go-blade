@@ -290,7 +290,7 @@ func TestCancelBackoffDoesNotStarveHealthyCancellations(t *testing.T) {
 func TestProcessPendingCancellationsPGFailedSeenSkipsRepeatedClaim(t *testing.T) {
 	var claimQueries atomic.Int32
 	var marzbanCalls atomic.Int32
-	var releasedSeen bool
+	var releasedSeen atomic.Bool
 	var capturedClaimSQLs []string
 
 	db := openVPNPostgresStubDB(t, &vpnStubSQLHandler{
@@ -322,7 +322,7 @@ func TestProcessPendingCancellationsPGFailedSeenSkipsRepeatedClaim(t *testing.T)
 		},
 		onExec: func(query string, _ []driver.NamedValue) (driver.Result, error) {
 			if strings.Contains(query, "lease_token") {
-				releasedSeen = true
+				releasedSeen.Store(true)
 			}
 			return driver.RowsAffected(1), nil
 		},
@@ -341,7 +341,7 @@ func TestProcessPendingCancellationsPGFailedSeenSkipsRepeatedClaim(t *testing.T)
 	require.Error(t, err)
 	require.True(t, worked)
 	require.EqualValues(t, 1, marzbanCalls.Load(), "同一批次内 failedSeen 必须拦截对同一失败 ID 的重复 Marzban 调用")
-	require.True(t, releasedSeen)
+	require.True(t, releasedSeen.Load())
 	require.Len(t, capturedClaimSQLs, 2)
 	require.Contains(t, capturedClaimSQLs[0], "cancel_next_attempt IS NULL OR cancel_next_attempt <=")
 	require.NotContains(t, capturedClaimSQLs[0], "AND id NOT IN")

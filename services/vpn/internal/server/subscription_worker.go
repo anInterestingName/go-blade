@@ -23,12 +23,13 @@ import (
 var vpnWorkerLogger = logger.Component("vpn.subscription_worker")
 
 const (
-	subscriptionPollInterval = 2 * time.Second
-	subscriptionReadbackWait = 15 * time.Second
-	subscriptionWorkTimeout  = 25 * time.Second
-	subscriptionLease        = 45 * time.Second
-	subscriptionBatchLimit   = 20
-	maxConcurrentPerPanel    = 4
+	subscriptionPollInterval          = 2 * time.Second
+	subscriptionReadbackWait          = 15 * time.Second
+	subscriptionWorkTimeout           = 25 * time.Second
+	subscriptionLease                 = 45 * time.Second
+	subscriptionBatchLimit            = 20
+	maxConcurrentPerPanel             = 4
+	subscriptionPGDispatchConcurrency = maxConcurrentPerPanel * 2
 )
 
 type accountLockEntry struct {
@@ -188,33 +189,105 @@ func (s *Server) processDueSubscriptions(ctx context.Context) (bool, error) {
 	return worked, firstErr
 }
 
+func runPGWorkerTask(
+	ctx context.Context,
+	sem <-chan struct{},
+	wg *sync.WaitGroup,
+	errMu *sync.Mutex,
+	firstErr *error,
+	item subscription,
+	action string,
+	fn func() error,
+) {
+	defer func() {
+		if r := recover(); r != nil {
+			logVPNWorkerError(ctx, "VPN 后台任务执行发生 panic", item.ID, item.TenantID, item.PanelKey, action, "panic")
+			if errMu != nil && firstErr != nil {
+				errMu.Lock()
+				if *firstErr == nil {
+					*firstErr = errors.New("vpn worker panic")
+				}
+				errMu.Unlock()
+			}
+		}
+		if sem != nil {
+			<-sem
+		}
+		if wg != nil {
+			wg.Done()
+		}
+	}()
+	if fn == nil {
+		return
+	}
+	if itemErr := fn(); itemErr != nil && errMu != nil && firstErr != nil {
+		errMu.Lock()
+		if *firstErr == nil {
+			*firstErr = itemErr
+		}
+		errMu.Unlock()
+	}
+}
+
 func (s *Server) processDueSubscriptionsPG(ctx context.Context) (bool, error) {
 	var worked bool
+	var errMu sync.Mutex
 	var firstErr error
+	sem := make(chan struct{}, subscriptionPGDispatchConcurrency)
+	var wg sync.WaitGroup
+
 	for range subscriptionBatchLimit {
 		if ctx.Err() != nil {
-			return worked, ctx.Err()
+			wg.Wait()
+			errMu.Lock()
+			retErr := firstErr
+			errMu.Unlock()
+			if retErr == nil {
+				retErr = ctx.Err()
+			}
+			return worked, retErr
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			errMu.Lock()
+			retErr := firstErr
+			errMu.Unlock()
+			if retErr == nil {
+				retErr = ctx.Err()
+			}
+			return worked, retErr
 		}
 		now := time.Now().UTC()
 		token := snowflake.NextID()
 		claimed, ok, err := s.claimNextSubscriptionPG(ctx, token, now)
 		if err != nil {
+			<-sem
 			if !errors.Is(ctx.Err(), context.Canceled) {
 				logVPNWorkerError(ctx, "VPN 订阅到期任务认领失败", 0, "", "", "claim_subscription", vpnWorkerErrorCategory(err))
 			}
+			errMu.Lock()
 			if firstErr == nil {
 				firstErr = err
 			}
-			return worked, firstErr
+			errMu.Unlock()
+			break
 		}
 		if !ok {
-			return worked, firstErr
+			<-sem
+			break
 		}
 		worked = true
-		if itemErr := s.processClaimedSubscription(tenant.WithTenant(ctx, claimed.TenantID), claimed, token, now); itemErr != nil && firstErr == nil {
-			firstErr = itemErr
-		}
+		item := claimed
+		leaseToken := token
+		claimedAt := now
+		wg.Add(1)
+		go runPGWorkerTask(ctx, sem, &wg, &errMu, &firstErr, item, "process_subscription", func() error {
+			return s.processClaimedSubscription(tenant.WithTenant(ctx, item.TenantID), item, leaseToken, claimedAt)
+		})
 	}
+	wg.Wait()
 	return worked, firstErr
 }
 

@@ -300,6 +300,9 @@ func refreshMemory(key, token string, ttl time.Duration) bool {
 
 	entry.expireAt = now.Add(ttl)
 	memLocks[key] = entry
+	if memEarliestExpiry.IsZero() || entry.expireAt.Before(memEarliestExpiry) {
+		memEarliestExpiry = entry.expireAt
+	}
 	return true
 }
 

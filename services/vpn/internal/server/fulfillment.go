@@ -237,10 +237,10 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 	items := req.GetItems()
 	parsed := make([]batchParsedItem, 0, len(items))
 	for _, item := range items {
-		versionID := snowflake.ID(fulfillment.ParseID(item.GetVersionId()))
-		if item.GetQuantity() != 1 || versionID == 0 {
+		if item.GetQuantity() != 1 || fulfillment.ValidateVersionRef(item.GetVersionId()) != nil {
 			return nil, status.Error(codes.InvalidArgument, "VPN 权益版本或购买数量无效")
 		}
+		versionID := snowflake.ID(fulfillment.ParseID(item.GetVersionId()))
 		parsed = append(parsed, batchParsedItem{
 			productID: snowflake.ID(fulfillment.ParseID(item.GetProductId())),
 			versionID: versionID,
@@ -316,14 +316,19 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 		uniqueVersionIDs := make([]snowflake.ID, 0, len(parsed))
 		seenVersions := make(map[snowflake.ID]struct{}, len(parsed))
 		for _, item := range parsed {
+			if item.versionID <= 0 {
+				continue
+			}
 			if _, ok := seenVersions[item.versionID]; !ok {
 				seenVersions[item.versionID] = struct{}{}
 				uniqueVersionIDs = append(uniqueVersionIDs, item.versionID)
 			}
 		}
 		var versions []catalogVersion
-		if err := exactVPNTenant(tx, "tenant_id", tid).Where("id IN ?", uniqueVersionIDs).Find(&versions).Error; err != nil {
-			return err
+		if len(uniqueVersionIDs) > 0 {
+			if err := exactVPNTenant(tx, "tenant_id", tid).Where("id IN ?", uniqueVersionIDs).Find(&versions).Error; err != nil {
+				return err
+			}
 		}
 		versionByID := make(map[snowflake.ID]catalogVersion, len(versions))
 		uniquePlanIDs := make([]snowflake.ID, 0, len(versions))

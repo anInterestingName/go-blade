@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	defaultLogBatchSize          = 100
-	defaultLogBatchFlushInterval = 200 * time.Millisecond
+	defaultLogBatchSize           = 100
+	defaultLogBatchFlushInterval  = 200 * time.Millisecond
+	defaultLogBatchPersistTimeout = 15 * time.Second
 )
 
 type logBatchItem[T any] struct {
@@ -18,12 +19,12 @@ type logBatchItem[T any] struct {
 	done   chan error
 }
 
-// logBatcher 将单条 MQ 消息消费请求聚合为有界微批（默认 100 条或 200ms 刷盘），
-// 并严格阻塞每条消息的 Submit 调用直至其所在批次真正落库完成，再返回持久化结果供 MQ 决定 XAck 或重试。
+// logBatcher 将日志 MQ 消费请求聚合为有界微批（默认 100 条或 200ms 刷盘），
+// 严格阻塞 Submit / SubmitBatch 直至所在批次落库完成，并按逐条结果回传 error 供 MQ 精确 XAck 或隔离重试。
 type logBatcher[T any] struct {
 	maxSize       int
 	flushInterval time.Duration
-	persistFn     func(context.Context, []T) error
+	persistFn     func(context.Context, []T) []error
 
 	mu      sync.Mutex
 	buf     []*logBatchItem[T]
@@ -35,7 +36,7 @@ type logBatcher[T any] struct {
 	wg      sync.WaitGroup
 }
 
-func newLogBatcher[T any](maxSize int, flushInterval time.Duration, persistFn func(context.Context, []T) error) *logBatcher[T] {
+func newLogBatcher[T any](maxSize int, flushInterval time.Duration, persistFn func(context.Context, []T) []error) *logBatcher[T] {
 	if maxSize <= 0 {
 		maxSize = defaultLogBatchSize
 	}
@@ -54,33 +55,56 @@ func newLogBatcher[T any](maxSize int, flushInterval time.Duration, persistFn fu
 
 // Submit 提交一条待落库记录并同步等待其所在批次持久化结果。
 func (b *logBatcher[T]) Submit(ctx context.Context, record T) error {
-	if b == nil {
+	errs := b.SubmitBatch(ctx, []T{record})
+	if len(errs) == 0 {
 		return nil
+	}
+	return errs[0]
+}
+
+// SubmitBatch 一次性提交多条待落库记录，唤醒刷盘协程并同步等待每条记录对应的落库结果切片。
+func (b *logBatcher[T]) SubmitBatch(ctx context.Context, records []T) []error {
+	errs := make([]error, len(records))
+	if b == nil || len(records) == 0 {
+		return errs
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
 	}
 
-	item := &logBatchItem[T]{
-		record: record,
-		done:   make(chan error, 1),
+	items := make([]*logBatchItem[T], len(records))
+	for i, rec := range records {
+		items[i] = &logBatchItem[T]{
+			record: rec,
+			done:   make(chan error, 1),
+		}
 	}
 
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		return b.persistWithRecover(ctx, []T{record})
+		persistCtx := ctx
+		if _, hasDeadline := persistCtx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			persistCtx, cancel = context.WithTimeout(persistCtx, defaultLogBatchPersistTimeout)
+			defer cancel()
+		}
+		return b.persistWithRecover(persistCtx, records)
 	}
 	if !b.started {
 		b.started = true
 		b.wg.Add(1)
 		go b.run()
 	}
-	b.buf = append(b.buf, item)
-	shouldWake := len(b.buf) == 1 || len(b.buf) >= b.maxSize
+	prevLen := len(b.buf)
+	b.buf = append(b.buf, items...)
+	shouldWake := prevLen == 0 || len(b.buf) >= b.maxSize
 	b.mu.Unlock()
 
 	if shouldWake {
@@ -90,12 +114,23 @@ func (b *logBatcher[T]) Submit(ctx context.Context, record T) error {
 		}
 	}
 
-	select {
-	case err := <-item.done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
+	for i, item := range items {
+		select {
+		case errs[i] = <-item.done:
+		case <-ctx.Done():
+			cErr := ctx.Err()
+			for j := i; j < len(items); j++ {
+				select {
+				case doneErr := <-items[j].done:
+					errs[j] = doneErr
+				default:
+					errs[j] = cErr
+				}
+			}
+			return errs
+		}
 	}
+	return errs
 }
 
 // Flush 强制排空当前已缓冲但尚未落库的记录。
@@ -134,6 +169,8 @@ func (b *logBatcher[T]) Flush(ctx context.Context) error {
 	select {
 	case <-reqDone:
 		return nil
+	case <-b.stopCh:
+		return b.waitStopped(ctx)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -297,21 +334,44 @@ func (b *logBatcher[T]) flushBatch(ctx context.Context, batch []*logBatchItem[T]
 	if len(batch) == 0 {
 		return
 	}
+	persistCtx := ctx
+	var cancel context.CancelFunc
+	if persistCtx == nil {
+		persistCtx = context.Background()
+	}
+	if _, hasDeadline := persistCtx.Deadline(); !hasDeadline {
+		persistCtx, cancel = context.WithTimeout(persistCtx, defaultLogBatchPersistTimeout)
+		defer cancel()
+	}
 	records := make([]T, len(batch))
 	for i, item := range batch {
 		records[i] = item.record
 	}
-	err := b.persistWithRecover(ctx, records)
-	for _, item := range batch {
-		item.done <- err
+	errs := b.persistWithRecover(persistCtx, records)
+	for i, item := range batch {
+		var itemErr error
+		if i < len(errs) {
+			itemErr = errs[i]
+		}
+		item.done <- itemErr
 	}
 }
 
-func (b *logBatcher[T]) persistWithRecover(ctx context.Context, records []T) (err error) {
+func (b *logBatcher[T]) persistWithRecover(ctx context.Context, records []T) (errs []error) {
+	errs = make([]error, len(records))
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("log batch persist panic: %v", r)
+			pErr := fmt.Errorf("log batch persist panic: %v", r)
+			for i := range errs {
+				errs[i] = pErr
+			}
 		}
 	}()
-	return b.persistFn(ctx, records)
+	got := b.persistFn(ctx, records)
+	for i := range records {
+		if i < len(got) {
+			errs[i] = got[i]
+		}
+	}
+	return errs
 }
