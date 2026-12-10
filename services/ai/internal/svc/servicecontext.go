@@ -9,15 +9,17 @@ import (
 
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/mq"
-	"github.com/go-blade/pkg/redis"
+	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/services/ai/internal/config"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 )
 
-// ServiceContext 存放 AI 微服务的配置、GORM 数据库连接与可选 MQ Broker。
+// ServiceContext 存放 AI 微服务的配置、GORM 数据库连接、可选 Redis 与 MQ Broker。
 type ServiceContext struct {
 	Config   config.Config
 	DB       *gorm.DB
+	Redis    *zeroredis.Redis
 	MQBroker mq.Broker
 	// SystemClient 通过契约查询当前身份、权限及数据范围，禁止读取其他服务业务表。
 	SystemClient systemv1.SystemServiceClient
@@ -48,8 +50,11 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		}
 	}
 
+	var rds *zeroredis.Redis
 	if c.Redis.IsEnabled() {
-		if _, err := redis.InitRedis(c.Redis); err != nil {
+		var err error
+		rds, err = pkgredis.InitRedis(c.Redis)
+		if err != nil {
 			panic(fmt.Sprintf("init ai redis failed: %v", err))
 		}
 	}
@@ -66,6 +71,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	svcCtx := &ServiceContext{
 		Config:   c,
 		DB:       db,
+		Redis:    rds,
 		MQBroker: broker,
 	}
 	if c.Upstreams.System.Target != "" {

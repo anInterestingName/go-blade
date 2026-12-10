@@ -442,13 +442,7 @@ func validatePromptTemplate(
 	return res
 }
 
-func validatePromptRender(
-	fixed, userTpl string,
-	defs []PromptVariableDef,
-	inputs map[string]any,
-	maxFixedLen, maxUserLen, maxVarCount int,
-) *promptValidationOutcome {
-	res := validatePromptTemplate(fixed, userTpl, defs, true, maxFixedLen, maxUserLen, maxVarCount)
+func resolvePromptInputValues(res *promptValidationOutcome, inputs map[string]any) {
 	if inputs == nil {
 		inputs = map[string]any{}
 	}
@@ -497,28 +491,137 @@ func validatePromptRender(
 			})
 		}
 	}
+}
 
+func validatePromptRender(
+	fixed, userTpl string,
+	defs []PromptVariableDef,
+	inputs map[string]any,
+	maxFixedLen, maxUserLen, maxVarCount int,
+) *promptValidationOutcome {
+	res := validatePromptTemplate(fixed, userTpl, defs, true, maxFixedLen, maxUserLen, maxVarCount)
+	resolvePromptInputValues(res, inputs)
 	return res
 }
 
-func replacePromptVariablesLiteral(tpl string, values map[string]string) string {
+type templateSegment struct {
+	literal string
+	varName string
+}
+
+func compileTemplateSegments(tpl string) []templateSegment {
 	if tpl == "" {
-		return ""
+		return nil
 	}
 	matches := validTokenRe.FindAllStringSubmatchIndex(tpl, -1)
 	if len(matches) == 0 {
-		return tpl
+		return []templateSegment{{literal: tpl}}
 	}
-	var out strings.Builder
+	segments := make([]templateSegment, 0, len(matches)*2+1)
 	last := 0
 	for _, m := range matches {
-		out.WriteString(tpl[last:m[0]])
-		varName := tpl[m[2]:m[3]]
-		out.WriteString(values[varName])
+		if m[0] > last {
+			segments = append(segments, templateSegment{literal: tpl[last:m[0]]})
+		}
+		segments = append(segments, templateSegment{varName: tpl[m[2]:m[3]]})
 		last = m[1]
 	}
-	out.WriteString(tpl[last:])
+	if last < len(tpl) {
+		segments = append(segments, templateSegment{literal: tpl[last:]})
+	}
+	return segments
+}
+
+func renderCompiledSegments(segments []templateSegment, values map[string]string) string {
+	if len(segments) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	for _, seg := range segments {
+		if seg.varName != "" {
+			out.WriteString(values[seg.varName])
+		} else {
+			out.WriteString(seg.literal)
+		}
+	}
 	return out.String()
+}
+
+func clonePromptValidationIssues(issues []*aiv1.PromptValidationIssue) []*aiv1.PromptValidationIssue {
+	if len(issues) == 0 {
+		return make([]*aiv1.PromptValidationIssue, 0)
+	}
+	out := make([]*aiv1.PromptValidationIssue, len(issues))
+	for i, issue := range issues {
+		if issue == nil {
+			continue
+		}
+		out[i] = &aiv1.PromptValidationIssue{
+			Field:        issue.GetField(),
+			VariableName: issue.GetVariableName(),
+			Message:      issue.GetMessage(),
+		}
+	}
+	return out
+}
+
+func compilePromptVersion(ver cachedPromptVersion, maxFixedLen, maxUserLen, maxVarCount int) (*compiledPromptVersion, error) {
+	defs, err := decodeVariableDefs(ver.VariableSchema)
+	if err != nil {
+		return nil, err
+	}
+	outcome := validatePromptTemplate(
+		ver.FixedInstruction,
+		ver.UserTemplate,
+		defs,
+		true,
+		maxFixedLen,
+		maxUserLen,
+		maxVarCount,
+	)
+	return &compiledPromptVersion{
+		definitions:      outcome.definitions,
+		orderedNames:     outcome.orderedNames,
+		references:       outcome.references,
+		templateErrors:   outcome.errors,
+		templateWarnings: outcome.warnings,
+		fixedSegments:    compileTemplateSegments(ver.FixedInstruction),
+		userSegments:     compileTemplateSegments(ver.UserTemplate),
+	}, nil
+}
+
+func renderCompiledPromptVersion(
+	compiled *compiledPromptVersion,
+	ver cachedPromptVersion,
+	inputs map[string]any,
+	maxRenderedLen int,
+) *aiv1.PromptRenderResponse {
+	outcome := &promptValidationOutcome{
+		definitions:    compiled.definitions,
+		orderedNames:   compiled.orderedNames,
+		references:     compiled.references,
+		resolvedValues: make(map[string]string, len(compiled.orderedNames)),
+		errors:         clonePromptValidationIssues(compiled.templateErrors),
+		warnings:       clonePromptValidationIssues(compiled.templateWarnings),
+	}
+	resolvePromptInputValues(outcome, inputs)
+	return buildPromptRenderResponseWithRenderer(
+		ver.PromptCode,
+		ver.PromptType,
+		ver.ID,
+		int32(ver.VersionNo),
+		ver.ContentHash,
+		outcome,
+		maxRenderedLen,
+		func(values map[string]string) (string, string) {
+			return renderCompiledSegments(compiled.fixedSegments, values),
+				renderCompiledSegments(compiled.userSegments, values)
+		},
+	)
+}
+
+func replacePromptVariablesLiteral(tpl string, values map[string]string) string {
+	return renderCompiledSegments(compileTemplateSegments(tpl), values)
 }
 
 func buildPromptRenderResponse(
@@ -529,6 +632,30 @@ func buildPromptRenderResponse(
 	fixed, userTpl string,
 	outcome *promptValidationOutcome,
 	maxRenderedLen int,
+) *aiv1.PromptRenderResponse {
+	return buildPromptRenderResponseWithRenderer(
+		code,
+		promptType,
+		versionID,
+		versionNo,
+		contentHash,
+		outcome,
+		maxRenderedLen,
+		func(values map[string]string) (string, string) {
+			return replacePromptVariablesLiteral(fixed, values),
+				replacePromptVariablesLiteral(userTpl, values)
+		},
+	)
+}
+
+func buildPromptRenderResponseWithRenderer(
+	code, promptType string,
+	versionID int64,
+	versionNo int32,
+	contentHash string,
+	outcome *promptValidationOutcome,
+	maxRenderedLen int,
+	renderFn func(map[string]string) (string, string),
 ) *aiv1.PromptRenderResponse {
 	typeName, _ := promptTypeLabel(promptType)
 	resp := &aiv1.PromptRenderResponse{
@@ -561,8 +688,7 @@ func buildPromptRenderResponse(
 		return resp
 	}
 
-	renderedFixed := replacePromptVariablesLiteral(fixed, outcome.resolvedValues)
-	renderedUser := replacePromptVariablesLiteral(userTpl, outcome.resolvedValues)
+	renderedFixed, renderedUser := renderFn(outcome.resolvedValues)
 	if utf8.RuneCountInString(renderedFixed)+utf8.RuneCountInString(renderedUser) > maxRenderedLen {
 		resp.Errors = append(resp.Errors, &aiv1.PromptValidationIssue{
 			Field:   "content",

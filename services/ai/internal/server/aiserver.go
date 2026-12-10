@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/jwt"
@@ -42,12 +44,18 @@ const (
 // AIServer 实现 aiv1.AIServiceServer 契约。
 type AIServer struct {
 	aiv1.UnimplementedAIServiceServer
-	svcCtx *svc.ServiceContext
+	svcCtx      *svc.ServiceContext
+	cacheOnce   sync.Once
+	metaCache   *cache.Cache[cachedPromptMeta]
+	verCache    *cache.Cache[cachedPromptVersion]
+	compiledLRU *promptCompiledLRU
 }
 
 // NewAIServer 创建并返回 AIServer 实例。
 func NewAIServer(svcCtx *svc.ServiceContext) *AIServer {
-	return &AIServer{svcCtx: svcCtx}
+	s := &AIServer{svcCtx: svcCtx}
+	s.ensureCaches()
+	return s
 }
 
 type promptActor struct {
@@ -465,7 +473,7 @@ func (s *AIServer) ListPrompts(ctx context.Context, req *aiv1.ListPromptsRequest
 
 	var prompts []model.Prompt
 	offset := int((current - 1) * size)
-	if err := query.Order("update_time desc, id desc").Offset(offset).Limit(int(size)).Find(&prompts).Error; err != nil {
+	if err := query.Select(listPromptSelectColumns).Order("update_time desc, id desc").Offset(offset).Limit(int(size)).Find(&prompts).Error; err != nil {
 		logger.Component("ai.prompt").Error(ctx, "list prompts failed",
 			logger.Event("ai.prompt.list.failed"),
 			logger.Err(err),
@@ -738,6 +746,7 @@ func (s *AIServer) createPromptInternal(ctx context.Context, actor *promptActor,
 		)
 		return nil, status.Error(codes.Internal, "create prompt failed")
 	}
+	s.invalidatePromptMeta(ctx, actor.tenantID, code, resp.GetLockVersion())
 	return resp, nil
 }
 
@@ -933,6 +942,9 @@ func (s *AIServer) UpdatePrompt(ctx context.Context, req *aiv1.UpdatePromptReque
 		)
 		return nil, status.Error(codes.Internal, "update prompt failed")
 	}
+	if pubMode == PublishModeAuto {
+		s.invalidatePromptMeta(ctx, actor.tenantID, accessible.PromptCode, resp.GetLockVersion())
+	}
 	return resp, nil
 }
 
@@ -1045,6 +1057,7 @@ func (s *AIServer) RemovePrompt(ctx context.Context, req *aiv1.RemovePromptReque
 		)
 		return nil, status.Error(codes.Internal, "remove prompt failed")
 	}
+	s.invalidatePromptMeta(ctx, actor.tenantID, accessible.PromptCode, accessible.LockVersion+1)
 	return &aiv1.RemovePromptResponse{Success: true}, nil
 }
 
@@ -1202,6 +1215,7 @@ func (s *AIServer) PublishPrompt(ctx context.Context, req *aiv1.PublishPromptReq
 		)
 		return nil, status.Error(codes.Internal, "publish prompt failed")
 	}
+	s.invalidatePromptMeta(ctx, actor.tenantID, accessible.PromptCode, resp.GetLockVersion())
 	return resp, nil
 }
 
@@ -1287,6 +1301,7 @@ func (s *AIServer) DisablePrompt(ctx context.Context, req *aiv1.DisablePromptReq
 		)
 		return nil, status.Error(codes.Internal, "disable prompt failed")
 	}
+	s.invalidatePromptMeta(ctx, actor.tenantID, accessible.PromptCode, resp.GetLockVersion())
 	return resp, nil
 }
 
@@ -1516,6 +1531,7 @@ func (s *AIServer) RollbackPrompt(ctx context.Context, req *aiv1.RollbackPromptR
 		)
 		return nil, status.Error(codes.Internal, "rollback prompt failed")
 	}
+	s.invalidatePromptMeta(ctx, actor.tenantID, accessible.PromptCode, resp.GetLockVersion())
 	return resp, nil
 }
 
@@ -1532,12 +1548,42 @@ func (s *AIServer) RenderPrompt(ctx context.Context, req *aiv1.RenderPromptReque
 		return nil, promptParamErr(ctx, "提示词编码不能为空", "Prompt code is required")
 	}
 
+	s.ensureCaches()
 	code := strings.ToLower(strings.TrimSpace(req.GetCode()))
-	var prompt model.Prompt
-	if err := s.svcCtx.DB.WithContext(ctx).
-		Where("tenant_id = ? AND prompt_code = ? AND is_deleted = 0", actor.tenantID, code).
-		First(&prompt).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	metaKey, keyErr := promptMetaCacheKey(actor.tenantID, code)
+	if keyErr != nil {
+		return nil, promptParamErr(ctx, "提示词编码格式不合法", "Prompt code format is invalid")
+	}
+
+	meta, err := s.metaCache.GetOrLoadWithRevision(ctx, metaKey, promptMetaCacheTTL, func(loadCtx context.Context) (cache.RevisionedValue[cachedPromptMeta], error) {
+		var prompt model.Prompt
+		if dbErr := s.svcCtx.DB.WithContext(loadCtx).
+			Select(renderMetaSelectColumns).
+			Where("tenant_id = ? AND prompt_code = ? AND is_deleted = 0", actor.tenantID, code).
+			First(&prompt).Error; dbErr != nil {
+			if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+				return cache.RevisionedValue[cachedPromptMeta]{}, cache.ErrNotFound
+			}
+			return cache.RevisionedValue[cachedPromptMeta]{}, dbErr
+		}
+		var curVerID int64
+		if prompt.CurrentVersionID != nil {
+			curVerID = *prompt.CurrentVersionID
+		}
+		return cache.RevisionedValue[cachedPromptMeta]{
+			Value: cachedPromptMeta{
+				PromptID:         prompt.ID.Int64(),
+				PromptCode:       prompt.PromptCode,
+				Status:           prompt.Status,
+				CurrentVersionID: curVerID,
+				CurrentVersionNo: prompt.CurrentVersionNo,
+				LockVersion:      prompt.LockVersion,
+			},
+			Version: prompt.LockVersion,
+		}, nil
+	})
+	if err != nil {
+		if errors.Is(err, cache.ErrNotFound) {
 			return nil, promptBizErr(xerr.PromptNotFound)
 		}
 		logger.Component("ai.prompt").Error(ctx, "load prompt for runtime render failed",
@@ -1547,19 +1593,43 @@ func (s *AIServer) RenderPrompt(ctx context.Context, req *aiv1.RenderPromptReque
 		return nil, status.Error(codes.Internal, "load prompt failed")
 	}
 
-	if prompt.Status == PromptStatusDisabled {
+	if meta.Status == PromptStatusDisabled {
 		return nil, promptBizErr(xerr.PromptDisabled)
 	}
-	if prompt.Status != PromptStatusPublished || prompt.CurrentVersionID == nil || *prompt.CurrentVersionID <= 0 {
+	if meta.Status != PromptStatusPublished || meta.CurrentVersionID <= 0 {
 		return nil, promptBizErr(xerr.PromptNotPublished)
 	}
 
-	var version model.PromptVersion
-	if err := s.svcCtx.DB.WithContext(ctx).
-		Where("tenant_id = ? AND prompt_id = ? AND id = ? AND is_deleted = 0",
-			actor.tenantID, prompt.ID, *prompt.CurrentVersionID).
-		First(&version).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	verKey, verKeyErr := promptVerCacheKey(actor.tenantID, meta.CurrentVersionID)
+	if verKeyErr != nil {
+		return nil, promptBizErr(xerr.PromptNotPublished)
+	}
+	version, err := s.verCache.GetOrLoad(ctx, verKey, promptVerCacheTTL, func(loadCtx context.Context) (cachedPromptVersion, error) {
+		var verModel model.PromptVersion
+		if dbErr := s.svcCtx.DB.WithContext(loadCtx).
+			Select(renderVerSelectColumns).
+			Where("tenant_id = ? AND prompt_id = ? AND id = ? AND is_deleted = 0",
+				actor.tenantID, meta.PromptID, meta.CurrentVersionID).
+			First(&verModel).Error; dbErr != nil {
+			if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+				return cachedPromptVersion{}, cache.ErrNotFound
+			}
+			return cachedPromptVersion{}, dbErr
+		}
+		return cachedPromptVersion{
+			ID:               verModel.ID.Int64(),
+			PromptID:         verModel.PromptID.Int64(),
+			VersionNo:        verModel.VersionNo,
+			PromptCode:       verModel.PromptCode,
+			PromptType:       verModel.PromptType,
+			FixedInstruction: verModel.FixedInstruction,
+			UserTemplate:     verModel.UserTemplate,
+			VariableSchema:   verModel.VariableSchema,
+			ContentHash:      verModel.ContentHash,
+		}, nil
+	})
+	if err != nil {
+		if errors.Is(err, cache.ErrNotFound) {
 			return nil, promptBizErr(xerr.PromptNotPublished)
 		}
 		logger.Component("ai.prompt").Error(ctx, "load current prompt version for runtime render failed",
@@ -1568,8 +1638,16 @@ func (s *AIServer) RenderPrompt(ctx context.Context, req *aiv1.RenderPromptReque
 		)
 		return nil, status.Error(codes.Internal, "load prompt version failed")
 	}
+	if version.PromptID != meta.PromptID {
+		return nil, promptBizErr(xerr.PromptNotPublished)
+	}
 
-	defs, err := decodeVariableDefs(version.VariableSchema)
+	compiled, err := s.getOrCompilePromptVersion(
+		version,
+		s.svcCtx.Config.Prompt.MaxFixedLength,
+		s.svcCtx.Config.Prompt.MaxUserTemplateLength,
+		s.svcCtx.Config.Prompt.MaxVariableCount,
+	)
 	if err != nil {
 		return nil, promptBizDetailErr(xerr.PromptVariableInvalid, "版本变量快照解析失败")
 	}
@@ -1578,30 +1656,7 @@ func (s *AIServer) RenderPrompt(ctx context.Context, req *aiv1.RenderPromptReque
 		return nil, promptBizDetailErr(xerr.PromptVariableInvalid, "运行时变量JSON格式无效")
 	}
 
-	outcome := validatePromptRender(
-		version.FixedInstruction,
-		version.UserTemplate,
-		defs,
-		vars,
-		s.svcCtx.Config.Prompt.MaxFixedLength,
-		s.svcCtx.Config.Prompt.MaxUserTemplateLength,
-		s.svcCtx.Config.Prompt.MaxVariableCount,
-	)
-	if !outcome.isValid() {
-		return nil, promptBizDetailErr(xerr.PromptVariableInvalid, firstValidationIssueText(outcome.errors))
-	}
-
-	rendered := buildPromptRenderResponse(
-		version.PromptCode,
-		version.PromptType,
-		version.ID.Int64(),
-		int32(version.VersionNo),
-		version.ContentHash,
-		version.FixedInstruction,
-		version.UserTemplate,
-		outcome,
-		s.svcCtx.Config.Prompt.MaxRenderedLength,
-	)
+	rendered := renderCompiledPromptVersion(compiled, version, vars, s.svcCtx.Config.Prompt.MaxRenderedLength)
 	if !rendered.GetValid() {
 		return nil, promptBizDetailErr(xerr.PromptVariableInvalid, firstValidationIssueText(rendered.GetErrors()))
 	}

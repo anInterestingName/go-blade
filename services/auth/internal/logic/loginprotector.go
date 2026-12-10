@@ -122,8 +122,11 @@ func (p *LoginProtector) IsLocked(ctx context.Context, tenantID, account string)
 	if p == nil {
 		return false
 	}
-	policy := p.resolvePolicy(ctx, tenantID)
-	if policy.MaxAttempts <= 0 {
+	return p.isLockedWithPolicy(ctx, tenantID, account, p.resolvePolicy(ctx, tenantID))
+}
+
+func (p *LoginProtector) isLockedWithPolicy(ctx context.Context, tenantID, account string, policy LoginSecurityPolicy) bool {
+	if p == nil || policy.MaxAttempts <= 0 {
 		return false
 	}
 	key := buildLoginFailKey(tenantID, account)
@@ -146,8 +149,11 @@ func (p *LoginProtector) RecordFailure(ctx context.Context, tenantID, account st
 	if p == nil {
 		return 0, false
 	}
-	policy := p.resolvePolicy(ctx, tenantID)
-	if policy.MaxAttempts <= 0 {
+	return p.recordFailureWithPolicy(ctx, tenantID, account, p.resolvePolicy(ctx, tenantID))
+}
+
+func (p *LoginProtector) recordFailureWithPolicy(ctx context.Context, tenantID, account string, policy LoginSecurityPolicy) (int, bool) {
+	if p == nil || policy.MaxAttempts <= 0 {
 		return 0, false
 	}
 	key := buildLoginFailKey(tenantID, account)
@@ -188,7 +194,11 @@ func (p *LoginProtector) UnlockAccounts(ctx context.Context, tenantID string, ac
 	if p == nil || len(accounts) == 0 {
 		return 0
 	}
-	var unlocked int64
+	var (
+		unlocked       int64
+		policy         LoginSecurityPolicy
+		policyResolved bool
+	)
 	seen := make(map[string]struct{}, len(accounts))
 	for _, rawAcc := range accounts {
 		acc := strings.ToLower(strings.TrimSpace(rawAcc))
@@ -199,7 +209,11 @@ func (p *LoginProtector) UnlockAccounts(ctx context.Context, tenantID string, ac
 			continue
 		}
 		seen[acc] = struct{}{}
-		wasLocked := p.IsLocked(ctx, tenantID, acc)
+		if !policyResolved {
+			policy = p.resolvePolicy(ctx, tenantID)
+			policyResolved = true
+		}
+		wasLocked := p.isLockedWithPolicy(ctx, tenantID, acc, policy)
 		p.ClearFailures(ctx, tenantID, acc)
 		if wasLocked {
 			unlocked++
@@ -220,7 +234,10 @@ func (p *LoginProtector) FormatLockMessageCtx(ctx context.Context) string {
 
 // FormatLockMessageForTenant 按目标租户当前生效策略与请求语言生成账号锁定提示。
 func (p *LoginProtector) FormatLockMessageForTenant(ctx context.Context, tenantID string) string {
-	policy := p.resolvePolicy(ctx, tenantID)
+	return p.formatLockMessageWithPolicy(ctx, p.resolvePolicy(ctx, tenantID))
+}
+
+func (p *LoginProtector) formatLockMessageWithPolicy(ctx context.Context, policy LoginSecurityPolicy) string {
 	minutes := int(policy.LockDuration.Minutes())
 	if minutes <= 0 {
 		return fmt.Sprintf(i18n.Text(ctx, "密码连续错误已达 %d 次，账号已临时锁定，请稍后再试", "Your account is temporarily locked after %d failed password attempts. Please try again later."), policy.MaxAttempts)

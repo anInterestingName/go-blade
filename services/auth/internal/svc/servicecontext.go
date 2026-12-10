@@ -4,11 +4,13 @@ package svc
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
 	"google.golang.org/grpc"
@@ -43,6 +45,8 @@ type ServiceContext struct {
 	SettingsClient *settings.Client
 	// LoginFailures 维护当前 ServiceContext 隔离的进程内登录失败计数存储（Redis 故障时兜底）。
 	LoginFailures *LoginFailureStore
+	// EmailConfigCache 缓存 GetEmailLoginConfig 租户配置快照（纯 L2 Redis 共享缓存，20s TTL）。
+	EmailConfigCache *cache.Cache[EmailLoginConfigSnapshot]
 	// MailClient 调用 System 托管的 mail.v1.MailService 执行动态发信与运行时就绪探测。
 	MailClient mailv1.MailServiceClient
 	// MailSender 只在接入 MailService 或显式启用本地邮箱功能时配置，测试可注入隔离收件箱。
@@ -99,13 +103,14 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	tokenValidator := jwt.NewCompositeValidator(validators...)
 
 	result := &ServiceContext{
-		Config:         c,
-		JWTHandler:     jwtHandler,
-		TokenValidator: tokenValidator,
-		Redis:          rds,
-		DB:             db,
-		HydraClient:    hydraClient,
-		LoginFailures:  NewLoginFailureStore(),
+		Config:           c,
+		JWTHandler:       jwtHandler,
+		TokenValidator:   tokenValidator,
+		Redis:            rds,
+		DB:               db,
+		HydraClient:      hydraClient,
+		LoginFailures:    NewLoginFailureStore(),
+		EmailConfigCache: NewEmailConfigCache(rds),
 	}
 	if c.Auth.HydraAdminURL != "" {
 		result.ClientAdmin = hydra.NewHTTPAdminClient(c.Auth.HydraAdminURL)
@@ -144,7 +149,58 @@ func (s *ServiceContext) UseMailClient(client mailv1.MailServiceClient) {
 	s.MailQueue = mail.NewDispatcher(s.MailSender)
 }
 
-var fallbackLoginFailureStore = NewLoginFailureStore()
+var (
+	fallbackLoginFailureStore = NewLoginFailureStore()
+	fallbackEmailConfigCache  = NewEmailConfigCache(nil)
+	emailConfigCacheByRedis   sync.Map
+)
+
+const (
+	emailLoginConfigCacheTTL      = 20 * time.Second
+	emailLoginConfigMaxValueBytes = 2 * 1024
+)
+
+// EmailLoginConfigSnapshot 表示按租户缓存的公开邮箱登录与找回密码配置快照。
+type EmailLoginConfigSnapshot struct {
+	Enabled              bool `json:"enabled"`
+	PasswordResetEnabled bool `json:"password_reset_enabled"`
+}
+
+// NewEmailConfigCache 构造基于 pkg/cache 的纯 L2 邮箱登录配置缓存（禁用进程内 L1 与负缓存）。
+func NewEmailConfigCache(rds *redis.Redis) *cache.Cache[EmailLoginConfigSnapshot] {
+	var remote cache.RemoteStore
+	if rds != nil {
+		remote = rds
+	}
+	return cache.NewCache[EmailLoginConfigSnapshot](cache.Options{
+		Service:            "auth",
+		Domain:             "email_cfg",
+		DefaultTTL:         emailLoginConfigCacheTTL,
+		NegativeTTL:        -1,
+		MaxValueBytes:      emailLoginConfigMaxValueBytes,
+		DisableLocalMemory: true,
+		LocalL1TTL:         0,
+		Remote:             remote,
+	})
+}
+
+// EmailLoginConfigCache 返回当前 ServiceContext 绑定的纯 L2 邮箱配置缓存实例。
+func (s *ServiceContext) EmailLoginConfigCache() *cache.Cache[EmailLoginConfigSnapshot] {
+	if s != nil {
+		if s.EmailConfigCache != nil && (s.Redis == nil || s.EmailConfigCache.Remote != nil) {
+			return s.EmailConfigCache
+		}
+		if s.Redis != nil {
+			if existing, ok := emailConfigCacheByRedis.Load(s.Redis); ok {
+				return existing.(*cache.Cache[EmailLoginConfigSnapshot])
+			}
+			created := NewEmailConfigCache(s.Redis)
+			actual, _ := emailConfigCacheByRedis.LoadOrStore(s.Redis, created)
+			return actual.(*cache.Cache[EmailLoginConfigSnapshot])
+		}
+	}
+	return fallbackEmailConfigCache
+}
 
 // UseSettingsClient 注入 SettingsServiceClient 并装配类型化运行时设置客户端。
 // 传入 nil 时清空设置客户端，所有运行期受管开关回落至严格 fail-closed 状态。

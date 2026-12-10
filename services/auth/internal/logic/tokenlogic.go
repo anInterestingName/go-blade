@@ -163,10 +163,11 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 		tenantID = tenant.FromTenant(l.ctx)
 	}
 
-	// 3b. 防暴力破解前置锁定检查
+	// 3b. 防暴力破解前置锁定检查（单次登录复用同一策略快照，避免重复 RPC）
 	protector := l.getLoginProtector()
-	if protector.IsLocked(l.ctx, tenantID, account) {
-		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
+	policy := protector.resolvePolicy(l.ctx, tenantID)
+	if protector.isLockedWithPolicy(l.ctx, tenantID, account, policy) {
+		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.formatLockMessageWithPolicy(l.ctx, policy))
 	}
 
 	// 4. 数据库真实用户凭据与状态校验（严禁任何假账号兜底）
@@ -198,8 +199,8 @@ func (l *TokenLogic) VerifyCredentials(req *types.TokenReq) (*jwt.TokenPayload, 
 
 	// 比对 bcrypt 哈希密码（失败时累计连续错误次数，达阈值自动锁定；成功时清除失败记录）
 	if !user.CheckPassword(password) {
-		if _, locked := protector.RecordFailure(l.ctx, tenantID, account); locked {
-			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
+		if _, locked := protector.recordFailureWithPolicy(l.ctx, tenantID, account, policy); locked {
+			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.formatLockMessageWithPolicy(l.ctx, policy))
 		}
 		return nil, nil, xerr.NewCode(xerr.PasswordError)
 	}
@@ -241,8 +242,9 @@ func (l *TokenLogic) verifyEmailAccount(req *types.TokenReq) (*jwt.TokenPayload,
 		tenantID = tenant.FromTenant(l.ctx)
 	}
 	protector := l.getLoginProtector()
-	if protector.IsLocked(l.ctx, tenantID, account) {
-		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
+	policy := protector.resolvePolicy(l.ctx, tenantID)
+	if protector.isLockedWithPolicy(l.ctx, tenantID, account, policy) {
+		return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.formatLockMessageWithPolicy(l.ctx, policy))
 	}
 	if l.svcCtx.DB == nil {
 		return nil, nil, xerr.NewErrMsg("认证数据源未就绪")
@@ -261,8 +263,8 @@ func (l *TokenLogic) verifyEmailAccount(req *types.TokenReq) (*jwt.TokenPayload,
 		return nil, nil, xerr.NewLocalizedCodeError(l.ctx, xerr.PasswordError, "账号或密码错误", "Incorrect account or password")
 	}
 	if !user.CheckPassword(req.Password) {
-		if _, locked := protector.RecordFailure(l.ctx, tenantID, account); locked {
-			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.FormatLockMessageForTenant(l.ctx, tenantID))
+		if _, locked := protector.recordFailureWithPolicy(l.ctx, tenantID, account, policy); locked {
+			return nil, nil, xerr.NewCodeError(xerr.AccountLocked, protector.formatLockMessageWithPolicy(l.ctx, policy))
 		}
 		return nil, nil, xerr.NewLocalizedCodeError(l.ctx, xerr.PasswordError, "账号或密码错误", "Incorrect account or password")
 	}

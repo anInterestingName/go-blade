@@ -94,11 +94,12 @@ func (s *EmailLogic) passwordUser(ctx context.Context, db *gorm.DB, account, pas
 		u = item
 	}
 	p := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
-	if u.Status != 1 || p.IsLocked(ctx, t, u.Account) {
+	policy := p.resolvePolicy(ctx, t)
+	if u.Status != 1 || p.isLockedWithPolicy(ctx, t, u.Account, policy) {
 		return nil, flowInvalid(ctx)
 	}
 	if !u.CheckPassword(password) {
-		p.RecordFailure(ctx, t, u.Account)
+		p.recordFailureWithPolicy(ctx, t, u.Account, policy)
 		return nil, flowInvalid(ctx)
 	}
 	// 只有整个联合认证成功后才清除密码失败计数。
@@ -411,7 +412,8 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 		return nil, nil, flowInvalid(ctx)
 	}
 	p := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
-	if p.IsLocked(ctx, preUser.TenantID, preUser.Account) {
+	policy := p.resolvePolicy(ctx, preUser.TenantID)
+	if p.isLockedWithPolicy(ctx, preUser.TenantID, preUser.Account, policy) {
 		return nil, nil, flowInvalid(ctx)
 	}
 	// 登录提交仍在事务外解析当前账号，防止拿另一用户的事务与验证码交换身份，并避免在行锁内执行 bcrypt 与 Redis/gRPC 校验。
@@ -423,7 +425,7 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 		}
 		identityValid = err == nil && resolved.ID == preUser.ID
 	} else if !preUser.CheckPassword(req.Password) {
-		p.RecordFailure(ctx, preUser.TenantID, preUser.Account)
+		p.recordFailureWithPolicy(ctx, preUser.TenantID, preUser.Account, policy)
 		identityValid = false
 	}
 

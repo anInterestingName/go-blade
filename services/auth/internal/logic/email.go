@@ -16,6 +16,7 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	"github.com/go-blade/pkg/cache"
 	pkgcaptcha "github.com/go-blade/pkg/captcha"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
@@ -112,33 +113,71 @@ func (s *EmailLogic) emailActor(ctx context.Context, password string) (*model.Us
 		return nil, status.Error(codes.PermissionDenied, "账号不可用")
 	}
 	protector := NewTokenLogic(ctx, s.svcCtx).GetLoginProtector()
-	if protector.IsLocked(ctx, c.TenantID, user.Account) {
+	policy := protector.resolvePolicy(ctx, c.TenantID)
+	if protector.isLockedWithPolicy(ctx, c.TenantID, user.Account, policy) {
 		return nil, status.Error(codes.PermissionDenied, "账号暂时锁定")
 	}
 	if !user.CheckPassword(password) {
-		protector.RecordFailure(ctx, c.TenantID, user.Account)
+		protector.recordFailureWithPolicy(ctx, c.TenantID, user.Account, policy)
 		return nil, status.Error(codes.PermissionDenied, "重新认证失败")
 	}
 	protector.ClearFailures(ctx, c.TenantID, user.Account)
 	return &user, nil
 }
 
+type emailConfigLoadPartialError struct {
+	enabled bool
+	err     error
+}
+
+func (e *emailConfigLoadPartialError) Error() string { return e.err.Error() }
+func (e *emailConfigLoadPartialError) Unwrap() error { return e.err }
+
 // GetEmailLoginConfig 返回公开邮箱登录、找回密码开关与验证码功能就绪态：
-// 当接入 System MailService 时实时探测当前租户发信就绪态，并结合受管开关 auth.password_reset.enabled（ReadCached，异常 fail-closed）。
+// 通过 pkg/cache 纯 L2（blade:auth:email_cfg:{<tid>}:v1，20s TTL，禁用 L1 与负缓存）缓存探测结果；
+// 上游异常严格 fail-closed 且不写入缓存，同时避免逐请求执行 db.PingContext。
 func (s *EmailLogic) GetEmailLoginConfig(ctx context.Context, req *authv1.EmailConfigRequest) (*authv1.EmailConfigResponse, error) {
-	out := &authv1.EmailConfigResponse{PasswordEmailRequired: s.svcCtx.Config.Auth.PasswordEmailRequired}
-	if s.emailReady(ctx) == nil {
-		if db, err := s.svcCtx.DB.DB(); err == nil {
-			ping, cancel := context.WithTimeout(ctx, time.Second)
-			defer cancel()
-			out.Enabled = db.PingContext(ping) == nil
-		}
+	out := &authv1.EmailConfigResponse{}
+	if s == nil || s.svcCtx == nil {
+		return out, nil
 	}
-	if out.Enabled {
-		if enabled, err := readRuntimeAuthSwitch(ctx, s.svcCtx, "", authv1.PasswordResetEnabled, settings.ReadCached); err == nil {
-			out.PasswordResetEnabled = enabled
-		}
+	out.PasswordEmailRequired = s.svcCtx.Config.Auth.PasswordEmailRequired
+	if s.svcCtx.DB == nil || len(s.svcCtx.Config.Email.HMACSecret) < 32 {
+		return out, nil
 	}
+
+	tid := tenant.FromTenant(ctx)
+	key, keyErr := cache.FormatKey("auth", "email_cfg", tid, "v1")
+	if keyErr != nil {
+		return out, nil
+	}
+
+	snap, loadErr := s.svcCtx.EmailLoginConfigCache().GetOrLoad(ctx, key, 0, func(loadCtx context.Context) (svc.EmailLoginConfigSnapshot, error) {
+		if readyErr := s.emailReady(loadCtx); readyErr != nil {
+			if status.Code(readyErr) == codes.FailedPrecondition {
+				return svc.EmailLoginConfigSnapshot{}, nil
+			}
+			return svc.EmailLoginConfigSnapshot{}, readyErr
+		}
+		resetEnabled, switchErr := readRuntimeAuthSwitch(loadCtx, s.svcCtx, tid, authv1.PasswordResetEnabled, settings.ReadCached)
+		if switchErr != nil {
+			return svc.EmailLoginConfigSnapshot{}, &emailConfigLoadPartialError{enabled: true, err: switchErr}
+		}
+		return svc.EmailLoginConfigSnapshot{
+			Enabled:              true,
+			PasswordResetEnabled: resetEnabled,
+		}, nil
+	})
+	if loadErr != nil {
+		var partial *emailConfigLoadPartialError
+		if errors.As(loadErr, &partial) {
+			out.Enabled = partial.enabled
+		}
+		return out, nil
+	}
+
+	out.Enabled = snap.Enabled
+	out.PasswordResetEnabled = snap.PasswordResetEnabled
 	return out, nil
 }
 
