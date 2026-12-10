@@ -2,22 +2,32 @@
 package handler
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/crypto"
 	"github.com/go-blade/pkg/excel"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/logger"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/trace"
+	"github.com/go-blade/pkg/validator"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
 	"google.golang.org/grpc"
@@ -286,8 +296,85 @@ func handleResetPassword(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	)
 }
 
+const (
+	userExportPageSize        = 500
+	userImportSaveConcurrency = 8
+)
+
+var errImportFileTooLarge = errors.New("import file exceeds size limit")
+
+type userImportRow struct {
+	Account  string       `excel:"column:登录账号;column_en:Account;index:0" validate:"max=254" label:"登录账号" label_en:"Account"`
+	Name     string       `excel:"column:用户姓名;column_en:User name;index:1" validate:"required,max=20" label:"用户姓名" label_en:"User name"`
+	RealName string       `excel:"column:真实姓名;column_en:Full name;index:2" label:"真实姓名" label_en:"Full name"`
+	Email    string       `excel:"column:电子邮箱;column_en:Email;index:3" validate:"required,email,max=254" label:"电子邮箱" label_en:"Email"`
+	Phone    string       `excel:"column:手机号码;column_en:Phone number;index:4" validate:"phone" label:"手机号码" label_en:"Phone number"`
+	DeptID   snowflake.ID `excel:"column:部门ID;column_en:Department ID;index:5" label:"部门ID" label_en:"Department ID"`
+	PostID   string       `excel:"column:岗位ID;column_en:Position ID;index:6" label:"岗位ID" label_en:"Position ID"`
+	RoleID   string       `excel:"column:角色ID;column_en:Role ID;index:7" label:"角色ID" label_en:"Role ID"`
+	Password string       `excel:"column:密码;column_en:Password;index:8" label:"密码" label_en:"Password"`
+}
+
+type validatedUserImportRow struct {
+	row  int
+	item userImportRow
+}
+
+type maxBytesStreamReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+}
+
+func (m *maxBytesStreamReader) Read(p []byte) (int, error) {
+	if m.limit > 0 && m.read > m.limit {
+		return 0, errImportFileTooLarge
+	}
+	if m.limit > 0 {
+		maxRead := (m.limit + 1) - m.read
+		if int64(len(p)) > maxRead {
+			p = p[:maxRead]
+		}
+	}
+	n, err := m.r.Read(p)
+	m.read += int64(n)
+	if m.limit > 0 && m.read > m.limit {
+		return n, errImportFileTooLarge
+	}
+	return n, err
+}
+
+func userExportCSVHeaders(ctx context.Context) []string {
+	if i18n.IsEnglish(ctx) {
+		return []string{"User ID", "Tenant ID", "Account", "User name", "Full name", "Email", "Phone number", "Department ID", "Position ID", "Role ID", "Status"}
+	}
+	return []string{"用户ID", "租户编号", "登录账号", "用户姓名", "真实姓名", "电子邮箱", "手机号码", "部门ID", "岗位ID", "角色ID", "状态"}
+}
+
+func writeUserExportRow(cw *csv.Writer, row []string, u *systemv1.UserInfo, shouldMask bool) error {
+	email := u.GetEmail()
+	phone := u.GetPhone()
+	if shouldMask {
+		phone = crypto.MaskByRule("phone", phone)
+		email = crypto.MaskByRule("email", email)
+	}
+	row[0] = strconv.FormatInt(u.GetId(), 10)
+	row[1] = u.GetTenantId()
+	row[2] = u.GetAccount()
+	row[3] = u.GetName()
+	row[4] = u.GetRealName()
+	row[5] = email
+	row[6] = phone
+	row[7] = strconv.FormatInt(u.GetDeptId(), 10)
+	row[8] = u.GetPostId()
+	row[9] = u.GetRoleId()
+	row[10] = strconv.FormatInt(int64(u.GetStatus()), 10)
+	return cw.Write(row)
+}
+
 // handleExportUsers 代理导出当前租户及当前登录用户五级 DataScope 可见的系统用户列表为标准 CSV/Excel 表格。
 func handleExportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	exportLog := logger.Component("gateway.user_export")
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		if svcCtx.SystemClient == nil {
@@ -302,45 +389,17 @@ func handleExportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
 
 		rpcReq := &systemv1.ListUsersRequest{
 			Current:  1,
-			Size:     500,
+			Size:     userExportPageSize,
 			Account:  strings.TrimSpace(r.URL.Query().Get("account")),
 			RealName: realName,
 			DeptId:   parseQueryInt64(r, "deptId", parseQueryInt64(r, "dept_id", 0)),
 		}
-		records := make([]UserInfoVO, 0)
-		for {
-			rpcResp, err := svcCtx.SystemClient.ListUsers(ctx, rpcReq)
-			if err != nil {
-				response.ResultResponse(ctx, w, nil, err)
-				return
-			}
-			for _, u := range rpcResp.GetRecords() {
-				if u == nil {
-					continue
-				}
-				vo := UserInfoVO{
-					ID:       snowflake.ID(u.GetId()),
-					TenantID: u.GetTenantId(),
-					Account:  u.GetAccount(),
-					Name:     u.GetName(),
-					RealName: u.GetRealName(),
-					Email:    u.GetEmail(),
-					Phone:    u.GetPhone(),
-					DeptID:   snowflake.ID(u.GetDeptId()),
-					PostID:   u.GetPostId(),
-					RoleID:   u.GetRoleId(),
-					Status:   u.GetStatus(),
-				}
-				if shouldMask {
-					vo.Phone = crypto.MaskByRule("phone", vo.Phone)
-					vo.Email = crypto.MaskByRule("email", vo.Email)
-				}
-				records = append(records, vo)
-			}
-			if len(rpcResp.GetRecords()) == 0 || rpcReq.Current*rpcResp.GetSize() >= rpcResp.GetTotal() {
-				break
-			}
-			rpcReq.Current++
+
+		// 首页在响应头与流未写出前失败，仍按标准 JSON 错误响应返回。
+		rpcResp, err := svcCtx.SystemClient.ListUsers(ctx, rpcReq)
+		if err != nil {
+			response.ResultResponse(ctx, w, nil, err)
+			return
 		}
 
 		if traceID := trace.TraceIDFromContext(ctx); traceID != "" {
@@ -349,23 +408,297 @@ func handleExportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="blade_users.csv"`)
 		w.WriteHeader(http.StatusOK)
-		_ = excel.ExportCtx(ctx, w, records)
+
+		if _, writeErr := w.Write(excel.UTF8BOM); writeErr != nil {
+			exportLog.Error(ctx, "write csv utf8 bom failed",
+				logger.Event("gateway.user_export.stream_write_failed"),
+				logger.Int64("page", rpcReq.Current),
+				logger.Err(writeErr),
+			)
+			return
+		}
+
+		cw := csv.NewWriter(w)
+		if writeErr := cw.Write(userExportCSVHeaders(ctx)); writeErr != nil {
+			exportLog.Error(ctx, "write csv header failed",
+				logger.Event("gateway.user_export.stream_write_failed"),
+				logger.Int64("page", rpcReq.Current),
+				logger.Err(writeErr),
+			)
+			return
+		}
+
+		rc := http.NewResponseController(w)
+		row := make([]string, 11)
+		for {
+			for _, u := range rpcResp.GetRecords() {
+				if u == nil {
+					continue
+				}
+				if writeErr := writeUserExportRow(cw, row, u, shouldMask); writeErr != nil {
+					exportLog.Error(ctx, "write csv row failed",
+						logger.Event("gateway.user_export.stream_write_failed"),
+						logger.Int64("page", rpcReq.Current),
+						logger.Err(writeErr),
+					)
+					return
+				}
+			}
+			cw.Flush()
+			if flushErr := cw.Error(); flushErr != nil {
+				exportLog.Error(ctx, "flush csv page failed",
+					logger.Event("gateway.user_export.stream_write_failed"),
+					logger.Int64("page", rpcReq.Current),
+					logger.Err(flushErr),
+				)
+				return
+			}
+			_ = rc.Flush()
+
+			pageSize := rpcResp.GetSize()
+			if pageSize <= 0 {
+				pageSize = rpcReq.Size
+			}
+			if len(rpcResp.GetRecords()) == 0 || rpcReq.Current*pageSize >= rpcResp.GetTotal() {
+				break
+			}
+			rpcReq.Current++
+			rpcResp, err = svcCtx.SystemClient.ListUsers(ctx, rpcReq)
+			if err != nil {
+				// 流式输出已启动后后续分页失败不得污染 CSV 流，记录结构化错误并干净终止。
+				exportLog.Error(ctx, "fetch user export page failed after streaming started",
+					logger.Event("gateway.user_export.page_failed"),
+					logger.Int64("page", rpcReq.Current),
+					logger.Err(err),
+				)
+				return
+			}
+		}
 	}
 }
 
-// handleImportUsers 代理批量导入系统用户表格（逐行执行校验，通过后自动应用租户初始密码批量落库）。
-func handleImportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	type userImportRow struct {
-		Account  string       `excel:"column:登录账号;column_en:Account;index:0" validate:"max=254" label:"登录账号" label_en:"Account"`
-		Name     string       `excel:"column:用户姓名;column_en:User name;index:1" validate:"required,max=20" label:"用户姓名" label_en:"User name"`
-		RealName string       `excel:"column:真实姓名;column_en:Full name;index:2" label:"真实姓名" label_en:"Full name"`
-		Email    string       `excel:"column:电子邮箱;column_en:Email;index:3" validate:"required,email,max=254" label:"电子邮箱" label_en:"Email"`
-		Phone    string       `excel:"column:手机号码;column_en:Phone number;index:4" validate:"phone" label:"手机号码" label_en:"Phone number"`
-		DeptID   snowflake.ID `excel:"column:部门ID;column_en:Department ID;index:5" label:"部门ID" label_en:"Department ID"`
-		PostID   string       `excel:"column:岗位ID;column_en:Position ID;index:6" label:"岗位ID" label_en:"Position ID"`
-		RoleID   string       `excel:"column:角色ID;column_en:Role ID;index:7" label:"角色ID" label_en:"Role ID"`
-		Password string       `excel:"column:密码;column_en:Password;index:8" label:"密码" label_en:"Password"`
+type userImportColumnDef struct {
+	fieldIdx int
+	cnName   string
+	enName   string
+	fieldKey string
+}
+
+var userImportColumns = []userImportColumnDef{
+	{fieldIdx: 0, cnName: "登录账号", enName: "Account", fieldKey: "account"},
+	{fieldIdx: 1, cnName: "用户姓名", enName: "User name", fieldKey: "name"},
+	{fieldIdx: 2, cnName: "真实姓名", enName: "Full name", fieldKey: "realname"},
+	{fieldIdx: 3, cnName: "电子邮箱", enName: "Email", fieldKey: "email"},
+	{fieldIdx: 4, cnName: "手机号码", enName: "Phone number", fieldKey: "phone"},
+	{fieldIdx: 5, cnName: "部门ID", enName: "Department ID", fieldKey: "deptid"},
+	{fieldIdx: 6, cnName: "岗位ID", enName: "Position ID", fieldKey: "postid"},
+	{fieldIdx: 7, cnName: "角色ID", enName: "Role ID", fieldKey: "roleid"},
+	{fieldIdx: 8, cnName: "密码", enName: "Password", fieldKey: "password"},
+}
+
+func buildUserImportColumnMap(headers []string) map[int]userImportColumnDef {
+	byName := make(map[string]userImportColumnDef, len(userImportColumns)*3)
+	for _, col := range userImportColumns {
+		byName[strings.ToLower(col.cnName)] = col
+		byName[col.fieldKey] = col
 	}
+	for _, col := range userImportColumns {
+		enKey := strings.ToLower(col.enName)
+		if _, exists := byName[enKey]; !exists {
+			byName[enKey] = col
+		}
+	}
+
+	mapping := make(map[int]userImportColumnDef, len(headers))
+	matchedAny := false
+	for idx, h := range headers {
+		clean := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, string(excel.UTF8BOM))))
+		if col, ok := byName[clean]; ok {
+			mapping[idx] = col
+			matchedAny = true
+		}
+	}
+	if !matchedAny {
+		for idx := range headers {
+			if idx < len(userImportColumns) {
+				mapping[idx] = userImportColumns[idx]
+			}
+		}
+	}
+	return mapping
+}
+
+func isCSVRowEmpty(cells []string) bool {
+	for _, c := range cells {
+		if strings.TrimSpace(c) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func classifyImportReadError(ctx context.Context, err error) error {
+	var maxBytesErr *http.MaxBytesError
+	if errors.Is(err, errImportFileTooLarge) || errors.As(err, &maxBytesErr) {
+		return xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入文件大小超出限制", "The import file exceeds the maximum allowed size")
+	}
+	if errors.Is(err, csv.ErrQuote) || errors.Is(err, csv.ErrFieldCount) || errors.Is(err, csv.ErrBareQuote) {
+		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "解析表格格式失败: %v", "Invalid CSV format: %v"), err))
+	}
+	var csvParseErr *csv.ParseError
+	if errors.As(err, &csvParseErr) {
+		return xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "解析表格格式失败: %v", "Invalid CSV format: %v"), err))
+	}
+	return xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "读取导入文件失败", "Could not read the import file")
+}
+
+func formatImportRowErrorsSummary(ctx context.Context, errs []excel.RowError) string {
+	if len(errs) == 0 {
+		return ""
+	}
+	english := i18n.IsEnglish(ctx)
+	parts := make([]string, 0, len(errs))
+	for _, e := range errs {
+		if english {
+			parts = append(parts, fmt.Sprintf("Row %d: %s", e.Row, e.Message))
+		} else {
+			parts = append(parts, fmt.Sprintf("第 %d 行: %s", e.Row, e.Message))
+		}
+	}
+	if english {
+		return strings.Join(parts, "; ")
+	}
+	return strings.Join(parts, "；")
+}
+
+func parseUserImportCSV(ctx context.Context, r io.Reader, maxBytes int64) ([]validatedUserImportRow, []excel.RowError, error) {
+	if r == nil {
+		return nil, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入输入流不能为空", "An import input stream is required")
+	}
+
+	br := bufio.NewReader(&maxBytesStreamReader{r: r, limit: maxBytes})
+	bom, peekErr := br.Peek(len(excel.UTF8BOM))
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
+		return nil, nil, classifyImportReadError(ctx, peekErr)
+	}
+	if len(bom) == len(excel.UTF8BOM) && bytes.Equal(bom, excel.UTF8BOM) {
+		_, _ = br.Discard(len(excel.UTF8BOM))
+	}
+
+	cr := csv.NewReader(br)
+	cr.FieldsPerRecord = -1
+	cr.TrimLeadingSpace = true
+
+	var headerRow []string
+	for {
+		row, readErr := cr.Read()
+		if errors.Is(readErr, io.EOF) {
+			return nil, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入文件内容不能为空", "The import file is empty")
+		}
+		if readErr != nil {
+			return nil, nil, classifyImportReadError(ctx, readErr)
+		}
+		if isCSVRowEmpty(row) {
+			continue
+		}
+		headerRow = row
+		break
+	}
+
+	colMap := buildUserImportColumnMap(headerRow)
+	english := i18n.IsEnglish(ctx)
+	var validRows []validatedUserImportRow
+	var validationErrors []excel.RowError
+
+	for {
+		cells, readErr := cr.Read()
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return nil, nil, classifyImportReadError(ctx, readErr)
+		}
+		if isCSVRowEmpty(cells) {
+			continue
+		}
+		lineNum, _ := cr.FieldPos(0)
+
+		var item userImportRow
+		var parseErr error
+		for cellIdx, rawCell := range cells {
+			col, ok := colMap[cellIdx]
+			if !ok {
+				continue
+			}
+			cellVal := strings.TrimSpace(rawCell)
+			if cellVal == "" {
+				continue
+			}
+			switch col.fieldIdx {
+			case 0:
+				item.Account = cellVal
+			case 1:
+				item.Name = cellVal
+			case 2:
+				item.RealName = cellVal
+			case 3:
+				item.Email = cellVal
+			case 4:
+				item.Phone = cellVal
+			case 5:
+				deptID, err := strconv.ParseInt(cellVal, 10, 64)
+				if err != nil {
+					colLabel := col.cnName
+					if english {
+						colLabel = col.enName
+					}
+					parseErr = fmt.Errorf(i18n.Text(ctx, "%s必须是整数", "%s must be an integer in the allowed range"), colLabel)
+				} else {
+					item.DeptID = snowflake.ID(deptID)
+				}
+			case 6:
+				item.PostID = cellVal
+			case 7:
+				item.RoleID = cellVal
+			case 8:
+				item.Password = cellVal
+			}
+			if parseErr != nil {
+				break
+			}
+		}
+
+		if parseErr != nil {
+			validationErrors = append(validationErrors, excel.RowError{Row: lineNum, Message: parseErr.Error()})
+			validRows = nil
+			continue
+		}
+		if valErr := validator.ValidateStruct(ctx, &item); valErr != nil {
+			msg := valErr.Error()
+			var codeErr *xerr.CodeError
+			if errors.As(valErr, &codeErr) {
+				msg = codeErr.GetMsg()
+			}
+			validationErrors = append(validationErrors, excel.RowError{Row: lineNum, Message: msg})
+			validRows = nil
+			continue
+		}
+		if len(validationErrors) == 0 {
+			validRows = append(validRows, validatedUserImportRow{row: lineNum, item: item})
+		}
+	}
+
+	if len(validationErrors) > 0 {
+		return nil, validationErrors, nil
+	}
+	if len(validRows) == 0 {
+		return nil, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入表格不包含有效用户数据行", "The CSV file contains no valid user records")
+	}
+	return validRows, nil, nil
+}
+
+// handleImportUsers 代理批量导入系统用户表格（流式逐行校验，全部通过后以有界并发落库）。
+func handleImportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		if svcCtx.SystemClient == nil {
@@ -399,48 +732,84 @@ func handleImportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			reader = r.Body
 		}
 
-		impRes, err := excel.ImportCtx[userImportRow](ctx, reader)
+		validRows, validationErrors, err := parseUserImportCSV(ctx, reader, oss.DefaultMaxFileSize)
 		if err != nil {
 			response.ResultResponse(ctx, w, nil, err)
 			return
 		}
-		if impRes.HasErrors() {
+		if len(validationErrors) > 0 {
 			response.ResultResponse(ctx, w, map[string]any{
 				"imported": 0,
 				"ids":      []snowflake.ID{},
-				"errors":   impRes.Errors,
-			}, xerr.NewCodeError(xerr.RequestParamError, impRes.ErrorSummary()))
-			return
-		}
-		if len(impRes.Records) == 0 {
-			response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "导入表格不包含有效用户数据行", "The CSV file contains no valid user records"))
+				"errors":   validationErrors,
+			}, xerr.NewCodeError(xerr.RequestParamError, formatImportRowErrorsSummary(ctx, validationErrors)))
 			return
 		}
 
-		importedIDs := make([]snowflake.ID, 0, len(impRes.Records))
+		type userImportSaveResult struct {
+			id  snowflake.ID
+			err error
+		}
+
+		results := make([]userImportSaveResult, len(validRows))
+		workerCount := userImportSaveConcurrency
+		if len(validRows) < workerCount {
+			workerCount = len(validRows)
+		}
+
+		var nextIdx atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workerCount)
+		for i := 0; i < workerCount; i++ {
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(nextIdx.Add(1) - 1)
+					if idx >= len(validRows) {
+						return
+					}
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						results[idx] = userImportSaveResult{err: ctxErr}
+						continue
+					}
+					row := validRows[idx].item
+					rpcResp, saveErr := svcCtx.SystemClient.SaveUser(ctx, &systemv1.SaveUserRequest{
+						Account:  row.Account,
+						Password: row.Password,
+						Name:     row.Name,
+						RealName: row.RealName,
+						Email:    row.Email,
+						Phone:    row.Phone,
+						DeptId:   row.DeptID.Int64(),
+						PostId:   row.PostID,
+						RoleId:   row.RoleID,
+						Status:   1,
+					})
+					if saveErr != nil {
+						results[idx] = userImportSaveResult{err: saveErr}
+						continue
+					}
+					results[idx] = userImportSaveResult{id: snowflake.ID(rpcResp.GetId())}
+				}
+			}()
+		}
+		wg.Wait()
+
+		importedIDs := make([]snowflake.ID, 0, len(validRows))
 		rowErrors := make([]excel.RowError, 0)
 		var firstErr error
-		for idx, row := range impRes.Records {
-			rpcResp, saveErr := svcCtx.SystemClient.SaveUser(ctx, &systemv1.SaveUserRequest{
-				Account:  row.Account,
-				Password: row.Password,
-				Name:     row.Name,
-				RealName: row.RealName,
-				Email:    row.Email,
-				Phone:    row.Phone,
-				DeptId:   row.DeptID.Int64(),
-				PostId:   row.PostID,
-				RoleId:   row.RoleID,
-				Status:   1,
-			})
-			if saveErr != nil {
+		for idx, res := range results {
+			if res.err != nil {
 				if firstErr == nil {
-					firstErr = saveErr
+					firstErr = res.err
 				}
-				rowErrors = append(rowErrors, excel.RowError{Row: impRes.RecordRows[idx], Message: i18n.Text(ctx, "用户保存失败", "Could not save the user")})
+				rowErrors = append(rowErrors, excel.RowError{
+					Row:     validRows[idx].row,
+					Message: i18n.Text(ctx, "用户保存失败", "Could not save the user"),
+				})
 				continue
 			}
-			importedIDs = append(importedIDs, snowflake.ID(rpcResp.GetId()))
+			importedIDs = append(importedIDs, res.id)
 		}
 
 		response.ResultResponse(ctx, w, map[string]any{
