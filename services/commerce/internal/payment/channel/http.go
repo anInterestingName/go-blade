@@ -24,8 +24,20 @@ import (
 const maxChannelBody = 1 << 20
 const maxBillBody = 16 << 20
 const maxEpayClients = 64
+const channelMaxIdleConnsPerHost = 64
+const channelMinMaxIdleConns = 128
 
 var chinaTime = time.FixedZone("UTC+08", 8*60*60)
+var defaultChannelHTTPTransport = newChannelTransport()
+
+func newChannelTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = channelMaxIdleConnsPerHost
+	if t.MaxIdleConns < channelMinMaxIdleConns {
+		t.MaxIdleConns = channelMinMaxIdleConns
+	}
+	return t
+}
 
 // externalTransport 在请求发往外部支付网关前剥离内部租户与追踪头，避免泄露内部拓扑信息。
 type externalTransport struct {
@@ -40,7 +52,7 @@ func (t externalTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	cloned.Header.Del("X-Trace-Id")
 	base := t.base
 	if base == nil {
-		base = http.DefaultTransport
+		base = defaultChannelHTTPTransport
 	}
 	return base.RoundTrip(cloned)
 }
@@ -55,7 +67,7 @@ type Factory struct {
 
 // NewFactory 创建具备 TLS 校验和禁止自动重定向的渠道客户端。
 func NewFactory() *Factory {
-	return newFactoryWithEpay(http.DefaultTransport, epayTransport())
+	return newFactoryWithEpay(defaultChannelHTTPTransport, epayTransport())
 }
 
 func newFactory(transport http.RoundTripper) *Factory {

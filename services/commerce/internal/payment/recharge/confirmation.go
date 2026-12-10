@@ -24,7 +24,12 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
-const notificationBodyLimit = 1 << 20
+const (
+	notificationBodyLimit = 1 << 20
+	// maxNotifyCredentialVersions 限制单次回调验签最多扫描的凭据版本窗口（最新版本 + 最近 2 个历史版本），
+	// 防止伪造回调触发全量历史凭据解密与 RSA 验签 DoS。
+	maxNotifyCredentialVersions = 3
+)
 
 func (s Service) systemSession(ctx context.Context) (context.Context, *domain.Session) {
 	ctx = tenant.WithTenant(ctx, s.Configuration.Tenant)
@@ -76,7 +81,7 @@ func (s Service) Notify(ctx context.Context, req *v1.PaymentNotificationRequest)
 	}
 	var versions []int64
 	if err := session.Table("payment_credential").Where("merchant_id = ? AND channel = ?", merchantID, req.Channel).
-		Order("version DESC").Pluck("version", &versions).Error; err != nil {
+		Order("version DESC").Limit(maxNotifyCredentialVersions).Pluck("version", &versions).Error; err != nil {
 		return notificationReply(ack), nil
 	}
 	if len(versions) == 0 {

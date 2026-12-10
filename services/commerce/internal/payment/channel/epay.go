@@ -24,7 +24,13 @@ type epayAdapter struct {
 
 // NormalizeEpayGateway 规范化商户不可变的 HTTPS API 基地址。
 func NormalizeEpayGateway(raw string) (string, error) {
-	u, ok := secureURL(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if len(raw) <= 512 && trimmed != "" {
+		if cached, ok := epayGatewayCache.get(trimmed); ok {
+			return cached, nil
+		}
+	}
+	u, ok := secureURL(trimmed)
 	if !ok || len(raw) > 512 || u.ForceQuery || u.RawQuery != "" || u.Opaque != "" ||
 		strings.ContainsAny(raw, "#\\") || strings.Contains(u.Host, ":") ||
 		!strings.Contains(u.Hostname(), ".") || strings.HasSuffix(u.Hostname(), ".") {
@@ -34,7 +40,11 @@ func NormalizeEpayGateway(raw string) (string, error) {
 		return "", ErrCredentials
 	}
 	u.Host = strings.ToLower(u.Host)
-	return strings.TrimRight(u.String(), "/"), nil
+	normalized := strings.TrimRight(u.String(), "/")
+	if len(raw) <= 512 && trimmed != "" {
+		epayGatewayCache.put(trimmed, normalized)
+	}
+	return normalized, nil
 }
 
 func newEpay(m Merchant, client *httpclient.Client) (*epayAdapter, error) {

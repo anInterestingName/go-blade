@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	// 内嵌时区数据库，确保精简容器和无 tzdata 宿主也能加载 Asia/Shanghai。
 	_ "time/tzdata"
@@ -24,24 +25,42 @@ type aliAdapter struct {
 	appPrivateKey string
 	wapEnabled    bool
 	pub           *rsa.PublicKey
+	sdkOnce       sync.Once
 	sdk           *alipay.Client
+	sdkErr        error
 	http          *httpclient.Client
 }
 
 func newAlipay(m Merchant, hc *httpclient.Client) (*aliAdapter, error) {
 	key := sdkKey(m.Fields["private_key"])
-	client, err := alipay.NewClient(m.AppRef, key, true)
-	if err != nil {
+	if m.AppRef == "" || key == "" || privateKey(m.Fields["private_key"]) == nil {
 		return nil, ErrCredentials
 	}
-	client.SetLocation(alipay.LocationShanghai)
-	a := &aliAdapter{
-		merchant: m.MerchantRef, app: m.AppRef, appPrivateKey: key,
-		wapEnabled: SupportsMerchant(Alipay, Alipay, Mobile, m.Fields),
-		pub:        publicKey(m.Fields["public_key"]), sdk: client, http: hc,
+	return &aliAdapter{
+		merchant:      m.MerchantRef,
+		app:           m.AppRef,
+		appPrivateKey: key,
+		wapEnabled:    SupportsMerchant(Alipay, Alipay, Mobile, m.Fields),
+		pub:           publicKey(m.Fields["public_key"]),
+		http:          hc,
+	}, nil
+}
+
+func (a *aliAdapter) clientSDK() (*alipay.Client, error) {
+	a.sdkOnce.Do(func() {
+		client, err := alipay.NewClient(a.app, a.appPrivateKey, true)
+		if err != nil {
+			a.sdkErr = ErrCredentials
+			return
+		}
+		client.SetLocation(alipay.LocationShanghai)
+		client.SetHttpClient(sdkClient(a.http, a.verifyResponse))
+		a.sdk = client
+	})
+	if a.sdkErr != nil {
+		return nil, a.sdkErr
 	}
-	client.SetHttpClient(sdkClient(hc, a.verifyResponse))
-	return a, nil
+	return a.sdk, nil
 }
 
 func (a *aliAdapter) verifyResponse(_ *http.Request, resp *http.Response) error {
@@ -109,7 +128,11 @@ func (a *aliAdapter) QueryPayment(ctx context.Context, order string) (Payment, e
 	if !orderNumber.MatchString(order) {
 		return Payment{State: PaymentUnknown}, ErrRequest
 	}
-	r, err := a.sdk.TradeQuery(ctx, gopay.BodyMap{"out_trade_no": order})
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return Payment{State: PaymentUnknown}, err
+	}
+	r, err := sdk.TradeQuery(ctx, gopay.BodyMap{"out_trade_no": order})
 	if err != nil {
 		if r != nil && r.Response != nil && r.Response.SubCode == "ACQ.TRADE_NOT_EXIST" {
 			return Payment{State: PaymentNotFound, OrderNo: order}, nil
@@ -152,7 +175,11 @@ func (a *aliAdapter) ClosePayment(ctx context.Context, order string) (PaymentSta
 	if !orderNumber.MatchString(order) {
 		return PaymentUnknown, ErrRequest
 	}
-	r, err := a.sdk.TradeClose(ctx, gopay.BodyMap{"out_trade_no": order})
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return PaymentUnknown, err
+	}
+	r, err := sdk.TradeClose(ctx, gopay.BodyMap{"out_trade_no": order})
 	if err != nil {
 		if r != nil && r.Response != nil && r.Response.SubCode == "ACQ.TRADE_NOT_EXIST" {
 			return PaymentNotFound, nil
@@ -198,7 +225,11 @@ func (a *aliAdapter) Refund(ctx context.Context, r RefundRequest) (Refund, error
 	if err := validateRefund(r); err != nil {
 		return Refund{State: RefundUnknown}, err
 	}
-	response, err := a.sdk.TradeRefund(ctx, gopay.BodyMap{
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return Refund{State: RefundUnknown}, err
+	}
+	response, err := sdk.TradeRefund(ctx, gopay.BodyMap{
 		"out_trade_no": r.OrderNo, "out_request_no": r.RefundNo, "refund_amount": fenToYuan(r.AmountFen), "refund_reason": r.Reason,
 	})
 	if err != nil {
@@ -229,7 +260,11 @@ func (a *aliAdapter) QueryRefund(ctx context.Context, r RefundRequest) (Refund, 
 	if err := validateRefund(r); err != nil {
 		return Refund{State: RefundUnknown}, err
 	}
-	response, err := a.sdk.TradeFastPayRefundQuery(ctx, gopay.BodyMap{
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return Refund{State: RefundUnknown}, err
+	}
+	response, err := sdk.TradeFastPayRefundQuery(ctx, gopay.BodyMap{
 		"out_trade_no": r.OrderNo, "out_request_no": r.RefundNo, "query_options": []string{"gmt_refund_pay"},
 	})
 	if err != nil {
@@ -257,7 +292,11 @@ func (a *aliAdapter) TradeBill(ctx context.Context, day time.Time) ([]byte, erro
 	if day.IsZero() {
 		return nil, ErrRequest
 	}
-	response, err := a.sdk.DataBillDownloadUrlQuery(ctx, gopay.BodyMap{
+	sdk, err := a.clientSDK()
+	if err != nil {
+		return nil, err
+	}
+	response, err := sdk.DataBillDownloadUrlQuery(ctx, gopay.BodyMap{
 		"bill_date": day.In(chinaTime).Format(time.DateOnly), "bill_type": "trade",
 	})
 	if err != nil {

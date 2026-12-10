@@ -30,26 +30,55 @@ func TestLoginProtector_RedisFailureKeepsAccountLocked(t *testing.T) {
 	}
 }
 
-// TestLoginProtector_LockSurvivesRedisOutageAndRecovery 验证故障切换与恢复不会丢失失败计数。
+// TestLoginProtector_LockSurvivesRedisOutageAndRecovery 验证健康态不双写本地、故障切换本地锁定及恢复期残留合并与清零。
 func TestLoginProtector_LockSurvivesRedisOutageAndRecovery(t *testing.T) {
 	mr := miniredis.RunT(t)
 	pkgredis.SetRedis(zeroredis.MustNewRedis(zeroredis.RedisConf{Host: mr.Addr(), Type: zeroredis.NodeType}))
 	t.Cleanup(func() { pkgredis.SetRedis(nil) })
-	p := logic.NewLoginProtector(2, time.Minute)
+
+	store := svc.NewLoginFailureStore()
+	p := logic.NewLoginProtectorWithPolicy(func(context.Context, string) logic.LoginSecurityPolicy {
+		return logic.LoginSecurityPolicy{MaxAttempts: 2, LockDuration: time.Minute}
+	}, store)
 	ctx := context.Background()
-	p.RecordFailure(ctx, "100001", "alice")
-	mr.SetError("ERR simulated Redis outage")
-	p.RecordFailure(ctx, "100001", "alice")
-	if !p.IsLocked(ctx, "100001", "alice") {
-		t.Fatal("Redis 故障不得丢失故障前已记录的失败次数")
+	const failKey = "blade:auth:login:fail:100001:alice"
+
+	// (a) Redis 健康且无本地降级残留时，不得双写本地内存。
+	if count, locked := p.RecordFailure(ctx, "100001", "alice"); count != 1 || locked {
+		t.Fatalf("健康 Redis 首次失败应返回 1/false，得到 %d/%v", count, locked)
 	}
+	if active := store.GetActive(failKey, time.Now()); active != (svc.LoginFailEntry{}) {
+		t.Fatalf("健康 Redis 失败不得写入本地 LoginFailureStore，得到 %+v", active)
+	}
+
+	// (b) Redis 故障期间本地降级计数达到阈值后触发锁定。
+	mr.SetError("ERR simulated Redis outage")
+	if count, locked := p.RecordFailure(ctx, "100001", "alice"); count != 1 || locked {
+		t.Fatalf("降级首次失败应返回 1/false，得到 %d/%v", count, locked)
+	}
+	if count, locked := p.RecordFailure(ctx, "100001", "alice"); count != 2 || !locked {
+		t.Fatalf("降级第 2 次失败应达到阈值并锁定，得到 %d/%v", count, locked)
+	}
+	if !p.IsLocked(ctx, "100001", "alice") {
+		t.Fatal("Redis 故障后达到阈值的账号必须保持锁定")
+	}
+
+	// (c) Redis 恢复后仍保留降级期触发的锁定，且后续失败合并残留计数。
 	mr.SetError("")
 	if !p.IsLocked(ctx, "100001", "alice") {
 		t.Fatal("Redis 恢复后不得绕过降级期间触发的锁定")
 	}
+	if count, locked := p.RecordFailure(ctx, "100001", "alice"); count < 3 || !locked {
+		t.Fatalf("Redis 恢复后应合并本地降级残留计数，得到 %d/%v", count, locked)
+	}
+
+	// (d) ClearFailures 同时清理 Redis 与本地锁定记录。
 	p.ClearFailures(ctx, "100001", "alice")
 	if p.IsLocked(ctx, "100001", "alice") {
 		t.Fatal("清零后应解除 Redis 与内存锁定")
+	}
+	if active := store.GetActive(failKey, time.Now()); active != (svc.LoginFailEntry{}) {
+		t.Fatalf("清零后本地 LoginFailureStore 必须为空，得到 %+v", active)
 	}
 }
 

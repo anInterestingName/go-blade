@@ -151,6 +151,10 @@ func dialPublic443With(
 func epayTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
+	t.MaxIdleConnsPerHost = channelMaxIdleConnsPerHost
+	if t.MaxIdleConns < channelMinMaxIdleConns {
+		t.MaxIdleConns = channelMinMaxIdleConns
+	}
 	dialer := &net.Dialer{Timeout: gatewayProbeTimeout, KeepAlive: 30 * time.Second}
 	lookup := func(lookupCtx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(lookupCtx, "ip", host)
