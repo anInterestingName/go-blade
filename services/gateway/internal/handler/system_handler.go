@@ -575,14 +575,24 @@ func handleGrantRoleMenus(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			response.ResultResponse(ctx, w, nil, err)
 			return
 		}
-		if svcCtx.PermCache != nil {
-			_ = svcCtx.PermCache.DeleteByPrefix(ctx, "")
-		}
+		_ = svcCtx.InvalidateRBACCaches(ctx, resolveRBACCacheTenantID(ctx))
 		response.ResultResponse(ctx, w, map[string]bool{"success": rpcResp.GetSuccess()}, nil)
 	}
 }
 
-// handleGrantRoleDataScope 代理为角色分配行级数据权限类型与自定义部门集合（成功后清理本实例权限缓存）。
+// handleGrantRoleDataScope 代理为角色分配行级数据权限类型与自定义部门集合（成功后通过 O(1) Epoch 失效租户权限缓存）。
+func resolveRBACCacheTenantID(ctx context.Context) string {
+	if claims := pkgmiddleware.FromClaims(ctx); claims != nil {
+		if tid := strings.TrimSpace(claims.TenantID); tid != "" {
+			return tid
+		}
+	}
+	if tid, ok := tenant.ExplicitFromTenant(ctx); ok {
+		return tid
+	}
+	return ""
+}
+
 func handleGrantRoleDataScope(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	type grantDataScopeReq struct {
 		RoleID        snowflake.ID   `json:"role_id" validate:"required" label:"角色ID" label_en:"Role ID"`
@@ -613,9 +623,7 @@ func handleGrantRoleDataScope(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			if err != nil {
 				return nil, err
 			}
-			if svcCtx.PermCache != nil {
-				_ = svcCtx.PermCache.DeleteByPrefix(ctx, "")
-			}
+			_ = svcCtx.InvalidateRBACCaches(ctx, resolveRBACCacheTenantID(ctx))
 			return resp, nil
 		},
 		func(rpcResp *systemv1.GrantRoleDataScopeResponse) map[string]bool {

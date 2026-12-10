@@ -4,6 +4,7 @@ package svc
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,27 @@ import (
 	"google.golang.org/grpc"
 )
 
+// UserIdentitySnapshot 表示网关鉴权热路径缓存的精简用户身份快照。
+type UserIdentitySnapshot struct {
+	ID       int64  `json:"id"`
+	TenantID string `json:"tenant_id"`
+	Account  string `json:"account"`
+	Name     string `json:"name"`
+	RoleID   string `json:"role_id"`
+	RoleName string `json:"role_name"`
+	DeptID   int64  `json:"dept_id"`
+	Status   int32  `json:"status"`
+}
+
+func cloneStringSlice(s []string) []string {
+	if s == nil {
+		return nil
+	}
+	out := make([]string, len(s))
+	copy(out, s)
+	return out
+}
+
 // ServiceContext 维护网关运行时所需的 gRPC Client、JWT 校验器、限流器、MQ Broker 及 OSS 客户端。
 type ServiceContext struct {
 	// VPNClient 是可选的 VPN 面板及账户服务客户端。
@@ -68,8 +90,10 @@ type ServiceContext struct {
 	RateLimiter *ratelimit.Limiter
 	// ConfigLoader Nacos 动态配置加载与监听器（当启用 Nacos 时保存以便优雅关闭）
 	ConfigLoader *pkgconfig.Loader
-	// PermCache 用户按钮权限码缓存；MQ 关闭时为 nil，每次请求直接查询 System。
+	// PermCache 用户按钮权限码缓存（纯 L2 Redis 共享缓存）；MQ 关闭时为 nil，每次请求直接查询 System。
 	PermCache *cache.Cache[[]string]
+	// UserIdentityCache 用户身份快照缓存（纯 L2 Redis 共享缓存）；MQ 关闭时为 nil，每次请求直接查询 System。
+	UserIdentityCache *cache.Cache[UserIdentitySnapshot]
 	// OSSProvider 对象存储驱动实例
 	OSSProvider oss.Provider
 	// MQBroker 可选消息队列 Broker，MQ 关闭时为 nil。
@@ -169,12 +193,32 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		panic(fmt.Sprintf("init gateway mq broker failed: %v", mqErr))
 	}
 
-	// 无跨进程失效通知时直接查询权限，保证权限撤销在下一次请求生效。
+	// 无跨进程失效通知时直接查询权限与身份，保证权限/身份撤销在下一次请求生效。
 	var permCache *cache.Cache[[]string]
+	var userIdentityCache *cache.Cache[UserIdentitySnapshot]
 	if broker != nil {
 		permCache = cache.NewCache[[]string](cache.Options{
-			Prefix:     "blade:gateway:perms:",
-			DefaultTTL: 5 * time.Minute,
+			Service:            "gateway",
+			Domain:             "perm",
+			Namespace:          "gateway:perm",
+			EnableGlobalEpoch:  true,
+			DefaultTTL:         5 * time.Minute,
+			NegativeTTL:        -1,
+			MaxValueBytes:      64 * 1024,
+			LocalL1TTL:         0,
+			DisableLocalMemory: true,
+			Clone:              cloneStringSlice,
+		})
+		userIdentityCache = cache.NewCache[UserIdentitySnapshot](cache.Options{
+			Service:            "gateway",
+			Domain:             "user_id",
+			Namespace:          "gateway:user_identity",
+			EnableGlobalEpoch:  true,
+			DefaultTTL:         45 * time.Second,
+			NegativeTTL:        15 * time.Second,
+			MaxValueBytes:      4 * 1024,
+			LocalL1TTL:         0,
+			DisableLocalMemory: true,
 		})
 	}
 
@@ -211,22 +255,23 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	}
 
 	svcCtx := &ServiceContext{
-		Config:         c,
-		JWTHandler:     jwtHandler,
-		JWKSValidator:  jwksValidator,
-		TokenValidator: tokenValidator,
-		AuthMiddleware: authMiddleware,
-		RateLimiter:    limiter,
-		PermCache:      permCache,
-		OSSProvider:    ossProvider,
-		MQBroker:       broker,
-		SSEHub:         sseHub,
-		HealthChecker:  healthChecker,
-		AuditRecorder:  memRecorder,
-		AuditPipeline:  auditPipeline,
-		ErrorRecorder:  memErrRecorder,
-		ErrorPipeline:  errPipeline,
-		logDrainHooks:  logDrainHooks,
+		Config:            c,
+		JWTHandler:        jwtHandler,
+		JWKSValidator:     jwksValidator,
+		TokenValidator:    tokenValidator,
+		AuthMiddleware:    authMiddleware,
+		RateLimiter:       limiter,
+		PermCache:         permCache,
+		UserIdentityCache: userIdentityCache,
+		OSSProvider:       ossProvider,
+		MQBroker:          broker,
+		SSEHub:            sseHub,
+		HealthChecker:     healthChecker,
+		AuditRecorder:     memRecorder,
+		AuditPipeline:     auditPipeline,
+		ErrorRecorder:     memErrRecorder,
+		ErrorPipeline:     errPipeline,
+		logDrainHooks:     logDrainHooks,
 	}
 
 	svcCtx.RegisterRBACCacheInvalidationSubscriber()
@@ -313,20 +358,92 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 }
 
 // RegisterRBACCacheInvalidationSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅 `"blade.system.rbac.changed"` 主题。
-// 当 System 服务发生角色授权、角色/菜单修改或用户权限变更时，当前网关实例立即精准失效对应租户（或全量）的 PermCache 缓存。
+// 当 System 服务发生角色授权、角色/菜单修改或用户权限变更时，通过 O(1) Epoch 失效对应租户（或全量）的 PermCache 与 UserIdentityCache 缓存。
 func (s *ServiceContext) RegisterRBACCacheInvalidationSubscriber() {
-	if s == nil || s.MQBroker == nil || s.PermCache == nil {
+	if s == nil || s.MQBroker == nil || (s.PermCache == nil && s.UserIdentityCache == nil) {
 		return
 	}
 	_ = s.MQBroker.Subscribe(events.TopicRBACChanged, func(ctx context.Context, msg mq.Message) error {
 		var ev events.RBACChangedEvent
-		_ = msg.DecodeJSON(&ev)
-		prefix := strings.TrimSpace(ev.TenantID)
-		if prefix != "" {
-			return s.PermCache.DeleteByPrefix(ctx, prefix+":")
+		if err := msg.DecodeJSON(&ev); err != nil {
+			return s.InvalidateRBACCaches(ctx, "")
 		}
-		return s.PermCache.DeleteByPrefix(ctx, "")
+		tenantID := strings.TrimSpace(ev.TenantID)
+		if tenantID == "" {
+			return s.InvalidateRBACCaches(ctx, "")
+		}
+		var firstErr error
+		if s.PermCache != nil {
+			if err := s.PermCache.InvalidateScope(ctx, tenantID); err != nil {
+				firstErr = err
+			}
+		}
+		if s.UserIdentityCache != nil {
+			if err := s.invalidateUserIdentityByEvent(ctx, tenantID, ev); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
 	}, mq.WithGroup("service-gateway-rbac"), mq.WithBroadcast())
+}
+
+// InvalidateRBACCaches 通过 O(1) Epoch 失效指定租户（tenantID 为空时全量）的 PermCache 与 UserIdentityCache 缓存。
+func (s *ServiceContext) InvalidateRBACCaches(ctx context.Context, tenantID string) error {
+	if s == nil {
+		return nil
+	}
+	tid := strings.TrimSpace(tenantID)
+	var firstErr error
+	if tid == "" {
+		if s.PermCache != nil {
+			if err := s.PermCache.InvalidateAll(ctx); err != nil {
+				firstErr = err
+			}
+		}
+		if s.UserIdentityCache != nil {
+			if err := s.UserIdentityCache.InvalidateAll(ctx); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
+	}
+	if s.PermCache != nil {
+		if err := s.PermCache.InvalidateScope(ctx, tid); err != nil {
+			firstErr = err
+		}
+	}
+	if s.UserIdentityCache != nil {
+		if err := s.UserIdentityCache.InvalidateScope(ctx, tid); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (s *ServiceContext) invalidateUserIdentityByEvent(ctx context.Context, tenantID string, ev events.RBACChangedEvent) error {
+	if s == nil || s.UserIdentityCache == nil {
+		return nil
+	}
+	switch ev.Action {
+	case "save_user", "delete_users", "reset_password":
+		if len(ev.UserIDs) > 0 && len(ev.UserIDs) <= 20 {
+			var firstErr error
+			invalidated := 0
+			for _, uid := range ev.UserIDs {
+				if uid <= 0 {
+					continue
+				}
+				invalidated++
+				if err := s.UserIdentityCache.InvalidateKeyInScope(ctx, tenantID, strconv.FormatInt(uid, 10)); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+			if invalidated > 0 {
+				return firstErr
+			}
+		}
+	}
+	return s.UserIdentityCache.InvalidateScope(ctx, tenantID)
 }
 
 // RegisterNoticeRealtimePushSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅 `"blade.desk.notice.published"` 主题，

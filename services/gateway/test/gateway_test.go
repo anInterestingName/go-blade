@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,6 +34,7 @@ import (
 	pkgconfig "github.com/go-blade/pkg/config"
 	pkgjwt "github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/mq"
+	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/trace"
 	"github.com/go-blade/services/gateway/internal/config"
@@ -1133,8 +1135,15 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		assert.Contains(t, wAuditList.Body.String(), `"user_id":"9007199254740991"`)
 	})
 
-	// 13. 测试多网关实例通过 MQ 广播模式 (WithBroadcast) 实时同步失效 RBAC 权限缓存
+	// 13. 测试多网关实例通过 MQ 广播模式 (WithBroadcast) + Miniredis O(1) Epoch 实时同步失效 RBAC 权限与身份缓存
 	t.Run("MultiGateway_RBAC_Cache_Invalidation_Via_MQ_Broadcast", func(t *testing.T) {
+		pkgredis.SetRedis(nil)
+		t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+		mr := miniredis.RunT(t)
+		_, err := pkgredis.InitRedis(pkgredis.Config{Host: mr.Addr(), Type: "node"})
+		require.NoError(t, err)
+
 		sharedBroker := mq.NewMemoryBroker(mq.Config{
 			Driver:      mq.DriverMemory,
 			ServiceName: "shared-mq-cluster",
@@ -1147,28 +1156,52 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		gwCtx2 := svc.NewServiceContext(c, sharedBroker)
 		defer gwCtx2.Close()
 
-		// 预先在两个网关副本的 PermCache 中写入租户 100001 与租户 000000 的旧权限缓存
-		require.NoError(t, gwCtx1.PermCache.Set(context.Background(), "100001:9001:200", []string{"user:view"}, 5*time.Minute))
-		require.NoError(t, gwCtx2.PermCache.Set(context.Background(), "100001:9002:200", []string{"user:view"}, 5*time.Minute))
-		require.NoError(t, gwCtx2.PermCache.Set(context.Background(), "000000:1:1", []string{"*"}, 5*time.Minute))
+		ctx := context.Background()
+		// 通过共享 Redis L2 + O(1) Epoch 填充租户 100001 与租户 000000 的权限与身份缓存
+		_, err = gwCtx1.PermCache.GetOrLoadInScope(ctx, "100001", "9001:200", 5*time.Minute, func(context.Context) ([]string, error) {
+			return []string{"user:view"}, nil
+		})
+		require.NoError(t, err)
+		_, err = gwCtx2.PermCache.GetOrLoadInScope(ctx, "100001", "9002:200", 5*time.Minute, func(context.Context) ([]string, error) {
+			return []string{"user:view"}, nil
+		})
+		require.NoError(t, err)
+		_, err = gwCtx2.PermCache.GetOrLoadInScope(ctx, "000000", "1:1", 5*time.Minute, func(context.Context) ([]string, error) {
+			return []string{"*"}, nil
+		})
+		require.NoError(t, err)
+
+		_, err = gwCtx1.UserIdentityCache.GetOrLoadInScopeWithGeneration(ctx, "100001", "9001", 45*time.Second, func(context.Context) (svc.UserIdentitySnapshot, error) {
+			return svc.UserIdentitySnapshot{ID: 9001, TenantID: "100001", Status: 1}, nil
+		})
+		require.NoError(t, err)
+		_, err = gwCtx2.UserIdentityCache.GetOrLoadInScopeWithGeneration(ctx, "000000", "1", 45*time.Second, func(context.Context) (svc.UserIdentitySnapshot, error) {
+			return svc.UserIdentitySnapshot{ID: 1, TenantID: "000000", Status: 1}, nil
+		})
+		require.NoError(t, err)
 
 		// 模拟 System 服务发布租户 100001 的 RBAC 权限变更广播事件
-		err := sharedBroker.Publish(context.Background(), events.TopicRBACChanged, events.RBACChangedEvent{
+		err = sharedBroker.Publish(ctx, events.TopicRBACChanged, events.RBACChangedEvent{
 			TenantID: "100001",
 			Action:   "grant_role_menus",
 			RoleIDs:  []int64{200},
 		})
 		require.NoError(t, err)
 
-		// 验证两个网关实例均收到广播并清除了租户 100001 的权限缓存，且未误删租户 000000 的缓存
+		// 验证两个网关实例均收到广播并通过 O(1) Epoch 失效租户 100001 的权限与身份缓存，且未误删租户 000000 的缓存
 		require.Eventually(t, func() bool {
-			_, hit1, _ := gwCtx1.PermCache.Get(context.Background(), "100001:9001:200")
-			_, hit2, _ := gwCtx2.PermCache.Get(context.Background(), "100001:9002:200")
-			return !hit1 && !hit2
+			_, hit1, _ := gwCtx1.PermCache.GetInScope(ctx, "100001", "9001:200")
+			_, hit2, _ := gwCtx2.PermCache.GetInScope(ctx, "100001", "9002:200")
+			_, hitID1, _ := gwCtx1.UserIdentityCache.GetInScope(ctx, "100001", "9001")
+			return !hit1 && !hit2 && !hitID1
 		}, 2*time.Second, 10*time.Millisecond)
 
-		_, hitOtherTenant, _ := gwCtx2.PermCache.Get(context.Background(), "000000:1:1")
+		_, hitOtherTenant, err := gwCtx2.PermCache.GetInScope(ctx, "000000", "1:1")
+		require.NoError(t, err)
 		assert.True(t, hitOtherTenant)
+		_, hitOtherTenantID, err := gwCtx2.UserIdentityCache.GetInScope(ctx, "000000", "1")
+		require.NoError(t, err)
+		assert.True(t, hitOtherTenantID)
 	})
 }
 

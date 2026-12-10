@@ -6,10 +6,14 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-blade/api/events"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/mq"
+	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/services/gateway/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -158,4 +162,128 @@ func TestServiceContext_CloseIdempotent(t *testing.T) {
 	assert.NotPanics(t, func() {
 		nilCtx.Close()
 	})
+}
+
+func TestServiceContext_PermAndUserIdentityCacheConfigAndEpochInvalidation(t *testing.T) {
+	pkgredis.SetRedis(nil)
+	t.Cleanup(func() { pkgredis.SetRedis(nil) })
+
+	// 1. MQ 关闭时 PermCache 与 UserIdentityCache 均为 nil
+	disabled := false
+	noMQCfg := config.Config{
+		Auth: config.AuthConfig{AccessSecret: "gateway-svc-test-secret-key"},
+		MQ:   mq.Config{Enabled: &disabled},
+	}
+	noMQCtx := NewServiceContext(noMQCfg)
+	t.Cleanup(noMQCtx.Close)
+	assert.Nil(t, noMQCtx.PermCache)
+	assert.Nil(t, noMQCtx.UserIdentityCache)
+
+	// 2. MQ 开启时配置纯 L2 + GlobalEpoch，并通过 Miniredis 验证 RBAC 事件精准/租户/全域失效
+	mr := miniredis.RunT(t)
+	_, err := pkgredis.InitRedis(pkgredis.Config{Host: mr.Addr(), Type: "node"})
+	require.NoError(t, err)
+
+	broker := mq.NewMemoryBroker(mq.Config{Driver: mq.DriverMemory, ServiceName: "svc-cache-test"})
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+
+	cfg := config.Config{
+		Auth: config.AuthConfig{AccessSecret: "gateway-svc-test-secret-key"},
+	}
+	s := NewServiceContext(cfg, broker)
+	t.Cleanup(s.Close)
+
+	require.NotNil(t, s.PermCache)
+	assert.True(t, s.PermCache.DisableLocalMemory)
+	assert.Equal(t, time.Duration(0), s.PermCache.LocalL1TTL)
+	assert.Equal(t, "gateway", s.PermCache.Service)
+	assert.Equal(t, "perm", s.PermCache.Domain)
+	assert.True(t, s.PermCache.EnableGlobalEpoch)
+	assert.Equal(t, 5*time.Minute, s.PermCache.DefaultTTL)
+	assert.Equal(t, 64*1024, s.PermCache.MaxValueBytes)
+	assert.True(t, s.PermCache.NegativeTTL < 0)
+
+	require.NotNil(t, s.UserIdentityCache)
+	assert.True(t, s.UserIdentityCache.DisableLocalMemory)
+	assert.Equal(t, time.Duration(0), s.UserIdentityCache.LocalL1TTL)
+	assert.Equal(t, "gateway", s.UserIdentityCache.Service)
+	assert.Equal(t, "user_id", s.UserIdentityCache.Domain)
+	assert.True(t, s.UserIdentityCache.EnableGlobalEpoch)
+	assert.Equal(t, 45*time.Second, s.UserIdentityCache.DefaultTTL)
+	assert.Equal(t, 15*time.Second, s.UserIdentityCache.NegativeTTL)
+	assert.Equal(t, 4*1024, s.UserIdentityCache.MaxValueBytes)
+
+	ctx := context.Background()
+	seedCaches := func() {
+		_, err := s.PermCache.GetOrLoadInScope(ctx, "100001", "10:20", time.Minute, func(context.Context) ([]string, error) {
+			return []string{"user:list"}, nil
+		})
+		require.NoError(t, err)
+		_, err = s.PermCache.GetOrLoadInScope(ctx, "000000", "1:1", time.Minute, func(context.Context) ([]string, error) {
+			return []string{"*"}, nil
+		})
+		require.NoError(t, err)
+		_, err = s.UserIdentityCache.GetOrLoadInScopeWithGeneration(ctx, "100001", "10", time.Minute, func(context.Context) (UserIdentitySnapshot, error) {
+			return UserIdentitySnapshot{ID: 10, TenantID: "100001", Status: 1}, nil
+		})
+		require.NoError(t, err)
+		_, err = s.UserIdentityCache.GetOrLoadInScopeWithGeneration(ctx, "100001", "11", time.Minute, func(context.Context) (UserIdentitySnapshot, error) {
+			return UserIdentitySnapshot{ID: 11, TenantID: "100001", Status: 1}, nil
+		})
+		require.NoError(t, err)
+		_, err = s.UserIdentityCache.GetOrLoadInScopeWithGeneration(ctx, "000000", "1", time.Minute, func(context.Context) (UserIdentitySnapshot, error) {
+			return UserIdentitySnapshot{ID: 1, TenantID: "000000", Status: 1}, nil
+		})
+		require.NoError(t, err)
+	}
+
+	// 2a. save_user 影响 UserIDs=[10] (<=20)：仅失效用户 10 的 UserIdentityCache，用户 11 保留；PermCache 失效租户 100001
+	seedCaches()
+	require.NoError(t, broker.Publish(ctx, events.TopicRBACChanged, events.RBACChangedEvent{
+		TenantID: "100001",
+		Action:   "save_user",
+		UserIDs:  []int64{10},
+	}))
+	require.Eventually(t, func() bool {
+		_, hit10, _ := s.UserIdentityCache.GetInScope(ctx, "100001", "10")
+		_, hitPerm, _ := s.PermCache.GetInScope(ctx, "100001", "10:20")
+		return !hit10 && !hitPerm
+	}, 2*time.Second, 10*time.Millisecond)
+	_, hit11, err := s.UserIdentityCache.GetInScope(ctx, "100001", "11")
+	require.NoError(t, err)
+	assert.True(t, hit11, "单用户 save_user 不得误失效同租户其他用户的身份缓存")
+	_, hitOtherPerm, err := s.PermCache.GetInScope(ctx, "000000", "1:1")
+	require.NoError(t, err)
+	assert.True(t, hitOtherPerm, "租户 100001 变更不得影响租户 000000 权限缓存")
+
+	// 2b. reset_password UserIDs>20 退化为租户级 InvalidateScope
+	seedCaches()
+	manyIDs := make([]int64, 21)
+	for i := range manyIDs {
+		manyIDs[i] = int64(100 + i)
+	}
+	require.NoError(t, broker.Publish(ctx, events.TopicRBACChanged, events.RBACChangedEvent{
+		TenantID: "100001",
+		Action:   "reset_password",
+		UserIDs:  manyIDs,
+	}))
+	require.Eventually(t, func() bool {
+		_, hit10, _ := s.UserIdentityCache.GetInScope(ctx, "100001", "10")
+		_, hit11, _ := s.UserIdentityCache.GetInScope(ctx, "100001", "11")
+		return !hit10 && !hit11
+	}, 2*time.Second, 10*time.Millisecond)
+	_, hitOtherID, err := s.UserIdentityCache.GetInScope(ctx, "000000", "1")
+	require.NoError(t, err)
+	assert.True(t, hitOtherID)
+
+	// 2c. TenantID=="" 全域失效 (InvalidateAll)
+	require.NoError(t, broker.Publish(ctx, events.TopicRBACChanged, events.RBACChangedEvent{
+		TenantID: "",
+		Action:   "delete_menus",
+	}))
+	require.Eventually(t, func() bool {
+		_, hitPerm, _ := s.PermCache.GetInScope(ctx, "000000", "1:1")
+		_, hitID, _ := s.UserIdentityCache.GetInScope(ctx, "000000", "1")
+		return !hitPerm && !hitID
+	}, 2*time.Second, 10*time.Millisecond)
 }

@@ -4,16 +4,13 @@ package handler
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
-	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/contract"
 	"github.com/go-blade/pkg/gateway"
@@ -25,8 +22,6 @@ import (
 	"github.com/go-blade/pkg/xerr"
 	gwmiddleware "github.com/go-blade/services/gateway/internal/middleware"
 	"github.com/go-blade/services/gateway/internal/svc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type (
@@ -509,71 +504,14 @@ func (c *ContractRuntime) ensurePermissions(ctx context.Context, exact bool) (co
 			return ctx, nil
 		}
 	}
-	if c == nil || c.svcCtx == nil || isClientNil(c.svcCtx.SystemClient) {
+	if c == nil {
 		return ctx, xerr.NewCodeError(xerr.ServiceUnavailable, "权限服务暂不可用")
 	}
-
-	identity, err := c.svcCtx.SystemClient.GetUser(ctx, &systemv1.GetUserRequest{
-		UserId:       claims.UserID,
-		IdentityOnly: !exact,
-	})
-	if err != nil {
-		code := status.Code(err)
-		if code == codes.NotFound || code == codes.PermissionDenied || code == codes.Unauthenticated {
-			return ctx, xerr.NewCodeError(xerr.Forbidden, "账号不可用或权限已变更")
-		}
-		return ctx, xerr.NewCodeError(xerr.ServiceUnavailable, "权限服务暂不可用")
+	nextCtx, _, codeErr := resolveIdentityAndPermissions(ctx, c.svcCtx, claims, exact)
+	if codeErr != nil {
+		return ctx, codeErr
 	}
-
-	user := identity.GetUser()
-	if user == nil || user.Id != claims.UserID || user.TenantId != claims.TenantID || user.Status != 1 {
-		return ctx, xerr.NewCodeError(xerr.Forbidden, "用户身份已失效")
-	}
-
-	current := *claims
-	current.RoleID = user.RoleId
-	current.RoleName = strings.Join(identity.Roles, ",")
-	current.DeptID = user.DeptId
-	current.Account = user.Account
-	current.UserName = user.Name
-	ctx = jwt.WithClaims(ctx, &current)
-
-	if exact {
-		ctx = pkgmiddleware.WithPermissions(ctx, identity.GetPermissions())
-		ctx = context.WithValue(ctx, exactPermsLoadedKey{}, true)
-		ctx = context.WithValue(ctx, identityPermsLoadedKey{}, true)
-		return ctx, nil
-	}
-
-	if !isSuperAdmin(current.RoleName) {
-		cacheKey := fmt.Sprintf("%s:%d:%s", current.TenantID, current.UserID, current.RoleID)
-		loader := func(loadCtx context.Context) ([]string, error) {
-			rpcResp, rpcErr := c.svcCtx.SystemClient.GetUserRoutes(loadCtx, &systemv1.GetUserRoutesRequest{
-				UserId:  current.UserID,
-				RoleIds: current.RoleID,
-			})
-			if rpcErr != nil {
-				return nil, rpcErr
-			}
-			if rpcResp == nil || rpcResp.GetButtons() == nil {
-				return []string{}, nil
-			}
-			return rpcResp.GetButtons(), nil
-		}
-		var perms []string
-		var loadErr error
-		if c.svcCtx.PermCache != nil {
-			perms, loadErr = c.svcCtx.PermCache.GetOrLoad(ctx, cacheKey, 5*time.Minute, loader)
-		} else {
-			perms, loadErr = loader(ctx)
-		}
-		if loadErr != nil {
-			return ctx, xerr.NewCodeError(xerr.ServiceUnavailable, "权限服务暂不可用")
-		}
-		ctx = pkgmiddleware.WithPermissions(ctx, perms)
-	}
-	ctx = context.WithValue(ctx, identityPermsLoadedKey{}, true)
-	return ctx, nil
+	return nextCtx, nil
 }
 
 func (c *ContractRuntime) verifyTenant(ctx context.Context, access contract.AccessLevel, mode contract.TenantMode) (context.Context, error) {

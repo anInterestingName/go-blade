@@ -3,11 +3,12 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/go-blade/api/openapi"
 	aiv1 "github.com/go-blade/api/proto/ai/v1"
@@ -22,6 +23,7 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
 	"github.com/go-blade/pkg/auditlog"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/errorlog"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/jwt"
@@ -614,7 +616,7 @@ func isSuperAdmin(roleNames string) bool {
 	return jwt.IsSuperAdminRole(roleNames)
 }
 
-// permissionLoadMiddleware 实时校验用户状态和有效角色，再加载可缓存的按钮权限。
+// permissionLoadMiddleware 实时或基于 L2 缓存校验用户状态和有效角色，再加载可缓存的按钮权限。
 func permissionLoadMiddleware(svcCtx *svc.ServiceContext, contractRuntime *ContractRuntime) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -624,75 +626,157 @@ func permissionLoadMiddleware(svcCtx *svc.ServiceContext, contractRuntime *Contr
 				next(w, r)
 				return
 			}
-			if svcCtx == nil || svcCtx.SystemClient == nil {
-				response.FailJsonWithStatus(ctx, w, http.StatusServiceUnavailable, xerr.ServiceUnavailable, "权限服务暂不可用")
-				return
-			}
 			// 契约声明精确权限路由读取实时精确权限。
 			requireExactPerms := contractRuntime.IsExactPermission(r)
-			identity, err := svcCtx.SystemClient.GetUser(ctx, &systemv1.GetUserRequest{UserId: claims.UserID, IdentityOnly: !requireExactPerms})
-			if err != nil {
-				code := status.Code(err)
-				if code == codes.NotFound || code == codes.PermissionDenied || code == codes.Unauthenticated {
-					response.FailJsonWithStatus(ctx, w, http.StatusForbidden, xerr.Forbidden, "账号不可用或权限已变更")
-				} else {
-					response.FailJsonWithStatus(ctx, w, http.StatusServiceUnavailable, xerr.ServiceUnavailable, "权限服务暂不可用")
-				}
+			nextCtx, httpStatus, codeErr := resolveIdentityAndPermissions(ctx, svcCtx, claims, requireExactPerms)
+			if codeErr != nil {
+				response.FailJsonWithStatus(ctx, w, httpStatus, codeErr.GetCode(), codeErr.GetMsg())
 				return
 			}
-			user := identity.GetUser()
-			if user == nil || user.Id != claims.UserID || user.TenantId != claims.TenantID || user.Status != 1 {
-				response.FailJsonWithStatus(ctx, w, http.StatusForbidden, xerr.Forbidden, "用户身份已失效")
-				return
-			}
-			current := *claims
-			current.RoleID = user.RoleId
-			current.RoleName = strings.Join(identity.Roles, ",")
-			current.DeptID = user.DeptId
-			current.Account = user.Account
-			current.UserName = user.Name
-			ctx = jwt.WithClaims(ctx, &current)
-			r = r.WithContext(ctx)
-			claims = &current
-			if requireExactPerms {
-				ctx = pkgmiddleware.WithPermissions(ctx, identity.GetPermissions())
-				ctx = context.WithValue(ctx, exactPermsLoadedKey{}, true)
-				ctx = context.WithValue(ctx, identityPermsLoadedKey{}, true)
-				next(w, r.WithContext(ctx))
-				return
-			}
-			if !isSuperAdmin(claims.RoleName) {
-				cacheKey := fmt.Sprintf("%s:%d:%s", claims.TenantID, claims.UserID, claims.RoleID)
-				loader := func(loadCtx context.Context) ([]string, error) {
-					rpcResp, err := svcCtx.SystemClient.GetUserRoutes(loadCtx, &systemv1.GetUserRoutesRequest{
-						UserId:  claims.UserID,
-						RoleIds: claims.RoleID,
-					})
-					if err != nil {
-						return nil, err
-					}
-					if rpcResp == nil || rpcResp.GetButtons() == nil {
-						return []string{}, nil
-					}
-					return rpcResp.GetButtons(), nil
-				}
-				var perms []string
-				var err error
-				if svcCtx.PermCache != nil {
-					perms, err = svcCtx.PermCache.GetOrLoad(ctx, cacheKey, 5*time.Minute, loader)
-				} else {
-					perms, err = loader(ctx)
-				}
-				if err != nil {
-					response.FailJsonWithStatus(ctx, w, http.StatusServiceUnavailable, xerr.ServiceUnavailable, "权限服务暂不可用")
-					return
-				}
-				ctx = pkgmiddleware.WithPermissions(ctx, perms)
-			}
-			ctx = context.WithValue(ctx, identityPermsLoadedKey{}, true)
-			next(w, r.WithContext(ctx))
+			next(w, r.WithContext(nextCtx))
 		}
 	}
+}
+
+func resolveIdentityAndPermissions(
+	ctx context.Context,
+	svcCtx *svc.ServiceContext,
+	claims *jwt.BladeClaims,
+	exact bool,
+) (context.Context, int, *xerr.CodeError) {
+	if svcCtx == nil || isClientNil(svcCtx.SystemClient) {
+		return ctx, http.StatusServiceUnavailable, xerr.NewCodeError(xerr.ServiceUnavailable, "权限服务暂不可用")
+	}
+
+	if exact {
+		identity, err := svcCtx.SystemClient.GetUser(ctx, &systemv1.GetUserRequest{
+			UserId:       claims.UserID,
+			IdentityOnly: false,
+		})
+		if err != nil {
+			code := status.Code(err)
+			if code == codes.NotFound || code == codes.PermissionDenied || code == codes.Unauthenticated {
+				return ctx, http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "账号不可用或权限已变更")
+			}
+			return ctx, http.StatusServiceUnavailable, xerr.NewCodeError(xerr.ServiceUnavailable, "权限服务暂不可用")
+		}
+		user := identity.GetUser()
+		if user == nil || user.Id != claims.UserID || user.TenantId != claims.TenantID || user.Status != 1 {
+			return ctx, http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "用户身份已失效")
+		}
+		current := *claims
+		current.RoleID = user.RoleId
+		current.RoleName = strings.Join(identity.Roles, ",")
+		current.DeptID = user.DeptId
+		current.Account = user.Account
+		current.UserName = user.Name
+		ctx = jwt.WithClaims(ctx, &current)
+		ctx = pkgmiddleware.WithPermissions(ctx, identity.GetPermissions())
+		ctx = context.WithValue(ctx, exactPermsLoadedKey{}, true)
+		ctx = context.WithValue(ctx, identityPermsLoadedKey{}, true)
+		return ctx, 0, nil
+	}
+
+	loadIdentity := func(loadCtx context.Context) (svc.UserIdentitySnapshot, error) {
+		identity, rpcErr := svcCtx.SystemClient.GetUser(loadCtx, &systemv1.GetUserRequest{
+			UserId:       claims.UserID,
+			IdentityOnly: true,
+		})
+		if rpcErr != nil {
+			if status.Code(rpcErr) == codes.NotFound {
+				return svc.UserIdentitySnapshot{}, cache.ErrNotFound
+			}
+			return svc.UserIdentitySnapshot{}, rpcErr
+		}
+		user := identity.GetUser()
+		if user == nil {
+			return svc.UserIdentitySnapshot{}, nil
+		}
+		return svc.UserIdentitySnapshot{
+			ID:       user.Id,
+			TenantID: user.TenantId,
+			Account:  user.Account,
+			Name:     user.Name,
+			RoleID:   user.RoleId,
+			RoleName: strings.Join(identity.Roles, ","),
+			DeptID:   user.DeptId,
+			Status:   user.Status,
+		}, nil
+	}
+
+	tenantScope := strings.TrimSpace(claims.TenantID)
+	var snap svc.UserIdentitySnapshot
+	var idErr error
+	if svcCtx.UserIdentityCache != nil && tenantScope != "" && claims.UserID > 0 {
+		snap, idErr = svcCtx.UserIdentityCache.GetOrLoadInScopeWithGeneration(
+			ctx,
+			tenantScope,
+			strconv.FormatInt(claims.UserID, 10),
+			svcCtx.UserIdentityCache.DefaultTTL,
+			loadIdentity,
+		)
+	} else {
+		snap, idErr = loadIdentity(ctx)
+	}
+	if idErr != nil {
+		code := status.Code(idErr)
+		if errors.Is(idErr, cache.ErrNotFound) || code == codes.NotFound || code == codes.PermissionDenied || code == codes.Unauthenticated {
+			return ctx, http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "账号不可用或权限已变更")
+		}
+		return ctx, http.StatusServiceUnavailable, xerr.NewCodeError(xerr.ServiceUnavailable, "权限服务暂不可用")
+	}
+	if snap.ID != claims.UserID || snap.TenantID != claims.TenantID || snap.Status != 1 {
+		return ctx, http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "用户身份已失效")
+	}
+
+	current := *claims
+	current.RoleID = snap.RoleID
+	current.RoleName = snap.RoleName
+	current.DeptID = snap.DeptID
+	current.Account = snap.Account
+	current.UserName = snap.Name
+	ctx = jwt.WithClaims(ctx, &current)
+
+	if !isSuperAdmin(current.RoleName) {
+		permKey := fmt.Sprintf("%d:%s", current.UserID, current.RoleID)
+		loader := func(loadCtx context.Context) ([]string, error) {
+			rpcResp, rpcErr := svcCtx.SystemClient.GetUserRoutes(loadCtx, &systemv1.GetUserRoutesRequest{
+				UserId:  current.UserID,
+				RoleIds: current.RoleID,
+			})
+			if rpcErr != nil {
+				return nil, rpcErr
+			}
+			if rpcResp == nil || rpcResp.GetButtons() == nil {
+				return []string{}, nil
+			}
+			return rpcResp.GetButtons(), nil
+		}
+		var perms []string
+		var loadErr error
+		if svcCtx.PermCache != nil && strings.TrimSpace(current.TenantID) != "" {
+			if svcCtx.PermCache.Service != "" && svcCtx.PermCache.Domain != "" {
+				perms, loadErr = svcCtx.PermCache.GetOrLoadInScope(
+					ctx,
+					strings.TrimSpace(current.TenantID),
+					permKey,
+					svcCtx.PermCache.DefaultTTL,
+					loader,
+				)
+			} else {
+				legacyKey := fmt.Sprintf("%s:%s", current.TenantID, permKey)
+				perms, loadErr = svcCtx.PermCache.GetOrLoad(ctx, legacyKey, svcCtx.PermCache.DefaultTTL, loader)
+			}
+		} else {
+			perms, loadErr = loader(ctx)
+		}
+		if loadErr != nil {
+			return ctx, http.StatusServiceUnavailable, xerr.NewCodeError(xerr.ServiceUnavailable, "权限服务暂不可用")
+		}
+		ctx = pkgmiddleware.WithPermissions(ctx, perms)
+	}
+	ctx = context.WithValue(ctx, identityPermsLoadedKey{}, true)
+	return ctx, 0, nil
 }
 
 // gatewayRateLimitKey 构造防伪造的网关限流键提取器：
