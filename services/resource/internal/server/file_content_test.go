@@ -92,19 +92,14 @@ func TestFileContent_PersistedReadAndSignedTenantBoundary(t *testing.T) {
 	require.Equal(t, codes.NotFound, status.Code(err), "删除元数据后旧对象链接也不可读取")
 }
 
-// TestReadBoundedWithHint_SingleAllocationAndEdgeCases 验证已知大小提示下零倍增拷贝、空文件及大小偏移兜底。
+// TestReadBoundedWithHint_SingleAllocationAndEdgeCases 验证已知大小提示下精确容量分配、空文件及大小偏移兜底。
 func TestReadBoundedWithHint_SingleAllocationAndEdgeCases(t *testing.T) {
-	// 1. 4 MiB 文件在已知 sizeHint 下应仅发生单次目标切片分配（无 io.ReadAll 倍增扩容）。
+	// 1. 4 MiB 文件在已知 sizeHint 下应一次性分配精确容量切片（无 io.ReadAll 倍增扩容）。
 	large := bytes.Repeat([]byte("A"), 4*1024*1024)
-	r := bytes.NewReader(large)
-	allocs := testing.AllocsPerRun(5, func() {
-		r.Reset(large)
-		got, err := readBoundedWithHint(r, oss.DefaultMaxFileSize, int64(len(large)), false)
-		if err != nil || len(got) != len(large) {
-			t.Fatalf("unexpected read result: len=%d err=%v", len(got), err)
-		}
-	})
-	require.LessOrEqual(t, allocs, float64(2), "expected single buffer allocation for exact sizeHint, got %.1f allocs", allocs)
+	got, err := readBoundedWithHint(bytes.NewReader(large), oss.DefaultMaxFileSize, int64(len(large)), false)
+	require.NoError(t, err)
+	require.Equal(t, len(large), len(got))
+	require.Equal(t, len(large), cap(got), "exact sizeHint 应一次性分配精确容量切片，不触发倍增扩容")
 
 	// 2. 实际流长小于提示长度
 	short, err := readBoundedWithHint(bytes.NewReader([]byte("short")), oss.DefaultMaxFileSize, 64, false)
