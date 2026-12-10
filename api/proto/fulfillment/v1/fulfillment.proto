@@ -126,6 +126,33 @@ message PurchasePreview {
   int64 pending_downgrade_starts_at = 12;
 }
 
+// PreviewPurchaseBatchItem 描述批量购买资格预检中的单个待校验权益项。
+message PreviewPurchaseBatchItem {
+  string product_id = 1;
+  string version_id = 2;
+  int32 quantity = 3;
+}
+
+// PreviewPurchaseBatchRequest 批量校验指定租户买家购买多个权益版本的资格。
+message PreviewPurchaseBatchRequest {
+  string buyer_id = 1;
+  repeated PreviewPurchaseBatchItem items = 2;
+}
+
+// PreviewPurchaseBatchResult 返回批量预检中单项的购买预览快照与资格结论。
+message PreviewPurchaseBatchResult {
+  string product_id = 1;
+  string version_id = 2;
+  PurchasePreview preview = 3;
+  string reason = 4;
+  bool eligible = 5;
+}
+
+// PreviewPurchaseBatchResponse 返回批量购买资格预检结果列表。
+message PreviewPurchaseBatchResponse {
+  repeated PreviewPurchaseBatchResult results = 1;
+}
+
 // SubmitFulfillmentRequest 以商城成交快照发起幂等履约。
 message SubmitFulfillmentRequest {
   // 由商城为任务生成，同一租户内始终唯一。
@@ -255,6 +282,15 @@ service FulfillmentService {
   }
   // PreviewPurchase 只读校验买家购买资格，由支持该能力的交付方实现。
   rpc PreviewPurchase(PreviewPurchaseRequest) returns (PurchasePreview) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce"]
+      }
+    };
+  }
+  // PreviewPurchaseBatch 批量只读校验买家购买多个权益版本的资格，由支持该能力的交付方实现。
+  rpc PreviewPurchaseBatch(PreviewPurchaseBatchRequest) returns (PreviewPurchaseBatchResponse) {
     option (blade.v1.method) = {
       rpc: {
         identity: MACHINE

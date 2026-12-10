@@ -6058,6 +6058,8 @@ type ListRegionsRequest struct {
 	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
 	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	RegionLevel   int32                  `protobuf:"varint,4,opt,name=region_level,json=regionLevel,proto3" json:"region_level,omitempty"`
+	Current       int32                  `protobuf:"varint,5,opt,name=current,proto3" json:"current,omitempty"`
+	Size          int32                  `protobuf:"varint,6,opt,name=size,proto3" json:"size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6120,10 +6122,25 @@ func (x *ListRegionsRequest) GetRegionLevel() int32 {
 	return 0
 }
 
+func (x *ListRegionsRequest) GetCurrent() int32 {
+	if x != nil {
+		return x.Current
+	}
+	return 0
+}
+
+func (x *ListRegionsRequest) GetSize() int32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
 // ListRegionsResponse 查询行政区划列表响应。
 type ListRegionsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Records       []*RegionInfo          `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
+	Total         int64                  `protobuf:"varint,2,opt,name=total,proto3" json:"total,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6163,6 +6180,13 @@ func (x *ListRegionsResponse) GetRecords() []*RegionInfo {
 		return x.Records
 	}
 	return nil
+}
+
+func (x *ListRegionsResponse) GetTotal() int64 {
+	if x != nil {
+		return x.Total
+	}
+	return 0
 }
 
 // SaveRegionRequest 新增或修改行政区划请求。
@@ -11527,16 +11551,19 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"parentCode\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"B\n" +
 	"\x15GetRegionTreeResponse\x12)\n" +
-	"\x04tree\x18\x01 \x03(\v2\x15.system.v1.RegionInfoR\x04tree\"\xa5\x01\n" +
+	"\x04tree\x18\x01 \x03(\v2\x15.system.v1.RegionInfoR\x04tree\"\xd3\x01\n" +
 	"\x12ListRegionsRequest\x121\n" +
 	"\vparent_code\x18\x01 \x01(\tB\x10\x9a\xb5\x18\f:\n" +
 	"parentCodeR\n" +
 	"parentCode\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x124\n" +
-	"\fregion_level\x18\x04 \x01(\x05B\x11\x9a\xb5\x18\r:\vregionLevelR\vregionLevel\"F\n" +
+	"\fregion_level\x18\x04 \x01(\x05B\x11\x9a\xb5\x18\r:\vregionLevelR\vregionLevel\x12\x18\n" +
+	"\acurrent\x18\x05 \x01(\x05R\acurrent\x12\x12\n" +
+	"\x04size\x18\x06 \x01(\x05R\x04size\"\\\n" +
 	"\x13ListRegionsResponse\x12/\n" +
-	"\arecords\x18\x01 \x03(\v2\x15.system.v1.RegionInfoR\arecords\"\xa7\x03\n" +
+	"\arecords\x18\x01 \x03(\v2\x15.system.v1.RegionInfoR\arecords\x12\x14\n" +
+	"\x05total\x18\x02 \x01(\x03R\x05total\"\xa7\x03\n" +
 	"\x11SaveRegionRequest\x12\x1a\n" +
 	"\x04code\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\x04code\x12\x1f\n" +
 	"\vparent_code\x18\x02 \x01(\tR\n" +

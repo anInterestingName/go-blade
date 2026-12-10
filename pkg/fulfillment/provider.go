@@ -92,6 +92,22 @@ func (s *ProviderServer) PreviewPurchase(ctx context.Context, req *v1.PreviewPur
 	return checkPurchasePreview(out, req)
 }
 
+// PreviewPurchaseBatch 核验调用方的租户授权并批量返回买家购买资格。
+func (s *ProviderServer) PreviewPurchaseBatch(ctx context.Context, req *v1.PreviewPurchaseBatchRequest) (*v1.PreviewPurchaseBatchResponse, error) {
+	ctx, err := s.authorize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPurchaseBatchRequest(req); err != nil {
+		return nil, err
+	}
+	out, err := s.backend.PreviewPurchaseBatch(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return checkPurchaseBatchResponse(out, req)
+}
+
 // GetEntitlementVersion 核验版本引用并检查业务模块返回的展示字段。
 func (s *ProviderServer) GetEntitlementVersion(ctx context.Context, req *v1.GetEntitlementVersionRequest) (*v1.EntitlementVersion, error) {
 	ctx, err := s.authorize(ctx)

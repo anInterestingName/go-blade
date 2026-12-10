@@ -357,6 +357,7 @@
       "/fulfillment.v1.FulfillmentService/GetFulfillment",
       "/fulfillment.v1.FulfillmentService/ListEntitlementVersions",
       "/fulfillment.v1.FulfillmentService/PreviewPurchase",
+      "/fulfillment.v1.FulfillmentService/PreviewPurchaseBatch",
       "/fulfillment.v1.FulfillmentService/SubmitFulfillment"
     ],
     "scope": "blade.rpc.vpn.fulfillment",

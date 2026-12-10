@@ -768,11 +768,14 @@ message ListRegionsRequest {
   string code = 2;
   string name = 3;
   int32 region_level = 4 [(blade.v1.field).query_aliases = "regionLevel"];
+  int32 current = 5;
+  int32 size = 6;
 }
 
 // ListRegionsResponse 查询行政区划列表响应。
 message ListRegionsResponse {
   repeated RegionInfo records = 1;
+  int64 total = 2;
 }
 
 // SaveRegionRequest 新增或修改行政区划请求。

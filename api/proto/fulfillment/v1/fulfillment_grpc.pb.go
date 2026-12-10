@@ -24,6 +24,7 @@ const (
 	FulfillmentService_ListEntitlementVersions_FullMethodName    = "/fulfillment.v1.FulfillmentService/ListEntitlementVersions"
 	FulfillmentService_GetEntitlementVersion_FullMethodName      = "/fulfillment.v1.FulfillmentService/GetEntitlementVersion"
 	FulfillmentService_PreviewPurchase_FullMethodName            = "/fulfillment.v1.FulfillmentService/PreviewPurchase"
+	FulfillmentService_PreviewPurchaseBatch_FullMethodName       = "/fulfillment.v1.FulfillmentService/PreviewPurchaseBatch"
 	FulfillmentService_SubmitFulfillment_FullMethodName          = "/fulfillment.v1.FulfillmentService/SubmitFulfillment"
 	FulfillmentService_GetFulfillment_FullMethodName             = "/fulfillment.v1.FulfillmentService/GetFulfillment"
 	FulfillmentService_CancelFulfillment_FullMethodName          = "/fulfillment.v1.FulfillmentService/CancelFulfillment"
@@ -42,6 +43,8 @@ type FulfillmentServiceClient interface {
 	GetEntitlementVersion(ctx context.Context, in *GetEntitlementVersionRequest, opts ...grpc.CallOption) (*EntitlementVersion, error)
 	// PreviewPurchase 只读校验买家购买资格，由支持该能力的交付方实现。
 	PreviewPurchase(ctx context.Context, in *PreviewPurchaseRequest, opts ...grpc.CallOption) (*PurchasePreview, error)
+	// PreviewPurchaseBatch 批量只读校验买家购买多个权益版本的资格，由支持该能力的交付方实现。
+	PreviewPurchaseBatch(ctx context.Context, in *PreviewPurchaseBatchRequest, opts ...grpc.CallOption) (*PreviewPurchaseBatchResponse, error)
 	// SubmitFulfillment 先回放持久记录，相同标识异参返回 AlreadyExists。
 	SubmitFulfillment(ctx context.Context, in *SubmitFulfillmentRequest, opts ...grpc.CallOption) (*FulfillmentResult, error)
 	// GetFulfillment 查询持久结果，当前租户中无该买家对应记录时返回 NotFound。
@@ -84,6 +87,16 @@ func (c *fulfillmentServiceClient) PreviewPurchase(ctx context.Context, in *Prev
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PurchasePreview)
 	err := c.cc.Invoke(ctx, FulfillmentService_PreviewPurchase_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *fulfillmentServiceClient) PreviewPurchaseBatch(ctx context.Context, in *PreviewPurchaseBatchRequest, opts ...grpc.CallOption) (*PreviewPurchaseBatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PreviewPurchaseBatchResponse)
+	err := c.cc.Invoke(ctx, FulfillmentService_PreviewPurchaseBatch_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +155,8 @@ type FulfillmentServiceServer interface {
 	GetEntitlementVersion(context.Context, *GetEntitlementVersionRequest) (*EntitlementVersion, error)
 	// PreviewPurchase 只读校验买家购买资格，由支持该能力的交付方实现。
 	PreviewPurchase(context.Context, *PreviewPurchaseRequest) (*PurchasePreview, error)
+	// PreviewPurchaseBatch 批量只读校验买家购买多个权益版本的资格，由支持该能力的交付方实现。
+	PreviewPurchaseBatch(context.Context, *PreviewPurchaseBatchRequest) (*PreviewPurchaseBatchResponse, error)
 	// SubmitFulfillment 先回放持久记录，相同标识异参返回 AlreadyExists。
 	SubmitFulfillment(context.Context, *SubmitFulfillmentRequest) (*FulfillmentResult, error)
 	// GetFulfillment 查询持久结果，当前租户中无该买家对应记录时返回 NotFound。
@@ -168,6 +183,9 @@ func (UnimplementedFulfillmentServiceServer) GetEntitlementVersion(context.Conte
 }
 func (UnimplementedFulfillmentServiceServer) PreviewPurchase(context.Context, *PreviewPurchaseRequest) (*PurchasePreview, error) {
 	return nil, status.Error(codes.Unimplemented, "method PreviewPurchase not implemented")
+}
+func (UnimplementedFulfillmentServiceServer) PreviewPurchaseBatch(context.Context, *PreviewPurchaseBatchRequest) (*PreviewPurchaseBatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PreviewPurchaseBatch not implemented")
 }
 func (UnimplementedFulfillmentServiceServer) SubmitFulfillment(context.Context, *SubmitFulfillmentRequest) (*FulfillmentResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method SubmitFulfillment not implemented")
@@ -252,6 +270,24 @@ func _FulfillmentService_PreviewPurchase_Handler(srv interface{}, ctx context.Co
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(FulfillmentServiceServer).PreviewPurchase(ctx, req.(*PreviewPurchaseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FulfillmentService_PreviewPurchaseBatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreviewPurchaseBatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FulfillmentServiceServer).PreviewPurchaseBatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FulfillmentService_PreviewPurchaseBatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FulfillmentServiceServer).PreviewPurchaseBatch(ctx, req.(*PreviewPurchaseBatchRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -346,6 +382,10 @@ var FulfillmentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PreviewPurchase",
 			Handler:    _FulfillmentService_PreviewPurchase_Handler,
+		},
+		{
+			MethodName: "PreviewPurchaseBatch",
+			Handler:    _FulfillmentService_PreviewPurchaseBatch_Handler,
 		},
 		{
 			MethodName: "SubmitFulfillment",

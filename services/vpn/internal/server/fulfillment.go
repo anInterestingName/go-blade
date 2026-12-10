@@ -212,6 +212,43 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 	return out, nil
 }
 
+// PreviewPurchaseBatch 在只读快照中批量核验指定买家的购买资格。
+func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.PreviewPurchaseBatchRequest) (*v1.PreviewPurchaseBatchResponse, error) {
+	if err := f.checkAvailable(); err != nil {
+		return nil, err
+	}
+	results := make([]*v1.PreviewPurchaseBatchResult, 0, len(req.GetItems()))
+	for _, item := range req.GetItems() {
+		preview, err := f.PreviewPurchase(ctx, &v1.PreviewPurchaseRequest{
+			BuyerId:   req.GetBuyerId(),
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Quantity:  item.GetQuantity(),
+		})
+		if err != nil {
+			if status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition {
+				results = append(results, &v1.PreviewPurchaseBatchResult{
+					ProductId: item.GetProductId(),
+					VersionId: item.GetVersionId(),
+					Reason:    "version_unavailable",
+					Eligible:  false,
+				})
+				continue
+			}
+			return nil, err
+		}
+		reason := preview.GetReason()
+		results = append(results, &v1.PreviewPurchaseBatchResult{
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Preview:   preview,
+			Reason:    reason,
+			Eligible:  reason == "",
+		})
+	}
+	return &v1.PreviewPurchaseBatchResponse{Results: results}, nil
+}
+
 func (f *fulfillmentBackend) purchaseBuyer(ctx context.Context, buyer snowflake.ID) (snowflake.ID, string, error) {
 	if buyer == 0 {
 		return 0, "buyer_unavailable", nil

@@ -156,6 +156,52 @@ func (*testProvider) PreviewPurchase(ctx context.Context, req *v1.PreviewPurchas
 	return out, nil
 }
 
+// PreviewPurchaseBatch 模拟批量购买预览及可核实/篡改响应场景。
+func (p *testProvider) PreviewPurchaseBatch(ctx context.Context, req *v1.PreviewPurchaseBatchRequest) (*v1.PreviewPurchaseBatchResponse, error) {
+	if jwt.FromClaims(ctx) != nil || tenant.FromTenant(ctx) != "shop" {
+		return nil, status.Error(codes.PermissionDenied, "错误的身份")
+	}
+	results := make([]*v1.PreviewPurchaseBatchResult, 0, len(req.GetItems()))
+	for _, item := range req.GetItems() {
+		if item.GetProductId() == "55" {
+			results = append(results, &v1.PreviewPurchaseBatchResult{
+				ProductId: item.GetProductId(),
+				VersionId: item.GetVersionId(),
+				Reason:    "version_unavailable",
+				Eligible:  false,
+			})
+			continue
+		}
+		if item.GetProductId() == "56" {
+			results = append(results, &v1.PreviewPurchaseBatchResult{
+				ProductId: "999",
+				VersionId: item.GetVersionId(),
+				Reason:    "version_unavailable",
+				Eligible:  false,
+			})
+			continue
+		}
+		preview, err := p.PreviewPurchase(ctx, &v1.PreviewPurchaseRequest{
+			BuyerId:   req.GetBuyerId(),
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Quantity:  item.GetQuantity(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		reason := preview.GetReason()
+		results = append(results, &v1.PreviewPurchaseBatchResult{
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Preview:   preview,
+			Reason:    reason,
+			Eligible:  reason == "",
+		})
+	}
+	return &v1.PreviewPurchaseBatchResponse{Results: results}, nil
+}
+
 // CancelFulfillment 模拟取消履约与拒绝、不可重试故障及异常回包。
 func (p *testProvider) CancelFulfillment(ctx context.Context, req *v1.CancelFulfillmentRequest) (*v1.CancelFulfillmentResult, error) {
 	p.calls.Add(1)
@@ -351,6 +397,58 @@ func TestPurchasePreviewContract(t *testing.T) {
 	_, err = client.PreviewPurchase(ctx, req)
 	require.Equal(t, codes.Unavailable, status.Code(err))
 	_, err = client.GetFulfillment(ctx, &v1.GetFulfillmentRequest{FulfillmentId: "17", BuyerId: "31"})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+// TestPreviewPurchaseBatchContract 验证批量购买预览的机器 JWT、租户、参数校验及响应核验。
+func TestPreviewPurchaseBatchContract(t *testing.T) {
+	issuer := rpctest.NewTestMachineIssuer(t, "commerce", "vpn")
+	target := serve(t, fulfillment.NewProviderServer(&testProvider{}, []string{"shop"}), issuer.ServerInterceptor(t, "vpn", fulfillmentTestRules))
+	rawConn, err := rpc.DialWithConfig(
+		rpc.ClientConfig{Target: target, Timeout: 2000, DisableBreaker: true},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rawConn.Close() })
+	rawStub := v1.NewFulfillmentServiceClient(rawConn)
+
+	authConn := dialAuthenticated(t, issuer, target, 0)
+	client := fulfillment.NewClient(v1.NewFulfillmentServiceClient(authConn), []string{"shop"})
+	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "shop"), &jwt.BladeClaims{UserID: 17, TenantID: "shop"})
+
+	batchReq := &v1.PreviewPurchaseBatchRequest{
+		BuyerId: "31",
+		Items: []*v1.PreviewPurchaseBatchItem{
+			{ProductId: "51", VersionId: "v1", Quantity: 1},
+			{ProductId: "54", VersionId: "v1", Quantity: 1},
+			{ProductId: "55", VersionId: "v1", Quantity: 1},
+		},
+	}
+	_, err = rawStub.PreviewPurchaseBatch(ctx, batchReq)
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	_, err = client.PreviewPurchaseBatch(tenant.WithTenant(ctx, "other"), batchReq)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	out, err := client.PreviewPurchaseBatch(ctx, batchReq)
+	require.NoError(t, err)
+	require.Len(t, out.GetResults(), 3)
+	require.True(t, out.GetResults()[0].GetEligible())
+	require.Equal(t, "61", out.GetResults()[0].GetPreview().GetTerms().GetDirectRenewal().GetSubscriptionId())
+	require.False(t, out.GetResults()[1].GetEligible())
+	require.Equal(t, "pending_renewals_exist", out.GetResults()[1].GetReason())
+	require.False(t, out.GetResults()[2].GetEligible())
+	require.Equal(t, "version_unavailable", out.GetResults()[2].GetReason())
+
+	_, err = client.PreviewPurchaseBatch(ctx, &v1.PreviewPurchaseBatchRequest{
+		BuyerId: "031",
+		Items:   []*v1.PreviewPurchaseBatchItem{{ProductId: "51", VersionId: "v1", Quantity: 1}},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	_, err = client.PreviewPurchaseBatch(ctx, &v1.PreviewPurchaseBatchRequest{
+		BuyerId: "31",
+		Items:   []*v1.PreviewPurchaseBatchItem{{ProductId: "56", VersionId: "v1", Quantity: 1}},
+	})
 	require.Equal(t, codes.Unavailable, status.Code(err))
 }
 

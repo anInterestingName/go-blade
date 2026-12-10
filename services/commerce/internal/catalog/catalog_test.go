@@ -73,6 +73,30 @@ func (c stubFulfillmentClient) PreviewPurchase(_ context.Context, req *fv1.Previ
 	}, nil
 }
 
+func (c stubFulfillmentClient) PreviewPurchaseBatch(ctx context.Context, req *fv1.PreviewPurchaseBatchRequest, opts ...grpc.CallOption) (*fv1.PreviewPurchaseBatchResponse, error) {
+	results := make([]*fv1.PreviewPurchaseBatchResult, 0, len(req.GetItems()))
+	for _, item := range req.GetItems() {
+		preview, err := c.PreviewPurchase(ctx, &fv1.PreviewPurchaseRequest{
+			BuyerId:   req.GetBuyerId(),
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Quantity:  item.GetQuantity(),
+		}, opts...)
+		if err != nil {
+			return nil, err
+		}
+		reason := preview.GetReason()
+		results = append(results, &fv1.PreviewPurchaseBatchResult{
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Preview:   preview,
+			Reason:    reason,
+			Eligible:  reason == "",
+		})
+	}
+	return &fv1.PreviewPurchaseBatchResponse{Results: results}, nil
+}
+
 func (c stubFulfillmentClient) SubmitFulfillment(context.Context, *fv1.SubmitFulfillmentRequest, ...grpc.CallOption) (*fv1.FulfillmentResult, error) {
 	return &fv1.FulfillmentResult{}, nil
 }

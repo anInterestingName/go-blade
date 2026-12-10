@@ -84,6 +84,21 @@ func checkPurchaseRequest(req *v1.PreviewPurchaseRequest) error {
 	return ValidateVersionRef(req.GetVersionId())
 }
 
+func checkPurchaseBatchRequest(req *v1.PreviewPurchaseBatchRequest) error {
+	if ParseID(req.GetBuyerId()) == 0 || len(req.GetItems()) > 100 {
+		return status.Error(codes.InvalidArgument, "买家标识或批量预检项数量无效")
+	}
+	for _, item := range req.GetItems() {
+		if !validOptionalID(item.GetProductId()) || item.GetQuantity() < 1 || item.GetQuantity() > 100 {
+			return status.Error(codes.InvalidArgument, "商品标识或购买数量无效")
+		}
+		if err := ValidateVersionRef(item.GetVersionId()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validOptionalID(id string) bool { return id == "" || ParseID(id) != 0 }
 
 func validReservation(period *v1.Reservation) bool {
@@ -185,6 +200,61 @@ func checkPurchasePreview(out *v1.PurchasePreview, req *v1.PreviewPurchaseReques
 		}
 	}
 	return nil, status.Error(codes.Unavailable, "购买预览无法核实")
+}
+
+func purchaseBatchItemKey(productID, versionID string) string {
+	return productID + "\x00" + versionID
+}
+
+func checkPurchaseBatchResponse(out *v1.PreviewPurchaseBatchResponse, req *v1.PreviewPurchaseBatchRequest) (*v1.PreviewPurchaseBatchResponse, error) {
+	results := out.GetResults()
+	if len(results) > len(req.GetItems()) {
+		return nil, status.Error(codes.Unavailable, "批量购买预览响应数量无效")
+	}
+	allowed := make(map[string]*v1.PreviewPurchaseBatchItem, len(req.GetItems()))
+	remaining := make(map[string]int, len(req.GetItems()))
+	for _, item := range req.GetItems() {
+		key := purchaseBatchItemKey(item.GetProductId(), item.GetVersionId())
+		allowed[key] = item
+		remaining[key]++
+	}
+	for _, res := range results {
+		key := purchaseBatchItemKey(res.GetProductId(), res.GetVersionId())
+		item, ok := allowed[key]
+		if !ok || remaining[key] <= 0 {
+			return nil, status.Error(codes.Unavailable, "批量购买预览项无法核实")
+		}
+		remaining[key]--
+		if res.GetReason() != "" && !failurePattern.MatchString(res.GetReason()) {
+			return nil, status.Error(codes.Unavailable, "批量购买预览原因无法核实")
+		}
+		if preview := res.GetPreview(); preview != nil {
+			checked, err := checkPurchasePreview(preview, &v1.PreviewPurchaseRequest{
+				BuyerId:   req.GetBuyerId(),
+				ProductId: res.GetProductId(),
+				VersionId: res.GetVersionId(),
+				Quantity:  item.GetQuantity(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			previewReason := checked.GetReason()
+			if res.GetEligible() && (previewReason != "" || res.GetReason() != "") {
+				return nil, status.Error(codes.Unavailable, "批量购买预览资格与原因不一致")
+			}
+			if !res.GetEligible() && previewReason == "" && res.GetReason() == "" {
+				return nil, status.Error(codes.Unavailable, "批量购买预览缺少阻止原因")
+			}
+			if res.GetReason() != "" && previewReason != "" && res.GetReason() != previewReason {
+				return nil, status.Error(codes.Unavailable, "批量购买预览阻止原因不一致")
+			}
+			continue
+		}
+		if res.GetEligible() || res.GetReason() == "" {
+			return nil, status.Error(codes.Unavailable, "批量购买预览结果无法核实")
+		}
+	}
+	return out, nil
 }
 
 func checkSubmitResult(out *v1.FulfillmentResult, req *v1.SubmitFulfillmentRequest) (*v1.FulfillmentResult, error) {

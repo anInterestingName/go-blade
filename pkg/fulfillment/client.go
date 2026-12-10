@@ -99,6 +99,22 @@ func (c *Client) PreviewPurchase(ctx context.Context, req *v1.PreviewPurchaseReq
 	return checkPurchasePreview(out, req)
 }
 
+// PreviewPurchaseBatch 使用专用服务凭证批量读取交付方的买家购买资格。
+func (c *Client) PreviewPurchaseBatch(ctx context.Context, req *v1.PreviewPurchaseBatchRequest) (*v1.PreviewPurchaseBatchResponse, error) {
+	if err := checkPurchaseBatchRequest(req); err != nil {
+		return nil, err
+	}
+	ctx, err := c.call(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.upstream.PreviewPurchaseBatch(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return checkPurchaseBatchResponse(out, req)
+}
+
 // ListEntitlementVersions 查询当前租户的已发布权益分页。
 func (c *Client) ListEntitlementVersions(ctx context.Context, current, size int32) (*v1.ListEntitlementVersionsResponse, error) {
 	current, size, err := Page(current, size)

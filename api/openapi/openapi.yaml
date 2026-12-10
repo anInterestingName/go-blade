@@ -5449,6 +5449,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RegionInfo'
+        total:
+          type: string
+          format: int64
     ListRegionsResponseVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -21488,6 +21491,18 @@ paths:
           schema:
             type: string
         - name: region_level
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: size
           in: query
           required: false
           schema:

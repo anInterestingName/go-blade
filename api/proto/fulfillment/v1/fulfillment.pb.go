@@ -1080,6 +1080,242 @@ func (x *PurchasePreview) GetPendingDowngradeStartsAt() int64 {
 	return 0
 }
 
+// PreviewPurchaseBatchItem 描述批量购买资格预检中的单个待校验权益项。
+type PreviewPurchaseBatchItem struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProductId     string                 `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	VersionId     string                 `protobuf:"bytes,2,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	Quantity      int32                  `protobuf:"varint,3,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PreviewPurchaseBatchItem) Reset() {
+	*x = PreviewPurchaseBatchItem{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewPurchaseBatchItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewPurchaseBatchItem) ProtoMessage() {}
+
+func (x *PreviewPurchaseBatchItem) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewPurchaseBatchItem.ProtoReflect.Descriptor instead.
+func (*PreviewPurchaseBatchItem) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *PreviewPurchaseBatchItem) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *PreviewPurchaseBatchItem) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *PreviewPurchaseBatchItem) GetQuantity() int32 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+// PreviewPurchaseBatchRequest 批量校验指定租户买家购买多个权益版本的资格。
+type PreviewPurchaseBatchRequest struct {
+	state         protoimpl.MessageState      `protogen:"open.v1"`
+	BuyerId       string                      `protobuf:"bytes,1,opt,name=buyer_id,json=buyerId,proto3" json:"buyer_id,omitempty"`
+	Items         []*PreviewPurchaseBatchItem `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PreviewPurchaseBatchRequest) Reset() {
+	*x = PreviewPurchaseBatchRequest{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewPurchaseBatchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewPurchaseBatchRequest) ProtoMessage() {}
+
+func (x *PreviewPurchaseBatchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewPurchaseBatchRequest.ProtoReflect.Descriptor instead.
+func (*PreviewPurchaseBatchRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *PreviewPurchaseBatchRequest) GetBuyerId() string {
+	if x != nil {
+		return x.BuyerId
+	}
+	return ""
+}
+
+func (x *PreviewPurchaseBatchRequest) GetItems() []*PreviewPurchaseBatchItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+// PreviewPurchaseBatchResult 返回批量预检中单项的购买预览快照与资格结论。
+type PreviewPurchaseBatchResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProductId     string                 `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	VersionId     string                 `protobuf:"bytes,2,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	Preview       *PurchasePreview       `protobuf:"bytes,3,opt,name=preview,proto3" json:"preview,omitempty"`
+	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	Eligible      bool                   `protobuf:"varint,5,opt,name=eligible,proto3" json:"eligible,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PreviewPurchaseBatchResult) Reset() {
+	*x = PreviewPurchaseBatchResult{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewPurchaseBatchResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewPurchaseBatchResult) ProtoMessage() {}
+
+func (x *PreviewPurchaseBatchResult) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewPurchaseBatchResult.ProtoReflect.Descriptor instead.
+func (*PreviewPurchaseBatchResult) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *PreviewPurchaseBatchResult) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *PreviewPurchaseBatchResult) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *PreviewPurchaseBatchResult) GetPreview() *PurchasePreview {
+	if x != nil {
+		return x.Preview
+	}
+	return nil
+}
+
+func (x *PreviewPurchaseBatchResult) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *PreviewPurchaseBatchResult) GetEligible() bool {
+	if x != nil {
+		return x.Eligible
+	}
+	return false
+}
+
+// PreviewPurchaseBatchResponse 返回批量购买资格预检结果列表。
+type PreviewPurchaseBatchResponse struct {
+	state         protoimpl.MessageState        `protogen:"open.v1"`
+	Results       []*PreviewPurchaseBatchResult `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PreviewPurchaseBatchResponse) Reset() {
+	*x = PreviewPurchaseBatchResponse{}
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewPurchaseBatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewPurchaseBatchResponse) ProtoMessage() {}
+
+func (x *PreviewPurchaseBatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewPurchaseBatchResponse.ProtoReflect.Descriptor instead.
+func (*PreviewPurchaseBatchResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *PreviewPurchaseBatchResponse) GetResults() []*PreviewPurchaseBatchResult {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
 // SubmitFulfillmentRequest 以商城成交快照发起幂等履约。
 type SubmitFulfillmentRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1098,7 +1334,7 @@ type SubmitFulfillmentRequest struct {
 
 func (x *SubmitFulfillmentRequest) Reset() {
 	*x = SubmitFulfillmentRequest{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1110,7 +1346,7 @@ func (x *SubmitFulfillmentRequest) String() string {
 func (*SubmitFulfillmentRequest) ProtoMessage() {}
 
 func (x *SubmitFulfillmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[12]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1123,7 +1359,7 @@ func (x *SubmitFulfillmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitFulfillmentRequest.ProtoReflect.Descriptor instead.
 func (*SubmitFulfillmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SubmitFulfillmentRequest) GetFulfillmentId() string {
@@ -1186,7 +1422,7 @@ type GetFulfillmentRequest struct {
 
 func (x *GetFulfillmentRequest) Reset() {
 	*x = GetFulfillmentRequest{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[13]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1198,7 +1434,7 @@ func (x *GetFulfillmentRequest) String() string {
 func (*GetFulfillmentRequest) ProtoMessage() {}
 
 func (x *GetFulfillmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[13]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1211,7 +1447,7 @@ func (x *GetFulfillmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFulfillmentRequest.ProtoReflect.Descriptor instead.
 func (*GetFulfillmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GetFulfillmentRequest) GetFulfillmentId() string {
@@ -1252,7 +1488,7 @@ type FulfillmentResult struct {
 
 func (x *FulfillmentResult) Reset() {
 	*x = FulfillmentResult{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[14]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1264,7 +1500,7 @@ func (x *FulfillmentResult) String() string {
 func (*FulfillmentResult) ProtoMessage() {}
 
 func (x *FulfillmentResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[14]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1277,7 +1513,7 @@ func (x *FulfillmentResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FulfillmentResult.ProtoReflect.Descriptor instead.
 func (*FulfillmentResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *FulfillmentResult) GetFulfillmentId() string {
@@ -1363,7 +1599,7 @@ type CancelFulfillmentRequest struct {
 
 func (x *CancelFulfillmentRequest) Reset() {
 	*x = CancelFulfillmentRequest{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[15]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1375,7 +1611,7 @@ func (x *CancelFulfillmentRequest) String() string {
 func (*CancelFulfillmentRequest) ProtoMessage() {}
 
 func (x *CancelFulfillmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[15]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1388,7 +1624,7 @@ func (x *CancelFulfillmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelFulfillmentRequest.ProtoReflect.Descriptor instead.
 func (*CancelFulfillmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *CancelFulfillmentRequest) GetFulfillmentId() string {
@@ -1433,7 +1669,7 @@ type CancelFulfillmentResult struct {
 
 func (x *CancelFulfillmentResult) Reset() {
 	*x = CancelFulfillmentResult{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[16]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1445,7 +1681,7 @@ func (x *CancelFulfillmentResult) String() string {
 func (*CancelFulfillmentResult) ProtoMessage() {}
 
 func (x *CancelFulfillmentResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[16]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1458,7 +1694,7 @@ func (x *CancelFulfillmentResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelFulfillmentResult.ProtoReflect.Descriptor instead.
 func (*CancelFulfillmentResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CancelFulfillmentResult) GetFulfillmentId() string {
@@ -1507,7 +1743,7 @@ type GetBuyerFulfillmentActionsRequest struct {
 
 func (x *GetBuyerFulfillmentActionsRequest) Reset() {
 	*x = GetBuyerFulfillmentActionsRequest{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[17]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1519,7 +1755,7 @@ func (x *GetBuyerFulfillmentActionsRequest) String() string {
 func (*GetBuyerFulfillmentActionsRequest) ProtoMessage() {}
 
 func (x *GetBuyerFulfillmentActionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[17]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1532,7 +1768,7 @@ func (x *GetBuyerFulfillmentActionsRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use GetBuyerFulfillmentActionsRequest.ProtoReflect.Descriptor instead.
 func (*GetBuyerFulfillmentActionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GetBuyerFulfillmentActionsRequest) GetBuyerId() string {
@@ -1566,7 +1802,7 @@ type BuyerFulfillmentAction struct {
 
 func (x *BuyerFulfillmentAction) Reset() {
 	*x = BuyerFulfillmentAction{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[18]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1578,7 +1814,7 @@ func (x *BuyerFulfillmentAction) String() string {
 func (*BuyerFulfillmentAction) ProtoMessage() {}
 
 func (x *BuyerFulfillmentAction) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[18]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1591,7 +1827,7 @@ func (x *BuyerFulfillmentAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuyerFulfillmentAction.ProtoReflect.Descriptor instead.
 func (*BuyerFulfillmentAction) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *BuyerFulfillmentAction) GetFulfillmentId() string {
@@ -1660,7 +1896,7 @@ type GetBuyerFulfillmentActionsResponse struct {
 
 func (x *GetBuyerFulfillmentActionsResponse) Reset() {
 	*x = GetBuyerFulfillmentActionsResponse{}
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[19]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1672,7 +1908,7 @@ func (x *GetBuyerFulfillmentActionsResponse) String() string {
 func (*GetBuyerFulfillmentActionsResponse) ProtoMessage() {}
 
 func (x *GetBuyerFulfillmentActionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[19]
+	mi := &file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1685,7 +1921,7 @@ func (x *GetBuyerFulfillmentActionsResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use GetBuyerFulfillmentActionsResponse.ProtoReflect.Descriptor instead.
 func (*GetBuyerFulfillmentActionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GetBuyerFulfillmentActionsResponse) GetActions() []*BuyerFulfillmentAction {
@@ -1780,7 +2016,26 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"\x19pending_renewal_order_ids\x18\n" +
 	" \x03(\tR\x16pendingRenewalOrderIds\x12;\n" +
 	"\x1apending_downgrade_order_id\x18\v \x01(\tR\x17pendingDowngradeOrderId\x12=\n" +
-	"\x1bpending_downgrade_starts_at\x18\f \x01(\x03R\x18pendingDowngradeStartsAt\"\x97\x02\n" +
+	"\x1bpending_downgrade_starts_at\x18\f \x01(\x03R\x18pendingDowngradeStartsAt\"t\n" +
+	"\x18PreviewPurchaseBatchItem\x12\x1d\n" +
+	"\n" +
+	"product_id\x18\x01 \x01(\tR\tproductId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x02 \x01(\tR\tversionId\x12\x1a\n" +
+	"\bquantity\x18\x03 \x01(\x05R\bquantity\"x\n" +
+	"\x1bPreviewPurchaseBatchRequest\x12\x19\n" +
+	"\bbuyer_id\x18\x01 \x01(\tR\abuyerId\x12>\n" +
+	"\x05items\x18\x02 \x03(\v2(.fulfillment.v1.PreviewPurchaseBatchItemR\x05items\"\xc9\x01\n" +
+	"\x1aPreviewPurchaseBatchResult\x12\x1d\n" +
+	"\n" +
+	"product_id\x18\x01 \x01(\tR\tproductId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x02 \x01(\tR\tversionId\x129\n" +
+	"\apreview\x18\x03 \x01(\v2\x1f.fulfillment.v1.PurchasePreviewR\apreview\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x1a\n" +
+	"\beligible\x18\x05 \x01(\bR\beligible\"d\n" +
+	"\x1cPreviewPurchaseBatchResponse\x12D\n" +
+	"\aresults\x18\x01 \x03(\v2*.fulfillment.v1.PreviewPurchaseBatchResultR\aresults\"\x97\x02\n" +
 	"\x18SubmitFulfillmentRequest\x12%\n" +
 	"\x0efulfillment_id\x18\x01 \x01(\tR\rfulfillmentId\x12\x19\n" +
 	"\border_id\x18\x02 \x01(\tR\aorderId\x12\x19\n" +
@@ -1852,11 +2107,12 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"\n" +
 	"CANCELLING\x10\x01\x12\r\n" +
 	"\tCANCELLED\x10\x02\x12\f\n" +
-	"\bREJECTED\x10\x032\xbe\a\n" +
+	"\bREJECTED\x10\x032\xc6\b\n" +
 	"\x12FulfillmentService\x12\x8e\x01\n" +
 	"\x17ListEntitlementVersions\x12..fulfillment.v1.ListEntitlementVersionsRequest\x1a/.fulfillment.v1.ListEntitlementVersionsResponse\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12}\n" +
 	"\x15GetEntitlementVersion\x12,.fulfillment.v1.GetEntitlementVersionRequest\x1a\".fulfillment.v1.EntitlementVersion\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12n\n" +
-	"\x0fPreviewPurchase\x12&.fulfillment.v1.PreviewPurchaseRequest\x1a\x1f.fulfillment.v1.PurchasePreview\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12v\n" +
+	"\x0fPreviewPurchase\x12&.fulfillment.v1.PreviewPurchaseRequest\x1a\x1f.fulfillment.v1.PurchasePreview\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12\x85\x01\n" +
+	"\x14PreviewPurchaseBatch\x12+.fulfillment.v1.PreviewPurchaseBatchRequest\x1a,.fulfillment.v1.PreviewPurchaseBatchResponse\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12v\n" +
 	"\x11SubmitFulfillment\x12(.fulfillment.v1.SubmitFulfillmentRequest\x1a!.fulfillment.v1.FulfillmentResult\"\x14\x92\xb5\x18\x10\x1a\x0e\b\x03\x12\bcommerce \x00\x12n\n" +
 	"\x0eGetFulfillment\x12%.fulfillment.v1.GetFulfillmentRequest\x1a!.fulfillment.v1.FulfillmentResult\"\x12\x92\xb5\x18\x0e\x1a\f\b\x03\x12\bcommerce\x12|\n" +
 	"\x11CancelFulfillment\x12(.fulfillment.v1.CancelFulfillmentRequest\x1a'.fulfillment.v1.CancelFulfillmentResult\"\x14\x92\xb5\x18\x10\x1a\x0e\b\x03\x12\bcommerce \x00\x12\x97\x01\n" +
@@ -1876,7 +2132,7 @@ func file_api_proto_fulfillment_v1_fulfillment_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_fulfillment_v1_fulfillment_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_api_proto_fulfillment_v1_fulfillment_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_api_proto_fulfillment_v1_fulfillment_proto_goTypes = []any{
 	(EntitlementVersionPurpose)(0),             // 0: fulfillment.v1.EntitlementVersionPurpose
 	(FulfillmentStatus)(0),                     // 1: fulfillment.v1.FulfillmentStatus
@@ -1893,14 +2149,18 @@ var file_api_proto_fulfillment_v1_fulfillment_proto_goTypes = []any{
 	(*DirectRenewal)(nil),                      // 12: fulfillment.v1.DirectRenewal
 	(*Reservation)(nil),                        // 13: fulfillment.v1.Reservation
 	(*PurchasePreview)(nil),                    // 14: fulfillment.v1.PurchasePreview
-	(*SubmitFulfillmentRequest)(nil),           // 15: fulfillment.v1.SubmitFulfillmentRequest
-	(*GetFulfillmentRequest)(nil),              // 16: fulfillment.v1.GetFulfillmentRequest
-	(*FulfillmentResult)(nil),                  // 17: fulfillment.v1.FulfillmentResult
-	(*CancelFulfillmentRequest)(nil),           // 18: fulfillment.v1.CancelFulfillmentRequest
-	(*CancelFulfillmentResult)(nil),            // 19: fulfillment.v1.CancelFulfillmentResult
-	(*GetBuyerFulfillmentActionsRequest)(nil),  // 20: fulfillment.v1.GetBuyerFulfillmentActionsRequest
-	(*BuyerFulfillmentAction)(nil),             // 21: fulfillment.v1.BuyerFulfillmentAction
-	(*GetBuyerFulfillmentActionsResponse)(nil), // 22: fulfillment.v1.GetBuyerFulfillmentActionsResponse
+	(*PreviewPurchaseBatchItem)(nil),           // 15: fulfillment.v1.PreviewPurchaseBatchItem
+	(*PreviewPurchaseBatchRequest)(nil),        // 16: fulfillment.v1.PreviewPurchaseBatchRequest
+	(*PreviewPurchaseBatchResult)(nil),         // 17: fulfillment.v1.PreviewPurchaseBatchResult
+	(*PreviewPurchaseBatchResponse)(nil),       // 18: fulfillment.v1.PreviewPurchaseBatchResponse
+	(*SubmitFulfillmentRequest)(nil),           // 19: fulfillment.v1.SubmitFulfillmentRequest
+	(*GetFulfillmentRequest)(nil),              // 20: fulfillment.v1.GetFulfillmentRequest
+	(*FulfillmentResult)(nil),                  // 21: fulfillment.v1.FulfillmentResult
+	(*CancelFulfillmentRequest)(nil),           // 22: fulfillment.v1.CancelFulfillmentRequest
+	(*CancelFulfillmentResult)(nil),            // 23: fulfillment.v1.CancelFulfillmentResult
+	(*GetBuyerFulfillmentActionsRequest)(nil),  // 24: fulfillment.v1.GetBuyerFulfillmentActionsRequest
+	(*BuyerFulfillmentAction)(nil),             // 25: fulfillment.v1.BuyerFulfillmentAction
+	(*GetBuyerFulfillmentActionsResponse)(nil), // 26: fulfillment.v1.GetBuyerFulfillmentActionsResponse
 }
 var file_api_proto_fulfillment_v1_fulfillment_proto_depIdxs = []int32{
 	3,  // 0: fulfillment.v1.EntitlementVersion.display_items:type_name -> fulfillment.v1.DisplayItem
@@ -1912,30 +2172,35 @@ var file_api_proto_fulfillment_v1_fulfillment_proto_depIdxs = []int32{
 	11, // 6: fulfillment.v1.PurchaseTerms.downgrade:type_name -> fulfillment.v1.DowngradeTerms
 	9,  // 7: fulfillment.v1.PurchasePreview.terms:type_name -> fulfillment.v1.PurchaseTerms
 	4,  // 8: fulfillment.v1.PurchasePreview.version:type_name -> fulfillment.v1.EntitlementVersion
-	9,  // 9: fulfillment.v1.SubmitFulfillmentRequest.purchase_terms:type_name -> fulfillment.v1.PurchaseTerms
-	1,  // 10: fulfillment.v1.FulfillmentResult.status:type_name -> fulfillment.v1.FulfillmentStatus
-	13, // 11: fulfillment.v1.FulfillmentResult.reservation:type_name -> fulfillment.v1.Reservation
-	2,  // 12: fulfillment.v1.CancelFulfillmentResult.status:type_name -> fulfillment.v1.CancelStatus
-	21, // 13: fulfillment.v1.GetBuyerFulfillmentActionsResponse.actions:type_name -> fulfillment.v1.BuyerFulfillmentAction
-	5,  // 14: fulfillment.v1.FulfillmentService.ListEntitlementVersions:input_type -> fulfillment.v1.ListEntitlementVersionsRequest
-	7,  // 15: fulfillment.v1.FulfillmentService.GetEntitlementVersion:input_type -> fulfillment.v1.GetEntitlementVersionRequest
-	8,  // 16: fulfillment.v1.FulfillmentService.PreviewPurchase:input_type -> fulfillment.v1.PreviewPurchaseRequest
-	15, // 17: fulfillment.v1.FulfillmentService.SubmitFulfillment:input_type -> fulfillment.v1.SubmitFulfillmentRequest
-	16, // 18: fulfillment.v1.FulfillmentService.GetFulfillment:input_type -> fulfillment.v1.GetFulfillmentRequest
-	18, // 19: fulfillment.v1.FulfillmentService.CancelFulfillment:input_type -> fulfillment.v1.CancelFulfillmentRequest
-	20, // 20: fulfillment.v1.FulfillmentService.GetBuyerFulfillmentActions:input_type -> fulfillment.v1.GetBuyerFulfillmentActionsRequest
-	6,  // 21: fulfillment.v1.FulfillmentService.ListEntitlementVersions:output_type -> fulfillment.v1.ListEntitlementVersionsResponse
-	4,  // 22: fulfillment.v1.FulfillmentService.GetEntitlementVersion:output_type -> fulfillment.v1.EntitlementVersion
-	14, // 23: fulfillment.v1.FulfillmentService.PreviewPurchase:output_type -> fulfillment.v1.PurchasePreview
-	17, // 24: fulfillment.v1.FulfillmentService.SubmitFulfillment:output_type -> fulfillment.v1.FulfillmentResult
-	17, // 25: fulfillment.v1.FulfillmentService.GetFulfillment:output_type -> fulfillment.v1.FulfillmentResult
-	19, // 26: fulfillment.v1.FulfillmentService.CancelFulfillment:output_type -> fulfillment.v1.CancelFulfillmentResult
-	22, // 27: fulfillment.v1.FulfillmentService.GetBuyerFulfillmentActions:output_type -> fulfillment.v1.GetBuyerFulfillmentActionsResponse
-	21, // [21:28] is the sub-list for method output_type
-	14, // [14:21] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	15, // 9: fulfillment.v1.PreviewPurchaseBatchRequest.items:type_name -> fulfillment.v1.PreviewPurchaseBatchItem
+	14, // 10: fulfillment.v1.PreviewPurchaseBatchResult.preview:type_name -> fulfillment.v1.PurchasePreview
+	17, // 11: fulfillment.v1.PreviewPurchaseBatchResponse.results:type_name -> fulfillment.v1.PreviewPurchaseBatchResult
+	9,  // 12: fulfillment.v1.SubmitFulfillmentRequest.purchase_terms:type_name -> fulfillment.v1.PurchaseTerms
+	1,  // 13: fulfillment.v1.FulfillmentResult.status:type_name -> fulfillment.v1.FulfillmentStatus
+	13, // 14: fulfillment.v1.FulfillmentResult.reservation:type_name -> fulfillment.v1.Reservation
+	2,  // 15: fulfillment.v1.CancelFulfillmentResult.status:type_name -> fulfillment.v1.CancelStatus
+	25, // 16: fulfillment.v1.GetBuyerFulfillmentActionsResponse.actions:type_name -> fulfillment.v1.BuyerFulfillmentAction
+	5,  // 17: fulfillment.v1.FulfillmentService.ListEntitlementVersions:input_type -> fulfillment.v1.ListEntitlementVersionsRequest
+	7,  // 18: fulfillment.v1.FulfillmentService.GetEntitlementVersion:input_type -> fulfillment.v1.GetEntitlementVersionRequest
+	8,  // 19: fulfillment.v1.FulfillmentService.PreviewPurchase:input_type -> fulfillment.v1.PreviewPurchaseRequest
+	16, // 20: fulfillment.v1.FulfillmentService.PreviewPurchaseBatch:input_type -> fulfillment.v1.PreviewPurchaseBatchRequest
+	19, // 21: fulfillment.v1.FulfillmentService.SubmitFulfillment:input_type -> fulfillment.v1.SubmitFulfillmentRequest
+	20, // 22: fulfillment.v1.FulfillmentService.GetFulfillment:input_type -> fulfillment.v1.GetFulfillmentRequest
+	22, // 23: fulfillment.v1.FulfillmentService.CancelFulfillment:input_type -> fulfillment.v1.CancelFulfillmentRequest
+	24, // 24: fulfillment.v1.FulfillmentService.GetBuyerFulfillmentActions:input_type -> fulfillment.v1.GetBuyerFulfillmentActionsRequest
+	6,  // 25: fulfillment.v1.FulfillmentService.ListEntitlementVersions:output_type -> fulfillment.v1.ListEntitlementVersionsResponse
+	4,  // 26: fulfillment.v1.FulfillmentService.GetEntitlementVersion:output_type -> fulfillment.v1.EntitlementVersion
+	14, // 27: fulfillment.v1.FulfillmentService.PreviewPurchase:output_type -> fulfillment.v1.PurchasePreview
+	18, // 28: fulfillment.v1.FulfillmentService.PreviewPurchaseBatch:output_type -> fulfillment.v1.PreviewPurchaseBatchResponse
+	21, // 29: fulfillment.v1.FulfillmentService.SubmitFulfillment:output_type -> fulfillment.v1.FulfillmentResult
+	21, // 30: fulfillment.v1.FulfillmentService.GetFulfillment:output_type -> fulfillment.v1.FulfillmentResult
+	23, // 31: fulfillment.v1.FulfillmentService.CancelFulfillment:output_type -> fulfillment.v1.CancelFulfillmentResult
+	26, // 32: fulfillment.v1.FulfillmentService.GetBuyerFulfillmentActions:output_type -> fulfillment.v1.GetBuyerFulfillmentActionsResponse
+	25, // [25:33] is the sub-list for method output_type
+	17, // [17:25] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_fulfillment_v1_fulfillment_proto_init() }
@@ -1949,7 +2214,7 @@ func file_api_proto_fulfillment_v1_fulfillment_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc), len(file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   20,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
