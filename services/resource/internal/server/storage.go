@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func storageFingerprint(c oss.Config) string {
@@ -109,7 +110,10 @@ func validateStorage(ctx context.Context, m model.OssConfig, base oss.Config) er
 }
 
 func (s *ResourceServer) providerForConfig(ctx context.Context, row model.OssConfig) (oss.Provider, error) {
-	cfg := modelStorageConfig(row, s.svcCtx.Config.OSS)
+	return s.providerForModelConfig(ctx, row, modelStorageConfig(row, s.svcCtx.Config.OSS))
+}
+
+func (s *ResourceServer) providerForModelConfig(ctx context.Context, row model.OssConfig, cfg oss.Config) (oss.Provider, error) {
 	// 摘要包含密钥以使轮换立即生效，但摘要和密钥均不返回客户端。
 	raw, _ := json.Marshal(cfg)
 	h := sha256.Sum256(raw)
@@ -129,9 +133,10 @@ func (s *ResourceServer) uploadStorage(ctx context.Context, db *gorm.DB, code st
 		}
 		err := q.Order("id desc").First(&row).Error
 		if err == nil {
-			p, err := s.providerForConfig(ctx, row)
+			cfg := modelStorageConfig(row, s.svcCtx.Config.OSS)
+			p, err := s.providerForModelConfig(ctx, row, cfg)
 			identity.StorageConfigID = row.ID
-			identity.StorageFingerprint = storageFingerprint(modelStorageConfig(row, s.svcCtx.Config.OSS))
+			identity.StorageFingerprint = storageFingerprint(cfg)
 			return p, identity, err
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -152,23 +157,52 @@ func (s *ResourceServer) attachmentProvider(ctx context.Context, a model.Attach)
 }
 
 func (s *ResourceServer) attachmentProviderDB(ctx context.Context, db *gorm.DB, a model.Attach) (oss.Provider, error) {
+	p, _, err := s.attachmentProviderConfigDB(ctx, db, a)
+	return p, err
+}
+
+func (s *ResourceServer) resolveAttachmentConfigDB(ctx context.Context, db *gorm.DB, a model.Attach, lockShare bool) (*model.OssConfig, oss.Config, error) {
 	if a.StorageFingerprint == "" {
-		return nil, status.Error(codes.FailedPrecondition, "存量附件尚未核对原存储归属")
+		return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "存量附件尚未核对原存储归属")
 	}
 	if a.StorageConfigID == 0 {
-		if a.StorageFingerprint != storageFingerprint(s.svcCtx.Config.OSS) || s.svcCtx.DefaultProvider == nil {
-			return nil, status.Error(codes.FailedPrecondition, "原默认存储已变更，请恢复原存储配置")
+		cfg := s.svcCtx.Config.OSS
+		if a.StorageFingerprint != storageFingerprint(cfg) {
+			return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "原默认存储已变更，请恢复原存储配置")
 		}
-		return s.svcCtx.DefaultProvider, nil
+		return nil, cfg, nil
 	}
 	var row model.OssConfig
-	if err := db.WithContext(ctx).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), a.StorageConfigID).First(&row).Error; err != nil {
-		return nil, status.Error(codes.FailedPrecondition, "原存储配置不可用")
+	q := db.WithContext(ctx)
+	if lockShare {
+		q = q.Clauses(clause.Locking{Strength: "SHARE"})
 	}
-	if a.StorageFingerprint != storageFingerprint(modelStorageConfig(row, s.svcCtx.Config.OSS)) {
-		return nil, status.Error(codes.FailedPrecondition, "附件原存储位置已变更")
+	if err := q.Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), a.StorageConfigID).First(&row).Error; err != nil {
+		return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "原存储配置不可用")
 	}
-	return s.providerForConfig(ctx, row)
+	cfg := modelStorageConfig(row, s.svcCtx.Config.OSS)
+	if a.StorageFingerprint != storageFingerprint(cfg) {
+		return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "附件原存储位置已变更")
+	}
+	return &row, cfg, nil
+}
+
+func (s *ResourceServer) attachmentProviderConfigDB(ctx context.Context, db *gorm.DB, a model.Attach) (oss.Provider, oss.Config, error) {
+	row, cfg, err := s.resolveAttachmentConfigDB(ctx, db, a, false)
+	if err != nil {
+		return nil, oss.Config{}, err
+	}
+	if row == nil {
+		if s.svcCtx.DefaultProvider == nil {
+			return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "原默认存储已变更，请恢复原存储配置")
+		}
+		return s.svcCtx.DefaultProvider, cfg, nil
+	}
+	p, err := s.providerForModelConfig(ctx, *row, cfg)
+	if err != nil {
+		return nil, oss.Config{}, err
+	}
+	return p, cfg, nil
 }
 
 func (s *ResourceServer) findAttachment(ctx context.Context, key string) (model.Attach, error) {

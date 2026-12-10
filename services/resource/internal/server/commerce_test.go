@@ -3,13 +3,18 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,12 +27,14 @@ import (
 	"github.com/go-blade/services/resource/internal/config"
 	"github.com/go-blade/services/resource/internal/model"
 	"github.com/go-blade/services/resource/internal/svc"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -165,9 +172,14 @@ func exerciseCommercePrivateResource(t *testing.T, s *ResourceServer, cfg config
 	if e := os.WriteFile(filepath.Join(cfg.OSS.BaseDir, filepath.FromSlash(key)), []byte("synthetic changed contents"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	_, e = s.SignCommerceAsset(trusted, &v1.SignCommerceAssetRequest{AttachId: id, ResourceVersion: bound.ResourceVersion, EntitlementId: 99, BuyerId: 8, Expires: 60})
-	if e == nil {
-		t.Fatal("mutated version signed")
+	mutatedSigned, e := s.SignCommerceAsset(trusted, &v1.SignCommerceAssetRequest{AttachId: id, ResourceVersion: bound.ResourceVersion, EntitlementId: 99, BuyerId: 8, Expires: 60})
+	if e != nil {
+		t.Fatal(e)
+	}
+	mutatedLink, _ := url.Parse(mutatedSigned.Url)
+	mutatedExpiry, _ := strconv.ParseInt(mutatedLink.Query().Get("expires"), 10, 64)
+	if _, e = s.GetFile(context.Background(), &v1.GetFileRequest{ObjectKey: key, Expires: mutatedExpiry, Signature: mutatedLink.Query().Get("signature")}); status.Code(e) != codes.FailedPrecondition {
+		t.Fatalf("mutated version downloaded: %v", e)
 	}
 }
 
@@ -236,4 +248,317 @@ func TestCommerceResourcePlainRPC(t *testing.T) {
 	if _, err := client.GetCommerceCover(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up.Attach.Id}); status.Code(err) != codes.NotFound {
 		t.Fatalf("private file exposed through cover RPC: %v", err)
 	}
+}
+
+// TestSignCommerceAsset_ZeroObjectReadsAndLegacyEmptySHA256 验证 SignCommerceAsset 不触发磁盘读盘，且安全拦截空/非法 content_sha256。
+func TestSignCommerceAsset_ZeroObjectReadsAndLegacyEmptySHA256(t *testing.T) {
+	s, cfg := privateResource(t)
+	ctx := commerceIdentity(resourceActor())
+
+	up, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "asset.txt", Content: []byte("private binary payload")})
+	require.NoError(t, err)
+	bound, err := s.RegisterCommerceAsset(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up.Attach.Id})
+	require.NoError(t, err)
+
+	// 删除物理对象文件后 SignCommerceAsset 仍应基于库内 content_sha256 正常签发（证明 0 次对象读盘/Stat），而 GetFile 读盘会拦截。
+	diskPath := filepath.Join(cfg.OSS.BaseDir, filepath.FromSlash(up.Attach.Name))
+	require.NoError(t, os.Remove(diskPath))
+
+	signed, err := s.SignCommerceAsset(ctx, &v1.SignCommerceAssetRequest{
+		AttachId:        up.Attach.Id,
+		ResourceVersion: bound.ResourceVersion,
+		EntitlementId:   1001,
+		BuyerId:         8,
+		Expires:         60,
+	})
+	require.NoError(t, err)
+	link, err := url.Parse(signed.Url)
+	require.NoError(t, err)
+	expiry, err := strconv.ParseInt(link.Query().Get("expires"), 10, 64)
+	require.NoError(t, err)
+	_, err = s.GetFile(context.Background(), &v1.GetFileRequest{
+		ObjectKey: up.Attach.Name,
+		Expires:   expiry,
+		Signature: link.Query().Get("signature"),
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+
+	// 存量空 content_sha256（含 CHAR(64) 空格填充）与非法哈希必须被 SignCommerceAsset 安全拒绝。
+	for _, legacySHA := range []string{"", strings.Repeat(" ", 64), "not-a-valid-sha256"} {
+		require.NoError(t, s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).
+			Where("tenant_id = ? AND id = ?", "shop", up.Attach.Id).
+			Update("content_sha256", legacySHA).Error)
+		_, err = s.SignCommerceAsset(ctx, &v1.SignCommerceAssetRequest{
+			AttachId:        up.Attach.Id,
+			ResourceVersion: bound.ResourceVersion,
+			EntitlementId:   1001,
+			BuyerId:         8,
+			Expires:         60,
+		})
+		require.Equal(t, codes.FailedPrecondition, status.Code(err), "must reject legacy/invalid content_sha256=%q", legacySHA)
+	}
+}
+
+// TestGetFile_SingleOssQueryForCommercePrivate 验证 commerce_private 且 storage_config_id > 0 时 GetFile 仅执行 1 次 blade_oss 查询。
+func TestGetFile_SingleOssQueryForCommercePrivate(t *testing.T) {
+	s, cfg := privateResource(t)
+	ctx := commerceIdentity(resourceActor())
+
+	storeDir := filepath.Join(cfg.OSS.BaseDir, "tenant-store")
+	savedCfg, err := s.SaveOssConfig(ctx, &v1.SaveOssConfigRequest{
+		Category:  "local",
+		OssCode:   "private-store",
+		BaseDir:   storeDir,
+		SecretKey: "tenant-store-secret",
+	})
+	require.NoError(t, err)
+	_, err = s.EnableOssConfig(ctx, &v1.EnableOssConfigRequest{Id: savedCfg.Id})
+	require.NoError(t, err)
+
+	payload := []byte("commerce private configured store payload")
+	up, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "configured.txt", Content: payload})
+	require.NoError(t, err)
+	require.Equal(t, savedCfg.Id, up.Attach.StorageConfigId)
+
+	bound, err := s.RegisterCommerceAsset(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up.Attach.Id})
+	require.NoError(t, err)
+	signed, err := s.SignCommerceAsset(ctx, &v1.SignCommerceAssetRequest{
+		AttachId:        up.Attach.Id,
+		ResourceVersion: bound.ResourceVersion,
+		EntitlementId:   88,
+		BuyerId:         8,
+		Expires:         60,
+	})
+	require.NoError(t, err)
+
+	link, err := url.Parse(signed.Url)
+	require.NoError(t, err)
+	expiry, err := strconv.ParseInt(link.Query().Get("expires"), 10, 64)
+	require.NoError(t, err)
+
+	var ossQueries atomic.Int64
+	require.NoError(t, s.svcCtx.DB.Callback().Query().Before("gorm:query").Register("test:count_oss_queries", func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "blade_oss" {
+			ossQueries.Add(1)
+		}
+	}))
+	defer func() { _ = s.svcCtx.DB.Callback().Query().Remove("test:count_oss_queries") }()
+
+	got, err := s.GetFile(context.Background(), &v1.GetFileRequest{
+		ObjectKey: up.Attach.Name,
+		Expires:   expiry,
+		Signature: link.Query().Get("signature"),
+	})
+	require.NoError(t, err)
+	require.Equal(t, payload, got.Content)
+	require.EqualValues(t, 1, ossQueries.Load(), "GetFile should query blade_oss only once for commerce_private")
+}
+
+// TestRegisterCommerceAsset_ValidateOutsideForUpdateAndTOCTOU 验证 RegisterCommerceAsset 在 FOR UPDATE 锁外校验并在锁内防 DeleteAttaches TOCTOU 与元数据漂移。
+func TestRegisterCommerceAsset_ValidateOutsideForUpdateAndTOCTOU(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "register-toctou.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
+
+	s, cfg := privateResourceForDB(t, db)
+	ctx := commerceIdentity(resourceActor())
+
+	// 1. 验证 objectDigest 在 FOR UPDATE 锁与数据库事务之外执行（单连接下可在钩子中并发执行 DB 查询不死锁）。
+	up1, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "outside-lock.txt", Content: []byte("outside lock payload")})
+	require.NoError(t, err)
+
+	var forUpdateSeen atomic.Bool
+	var digestCheckedOutsideLock atomic.Bool
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:register_for_update_order", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "blade_attach" {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok && lk.Strength == "UPDATE" {
+				forUpdateSeen.Store(true)
+			}
+		}
+	}))
+	s.testOnObjectDigest = func() {
+		require.False(t, forUpdateSeen.Load(), "objectDigest must run before FOR UPDATE lock")
+		var count int64
+		require.NoError(t, db.Session(&gorm.Session{NewDB: true}).WithContext(ctx).Model(&model.Attach{}).Where("id = ?", up1.Attach.Id).Count(&count).Error)
+		require.EqualValues(t, 1, count)
+		digestCheckedOutsideLock.Store(true)
+	}
+	bound, err := s.RegisterCommerceAsset(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up1.Attach.Id})
+	require.NoError(t, err)
+	require.NotEmpty(t, bound.ResourceVersion)
+	require.True(t, digestCheckedOutsideLock.Load())
+	s.testOnObjectDigest = nil
+	require.NoError(t, db.Callback().Query().Remove("test:register_for_update_order"))
+
+	// 2. 验证 TOCTOU 防护：事务外摘要通过后，若 DeleteAttaches 在进入 FOR UPDATE 前物理删去磁盘文件，锁内 Stat 必须拦截且不冻结用途。
+	up2, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "toctou-delete.txt", Content: []byte("delete race payload")})
+	require.NoError(t, err)
+	var deletedBeforeLock atomic.Bool
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:register_toctou_delete", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "blade_attach" {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok && lk.Strength == "UPDATE" && deletedBeforeLock.CompareAndSwap(false, true) {
+				_ = os.Remove(filepath.Join(cfg.OSS.BaseDir, filepath.FromSlash(up2.Attach.Name)))
+			}
+		}
+	}))
+	_, err = s.RegisterCommerceAsset(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up2.Attach.Id})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.NoError(t, db.Callback().Query().Remove("test:register_toctou_delete"))
+	var row2 model.Attach
+	require.NoError(t, db.WithContext(ctx).Where("id = ?", up2.Attach.Id).Take(&row2).Error)
+	require.Equal(t, "general", row2.Purpose, "deleted object must not be promoted to commerce_private")
+
+	// 3. 验证元数据漂移防护：事务外校验期间若 original_name 发生并发变更，锁内复核必须拒绝。
+	up3, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "drift.txt", Content: []byte("drift payload")})
+	require.NoError(t, err)
+	var drifted atomic.Bool
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:register_drift", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "blade_attach" {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok && lk.Strength == "UPDATE" && drifted.CompareAndSwap(false, true) {
+				_ = tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx).Model(&model.Attach{}).
+					Where("id = ?", up3.Attach.Id).Update("original_name", "mutated.txt").Error
+			}
+		}
+	}))
+	_, err = s.RegisterCommerceAsset(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up3.Attach.Id})
+	require.Equal(t, codes.Aborted, status.Code(err))
+	require.NoError(t, db.Callback().Query().Remove("test:register_drift"))
+}
+
+type coverSpyProvider struct {
+	oss.Provider
+	onGet func()
+}
+
+func (p *coverSpyProvider) GetObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	if p.onGet != nil {
+		p.onGet()
+	}
+	return p.Provider.GetObject(ctx, key)
+}
+
+// TestValidateCommerceCover_ValidateOutsideForUpdateAndTOCTOU 验证 ValidateCommerceCover 在 FOR UPDATE 锁外读取光栅校验并在锁内防 DeleteAttaches TOCTOU 与漂移。
+func TestValidateCommerceCover_ValidateOutsideForUpdateAndTOCTOU(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "cover-toctou.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
+
+	s, cfg := privateResourceForDB(t, db)
+	ctx := commerceIdentity(resourceActor())
+
+	storeDir := filepath.Join(cfg.OSS.BaseDir, "cover-store")
+	savedCfg, err := s.SaveOssConfig(ctx, &v1.SaveOssConfigRequest{
+		Category:  "local",
+		OssCode:   "cover-store",
+		BaseDir:   storeDir,
+		SecretKey: "cover-store-secret",
+	})
+	require.NoError(t, err)
+	_, err = s.EnableOssConfig(ctx, &v1.EnableOssConfigRequest{Id: savedCfg.Id})
+	require.NoError(t, err)
+
+	up1, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "cover1.png", Content: sampleCover(t)})
+	require.NoError(t, err)
+
+	var ossRow model.OssConfig
+	require.NoError(t, db.WithContext(ctx).First(&ossRow, savedCfg.Id).Error)
+	realP, err := s.providerForConfig(ctx, ossRow)
+	require.NoError(t, err)
+	s.svcCtx.InvalidateTenantProvider("shop")
+
+	rawCfg, _ := json.Marshal(modelStorageConfig(ossRow, s.svcCtx.Config.OSS))
+	h := sha256.Sum256(rawCfg)
+	cacheKey := "shop:" + ossRow.ID.String() + ":" + hex.EncodeToString(h[:])
+
+	var forUpdateSeen atomic.Bool
+	var getCalls atomic.Int64
+	_, err = s.svcCtx.LoadStorageProvider(cacheKey, func() (oss.Provider, error) {
+		return &coverSpyProvider{
+			Provider: realP,
+			onGet: func() {
+				getCalls.Add(1)
+				require.False(t, forUpdateSeen.Load(), "readCommerceCover must run before FOR UPDATE lock")
+				var count int64
+				require.NoError(t, db.Session(&gorm.Session{NewDB: true}).WithContext(ctx).Model(&model.Attach{}).Where("id = ?", up1.Attach.Id).Count(&count).Error)
+				require.EqualValues(t, 1, count)
+			},
+		}, nil
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:cover_for_update_order", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "blade_attach" {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok && lk.Strength == "UPDATE" {
+				forUpdateSeen.Store(true)
+			}
+		}
+	}))
+	_, err = s.ValidateCommerceCover(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up1.Attach.Id})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, getCalls.Load(), "ValidateCommerceCover should read object once outside FOR UPDATE and use Stat inside lock")
+
+	// 验证 TOCTOU 防护：预读后若物理封面被 DeleteAttaches 删去，锁内 Stat 必须拒绝。
+	forUpdateSeen.Store(false)
+	up2, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "cover2.png", Content: sampleCover(t)})
+	require.NoError(t, err)
+	var coverDeleted atomic.Bool
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:cover_toctou_delete", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "blade_attach" {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok && lk.Strength == "UPDATE" && coverDeleted.CompareAndSwap(false, true) {
+				_ = os.Remove(filepath.Join(storeDir, filepath.FromSlash(up2.Attach.Name)))
+			}
+		}
+	}))
+	_, err = s.ValidateCommerceCover(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up2.Attach.Id})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.NoError(t, db.Callback().Query().Remove("test:cover_toctou_delete"))
+	var row2 model.Attach
+	require.NoError(t, db.WithContext(ctx).Where("id = ?", up2.Attach.Id).Take(&row2).Error)
+	require.Equal(t, "general", row2.Purpose)
+
+	// 验证元数据漂移与并发转私有拒绝。
+	forUpdateSeen.Store(false)
+	up3, err := s.PutFile(ctx, &v1.PutFileRequest{OriginalFilename: "cover3.png", Content: sampleCover(t)})
+	require.NoError(t, err)
+	var coverDrifted atomic.Bool
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:cover_drift", func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "blade_attach" {
+			return
+		}
+		if c, ok := tx.Statement.Clauses["FOR"]; ok {
+			if lk, ok := c.Expression.(clause.Locking); ok && lk.Strength == "UPDATE" && coverDrifted.CompareAndSwap(false, true) {
+				_ = tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx).Model(&model.Attach{}).
+					Where("id = ?", up3.Attach.Id).Update("purpose", commercePrivate).Error
+			}
+		}
+	}))
+	_, err = s.ValidateCommerceCover(ctx, &v1.RegisterCommerceAssetRequest{AttachId: up3.Attach.Id})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	require.NoError(t, db.Callback().Query().Remove("test:cover_drift"))
+	require.NoError(t, db.Callback().Query().Remove("test:cover_for_update_order"))
 }

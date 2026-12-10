@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"io"
 	"net/http"
 	"path"
 	"strings"
@@ -53,7 +52,11 @@ func (s *ResourceServer) readCommerceCover(ctx context.Context, db *gorm.DB, a m
 		return nil, "", status.Error(codes.Unavailable, "封面暂不可用")
 	}
 	defer reader.Close()
-	content, err := io.ReadAll(io.LimitReader(reader, v1.CommerceCoverMaxBytes+1))
+	sizeHint, statSize, hasStat := inspectReaderSize(reader, a.AttachSize)
+	if hasStat && statSize != a.AttachSize {
+		return nil, "", status.Error(codes.FailedPrecondition, "封面内容不可用")
+	}
+	content, err := readBoundedWithHint(reader, v1.CommerceCoverMaxBytes, sizeHint, hasStat)
 	if err != nil || int64(len(content)) != a.AttachSize {
 		return nil, "", status.Error(codes.FailedPrecondition, "封面内容不可用")
 	}

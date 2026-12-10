@@ -2,7 +2,9 @@
 package server
 
 import (
+	"bytes"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -88,4 +90,41 @@ func TestFileContent_PersistedReadAndSignedTenantBoundary(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.GetFile(t.Context(), signed)
 	require.Equal(t, codes.NotFound, status.Code(err), "删除元数据后旧对象链接也不可读取")
+}
+
+// TestReadBoundedWithHint_SingleAllocationAndEdgeCases 验证已知大小提示下零倍增拷贝、空文件及大小偏移兜底。
+func TestReadBoundedWithHint_SingleAllocationAndEdgeCases(t *testing.T) {
+	// 1. 4 MiB 文件在已知 sizeHint 下应仅发生单次目标切片分配（无 io.ReadAll 倍增扩容）。
+	large := bytes.Repeat([]byte("A"), 4*1024*1024)
+	r := bytes.NewReader(large)
+	allocs := testing.AllocsPerRun(5, func() {
+		r.Reset(large)
+		got, err := readBoundedWithHint(r, oss.DefaultMaxFileSize, int64(len(large)), false)
+		if err != nil || len(got) != len(large) {
+			t.Fatalf("unexpected read result: len=%d err=%v", len(got), err)
+		}
+	})
+	require.LessOrEqual(t, allocs, float64(2), "expected single buffer allocation for exact sizeHint, got %.1f allocs", allocs)
+
+	// 2. 实际流长小于提示长度
+	short, err := readBoundedWithHint(bytes.NewReader([]byte("short")), oss.DefaultMaxFileSize, 64, false)
+	require.NoError(t, err)
+	require.Equal(t, []byte("short"), short)
+
+	// 3. 实际流长大于提示长度且未超上限
+	longer, err := readBoundedWithHint(bytes.NewReader([]byte("longer-payload")), oss.DefaultMaxFileSize, 4, false)
+	require.NoError(t, err)
+	require.Equal(t, []byte("longer-payload"), longer)
+
+	// 4. 真实空文件 (*os.File exactZero=true) 零堆拷贝读取
+	emptyFile, err := os.CreateTemp(t.TempDir(), "empty-*")
+	require.NoError(t, err)
+	defer emptyFile.Close()
+	sizeHint, statSize, hasStat := inspectReaderSize(emptyFile, 0)
+	require.True(t, hasStat)
+	require.EqualValues(t, 0, sizeHint)
+	require.EqualValues(t, 0, statSize)
+	emptyGot, err := readBoundedWithHint(emptyFile, oss.DefaultMaxFileSize, sizeHint, hasStat)
+	require.NoError(t, err)
+	require.Empty(t, emptyGot)
 }

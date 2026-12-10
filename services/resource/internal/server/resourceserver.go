@@ -30,7 +30,8 @@ import (
 // ResourceServer 实现 resourcev1.ResourceServiceServer 接口契约。
 type ResourceServer struct {
 	resourcev1.UnimplementedResourceServiceServer
-	svcCtx *svc.ServiceContext
+	svcCtx             *svc.ServiceContext
+	testOnObjectDigest func()
 }
 
 // NewResourceServer 构造 ResourceServer 实例。
