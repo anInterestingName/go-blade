@@ -139,12 +139,15 @@ func (s *Server) applySubscriptionToAccount(ctx context.Context, row subscriptio
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
 	if err == nil {
-		s.transitionSubscription(save, s.db, row, subscriptionDelivered, map[string]any{
+		res := s.transitionSubscription(save, s.db, row, subscriptionDelivered, map[string]any{
 			"remote_created_at": account.RemoteCreatedAt,
 			"reset_state":       row.ResetState,
 			"next_attempt":      nil,
 			"lease_token":       0,
 		})
+		if res.Error == nil && res.RowsAffected == 1 {
+			s.invalidateSubLinksForAccount(save, row.TenantID, account.ID)
+		}
 		return
 	}
 	if fresh && !errors.Is(err, marzban.ErrWriteNotSent) && (errors.Is(err, marzban.ErrWriteRejected) ||

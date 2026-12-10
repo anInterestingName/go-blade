@@ -8,6 +8,7 @@ import (
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/rpc"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/vpn/internal/marzban"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -54,6 +56,10 @@ type Server struct {
 	panel                Panel
 	panels               *panelRegistry
 	db                   *gorm.DB
+	redis                *zeroredis.Redis
+	panelMetaCache       *cache.Cache[cachedPanelMeta]
+	panelVerCache        *cache.Cache[string]
+	subLinkCache         *cache.Cache[string]
 	writer               AccountWriter
 	createProtocol       string
 	inventoryOff         bool
@@ -61,11 +67,38 @@ type Server struct {
 	subscriptionsEnabled bool
 	cancelBackoffsOnce   sync.Once
 	cancelBackoffs       *cancelBackoffTracker
+	workerLimitMu        sync.Mutex
+	panelLimiters        map[string]chan struct{}
+	accountLocks         map[string]*accountLockEntry
+}
+
+// ServerOption 自定义 VPN 服务的装配选项。
+type ServerOption func(*Server)
+
+// WithRedis 为 VPN 服务注入可选的共享 Redis 客户端（为 nil 时禁用共享缓存写入）。
+func WithRedis(rds *zeroredis.Redis) ServerOption {
+	return func(s *Server) {
+		if s != nil {
+			s.redis = rds
+		}
+	}
 }
 
 // New 创建 VPN 服务，未传数据库时仅启用面板状态。
-func New(access BusinessAccess, panel Panel, db *gorm.DB) *Server {
-	return &Server{access: access, panel: panel, db: db, cancelBackoffs: newCancelBackoffTracker()}
+func New(access BusinessAccess, panel Panel, db *gorm.DB, opts ...ServerOption) *Server {
+	s := &Server{access: access, panel: panel, db: db, cancelBackoffs: newCancelBackoffTracker()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	s.initCaches()
+	return s
+}
+
+// NewServer 创建并装配可选 Redis 的 VPN 服务实例。
+func NewServer(access BusinessAccess, panel Panel, db *gorm.DB, rds *zeroredis.Redis) *Server {
+	return New(access, panel, db, WithRedis(rds))
 }
 
 // SetRuntimeSettings 装配 VPN 运行时受管配置读取器。

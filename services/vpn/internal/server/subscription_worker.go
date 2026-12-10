@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-blade/pkg/database"
@@ -27,7 +28,93 @@ const (
 	subscriptionWorkTimeout  = 25 * time.Second
 	subscriptionLease        = 45 * time.Second
 	subscriptionBatchLimit   = 20
+	maxConcurrentPerPanel    = 4
 )
+
+type accountLockEntry struct {
+	ch   chan struct{}
+	refs int
+}
+
+func (s *Server) acquireAccountLock(ctx context.Context, tenantID string, ownerUserID snowflake.ID) (func(), error) {
+	if s == nil || ownerUserID <= 0 {
+		return func() {}, nil
+	}
+	key := tenantID + ":" + ownerUserID.String()
+	s.workerLimitMu.Lock()
+	if s.accountLocks == nil {
+		s.accountLocks = make(map[string]*accountLockEntry)
+	}
+	entry, ok := s.accountLocks[key]
+	if !ok {
+		entry = &accountLockEntry{ch: make(chan struct{}, 1)}
+		s.accountLocks[key] = entry
+	}
+	entry.refs++
+	s.workerLimitMu.Unlock()
+
+	releaseEntry := func() {
+		s.workerLimitMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(s.accountLocks, key)
+		}
+		s.workerLimitMu.Unlock()
+	}
+
+	select {
+	case entry.ch <- struct{}{}:
+		return func() {
+			<-entry.ch
+			releaseEntry()
+		}, nil
+	case <-ctx.Done():
+		releaseEntry()
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Server) acquirePanelSlot(ctx context.Context, panelKey string) (func(), error) {
+	if s == nil {
+		return func() {}, nil
+	}
+	if panelKey == "" {
+		panelKey = "_default"
+	}
+	s.workerLimitMu.Lock()
+	if s.panelLimiters == nil {
+		s.panelLimiters = make(map[string]chan struct{})
+	}
+	sem, ok := s.panelLimiters[panelKey]
+	if !ok {
+		sem = make(chan struct{}, maxConcurrentPerPanel)
+		s.panelLimiters[panelKey] = sem
+	}
+	s.workerLimitMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Server) acquireWorkerSlots(ctx context.Context, tenantID string, ownerUserID snowflake.ID, panelKey string) (func(), error) {
+	releaseAccount, err := s.acquireAccountLock(ctx, tenantID, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	releasePanel, err := s.acquirePanelSlot(ctx, panelKey)
+	if err != nil {
+		releaseAccount()
+		return nil, err
+	}
+	return func() {
+		releasePanel()
+		releaseAccount()
+	}, nil
+}
 
 func (s *Server) isPostgres() bool {
 	return s != nil && s.db != nil && s.db.Dialector != nil && s.db.Dialector.Name() == database.DriverPostgres
@@ -40,27 +127,44 @@ func (s *Server) pollDB() *gorm.DB {
 	return s.db
 }
 
-// RunSubscriptionWorker 周期领取到期的开通和回查任务，停止时等待本轮退出。
+// RunSubscriptionWorker 启动开通、流量周期重置与取消补偿 3 个独立后台 Worker 协程，停止时等待所有循环退出。
 func (s *Server) RunSubscriptionWorker(ctx context.Context) {
 	if !s.subscriptionEnabled() {
 		return
 	}
-	job.RunLoop(ctx, job.LoopConfig{
-		Name:       "vpn_subscription_worker",
-		Service:    "vpn",
-		Interval:   subscriptionPollInterval,
-		RunOnStart: true,
-	}, s.processDueSubscriptions)
+	var wg sync.WaitGroup
+	loops := []struct {
+		name string
+		fn   func(context.Context) (bool, error)
+	}{
+		{name: "vpn_subscription_provision_worker", fn: s.processDueProvisioning},
+		{name: "vpn_subscription_traffic_worker", fn: s.processDueTraffic},
+		{name: "vpn_subscription_cancel_worker", fn: s.processPendingCancellations},
+	}
+	for _, loop := range loops {
+		wg.Add(1)
+		go func(name string, fn func(context.Context) (bool, error)) {
+			defer wg.Done()
+			job.RunLoop(ctx, job.LoopConfig{
+				Name:       name,
+				Service:    "vpn",
+				Interval:   subscriptionPollInterval,
+				RunOnStart: true,
+			}, fn)
+		}(loop.name, loop.fn)
+	}
+	wg.Wait()
+}
+
+func (s *Server) processDueProvisioning(ctx context.Context) (bool, error) {
+	if s.isPostgres() {
+		return s.processDueSubscriptionsPG(ctx)
+	}
+	return s.processDueSubscriptionsCAS(ctx)
 }
 
 func (s *Server) processDueSubscriptions(ctx context.Context) (bool, error) {
-	var worked bool
-	var firstErr error
-	if s.isPostgres() {
-		worked, firstErr = s.processDueSubscriptionsPG(ctx)
-	} else {
-		worked, firstErr = s.processDueSubscriptionsCAS(ctx)
-	}
+	worked, firstErr := s.processDueProvisioning(ctx)
 	if ctx.Err() != nil {
 		return worked, ctx.Err()
 	}
@@ -215,7 +319,13 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 		logVPNSubscriptionError(ctx, row, "load_claimed_subscription", err)
 		return err
 	}
-	panel, writer, err := s.operationPanel(ctx, row.PanelKey)
+	releaseSlots, err := s.acquireWorkerSlots(ctx, row.TenantID, row.OwnerUserID, row.PanelKey)
+	if err != nil {
+		logVPNSubscriptionError(ctx, row, "acquire_worker_slots", err)
+		return err
+	}
+	defer releaseSlots()
+	panelID, panel, writer, err := s.operationPanelWithID(ctx, row.PanelKey)
 	if err != nil {
 		logVPNSubscriptionError(ctx, row, "operation_panel", err)
 		return err
@@ -228,11 +338,11 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 		return nil
 	}
 	if row.RenewalSubscriptionID != nil {
-		s.processDirectRenewal(ctx, row, panel, writer)
+		s.processDirectRenewal(ctx, row, panelID, panel, writer)
 		return nil
 	}
 	if row.ChangeType == "upgrade" {
-		return s.processUpgradeSubscription(ctx, row, panel, writer)
+		return s.processUpgradeSubscription(ctx, row, panelID, panel, writer)
 	}
 	switch row.Status {
 	case subscriptionQueued:
@@ -245,7 +355,7 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 			}
 			return nil
 		}
-		version, err := panel.Version(ctx)
+		version, err := s.cachedPanelVersion(ctx, panelID, panel)
 		if err != nil {
 			logVPNSubscriptionError(ctx, row, "panel_version", err)
 			return err

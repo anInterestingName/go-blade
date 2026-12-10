@@ -185,6 +185,7 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 	now := time.Now().UTC()
 	actor := snowflake.ID(policy.GetUserId())
 	row := panelRow{PanelKey: req.GetKey(), Revision: 1, CreateUser: actor, CreateDept: snowflake.ID(policy.GetDeptId()), CreateTime: now}
+	var resetProbe bool
 	ctx = database.WithSensitiveSQL(ctx)
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if create {
@@ -205,7 +206,7 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 			row = existing
 			row.Revision++
 		}
-		resetProbe := row.Origin != origin || req.GetUsername() != "" || req.GetPassword() != ""
+		resetProbe = row.Origin != origin || req.GetUsername() != "" || req.GetPassword() != ""
 		row.Name, row.Origin, row.CreateProtocol = name, origin, req.GetCreateProtocol()
 		row.UpdateUser, row.UpdateTime, row.Status = actor, now, 2
 		if req.GetEnabled() {
@@ -245,6 +246,13 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 	})
 	if err != nil {
 		return nil, panelWriteError(err)
+	}
+	s.invalidatePanelMeta(ctx, row.PanelKey, row.Revision)
+	if !create {
+		s.invalidatePanelVersion(ctx, row.ID.Int64())
+		if resetProbe || row.Status != 1 {
+			s.invalidateSubLinksForPanel(ctx, row.PanelKey)
+		}
 	}
 	return row.view(), nil
 }
@@ -325,6 +333,9 @@ func (s *Server) DeletePanel(ctx context.Context, req *v1.PanelRevisionRequest) 
 		delete(s.panels.cache, row.ID)
 	}
 	s.panels.mu.Unlock()
+	s.invalidatePanelMeta(ctx, row.PanelKey, row.Revision)
+	s.invalidatePanelVersion(ctx, row.ID.Int64())
+	s.invalidateSubLinksForPanel(ctx, row.PanelKey)
 	return row.view(), nil
 }
 

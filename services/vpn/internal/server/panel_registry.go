@@ -172,6 +172,7 @@ func (s *Server) EnablePanelStore(cfg config.PanelStoreConfig, inventoryEnabled 
 	}
 	s.panels = &panelRegistry{config: cfg, keys: keys, cache: make(map[snowflake.ID]panelClientEntry)}
 	s.inventoryOff = !inventoryEnabled
+	s.initSubLinkCache()
 	return nil
 }
 
@@ -285,7 +286,7 @@ func (s *Server) resolvePanel(ctx context.Context, key string) (int64, Panel, er
 		}
 		return 0, nil, marzban.ErrUnavailable
 	}
-	row, err := loadPanel(ctx, s.db, 0, key, false)
+	row, err := s.loadCachedPanelByKey(ctx, key)
 	if err != nil {
 		return 0, nil, marzban.ErrUnavailable
 	}
@@ -311,12 +312,17 @@ func (s *Server) lockPanelTarget(ctx context.Context, tx *gorm.DB, key string, r
 }
 
 func (s *Server) operationPanel(ctx context.Context, key string) (Panel, AccountWriter, error) {
-	panel, err := s.readPanel(ctx, key)
+	_, panel, writer, err := s.operationPanelWithID(ctx, key)
+	return panel, writer, err
+}
+
+func (s *Server) operationPanelWithID(ctx context.Context, key string) (int64, Panel, AccountWriter, error) {
+	panelID, panel, err := s.resolvePanel(ctx, key)
 	if err != nil {
-		return nil, nil, err
+		return 0, nil, nil, err
 	}
 	if s.panels == nil {
-		return panel, s.writer, nil
+		return panelID, panel, s.writer, nil
 	}
-	return panel, panel.(*marzban.Client), nil
+	return panelID, panel, panel.(*marzban.Client), nil
 }

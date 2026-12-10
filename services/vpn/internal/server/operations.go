@@ -416,11 +416,11 @@ func (s *Server) dispatchOperation(ctx context.Context, op accountOperation) (*v
 		return op.view(), nil
 	}
 
-	panel, writer, err := s.operationPanel(dispatch, op.PanelKey)
+	panelID, panel, writer, err := s.operationPanelWithID(dispatch, op.PanelKey)
 	if err != nil {
 		return s.persistDispatch(dispatch, op, operationRejected, "version", marzban.AccountSnapshot{})
 	}
-	version, err := panel.Version(dispatch)
+	version, err := s.cachedPanelVersion(dispatch, panelID, panel)
 	if err != nil || (version != "0.8.4" && version != "v0.8.4") {
 		return s.persistDispatch(dispatch, op, operationRejected, "version", marzban.AccountSnapshot{})
 	}
@@ -511,6 +511,9 @@ func (s *Server) finishOperation(ctx context.Context, op accountOperation, state
 		return s.currentOperation(ctx, op)
 	}
 	op.Status, op.Reason, op.UpdateTime = state, reason, now
+	if state == operationConfigured && op.Action != "create" && op.AccountID != 0 {
+		s.invalidateSubLinksForAccount(ctx, op.TenantID, op.AccountID)
+	}
 	return op.view(), nil
 }
 

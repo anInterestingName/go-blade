@@ -12,6 +12,7 @@ import (
 
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/database"
+	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/tenant"
@@ -41,6 +42,8 @@ type Config struct {
 	Settings *RuntimeSettingsConfig `json:",optional"`
 	// CreateProtocol 声明受控创建时采用的已启用面板协议。
 	CreateProtocol string `json:",optional"`
+	// Redis 配置可选的分布式缓存连接。
+	Redis pkgredis.Config `json:",optional"`
 	// DB 为账户绑定提供业务数据持久化。
 	DB database.Config `json:",optional"`
 }

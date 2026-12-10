@@ -10,13 +10,13 @@ import (
 	"gorm.io/gorm"
 )
 
-func (s *Server) processUpgradeSubscription(ctx context.Context, row subscription, panel Panel, writer AccountWriter) error {
+func (s *Server) processUpgradeSubscription(ctx context.Context, row subscription, panelID int64, panel Panel, writer AccountWriter) error {
 	if row.CancelState != cancelNone {
 		return nil
 	}
 	switch row.Status {
 	case subscriptionQueued:
-		version, err := panel.Version(ctx)
+		version, err := s.cachedPanelVersion(ctx, panelID, panel)
 		if err != nil {
 			logVPNSubscriptionError(ctx, row, "panel_version", err)
 			return err
@@ -229,5 +229,10 @@ func (s *Server) applyUpgradeSubscription(ctx context.Context, row subscription,
 		if row.Status == subscriptionSending {
 			s.transitionSubscription(save, s.db, row, subscriptionUncertain, nil)
 		}
+		return
+	}
+	if row.VPNAccountID != nil {
+		s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, *row.SourceSubscriptionID)
+		s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, row.ID)
 	}
 }

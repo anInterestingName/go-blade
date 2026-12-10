@@ -395,6 +395,9 @@ func (f *fulfillmentBackend) CancelFulfillment(ctx context.Context, req *fv1.Can
 	if immediate != nil {
 		return immediate, nil
 	}
+	if row.CancelState == cancelCancelled && row.VPNAccountID != nil {
+		f.vpn.invalidateSubLink(ctx, row.TenantID, *row.VPNAccountID, row.ID)
+	}
 
 	cancelFailed := true
 	defer func() {
@@ -492,6 +495,9 @@ func (s *Server) reconcileCancellingRenewal(ctx context.Context, row *subscripti
 		row.CancelNextAttempt = nil
 		row.LeaseToken = 0
 		s.clearCancelFailure(row.ID)
+		if row.VPNAccountID != nil && row.RenewalSubscriptionID != nil {
+			s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, *row.RenewalSubscriptionID)
+		}
 	}
 	return err
 }
@@ -672,6 +678,9 @@ func (s *Server) CancelMyPendingDowngrade(ctx context.Context, req *v1.CancelMyD
 	}
 	if err != nil {
 		return nil, planDBError(err)
+	}
+	if row.VPNAccountID != nil {
+		s.invalidateSubLink(ctx, row.TenantID, *row.VPNAccountID, row.ID)
 	}
 	return row.view(now), nil
 }
@@ -872,6 +881,13 @@ func (s *Server) processClaimedCancellation(ctx context.Context, id, token snowf
 		logVPNWorkerError(ctx, "VPN 取消补偿任务加载失败", id, tenant.FromTenant(ctx), "", "load_cancellation", vpnWorkerErrorCategory(err))
 		return err
 	}
+	releaseSlots, err := s.acquireWorkerSlots(ctx, row.TenantID, row.OwnerUserID, row.PanelKey)
+	if err != nil {
+		failureBackoff = s.recordCancelFailure(id)
+		logVPNWorkerError(ctx, "VPN 取消补偿任务处理异常", row.ID, row.TenantID, row.PanelKey, "acquire_worker_slots", vpnWorkerErrorCategory(err))
+		return err
+	}
+	defer releaseSlots()
 	if err := s.reconcileCancellingRenewal(ctx, &row); err != nil {
 		failureBackoff = s.recordCancelFailure(row.ID)
 		logVPNWorkerError(ctx, "VPN 取消补偿任务处理异常", row.ID, row.TenantID, row.PanelKey, "reconcile_cancellation", vpnWorkerErrorCategory(err))

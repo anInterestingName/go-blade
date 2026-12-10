@@ -14,19 +14,22 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/httpclient"
 	"github.com/go-blade/pkg/httputil"
 	"github.com/go-blade/services/vpn/internal/config"
 )
 
 const (
-	defaultRequestTimeout = 1500 * time.Millisecond
-	defaultSampleTimeout  = 2600 * time.Millisecond
-	loginInterval         = 30 * time.Second
-	maxTokenAge           = 15 * time.Minute
-	maxBody               = 64 << 10
+	defaultRequestTimeout  = 1500 * time.Millisecond
+	defaultSampleTimeout   = 2600 * time.Millisecond
+	loginInterval          = 30 * time.Second
+	maxTokenAge            = 15 * time.Minute
+	maxBody                = 64 << 10
+	defaultMaxConnsPerHost = 64
 )
 
 var (
@@ -54,16 +57,18 @@ type cachedToken struct {
 
 // Client 通过固定 HTTPS 源站缓存令牌，并按允许的接口读写账户。
 type Client struct {
-	origin    string
-	secret    credentials
-	http      *httpclient.Client
-	raw       *http.Client
-	timeout   time.Duration
-	now       func() time.Time
-	gate      chan struct{}
-	token     *cachedToken
-	nextLogin time.Time
-	loginErr  error
+	origin      string
+	secret      credentials
+	http        *httpclient.Client
+	raw         *http.Client
+	timeout     time.Duration
+	now         func() time.Time
+	mu          sync.RWMutex
+	flightOnce  sync.Once
+	loginFlight *cache.Singleflight[*cachedToken]
+	token       *cachedToken
+	nextLogin   time.Time
+	loginErr    error
 }
 
 type clientOptions struct {
@@ -127,6 +132,8 @@ func NewCredentialClient(c config.PanelConfig, username, password string, opts .
 		requestTimeout, sampleTimeout = c.Timeout, c.Timeout
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = defaultMaxConnsPerHost
+	transport.MaxConnsPerHost = defaultMaxConnsPerHost
 	transport.Proxy = nil
 	if c.ProxyURL != "" {
 		proxy, _ := url.Parse(c.ProxyURL)
@@ -148,8 +155,10 @@ func NewCredentialClient(c config.PanelConfig, username, password string, opts .
 	}
 	return &Client{
 		origin: strings.TrimSuffix(c.Origin, "/"), secret: credentials{Username: username, Password: password}, raw: raw,
-		http:    httpclient.NewClient(httpclient.Config{ServiceName: "marzban", MaxRetries: 0}, raw),
-		timeout: sampleTimeout, now: time.Now, gate: make(chan struct{}, 1),
+		http:        httpclient.NewClient(httpclient.Config{ServiceName: "marzban", MaxRetries: 0}, raw),
+		timeout:     sampleTimeout,
+		now:         time.Now,
+		loginFlight: cache.NewSingleflight[*cachedToken](sampleTimeout),
 	}, nil
 }
 
@@ -190,20 +199,21 @@ func (c *Client) get(ctx context.Context, path, route string, out any) error {
 	return ErrAuthentication
 }
 
-func (c *Client) take(ctx context.Context) error {
-	select {
-	case c.gate <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ErrUnavailable
-	}
+func (c *Client) flight() *cache.Singleflight[*cachedToken] {
+	c.flightOnce.Do(func() {
+		if c.loginFlight == nil {
+			c.loginFlight = cache.NewSingleflight[*cachedToken](c.timeout)
+		}
+	})
+	return c.loginFlight
 }
 
 func (c *Client) invalidate(ctx context.Context, token *cachedToken) error {
-	if err := c.take(ctx); err != nil {
-		return err
+	if err := ctx.Err(); err != nil {
+		return ErrUnavailable
 	}
-	defer func() { <-c.gate }()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.token == token {
 		c.token = nil
 		c.loginErr = ErrAuthentication
@@ -212,23 +222,60 @@ func (c *Client) invalidate(ctx context.Context, token *cachedToken) error {
 }
 
 func (c *Client) accessToken(ctx context.Context) (*cachedToken, error) {
-	if err := c.take(ctx); err != nil {
-		return nil, err
+	if err := ctx.Err(); err != nil {
+		return nil, ErrUnavailable
 	}
-	defer func() { <-c.gate }()
+	c.mu.RLock()
 	now := c.now()
 	if c.token != nil && now.Before(c.token.expires) {
-		return c.token, nil
+		tok := c.token
+		c.mu.RUnlock()
+		return tok, nil
 	}
 	if now.Before(c.nextLogin) {
-		if c.loginErr != nil {
-			return nil, c.loginErr
+		loginErr := c.loginErr
+		c.mu.RUnlock()
+		if loginErr != nil {
+			return nil, loginErr
 		}
 		return nil, ErrAuthentication
 	}
-	c.nextLogin = now.Add(loginInterval)
-	c.token, c.loginErr = c.login(ctx)
-	return c.token, c.loginErr
+	c.mu.RUnlock()
+
+	tok, err := c.flight().Do(ctx, "login", func(runCtx context.Context) (*cachedToken, error) {
+		c.mu.Lock()
+		now := c.now()
+		if c.token != nil && now.Before(c.token.expires) {
+			tok := c.token
+			c.mu.Unlock()
+			return tok, nil
+		}
+		if now.Before(c.nextLogin) {
+			loginErr := c.loginErr
+			c.mu.Unlock()
+			if loginErr != nil {
+				return nil, loginErr
+			}
+			return nil, ErrAuthentication
+		}
+		c.mu.Unlock()
+
+		tok, loginErr := c.login(runCtx)
+
+		c.mu.Lock()
+		c.nextLogin = now.Add(loginInterval)
+		c.token = tok
+		c.loginErr = loginErr
+		c.mu.Unlock()
+		return tok, loginErr
+	})
+	if err != nil {
+		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			return nil, ErrUnavailable
+		}
+		return nil, err
+	}
+	return tok, nil
 }
 
 func (c *Client) login(ctx context.Context) (*cachedToken, error) {

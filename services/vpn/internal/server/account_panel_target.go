@@ -48,7 +48,7 @@ func (s *Server) bindingPanel(ctx context.Context, id *int64) (panelRow, Panel, 
 		panel, err := s.readPanel(ctx, key)
 		return panelRow{PanelKey: key}, panel, err
 	}
-	row, err := loadPanel(ctx, s.db, 0, key, false)
+	row, err := s.loadCachedPanelByKey(ctx, key)
 	if err != nil {
 		return row, nil, err
 	}

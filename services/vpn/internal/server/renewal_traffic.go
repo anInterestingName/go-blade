@@ -167,6 +167,12 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		}
 		return nil
 	}
+	releaseSlots, err := s.acquireWorkerSlots(ctx, row.TenantID, row.OwnerUserID, row.PanelKey)
+	if err != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "acquire_worker_slots", vpnWorkerErrorCategory(err))
+		return err
+	}
+	defer releaseSlots()
 	panel, writer, err := s.operationPanel(ctx, row.PanelKey)
 	if err != nil {
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_operation_panel", vpnWorkerErrorCategory(err))
@@ -243,6 +249,13 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 	if err := updateTrafficState(save, s.db, row, trafficApplied); err != nil {
 		logVPNWorkerError(save, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
 		return err
+	}
+	if row.VPNAccountID != nil {
+		subID := row.ID
+		if row.RenewalSubscriptionID != nil {
+			subID = *row.RenewalSubscriptionID
+		}
+		s.invalidateSubLink(save, row.TenantID, *row.VPNAccountID, subID)
 	}
 	return nil
 }

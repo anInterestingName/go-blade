@@ -16,6 +16,7 @@ import (
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/lifecycle"
 	"github.com/go-blade/pkg/logger"
+	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/serviceboot"
 	"github.com/go-blade/pkg/settings"
@@ -24,6 +25,7 @@ import (
 	"github.com/go-blade/services/vpn/internal/config"
 	"github.com/go-blade/services/vpn/internal/marzban"
 	"github.com/go-blade/services/vpn/internal/server"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"google.golang.org/grpc"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	"gorm.io/gorm"
@@ -138,12 +140,20 @@ func run(ctx context.Context, cfg config.Config) error {
 		}
 		return nil
 	})
+	var rds *zeroredis.Redis
+	if cfg.Redis.IsEnabled() {
+		rds, err = pkgredis.InitRedis(cfg.Redis)
+		if err != nil {
+			return err
+		}
+		checks.Register("redis", pkgredis.PingContext)
+	}
 	var legacy server.Panel
 	if panel != nil {
 		legacy = panel
 	}
 	systemClient := systemv1.NewSystemServiceClient(system)
-	vpnServer := server.New(systemClient, legacy, db)
+	vpnServer := server.NewServer(systemClient, legacy, db, rds)
 	if cfg.PanelStore != nil {
 		if err := vpnServer.EnablePanelStore(*cfg.PanelStore, cfg.InventoryEnabled); err != nil {
 			return err

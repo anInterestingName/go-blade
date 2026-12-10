@@ -20,5 +20,12 @@ Panel:
 # 启用运行时受管配置检查时声明 Settings 节（统一复用公共 RPC 机器 JWT）。
 # Settings: {}
 
+Redis:
+  Enabled: false
+  Host: 127.0.0.1:6379
+  Type: node
+  Pass: ""
+  TLS: false
+
 DB:
   Driver: postgres

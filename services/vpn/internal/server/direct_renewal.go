@@ -66,10 +66,10 @@ func renewalRoot(ctx context.Context, db *gorm.DB, row subscription) (subscripti
 	return root, err
 }
 
-func (s *Server) processDirectRenewal(ctx context.Context, row subscription, panel Panel, writer AccountWriter) {
+func (s *Server) processDirectRenewal(ctx context.Context, row subscription, panelID int64, panel Panel, writer AccountWriter) {
 	fresh := row.Status == subscriptionQueued
 	if fresh {
-		version, err := panel.Version(ctx)
+		version, err := s.cachedPanelVersion(ctx, panelID, panel)
 		if err != nil {
 			return
 		}
@@ -181,7 +181,7 @@ func renewalAccountIdle(ctx context.Context, tx *gorm.DB, row subscription) (boo
 }
 
 func (s *Server) confirmDirectRenewal(ctx context.Context, row subscription) {
-	_ = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
 			return err
 		}
@@ -205,6 +205,9 @@ func (s *Server) confirmDirectRenewal(ctx context.Context, row subscription) {
 			"service_expires_at": row.ExpiresAt, "update_time": time.Now().UTC(), "update_user": 0,
 		}).Error
 	})
+	if err == nil && row.VPNAccountID != nil && row.RenewalSubscriptionID != nil {
+		s.invalidateSubLink(ctx, row.TenantID, *row.VPNAccountID, *row.RenewalSubscriptionID)
+	}
 }
 
 func (s *Server) rejectDirectRenewal(ctx context.Context, row subscription, reason string) {

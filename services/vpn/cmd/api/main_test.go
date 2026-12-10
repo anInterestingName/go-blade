@@ -150,6 +150,7 @@ func verifyVPN(t *testing.T, nacosAddress string) {
 		"Name": "vpn-api", "Host": "127.0.0.1", "Port": restPort, "Enabled": true,
 		"RpcServer": map[string]string{"ListenOn": rpcAddr},
 		"Upstreams": upstreams,
+		"Redis":     map[string]any{"Enabled": false},
 		"Panel":     map[string]string{"Origin": panel.URL, "CAFile": panelCA, "CredentialsFile": secret},
 	}
 	var args []string

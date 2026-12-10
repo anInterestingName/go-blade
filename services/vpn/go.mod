@@ -3,6 +3,7 @@ module github.com/go-blade/services/vpn
 go 1.26.0
 
 require (
+	github.com/alicebob/miniredis/v2 v2.40.0
 	github.com/go-blade/api v0.0.0
 	github.com/go-blade/pkg v0.0.0
 	github.com/go-blade/services/commerce v0.0.0

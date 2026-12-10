@@ -186,6 +186,7 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.Contains(t, []string{"0.0.0.0:9007", "127.0.0.1:9007"}, cfg.RpcServer.ListenOn)
 			require.Equal(t, "nacos:///service-system", cfg.Upstreams.System.Target)
 			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
+			require.Equal(t, tc.env == "dev", cfg.Redis.IsEnabled())
 		})
 	}
 }
