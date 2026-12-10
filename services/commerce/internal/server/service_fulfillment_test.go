@@ -102,6 +102,45 @@ func (p *membershipProvider) PreviewPurchase(ctx context.Context, req *fv1.Previ
 	return reply, nil
 }
 
+// PreviewPurchaseBatch 批量执行 VPN 预检并返回每项的资格结果。
+func (p *membershipProvider) PreviewPurchaseBatch(ctx context.Context, req *fv1.PreviewPurchaseBatchRequest) (*fv1.PreviewPurchaseBatchResponse, error) {
+	results := make([]*fv1.PreviewPurchaseBatchResult, 0, len(req.GetItems()))
+	for _, item := range req.GetItems() {
+		preview, err := p.PreviewPurchase(ctx, &fv1.PreviewPurchaseRequest{
+			BuyerId:   req.GetBuyerId(),
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Quantity:  item.GetQuantity(),
+		})
+		if err != nil {
+			st, ok := status.FromError(err)
+			if ok && (st.Code() == codes.Unauthenticated || st.Code() == codes.PermissionDenied) {
+				return nil, err
+			}
+			reason := err.Error()
+			if ok && st.Message() != "" {
+				reason = st.Message()
+			}
+			results = append(results, &fv1.PreviewPurchaseBatchResult{
+				ProductId: item.GetProductId(),
+				VersionId: item.GetVersionId(),
+				Eligible:  false,
+				Reason:    reason,
+			})
+			continue
+		}
+		eligible := preview.GetReason() == ""
+		results = append(results, &fv1.PreviewPurchaseBatchResult{
+			ProductId: item.GetProductId(),
+			VersionId: item.GetVersionId(),
+			Eligible:  eligible,
+			Reason:    preview.GetReason(),
+			Preview:   preview,
+		})
+	}
+	return &fv1.PreviewPurchaseBatchResponse{Results: results}, nil
+}
+
 // GetEntitlementVersion 返回模拟会员权益版本。
 func (p *membershipProvider) GetEntitlementVersion(ctx context.Context, req *fv1.GetEntitlementVersionRequest) (*fv1.EntitlementVersion, error) {
 	tid, err := membershipAuth(ctx)

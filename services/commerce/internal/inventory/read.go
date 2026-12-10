@@ -171,9 +171,25 @@ func (i Service) ListSKUOptions(ctx context.Context, r *v1.InventorySKUOptionsRe
 		return nil, err
 	}
 
+	cardAgg := s.DB.Table("blade_commerce_card").
+		Select(
+			"sku_id, "+
+				"COALESCE(SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END), 0) AS available_count, "+
+				"COALESCE(SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END), 0) AS sold_count, "+
+				"COALESCE(SUM(CASE WHEN status = 3 THEN 1 ELSE 0 END), 0) AS disabled_count",
+		).
+		Where("tenant_id = ? AND is_deleted = 0", s.Tenant)
+	if productID != nil {
+		cardAgg = cardAgg.Where(
+			"sku_id IN (SELECT id FROM blade_commerce_sku WHERE tenant_id = ? AND product_id = ? AND is_deleted = 0)",
+			s.Tenant, *productID,
+		)
+	}
+	cardAgg = cardAgg.Group("sku_id")
+
 	q := s.DB.Table("blade_commerce_sku AS sku").
 		Joins("JOIN blade_commerce_product AS p ON p.id = sku.product_id AND p.tenant_id = sku.tenant_id AND p.is_deleted = 0").
-		Joins("LEFT JOIN blade_commerce_card AS c ON c.sku_id = sku.id AND c.tenant_id = sku.tenant_id AND c.is_deleted = 0").
+		Joins("LEFT JOIN (?) AS c ON c.sku_id = sku.id", cardAgg).
 		Where("sku.tenant_id = ? AND sku.is_deleted = 0 AND p.tenant_id = ? AND p.is_deleted = 0 AND p.delivery_type = ?", s.Tenant, s.Tenant, model.DeliveryCard)
 	q = domain.Scope(ctx, q, "p.create_dept", "p.create_user")
 	if productID != nil {
@@ -189,17 +205,10 @@ func (i Service) ListSKUOptions(ctx context.Context, r *v1.InventorySKUOptionsRe
 			"sku.usage_button_text AS sku_usage_button_text, sku.redeem_url AS sku_redeem_url, sku.usage_guide_mode AS sku_usage_guide_mode, " +
 			"sku.usage_guide AS sku_usage_guide, sku.notice_mode AS sku_notice_mode, sku.exchange_notice AS sku_exchange_notice, " +
 			"sku.card_format_mode AS sku_card_format_mode, sku.card_format_json AS sku_card_format_json, " +
-			"COALESCE(SUM(CASE WHEN c.status = 1 THEN 1 ELSE 0 END), 0) AS available_count, " +
-			"COALESCE(SUM(CASE WHEN c.status = 2 THEN 1 ELSE 0 END), 0) AS sold_count, " +
-			"COALESCE(SUM(CASE WHEN c.status = 3 THEN 1 ELSE 0 END), 0) AS disabled_count",
+			"COALESCE(c.available_count, 0) AS available_count, " +
+			"COALESCE(c.sold_count, 0) AS sold_count, " +
+			"COALESCE(c.disabled_count, 0) AS disabled_count",
 	).
-		Group(
-			"p.id, p.code, p.name, p.status, p.sort, p.usage_button_text, p.redeem_url, p.usage_guide, " +
-				"p.notice_mode, p.exchange_notice, p.refundable, p.card_format_json, " +
-				"sku.id, sku.code, sku.name, sku.status, sku.sort, sku.points_price, " +
-				"sku.usage_button_text, sku.redeem_url, sku.usage_guide_mode, sku.usage_guide, " +
-				"sku.notice_mode, sku.exchange_notice, sku.card_format_mode, sku.card_format_json",
-		).
 		Order("p.sort ASC, p.id ASC, sku.sort ASC, sku.id ASC").
 		Scan(&rows).Error
 	if err != nil {

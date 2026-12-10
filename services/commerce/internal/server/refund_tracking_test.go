@@ -238,6 +238,7 @@ func TestPaymentServerRefundReviewAuthorization(t *testing.T) {
 			state TEXT NOT NULL DEFAULT 'PENDING',
 			expires_at DATETIME NOT NULL,
 			paid_at DATETIME,
+			reconciled_at DATETIME,
 			checkout_kind TEXT NOT NULL DEFAULT '',
 			checkout_value TEXT NOT NULL DEFAULT '',
 			tenant_id TEXT NOT NULL
@@ -272,9 +273,11 @@ func TestPaymentServerRefundReviewAuthorization(t *testing.T) {
 			manual_resolution_note TEXT NOT NULL DEFAULT '',
 			cancelled_at DATETIME,
 			refunded_at DATETIME,
+			reconciled_at DATETIME,
 			next_check_at DATETIME,
 			tenant_id TEXT NOT NULL,
-			create_time DATETIME NOT NULL
+			create_time DATETIME NOT NULL,
+			update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
 	}
 	for _, ddl := range ddls {

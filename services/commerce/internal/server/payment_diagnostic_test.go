@@ -83,6 +83,7 @@ func TestPaymentServerTestPaymentMerchantAuthorization(t *testing.T) {
 		`CREATE TABLE blade_commerce_payment_order (
 			id INTEGER PRIMARY KEY,
 			merchant_id INTEGER NOT NULL DEFAULT 0,
+			reconciled_at DATETIME,
 			tenant_id TEXT NOT NULL
 		)`,
 		`CREATE TABLE blade_commerce_payment_discrepancy (
@@ -145,12 +146,14 @@ func TestPaymentServerResolveManualRefundAuthorization(t *testing.T) {
 			id INTEGER PRIMARY KEY,
 			recharge_id INTEGER NOT NULL,
 			merchant_id INTEGER NOT NULL,
+			reconciled_at DATETIME,
 			tenant_id TEXT NOT NULL
 		)`,
 		`CREATE TABLE blade_commerce_payment_refund (
 			id INTEGER PRIMARY KEY,
 			payment_id INTEGER NOT NULL,
 			merchant_id INTEGER NOT NULL,
+			reconciled_at DATETIME,
 			tenant_id TEXT NOT NULL
 		)`,
 	}

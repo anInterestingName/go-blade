@@ -218,29 +218,50 @@ func enabledProviderCodes(providers *v1.FulfillmentProviders) []string {
 	return codes
 }
 
-func alertPredicate(tenant string, sales []string) (string, []any) {
-	activeSKU := "blade_commerce_sku sku WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0 AND sku.status = 1"
-	cardCount := "(SELECT COUNT(*) FROM blade_commerce_card c WHERE c.tenant_id = sku.tenant_id AND c.sku_id = sku.id AND c.is_deleted = 0 AND c.status = 1)"
-
-	args := []any{
-		tenant,
-		model.DeliveryCard, tenant, DefaultLowStockThreshold,
-		model.DeliveryFile, tenant,
-	}
-	var serviceClause string
+func applyProductHealthJoin(q *gorm.DB, tenant string, sales []string) (*gorm.DB, string, []any) {
+	var serviceJoin string
+	var args []any
 	if len(sales) > 0 {
-		serviceClause = "(blade_commerce_product.delivery_type = ? AND EXISTS (SELECT 1 FROM " + activeSKU + " AND NOT EXISTS (SELECT 1 FROM blade_commerce_service_binding sb WHERE sb.tenant_id = sku.tenant_id AND sb.sku_id = sku.id AND sb.provider_code IN ?)))"
-		args = append(args, model.DeliveryService, tenant, sales)
+		serviceJoin = "LEFT JOIN (SELECT DISTINCT sku_id FROM blade_commerce_service_binding WHERE tenant_id = ? AND provider_code IN ?) AS sb ON sb.sku_id = sku.id"
+		args = []any{tenant, tenant, tenant, sales, tenant}
 	} else {
-		serviceClause = "(blade_commerce_product.delivery_type = ? AND EXISTS (SELECT 1 FROM " + activeSKU + " AND NOT EXISTS (SELECT 1 FROM blade_commerce_service_binding sb WHERE sb.tenant_id = sku.tenant_id AND sb.sku_id = sku.id AND 1 = 0)))"
-		args = append(args, model.DeliveryService, tenant)
+		serviceJoin = "LEFT JOIN (SELECT DISTINCT sku_id FROM blade_commerce_service_binding WHERE 1 = 0) AS sb ON sb.sku_id = sku.id"
+		args = []any{tenant, tenant, tenant}
 	}
 
-	expr := "(NOT EXISTS (SELECT 1 FROM " + activeSKU + ")" +
-		" OR (blade_commerce_product.delivery_type = ? AND EXISTS (SELECT 1 FROM " + activeSKU + " AND " + cardCount + " <= ?))" +
-		" OR (blade_commerce_product.delivery_type = ? AND EXISTS (SELECT 1 FROM " + activeSKU + " AND NOT EXISTS (SELECT 1 FROM blade_commerce_product_asset pa WHERE pa.tenant_id = sku.tenant_id AND pa.sku_id = sku.id)))" +
-		" OR " + serviceClause + ")"
-	return expr, args
+	joinSQL := `LEFT JOIN (
+		SELECT sku.product_id,
+		       COUNT(*) AS active_sku_count,
+		       MIN(COALESCE(cc.cnt, 0)) AS min_card_stock,
+		       SUM(CASE WHEN pa.sku_id IS NULL THEN 1 ELSE 0 END) AS missing_file_count,
+		       SUM(CASE WHEN sb.sku_id IS NULL THEN 1 ELSE 0 END) AS missing_service_count
+		FROM blade_commerce_sku AS sku
+		LEFT JOIN (
+			SELECT sku_id, COUNT(*) AS cnt
+			FROM blade_commerce_card
+			WHERE tenant_id = ? AND is_deleted = 0 AND status = 1
+			GROUP BY sku_id
+		) AS cc ON cc.sku_id = sku.id
+		LEFT JOIN (
+			SELECT DISTINCT sku_id
+			FROM blade_commerce_product_asset
+			WHERE tenant_id = ?
+		) AS pa ON pa.sku_id = sku.id
+		` + serviceJoin + `
+		WHERE sku.tenant_id = ? AND sku.is_deleted = 0 AND sku.status = 1
+		GROUP BY sku.product_id
+	) AS prod_health ON prod_health.product_id = blade_commerce_product.id`
+
+	alertExpr := `(COALESCE(prod_health.active_sku_count, 0) = 0` +
+		` OR (blade_commerce_product.delivery_type = ? AND prod_health.min_card_stock <= ?)` +
+		` OR (blade_commerce_product.delivery_type = ? AND prod_health.missing_file_count > 0)` +
+		` OR (blade_commerce_product.delivery_type = ? AND prod_health.missing_service_count > 0))`
+	alertArgs := []any{
+		model.DeliveryCard, DefaultLowStockThreshold,
+		model.DeliveryFile,
+		model.DeliveryService,
+	}
+	return q.Joins(joinSQL, args...), alertExpr, alertArgs
 }
 
 func queryProductStatusCounts(s *domain.Session, baseQ *gorm.DB, sales []string) (*v1.ProductStatusCounts, error) {
@@ -251,13 +272,13 @@ func queryProductStatusCounts(s *domain.Session, baseQ *gorm.DB, sales []string)
 		UnpublishedCount int64 `gorm:"column:unpublished_count"`
 		AlertCount       int64 `gorm:"column:alert_count"`
 	}
-	alertExpr, alertArgs := alertPredicate(s.Tenant, sales)
+	healthQ, alertExpr, alertArgs := applyProductHealthJoin(baseQ.Session(&gorm.Session{}), s.Tenant, sales)
 	countExpr := "COUNT(*) AS all_count, " +
 		"COALESCE(SUM(CASE WHEN blade_commerce_product.status = 2 THEN 1 ELSE 0 END), 0) AS published_count, " +
 		"COALESCE(SUM(CASE WHEN blade_commerce_product.status = 1 THEN 1 ELSE 0 END), 0) AS draft_count, " +
 		"COALESCE(SUM(CASE WHEN blade_commerce_product.status = 3 THEN 1 ELSE 0 END), 0) AS unpublished_count, " +
 		"COALESCE(SUM(CASE WHEN " + alertExpr + " THEN 1 ELSE 0 END), 0) AS alert_count"
-	if err := baseQ.Session(&gorm.Session{}).Select(countExpr, alertArgs...).Scan(&counts).Error; err != nil {
+	if err := healthQ.Select(countExpr, alertArgs...).Scan(&counts).Error; err != nil {
 		return nil, err
 	}
 
@@ -294,97 +315,111 @@ func validateProductSortBy(sortBy string, buyer bool) bool {
 	}
 }
 
-func buyerSaleableSKUPriceSubquery(tenantID string, sales []string) (string, []any) {
-	if len(sales) > 0 {
-		return `COALESCE((SELECT MIN(sku.points_price) FROM blade_commerce_sku sku WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0 AND sku.status = 1 AND (blade_commerce_product.delivery_type = 'CARD' OR (blade_commerce_product.delivery_type = 'FILE' AND EXISTS (SELECT 1 FROM blade_commerce_product_asset pa WHERE pa.tenant_id = sku.tenant_id AND pa.sku_id = sku.id)) OR (blade_commerce_product.delivery_type = 'SERVICE' AND EXISTS (SELECT 1 FROM blade_commerce_service_binding sb WHERE sb.tenant_id = sku.tenant_id AND sb.sku_id = sku.id AND sb.provider_code IN ?)))), 0)`,
-			[]any{tenantID, sales}
-	}
-	return `COALESCE((SELECT MIN(sku.points_price) FROM blade_commerce_sku sku WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0 AND sku.status = 1 AND (blade_commerce_product.delivery_type = 'CARD' OR (blade_commerce_product.delivery_type = 'FILE' AND EXISTS (SELECT 1 FROM blade_commerce_product_asset pa WHERE pa.tenant_id = sku.tenant_id AND pa.sku_id = sku.id)))), 0)`,
-		[]any{tenantID}
-}
-
-func productOrderClause(tenantID, sortBy string, buyer bool, sales []string) clause.OrderBy {
+func applyProductSort(q *gorm.DB, tenantID, sortBy string, buyer bool, sales []string) *gorm.DB {
 	if buyer {
 		switch sortBy {
-		case SortByPriceAsc:
-			priceExpr, vars := buyerSaleableSKUPriceSubquery(tenantID, sales)
-			return clause.OrderBy{
-				Expression: clause.Expr{
-					SQL:  priceExpr + " ASC, blade_commerce_product.sort ASC, blade_commerce_product.id ASC",
-					Vars: vars,
-				},
+		case SortByPriceAsc, SortByPriceDesc:
+			var serviceJoin string
+			var args []any
+			if len(sales) > 0 {
+				serviceJoin = "LEFT JOIN (SELECT DISTINCT sku_id FROM blade_commerce_service_binding WHERE tenant_id = ? AND provider_code IN ?) AS sb ON sb.sku_id = sku.id"
+				args = []any{tenantID, tenantID, sales, tenantID}
+			} else {
+				serviceJoin = "LEFT JOIN (SELECT DISTINCT sku_id FROM blade_commerce_service_binding WHERE 1 = 0) AS sb ON sb.sku_id = sku.id"
+				args = []any{tenantID, tenantID}
 			}
-		case SortByPriceDesc:
-			priceExpr, vars := buyerSaleableSKUPriceSubquery(tenantID, sales)
-			return clause.OrderBy{
-				Expression: clause.Expr{
-					SQL:  priceExpr + " DESC, blade_commerce_product.sort ASC, blade_commerce_product.id ASC",
-					Vars: vars,
-				},
+			joinSQL := `LEFT JOIN (
+				SELECT sku.product_id,
+				       MIN(sku.points_price) AS min_sale_price,
+				       MIN(CASE WHEN pa.sku_id IS NOT NULL THEN sku.points_price END) AS min_file_price,
+				       MIN(CASE WHEN sb.sku_id IS NOT NULL THEN sku.points_price END) AS min_service_price
+				FROM blade_commerce_sku AS sku
+				LEFT JOIN (SELECT DISTINCT sku_id FROM blade_commerce_product_asset WHERE tenant_id = ?) AS pa ON pa.sku_id = sku.id
+				` + serviceJoin + `
+				WHERE sku.tenant_id = ? AND sku.is_deleted = 0 AND sku.status = 1
+				GROUP BY sku.product_id
+			) AS buyer_price ON buyer_price.product_id = blade_commerce_product.id`
+			priceExpr := `COALESCE(CASE blade_commerce_product.delivery_type` +
+				` WHEN 'CARD' THEN buyer_price.min_sale_price` +
+				` WHEN 'FILE' THEN buyer_price.min_file_price` +
+				` WHEN 'SERVICE' THEN buyer_price.min_service_price` +
+				` END, 0)`
+			dir := "ASC"
+			if sortBy == SortByPriceDesc {
+				dir = "DESC"
 			}
+			return q.Joins(joinSQL, args...).Order(clause.OrderBy{
+				Expression: clause.Expr{
+					SQL: priceExpr + " " + dir + ", blade_commerce_product.sort ASC, blade_commerce_product.id ASC",
+				},
+			})
 		default:
-			return clause.OrderBy{
+			joinSQL := `LEFT JOIN (
+				SELECT DISTINCT sku.product_id
+				FROM blade_commerce_sku AS sku
+				INNER JOIN blade_commerce_card AS c ON c.tenant_id = sku.tenant_id AND c.sku_id = sku.id
+				WHERE c.tenant_id = ? AND c.is_deleted = 0 AND c.status = 1
+				  AND sku.tenant_id = ? AND sku.is_deleted = 0 AND sku.status = 1
+			) AS buyer_card_stock ON buyer_card_stock.product_id = blade_commerce_product.id`
+			return q.Joins(joinSQL, tenantID, tenantID).Order(clause.OrderBy{
 				Expression: clause.Expr{
-					SQL: `CASE WHEN blade_commerce_product.delivery_type = 'CARD' AND NOT EXISTS (
-	SELECT 1
-	FROM blade_commerce_card c
-	INNER JOIN blade_commerce_sku sku ON sku.tenant_id = c.tenant_id AND sku.id = c.sku_id
-	WHERE c.tenant_id = ? AND c.is_deleted = 0 AND c.status = 1
-	  AND sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0 AND sku.status = 1
-) THEN 1 ELSE 0 END ASC,
+					SQL: `CASE WHEN blade_commerce_product.delivery_type = 'CARD' AND buyer_card_stock.product_id IS NULL THEN 1 ELSE 0 END ASC,
 blade_commerce_product.sort ASC, blade_commerce_product.id ASC`,
-					Vars: []any{tenantID, tenantID},
 				},
-			}
-		}
-	}
-	if sortBy == SortByDefault || sortBy == SortBySortAsc {
-		return clause.OrderBy{
-			Expression: clause.Expr{
-				SQL: "blade_commerce_product.sort ASC, blade_commerce_product.id ASC",
-			},
+			})
 		}
 	}
 	switch sortBy {
 	case SortByPriceAsc:
-		return clause.OrderBy{
+		joinSQL := `LEFT JOIN (
+			SELECT product_id, MIN(points_price) AS min_price
+			FROM blade_commerce_sku
+			WHERE tenant_id = ? AND is_deleted = 0
+			GROUP BY product_id
+		) AS sku_price ON sku_price.product_id = blade_commerce_product.id`
+		return q.Joins(joinSQL, tenantID).Order(clause.OrderBy{
 			Expression: clause.Expr{
-				SQL: `CASE WHEN (SELECT MIN(sku.points_price) FROM blade_commerce_sku sku WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0) IS NULL THEN 1 ELSE 0 END ASC,
-(SELECT MIN(sku.points_price) FROM blade_commerce_sku sku WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0) ASC,
+				SQL: `CASE WHEN sku_price.min_price IS NULL THEN 1 ELSE 0 END ASC,
+sku_price.min_price ASC,
 blade_commerce_product.sort ASC, blade_commerce_product.id ASC`,
-				Vars: []any{tenantID, tenantID},
 			},
-		}
+		})
 	case SortByPriceDesc:
-		return clause.OrderBy{
+		joinSQL := `LEFT JOIN (
+			SELECT product_id, MAX(points_price) AS max_price
+			FROM blade_commerce_sku
+			WHERE tenant_id = ? AND is_deleted = 0
+			GROUP BY product_id
+		) AS sku_price ON sku_price.product_id = blade_commerce_product.id`
+		return q.Joins(joinSQL, tenantID).Order(clause.OrderBy{
 			Expression: clause.Expr{
-				SQL: `CASE WHEN (SELECT MAX(sku.points_price) FROM blade_commerce_sku sku WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0) IS NULL THEN 1 ELSE 0 END ASC,
-(SELECT MAX(sku.points_price) FROM blade_commerce_sku sku WHERE sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0) DESC,
+				SQL: `CASE WHEN sku_price.max_price IS NULL THEN 1 ELSE 0 END ASC,
+sku_price.max_price DESC,
 blade_commerce_product.sort ASC, blade_commerce_product.id ASC`,
-				Vars: []any{tenantID, tenantID},
 			},
-		}
+		})
 	case SortByStockAsc:
-		return clause.OrderBy{
+		joinSQL := `LEFT JOIN (
+			SELECT sku.product_id, COUNT(*) AS available_stock
+			FROM blade_commerce_sku AS sku
+			INNER JOIN blade_commerce_card AS c ON c.tenant_id = sku.tenant_id AND c.sku_id = sku.id
+			WHERE c.tenant_id = ? AND c.is_deleted = 0 AND c.status = 1
+			  AND sku.tenant_id = ? AND sku.is_deleted = 0 AND sku.status = 1
+			GROUP BY sku.product_id
+		) AS card_stock ON card_stock.product_id = blade_commerce_product.id`
+		return q.Joins(joinSQL, tenantID, tenantID).Order(clause.OrderBy{
 			Expression: clause.Expr{
 				SQL: `CASE WHEN blade_commerce_product.delivery_type = 'CARD' THEN 0 ELSE 1 END ASC,
-CASE WHEN blade_commerce_product.delivery_type = 'CARD' THEN (
-	SELECT COUNT(*)
-	FROM blade_commerce_card c
-	INNER JOIN blade_commerce_sku sku ON sku.tenant_id = c.tenant_id AND sku.id = c.sku_id
-	WHERE c.tenant_id = ? AND c.is_deleted = 0 AND c.status = 1
-	  AND sku.tenant_id = ? AND sku.product_id = blade_commerce_product.id AND sku.is_deleted = 0 AND sku.status = 1
-) ELSE 0 END ASC,
+CASE WHEN blade_commerce_product.delivery_type = 'CARD' THEN COALESCE(card_stock.available_stock, 0) ELSE 0 END ASC,
 blade_commerce_product.sort ASC, blade_commerce_product.id ASC`,
-				Vars: []any{tenantID, tenantID},
 			},
-		}
+		})
 	default:
-		return clause.OrderBy{
+		return q.Order(clause.OrderBy{
 			Expression: clause.Expr{
 				SQL: "blade_commerce_product.sort ASC, blade_commerce_product.id ASC",
 			},
-		}
+		})
 	}
 }
 
@@ -448,9 +483,9 @@ func populateAdminProductHealth(s *domain.Session, rows []model.Product, views [
 			DisplayName string       `gorm:"column:display_name"`
 		}
 		if err := s.Table("product_asset").
-			Where("sku_id IN ? AND version = (SELECT MAX(pa2.version) FROM blade_commerce_product_asset pa2 WHERE pa2.tenant_id = blade_commerce_product_asset.tenant_id AND pa2.sku_id = blade_commerce_product_asset.sku_id)", fileSKUIDs).
+			Where("sku_id IN ?", fileSKUIDs).
 			Select("sku_id, version, display_name").
-			Order("sku_id ASC, version DESC").
+			Order("sku_id ASC, version DESC, id DESC").
 			Find(&assets).Error; err != nil {
 			return err
 		}

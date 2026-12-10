@@ -978,7 +978,7 @@ func reviewSelectColumns() string {
 		f.request_id, f.reason, f.state, f.failure_code, f.merchant_refund_no, f.channel_refund_no,
 		f.initiator_type, f.hold_mode, f.revision, f.reviewed_by, f.reviewed_at, f.review_note,
 		f.manual_resolved_by, f.manual_resolved_at, f.manual_resolution_note,
-		f.cancelled_at, f.refunded_at, f.next_check_at, f.create_time AS refund_create_time,
+		f.cancelled_at, f.refunded_at, f.next_check_at, f.create_time AS refund_create_time, f.update_time AS refund_update_time,
 		r.id AS recharge_id, r.tenant_id, r.buyer_id, r.account_id, r.pricing_mode, r.package_name,
 		r.amount_fen, r.original_amount_fen, r.discount_amount_fen, r.currency, r.points, r.bonus_points,
 		r.promo_bonus_points, r.promo_code_snapshot, r.order_scene,
@@ -1015,6 +1015,7 @@ type reviewJoinedRow struct {
 	RefundedAt              *time.Time    `gorm:"column:refunded_at"`
 	NextCheckAt             *time.Time    `gorm:"column:next_check_at"`
 	RefundCreateTime        time.Time     `gorm:"column:refund_create_time"`
+	RefundUpdateTime        time.Time     `gorm:"column:refund_update_time"`
 	RechargeID              snowflake.ID  `gorm:"column:recharge_id"`
 	TenantID                string        `gorm:"column:tenant_id"`
 	BuyerID                 snowflake.ID  `gorm:"column:buyer_id"`

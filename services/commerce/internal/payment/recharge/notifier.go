@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
@@ -20,6 +22,7 @@ import (
 	"github.com/riverqueue/river"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"gorm.io/gorm"
 )
 
 var rechargeNotifierLogger = logger.Component("commerce.payment.notifier")
@@ -34,9 +37,10 @@ const (
 	inboxActionStatusOpen            = "OPEN"
 	inboxActionStatusInfo            = "INFO"
 
-	notifyRPCTimeout             = 3 * time.Second
-	refundNotifyCompensateWindow = 24 * time.Hour
-	refundNotifyCompensateBatch  = 100
+	notifyRPCTimeout                  = 3 * time.Second
+	refundNotifyCompensateWindow      = 24 * time.Hour
+	refundNotifyCompensateDedupWindow = time.Hour
+	refundNotifyCompensateBatch       = 100
 
 	// RefundNotifyCompensateRiverKind 是退款待审核通知 24 小时补偿在 River（river_commerce）中的唯一作业 Kind。
 	RefundNotifyCompensateRiverKind = "commerce_refund_notify_compensate"
@@ -90,9 +94,20 @@ func NewDeskRefundNotifier(tenantID string, recipients NotificationRecipientReso
 }
 
 // NotifyRefundPending 查询具备退款审核权限的租户运营并投递脱敏待办通知；失败仅记录告警，绝不阻塞主事务。
-func (n DeskRefundNotifier) NotifyRefundPending(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, _ *v1.RechargeRefund) {
+func (n DeskRefundNotifier) NotifyRefundPending(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund) {
 	if n.Tenant == "" || n.Recipients == nil || n.Desk == nil || refundID <= 0 {
 		return
+	}
+	recipientIDs, ok := n.resolvePendingRecipients(ctx)
+	if !ok || len(recipientIDs) == 0 {
+		return
+	}
+	_ = n.notifyRefundPendingTo(ctx, recipientIDs, refundID, order, refund)
+}
+
+func (n DeskRefundNotifier) resolvePendingRecipients(ctx context.Context) ([]int64, bool) {
+	if n.Tenant == "" || n.Recipients == nil {
+		return nil, false
 	}
 	callCtx, cancel := machineNotifyContext(ctx, n.Tenant, n.timeout())
 	defer cancel()
@@ -104,22 +119,26 @@ func (n DeskRefundNotifier) NotifyRefundPending(ctx context.Context, refundID sn
 	if err != nil {
 		rechargeNotifierLogger.Error(callCtx, "解析充值退款审核通知接收人失败",
 			logger.Event("commerce.refund.notify.resolve_recipients_failed"),
-			logger.String("refund_id", refundID.String()),
 			logger.String("reason", errorCategory(err)),
 		)
-		return
+		return nil, false
 	}
-	recipientIDs := resolved.GetUserIds()
-	if len(recipientIDs) == 0 {
-		return
+	return resolved.GetUserIds(), true
+}
+
+func (n DeskRefundNotifier) notifyRefundPendingTo(ctx context.Context, recipientIDs []int64, refundID snowflake.ID, order *v1.AdminRechargeOrder, _ *v1.RechargeRefund) bool {
+	if n.Tenant == "" || n.Desk == nil || refundID <= 0 || len(recipientIDs) == 0 {
+		return false
 	}
+	callCtx, cancel := machineNotifyContext(ctx, n.Tenant, n.timeout())
+	defer cancel()
 
 	var amountFen, points int64
 	if ord := order.GetOrder(); ord != nil {
 		amountFen, _ = strconv.ParseInt(ord.GetAmountFen(), 10, 64)
 		points, _ = strconv.ParseInt(ord.GetPoints(), 10, 64)
 	}
-	_, err = n.Desk.SendTargetedNotification(callCtx, &deskv1.SendTargetedNotificationRequest{
+	_, err := n.Desk.SendTargetedNotification(callCtx, &deskv1.SendTargetedNotificationRequest{
 		TenantId:         n.Tenant,
 		RecipientUserIds: recipientIDs,
 		EventType:        inboxEventRefundPending,
@@ -137,7 +156,9 @@ func (n DeskRefundNotifier) NotifyRefundPending(ctx context.Context, refundID sn
 			logger.Int("recipient_count", len(recipientIDs)),
 			logger.String("reason", errorCategory(err)),
 		)
+		return false
 	}
+	return true
 }
 
 // NotifyRefundResolved 在买家撤销或运营审批闭环后先全员消红点，并在审批通过/驳回时向买家投递结果通知。
@@ -201,36 +222,30 @@ func (n DeskRefundNotifier) NotifyRefundResolved(
 
 // NotifyManualConfirmRequired 在易支付 V1 退款结果未确认进入 MANUAL_CONFIRM 后，
 // 查询具备退款审批权限的租户运营并投递脱敏待人工核实待办（biz_type = PAYMENT_REFUND_MANUAL）。
-func (n DeskRefundNotifier) NotifyManualConfirmRequired(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, _ *v1.RechargeRefund) {
+func (n DeskRefundNotifier) NotifyManualConfirmRequired(ctx context.Context, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund) {
 	if n.Tenant == "" || n.Recipients == nil || n.Desk == nil || refundID <= 0 {
 		return
 	}
+	recipientIDs, ok := n.resolvePendingRecipients(ctx)
+	if !ok || len(recipientIDs) == 0 {
+		return
+	}
+	_ = n.notifyManualConfirmTo(ctx, recipientIDs, refundID, order, refund)
+}
+
+func (n DeskRefundNotifier) notifyManualConfirmTo(ctx context.Context, recipientIDs []int64, refundID snowflake.ID, order *v1.AdminRechargeOrder, _ *v1.RechargeRefund) bool {
+	if n.Tenant == "" || n.Desk == nil || refundID <= 0 || len(recipientIDs) == 0 {
+		return false
+	}
 	callCtx, cancel := machineNotifyContext(ctx, n.Tenant, n.timeout())
 	defer cancel()
-
-	resolved, err := n.Recipients.ResolveNotificationRecipients(callCtx, &systemv1.ResolveNotificationRecipientsRequest{
-		TenantId:   n.Tenant,
-		Permission: v1.PermissionRechargeRefund,
-	})
-	if err != nil {
-		rechargeNotifierLogger.Error(callCtx, "解析充值退款人工核实通知接收人失败",
-			logger.Event("commerce.refund.notify.manual_resolve_recipients_failed"),
-			logger.String("refund_id", refundID.String()),
-			logger.String("reason", errorCategory(err)),
-		)
-		return
-	}
-	recipientIDs := resolved.GetUserIds()
-	if len(recipientIDs) == 0 {
-		return
-	}
 
 	var amountFen, points int64
 	if ord := order.GetOrder(); ord != nil {
 		amountFen, _ = strconv.ParseInt(ord.GetAmountFen(), 10, 64)
 		points, _ = strconv.ParseInt(ord.GetPoints(), 10, 64)
 	}
-	_, err = n.Desk.SendTargetedNotification(callCtx, &deskv1.SendTargetedNotificationRequest{
+	_, err := n.Desk.SendTargetedNotification(callCtx, &deskv1.SendTargetedNotificationRequest{
 		TenantId:         n.Tenant,
 		RecipientUserIds: recipientIDs,
 		EventType:        inboxEventRefundPending,
@@ -248,7 +263,9 @@ func (n DeskRefundNotifier) NotifyManualConfirmRequired(ctx context.Context, ref
 			logger.Int("recipient_count", len(recipientIDs)),
 			logger.String("reason", errorCategory(err)),
 		)
+		return false
 	}
+	return true
 }
 
 // NotifyManualRefundResolved 在运营完成人工核实结案后，先消除全员 PAYMENT_REFUND_MANUAL 待办红点，
@@ -423,6 +440,83 @@ func (s Service) RegisterRefundNotifyCompensateWorker(rt *job.RiverRuntime, inte
 	return true, nil
 }
 
+type compensateDedupStateKey struct {
+	db     weak.Pointer[gorm.DB]
+	tenant string
+}
+
+type compensateDedupKey struct {
+	state    string
+	refundID snowflake.ID
+}
+
+type compensateDedupEntry struct {
+	rowTime    time.Time
+	notifiedAt time.Time
+}
+
+type compensateDedupCache struct {
+	mu      sync.Mutex
+	entries map[compensateDedupKey]compensateDedupEntry
+}
+
+var (
+	compensateDedupMu       sync.Mutex
+	compensateDedupRegistry = make(map[compensateDedupStateKey]*compensateDedupCache)
+)
+
+func getCompensateDedupCache(db *gorm.DB, tenantID string) *compensateDedupCache {
+	key := compensateDedupStateKey{db: weak.Make(db), tenant: tenantID}
+	compensateDedupMu.Lock()
+	defer compensateDedupMu.Unlock()
+	for k := range compensateDedupRegistry {
+		if k.db.Value() == nil {
+			delete(compensateDedupRegistry, k)
+		}
+	}
+	c, ok := compensateDedupRegistry[key]
+	if !ok {
+		c = &compensateDedupCache{entries: make(map[compensateDedupKey]compensateDedupEntry)}
+		compensateDedupRegistry[key] = c
+	}
+	return c
+}
+
+func (c *compensateDedupCache) prune(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, e := range c.entries {
+		if now.Sub(e.notifiedAt) >= refundNotifyCompensateDedupWindow {
+			delete(c.entries, k)
+		}
+	}
+}
+
+func (c *compensateDedupCache) shouldSkip(state string, refundID snowflake.ID, rowTime, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[compensateDedupKey{state: state, refundID: refundID}]
+	if !ok {
+		return false
+	}
+	return e.rowTime.Equal(rowTime) && now.Sub(e.notifiedAt) < refundNotifyCompensateDedupWindow
+}
+
+func (c *compensateDedupCache) mark(state string, refundID snowflake.ID, rowTime, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[compensateDedupKey{state: state, refundID: refundID}] = compensateDedupEntry{
+		rowTime:    rowTime,
+		notifiedAt: now,
+	}
+}
+
+type batchRecipientRefundNotifier interface {
+	resolvePendingRecipients(ctx context.Context) ([]int64, bool)
+	notifyRefundPendingTo(ctx context.Context, recipientIDs []int64, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund) bool
+	notifyManualConfirmTo(ctx context.Context, recipientIDs []int64, refundID snowflake.ID, order *v1.AdminRechargeOrder, refund *v1.RechargeRefund) bool
+}
+
 // CompensatePendingRefundNotifications 扫描创建时间在 24 小时内且仍处于 PENDING_REVIEW 的用户退款申请并幂等补发通知。
 func (s Service) CompensatePendingRefundNotifications(ctx context.Context) error {
 	if !s.RefundNotifyCompensateReady() {
@@ -436,17 +530,50 @@ func (s Service) compensatePendingRefundNotifications(ctx context.Context, sessi
 	if s.RefundNotifier == nil || session == nil || session.DB == nil {
 		return nil
 	}
-	cutoff := domain.Now().Add(-refundNotifyCompensateWindow)
-	for offset := 0; ; offset += refundNotifyCompensateBatch {
+	now := domain.Now()
+	cutoff := now.Add(-refundNotifyCompensateWindow)
+	cacheDB := s.Configuration.DB
+	if cacheDB == nil {
+		cacheDB = session.DB
+	}
+	cache := getCompensateDedupCache(cacheDB, session.Tenant)
+	cache.prune(now)
+
+	batchNotifier, hasBatchNotifier := s.RefundNotifier.(batchRecipientRefundNotifier)
+	var (
+		recipientsResolved bool
+		recipientsOK       bool
+		cachedRecipients   []int64
+	)
+	ensureRecipients := func() ([]int64, bool) {
+		if !hasBatchNotifier {
+			return nil, false
+		}
+		if !recipientsResolved {
+			recipientsResolved = true
+			cachedRecipients, recipientsOK = batchNotifier.resolvePendingRecipients(ctx)
+		}
+		return cachedRecipients, recipientsOK
+	}
+
+	// 1. Keyset 游标扫描 24h 内 PENDING_REVIEW + USER 申请。
+	var (
+		hasPendingCursor bool
+		lastCreateTime   time.Time
+		lastPendingID    snowflake.ID
+	)
+	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		q := reviewJoinedBaseQuery(session).
+			Where("f.state = 'PENDING_REVIEW' AND f.initiator_type = 'USER' AND f.create_time >= ?", cutoff)
+		if hasPendingCursor {
+			q = q.Where("(f.create_time > ? OR (f.create_time = ? AND f.id > ?))", lastCreateTime, lastCreateTime, lastPendingID)
+		}
 		var rows []reviewJoinedRow
-		if err := reviewJoinedBaseQuery(session).
-			Where("f.state = 'PENDING_REVIEW' AND f.initiator_type = 'USER' AND f.create_time >= ?", cutoff).
-			Select(reviewSelectColumns()).
+		if err := q.Select(reviewSelectColumns()).
 			Order("f.create_time ASC, f.id ASC").
-			Offset(offset).
 			Limit(refundNotifyCompensateBatch).
 			Find(&rows).Error; err != nil {
 			return err
@@ -455,25 +582,52 @@ func (s Service) compensatePendingRefundNotifications(ctx context.Context, sessi
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			lastCreateTime = pair.RefundCreateTime
+			lastPendingID = pair.RefundID
+			hasPendingCursor = true
+
+			if cache.shouldSkip("PENDING_REVIEW", pair.RefundID, pair.RefundCreateTime, now) {
+				continue
+			}
 			ord := pair.toOrderRow()
 			ref := pair.toRefundRow()
 			view := ref.view(ord)
-			s.RefundNotifier.NotifyRefundPending(ctx, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view)
+			if hasBatchNotifier {
+				recipients, ok := ensureRecipients()
+				if !ok || len(recipients) == 0 {
+					continue
+				}
+				if batchNotifier.notifyRefundPendingTo(ctx, recipients, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view) {
+					cache.mark("PENDING_REVIEW", pair.RefundID, pair.RefundCreateTime, now)
+				}
+			} else {
+				s.RefundNotifier.NotifyRefundPending(ctx, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view)
+				cache.mark("PENDING_REVIEW", pair.RefundID, pair.RefundCreateTime, now)
+			}
 		}
 		if len(rows) < refundNotifyCompensateBatch {
 			break
 		}
 	}
-	for offset := 0; ; offset += refundNotifyCompensateBatch {
+
+	// 2. Keyset 游标扫描 24h 内 MANUAL_CONFIRM 工单。
+	var (
+		hasManualCursor bool
+		lastUpdateTime  time.Time
+		lastManualID    snowflake.ID
+	)
+	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		q := reviewJoinedBaseQuery(session).
+			Where("f.state = 'MANUAL_CONFIRM' AND f.update_time >= ?", cutoff)
+		if hasManualCursor {
+			q = q.Where("(f.update_time > ? OR (f.update_time = ? AND f.id > ?))", lastUpdateTime, lastUpdateTime, lastManualID)
+		}
 		var rows []reviewJoinedRow
-		if err := reviewJoinedBaseQuery(session).
-			Where("f.state = 'MANUAL_CONFIRM' AND f.update_time >= ?", cutoff).
-			Select(reviewSelectColumns()).
+		if err := q.Select(reviewSelectColumns()).
 			Order("f.update_time ASC, f.id ASC").
-			Offset(offset).
 			Limit(refundNotifyCompensateBatch).
 			Find(&rows).Error; err != nil {
 			return err
@@ -482,10 +636,28 @@ func (s Service) compensatePendingRefundNotifications(ctx context.Context, sessi
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			lastUpdateTime = pair.RefundUpdateTime
+			lastManualID = pair.RefundID
+			hasManualCursor = true
+
+			if cache.shouldSkip("MANUAL_CONFIRM", pair.RefundID, pair.RefundUpdateTime, now) {
+				continue
+			}
 			ord := pair.toOrderRow()
 			ref := pair.toRefundRow()
 			view := ref.view(ord)
-			s.RefundNotifier.NotifyManualConfirmRequired(ctx, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view)
+			if hasBatchNotifier {
+				recipients, ok := ensureRecipients()
+				if !ok || len(recipients) == 0 {
+					continue
+				}
+				if batchNotifier.notifyManualConfirmTo(ctx, recipients, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view) {
+					cache.mark("MANUAL_CONFIRM", pair.RefundID, pair.RefundUpdateTime, now)
+				}
+			} else {
+				s.RefundNotifier.NotifyManualConfirmRequired(ctx, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view)
+				cache.mark("MANUAL_CONFIRM", pair.RefundID, pair.RefundUpdateTime, now)
+			}
 		}
 		if len(rows) < refundNotifyCompensateBatch {
 			return nil

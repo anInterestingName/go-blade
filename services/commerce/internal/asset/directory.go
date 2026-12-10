@@ -4,11 +4,14 @@ package asset
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/job"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -144,6 +147,11 @@ func (a Service) CheckUnpostedAccount(ctx context.Context, id snowflake.ID) (boo
 	return false, gorm.ErrRecordNotFound
 }
 
+const (
+	accountQueryBatchSize    = 500
+	fullSyncFallbackInterval = 30 * time.Minute
+)
+
 // ListUserAccounts 从用户目录与积分表组合分页，并按记账前后的部门规则过滤。
 func (a Service) ListUserAccounts(ctx context.Context, request *v1.AccountListRequest) (*v1.AccountList, error) {
 	if a.Directory.Client == nil {
@@ -164,58 +172,305 @@ func (a Service) ListUserAccounts(ctx context.Context, request *v1.AccountListRe
 	if err != nil {
 		return nil, err
 	}
-	query := &systemv1.ListCommerceUsersRequest{Keyword: strings.TrimSpace(request.Keyword)}
-	if owner != nil {
-		query.OwnerId = owner.Int64()
-	}
+	keyword := strings.TrimSpace(request.Keyword)
 	out := &v1.AccountList{Current: page, Size: size, Records: []*v1.Account{}}
 	offset := int64(page-1) * int64(size)
+
+	// 1. 精确 OwnerID 或 DataScopeSelf 快路径：单次目录查询 + 单次账户查询。
+	scope, hasScope := database.FromDataScope(ctx)
+	if owner != nil || (hasScope && scope.Type == database.DataScopeSelf) {
+		targetOwner := s.Actor.UserID
+		if owner != nil {
+			targetOwner = owner.Int64()
+		}
+		batch, err := a.Directory.list(ctx, &systemv1.ListCommerceUsersRequest{
+			OwnerId: targetOwner,
+			Keyword: keyword,
+		})
+		if err != nil {
+			return nil, err
+		}
+		var matchedUser *systemv1.CommerceUser
+		for _, user := range batch.GetUsers() {
+			if user != nil && user.GetId() == targetOwner {
+				matchedUser = user
+				break
+			}
+		}
+		if matchedUser == nil {
+			return out, nil
+		}
+		accounts, err := loadAssetAccountsByOwners(s, []int64{targetOwner})
+		if err != nil {
+			return nil, err
+		}
+		appendMatchedUserAccount(ctx, out, matchedUser, accounts, request.Status, offset, size)
+		return out, nil
+	}
+
+	// 2. 冻结状态快路径：虚拟 0 积分账户恒为启用态，仅需查询已落库冻结账户并批量反查目录。
+	if request.Status == int32(model.AccountFrozen) {
+		return a.listFrozenUserAccounts(ctx, s, keyword, page, size, offset)
+	}
+
+	// 3. DataScopeAll 快路径：无需在目录遍历中逐批查库，仅对当前页目标记录查库一次。
+	if hasScope && scope.Type == database.DataScopeAll {
+		return a.listAllScopeUserAccounts(ctx, s, keyword, request.Status, out, offset, size)
+	}
+
+	// 4. 受限 DataScope 路径：批量缓冲 500 用户再查一次资产表，保留未记账账户实时部门过滤。
+	query := &systemv1.ListCommerceUsersRequest{Keyword: keyword}
+	buffered := make([]*systemv1.CommerceUser, 0, accountQueryBatchSize)
+	flushBuffer := func() error {
+		if len(buffered) == 0 {
+			return nil
+		}
+		owners := make([]int64, 0, len(buffered))
+		for _, user := range buffered {
+			owners = append(owners, user.GetId())
+		}
+		accounts, loadErr := loadAssetAccountsByOwners(s, owners)
+		if loadErr != nil {
+			return loadErr
+		}
+		for _, user := range buffered {
+			appendMatchedUserAccount(ctx, out, user, accounts, request.Status, offset, size)
+		}
+		buffered = buffered[:0]
+		return nil
+	}
+
 	for {
 		batch, err := a.Directory.list(ctx, query)
 		if err != nil {
 			return nil, err
 		}
-		owners := make([]int64, 0, len(batch.GetUsers()))
 		for _, user := range batch.GetUsers() {
-			owners = append(owners, user.GetId())
+			if user != nil {
+				buffered = append(buffered, user)
+			}
 		}
-		accounts := make(map[int64]model.AssetAccount, len(owners))
-		if len(owners) != 0 {
-			var rows []model.AssetAccount
-			if err := s.Live("asset_account").Where("asset_type = ? AND owner_id IN ?", model.AssetPoints, owners).Find(&rows).Error; err != nil {
+		if len(buffered) >= accountQueryBatchSize {
+			if err := flushBuffer(); err != nil {
 				return nil, err
 			}
-			for _, row := range rows {
-				accounts[row.OwnerID.Int64()] = row
-			}
-		}
-		for _, user := range batch.GetUsers() {
-			row, exists := accounts[user.GetId()]
-			dept := user.GetDeptId()
-			if exists && row.LockVersion > 0 {
-				dept = row.OwnerDeptID.Int64()
-			}
-			if !domain.AllowsCreate(ctx, dept, user.GetId()) {
-				continue
-			}
-			if !exists {
-				row = model.AssetAccount{OwnerID: snowflake.ID(user.GetId()), AssetType: model.AssetPoints, Status: model.AccountActive, StateRevision: 1}
-			}
-			if request.Status != 0 && int32(row.Status) != request.Status {
-				continue
-			}
-			if out.Total >= offset && len(out.Records) < int(size) {
-				view := accountVO(row)
-				view.OwnerAccount, view.OwnerName, view.OwnerStatus = user.GetAccount(), user.GetName(), user.GetStatus()
-				out.Records = append(out.Records, view)
-			}
-			out.Total++
 		}
 		if batch.GetNextAfterId() <= query.AfterId {
+			if err := flushBuffer(); err != nil {
+				return nil, err
+			}
 			return out, nil
 		}
 		query.AfterId = batch.GetNextAfterId()
 	}
+}
+
+func loadAssetAccountsByOwners(s *domain.Session, owners []int64) (map[int64]model.AssetAccount, error) {
+	accounts := make(map[int64]model.AssetAccount, len(owners))
+	if len(owners) == 0 {
+		return accounts, nil
+	}
+	var rows []model.AssetAccount
+	if err := s.Live("asset_account").Where("asset_type = ? AND owner_id IN ?", model.AssetPoints, owners).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		accounts[row.OwnerID.Int64()] = row
+	}
+	return accounts, nil
+}
+
+func appendMatchedUserAccount(
+	ctx context.Context,
+	out *v1.AccountList,
+	user *systemv1.CommerceUser,
+	accounts map[int64]model.AssetAccount,
+	statusFilter int32,
+	offset int64,
+	size int32,
+) {
+	row, exists := accounts[user.GetId()]
+	dept := user.GetDeptId()
+	if exists && row.LockVersion > 0 {
+		dept = row.OwnerDeptID.Int64()
+	}
+	if !domain.AllowsCreate(ctx, dept, user.GetId()) {
+		return
+	}
+	if !exists {
+		row = model.AssetAccount{OwnerID: snowflake.ID(user.GetId()), AssetType: model.AssetPoints, Status: model.AccountActive, StateRevision: 1}
+	}
+	if statusFilter != 0 && int32(row.Status) != statusFilter {
+		return
+	}
+	if out.Total >= offset && len(out.Records) < int(size) {
+		view := accountVO(row)
+		view.OwnerAccount, view.OwnerName, view.OwnerStatus = user.GetAccount(), user.GetName(), user.GetStatus()
+		out.Records = append(out.Records, view)
+	}
+	out.Total++
+}
+
+func (a Service) listFrozenUserAccounts(ctx context.Context, s *domain.Session, keyword string, page, size int32, offset int64) (*v1.AccountList, error) {
+	out := &v1.AccountList{Current: page, Size: size, Records: []*v1.Account{}}
+	var frozenRows []model.AssetAccount
+	if err := s.Live("asset_account").
+		Where("asset_type = ? AND status = ?", model.AssetPoints, model.AccountFrozen).
+		Order("owner_id ASC").
+		Find(&frozenRows).Error; err != nil {
+		return nil, err
+	}
+	if len(frozenRows) == 0 {
+		return out, nil
+	}
+	ownerIDs := make([]int64, 0, len(frozenRows))
+	for _, row := range frozenRows {
+		if row.OwnerID > 0 {
+			ownerIDs = append(ownerIDs, row.OwnerID.Int64())
+		}
+	}
+	usersByID := make(map[int64]*systemv1.CommerceUser, len(ownerIDs))
+	for start := 0; start < len(ownerIDs); start += userDirectoryBatchSize {
+		end := min(start+userDirectoryBatchSize, len(ownerIDs))
+		batch, err := a.Directory.list(ctx, &systemv1.ListCommerceUsersRequest{
+			OwnerIds: ownerIDs[start:end],
+			Keyword:  keyword,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, user := range batch.GetUsers() {
+			if user != nil {
+				usersByID[user.GetId()] = user
+			}
+		}
+	}
+	for _, row := range frozenRows {
+		user, ok := usersByID[row.OwnerID.Int64()]
+		if !ok {
+			continue
+		}
+		dept := user.GetDeptId()
+		if row.LockVersion > 0 {
+			dept = row.OwnerDeptID.Int64()
+		}
+		if !domain.AllowsCreate(ctx, dept, user.GetId()) {
+			continue
+		}
+		if out.Total >= offset && len(out.Records) < int(size) {
+			view := accountVO(row)
+			view.OwnerAccount, view.OwnerName, view.OwnerStatus = user.GetAccount(), user.GetName(), user.GetStatus()
+			out.Records = append(out.Records, view)
+		}
+		out.Total++
+	}
+	return out, nil
+}
+
+func (a Service) listAllScopeUserAccounts(
+	ctx context.Context,
+	s *domain.Session,
+	keyword string,
+	statusFilter int32,
+	out *v1.AccountList,
+	offset int64,
+	size int32,
+) (*v1.AccountList, error) {
+	var frozenSet map[int64]struct{}
+	if statusFilter == int32(model.AccountActive) {
+		var frozenIDs []int64
+		if err := s.Live("asset_account").
+			Where("asset_type = ? AND status = ?", model.AssetPoints, model.AccountFrozen).
+			Pluck("owner_id", &frozenIDs).Error; err != nil {
+			return nil, err
+		}
+		if len(frozenIDs) > 0 {
+			frozenSet = make(map[int64]struct{}, len(frozenIDs))
+			for _, id := range frozenIDs {
+				frozenSet[id] = struct{}{}
+			}
+		}
+	}
+	query := &systemv1.ListCommerceUsersRequest{Keyword: keyword}
+	pageUsers := make([]*systemv1.CommerceUser, 0, size)
+	for {
+		batch, err := a.Directory.list(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		for _, user := range batch.GetUsers() {
+			if user == nil {
+				continue
+			}
+			if frozenSet != nil {
+				if _, frozen := frozenSet[user.GetId()]; frozen {
+					continue
+				}
+			}
+			if out.Total >= offset && len(pageUsers) < int(size) {
+				pageUsers = append(pageUsers, user)
+			}
+			out.Total++
+		}
+		if batch.GetNextAfterId() <= query.AfterId {
+			break
+		}
+		query.AfterId = batch.GetNextAfterId()
+	}
+	if len(pageUsers) == 0 {
+		return out, nil
+	}
+	pageOwnerIDs := make([]int64, 0, len(pageUsers))
+	for _, user := range pageUsers {
+		pageOwnerIDs = append(pageOwnerIDs, user.GetId())
+	}
+	accounts, err := loadAssetAccountsByOwners(s, pageOwnerIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, user := range pageUsers {
+		row, exists := accounts[user.GetId()]
+		if !exists {
+			row = model.AssetAccount{OwnerID: snowflake.ID(user.GetId()), AssetType: model.AssetPoints, Status: model.AccountActive, StateRevision: 1}
+		}
+		view := accountVO(row)
+		view.OwnerAccount, view.OwnerName, view.OwnerStatus = user.GetAccount(), user.GetName(), user.GetStatus()
+		out.Records = append(out.Records, view)
+	}
+	return out, nil
+}
+
+type userSyncStateKey struct {
+	db     weak.Pointer[gorm.DB]
+	tenant string
+}
+
+type userSyncState struct {
+	mu           sync.Mutex
+	lastFullSync time.Time
+	users        map[int64]int64
+}
+
+var (
+	userSyncRegistryMu sync.Mutex
+	userSyncRegistry   = make(map[userSyncStateKey]*userSyncState)
+)
+
+func getUserSyncState(db *gorm.DB, tenantID string) *userSyncState {
+	key := userSyncStateKey{db: weak.Make(db), tenant: tenantID}
+	userSyncRegistryMu.Lock()
+	defer userSyncRegistryMu.Unlock()
+	for k := range userSyncRegistry {
+		if k.db.Value() == nil {
+			delete(userSyncRegistry, k)
+		}
+	}
+	st, ok := userSyncRegistry[key]
+	if !ok {
+		st = &userSyncState{users: make(map[int64]int64)}
+		userSyncRegistry[key] = st
+	}
+	return st
 }
 
 const (
@@ -238,13 +493,39 @@ func (UserAccountSyncArgs) Kind() string {
 }
 
 // SyncUserAccounts 幂等补齐一个经营租户的积分记录，包括启动前已有用户。
+// 增量周期内仅对比用户目录新增与部门变更写入数据库（无变更零事务/零查询），并按低频全量兜底对齐；
 // 内部账户存在性预检自动启用 database.WithSkipTracing 空查询降噪，仅在存在真实新增或部门修正写入时保留完整 SQL 追踪。
 func (a Service) SyncUserAccounts(ctx context.Context) error {
 	if a.Directory.Client == nil || a.DB == nil || a.Tenant == "" {
 		return nil
 	}
 	ctx = tenant.WithTenant(ctx, a.Tenant)
+	state := getUserSyncState(a.DB, a.Tenant)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+
+	now := time.Now()
+	needFull := state.lastFullSync.IsZero() || now.Sub(state.lastFullSync) >= fullSyncFallbackInterval
+
 	query := &systemv1.ListCommerceUsersRequest{}
+	nextSnapshot := make(map[int64]int64, len(state.users))
+	var pending []model.AssetAccount
+	store := persistence.New(a.DB, a.Tenant)
+
+	flushPending := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		if err := store.EnsureUserAccounts(ctx, pending); err != nil {
+			return err
+		}
+		for _, row := range pending {
+			state.users[row.OwnerID.Int64()] = row.OwnerDeptID.Int64()
+		}
+		pending = pending[:0]
+		return nil
+	}
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -253,20 +534,37 @@ func (a Service) SyncUserAccounts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if len(batch.GetUsers()) > 0 {
-			rows := make([]model.AssetAccount, 0, len(batch.GetUsers()))
-			for _, user := range batch.GetUsers() {
-				rows = append(rows, model.AssetAccount{OwnerID: snowflake.ID(user.GetId()), OwnerDeptID: snowflake.ID(user.GetDeptId())})
+		for _, user := range batch.GetUsers() {
+			if user == nil || user.GetId() <= 0 {
+				continue
 			}
-			if err := persistence.New(a.DB, a.Tenant).EnsureUserAccounts(ctx, rows); err != nil {
-				return err
+			uid := user.GetId()
+			deptID := user.GetDeptId()
+			nextSnapshot[uid] = deptID
+			if needFull {
+				pending = append(pending, model.AssetAccount{OwnerID: snowflake.ID(uid), OwnerDeptID: snowflake.ID(deptID)})
+			} else if prevDept, seen := state.users[uid]; !seen || prevDept != deptID {
+				pending = append(pending, model.AssetAccount{OwnerID: snowflake.ID(uid), OwnerDeptID: snowflake.ID(deptID)})
+			}
+			if len(pending) >= accountQueryBatchSize {
+				if err := flushPending(); err != nil {
+					return err
+				}
 			}
 		}
 		if batch.GetNextAfterId() <= query.AfterId {
-			return nil
+			break
 		}
 		query.AfterId = batch.GetNextAfterId()
 	}
+	if err := flushPending(); err != nil {
+		return err
+	}
+	state.users = nextSnapshot
+	if needFull {
+		state.lastFullSync = now
+	}
+	return nil
 }
 
 // UserAccountSyncReady 返回当前资产服务是否满足后台周期性用户账户同步的运行前提。

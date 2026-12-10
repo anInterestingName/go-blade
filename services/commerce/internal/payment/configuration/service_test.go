@@ -148,6 +148,7 @@ func openTestSQLite(t *testing.T) *gorm.DB {
 		`CREATE TABLE blade_commerce_payment_order (
 			id INTEGER PRIMARY KEY,
 			merchant_id INTEGER NOT NULL,
+			reconciled_at DATETIME,
 			tenant_id TEXT NOT NULL
 		)`,
 		`CREATE TABLE blade_commerce_payment_discrepancy (

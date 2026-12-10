@@ -45,7 +45,7 @@ type orderRow struct {
 	ChannelTradeNo, CheckoutKind, CheckoutValue      string
 	MerchantAllowRefund, MerchantAllowUserRefund     bool
 	CreatedAt, ExpiresAt                             time.Time
-	PaidAt, NextCreditAt                             *time.Time
+	PaidAt, ReconciledAt, NextCreditAt               *time.Time
 	RequestHash                                      []byte
 }
 

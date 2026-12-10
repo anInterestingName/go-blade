@@ -165,6 +165,30 @@ func (p Providers) PreviewVPNPurchase(ctx context.Context, buyerID, productID, v
 	return out, nil
 }
 
+// PreviewVPNPurchaseBatch 批量查询登录买家对多个 VPN (product_id, version_id) 的购买资格，自动按 100 项分批。
+func (p Providers) PreviewVPNPurchaseBatch(ctx context.Context, buyerID string, items []*v1.PreviewPurchaseBatchItem) ([]*v1.PreviewPurchaseBatchResult, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	entry, err := p.resolve(ctx, config.VPNProviderCode)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]*v1.PreviewPurchaseBatchResult, 0, len(items))
+	for start := 0; start < len(items); start += 100 {
+		end := min(start+100, len(items))
+		out, err := entry.Client.PreviewPurchaseBatch(ctx, &v1.PreviewPurchaseBatchRequest{
+			BuyerId: buyerID,
+			Items:   items[start:end],
+		})
+		if err != nil {
+			return nil, domain.Fail(xerr.CommerceUnavailable)
+		}
+		results = append(results, out.GetResults()...)
+	}
+	return results, nil
+}
+
 // CancelVPNFulfillment 请求 VPN 交付方按履约标识取消未生效续期、预约降级或可撤销订单。
 func (p Providers) CancelVPNFulfillment(ctx context.Context, fulfillmentID, orderID, buyerID, reason string) (*v1.CancelFulfillmentResult, error) {
 	entry, err := p.resolve(ctx, config.VPNProviderCode)

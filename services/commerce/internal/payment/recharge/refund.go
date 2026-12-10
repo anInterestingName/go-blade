@@ -27,7 +27,7 @@ type refundRow struct {
 	ManualResolutionNote                  string
 	Revision                              int64
 	ReviewedBy, ManualResolvedBy          *snowflake.ID
-	RefundedAt, NextCheckAt               *time.Time
+	RefundedAt, ReconciledAt, NextCheckAt *time.Time
 	ReviewedAt, CancelledAt               *time.Time
 	ManualResolvedAt                      *time.Time
 	CreateTime                            time.Time

@@ -719,6 +719,7 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 		}
 		q = q.Where("buyer_id IN ?", buyerIDs)
 	}
+	ftJoin := "LEFT JOIN (SELECT order_id, state FROM blade_commerce_fulfillment_task WHERE tenant_id = ?) AS ft ON ft.order_id = blade_commerce_order.id"
 	type statusCountRow struct {
 		Total           int64 `gorm:"column:total"`
 		DispatchPending int64 `gorm:"column:dispatch_pending"`
@@ -728,17 +729,18 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 	}
 	var counts statusCountRow
 	countExpr := "COUNT(*) AS total, " +
-		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = 0) THEN 1 ELSE 0 END), 0) AS dispatch_pending, " +
-		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?) THEN 1 ELSE 0 END), 0) AS processing, " +
-		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state NOT IN ?) THEN 1 ELSE 0 END), 0) AS uncertain, " +
-		"COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?) THEN 1 ELSE 0 END), 0) AS not_delivered"
-	if err := q.Session(&gorm.Session{}).Select(
-		countExpr,
-		s.Tenant,
-		s.Tenant, int32(pkgfulfillment.Processing),
-		s.Tenant, servicefulfillment.KnownTaskStates(),
-		s.Tenant, int32(pkgfulfillment.NotDelivered),
-	).Scan(&counts).Error; err != nil {
+		"COALESCE(SUM(CASE WHEN ft.order_id IS NOT NULL AND ft.state = 0 THEN 1 ELSE 0 END), 0) AS dispatch_pending, " +
+		"COALESCE(SUM(CASE WHEN ft.order_id IS NOT NULL AND ft.state = ? THEN 1 ELSE 0 END), 0) AS processing, " +
+		"COALESCE(SUM(CASE WHEN ft.order_id IS NOT NULL AND ft.state NOT IN ? THEN 1 ELSE 0 END), 0) AS uncertain, " +
+		"COALESCE(SUM(CASE WHEN ft.order_id IS NOT NULL AND ft.state = ? THEN 1 ELSE 0 END), 0) AS not_delivered"
+	if err := q.Session(&gorm.Session{}).
+		Joins(ftJoin, s.Tenant).
+		Select(
+			countExpr,
+			int32(pkgfulfillment.Processing),
+			servicefulfillment.KnownTaskStates(),
+			int32(pkgfulfillment.NotDelivered),
+		).Scan(&counts).Error; err != nil {
 		return nil, err
 	}
 	deliveredCount := counts.Total - counts.DispatchPending - counts.Processing - counts.Uncertain - counts.NotDelivered
@@ -753,35 +755,29 @@ func (o Service) List(ctx context.Context, r *v1.OrderListRequest, buyer bool) (
 		Uncertain:       counts.Uncertain,
 		NotDelivered:    counts.NotDelivered,
 	}
+	out := &v1.OrderList{Current: page, Size: size, Records: []*v1.Order{}, StatusCounts: statusCounts}
 	if r.FulfillmentStatus != "" {
+		q = q.Joins(ftJoin, s.Tenant)
 		switch r.FulfillmentStatus {
 		case "DELIVERED":
 			deliveredState, _ := servicefulfillment.ParseTaskStatus("DELIVERED")
-			q = q.Where(
-				"(NOT EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id) OR EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?))",
-				s.Tenant, s.Tenant, deliveredState,
-			)
+			q = q.Where("(ft.order_id IS NULL OR ft.state = ?)", deliveredState)
 		case "UNCERTAIN":
-			q = q.Where(
-				"EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state NOT IN ?)",
-				s.Tenant, servicefulfillment.KnownTaskStates(),
-			)
+			q = q.Where("ft.order_id IS NOT NULL AND ft.state NOT IN ?", servicefulfillment.KnownTaskStates())
 		case "IN_PROGRESS":
-			q = q.Where(
-				"EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state NOT IN ?)",
-				s.Tenant, []int32{int32(pkgfulfillment.Delivered), int32(pkgfulfillment.NotDelivered)},
-			)
+			q = q.Where("ft.order_id IS NOT NULL AND ft.state NOT IN ?", []int32{int32(pkgfulfillment.Delivered), int32(pkgfulfillment.NotDelivered)})
 		default:
 			targetState, _ := servicefulfillment.ParseTaskStatus(r.FulfillmentStatus)
-			q = q.Where(
-				"EXISTS (SELECT 1 FROM blade_commerce_fulfillment_task t WHERE t.tenant_id = ? AND t.order_id = blade_commerce_order.id AND t.state = ?)",
-				s.Tenant, targetState,
-			)
+			q = q.Where("ft.order_id IS NOT NULL AND ft.state = ?", targetState)
 		}
+		if err := q.Count(&out.Total).Error; err != nil {
+			return nil, err
+		}
+	} else {
+		out.Total = counts.Total
 	}
-	out := &v1.OrderList{Current: page, Size: size, Records: []*v1.Order{}, StatusCounts: statusCounts}
-	if err := q.Count(&out.Total).Error; err != nil {
-		return nil, err
+	if out.Total == 0 {
+		return out, nil
 	}
 	var rows []model.Order
 	if err := q.Order("completed_time DESC,id DESC").Offset(int(page-1) * int(size)).Limit(int(size)).Find(&rows).Error; err != nil {
@@ -975,19 +971,51 @@ func (o Service) Delivery(ctx context.Context, rawID string) (*v1.MyDelivery, er
 	if len(deliveries) != int(item.Quantity) {
 		return nil, domain.Fail(xerr.CommerceKeyUnavailable)
 	}
-	out := &v1.MyDelivery{OrderId: id.String(), Records: []*v1.DeliveryUnit{}}
+	out := &v1.MyDelivery{OrderId: id.String(), Records: make([]*v1.DeliveryUnit, 0, len(deliveries))}
 	needsFirstView := false
+	cardIDs := make([]snowflake.ID, 0, len(deliveries))
+	entIDs := make([]snowflake.ID, 0, len(deliveries))
 	for j, d := range deliveries {
 		if d.UnitNo != int32(j+1) || d.DeliveryType != item.DeliveryType {
 			return nil, domain.Fail(xerr.CommerceKeyUnavailable)
 		}
-		v := &v1.DeliveryUnit{UnitNo: d.UnitNo, DeliveryType: d.DeliveryType}
 		if d.DeliveryType == model.DeliveryCard {
 			if d.CardID == nil {
 				return nil, domain.Fail(xerr.CommerceKeyUnavailable)
 			}
-			var card model.Card
-			if err := s.Live("card").Where("id = ? AND sku_id = ? AND order_item_id = ? AND status = 2", *d.CardID, item.SKUID, item.ID).Take(&card).Error; err != nil {
+			cardIDs = append(cardIDs, *d.CardID)
+		} else {
+			if d.EntitlementID == nil || item.ProductAssetID == nil {
+				return nil, domain.Fail(xerr.CommerceFileUnavailable)
+			}
+			entIDs = append(entIDs, *d.EntitlementID)
+		}
+	}
+	cardsByID := make(map[snowflake.ID]model.Card, len(cardIDs))
+	if len(cardIDs) > 0 {
+		var cards []model.Card
+		if err := s.Live("card").Where("id IN ? AND sku_id = ? AND order_item_id = ? AND status = 2", cardIDs, item.SKUID, item.ID).Find(&cards).Error; err != nil {
+			return nil, domain.Fail(xerr.CommerceKeyUnavailable)
+		}
+		for _, card := range cards {
+			cardsByID[card.ID] = card
+		}
+	}
+	entsByID := make(map[snowflake.ID]model.Entitlement, len(entIDs))
+	if len(entIDs) > 0 {
+		var ents []model.Entitlement
+		if err := s.Live("entitlement").Where("id IN ? AND buyer_id = ? AND order_item_id = ? AND product_asset_id = ? AND status = 1", entIDs, s.Actor.UserID, item.ID, *item.ProductAssetID).Find(&ents).Error; err != nil {
+			return nil, domain.Fail(xerr.CommerceFileUnavailable)
+		}
+		for _, ent := range ents {
+			entsByID[ent.ID] = ent
+		}
+	}
+	for _, d := range deliveries {
+		v := &v1.DeliveryUnit{UnitNo: d.UnitNo, DeliveryType: d.DeliveryType}
+		if d.DeliveryType == model.DeliveryCard {
+			card, ok := cardsByID[*d.CardID]
+			if !ok {
 				return nil, domain.Fail(xerr.CommerceKeyUnavailable)
 			}
 			content, e := o.Inventory.Keys.Decrypt(s.Tenant, item.ProductID, card)
@@ -1004,11 +1032,8 @@ func (o Service) Delivery(ctx context.Context, rawID string) (*v1.MyDelivery, er
 				needsFirstView = true
 			}
 		} else {
-			if d.EntitlementID == nil || item.ProductAssetID == nil {
-				return nil, domain.Fail(xerr.CommerceFileUnavailable)
-			}
-			var e model.Entitlement
-			if err := s.Live("entitlement").Where("id = ? AND buyer_id = ? AND order_item_id = ? AND product_asset_id = ? AND status = 1", *d.EntitlementID, s.Actor.UserID, item.ID, *item.ProductAssetID).Take(&e).Error; err != nil {
+			e, ok := entsByID[*d.EntitlementID]
+			if !ok {
 				return nil, domain.Fail(xerr.CommerceFileUnavailable)
 			}
 			v.EntitlementId = e.ID.String()

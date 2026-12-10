@@ -63,6 +63,8 @@ type Service struct {
 	DirectFulfiller DirectFulfiller
 	// DirectPurchaseNotifier 为直付兜底转余额后的买家定向通知器。
 	DirectPurchaseNotifier DirectPurchaseNotifier
+	// DirectFulfillPool 为可选的有界直付异步成交工作池；未注入时使用进程内有界默认池。
+	DirectFulfillPool *DirectFulfillDispatcher
 	// BuyerClient 提供已授权收款记录关联的买家显示名称与账号摘要。
 	BuyerClient BuyerLabelClient
 }
