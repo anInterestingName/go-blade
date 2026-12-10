@@ -159,6 +159,37 @@ func resolveNotificationRecipientsTx(ctx context.Context, tx *gorm.DB, tenantID,
 		return nil, nil
 	}
 
+	eligibleRoleIDs := make([]int64, 0, len(eligibleRoles))
+	for rid := range eligibleRoles {
+		if rid > 0 {
+			eligibleRoleIDs = append(eligibleRoleIDs, rid)
+		}
+	}
+	if len(eligibleRoleIDs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(eligibleRoleIDs)
+
+	if isPostgresDB(tx) {
+		var users []model.User
+		if err := tx.WithContext(ctx).
+			Select("id", "tenant_id").
+			Where("tenant_id = ? AND status = 1 AND is_deleted = 0 AND role_id IS NOT NULL AND TRIM(role_id) <> ''", tenantID).
+			Where("string_to_array(role_id, ',') && ?::text[]", pgTextArray(eligibleRoleIDs)).
+			Order("id ASC").
+			Find(&users).Error; err != nil {
+			return nil, status.Error(codes.Unavailable, "权限服务暂不可用")
+		}
+		userIDs := make([]int64, 0, len(users))
+		for _, u := range users {
+			if u.TenantID == tenantID && u.ID > 0 {
+				userIDs = append(userIDs, u.ID.Int64())
+			}
+		}
+		slices.Sort(userIDs)
+		return slices.Compact(userIDs), nil
+	}
+
 	var users []model.User
 	if err := tx.WithContext(ctx).
 		Select("id", "tenant_id", "role_id").

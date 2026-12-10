@@ -675,7 +675,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 			Email:    email,
 			Phone:    strings.TrimSpace(req.Phone),
 			DeptID:   snowflake.ID(req.DeptId),
-			PostID:   strings.TrimSpace(req.PostId),
+			PostID:   normalizeCSVWhitespace(req.PostId),
 			RoleID:   roleIDs,
 			Status:   userStatus,
 		}
@@ -740,7 +740,7 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		"real_name": strings.TrimSpace(req.RealName),
 		"phone":     strings.TrimSpace(req.Phone),
 		"dept_id":   snowflake.ID(req.DeptId),
-		"post_id":   strings.TrimSpace(req.PostId),
+		"post_id":   normalizeCSVWhitespace(req.PostId),
 		"role_id":   roleIDs,
 	}
 	if existing.Email != email {

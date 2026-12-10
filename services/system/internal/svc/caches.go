@@ -147,3 +147,43 @@ func NewTenantActiveCache(rds *zeroredis.Redis) *cache.Cache[bool] {
 		Remote:             remoteFromRedis(rds),
 	})
 }
+
+// CloneRegionTree 深拷贝行政区划树节点切片，防止共享引用被并发读写篡改。
+func CloneRegionTree(src []*systemv1.RegionInfo) []*systemv1.RegionInfo {
+	if src == nil {
+		return nil
+	}
+	out := make([]*systemv1.RegionInfo, len(src))
+	for i, item := range src {
+		if item != nil {
+			if cloned, ok := proto.Clone(item).(*systemv1.RegionInfo); ok {
+				out[i] = cloned
+			}
+		}
+	}
+	return out
+}
+
+// NewRegionTreeCache 构造全局行政区划树缓存（Opt-in L1 5s + L2 30m + NegativeTTL 60s + Scope Epoch + Generation）。
+func NewRegionTreeCache(rds *zeroredis.Redis) *cache.Cache[[]*systemv1.RegionInfo] {
+	remote := remoteFromRedis(rds)
+	l1TTL := 5 * time.Second
+	disableLocal := false
+	if remote == nil {
+		// 无 Redis 时禁用本地 L1，确保离线直改 DB 单测实时生效。
+		l1TTL = 0
+		disableLocal = true
+	}
+	return cache.NewCache[[]*systemv1.RegionInfo](cache.Options{
+		Service:            "system",
+		Domain:             "region",
+		Namespace:          "system:region_tree",
+		DefaultTTL:         30 * time.Minute,
+		NegativeTTL:        60 * time.Second,
+		MaxValueBytes:      512 * 1024,
+		LocalL1TTL:         l1TTL,
+		DisableLocalMemory: disableLocal,
+		Remote:             remote,
+		Clone:              CloneRegionTree,
+	})
+}

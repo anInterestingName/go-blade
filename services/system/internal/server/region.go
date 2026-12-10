@@ -4,15 +4,20 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/system/internal/model"
+	"github.com/go-blade/services/system/internal/svc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+const regionTreeCacheScope = "global"
 
 // GetRegionTree 获取国家/省/市/区县多级行政区划树。
 func (s *SystemServer) GetRegionTree(ctx context.Context, req *systemv1.GetRegionTreeRequest) (*systemv1.GetRegionTreeResponse, error) {
@@ -20,24 +25,81 @@ func (s *SystemServer) GetRegionTree(ctx context.Context, req *systemv1.GetRegio
 		return nil, status.Error(codes.Internal, "system database not initialized")
 	}
 
-	query := s.svcCtx.DB.WithContext(ctx).Model(&model.Region{}).Where("is_deleted = 0")
-	if name := strings.TrimSpace(req.GetName()); name != "" {
-		query = query.Where("name LIKE ?", "%"+name+"%")
+	name := strings.TrimSpace(req.GetName())
+	parentFilter := strings.TrimSpace(req.GetParentCode())
+	if name != "" {
+		var regions []model.Region
+		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.Region{}).
+			Where("is_deleted = 0 AND name LIKE ?", "%"+name+"%").
+			Order("sort asc, code asc").
+			Find(&regions).Error; err != nil {
+			logger.Component("system.region").Error(ctx, "query regions failed",
+				logger.Event("system.region.tree.failed"),
+				logger.Err(err),
+			)
+			return nil, status.Error(codes.Internal, "query regions failed")
+		}
+		return &systemv1.GetRegionTreeResponse{
+			Tree: buildRegionTree(regions, parentFilter),
+		}, nil
 	}
 
-	var regions []model.Region
-	if err := query.Order("sort asc, code asc").Find(&regions).Error; err != nil {
+	tree, err := s.loadRegionTree(ctx, parentFilter)
+	if err != nil {
+		if errors.Is(err, cache.ErrNotFound) {
+			return &systemv1.GetRegionTreeResponse{}, nil
+		}
 		logger.Component("system.region").Error(ctx, "query regions failed",
 			logger.Event("system.region.tree.failed"),
 			logger.Err(err),
 		)
 		return nil, status.Error(codes.Internal, "query regions failed")
 	}
-
-	parentFilter := strings.TrimSpace(req.GetParentCode())
 	return &systemv1.GetRegionTreeResponse{
-		Tree: buildRegionTree(regions, parentFilter),
+		Tree: tree,
 	}, nil
+}
+
+func regionTreeCacheKey(parentFilter string) (string, bool) {
+	if strings.ContainsAny(parentFilter, "{}") {
+		return "", false
+	}
+	if parentFilter == "" {
+		return "tree:all", true
+	}
+	return "tree:" + parentFilter, true
+}
+
+func (s *SystemServer) loadRegionTree(ctx context.Context, parentFilter string) ([]*systemv1.RegionInfo, error) {
+	load := func(loadCtx context.Context) ([]*systemv1.RegionInfo, error) {
+		var regions []model.Region
+		if err := s.svcCtx.DB.WithContext(loadCtx).Model(&model.Region{}).
+			Where("is_deleted = 0").
+			Order("sort asc, code asc").
+			Find(&regions).Error; err != nil {
+			return nil, err
+		}
+		tree := buildRegionTree(regions, parentFilter)
+		if len(tree) == 0 {
+			return nil, cache.ErrNotFound
+		}
+		return tree, nil
+	}
+	if cacheKey, ok := regionTreeCacheKey(parentFilter); ok && s.regionTreeCache != nil {
+		tree, err := s.regionTreeCache.GetOrLoadInScopeWithGeneration(ctx, regionTreeCacheScope, cacheKey, 30*time.Minute, load)
+		if err != nil {
+			return nil, err
+		}
+		return svc.CloneRegionTree(tree), nil
+	}
+	return load(ctx)
+}
+
+func (s *SystemServer) invalidateRegionTreeCache(ctx context.Context) {
+	if s == nil || s.regionTreeCache == nil {
+		return
+	}
+	_ = s.regionTreeCache.InvalidateScope(ctx, regionTreeCacheScope)
 }
 
 // ListRegions 查询行政区划平铺或按父节点懒加载列表。
@@ -62,13 +124,38 @@ func (s *SystemServer) ListRegions(ctx context.Context, req *systemv1.ListRegion
 		}
 	}
 
+	var total int64
 	var regions []model.Region
-	if err := query.Order("sort asc, code asc").Find(&regions).Error; err != nil {
-		logger.Component("system.region").Error(ctx, "list regions failed",
-			logger.Event("system.region.list.failed"),
-			logger.Err(err),
-		)
-		return nil, status.Error(codes.Internal, "list regions failed")
+	paginated := req != nil && (req.GetCurrent() > 0 || req.GetSize() > 0)
+	if paginated {
+		if err := query.Count(&total).Error; err != nil {
+			logger.Component("system.region").Error(ctx, "count regions failed",
+				logger.Event("system.region.count.failed"),
+				logger.Err(err),
+			)
+			return nil, status.Error(codes.Internal, "count regions failed")
+		}
+		if total == 0 {
+			return &systemv1.ListRegionsResponse{Total: 0}, nil
+		}
+		current, size := normalizePage(int64(req.GetCurrent()), int64(req.GetSize()))
+		offset := int((current - 1) * size)
+		if err := query.Order("sort asc, code asc").Offset(offset).Limit(int(size)).Find(&regions).Error; err != nil {
+			logger.Component("system.region").Error(ctx, "list regions failed",
+				logger.Event("system.region.list.failed"),
+				logger.Err(err),
+			)
+			return nil, status.Error(codes.Internal, "list regions failed")
+		}
+	} else {
+		if err := query.Order("sort asc, code asc").Find(&regions).Error; err != nil {
+			logger.Component("system.region").Error(ctx, "list regions failed",
+				logger.Event("system.region.list.failed"),
+				logger.Err(err),
+			)
+			return nil, status.Error(codes.Internal, "list regions failed")
+		}
+		total = int64(len(regions))
 	}
 
 	records := make([]*systemv1.RegionInfo, 0, len(regions))
@@ -77,6 +164,7 @@ func (s *SystemServer) ListRegions(ctx context.Context, req *systemv1.ListRegion
 	}
 	return &systemv1.ListRegionsResponse{
 		Records: records,
+		Total:   total,
 	}, nil
 }
 
@@ -152,6 +240,7 @@ func (s *SystemServer) SaveRegion(ctx context.Context, req *systemv1.SaveRegionR
 			)
 			return nil, status.Error(codes.Internal, "create region failed")
 		}
+		s.invalidateRegionTreeCache(ctx)
 		return &systemv1.SaveRegionResponse{Code: code}, nil
 	} else if err != nil {
 		return nil, status.Error(codes.Internal, "query region failed")
@@ -188,6 +277,7 @@ func (s *SystemServer) SaveRegion(ctx context.Context, req *systemv1.SaveRegionR
 		)
 		return nil, status.Error(codes.Internal, "update region failed")
 	}
+	s.invalidateRegionTreeCache(ctx)
 	return &systemv1.SaveRegionResponse{Code: code}, nil
 }
 
@@ -232,6 +322,9 @@ func (s *SystemServer) DeleteRegions(ctx context.Context, req *systemv1.DeleteRe
 			logger.Err(res.Error),
 		)
 		return nil, status.Error(codes.Internal, "delete regions failed")
+	}
+	if res.RowsAffected > 0 {
+		s.invalidateRegionTreeCache(ctx)
 	}
 	return &systemv1.DeleteRegionsResponse{Affected: res.RowsAffected}, nil
 }

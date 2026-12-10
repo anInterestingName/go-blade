@@ -3,11 +3,14 @@ package svc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	systemv1 "github.com/go-blade/api/proto/system/v1"
 
 	"github.com/go-blade/pkg/auditlog"
 	"github.com/go-blade/pkg/cache"
@@ -29,15 +32,16 @@ import (
 )
 
 const (
-	maxLogTenantIDRunes    = 12
-	maxLogServiceNameRunes = 64
-	maxLogAccountRunes     = 254
-	maxLogMethodRunes      = 16
-	maxLogPathRunes        = 255
-	maxLogQueryParamsRunes = 1024
-	maxLogClientIPRunes    = 64
-	maxLogTraceIDRunes     = 64
-	maxLogErrorTypeRunes   = 64
+	defaultLogConsumerWorkers = 8
+	maxLogTenantIDRunes       = 12
+	maxLogServiceNameRunes    = 64
+	maxLogAccountRunes        = 254
+	maxLogMethodRunes         = 16
+	maxLogPathRunes           = 255
+	maxLogQueryParamsRunes    = 1024
+	maxLogClientIPRunes       = 64
+	maxLogTraceIDRunes        = 64
+	maxLogErrorTypeRunes      = 64
 )
 
 var svcLogger = logger.Component("system.svc")
@@ -56,6 +60,7 @@ type ServiceContext struct {
 	ParamCache             *cache.Cache[string]
 	RBACActorCache         *cache.Cache[RBACActorSnapshot]
 	DeptTreeCache          *cache.Cache[[]model.Dept]
+	RegionTreeCache        *cache.Cache[[]*systemv1.RegionInfo]
 	PlatformMenusCache     *cache.Cache[PlatformExclusiveMenus]
 	TenantActiveCache      *cache.Cache[bool]
 	OutboxRelay            *mq.OutboxRelay
@@ -65,6 +70,8 @@ type ServiceContext struct {
 	MailKeyring            *sysmail.Keyring
 	MailService            *sysmail.Service
 	errorLogTable          atomic.Pointer[errorLogTableState]
+	auditLogBatcher        atomic.Pointer[logBatcher[model.AuditLog]]
+	errorLogBatcher        atomic.Pointer[logBatcher[model.ErrorLog]]
 }
 
 // WithDB 浅拷贝 ServiceContext 并替换 DB 为指定事务会话，复用其余共享客户端与缓存实例。
@@ -80,6 +87,7 @@ func (s *ServiceContext) WithDB(tx *gorm.DB) *ServiceContext {
 		ParamCache:             s.ParamCache,
 		RBACActorCache:         s.RBACActorCache,
 		DeptTreeCache:          s.DeptTreeCache,
+		RegionTreeCache:        s.RegionTreeCache,
 		PlatformMenusCache:     s.PlatformMenusCache,
 		TenantActiveCache:      s.TenantActiveCache,
 		OutboxRelay:            s.OutboxRelay,
@@ -147,6 +155,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	paramCache := NewParamCache(rds)
 	rbacActorCache := NewRBACActorCache(rds)
 	deptTreeCache := NewDeptTreeCache(rds)
+	regionTreeCache := NewRegionTreeCache(rds)
 	platformMenusCache := NewPlatformMenusCache(rds)
 	tenantActiveCache := NewTenantActiveCache(rds)
 
@@ -158,6 +167,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		ParamCache:             paramCache,
 		RBACActorCache:         rbacActorCache,
 		DeptTreeCache:          deptTreeCache,
+		RegionTreeCache:        regionTreeCache,
 		PlatformMenusCache:     platformMenusCache,
 		TenantActiveCache:      tenantActiveCache,
 		RuntimeSettingCacheTTL: settingCacheTTL,
@@ -230,13 +240,139 @@ func (s *ServiceContext) hasErrorLogTable() bool {
 	return exists
 }
 
+func normalizeLogTenantID(ctx context.Context, entryTenantID string) string {
+	tenantID := strings.TrimSpace(entryTenantID)
+	if tenantID == "" {
+		tenantID = tenant.FromTenant(ctx)
+	}
+	tenantID = logpipeline.TruncateRunes(tenantID, maxLogTenantIDRunes)
+	if tenantID == "" {
+		tenantID = tenant.DefaultTenantID
+	}
+	return tenantID
+}
+
+func deduplicateAuditLogs(records []model.AuditLog) []model.AuditLog {
+	if len(records) <= 1 {
+		return records
+	}
+	seen := make(map[snowflake.ID]struct{}, len(records))
+	out := make([]model.AuditLog, 0, len(records))
+	for _, rec := range records {
+		if _, ok := seen[rec.ID]; ok {
+			continue
+		}
+		seen[rec.ID] = struct{}{}
+		out = append(out, rec)
+	}
+	return out
+}
+
+func deduplicateErrorLogs(records []model.ErrorLog) []model.ErrorLog {
+	if len(records) <= 1 {
+		return records
+	}
+	seen := make(map[snowflake.ID]struct{}, len(records))
+	out := make([]model.ErrorLog, 0, len(records))
+	for _, rec := range records {
+		if _, ok := seen[rec.ID]; ok {
+			continue
+		}
+		seen[rec.ID] = struct{}{}
+		out = append(out, rec)
+	}
+	return out
+}
+
+func (s *ServiceContext) persistAuditLogBatch(ctx context.Context, records []model.AuditLog) error {
+	if s == nil || s.DB == nil || len(records) == 0 {
+		return nil
+	}
+	deduped := deduplicateAuditLogs(records)
+	writeCtx := tenant.WithCrossTenant(ctx)
+	if err := s.DB.WithContext(writeCtx).
+		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+		CreateInBatches(&deduped, len(deduped)).Error; err != nil {
+		svcLogger.Error(ctx, "persist audit log batch failed",
+			logger.Event("system.audit_consumer.persist_failed"),
+			logger.Int("batch_size", len(deduped)),
+			logger.Int64("first_log_id", deduped[0].ID.Int64()),
+			logger.Err(err),
+		)
+		return err
+	}
+	return nil
+}
+
+func (s *ServiceContext) persistErrorLogBatch(ctx context.Context, records []model.ErrorLog) error {
+	if s == nil || s.DB == nil || len(records) == 0 {
+		return nil
+	}
+	deduped := deduplicateErrorLogs(records)
+	writeCtx := tenant.WithCrossTenant(ctx)
+	if err := s.DB.WithContext(writeCtx).
+		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+		CreateInBatches(&deduped, len(deduped)).Error; err != nil {
+		svcLogger.Error(ctx, "persist error log batch failed",
+			logger.Event("system.errorlog_consumer.persist_failed"),
+			logger.Int("batch_size", len(deduped)),
+			logger.Int64("first_log_id", deduped[0].ID.Int64()),
+			logger.Err(err),
+		)
+		return err
+	}
+	return nil
+}
+
+// FlushLogConsumers 立即刷盘当前已缓冲的审计与异常日志记录。
+func (s *ServiceContext) FlushLogConsumers(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	var errs []error
+	if b := s.auditLogBatcher.Load(); b != nil {
+		if err := b.Flush(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if b := s.errorLogBatcher.Load(); b != nil {
+		if err := b.Flush(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// CloseLogConsumers 优雅关闭审计与异常日志微批消费缓冲器，排空所有待落盘日志。
+func (s *ServiceContext) CloseLogConsumers(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	var errs []error
+	if b := s.auditLogBatcher.Load(); b != nil {
+		if err := b.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if b := s.errorLogBatcher.Load(); b != nil {
+		if err := b.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // RegisterAuditLogConsumer 在当前 ServiceContext 的 MQBroker 上注册 `"blade.audit.api"` 集群消费者组，
-// 异步消费网关及各服务产生的脱敏操作审计日志并持久化落盘至 `blade_log_api` 表。
+// 异步消费网关及各服务产生的脱敏操作审计日志，并通过微批缓冲持久化落盘至 `blade_log_api` 表。
 func (s *ServiceContext) RegisterAuditLogConsumer() {
 	if s == nil || s.MQBroker == nil {
 		return
 	}
-	_ = s.MQBroker.Subscribe(auditlog.AuditEventTopic, func(ctx context.Context, msg mq.Message) error {
+	batcher := newLogBatcher[model.AuditLog](defaultLogBatchSize, defaultLogBatchFlushInterval, s.persistAuditLogBatch)
+	if old := s.auditLogBatcher.Swap(batcher); old != nil {
+		_ = old.Close(context.Background())
+	}
+	handler := func(ctx context.Context, msg mq.Message) error {
 		if s.DB == nil {
 			return nil
 		}
@@ -258,11 +394,7 @@ func (s *ServiceContext) RegisterAuditLogConsumer() {
 				id = snowflake.NextID()
 			}
 		}
-		tenantID := strings.TrimSpace(entry.TenantID)
-		if tenantID == "" {
-			tenantID = tenant.FromTenant(ctx)
-		}
-		tenantID = logpipeline.TruncateRunes(tenantID, maxLogTenantIDRunes)
+		tenantID := normalizeLogTenantID(ctx, entry.TenantID)
 		createdAt := normalizeLogTimestamp(entry.CreatedAt)
 
 		record := model.AuditLog{
@@ -282,23 +414,16 @@ func (s *ServiceContext) RegisterAuditLogConsumer() {
 			CreatedAt:   createdAt,
 		}
 
-		writeCtx := tenant.WithTenant(ctx, tenantID)
-		if err := s.DB.WithContext(writeCtx).
-			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
-			Create(&record).Error; err != nil {
-			svcLogger.Error(ctx, "persist audit log failed",
-				logger.Event("system.audit_consumer.persist_failed"),
-				logger.Int64("log_id", record.ID.Int64()),
-				logger.Err(err),
-			)
-			return err
-		}
-		return nil
-	}, mq.WithGroup("service-system-audit"))
+		return batcher.Submit(ctx, record)
+	}
+	workers := s.logConsumerWorkers()
+	for i := 0; i < workers; i++ {
+		_ = s.MQBroker.Subscribe(auditlog.AuditEventTopic, handler, mq.WithGroup("service-system-audit"))
+	}
 }
 
 // RegisterErrorLogConsumer 在当前 ServiceContext 的 MQBroker 上注册 `"blade.log.error"` 集群消费者组，
-// 异步消费网关及各服务上报的系统异常/Panic 日志并持久化落盘至 `blade_log_error` 表。
+// 异步消费网关及各服务上报的系统异常/Panic 日志，并通过微批缓冲持久化落盘至 `blade_log_error` 表。
 func (s *ServiceContext) RegisterErrorLogConsumer() {
 	if s == nil || s.MQBroker == nil {
 		return
@@ -308,7 +433,11 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 	if s.DB != nil && s.DB.Migrator().HasTable(&model.ErrorLog{}) {
 		s.errorLogTable.Store(&errorLogTableState{db: s.DB, exists: true})
 	}
-	_ = s.MQBroker.Subscribe(errorlog.ErrorLogEventTopic, func(ctx context.Context, msg mq.Message) error {
+	batcher := newLogBatcher[model.ErrorLog](defaultLogBatchSize, defaultLogBatchFlushInterval, s.persistErrorLogBatch)
+	if old := s.errorLogBatcher.Swap(batcher); old != nil {
+		_ = old.Close(context.Background())
+	}
+	handler := func(ctx context.Context, msg mq.Message) error {
 		if !s.hasErrorLogTable() {
 			return nil
 		}
@@ -330,11 +459,7 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 				id = snowflake.NextID()
 			}
 		}
-		tenantID := strings.TrimSpace(entry.TenantID)
-		if tenantID == "" {
-			tenantID = tenant.FromTenant(ctx)
-		}
-		tenantID = logpipeline.TruncateRunes(tenantID, maxLogTenantIDRunes)
+		tenantID := normalizeLogTenantID(ctx, entry.TenantID)
 		createdAt := normalizeLogTimestamp(entry.CreatedAt)
 
 		record := model.ErrorLog{
@@ -356,17 +481,17 @@ func (s *ServiceContext) RegisterErrorLogConsumer() {
 			CreatedAt:   createdAt,
 		}
 
-		writeCtx := tenant.WithTenant(ctx, tenantID)
-		if err := s.DB.WithContext(writeCtx).
-			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
-			Create(&record).Error; err != nil {
-			svcLogger.Error(ctx, "persist error log failed",
-				logger.Event("system.errorlog_consumer.persist_failed"),
-				logger.Int64("log_id", record.ID.Int64()),
-				logger.Err(err),
-			)
-			return err
-		}
-		return nil
-	}, mq.WithGroup("service-system-errorlog"))
+		return batcher.Submit(ctx, record)
+	}
+	workers := s.logConsumerWorkers()
+	for i := 0; i < workers; i++ {
+		_ = s.MQBroker.Subscribe(errorlog.ErrorLogEventTopic, handler, mq.WithGroup("service-system-errorlog"))
+	}
+}
+
+func (s *ServiceContext) logConsumerWorkers() int {
+	if s != nil && s.Config.MQ.Workers > defaultLogConsumerWorkers {
+		return s.Config.MQ.Workers
+	}
+	return defaultLogConsumerWorkers
 }

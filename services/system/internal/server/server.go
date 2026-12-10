@@ -46,6 +46,7 @@ type SystemServer struct {
 	dictCache              *dictGroupCache
 	rbacActorCache         *cache.Cache[svc.RBACActorSnapshot]
 	deptTreeCache          *cache.Cache[[]model.Dept]
+	regionTreeCache        *cache.Cache[[]*systemv1.RegionInfo]
 	platformMenusCache     *cache.Cache[svc.PlatformExclusiveMenus]
 	tenantActiveCache      *cache.Cache[bool]
 }
@@ -71,6 +72,11 @@ func NewSystemServer(svcCtx *svc.ServiceContext, opts ...SystemServerOption) *Sy
 			s.deptTreeCache = svcCtx.DeptTreeCache
 		} else {
 			s.deptTreeCache = svc.NewDeptTreeCache(svcCtx.Redis)
+		}
+		if svcCtx.RegionTreeCache != nil {
+			s.regionTreeCache = svcCtx.RegionTreeCache
+		} else {
+			s.regionTreeCache = svc.NewRegionTreeCache(svcCtx.Redis)
 		}
 		if svcCtx.PlatformMenusCache != nil {
 			s.platformMenusCache = svcCtx.PlatformMenusCache

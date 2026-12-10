@@ -51,7 +51,10 @@ func main() {
 			DBDriverName: c.DB.DriverName(),
 			RedisEnabled: c.Redis.IsEnabled(),
 			MQBroker:     svcCtx.MQBroker,
-			Cleanup:      closeRiverPool,
+			Cleanup: func() {
+				_ = svcCtx.CloseLogConsumers(context.Background())
+				closeRiverPool()
+			},
 		}
 		endpoint, err := openSystemRPC(c, server.NewSystemServer(svcCtx), checks)
 		if err != nil {
@@ -82,6 +85,9 @@ func main() {
 		lc.Register("outbox-relay-stop", lifecycle.PhaseBackgroundWorker, func(context.Context) error {
 			svcCtx.StopOutboxRelay()
 			return nil
+		})
+		lc.Register("system-log-consumers-close", lifecycle.PhaseMessageQueue, func(stopCtx context.Context) error {
+			return svcCtx.CloseLogConsumers(stopCtx)
 		})
 		return serviceboot.RPCEndpoint{Server: endpoint.server, Listener: endpoint.listener, Instance: instPtr}, hooks, nil
 	})

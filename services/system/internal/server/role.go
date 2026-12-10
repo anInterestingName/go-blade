@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -110,7 +112,7 @@ func (s *SystemServer) SaveRole(ctx context.Context, req *systemv1.SaveRoleReque
 			RoleName:         roleName,
 			RoleAlias:        strings.TrimSpace(req.RoleAlias),
 			DataScopeType:    dsType,
-			DataScopeDeptIDs: strings.TrimSpace(req.DataScopeDeptIds),
+			DataScopeDeptIDs: normalizeCSVWhitespace(req.DataScopeDeptIds),
 			Sort:             int(req.Sort),
 		}
 		if err := s.executeWithRBACOutbox(ctx, "save_role", []int64{role.ID.Int64()}, nil, func(tx *gorm.DB) error {
@@ -151,7 +153,7 @@ func (s *SystemServer) SaveRole(ctx context.Context, req *systemv1.SaveRoleReque
 	if req.DataScopeType > 0 {
 		updates["data_scope_type"] = int(req.DataScopeType)
 		if req.DataScopeType == int32(database.DataScopeCustom) {
-			updates["data_scope_dept_ids"] = strings.TrimSpace(req.DataScopeDeptIds)
+			updates["data_scope_dept_ids"] = normalizeCSVWhitespace(req.DataScopeDeptIds)
 		} else {
 			updates["data_scope_dept_ids"] = ""
 		}
@@ -209,27 +211,51 @@ func (s *SystemServer) DeleteRoles(ctx context.Context, req *systemv1.DeleteRole
 	}
 
 	targetRoleSet := make(map[int64]struct{}, len(req.Ids))
+	targetRoleIDs := make([]int64, 0, len(req.Ids))
 	for _, rid := range req.Ids {
 		if rid > 0 {
-			targetRoleSet[rid] = struct{}{}
+			if _, ok := targetRoleSet[rid]; !ok {
+				targetRoleSet[rid] = struct{}{}
+				targetRoleIDs = append(targetRoleIDs, rid)
+			}
 		}
 	}
-	if len(targetRoleSet) > 0 {
-		var users []model.User
-		if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).
-			Select("id", "role_id").
-			Where("is_deleted = 0 AND role_id <> ''").
-			Find(&users).Error; err != nil {
-			logger.Component("system.role").Error(ctx, "check bound users for delete roles failed",
-				logger.Event("system.role.bound_users_check.failed"),
-				logger.Err(err),
-			)
-			return nil, status.Error(codes.Internal, "查询关联用户失败")
-		}
-		for _, u := range users {
-			for _, assignedRoleID := range parseRoleIDList(u.RoleID) {
-				if _, hit := targetRoleSet[assignedRoleID]; hit {
-					return nil, status.Error(codes.InvalidArgument, "角色已分配给用户，无法直接删除")
+	if len(targetRoleIDs) > 0 {
+		slices.Sort(targetRoleIDs)
+		if isPostgresDB(s.svcCtx.DB) {
+			var boundUsers []model.User
+			if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).
+				Select("id").
+				Where("is_deleted = 0 AND role_id IS NOT NULL AND TRIM(role_id) <> ''").
+				Where("string_to_array(role_id, ',') && ?::text[]", pgTextArray(targetRoleIDs)).
+				Limit(1).
+				Find(&boundUsers).Error; err != nil {
+				logger.Component("system.role").Error(ctx, "check bound users for delete roles failed",
+					logger.Event("system.role.bound_users_check.failed"),
+					logger.Err(err),
+				)
+				return nil, status.Error(codes.Internal, "查询关联用户失败")
+			}
+			if len(boundUsers) > 0 {
+				return nil, status.Error(codes.InvalidArgument, "角色已分配给用户，无法直接删除")
+			}
+		} else {
+			var users []model.User
+			if err := s.svcCtx.DB.WithContext(ctx).Model(&model.User{}).
+				Select("id", "role_id").
+				Where("is_deleted = 0 AND role_id IS NOT NULL AND TRIM(role_id) <> ''").
+				Find(&users).Error; err != nil {
+				logger.Component("system.role").Error(ctx, "check bound users for delete roles failed",
+					logger.Event("system.role.bound_users_check.failed"),
+					logger.Err(err),
+				)
+				return nil, status.Error(codes.Internal, "查询关联用户失败")
+			}
+			for _, u := range users {
+				for _, assignedRoleID := range parseRoleIDList(u.RoleID) {
+					if _, hit := targetRoleSet[assignedRoleID]; hit {
+						return nil, status.Error(codes.InvalidArgument, "角色已分配给用户，无法直接删除")
+					}
 				}
 			}
 		}
@@ -495,6 +521,43 @@ func (s *SystemServer) GrantRoleDataScope(ctx context.Context, req *systemv1.Gra
 func parseRoleIDList(raw string) []int64 {
 	ids, _ := snowflake.ParseIDList(raw, snowflake.WithDedup(), snowflake.WithSkipInvalid())
 	return snowflake.IDsToInt64(ids)
+}
+
+func normalizeCSVWhitespace(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func isPostgresDB(db *gorm.DB) bool {
+	return db != nil && db.Dialector != nil && db.Dialector.Name() == database.DriverPostgres
+}
+
+// pgTextArray 构造 PostgreSQL text[] 字面量参数，匹配 string_to_array(role_id, ',') GIN 索引。
+type pgTextArray []int64
+
+func (a pgTextArray) Value() (driver.Value, error) {
+	if len(a) == 0 {
+		return "{}", nil
+	}
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, id := range a {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatInt(id, 10))
+	}
+	b.WriteByte('}')
+	return b.String(), nil
 }
 
 func extractMenuIDs(roleMenus []model.RoleMenu) []int64 {
