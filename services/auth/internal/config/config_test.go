@@ -112,6 +112,20 @@ func TestEmailFlowCleanupConfig_DefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, 5000, custom.EffectiveBatchSize())
 	require.Equal(t, 5, custom.EffectiveMaxBatches())
 	require.Equal(t, time.Duration(0), custom.GracePeriod())
+
+	var zeroCode EmailCodeCleanupConfig
+	require.True(t, zeroCode.IsEnabled())
+	require.Equal(t, time.Hour, zeroCode.Interval())
+	require.Equal(t, 500, zeroCode.EffectiveBatchSize())
+	require.Equal(t, 20, zeroCode.EffectiveMaxBatches())
+	require.Equal(t, time.Hour, zeroCode.GracePeriod())
+
+	var zeroRate EmailRateCleanupConfig
+	require.True(t, zeroRate.IsEnabled())
+	require.Equal(t, time.Hour, zeroRate.Interval())
+	require.Equal(t, 500, zeroRate.EffectiveBatchSize())
+	require.Equal(t, 20, zeroRate.EffectiveMaxBatches())
+	require.Equal(t, time.Hour, zeroRate.GracePeriod())
 }
 
 // TestRiverConfig_DefaultsAndOverrides 验证零配置默认回退与自定义 River Schema/连接池参数生效。

@@ -33,10 +33,12 @@ func (OutboxCleanupArgs) Kind() string {
 	return OutboxCleanupRiverKind
 }
 
-// HasEnabledDeskBackgroundJobs 返回当前 desk 配置是否显式启用了至少一项后台周期任务。
-// 默认 OutboxCleanup.Enabled 为 false，因此在共享库部署模式下不会启动额外 PGX 连接池或 RiverRuntime。
+// HasEnabledDeskBackgroundJobs 返回当前 desk 配置是否启用了至少一项后台周期任务。
+// 报表设计会话与已读闭环收件箱清理默认启用，OutboxCleanup 默认关闭并在独立库部署时按需开启。
 func HasEnabledDeskBackgroundJobs(cfg config.Config) bool {
-	return cfg.OutboxCleanup.IsEnabled()
+	return cfg.OutboxCleanup.IsEnabled() ||
+		cfg.ReportSessionCleanup.IsEnabled() ||
+		cfg.InboxCleanup.IsEnabled()
 }
 
 // RegisterOutboxCleanupWorker 将公共无状态 mq.OutboxCleaner 注册为 RiverRuntime（river_desk）周期 Worker。
@@ -230,11 +232,26 @@ func StartDeskBackgroundJobs(
 		outboxOpts = append(outboxOpts, mq.WithOutboxCleanerMetrics(resolved.metricsCollector))
 	}
 
-	registrars := make([]DeskRiverRegistrar, 0, 1+len(resolved.extraRegistrars))
-	registrars = append(registrars, func(r *job.RiverRuntime, s *svc.ServiceContext) (string, bool, error) {
-		ok, regErr := RegisterOutboxCleanupWorker(r, s.DB, s.Config.OutboxCleanup, outboxOpts...)
-		return OutboxCleanupRiverKind, ok, regErr
-	})
+	var clockOpts []func() time.Time
+	if resolved.clock != nil {
+		clockOpts = append(clockOpts, resolved.clock)
+	}
+
+	registrars := make([]DeskRiverRegistrar, 0, 3+len(resolved.extraRegistrars))
+	registrars = append(registrars,
+		func(r *job.RiverRuntime, s *svc.ServiceContext) (string, bool, error) {
+			ok, regErr := RegisterOutboxCleanupWorker(r, s.DB, s.Config.OutboxCleanup, outboxOpts...)
+			return OutboxCleanupRiverKind, ok, regErr
+		},
+		func(r *job.RiverRuntime, s *svc.ServiceContext) (string, bool, error) {
+			ok, regErr := RegisterReportSessionCleanupWorker(r, s, clockOpts...)
+			return ReportSessionCleanupRiverKind, ok, regErr
+		},
+		func(r *job.RiverRuntime, s *svc.ServiceContext) (string, bool, error) {
+			ok, regErr := RegisterInboxCleanupWorker(r, s, clockOpts...)
+			return InboxCleanupRiverKind, ok, regErr
+		},
+	)
 	registrars = append(registrars, resolved.extraRegistrars...)
 
 	var registered []string
@@ -271,43 +288,102 @@ func startDeskFallbackScheduler(
 	lc *lifecycle.Manager,
 	resolved deskBackgroundOptions,
 ) (*job.Scheduler, []string, error) {
-	if !svcCtx.Config.OutboxCleanup.IsEnabled() {
+	outboxEnabled := svcCtx.Config.OutboxCleanup.IsEnabled()
+	reportSessionEnabled := svcCtx.Config.ReportSessionCleanup.IsEnabled()
+	inboxEnabled := svcCtx.Config.InboxCleanup.IsEnabled()
+	if !outboxEnabled && !reportSessionEnabled && !inboxEnabled {
 		return nil, nil, nil
 	}
 
-	var outboxOpts []mq.OutboxCleanerOption
+	var clockOpts []func() time.Time
 	if resolved.clock != nil {
-		outboxOpts = append(outboxOpts, mq.WithOutboxCleanerClock(resolved.clock))
-	}
-	if resolved.metricsCollector != nil {
-		outboxOpts = append(outboxOpts, mq.WithOutboxCleanerMetrics(resolved.metricsCollector))
-	}
-	cleaner := mq.NewOutboxCleaner(svcCtx.DB, svcCtx.Config.OutboxCleanup.ToMQConfig("desk"), outboxOpts...)
-	interval := svcCtx.Config.OutboxCleanup.Interval()
-	lockTTL := interval
-	if lockTTL > 10*time.Minute {
-		lockTTL = 10 * time.Minute
+		clockOpts = append(clockOpts, resolved.clock)
 	}
 
 	scheduler := job.NewScheduler()
 	scheduler.SetServiceName("desk")
-	if err := scheduler.RegisterInterval(
-		OutboxCleanupTaskName,
-		interval,
-		func(taskCtx context.Context) error {
-			_, err := cleaner.RunOnce(taskCtx)
-			return err
-		},
-		job.WithDistributedLock(true, lockTTL),
-		job.WithTimeout(5*time.Minute),
-	); err != nil {
-		return nil, nil, err
+	registered := make([]string, 0, 3)
+
+	if outboxEnabled {
+		var outboxOpts []mq.OutboxCleanerOption
+		if resolved.clock != nil {
+			outboxOpts = append(outboxOpts, mq.WithOutboxCleanerClock(resolved.clock))
+		}
+		if resolved.metricsCollector != nil {
+			outboxOpts = append(outboxOpts, mq.WithOutboxCleanerMetrics(resolved.metricsCollector))
+		}
+		cleaner := mq.NewOutboxCleaner(svcCtx.DB, svcCtx.Config.OutboxCleanup.ToMQConfig("desk"), outboxOpts...)
+		interval := svcCtx.Config.OutboxCleanup.Interval()
+		lockTTL := interval
+		if lockTTL > 10*time.Minute {
+			lockTTL = 10 * time.Minute
+		}
+		if err := scheduler.RegisterInterval(
+			OutboxCleanupTaskName,
+			interval,
+			func(taskCtx context.Context) error {
+				_, err := cleaner.RunOnce(taskCtx)
+				return err
+			},
+			job.WithDistributedLock(true, lockTTL),
+			job.WithTimeout(5*time.Minute),
+		); err != nil {
+			return nil, nil, err
+		}
+		registered = append(registered, OutboxCleanupTaskName)
 	}
+
+	if reportSessionEnabled {
+		cleaner := NewReportSessionCleaner(svcCtx.DB, svcCtx.Config.ReportSessionCleanup, clockOpts...)
+		interval := svcCtx.Config.ReportSessionCleanup.Interval()
+		timeout, _ := deskPeriodicTimings(interval)
+		lockTTL := interval
+		if lockTTL > 10*time.Minute {
+			lockTTL = 10 * time.Minute
+		}
+		if err := scheduler.RegisterInterval(
+			ReportSessionCleanupTaskName,
+			interval,
+			func(taskCtx context.Context) error {
+				_, err := cleaner.RunOnce(taskCtx)
+				return err
+			},
+			job.WithDistributedLock(true, lockTTL),
+			job.WithTimeout(timeout),
+		); err != nil {
+			return nil, nil, err
+		}
+		registered = append(registered, ReportSessionCleanupTaskName)
+	}
+
+	if inboxEnabled {
+		cleaner := NewInboxCleaner(svcCtx.DB, svcCtx.Config.InboxCleanup, clockOpts...)
+		interval := svcCtx.Config.InboxCleanup.Interval()
+		timeout, _ := deskPeriodicTimings(interval)
+		lockTTL := interval
+		if lockTTL > 10*time.Minute {
+			lockTTL = 10 * time.Minute
+		}
+		if err := scheduler.RegisterInterval(
+			InboxCleanupTaskName,
+			interval,
+			func(taskCtx context.Context) error {
+				_, err := cleaner.RunOnce(taskCtx)
+				return err
+			},
+			job.WithDistributedLock(true, lockTTL),
+			job.WithTimeout(timeout),
+		); err != nil {
+			return nil, nil, err
+		}
+		registered = append(registered, InboxCleanupTaskName)
+	}
+
 	scheduler.Start(ctx)
 	if lc != nil {
 		lc.Register("desk-fallback-jobs-stop", lifecycle.PhaseBackgroundWorker, func(stopCtx context.Context) error {
 			return scheduler.StopWithContext(stopCtx)
 		})
 	}
-	return scheduler, []string{OutboxCleanupTaskName}, nil
+	return scheduler, registered, nil
 }

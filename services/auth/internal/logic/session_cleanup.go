@@ -275,7 +275,10 @@ func browserSessionCleanupTimings(cfg config.BrowserSessionCleanupConfig) (inter
 
 // HasEnabledAuthBackgroundJobs 返回当前 auth 配置是否启用了至少一项需要 River 周期调度的后台任务。
 func HasEnabledAuthBackgroundJobs(cfg config.Config) bool {
-	return cfg.Auth.BrowserSessionCleanup.IsEnabled() || cfg.Auth.EmailFlowCleanup.IsEnabled()
+	return cfg.Auth.BrowserSessionCleanup.IsEnabled() ||
+		cfg.Auth.EmailFlowCleanup.IsEnabled() ||
+		cfg.Auth.EmailCodeCleanup.IsEnabled() ||
+		cfg.Auth.EmailRateCleanup.IsEnabled()
 }
 
 // RegisterBrowserSessionCleanupWorker 将无状态 BrowserSessionCleaner.RunOnce 注册为 RiverRuntime 周期 Worker。
@@ -439,8 +442,13 @@ func StartAuthBackgroundJobs(
 		return nil, err
 	}
 
-	registrars := make([]AuthRiverRegistrar, 0, 2+len(resolved.extraRegistrars))
-	registrars = append(registrars, RegisterBrowserSessionCleanupWorker, RegisterEmailFlowCleanupWorker)
+	registrars := make([]AuthRiverRegistrar, 0, 4+len(resolved.extraRegistrars))
+	registrars = append(registrars,
+		RegisterBrowserSessionCleanupWorker,
+		RegisterEmailFlowCleanupWorker,
+		RegisterEmailCodeCleanupWorker,
+		RegisterEmailRateCleanupWorker,
+	)
 	registrars = append(registrars, resolved.extraRegistrars...)
 
 	registeredCount := 0
@@ -516,7 +524,9 @@ func startAuthFallbackScheduler(ctx context.Context, svcCtx *svc.ServiceContext,
 	}
 	sessionEnabled := svcCtx.Config.Auth.BrowserSessionCleanup.IsEnabled()
 	emailEnabled := svcCtx.Config.Auth.EmailFlowCleanup.IsEnabled()
-	if !sessionEnabled && !emailEnabled {
+	emailCodeEnabled := svcCtx.Config.Auth.EmailCodeCleanup.IsEnabled()
+	emailRateEnabled := svcCtx.Config.Auth.EmailRateCleanup.IsEnabled()
+	if !sessionEnabled && !emailEnabled && !emailCodeEnabled && !emailRateEnabled {
 		return nil, nil
 	}
 
@@ -556,6 +566,50 @@ func startAuthFallbackScheduler(ctx context.Context, svcCtx *svc.ServiceContext,
 			interval,
 			func(taskCtx context.Context) error {
 				_, err := emailCleaner.RunOnce(taskCtx)
+				return err
+			},
+			job.WithDistributedLock(true, lockTTL),
+			job.WithTimeout(timeout),
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if emailCodeEnabled {
+		codeCleaner := NewEmailCodeCleaner(svcCtx)
+		interval := svcCtx.Config.Auth.EmailCodeCleanup.Interval()
+		timeout, _ := authPeriodicTimings(interval)
+		lockTTL := interval
+		if lockTTL > 10*time.Minute {
+			lockTTL = 10 * time.Minute
+		}
+		if err := scheduler.RegisterInterval(
+			EmailCodeCleanupTaskName,
+			interval,
+			func(taskCtx context.Context) error {
+				_, err := codeCleaner.RunOnce(taskCtx)
+				return err
+			},
+			job.WithDistributedLock(true, lockTTL),
+			job.WithTimeout(timeout),
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if emailRateEnabled {
+		rateCleaner := NewEmailRateCleaner(svcCtx)
+		interval := svcCtx.Config.Auth.EmailRateCleanup.Interval()
+		timeout, _ := authPeriodicTimings(interval)
+		lockTTL := interval
+		if lockTTL > 10*time.Minute {
+			lockTTL = 10 * time.Minute
+		}
+		if err := scheduler.RegisterInterval(
+			EmailRateCleanupTaskName,
+			interval,
+			func(taskCtx context.Context) error {
+				_, err := rateCleaner.RunOnce(taskCtx)
 				return err
 			},
 			job.WithDistributedLock(true, lockTTL),

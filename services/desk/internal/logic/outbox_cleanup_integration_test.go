@@ -70,16 +70,22 @@ func TestIntegrationDeskRiver_OptInOutboxCleanupAndDefaultDisabled(t *testing.T)
 		require.NoError(t, db.Table((mq.OutboxRecord{}).TableName()).Create(&r).Error)
 	}
 
-	// 1. 默认关闭：即使传入 PGX 池也不应启动 RiverRuntime。
+	// 1. 全部显式关闭：即使传入 PGX 池也不应启动 RiverRuntime。
+	disabled := false
+	offCfg := config.Config{
+		OutboxCleanup:        config.OutboxCleanupConfig{Enabled: &disabled},
+		ReportSessionCleanup: config.ReportSessionCleanupConfig{Enabled: &disabled},
+		InboxCleanup:         config.InboxCleanupConfig{Enabled: &disabled},
+	}
 	lcOff := lifecycle.NewManager()
-	jobsOff, err := StartDeskBackgroundJobs(t.Context(), &svc.ServiceContext{Config: config.Config{}, DB: db}, adminPool, lcOff)
+	jobsOff, err := StartDeskBackgroundJobs(t.Context(), &svc.ServiceContext{Config: offCfg, DB: db}, adminPool, lcOff)
 	require.NoError(t, err)
 	require.Nil(t, jobsOff.River)
 	require.Nil(t, jobsOff.Fallback)
 	require.Empty(t, jobsOff.Registered)
 	require.NoError(t, lcOff.Shutdown(context.Background()))
 
-	// 2. 显式开启：启动 2 个 desk 副本共享 river_desk。
+	// 2. 显式开启 OutboxCleanup（关闭另外两项）：启动 2 个 desk 副本共享 river_desk。
 	enabled := true
 	onCfg := config.Config{
 		River: config.RiverConfig{Schema: job.RiverSchemaDesk, MaxWorkers: 2},
@@ -87,6 +93,8 @@ func TestIntegrationDeskRiver_OptInOutboxCleanupAndDefaultDisabled(t *testing.T)
 			Enabled:         &enabled,
 			IntervalSeconds: 3600,
 		},
+		ReportSessionCleanup: config.ReportSessionCleanupConfig{Enabled: &disabled},
+		InboxCleanup:         config.InboxCleanupConfig{Enabled: &disabled},
 	}
 	collector := metrics.NewCollector()
 	startReplica := func() *lifecycle.Manager {

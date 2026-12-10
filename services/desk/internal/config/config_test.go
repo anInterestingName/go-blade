@@ -103,4 +103,16 @@ func TestDeskRiverAndOutboxCleanupConfig_DefaultsAndValidation(t *testing.T) {
 
 	bad := Config{River: RiverConfig{Schema: "public"}}
 	require.Error(t, bad.Validate())
+
+	require.True(t, def.ReportSessionCleanup.IsEnabled())
+	require.Equal(t, time.Hour, def.ReportSessionCleanup.Interval())
+	require.Equal(t, 500, def.ReportSessionCleanup.EffectiveBatchSize())
+	require.Equal(t, 20, def.ReportSessionCleanup.EffectiveMaxBatches())
+	require.Equal(t, time.Hour, def.ReportSessionCleanup.GracePeriod())
+
+	require.True(t, def.InboxCleanup.IsEnabled())
+	require.Equal(t, time.Hour, def.InboxCleanup.Interval())
+	require.Equal(t, 30*24*time.Hour, def.InboxCleanup.Retention())
+	require.Equal(t, 500, def.InboxCleanup.EffectiveBatchSize())
+	require.Equal(t, 20, def.InboxCleanup.EffectiveMaxBatches())
 }

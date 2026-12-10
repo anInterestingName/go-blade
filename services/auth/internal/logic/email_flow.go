@@ -337,12 +337,11 @@ func (s *EmailLogic) sendFlow(ctx context.Context, req *authv1.SendEmailCodeRequ
 			!hmac.Equal([]byte(pending.PasswordDigest), []byte(s.emailHash("password", u.Password))) {
 			return nil, flowInvalid(ctx)
 		}
-		var rate model.EmailRate
-		err := db.Where(emailKey(s.emailHash(tenant.FromTenant(ctx), "email", recipient))).Where("tenant_id = ?", tenant.FromTenant(ctx)).First(&rate).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		expiresAt, err := s.readEmailRecipientRateExpiresAt(ctx, db, tenant.FromTenant(ctx), recipient)
+		if err != nil {
 			return nil, status.Error(codes.Unavailable, "查询邮件发送窗口失败")
 		}
-		remaining := max(0, min(emailRecipientWindowSeconds, rate.ExpiresAt-time.Now().Unix()))
+		remaining := max(0, min(emailRecipientWindowSeconds, expiresAt-time.Now().Unix()))
 		accepted.Transaction = req.Transaction
 		accepted.Reused = true
 		accepted.RetryAfterSeconds = int32(remaining)
@@ -432,6 +431,8 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 	var user *model.User
 	var next *model.EmailFlow
 	var recipient, code string
+	var releaseRateKey string
+	var releaseWindowExpiresAt int64
 	out := &authv1.EmailCodeResponse{Accepted: true, NextAction: "login"}
 	valid := false
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -514,7 +515,10 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 				// 绑定码与发送窗口使用同一签发时间。仅释放这次绑定占用的窗口，保留后续发信的窗口。
 				windowExpiresAt := row.ExpiresAt - emailFlowLifetimeSeconds + emailRecipientWindowSeconds
 				key := s.emailHash(row.TenantID, "email", row.Email)
-				if err := tx.Where(emailKey(key)).Where("tenant_id = ? AND expires_at = ?", row.TenantID, windowExpiresAt).Delete(&model.EmailRate{}).Error; err != nil {
+				if s.svcCtx != nil && s.svcCtx.Redis != nil {
+					releaseRateKey = key
+					releaseWindowExpiresAt = windowExpiresAt
+				} else if err := tx.Where(emailKey(key)).Where("tenant_id = ? AND expires_at = ?", row.TenantID, windowExpiresAt).Delete(&model.EmailRate{}).Error; err != nil {
 					return err
 				}
 			}
@@ -530,6 +534,14 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 	}
 	if !valid {
 		return nil, nil, flowInvalid(ctx)
+	}
+	if releaseRateKey != "" {
+		if relErr := s.releaseEmailRecipientRate(ctx, releaseRateKey, releaseWindowExpiresAt); relErr != nil {
+			logger.Component("auth.email_flow").Warn(ctx, "release email recipient rate window failed",
+				logger.Event("auth.email_flow.rate_release.failed"),
+				logger.Err(relErr),
+			)
+		}
 	}
 	if next != nil {
 		// 第二阶段实际收件人也使用共享邮箱窗口；不重复累计IP和租户窗口。

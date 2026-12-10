@@ -53,13 +53,15 @@ func TestStartAuthBackgroundJobs_SQLiteFallbackAndDisabled(t *testing.T) {
 	defer stopCancel()
 	require.NoError(t, lc.Shutdown(stopCtx))
 
-	// 3. 仅关闭浏览器会话清理时，因邮箱流水清理默认开启仍保持激活
+	// 3. 仅关闭浏览器会话清理时，因邮箱相关清理默认开启仍保持激活
 	disabled := false
 	svcCtx.Config.Auth.BrowserSessionCleanup.Enabled = &disabled
 	assert.True(t, HasEnabledAuthBackgroundJobs(svcCtx.Config))
 
 	// 4. 显式关闭全部清理开关时返回空句柄（既不启 River 也不启 Fallback）
 	svcCtx.Config.Auth.EmailFlowCleanup.Enabled = &disabled
+	svcCtx.Config.Auth.EmailCodeCleanup.Enabled = &disabled
+	svcCtx.Config.Auth.EmailRateCleanup.Enabled = &disabled
 	assert.False(t, HasEnabledAuthBackgroundJobs(svcCtx.Config))
 
 	bgDisabled, err := StartAuthBackgroundJobs(context.Background(), svcCtx, nil, nil)

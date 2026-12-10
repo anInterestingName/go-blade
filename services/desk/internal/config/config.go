@@ -26,6 +26,8 @@ const (
 	DefaultOutboxCleanupMaxBatches = 20
 	// DefaultOutboxAlertPendingAgeSeconds 定义待投递（status=0）记录超龄积压告警的默认阈值（600 秒 / 10 分钟）。
 	DefaultOutboxAlertPendingAgeSeconds = 600
+	// DefaultInboxRetentionDays 定义已读且非 OPEN 站内收件箱记录的默认保留天数（30 天）。
+	DefaultInboxRetentionDays = 30
 )
 
 const maxOutboxCleanupBatchSize = 5000
@@ -150,6 +152,119 @@ func (c OutboxCleanupConfig) ToMQConfig(serviceName string) mq.OutboxCleanupConf
 	}
 }
 
+// ReportSessionCleanupConfig 定义过期报表设计会话（blade_report_design_session）的定时清理参数。
+type ReportSessionCleanupConfig struct {
+	// Enabled 是否开启定时清理；省略时默认启用。
+	Enabled *bool `json:",optional"`
+	// IntervalSeconds 清理周期（秒）；未配置或非正值时默认 3600 秒（1 小时）。
+	IntervalSeconds int64 `json:",optional"`
+	// BatchSize 单批最大物理删除条数；未配置或非正值时默认 500，上限 5000。
+	BatchSize int `json:",optional"`
+	// MaxBatchesPerRun 单轮清理的最大批次数上限；未配置或非正值时默认 20。
+	MaxBatchesPerRun int `json:",optional"`
+	// GracePeriodSeconds 到期后的额外安全缓冲保留时长（秒）；省略时默认 3600 秒（1 小时），负值按 0 处理。
+	GracePeriodSeconds *int64 `json:",optional"`
+}
+
+// IsEnabled 返回是否启用过期报表设计会话清理（缺省为 true）。
+func (c ReportSessionCleanupConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// Interval 返回生效的报表设计会话清理周期（默认 1 小时）。
+func (c ReportSessionCleanupConfig) Interval() time.Duration {
+	if c.IntervalSeconds <= 0 {
+		return time.Duration(DefaultOutboxCleanupIntervalSeconds) * time.Second
+	}
+	return time.Duration(c.IntervalSeconds) * time.Second
+}
+
+// EffectiveBatchSize 返回生效的单批物理删除条数上限（默认 500，上限 5000）。
+func (c ReportSessionCleanupConfig) EffectiveBatchSize() int {
+	if c.BatchSize <= 0 {
+		return DefaultOutboxCleanupBatchSize
+	}
+	if c.BatchSize > maxOutboxCleanupBatchSize {
+		return maxOutboxCleanupBatchSize
+	}
+	return c.BatchSize
+}
+
+// EffectiveMaxBatches 返回生效的单轮最大批次数上限（默认 20）。
+func (c ReportSessionCleanupConfig) EffectiveMaxBatches() int {
+	if c.MaxBatchesPerRun <= 0 {
+		return DefaultOutboxCleanupMaxBatches
+	}
+	return c.MaxBatchesPerRun
+}
+
+// GracePeriod 返回到期后的安全缓冲保留时长（默认 1 小时），永不为负。
+func (c ReportSessionCleanupConfig) GracePeriod() time.Duration {
+	if c.GracePeriodSeconds == nil {
+		return time.Hour
+	}
+	if *c.GracePeriodSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(*c.GracePeriodSeconds) * time.Second
+}
+
+// InboxCleanupConfig 定义个人定向收件箱（blade_desk_inbox）已读且已闭环通知的定时清理参数。
+// 严格保留全部未读（is_read = false）与待办（action_status = 'OPEN'）条目。
+type InboxCleanupConfig struct {
+	// Enabled 是否开启定时清理；省略时默认启用。
+	Enabled *bool `json:",optional"`
+	// IntervalSeconds 清理周期（秒）；未配置或非正值时默认 3600 秒（1 小时）。
+	IntervalSeconds int64 `json:",optional"`
+	// RetentionDays 已读且非 OPEN 条目保留天数；未配置或非正值时默认 30 天。
+	RetentionDays int `json:",optional"`
+	// BatchSize 单批最大物理删除条数；未配置或非正值时默认 500，上限 5000。
+	BatchSize int `json:",optional"`
+	// MaxBatchesPerRun 单轮清理的最大批次数上限；未配置或非正值时默认 20。
+	MaxBatchesPerRun int `json:",optional"`
+}
+
+// IsEnabled 返回是否启用已读闭环收件箱清理（缺省为 true）。
+func (c InboxCleanupConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// Interval 返回生效的收件箱清理周期（默认 1 小时）。
+func (c InboxCleanupConfig) Interval() time.Duration {
+	if c.IntervalSeconds <= 0 {
+		return time.Duration(DefaultOutboxCleanupIntervalSeconds) * time.Second
+	}
+	return time.Duration(c.IntervalSeconds) * time.Second
+}
+
+// Retention 返回已读且非 OPEN 收件箱条目的保留时长（默认 30 天）。
+func (c InboxCleanupConfig) Retention() time.Duration {
+	days := c.RetentionDays
+	if days <= 0 {
+		days = DefaultInboxRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// EffectiveBatchSize 返回生效的单批物理删除条数上限（默认 500，上限 5000）。
+func (c InboxCleanupConfig) EffectiveBatchSize() int {
+	if c.BatchSize <= 0 {
+		return DefaultOutboxCleanupBatchSize
+	}
+	if c.BatchSize > maxOutboxCleanupBatchSize {
+		return maxOutboxCleanupBatchSize
+	}
+	return c.BatchSize
+}
+
+// EffectiveMaxBatches 返回生效的单轮最大批次数上限（默认 20）。
+func (c InboxCleanupConfig) EffectiveMaxBatches() int {
+	if c.MaxBatchesPerRun <= 0 {
+		return DefaultOutboxCleanupMaxBatches
+	}
+	return c.MaxBatchesPerRun
+}
+
 // Config 包含 desk 微服务运行所需的全部配置。
 type Config struct {
 	pkgconfig.BaseServiceConfig
@@ -160,6 +275,10 @@ type Config struct {
 	River RiverConfig `json:",optional"`
 	// OutboxCleanup 定义按需开关的发件箱清理与死信巡检参数（缺省关闭，独立库部署时可显式开启）。
 	OutboxCleanup OutboxCleanupConfig `json:",optional"`
+	// ReportSessionCleanup 定义过期报表设计会话（blade_report_design_session）定时清理参数（缺省启用）。
+	ReportSessionCleanup ReportSessionCleanupConfig `json:",optional"`
+	// InboxCleanup 定义已读闭环收件箱（blade_desk_inbox）定时清理参数（缺省启用，严格保留未读与 OPEN 待办）。
+	InboxCleanup InboxCleanupConfig `json:",optional"`
 	// Upstreams 定义System实时身份、权限和受控数据集服务。
 	Upstreams struct {
 		System pkgrpc.ClientConfig `json:"system,optional"`

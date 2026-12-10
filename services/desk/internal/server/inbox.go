@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -111,50 +112,69 @@ func (s *DeskServer) SendTargetedNotification(
 	deliveredUserIDs := make([]int64, 0, len(targetIDs))
 	var pushedEvent events.InboxPushedEvent
 
+	items := make([]model.InboxItem, 0, len(targetIDs))
+	for _, uid := range targetIDs {
+		items = append(items, model.InboxItem{
+			ID:              snowflake.NextID(),
+			RecipientUserID: snowflake.ID(uid),
+			EventType:       eventType,
+			BizType:         bizType,
+			BizID:           snowflake.ID(req.BizId),
+			Title:           title,
+			Summary:         summary,
+			ActionURL:       actionURL,
+			ActionStatus:    actionStatus,
+			HandledByName:   "",
+			HandleResult:    "",
+			IsRead:          false,
+			ChannelMask:     model.InboxChannelMaskInbox,
+			TenantID:        tenantID,
+			CreateUser:      0,
+			CreateDept:      0,
+			CreateTime:      now,
+			UpdateUser:      0,
+			UpdateTime:      now,
+			Status:          1,
+			IsDeleted:       0,
+		})
+	}
+
 	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
-		for _, uid := range targetIDs {
-			item := model.InboxItem{
-				ID:              snowflake.NextID(),
-				RecipientUserID: snowflake.ID(uid),
-				EventType:       eventType,
-				BizType:         bizType,
-				BizID:           snowflake.ID(req.BizId),
-				Title:           title,
-				Summary:         summary,
-				ActionURL:       actionURL,
-				ActionStatus:    actionStatus,
-				HandledByName:   "",
-				HandleResult:    "",
-				IsRead:          false,
-				ChannelMask:     model.InboxChannelMaskInbox,
-				TenantID:        tenantID,
-				CreateUser:      0,
-				CreateDept:      0,
-				CreateTime:      now,
-				UpdateUser:      0,
-				UpdateTime:      now,
-				Status:          1,
-				IsDeleted:       0,
+		if tx.Dialector != nil && tx.Dialector.Name() == database.DriverPostgres {
+			insertedRows, batchErr := insertInboxItemsBatchPostgres(tx, items)
+			if batchErr != nil {
+				return batchErr
 			}
-			res := tx.Clauses(clause.OnConflict{
-				Columns: []clause.Column{
-					{Name: "tenant_id"},
-					{Name: "recipient_user_id"},
-					{Name: "event_type"},
-					{Name: "biz_type"},
-					{Name: "biz_id"},
-				},
-				DoNothing: true,
-			}).Create(&item)
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected > 0 {
+			for _, row := range insertedRows {
 				deliveredRecipients = append(deliveredRecipients, events.InboxPushedRecipient{
-					ID:              events.ID(item.ID),
-					RecipientUserID: events.ID(uid),
+					ID:              events.ID(row.ID),
+					RecipientUserID: events.ID(row.RecipientUserID),
 				})
-				deliveredUserIDs = append(deliveredUserIDs, uid)
+				deliveredUserIDs = append(deliveredUserIDs, row.RecipientUserID)
+			}
+		} else {
+			for i := range items {
+				item := items[i]
+				res := tx.Clauses(clause.OnConflict{
+					Columns: []clause.Column{
+						{Name: "tenant_id"},
+						{Name: "recipient_user_id"},
+						{Name: "event_type"},
+						{Name: "biz_type"},
+						{Name: "biz_id"},
+					},
+					DoNothing: true,
+				}).Create(&item)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected > 0 {
+					deliveredRecipients = append(deliveredRecipients, events.InboxPushedRecipient{
+						ID:              events.ID(item.ID),
+						RecipientUserID: events.ID(item.RecipientUserID),
+					})
+					deliveredUserIDs = append(deliveredUserIDs, item.RecipientUserID.Int64())
+				}
 			}
 		}
 
@@ -778,4 +798,74 @@ func truncateRunes(s string, maxRunes int) string {
 		count++
 	}
 	return s
+}
+
+const inboxInsertBatchSize = 500
+
+type inboxInsertedRow struct {
+	ID              int64 `gorm:"column:id"`
+	RecipientUserID int64 `gorm:"column:recipient_user_id"`
+}
+
+// buildInboxBatchInsertPostgresSQL 构造 PostgreSQL 批量幂等写入 blade_desk_inbox 的 INSERT ... ON CONFLICT DO NOTHING RETURNING 语句。
+// 每次调用最多接收一批行（21 个绑定参数/行），确保不触及 PostgreSQL 65535 参数上限并精确返回实际插入的 id 与 recipient_user_id。
+func buildInboxBatchInsertPostgresSQL(items []model.InboxItem) (string, []any) {
+	if len(items) == 0 {
+		return "", nil
+	}
+	const rowPlaceholders = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	placeholders := make([]string, len(items))
+	args := make([]any, 0, len(items)*21)
+	for i, item := range items {
+		placeholders[i] = rowPlaceholders
+		args = append(args,
+			item.ID.Int64(),
+			item.RecipientUserID.Int64(),
+			item.EventType,
+			item.BizType,
+			item.BizID.Int64(),
+			item.Title,
+			item.Summary,
+			item.ActionURL,
+			item.ActionStatus,
+			item.HandledByName,
+			item.HandleResult,
+			item.IsRead,
+			item.ChannelMask,
+			item.TenantID,
+			item.CreateUser.Int64(),
+			item.CreateDept.Int64(),
+			item.CreateTime,
+			item.UpdateUser.Int64(),
+			item.UpdateTime,
+			item.Status,
+			item.IsDeleted,
+		)
+	}
+	sqlStmt := fmt.Sprintf(
+		"INSERT INTO %s (id, recipient_user_id, event_type, biz_type, biz_id, title, summary, action_url, action_status, handled_by_name, handle_result, is_read, channel_mask, tenant_id, create_user, create_dept, create_time, update_user, update_time, status, is_deleted) VALUES %s ON CONFLICT (tenant_id, recipient_user_id, event_type, biz_type, biz_id) DO NOTHING RETURNING id, recipient_user_id",
+		(model.InboxItem{}).TableName(),
+		strings.Join(placeholders, ", "),
+	)
+	return sqlStmt, args
+}
+
+func insertInboxItemsBatchPostgres(tx *gorm.DB, items []model.InboxItem) ([]inboxInsertedRow, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	inserted := make([]inboxInsertedRow, 0, len(items))
+	for start := 0; start < len(items); start += inboxInsertBatchSize {
+		end := start + inboxInsertBatchSize
+		if end > len(items) {
+			end = len(items)
+		}
+		sqlStmt, args := buildInboxBatchInsertPostgresSQL(items[start:end])
+		var batchRows []inboxInsertedRow
+		if err := tx.Raw(sqlStmt, args...).Scan(&batchRows).Error; err != nil {
+			return nil, err
+		}
+		inserted = append(inserted, batchRows...)
+	}
+	return inserted, nil
 }

@@ -14,9 +14,11 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
-// TestStartDeskBackgroundJobs_DefaultDisabledAndEnabledSQLiteFallback 验证 desk 发件箱清理默认关闭、显式开启时回退轻量调度并可优雅停机。
+// TestStartDeskBackgroundJobs_DefaultDisabledAndEnabledSQLiteFallback 验证 desk 后台清理开关矩阵（默认仅启用会话与收件箱清理、全关闭时不启动、显式全开时均注册）与优雅停机。
 func TestStartDeskBackgroundJobs_DefaultDisabledAndEnabledSQLiteFallback(t *testing.T) {
 	require.Equal(t, "desk_outbox_cleanup", (OutboxCleanupArgs{}).Kind())
+	require.Equal(t, "desk_report_design_session_cleanup", (ReportSessionCleanupArgs{}).Kind())
+	require.Equal(t, "desk_inbox_cleanup", (InboxCleanupArgs{}).Kind())
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
 		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
@@ -26,24 +28,42 @@ func TestStartDeskBackgroundJobs_DefaultDisabledAndEnabledSQLiteFallback(t *test
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	// 1. 零配置默认关闭：不启动任何调度器。
+	// 1. 零配置默认态：OutboxCleanup 关闭，报表设计会话与收件箱清理默认启用。
 	var defCfg config.Config
-	require.False(t, HasEnabledDeskBackgroundJobs(defCfg))
+	require.True(t, HasEnabledDeskBackgroundJobs(defCfg))
 	lcDef := lifecycle.NewManager()
 	jobsDef, err := StartDeskBackgroundJobs(context.Background(), &svc.ServiceContext{Config: defCfg, DB: db}, nil, lcDef)
 	require.NoError(t, err)
 	require.Nil(t, jobsDef.River)
-	require.Nil(t, jobsDef.Fallback)
-	require.Empty(t, jobsDef.Registered)
+	require.NotNil(t, jobsDef.Fallback)
+	require.Equal(t, []string{ReportSessionCleanupTaskName, InboxCleanupTaskName}, jobsDef.Registered)
 	require.NoError(t, lcDef.Shutdown(context.Background()))
 
-	// 2. 显式开启：在 SQLite / nil 池路径下安全回退到轻量 Scheduler 并支持优雅停机。
+	// 2. 全部显式关闭：不启动任何调度器。
+	disabled := false
+	offCfg := config.Config{
+		OutboxCleanup:        config.OutboxCleanupConfig{Enabled: &disabled},
+		ReportSessionCleanup: config.ReportSessionCleanupConfig{Enabled: &disabled},
+		InboxCleanup:         config.InboxCleanupConfig{Enabled: &disabled},
+	}
+	require.False(t, HasEnabledDeskBackgroundJobs(offCfg))
+	lcOff := lifecycle.NewManager()
+	jobsOff, err := StartDeskBackgroundJobs(context.Background(), &svc.ServiceContext{Config: offCfg, DB: db}, nil, lcOff)
+	require.NoError(t, err)
+	require.Nil(t, jobsOff.River)
+	require.Nil(t, jobsOff.Fallback)
+	require.Empty(t, jobsOff.Registered)
+	require.NoError(t, lcOff.Shutdown(context.Background()))
+
+	// 3. 显式开启 OutboxCleanup（同时关闭其他两项）：在 SQLite / nil 池路径下安全回退到轻量 Scheduler 并支持优雅停机。
 	enabled := true
 	onCfg := config.Config{
 		OutboxCleanup: config.OutboxCleanupConfig{
 			Enabled:         &enabled,
 			IntervalSeconds: 3600,
 		},
+		ReportSessionCleanup: config.ReportSessionCleanupConfig{Enabled: &disabled},
+		InboxCleanup:         config.InboxCleanupConfig{Enabled: &disabled},
 	}
 	require.True(t, HasEnabledDeskBackgroundJobs(onCfg))
 	lcOn := lifecycle.NewManager()

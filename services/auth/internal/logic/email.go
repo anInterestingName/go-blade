@@ -27,6 +27,7 @@ import (
 	authmail "github.com/go-blade/services/auth/internal/mail"
 	"github.com/go-blade/services/auth/internal/model"
 	"github.com/go-blade/services/auth/internal/svc"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -189,7 +190,60 @@ const (
 	emailRateRecipient
 )
 
-const emailRecipientWindowSeconds = 60
+const (
+	emailRecipientWindowSeconds = 60
+	emailRateRedisKeyPrefix     = "blade:auth:email_rate:"
+)
+
+const emailRateCheckAndIncrLua = `
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local max_count = tonumber(ARGV[3])
+local cur_exp = tonumber(redis.call("HGET", KEYS[1], "expires_at") or "0")
+local count
+local new_exp
+if cur_exp <= now then
+    count = 1
+    new_exp = now + window
+    redis.call("HSET", KEYS[1], "count", count, "expires_at", new_exp)
+else
+    count = redis.call("HINCRBY", KEYS[1], "count", 1)
+    new_exp = cur_exp
+end
+local ttl = new_exp - now
+if ttl < 1 then
+    ttl = 1
+end
+redis.call("EXPIRE", KEYS[1], ttl)
+if count > max_count then
+    return 0
+end
+return 1
+`
+
+const emailRateReleaseIfMatchesLua = `
+local expected = tonumber(ARGV[1])
+local cur_exp = tonumber(redis.call("HGET", KEYS[1], "expires_at") or "0")
+if cur_exp == expected then
+    return redis.call("DEL", KEYS[1])
+end
+return 0
+`
+
+var (
+	emailRateCheckAndIncrScript     = zeroredis.NewScript(emailRateCheckAndIncrLua)
+	emailRateReleaseIfMatchesScript = zeroredis.NewScript(emailRateReleaseIfMatchesLua)
+)
+
+type emailRateLimitRule struct {
+	key    string
+	window int64
+	max    int64
+}
+
+func emailRateRedisKey(hashKey string) string {
+	return emailRateRedisKeyPrefix + hashKey
+}
 
 // emailAttemptRate 仅累计IP和租户的请求保护，不占用邮件发送窗口。
 func (s *EmailLogic) emailAttemptRate(ctx context.Context, ip string) error {
@@ -201,21 +255,30 @@ func (s *EmailLogic) emailRecipientRate(ctx context.Context, email string, now i
 }
 
 // limitEmailRate 区分请求尝试保护与实际收件邮箱的发送频控。
+// 生产环境优先使用 Redis ScriptRunCtx (EVALSHA) 原子窗口判定；Redis == nil 时回退数据库行锁以兼容 SQLite 单测。
 func (s *EmailLogic) limitEmailRate(ctx context.Context, email, ip string, scope emailRateScope, now int64) error {
 	if scope != emailRateRecipient && (ip == "" || len(ip) > 100) {
 		return status.Error(codes.InvalidArgument, "缺少可信客户端IP")
 	}
 	t := tenant.FromTenant(ctx)
-	limits := []struct {
-		key    string
-		window int64
-		max    int64
-	}{{s.emailHash(t, "ip", ip), 3600, 20}, {s.emailHash(t, "tenant"), 3600, 500}, {s.emailHash(t, "email", email), emailRecipientWindowSeconds, 1}}
+	limits := []emailRateLimitRule{
+		{s.emailHash(t, "ip", ip), 3600, 20},
+		{s.emailHash(t, "tenant"), 3600, 500},
+		{s.emailHash(t, "email", email), emailRecipientWindowSeconds, 1},
+	}
 	if scope == emailRateRecipient {
 		limits = limits[2:]
 	} else if scope == emailRateAttempts {
 		limits = limits[:2]
 	}
+
+	if s.svcCtx != nil && s.svcCtx.Redis != nil {
+		return s.limitEmailRateRedis(ctx, s.svcCtx.Redis, limits, now)
+	}
+	if s.svcCtx == nil || s.svcCtx.DB == nil {
+		return status.Error(codes.Unavailable, "邮箱频控服务不可用")
+	}
+
 	limited := false
 	// 写入和判定共享一把行锁，避免绑定完成释放窗口时并发请求读到另一轮计数。
 	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -241,6 +304,76 @@ func (s *EmailLogic) limitEmailRate(ctx context.Context, email, ip string, scope
 		return xerr.ToGrpcError(xerr.NewCodeError(xerr.TooManyRequests, "验证码发送过于频繁，请稍后重试"))
 	}
 	return nil
+}
+
+func (s *EmailLogic) limitEmailRateRedis(ctx context.Context, rds *zeroredis.Redis, limits []emailRateLimitRule, now int64) error {
+	nowArg := strconv.FormatInt(now, 10)
+	for _, limit := range limits {
+		res, err := rds.ScriptRunCtx(
+			ctx,
+			emailRateCheckAndIncrScript,
+			[]string{emailRateRedisKey(limit.key)},
+			nowArg,
+			strconv.FormatInt(limit.window, 10),
+			strconv.FormatInt(limit.max, 10),
+		)
+		if err != nil {
+			return status.Error(codes.Unavailable, "邮箱频控服务不可用")
+		}
+		allowed := false
+		switch v := res.(type) {
+		case int64:
+			allowed = v == 1
+		case int:
+			allowed = v == 1
+		default:
+			return status.Error(codes.Unavailable, "邮箱频控服务不可用")
+		}
+		if !allowed {
+			return xerr.ToGrpcError(xerr.NewCodeError(xerr.TooManyRequests, "验证码发送过于频繁，请稍后重试"))
+		}
+	}
+	return nil
+}
+
+func (s *EmailLogic) readEmailRecipientRateExpiresAt(ctx context.Context, db *gorm.DB, tenantID, recipient string) (int64, error) {
+	rateHash := s.emailHash(tenantID, "email", recipient)
+	if s.svcCtx != nil && s.svcCtx.Redis != nil {
+		raw, err := s.svcCtx.Redis.HgetCtx(ctx, emailRateRedisKey(rateHash), "expires_at")
+		if errors.Is(err, zeroredis.Nil) || (err == nil && raw == "") {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		exp, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil {
+			return 0, parseErr
+		}
+		return exp, nil
+	}
+	var rate model.EmailRate
+	err := db.Where(emailKey(rateHash)).Where("tenant_id = ?", tenantID).First(&rate).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return rate.ExpiresAt, nil
+}
+
+func (s *EmailLogic) releaseEmailRecipientRate(ctx context.Context, rateHash string, windowExpiresAt int64) error {
+	if s.svcCtx == nil || s.svcCtx.Redis == nil {
+		return nil
+	}
+	_, err := s.svcCtx.Redis.ScriptRunCtx(
+		ctx,
+		emailRateReleaseIfMatchesScript,
+		[]string{emailRateRedisKey(rateHash)},
+		strconv.FormatInt(windowExpiresAt, 10),
+	)
+	return err
 }
 
 // SendEmailCode 校验图形验证码、租户和共享频控，绑定用途还要求会话与密码。

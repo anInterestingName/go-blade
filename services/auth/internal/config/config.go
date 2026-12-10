@@ -82,6 +82,10 @@ type AuthConfig struct {
 	BrowserSessionCleanup BrowserSessionCleanupConfig `json:",optional"`
 	// EmailFlowCleanup 控制过期邮箱认证事务（blade_auth_email_flow）的分布式小批量定时清理（严禁触碰恢复审计表）。
 	EmailFlowCleanup EmailFlowCleanupConfig `json:",optional"`
+	// EmailCodeCleanup 控制过期单次邮箱验证码（blade_auth_email_code）的分布式小批量定时清理。
+	EmailCodeCleanup EmailCodeCleanupConfig `json:",optional"`
+	// EmailRateCleanup 控制过期邮箱发送频控窗口（blade_auth_email_rate）的分布式小批量定时清理。
+	EmailRateCleanup EmailRateCleanupConfig `json:",optional"`
 	// PasswordEmailRequired 启用密码与邮箱码联合认证，配置失效时拒绝降级。
 	PasswordEmailRequired bool `json:",optional"`
 	AccessSecret          string
@@ -242,13 +246,119 @@ func (c EmailFlowCleanupConfig) EffectiveMaxBatches() int {
 
 // GracePeriod 返回邮箱认证流水到期后的安全缓冲保留时长（默认 1 小时），永不为负。
 func (c EmailFlowCleanupConfig) GracePeriod() time.Duration {
-	if c.GracePeriodSeconds == nil {
+	return resolveCleanupGracePeriod(c.GracePeriodSeconds)
+}
+
+func resolveCleanupEnabled(enabled *bool) bool {
+	return enabled == nil || *enabled
+}
+
+func resolveCleanupInterval(seconds int64) time.Duration {
+	if seconds <= 0 {
 		return time.Hour
 	}
-	if *c.GracePeriodSeconds <= 0 {
+	return time.Duration(seconds) * time.Second
+}
+
+func resolveCleanupBatchSize(size int) int {
+	if size <= 0 {
+		return 500
+	}
+	if size > maxBrowserSessionCleanupBatchSize {
+		return maxBrowserSessionCleanupBatchSize
+	}
+	return size
+}
+
+func resolveCleanupMaxBatches(maxBatches int) int {
+	if maxBatches <= 0 {
+		return 20
+	}
+	return maxBatches
+}
+
+func resolveCleanupGracePeriod(graceSeconds *int64) time.Duration {
+	if graceSeconds == nil {
+		return time.Hour
+	}
+	if *graceSeconds <= 0 {
 		return 0
 	}
-	return time.Duration(*c.GracePeriodSeconds) * time.Second
+	return time.Duration(*graceSeconds) * time.Second
+}
+
+// EmailCodeCleanupConfig 定义过期单次邮箱验证码（blade_auth_email_code）的定时清理参数。
+type EmailCodeCleanupConfig struct {
+	// Enabled 是否开启定时清理；省略时默认启用。
+	Enabled *bool `json:",optional"`
+	// IntervalSeconds 清理周期（秒）；未配置或非正值时默认 3600 秒（1 小时）。
+	IntervalSeconds int64 `json:",optional"`
+	// BatchSize 单批最大物理删除条数；未配置或非正值时默认 500，上限 5000。
+	BatchSize int `json:",optional"`
+	// MaxBatchesPerRun 单轮清理的最大批次数上限；未配置或非正值时默认 20。
+	MaxBatchesPerRun int `json:",optional"`
+	// GracePeriodSeconds 到期后的额外安全缓冲保留时长（秒）；省略时默认 3600 秒（1 小时），负值按 0 处理。
+	GracePeriodSeconds *int64 `json:",optional"`
+}
+
+// IsEnabled 返回是否启用过期邮箱验证码定时清理（缺省为 true）。
+func (c EmailCodeCleanupConfig) IsEnabled() bool { return resolveCleanupEnabled(c.Enabled) }
+
+// Interval 返回生效的邮箱验证码清理周期（默认 1 小时）。
+func (c EmailCodeCleanupConfig) Interval() time.Duration {
+	return resolveCleanupInterval(c.IntervalSeconds)
+}
+
+// EffectiveBatchSize 返回生效的单批物理删除条数上限（默认 500，上限 5000）。
+func (c EmailCodeCleanupConfig) EffectiveBatchSize() int {
+	return resolveCleanupBatchSize(c.BatchSize)
+}
+
+// EffectiveMaxBatches 返回生效的单轮最大批次数上限（默认 20）。
+func (c EmailCodeCleanupConfig) EffectiveMaxBatches() int {
+	return resolveCleanupMaxBatches(c.MaxBatchesPerRun)
+}
+
+// GracePeriod 返回邮箱验证码到期后的安全缓冲保留时长（默认 1 小时），永不为负。
+func (c EmailCodeCleanupConfig) GracePeriod() time.Duration {
+	return resolveCleanupGracePeriod(c.GracePeriodSeconds)
+}
+
+// EmailRateCleanupConfig 定义过期邮箱发送频控窗口（blade_auth_email_rate）的定时清理参数。
+type EmailRateCleanupConfig struct {
+	// Enabled 是否开启定时清理；省略时默认启用。
+	Enabled *bool `json:",optional"`
+	// IntervalSeconds 清理周期（秒）；未配置或非正值时默认 3600 秒（1 小时）。
+	IntervalSeconds int64 `json:",optional"`
+	// BatchSize 单批最大物理删除条数；未配置或非正值时默认 500，上限 5000。
+	BatchSize int `json:",optional"`
+	// MaxBatchesPerRun 单轮清理的最大批次数上限；未配置或非正值时默认 20。
+	MaxBatchesPerRun int `json:",optional"`
+	// GracePeriodSeconds 到期后的额外安全缓冲保留时长（秒）；省略时默认 3600 秒（1 小时），负值按 0 处理。
+	GracePeriodSeconds *int64 `json:",optional"`
+}
+
+// IsEnabled 返回是否启用过期邮箱频控窗口定时清理（缺省为 true）。
+func (c EmailRateCleanupConfig) IsEnabled() bool { return resolveCleanupEnabled(c.Enabled) }
+
+// Interval 返回生效的邮箱频控窗口清理周期（默认 1 小时）。
+func (c EmailRateCleanupConfig) Interval() time.Duration {
+	return resolveCleanupInterval(c.IntervalSeconds)
+}
+
+// EffectiveBatchSize 返回生效的单批物理删除条数上限（默认 500，上限 5000）。
+func (c EmailRateCleanupConfig) EffectiveBatchSize() int {
+	return resolveCleanupBatchSize(c.BatchSize)
+}
+
+// EffectiveMaxBatches 返回生效的单轮最大批次数上限（默认 20）。
+func (c EmailRateCleanupConfig) EffectiveMaxBatches() int {
+	return resolveCleanupMaxBatches(c.MaxBatchesPerRun)
+}
+
+// GracePeriod 返回邮箱频控窗口到期后的安全缓冲保留时长（默认 1 小时），永不为负。
+func (c EmailRateCleanupConfig) GracePeriod() time.Duration {
+	return resolveCleanupGracePeriod(c.GracePeriodSeconds)
 }
 
 // ConfigureNacosUpstreams 使用逻辑服务名配置 System 访问。

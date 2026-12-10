@@ -220,6 +220,12 @@ func TestIntegrationAuthRiver_LifecycleStopAndCancelInFlight(t *testing.T) {
 				EmailFlowCleanup: config.EmailFlowCleanupConfig{
 					Enabled: &disabled,
 				},
+				EmailCodeCleanup: config.EmailCodeCleanupConfig{
+					Enabled: &disabled,
+				},
+				EmailRateCleanup: config.EmailRateCleanupConfig{
+					Enabled: &disabled,
+				},
 			},
 		},
 	}
