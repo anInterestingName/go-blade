@@ -5,7 +5,7 @@
 - **基线仓库与分支**：`go-blade` `develop@2307fac`
 - **最新数据库迁移基线**：`deploy/sql/postgresql/migrations/000034_vpn_plan_tier_and_lifecycle.up.sql`
 - **关联前端工单文档**：`Saber/doc/guide/performance-work-orders.md`（基线 `develop@b5078d65`）
-- **规划演进基线**：Wave 1（`PERF-BE-01`~`03`）与 Package 2（`PERF-BE-05`、`PERF-BE-06`，迁移至 `000035`）已收口；已新增 Package 3 通用缓存底座工单 `PERF-BE-04A`，并按“默认纯 L2 + Opt-in 短 L1+L2”三层策略统一对齐 `PERF-BE-04`/`07`/`08`/`09`。
+- **规划演进基线**：Wave 1（`PERF-BE-01`~`03`）、Wave 2（`PERF-BE-04A`、`PERF-BE-04`、`PERF-BE-05`、`PERF-BE-06`、`PERF-BE-07`）与 Wave 3（`PERF-BE-08`、`PERF-BE-09`、`PERF-BE-10`，迁移至 `000036`）已全部收口通过验收。
 - **核心目标**：系统性解决代码审计发现的高并发锁串行化、鉴权/授权同步 RPC 放大、底座热路径与轮询损耗、PostgreSQL 索引写放大与读失配、大文件多副本缓冲及全表扫描等问题，建立可持续验证的性能回归基线。
 
 ### 五大系统性瓶颈摘要
@@ -60,7 +60,7 @@
 | | `PERF-BE-06` | `deploy/sql`, `auth,system,desk,commerce,vpn` | P0 | `BE-03` | [x] | `000035` 迁移删 61 个冗余索引（并替换 3 个无孪生 `rtrim` 索引）、补齐热查询/队列复合与部分索引并修失效查询（`dict_cache` 留待 Package 3/4） |
 | | `PERF-BE-07` | `services/vpn,ai,auth,system`, `pkg/settings` | P1 | `BE-01, BE-04A` | [x] | VPN 补齐 Redis 接入/拆 3 Worker/加密缓存订阅链/修 Marzban 池、AI 渲染入 L1+L2 缓存、Settings 合并 `auth` 重复 RPC（暂不加客户端 L1）与租户可用态负缓存 |
 | **Wave 3**<br>规模化收口 | `PERF-BE-08` | `pkg`, `services/gateway,auth` | P1 | `BE-04, BE-05` | [x] | `pkg/lock` 与 `LoginFailureStore` 内存封顶防 OOM、统一连接池、SSE 二级索引、River client 缓存与熔断/重试收口（`pkg/cache` 封顶与去 `SCAN` 已前移至 `BE-04A`/`BE-04`） |
-| | `PERF-BE-09` | `services/commerce,system,vpn,desk,auth` | P1 | `BE-04A, BE-06` | [ ] | 消除无 `LIMIT` 全表扫描、对账 168× 外调、日志微批入库与高频后台补偿收敛 |
+| | `PERF-BE-09` | `services/commerce,system,vpn,desk,auth` | P1 | `BE-04A, BE-06` | [x] | 消除无 `LIMIT` 全表扫描、对账 168× 外调、日志微批入库与高频后台补偿收敛 |
 | | `PERF-BE-10` | `services/resource,gateway`, `pkg/oss,excel` | P2 | `BE-02` | [x] | 大文件去多副本 20 MB 缓冲与重复哈希、导入导出流式化与锁外 I/O |
 
 ### 3.2 跨仓协同关联表（对应前端 `Saber` 工单）
@@ -313,17 +313,20 @@
 
 ### `PERF-BE-09` 全表扫描、大数据量 N+1 与高频后台补偿彻底收敛
 
-- **优先级 / 波次 / 依赖**：P1 / Wave 3 / 依赖 `PERF-BE-04A, PERF-BE-06` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P1 / Wave 3 / 依赖 `PERF-BE-04A, PERF-BE-06` / 状态：`[x]`
 - **问题根因与代码定位**：
   - `system`：`notification_recipients.go:162-182` & `role.go:216-233` 全租户拉用户拆 CSV `role_id`；`report.go:24-60` 拉 5001 条全字段用户计数；`servicecontext.go:202-339` 审计/错误日志 MQ 单条入库；`region.go:18-81` 无缓存无分页拉地区表。
   - `commerce`：`asset/directory.go:148-270`（`ListUserAccounts` 全翻用户目录、`SyncUserAccounts` 60s 无水位全同步）；`reconciliation/reconciliation.go:46-321`（8s `REPEATABLE READ` 内 N+1 风暴）；`payment/recharge/reconcile.go:96-434`（每小时对 7 天订单 168× 逐笔外调仅限 `Allinpay`/`Epay`/`EpayV2` 渠道，官方渠道每小时重拉最近 2 天账单并逐行 3 表 JOIN）；`order/order.go:729-1003`（4 相关 `EXISTS` + 交付 N+1 查卡）；`catalog/catalog.go:968-1170` & `health.go:221-389`（`OnlyRedeemable` 全表加串行 RPC、双倍价格子查询）；`inventory/read.go:174-205`（全卡表 `LEFT JOIN` + 26 列含宽文本 `GROUP BY`）；`direct_fulfill.go:57-81`（无界协程）；`notifier.go:435-494`（每 2 分钟逐行调两服务 RPC）。
   - `vpn`：`accounts.go:211,243-438`（无 `LIMIT` 全拉仅在 `includeSummary || (filterStatus != "" && != "all")` 时触发；单面板内 50 人/批串行调 Marzban 撞 10s 硬顶）& `subscription_views.go:280-307`（N+1 `currentRenewalTraffic`）。
   - `desk` / `auth`：`desk/inbox.go:114-160`（循环逐条插通知以收集 `RowsAffected` 驱动 SSE 去重）；`auth/email.go:165-205`（租户级 DB 热行限流）；临时表过期清理边界：`blade_auth_browser_session`/`blade_auth_session_consumed`/`blade_auth_email_flow` **已有** River 定期清理，确实缺失清理的是 **`blade_auth_email_code`、`blade_auth_email_rate`、`blade_report_design_session`、`blade_desk_inbox`** 4 张表。
 - **改造清单**：
-  - [ ] `system`：基于 PG `string_to_array` GIN（兼容 SQLite 单测方言并归一化 CSV 空格）或归一化 `blade_user_role` 下推通知接收人与删角色判定；月报改 SQL `GROUP BY` 并**保留 `report.go:39-41` 超 5000 行返回 `codes.ResourceExhausted` 契约**；审计/错误日志消费接入微批缓冲（100 条或 200ms `CreateInBatches`，须先落盘成功再返回 `nil` 允许 MQ `XAck` + 支持停机 flush，并按租户分组或显式 `WithCrossTenant` 防 `ErrCrossTenantWrite`）；地区树接入 `pkg/cache` Opt-in 短 L1（`3–10s`）+ L2（`30m`）+ Scope Epoch（`MaxValueBytes: 512 KiB`，`SaveRegion`/`DeleteRegions` 触发 `InvalidateScope("global")`）与分页。
-  - [ ] `commerce`：`ListUserAccounts` 优化**必须保留虚拟 0 积分活跃账户、未记账账户实时 `user.GetDeptId()` DataScope 过滤及 `Keyword` 检索语义**，`SyncUserAccounts` 改按 `update_time` 水位或事件驱动 + 低频全量兜底（避免仅用 `AfterId` 漏同步存量未记账用户部门）；支付对账 `reconciled_at` 仅对 `Allinpay`/`Epay`/`EpayV2` 等通道做初次即时对账 + 低频（如每日）复核（防漏检渠道后台事后退款），账单批量查 `IN (...)`；`reconciliation.Check` 改集合 SQL 校验；`order.List`/`Delivery`、`catalog`、`inventory.ListSKUOptions` 消除 N+1 与宽字段 `GROUP BY`；`OnlyRedeemable` 改批量 VPN 资格校验 RPC；`triggerDirectPurchaseAsync` 改有界协程池；退款通知补偿单次查接收人并按时间戳去重。
-  - [ ] `vpn` / `desk` / `auth`：`accountSubscriptions` 批量查流量，账号列表异步同步快照或仅按当前页查面板；`desk/inbox.go` `SendTargetedNotification` 在 PG 下改用 **`INSERT ... ON CONFLICT DO NOTHING RETURNING id, recipient_user_id`**（严禁直改丢失插入判定的 `CreateInBatches`，确保不破坏 `deliveredRecipients` SSE 去重与 `DeliveredUserIds` 返回）；邮件限流迁 Redis 主导（保留 `email_flow.go:453` 绑定成功后主动释放收件人窗口语义）；为缺失清理的 **4 表**（`blade_auth_email_code`、`blade_auth_email_rate`、`blade_report_design_session`、`blade_desk_inbox`）补建清理 River 任务——**前置依赖**：先为 `blade_auth_email_code` 与 `blade_auth_email_rate` 补建 `expires_at` 索引，`blade_desk_inbox` 清理须排除未读及 `OPEN` 待办。
+  - [x] `system`：基于 PG `string_to_array` GIN（兼容 SQLite 单测方言并归一化 CSV 空格）或归一化 `blade_user_role` 下推通知接收人与删角色判定；月报改 SQL `GROUP BY` 并**保留 `report.go:39-41` 超 5000 行返回 `codes.ResourceExhausted` 契约**；审计/错误日志消费接入微批缓冲（100 条或 200ms `CreateInBatches`，须先落盘成功再返回 `nil` 允许 MQ `XAck` + 支持停机 flush，并按租户分组或显式 `WithCrossTenant` 防 `ErrCrossTenantWrite`）；地区树接入 `pkg/cache` Opt-in 短 L1（`3–10s`）+ L2（`30m`）+ Scope Epoch（`MaxValueBytes: 512 KiB`，`SaveRegion`/`DeleteRegions` 触发 `InvalidateScope("global")`）与分页。
+  - [x] `commerce`：`ListUserAccounts` 优化**必须保留虚拟 0 积分活跃账户、未记账账户实时 `user.GetDeptId()` DataScope 过滤及 `Keyword` 检索语义**，`SyncUserAccounts` 改按 `update_time` 水位或事件驱动 + 低频全量兜底（避免仅用 `AfterId` 漏同步存量未记账用户部门）；支付对账 `reconciled_at` 仅对 `Allinpay`/`Epay`/`EpayV2` 等通道做初次即时对账 + 低频（如每日）复核（防漏检渠道后台事后退款），账单批量查 `IN (...)`；`reconciliation.Check` 改集合 SQL 校验；`order.List`/`Delivery`、`catalog`、`inventory.ListSKUOptions` 消除 N+1 与宽字段 `GROUP BY`；`OnlyRedeemable` 改批量 VPN 资格校验 RPC；`triggerDirectPurchaseAsync` 改有界协程池；退款通知补偿单次查接收人并按时间戳去重。
+  - [x] `vpn` / `desk` / `auth`：`accountSubscriptions` 批量查流量，账号列表异步同步快照或仅按当前页查面板；`desk/inbox.go` `SendTargetedNotification` 在 PG 下改用 **`INSERT ... ON CONFLICT DO NOTHING RETURNING id, recipient_user_id`**（严禁直改丢失插入判定的 `CreateInBatches`，确保不破坏 `deliveredRecipients` SSE 去重与 `DeliveredUserIds` 返回）；邮件限流迁 Redis 主导（保留 `email_flow.go:453` 绑定成功后主动释放收件人窗口语义）；为缺失清理的 **4 表**（`blade_auth_email_code`、`blade_auth_email_rate`、`blade_report_design_session`、`blade_desk_inbox`）补建清理 River 任务——**前置依赖**：先为 `blade_auth_email_code` 与 `blade_auth_email_rate` 补建 `expires_at` 索引，`blade_desk_inbox` 清理须排除未读及 `OPEN` 待办。
 - **验收标准**：`.\scripts\check.ps1 -Target system`、`commerce`、`vpn`、`desk`、`auth` 全绿；核心列表/对账/补偿接口增加 SQL 次数上限与大样本回归单测。
+- **实测验收结果（Wave 3）**：
+  - 契约与迁移验证（隔离 PostgreSQL 18 `deploy/docker-compose/testing.yml`）：`000036_be09_cleanup_and_reconcile` 零外键/CHECK/触发器/生成列/`CONCURRENTLY`；`TestBE09Migration_000036`（`upgrade_000035_to_000036_and_rollback` + `fresh_000001_to_000036`）、`TestPerformanceIndexesMigration_000035`、`TestPostgreSQLBaseline`（`pkg/migration`）与 `TestPostgreSQLCommerceMigrationAndReadiness`（`services/commerce/internal/schema`）全部 **PASS**。
+  - 独立 `-Race` 与全仓总验收：`.\scripts\check.ps1 -Target system -Race`（`1m14s`）、`commerce -Race`（`49s`）、`vpn -Race`（`27s`）、`desk -Race`（`22s`）、`auth -Race`（`3m19s`）以及全仓 `.\scripts\check.ps1 -Target all`（`2m45s`，10 模块 + `scripts` + Protobuf + 3 项契约门禁 + `check-logging` 473 文件 0 违规 + `check-arch` 555 文件 0 违规）全部 **PASS**；`git grep EvalCtx` 与 `git grep DeleteByPrefix` 生产代码均 **0 命中**。
 
 ---
 
