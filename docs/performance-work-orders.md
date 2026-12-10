@@ -59,9 +59,9 @@
 | | `PERF-BE-05` | `services/gateway`, `pkg`, `auth`, `system` | P1 | `BE-01` | [x] | 网关契约反射缓存、消除 9× 路由查找、审计单趟解析与非缓存 `EVALSHA`（7 处缓存 `EvalCtx` 留待 Package 3/4） |
 | | `PERF-BE-06` | `deploy/sql`, `auth,system,desk,commerce,vpn` | P0 | `BE-03` | [x] | `000035` 迁移删 61 个冗余索引（并替换 3 个无孪生 `rtrim` 索引）、补齐热查询/队列复合与部分索引并修失效查询（`dict_cache` 留待 Package 3/4） |
 | | `PERF-BE-07` | `services/vpn,ai,auth,system`, `pkg/settings` | P1 | `BE-01, BE-04A` | [x] | VPN 补齐 Redis 接入/拆 3 Worker/加密缓存订阅链/修 Marzban 池、AI 渲染入 L1+L2 缓存、Settings 合并 `auth` 重复 RPC（暂不加客户端 L1）与租户可用态负缓存 |
-| **Wave 3**<br>规模化收口 | `PERF-BE-08` | `pkg`, `services/gateway,auth` | P1 | `BE-04, BE-05` | [ ] | `pkg/lock` 与 `LoginFailureStore` 内存封顶防 OOM、统一连接池、SSE 二级索引、River client 缓存与熔断/重试收口（`pkg/cache` 封顶与去 `SCAN` 已前移至 `BE-04A`/`BE-04`） |
+| **Wave 3**<br>规模化收口 | `PERF-BE-08` | `pkg`, `services/gateway,auth` | P1 | `BE-04, BE-05` | [x] | `pkg/lock` 与 `LoginFailureStore` 内存封顶防 OOM、统一连接池、SSE 二级索引、River client 缓存与熔断/重试收口（`pkg/cache` 封顶与去 `SCAN` 已前移至 `BE-04A`/`BE-04`） |
 | | `PERF-BE-09` | `services/commerce,system,vpn,desk,auth` | P1 | `BE-04A, BE-06` | [ ] | 消除无 `LIMIT` 全表扫描、对账 168× 外调、日志微批入库与高频后台补偿收敛 |
-| | `PERF-BE-10` | `services/resource,gateway`, `pkg/oss,excel` | P2 | `BE-02` | [ ] | 大文件去多副本 20 MB 缓冲与重复哈希、导入导出流式化与锁外 I/O |
+| | `PERF-BE-10` | `services/resource,gateway`, `pkg/oss,excel` | P2 | `BE-02` | [x] | 大文件去多副本 20 MB 缓冲与重复哈希、导入导出流式化与锁外 I/O |
 
 ### 3.2 跨仓协同关联表（对应前端 `Saber` 工单）
 
@@ -295,16 +295,19 @@
 
 ### `PERF-BE-08` 内存泄漏封顶与基础设施连接池收口
 
-- **优先级 / 波次 / 依赖**：P1 / Wave 3 / 依赖 `PERF-BE-04, PERF-BE-05` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P1 / Wave 3 / 依赖 `PERF-BE-04, PERF-BE-05` / 状态：`[x]`
 - **问题根因与代码定位**：
   - `pkg/lock/lock.go:76-246` + `pkg/middleware/idempotent.go:55`（内存锁永不清理）；`services/auth/internal/svc/login_store.go:18-104`（Redis 正常也写入本地无界 Map）。*(注：`pkg/cache` 内存封顶与 `hasLocalEntries` 0 锁快路径已前移至 `PERF-BE-04A`；网关 `PermCache` 与 `ParamCache` 去 `SCAN` 切换 Epoch 已前移至 `PERF-BE-04`。)*
   - `pkg/httpclient/httpclient.go:106,158-302`、`pkg/oss/s3.go:67-75,171`、`pkg/rpc/machine_auth.go:148-151`（已有缓存+`singleflight`，实际并发压力偏低，属规范收口项）、`pkg/mail/resend.go:282-305`、`services/commerce/internal/payment/channel/http.go:58`、`alipay.go:83-88`、`services/commerce/internal/payment/recharge/confirmation.go:77-105`：`MaxIdleConnsPerHost` 普遍缺失（默认 `2`）、`httpclient` `MaxRetries=0` 仍 `io.ReadAll`、404 未排空 Body、`ResendProvider` 每封邮件新建禁用复用 Transport；支付渠道每次请求重解析 RSA PEM 且伪造回调（`confirmation.go:77-105`）无上限遍历历史凭据版本。
   - `pkg/sse/sse.go:102-228`（无租户/用户二级索引、`O(R×C)` 扇出扫描与重复序列化）、`pkg/job/river.go:531-550`（每次事务插入新建 `river.Client`）、`pkg/breaker/breaker.go:99-193`（每 RPC 2 次排他锁）、`pkg/rpc/rpc.go:413-435`（`Unavailable` 零退避重试，生产 5 上游均配置 `MaxRetries: 2`）、`pkg/discovery/resolver.go:131-150`（每目标空闲 1s 协程）、`pkg/metrics/metrics.go:795-798`、`pkg/validator/validator.go:62-191`、`pkg/database/audit.go:93-135`、`pkg/middleware/auth.go:36-58`。
 - **改造清单**：
-  - [ ] `pkg/lock`、`LoginFailureStore` 内存存储增加容量上限（如 50k）与过期清扫：其中 **`memLocks` 满容时严禁 LRU 淘汰未过期活跃持有锁**（先扫过期条目，仍满则 fail-closed 拒绝新锁）；`LoginFailureStore` 健康 Redis 且无降级残留时不写本地 Map。
-  - [ ] 统一配置 `MaxIdleConnsPerHost: 64`（含 `machine_auth.go` 规范收口）；`httpclient` 仅在 `MaxRetries > 0` 时缓冲请求体并为 `DoJSON` 加 `io.LimitReader`；`ResendProvider` 复用 Transport 时保留 `SafeDialContext` SSRF 防护与 `DialOptions`/`serverName` 隔离；支付 RSA 解析结果与非可变配置按版本有界缓存（归入 L0 豁免），**严禁跨并发 `Checkout` 复用可变 `*alipay.Client`**（因其 `NotifyUrl`/`ReturnUrl` 为可变字段），伪造回调限制历史版本遍历窗口或快速验签失败。
-  - [ ] `pkg/sse` 维护 `byTenant`/`byUser` 索引与预编码广播帧；`pkg/job/river.go` 按 4 个 `schema` 用 `sync.Map` 缓存 insert-only client（归入 L0 豁免，避免以 `*sql.DB` 为 key 泄漏连接引用）；`pkg/breaker` 闭态原子快路径 `RecordSuccess` **必须校验 `state == StateClosed && consecutiveFailures == 0`**（偶发失败后仍须加锁清零）；`ClientResilienceInterceptor` 增加 15–50ms 抖动退避；按需收敛 `metrics`/`validator`/`audit`/`discovery` 小微开销。
+  - [x] `pkg/lock`、`LoginFailureStore` 内存存储增加容量上限（如 50k）与过期清扫：其中 **`memLocks` 满容时严禁 LRU 淘汰未过期活跃持有锁**（先扫过期条目，仍满则 fail-closed 拒绝新锁）；`LoginFailureStore` 健康 Redis 且无降级残留时不写本地 Map。
+  - [x] 统一配置 `MaxIdleConnsPerHost: 64`（含 `machine_auth.go` 规范收口）；`httpclient` 仅在 `MaxRetries > 0` 时缓冲请求体并为 `DoJSON` 加 `io.LimitReader`；`ResendProvider` 复用 Transport 时保留 `SafeDialContext` SSRF 防护与 `DialOptions`/`serverName` 隔离；支付 RSA 解析结果与非可变配置按版本有界缓存（归入 L0 豁免），**严禁跨并发 `Checkout` 复用可变 `*alipay.Client`**（因其 `NotifyUrl`/`ReturnUrl` 为可变字段），伪造回调限制历史版本遍历窗口或快速验签失败。
+  - [x] `pkg/sse` 维护 `byTenant`/`byUser` 索引与预编码广播帧；`pkg/job/river.go` 按 4 个 `schema` 用 `sync.Map` 缓存 insert-only client（归入 L0 豁免，避免以 `*sql.DB` 为 key 泄漏连接引用）；`pkg/breaker` 闭态原子快路径 `RecordSuccess` **必须校验 `state == StateClosed && consecutiveFailures == 0`**（偶发失败后仍须加锁清零）；`ClientResilienceInterceptor` 增加 15–50ms 抖动退避；按需收敛 `metrics`/`validator`/`audit`/`discovery` 小微开销。
 - **验收标准**：`.\scripts\check.ps1 -Target pkg`、`gateway`、`auth`、`commerce` `-Race` 全绿；压测验证百万随机 Key 写入本地锁/防暴破 Map 内存稳定封顶，且 `memLocks` 满容不踢活跃锁。
+- **实测验收结果（Wave 3）**：
+  - 安全与容量红线核查：`pkg/lock` 封顶 `50000` 且满容扫过期后仍满返回 `ErrMemoryLockCapacityExceeded`（不踢活跃锁）；`LoginFailureStore` 封顶 `50000` 且健康 Redis 无降级残留时不写本地 Map（百万 Key 压测稳定封顶）；`aliAdapter.Checkout` 每请求构造独立签名器；`Notify` 凭据扫描窗口收敛至最近 3 个版本；`pkg/job/river.go` 仅按 4 个 `schema` 缓存 insert-only 客户端；`pkg/breaker` 闭态快路径校验 `StateClosed && consecutiveFailures == 0`；`pkg/mail/resend.go` 与 `pkg/oss/s3.go` 保持 `SafeDialContext` SSRF 防护与 `MaxIdleConnsPerHost: 64`。
+  - 独立 `-Race` 门禁验证：`.\scripts\check.ps1 -Target pkg -Race` **PASS**（`22.32s` / 总计 `38s`）、`.\scripts\check.ps1 -Target auth -Race` **PASS**（`184.26s` / 总计 `3m19s`）、`.\scripts\check.ps1 -Target commerce -Race` **PASS**（`33.19s` / 总计 `49s`）、`.\scripts\check.ps1 -Target gateway -Race` **PASS**（`119.86s` / 总计 `2m17s`）。
 
 ---
 
@@ -326,14 +329,17 @@
 
 ### `PERF-BE-10` 大文件/导入导出流式化与锁外 I/O
 
-- **优先级 / 波次 / 依赖**：P2 / Wave 3 / 依赖 `PERF-BE-02` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P2 / Wave 3 / 依赖 `PERF-BE-02` / 状态：`[x]`
 - **问题根因与代码定位**：
   - `services/resource/internal/server/resourceserver.go:54-79`、`file_content.go:38-100`、`commerce.go:70-237`、`pkg/oss/oss.go:32,326-346`、`pkg/oss/s3.go:104`：20 MB（`oss.DefaultMaxFileSize`）文件上传/下载多副本内存缓冲；`SignCommerceAsset` 与 `GetFile` 对同一私有下载先后全量读盘哈希两次（**`2×20 MB = 40 MB`** I/O）；`RegisterCommerceAsset`/`ValidateCommerceCover` 在 `FOR UPDATE` 事务内读存储；`GetFile` 在 `Purpose == commercePrivate && StorageConfigID > 0` 时查 3 次 `blade_oss`。
   - `services/gateway/internal/handler/system_handler.go:310-444` & `pkg/excel/excel.go:246-315`：用户导出将全部页攒进切片后再写响应；导入先全量 `io.ReadAll` + 全量 `[][]string` 解析，再循环发 N 次串行 `SaveUser` RPC。
 - **改造清单**：
-  - [ ] `resource`：`SignCommerceAsset` 移除全量读盘 `objectDigest`（复用存储期已入库的 `content_sha256` 并在 `GetFile` 校验）；`RegisterCommerceAsset` 与 `ValidateCommerceCover` 将存储读取移出 `FOR UPDATE` 事务（进短事务后复核对象元信息或轻量 `Stat` 防与 `DeleteAttaches` 产生 TOCTOU）；`GetFile` 合并 3 次 `blade_oss` 查询为 1 次；大文件传输长远演进至预签名直传或 gRPC 流式读写（跨仓 `PERF-FE-03` 已定案由前端去二次全量下载、直信 `put-file` 回执，零后端 `HEAD` 协议改动）。
-  - [ ] `gateway` / `excel`：`handleExportUsers` 按页边拉边写入 `http.ResponseWriter` 流式输出（注意首行发送后分页失败无法回退 JSON 错误）；`excel.ImportCtx` 改为 `csv.NewReader` 逐行流式读取（配 `io.LimitReader`），`ExportCtx` 缓存列反射与行缓冲；`handleImportUsers` 改为批量 RPC 或有界并发池（保持“任一校验失败 0 写入”及保序错误收集）。
+  - [x] `resource`：`SignCommerceAsset` 移除全量读盘 `objectDigest`（复用存储期已入库的 `content_sha256` 并在 `GetFile` 校验）；`RegisterCommerceAsset` 与 `ValidateCommerceCover` 将存储读取移出 `FOR UPDATE` 事务（进短事务后复核对象元信息或轻量 `Stat` 防与 `DeleteAttaches` 产生 TOCTOU）；`GetFile` 合并 3 次 `blade_oss` 查询为 1 次；大文件传输长远演进至预签名直传或 gRPC 流式读写（跨仓 `PERF-FE-03` 已定案由前端去二次全量下载、直信 `put-file` 回执，零后端 `HEAD` 协议改动）。
+  - [x] `gateway` / `excel`：`handleExportUsers` 按页边拉边写入 `http.ResponseWriter` 流式输出（注意首行发送后分页失败无法回退 JSON 错误）；`excel.ImportCtx` 改为 `csv.NewReader` 逐行流式读取（配 `io.LimitReader`），`ExportCtx` 缓存列反射与行缓冲；`handleImportUsers` 改为批量 RPC 或有界并发池（保持“任一校验失败 0 写入”及保序错误收集）。
 - **验收标准**：`.\scripts\check.ps1 -Target resource`、`gateway`、`pkg` 全绿；压测验证 20 MB 并发下载堆内存与磁盘读流量明显下降，用户万行导入导出耗时线性可控。
+- **实测验收结果（Wave 3）**：
+  - 流式与锁外校验核查：`SignCommerceAsset` 0 次额外读盘，`GetFile` 合并为 1 次 `blade_oss` 查询，`RegisterCommerceAsset`/`ValidateCommerceCover` 将读盘与哈希移出 `FOR UPDATE` 并保留 TOCTOU 复核；`handleExportUsers` 按页流式刷出，`handleImportUsers` 流式校验 + 8 并发池（任一失败 0 写入、错误行保序）；`pkg/oss` 与 `pkg/excel` 消除多副本 20 MB 堆缓冲并缓存列反射。
+  - 独立 `-Race` 门禁验证：`.\scripts\check.ps1 -Target resource -Race` **PASS**（`11.15s` / 总计 `25s`）、`.\scripts\check.ps1 -Target gateway -Race` **PASS**（`119.86s` / 总计 `2m17s`）、`.\scripts\check.ps1 -Target pkg -Race` **PASS**（`22.32s` / 总计 `38s`）。
 
 ---
 
