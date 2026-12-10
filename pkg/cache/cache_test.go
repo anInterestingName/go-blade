@@ -198,9 +198,7 @@ func TestCache_DisableLocalMemory_RemoteOnly(t *testing.T) {
 	require.NoError(t, c1.Set(ctx, "k", u, 5*time.Second))
 
 	// 本地内存 Map 必须始终保持为空
-	c1.mu.RLock()
-	require.Empty(t, c1.mem)
-	c1.mu.RUnlock()
+	require.Equal(t, 0, c1.localLen())
 
 	got, ok, err := c2.Get(ctx, "k")
 	require.NoError(t, err)
@@ -537,10 +535,8 @@ func TestCache_MultiReplica_RedisMissClearsLocalAndNoDualWrite(t *testing.T) {
 	userA := testUser{ID: 101, Name: "ReplicaUser"}
 	require.NoError(t, replicaA.Set(ctx, "u1", userA, time.Minute))
 
-	// Redis 正常时 Set 不应双写 c.mem
-	replicaA.mu.RLock()
-	assert.Empty(t, replicaA.mem)
-	replicaA.mu.RUnlock()
+	// Redis 正常时 Set 不应双写本地缓存
+	assert.Equal(t, 0, replicaA.localLen())
 
 	gotB, okB, err := replicaB.Get(ctx, "u1")
 	require.NoError(t, err)
@@ -549,35 +545,25 @@ func TestCache_MultiReplica_RedisMissClearsLocalAndNoDualWrite(t *testing.T) {
 
 	// 注入历史残留本地脏副本，随后由 replicaB 删除共享 Redis 中的键
 	fk := replicaA.fullKey("u1")
-	replicaA.mu.Lock()
-	replicaA.mem[fk] = memItem[testUser]{val: testUser{ID: 999, Name: "StaleLocal"}, expiresAt: time.Now().Add(time.Minute)}
-	replicaA.mu.Unlock()
+	replicaA.injectLocalForTest(fk, testUser{ID: 999, Name: "StaleLocal"}, time.Minute)
 
 	require.NoError(t, replicaB.Delete(ctx, "u1"))
 
-	// replicaA 读取时 Redis 返回 ("", nil) 明确 miss，必须清理残留 c.mem[fk] 并返回 (zero, false, nil)
+	// replicaA 读取时 Redis 返回 ("", nil) 明确 miss，必须清理残留本地条目并返回 (zero, false, nil)
 	gotA, okA, err := replicaA.Get(ctx, "u1")
 	require.NoError(t, err)
 	assert.False(t, okA)
 	assert.Zero(t, gotA)
 
-	replicaA.mu.RLock()
-	_, stillInMem := replicaA.mem[fk]
-	replicaA.mu.RUnlock()
-	assert.False(t, stillInMem, "explicit Redis miss must purge stale local c.mem entry")
+	assert.False(t, replicaA.hasLocalKeyForTest(fk), "explicit Redis miss must purge stale local entry")
 
-	// 当 Redis 报错（非 miss）时，未禁用本地缓存的实例仍可回落本地 c.mem
+	// 当 Redis 报错（非 miss）时，未禁用本地缓存的实例仍可回落本地缓存
 	fallbackCache := NewCache[testUser](Options{
 		Prefix:     "blade:test:fallback:",
 		DefaultTTL: time.Minute,
 		Remote:     failingRemoteStore{err: errors.New("redis connection refused")},
 	})
-	fallbackCache.mu.Lock()
-	fallbackCache.mem[fallbackCache.fullKey("u2")] = memItem[testUser]{
-		val:       testUser{ID: 202, Name: "LocalFallback"},
-		expiresAt: time.Now().Add(time.Minute),
-	}
-	fallbackCache.mu.Unlock()
+	fallbackCache.injectLocalForTest(fallbackCache.fullKey("u2"), testUser{ID: 202, Name: "LocalFallback"}, time.Minute)
 
 	gotFB, okFB, err := fallbackCache.Get(ctx, "u2")
 	require.NoError(t, err)

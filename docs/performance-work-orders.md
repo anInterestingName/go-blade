@@ -5,6 +5,7 @@
 - **基线仓库与分支**：`go-blade` `develop@2307fac`
 - **最新数据库迁移基线**：`deploy/sql/postgresql/migrations/000034_vpn_plan_tier_and_lifecycle.up.sql`
 - **关联前端工单文档**：`Saber/doc/guide/performance-work-orders.md`（基线 `develop@b5078d65`）
+- **规划演进基线**：Wave 1（`PERF-BE-01`~`03`）与 Package 2（`PERF-BE-05`、`PERF-BE-06`，迁移至 `000035`）已收口；已新增 Package 3 通用缓存底座工单 `PERF-BE-04A`，并按“默认纯 L2 + Opt-in 短 L1+L2”三层策略统一对齐 `PERF-BE-04`/`07`/`08`/`09`。
 - **核心目标**：系统性解决代码审计发现的高并发锁串行化、鉴权/授权同步 RPC 放大、底座热路径与轮询损耗、PostgreSQL 索引写放大与读失配、大文件多副本缓冲及全表扫描等问题，建立可持续验证的性能回归基线。
 
 ### 五大系统性瓶颈摘要
@@ -27,6 +28,18 @@
    - `FOR UPDATE` 降级为 `FOR SHARE` 时必须兼容 SQLite 单测方言（PostgreSQL 输出 `FOR SHARE`，SQLite 降级为空操作），并严格维持“先父后子”锁序防止与管理员 `FOR UPDATE` 写操作死锁。
 3. **缓存实时性与安全边界**：
    - 网关与 `service-system` 引入任何 RBAC/用户状态/设置缓存时，必须接入 `RBACChangedEvent` 等 MQ 变更失效与 `singleflight`，确保禁用账号、吊销令牌与精确权限变更的秒级失效安全语义不被削弱。
+   - **三层高低搭配分流红线**：
+     - **L0（进程内豁免清单，严禁塞入 `pkg/cache`）**：
+       1. 不可变元数据/编译产物：`pkg/contract.FieldsOf`、`pkg/crypto.MaskStruct`、`pkg/gateway`（`messageLookupCache`/`responseDescPlanCache`）、`pkg/translation.parsedModels`、`TrustedProxyCIDRs`、4 服务与 `errorLogTable` 的 `HasTable`/`HasColumn`、`pkg/logger.cachedHandler`、AI 不可变版本 ID 对应编译后模板 AST；
+       2. 活连接/句柄/密码学对象/请求级备忘录：`pkg/job/river.go` 4 Schema insert-only `river.Client`、`pkg/jwt.JWKSValidator.keys`、支付渠道 `*rsa.PublicKey`/`*rsa.PrivateKey` 与 `httpclient.Client` 池、`resource.tenantProviders`（`oss.Provider`）、`vpn.panelRegistry.cache`（`*marzban.Client`）与 `marzban.cachedToken`、各服务静态 `Keyring`、`pkg/rpc` 请求内 `contractAuthRecord`、`vpn.cancelBackoffTracker`；
+       3. 原子状态机与安全计数底座：`pkg/ratelimit`、`pkg/lock`、`pkg/jwt`（黑名单/Refresh 轮换/`MachineTokenSource`）、`pkg/captcha`、`auth.LoginProtector`/`LoginFailureStore`、`system/mail.allowTestSend`。
+     - **L2（默认纯 Redis 安全基线：`DisableLocalMemory: true` 且 `LocalL1TTL == 0`）**：账号状态、RBAC 实时鉴权、受管安全开关、设置文档、邮件生效通道、租户可用态、高敏加密数据（VPN 订阅链接）等强制纯 L2，Redis 故障时直接安全降级回源。
+     - **L1+L2（Opt-in 有界短 L1 混合模式：`LocalL1TTL > 0`）**：仅限不可变数据（如 `ai:prompt_ver`）或低频变更只读参考数据（如 `dict`、`region_tree`、`platform_menus`、`public_site`；`gateway:perm` 仅在压测证明 Redis 成为瓶颈后按需启用 2–5s 短 L1 + `RBACChangedEvent` 广播清本地）；强制满足 `LocalL1TTL <= DefaultTTL`、配置 `MaxLocalEntries` 容量封顶与 `Clone` 防污染，且启用 `EncryptedCodec` 时默认禁止 L1。
+   - **统一键规范、零 `SCAN` 与 `EVALSHA` 红线**：
+     - 统一键格式为 `blade:<service>:<domain>:{<hashtag>}:<key>`（仅 `<hashtag>` 加 `{}`，严禁给 `<service>`/`<domain>` 套 `{}` 引发 Cluster 单 Slot 倾斜）；
+     - 租户/全局批量失效统一走 O(1) Epoch 键，彻底淘汰 `DeleteByPrefix` `SCAN`；
+     - 慢回填保护统一使用 100% 静态 `KEYS[]`、同 `{hashtag}` Slot 的预编译 `*zeroredis.Script`（`ScriptRunCtx` `EVALSHA`），负缓存写入同样受写栅栏保护；
+     - 客户端栈继续基于现有 `*zeroredis.Redis` + `github.com/redis/go-redis/v9`，本阶段不引入 `rueidis` 等第二套 Redis 客户端。
 4. **统一验收门禁**：
    - 每张工单完成后必须针对受影响模块执行：`.\scripts\check.ps1 -Target <module>`（关键并发/底座改动附加 `-Race`），确保 `gofmt`、`go vet`、`go test`、契约一致性门禁、`check-logging` 及 `check-arch` 全绿；涉及 SQL 迁移的工单须在真实 PostgreSQL 上通过 `scripts/cmd/migrate` 验证。
 
@@ -34,19 +47,20 @@
 
 ## 3. 总排期与进度追踪看板
 
-### 3.1 后端工单总览（`PERF-BE-01` ~ `PERF-BE-10`）
+### 3.1 后端工单总览（`PERF-BE-01` ~ `PERF-BE-10`，含 `PERF-BE-04A`）
 
 | 波次 | 工单 ID | 涉及模块/范围 | 优先级 | 前置依赖 | 状态 | 核心目标 |
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
 | **Wave 1**<br>止血与速赢 | `PERF-BE-01` | `pkg`（`database`/`jwt`/`logger`/`mq`） | P0 | 无 | [x] | 消除每 SQL 栈回溯、JWT 3× Redis 放大、MQ 50ms 空转与 Outbox 逐行更新 |
 | | `PERF-BE-02` | `services/auth,resource,commerce,vpn` | P0 | 无 | [x] | 解除共享热行 `FOR UPDATE` 串行锁死，移出锁内 gRPC/bcrypt/DNS I/O |
 | | `PERF-BE-03` | `services/commerce,vpn,auth,system,desk` | P0 | 无 | [x] | 消除履约 100× PG 子事务、VPN 取消死循环与热路径 `HasTable`/`HasColumn` |
-| **Wave 2**<br>热路径治本 | `PERF-BE-04` | `services/gateway,system`, `pkg/rpc`, `api` | P0 | `BE-01` | [ ] | 鉴权/授权缓存化，消除 `system` 单次授权 10–13 次 SQL 放大与每请求重建服务实例 |
+| **Wave 2**<br>热路径治本 | `PERF-BE-04A` | `pkg`（`cache`/`metrics`） | P0 | `BE-01` | [x] | Package 3：通用缓存底座升级（纯 L2 安全基线 + Opt-in 短 L1+L2、HashTag、O(1) Epoch、EVALSHA 双模写栅栏、负缓存/抖动/短超时/重试、EncryptedCodec、4 项统一指标与有界 LRU 封顶） |
+| | `PERF-BE-04` | `services/gateway,system`, `pkg/rpc`, `api` | P0 | `BE-01, BE-04A` | [ ] | Package 4：收口既有 9 项业务缓存至 `pkg/cache`（清零剩余 7 处 `EvalCtx`、`dict` 负缓存、`PermCache`/`ParamCache` 去 `SCAN`、`mail` 缓存统一）+ 鉴权/授权缓存化与 `system` 查询收敛 |
 | | `PERF-BE-05` | `services/gateway`, `pkg`, `auth`, `system` | P1 | `BE-01` | [x] | 网关契约反射缓存、消除 9× 路由查找、审计单趟解析与非缓存 `EVALSHA`（7 处缓存 `EvalCtx` 留待 Package 3/4） |
 | | `PERF-BE-06` | `deploy/sql`, `auth,system,desk,commerce,vpn` | P0 | `BE-03` | [x] | `000035` 迁移删 61 个冗余索引（并替换 3 个无孪生 `rtrim` 索引）、补齐热查询/队列复合与部分索引并修失效查询（`dict_cache` 留待 Package 3/4） |
-| | `PERF-BE-07` | `services/vpn,ai,auth,system`, `pkg/settings` | P1 | `BE-01` | [ ] | VPN 拆 3 独立 Worker/缓存订阅链/修 Marzban 池、AI 渲染入 Redis、Settings 缓存 |
-| **Wave 3**<br>规模化收口 | `PERF-BE-08` | `pkg`, `services/gateway,auth` | P1 | `BE-04, BE-05` | [ ] | 本地缓存/锁/登录失败 Map 封顶防 OOM、去广播 `SCAN`、统一连接池 |
-| | `PERF-BE-09` | `services/commerce,system,vpn,desk,auth` | P1 | `BE-06` | [ ] | 消除无 `LIMIT` 全表扫描、对账 168× 外调、日志微批入库与高频后台补偿收敛 |
+| | `PERF-BE-07` | `services/vpn,ai,auth,system`, `pkg/settings` | P1 | `BE-01, BE-04A` | [ ] | VPN 补齐 Redis 接入/拆 3 Worker/加密缓存订阅链/修 Marzban 池、AI 渲染入 L1+L2 缓存、Settings 合并 `auth` 重复 RPC（暂不加客户端 L1）与租户可用态负缓存 |
+| **Wave 3**<br>规模化收口 | `PERF-BE-08` | `pkg`, `services/gateway,auth` | P1 | `BE-04, BE-05` | [ ] | `pkg/lock` 与 `LoginFailureStore` 内存封顶防 OOM、统一连接池、SSE 二级索引、River client 缓存与熔断/重试收口（`pkg/cache` 封顶与去 `SCAN` 已前移至 `BE-04A`/`BE-04`） |
+| | `PERF-BE-09` | `services/commerce,system,vpn,desk,auth` | P1 | `BE-04A, BE-06` | [ ] | 消除无 `LIMIT` 全表扫描、对账 168× 外调、日志微批入库与高频后台补偿收敛 |
 | | `PERF-BE-10` | `services/resource,gateway`, `pkg/oss,excel` | P2 | `BE-02` | [ ] | 大文件去多副本 20 MB 缓冲与重复哈希、导入导出流式化与锁外 I/O |
 
 ### 3.2 跨仓协同关联表（对应前端 `Saber` 工单）
@@ -122,20 +136,87 @@
 
 ---
 
-### `PERF-BE-04` 全链路鉴权/授权缓存化与 `system` 查询收敛
+### `PERF-BE-04A` 通用缓存底座升级（Package 3 — `pkg/cache` 与 `pkg/metrics` 演进）
 
-- **优先级 / 波次 / 依赖**：P0 / Wave 2 / 依赖 `PERF-BE-01` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P0 / Wave 2 / 依赖 `PERF-BE-01` / 状态：`[x]`
 - **问题根因与代码定位**：
-  1. `services/gateway/internal/handler/routes.go:618-696`、`contract_runtime.go:463-525` & `services/gateway/internal/svc/servicecontext.go:174`：`permissionLoadMiddleware` 与同构兜底 `ensurePermissions` 对 100% 认证请求无缓存调用 `SystemClient.GetUser`；未启用 MQ 时 `PermCache == nil`，再额外调 `GetUserRoutes`。
+  1. `pkg/cache/cache.go:59-292` & `singleflight.go`：健康 Redis 路径下 `Get`/`Set` 仍抢 `c.mu.Lock()`；进程内 `mem` 无容量上限与淘汰；`DeleteByPrefix` 执行全库 `SCAN`；仅支持秒级 `SetexCtx`，缺少负缓存、TTL 抖动、独立短超时、写栅栏、可插拔 Codec、`Clone` 防并发污染及指标上报；`pkg/cache/cache_test.go:551-580` 白盒直写 `c.mem` 需配合同步调整。
+  2. `pkg/redis/redis.go:18-260`、`pkg/crypto/aad.go` & `pkg/metrics/metrics.go:76-353`：`*zeroredis.Redis` 未暴露 `PsetexCtx` 且全局读/写超时达 `30s/10s`，缓存操作未自控短超时；全局 `crypto.Encrypt/Decrypt` 单密钥且兼容明文回退，不支持密钥轮换与 AAD 绑定；`pkg/metrics` 尚无通用缓存命中/回源/失效/耗时指标。
+  3. **全仓 9 项既有共享缓存痛点**：
+     - `services/system/internal/server/dict_cache.go`：2 处裸 `EvalCtx`、热读 2 RTT、无空值负缓存（未知字典触发 2 次 DB 扫描）、无抖动/失效重试/指标；
+     - `services/system/internal/server/settings_cache.go` & `setting_doc_cache.go`：5 处裸 `EvalCtx`、Key 缺 HashTag 在 Redis Cluster 触发 `CROSSSLOT`、无独立短超时与抖动、`PublicSite` 依赖多副本易漂移的 `now().UnixMicro()` 墙钟栅栏；
+     - `services/gateway/internal/svc/servicecontext.go:173-330` & `handler/system_handler.go:579,617`：`PermCache` 未设 `DisableLocalMemory: true` 且 RBAC 广播/授权触发全库 `SCAN`（`system_handler.go` 误传 `""` 清全库）；
+     - `services/system/internal/svc/servicecontext.go:119-122` & `server/param.go:260`：`ParamCache` 未禁本地内存且删参触发 `SCAN`；
+     - `services/system/internal/mail/{resolver,brand,templates}.go`：3 套手写 Redis 缓存缺 Singleflight、写栅栏、短超时、抖动、失效重试与指标。
+- **已确认设计决策（Package 3 定稿）**：
+  1. **`pkg/cache` 采用“默认纯 L2 安全基线 + Opt-in `LocalL1TTL` 高低搭配”**：`LocalL1TTL` 默认 `0`（安全敏感业务强制 `DisableLocalMemory: true`），不可变/低频参考数据按需开启有界短 L1+L2，启用 `EncryptedCodec` 时默认禁止 L1。
+  2. **`pkg/settings.Client` / `auth/settings_policy.go` 暂不加客户端 L1**：保持安全开关写后 0 延迟跨副本可见，后续 `PERF-BE-07` 仅合并 `auth` 单次动作重复 RPC。
+  3. **`pkg/metrics` 新增 3 个 Counter + 1 个仅统计 L2 远端/回源/失效的耗时 Histogram**：跳过 L1 内存命中耗时打点，避免拖慢纳秒级本地路径。
+  4. **本轮代码边界**：`PERF-BE-04A` 严格聚焦 `pkg/cache` + `pkg/metrics` 升级与 `-Race` 门禁验收；既有 9 项业务缓存迁入底座收口至 `PERF-BE-04`（Package 4）。
+- **改造清单**：
+  - [x] **保持既有 API 向后兼容 + 统一 Key / Cluster HashTag**：保留 `RemoteStore`/`Options`/`Cache[T]`/`NewCache`/`Get`/`Set`/`Delete`/`DeleteByPrefix`（标注 `Deprecated`）/`GetOrLoad`/`Singleflight`；新增 `FormatKey(service, domain, hashTag, key)` 按 `blade:<service>:<domain>:{<hashtag>}:<key>` 格式化并拒绝非 hashtag 段含 `{` 或 `}`；新增 `MaxValueBytes`（默认 256 KiB）防 BigKey 跳过写入；内部通过可选接口断言复用 `*zeroredis.Redis` 原生能力（`ScriptRunCtx`/`IncrCtx`/`PipelinedCtx`）。
+  - [x] **O(1) 版本化命名空间（Epoch，0-SCAN）**：实现 `GetInScope`/`GetOrLoadInScope`/`InvalidateScope`/`InvalidateAll`；可选 `EnableGlobalEpoch`（双层 Epoch 经 `PipelinedCtx` 1 RTT 读取）；`epochBumpScript`（`EVALSHA`）首次不存在写当前 `UnixMilli > 0`、存在则 `INCR`，防 `allkeys-lru` 淘汰归零复活旧 `e0` 键。
+  - [x] **防慢回填双模写栅栏（全部包级 `*zeroredis.Script` + `ScriptRunCtx` `EVALSHA`、100% 静态 `KEYS[]`、同 `{hashtag}` Slot）**：
+    - **Generation 令牌模式**（`GetOrLoadWithGeneration`/`InvalidateKey`）：固定双键 `KEYS=[dataKey, genKey]`，热命中走 1 次普通 `GET`（0 Lua、1 RTT）；miss 进 Singleflight 后由 `genAcquireScript` 1 RTT 完成 Double-Check + 取/初始化 `gen`，`genBackfillScript` 校验令牌并按剩余 TTL 写入（正/负缓存均受护，`genKey` 被逐出亦 Fail-Closed 拒绝），`genInvalidateScript` 原子推进令牌并 `DEL dataKey`。
+    - **Monotonic Revision 单调版本模式**（`GetOrLoadWithRevision`/`InvalidateRevision` + `RevisionedValue[T]`）：`revBackfillScript` 校验 `ver >= fence` 写入并在 `ver > fence` 时同步推进 `fence`（防并发旧读覆盖新读），`revInvalidateScript` 原子推进 `max(cur, committedRev)` 并 `DEL dataKey`。
+  - [x] **负缓存 + TTL 抖动 + 独立短超时 + 有界失效重试**：导出 `ErrNotFound` 与 `"\x00blade:neg:v1"` 负缓存哨兵（默认 `NegativeTTL = 30s`，仅 loader 显式返回 `ErrNotFound` 触发，受写栅栏保护）；`math/rand/v2` 无锁 ±10% 抖动（支持 `TTLJitterRatio` 负值关闭与 `MaxTTL` 硬顶截断，毫秒 TTL 走 `setPXScript` `SET PX`，非脚本 Store 自动回退 `SetexCtx`）；独立 `ReadTimeout`（默认 150ms）/`WriteTimeout`（默认 300ms）/`InvalidateTimeout`（`context.WithoutCancel` 2s）；3 次指数退避失效重试（50ms → 100ms），耗尽上报失败指标并打 `ERROR` 日志。
+  - [x] **可插拔 `Codec[T]` / `KeyedCodec[T]` 与 `Clone` 钩子**：默认 `JSONCodec[T]`；基于 `pkg/crypto.EncryptAAD`/`DecryptAAD` 实现多密钥环 `EncryptedCodec[T]`（密文 `enc:v1:<kid>:...`、默认 `BindKeyAAD: true` 绑定完整缓存 Key 防跨租户密文移植、解密/验签失败返回 `ErrDecryptFailed` 由 `Cache` 删键自愈并记 `corrupt` 指标按 miss 安全回源）；支持可选 `Clone func(T) T` 隔离 Singleflight 同批共享与本地内存可变引用污染。
+  - [x] **兼容本地模式封顶 + Opt-in `LocalL1TTL` 高低搭配**：基于 `container/list` + `map` 实现有界 `localLRU[T]`（默认 `MaxLocalEntries = 10000`，支持 `negative` 标记与本地 Epoch 对称失效）；新增 `hasLocalEntries atomic.Bool`（锁内严格维护，健康纯 Redis 路径 0 互斥锁）；新增默认 `0` 的 `LocalL1TTL` 与 `PurgeLocal`/`PurgeLocalScope`/`PurgeLocalAll`（强制 `LocalL1TTL <= DefaultTTL`，配置 `EncryptedCodec` 时默认禁止 L1）；同步调整 `pkg/cache/cache_test.go:551-580` 白盒测试辅助方法。
+  - [x] **统一低基数指标（`pkg/metrics`）**：在 `Collector` 新增 4 项指标——`blade_cache_requests_total{namespace,result}`（`hit/neg_hit/miss/local_hit/error/corrupt`）、`blade_cache_loads_total{namespace,result}`（`ok/not_found/error/panic/stale_skip/oversize_skip`）、`blade_cache_invalidations_total{namespace,mode,result}`（`key/scope_epoch/global_epoch/prefix` × `ok/retry_ok/failed`）及 `blade_cache_operation_duration_seconds{namespace,operation}`（仅统计 L2 远端/回源/失效耗时，跳过 L1 命中）；同步更新 `collectors()` 与 `pkg/metrics/metrics_test.go`（保留既有 `blade_settings_*` 指标）。
+- **全仓缓存接入矩阵（20 项汇总，7 要素与层级归属）**：
+
+| # | 归属服务 & 规范 Key（Namespace） | 工单 | 层级定位 | 失效触发源 | 慢回填栅栏 | 负缓存 | 加密 | 降级与体积上限/TTL |
+| :-: | :--- | :---: | :---: | :--- | :--- | :---: | :---: | :--- |
+| 1 | `gateway` `perm` (`blade:gateway:perm:{<tid>}:e<g>_<s>:<uid>:<roleIds>`) | `BE-04` | L2（压测按需 L1 2–5s） | `RBACChangedEvent`、`GrantRoleMenus`/`GrantRoleDataScope` | 双层 Epoch | 否 | 否 | 故障直查 `System`；64KB / 5m |
+| 2 | `system` `dict` (`blade:system:dict:{<sha256(code)>}:rows`) | `BE-04` | L1+L2（L1 3–5s） | `SaveDict`（新旧 code）、`DeleteDicts` | Generation | **是**（15s） | 否 | 回源 DB（>500 行不缓存）；128KB / 30s |
+| 3 | `system` `setting` (`blade:system:setting:{<tid>}:<ns>:<key>`) | `BE-04` | **纯 L2** | `UpdateManagedSetting` 提交后 `InvalidateRevision` | Revision | 否 | 否 | 回源 DB，保留 `ReadAuthoritative`；4KB / ≤30s |
+| 4 | `system` `setting_doc` (`blade:system:setting_doc:{<tid>}:<group>`) | `BE-04` | **纯 L2** | `UpdateSettingDoc` 提交后 `InvalidateRevision` | Revision + `Clone` | 否 | 否 | 回源 DB；64KB / ≤30s |
+| 5 | `system` `public_site` (`blade:system:public_site:{<tid>}:cfg`) | `BE-04` | L1+L2（L1 3–5s） | `UpdateSettingDoc(general/legal)`、`SaveTenant`/`DeleteTenants` | Generation + `Clone` | 否 | 否 | 回源聚合（淘汰 `UnixMicro`）；32KB / ≤30s |
+| 6 | `system` `param` (`blade:system:param:{<tid>}:e<s>:<paramKey>`) | `BE-04` | **纯 L2** | `SaveParam` 精确失效、`DeleteParams` `InvalidateScope` | Scope Epoch + Gen | 可选（30s） | 否 | 回源 DB（淘汰 `SCAN`）；16KB / 10m |
+| 7 | `system` `mail_resolved` (`blade:system:mail_resolved:{<tid>}:e<g>_<s>:eff`) | `BE-04` | **纯 L2** | 租户通道/策略变更 `InvalidateScope`，`000000` 调 `InvalidateAll` | 双层 Epoch + Gen | 否 | 否 | 仅存非敏感元数据；回源 DB；8KB / ≤30s |
+| 8 | `system` `mail_brand` (`blade:system:mail_brand:{<tid>}:profile`) | `BE-04` | **纯 L2** | `SaveBrandProfile` / `UpdateChannelPolicy` | Revision | 否 | 否 | 回源 DB；16KB / ≤30s |
+| 9 | `system` `mail_template` (`blade:system:mail_tpl:{<tid>}:<scene>:<locale>`) | `BE-04` | **纯 L2** | `SaveTemplate` / `ResetTemplate` | Revision | **是**（30s） | 否 | 回源 DB / 默认模板；64KB / ≤30s |
+| 10 | `gateway` `user_identity` (`blade:gateway:user_id:{<tid>}:e<g>_<s>:<uid>`) | `BE-04` | **纯 L2** | `RBACChangedEvent`（`save_user`/`delete_users`/`reset_password`/角色或租户禁用） | 双层 Epoch + Gen | **是**（15s） | 否 | 直连 `System.GetUser`；4KB / 30–60s |
+| 11 | `system` `rbac_actor` (`blade:system:rbac:{<tid>}:e<g>_<s>:<uid>`) | `BE-04` | **纯 L2** | 写路径事务后同步失效（租户用户/角色/全局菜单 Epoch） | 双层 Epoch + Gen | **是**（15s） | 否 | 回源 DB 事务查；32KB / 30–60s |
+| 12 | `system` `dept_tree` (`blade:system:dept_tree:{<tid>}:e<s>:all`) | `BE-04` | **纯 L2** | `SaveDept` / `DeleteDepts` `InvalidateScope` | Scope Epoch + Gen | 否 | 否 | 回源 DB；256KB / 5m |
+| 13 | `system` `platform_menus` (`blade:system:platform_menus:{global}:ids`) | `BE-04` | L1+L2（L1 5–10s） | `SaveMenu` / `DeleteMenus` `InvalidateKey` | Generation | 否 | 否 | 回源 DB；16KB / 5m |
+| 14 | `system` `tenant_active` (`blade:system:tenant_active:{<tid>}:ok`) | `BE-07` | **纯 L2** | `SaveTenant` / `DeleteTenants` `InvalidateKey` | Generation | **是**（30s） | 否 | 回源 DB 查 `blade_tenant`；256B / ≤30s |
+| 15 | `system` `region_tree` (`blade:system:region:{global}:e<s>:tree:<parent>`) | `BE-09` | L1+L2（L1 3–10s） | `SaveRegion` / `DeleteRegions` `InvalidateScope("global")` | Scope Epoch | **是**（60s） | 否 | 回源 DB；`MaxValueBytes=512KB` / 30m |
+| 16 | `auth` `email_login_cfg` (`blade:auth:email_cfg:{<tid>}:v1`) | `BE-07` | **纯 L2** | 短 TTL 自然失效 | TTL + SF | 否 | 否 | 回源 RPC（异常 fail-closed）；2KB / 15–30s |
+| 17 | `auth` / `pkg/settings` 读路径 | `BE-07` | **不加客户端 L1** | 依赖 `system` 纯 L2 共享缓存，写后 0 延迟可见 | N/A | N/A | N/A | 仅合并单次登录/解锁重复 RPC；2KB |
+| 18 | `ai` `prompt_meta` / `prompt_ver` (`blade:ai:prompt_meta:{<tid>}:<sha256(code)>` / `prompt_ver:{<tid>}:<verId>`) | `BE-07` | `meta`: **纯 L2**<br>`ver`: **L1+L2**（L1 5–10m） | `Publish`/`Disable`/`Rollback`/`Delete` 失效 `meta`；`ver` 不可变 | `meta`: Gen/Rev<br>`ver`: 不可变 | **是**（30s） | 否 | 回源 PG（AST 归 L0）；8KB(5m) / 128KB(30m) |
+| 19 | `vpn` `sub_link` (`blade:vpn:sub_link:{<tid>}:<acctId>:<subId>`) | `BE-07` | **纯 L2** | 停用/重置/改配/取消/换面板/删面板（置于 `ReadAuthoritative`、鉴权与 `active` 校验之后） | Generation | **是**（10s） | **是**（`EncryptedCodec` + Key-AAD） | 解密/Redis 失败安全回源 Marzban；4KB / 60s |
+| 20 | `vpn` `panel_meta` & `panel_ver` (`blade:vpn:panel_meta:{global}:<panelKey>` / `panel_ver:{global}:<panelId>`) | `BE-07` | **纯 L2** | `UpdatePanel`/`DeletePanel`/`SetPanelStatus` `InvalidateRevision`（不影响 `panels.go:334` 探活） | `meta`: Revision<br>`ver`: TTL+SF | **是**（15s） | 仅存非敏字段/密文原文 | 回源 DB/面板；4KB / 30–60s |
+
+- **验收标准**：`.\scripts\check.ps1 -Target pkg -Race` 全绿；单测全覆盖：①50 并发 Singleflight / 调用方取消隔离 / Panic 恢复 / `Clone` 防并发污染；②`ErrNotFound` 负缓存与写栅栏拦截；③Epoch 0-SCAN 租户/全局失效与防 `allkeys-lru` 复活；④Generation/Revision 慢回填并发竞态（含 `remaining <= 0` 跳过）；⑤`EncryptedCodec` 多密钥无缝轮换 + 篡改/跨键 AAD 自愈降级；⑥150ms/300ms 超时快速降级与 3 次失效退避重试；⑦Opt-in `LocalL1TTL` 与 `PurgeLocal*`；⑧有界本地 LRU 封顶与健康 Redis 0 锁快路径微基准测试（`BenchmarkCache_RedisHit_ZeroLocalLock`、`BenchmarkCache_GenerationHit`、`BenchmarkEncryptedCodec`、`BenchmarkLocalLRU`）。
+- **实测验收结果（Package 3）**：
+  - 门禁验证：独立只读复核 `.\scripts\check.ps1 -Target pkg -Race` **PASS**（19.84s，含 `gofmt`、`scripts` vet/test、Protobuf 校验、三项契约门禁、`check-logging` 466 文件 0 违规、`check-arch` 547 文件 0 违规、`pkg` `go vet` & `go test -race`），`services/gateway` 与 `services/system` `go vet ./...` 均 0 错误；
+  - 4 项微基准测试（Windows amd64, `-benchmem`）：
+    - `BenchmarkCache_RedisHit_ZeroLocalLock-20`：`126730` ops，`8090 ns/op`，`1805 B/op`，`47 allocs/op`
+    - `BenchmarkCache_GenerationHit-20`：`125874` ops，`9684 ns/op`，`1802 B/op`，`47 allocs/op`
+    - `BenchmarkEncryptedCodec-20`：`284776` ops，`3794 ns/op`，`4035 B/op`，`28 allocs/op`
+    - `BenchmarkLocalLRU-20`：`48873465` ops，`22.63 ns/op`，`0 B/op`，`0 allocs/op`
+
+---
+
+### `PERF-BE-04` 全链路鉴权/授权缓存化、既有业务缓存收口与 `system` 查询收敛（Package 4）
+
+- **优先级 / 波次 / 依赖**：P0 / Wave 2 / 依赖 `PERF-BE-01, PERF-BE-04A` / 状态：`[ ]`
+- **问题根因与代码定位**：
+  1. `services/gateway/internal/handler/routes.go:618-696`、`contract_runtime.go:463-525` & `services/gateway/internal/svc/servicecontext.go:174`：`permissionLoadMiddleware` 与同构兜底 `ensurePermissions` 对 100% 认证请求无缓存调用 `SystemClient.GetUser`；未启用 MQ 时 `PermCache == nil`，再额外调 `GetUserRoutes`；`PermCache` 广播及 `system_handler.go:579,617` 触发全库 `SCAN`。
   2. `pkg/rpc/contract_auth.go:189-196` & `pkg/rpc/business_authorizer.go:100-149`：`systemBusinessAuthorizer.Authorize` 对权限数组串行循环发起 `ResolveBusinessAccess` gRPC。但扫描全仓 133 个 `REALTIME_RESOLVE` RPC 中，多权限码 RPC 仅 7 个且全部为 `ANY` 模式（0 个 `ALL`，首个命中即短路）。
   3. `services/system/internal/server/business_access.go:56-227`、`server.go:46-89`、`user.go:36-865`：`ResolveBusinessAccess`、`commerce_users.go:54`、`vpn_options.go:54` 每次请求新建 `NewSystemServer(&svc.ServiceContext{DB: tx})`（重建 `DefaultSettingsRegistry` 与 `settingCache`/`settingDocCache` 并丢弃 `svcCtx.Redis`；注：`pkg/translation/translation.go:36,46-75` 已有包级 `parsedModels sync.Map` 缓存结构体 tag 反射，仅分配 `Resolver`/闭包与 3 项 map）；`resolveBusinessAccess` 调用 2 次 `currentActor` + 第 3 次查 `blade_role` + 全扫 `blade_dept`（单次常规 10–13 条、带 `TargetUserId` 可达 14 条 SQL）；`SaveUser` 调用 3–4 次 `currentActor`；`ListUsers` 加载未使用的按钮权限。
   4. `services/system/internal/server/batch4a.go:1014-1086`：`GetUserTopMenus` 循环内调 `filterRoutesByTopMenu`（`4M` 次）叠加外层 2 次 `HasTable` + 1 次 `Find`，顶栏自身共 **`4M+3`** 次 SQL（计入 `GetUserRoutes` 为 **`4M+6..10`**）。
+  5. `services/system/internal/server/{dict_cache,settings_cache,setting_doc_cache,param}.go` & `services/system/internal/mail/{resolver,brand,templates}.go`：尚存 3 套手写缓存（7 处裸 `EvalCtx`、缺 HashTag、`dict_cache` 无负缓存、`PublicSite` 墙钟栅栏）、`ParamCache` 删参 `SCAN` 与 3 套手写邮件 Redis 缓存。
 - **改造清单**：
   - [ ] `system`：新增轻量 `s.withDB(tx)` 复用共享只读组件（注册表、缓存、翻译器、Redis），替换事务内 3 处 `NewSystemServer(...)`。
   - [ ] `system`：`resolveBusinessAccess` 改为调用 `resolveUserDataScopeForActor(ctx, actor)`；`SaveUser`/`DeleteUsers`/`ResetPassword`/`ResolveUnlockUsers`/`GetDepartmentMonthlyReport` 透传已加载 `actor`（`ListUsers` 改用仅身份投影避免加载全量菜单）。
   - [ ] `system`：`GetUserTopMenus` 批量加载 `blade_top_menu_setting WHERE top_menu_id IN ?` 并缓存 `HasTable`，将 `4M+3` 收敛为 2 次数据查询。
-  - [ ] 为网关 `permissionLoadMiddleware` 与 `contract_runtime.go:463-525` `ensurePermissions` 同步引入 `GetUser`（用户状态、角色、租户、版本摘要）及 `system` RBAC（用户权限、部门树、平台专属菜单 ID）短 TTL L1/Redis + `singleflight` 缓存，订阅已有 `RBACChangedEvent` 驱动实时失效；多权限批量 `ResolveBusinessAccessBatch` 优先级低于缓存化，后续按需评估（全仓仅 7 个 `ANY` RPC 受益）。
-- **验收标准**：`.\scripts\check.ps1 -Target system`、`gateway`、`pkg`（如改 proto 需过全部模块契约门禁）；验证 `ResolveBusinessAccess` 单次 SQL 降至 ≤ 4 条（命中缓存 0 SQL），权限/状态变更事件下发后缓存立即失效。
+  - [ ] **既有业务缓存统一迁入 `pkg/cache`（收口 Package 4）**：
+    - `system`：`dict_cache.go` 切 Generation + `ErrNotFound` 负缓存 + L1+L2（3–5s）；`settings_cache.go` 与 `setting_doc_cache.go` 切 Monotonic Revision（`MaxTTL=30s`、`Clone=proto.Clone`、`{tid}` HashTag 根治 Cluster `CROSSSLOT`，保留 `blade_settings_*` 领域指标），`PublicSite` 改用 Generation 消除 `UnixMicro` 墙钟漂移并可配 3–5s 短 L1；**清零全仓剩余 7 处 `EvalCtx`**；`ParamCache` 切纯 L2 + Scope Epoch 淘汰 `param.go:260` `SCAN`；统一收口 `system/mail` 3 套手写缓存（`mail_resolved`/`mail_brand`/`mail_template`）。
+    - `gateway`：`PermCache` 迁入 `pkg/cache` 纯 L2 + 双层 Epoch（彻底淘汰 `servicecontext.go:326-328` 与 `system_handler.go:579,617` `DeleteByPrefix` `SCAN`，并将 `system_handler.go` 误清全库收敛为租户级 `InvalidateScope(ctx, tenantID)`；仅待压测证伪后再按需配 2–5s `LocalL1TTL` + 广播 `PurgeLocal*`）。
+  - [ ] 为网关 `permissionLoadMiddleware` 与 `contract_runtime.go:463-525` `ensurePermissions` 同步引入 `user_identity`（用户状态、角色、租户、版本摘要）及 `system` `rbac_actor`/`dept_tree`/`platform_menus` 缓存（基于 `pkg/cache`：`user_identity`/`rbac_actor`/`dept_tree` 强制纯 L2 + Epoch/Generation，`platform_menus` 可配 5–10s L1+L2 + `singleflight`），订阅已有 `RBACChangedEvent` 驱动实时失效；多权限批量 `ResolveBusinessAccessBatch` 优先级低于缓存化，后续按需评估（全仓仅 7 个 `ANY` RPC 受益）。
+- **验收标准**：`.\scripts\check.ps1 -Target system`、`gateway`、`pkg`（如改 proto 需过全部模块契约门禁）；`git grep EvalCtx -- pkg services ':!*_test.go'` 归零且全仓无业务热路径调用 `DeleteByPrefix` `SCAN`；验证 `ResolveBusinessAccess` 单次 SQL 降至 ≤ 4 条（命中缓存 0 SQL），权限/状态变更事件下发后缓存立即失效。
 
 ---
 
@@ -191,46 +272,46 @@
 
 ### `PERF-BE-07` VPN / AI / Settings 读热路径与连接池治理
 
-- **优先级 / 波次 / 依赖**：P1 / Wave 2 / 依赖 `PERF-BE-01` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P1 / Wave 2 / 依赖 `PERF-BE-01, PERF-BE-04A` / 状态：`[ ]`
 - **问题根因与代码定位**：
-  1. `services/vpn/internal/server/subscription_worker.go:44-85,248`、`direct_renewal.go:42`、`subscription_change.go:19`、`operations.go:423`：发放、流量重置、取消三大队列在单协程内串行运行（单面板卡顿阻塞全部租户）；**首次派发/排队态、改配与管理员操作派发**写入前实时调 `GET /api/system`（`panel.Version`）探活（流量重置、取消补偿与发放重试态不调用）。
+  1. `services/vpn/internal/server/subscription_worker.go:44-85,248`、`direct_renewal.go:42`、`subscription_change.go:19`、`operations.go:423`、`config/config.go:21-46` & `cmd/api/main.go:82-120`：发放、流量重置、取消三大队列在单协程内串行运行（单面板卡顿阻塞全部租户）；**首次派发/排队态、改配与管理员操作派发**写入前实时调 `GET /api/system`（`panel.Version`）探活（流量重置、取消补偿与发放重试态不调用）；且 `services/vpn` 当前尚未接入 `pkg/redis`。
   2. `services/vpn/internal/server/subscription_views.go:20-270` & `panel_registry.go:241-282`：`GetMySubscriptionLink` 零缓存（2 RPC + 3 DB + 1 实时 Marzban）；`ListMySubscriptions` 在 `REPEATABLE READ` 事务内跑 11 条串行 SQL（含读 `blade_vpn_account` 与返回 `active`/`pendingDown`/`cycle` 三条完整实体行）；`resolvePanel` 每次查 DB；`panelRegistry.client()` 仅在**冷启动或面板 `Revision` 变更未命中时**持全局 `registry.mu` 锁读磁盘 CA 与系统证书池并阻塞其他面板。
   3. `services/vpn/internal/marzban/client.go:129-232` & `manage.go:190`：克隆 `http.DefaultTransport` 保持 `MaxIdleConnsPerHost = 2`；`c.gate` 仅护 `accessToken()`/`invalidate()`（未包裹普通业务 HTTP 请求，仅 Token 过期触发 `c.login` 时持槽阻塞并发，有效期内仍有排他锁争用）。
   4. `services/ai/internal/server/aiserver.go:435-481,1523-1609` & `svc/servicecontext.go:18-25,51-55`：`InitRedis` 返回值被丢弃，**`ServiceContext` 结构体当前并无 `Redis` 字段**（全服务零使用）；`RenderPrompt` 每次全权鉴权 + 拉取草稿 TOAST `TEXT` 列 + 重跑不可变版本的双趟正则校验；`ListPrompts` 最高一次拉取 32 MB+（中文可达 96 MB+）未使用的 TOAST 列且无排序覆盖索引。
-  5. `pkg/settings/client.go:61-103`、`services/auth/internal/logic/settings_policy.go:153,176-187`、`services/system/internal/server/setting_doc.go:1284-1323`、`services/auth/internal/logic/email.go:128-143`、`services/auth/internal/logic/loginprotector.go:118-219`：`ReadCached` 无本地缓存且 **`LoginProtector` 经 `auth/settings_policy.go:153` 直接调 `SettingsRPC` 绕开了 `pkg/settings.Client`**，导致失败登录重复发 2–3 次相同 RPC、`UnlockAccounts` 循环 N 次 RPC；`GetPublicSiteConfig` 先查 PG 再查 Redis；`GetEmailLoginConfig`（接入 System `MailClient` 模式）每页加载均跑 2 RPC + `db.PingContext`。
+  5. `pkg/settings/client.go:61-103`、`services/auth/internal/logic/settings_policy.go:153,176-187`、`services/system/internal/server/setting_doc.go:1284-1323`、`services/auth/internal/logic/email.go:128-143`、`services/auth/internal/logic/loginprotector.go:118-219`：`LoginProtector` 经 `auth/settings_policy.go:153` 直接调 `SettingsRPC` 绕开 `pkg/settings.Client`，导致失败登录重复发 2–3 次相同 RPC、`UnlockAccounts` 循环 N 次 RPC；`GetPublicSiteConfig` 先查 PG 再查 Redis；`GetEmailLoginConfig`（接入 System `MailClient` 模式）每页加载均跑 2 RPC + `db.PingContext`。
 - **改造清单**：
-  - [ ] `vpn`：拆分为 3 个独立 Worker 协程（可控面板并发度，需核验同账户并发写 Marzban 的幂等保护）；面板版本号（不得影响 `panels.go:334` 主动探活）与 `blade_vpn_panel` 配置元数据加短 TTL 缓存；`GetMySubscriptionLink` 仅缓存远端 URL（置于 `ReadAuthoritative` 总开关、鉴权与 `status=="active"` 校验之后，账户停用/重置时清缓存，注意 Redis 凭据脱敏/加密）；`mySubscriptionSummary` 合并聚合项后压至 **4–5 条 SQL**（跨表读 `blade_vpn_account` 且须返回 3 条完整实体行，无法合为单条 `COUNT(*) FILTER`）；`marzban.Client` 设置 `MaxIdleConnsPerHost: 64`、`MaxConnsPerHost: 64`，`accessToken` 改用 `RWMutex` + `singleflight` 保护（保留 30s `nextLogin` 冷却、指针比对失效语义与单请求 `ctx` 取消隔离）。
-  - [ ] `ai`：**在 `services/ai/internal/svc/servicecontext.go` 新增 `Redis` 字段**（或使用 `pkg/redis.GetRedis()`）+ 本地短 LRU（停用/回滚/发布时经 `svcCtx.MQBroker` 广播失效）缓存 `prompt` 元数据与不可变版本（含预解析变量与模板分段，渲染免二次校验）；`ListPrompts` 与 `RenderPrompt` 显式 `.Select(...)` 排除不需要的大文本字段。
-  - [ ] `settings`/`auth`：`pkg/settings.Client` `ReadCached` 模式与 **`services/auth/internal/logic/settings_policy.go:153` 同步新增 5–15s 进程内 `singleflight` 缓存**；`LoginProtector` 单次动作仅取一次策略；`GetPublicSiteConfig` 缓存租户可用态（含否定哨兵及停用/删除失效）；`GetEmailLoginConfig` 加 15–30s 缓存并移除逐请求 `db.PingContext`。
-- **验收标准**：`.\scripts\check.ps1 -Target vpn`、`ai`、`pkg`、`auth`、`system` 全绿；单测验证 `RenderPrompt` 热命中 0 DB 查询、`ListPrompts` 不返回大字段、`mySubscriptionSummary` ≤ 5 条 SQL。
+  - [ ] `vpn`：**前置先为 `services/vpn` 补齐可选 `pkgredis.Config` 初始化及 Nacos 模板**；拆分为 3 个独立 Worker 协程（可控面板并发度，核验同账户并发写 Marzban 的幂等保护）；`panel_ver`（短 TTL 30s，不得影响 `panels.go:334` 主动探活）与 `blade_vpn_panel` `panel_meta` 接入 `pkg/cache` 纯 L2 + Monotonic Revision（仅存非敏感元数据/密文原文）；`GetMySubscriptionLink` 接入 `pkg/cache` 纯 L2 + `EncryptedCodec`（Key-scoped AAD）+ Generation 写栅栏 + `ErrNotFound` 负缓存（置于 `ReadAuthoritative` 总开关、鉴权与 `status=="active"` 校验之后，账户停用/重置/改配/取消/换面板时清缓存）；`mySubscriptionSummary` 合并聚合项后压至 **4–5 条 SQL**；`marzban.Client` 设置 `MaxIdleConnsPerHost: 64`、`MaxConnsPerHost: 64`，`accessToken` 改用 `RWMutex` + `singleflight` 保护（保留 30s `nextLogin` 冷却、指针比对失效语义与单请求 `ctx` 取消隔离）。
+  - [ ] `ai`：**在 `services/ai/internal/svc/servicecontext.go` 新增 `Redis` 字段**（或使用 `pkg/redis.GetRedis()`）；基于 `pkg/cache` 接入：`prompt_meta` 走纯 L2 + Generation/Revision（`Publish`/`Disable`/`Rollback`/`Delete` 精确失效）+ `ErrNotFound` 负缓存，不可变 `prompt_ver` 走 **Opt-in `LocalL1TTL`（5–10m）+ L2（30m）**；编译后模板 AST/变量定义归入 L0 进程内有界 LRU；`ListPrompts` 与 `RenderPrompt` 显式 `.Select(...)` 排除不需要的大文本字段。
+  - [ ] `settings`/`auth`：**按已确认安全原则，暂不给 `pkg/settings.Client` 与 `auth/settings_policy.go` 加客户端 L1（保持安全开关写后 0 延迟跨副本可见）**，改为合并 `LoginProtector`/`UnlockAccounts` 单次动作重复 RPC 并依赖 `system` 纯 L2 共享 Redis；`GetPublicSiteConfig` 接入 `pkg/cache` 纯 L2 `tenant_active` + Generation + `ErrNotFound` 负缓存（停用/删除失效）；`GetEmailLoginConfig` 接入 `pkg/cache` 纯 L2（15–30s）并移除逐请求 `db.PingContext`。
+- **验收标准**：`.\scripts\check.ps1 -Target vpn`、`ai`、`pkg`、`auth`、`system` 全绿；单测验证 `RenderPrompt` 热命中 0 DB 查询、`ListPrompts` 不返回大字段、`mySubscriptionSummary` ≤ 5 条 SQL、`sub_link` 加密存储且停用即失效、`LoginProtector` 单次登录仅发 1 次策略 RPC。
 
 ---
 
-### `PERF-BE-08` 内存泄漏封顶、广播去 `SCAN` 与基础设施连接池收口
+### `PERF-BE-08` 内存泄漏封顶与基础设施连接池收口
 
 - **优先级 / 波次 / 依赖**：P1 / Wave 3 / 依赖 `PERF-BE-04, PERF-BE-05` / 状态：`[ ]`
 - **问题根因与代码定位**：
-  - `pkg/cache/cache.go:59-292`（无容量上限/无淘汰、健康 Redis 路径仍抢 `c.mu.Lock()`）；`services/gateway/internal/svc/servicecontext.go:317-330` & `services/gateway/internal/handler/system_handler.go:579,617`（权限广播及系统接口触发 `DeleteByPrefix` 全库 `SCAN`）；`pkg/lock/lock.go:76-246` + `pkg/middleware/idempotent.go:55`（内存锁永不清理）；`services/auth/internal/svc/login_store.go:18-104`（Redis 正常也写入本地无界 Map）。
+  - `pkg/lock/lock.go:76-246` + `pkg/middleware/idempotent.go:55`（内存锁永不清理）；`services/auth/internal/svc/login_store.go:18-104`（Redis 正常也写入本地无界 Map）。*(注：`pkg/cache` 内存封顶与 `hasLocalEntries` 0 锁快路径已前移至 `PERF-BE-04A`；网关 `PermCache` 与 `ParamCache` 去 `SCAN` 切换 Epoch 已前移至 `PERF-BE-04`。)*
   - `pkg/httpclient/httpclient.go:106,158-302`、`pkg/oss/s3.go:67-75,171`、`pkg/rpc/machine_auth.go:148-151`（已有缓存+`singleflight`，实际并发压力偏低，属规范收口项）、`pkg/mail/resend.go:282-305`、`services/commerce/internal/payment/channel/http.go:58`、`alipay.go:83-88`、`services/commerce/internal/payment/recharge/confirmation.go:77-105`：`MaxIdleConnsPerHost` 普遍缺失（默认 `2`）、`httpclient` `MaxRetries=0` 仍 `io.ReadAll`、404 未排空 Body、`ResendProvider` 每封邮件新建禁用复用 Transport；支付渠道每次请求重解析 RSA PEM 且伪造回调（`confirmation.go:77-105`）无上限遍历历史凭据版本。
   - `pkg/sse/sse.go:102-228`（无租户/用户二级索引、`O(R×C)` 扇出扫描与重复序列化）、`pkg/job/river.go:531-550`（每次事务插入新建 `river.Client`）、`pkg/breaker/breaker.go:99-193`（每 RPC 2 次排他锁）、`pkg/rpc/rpc.go:413-435`（`Unavailable` 零退避重试，生产 5 上游均配置 `MaxRetries: 2`）、`pkg/discovery/resolver.go:131-150`（每目标空闲 1s 协程）、`pkg/metrics/metrics.go:795-798`、`pkg/validator/validator.go:62-191`、`pkg/database/audit.go:93-135`、`pkg/middleware/auth.go:36-58`。
 - **改造清单**：
-  - [ ] `pkg/cache`、`pkg/lock`、`LoginFailureStore` 内存存储增加容量上限（如 50k）与过期清扫：其中 **`memLocks` 满容时严禁 LRU 淘汰未过期活跃持有锁**（先扫过期条目，仍满则 fail-closed 拒绝新锁）；`LoginFailureStore` 健康 Redis 且无降级残留时不写本地 Map；`pkg/cache` 增 `hasLocalEntries atomic.Bool`（锁内严格维护置位/清零）；网关 `PermCache` 失效切换租户版本号 + **全局 epoch 版本键**（应对 `ev.TenantID == ""` 全量失效，覆盖 `servicecontext.go:317-330` 与 **`system_handler.go:579,617`**，`ParamCache` 同步评估），本地缓存版本号并由广播更新以免增 RTT，彻底移除 `SCAN`。
-  - [ ] 统一配置 `MaxIdleConnsPerHost: 64`（含 `machine_auth.go` 规范收口）；`httpclient` 仅在 `MaxRetries > 0` 时缓冲请求体并为 `DoJSON` 加 `io.LimitReader`；`ResendProvider` 复用 Transport 时保留 `SafeDialContext` SSRF 防护与 `DialOptions`/`serverName` 隔离；支付 RSA 解析结果与非可变配置按版本有界缓存，**严禁跨并发 `Checkout` 复用可变 `*alipay.Client`**（因其 `NotifyUrl`/`ReturnUrl` 为可变字段），伪造回调限制历史版本遍历窗口或快速验签失败。
-  - [ ] `pkg/sse` 维护 `byTenant`/`byUser` 索引与预编码广播帧；`pkg/job/river.go` 按 4 个 `schema` 用 `sync.Map` 缓存 insert-only client（避免以 `*sql.DB` 为 key 泄漏连接引用）；`pkg/breaker` 闭态原子快路径 `RecordSuccess` **必须校验 `state == StateClosed && consecutiveFailures == 0`**（偶发失败后仍须加锁清零）；`ClientResilienceInterceptor` 增加 15–50ms 抖动退避；按需收敛 `metrics`/`validator`/`audit`/`discovery` 小微开销。
-- **验收标准**：`.\scripts\check.ps1 -Target pkg`、`gateway`、`auth`、`commerce` `-Race` 全绿；压测验证百万随机 Key 写入本地缓存/锁/防暴破 Map 内存稳定封顶，且 `memLocks` 满容不踢活跃锁。
+  - [ ] `pkg/lock`、`LoginFailureStore` 内存存储增加容量上限（如 50k）与过期清扫：其中 **`memLocks` 满容时严禁 LRU 淘汰未过期活跃持有锁**（先扫过期条目，仍满则 fail-closed 拒绝新锁）；`LoginFailureStore` 健康 Redis 且无降级残留时不写本地 Map。
+  - [ ] 统一配置 `MaxIdleConnsPerHost: 64`（含 `machine_auth.go` 规范收口）；`httpclient` 仅在 `MaxRetries > 0` 时缓冲请求体并为 `DoJSON` 加 `io.LimitReader`；`ResendProvider` 复用 Transport 时保留 `SafeDialContext` SSRF 防护与 `DialOptions`/`serverName` 隔离；支付 RSA 解析结果与非可变配置按版本有界缓存（归入 L0 豁免），**严禁跨并发 `Checkout` 复用可变 `*alipay.Client`**（因其 `NotifyUrl`/`ReturnUrl` 为可变字段），伪造回调限制历史版本遍历窗口或快速验签失败。
+  - [ ] `pkg/sse` 维护 `byTenant`/`byUser` 索引与预编码广播帧；`pkg/job/river.go` 按 4 个 `schema` 用 `sync.Map` 缓存 insert-only client（归入 L0 豁免，避免以 `*sql.DB` 为 key 泄漏连接引用）；`pkg/breaker` 闭态原子快路径 `RecordSuccess` **必须校验 `state == StateClosed && consecutiveFailures == 0`**（偶发失败后仍须加锁清零）；`ClientResilienceInterceptor` 增加 15–50ms 抖动退避；按需收敛 `metrics`/`validator`/`audit`/`discovery` 小微开销。
+- **验收标准**：`.\scripts\check.ps1 -Target pkg`、`gateway`、`auth`、`commerce` `-Race` 全绿；压测验证百万随机 Key 写入本地锁/防暴破 Map 内存稳定封顶，且 `memLocks` 满容不踢活跃锁。
 
 ---
 
 ### `PERF-BE-09` 全表扫描、大数据量 N+1 与高频后台补偿彻底收敛
 
-- **优先级 / 波次 / 依赖**：P1 / Wave 3 / 依赖 `PERF-BE-06` / 状态：`[ ]`
+- **优先级 / 波次 / 依赖**：P1 / Wave 3 / 依赖 `PERF-BE-04A, PERF-BE-06` / 状态：`[ ]`
 - **问题根因与代码定位**：
   - `system`：`notification_recipients.go:162-182` & `role.go:216-233` 全租户拉用户拆 CSV `role_id`；`report.go:24-60` 拉 5001 条全字段用户计数；`servicecontext.go:202-339` 审计/错误日志 MQ 单条入库；`region.go:18-81` 无缓存无分页拉地区表。
   - `commerce`：`asset/directory.go:148-270`（`ListUserAccounts` 全翻用户目录、`SyncUserAccounts` 60s 无水位全同步）；`reconciliation/reconciliation.go:46-321`（8s `REPEATABLE READ` 内 N+1 风暴）；`payment/recharge/reconcile.go:96-434`（每小时对 7 天订单 168× 逐笔外调仅限 `Allinpay`/`Epay`/`EpayV2` 渠道，官方渠道每小时重拉最近 2 天账单并逐行 3 表 JOIN）；`order/order.go:729-1003`（4 相关 `EXISTS` + 交付 N+1 查卡）；`catalog/catalog.go:968-1170` & `health.go:221-389`（`OnlyRedeemable` 全表加串行 RPC、双倍价格子查询）；`inventory/read.go:174-205`（全卡表 `LEFT JOIN` + 26 列含宽文本 `GROUP BY`）；`direct_fulfill.go:57-81`（无界协程）；`notifier.go:435-494`（每 2 分钟逐行调两服务 RPC）。
   - `vpn`：`accounts.go:211,243-438`（无 `LIMIT` 全拉仅在 `includeSummary || (filterStatus != "" && != "all")` 时触发；单面板内 50 人/批串行调 Marzban 撞 10s 硬顶）& `subscription_views.go:280-307`（N+1 `currentRenewalTraffic`）。
   - `desk` / `auth`：`desk/inbox.go:114-160`（循环逐条插通知以收集 `RowsAffected` 驱动 SSE 去重）；`auth/email.go:165-205`（租户级 DB 热行限流）；临时表过期清理边界：`blade_auth_browser_session`/`blade_auth_session_consumed`/`blade_auth_email_flow` **已有** River 定期清理，确实缺失清理的是 **`blade_auth_email_code`、`blade_auth_email_rate`、`blade_report_design_session`、`blade_desk_inbox`** 4 张表。
 - **改造清单**：
-  - [ ] `system`：基于 PG `string_to_array` GIN（兼容 SQLite 单测方言并归一化 CSV 空格）或归一化 `blade_user_role` 下推通知接收人与删角色判定；月报改 SQL `GROUP BY` 并**保留 `report.go:39-41` 超 5000 行返回 `codes.ResourceExhausted` 契约**；审计/错误日志消费接入微批缓冲（100 条或 200ms `CreateInBatches`，须先落盘成功再返回 `nil` 允许 MQ `XAck` + 支持停机 flush，并按租户分组或显式 `WithCrossTenant` 防 `ErrCrossTenantWrite`）；地区树加缓存（变更时失效）与分页。
+  - [ ] `system`：基于 PG `string_to_array` GIN（兼容 SQLite 单测方言并归一化 CSV 空格）或归一化 `blade_user_role` 下推通知接收人与删角色判定；月报改 SQL `GROUP BY` 并**保留 `report.go:39-41` 超 5000 行返回 `codes.ResourceExhausted` 契约**；审计/错误日志消费接入微批缓冲（100 条或 200ms `CreateInBatches`，须先落盘成功再返回 `nil` 允许 MQ `XAck` + 支持停机 flush，并按租户分组或显式 `WithCrossTenant` 防 `ErrCrossTenantWrite`）；地区树接入 `pkg/cache` Opt-in 短 L1（`3–10s`）+ L2（`30m`）+ Scope Epoch（`MaxValueBytes: 512 KiB`，`SaveRegion`/`DeleteRegions` 触发 `InvalidateScope("global")`）与分页。
   - [ ] `commerce`：`ListUserAccounts` 优化**必须保留虚拟 0 积分活跃账户、未记账账户实时 `user.GetDeptId()` DataScope 过滤及 `Keyword` 检索语义**，`SyncUserAccounts` 改按 `update_time` 水位或事件驱动 + 低频全量兜底（避免仅用 `AfterId` 漏同步存量未记账用户部门）；支付对账 `reconciled_at` 仅对 `Allinpay`/`Epay`/`EpayV2` 等通道做初次即时对账 + 低频（如每日）复核（防漏检渠道后台事后退款），账单批量查 `IN (...)`；`reconciliation.Check` 改集合 SQL 校验；`order.List`/`Delivery`、`catalog`、`inventory.ListSKUOptions` 消除 N+1 与宽字段 `GROUP BY`；`OnlyRedeemable` 改批量 VPN 资格校验 RPC；`triggerDirectPurchaseAsync` 改有界协程池；退款通知补偿单次查接收人并按时间戳去重。
   - [ ] `vpn` / `desk` / `auth`：`accountSubscriptions` 批量查流量，账号列表异步同步快照或仅按当前页查面板；`desk/inbox.go` `SendTargetedNotification` 在 PG 下改用 **`INSERT ... ON CONFLICT DO NOTHING RETURNING id, recipient_user_id`**（严禁直改丢失插入判定的 `CreateInBatches`，确保不破坏 `deliveredRecipients` SSE 去重与 `DeliveredUserIds` 返回）；邮件限流迁 Redis 主导（保留 `email_flow.go:453` 绑定成功后主动释放收件人窗口语义）；为缺失清理的 **4 表**（`blade_auth_email_code`、`blade_auth_email_rate`、`blade_report_design_session`、`blade_desk_inbox`）补建清理 River 任务——**前置依赖**：先为 `blade_auth_email_code` 与 `blade_auth_email_rate` 补建 `expires_at` 索引，`blade_desk_inbox` 清理须排除未读及 `OPEN` 待办。
 - **验收标准**：`.\scripts\check.ps1 -Target system`、`commerce`、`vpn`、`desk`、`auth` 全绿；核心列表/对账/补偿接口增加 SQL 次数上限与大样本回归单测。

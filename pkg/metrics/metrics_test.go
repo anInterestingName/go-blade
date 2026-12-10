@@ -419,6 +419,10 @@ func TestCollector_RegisterTo_IdempotentAndIsolated(t *testing.T) {
 	c1.RecordMQConsume("service-system", "blade.audit.api", MQConsumeModeQueue, MQConsumeResultOK, 3*time.Millisecond)
 	c1.SetMQStreamBacklog("service-system", "blade.audit.api", MQStreamStateLength, 5)
 	c1.RecordLogPipelineEvent("service-gateway", "blade.audit.api", LogPipelineResultQueued)
+	c1.RecordCacheRequest("system:dict", CacheRequestHit)
+	c1.RecordCacheLoad("system:dict", CacheLoadOK)
+	c1.RecordCacheInvalidation("system:dict", CacheInvalidationModeScopeEpoch, CacheInvalidationResultOK)
+	c1.ObserveCacheOperation("system:dict", CacheOperationGet, 2*time.Millisecond)
 
 	targetReg := prometheus.NewRegistry()
 	require.NoError(t, c1.RegisterTo(targetReg))
@@ -451,9 +455,13 @@ func TestCollector_RegisterTo_IdempotentAndIsolated(t *testing.T) {
 		"blade_mq_consume_duration_seconds",
 		"blade_mq_stream_backlog",
 		"blade_logpipeline_events_total",
+		"blade_cache_requests_total",
+		"blade_cache_loads_total",
+		"blade_cache_invalidations_total",
+		"blade_cache_operation_duration_seconds",
 	}
 	for _, metricName := range expectedMetrics {
-		assert.Contains(t, body, metricName, "自定义 Registry 应包含全部 18 项指标: %s", metricName)
+		assert.Contains(t, body, metricName, "自定义 Registry 应包含全部 22 项指标: %s", metricName)
 	}
 
 	// 验证 c2 自身独立的 Registry 未被 c1 的样本污染
@@ -485,4 +493,132 @@ func TestRegisterToDefaultPrometheus_ConcurrentIdempotent(t *testing.T) {
 	promhttp.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "blade_http_requests_total")
+}
+
+func TestMetrics_CacheMetrics_RegistrationNormalizationAndExport(t *testing.T) {
+	c := NewCollector()
+
+	// 1. 合法白名单枚举写入
+	for _, res := range []string{
+		CacheRequestHit, CacheRequestNegHit, CacheRequestMiss,
+		CacheRequestLocalHit, CacheRequestError, CacheRequestCorrupt,
+	} {
+		c.RecordCacheRequest("system:dict", res)
+	}
+	for _, res := range []string{
+		CacheLoadOK, CacheLoadNotFound, CacheLoadError,
+		CacheLoadPanic, CacheLoadStaleSkip, CacheLoadOversizeSkip,
+	} {
+		c.RecordCacheLoad("system:dict", res)
+	}
+	for _, mode := range []string{
+		CacheInvalidationModeKey, CacheInvalidationModeScopeEpoch,
+		CacheInvalidationModeGlobalEpoch, CacheInvalidationModePrefix,
+	} {
+		c.RecordCacheInvalidation("system:dict", mode, CacheInvalidationResultOK)
+	}
+	c.RecordCacheInvalidation("system:dict", CacheInvalidationModeKey, CacheInvalidationResultRetryOK)
+	c.RecordCacheInvalidation("system:dict", CacheInvalidationModeKey, CacheInvalidationResultFailed)
+
+	for _, op := range []string{
+		CacheOperationGet, CacheOperationSet, CacheOperationLoad, CacheOperationInvalidate,
+	} {
+		c.ObserveCacheOperation("system:dict", op, 5*time.Millisecond)
+	}
+
+	// 2. 非法高基数枚举、空标签与负耗时必须安全归一化，严禁高基数扩散
+	c.RecordCacheRequest("  ", "tenant_100001")
+	c.RecordCacheLoad("", "user_998877")
+	c.RecordCacheInvalidation("  ", "dynamic_mode_123", "dynamic_res_456")
+	c.ObserveCacheOperation("", "dynamic_op_789", 10*time.Millisecond)
+	c.ObserveCacheOperation("system:dict", CacheOperationGet, -5*time.Millisecond)
+
+	rec := httptest.NewRecorder()
+	c.Handler()(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+
+	assert.Contains(t, body, `blade_cache_requests_total{namespace="system:dict",result="hit"} 1`)
+	assert.Contains(t, body, `blade_cache_requests_total{namespace="system:dict",result="neg_hit"} 1`)
+	assert.Contains(t, body, `blade_cache_requests_total{namespace="system:dict",result="miss"} 1`)
+	assert.Contains(t, body, `blade_cache_requests_total{namespace="system:dict",result="local_hit"} 1`)
+	assert.Contains(t, body, `blade_cache_requests_total{namespace="system:dict",result="error"} 1`)
+	assert.Contains(t, body, `blade_cache_requests_total{namespace="system:dict",result="corrupt"} 1`)
+	assert.Contains(t, body, `blade_cache_requests_total{namespace="unknown",result="error"} 1`)
+
+	assert.Contains(t, body, `blade_cache_loads_total{namespace="system:dict",result="ok"} 1`)
+	assert.Contains(t, body, `blade_cache_loads_total{namespace="system:dict",result="not_found"} 1`)
+	assert.Contains(t, body, `blade_cache_loads_total{namespace="system:dict",result="error"} 1`)
+	assert.Contains(t, body, `blade_cache_loads_total{namespace="system:dict",result="panic"} 1`)
+	assert.Contains(t, body, `blade_cache_loads_total{namespace="system:dict",result="stale_skip"} 1`)
+	assert.Contains(t, body, `blade_cache_loads_total{namespace="system:dict",result="oversize_skip"} 1`)
+	assert.Contains(t, body, `blade_cache_loads_total{namespace="unknown",result="error"} 1`)
+
+	assert.Contains(t, body, `blade_cache_invalidations_total{mode="key",namespace="system:dict",result="ok"} 1`)
+	assert.Contains(t, body, `blade_cache_invalidations_total{mode="scope_epoch",namespace="system:dict",result="ok"} 1`)
+	assert.Contains(t, body, `blade_cache_invalidations_total{mode="global_epoch",namespace="system:dict",result="ok"} 1`)
+	assert.Contains(t, body, `blade_cache_invalidations_total{mode="prefix",namespace="system:dict",result="ok"} 1`)
+	assert.Contains(t, body, `blade_cache_invalidations_total{mode="key",namespace="system:dict",result="retry_ok"} 1`)
+	assert.Contains(t, body, `blade_cache_invalidations_total{mode="key",namespace="system:dict",result="failed"} 1`)
+	assert.Contains(t, body, `blade_cache_invalidations_total{mode="unknown",namespace="unknown",result="failed"} 1`)
+
+	// 验证负耗时被跳过，get count 仍为 1
+	assert.Contains(t, body, `blade_cache_operation_duration_seconds_count{namespace="system:dict",operation="get"} 1`)
+	assert.Contains(t, body, `blade_cache_operation_duration_seconds_count{namespace="system:dict",operation="set"} 1`)
+	assert.Contains(t, body, `blade_cache_operation_duration_seconds_count{namespace="system:dict",operation="load"} 1`)
+	assert.Contains(t, body, `blade_cache_operation_duration_seconds_count{namespace="system:dict",operation="invalidate"} 1`)
+	assert.Contains(t, body, `blade_cache_operation_duration_seconds_count{namespace="unknown",operation="unknown"} 1`)
+
+	// 验证动态非法字符串未泄露至监控输出
+	for _, forbidden := range []string{"tenant_100001", "user_998877", "dynamic_mode_123", "dynamic_res_456", "dynamic_op_789"} {
+		assert.NotContains(t, body, forbidden)
+	}
+
+	// 验证标签名白名单
+	families, err := c.Registry.Gather()
+	require.NoError(t, err)
+	expectedCacheMetrics := map[string][]string{
+		"blade_cache_requests_total":             {"namespace", "result"},
+		"blade_cache_loads_total":                {"namespace", "result"},
+		"blade_cache_invalidations_total":        {"namespace", "mode", "result"},
+		"blade_cache_operation_duration_seconds": {"namespace", "operation"},
+	}
+	seen := make(map[string]bool)
+	for _, fam := range families {
+		wantLabels, ok := expectedCacheMetrics[fam.GetName()]
+		if !ok {
+			continue
+		}
+		seen[fam.GetName()] = true
+		for _, m := range fam.GetMetric() {
+			gotLabels := make([]string, 0, len(m.GetLabel()))
+			for _, lp := range m.GetLabel() {
+				gotLabels = append(gotLabels, lp.GetName())
+			}
+			assert.ElementsMatch(t, wantLabels, gotLabels)
+		}
+	}
+	assert.Len(t, seen, len(expectedCacheMetrics))
+
+	// 验证 nil Collector 安全与包级封装函数
+	var nilCollector *Collector
+	assert.NotPanics(t, func() {
+		nilCollector.RecordCacheRequest("ns", CacheRequestHit)
+		nilCollector.RecordCacheLoad("ns", CacheLoadOK)
+		nilCollector.RecordCacheInvalidation("ns", CacheInvalidationModeKey, CacheInvalidationResultOK)
+		nilCollector.ObserveCacheOperation("ns", CacheOperationGet, time.Millisecond)
+	})
+
+	RecordCacheRequest("gateway:perms", CacheRequestHit)
+	RecordCacheLoad("gateway:perms", CacheLoadOK)
+	RecordCacheInvalidation("gateway:perms", CacheInvalidationModeScopeEpoch, CacheInvalidationResultOK)
+	ObserveCacheOperation("gateway:perms", CacheOperationLoad, 3*time.Millisecond)
+
+	globalRec := httptest.NewRecorder()
+	MetricsHandler()(globalRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	globalBody := globalRec.Body.String()
+	assert.Contains(t, globalBody, `blade_cache_requests_total{namespace="gateway:perms",result="hit"} 1`)
+	assert.Contains(t, globalBody, `blade_cache_loads_total{namespace="gateway:perms",result="ok"} 1`)
+	assert.Contains(t, globalBody, `blade_cache_invalidations_total{mode="scope_epoch",namespace="gateway:perms",result="ok"} 1`)
+	assert.Contains(t, globalBody, `blade_cache_operation_duration_seconds_count{namespace="gateway:perms",operation="load"} 1`)
 }

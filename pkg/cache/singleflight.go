@@ -29,16 +29,22 @@ type Singleflight[T any] struct {
 	mu          sync.Mutex
 	flights     map[string]*sharedFlight[T]
 	execTimeout time.Duration
+	clone       func(T) T
 }
 
 // NewSingleflight 构造泛型 Singleflight 归并器；execTimeout <= 0 时默认使用 10 秒执行上限。
 func NewSingleflight[T any](execTimeout time.Duration) *Singleflight[T] {
+	return newSingleflightWithClone[T](execTimeout, nil)
+}
+
+func newSingleflightWithClone[T any](execTimeout time.Duration, clone func(T) T) *Singleflight[T] {
 	if execTimeout <= 0 {
 		execTimeout = defaultFlightTimeout
 	}
 	return &Singleflight[T]{
 		flights:     make(map[string]*sharedFlight[T]),
 		execTimeout: execTimeout,
+		clone:       clone,
 	}
 }
 
@@ -97,6 +103,9 @@ func (g *Singleflight[T]) Do(ctx context.Context, key string, fn func(context.Co
 
 	select {
 	case <-call.done:
+		if call.err == nil && g.clone != nil {
+			return g.clone(call.val), nil
+		}
 		return call.val, call.err
 	case <-ctx.Done():
 		return zero, ctx.Err()

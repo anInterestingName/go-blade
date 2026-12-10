@@ -68,10 +68,64 @@ const (
 	LogPipelineResultDropped = "dropped"
 	// LogPipelineResultFallback 表示异步日志管线后台投递失败后降级写入兜底记录器。
 	LogPipelineResultFallback = "fallback"
+
+	// CacheRequestHit 表示共享缓存（L2 Redis）命中正值结果。
+	CacheRequestHit = "hit"
+	// CacheRequestNegHit 表示共享缓存命中负值哨兵（ErrNotFound）。
+	CacheRequestNegHit = "neg_hit"
+	// CacheRequestMiss 表示缓存未命中。
+	CacheRequestMiss = "miss"
+	// CacheRequestLocalHit 表示进程内 L1 本地内存缓存命中。
+	CacheRequestLocalHit = "local_hit"
+	// CacheRequestError 表示读取共享缓存发生底层错误。
+	CacheRequestError = "error"
+	// CacheRequestCorrupt 表示读取到的缓存数据损坏或解密/反序列化失败。
+	CacheRequestCorrupt = "corrupt"
+
+	// CacheLoadOK 表示回源加载并成功回填缓存。
+	CacheLoadOK = "ok"
+	// CacheLoadNotFound 表示回源加载明确返回 ErrNotFound。
+	CacheLoadNotFound = "not_found"
+	// CacheLoadError 表示回源加载或序列化失败。
+	CacheLoadError = "error"
+	// CacheLoadPanic 表示回源加载函数发生未捕获 Panic。
+	CacheLoadPanic = "panic"
+	// CacheLoadStaleSkip 表示因慢回填超时或写栅栏被并发失效推进而跳过回填。
+	CacheLoadStaleSkip = "stale_skip"
+	// CacheLoadOversizeSkip 表示因序列化载荷超过 MaxValueBytes 上限而跳过回填。
+	CacheLoadOversizeSkip = "oversize_skip"
+
+	// CacheInvalidationModeKey 表示单键精准失效（含 Generation/Revision 栅栏）。
+	CacheInvalidationModeKey = "key"
+	// CacheInvalidationModeScopeEpoch 表示基于 Scope Epoch 递增的 O(1) 范围失效。
+	CacheInvalidationModeScopeEpoch = "scope_epoch"
+	// CacheInvalidationModeGlobalEpoch 表示基于 Global Epoch 递增的 O(1) 全量失效。
+	CacheInvalidationModeGlobalEpoch = "global_epoch"
+	// CacheInvalidationModePrefix 表示按前缀扫描删除的兼容失效模式。
+	CacheInvalidationModePrefix = "prefix"
+
+	// CacheInvalidationResultOK 表示缓存失效首次尝试即成功。
+	CacheInvalidationResultOK = "ok"
+	// CacheInvalidationResultRetryOK 表示缓存失效经有限重试后成功。
+	CacheInvalidationResultRetryOK = "retry_ok"
+	// CacheInvalidationResultFailed 表示缓存失效重试耗尽后仍失败。
+	CacheInvalidationResultFailed = "failed"
+
+	// CacheOperationGet 表示缓存读取操作。
+	CacheOperationGet = "get"
+	// CacheOperationSet 表示缓存写入操作。
+	CacheOperationSet = "set"
+	// CacheOperationLoad 表示缓存回源加载操作。
+	CacheOperationLoad = "load"
+	// CacheOperationInvalidate 表示缓存失效操作。
+	CacheOperationInvalidate = "invalidate"
 )
 
 // defaultJobDurationBuckets 定义覆盖 5ms 至 5min 的后台任务执行耗时分桶。
 var defaultJobDurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300}
+
+// defaultCacheDurationBuckets 定义覆盖 0.5ms 至 5s 的缓存操作耗时分桶。
+var defaultCacheDurationBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}
 
 // Collector 封装统一的 HTTP、gRPC、数据库与后台任务 Prometheus 监控指标收集器。
 type Collector struct {
@@ -113,6 +167,14 @@ type Collector struct {
 	MQStreamBacklog *prometheus.GaugeVec
 	// LogPipelineEventsTotal 异步日志管线事件总数计数器（标签：service, topic, result）。
 	LogPipelineEventsTotal *prometheus.CounterVec
+	// CacheRequestsTotal 缓存读取请求结果总数计数器（标签：namespace, result）。
+	CacheRequestsTotal *prometheus.CounterVec
+	// CacheLoadsTotal 缓存回源加载与回填结果总数计数器（标签：namespace, result）。
+	CacheLoadsTotal *prometheus.CounterVec
+	// CacheInvalidationsTotal 缓存失效执行总数计数器（标签：namespace, mode, result）。
+	CacheInvalidationsTotal *prometheus.CounterVec
+	// CacheOperationDurationSeconds 缓存操作耗时直方图（标签：namespace, operation）。
+	CacheOperationDurationSeconds *prometheus.HistogramVec
 }
 
 var (
@@ -275,6 +337,39 @@ func NewCollector() *Collector {
 		[]string{"service", "topic", "result"},
 	)
 
+	cacheRequestsTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_cache_requests_total",
+			Help: "Total number of cache requests by namespace and result.",
+		},
+		[]string{"namespace", "result"},
+	)
+
+	cacheLoadsTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_cache_loads_total",
+			Help: "Total number of cache loader executions and backfill outcomes by namespace and result.",
+		},
+		[]string{"namespace", "result"},
+	)
+
+	cacheInvalidationsTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "blade_cache_invalidations_total",
+			Help: "Total number of cache invalidation attempts by namespace, mode and result.",
+		},
+		[]string{"namespace", "mode", "result"},
+	)
+
+	cacheOperationDuration := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "blade_cache_operation_duration_seconds",
+			Help:    "Cache operation latency distributions in seconds by namespace and operation.",
+			Buckets: defaultCacheDurationBuckets,
+		},
+		[]string{"namespace", "operation"},
+	)
+
 	c := &Collector{
 		Registry:                       reg,
 		HTTPRequestsTotal:              httpReqs,
@@ -295,6 +390,10 @@ func NewCollector() *Collector {
 		MQConsumeDurationSeconds:       mqConsumeDuration,
 		MQStreamBacklog:                mqStreamBacklog,
 		LogPipelineEventsTotal:         logPipelineEventsTotal,
+		CacheRequestsTotal:             cacheRequestsTotal,
+		CacheLoadsTotal:                cacheLoadsTotal,
+		CacheInvalidationsTotal:        cacheInvalidationsTotal,
+		CacheOperationDurationSeconds:  cacheOperationDuration,
 	}
 	reg.MustRegister(c.collectors()...)
 	return c
@@ -304,7 +403,7 @@ func (c *Collector) collectors() []prometheus.Collector {
 	if c == nil {
 		return nil
 	}
-	all := make([]prometheus.Collector, 0, 18)
+	all := make([]prometheus.Collector, 0, 22)
 	appendIfNonNil := func(col prometheus.Collector, nonNil bool) {
 		if nonNil {
 			all = append(all, col)
@@ -328,10 +427,14 @@ func (c *Collector) collectors() []prometheus.Collector {
 	appendIfNonNil(c.MQConsumeDurationSeconds, c.MQConsumeDurationSeconds != nil)
 	appendIfNonNil(c.MQStreamBacklog, c.MQStreamBacklog != nil)
 	appendIfNonNil(c.LogPipelineEventsTotal, c.LogPipelineEventsTotal != nil)
+	appendIfNonNil(c.CacheRequestsTotal, c.CacheRequestsTotal != nil)
+	appendIfNonNil(c.CacheLoadsTotal, c.CacheLoadsTotal != nil)
+	appendIfNonNil(c.CacheInvalidationsTotal, c.CacheInvalidationsTotal != nil)
+	appendIfNonNil(c.CacheOperationDurationSeconds, c.CacheOperationDurationSeconds != nil)
 	return all
 }
 
-// RegisterTo 将当前 Collector 持有的全部 18 项 blade_* 指标集注册到目标 Prometheus Registerer。
+// RegisterTo 将当前 Collector 持有的全部 22 项 blade_* 指标集注册到目标 Prometheus Registerer。
 // 若目标中已存在同名指标（prometheus.AlreadyRegisteredError）则视为幂等已注册并忽略。
 func (c *Collector) RegisterTo(reg prometheus.Registerer) error {
 	if c == nil {
@@ -753,6 +856,154 @@ func (c *Collector) RecordLogPipelineEvent(service, topic, result string) {
 // RecordLogPipelineEvent 向全局默认 Collector 记录一次异步日志管线事件计数。
 func RecordLogPipelineEvent(service, topic, result string) {
 	DefaultCollector().RecordLogPipelineEvent(service, topic, result)
+}
+
+func normalizeCacheRequestResult(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case CacheRequestHit:
+		return CacheRequestHit
+	case CacheRequestNegHit:
+		return CacheRequestNegHit
+	case CacheRequestMiss:
+		return CacheRequestMiss
+	case CacheRequestLocalHit:
+		return CacheRequestLocalHit
+	case CacheRequestError:
+		return CacheRequestError
+	case CacheRequestCorrupt:
+		return CacheRequestCorrupt
+	default:
+		return CacheRequestError
+	}
+}
+
+func normalizeCacheLoadResult(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case CacheLoadOK:
+		return CacheLoadOK
+	case CacheLoadNotFound:
+		return CacheLoadNotFound
+	case CacheLoadError:
+		return CacheLoadError
+	case CacheLoadPanic:
+		return CacheLoadPanic
+	case CacheLoadStaleSkip:
+		return CacheLoadStaleSkip
+	case CacheLoadOversizeSkip:
+		return CacheLoadOversizeSkip
+	default:
+		return CacheLoadError
+	}
+}
+
+func normalizeCacheInvalidationMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case CacheInvalidationModeKey:
+		return CacheInvalidationModeKey
+	case CacheInvalidationModeScopeEpoch:
+		return CacheInvalidationModeScopeEpoch
+	case CacheInvalidationModeGlobalEpoch:
+		return CacheInvalidationModeGlobalEpoch
+	case CacheInvalidationModePrefix:
+		return CacheInvalidationModePrefix
+	default:
+		return "unknown"
+	}
+}
+
+func normalizeCacheInvalidationResult(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case CacheInvalidationResultOK:
+		return CacheInvalidationResultOK
+	case CacheInvalidationResultRetryOK:
+		return CacheInvalidationResultRetryOK
+	case CacheInvalidationResultFailed:
+		return CacheInvalidationResultFailed
+	default:
+		return CacheInvalidationResultFailed
+	}
+}
+
+func normalizeCacheOperation(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case CacheOperationGet:
+		return CacheOperationGet
+	case CacheOperationSet:
+		return CacheOperationSet
+	case CacheOperationLoad:
+		return CacheOperationLoad
+	case CacheOperationInvalidate:
+		return CacheOperationInvalidate
+	default:
+		return "unknown"
+	}
+}
+
+// RecordCacheRequest 在当前 Collector 中记录一次缓存读取请求结果计数。
+// result 严格归一化至 hit / neg_hit / miss / local_hit / error / corrupt（未识别值归并至 error），空 namespace 兜底为 unknown。
+func (c *Collector) RecordCacheRequest(namespace, result string) {
+	if c == nil || c.CacheRequestsTotal == nil {
+		return
+	}
+	ns := normalizeLowCardinalityLabel(namespace)
+	res := normalizeCacheRequestResult(result)
+	c.CacheRequestsTotal.WithLabelValues(ns, res).Inc()
+}
+
+// RecordCacheRequest 向全局默认 Collector 记录一次缓存读取请求结果计数。
+func RecordCacheRequest(namespace, result string) {
+	DefaultCollector().RecordCacheRequest(namespace, result)
+}
+
+// RecordCacheLoad 在当前 Collector 中记录一次缓存回源加载与回填结果计数。
+// result 严格归一化至 ok / not_found / error / panic / stale_skip / oversize_skip（未识别值归并至 error），空 namespace 兜底为 unknown。
+func (c *Collector) RecordCacheLoad(namespace, result string) {
+	if c == nil || c.CacheLoadsTotal == nil {
+		return
+	}
+	ns := normalizeLowCardinalityLabel(namespace)
+	res := normalizeCacheLoadResult(result)
+	c.CacheLoadsTotal.WithLabelValues(ns, res).Inc()
+}
+
+// RecordCacheLoad 向全局默认 Collector 记录一次缓存回源加载与回填结果计数。
+func RecordCacheLoad(namespace, result string) {
+	DefaultCollector().RecordCacheLoad(namespace, result)
+}
+
+// RecordCacheInvalidation 在当前 Collector 中记录一次缓存失效操作计数。
+// mode 严格归一化至 key / scope_epoch / global_epoch / prefix（未识别值归并至 unknown）；
+// result 严格归一化至 ok / retry_ok / failed（未识别值归并至 failed）。
+func (c *Collector) RecordCacheInvalidation(namespace, mode, result string) {
+	if c == nil || c.CacheInvalidationsTotal == nil {
+		return
+	}
+	ns := normalizeLowCardinalityLabel(namespace)
+	m := normalizeCacheInvalidationMode(mode)
+	res := normalizeCacheInvalidationResult(result)
+	c.CacheInvalidationsTotal.WithLabelValues(ns, m, res).Inc()
+}
+
+// RecordCacheInvalidation 向全局默认 Collector 记录一次缓存失效操作计数。
+func RecordCacheInvalidation(namespace, mode, result string) {
+	DefaultCollector().RecordCacheInvalidation(namespace, mode, result)
+}
+
+// ObserveCacheOperation 在当前 Collector 中记录一次缓存外部操作耗时直方图。
+// operation 严格归一化至 get / set / load / invalidate（未识别值归并至 unknown）；duration < 0 时跳过记录。
+// 注意：L1 纯内存命中严禁调用此方法记录延迟。
+func (c *Collector) ObserveCacheOperation(namespace, operation string, duration time.Duration) {
+	if c == nil || c.CacheOperationDurationSeconds == nil || duration < 0 {
+		return
+	}
+	ns := normalizeLowCardinalityLabel(namespace)
+	op := normalizeCacheOperation(operation)
+	c.CacheOperationDurationSeconds.WithLabelValues(ns, op).Observe(duration.Seconds())
+}
+
+// ObserveCacheOperation 向全局默认 Collector 记录一次缓存外部操作耗时直方图。
+func ObserveCacheOperation(namespace, operation string, duration time.Duration) {
+	DefaultCollector().ObserveCacheOperation(namespace, operation, duration)
 }
 
 // PathNormalizer 定义针对特定业务路径前缀的自定义归一化函数。
