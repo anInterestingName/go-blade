@@ -95,8 +95,9 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 	realDeskServer, err := desktestkit.NewEmbeddedDeskServer(db, sharedBroker)
 	require.NoError(t, err)
 
-	realResourceServer, err := resourcetestkit.NewEmbeddedResourceServer(db, sharedBroker)
+	realResourceServer, mockS3, err := resourcetestkit.NewEmbeddedResourceServerWithMockS3(db, sharedBroker)
 	require.NoError(t, err)
+	t.Cleanup(mockS3.Close)
 
 	// 6. 写入与 PostgreSQL 种子一致的初始测试数据
 	seedFullStackDatabase(t, db)
@@ -735,7 +736,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		ossSubmitBody, _ := json.Marshal(map[string]any{
 			"category":    "minio",
 			"oss_code":    "e2e-minio-oss",
-			"endpoint":    "https://oss.example.com",
+			"endpoint":    mockS3.URL(),
 			"access_key":  "ak-e2e",
 			"secret_key":  "PlainSecretKeyShouldBeMasked123!",
 			"bucket_name": "blade",
@@ -746,6 +747,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		wOssSub := httptest.NewRecorder()
 		gwServer.ServeHTTP(wOssSub, reqOssSub)
 		require.Equal(t, http.StatusOK, wOssSub.Code)
+		require.Contains(t, wOssSub.Body.String(), `"code":200`)
 
 		reqOssList := httptest.NewRequest(http.MethodGet, "/blade-resource/oss/list?current=1&size=10", nil)
 		reqOssList.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
