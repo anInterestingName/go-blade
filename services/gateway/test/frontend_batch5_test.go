@@ -54,7 +54,8 @@ func TestGateway_Batch5ResourceContractAndAuthorization(t *testing.T) {
 	var result response.Response[struct {
 		ID string `json:"id"`
 	}]
-	decodeRegressionResponse(t, g.request(t, "100001", http.MethodPost, "/blade-resource/oss/submit", "application/json", `{"category":"minio","oss_code":"batch5","endpoint":"https://oss.example.com","access_key":"ak-batch5","secret_key":"synthetic-test-secret","bucket_name":"blade"}`), &result)
+	ossConfig := fmt.Sprintf(`{"category":"minio","oss_code":"batch5","endpoint":%q,"access_key":"ak-batch5","secret_key":"synthetic-test-secret","bucket_name":"blade"}`, g.storageEndpoint)
+	decodeRegressionResponse(t, g.request(t, "100001", http.MethodPost, "/blade-resource/oss/submit", "application/json", ossConfig), &result)
 	require.True(t, result.Success)
 	list := g.request(t, "100001", http.MethodGet, "/blade-resource/oss/list", "", "")
 	require.NotContains(t, list.Body.String(), "synthetic-test-secret")

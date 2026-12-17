@@ -56,6 +56,7 @@ type regressionGateway struct {
 	auth             authv1.AuthServiceClient
 	system           systemv1.SystemServiceClient
 	resource         resourcev1.ResourceServiceClient
+	storageEndpoint  string
 	ai               aiv1.AIServiceClient
 	jwt              *jwt.JWTHandler
 }
@@ -94,8 +95,9 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 	authtestkit.AttachSettingsClient(authServer, &regressionDBSettingsClient{db: db})
 	systemServer, err := systestkit.NewEmbeddedSystemServer(db, broker)
 	require.NoError(t, err)
-	resourceServer, err := resourcetestkit.NewEmbeddedResourceServer(db, broker)
+	resourceServer, mockS3, err := resourcetestkit.NewEmbeddedResourceServerWithMockS3(db, broker)
 	require.NoError(t, err)
+	t.Cleanup(mockS3.Close)
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	grpcServer := pkgrpc.NewServer(grpc.MaxRecvMsgSize(20*1024*1024 + 4096))
@@ -138,7 +140,10 @@ func newRegressionGatewayWithBroker(t *testing.T, db *gorm.DB, broker mq.Broker)
 	server := rest.MustNewServer(c.RestConf)
 	t.Cleanup(server.Stop)
 	handler.RegisterHandlers(server, svcCtx)
-	result := &regressionGateway{ctx: svcCtx, db: db, server: server, auth: svcCtx.AuthClient, system: svcCtx.SystemClient, resource: svcCtx.ResourceClient, ai: svcCtx.AIClient, jwt: svcCtx.JWTHandler}
+	result := &regressionGateway{
+		ctx: svcCtx, db: db, server: server, auth: svcCtx.AuthClient, system: svcCtx.SystemClient,
+		resource: svcCtx.ResourceClient, storageEndpoint: mockS3.URL(), ai: svcCtx.AIClient, jwt: svcCtx.JWTHandler,
+	}
 	sink.receive = func(code string) { result.registrationCode = code }
 	return result
 }
