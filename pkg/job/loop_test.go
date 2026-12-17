@@ -81,7 +81,8 @@ func TestRunLoop_ExitsImmediatelyOnContextCancellation(t *testing.T) {
 
 	// 2. 等待长间隔期间收到 ctx 取消时应立即退出，无需等待完整个 Interval
 	ctx, cancel := context.WithCancel(context.Background())
-	started := make(chan struct{})
+	defer cancel()
+	started := make(chan struct{}, 1)
 	exited := make(chan struct{})
 
 	go func() {
