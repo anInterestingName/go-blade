@@ -399,7 +399,7 @@ func (c Service) SaveShopShelfDisplayPolicy(ctx context.Context, r *v1.SaveShopS
 	return shopPolicyVO(row), nil
 }
 
-// CoverURL 返回当前租户封面的网关读取路径。
+// CoverURL 返回当前租户封面的稳定逻辑引用路径（由前端解析为 S3/MinIO 预签名直链）。
 func CoverURL(id snowflake.ID) string {
 	return "/blade-commerce/shop/cover?id=" + id.String()
 }

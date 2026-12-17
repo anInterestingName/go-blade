@@ -85,6 +85,10 @@ func (s *Server) processDirectRenewal(ctx context.Context, row subscription, pan
 		}
 		return
 	}
+	if fresh && account.isFrozen() {
+		s.rejectDirectRenewal(ctx, row, "account_frozen")
+		return
+	}
 	if row.RemoteCreatedAt == "" || row.RemoteCreatedAt != account.RemoteCreatedAt {
 		if fresh {
 			s.rejectDirectRenewal(ctx, row, "account_unavailable")
@@ -100,6 +104,16 @@ func (s *Server) processDirectRenewal(ctx context.Context, row subscription, pan
 		return
 	}
 	change := marzban.AccountChange{ExpiresAt: &row.ExpiresAt, PreviousExpiry: &row.StartsAt}
+	if !fresh && change.Matches(snapshot) {
+		save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer stop()
+		s.confirmDirectRenewal(save, row)
+		return
+	}
+	if account.isFrozen() || snapshot.Status == "disabled" {
+		s.rejectDirectRenewal(ctx, row, "account_frozen")
+		return
+	}
 	if fresh {
 		if *snapshot.ExpiresAt != row.StartsAt || row.StartsAt <= time.Now().Unix() {
 			s.rejectDirectRenewal(ctx, row, "purchase_terms_changed")
@@ -135,6 +149,13 @@ func (s *Server) beginDirectRenewal(ctx context.Context, row subscription) bool 
 	var started bool
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
+			return err
+		}
+		var freshAcct accountBinding
+		if err := ownerAccounts(ctx, tx, row.OwnerUserID).Where("id = ?", *row.VPNAccountID).Take(&freshAcct).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return s.rejectDirectRenewalIn(ctx, tx, row, "account_unavailable")
+			}
 			return err
 		}
 		root, err := renewalRoot(ctx, tx, row)
@@ -185,6 +206,13 @@ func (s *Server) confirmDirectRenewal(ctx context.Context, row subscription) {
 		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
 			return err
 		}
+		var freshAcct accountBinding
+		if err := ownerAccounts(ctx, tx, row.OwnerUserID).Where("id = ?", *row.VPNAccountID).Take(&freshAcct).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return s.rejectDirectRenewalIn(ctx, tx, row, "account_unavailable")
+			}
+			return err
+		}
 		root, err := renewalRoot(ctx, tx, row)
 		if err != nil {
 			return err
@@ -215,7 +243,7 @@ func (s *Server) rejectDirectRenewal(ctx context.Context, row subscription, reas
 }
 
 func (s *Server) rejectDirectRenewalIn(ctx context.Context, db *gorm.DB, row subscription, reason string) error {
-	if row.RenewalConversion {
+	if row.RenewalConversion && reason != "account_frozen" {
 		return s.transitionSubscription(ctx, db, row, subscriptionQueued, map[string]any{
 			"renewal_subscription_id": nil, "renewal_conversion": false, "lease_token": 0,
 			"next_attempt": time.Unix(row.StartsAt, 0).UTC(),

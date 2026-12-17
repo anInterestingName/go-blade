@@ -845,16 +845,13 @@ extend google.protobuf.ServiceOptions {
 		require.Equal(t, false, s.decodeEnvelope(t, w)["success"], "CAMEL_CASE 域应拒绝 snake_case 请求键")
 	})
 
-	t.Run("F09_Neg_ResourceAttachContentRejectsAnonymousUnsigned", func(t *testing.T) {
+	t.Run("F09_Neg_ResourceLegacyAttachContentRemovedAndPresignRejectsAnonymous", func(t *testing.T) {
 		s := e2eContractNewStack(t)
-		w := s.doHTTP(t, http.MethodGet, "/blade-resource/attach/content?key=000000/20261203/missing.png", "", "000000", "", "")
-		if w.Code == http.StatusOK {
-			env := s.decodeEnvelope(t, w)
-			require.Equal(t, float64(xerr.Unauthorized), env["code"], "匿名无签名读取附件必须返回 401 业务码: %s", w.Body.String())
-			require.Equal(t, false, env["success"])
-		} else {
-			require.Equal(t, http.StatusUnauthorized, w.Code, "匿名无签名读取附件必须被拒绝: %s", w.Body.String())
-		}
+		wRemoved := s.doHTTP(t, http.MethodGet, "/blade-resource/attach/content?key=000000/20261203/missing.png", "", "000000", "", "")
+		require.Equal(t, http.StatusNotFound, wRemoved.Code)
+
+		wPresign := s.doHTTP(t, http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?objectKey=000000/20261203/missing.png", "", "000000", "", "")
+		require.Equal(t, http.StatusUnauthorized, wPresign.Code)
 	})
 
 	t.Run("F09_Neg_DeskSSEStreamRejectsUnauthenticated", func(t *testing.T) {

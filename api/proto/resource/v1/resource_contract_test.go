@@ -40,16 +40,14 @@ func TestResourceServiceContractAnnotations(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 23 {
-		t.Fatalf("ResourceService RPC 数量异常: got %d want 23", methods.Len())
+	if methods.Len() != 19 {
+		t.Fatalf("ResourceService RPC 数量异常: got %d want 19", methods.Len())
 	}
 
 	commerceInternal := map[string]bool{
 		"RegisterCommerceAsset": true,
 		"SignCommerceAsset":     true,
 		"ValidateCommerceCover": true,
-		"PutCommerceCover":      true,
-		"GetCommerceCover":      true,
 	}
 
 	seenHTTP := make(map[string]string)
@@ -85,16 +83,20 @@ func TestResourceServiceContractAnnotations(t *testing.T) {
 			t.Fatalf("重复 HTTP 路由 %s: %s 与 %s", key, prev, name)
 		}
 		seenHTTP[key] = name
+	}
 
-		if name == "GetFile" {
-			if authOpts.GetAccess() != bladev1.AccessLevel_PUBLIC ||
-				authOpts.GetTenantMode() != bladev1.TenantMode_OPTIONAL ||
-				!httpOpts.GetCustomHandler() ||
-				!httpOpts.GetNoStore() ||
-				mOpts.GetRpc().GetIdentity() != bladev1.RpcIdentity_EITHER {
-				t.Fatalf("GetFile 双模契约配置不符合预期: %+v", mOpts)
-			}
+	// 验证已下线的旧代理/封面直传 RPC 不再存在于契约中。
+	for _, removed := range []string{"PutFile", "GetFile", "PutCommerceCover", "GetCommerceCover"} {
+		if methods.ByName(protoreflect.Name(removed)) != nil {
+			t.Fatalf("已下线 RPC %s 不应仍存在于 ResourceService 契约中", removed)
 		}
+	}
+	initResp := resourcev1.File_api_proto_resource_v1_resource_proto.Messages().ByName("InitDirectUploadResponse")
+	if initResp == nil {
+		t.Fatal("未找到 InitDirectUploadResponse")
+	}
+	if initResp.Fields().ByName(protoreflect.Name("proxy_url")) != nil {
+		t.Fatal("InitDirectUploadResponse 不应再包含已下线字段 proxy_url")
 	}
 
 	// 验证脱敏与只写字段标注。

@@ -4,11 +4,10 @@
 package test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"mime/multipart"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -173,19 +172,18 @@ func TestE2EContractTier4_RealWorldWorkflows(t *testing.T) {
 		require.Equal(t, http.StatusOK, wExp.Code)
 		require.Contains(t, wExp.Body.String(), "w03_user")
 
-		// 2. Resource 上传与读取
-		var upBuf bytes.Buffer
-		mw := multipart.NewWriter(&upBuf)
-		fw, err := mw.CreateFormFile("file", "w03.txt")
+		// 2. Resource 预签名直传与预签名直链读取
+		w03Payload := []byte("w03-file-body")
+		uploaded := directUploadAttachViaGateway(t, s.server, "000000", adminTok, "w03.txt", w03Payload, "text/plain")
+		wPresign := s.doHTTP(t, http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=GET&objectKey="+url.QueryEscape(uploaded.Name), adminTok, "000000", "", "")
+		presignURL := s.decodeEnvelope(t, wPresign)["data"].(map[string]any)["url"].(string)
+		dlResp, err := http.Get(presignURL)
 		require.NoError(t, err)
-		_, err = fw.Write([]byte("w03-file-body"))
+		dlBytes, err := io.ReadAll(dlResp.Body)
+		_ = dlResp.Body.Close()
 		require.NoError(t, err)
-		require.NoError(t, mw.Close())
-		wUp := s.doHTTP(t, http.MethodPost, "/blade-resource/oss/endpoint/put-file", adminTok, "000000", mw.FormDataContentType(), upBuf.String())
-		objName := s.decodeEnvelope(t, wUp)["data"].(map[string]any)["name"].(string)
-		wDL := s.doHTTP(t, http.MethodGet, "/blade-resource/attach/content?key="+url.QueryEscape(objName), adminTok, "000000", "", "")
-		require.Equal(t, http.StatusOK, wDL.Code)
-		require.Equal(t, "w03-file-body", wDL.Body.String())
+		require.Equal(t, http.StatusOK, dlResp.StatusCode)
+		require.Equal(t, "w03-file-body", string(dlBytes))
 
 		// 3. Desk SSE 实时推送
 		sseClient, unreg := s.svcCtx.SSEHub.Register("000000", 1001)

@@ -37,9 +37,9 @@ var CommerceFulfillmentEnabled = tenantSwitch(KeyCommerceFulfillmentEnabled, "�
 var SelfLinkEnabled = tenantSwitch(KeySelfLinkEnabled, "允许用户获取订阅链接",
 	"关闭后用户将无法获取新的订阅链接；已获取的链接在有效期内仍可继续使用。", false)
 
-// AccountManualWriteEnabled 控制新的 VPN 人工账户变更请求。
+// AccountManualWriteEnabled 控制新的 VPN 人工账户创建、配额与到期时间变更请求（不包含冻结/解冻、吊销订阅与受控删除）。
 var AccountManualWriteEnabled = tenantSwitch(KeyAccountManualWriteEnabled, "允许后台手动管理账户",
-	"关闭后将暂停后台手动新增或修改 VPN 账户；已提交的操作和订阅自动开通不受影响。", false)
+	"关闭后仅暂停后台手动创建账户、调整流量配额（quota）或修改到期时间（expiry）；应急冻结/解冻（state）、吊销订阅链接、受控删除账户、已提交的操作与订阅自动开通不受影响。", false)
 
 func tenantSwitch(key, name, description string, allowService bool) settingsv1.Definition {
 	return settingsv1.Definition{

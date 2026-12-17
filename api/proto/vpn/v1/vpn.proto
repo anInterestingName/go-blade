@@ -314,6 +314,11 @@ service VPNService {
             method: "POST"
             path: "/blade-vpn/accounts/manage/expiry"
             permissions_override: ["vpn:account:expiry"]
+          },
+          {
+            method: "POST"
+            path: "/blade-vpn/accounts/manage/update"
+            permissions_override: ["vpn:account:state", "vpn:account:quota", "vpn:account:expiry"]
           }
         ]
         request_mode: JSON_STRICT
@@ -328,6 +333,75 @@ service VPNService {
         permission_mode: ANY
         exact_permission: true
         target_user_field: "owner_user_id"
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // RevokeAccountSubscription 吊销指定账户当前面板订阅链接并失效本地缓存。
+  rpc RevokeAccountSubscription(RevokeAccountSubscriptionRequest) returns (AccountView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/accounts/manage/revoke"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_MANAGED
+        before_invoke_hook: true
+        audit_object_field: "account_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:state"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // ResetAccountUsage 立即清零指定账户远端已用流量并同步重置活跃订阅周期用量基线。
+  rpc ResetAccountUsage(ResetAccountUsageRequest) returns (AccountView) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/accounts/manage/reset-usage"
+        request_mode: JSON_STRICT
+        response_mode: VO_ADAPTER
+        error_profile: VPN_MANAGED
+        before_invoke_hook: true
+        audit_object_field: "account_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:quota"]
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
+  // DeleteAccount 在满足全部前置守卫条件后软删本地账户并安全清理远端或幽灵记录。
+  rpc DeleteAccount(DeleteAccountRequest) returns (DeleteAccountResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/accounts/manage/delete"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        error_profile: VPN_MANAGED
+        before_invoke_hook: true
+        audit_object_field: "account_id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:account:delete"]
+        exact_permission: true
       }
       rpc: {
         retryable: false
@@ -658,6 +732,28 @@ service VPNService {
       }
     };
   }
+  // RevokeMySubscriptionLink 允许当前用户自助重置本人订阅链接（24 小时内最多 3 次）。
+  rpc RevokeMySubscriptionLink(RevokeMySubscriptionLinkRequest) returns (SubscriptionLink) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/subscriptions/mine/revoke-link"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        error_profile: VPN_SUBSCRIPTION
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:subscription:self", "vpn:subscription:link"]
+        permission_mode: ALL
+        exact_permission: true
+      }
+      rpc: {
+        retryable: false
+        timeout_ms: 15000
+      }
+    };
+  }
   // CancelMyPendingDowngrade 取消当前用户待生效的降级预约订阅。
   rpc CancelMyPendingDowngrade(CancelMyDowngradeRequest) returns (SubscriptionView) {
     option (blade.v1.method) = {
@@ -744,7 +840,14 @@ message SubscriptionView {
   string cancel_state = 20;
   int64 cancelled_at = 21;
   int64 order_id = 22 [(blade.v1.field).id_string = true];
+  // 账户处于服务级冻结态时下发的冻结原因说明。
+  string freeze_reason = 23;
+  // 管理员强删等场景写入的取消原因（如 "admin_account_deleted"）。
+  string cancel_reason = 24;
 }
+
+// RevokeMySubscriptionLinkRequest 指定当前用户自助重置本人订阅链接。
+message RevokeMySubscriptionLinkRequest {}
 
 // CancelMyDowngradeRequest 指定待取消的降级预约订阅。
 message CancelMyDowngradeRequest {
@@ -878,12 +981,14 @@ message AccountIDRequest {
 }
 
 // ListAccountsRequest 定义本地账户的分页窗口与筛选条件。
+// status 支持 "active"、"warn"、"abnormal"、"frozen" 等筛选值。
 message ListAccountsRequest {
   int32 current = 1;
   int32 size = 2;
   // panel_id 为可选筛选条件，仍受租户及账户数据权限约束。
   optional int64 panel_id = 3 [(blade.v1.field).id_string = true];
   string keyword = 4;
+  // status 支持 "frozen" 筛选（基于本地 idx_vpn_account_frozen 查询）。
   string status = 5;
   string panel_key = 6;
   bool include_summary = 7;
@@ -897,6 +1002,19 @@ message AccountSnapshot {
   optional int64 expires_at = 4;
 }
 
+// AccountLifecycleSummary 描述 VPN 账户本地订阅、续费/降档排期、漂移与在途并发写守卫状态。
+message AccountLifecycleSummary {
+  bool has_active_subscription = 1;
+  int32 active_subscription_count = 2;
+  int32 pending_renewal_count = 3;
+  bool has_scheduled_downgrade = 4;
+  int64 local_service_expires_at = 5;
+  int64 current_cycle_expires_at = 6;
+  bool expiry_drifted = 7;
+  bool has_in_flight_block = 8;
+  string in_flight_block_code = 9;
+}
+
 // AccountView 表示本地绑定和当前远端数据的可用状态。
 message AccountView {
   int64 id = 1 [(blade.v1.field).id_string = true];
@@ -907,6 +1025,9 @@ message AccountView {
   string panel_key = 6;
   int64 panel_id = 7 [(blade.v1.field).id_string = true];
   SubscriptionView subscription = 8;
+  bool frozen = 9;
+  string freeze_reason = 10;
+  AccountLifecycleSummary lifecycle = 11;
 }
 
 // AccountStatusCounts 返回授权与关键字/面板筛选范围内的全量账户状态计数。
@@ -943,6 +1064,34 @@ message AccountChangeRequest {
   optional int64 expires_at = 7;
   // panel_id 仅创建时可用，缺省兼容 HK。
   optional int64 panel_id = 8 [(blade.v1.field).id_string = true];
+  // reason 为管理员冻结账户时可选录入的原因说明（裁剪后 <= 200 字符）。
+  string reason = 9;
+}
+
+// RevokeAccountSubscriptionRequest 指定需要吊销当前订阅链接的本地 VPN 账户。
+message RevokeAccountSubscriptionRequest {
+  int64 account_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ResetAccountUsageRequest 指定需要立即清零已用流量的本地 VPN 账户。
+message ResetAccountUsageRequest {
+  int64 account_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// DeleteAccountRequest 指定待受控删除或清理幽灵记录的本地 VPN 账户。
+message DeleteAccountRequest {
+  int64 account_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  bool force = 2;
+}
+
+// DeleteAccountResponse 描述受控删除与远端幽灵清理的执行结果。
+message DeleteAccountResponse {
+  int64 account_id = 1 [(blade.v1.field).id_string = true];
+  bool deleted = 2;
+  // remote_status 表示远端面板处置结果："deleted" | "not_found" | "identity_mismatch_skipped"。
+  string remote_status = 3;
+  bool ghost_cleaned = 4;
+  int32 terminated_subscriptions = 5;
 }
 
 // AccountOperationRequest 引用本地操作记录。

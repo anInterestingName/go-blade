@@ -1,4 +1,4 @@
-// Package server 验证 ResourceService 契约驱动服务端鉴权拦截器的委托身份、双模读取与 Fail-Closed 行为。
+// Package server 验证 ResourceService 契约驱动服务端鉴权拦截器的委托身份、调用方白名单与 Fail-Closed 行为。
 package server
 
 import (
@@ -52,11 +52,15 @@ func TestResourceContractAuthInterceptor(t *testing.T) {
 		require.True(t, called)
 	})
 
-	t.Run("unregistered methods fail closed", func(t *testing.T) {
+	t.Run("unregistered and removed methods fail closed", func(t *testing.T) {
 		md := metadata.Pairs(pkgrpc.MetadataTenantID, "000000", pkgrpc.MetadataUserID, "1001")
 		ctx := metadata.NewIncomingContext(t.Context(), md)
 		for _, fullMethod := range []string{
 			"/resource.v1.ResourceService/DoesNotExist",
+			"/resource.v1.ResourceService/PutFile",
+			"/resource.v1.ResourceService/GetFile",
+			"/resource.v1.ResourceService/PutCommerceCover",
+			"/resource.v1.ResourceService/GetCommerceCover",
 			"/commerce.v1.CommerceService/ListCategories",
 			"malformed",
 		} {
@@ -70,45 +74,7 @@ func TestResourceContractAuthInterceptor(t *testing.T) {
 		}
 	})
 
-	t.Run("GetFile accepts USER metadata and rejects anonymous unverified caller", func(t *testing.T) {
-		userMD := metadata.Pairs(
-			pkgrpc.MetadataTenantID, "100001",
-			pkgrpc.MetadataUserID, "2001",
-			pkgrpc.MetadataDeptID, "3001",
-			pkgrpc.MetadataRoleID, "10",
-			pkgrpc.MetadataRoleName, "admin",
-			pkgrpc.MetadataAccount, "alice",
-		)
-		var gotTenant string
-		var gotClaims *jwt.BladeClaims
-		_, err := ic(metadata.NewIncomingContext(t.Context(), userMD), nil, &grpc.UnaryServerInfo{FullMethod: resourcev1.ResourceService_GetFile_FullMethodName}, func(ctx context.Context, req any) (any, error) {
-			gotTenant = tenant.FromTenant(ctx)
-			gotClaims = jwt.FromClaims(ctx)
-			return "ok", nil
-		})
-		require.NoError(t, err)
-		require.Equal(t, "100001", gotTenant)
-		require.NotNil(t, gotClaims)
-		require.Equal(t, int64(2001), gotClaims.UserID)
-		require.Equal(t, int64(3001), gotClaims.DeptID)
-		require.Equal(t, "admin", gotClaims.RoleName)
-
-		// 无用户元数据时进入 MACHINE 分支，无已认证机器调用方必须拒绝。
-		anonMD := metadata.Pairs(pkgrpc.MetadataTenantID, "100001")
-		_, err = ic(metadata.NewIncomingContext(t.Context(), anonMD), nil, &grpc.UnaryServerInfo{FullMethod: resourcev1.ResourceService_GetFile_FullMethodName}, func(ctx context.Context, req any) (any, error) {
-			return nil, nil
-		})
-		require.Equal(t, codes.PermissionDenied, status.Code(err))
-
-		// 缺少合法租户或用户标识时拒绝。
-		badUserMD := metadata.Pairs(pkgrpc.MetadataTenantID, "100001", pkgrpc.MetadataUserID, "0")
-		_, err = ic(metadata.NewIncomingContext(t.Context(), badUserMD), nil, &grpc.UnaryServerInfo{FullMethod: resourcev1.ResourceService_GetFile_FullMethodName}, func(ctx context.Context, req any) (any, error) {
-			return nil, nil
-		})
-		require.Equal(t, codes.Unauthenticated, status.Code(err))
-	})
-
-	t.Run("GATEWAY_DELEGATED HTTP and internal methods inject BladeClaims for valid USER metadata", func(t *testing.T) {
+	t.Run("GATEWAY_DELEGATED HTTP and internal methods inject BladeClaims and reject missing user", func(t *testing.T) {
 		md := metadata.Pairs(
 			pkgrpc.MetadataTenantID, "000000",
 			pkgrpc.MetadataUserID, "1001",
@@ -118,11 +84,16 @@ func TestResourceContractAuthInterceptor(t *testing.T) {
 			pkgrpc.MetadataAccount, "admin",
 		)
 		for _, fullMethod := range []string{
-			resourcev1.ResourceService_PutFile_FullMethodName,
+			resourcev1.ResourceService_InitDirectUpload_FullMethodName,
+			resourcev1.ResourceService_CompleteDirectUpload_FullMethodName,
+			resourcev1.ResourceService_GetPresignedURL_FullMethodName,
+			resourcev1.ResourceService_GetUploadChannel_FullMethodName,
 			resourcev1.ResourceService_ListAttaches_FullMethodName,
 			resourcev1.ResourceService_SaveOssConfig_FullMethodName,
 			resourcev1.ResourceService_BindAttachmentStorage_FullMethodName,
 			resourcev1.ResourceService_RegisterCommerceAsset_FullMethodName,
+			resourcev1.ResourceService_SignCommerceAsset_FullMethodName,
+			resourcev1.ResourceService_ValidateCommerceCover_FullMethodName,
 		} {
 			var gotClaims *jwt.BladeClaims
 			_, err := ic(metadata.NewIncomingContext(t.Context(), md), nil, &grpc.UnaryServerInfo{FullMethod: fullMethod}, func(ctx context.Context, req any) (any, error) {
@@ -134,10 +105,17 @@ func TestResourceContractAuthInterceptor(t *testing.T) {
 			require.Equal(t, int64(1001), gotClaims.UserID)
 			require.Equal(t, int64(100), gotClaims.DeptID)
 		}
+
+		// 缺少合法用户标识时拒绝。
+		badUserMD := metadata.Pairs(pkgrpc.MetadataTenantID, "100001", pkgrpc.MetadataUserID, "0")
+		_, err := ic(metadata.NewIncomingContext(t.Context(), badUserMD), nil, &grpc.UnaryServerInfo{FullMethod: resourcev1.ResourceService_GetPresignedURL_FullMethodName}, func(ctx context.Context, req any) (any, error) {
+			return nil, nil
+		})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
 	})
 }
 
-// TestResourceContractAuth_MachineCallerEnforced 启用真实 TLS 与 OAuth2 机器认证，验证调用方白名单与 GetFile 双模身份。
+// TestResourceContractAuth_MachineCallerEnforced 启用真实 TLS 与 OAuth2 机器认证，验证调用方白名单与商城内部 RPC 权限隔离。
 func TestResourceContractAuth_MachineCallerEnforced(t *testing.T) {
 	caCertPEM, _, srvCertPEM, srvKeyPEM, _ := generateTestTLSBundle(t, "service-resource")
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -238,25 +216,9 @@ func TestResourceContractAuth_MachineCallerEnforced(t *testing.T) {
 		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
 
-	// 1. GetFile 支持匿名 MACHINE（签名链接场景）与 USER（JWT 场景）。
-	anonCtx := withBearer(tenant.WithTenant(t.Context(), "000000"), gatewayAccessTok)
-	_, err = client.GetFile(anonCtx, &resourcev1.GetFileRequest{ObjectKey: "000000/20261203/a.txt", Expires: 9999999999, Signature: "sig"})
-	require.NoError(t, err)
-	require.False(t, srv.lastHadClaims)
-	require.Equal(t, "000000", srv.lastTenant)
-
 	userCtxBase := jwt.WithClaims(tenant.WithTenant(t.Context(), "000000"), &jwt.BladeClaims{TenantID: "000000", UserID: 1001, RoleID: "1", RoleName: "administrator", Account: "admin"})
-	userCtx := withBearer(userCtxBase, gatewayAccessTok)
-	_, err = client.GetFile(userCtx, &resourcev1.GetFileRequest{ObjectKey: "000000/20261203/a.txt"})
-	require.NoError(t, err)
-	require.True(t, srv.lastHadClaims)
-	require.Equal(t, int64(1001), srv.lastUserID)
 
-	// commerce 不允许调用 GetFile。
-	_, err = client.GetFile(withBearer(tenant.WithTenant(t.Context(), "000000"), commerceAccessTok), &resourcev1.GetFileRequest{ObjectKey: "000000/20261203/a.txt", Expires: 9999999999, Signature: "sig"})
-	require.Equal(t, codes.PermissionDenied, status.Code(err))
-
-	// 2. 5 个商城内部 RPC：允许 commerce (USER)，拒绝 gateway 与无 USER 上下文的调用。
+	// 1. 3 个商城内部 RPC：允许 commerce (USER)，拒绝 gateway 与无 USER 上下文的调用。
 	commerceUserCtx := withBearer(userCtxBase, commerceAssetsTok)
 	gatewayUserAssetsCtx := withBearer(userCtxBase, gatewayAssetsTok)
 	gatewayUserAccessCtx := withBearer(userCtxBase, gatewayAccessTok)
@@ -264,13 +226,11 @@ func TestResourceContractAuth_MachineCallerEnforced(t *testing.T) {
 
 	_, err = client.RegisterCommerceAsset(commerceUserCtx, &resourcev1.RegisterCommerceAssetRequest{AttachId: 1})
 	require.NoError(t, err)
+	require.True(t, srv.lastHadClaims)
+	require.Equal(t, int64(1001), srv.lastUserID)
 	_, err = client.SignCommerceAsset(commerceUserCtx, &resourcev1.SignCommerceAssetRequest{AttachId: 1})
 	require.NoError(t, err)
 	_, err = client.ValidateCommerceCover(commerceUserCtx, &resourcev1.RegisterCommerceAssetRequest{AttachId: 1})
-	require.NoError(t, err)
-	_, err = client.PutCommerceCover(commerceUserCtx, &resourcev1.PutCommerceCoverRequest{Filename: "c.png"})
-	require.NoError(t, err)
-	_, err = client.GetCommerceCover(commerceUserCtx, &resourcev1.RegisterCommerceAssetRequest{AttachId: 1})
 	require.NoError(t, err)
 
 	// 拒绝 gateway（无论携带 access scope 还是 commerce-assets scope）。
@@ -281,25 +241,27 @@ func TestResourceContractAuth_MachineCallerEnforced(t *testing.T) {
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 		_, err = client.ValidateCommerceCover(gwCtx, &resourcev1.RegisterCommerceAssetRequest{AttachId: 1})
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
-		_, err = client.PutCommerceCover(gwCtx, &resourcev1.PutCommerceCoverRequest{Filename: "c.png"})
-		require.Equal(t, codes.PermissionDenied, status.Code(err))
-		_, err = client.GetCommerceCover(gwCtx, &resourcev1.RegisterCommerceAssetRequest{AttachId: 1})
-		require.Equal(t, codes.PermissionDenied, status.Code(err))
 	}
 
 	// 拒绝 commerce 纯机器无 USER 身份调用。
 	_, err = client.RegisterCommerceAsset(commerceMachineOnlyCtx, &resourcev1.RegisterCommerceAssetRequest{AttachId: 1})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
-	// 3. 普通 HTTP RPC（如 PutFile）仅允许 gateway，拒绝 commerce。
-	_, err = client.PutFile(withBearer(userCtxBase, gatewayAccessTok), &resourcev1.PutFileRequest{OriginalFilename: "a.txt"})
+	// 2. 普通 HTTP RPC（如 InitDirectUpload、GetPresignedURL）仅允许 gateway，拒绝 commerce。
+	_, err = client.InitDirectUpload(withBearer(userCtxBase, gatewayAccessTok), &resourcev1.InitDirectUploadRequest{OriginalFilename: "a.png", Size: 16})
 	require.NoError(t, err)
-	_, err = client.PutFile(withBearer(userCtxBase, commerceAccessTok), &resourcev1.PutFileRequest{OriginalFilename: "a.txt"})
+	require.Equal(t, "000000", srv.lastTenant)
+	_, err = client.InitDirectUpload(withBearer(userCtxBase, commerceAccessTok), &resourcev1.InitDirectUploadRequest{OriginalFilename: "a.png", Size: 16})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
-	// 4. 未声明方法：gRPC 服务端拒绝未注册方法，且拦截器自身对未声明方法 Fail-Closed 返回 PermissionDenied。
+	_, err = client.GetPresignedURL(withBearer(userCtxBase, gatewayAccessTok), &resourcev1.GetPresignedURLRequest{Method: "GET", AttachId: 1})
+	require.NoError(t, err)
+	_, err = client.GetPresignedURL(withBearer(userCtxBase, commerceAccessTok), &resourcev1.GetPresignedURLRequest{Method: "GET", AttachId: 1})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 3. 未声明或已下线方法：gRPC 服务端拒绝未注册方法，且拦截器自身对未声明方法 Fail-Closed 返回 PermissionDenied。
 	var out any
-	err = conn.Invoke(withBearer(userCtxBase, gatewayAccessTok), "/resource.v1.ResourceService/UndeclaredMethod", &resourcev1.GetFileRequest{}, &out)
+	err = conn.Invoke(withBearer(userCtxBase, gatewayAccessTok), "/resource.v1.ResourceService/UndeclaredMethod", &resourcev1.GetPresignedURLRequest{}, &out)
 	require.Equal(t, codes.Unimplemented, status.Code(err))
 	_, err = authInterceptor(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/resource.v1.ResourceService/UndeclaredMethod"}, func(context.Context, any) (any, error) {
 		return nil, nil
@@ -325,14 +287,14 @@ func (s *contractCaptureResourceServer) capture(ctx context.Context) {
 	}
 }
 
-func (s *contractCaptureResourceServer) GetFile(ctx context.Context, _ *resourcev1.GetFileRequest) (*resourcev1.GetFileResponse, error) {
+func (s *contractCaptureResourceServer) InitDirectUpload(ctx context.Context, _ *resourcev1.InitDirectUploadRequest) (*resourcev1.InitDirectUploadResponse, error) {
 	s.capture(ctx)
-	return &resourcev1.GetFileResponse{}, nil
+	return &resourcev1.InitDirectUploadResponse{}, nil
 }
 
-func (s *contractCaptureResourceServer) PutFile(ctx context.Context, _ *resourcev1.PutFileRequest) (*resourcev1.PutFileResponse, error) {
+func (s *contractCaptureResourceServer) GetPresignedURL(ctx context.Context, _ *resourcev1.GetPresignedURLRequest) (*resourcev1.GetPresignedURLResponse, error) {
 	s.capture(ctx)
-	return &resourcev1.PutFileResponse{}, nil
+	return &resourcev1.GetPresignedURLResponse{}, nil
 }
 
 func (s *contractCaptureResourceServer) RegisterCommerceAsset(ctx context.Context, _ *resourcev1.RegisterCommerceAssetRequest) (*resourcev1.RegisterCommerceAssetResponse, error) {
@@ -348,16 +310,6 @@ func (s *contractCaptureResourceServer) SignCommerceAsset(ctx context.Context, _
 func (s *contractCaptureResourceServer) ValidateCommerceCover(ctx context.Context, _ *resourcev1.RegisterCommerceAssetRequest) (*resourcev1.RegisterCommerceAssetResponse, error) {
 	s.capture(ctx)
 	return &resourcev1.RegisterCommerceAssetResponse{}, nil
-}
-
-func (s *contractCaptureResourceServer) PutCommerceCover(ctx context.Context, _ *resourcev1.PutCommerceCoverRequest) (*resourcev1.RegisterCommerceAssetResponse, error) {
-	s.capture(ctx)
-	return &resourcev1.RegisterCommerceAssetResponse{}, nil
-}
-
-func (s *contractCaptureResourceServer) GetCommerceCover(ctx context.Context, _ *resourcev1.RegisterCommerceAssetRequest) (*resourcev1.GetCommerceCoverResponse, error) {
-	s.capture(ctx)
-	return &resourcev1.GetCommerceCoverResponse{}, nil
 }
 
 func signRS256JWT(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any) string {

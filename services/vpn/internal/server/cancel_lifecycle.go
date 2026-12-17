@@ -202,6 +202,15 @@ func (f *fulfillmentBackend) CancelFulfillment(ctx context.Context, req *fv1.Can
 			return status.Error(codes.FailedPrecondition, "履约关联订单不一致")
 		}
 		if row.CancelState == cancelCancelled {
+			if row.CancelReason == cancelReasonAdminAccountDeleted {
+				immediate = &fv1.CancelFulfillmentResult{
+					FulfillmentId: fid,
+					Status:        fulfillment.CancelStatusRejected,
+					FailureCode:   "account_deleted",
+					CancelAction:  cancelActionForRow(row),
+				}
+				return nil
+			}
 			immediate = &fv1.CancelFulfillmentResult{
 				FulfillmentId:     fid,
 				Status:            fulfillment.CancelStatusCancelled,
@@ -643,6 +652,9 @@ func (s *Server) CancelMyPendingDowngrade(ctx context.Context, req *v1.CancelMyD
 			return status.Error(codes.FailedPrecondition, "商城订单对应的降级预约请通过商城订单取消并退款")
 		}
 		if row.CancelState == cancelCancelled {
+			if row.CancelReason == cancelReasonAdminAccountDeleted {
+				return status.Error(codes.FailedPrecondition, "关联账户已被管理员删除，无法取消该降级预约")
+			}
 			return nil
 		}
 		if row.Status != subscriptionQueued || row.StartsAt <= now.Unix() {

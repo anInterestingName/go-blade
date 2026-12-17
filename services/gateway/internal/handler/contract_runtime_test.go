@@ -702,32 +702,35 @@ func TestContractRuntime_NativePublicAndOptionalAuthAndEffectiveAuth(t *testing.
 	RegisterHandlers(server, s)
 
 	require.Contains(t, s.AuthMiddleware.Whitelist(), "/blade-auth/session/csrf")
-	require.Contains(t, s.AuthMiddleware.Whitelist(), "/blade-resource/attach/content")
-	require.Contains(t, s.AuthMiddleware.OptionalAuthPaths(), "/blade-resource/attach/content")
+	require.NotContains(t, s.AuthMiddleware.Whitelist(), "/blade-resource/attach/content")
+	require.NotContains(t, s.AuthMiddleware.OptionalAuthPaths(), "/blade-resource/attach/content")
 	require.NotContains(t, s.AuthMiddleware.Whitelist(), "/blade-auth/email/binding/send")
 	require.NotContains(t, s.AuthMiddleware.Whitelist(), "/blade-auth/email/binding/verify")
 
-	// 动态重载配置后，原生公开路径与可选鉴权路径必须保持。
+	// 动态重载配置后，原生公开路径必须保持且已下线路径不回流。
 	s.ApplyDynamicConfig(config.Config{
 		Auth: config.AuthConfig{Whitelist: []string{"/ping"}},
 	})
 	require.Contains(t, s.AuthMiddleware.Whitelist(), "/blade-auth/session/csrf")
-	require.Contains(t, s.AuthMiddleware.OptionalAuthPaths(), "/blade-resource/attach/content")
+	require.NotContains(t, s.AuthMiddleware.OptionalAuthPaths(), "/blade-resource/attach/content")
 
-	// 核对 ContractRuntime LookupRoute + EffectiveAuth。
+	// 核对 ContractRuntime LookupRoute：已下线 /blade-resource/attach/content 不再注册，presigned-url 仍受 AUTHENTICATED 保护。
 	rt := NewContractRuntime(nil)
 	reg, err := contract.Load(resourcev1.File_api_proto_resource_v1_resource_proto)
 	require.NoError(t, err)
 	for _, r := range reg.HTTPRoutes() {
 		rt.registerRoute(r)
 	}
-	require.Equal(t, []string{"/blade-resource/attach/content"}, rt.OptionalAuthPaths())
+	require.Empty(t, rt.OptionalAuthPaths())
 
-	reqAttach := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/content?key=x", nil)
-	attachRoute, ok := rt.LookupRoute(reqAttach)
+	reqRemoved := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/content?key=x", nil)
+	_, ok := rt.LookupRoute(reqRemoved)
+	require.False(t, ok)
+
+	reqPresign := httptest.NewRequest(http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?attach_id=1", nil)
+	presignRoute, ok := rt.LookupRoute(reqPresign)
 	require.True(t, ok)
-	require.True(t, attachRoute.EffectiveAuth().OptionalAuth)
-	require.Equal(t, contract.AccessPublic, attachRoute.EffectiveAuth().Access)
+	require.Equal(t, contract.AccessAuthenticated, presignRoute.EffectiveAuth().Access)
 }
 
 // TestCachedPermissionMiddlewareSingleGetUserCall 验证 exact_permission=false 路由经完整网关中间件链处理时仅调用一次 SystemClient.GetUser 与 GetUserRoutes。

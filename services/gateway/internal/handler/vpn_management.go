@@ -26,12 +26,28 @@ type vpnOperationView struct {
 func submitAccountChangeBeforeInvoke(ctx context.Context, r *http.Request, req *v1.AccountChangeRequest) error {
 	action := strings.TrimPrefix(r.URL.Path, vpnAccountsPath+"/manage/")
 	req.Action = action
-	if perm := v1.AccountChangePermission(action); perm == "" || !hasVPNPermission(ctx, perm, false) {
+	perms := v1.AccountChangePermissions(req)
+	if len(perms) == 0 {
+		if action == "update" {
+			return xerr.NewCodeError(xerr.RequestParamError, "至少需要指定一项变更内容")
+		}
 		return gateway.NewHTTPStatusError(http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "无 VPN 账户操作权限"))
+	}
+	for _, perm := range perms {
+		if !hasVPNPermission(ctx, perm, false) {
+			return gateway.NewHTTPStatusError(http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "无 VPN 账户操作权限"))
+		}
 	}
 	reqLen := utf8.RuneCountInString(req.GetRequestId())
 	if strings.TrimSpace(req.GetRequestId()) == "" || reqLen < 16 || reqLen > 64 {
 		return xerr.NewCodeError(xerr.RequestParamError, "请求标识长度须在 16 到 64 个字符之间")
+	}
+	if action != "create" {
+		if req.GetAccountId() <= 0 || req.GetOwnerUserId() != 0 {
+			return xerr.NewCodeError(xerr.RequestParamError, "账户操作参数无效")
+		}
+	} else if req.GetAccountId() != 0 || req.GetOwnerUserId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "创建账户参数无效")
 	}
 	if req.PanelId != nil {
 		if action != "create" || req.GetPanelId() <= 0 {
@@ -40,6 +56,48 @@ func submitAccountChangeBeforeInvoke(ctx context.Context, r *http.Request, req *
 		if !hasVPNPermission(ctx, v1.PermissionPanelView, true) {
 			return gateway.NewHTTPStatusError(http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "无 VPN 面板查看权限"))
 		}
+	}
+	trimmedReason := strings.TrimSpace(req.GetReason())
+	if trimmedReason != "" {
+		if (action != "state" && action != "update") || req.Enabled == nil || *req.Enabled {
+			return xerr.NewCodeError(xerr.RequestParamError, "仅停用或冻结账户时允许附带冻结原因")
+		}
+		if utf8.RuneCountInString(trimmedReason) > 200 {
+			return xerr.NewCodeError(xerr.RequestParamError, "冻结原因长度不能超过 200 个字符")
+		}
+		req.Reason = trimmedReason
+	} else {
+		req.Reason = ""
+	}
+	return nil
+}
+
+func revokeAccountSubscriptionBeforeInvoke(ctx context.Context, _ *http.Request, req *v1.RevokeAccountSubscriptionRequest) error {
+	if !hasVPNPermission(ctx, v1.PermissionAccountState, false) {
+		return gateway.NewHTTPStatusError(http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "无 VPN 账户操作权限"))
+	}
+	if req.GetAccountId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "账户 ID 无效")
+	}
+	return nil
+}
+
+func resetAccountUsageBeforeInvoke(ctx context.Context, _ *http.Request, req *v1.ResetAccountUsageRequest) error {
+	if !hasVPNPermission(ctx, v1.PermissionAccountQuota, false) {
+		return gateway.NewHTTPStatusError(http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "无 VPN 账户配额操作权限"))
+	}
+	if req.GetAccountId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "账户 ID 无效")
+	}
+	return nil
+}
+
+func deleteAccountBeforeInvoke(ctx context.Context, _ *http.Request, req *v1.DeleteAccountRequest) error {
+	if !hasVPNPermission(ctx, v1.PermissionAccountDelete, false) {
+		return gateway.NewHTTPStatusError(http.StatusForbidden, xerr.NewCodeError(xerr.Forbidden, "无 VPN 账户删除权限"))
+	}
+	if req.GetAccountId() <= 0 {
+		return xerr.NewCodeError(xerr.RequestParamError, "账户 ID 无效")
 	}
 	return nil
 }

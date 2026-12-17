@@ -25,6 +25,8 @@ type VPNServiceHooks struct {
 	CancelMyPendingDowngradeToVO func(*v1.SubscriptionView) any
 	// CreatePlan 提供 /vpn.v1.VPNService/CreatePlan 的 custom_handler 逃生舱处理函数。
 	CreatePlan http.HandlerFunc
+	// DeleteAccountBeforeInvoke 在 /vpn.v1.VPNService/DeleteAccount 发起 RPC 前注入或校验服务端受控字段。
+	DeleteAccountBeforeInvoke func(context.Context, *http.Request, *v1.DeleteAccountRequest) error
 	// DeletePanelBeforeInvoke 在 /vpn.v1.VPNService/DeletePanel 发起 RPC 前注入或校验服务端受控字段。
 	DeletePanelBeforeInvoke func(context.Context, *http.Request, *v1.PanelRevisionRequest) error
 	// DeletePanelToVO 将 /vpn.v1.VPNService/DeletePanel 的响应适配为兼容 VO。
@@ -107,10 +109,18 @@ type VPNServiceHooks struct {
 	ReconcileAccountOperationBeforeInvoke func(context.Context, *http.Request, *v1.AccountOperationRequest) error
 	// ReconcileAccountOperationToVO 将 /vpn.v1.VPNService/ReconcileAccountOperation 的响应适配为兼容 VO。
 	ReconcileAccountOperationToVO func(*v1.AccountOperation) any
+	// ResetAccountUsageBeforeInvoke 在 /vpn.v1.VPNService/ResetAccountUsage 发起 RPC 前注入或校验服务端受控字段。
+	ResetAccountUsageBeforeInvoke func(context.Context, *http.Request, *v1.ResetAccountUsageRequest) error
+	// ResetAccountUsageToVO 将 /vpn.v1.VPNService/ResetAccountUsage 的响应适配为兼容 VO。
+	ResetAccountUsageToVO func(*v1.AccountView) any
 	// RetirePlanBeforeInvoke 在 /vpn.v1.VPNService/RetirePlan 发起 RPC 前注入或校验服务端受控字段。
 	RetirePlanBeforeInvoke func(context.Context, *http.Request, *v1.PlanRevisionRequest) error
 	// RetirePlanToVO 将 /vpn.v1.VPNService/RetirePlan 的响应适配为兼容 VO。
 	RetirePlanToVO func(*v1.PlanView) any
+	// RevokeAccountSubscriptionBeforeInvoke 在 /vpn.v1.VPNService/RevokeAccountSubscription 发起 RPC 前注入或校验服务端受控字段。
+	RevokeAccountSubscriptionBeforeInvoke func(context.Context, *http.Request, *v1.RevokeAccountSubscriptionRequest) error
+	// RevokeAccountSubscriptionToVO 将 /vpn.v1.VPNService/RevokeAccountSubscription 的响应适配为兼容 VO。
+	RevokeAccountSubscriptionToVO func(*v1.AccountView) any
 	// SavePanel 提供 /vpn.v1.VPNService/SavePanel 的 custom_handler 逃生舱处理函数。
 	SavePanel http.HandlerFunc
 	// SavePlanDraft 提供 /vpn.v1.VPNService/SavePlanDraft 的 custom_handler 逃生舱处理函数。
@@ -155,6 +165,9 @@ func registerVPNServiceContractRoutes(
 	}
 	if hooks.CreatePlan == nil {
 		return errors.New("register VPNService routes: hooks.CreatePlan is required")
+	}
+	if hooks.DeleteAccountBeforeInvoke == nil {
+		return errors.New("register VPNService routes: hooks.DeleteAccountBeforeInvoke is required")
 	}
 	if hooks.DeletePanelBeforeInvoke == nil {
 		return errors.New("register VPNService routes: hooks.DeletePanelBeforeInvoke is required")
@@ -279,11 +292,23 @@ func registerVPNServiceContractRoutes(
 	if hooks.ReconcileAccountOperationToVO == nil {
 		return errors.New("register VPNService routes: hooks.ReconcileAccountOperationToVO is required")
 	}
+	if hooks.ResetAccountUsageBeforeInvoke == nil {
+		return errors.New("register VPNService routes: hooks.ResetAccountUsageBeforeInvoke is required")
+	}
+	if hooks.ResetAccountUsageToVO == nil {
+		return errors.New("register VPNService routes: hooks.ResetAccountUsageToVO is required")
+	}
 	if hooks.RetirePlanBeforeInvoke == nil {
 		return errors.New("register VPNService routes: hooks.RetirePlanBeforeInvoke is required")
 	}
 	if hooks.RetirePlanToVO == nil {
 		return errors.New("register VPNService routes: hooks.RetirePlanToVO is required")
+	}
+	if hooks.RevokeAccountSubscriptionBeforeInvoke == nil {
+		return errors.New("register VPNService routes: hooks.RevokeAccountSubscriptionBeforeInvoke is required")
+	}
+	if hooks.RevokeAccountSubscriptionToVO == nil {
+		return errors.New("register VPNService routes: hooks.RevokeAccountSubscriptionToVO is required")
 	}
 	if hooks.SavePanel == nil {
 		return errors.New("register VPNService routes: hooks.SavePanel is required")
@@ -420,20 +445,19 @@ func registerVPNServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route4.HTTPMethod, Path: gateway.RestPath(route4.Path), Handler: handler4}}, gateway.RouteOptions(route4)...)
 
-	route5, ok := routeByKey["POST /blade-vpn/accounts/manage/expiry"]
+	route5, ok := routeByKey["POST /blade-vpn/accounts/manage/delete"]
 	if !ok {
-		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/expiry")
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/delete")
 	}
-	ep5 := &gateway.Endpoint[*v1.AccountChangeRequest, *v1.AccountOperation]{
+	ep5 := &gateway.Endpoint[*v1.DeleteAccountRequest, *v1.DeleteAccountResponse]{
 		Route:      route5,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
-		NewRequest: func() *v1.AccountChangeRequest { return &v1.AccountChangeRequest{} },
-		Call: func(ctx context.Context, req *v1.AccountChangeRequest, opts ...grpc.CallOption) (*v1.AccountOperation, error) {
-			return clientFn().SubmitAccountChange(ctx, req, opts...)
+		NewRequest: func() *v1.DeleteAccountRequest { return &v1.DeleteAccountRequest{} },
+		Call: func(ctx context.Context, req *v1.DeleteAccountRequest, opts ...grpc.CallOption) (*v1.DeleteAccountResponse, error) {
+			return clientFn().DeleteAccount(ctx, req, opts...)
 		},
-		BeforeInvoke: hooks.SubmitAccountChangeBeforeInvoke,
-		ToVO:         hooks.SubmitAccountChangeToVO,
+		BeforeInvoke: hooks.DeleteAccountBeforeInvoke,
 	}
 	handler5, err := ep5.BuildHandler()
 	if err != nil {
@@ -441,9 +465,9 @@ func registerVPNServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route5.HTTPMethod, Path: gateway.RestPath(route5.Path), Handler: handler5}}, gateway.RouteOptions(route5)...)
 
-	route6, ok := routeByKey["POST /blade-vpn/accounts/manage/quota"]
+	route6, ok := routeByKey["POST /blade-vpn/accounts/manage/expiry"]
 	if !ok {
-		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/quota")
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/expiry")
 	}
 	ep6 := &gateway.Endpoint[*v1.AccountChangeRequest, *v1.AccountOperation]{
 		Route:      route6,
@@ -462,9 +486,9 @@ func registerVPNServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
 
-	route7, ok := routeByKey["POST /blade-vpn/accounts/manage/state"]
+	route7, ok := routeByKey["POST /blade-vpn/accounts/manage/quota"]
 	if !ok {
-		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/state")
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/quota")
 	}
 	ep7 := &gateway.Endpoint[*v1.AccountChangeRequest, *v1.AccountOperation]{
 		Route:      route7,
@@ -483,12 +507,96 @@ func registerVPNServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
 
-	route8, ok := routeByKey["GET /blade-vpn/accounts/operations"]
+	route8, ok := routeByKey["POST /blade-vpn/accounts/manage/reset-usage"]
+	if !ok {
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/reset-usage")
+	}
+	ep8 := &gateway.Endpoint[*v1.ResetAccountUsageRequest, *v1.AccountView]{
+		Route:      route8,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *v1.ResetAccountUsageRequest { return &v1.ResetAccountUsageRequest{} },
+		Call: func(ctx context.Context, req *v1.ResetAccountUsageRequest, opts ...grpc.CallOption) (*v1.AccountView, error) {
+			return clientFn().ResetAccountUsage(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.ResetAccountUsageBeforeInvoke,
+		ToVO:         hooks.ResetAccountUsageToVO,
+	}
+	handler8, err := ep8.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: handler8}}, gateway.RouteOptions(route8)...)
+
+	route9, ok := routeByKey["POST /blade-vpn/accounts/manage/revoke"]
+	if !ok {
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/revoke")
+	}
+	ep9 := &gateway.Endpoint[*v1.RevokeAccountSubscriptionRequest, *v1.AccountView]{
+		Route:      route9,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *v1.RevokeAccountSubscriptionRequest { return &v1.RevokeAccountSubscriptionRequest{} },
+		Call: func(ctx context.Context, req *v1.RevokeAccountSubscriptionRequest, opts ...grpc.CallOption) (*v1.AccountView, error) {
+			return clientFn().RevokeAccountSubscription(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.RevokeAccountSubscriptionBeforeInvoke,
+		ToVO:         hooks.RevokeAccountSubscriptionToVO,
+	}
+	handler9, err := ep9.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
+
+	route10, ok := routeByKey["POST /blade-vpn/accounts/manage/state"]
+	if !ok {
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/state")
+	}
+	ep10 := &gateway.Endpoint[*v1.AccountChangeRequest, *v1.AccountOperation]{
+		Route:      route10,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *v1.AccountChangeRequest { return &v1.AccountChangeRequest{} },
+		Call: func(ctx context.Context, req *v1.AccountChangeRequest, opts ...grpc.CallOption) (*v1.AccountOperation, error) {
+			return clientFn().SubmitAccountChange(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.SubmitAccountChangeBeforeInvoke,
+		ToVO:         hooks.SubmitAccountChangeToVO,
+	}
+	handler10, err := ep10.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route10.HTTPMethod, Path: gateway.RestPath(route10.Path), Handler: handler10}}, gateway.RouteOptions(route10)...)
+
+	route11, ok := routeByKey["POST /blade-vpn/accounts/manage/update"]
+	if !ok {
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/manage/update")
+	}
+	ep11 := &gateway.Endpoint[*v1.AccountChangeRequest, *v1.AccountOperation]{
+		Route:      route11,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *v1.AccountChangeRequest { return &v1.AccountChangeRequest{} },
+		Call: func(ctx context.Context, req *v1.AccountChangeRequest, opts ...grpc.CallOption) (*v1.AccountOperation, error) {
+			return clientFn().SubmitAccountChange(ctx, req, opts...)
+		},
+		BeforeInvoke: hooks.SubmitAccountChangeBeforeInvoke,
+		ToVO:         hooks.SubmitAccountChangeToVO,
+	}
+	handler11, err := ep11.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route11.HTTPMethod, Path: gateway.RestPath(route11.Path), Handler: handler11}}, gateway.RouteOptions(route11)...)
+
+	route12, ok := routeByKey["GET /blade-vpn/accounts/operations"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/accounts/operations")
 	}
-	ep8 := &gateway.Endpoint[*v1.ListAccountOperationsRequest, *v1.ListAccountOperationsResponse]{
-		Route:      route8,
+	ep12 := &gateway.Endpoint[*v1.ListAccountOperationsRequest, *v1.ListAccountOperationsResponse]{
+		Route:      route12,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.ListAccountOperationsRequest { return &v1.ListAccountOperationsRequest{} },
@@ -497,18 +605,18 @@ func registerVPNServiceContractRoutes(
 		},
 		ToVO: hooks.ListAccountOperationsToVO,
 	}
-	handler8, err := ep8.BuildHandler()
+	handler12, err := ep12.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: handler8}}, gateway.RouteOptions(route8)...)
+	server.AddRoutes([]rest.Route{{Method: route12.HTTPMethod, Path: gateway.RestPath(route12.Path), Handler: handler12}}, gateway.RouteOptions(route12)...)
 
-	route9, ok := routeByKey["POST /blade-vpn/accounts/operations/reconcile"]
+	route13, ok := routeByKey["POST /blade-vpn/accounts/operations/reconcile"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/operations/reconcile")
 	}
-	ep9 := &gateway.Endpoint[*v1.AccountOperationRequest, *v1.AccountOperation]{
-		Route:      route9,
+	ep13 := &gateway.Endpoint[*v1.AccountOperationRequest, *v1.AccountOperation]{
+		Route:      route13,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.AccountOperationRequest { return &v1.AccountOperationRequest{} },
@@ -518,18 +626,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ReconcileAccountOperationBeforeInvoke,
 		ToVO:         hooks.ReconcileAccountOperationToVO,
 	}
-	handler9, err := ep9.BuildHandler()
+	handler13, err := ep13.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
+	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: handler13}}, gateway.RouteOptions(route13)...)
 
-	route10, ok := routeByKey["POST /blade-vpn/accounts/preview"]
+	route14, ok := routeByKey["POST /blade-vpn/accounts/preview"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/accounts/preview")
 	}
-	ep10 := &gateway.Endpoint[*v1.BindAccountRequest, *v1.AccountPreview]{
-		Route:      route10,
+	ep14 := &gateway.Endpoint[*v1.BindAccountRequest, *v1.AccountPreview]{
+		Route:      route14,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.BindAccountRequest { return &v1.BindAccountRequest{} },
@@ -539,18 +647,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.PreviewAccountBeforeInvoke,
 		ToVO:         hooks.PreviewAccountToVO,
 	}
-	handler10, err := ep10.BuildHandler()
+	handler14, err := ep14.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route10.HTTPMethod, Path: gateway.RestPath(route10.Path), Handler: handler10}}, gateway.RouteOptions(route10)...)
+	server.AddRoutes([]rest.Route{{Method: route14.HTTPMethod, Path: gateway.RestPath(route14.Path), Handler: handler14}}, gateway.RouteOptions(route14)...)
 
-	route11, ok := routeByKey["GET /blade-vpn/accounts/usage"]
+	route15, ok := routeByKey["GET /blade-vpn/accounts/usage"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/accounts/usage")
 	}
-	ep11 := &gateway.Endpoint[*v1.AccountIDRequest, *v1.AccountUsage]{
-		Route:      route11,
+	ep15 := &gateway.Endpoint[*v1.AccountIDRequest, *v1.AccountUsage]{
+		Route:      route15,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.AccountIDRequest { return &v1.AccountIDRequest{} },
@@ -560,18 +668,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.GetAccountUsageBeforeInvoke,
 		ToVO:         hooks.GetAccountUsageToVO,
 	}
-	handler11, err := ep11.BuildHandler()
+	handler15, err := ep15.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route11.HTTPMethod, Path: gateway.RestPath(route11.Path), Handler: handler11}}, gateway.RouteOptions(route11)...)
+	server.AddRoutes([]rest.Route{{Method: route15.HTTPMethod, Path: gateway.RestPath(route15.Path), Handler: handler15}}, gateway.RouteOptions(route15)...)
 
-	route12, ok := routeByKey["POST /blade-vpn/panel/delete"]
+	route16, ok := routeByKey["POST /blade-vpn/panel/delete"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/panel/delete")
 	}
-	ep12 := &gateway.Endpoint[*v1.PanelRevisionRequest, *v1.PanelView]{
-		Route:      route12,
+	ep16 := &gateway.Endpoint[*v1.PanelRevisionRequest, *v1.PanelView]{
+		Route:      route16,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PanelRevisionRequest { return &v1.PanelRevisionRequest{} },
@@ -581,18 +689,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.DeletePanelBeforeInvoke,
 		ToVO:         hooks.DeletePanelToVO,
 	}
-	handler12, err := ep12.BuildHandler()
+	handler16, err := ep16.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route12.HTTPMethod, Path: gateway.RestPath(route12.Path), Handler: handler12}}, gateway.RouteOptions(route12)...)
+	server.AddRoutes([]rest.Route{{Method: route16.HTTPMethod, Path: gateway.RestPath(route16.Path), Handler: handler16}}, gateway.RouteOptions(route16)...)
 
-	route13, ok := routeByKey["GET /blade-vpn/panel/detail"]
+	route17, ok := routeByKey["GET /blade-vpn/panel/detail"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/panel/detail")
 	}
-	ep13 := &gateway.Endpoint[*v1.PanelIDRequest, *v1.PanelView]{
-		Route:      route13,
+	ep17 := &gateway.Endpoint[*v1.PanelIDRequest, *v1.PanelView]{
+		Route:      route17,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PanelIDRequest { return &v1.PanelIDRequest{} },
@@ -602,18 +710,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.GetPanelBeforeInvoke,
 		ToVO:         hooks.GetPanelToVO,
 	}
-	handler13, err := ep13.BuildHandler()
+	handler17, err := ep17.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: handler13}}, gateway.RouteOptions(route13)...)
+	server.AddRoutes([]rest.Route{{Method: route17.HTTPMethod, Path: gateway.RestPath(route17.Path), Handler: handler17}}, gateway.RouteOptions(route17)...)
 
-	route14, ok := routeByKey["GET /blade-vpn/panel/list"]
+	route18, ok := routeByKey["GET /blade-vpn/panel/list"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/panel/list")
 	}
-	ep14 := &gateway.Endpoint[*v1.ListPanelsRequest, *v1.ListPanelsResponse]{
-		Route:      route14,
+	ep18 := &gateway.Endpoint[*v1.ListPanelsRequest, *v1.ListPanelsResponse]{
+		Route:      route18,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.ListPanelsRequest { return &v1.ListPanelsRequest{} },
@@ -623,18 +731,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ListPanelsBeforeInvoke,
 		ToVO:         hooks.ListPanelsToVO,
 	}
-	handler14, err := ep14.BuildHandler()
+	handler18, err := ep18.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route14.HTTPMethod, Path: gateway.RestPath(route14.Path), Handler: handler14}}, gateway.RouteOptions(route14)...)
+	server.AddRoutes([]rest.Route{{Method: route18.HTTPMethod, Path: gateway.RestPath(route18.Path), Handler: handler18}}, gateway.RouteOptions(route18)...)
 
-	route15, ok := routeByKey["POST /blade-vpn/panel/plan-binding"]
+	route19, ok := routeByKey["POST /blade-vpn/panel/plan-binding"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/panel/plan-binding")
 	}
-	ep15 := &gateway.Endpoint[*v1.SetPanelPlanBindingRequest, *v1.PanelPlanBinding]{
-		Route:      route15,
+	ep19 := &gateway.Endpoint[*v1.SetPanelPlanBindingRequest, *v1.PanelPlanBinding]{
+		Route:      route19,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.SetPanelPlanBindingRequest { return &v1.SetPanelPlanBindingRequest{} },
@@ -644,18 +752,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.SetPanelPlanBindingBeforeInvoke,
 		ToVO:         hooks.SetPanelPlanBindingToVO,
 	}
-	handler15, err := ep15.BuildHandler()
+	handler19, err := ep19.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route15.HTTPMethod, Path: gateway.RestPath(route15.Path), Handler: handler15}}, gateway.RouteOptions(route15)...)
+	server.AddRoutes([]rest.Route{{Method: route19.HTTPMethod, Path: gateway.RestPath(route19.Path), Handler: handler19}}, gateway.RouteOptions(route19)...)
 
-	route16, ok := routeByKey["GET /blade-vpn/panel/plan-bindings"]
+	route20, ok := routeByKey["GET /blade-vpn/panel/plan-bindings"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/panel/plan-bindings")
 	}
-	ep16 := &gateway.Endpoint[*v1.PanelTenantPageRequest, *v1.ListPanelPlanBindingsResponse]{
-		Route:      route16,
+	ep20 := &gateway.Endpoint[*v1.PanelTenantPageRequest, *v1.ListPanelPlanBindingsResponse]{
+		Route:      route20,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PanelTenantPageRequest { return &v1.PanelTenantPageRequest{} },
@@ -665,18 +773,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ListPanelPlanBindingsBeforeInvoke,
 		ToVO:         hooks.ListPanelPlanBindingsToVO,
 	}
-	handler16, err := ep16.BuildHandler()
+	handler20, err := ep20.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route16.HTTPMethod, Path: gateway.RestPath(route16.Path), Handler: handler16}}, gateway.RouteOptions(route16)...)
+	server.AddRoutes([]rest.Route{{Method: route20.HTTPMethod, Path: gateway.RestPath(route20.Path), Handler: handler20}}, gateway.RouteOptions(route20)...)
 
-	route17, ok := routeByKey["GET /blade-vpn/panel/plan-options"]
+	route21, ok := routeByKey["GET /blade-vpn/panel/plan-options"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/panel/plan-options")
 	}
-	ep17 := &gateway.Endpoint[*v1.PanelTenantPageRequest, *v1.ListPlansResponse]{
-		Route:      route17,
+	ep21 := &gateway.Endpoint[*v1.PanelTenantPageRequest, *v1.ListPlansResponse]{
+		Route:      route21,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PanelTenantPageRequest { return &v1.PanelTenantPageRequest{} },
@@ -686,18 +794,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ListPanelBindablePlansBeforeInvoke,
 		ToVO:         hooks.ListPanelBindablePlansToVO,
 	}
-	handler17, err := ep17.BuildHandler()
+	handler21, err := ep21.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route17.HTTPMethod, Path: gateway.RestPath(route17.Path), Handler: handler17}}, gateway.RouteOptions(route17)...)
+	server.AddRoutes([]rest.Route{{Method: route21.HTTPMethod, Path: gateway.RestPath(route21.Path), Handler: handler21}}, gateway.RouteOptions(route21)...)
 
-	route18, ok := routeByKey["POST /blade-vpn/panel/probe"]
+	route22, ok := routeByKey["POST /blade-vpn/panel/probe"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/panel/probe")
 	}
-	ep18 := &gateway.Endpoint[*v1.PanelIDRequest, *v1.PanelView]{
-		Route:      route18,
+	ep22 := &gateway.Endpoint[*v1.PanelIDRequest, *v1.PanelView]{
+		Route:      route22,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PanelIDRequest { return &v1.PanelIDRequest{} },
@@ -707,48 +815,48 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ProbePanelBeforeInvoke,
 		ToVO:         hooks.ProbePanelToVO,
 	}
-	handler18, err := ep18.BuildHandler()
+	handler22, err := ep22.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route18.HTTPMethod, Path: gateway.RestPath(route18.Path), Handler: handler18}}, gateway.RouteOptions(route18)...)
+	server.AddRoutes([]rest.Route{{Method: route22.HTTPMethod, Path: gateway.RestPath(route22.Path), Handler: handler22}}, gateway.RouteOptions(route22)...)
 
-	route19, ok := routeByKey["POST /blade-vpn/panel/save"]
+	route23, ok := routeByKey["POST /blade-vpn/panel/save"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/panel/save")
 	}
-	customHandler19, err := rt.WrapCustomHandler(route19, hooks.SavePanel)
+	customHandler23, err := rt.WrapCustomHandler(route23, hooks.SavePanel)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route19.HTTPMethod, Path: gateway.RestPath(route19.Path), Handler: customHandler19}}, gateway.RouteOptions(route19)...)
+	server.AddRoutes([]rest.Route{{Method: route23.HTTPMethod, Path: gateway.RestPath(route23.Path), Handler: customHandler23}}, gateway.RouteOptions(route23)...)
 
-	route20, ok := routeByKey["GET /blade-vpn/panel/status"]
+	route24, ok := routeByKey["GET /blade-vpn/panel/status"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/panel/status")
 	}
-	customHandler20, err := rt.WrapCustomHandler(route20, hooks.GetPanelStatus)
+	customHandler24, err := rt.WrapCustomHandler(route24, hooks.GetPanelStatus)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route20.HTTPMethod, Path: gateway.RestPath(route20.Path), Handler: customHandler20}}, gateway.RouteOptions(route20)...)
+	server.AddRoutes([]rest.Route{{Method: route24.HTTPMethod, Path: gateway.RestPath(route24.Path), Handler: customHandler24}}, gateway.RouteOptions(route24)...)
 
-	route21, ok := routeByKey["POST /blade-vpn/plans/create"]
+	route25, ok := routeByKey["POST /blade-vpn/plans/create"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/plans/create")
 	}
-	customHandler21, err := rt.WrapCustomHandler(route21, hooks.CreatePlan)
+	customHandler25, err := rt.WrapCustomHandler(route25, hooks.CreatePlan)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route21.HTTPMethod, Path: gateway.RestPath(route21.Path), Handler: customHandler21}}, gateway.RouteOptions(route21)...)
+	server.AddRoutes([]rest.Route{{Method: route25.HTTPMethod, Path: gateway.RestPath(route25.Path), Handler: customHandler25}}, gateway.RouteOptions(route25)...)
 
-	route22, ok := routeByKey["GET /blade-vpn/plans/detail"]
+	route26, ok := routeByKey["GET /blade-vpn/plans/detail"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/plans/detail")
 	}
-	ep22 := &gateway.Endpoint[*v1.PlanIDRequest, *v1.PlanView]{
-		Route:      route22,
+	ep26 := &gateway.Endpoint[*v1.PlanIDRequest, *v1.PlanView]{
+		Route:      route26,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PlanIDRequest { return &v1.PlanIDRequest{} },
@@ -758,28 +866,28 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.GetPlanBeforeInvoke,
 		ToVO:         hooks.GetPlanToVO,
 	}
-	handler22, err := ep22.BuildHandler()
+	handler26, err := ep26.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route22.HTTPMethod, Path: gateway.RestPath(route22.Path), Handler: handler22}}, gateway.RouteOptions(route22)...)
+	server.AddRoutes([]rest.Route{{Method: route26.HTTPMethod, Path: gateway.RestPath(route26.Path), Handler: handler26}}, gateway.RouteOptions(route26)...)
 
-	route23, ok := routeByKey["POST /blade-vpn/plans/draft"]
+	route27, ok := routeByKey["POST /blade-vpn/plans/draft"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/plans/draft")
 	}
-	customHandler23, err := rt.WrapCustomHandler(route23, hooks.SavePlanDraft)
+	customHandler27, err := rt.WrapCustomHandler(route27, hooks.SavePlanDraft)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route23.HTTPMethod, Path: gateway.RestPath(route23.Path), Handler: customHandler23}}, gateway.RouteOptions(route23)...)
+	server.AddRoutes([]rest.Route{{Method: route27.HTTPMethod, Path: gateway.RestPath(route27.Path), Handler: customHandler27}}, gateway.RouteOptions(route27)...)
 
-	route24, ok := routeByKey["GET /blade-vpn/plans/list"]
+	route28, ok := routeByKey["GET /blade-vpn/plans/list"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/plans/list")
 	}
-	ep24 := &gateway.Endpoint[*v1.ListPlansRequest, *v1.ListPlansResponse]{
-		Route:      route24,
+	ep28 := &gateway.Endpoint[*v1.ListPlansRequest, *v1.ListPlansResponse]{
+		Route:      route28,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.ListPlansRequest { return &v1.ListPlansRequest{} },
@@ -789,18 +897,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ListPlansBeforeInvoke,
 		ToVO:         hooks.ListPlansToVO,
 	}
-	handler24, err := ep24.BuildHandler()
+	handler28, err := ep28.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route24.HTTPMethod, Path: gateway.RestPath(route24.Path), Handler: handler24}}, gateway.RouteOptions(route24)...)
+	server.AddRoutes([]rest.Route{{Method: route28.HTTPMethod, Path: gateway.RestPath(route28.Path), Handler: handler28}}, gateway.RouteOptions(route28)...)
 
-	route25, ok := routeByKey["GET /blade-vpn/plans/provisioning-panels"]
+	route29, ok := routeByKey["GET /blade-vpn/plans/provisioning-panels"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/plans/provisioning-panels")
 	}
-	ep25 := &gateway.Endpoint[*v1.ProvisioningPanelsRequest, *v1.ProvisioningPanelsResponse]{
-		Route:      route25,
+	ep29 := &gateway.Endpoint[*v1.ProvisioningPanelsRequest, *v1.ProvisioningPanelsResponse]{
+		Route:      route29,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.ProvisioningPanelsRequest { return &v1.ProvisioningPanelsRequest{} },
@@ -810,18 +918,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ListProvisioningPanelsBeforeInvoke,
 		ToVO:         hooks.ListProvisioningPanelsToVO,
 	}
-	handler25, err := ep25.BuildHandler()
+	handler29, err := ep29.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route25.HTTPMethod, Path: gateway.RestPath(route25.Path), Handler: handler25}}, gateway.RouteOptions(route25)...)
+	server.AddRoutes([]rest.Route{{Method: route29.HTTPMethod, Path: gateway.RestPath(route29.Path), Handler: handler29}}, gateway.RouteOptions(route29)...)
 
-	route26, ok := routeByKey["POST /blade-vpn/plans/publish"]
+	route30, ok := routeByKey["POST /blade-vpn/plans/publish"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/plans/publish")
 	}
-	ep26 := &gateway.Endpoint[*v1.PlanRevisionRequest, *v1.PlanView]{
-		Route:      route26,
+	ep30 := &gateway.Endpoint[*v1.PlanRevisionRequest, *v1.PlanView]{
+		Route:      route30,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PlanRevisionRequest { return &v1.PlanRevisionRequest{} },
@@ -831,18 +939,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.PublishPlanBeforeInvoke,
 		ToVO:         hooks.PublishPlanToVO,
 	}
-	handler26, err := ep26.BuildHandler()
+	handler30, err := ep30.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route26.HTTPMethod, Path: gateway.RestPath(route26.Path), Handler: handler26}}, gateway.RouteOptions(route26)...)
+	server.AddRoutes([]rest.Route{{Method: route30.HTTPMethod, Path: gateway.RestPath(route30.Path), Handler: handler30}}, gateway.RouteOptions(route30)...)
 
-	route27, ok := routeByKey["POST /blade-vpn/plans/retire"]
+	route31, ok := routeByKey["POST /blade-vpn/plans/retire"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/plans/retire")
 	}
-	ep27 := &gateway.Endpoint[*v1.PlanRevisionRequest, *v1.PlanView]{
-		Route:      route27,
+	ep31 := &gateway.Endpoint[*v1.PlanRevisionRequest, *v1.PlanView]{
+		Route:      route31,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.PlanRevisionRequest { return &v1.PlanRevisionRequest{} },
@@ -852,18 +960,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.RetirePlanBeforeInvoke,
 		ToVO:         hooks.RetirePlanToVO,
 	}
-	handler27, err := ep27.BuildHandler()
+	handler31, err := ep31.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route27.HTTPMethod, Path: gateway.RestPath(route27.Path), Handler: handler27}}, gateway.RouteOptions(route27)...)
+	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: handler31}}, gateway.RouteOptions(route31)...)
 
-	route28, ok := routeByKey["GET /blade-vpn/plans/versions"]
+	route32, ok := routeByKey["GET /blade-vpn/plans/versions"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/plans/versions")
 	}
-	ep28 := &gateway.Endpoint[*v1.ListPlanVersionsRequest, *v1.ListPlanVersionsResponse]{
-		Route:      route28,
+	ep32 := &gateway.Endpoint[*v1.ListPlanVersionsRequest, *v1.ListPlanVersionsResponse]{
+		Route:      route32,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.ListPlanVersionsRequest { return &v1.ListPlanVersionsRequest{} },
@@ -873,18 +981,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ListPlanVersionsBeforeInvoke,
 		ToVO:         hooks.ListPlanVersionsToVO,
 	}
-	handler28, err := ep28.BuildHandler()
+	handler32, err := ep32.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route28.HTTPMethod, Path: gateway.RestPath(route28.Path), Handler: handler28}}, gateway.RouteOptions(route28)...)
+	server.AddRoutes([]rest.Route{{Method: route32.HTTPMethod, Path: gateway.RestPath(route32.Path), Handler: handler32}}, gateway.RouteOptions(route32)...)
 
-	route29, ok := routeByKey["POST /blade-vpn/subscriptions/grant"]
+	route33, ok := routeByKey["POST /blade-vpn/subscriptions/grant"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/subscriptions/grant")
 	}
-	ep29 := &gateway.Endpoint[*v1.GrantSubscriptionRequest, *v1.SubscriptionView]{
-		Route:      route29,
+	ep33 := &gateway.Endpoint[*v1.GrantSubscriptionRequest, *v1.SubscriptionView]{
+		Route:      route33,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.GrantSubscriptionRequest { return &v1.GrantSubscriptionRequest{} },
@@ -894,18 +1002,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.GrantSubscriptionBeforeInvoke,
 		ToVO:         hooks.GrantSubscriptionToVO,
 	}
-	handler29, err := ep29.BuildHandler()
+	handler33, err := ep33.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route29.HTTPMethod, Path: gateway.RestPath(route29.Path), Handler: handler29}}, gateway.RouteOptions(route29)...)
+	server.AddRoutes([]rest.Route{{Method: route33.HTTPMethod, Path: gateway.RestPath(route33.Path), Handler: handler33}}, gateway.RouteOptions(route33)...)
 
-	route30, ok := routeByKey["GET /blade-vpn/subscriptions/mine"]
+	route34, ok := routeByKey["GET /blade-vpn/subscriptions/mine"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/subscriptions/mine")
 	}
-	ep30 := &gateway.Endpoint[*v1.ListMySubscriptionsRequest, *v1.ListMySubscriptionsResponse]{
-		Route:      route30,
+	ep34 := &gateway.Endpoint[*v1.ListMySubscriptionsRequest, *v1.ListMySubscriptionsResponse]{
+		Route:      route34,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.ListMySubscriptionsRequest { return &v1.ListMySubscriptionsRequest{} },
@@ -915,18 +1023,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.ListMySubscriptionsBeforeInvoke,
 		ToVO:         hooks.ListMySubscriptionsToVO,
 	}
-	handler30, err := ep30.BuildHandler()
+	handler34, err := ep34.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route30.HTTPMethod, Path: gateway.RestPath(route30.Path), Handler: handler30}}, gateway.RouteOptions(route30)...)
+	server.AddRoutes([]rest.Route{{Method: route34.HTTPMethod, Path: gateway.RestPath(route34.Path), Handler: handler34}}, gateway.RouteOptions(route34)...)
 
-	route31, ok := routeByKey["POST /blade-vpn/subscriptions/mine/cancel-downgrade"]
+	route35, ok := routeByKey["POST /blade-vpn/subscriptions/mine/cancel-downgrade"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/subscriptions/mine/cancel-downgrade")
 	}
-	ep31 := &gateway.Endpoint[*v1.CancelMyDowngradeRequest, *v1.SubscriptionView]{
-		Route:      route31,
+	ep35 := &gateway.Endpoint[*v1.CancelMyDowngradeRequest, *v1.SubscriptionView]{
+		Route:      route35,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.CancelMyDowngradeRequest { return &v1.CancelMyDowngradeRequest{} },
@@ -936,18 +1044,18 @@ func registerVPNServiceContractRoutes(
 		BeforeInvoke: hooks.CancelMyPendingDowngradeBeforeInvoke,
 		ToVO:         hooks.CancelMyPendingDowngradeToVO,
 	}
-	handler31, err := ep31.BuildHandler()
+	handler35, err := ep35.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route31.HTTPMethod, Path: gateway.RestPath(route31.Path), Handler: handler31}}, gateway.RouteOptions(route31)...)
+	server.AddRoutes([]rest.Route{{Method: route35.HTTPMethod, Path: gateway.RestPath(route35.Path), Handler: handler35}}, gateway.RouteOptions(route35)...)
 
-	route32, ok := routeByKey["GET /blade-vpn/subscriptions/mine/link"]
+	route36, ok := routeByKey["GET /blade-vpn/subscriptions/mine/link"]
 	if !ok {
 		return errors.New("register VPNService routes: missing contract route GET /blade-vpn/subscriptions/mine/link")
 	}
-	ep32 := &gateway.Endpoint[*v1.SubscriptionIDRequest, *v1.SubscriptionLink]{
-		Route:      route32,
+	ep36 := &gateway.Endpoint[*v1.SubscriptionIDRequest, *v1.SubscriptionLink]{
+		Route:      route36,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *v1.SubscriptionIDRequest { return &v1.SubscriptionIDRequest{} },
@@ -956,11 +1064,30 @@ func registerVPNServiceContractRoutes(
 		},
 		BeforeInvoke: hooks.GetMySubscriptionLinkBeforeInvoke,
 	}
-	handler32, err := ep32.BuildHandler()
+	handler36, err := ep36.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route32.HTTPMethod, Path: gateway.RestPath(route32.Path), Handler: handler32}}, gateway.RouteOptions(route32)...)
+	server.AddRoutes([]rest.Route{{Method: route36.HTTPMethod, Path: gateway.RestPath(route36.Path), Handler: handler36}}, gateway.RouteOptions(route36)...)
+
+	route37, ok := routeByKey["POST /blade-vpn/subscriptions/mine/revoke-link"]
+	if !ok {
+		return errors.New("register VPNService routes: missing contract route POST /blade-vpn/subscriptions/mine/revoke-link")
+	}
+	ep37 := &gateway.Endpoint[*v1.RevokeMySubscriptionLinkRequest, *v1.SubscriptionLink]{
+		Route:      route37,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *v1.RevokeMySubscriptionLinkRequest { return &v1.RevokeMySubscriptionLinkRequest{} },
+		Call: func(ctx context.Context, req *v1.RevokeMySubscriptionLinkRequest, opts ...grpc.CallOption) (*v1.SubscriptionLink, error) {
+			return clientFn().RevokeMySubscriptionLink(ctx, req, opts...)
+		},
+	}
+	handler37, err := ep37.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route37.HTTPMethod, Path: gateway.RestPath(route37.Path), Handler: handler37}}, gateway.RouteOptions(route37)...)
 
 	return nil
 }

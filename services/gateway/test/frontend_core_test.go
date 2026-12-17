@@ -5,10 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"mime/multipart"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/textproto"
 	"net/url"
 	"strings"
 	"testing"
@@ -123,54 +122,43 @@ func TestGateway_CoreGlobalMenuInvalidatesOtherTenant(t *testing.T) {
 	require.Eventually(t, func() bool { return read() == http.StatusForbidden }, 2*time.Second, 10*time.Millisecond)
 }
 
-// TestGateway_CoreResourceReadableAndSigned 验证大于默认gRPC限制的文件经网关上传、读取及签名回显。
+// TestGateway_CoreResourceReadableAndSigned 验证大文件经 S3/MinIO 预签名直传上传、预签名直链读取与篡改签名拒绝。
 func TestGateway_CoreResourceReadableAndSigned(t *testing.T) {
 	g := newRegressionGateway(t)
 	content := append([]byte{137, 80, 78, 71, 13, 10, 26, 10}, bytes.Repeat([]byte{0}, 4*1024*1024)...)
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	header := textproto.MIMEHeader{}
-	header.Set("Content-Disposition", `form-data; name="file"; filename="core.png"`)
-	header.Set("Content-Type", "image/png")
-	part, err := writer.CreatePart(header)
-	require.NoError(t, err)
-	_, err = part.Write(content)
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	uploaded := g.request(t, "100001", http.MethodPost, "/blade-resource/oss/endpoint/put-file", writer.FormDataContentType(), body.String())
-	var result response.Response[struct {
-		ID           string `json:"id"`
-		Name         string `json:"name"`
-		Link         string `json:"link"`
-		OriginalName string `json:"original_name"`
-	}]
-	decodeRegressionResponse(t, uploaded, &result)
-	require.True(t, result.Success, uploaded.Body.String())
-	require.Equal(t, "core.png", result.Data.OriginalName)
-	read := g.request(t, "100001", http.MethodGet, result.Data.Link, "", "")
-	require.Equal(t, content, read.Body.Bytes())
-	require.Equal(t, "image/png", read.Header().Get("Content-Type"))
-	require.Equal(t, "nosniff", read.Header().Get("X-Content-Type-Options"))
+	uploaded := g.directUpload(t, "100001", "core.png", content, "image/png")
+	require.Equal(t, "core.png", uploaded.OriginalName)
+
+	// 跨租户不得获取预签名直链
 	var rejected response.Response[json.RawMessage]
-	decodeRegressionResponse(t, g.request(t, "100002", http.MethodGet, result.Data.Link, "", ""), &rejected)
-	require.Equal(t, 404, rejected.Code)
+	decodeRegressionResponse(t, g.request(t, "100002", http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=GET&objectKey="+url.QueryEscape(uploaded.Name), "", ""), &rejected)
+	require.False(t, rejected.Success)
+
+	// 本租户获取预签名直链并直接从对象存储读取
 	var signed response.Response[struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		Direct bool   `json:"direct"`
 	}]
-	decodeRegressionResponse(t, g.request(t, "100001", http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=GET&objectKey="+url.QueryEscape(result.Data.Name), "", ""), &signed)
+	decodeRegressionResponse(t, g.request(t, "100001", http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=GET&objectKey="+url.QueryEscape(uploaded.Name), "", ""), &signed)
 	require.True(t, signed.Success)
-	req := httptest.NewRequest(http.MethodGet, signed.Data.URL, nil)
-	w := httptest.NewRecorder()
-	g.server.ServeHTTP(w, req)
-	require.Equal(t, content, w.Body.Bytes(), "浏览器媒体请求不携带登录头，使用短期对象签名读取")
+	require.True(t, signed.Data.Direct)
+
+	resp, err := http.Get(signed.Data.URL)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, content, body)
+
+	// 篡改 SigV4 签名必须被拒绝（403）
 	parsed, err := url.Parse(signed.Data.URL)
 	require.NoError(t, err)
 	query := parsed.Query()
-	query.Set("signature", strings.Repeat("0", 64))
+	query.Set("X-Amz-Signature", strings.Repeat("0", 64))
 	parsed.RawQuery = query.Encode()
-	req = httptest.NewRequest(http.MethodGet, parsed.String(), nil)
-	w = httptest.NewRecorder()
-	g.server.ServeHTTP(w, req)
-	decodeRegressionResponse(t, w, &rejected)
-	require.Equal(t, 403, rejected.Code)
+	badResp, err := http.Get(parsed.String())
+	require.NoError(t, err)
+	_ = badResp.Body.Close()
+	require.Equal(t, http.StatusForbidden, badResp.StatusCode)
 }

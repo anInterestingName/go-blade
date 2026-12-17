@@ -302,6 +302,8 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 			if pending {
 				baseAccountFailure = "account_pending"
 			}
+		} else if account.isFrozen() {
+			baseAccountFailure = "account_frozen"
 		} else if account.Status != 1 {
 			baseAccountFailure = "account_unavailable"
 		} else {

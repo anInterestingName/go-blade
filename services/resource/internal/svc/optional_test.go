@@ -24,6 +24,7 @@ func TestOptionalComponents_Disabled(t *testing.T) {
 		},
 	}, broker)
 	require.Nil(t, ctx.MQBroker)
+	require.Nil(t, ctx.DefaultProvider)
 }
 
 // TestOptionalComponents_InvalidEnabledDriver 验证启用后错误的驱动配置使启动明确失败。

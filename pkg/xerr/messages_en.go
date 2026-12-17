@@ -115,6 +115,13 @@ var codeMsgMapEN = map[int]string{
 	CommerceVPNLIFORequired:            "A newer pending period exists. Cancel pending orders in reverse order first.",
 	CommerceVPNCancelDowngradeFirst:    "You have a pending downgrade scheduled. Cancel the downgrade first.",
 	CommerceVPNCancelTooLate:           "This subscription has already taken effect or passed the cancellation window.",
+	CommerceVPNAccountFrozen:           "Your VPN account is currently frozen and cannot purchase or renew VPN plans.",
+	CommerceVPNAccountDeleted:          "The associated VPN account has been deleted by an administrator and this order cannot be cancelled for a self-service refund.",
+
+	VPNAccountFrozen:                     "This VPN account is frozen and the operation has been blocked.",
+	VPNAccountDeleteBlocked:              "This account cannot be deleted while pending management operations, fulfillment orders, or subscription changes are in flight.",
+	VPNLinkRevokeRateLimited:             "You have reached the 24-hour limit for revoking subscription links. Please try again later.",
+	VPNAccountDeleteConfirmationRequired: "This account has active subscriptions, pending renewals, or scheduled downgrades. Confirm forced deletion to proceed.",
 
 	MailUnavailable:            "Email service is not configured or has been disabled",
 	MailChannelNotFound:        "Mail channel not found",

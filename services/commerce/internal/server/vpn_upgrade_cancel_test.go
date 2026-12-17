@@ -780,6 +780,8 @@ func TestCancelMyVPNOrderLIFOAndAsyncAndIdempotency(t *testing.T) {
 		{"pending_renewals_must_refund", xerr.CommerceVPNPendingRenewalsRequired},
 		{"upgrade_credit_locked", xerr.CommerceUpgradeCreditRefundBlocked},
 		{"account_pending", xerr.CommerceConflict},
+		{"account_deleted", xerr.CommerceVPNAccountDeleted},
+		{"admin_account_deleted", xerr.CommerceVPNAccountDeleted},
 		{"cancel_too_late", xerr.CommerceVPNCancelTooLate},
 	} {
 		reason := tc.reason

@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"path/filepath"
 	"strings"
 
 	"github.com/go-blade/pkg/httputil"
+	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -23,13 +23,9 @@ import (
 )
 
 func storageFingerprint(c oss.Config) string {
-	driver := c.Driver
+	driver := normalizeDriver(c.Driver)
 	if driver == "" {
-		driver = oss.DriverMemory
-	}
-	base := strings.TrimSpace(c.BaseDir)
-	if base != "" {
-		base, _ = filepath.Abs(base)
+		driver = oss.DriverS3
 	}
 	bucket := strings.TrimSpace(c.BucketName)
 	if bucket == "" {
@@ -39,7 +35,8 @@ func storageFingerprint(c oss.Config) string {
 	if region == "" {
 		region = oss.DefaultRegion
 	}
-	data, _ := json.Marshal([]string{driver, strings.TrimRight(c.Endpoint, "/"), bucket, region, base})
+	// 保持 5 元素结构（第 5 位为历史已废弃的 baseDir 空串），保证既有 S3/MinIO 附件指纹 100% 兼容。
+	data, _ := json.Marshal([]string{driver, strings.TrimRight(strings.TrimSpace(c.Endpoint), "/"), bucket, region, ""})
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
@@ -60,11 +57,8 @@ func modelStorageConfig(m model.OssConfig, base oss.Config) oss.Config {
 		SecretKey:            m.SecretKey.String(),
 		BucketName:           m.BucketName,
 		Region:               m.Region,
-		BaseDir:              m.BaseDir,
 		MaxFileSize:          base.MaxFileSize,
 		AllowedExts:          base.AllowedExts,
-		AllowedLocalRoot:     base.BaseDir,
-		RequireLocalRoot:     true,
 		AllowedEndpointHosts: base.AllowedEndpointHosts,
 		AllowPrivateEndpoint: base.AllowPrivateEndpoint,
 	}
@@ -77,10 +71,6 @@ func normalizeDriver(v string) string {
 		return oss.DriverMinIO
 	case "2", "s3":
 		return oss.DriverS3
-	case "3", "local":
-		return oss.DriverLocal
-	case "4", "memory":
-		return oss.DriverMemory
 	default:
 		return strings.ToLower(strings.TrimSpace(v))
 	}
@@ -89,15 +79,6 @@ func normalizeDriver(v string) string {
 func validateStorage(ctx context.Context, m model.OssConfig, base oss.Config) error {
 	c := modelStorageConfig(m, base)
 	switch c.Driver {
-	case oss.DriverLocal:
-		if strings.TrimSpace(c.BaseDir) == "" || strings.TrimSpace(c.SecretKey) == "" {
-			return status.Error(codes.InvalidArgument, "本地存储需要目录和稳定签名密钥")
-		}
-		if _, err := oss.ValidateLocalBaseDir(base.BaseDir, c.BaseDir); err != nil {
-			return status.Error(codes.InvalidArgument, err.Error())
-		}
-	case oss.DriverMemory:
-		// 内存仅用于单进程开发和隔离测试。
 	case oss.DriverS3, oss.DriverMinIO:
 		u, err := url.Parse(c.Endpoint)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -118,7 +99,7 @@ func validateStorage(ctx context.Context, m model.OssConfig, base oss.Config) er
 			}
 		}
 	default:
-		return status.Error(codes.InvalidArgument, "不支持的存储驱动")
+		return status.Error(codes.InvalidArgument, "仅支持 S3 或 MinIO 对象存储驱动")
 	}
 	return nil
 }
@@ -147,7 +128,7 @@ func (s *ResourceServer) uploadStorageWithConfig(ctx context.Context, db *gorm.D
 
 func (s *ResourceServer) uploadStorageWithConfigAndCode(ctx context.Context, db *gorm.DB, code string) (oss.Provider, model.Attach, oss.Config, string, error) {
 	defaultCfg := s.svcCtx.Config.OSS
-	identity := model.Attach{StorageFingerprint: storageFingerprint(defaultCfg)}
+	var identity model.Attach
 	if db != nil {
 		var row model.OssConfig
 		q := db.WithContext(ctx).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx))
@@ -159,10 +140,13 @@ func (s *ResourceServer) uploadStorageWithConfigAndCode(ctx context.Context, db 
 		err := q.Order("id desc").First(&row).Error
 		if err == nil {
 			cfg := modelStorageConfig(row, defaultCfg)
-			p, err := s.providerForModelConfig(ctx, row, cfg)
+			p, pErr := s.providerForModelConfig(ctx, row, cfg)
+			if pErr != nil {
+				return nil, identity, oss.Config{}, "", status.Error(codes.FailedPrecondition, "存储驱动不可用，请检查 S3/MinIO 配置")
+			}
 			identity.StorageConfigID = row.ID
 			identity.StorageFingerprint = storageFingerprint(cfg)
-			return p, identity, cfg, row.OssCode, err
+			return p, identity, cfg, row.OssCode, nil
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, identity, oss.Config{}, "", status.Error(codes.Unavailable, "存储配置读取失败")
@@ -172,8 +156,12 @@ func (s *ResourceServer) uploadStorageWithConfigAndCode(ctx context.Context, db 
 		}
 	}
 	if s.svcCtx.DefaultProvider == nil {
-		return nil, identity, oss.Config{}, "", status.Error(codes.Unavailable, "默认存储不可用")
+		return nil, identity, oss.Config{}, "", status.Error(codes.FailedPrecondition, i18n.Text(ctx,
+			"当前租户尚未启用有效的 S3/MinIO 对象存储，请先在「对象存储」配置并启用",
+			"No active S3/MinIO object storage is configured for this tenant",
+		))
 	}
+	identity.StorageFingerprint = storageFingerprint(defaultCfg)
 	return s.svcCtx.DefaultProvider, identity, defaultCfg, "", nil
 }
 
@@ -191,6 +179,9 @@ func (s *ResourceServer) resolveAttachmentConfigDB(ctx context.Context, db *gorm
 		return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "存量附件尚未核对原存储归属")
 	}
 	if a.StorageConfigID == 0 {
+		if s.svcCtx.DefaultProvider == nil {
+			return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "原默认存储已变更，请恢复原存储配置")
+		}
 		cfg := s.svcCtx.Config.OSS
 		if a.StorageFingerprint != storageFingerprint(cfg) {
 			return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "原默认存储已变更，请恢复原存储配置")
@@ -225,22 +216,7 @@ func (s *ResourceServer) attachmentProviderConfigDB(ctx context.Context, db *gor
 	}
 	p, err := s.providerForModelConfig(ctx, *row, cfg)
 	if err != nil {
-		return nil, oss.Config{}, err
+		return nil, oss.Config{}, status.Error(codes.FailedPrecondition, "原存储驱动不可用")
 	}
 	return p, cfg, nil
-}
-
-func (s *ResourceServer) findAttachment(ctx context.Context, key string) (model.Attach, error) {
-	var a model.Attach
-	if s.svcCtx.DB == nil {
-		return a, status.Error(codes.Unavailable, "附件元数据不可用")
-	}
-	err := s.svcCtx.DB.WithContext(ctx).Where("tenant_id = ? AND name = ? AND is_deleted = 0 AND status = 1", tenant.FromTenant(ctx), key).First(&a).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return a, status.Error(codes.NotFound, "文件不存在或不属于当前租户")
-	}
-	if err != nil {
-		return a, status.Error(codes.Unavailable, "附件元数据读取失败")
-	}
-	return a, nil
 }

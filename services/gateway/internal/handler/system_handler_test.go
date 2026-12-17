@@ -20,7 +20,6 @@ import (
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/excel"
 	"github.com/go-blade/pkg/logger"
-	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
@@ -416,7 +415,7 @@ func TestHandleImportUsers_ValidationZeroWritesAndBoundedConcurrency(t *testing.
 		const boundary = "oversizedFieldBoundary"
 		body := io.MultiReader(
 			strings.NewReader("--"+boundary+"\r\nContent-Disposition: form-data; name=\"extra\"\r\n\r\n"),
-			&repeatedByteReader{b: 'a', remaining: oss.DefaultMaxFileSize + 4096},
+			&repeatedByteReader{b: 'a', remaining: userImportMaxFileSize + 4096},
 			strings.NewReader("\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n登录账号,用户姓名,电子邮箱\nu1,甲,u1@example.test\r\n--"+boundary+"--\r\n"),
 		)
 

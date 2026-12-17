@@ -183,7 +183,7 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 		OssCode: strings.TrimSpace(req.OssCode), Endpoint: strings.TrimRight(strings.TrimSpace(req.Endpoint), "/"),
 		PublicEndpoint: publicEndpoint, UsePathStyle: usePathStyle, MaxFileSize: req.MaxFileSize,
 		AccessKey: strings.TrimSpace(req.AccessKey), SecretKey: crypto.EncryptedString(strings.TrimSpace(req.SecretKey)),
-		BucketName: strings.TrimSpace(req.BucketName), Region: strings.TrimSpace(req.Region), BaseDir: strings.TrimSpace(req.BaseDir),
+		BucketName: strings.TrimSpace(req.BucketName), Region: strings.TrimSpace(req.Region), BaseDir: "",
 		Remark: strings.TrimSpace(req.Remark), Status: 1}
 	if entity.BucketName == "" {
 		entity.BucketName = oss.DefaultBucketName
@@ -222,8 +222,7 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 				existing.AccessKey != preExisting.AccessKey ||
 				existing.SecretKey != preExisting.SecretKey ||
 				existing.BucketName != preExisting.BucketName ||
-				existing.Region != preExisting.Region ||
-				existing.BaseDir != preExisting.BaseDir {
+				existing.Region != preExisting.Region {
 				return status.Error(codes.Aborted, "存储配置已并发变更，请刷新后重试")
 			}
 		}
@@ -256,14 +255,11 @@ func (s *ResourceServer) SaveOssConfig(ctx context.Context, req *resourcev1.Save
 			if count > 0 && storageFingerprint(modelStorageConfig(existing, s.svcCtx.Config.OSS)) != storageFingerprint(modelStorageConfig(entity, s.svcCtx.Config.OSS)) {
 				return status.Error(codes.FailedPrecondition, "配置仍被附件引用，不能修改原存储位置；请新建配置后切换")
 			}
-			if count > 0 && entity.Category == oss.DriverMemory && (entity.AccessKey != existing.AccessKey || entity.SecretKey != existing.SecretKey) {
-				return status.Error(codes.FailedPrecondition, "内存存储仍有附件或归属待核对，不能更换密钥并重建实例")
-			}
 			// 保留原审计字段和启用状态，避免提交表单绕过排他启用。
 			existing.Category, existing.OssCode, existing.Endpoint = entity.Category, entity.OssCode, entity.Endpoint
 			existing.PublicEndpoint, existing.UsePathStyle, existing.MaxFileSize = entity.PublicEndpoint, entity.UsePathStyle, entity.MaxFileSize
 			existing.AccessKey, existing.SecretKey = entity.AccessKey, entity.SecretKey
-			existing.BucketName, existing.Region, existing.BaseDir = entity.BucketName, entity.Region, entity.BaseDir
+			existing.BucketName, existing.Region, existing.BaseDir = entity.BucketName, entity.Region, ""
 			existing.Remark = entity.Remark
 			if err := tx.Save(&existing).Error; err != nil {
 				return err
@@ -373,8 +369,7 @@ func (s *ResourceServer) EnableOssConfig(ctx context.Context, req *resourcev1.En
 			target.AccessKey != preTarget.AccessKey ||
 			target.SecretKey != preTarget.SecretKey ||
 			target.BucketName != preTarget.BucketName ||
-			target.Region != preTarget.Region ||
-			target.BaseDir != preTarget.BaseDir {
+			target.Region != preTarget.Region {
 			return status.Error(codes.Aborted, "存储配置已并发变更，请刷新后重试")
 		}
 		if err := tx.Model(&model.OssConfig{}).Where("tenant_id = ? AND is_deleted = 0", tenant.FromTenant(ctx)).Updates(map[string]any{"status": 1, "active_tenant": nil}).Error; err != nil {

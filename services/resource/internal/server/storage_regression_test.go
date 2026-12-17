@@ -1,20 +1,13 @@
-// Package server 验证附件存储归属及对象删除失败时的元数据保护。
+// Package server 验证 S3/MinIO 附件存储归属、切换兼容及对象删除失败时的元数据保护。
 package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +17,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/oss"
+	"github.com/go-blade/pkg/oss/osstest"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/resource/internal/config"
@@ -35,7 +29,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func storageFixture(t *testing.T) (*ResourceServer, context.Context) {
+func storageFixture(t *testing.T) (*ResourceServer, context.Context, *osstest.MockS3Server) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "storage.db")), &gorm.Config{})
 	require.NoError(t, err)
@@ -44,22 +38,25 @@ func storageFixture(t *testing.T) (*ResourceServer, context.Context) {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
-	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
+	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}, &model.AttachUploadSession{}))
 	return storageFixtureForDB(t, db)
 }
 
-func storageFixtureForDB(t *testing.T, db *gorm.DB) (*ResourceServer, context.Context) {
+func storageFixtureForDB(t *testing.T, db *gorm.DB) (*ResourceServer, context.Context, *osstest.MockS3Server) {
 	t.Helper()
+	mockS3 := osstest.NewMockS3Server()
+	t.Cleanup(mockS3.Close)
+
 	enabled := false
 	c := config.Config{
 		CryptoMasterKey: "test-resource-crypto-master-key",
-		OSS:             oss.Config{Driver: oss.DriverLocal, BaseDir: t.TempDir(), SecretKey: "fixture-signing-key"},
+		OSS:             mockS3.Config("blade"),
 	}
 	c.MQ.Enabled = &enabled
 	sc := svc.NewServiceContext(c)
 	sc.DB = db
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 1})
-	return NewResourceServer(sc), ctx
+	return NewResourceServer(sc), ctx, mockS3
 }
 
 type failingDeleteProvider struct{ oss.Provider }
@@ -82,71 +79,82 @@ func (p selectiveDeleteProvider) DeleteObject(ctx context.Context, key string) e
 
 // TestStorage_DeleteFailureKeepsMetadata 验证对象删除失败不能隐藏仍可重试的附件。
 func TestStorage_DeleteFailureKeepsMetadata(t *testing.T) {
-	s, ctx := storageFixture(t)
-	upload, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "failure.txt", Content: []byte("retain")})
-	require.NoError(t, err)
+	s, ctx, _ := storageFixture(t)
+	upload := directUploadTestFile(t, s, ctx, "", "failure.txt", []byte("retain"), "text/plain", "")
 	s.svcCtx.DefaultProvider = failingDeleteProvider{s.svcCtx.DefaultProvider}
-	_, _ = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{upload.Attach.Id}})
+	_, _ = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{upload.Id}})
 	var row model.Attach
-	require.NoError(t, s.svcCtx.DB.WithContext(ctx).First(&row, upload.Attach.Id).Error)
+	require.NoError(t, s.svcCtx.DB.WithContext(ctx).First(&row, upload.Id).Error)
 	require.Zero(t, row.IsDeleted, "对象删除失败时必须保留元数据，不能返回虚假删除成功")
 }
 
-// TestStorage_SwitchKeepsOriginalReadAndDelete 验证切换 OSS 后旧附件仍从原目录读取和删除。
+// TestStorage_SwitchKeepsOriginalReadAndDelete 验证切换 S3/MinIO 配置后旧附件仍从原存储桶读取和删除。
 func TestStorage_SwitchKeepsOriginalReadAndDelete(t *testing.T) {
-	s, ctx := storageFixture(t)
-	exerciseStorageSwitch(t, s, ctx)
+	s, ctx, mockS3 := storageFixture(t)
+	exerciseStorageSwitch(t, s, ctx, mockS3)
 }
 
-func exerciseStorageSwitch(t *testing.T, s *ResourceServer, ctx context.Context) {
+func exerciseStorageSwitch(t *testing.T, s *ResourceServer, ctx context.Context, mockS3 *osstest.MockS3Server) {
 	t.Helper()
 	create := func(code string) int64 {
-		r, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: code, BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "switch-"+code), SecretKey: "fixture-signing-key"})
+		r, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+			Category:   "minio",
+			OssCode:    code,
+			Endpoint:   mockS3.URL(),
+			AccessKey:  osstest.DefaultAccessKey,
+			SecretKey:  osstest.DefaultSecretKey,
+			BucketName: "switch-" + code,
+		})
 		require.NoError(t, err)
 		return r.Id
 	}
 	first, second := create("first"), create("second")
 	_, err := s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: first})
 	require.NoError(t, err)
-	upload, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "history.txt", Content: []byte("original storage")})
-	require.NoError(t, err)
+	upload := directUploadTestFile(t, s, ctx, "", "history.txt", []byte("original storage"), "text/plain", "")
+
 	_, err = s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: second})
 	require.NoError(t, err)
-	read, err := s.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: upload.Attach.Name})
-	require.NoError(t, err, "历史附件必须按上传时配置读取")
-	require.Equal(t, "original storage", string(read.Content))
-	var originalConfig, activeConfig model.OssConfig
-	require.NoError(t, s.svcCtx.DB.WithContext(ctx).First(&originalConfig, first).Error)
-	require.NoError(t, s.svcCtx.DB.WithContext(ctx).First(&activeConfig, second).Error)
-	originalPath := filepath.Join(originalConfig.BaseDir, filepath.FromSlash(upload.Attach.Name))
-	otherPath := filepath.Join(activeConfig.BaseDir, filepath.FromSlash(upload.Attach.Name))
-	require.NoError(t, os.MkdirAll(filepath.Dir(otherPath), 0700))
-	require.NoError(t, os.WriteFile(otherPath, []byte("different store sentinel"), 0600))
-	link, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: upload.Attach.Name})
+
+	// 在新存储桶放入同名哨兵对象，验证旧附件读取与删除绝不误操作当前启用桶。
+	mockS3.PutObjectDirect("switch-second", upload.Name, []byte("different store sentinel"), "text/plain")
+
+	link, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: upload.Name})
 	require.NoError(t, err)
-	u, err := url.Parse(link.Url)
-	require.NoError(t, err)
-	expires, err := strconv.ParseInt(u.Query().Get("expires"), 10, 64)
-	require.NoError(t, err)
-	_, err = s.GetFile(t.Context(), &resourcev1.GetFileRequest{ObjectKey: upload.Attach.Name, Expires: expires, Signature: u.Query().Get("signature")})
-	require.NoError(t, err, "历史签名必须由原存储签发并验证")
+	require.True(t, link.GetDirect())
+	resp, body := httpGetTestURL(t, link.GetUrl())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "original storage", string(body), "历史附件必须按上传时原桶签发并读取")
+
 	_, err = s.DeleteOssConfigs(ctx, &resourcev1.DeleteOssConfigsRequest{Ids: []int64{first}})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	_, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{upload.Attach.Id}})
+
+	_, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{upload.Id}})
 	require.NoError(t, err)
-	_, err = os.Stat(originalPath)
-	require.True(t, os.IsNotExist(err), "原存储的对象必须物理删除")
-	sentinel, err := os.ReadFile(otherPath)
-	require.NoError(t, err)
+	require.False(t, mockS3.HasObject("switch-first", upload.Name), "原存储的对象必须物理删除")
+	sentinel, _, _, ok := mockS3.GetObjectDirect("switch-second", upload.Name)
+	require.True(t, ok)
 	require.Equal(t, "different store sentinel", string(sentinel), "不能误删当前存储的同名对象")
+
 	_, err = s.DeleteOssConfigs(ctx, &resourcev1.DeleteOssConfigsRequest{Ids: []int64{first}})
 	require.NoError(t, err)
 }
 
 // TestStorage_SecretRetentionLocationProtectionAndReplica 验证空值与掩码保留、密钥替换、引用保护与其他副本切换读取。
 func TestStorage_SecretRetentionLocationProtectionAndReplica(t *testing.T) {
-	s, ctx := storageFixture(t)
-	req := &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: "bound", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "bound"), SecretKey: "first-key"}
+	s, ctx, mockS3 := storageFixture(t)
+	mockS3.AddCredentials("ak-bound", "first-key")
+	mockS3.AddCredentials("ak-bound", "replacement-key")
+	mockS3.AddCredentials("ak-other", "other-key")
+
+	req := &resourcev1.SaveOssConfigRequest{
+		Category:   "minio",
+		OssCode:    "bound",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  "ak-bound",
+		SecretKey:  "first-key",
+		BucketName: "bound-bucket",
+	}
 	saved, err := s.SaveOssConfig(ctx, req)
 	require.NoError(t, err)
 	req.Id = saved.Id
@@ -167,76 +175,94 @@ func TestStorage_SecretRetentionLocationProtectionAndReplica(t *testing.T) {
 	}
 	_, err = s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: saved.Id})
 	require.NoError(t, err)
-	upload, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "protected.txt", Content: []byte("original")})
-	require.NoError(t, err)
-	req.BaseDir = filepath.Join(s.svcCtx.Config.OSS.BaseDir, "bound-moved")
+	upload := directUploadTestFile(t, s, ctx, "", "protected.txt", []byte("original"), "text/plain", "")
+
+	// 已引用配置禁止修改原存储位置（bucket_name）。
+	req.BucketName = "bound-moved"
 	_, err = s.SaveOssConfig(ctx, req)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	_, err = s.DeleteOssConfigs(ctx, &resourcev1.DeleteOssConfigsRequest{Ids: []int64{saved.Id}})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	other, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "local", OssCode: "other", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "other"), SecretKey: "other-key"})
+
+	other, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Category:   "s3",
+		OssCode:    "other",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  "ak-other",
+		SecretKey:  "other-key",
+		BucketName: "other-bucket",
+	})
 	require.NoError(t, err)
+
 	// 独立服务上下文模拟第二个副本，无需进程内缓存失效广播。
 	c := s.svcCtx.Config
 	replica := svc.NewServiceContext(c)
 	replica.DB = s.svcCtx.DB
 	second := NewResourceServer(replica)
-	_, err = second.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "before.txt", Content: []byte("before")})
-	require.NoError(t, err)
+	_ = directUploadTestFile(t, second, ctx, "", "before.txt", []byte("before"), "text/plain", "")
 	_, err = s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: other.Id})
 	require.NoError(t, err)
-	newFile, err := second.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "after.txt", Content: []byte("after")})
+	newFile := directUploadTestFile(t, second, ctx, "", "after.txt", []byte("after"), "text/plain", "")
+	require.Equal(t, other.Id, newFile.StorageConfigId)
+
+	// 第二副本仍可为旧附件签发有效下载链接。
+	oldLink, err := second.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: upload.Name})
 	require.NoError(t, err)
-	require.Equal(t, other.Id, newFile.Attach.StorageConfigId)
-	_, err = second.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: upload.Attach.Name})
-	require.NoError(t, err)
+	resp, body := httpGetTestURL(t, oldLink.GetUrl())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "original", string(body))
+
 	_, err = s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "unsupported", OssCode: "invalid"})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
-	_, err = s.PutFile(ctx, &resourcev1.PutFileRequest{OssCode: "missing", OriginalFilename: "no.txt", Content: []byte("no")})
+	_, err = s.InitDirectUpload(ctx, &resourcev1.InitDirectUploadRequest{OssCode: "missing", OriginalFilename: "no.txt", Size: 2})
 	require.Equal(t, codes.NotFound, status.Code(err))
 }
 
 // TestStorage_PartialFailuresRetryAndMetadataFailure 验证逐项失败、租户不可见、重复删除及元数据失败后的可重试清理。
 func TestStorage_PartialFailuresRetryAndMetadataFailure(t *testing.T) {
-	s, ctx := storageFixture(t)
-	first, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "one.txt", Content: []byte("one")})
-	require.NoError(t, err)
-	second, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "two.txt", Content: []byte("two")})
-	require.NoError(t, err)
+	s, ctx, _ := storageFixture(t)
+	first := directUploadTestFile(t, s, ctx, "", "one.txt", []byte("one"), "text/plain", "")
+	second := directUploadTestFile(t, s, ctx, "", "two.txt", []byte("two"), "text/plain", "")
+
 	other := tenant.WithTenant(ctx, "100002")
-	result, err := s.DeleteAttaches(other, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Attach.Id}})
+	result, err := s.DeleteAttaches(other, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Id}})
 	require.NoError(t, err)
 	require.Equal(t, "not_found", result.Results[0].State)
+
 	base := s.svcCtx.DefaultProvider
-	s.svcCtx.DefaultProvider = selectiveDeleteProvider{base, first.Attach.Name}
-	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Attach.Id, second.Attach.Id}})
+	s.svcCtx.DefaultProvider = selectiveDeleteProvider{base, first.Name}
+	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Id, second.Id}})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, result.Affected)
 	require.Equal(t, "object_failed", result.Results[0].State)
 	require.Equal(t, "deleted", result.Results[1].State)
+
 	s.svcCtx.DefaultProvider = base
 	require.NoError(t, s.svcCtx.DB.Callback().Update().Before("gorm:update").Register("fixture_metadata_failure", func(tx *gorm.DB) {
 		if tx.Statement.Table == "blade_attach" {
 			tx.AddError(errors.New("synthetic metadata update failure"))
 		}
 	}))
-	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Attach.Id}})
+	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Id}})
 	require.NoError(t, err)
 	require.Equal(t, "metadata_failed", result.Results[0].State)
 	require.NoError(t, s.svcCtx.DB.Callback().Update().Remove("fixture_metadata_failure"))
-	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Attach.Id, second.Attach.Id, 12345}})
+
+	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Id, second.Id, 12345}})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, result.Affected)
 	require.Equal(t, "not_found", result.Results[2].State)
-	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Attach.Id, first.Attach.Id}})
+
+	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{first.Id, first.Id}})
 	require.NoError(t, err)
 	require.Zero(t, result.Affected)
 	require.Len(t, result.Results, 1)
 	require.Equal(t, "already_deleted", result.Results[0].State)
+
 	// 无原始归属的记录不得被当前启用存储接管。
 	legacy := model.Attach{ID: 98765, TenantID: "100001", Name: "100001/20261109/legacy.txt", Status: 1}
 	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Create(&legacy).Error)
-	_, err = s.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: legacy.Name})
+	_, err = s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: legacy.Name})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	result, err = s.DeleteAttaches(ctx, &resourcev1.DeleteAttachesRequest{Ids: []int64{legacy.ID.Int64()}})
 	require.NoError(t, err)
@@ -245,26 +271,42 @@ func TestStorage_PartialFailuresRetryAndMetadataFailure(t *testing.T) {
 
 // TestStorage_LegacyBindingIsExplicitAndOneTime 验证存量只能经人工指定原存储且校验对象后绑定一次。
 func TestStorage_LegacyBindingIsExplicitAndOneTime(t *testing.T) {
-	s, ctx := storageFixture(t)
-	upload, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "legacy.txt", Content: []byte("legacy bytes")})
-	require.NoError(t, err)
-	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).Where("id = ?", upload.Attach.Id).Update("storage_fingerprint", "").Error)
-	_, err = s.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: upload.Attach.Name})
+	s, ctx, mockS3 := storageFixture(t)
+	upload := directUploadTestFile(t, s, ctx, "", "legacy.txt", []byte("legacy bytes"), "text/plain", "")
+	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Model(&model.Attach{}).Where("id = ?", upload.Id).Update("storage_fingerprint", "").Error)
+	_, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: upload.Name})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	_, err = s.BindAttachmentStorage(tenant.WithTenant(ctx, "100002"), &resourcev1.BindAttachmentStorageRequest{Id: upload.Attach.Id})
+	_, err = s.BindAttachmentStorage(tenant.WithTenant(ctx, "100002"), &resourcev1.BindAttachmentStorageRequest{Id: upload.Id})
 	require.Equal(t, codes.NotFound, status.Code(err))
-	bound, err := s.BindAttachmentStorage(ctx, &resourcev1.BindAttachmentStorageRequest{Id: upload.Attach.Id})
+
+	mockS3.ResetCounts()
+	bound, err := s.BindAttachmentStorage(ctx, &resourcev1.BindAttachmentStorageRequest{Id: upload.Id})
 	require.NoError(t, err)
 	require.Equal(t, "default", bound.Attach.StorageState)
-	_, err = s.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: upload.Attach.Name})
+	require.Zero(t, mockS3.FullGetCount(), "BindAttachmentStorage 应通过 HEAD 校验对象大小")
+
+	link, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: upload.Name})
 	require.NoError(t, err)
-	_, err = s.BindAttachmentStorage(ctx, &resourcev1.BindAttachmentStorageRequest{Id: upload.Attach.Id})
+	resp, body := httpGetTestURL(t, link.GetUrl())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "legacy bytes", string(body))
+
+	_, err = s.BindAttachmentStorage(ctx, &resourcev1.BindAttachmentStorageRequest{Id: upload.Id})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
 	missing := model.Attach{ID: 98766, TenantID: "100001", Name: "100001/20261109/missing.txt", AttachSize: 1, Status: 1}
 	require.NoError(t, s.svcCtx.DB.WithContext(ctx).Create(&missing).Error)
 	_, err = s.BindAttachmentStorage(ctx, &resourcev1.BindAttachmentStorageRequest{Id: missing.ID.Int64()})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	unused, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{Category: "memory", OssCode: "possibly-legacy"})
+
+	unused, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+		Category:   "minio",
+		OssCode:    "possibly-legacy",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  osstest.DefaultAccessKey,
+		SecretKey:  osstest.DefaultSecretKey,
+		BucketName: "unused-bucket",
+	})
 	require.NoError(t, err)
 	_, err = s.DeleteOssConfigs(ctx, &resourcev1.DeleteOssConfigsRequest{Ids: []int64{unused.Id}})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), "待核对附件可能引用任一历史配置，不能提前删除")
@@ -280,17 +322,19 @@ func TestStorage_SaveOssConfigRefreshesUpdateUser(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
 	require.NoError(t, db.Use(database.NewAuditPlugin()))
-	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
-	s, _ := storageFixtureForDB(t, db)
+	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}, &model.AttachUploadSession{}))
+	s, _, mockS3 := storageFixtureForDB(t, db)
 
 	creatorCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 101, DeptID: 201})
 	editorCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 303, DeptID: 404})
 
 	created, err := s.SaveOssConfig(creatorCtx, &resourcev1.SaveOssConfigRequest{
-		Category:  "local",
-		OssCode:   "audit-save",
-		BaseDir:   filepath.Join(s.svcCtx.Config.OSS.BaseDir, "audit-save"),
-		SecretKey: "first-key",
+		Category:   "minio",
+		OssCode:    "audit-save",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  osstest.DefaultAccessKey,
+		SecretKey:  "first-key",
+		BucketName: "audit-bucket",
 	})
 	require.NoError(t, err)
 
@@ -302,11 +346,13 @@ func TestStorage_SaveOssConfigRefreshesUpdateUser(t *testing.T) {
 
 	time.Sleep(5 * time.Millisecond)
 	_, err = s.SaveOssConfig(editorCtx, &resourcev1.SaveOssConfigRequest{
-		Id:       created.Id,
-		Category: "local",
-		OssCode:  "audit-save",
-		BaseDir:  before.BaseDir,
-		Remark:   "updated-by-editor",
+		Id:         created.Id,
+		Category:   "minio",
+		OssCode:    "audit-save",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  osstest.DefaultAccessKey,
+		BucketName: "audit-bucket",
+		Remark:     "updated-by-editor",
 	})
 	require.NoError(t, err)
 
@@ -319,57 +365,31 @@ func TestStorage_SaveOssConfigRefreshesUpdateUser(t *testing.T) {
 	require.True(t, before.CreateTime.Equal(after.CreateTime))
 }
 
-// TestStorage_H7_LocalSandboxAndEmptyRootRejected 验证动态 local 存储根目录沙箱拦截路径穿越、符号链接逃逸与未配置根目录场景。
-func TestStorage_H7_LocalSandboxAndEmptyRootRejected(t *testing.T) {
-	s, ctx := storageFixture(t)
-	outside := t.TempDir()
-	for _, bad := range []string{
-		outside,
-		s.svcCtx.Config.OSS.BaseDir,
-		filepath.Join(s.svcCtx.Config.OSS.BaseDir, "..", filepath.Base(outside)),
-	} {
+// TestStorage_H7_RemovedDriversRejected 验证 SaveOssConfig 严格拒绝已退出的 local/memory 驱动。
+func TestStorage_H7_RemovedDriversRejected(t *testing.T) {
+	s, ctx, mockS3 := storageFixture(t)
+	for _, badCategory := range []string{"local", "memory", "3", "4"} {
 		_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-			Category:  "local",
-			OssCode:   "escape",
-			BaseDir:   bad,
-			SecretKey: "k",
+			Category:   badCategory,
+			OssCode:    "removed-" + badCategory,
+			Endpoint:   mockS3.URL(),
+			AccessKey:  osstest.DefaultAccessKey,
+			SecretKey:  osstest.DefaultSecretKey,
+			BucketName: "blade",
+			BaseDir:    t.TempDir(),
 		})
-		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject base_dir=%s", bad)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject category=%s", badCategory)
 	}
-
-	// 符号链接逃逸拦截
-	link := filepath.Join(s.svcCtx.Config.OSS.BaseDir, "sym-escape")
-	if symErr := os.Symlink(outside, link); symErr == nil {
-		_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-			Category:  "local",
-			OssCode:   "sym-escape",
-			BaseDir:   filepath.Join(link, "sub"),
-			SecretKey: "k",
-		})
-		require.Equal(t, codes.InvalidArgument, status.Code(err))
-	}
-
-	// 服务端未配置 BaseDir 时拒绝动态 local 配置
-	s.svcCtx.Config.OSS.BaseDir = ""
-	_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Category:  "local",
-		OssCode:   "no-root",
-		BaseDir:   filepath.Join(outside, "sub"),
-		SecretKey: "k",
-	})
-	require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 // TestStorage_H6_S3EndpointValidationAndAllowlist 验证 S3/MinIO 保存期 SSRF 拦截与静态 Allowlist 放行。
 func TestStorage_H6_S3EndpointValidationAndAllowlist(t *testing.T) {
-	s, ctx := storageFixture(t)
-	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer mockS3.Close()
+	s, ctx, mockS3 := storageFixture(t)
+	// 关闭 AllowPrivateEndpoint 以验证真实 SSRF 阻断。
+	s.svcCtx.Config.OSS.AllowPrivateEndpoint = false
 
 	for _, badEndpoint := range []string{
-		mockS3.URL,
+		mockS3.URL(),
 		"http://127.0.0.1:9000",
 		"http://169.254.169.254",
 		"http://[fe80::1]:9000",
@@ -386,13 +406,13 @@ func TestStorage_H6_S3EndpointValidationAndAllowlist(t *testing.T) {
 	}
 
 	// 仅在服务端静态配置 AllowedEndpointHosts 放行指定内网/回环主机时允许保存
-	u, err := url.Parse(mockS3.URL)
+	u, err := url.Parse(mockS3.URL())
 	require.NoError(t, err)
 	s.svcCtx.Config.OSS.AllowedEndpointHosts = []string{u.Host}
 	saved, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
 		Category:   "minio",
 		OssCode:    "allowlisted",
-		Endpoint:   mockS3.URL,
+		Endpoint:   mockS3.URL(),
 		AccessKey:  "ak",
 		SecretKey:  "sk",
 		BucketName: "bucket",
@@ -401,87 +421,15 @@ func TestStorage_H6_S3EndpointValidationAndAllowlist(t *testing.T) {
 	require.Greater(t, saved.Id, int64(0))
 }
 
-// TestStorage_M8_PutFileNoTxDuringIOAndCompensation 验证 PutFile 外部 I/O 在事务外执行且配置并发切换/入库失败时补偿清理对象。
-func TestStorage_M8_PutFileNoTxDuringIOAndCompensation(t *testing.T) {
-	s, ctx := storageFixture(t)
-	cfg1, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Category: "local", OssCode: "c1", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "m8-1"), SecretKey: "k1",
-	})
-	require.NoError(t, err)
-	cfg2, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Category: "local", OssCode: "c2", BaseDir: filepath.Join(s.svcCtx.Config.OSS.BaseDir, "m8-2"), SecretKey: "k2",
-	})
-	require.NoError(t, err)
-	_, err = s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: cfg1.Id})
-	require.NoError(t, err)
-
-	var row1 model.OssConfig
-	require.NoError(t, s.svcCtx.DB.WithContext(ctx).First(&row1, cfg1.Id).Error)
-	realP, err := s.providerForConfig(ctx, row1)
-	require.NoError(t, err)
-	s.svcCtx.InvalidateTenantProvider("100001")
-
-	rawCfg, _ := json.Marshal(modelStorageConfig(row1, s.svcCtx.Config.OSS))
-	h := sha256.Sum256(rawCfg)
-	cacheKey := "100001:" + row1.ID.String() + ":" + hex.EncodeToString(h[:])
-
-	var uploadedKey string
-	switchProbe := &m8ProbeProvider{
-		Provider: realP,
-		afterPut: func(f *oss.OssFile) {
-			uploadedKey = f.Name
-			// SQLite 单连接下若 PutObject 仍在 DB 事务内，此处的 EnableOssConfig 会直接死锁或超时失败
-			_, switchErr := s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: cfg2.Id})
-			require.NoError(t, switchErr)
-		},
-	}
-	_, err = s.svcCtx.LoadStorageProvider(cacheKey, func() (oss.Provider, error) { return switchProbe, nil })
-	require.NoError(t, err)
-
-	_, err = s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "switched.txt", Content: []byte("body")})
-	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	require.NotEmpty(t, uploadedKey)
-	_, statErr := os.Stat(filepath.Join(row1.BaseDir, filepath.FromSlash(uploadedKey)))
-	require.True(t, os.IsNotExist(statErr), "配置并发切换导致入库校验失败后必须补偿删除对象")
-
-	// 验证普通入库失败时也通过事务外补偿删除清理对象
-	require.NoError(t, s.svcCtx.DB.Callback().Create().Before("gorm:create").Register("m8_fail_attach_create", func(tx *gorm.DB) {
-		if tx.Statement.Table == "blade_attach" {
-			tx.AddError(errors.New("synthetic insert attach failure"))
-		}
-	}))
-	_, err = s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "comp.txt", Content: []byte("body")})
-	require.Equal(t, codes.Internal, status.Code(err))
-	require.NoError(t, s.svcCtx.DB.Callback().Create().Remove("m8_fail_attach_create"))
-
-	entries, err := filepath.Glob(filepath.Join(row1.BaseDir, "*", "*", "*_comp.txt"))
-	require.NoError(t, err)
-	require.Empty(t, entries, "入库失败后必须通过事务外补偿删除清理对象")
-}
-
-type m8ProbeProvider struct {
-	oss.Provider
-	afterPut func(*oss.OssFile)
-}
-
-func (p *m8ProbeProvider) PutObject(ctx context.Context, originalFilename string, reader io.Reader, size int64, contentType string) (*oss.OssFile, error) {
-	out, err := p.Provider.PutObject(ctx, originalFilename, reader, size, contentType)
-	if err == nil && p.afterPut != nil {
-		p.afterPut(out)
-	}
-	return out, err
-}
-
 // TestStorage_M9_PresignExpiresBounds 验证 GetPresignedURL 对 expires 上下限与溢出保护。
 func TestStorage_M9_PresignExpiresBounds(t *testing.T) {
-	s, ctx := storageFixture(t)
-	up, err := s.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "doc.txt", Content: []byte("hello")})
-	require.NoError(t, err)
+	s, ctx, _ := storageFixture(t)
+	up := directUploadTestFile(t, s, ctx, "", "doc.txt", []byte("hello"), "text/plain", "")
 
 	for _, badExp := range []int64{-1, -60, oss.MaxPresignExpiresSeconds + 1, math.MaxInt64} {
 		_, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
 			Method:    "GET",
-			ObjectKey: up.Attach.Name,
+			ObjectKey: up.Name,
 			Expires:   badExp,
 		})
 		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject expires=%d", badExp)
@@ -489,21 +437,24 @@ func TestStorage_M9_PresignExpiresBounds(t *testing.T) {
 
 	okResp, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
 		Method:    "GET",
-		ObjectKey: up.Attach.Name,
+		ObjectKey: up.Name,
 		Expires:   oss.MaxPresignExpiresSeconds,
 	})
 	require.NoError(t, err)
 	require.Equal(t, oss.MaxPresignExpiresSeconds, okResp.Expires)
+	require.True(t, okResp.Direct)
 }
 
 // TestStorage_PreReadDriftRejected 验证 SaveOssConfig 与 EnableOssConfig 在事务外校验期间发生并发配置漂移时拒绝落库。
 func TestStorage_PreReadDriftRejected(t *testing.T) {
-	s, ctx := storageFixture(t)
+	s, ctx, mockS3 := storageFixture(t)
 	saved, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Category:  "local",
-		OssCode:   "drift-test",
-		BaseDir:   filepath.Join(s.svcCtx.Config.OSS.BaseDir, "drift-1"),
-		SecretKey: "secret-1",
+		Category:   "minio",
+		OssCode:    "drift-test",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  osstest.DefaultAccessKey,
+		SecretKey:  osstest.DefaultSecretKey,
+		BucketName: "drift-1",
 	})
 	require.NoError(t, err)
 
@@ -515,17 +466,19 @@ func TestStorage_PreReadDriftRejected(t *testing.T) {
 		if _, hasLock := tx.Statement.Clauses["FOR"]; hasLock && injected.CompareAndSwap(false, true) {
 			_ = tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx).
 				Model(&model.OssConfig{}).Where("id = ?", saved.Id).
-				Update("base_dir", filepath.Join(s.svcCtx.Config.OSS.BaseDir, "drift-2")).Error
+				Update("bucket_name", "drift-2").Error
 		}
 	}))
 	defer func() { _ = s.svcCtx.DB.Callback().Query().Remove("inject_oss_drift") }()
 
 	_, err = s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Id:       saved.Id,
-		Category: "local",
-		OssCode:  "drift-test",
-		BaseDir:  filepath.Join(s.svcCtx.Config.OSS.BaseDir, "drift-1"),
-		Remark:   "concurrent-edit",
+		Id:         saved.Id,
+		Category:   "minio",
+		OssCode:    "drift-test",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  osstest.DefaultAccessKey,
+		BucketName: "drift-1",
+		Remark:     "concurrent-edit",
 	})
 	require.Equal(t, codes.Aborted, status.Code(err))
 

@@ -63,30 +63,14 @@ func (r *testResource) ValidateCommerceCover(ctx context.Context, req *rv1.Regis
 	return r.RegisterCommerceAsset(ctx, req, o...)
 }
 
-// SignCommerceAsset 返回隔离合成下载结果。
+// SignCommerceAsset 返回隔离合成 S3/MinIO 60 秒预签名直链。
 func (r *testResource) SignCommerceAsset(ctx context.Context, req *rv1.SignCommerceAssetRequest, _ ...grpc.CallOption) (*rv1.SignCommerceAssetResponse, error) {
 	if r.fail {
 		return nil, errors.New("synthetic resource failure")
 	}
-	return &rv1.SignCommerceAssetResponse{Url: "/synthetic-signed-resource?expires=60", ExpiresIn: 60}, nil
-}
-
-// PutCommerceCover 返回隔离合成封面上传结果。
-func (r *testResource) PutCommerceCover(_ context.Context, _ *rv1.PutCommerceCoverRequest, _ ...grpc.CallOption) (*rv1.RegisterCommerceAssetResponse, error) {
-	if r.fail {
-		return nil, errors.New("synthetic resource failure")
-	}
-	return &rv1.RegisterCommerceAssetResponse{AttachId: 9007199254740993}, nil
-}
-
-// GetCommerceCover 返回隔离合成封面图片内容。
-func (r *testResource) GetCommerceCover(_ context.Context, _ *rv1.RegisterCommerceAssetRequest, _ ...grpc.CallOption) (*rv1.GetCommerceCoverResponse, error) {
-	if r.fail {
-		return nil, errors.New("synthetic resource failure")
-	}
-	return &rv1.GetCommerceCoverResponse{
-		ContentType: "image/png",
-		Content:     []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+	return &rv1.SignCommerceAssetResponse{
+		Url:       "https://oss.example.test/blade/shop/20261211/synthetic.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&response-content-disposition=attachment",
+		ExpiresIn: 60,
 	}, nil
 }
 
@@ -424,14 +408,24 @@ func exerciseFiles(t *testing.T, s *Server) {
 	wantCode(t, e, xerr.CommerceNotFound)
 	download, e := s.GetMyDownload(buyer, &v1.IDRequest{Id: id})
 	must(t, e)
-	if download.ExpiresIn != 60 {
-		t.Fatal("TTL")
+	if download.ExpiresIn != 60 || !strings.HasPrefix(download.Url, "https://oss.example.test/") || download.DisplayName != "synthetic.txt" {
+		t.Fatalf("unexpected S3 download result: %+v", download)
+	}
+	var entRow model.Entitlement
+	must(t, s.db.WithContext(buyer).Table("blade_commerce_entitlement").Where("id = ?", id).Take(&entRow).Error)
+	if entRow.DownloadCount != 1 || entRow.FirstDownloadedAt == nil {
+		t.Fatalf("expected download_count=1 and first_downloaded_at set, got count=%d first=%v", entRow.DownloadCount, entRow.FirstDownloadedAt)
 	}
 	resource := s.files.Resource.(*testResource)
 	resource.fail = true
 	_, e = s.GetMyDownload(buyer, &v1.IDRequest{Id: id})
 	wantCode(t, e, xerr.CommerceFileUnavailable)
 	resource.fail = false
+	var entAfterFail model.Entitlement
+	must(t, s.db.WithContext(buyer).Table("blade_commerce_entitlement").Where("id = ?", id).Take(&entAfterFail).Error)
+	if entAfterFail.DownloadCount != 1 {
+		t.Fatalf("failed download must not increment download_count, got %d", entAfterFail.DownloadCount)
+	}
 	resource.version = "resource-v2"
 	detail, e := s.GetProduct(ctx, &v1.IDRequest{Id: p})
 	must(t, e)

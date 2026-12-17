@@ -2,10 +2,8 @@
 package handler
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,7 +58,6 @@ func (s *resourceIdentityStub) GetUserRoutes(context.Context, *systemv1.GetUserR
 type resourceClientMock struct {
 	resourcev1.ResourceServiceClient
 
-	lastPutFileReq      *resourcev1.PutFileRequest
 	lastInitReq         *resourcev1.InitDirectUploadRequest
 	lastCompleteReq     *resourcev1.CompleteDirectUploadRequest
 	lastAbortReq        *resourcev1.AbortDirectUploadRequest
@@ -72,22 +69,6 @@ type resourceClientMock struct {
 
 	presignedResp *resourcev1.GetPresignedURLResponse
 	presignedErr  error
-}
-
-func (m *resourceClientMock) PutFile(_ context.Context, req *resourcev1.PutFileRequest, _ ...grpc.CallOption) (*resourcev1.PutFileResponse, error) {
-	m.lastPutFileReq = req
-	return &resourcev1.PutFileResponse{
-		Attach: &resourcev1.AttachInfo{
-			Id:           88002,
-			TenantId:     "000000",
-			Name:         "000000/20261210/" + req.GetOriginalFilename(),
-			OriginalName: req.GetOriginalFilename(),
-			Remark:       req.GetRemark(),
-			AttachSize:   req.GetSize(),
-			ContentType:  req.GetContentType(),
-			Status:       1,
-		},
-	}, nil
 }
 
 func (m *resourceClientMock) GetUploadChannel(context.Context, *resourcev1.GetUploadChannelRequest, ...grpc.CallOption) (*resourcev1.GetUploadChannelResponse, error) {
@@ -437,9 +418,9 @@ func TestResourceGateway_AttachCRUDAndPermissions(t *testing.T) {
 	require.Equal(t, "******", vo.SecretKey)
 }
 
-func TestResourceGateway_PutFileRemark_UploadChannel_And_Summary(t *testing.T) {
-	// 1. 无权限普通登录用户可调用 upload-channel 与 put-file，但 attach/summary 被 403 拦截
-	basicServer, basicMock, basicToken := setupResourceGatewayHTTP(t, nil)
+func TestResourceGateway_UploadChannel_Summary_And_RemovedLegacyEndpoints(t *testing.T) {
+	// 1. 无权限普通登录用户可调用 upload-channel，但 attach/summary 被 403 拦截
+	basicServer, _, basicToken := setupResourceGatewayHTTP(t, nil)
 
 	chRec := doResourceGW(basicServer, http.MethodGet, "/blade-resource/oss/endpoint/upload-channel", "", basicToken)
 	require.Equal(t, http.StatusOK, chRec.Code)
@@ -462,33 +443,12 @@ func TestResourceGateway_PutFileRemark_UploadChannel_And_Summary(t *testing.T) {
 	noPermSummary := doResourceGW(basicServer, http.MethodGet, "/blade-resource/attach/summary", "", basicToken)
 	require.Equal(t, http.StatusForbidden, noPermSummary.Code)
 
-	// 2. put-file multipart 透传 remark
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	part, err := mw.CreateFormFile("file", "note.txt")
-	require.NoError(t, err)
-	_, err = part.Write([]byte("hello"))
-	require.NoError(t, err)
-	require.NoError(t, mw.WriteField("remark", "本地代理备注"))
-	require.NoError(t, mw.Close())
+	// 2. 已下线的旧代理上传与内容读取端点均返回 404
+	removedPut := doResourceGW(basicServer, http.MethodPost, "/blade-resource/oss/endpoint/put-file", "", basicToken)
+	require.Equal(t, http.StatusNotFound, removedPut.Code)
 
-	putReq := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", &body)
-	putReq.RemoteAddr = "198.51.100.77:54321"
-	putReq.Header.Set("Blade-Tenant-Id", "000000")
-	putReq.Header.Set("Blade-Auth", "bearer "+basicToken)
-	putReq.Header.Set("Content-Type", mw.FormDataContentType())
-	putRec := httptest.NewRecorder()
-	basicServer.ServeHTTP(putRec, putReq)
-	require.Equal(t, http.StatusOK, putRec.Code)
-	require.NotNil(t, basicMock.lastPutFileReq)
-	require.Equal(t, "本地代理备注", basicMock.lastPutFileReq.GetRemark())
-	var putEnv struct {
-		Code int          `json:"code"`
-		Data AttachInfoVO `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(putRec.Body.Bytes(), &putEnv))
-	require.Equal(t, 200, putEnv.Code)
-	require.Equal(t, "本地代理备注", putEnv.Data.Remark)
+	removedGet := doResourceGW(basicServer, http.MethodGet, "/blade-resource/attach/content?key=000000/demo.png", "", basicToken)
+	require.Equal(t, http.StatusNotFound, removedGet.Code)
 
 	// 3. attach:list 角色可调用 attach/summary
 	listServer, _, listToken := setupResourceGatewayHTTP(t, []string{"attach:list"})

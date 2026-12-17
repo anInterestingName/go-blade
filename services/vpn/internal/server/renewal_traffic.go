@@ -220,6 +220,17 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_load_account", vpnWorkerErrorCategory(err))
 		return err
 	}
+	pending, err := hasLifecycleOperation(ctx, s.db, account)
+	if err != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_check_account_operation", vpnWorkerErrorCategory(err))
+		return err
+	}
+	if pending {
+		return nil
+	}
+	if account.isFrozen() {
+		return failTrafficState(ctx, s.db, row, trafficElapsed, "account_frozen")
+	}
 	if row.RemoteCreatedAt == "" || row.RemoteCreatedAt != account.RemoteCreatedAt {
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_load_account", "remote_created_at_mismatch")
 		return marzban.ErrResponse
@@ -232,6 +243,9 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 	if snapshot.Username != account.Username || snapshot.CreatedAt != account.RemoteCreatedAt {
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_panel_account", "account_snapshot_mismatch")
 		return marzban.ErrResponse
+	}
+	if snapshot.Status == "disabled" {
+		return failTrafficState(ctx, s.db, row, trafficElapsed, "account_frozen")
 	}
 	if snapshot.Status == "on_hold" {
 		return nil
@@ -304,6 +318,16 @@ func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, sn
 		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
 			return err
 		}
+		var freshAcct accountBinding
+		if err := ownerAccounts(ctx, tx, row.OwnerUserID).Where("id = ?", *row.VPNAccountID).Take(&freshAcct).Error; err != nil {
+			return err
+		}
+		if pending, err := hasLifecycleOperation(ctx, tx, freshAcct); err != nil || pending {
+			return err
+		}
+		if freshAcct.isFrozen() {
+			return failTrafficState(ctx, tx, *row, trafficElapsed, "account_frozen")
+		}
 		root, err := renewalRoot(ctx, tx, *row)
 		if err != nil || root.serviceExpiry() != *snapshot.ExpiresAt || root.serviceExpiry() < row.ExpiresAt {
 			return err
@@ -350,5 +374,17 @@ func updateTrafficState(ctx context.Context, db *gorm.DB, row subscription, stat
 	return subscriptionRows(ctx, db).Where("id = ? AND lease_token = ? AND status = ? AND traffic_state = ?",
 		row.ID, row.LeaseToken, subscriptionDelivered, row.TrafficState).Updates(map[string]any{
 		"traffic_state": state, "traffic_next_attempt": nil, "lease_token": 0, "update_time": time.Now().UTC(), "update_user": 0,
+	}).Error
+}
+
+func failTrafficState(ctx context.Context, db *gorm.DB, row subscription, state int16, failureCode string) error {
+	return subscriptionRows(ctx, db).Where("id = ? AND lease_token = ? AND status = ? AND traffic_state = ?",
+		row.ID, row.LeaseToken, subscriptionDelivered, row.TrafficState).Updates(map[string]any{
+		"traffic_state":        state,
+		"failure_code":         failureCode,
+		"traffic_next_attempt": nil,
+		"lease_token":          0,
+		"update_time":          time.Now().UTC(),
+		"update_user":          0,
 	}).Error
 }

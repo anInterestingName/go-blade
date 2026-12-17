@@ -1,4 +1,4 @@
-// Package oss 提供多租户隔离的统一对象存储抽象层，支持本地/内存存储驱动与标准 S3/MinIO 协议驱动。
+// Package oss 提供多租户隔离的统一对象存储抽象层，基于标准 S3/MinIO 协议驱动实现。
 package oss
 
 import (
@@ -51,6 +51,12 @@ type S3Provider struct {
 func NewS3Provider(cfg Config) (*S3Provider, error) {
 	hasExplicitPublic := strings.TrimSpace(cfg.PublicEndpoint) != ""
 	normalized := cfg.normalize()
+	if normalized.Driver == "" {
+		normalized.Driver = DriverS3
+	}
+	if normalized.Driver != DriverS3 && normalized.Driver != DriverMinIO {
+		return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf("不支持的对象存储驱动类型: %s", cfg.Driver))
+	}
 	if normalized.Endpoint == "" {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "S3/MinIO 存储驱动缺少 endpoint 配置")
 	}
@@ -399,7 +405,14 @@ func (p *S3Provider) StatObject(ctx context.Context, objectKey string) (*ObjectI
 	return &ObjectInfo{
 		Size:        resp.ContentLength,
 		ContentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
+		ETag:        normalizeETag(resp.Header.Get("ETag")),
 	}, nil
+}
+
+// normalizeETag 清理 S3/MinIO 响应头中的 ETag（去除首尾空白与双引号）。
+func normalizeETag(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	return strings.TrimSpace(strings.Trim(trimmed, `"`))
 }
 
 // ReadObjectHead 使用 Range 请求向内网 S3/MinIO 端点仅读取对象前 maxBytes 字节供魔数探测，兼容 200 与 206 响应。
@@ -521,6 +534,10 @@ func (p *S3Provider) PresignedPutURLWithOptions(ctx context.Context, originalFil
 
 	signedHeaders := make(map[string]string)
 	requiredHeaders := make(map[string]string)
+	if opts.CreateOnly {
+		signedHeaders["if-none-match"] = "*"
+		requiredHeaders["if-none-match"] = "*"
+	}
 	if opts.ContentLength > 0 {
 		lenStr := strconv.FormatInt(opts.ContentLength, 10)
 		signedHeaders["content-length"] = lenStr

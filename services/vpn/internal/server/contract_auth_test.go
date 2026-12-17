@@ -73,7 +73,7 @@ func TestVPNAndFulfillmentContractLoad(t *testing.T) {
 
 	vpnSvc, ok := reg.Service(v1.VPNService_ServiceDesc.ServiceName)
 	require.True(t, ok)
-	require.Len(t, vpnSvc.Methods, 30)
+	require.Len(t, vpnSvc.Methods, 34)
 	require.Equal(t, "vpn", vpnSvc.LogicalService)
 	require.True(t, vpnSvc.GatewayExposed)
 	require.Equal(t, contract.BackendAuthRealtimeResolve, vpnSvc.BackendAuthMode)
@@ -110,9 +110,22 @@ func TestVPNAndFulfillmentContractLoad(t *testing.T) {
 	require.Equal(t, contract.ResponseModeVOAdapter, changeMethod.HTTP.ResponseMode)
 	require.Equal(t, contract.ErrorProfileVPNManaged, changeMethod.HTTP.ErrorProfile)
 	require.True(t, changeMethod.HTTP.BeforeInvokeHook)
-	require.Len(t, changeMethod.HTTP.AdditionalBindings, 3)
+	require.Len(t, changeMethod.HTTP.AdditionalBindings, 4)
 	require.Equal(t, contract.PermissionModeAny, changeMethod.Auth.PermissionMode)
 	require.Equal(t, "owner_user_id", changeMethod.Auth.TargetUserField)
+
+	revokeAcctMethod, ok := reg.Method(v1.VPNService_RevokeAccountSubscription_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, []string{v1.PermissionAccountState}, revokeAcctMethod.Auth.Permissions)
+
+	deleteAcctMethod, ok := reg.Method(v1.VPNService_DeleteAccount_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, []string{v1.PermissionAccountDelete}, deleteAcctMethod.Auth.Permissions)
+
+	revokeSelfLinkMethod, ok := reg.Method(v1.VPNService_RevokeMySubscriptionLink_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, contract.PermissionModeAll, revokeSelfLinkMethod.Auth.PermissionMode)
+	require.Equal(t, []string{v1.PermissionSubscriptionView, v1.PermissionSubscriptionLink}, revokeSelfLinkMethod.Auth.Permissions)
 
 	fulSvc, ok := reg.Service(fulfillmentv1.FulfillmentService_ServiceDesc.ServiceName)
 	require.True(t, ok)
@@ -679,4 +692,62 @@ func TestVPNContractAuth_SingleResolveBusinessAccessPerRequest(t *testing.T) {
 	_, err = srv.GetPanelStatus(directCtx, &v1.GetPanelStatusRequest{})
 	require.NoError(t, err)
 	require.Len(t, calls, 1)
+
+	// 5. 新增生命周期契约鉴权：RevokeAccountSubscription / DeleteAccount / RevokeMySubscriptionLink。
+	t.Run("LifecycleContractAuth", func(t *testing.T) {
+		var allowPerms map[string]bool
+		lifecycleSrv := New(contractAuthAccessStub{fn: func(_ context.Context, req *systemv1.ResolveBusinessAccessRequest) (*systemv1.ResolveBusinessAccessResponse, error) {
+			if !allowPerms[req.GetPermission()] {
+				return nil, status.Error(codes.PermissionDenied, "denied")
+			}
+			return &systemv1.ResolveBusinessAccessResponse{Allowed: true, AllData: true, UserId: 1, DeptId: 2}, nil
+		}}, nil, nil)
+		lifecycleInterceptor, err := NewVPNContractAuthInterceptor(lifecycleSrv.ContractAuthorizer())
+		require.NoError(t, err)
+
+		allowPerms = map[string]bool{v1.PermissionAccountState: true}
+		_, err = lifecycleInterceptor(
+			incomingContractCtx("100001", "1"),
+			&v1.RevokeAccountSubscriptionRequest{AccountId: 101},
+			&grpc.UnaryServerInfo{FullMethod: v1.VPNService_RevokeAccountSubscription_FullMethodName},
+			func(context.Context, any) (any, error) { return &v1.AccountView{}, nil },
+		)
+		require.NoError(t, err)
+
+		_, err = lifecycleInterceptor(
+			incomingContractCtx("100001", "1"),
+			&v1.DeleteAccountRequest{AccountId: 101},
+			&grpc.UnaryServerInfo{FullMethod: v1.VPNService_DeleteAccount_FullMethodName},
+			func(context.Context, any) (any, error) { return &v1.DeleteAccountResponse{}, nil },
+		)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		allowPerms = map[string]bool{v1.PermissionAccountDelete: true}
+		_, err = lifecycleInterceptor(
+			incomingContractCtx("100001", "1"),
+			&v1.DeleteAccountRequest{AccountId: 101},
+			&grpc.UnaryServerInfo{FullMethod: v1.VPNService_DeleteAccount_FullMethodName},
+			func(context.Context, any) (any, error) { return &v1.DeleteAccountResponse{}, nil },
+		)
+		require.NoError(t, err)
+
+		// RevokeMySubscriptionLink 要求 ALL：缺少 vpn:subscription:link 必须拒绝。
+		allowPerms = map[string]bool{v1.PermissionSubscriptionView: true}
+		_, err = lifecycleInterceptor(
+			incomingContractCtx("100001", "1"),
+			&v1.RevokeMySubscriptionLinkRequest{},
+			&grpc.UnaryServerInfo{FullMethod: v1.VPNService_RevokeMySubscriptionLink_FullMethodName},
+			func(context.Context, any) (any, error) { return &v1.SubscriptionLink{}, nil },
+		)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+		allowPerms = map[string]bool{v1.PermissionSubscriptionView: true, v1.PermissionSubscriptionLink: true}
+		_, err = lifecycleInterceptor(
+			incomingContractCtx("100001", "1"),
+			&v1.RevokeMySubscriptionLinkRequest{},
+			&grpc.UnaryServerInfo{FullMethod: v1.VPNService_RevokeMySubscriptionLink_FullMethodName},
+			func(context.Context, any) (any, error) { return &v1.SubscriptionLink{}, nil },
+		)
+		require.NoError(t, err)
+	})
 }

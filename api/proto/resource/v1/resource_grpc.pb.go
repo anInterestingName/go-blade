@@ -22,11 +22,7 @@ const (
 	ResourceService_RegisterCommerceAsset_FullMethodName = "/resource.v1.ResourceService/RegisterCommerceAsset"
 	ResourceService_SignCommerceAsset_FullMethodName     = "/resource.v1.ResourceService/SignCommerceAsset"
 	ResourceService_ValidateCommerceCover_FullMethodName = "/resource.v1.ResourceService/ValidateCommerceCover"
-	ResourceService_PutCommerceCover_FullMethodName      = "/resource.v1.ResourceService/PutCommerceCover"
-	ResourceService_GetCommerceCover_FullMethodName      = "/resource.v1.ResourceService/GetCommerceCover"
 	ResourceService_BindAttachmentStorage_FullMethodName = "/resource.v1.ResourceService/BindAttachmentStorage"
-	ResourceService_PutFile_FullMethodName               = "/resource.v1.ResourceService/PutFile"
-	ResourceService_GetFile_FullMethodName               = "/resource.v1.ResourceService/GetFile"
 	ResourceService_GetPresignedURL_FullMethodName       = "/resource.v1.ResourceService/GetPresignedURL"
 	ResourceService_ListAttaches_FullMethodName          = "/resource.v1.ResourceService/ListAttaches"
 	ResourceService_DeleteAttaches_FullMethodName        = "/resource.v1.ResourceService/DeleteAttaches"
@@ -54,16 +50,8 @@ type ResourceServiceClient interface {
 	SignCommerceAsset(ctx context.Context, in *SignCommerceAssetRequest, opts ...grpc.CallOption) (*SignCommerceAssetResponse, error)
 	// ValidateCommerceCover 冻结公开封面用途，禁止随后转为私有资料。
 	ValidateCommerceCover(ctx context.Context, in *RegisterCommerceAssetRequest, opts ...grpc.CallOption) (*RegisterCommerceAssetResponse, error)
-	// PutCommerceCover 直接以 public_cover 用途保存合规光栅图片。
-	PutCommerceCover(ctx context.Context, in *PutCommerceCoverRequest, opts ...grpc.CallOption) (*RegisterCommerceAssetResponse, error)
-	// GetCommerceCover 仅按租户和冻结用途返回图片。
-	GetCommerceCover(ctx context.Context, in *RegisterCommerceAssetRequest, opts ...grpc.CallOption) (*GetCommerceCoverResponse, error)
 	// BindAttachmentStorage 校验原对象存在和大小后，一次性绑定管理员指定的原配置。
 	BindAttachmentStorage(ctx context.Context, in *BindAttachmentStorageRequest, opts ...grpc.CallOption) (*BindAttachmentStorageResponse, error)
-	// PutFile 上传文件并持久化写入 blade_attach 附件元数据表。
-	PutFile(ctx context.Context, in *PutFileRequest, opts ...grpc.CallOption) (*PutFileResponse, error)
-	// GetFile 读取受租户身份或短期对象签名保护的文件内容。
-	GetFile(ctx context.Context, in *GetFileRequest, opts ...grpc.CallOption) (*GetFileResponse, error)
 	// GetPresignedURL 生成多租户隔离对象的预签名上传或下载链接。
 	GetPresignedURL(ctx context.Context, in *GetPresignedURLRequest, opts ...grpc.CallOption) (*GetPresignedURLResponse, error)
 	// ListAttaches 分页查询附件元数据列表。
@@ -78,7 +66,7 @@ type ResourceServiceClient interface {
 	DeleteOssConfigs(ctx context.Context, in *DeleteOssConfigsRequest, opts ...grpc.CallOption) (*DeleteOssConfigsResponse, error)
 	// EnableOssConfig 启用指定的多租户 OSS 存储配置（将同租户其他配置置为待启用）。
 	EnableOssConfig(ctx context.Context, in *EnableOssConfigRequest, opts ...grpc.CallOption) (*EnableOssConfigResponse, error)
-	// InitDirectUpload 初始化预签名直传会话或返回本地代理上传指引。
+	// InitDirectUpload 初始化预签名直传会话。
 	InitDirectUpload(ctx context.Context, in *InitDirectUploadRequest, opts ...grpc.CallOption) (*InitDirectUploadResponse, error)
 	// CompleteDirectUpload 核验直传对象大小与文件内容后幂等创建附件元数据。
 	CompleteDirectUpload(ctx context.Context, in *CompleteDirectUploadRequest, opts ...grpc.CallOption) (*CompleteDirectUploadResponse, error)
@@ -134,50 +122,10 @@ func (c *resourceServiceClient) ValidateCommerceCover(ctx context.Context, in *R
 	return out, nil
 }
 
-func (c *resourceServiceClient) PutCommerceCover(ctx context.Context, in *PutCommerceCoverRequest, opts ...grpc.CallOption) (*RegisterCommerceAssetResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RegisterCommerceAssetResponse)
-	err := c.cc.Invoke(ctx, ResourceService_PutCommerceCover_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *resourceServiceClient) GetCommerceCover(ctx context.Context, in *RegisterCommerceAssetRequest, opts ...grpc.CallOption) (*GetCommerceCoverResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetCommerceCoverResponse)
-	err := c.cc.Invoke(ctx, ResourceService_GetCommerceCover_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *resourceServiceClient) BindAttachmentStorage(ctx context.Context, in *BindAttachmentStorageRequest, opts ...grpc.CallOption) (*BindAttachmentStorageResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BindAttachmentStorageResponse)
 	err := c.cc.Invoke(ctx, ResourceService_BindAttachmentStorage_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *resourceServiceClient) PutFile(ctx context.Context, in *PutFileRequest, opts ...grpc.CallOption) (*PutFileResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(PutFileResponse)
-	err := c.cc.Invoke(ctx, ResourceService_PutFile_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *resourceServiceClient) GetFile(ctx context.Context, in *GetFileRequest, opts ...grpc.CallOption) (*GetFileResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetFileResponse)
-	err := c.cc.Invoke(ctx, ResourceService_GetFile_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -344,16 +292,8 @@ type ResourceServiceServer interface {
 	SignCommerceAsset(context.Context, *SignCommerceAssetRequest) (*SignCommerceAssetResponse, error)
 	// ValidateCommerceCover 冻结公开封面用途，禁止随后转为私有资料。
 	ValidateCommerceCover(context.Context, *RegisterCommerceAssetRequest) (*RegisterCommerceAssetResponse, error)
-	// PutCommerceCover 直接以 public_cover 用途保存合规光栅图片。
-	PutCommerceCover(context.Context, *PutCommerceCoverRequest) (*RegisterCommerceAssetResponse, error)
-	// GetCommerceCover 仅按租户和冻结用途返回图片。
-	GetCommerceCover(context.Context, *RegisterCommerceAssetRequest) (*GetCommerceCoverResponse, error)
 	// BindAttachmentStorage 校验原对象存在和大小后，一次性绑定管理员指定的原配置。
 	BindAttachmentStorage(context.Context, *BindAttachmentStorageRequest) (*BindAttachmentStorageResponse, error)
-	// PutFile 上传文件并持久化写入 blade_attach 附件元数据表。
-	PutFile(context.Context, *PutFileRequest) (*PutFileResponse, error)
-	// GetFile 读取受租户身份或短期对象签名保护的文件内容。
-	GetFile(context.Context, *GetFileRequest) (*GetFileResponse, error)
 	// GetPresignedURL 生成多租户隔离对象的预签名上传或下载链接。
 	GetPresignedURL(context.Context, *GetPresignedURLRequest) (*GetPresignedURLResponse, error)
 	// ListAttaches 分页查询附件元数据列表。
@@ -368,7 +308,7 @@ type ResourceServiceServer interface {
 	DeleteOssConfigs(context.Context, *DeleteOssConfigsRequest) (*DeleteOssConfigsResponse, error)
 	// EnableOssConfig 启用指定的多租户 OSS 存储配置（将同租户其他配置置为待启用）。
 	EnableOssConfig(context.Context, *EnableOssConfigRequest) (*EnableOssConfigResponse, error)
-	// InitDirectUpload 初始化预签名直传会话或返回本地代理上传指引。
+	// InitDirectUpload 初始化预签名直传会话。
 	InitDirectUpload(context.Context, *InitDirectUploadRequest) (*InitDirectUploadResponse, error)
 	// CompleteDirectUpload 核验直传对象大小与文件内容后幂等创建附件元数据。
 	CompleteDirectUpload(context.Context, *CompleteDirectUploadRequest) (*CompleteDirectUploadResponse, error)
@@ -403,20 +343,8 @@ func (UnimplementedResourceServiceServer) SignCommerceAsset(context.Context, *Si
 func (UnimplementedResourceServiceServer) ValidateCommerceCover(context.Context, *RegisterCommerceAssetRequest) (*RegisterCommerceAssetResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ValidateCommerceCover not implemented")
 }
-func (UnimplementedResourceServiceServer) PutCommerceCover(context.Context, *PutCommerceCoverRequest) (*RegisterCommerceAssetResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method PutCommerceCover not implemented")
-}
-func (UnimplementedResourceServiceServer) GetCommerceCover(context.Context, *RegisterCommerceAssetRequest) (*GetCommerceCoverResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetCommerceCover not implemented")
-}
 func (UnimplementedResourceServiceServer) BindAttachmentStorage(context.Context, *BindAttachmentStorageRequest) (*BindAttachmentStorageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BindAttachmentStorage not implemented")
-}
-func (UnimplementedResourceServiceServer) PutFile(context.Context, *PutFileRequest) (*PutFileResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method PutFile not implemented")
-}
-func (UnimplementedResourceServiceServer) GetFile(context.Context, *GetFileRequest) (*GetFileResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetFile not implemented")
 }
 func (UnimplementedResourceServiceServer) GetPresignedURL(context.Context, *GetPresignedURLRequest) (*GetPresignedURLResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPresignedURL not implemented")
@@ -538,42 +466,6 @@ func _ResourceService_ValidateCommerceCover_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ResourceService_PutCommerceCover_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(PutCommerceCoverRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ResourceServiceServer).PutCommerceCover(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ResourceService_PutCommerceCover_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ResourceServiceServer).PutCommerceCover(ctx, req.(*PutCommerceCoverRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ResourceService_GetCommerceCover_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RegisterCommerceAssetRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ResourceServiceServer).GetCommerceCover(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ResourceService_GetCommerceCover_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ResourceServiceServer).GetCommerceCover(ctx, req.(*RegisterCommerceAssetRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _ResourceService_BindAttachmentStorage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BindAttachmentStorageRequest)
 	if err := dec(in); err != nil {
@@ -588,42 +480,6 @@ func _ResourceService_BindAttachmentStorage_Handler(srv interface{}, ctx context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ResourceServiceServer).BindAttachmentStorage(ctx, req.(*BindAttachmentStorageRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ResourceService_PutFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(PutFileRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ResourceServiceServer).PutFile(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ResourceService_PutFile_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ResourceServiceServer).PutFile(ctx, req.(*PutFileRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ResourceService_GetFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetFileRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ResourceServiceServer).GetFile(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ResourceService_GetFile_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ResourceServiceServer).GetFile(ctx, req.(*GetFileRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -918,24 +774,8 @@ var ResourceService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ResourceService_ValidateCommerceCover_Handler,
 		},
 		{
-			MethodName: "PutCommerceCover",
-			Handler:    _ResourceService_PutCommerceCover_Handler,
-		},
-		{
-			MethodName: "GetCommerceCover",
-			Handler:    _ResourceService_GetCommerceCover_Handler,
-		},
-		{
 			MethodName: "BindAttachmentStorage",
 			Handler:    _ResourceService_BindAttachmentStorage_Handler,
-		},
-		{
-			MethodName: "PutFile",
-			Handler:    _ResourceService_PutFile_Handler,
-		},
-		{
-			MethodName: "GetFile",
-			Handler:    _ResourceService_GetFile_Handler,
 		},
 		{
 			MethodName: "GetPresignedURL",

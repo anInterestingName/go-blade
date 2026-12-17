@@ -32,6 +32,7 @@ var (
 	vpnManagedRPCErrOpts = vpnRPCErrorOptions{
 		unavailableMsg:      "VPN 账户数据暂不可用",
 		alreadyExistsMsg:    "请求标识已使用，或账户已有未完成操作",
+		parseBizError:       true,
 		manualWriteDisabled: true,
 	}
 	vpnPanelRPCErrOpts = vpnRPCErrorOptions{

@@ -30,15 +30,30 @@ type vpnSnapshotView struct {
 	ExpiresAt  *int64  `json:"expiresAt"`
 }
 
+type vpnAccountLifecycleSummaryVO struct {
+	HasActiveSubscription   bool   `json:"hasActiveSubscription"`
+	ActiveSubscriptionCount int32  `json:"activeSubscriptionCount"`
+	PendingRenewalCount     int32  `json:"pendingRenewalCount"`
+	HasScheduledDowngrade   bool   `json:"hasScheduledDowngrade"`
+	LocalServiceExpiresAt   int64  `json:"localServiceExpiresAt"`
+	CurrentCycleExpiresAt   int64  `json:"currentCycleExpiresAt"`
+	ExpiryDrifted           bool   `json:"expiryDrifted"`
+	HasInFlightBlock        bool   `json:"hasInFlightBlock"`
+	InFlightBlockCode       string `json:"inFlightBlockCode,omitempty"`
+}
+
 type vpnAccountView struct {
-	ID           snowflake.ID         `json:"id"`
-	Username     string               `json:"username"`
-	OwnerUserID  snowflake.ID         `json:"ownerUserId"`
-	PanelID      snowflake.ID         `json:"panelId,omitempty"`
-	PanelKey     string               `json:"panelKey,omitempty"`
-	RemoteState  string               `json:"remoteState"`
-	Snapshot     *vpnSnapshotView     `json:"snapshot,omitempty"`
-	Subscription *vpnSubscriptionView `json:"subscription,omitempty"`
+	ID           snowflake.ID                  `json:"id"`
+	Username     string                        `json:"username"`
+	OwnerUserID  snowflake.ID                  `json:"ownerUserId"`
+	PanelID      snowflake.ID                  `json:"panelId,omitempty"`
+	PanelKey     string                        `json:"panelKey,omitempty"`
+	RemoteState  string                        `json:"remoteState"`
+	Frozen       bool                          `json:"frozen"`
+	FreezeReason string                        `json:"freezeReason,omitempty"`
+	Snapshot     *vpnSnapshotView              `json:"snapshot,omitempty"`
+	Subscription *vpnSubscriptionView          `json:"subscription,omitempty"`
+	Lifecycle    *vpnAccountLifecycleSummaryVO `json:"lifecycle,omitempty"`
 }
 
 type vpnPreviewView struct {
@@ -240,11 +255,25 @@ func vpnAccountVO(in *v1.AccountView) vpnAccountView {
 	out := vpnAccountView{
 		ID: snowflake.ID(in.GetId()), Username: in.GetUsername(), OwnerUserID: snowflake.ID(in.GetOwnerUserId()),
 		PanelID: snowflake.ID(in.GetPanelId()), PanelKey: in.GetPanelKey(),
-		RemoteState: in.GetRemoteState(), Snapshot: vpnSnapshotVO(in.GetSnapshot()),
+		RemoteState: in.GetRemoteState(), Frozen: in.GetFrozen(), FreezeReason: in.GetFreezeReason(),
+		Snapshot: vpnSnapshotVO(in.GetSnapshot()),
 	}
 	if in.GetSubscription() != nil {
 		subscription := vpnSubscriptionViewFromProto(in.GetSubscription())
 		out.Subscription = &subscription
+	}
+	if lc := in.GetLifecycle(); lc != nil {
+		out.Lifecycle = &vpnAccountLifecycleSummaryVO{
+			HasActiveSubscription:   lc.GetHasActiveSubscription(),
+			ActiveSubscriptionCount: lc.GetActiveSubscriptionCount(),
+			PendingRenewalCount:     lc.GetPendingRenewalCount(),
+			HasScheduledDowngrade:   lc.GetHasScheduledDowngrade(),
+			LocalServiceExpiresAt:   lc.GetLocalServiceExpiresAt(),
+			CurrentCycleExpiresAt:   lc.GetCurrentCycleExpiresAt(),
+			ExpiryDrifted:           lc.GetExpiryDrifted(),
+			HasInFlightBlock:        lc.GetHasInFlightBlock(),
+			InFlightBlockCode:       lc.GetInFlightBlockCode(),
+		}
 	}
 	return out
 }

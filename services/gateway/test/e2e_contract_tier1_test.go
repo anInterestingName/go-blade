@@ -4,11 +4,10 @@
 package test
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"go/ast"
-	"mime/multipart"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -866,23 +865,20 @@ func TestE2EContractTier1_FeatureCoverage(t *testing.T) {
 		require.Equal(t, http.StatusOK, wNoticeList.Code)
 		require.Contains(t, wNoticeList.Body.String(), "F09实时公告")
 
-		// 2. Resource 附件上传与内容读取（含安全响应头）
-		var upBuf bytes.Buffer
-		mw := multipart.NewWriter(&upBuf)
-		fw, err := mw.CreateFormFile("file", "f09-attach.txt")
+		// 2. Resource 预签名直传与预签名直链读取
+		payload := []byte("f09-resource-attach-payload")
+		uploaded := directUploadAttachViaGateway(t, s.server, "000000", adminTok, "f09-attach.txt", payload, "text/plain")
+		wPresign := s.doHTTP(t, http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?method=GET&objectKey="+url.QueryEscape(uploaded.Name), adminTok, "000000", "", "")
+		presignEnv := s.decodeEnvelope(t, wPresign)
+		require.Equal(t, true, presignEnv["success"], wPresign.Body.String())
+		presignData := presignEnv["data"].(map[string]any)
+		dlResp, err := http.Get(presignData["url"].(string))
 		require.NoError(t, err)
-		_, err = fw.Write([]byte("f09-resource-attach-payload"))
+		dlBytes, err := io.ReadAll(dlResp.Body)
+		_ = dlResp.Body.Close()
 		require.NoError(t, err)
-		require.NoError(t, mw.Close())
-		wUp := s.doHTTP(t, http.MethodPost, "/blade-resource/oss/endpoint/put-file", adminTok, "000000", mw.FormDataContentType(), upBuf.String())
-		upEnv := s.decodeEnvelope(t, wUp)
-		require.Equal(t, true, upEnv["success"], wUp.Body.String())
-		objName := upEnv["data"].(map[string]any)["name"].(string)
-		wAttach := s.doHTTP(t, http.MethodGet, "/blade-resource/attach/content?key="+url.QueryEscape(objName), adminTok, "000000", "", "")
-		require.Equal(t, http.StatusOK, wAttach.Code)
-		require.Equal(t, "f09-resource-attach-payload", wAttach.Body.String())
-		require.Equal(t, "nosniff", wAttach.Header().Get("X-Content-Type-Options"))
-		require.Contains(t, wAttach.Header().Get("Content-Security-Policy"), "sandbox")
+		require.Equal(t, http.StatusOK, dlResp.StatusCode)
+		require.Equal(t, string(payload), string(dlBytes))
 
 		// 3. AI 提示词创建
 		wAI := s.doHTTP(t, http.MethodPost, "/blade-ai/prompt/create", adminTok, "000000", "application/json",

@@ -19,6 +19,12 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	coverValidateTimeout = 10 * time.Second
+	assetRegisterTimeout = 10 * time.Second
+	assetSignTimeout     = 10 * time.Second
+)
+
 // Resource 是Resource内部契约，禁止跨库查询附件表。
 type Resource interface {
 	// RegisterCommerceAsset 托管并返回不可变资料版本。
@@ -43,7 +49,7 @@ func (e Service) register(ctx context.Context, id snowflake.ID) (*rv1.RegisterCo
 	if e.Resource == nil {
 		return nil, domain.Fail(xerr.CommerceFileUnavailable)
 	}
-	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	call, cancel := context.WithTimeout(ctx, assetRegisterTimeout)
 	defer cancel()
 	r, err := e.Resource.RegisterCommerceAsset(call, &rv1.RegisterCommerceAssetRequest{AttachId: id.Int64()})
 	if err != nil || r.GetAttachId() != id.Int64() || r.GetResourceVersion() == "" || len(r.GetContentSha256()) != 64 || r.GetDisplayName() == "" {
@@ -57,7 +63,7 @@ func (e Service) ValidateCover(ctx context.Context, id snowflake.ID) error {
 	if e.Resource == nil {
 		return domain.Fail(xerr.CommerceFileUnavailable)
 	}
-	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	call, cancel := context.WithTimeout(ctx, coverValidateTimeout)
 	defer cancel()
 	r, err := e.Resource.ValidateCommerceCover(call, &rv1.RegisterCommerceAssetRequest{AttachId: id.Int64()})
 	if err != nil || r.GetAttachId() != id.Int64() {
@@ -191,7 +197,7 @@ func (e Service) Download(ctx context.Context, rawID string) (*v1.DownloadResult
 	if e.Resource == nil {
 		return nil, domain.Fail(xerr.CommerceFileUnavailable)
 	}
-	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	call, cancel := context.WithTimeout(ctx, assetSignTimeout)
 	defer cancel()
 	res, err := e.Resource.SignCommerceAsset(call, &rv1.SignCommerceAssetRequest{AttachId: binding.AttachID.Int64(), ResourceVersion: binding.ResourceVersion, EntitlementId: ent.ID.Int64(), BuyerId: s.Actor.UserID, Expires: 60})
 	if err != nil || res.GetUrl() == "" || res.GetExpiresIn() != 60 {

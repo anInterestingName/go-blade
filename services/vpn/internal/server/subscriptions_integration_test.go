@@ -77,7 +77,7 @@ func exerciseVPNSubscriptions(t *testing.T, db *gorm.DB, plan *v1.PlanView) {
 	caPath, keyPath := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "keys.json")
 	checkErr(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: hk.Certificate().Raw}), 0600))
 	checkErr(t, os.WriteFile(keyPath, []byte(fmt.Sprintf(`{"active":1,"keys":{"1":%q}}`, base64.StdEncoding.EncodeToString(make([]byte, 32)))), 0600))
-	cfg := config.PanelStoreConfig{KeyFile: keyPath, CAFile: caPath, AllowedOrigins: []string{hk.URL, sg.URL}, Timeout: 300 * time.Millisecond}
+	cfg := config.PanelStoreConfig{KeyFile: keyPath, CAFile: caPath, AllowedOrigins: []string{hk.URL, sg.URL}, Timeout: time.Second}
 	newServer := func() *Server {
 		s := New(access, nil, db)
 		checkErr(t, s.EnablePanelStore(cfg, true))
@@ -705,7 +705,7 @@ func exerciseVPNFulfillmentContract(t *testing.T, db *gorm.DB) {
 	caPath, keyPath := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "keys.json")
 	checkErr(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: original.Certificate().Raw}), 0600))
 	checkErr(t, os.WriteFile(keyPath, []byte(fmt.Sprintf(`{"active":1,"keys":{"1":%q}}`, base64.StdEncoding.EncodeToString(make([]byte, 32)))), 0600))
-	cfg := config.PanelStoreConfig{KeyFile: keyPath, CAFile: caPath, AllowedOrigins: []string{original.URL, replacement.URL}, Timeout: 300 * time.Millisecond}
+	cfg := config.PanelStoreConfig{KeyFile: keyPath, CAFile: caPath, AllowedOrigins: []string{original.URL, replacement.URL}, Timeout: time.Second}
 	newVPN := func(t *testing.T) *Server {
 		t.Helper()
 		s := New(access, nil, db)

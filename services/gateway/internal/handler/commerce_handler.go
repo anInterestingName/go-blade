@@ -189,7 +189,7 @@ func commerceSafeError(err error) error {
 	}
 	st, ok := status.FromError(err)
 	if ok {
-		if code, _, biz := xerr.ParseGrpcBizError(st.Message()); biz && code >= xerr.CommerceUnavailable && code <= xerr.CommerceVPNCancelTooLate {
+		if code, _, biz := xerr.ParseGrpcBizError(st.Message()); biz && code >= xerr.CommerceUnavailable && code <= xerr.CommerceVPNAccountFrozen {
 			return xerr.NewCodeError(code, xerr.MapErrMsg(code))
 		}
 		switch st.Code() {

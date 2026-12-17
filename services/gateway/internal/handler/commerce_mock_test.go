@@ -128,20 +128,6 @@ func (m *commerceMock) GetBuyerShopPolicy(_ context.Context, req *v1.Empty, _ ..
 	}, m.err
 }
 
-// UploadProductCover 记录封面内容并返回其引用。
-func (m *commerceMock) UploadProductCover(_ context.Context, req *v1.UploadProductCoverRequest, _ ...grpc.CallOption) (*v1.ProductCover, error) {
-	m.calls++
-	m.last = req
-	return &v1.ProductCover{AttachId: "9007199254740993", CoverUrl: "/blade-commerce/shop/cover?id=9007199254740993"}, m.err
-}
-
-// GetShopCover 返回合成图片内容。
-func (m *commerceMock) GetShopCover(_ context.Context, req *v1.IDRequest, _ ...grpc.CallOption) (*v1.ShopCover, error) {
-	m.calls++
-	m.last = req
-	return &v1.ShopCover{ContentType: "image/png", Content: coverHTTPFixture}, m.err
-}
-
 // ListOrderBuyerOptions 记录已授权的兑换人筛选请求。
 func (m *commerceMock) ListOrderBuyerOptions(_ context.Context, req *v1.OrderBuyerOptionsRequest, _ ...grpc.CallOption) (*v1.OrderBuyerOptions, error) {
 	m.calls++

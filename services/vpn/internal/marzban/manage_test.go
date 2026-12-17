@@ -53,38 +53,79 @@ func TestVPNManagedChanges(t *testing.T) {
 				panelUser(w, "stopme", "active", "", nil, nil, true)
 			case "/api/user/resume":
 				panelUser(w, "resume", "disabled", "", nil, nil, true)
+			case "/api/user/reactivate_expired":
+				past := time.Now().Add(-time.Hour).Unix()
+				fmt.Fprintf(w, `{"username":"reactivate_expired","status":"disabled","created_at":%q,"used_traffic":10,"lifetime_used_traffic":10,"data_limit":10,"expire":%d,"next_plan":null}`, version, past)
+			case "/api/user/disabled_past":
+				past := time.Now().Add(-time.Hour).Unix()
+				fmt.Fprintf(w, `{"username":"disabled_past","status":"disabled","created_at":%q,"used_traffic":0,"lifetime_used_traffic":0,"data_limit":100,"expire":%d,"next_plan":null}`, version, past)
+			case "/api/user/disabled_over":
+				future := time.Now().Add(time.Hour).Unix()
+				fmt.Fprintf(w, `{"username":"disabled_over","status":"disabled","created_at":%q,"used_traffic":100,"lifetime_used_traffic":100,"data_limit":100,"expire":%d,"next_plan":null}`, version, future)
 			case "/api/user/unexpire":
 				panelUser(w, "unexpire", "expired", "", 4, nil, true, 1)
 			case "/api/user/lagged":
 				panelUser(w, "lagged", "active", "", nil, nil, true, 1)
+			case "/api/user/expired_state":
+				past := time.Now().Add(-time.Hour).Unix()
+				fmt.Fprintf(w, `{"username":"expired_state","status":"expired","created_at":%q,"used_traffic":10,"lifetime_used_traffic":10,"data_limit":40,"expire":%d,"next_plan":null}`, version, past)
+			case "/api/user/limited_state":
+				fmt.Fprintf(w, `{"username":"limited_state","status":"limited","created_at":%q,"used_traffic":10,"lifetime_used_traffic":10,"data_limit":4,"expire":null,"next_plan":null}`, version)
+			case "/api/user/on_hold_state":
+				fmt.Fprintf(w, `{"username":"on_hold_state","status":"on_hold","created_at":%q,"used_traffic":0,"lifetime_used_traffic":0,"data_limit":40,"expire":null,"next_plan":null}`, version)
 			default:
 				http.NotFound(w, r)
 			}
 		case http.MethodPut:
 			writes.Add(1)
 			var body map[string]json.RawMessage
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 {
-				t.Error("PUT 必须只包含要改动的字段")
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error("PUT 请求体 JSON 无效")
 			}
 			switch r.URL.Path {
 			case "/api/user/valid":
-				if string(body["data_limit"]) != "0" {
+				if len(body) != 1 || string(body["data_limit"]) != "0" {
 					t.Error("应发送明确的零值配额")
 				}
 				// 后台可同时把账号改为过期，配额核实只比较目标字段。
 				panelUser(w, "valid", "expired", "", nil, nil, true)
 			case "/api/user/stopme":
-				if string(body["status"]) != `"disabled"` {
+				if len(body) != 1 || string(body["status"]) != `"disabled"` {
 					t.Error("停用状态请求无效")
 				}
 				panelUser(w, "stopme", "disabled", "", nil, nil, true)
 			case "/api/user/resume":
-				if string(body["status"]) != `"active"` {
+				if len(body) != 1 || string(body["status"]) != `"active"` {
 					t.Error("恢复状态请求无效")
 				}
 				panelUser(w, "resume", "active", "", nil, nil, true)
+			case "/api/user/reactivate_expired":
+				if string(body["status"]) != `"active"` {
+					t.Error("过期后复购激活必须携带 status=active")
+				}
+				var quota int64
+				var exp int64
+				_ = json.Unmarshal(body["data_limit"], &quota)
+				_ = json.Unmarshal(body["expire"], &exp)
+				fmt.Fprintf(w, `{"username":"reactivate_expired","status":"active","created_at":%q,"used_traffic":10,"lifetime_used_traffic":10,"data_limit":%d,"expire":%d,"reset_strategy":"no_reset","data_limit_reset_strategy":"no_reset","next_plan":null}`, version, quota, exp)
+			case "/api/user/expired_state":
+				if string(body["status"]) != `"active"` {
+					t.Error("expired 状态联合激活必须携带 status=active")
+				}
+				var exp int64
+				_ = json.Unmarshal(body["expire"], &exp)
+				fmt.Fprintf(w, `{"username":"expired_state","status":"active","created_at":%q,"used_traffic":10,"lifetime_used_traffic":10,"data_limit":40,"expire":%d,"reset_strategy":"no_reset","data_limit_reset_strategy":"no_reset","next_plan":null}`, version, exp)
+			case "/api/user/limited_state":
+				if string(body["status"]) != `"active"` {
+					t.Error("limited 状态联合激活必须携带 status=active")
+				}
+				var quota int64
+				_ = json.Unmarshal(body["data_limit"], &quota)
+				fmt.Fprintf(w, `{"username":"limited_state","status":"active","created_at":%q,"used_traffic":10,"lifetime_used_traffic":10,"data_limit":%d,"expire":null,"reset_strategy":"no_reset","data_limit_reset_strategy":"no_reset","next_plan":null}`, version, quota)
+			case "/api/user/expired_state_get":
+				// unused
 			case "/api/user/unexpire":
-				if string(body["expire"]) != "0" {
+				if len(body) != 1 || string(body["expire"]) != "0" {
 					t.Error("取消到期必须发送明确的零值")
 				}
 				panelUser(w, "unexpire", "active", "", 4, nil, true)
@@ -100,7 +141,7 @@ func TestVPNManagedChanges(t *testing.T) {
 			t.Fatalf("%s 不应写入: %v", name, err)
 		}
 	}
-	for _, name := range []string{"limited", "expired", "lagged"} {
+	for _, name := range []string{"limited", "expired", "lagged", "disabled_past", "disabled_over"} {
 		if _, err := client.ChangeAccount(t.Context(), name, version, AccountChange{Enabled: &enable}); !errors.Is(err, ErrUnsafeChange) {
 			t.Fatalf("%s 不应直接恢复: %v", name, err)
 		}
@@ -128,7 +169,22 @@ func TestVPNManagedChanges(t *testing.T) {
 			t.Fatalf("%s 没有完成变更: %v %v", tc.name, out, err)
 		}
 	}
-	if writes.Load() != 4 {
+	newQuota := int64(2048)
+	future := time.Now().Add(24 * time.Hour).Unix()
+	reactivate := AccountChange{Enabled: &enable, QuotaBytes: &newQuota, ExpiresAt: &future, DisableAutomaticReset: true}
+	if out, err := client.ChangeAccount(t.Context(), "reactivate_expired", version, reactivate); err != nil || out.Status != "active" || !reactivate.Matches(out) {
+		t.Fatalf("携带新周期与充足配额时应将 disabled 过期/超流量账户恢复为 active: %+v %v", out, err)
+	}
+	if out, err := client.ChangeAccount(t.Context(), "expired_state", version, AccountChange{Enabled: &enable, ExpiresAt: &future}); err != nil || out.Status != "active" {
+		t.Fatalf("expired 状态携带新到期时间应恢复为 active: %+v %v", out, err)
+	}
+	if out, err := client.ChangeAccount(t.Context(), "limited_state", version, AccountChange{Enabled: &enable, QuotaBytes: &newQuota}); err != nil || out.Status != "active" {
+		t.Fatalf("limited 状态携带新配额应恢复为 active: %+v %v", out, err)
+	}
+	if _, err := client.ChangeAccount(t.Context(), "on_hold_state", version, AccountChange{Enabled: &enable, QuotaBytes: &newQuota, ExpiresAt: &future}); !errors.Is(err, ErrUnsafeChange) {
+		t.Fatalf("on_hold 状态应继续严拒恢复: %v", err)
+	}
+	if writes.Load() != 7 {
 		t.Fatalf("面板写调用次数错误: %d", writes.Load())
 	}
 }
@@ -380,5 +436,131 @@ func TestVPNResetAccountUsage(t *testing.T) {
 	if err != nil || resets.Load() != 1 || snap.UsedBytes == nil || *snap.UsedBytes != 0 ||
 		snap.LifetimeUsedBytes == nil || *snap.LifetimeUsedBytes != 150 || snap.Status != "active" {
 		t.Fatalf("ResetAccountUsage 结果异常: %+v %v", snap, err)
+	}
+}
+
+// TestVPNRevokeSubscription 验证 RevokeSubscription 核验 created_at 与 next_plan==null 并调用 revoke_sub。
+func TestVPNRevokeSubscription(t *testing.T) {
+	var revokes atomic.Int32
+	client := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/admin/token" {
+			emitToken(w, "admin", 0)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/planned":
+			panelUser(w, "planned", "active", "", nil, map[string]int64{"data_limit": 100}, true)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/revokeme":
+			fmt.Fprintf(w, `{"username":"revokeme","status":"active","created_at":%q,"used_traffic":12,"lifetime_used_traffic":12,"data_limit":100,"expire":1800000000,"next_plan":null,"subscription_url":"https://panel.example.com/sub/secret-old"}`, testRemoteVersion)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/user/revokeme/revoke_sub":
+			revokes.Add(1)
+			fmt.Fprintf(w, `{"username":"revokeme","status":"active","created_at":%q,"used_traffic":12,"lifetime_used_traffic":12,"data_limit":100,"expire":1800000000,"next_plan":null,"subscription_url":"https://panel.example.com/sub/secret-new"}`, testRemoteVersion)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	if _, err := client.RevokeSubscription(t.Context(), "planned", testRemoteVersion); !errors.Is(err, ErrUnsafeChange) {
+		t.Fatalf("存在 next_plan 时应拒绝吊销: %v", err)
+	}
+	if _, err := client.RevokeSubscription(t.Context(), "revokeme", "2020-01-01T00:00:00Z"); !errors.Is(err, ErrRemoteIdentityMismatch) {
+		t.Fatalf("created_at 不一致应返回 ErrRemoteIdentityMismatch: %v", err)
+	}
+	if _, err := client.RevokeSubscription(t.Context(), "missing", testRemoteVersion); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("远端缺失应包含 ErrNotFound: %v", err)
+	}
+	if revokes.Load() != 0 {
+		t.Fatalf("校验失败时不得发送 revoke_sub: %d", revokes.Load())
+	}
+
+	snap, err := client.RevokeSubscription(t.Context(), "revokeme", testRemoteVersion)
+	if err != nil || revokes.Load() != 1 || snap.Username != "revokeme" || snap.Status != "active" {
+		t.Fatalf("RevokeSubscription 结果异常: %+v %v", snap, err)
+	}
+}
+
+// TestVPNDeleteAccount 验证 DeleteAccount 对 404 幂等成功、created_at 不一致严禁发送 DELETE 并返回 ErrRemoteIdentityMismatch。
+func TestVPNDeleteAccount(t *testing.T) {
+	var deletes atomic.Int32
+	client := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/admin/token" {
+			emitToken(w, "admin", 0)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/rebuilt":
+			panelUser(w, "rebuilt", "active", "", nil, nil, true)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/deleteme":
+			panelUser(w, "deleteme", "disabled", "", nil, nil, true)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/user/deleteme":
+			deletes.Add(1)
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/user/rebuilt":
+			deletes.Add(1)
+			t.Fatal("created_at 不一致时严禁向面板发送 DELETE")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	// 1. 远端 404 视为已删除并幂等返回成功
+	if outcome, err := client.DeleteAccountOutcome(t.Context(), "ghost_404", testRemoteVersion); err != nil || outcome != "not_found" {
+		t.Fatalf("远端 404 应幂等返回 not_found 且无错误: outcome=%q err=%v", outcome, err)
+	}
+	if err := client.DeleteAccount(t.Context(), "ghost_404", testRemoteVersion); err != nil {
+		t.Fatalf("DeleteAccount 404 应幂等成功: %v", err)
+	}
+
+	// 2. created_at 不一致返回 ErrRemoteIdentityMismatch，严禁发送 DELETE
+	if outcome, err := client.DeleteAccountOutcome(t.Context(), "rebuilt", "2020-01-01T00:00:00Z"); !errors.Is(err, ErrRemoteIdentityMismatch) || outcome != "identity_mismatch_skipped" {
+		t.Fatalf("created_at 不一致应返回 ErrRemoteIdentityMismatch: outcome=%q err=%v", outcome, err)
+	}
+	if deletes.Load() != 0 {
+		t.Fatalf("身份不一致不得发送 DELETE: %d", deletes.Load())
+	}
+
+	// 3. 身份一致正常删除
+	if outcome, err := client.DeleteAccountOutcome(t.Context(), "deleteme", testRemoteVersion); err != nil || outcome != "deleted" || deletes.Load() != 1 {
+		t.Fatalf("DeleteAccount 正常删除失败: outcome=%q err=%v deletes=%d", outcome, err, deletes.Load())
+	}
+
+	// 4. DeleteAccountOutcome 遇 401 失效令牌后重试一次成功；若第二次仍 401 则返回 ErrWriteRejected+ErrWriteNotSent
+	var retryLogins, retryDeletes atomic.Int32
+	var forceAlways401 atomic.Bool
+	now := time.Unix(1700000000, 0)
+	retryClient := mockPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/admin/token" {
+			n := retryLogins.Add(1)
+			emitToken(w, "admin", now.Add(time.Duration(n)*5*time.Minute).Unix())
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/user/deleteme_401":
+			panelUser(w, "deleteme_401", "active", "", nil, nil, true)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/user/deleteme_401":
+			n := retryDeletes.Add(1)
+			if forceAlways401.Load() || n == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	retryClient.now = func() time.Time {
+		now = now.Add(loginInterval + time.Second)
+		return now
+	}
+	if outcome, err := retryClient.DeleteAccountOutcome(t.Context(), "deleteme_401", testRemoteVersion); err != nil || outcome != "deleted" || retryDeletes.Load() != 2 || retryLogins.Load() != 2 {
+		t.Fatalf("DeleteAccountOutcome 401 刷新令牌后应重试成功: outcome=%q err=%v deletes=%d logins=%d", outcome, err, retryDeletes.Load(), retryLogins.Load())
+	}
+
+	forceAlways401.Store(true)
+	retryDeletes.Store(0)
+	if _, err := retryClient.DeleteAccountOutcome(t.Context(), "deleteme_401", testRemoteVersion); !errors.Is(err, ErrWriteRejected) || !errors.Is(err, ErrWriteNotSent) || retryDeletes.Load() != 2 {
+		t.Fatalf("连续两次 401 应返回 ErrWriteRejected+ErrWriteNotSent: err=%v deletes=%d", err, retryDeletes.Load())
 	}
 }

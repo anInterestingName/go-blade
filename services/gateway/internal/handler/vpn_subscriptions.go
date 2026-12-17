@@ -37,6 +37,8 @@ type vpnSubscriptionView struct {
 	CancelState          string       `json:"cancelState,omitempty"`
 	CancelledAt          int64        `json:"cancelledAt,omitempty"`
 	OrderID              snowflake.ID `json:"orderId,omitempty"`
+	FreezeReason         string       `json:"freezeReason,omitempty"`
+	CancelReason         string       `json:"cancelReason,omitempty"`
 }
 
 type vpnSubscriptionSummary struct {
@@ -140,6 +142,8 @@ func vpnSubscriptionViewFromProto(row *v1.SubscriptionView) vpnSubscriptionView 
 		CancelState:          row.GetCancelState(),
 		CancelledAt:          row.GetCancelledAt(),
 		OrderID:              snowflake.ID(row.GetOrderId()),
+		FreezeReason:         row.GetFreezeReason(),
+		CancelReason:         row.GetCancelReason(),
 	}
 }
 

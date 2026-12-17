@@ -389,6 +389,11 @@ func (s *Server) subscriptionUsageViewsWithAccount(ctx context.Context, rows []s
 		if !ok {
 			continue
 		}
+		view := views[i]
+		if account.isFrozen() {
+			view.State = "disabled"
+			view.FreezeReason = account.FreezeReason
+		}
 		batch := batches[account.PanelKey]
 		if batch == nil || batch.panelErr != nil {
 			continue
@@ -400,13 +405,16 @@ func (s *Server) subscriptionUsageViewsWithAccount(ctx context.Context, rows []s
 		if !found || snapshot.CreatedAt != account.RemoteCreatedAt {
 			continue
 		}
-		view := views[i]
 		view.UsedBytes = rows[i].periodUsage(snapshot.UsedBytes)
 		if view.UsedBytes != nil {
 			view.UsageState = "available"
 		}
 		if snapshot.Status == "disabled" || snapshot.Status == "limited" {
 			view.State = snapshot.Status
+		}
+		if account.isFrozen() {
+			view.State = "disabled"
+			view.FreezeReason = account.FreezeReason
 		}
 	}
 	return views
@@ -444,6 +452,9 @@ func (s *Server) GetMySubscriptionLink(ctx context.Context, req *v1.Subscription
 	}
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "订阅账户暂不可查询")
+	}
+	if account.isFrozen() {
+		return nil, xerr.ToGrpcError(xerr.NewCodeError(xerr.VPNAccountFrozen, xerr.MapErrMsg(xerr.VPNAccountFrozen)))
 	}
 	link, err := s.cachedSubscriptionLink(ctx, tenant.FromTenant(ctx), account, row.ID)
 	if err != nil {
@@ -551,7 +562,12 @@ func (sub subscription) attachToAccount(view *v1.AccountView, now time.Time, rem
 		return
 	}
 	view.Subscription = sub.view(now)
-	if view.Subscription.State == "active" && view.Snapshot != nil {
+	wasActive := view.Subscription.State == "active"
+	if view.GetFrozen() && wasActive {
+		view.Subscription.State = "disabled"
+		view.Subscription.FreezeReason = view.GetFreezeReason()
+	}
+	if wasActive && view.Snapshot != nil {
 		used := sub.periodUsage(remoteUsage)
 		if used == nil {
 			view.Snapshot = nil

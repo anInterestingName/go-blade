@@ -50,19 +50,32 @@ func (s *ResourceServer) BindAttachmentStorage(ctx context.Context, req *resourc
 		return nil, status.Error(codes.FailedPrecondition, "原存储不可用")
 	}
 
-	// 2. 事务外执行对象存储读取与大小核验
-	reader, err := p.GetObject(ctx, bound.Name)
-	if err != nil {
-		return nil, status.Error(codes.FailedPrecondition, "指定原存储中没有可读取的附件对象")
+	// 2. 事务外执行对象存储元数据或大小核验（优先 StatObject 避免全量拉取）
+	var length int64
+	if statter, ok := p.(oss.ObjectStatter); ok {
+		info, statErr := statter.StatObject(ctx, bound.Name)
+		if statErr != nil {
+			return nil, status.Error(codes.FailedPrecondition, "指定原存储中没有可读取的附件对象")
+		}
+		length = info.Size
+	} else {
+		reader, err := p.GetObject(ctx, bound.Name)
+		if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, "指定原存储中没有可读取的附件对象")
+		}
+		var copyErr error
+		length, copyErr = io.Copy(io.Discard, io.LimitReader(reader, oss.MaxDirectMaxFileSize+1))
+		_ = reader.Close()
+		if copyErr != nil {
+			return nil, status.Error(codes.FailedPrecondition, "对象大小与附件记录不符，不能绑定")
+		}
 	}
-	length, copyErr := io.Copy(io.Discard, io.LimitReader(reader, oss.DefaultMaxFileSize+1))
-	_ = reader.Close()
-	if copyErr != nil || length != bound.AttachSize || length > oss.DefaultMaxFileSize {
+	if length < 0 || length != bound.AttachSize {
 		return nil, status.Error(codes.FailedPrecondition, "对象大小与附件记录不符，不能绑定")
 	}
 
 	// 3. 短事务加 FOR SHARE 核验存储配置指纹，加 FOR UPDATE 核验附件状态并更新归属
-	err = s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if req.StorageConfigId > 0 {
 			var cfg model.OssConfig
 			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), req.StorageConfigId).First(&cfg).Error; err != nil {
@@ -71,7 +84,7 @@ func (s *ResourceServer) BindAttachmentStorage(ctx context.Context, req *resourc
 			if storageFingerprint(modelStorageConfig(cfg, s.svcCtx.Config.OSS)) != fingerprint {
 				return status.Error(codes.Aborted, "原存储配置已变更，请重试")
 			}
-		} else if storageFingerprint(s.svcCtx.Config.OSS) != fingerprint {
+		} else if s.svcCtx.DefaultProvider == nil || storageFingerprint(s.svcCtx.Config.OSS) != fingerprint {
 			return status.Error(codes.Aborted, "默认存储配置已变更，请重试")
 		}
 

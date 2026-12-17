@@ -390,11 +390,11 @@ func TestPostgreSQLVPNSubscriptionWorkerConcurrentSkipLocked(t *testing.T) {
 	require.Equal(t, int32(totalActive), panel.totalCreates.Load(), "每个订阅应仅触发一次面板创建，严禁双发")
 	panel.mu.Lock()
 	for _, id := range activeIDs {
-		uname := fmt.Sprintf("bladevpn_%d", id.Int64())
+		uname := managedUsername(id)
 		require.Equal(t, 1, panel.createCounts[uname], "订阅 %s 发生重复创建", uname)
 	}
 	for _, id := range deletedIDs {
-		uname := fmt.Sprintf("bladevpn_%d", id.Int64())
+		uname := managedUsername(id)
 		require.Equal(t, 0, panel.createCounts[uname], "逻辑删除订阅 %s 不应被认领", uname)
 	}
 	panel.mu.Unlock()

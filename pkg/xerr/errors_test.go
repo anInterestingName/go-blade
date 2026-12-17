@@ -227,3 +227,48 @@ func TestResourceGRPCMapping(t *testing.T) {
 		}
 	}
 }
+
+// TestVPNLifecycleAndCommerceFrozenGRPCMapping 验证 48246..48247 与 48601..48604 无错误码冲突、具备双语默认文案且准确映射 gRPC 状态码。
+func TestVPNLifecycleAndCommerceFrozenGRPCMapping(t *testing.T) {
+	cases := []struct {
+		code     int
+		wantNum  int
+		wantGRPC codes.Code
+	}{
+		{CommerceVPNAccountFrozen, 48246, codes.FailedPrecondition},
+		{CommerceVPNAccountDeleted, 48247, codes.FailedPrecondition},
+		{VPNAccountFrozen, 48601, codes.FailedPrecondition},
+		{VPNAccountDeleteBlocked, 48602, codes.FailedPrecondition},
+		{VPNLinkRevokeRateLimited, 48603, codes.ResourceExhausted},
+		{VPNAccountDeleteConfirmationRequired, 48604, codes.FailedPrecondition},
+	}
+
+	seen := make(map[int]struct{}, len(cases))
+	for _, tc := range cases {
+		if tc.code != tc.wantNum {
+			t.Fatalf("错误码数值不匹配: got %d want %d", tc.code, tc.wantNum)
+		}
+		if _, dup := seen[tc.code]; dup {
+			t.Fatalf("重复错误码: %d", tc.code)
+		}
+		seen[tc.code] = struct{}{}
+
+		zh := MapErrMsg(tc.code)
+		if zh == "" || zh == MapErrMsg(-1) {
+			t.Fatalf("业务码 %d 缺少中文默认文案", tc.code)
+		}
+		en := MapErrMsgLocale("en", tc.code)
+		if en == "" || en == MapErrMsgLocale("en", -1) || en == zh {
+			t.Fatalf("业务码 %d 缺少英文默认文案", tc.code)
+		}
+
+		grpcErr := ToGrpcError(NewCodeError(tc.code, zh))
+		if got := status.Code(grpcErr); got != tc.wantGRPC {
+			t.Fatalf("业务码 %d gRPC 状态码不匹配: got %v want %v", tc.code, got, tc.wantGRPC)
+		}
+		gotCode, gotMsg, ok := ParseGrpcBizError(status.Convert(grpcErr).Message())
+		if !ok || gotCode != tc.code || gotMsg != zh {
+			t.Fatalf("业务码 %d gRPC 编解码还原失败: ok=%v code=%d msg=%q", tc.code, ok, gotCode, gotMsg)
+		}
+	}
+}

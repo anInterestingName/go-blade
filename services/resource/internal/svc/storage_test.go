@@ -1,4 +1,4 @@
-// Package svc 验证错误存储配置不能被静默替换为临时内存存储、主密钥 Fail-Closed 与租户缓存管理。
+// Package svc 验证 S3/MinIO 单轨启动策略、主密钥 Fail-Closed 与租户缓存管理。
 package svc
 
 import (
@@ -8,6 +8,7 @@ import (
 	"github.com/go-blade/pkg/crypto"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/oss"
+	"github.com/go-blade/pkg/oss/osstest"
 	"github.com/go-blade/services/resource/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -20,36 +21,87 @@ func TestNonDevWithoutMasterKeyPanics(t *testing.T) {
 		t.Skip("global crypto already initialized in this process")
 	}
 	enabled := false
-	c := config.Config{
-		OSS: oss.Config{Driver: oss.DriverMemory},
-	}
+	c := config.Config{}
 	c.Mode = "prod"
 	c.MQ.Enabled = &enabled
 	require.Panics(t, func() { NewServiceContext(c) })
 }
 
-// TestInvalidDefaultStorageDoesNotFallback 验证默认存储驱动错误使服务启动失败，避免成功上传到错误位置。
-func TestInvalidDefaultStorageDoesNotFallback(t *testing.T) {
+// TestEmptyDefaultStorageAllowed 验证未配置默认 OSS（Driver 与 Endpoint 均为空）时允许 DefaultProvider 为 nil，交由租户后台配置启用。
+func TestEmptyDefaultStorageAllowed(t *testing.T) {
+	enabled := false
 	c := config.Config{
 		CryptoMasterKey: "test-resource-crypto-master-key",
-		OSS:             oss.Config{Driver: "invalid-storage-driver"},
+		OSS: oss.Config{
+			AllowPrivateEndpoint: true,
+		},
 	}
-	require.Panics(t, func() { NewServiceContext(c) })
+	c.MQ.Enabled = &enabled
+	sc := NewServiceContext(c)
+	require.Nil(t, sc.DefaultProvider)
+}
+
+// TestInvalidDefaultStorageDoesNotFallback 验证非法或已移除驱动（local/memory）及不完整 S3 配置在启动期 Fail-Fast。
+func TestInvalidDefaultStorageDoesNotFallback(t *testing.T) {
+	enabled := false
+	for _, tc := range []struct {
+		name string
+		oss  oss.Config
+	}{
+		{name: "unknown driver", oss: oss.Config{Driver: "invalid-storage-driver"}},
+		{name: "removed local driver", oss: oss.Config{Driver: "local"}},
+		{name: "removed memory driver", oss: oss.Config{Driver: "memory"}},
+		{name: "endpoint without driver", oss: oss.Config{Endpoint: "https://oss.example.com"}},
+		{name: "minio missing endpoint and credentials", oss: oss.Config{Driver: oss.DriverMinIO}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := config.Config{
+				CryptoMasterKey: "test-resource-crypto-master-key",
+				OSS:             tc.oss,
+			}
+			c.MQ.Enabled = &enabled
+			require.Panics(t, func() { NewServiceContext(c) })
+		})
+	}
+}
+
+// TestValidS3DefaultStorageInitialized 验证合法 S3/MinIO 默认配置正常初始化为具备完整直传与探测能力的 Provider。
+func TestValidS3DefaultStorageInitialized(t *testing.T) {
+	mockS3 := osstest.NewMockS3Server()
+	t.Cleanup(mockS3.Close)
+
+	enabled := false
+	c := config.Config{
+		CryptoMasterKey: "test-resource-crypto-master-key",
+		OSS:             mockS3.Config("blade"),
+	}
+	c.MQ.Enabled = &enabled
+	sc := NewServiceContext(c)
+	require.NotNil(t, sc.DefaultProvider)
+	_, okDirect := sc.DefaultProvider.(oss.DirectPresigner)
+	_, okStat := sc.DefaultProvider.(oss.ObjectStatter)
+	_, okHead := sc.DefaultProvider.(oss.ObjectHeadReader)
+	require.True(t, okDirect)
+	require.True(t, okStat)
+	require.True(t, okHead)
 }
 
 // TestTenantProviderCache_PrefixInvalidationAndCap 验证按租户前缀清理缓存及容量上限淘汰行为。
 func TestTenantProviderCache_PrefixInvalidationAndCap(t *testing.T) {
+	mockS3 := osstest.NewMockS3Server()
+	t.Cleanup(mockS3.Close)
+
 	enabled := false
 	c := config.Config{
 		CryptoMasterKey: "test-resource-crypto-master-key",
-		OSS:             oss.Config{Driver: oss.DriverMemory},
+		OSS:             mockS3.Config("blade"),
 	}
 	c.MQ.Enabled = &enabled
 	sc := NewServiceContext(c, mq.NewMemoryBroker(mq.Config{}))
 	sc.maxTenantProviders = 3
 
 	build := func() (oss.Provider, error) {
-		return oss.NewLocalProvider(oss.Config{Driver: oss.DriverMemory})
+		return mockS3.Provider("blade")
 	}
 
 	_, err := sc.LoadStorageProvider("100001:1:aaa", build)

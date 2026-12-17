@@ -559,7 +559,8 @@ func classifyServicePrecheckError(err error) (reason string, retryable bool) {
 	case isOrderCode(err, xerr.CommerceVPNPlanConflict),
 		isOrderCode(err, xerr.CommerceNotSaleable),
 		isOrderCode(err, xerr.CommerceVPNPendingRenewalsRequired),
-		isOrderCode(err, xerr.CommerceVPNDowngradePending):
+		isOrderCode(err, xerr.CommerceVPNDowngradePending),
+		isOrderCode(err, xerr.CommerceVPNAccountFrozen):
 		return model.FallbackReasonVPNConflict, false
 	case isOrderCode(err, xerr.CommerceUnavailable):
 		return "", true

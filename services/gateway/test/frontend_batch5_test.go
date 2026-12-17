@@ -12,7 +12,6 @@ import (
 	"time"
 
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
-	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/response"
@@ -29,8 +28,7 @@ import (
 func TestGateway_Batch5ResourceContractAndAuthorization(t *testing.T) {
 	g := newRegressionGateway(t)
 	ctx := regressionTenant(t, g, "100001")
-	upload, err := g.resource.PutFile(ctx, &resourcev1.PutFileRequest{OriginalFilename: "batch5.txt", Content: []byte("batch five")})
-	require.NoError(t, err)
+	uploadAttach := directUploadAttachViaRPC(t, ctx, g.resource, "batch5.txt", []byte("batch five"), "text/plain")
 	var page response.Response[response.IPage[struct {
 		ID              string `json:"id"`
 		StorageConfigID string `json:"storage_config_id"`
@@ -48,7 +46,7 @@ func TestGateway_Batch5ResourceContractAndAuthorization(t *testing.T) {
 			State string `json:"state"`
 		} `json:"results"`
 	}]
-	decodeRegressionResponse(t, g.request(t, "100001", http.MethodPost, "/blade-resource/attach/remove", "application/json", fmt.Sprintf(`{"ids":["%d","12345"]}`, upload.Attach.Id)), &del)
+	decodeRegressionResponse(t, g.request(t, "100001", http.MethodPost, "/blade-resource/attach/remove", "application/json", fmt.Sprintf(`{"ids":["%d","12345"]}`, uploadAttach.Id)), &del)
 	require.True(t, del.Success)
 	require.EqualValues(t, 1, del.Data.Affected)
 	require.Equal(t, "deleted", del.Data.Results[0].State)
@@ -56,12 +54,12 @@ func TestGateway_Batch5ResourceContractAndAuthorization(t *testing.T) {
 	var result response.Response[struct {
 		ID string `json:"id"`
 	}]
-	decodeRegressionResponse(t, g.request(t, "100001", http.MethodPost, "/blade-resource/oss/submit", "application/json", `{"category":"memory","oss_code":"batch5","secret_key":"synthetic-test-secret"}`), &result)
+	decodeRegressionResponse(t, g.request(t, "100001", http.MethodPost, "/blade-resource/oss/submit", "application/json", `{"category":"minio","oss_code":"batch5","endpoint":"https://oss.example.com","access_key":"ak-batch5","secret_key":"synthetic-test-secret","bucket_name":"blade"}`), &result)
 	require.True(t, result.Success)
 	list := g.request(t, "100001", http.MethodGet, "/blade-resource/oss/list", "", "")
 	require.NotContains(t, list.Body.String(), "synthetic-test-secret")
 	require.Contains(t, list.Body.String(), "******")
-	bad := g.request(t, "100001", http.MethodPost, "/blade-resource/attach/bind-storage", "application/json", fmt.Sprintf(`{"id":"%d"}`, upload.Attach.Id))
+	bad := g.request(t, "100001", http.MethodPost, "/blade-resource/attach/bind-storage", "application/json", fmt.Sprintf(`{"id":"%d"}`, uploadAttach.Id))
 	require.Contains(t, bad.Body.String(), `"code":400`)
 	require.Contains(t, bad.Body.String(), "缺少必填字段")
 	require.Contains(t, bad.Body.String(), "storage_config_id")

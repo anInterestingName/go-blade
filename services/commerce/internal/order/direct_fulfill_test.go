@@ -427,6 +427,31 @@ func TestFulfillDirectPurchase_FileAndVPN(t *testing.T) {
 	require.NoError(t, db.Table("blade_commerce_asset_account").Select("available").Where("id = ?", accVPN).Take(&vpnAvail).Error)
 	require.Equal(t, int64(1500), vpnAvail)
 
+	// 等付期间 VPN 账户被冻结 -> 确定性映射 48246 并现金入账 FALLBACK_CREDITED(VPN_CONFLICT)。
+	recVPNFrozen, dpVPNFrozen, accVPNFrozen, _, _ := seedDirectFulfillScenario(t, db, keys, model.DeliveryService, 1500, 1, false, 0, 0, 0)
+	var dpFrozenModel model.DirectPurchase
+	require.NoError(t, db.Table("blade_commerce_direct_purchase").Where("id = ?", dpVPNFrozen).Take(&dpFrozenModel).Error)
+	require.NoError(t, db.Table("blade_commerce_service_binding").Create(&model.ServiceBinding{
+		SKUID:        dpFrozenModel.SKUID,
+		ProviderCode: "vpn",
+		VersionID:    "ver-1",
+		DisplayJSON:  `{"id":"ver-1","title":"30天"}`,
+		TenantID:     "shop",
+		CreateUser:   1,
+		CreateTime:   now,
+		UpdateUser:   1,
+		UpdateTime:   now,
+	}).Error)
+	vpnClient.err = nil
+	vpnClient.preview = &fv1.PurchasePreview{Reason: "account_frozen"}
+	outVPNFrozen, err := svc.FulfillDirectPurchase(ctx, nil, recVPNFrozen)
+	require.NoError(t, err)
+	require.True(t, outVPNFrozen.Fallback)
+	require.Equal(t, model.FallbackReasonVPNConflict, outVPNFrozen.FallbackReason)
+	var vpnFrozenAvail int64
+	require.NoError(t, db.Table("blade_commerce_asset_account").Select("available").Where("id = ?", accVPNFrozen).Take(&vpnFrozenAvail).Error)
+	require.Equal(t, int64(1500), vpnFrozenAvail)
+
 	// 新建一条可正常购买的 VPN 直付单 -> Enqueue FulfillmentTask 并 COMPLETED。
 	recVPNOK, _, _, _, _ := seedDirectFulfillScenario(t, db, keys, model.DeliveryService, 1500, 1, false, 0, 0, 0)
 	var dpOK model.DirectPurchase

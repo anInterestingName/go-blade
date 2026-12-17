@@ -706,25 +706,13 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 	})
 
 	// =========================================================================
-	// 场景 4d：Resource 微服务全链路（附件上传落库、OSS 配置加密落盘与 SecretKey 响应脱敏、多租户隔离）
+	// 场景 4d：Resource 微服务全链路（预签名直传落库、OSS 配置加密落盘与 SecretKey 响应脱敏、多租户隔离）
 	// =========================================================================
 	t.Run("4d_Resource_AttachAndOssConfig_Closure", func(t *testing.T) {
-		var bodyBuf bytes.Buffer
-		mw := multipart.NewWriter(&bodyBuf)
-		fw, err := mw.CreateFormFile("file", "architecture.png")
-		require.NoError(t, err)
-		_, err = fw.Write([]byte("fake-png-binary-content"))
-		require.NoError(t, err)
-		require.NoError(t, mw.Close())
-
-		reqPut := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", &bodyBuf)
-		reqPut.Header.Set("Content-Type", mw.FormDataContentType())
-		reqPut.Header.Set(middleware.HeaderBladeAuth, "bearer "+adminAccessToken)
-		wPut := httptest.NewRecorder()
-		gwServer.ServeHTTP(wPut, reqPut)
-		require.Equal(t, http.StatusOK, wPut.Code)
-		assert.Contains(t, wPut.Body.String(), `"original_name":"architecture.png"`)
-		assert.Contains(t, wPut.Body.String(), `"extension":"png"`)
+		pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
+		uploaded := directUploadAttachViaGateway(t, gwServer, "000000", adminAccessToken, "architecture.png", pngBytes, "image/png")
+		assert.Equal(t, "architecture.png", uploaded.OriginalName)
+		assert.Equal(t, "png", uploaded.Extension)
 
 		// 分页查询附件列表
 		reqListAttach := httptest.NewRequest(http.MethodGet, "/blade-resource/attach/list?current=1&size=10", nil)
@@ -745,9 +733,9 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 
 		// 新增 OSS 配置并验证网关列表输出自动脱敏 SecretKey
 		ossSubmitBody, _ := json.Marshal(map[string]any{
-			"category":    "memory",
-			"oss_code":    "e2e-mem-oss",
-			"endpoint":    "http://oss.internal",
+			"category":    "minio",
+			"oss_code":    "e2e-minio-oss",
+			"endpoint":    "https://oss.example.com",
 			"access_key":  "ak-e2e",
 			"secret_key":  "PlainSecretKeyShouldBeMasked123!",
 			"bucket_name": "blade",
@@ -764,7 +752,7 @@ func TestFullStack_FourServices_RealE2E(t *testing.T) {
 		wOssList := httptest.NewRecorder()
 		gwServer.ServeHTTP(wOssList, reqOssList)
 		require.Equal(t, http.StatusOK, wOssList.Code)
-		assert.Contains(t, wOssList.Body.String(), "e2e-mem-oss")
+		assert.Contains(t, wOssList.Body.String(), "e2e-minio-oss")
 		assert.NotContains(t, wOssList.Body.String(), "PlainSecretKeyShouldBeMasked123!")
 		assert.Contains(t, wOssList.Body.String(), `"secret_key":"******"`)
 	})

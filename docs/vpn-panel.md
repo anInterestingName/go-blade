@@ -4,7 +4,7 @@
 
 Saber 侧边栏在「VPN」下展示面板、账户、套餐、我的订阅和设置。System 根据菜单授权和页面权限返回可见子菜单，有至少一个可见子菜单时自动补齐目录。
 
-滚动升级时先发布支持 VPN 目录的 System，再应用迁移 `000039`。使用先执行迁移的 Kubernetes 发布脚本时，等 System 滚动更新完成后刷新 Saber 页面。升级前确认 `/vpn` 路径未被占用，或已配置为启用的顶级 `Layout` 目录。迁移在同一事务中创建目录并更新五个页面的父级与修改元数据，沿用已有菜单 ID、路由和授权。执行失败时按迁移日志修正问题后重新执行。
+PostgreSQL 的 VPN 顶级目录来自初始种子。生产升级 `000039` 增加账户冻结及删除权限，部署时先运行数据库迁移，再更新 VPN、Gateway 与 Saber。更新完成后刷新 Saber 页面以获取菜单和授权。
 
 ## 数据库面板管理
 
@@ -66,7 +66,7 @@ Saber 的账户详情按 `vpn:account:state`、`vpn:account:quota`、`vpn:accoun
 
 创建时按姓名或登录账号搜索当前租户内有权关联的用户。创建和调整配额时可用 GiB、MiB 或 B 输入整数，也可直接勾选不限流量。账户调整表单显示面板用户名，并带出已有配额或到期时间。
 
-创建名称由服务分配为 `bladevpn_<雪花 ID>`。这个命名空间用于区分受控创建与存量认领。创建成功或 409 后的绑定须匹配用户名、非空的随机操作标记、协议和目标配置。环境变量创建的 Marzban 超级管理员可能没有数据库管理员记录，创建结果仍可按上述条件核实。已有账户的写入核对远端创建时间。若面板存在下一套餐，或其字段缺失导致无法判断，VPN 拒绝更新。同一请求标识始终引用已有操作。超时后可以从操作记录核实，待核实状态继续占用同一账户的写入槽位。面板 API 缺少条件写入，维护期间需协调对受控账户的面板侧人工写入。[Marzban 创建与更新接口](https://github.com/Gozargah/Marzban/blob/v0.8.4/app/routers/user.py#L22-L125)
+创建名称由服务分配为 `staratlas-<雪花 ID 的小写 Base36 编码>`（同时保留历史 `bladevpn_<雪花 ID>` 命名空间隔离）。这个命名空间用于区分受控创建与存量认领。创建成功或 409 后的绑定须匹配用户名、非空的随机操作标记、协议和目标配置。环境变量创建的 Marzban 超级管理员可能没有数据库管理员记录，创建结果仍可按上述条件核实。已有账户的写入核对远端创建时间。若面板存在下一套餐，或其字段缺失导致无法判断，VPN 拒绝更新。同一请求标识始终引用已有操作。超时后可以从操作记录核实，待核实状态继续占用同一账户的写入槽位。面板 API 缺少条件写入，维护期间需协调对受控账户的面板侧人工写入。[Marzban 创建与更新接口](https://github.com/Gozargah/Marzban/blob/v0.8.4/app/routers/user.py#L22-L125)
 
 选择其他面板时，从面板「账户」页签创建。VPN 在发送远端请求前保存实际面板和创建协议。后续变更和核实继续使用原面板，重用请求标识时不能把它改投另一面板。迁移 `000030` 按原固定 HK 语义补齐已有操作。面板停用阻止新建及认领，已发送操作仍可核实。
 
@@ -106,7 +106,7 @@ Saber 的账户详情按 `vpn:account:state`、`vpn:account:quota`、`vpn:accoun
 
 创建时按姓名或登录账号搜索当前租户内有权关联的用户。创建和调整配额时可用 GiB、MiB 或 B 输入整数，也可直接勾选不限流量。账户调整表单显示面板用户名，并带出已有配额或到期时间。
 
-创建名称由服务分配为 `bladevpn_<雪花 ID>`。这个命名空间用于区分受控创建与存量认领。创建成功或 409 后的绑定须匹配用户名、非空的随机操作标记、协议和目标配置。环境变量创建的 Marzban 超级管理员可能没有数据库管理员记录，创建结果仍可按上述条件核实。已有账户的写入核对远端创建时间。若面板存在下一套餐，或其字段缺失导致无法判断，VPN 拒绝更新。同一请求标识始终引用已有操作。超时后可以从操作记录核实，待核实状态继续占用同一账户的写入槽位。面板 API 缺少条件写入，维护期间需协调对受控账户的面板侧人工写入。[Marzban 创建与更新接口](https://github.com/Gozargah/Marzban/blob/v0.8.4/app/routers/user.py#L22-L125)
+创建名称由服务分配为 `staratlas-<雪花 ID 的小写 Base36 编码>`（同时保留历史 `bladevpn_<雪花 ID>` 命名空间隔离）。这个命名空间用于区分受控创建与存量认领。创建成功或 409 后的绑定须匹配用户名、非空的随机操作标记、协议和目标配置。环境变量创建的 Marzban 超级管理员可能没有数据库管理员记录，创建结果仍可按上述条件核实。已有账户的写入核对远端创建时间。若面板存在下一套餐，或其字段缺失导致无法判断，VPN 拒绝更新。同一请求标识始终引用已有操作。超时后可以从操作记录核实，待核实状态继续占用同一账户的写入槽位。面板 API 缺少条件写入，维护期间需协调对受控账户的面板侧人工写入。[Marzban 创建与更新接口](https://github.com/Gozargah/Marzban/blob/v0.8.4/app/routers/user.py#L22-L125)
 
 选择其他面板时，从面板「账户」页签创建。VPN 在发送远端请求前保存实际面板和创建协议。后续变更和核实继续使用原面板，重用请求标识时不能把它改投另一面板。迁移 `000030` 按原固定 HK 语义补齐已有操作。面板停用阻止新建及认领，已发送操作仍可核实。
 
@@ -172,7 +172,7 @@ Saber 的账户详情按 `vpn:account:state`、`vpn:account:quota`、`vpn:accoun
 
 创建时按姓名或登录账号搜索当前租户内有权关联的用户。创建和调整配额时可用 GiB、MiB 或 B 输入整数，也可直接勾选不限流量。账户调整表单显示面板用户名，并带出已有配额或到期时间。
 
-创建名称由服务分配为 `bladevpn_<雪花 ID>`。这个命名空间用于区分受控创建与存量认领。创建成功或 409 后的绑定须匹配用户名、非空的随机操作标记、协议和目标配置。环境变量创建的 Marzban 超级管理员可能没有数据库管理员记录，创建结果仍可按上述条件核实。已有账户的写入核对远端创建时间。若面板存在下一套餐，或其字段缺失导致无法判断，VPN 拒绝更新。同一请求标识始终引用已有操作。超时后可以从操作记录核实，待核实状态继续占用同一账户的写入槽位。面板 API 缺少条件写入，维护期间需协调对受控账户的面板侧人工写入。[Marzban 创建与更新接口](https://github.com/Gozargah/Marzban/blob/v0.8.4/app/routers/user.py#L22-L125)
+创建名称由服务分配为 `staratlas-<雪花 ID 的小写 Base36 编码>`（同时保留历史 `bladevpn_<雪花 ID>` 命名空间隔离）。这个命名空间用于区分受控创建与存量认领。创建成功或 409 后的绑定须匹配用户名、非空的随机操作标记、协议和目标配置。环境变量创建的 Marzban 超级管理员可能没有数据库管理员记录，创建结果仍可按上述条件核实。已有账户的写入核对远端创建时间。若面板存在下一套餐，或其字段缺失导致无法判断，VPN 拒绝更新。同一请求标识始终引用已有操作。超时后可以从操作记录核实，待核实状态继续占用同一账户的写入槽位。面板 API 缺少条件写入，维护期间需协调对受控账户的面板侧人工写入。[Marzban 创建与更新接口](https://github.com/Gozargah/Marzban/blob/v0.8.4/app/routers/user.py#L22-L125)
 
 选择其他面板时，从面板「账户」页签创建。VPN 在发送远端请求前保存实际面板和创建协议。后续变更和核实继续使用原面板，重用请求标识时不能把它改投另一面板。迁移 `000030` 按原固定 HK 语义补齐已有操作。面板停用阻止新建及认领，已发送操作仍可核实。
 
@@ -206,3 +206,14 @@ Saber 的账户详情按 `vpn:account:state`、`vpn:account:quota`、`vpn:accoun
 
 - **存量认领入口隐藏与权限收回**：为统一收口至受控开户与套餐订阅生命周期管理，`Saber` 管理端「VPN 账户」页面已隐藏存量认领入口与弹窗；数据库迁移 `000034` 同步从 `blade_role_menu` 收回 `vpn:account:bind`（`vpn_account_bind`）角色授权。后端历史接口与既有账户归属数据继续保留用于只读兼容与历史订单追溯，不删除存量绑定记录。
 - **套餐等级与生命周期发布手册**：关于套餐分档（`tier`）、升档折抵与 5 分钟报价锁、预约降档、LIFO 退未生效续期、两阶段幂等 `/reset` 的迁移执行、冒烟验收及分场景回滚方案，详见 [VPN 套餐等级与订阅生命周期升级发布与回滚手册](database/vpn-plan-tier-and-lifecycle-rollout.md)。
+
+
+## 服务层账户冻结/解冻、订阅链接吊销与受控删除
+
+- **服务层冻结态（`blade_vpn_account.frozen` / `freeze_reason`）**：迁移 `000039` 在保持 `blade_vpn_account.status`（启用/停用绑定语义）不变的前提下新增 `frozen`、`freeze_reason` 与部分索引 `idx_vpn_account_frozen`。冻结与解冻复用 `SubmitAccountChange`（`action="state"`、`enabled=false/true`、`reason <= 200` 字符）且**不受 `vpn.account.manual_write_enabled` 限制**；冻结操作可与在途订阅任务并行下发，仅发送 Marzban `status="disabled"` 而不改动 `expire`（若远端当前为 `on_hold` 未激活态，则跳过无效的 `PUT disabled` 并直接置 `configured`；若冻结操作被面板明确拒绝 `rejected`/`unsafe`，同事务回滚本地 `frozen` 与 `freeze_reason` 为原值）并立即失效 `sub_link` 缓存；解冻前校验远端 `created_at`，若远端已到期、超流量或 `on_hold` 则跳过 `PUT active`、清除本地冻结态并返回 `reason="expired_or_limited"`（后续管理员代发或用户复购新周期时，若账户已解除本地冻结且远端处于到期/超流量后的 `disabled` 态，Worker 会在写入新配额与到期时间的同时自动携带 `status="active"` 原子重新激活）。
+- **全链路冻结拦截**：账户冻结后，运营发放（`GrantSubscription` -> `48601`）、自助获取/重置订阅链接（`48601`）、商城预览/结账（`account_frozen` / `48246`）与 4 条后台 Worker（首次开通、直接续期、升档、流量周期重置）均会校验本地 `frozen == 1` 或远端 `disabled`（非过期/超流量解冻重开场景）并拦截未发送任务（若并发冻结发生在发送中/待核实阶段且面板写入已生效，重试回读确认后如实提交交付并保持账户冻结态）；用户侧 `ListMySubscriptions`（含响应内 `summary.current_period` 摘要字段）将冻结账户的当前订阅投影为 `state="disabled"` 并透出 `freeze_reason`。
+- **双向订阅链接吊销**：管理员可通过 `POST /blade-vpn/accounts/manage/revoke`（`vpn:account:state`，不受 `manual_write_enabled` 限制）强制轮换账户 Marzban 订阅令牌；用户端在同时具备 `vpn:subscription:self` + `vpn:subscription:link`、开启 `vpn.subscription.self_link_enabled` 且账户未冻结时，可通过 `POST /blade-vpn/subscriptions/mine/revoke-link` 自助轮换（单用户每 24 小时最多 3 次，超限返回 `48603`；先校验面板可用性再扣减额度，面板调用失败时退还本次限流计数）。严禁在任何日志或审计载荷中输出明文 `subscription_url`。
+- **受控删除与分级强删清理**：`POST /blade-vpn/accounts/manage/delete`（`vpn:account:delete`）在 `lockAccountOwner` 事务内执行两级守卫：
+  1. **并发写任务硬阻断（`48602`，不可 `force` 绕过）**：检查未完结 `account_operation`（`status IN (1,2,3)`）、待履约商城订单（`source='commerce'` 且 `status BETWEEN 1 AND 4`，排除未来预约降档 `change_type='downgrade' AND status=1 AND starts_at > now`）与在途订阅变更任务（排除未来预约降档 `queued` 态）；
+  2. **生效权益二次确认（`48604`）**：若存在未到期已交付主订阅、未生效续费或未来预约降档且 `force != true`，要求管理员确认后传 `force: true`；确认强删后预冻结（`freeze_reason="admin_deleting"`），先核验远端 `created_at` 执行 Marzban `DELETE`（支持 `not_found` 与 `identity_mismatch_skipped` 幽灵清理），再同事务终止全部生效订阅/续费（`cancel_state=2, cancel_reason="admin_account_deleted", holds_slot=0, traffic_next_attempt=NULL`）与未来预约降档（同步置 `status=6, cancel_state=2, cancel_reason="admin_account_deleted"` 解锁 `DeletePanel`）、释放 `uk_vpn_account_owner` 占位并软删账户（返回 `terminatedSubscriptions`）；商城对 `admin_account_deleted` 记录走 `CancelMyVPNOrder` 时拦截返回 `48247`（不退余额）。
+- **统一编辑调账与立即重置流量**：`POST /blade-vpn/accounts/manage/update`（`action="update"`，按携带字段组合动态校验 `vpn:account:state`、`vpn:account:quota`、`vpn:account:expiry`；仅改状态时跳过 `vpn.account.manual_write_enabled`）支持单次原子提交启停、配额与到期时间；在 `marzban.ChangeAccount` 联合激活路径允许由 `expired`/`limited` 携带有效新配额/新到期直接恢复 `active`（仍严拒 `on_hold`）；对存在未到期有效主订阅的账户（历史已过期订阅不阻断），同事务双写当前活跃流量周期 `quota_bytes` 并按 `delta = targetExpiry - localServiceExpiresAt` 整体顺移后续未生效续费与未来预约降档（`delta == 0` 时仅校准远端漂移）。`POST /blade-vpn/accounts/manage/reset-usage`（`vpn:account:quota`）受 `vpn.account.manual_write_enabled` 与并发写守卫门控，重置面板当期用量并同步清零有效订阅活跃周期 `usage_baseline`。

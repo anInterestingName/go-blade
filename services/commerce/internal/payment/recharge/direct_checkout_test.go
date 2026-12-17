@@ -832,6 +832,24 @@ func TestCheckoutDirectPurchase_VPNConfirmationAndStockGuards(t *testing.T) {
 		RequestId:             "vpn-direct-req-0003",
 	})
 	assertCommerceCode(t, err, xerr.CommerceVPNPlanConflict)
+
+	// VPN 账户冻结返回 48246。
+	cat.verification = &DirectPurchaseVerification{
+		ProviderCode: "vpn",
+		HasVPN:       true,
+		VPNReason:    "account_frozen",
+	}
+	_, err = svc.CheckoutDirectPurchaseWithCatalog(ctx, cat, &v1.CheckoutDirectPurchaseRequest{
+		SkuId:                 vpnSKU.String(),
+		Quantity:              1,
+		SaleRevision:          "4",
+		UseBalance:            false,
+		ExpectedCashAmountFen: "1500",
+		Method:                channel.Alipay,
+		Terminal:              channel.Desktop,
+		RequestId:             "vpn-direct-req-0004",
+	})
+	assertCommerceCode(t, err, xerr.CommerceVPNAccountFrozen)
 }
 
 // TestCheckoutDirectPurchase_ComboPayPolicyGuard 验证关闭组合抵扣时拦截余额组合单（48238）并允许纯在线直付。

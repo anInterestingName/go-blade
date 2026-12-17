@@ -7,7 +7,6 @@ import (
 
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/mq"
-	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/ratelimit"
 	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -32,8 +31,6 @@ type Config struct {
 	Upstreams UpstreamConfig `json:"upstreams,optional"`
 	// RateLimit 网关限流配置（可选）
 	RateLimit ratelimit.Config `json:"rateLimit,optional"`
-	// OSS 对象存储配置（可选）
-	OSS oss.Config `json:"oss,optional"`
 	// MQ 消息队列配置；Enabled=false 时关闭跨进程事件、权限缓存和实时通知。
 	MQ mq.Config `json:"mq,optional"`
 	// SSEEnabled 控制实时公告能力；缺省随 MQ 启用，false 时只提供公告列表。

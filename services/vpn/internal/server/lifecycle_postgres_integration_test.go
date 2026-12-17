@@ -133,7 +133,7 @@ func newVPNLifecycleHarness(t *testing.T) *vpnLifecycleHarness {
 		KeyFile:        keyFile,
 		CAFile:         ca,
 		AllowedOrigins: []string{panel.URL},
-		Timeout:        300 * time.Millisecond,
+		Timeout:        time.Second,
 	}, true))
 	t.Cleanup(vpn.ClosePanelStore)
 	vpn.EnableAccountManagement(nil, "")

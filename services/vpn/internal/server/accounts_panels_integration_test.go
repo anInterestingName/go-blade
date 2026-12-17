@@ -67,7 +67,7 @@ func setupInventoryPanelMock(t *testing.T, identity string, bytes int64) *invent
 			wanted := r.URL.Query()["username"]
 			if len(wanted) == 0 {
 				if identity == "hk-fixture" {
-					fmt.Fprint(w, `{"total":3,"users":[{"username":"SHARED"},{"username":"new_hk"},{"username":"bladevpn_123"}]}`)
+					fmt.Fprint(w, `{"total":4,"users":[{"username":"SHARED"},{"username":"new_hk"},{"username":"bladevpn_123"},{"username":"staratlas-2k9f8x1m7q3a"}]}`)
 				} else {
 					fmt.Fprint(w, `{"total":5,"users":[{"username":"foreign-user"},{"username":"DELETED-USER"},{"username":"inactive-user"},{"username":"new_sg"},{"username":"shared"}]}`)
 				}

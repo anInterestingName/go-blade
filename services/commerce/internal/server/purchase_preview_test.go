@@ -124,6 +124,13 @@ func exerciseVPNPurchasePreview(t *testing.T, base *Server) {
 	require.Empty(t, blocked.GetConfirmation())
 	_, err = s.Redeem(buyer, rd) // 旧客户端跳过预览也必须拦截。
 	wantCode(t, err, xerr.CommerceVPNPlanConflict)
+	setPreview(&fv1.PurchasePreview{Reason: "account_frozen"}, nil)
+	frozenPreview, err := s.PreviewShopPurchase(buyer, quoteRequest)
+	require.NoError(t, err)
+	require.Equal(t, "account_frozen", frozenPreview.GetReason())
+	require.Empty(t, frozenPreview.GetConfirmation())
+	_, err = s.Redeem(buyer, rd)
+	wantCode(t, err, xerr.CommerceVPNAccountFrozen)
 	setPreview(&fv1.PurchasePreview{Reason: "subscription_pending"}, nil)
 	_, err = s.Redeem(buyer, rd)
 	wantCode(t, err, xerr.CommerceUnavailable)

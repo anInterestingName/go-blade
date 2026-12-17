@@ -32,6 +32,16 @@ func TestClassifyAccountBucketAndHighUsage(t *testing.T) {
 		want string
 	}{
 		{
+			name: "frozen account with active snapshot is abnormal",
+			view: &v1.AccountView{Frozen: true, RemoteState: "available", Snapshot: &v1.AccountSnapshot{Status: "active", UsedBytes: 10, QuotaBytes: &q100}},
+			want: "abnormal",
+		},
+		{
+			name: "frozen account with on_hold snapshot is abnormal",
+			view: &v1.AccountView{Frozen: true, RemoteState: "available", Snapshot: &v1.AccountSnapshot{Status: "on_hold", UsedBytes: 0, QuotaBytes: &q100}},
+			want: "abnormal",
+		},
+		{
 			name: "missing remote state is abnormal",
 			view: &v1.AccountView{RemoteState: "missing"},
 			want: "abnormal",

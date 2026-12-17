@@ -115,7 +115,8 @@ func mapBizCodeToGrpc(code int) codes.Code {
 		CommerceRefundDisabled, CommerceUserRefundDisabled, CommerceRefundWindowExpired, CommerceRefundLimitReached,
 		CommerceDirectPayUnavailable, CommerceDirectOrderRefundBlocked, CommerceBalancePayDisabled, CommerceComboPayDisabled,
 		CommerceUpgradeQuoteExpired, CommerceUpgradeCreditRefundBlocked, CommerceVPNPendingRenewalsRequired,
-		CommerceVPNDowngradePending, CommerceVPNLIFORequired, CommerceVPNCancelDowngradeFirst, CommerceVPNCancelTooLate:
+		CommerceVPNDowngradePending, CommerceVPNLIFORequired, CommerceVPNCancelDowngradeFirst, CommerceVPNCancelTooLate,
+		CommerceVPNAccountFrozen, CommerceVPNAccountDeleted:
 		return codes.FailedPrecondition
 	case CommercePromoRateLimited:
 		return codes.ResourceExhausted
@@ -167,8 +168,11 @@ func mapBizCodeToGrpc(code int) codes.Code {
 	case SettingsInvalidData:
 		return codes.DataLoss
 	case VPNOperatorGrantDisabled, VPNSubscriptionLinkDisabled, VPNAccountManualWriteDisabled,
+		VPNAccountFrozen, VPNAccountDeleteBlocked, VPNAccountDeleteConfirmationRequired,
 		AuthRegisterDisabled, AuthPasswordResetDisabled, AuthRememberLoginDisabled:
 		return codes.FailedPrecondition
+	case VPNLinkRevokeRateLimited:
+		return codes.ResourceExhausted
 	case ServiceUnavailable, PromptServiceUnavailable, TagRuntimeUnavailable, SettingsUnavailable:
 		return codes.Unavailable
 	case TooManyRequests:
@@ -402,6 +406,13 @@ var codeMsgMap = map[int]string{
 	CommerceVPNLIFORequired:            "存在更新的待生效周期，请按后进先出顺序先取消后续订单",
 	CommerceVPNCancelDowngradeFirst:    "当前存在待生效的降级预约，请先取消降级预约",
 	CommerceVPNCancelTooLate:           "当前订阅已生效或超出可取消时限，无法自助取消",
+	CommerceVPNAccountFrozen:           "当前 VPN 账户已被冻结，暂不可购买或续期 VPN 商品",
+	CommerceVPNAccountDeleted:          "关联 VPN 账户已被管理员强制删除，该订单已终止，无法自助取消退款",
+
+	VPNAccountFrozen:                     "当前 VPN 账户已被冻结，操作已拦截",
+	VPNAccountDeleteBlocked:              "存在未完结管理操作、待履约商城订单或在途订阅变更任务，暂不可删除",
+	VPNLinkRevokeRateLimited:             "24 小时内重置订阅链接次数已达上限，请稍后再试",
+	VPNAccountDeleteConfirmationRequired: "账户存在生效主订阅、未生效续费或未来预约降档，请确认强制删除后重试",
 
 	MailUnavailable:            "当前邮件服务未配置或已停用",
 	MailChannelNotFound:        "邮件通道不存在",

@@ -1,19 +1,13 @@
-// Package handler 桥接商城上货、封面和兑换须知接口。
+// Package handler 桥接商城上货和兑换须知接口。
 package handler
 
 import (
 	"context"
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	v1 "github.com/go-blade/api/proto/commerce/v1"
-	rv1 "github.com/go-blade/api/proto/resource/v1"
-	"github.com/go-blade/pkg/auditlog"
-	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/rpc"
-	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/gateway/internal/svc"
 	"google.golang.org/grpc"
 )
@@ -167,88 +161,4 @@ func handleSaveProductOneStop(s *svc.ServiceContext) http.HandlerFunc {
 	return HandleJSONToGRPC(func() any { return s.CommerceClient }, "商城服务暂不可用", commerceOneStopRPC, commerceCall(func(ctx context.Context, r *v1.SaveProductOneStopRequest, _ ...grpc.CallOption) (*v1.MutationResult, error) {
 		return s.CommerceClient.SaveProductOneStop(ctx, r, rpc.WithoutRetry())
 	}), commerceMutationResultView)
-}
-
-func handleUploadProductCover(s *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if isClientNil(s.CommerceClient) {
-			response.FailJsonWithStatus(r.Context(), w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "商城服务暂不可用")
-			return
-		}
-		uploadCommerceCover(s)(w, r)
-	}
-}
-
-func handleGetShopCover(s *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if isClientNil(s.CommerceClient) {
-			response.FailJsonWithStatus(r.Context(), w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "商城服务暂不可用")
-			return
-		}
-		getCommerceCover(s)(w, r)
-	}
-}
-
-func parseCommerceCover(w http.ResponseWriter, r *http.Request) (*v1.UploadProductCoverRequest, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, rv1.CommerceCoverMaxBytes+16*1024)
-	reader, err := r.MultipartReader()
-	if err != nil {
-		return nil, commerceInvalid()
-	}
-	part, err := reader.NextRawPart()
-	if err != nil || part.FormName() != "file" || part.FileName() == "" {
-		return nil, commerceInvalid()
-	}
-	filename := part.FileName()
-	content, err := io.ReadAll(io.LimitReader(part, rv1.CommerceCoverMaxBytes+1))
-	if err != nil || len(content) == 0 || len(content) > rv1.CommerceCoverMaxBytes {
-		return nil, commerceInvalid()
-	}
-	if _, err := reader.NextRawPart(); err != io.EOF {
-		return nil, commerceInvalid()
-	}
-	return &v1.UploadProductCoverRequest{Filename: filename, Content: content}, nil
-}
-
-func uploadCommerceCover(s *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		in, err := parseCommerceCover(w, r)
-		if err != nil {
-			response.ResultResponse(r.Context(), w, nil, err)
-			return
-		}
-		out, err := commerceCall(s.CommerceClient.UploadProductCover)(r.Context(), in, rpc.WithoutRetry())
-		if err != nil {
-			response.ResultResponse(r.Context(), w, nil, err)
-			return
-		}
-		auditlog.SetOperationMetadata(r.Context(), commerceSafeObject(out.GetAttachId()), "")
-		response.ResultResponse(r.Context(), w, map[string]string{"attach_id": out.GetAttachId(), "cover_url": out.GetCoverUrl()}, nil)
-	}
-}
-
-func getCommerceCover(s *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		id := commerceSafeObject(r.URL.Query().Get("id"))
-		if err := commerceQuery(r, "id"); err != nil || id == "" {
-			response.ResultResponse(r.Context(), w, nil, commerceInvalid())
-			return
-		}
-		out, err := commerceCall(s.CommerceClient.GetShopCover)(r.Context(), &v1.IDRequest{Id: id})
-		if err != nil {
-			response.ResultResponse(r.Context(), w, nil, err)
-			return
-		}
-		content, contentType := out.GetContent(), out.GetContentType()
-		if len(content) == 0 || len(content) > rv1.CommerceCoverMaxBytes ||
-			(contentType != "image/png" && contentType != "image/jpeg" && contentType != "image/webp") ||
-			http.DetectContentType(content) != contentType {
-			response.ResultResponse(r.Context(), w, nil, xerr.NewCode(xerr.CommerceNotFound))
-			return
-		}
-		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(content)
-	}
 }

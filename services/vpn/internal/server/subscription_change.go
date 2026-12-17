@@ -55,10 +55,18 @@ func (s *Server) dispatchUpgradeSubscription(ctx context.Context, row subscripti
 	if err != nil {
 		return
 	}
+	if account.isFrozen() {
+		s.rejectSubscription(ctx, row, "account_frozen")
+		return
+	}
 	snapshot, err := panel.Account(ctx, account.Username)
 	if errors.Is(err, marzban.ErrNotFound) || (err == nil &&
 		(snapshot.CreatedAt != account.RemoteCreatedAt || snapshot.Status == "on_hold")) {
 		s.rejectSubscription(ctx, row, "account_unavailable")
+		return
+	}
+	if err == nil && snapshot.Status == "disabled" {
+		s.rejectSubscription(ctx, row, "account_frozen")
 		return
 	}
 	if err != nil {
@@ -75,6 +83,16 @@ func (s *Server) dispatchUpgradeSubscription(ctx context.Context, row subscripti
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
 			return err
+		}
+		var freshAcct accountBinding
+		if err := ownerAccounts(ctx, tx, row.OwnerUserID).Where("id = ?", *row.VPNAccountID).Take(&freshAcct).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return s.transitionSubscription(ctx, tx, row, subscriptionRejected, rejectionFields("account_unavailable")).Error
+			}
+			return err
+		}
+		if freshAcct.isFrozen() {
+			return s.transitionSubscription(ctx, tx, row, subscriptionRejected, rejectionFields("account_frozen")).Error
 		}
 		var src subscription
 		err := subscriptionRows(ctx, tx).
@@ -150,7 +168,11 @@ func (s *Server) applyUpgradeSubscription(ctx context.Context, row subscription,
 	}
 	quota := row.QuotaBytes
 	change := marzban.AccountChange{QuotaBytes: &quota, ExpiresAt: &row.ExpiresAt, DisableAutomaticReset: true}
-	if row.ExpiresAt > time.Now().Unix() {
+	if account.isFrozen() {
+		if !s.verifyFrozenSubscriptionApplied(ctx, &row, panel, account, fresh, change) {
+			return
+		}
+	} else if row.ExpiresAt > time.Now().Unix() {
 		if row.ResetState == resetPending {
 			snapOpt, err = s.executeResetTraffic(ctx, &row, panel, writer, account, snapOpt)
 		}

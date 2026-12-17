@@ -185,8 +185,8 @@ func testManagedAccountOperations(t *testing.T, db *gorm.DB) {
 	accountID := configured.GetAccountId()
 	row := accountBinding{}
 	checkErr(t, db.WithContext(tenant.WithTenant(t.Context(), "100001")).Where("id = ?", accountID).Take(&row).Error)
-	if row.CreateUser.Int64() != 7 || row.OwnerUserID.Int64() != 50 || row.OwnerDeptID.Int64() != 34 {
-		t.Fatal("created binding did not preserve actor and tenant owner")
+	if row.CreateUser.Int64() != 7 || row.OwnerUserID.Int64() != 50 || row.OwnerDeptID.Int64() != 34 || row.Username != managedUsername(row.ID) {
+		t.Fatal("created binding did not preserve actor, tenant owner, or managed username")
 	}
 
 	nextQuota := int64(220)

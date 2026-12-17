@@ -9,9 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -74,9 +72,21 @@ func (a *runtimeAcceptance) request(method, path string, payload any) response.R
 // TestIntegration_AcceptanceResources 验证真实 MinIO 原归属、同名哨兵、密钥保留、删除故障反馈和恢复重试。
 func TestIntegration_AcceptanceResources(t *testing.T) {
 	a := newRuntimeAcceptance(t, "300001", 93001)
+	publicMinIO := strings.TrimSpace(os.Getenv("BLADE_TEST_MINIO_URL"))
 	configs := make([]string, 0, 2)
 	for _, bucket := range []string{"blade-original", "blade-new"} {
-		result := a.request(http.MethodPost, "/blade-resource/oss/submit", map[string]any{"category": "minio", "oss_code": bucket, "endpoint": "http://minio:9000", "access_key": "blade-test-access", "secret_key": "blade-test-storage-secret", "bucket_name": bucket})
+		payload := map[string]any{
+			"category":    "minio",
+			"oss_code":    bucket,
+			"endpoint":    "http://minio:9000",
+			"access_key":  "blade-test-access",
+			"secret_key":  "blade-test-storage-secret",
+			"bucket_name": bucket,
+		}
+		if publicMinIO != "" {
+			payload["public_endpoint"] = publicMinIO
+		}
+		result := a.request(http.MethodPost, "/blade-resource/oss/submit", payload)
 		require.True(t, result.Success, result.Msg)
 		var data struct {
 			ID string `json:"id"`
@@ -90,48 +100,85 @@ func TestIntegration_AcceptanceResources(t *testing.T) {
 		require.True(t, result.Success, result.Msg)
 	}
 	enable(configs[0])
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormFile("file", "original.txt")
+	origPayload := []byte("original storage content")
+	initRes := a.request(http.MethodPost, "/blade-resource/oss/endpoint/direct-upload/init", map[string]any{
+		"original_filename": "original.txt",
+		"size":              len(origPayload),
+		"content_type":      "text/plain",
+	})
+	require.True(t, initRes.Success, initRes.Msg)
+	var initData struct {
+		Mode            string            `json:"mode"`
+		UploadID        string            `json:"upload_id"`
+		UploadURL       string            `json:"upload_url"`
+		RequiredHeaders map[string]string `json:"required_headers"`
+	}
+	require.NoError(t, json.Unmarshal(initRes.Data, &initData))
+	require.Equal(t, "presigned_put", initData.Mode)
+	putReq, err := http.NewRequest(http.MethodPut, initData.UploadURL, bytes.NewReader(origPayload))
 	require.NoError(t, err)
-	_, err = part.Write([]byte("original storage content"))
+	putReq.ContentLength = int64(len(origPayload))
+	for k, v := range initData.RequiredHeaders {
+		if strings.EqualFold(k, "content-length") {
+			continue
+		}
+		putReq.Header.Set(k, v)
+	}
+	putResp, err := a.client.Do(putReq)
 	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	res := a.raw(http.MethodPost, "/blade-resource/oss/endpoint/put-file", writer.FormDataContentType(), &body)
-	var uploaded response.Response[struct {
+	_ = putResp.Body.Close()
+	require.Equal(t, http.StatusOK, putResp.StatusCode)
+
+	compRes := a.request(http.MethodPost, "/blade-resource/oss/endpoint/direct-upload/complete", map[string]string{"upload_id": initData.UploadID})
+	require.True(t, compRes.Success, compRes.Msg)
+	var uploaded struct {
 		ID              string `json:"id"`
 		Name            string `json:"name"`
 		Link            string `json:"link"`
 		StorageConfigID string `json:"storage_config_id"`
-	}]
-	require.NoError(t, json.NewDecoder(res.Body).Decode(&uploaded))
-	res.Body.Close()
-	require.True(t, uploaded.Success, uploaded.Msg)
-	require.Equal(t, configs[0], uploaded.Data.StorageConfigID)
+	}
+	require.NoError(t, json.Unmarshal(compRes.Data, &uploaded))
+	require.Equal(t, configs[0], uploaded.StorageConfigID)
 	enable(configs[1])
-	require.Regexp(t, regexp.MustCompile(`^[a-zA-Z0-9/_.-]+$`), uploaded.Data.Name)
-	command := "mc alias set test http://minio:9000 blade-test-access blade-test-storage-secret >/dev/null && printf sentinel | mc pipe test/blade-new/" + uploaded.Data.Name
+	require.Regexp(t, regexp.MustCompile(`^[a-zA-Z0-9/_.-]+$`), uploaded.Name)
+	command := "mc alias set test http://minio:9000 blade-test-access blade-test-storage-secret >/dev/null && printf sentinel | mc pipe test/blade-new/" + uploaded.Name
 	out, err := runtimeCompose(t, "--profile", "acceptance", "run", "--rm", "--no-deps", "--entrypoint", "/bin/sh", "minio-init", "-c", command).CombinedOutput()
 	require.NoError(t, err, string(out))
-	read := a.raw(http.MethodGet, "/blade-resource/attach/content?key="+url.QueryEscape(uploaded.Data.Name), "", nil)
-	content, err := io.ReadAll(read.Body)
-	read.Body.Close()
+
+	presignRes := a.request(http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?attach_id="+uploaded.ID+"&disposition=inline", nil)
+	require.True(t, presignRes.Success, presignRes.Msg)
+	var presignData struct {
+		URL    string `json:"url"`
+		Direct bool   `json:"direct"`
+	}
+	require.NoError(t, json.Unmarshal(presignRes.Data, &presignData))
+	require.True(t, presignData.Direct)
+	dlResp, err := a.client.Get(presignData.URL)
 	require.NoError(t, err)
+	content, err := io.ReadAll(dlResp.Body)
+	_ = dlResp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, dlResp.StatusCode)
 	require.Equal(t, "original storage content", string(content), "切换后应读原存储")
+
 	// 仅把本轮合成附件模拟为历史未绑定记录，不从当前配置猜测原存储。
-	require.NoError(t, a.db.Exec("UPDATE blade_attach SET storage_config_id=0, storage_fingerprint='' WHERE id=?", uploaded.Data.ID).Error)
-	unbound := a.request(http.MethodGet, "/blade-resource/attach/content?key="+url.QueryEscape(uploaded.Data.Name), nil)
+	require.NoError(t, a.db.Exec("UPDATE blade_attach SET storage_config_id=0, storage_fingerprint='' WHERE id=?", uploaded.ID).Error)
+	unbound := a.request(http.MethodGet, "/blade-resource/oss/endpoint/presigned-url?attach_id="+uploaded.ID, nil)
 	require.False(t, unbound.Success)
-	bound := a.request(http.MethodPost, "/blade-resource/attach/bind-storage", map[string]string{"id": uploaded.Data.ID, "storage_config_id": configs[0]})
+	bound := a.request(http.MethodPost, "/blade-resource/attach/bind-storage", map[string]string{"id": uploaded.ID, "storage_config_id": configs[0]})
 	require.True(t, bound.Success, bound.Msg)
-	rebound := a.request(http.MethodPost, "/blade-resource/attach/bind-storage", map[string]string{"id": uploaded.Data.ID, "storage_config_id": configs[1]})
+	rebound := a.request(http.MethodPost, "/blade-resource/attach/bind-storage", map[string]string{"id": uploaded.ID, "storage_config_id": configs[1]})
 	require.False(t, rebound.Success, "存量归属只能显式绑定一次")
 	removeConfig := a.request(http.MethodPost, "/blade-resource/oss/remove", map[string]any{"ids": []string{configs[0]}})
 	require.False(t, removeConfig.Success, "存在附件引用时不能删除配置")
 	require.Error(t, a.db.Exec("UPDATE blade_oss SET active_tenant='300001',status=2 WHERE id=?", configs[0]).Error, "真实数据库唯一约束拒绝同时启用两配置")
 	saveKey := func(key string) {
 		t.Helper()
-		result := a.request(http.MethodPost, "/blade-resource/oss/submit", map[string]any{"id": configs[0], "category": "minio", "oss_code": "blade-original", "endpoint": "http://minio:9000", "access_key": "blade-test-access", "secret_key": key, "bucket_name": "blade-original"})
+		payload := map[string]any{"id": configs[0], "category": "minio", "oss_code": "blade-original", "endpoint": "http://minio:9000", "access_key": "blade-test-access", "secret_key": key, "bucket_name": "blade-original"}
+		if publicMinIO != "" {
+			payload["public_endpoint"] = publicMinIO
+		}
+		result := a.request(http.MethodPost, "/blade-resource/oss/submit", payload)
 		require.True(t, result.Success, result.Msg)
 	}
 	saveKey("******")
@@ -139,21 +186,21 @@ func TestIntegration_AcceptanceResources(t *testing.T) {
 	require.True(t, list.Success, list.Msg)
 	require.NotContains(t, string(list.Data), "blade-test-storage-secret")
 	saveKey("invalid-test-secret")
-	removed := a.request(http.MethodPost, "/blade-resource/attach/remove", map[string]any{"ids": []string{uploaded.Data.ID}})
+	removed := a.request(http.MethodPost, "/blade-resource/attach/remove", map[string]any{"ids": []string{uploaded.ID}})
 	require.True(t, removed.Success, removed.Msg)
 	require.Contains(t, string(removed.Data), "object_failed")
 	var deleted int
-	require.NoError(t, a.db.Table("blade_attach").Where("id = ?", uploaded.Data.ID).Pluck("is_deleted", &deleted).Error)
+	require.NoError(t, a.db.Table("blade_attach").Where("id = ?", uploaded.ID).Pluck("is_deleted", &deleted).Error)
 	require.Zero(t, deleted, "对象删除失败不得删除元数据")
 	saveKey("blade-test-storage-secret")
-	removed = a.request(http.MethodPost, "/blade-resource/attach/remove", map[string]any{"ids": []string{uploaded.Data.ID}})
+	removed = a.request(http.MethodPost, "/blade-resource/attach/remove", map[string]any{"ids": []string{uploaded.ID}})
 	require.True(t, removed.Success, removed.Msg)
 	require.Contains(t, string(removed.Data), `"state":"deleted"`)
 	ctx := tenant.WithTenant(t.Context(), "300001")
 	for i, bucket := range []string{"blade-original", "blade-new"} {
 		provider, err := oss.NewS3Provider(oss.Config{Endpoint: os.Getenv("BLADE_TEST_MINIO_URL"), AccessKey: "blade-test-access", SecretKey: "blade-test-storage-secret", BucketName: bucket, AllowPrivateEndpoint: true})
 		require.NoError(t, err)
-		object, err := provider.GetObject(ctx, uploaded.Data.Name)
+		object, err := provider.GetObject(ctx, uploaded.Name)
 		if i == 0 {
 			require.Error(t, err, "原对象必须物理消失")
 		} else {

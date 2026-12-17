@@ -19,6 +19,8 @@ var (
 	ErrWriteNotSent = errors.New("获取写入凭据失败")
 	// ErrWriteConflict 表示创建目标名已占用且需要核对归属。
 	ErrWriteConflict = errors.New("同名面板账户已存在")
+	// ErrRemoteIdentityMismatch 表示远端面板账户创建时间与本地登记不一致，禁止执行破坏性操作。
+	ErrRemoteIdentityMismatch = errors.New("面板账户远端身份标识不一致")
 )
 
 // AccountChange 保存用户要求改变的字段，nil 表示保留现值。
@@ -142,9 +144,21 @@ func (c *Client) ChangeAccount(ctx context.Context, username, createdAt string, 
 			return AccountSnapshot{}, ErrUnsafeChange
 		}
 		if *change.Enabled {
-			if (snapshot.Status != "disabled" && snapshot.Status != "active") ||
-				(snapshot.ExpiresAt != nil && *snapshot.ExpiresAt > 0 && *snapshot.ExpiresAt <= c.now().Unix()) ||
-				(snapshot.QuotaBytes != nil && *snapshot.QuotaBytes > 0 && *snapshot.UsedBytes >= *snapshot.QuotaBytes) {
+			effectiveExpiry := snapshot.ExpiresAt
+			if change.ExpiresAt != nil {
+				effectiveExpiry = change.ExpiresAt
+			}
+			effectiveQuota := snapshot.QuotaBytes
+			if change.QuotaBytes != nil {
+				effectiveQuota = change.QuotaBytes
+			}
+			allowedStatus := snapshot.Status == "active" ||
+				snapshot.Status == "disabled" ||
+				(snapshot.Status == "expired" && effectiveExpiry != nil) ||
+				(snapshot.Status == "limited" && effectiveQuota != nil)
+			if !allowedStatus ||
+				(effectiveExpiry != nil && *effectiveExpiry > 0 && *effectiveExpiry <= c.now().Unix()) ||
+				(effectiveQuota != nil && *effectiveQuota > 0 && snapshot.UsedBytes != nil && *snapshot.UsedBytes >= *effectiveQuota) {
 				return AccountSnapshot{}, ErrUnsafeChange
 			}
 			body.Status = "active"
@@ -185,6 +199,95 @@ func (c *Client) ResetAccountUsage(ctx context.Context, username, createdAt stri
 		return AccountSnapshot{}, ErrResponse
 	}
 	return result.AccountSnapshot, nil
+}
+
+// RevokeSubscription 先核验远端账户 created_at 与 next_plan == null，再调用 Marzban revoke_sub 吊销旧订阅链接。
+// 返回脱敏快照，严禁读取或记录 subscription_url 明文。
+func (c *Client) RevokeSubscription(ctx context.Context, username, expectedCreatedAt string) (AccountSnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	if !ValidUsername(username) || expectedCreatedAt == "" {
+		return AccountSnapshot{}, ErrUnsafeChange
+	}
+	snapshot, err := c.inspectAccount(ctx, username)
+	if err != nil {
+		return AccountSnapshot{}, errors.Join(ErrUnsafeChange, err)
+	}
+	if snapshot.CreatedAt != expectedCreatedAt {
+		return AccountSnapshot{}, ErrRemoteIdentityMismatch
+	}
+	if !bytes.Equal(bytes.TrimSpace(snapshot.NextPlan), []byte("null")) {
+		return AccountSnapshot{}, ErrUnsafeChange
+	}
+	result, err := c.writeAccount(ctx, http.MethodPost, "/api/user/"+url.PathEscape(username)+"/revoke_sub", "/api/user/:username/revoke_sub", nil)
+	if err != nil {
+		return AccountSnapshot{}, err
+	}
+	if result.Username != username || result.CreatedAt != expectedCreatedAt {
+		return AccountSnapshot{}, ErrResponse
+	}
+	return result.AccountSnapshot, nil
+}
+
+// DeleteAccount 先核验远端账户 created_at，再调用 DELETE /api/user/{username} 删除远端账户。
+// 若远端返回 404（ErrNotFound），视为已删除并幂等返回成功；
+// 若远端存在但 created_at 与本地登记不一致，直接返回 ErrRemoteIdentityMismatch 且严禁发送 DELETE 请求。
+func (c *Client) DeleteAccount(ctx context.Context, username, expectedCreatedAt string) error {
+	_, err := c.DeleteAccountOutcome(ctx, username, expectedCreatedAt)
+	return err
+}
+
+// DeleteAccountOutcome 执行远端账户安全删除并返回远端处置结果（"deleted" | "not_found" | "identity_mismatch_skipped"）。
+func (c *Client) DeleteAccountOutcome(ctx context.Context, username, expectedCreatedAt string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	if !ValidUsername(username) || expectedCreatedAt == "" {
+		return "", ErrUnsafeChange
+	}
+	snapshot, err := c.inspectAccount(ctx, username)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return "not_found", nil
+		}
+		return "", errors.Join(ErrUnsafeChange, err)
+	}
+	if snapshot.CreatedAt != expectedCreatedAt {
+		return "identity_mismatch_skipped", ErrRemoteIdentityMismatch
+	}
+	for attempt := range 2 {
+		token, err := c.accessToken(ctx)
+		if err != nil {
+			return "", errors.Join(ErrWriteRejected, ErrWriteNotSent)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.origin+"/api/user/"+url.PathEscape(username), nil)
+		if err != nil {
+			return "", ErrWriteRejected
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token.value)
+		resp, err := c.http.DoWithRoute(req, "/api/user/:username")
+		if err != nil {
+			return "", ErrUnavailable
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
+		_ = resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusOK, http.StatusNoContent:
+			return "deleted", nil
+		case http.StatusNotFound:
+			return "not_found", nil
+		case http.StatusUnauthorized:
+			if invErr := c.invalidate(ctx, token); invErr != nil || attempt == 1 {
+				return "", errors.Join(ErrWriteRejected, ErrWriteNotSent)
+			}
+			continue
+		case http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity:
+			return "", ErrWriteRejected
+		default:
+			return "", ErrUnavailable
+		}
+	}
+	return "", errors.Join(ErrWriteRejected, ErrWriteNotSent)
 }
 
 func (c *Client) writeAccount(ctx context.Context, method, path, route string, body any) (writableAccount, error) {

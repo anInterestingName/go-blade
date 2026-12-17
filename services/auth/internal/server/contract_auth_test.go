@@ -37,7 +37,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// TestAuthContractLoad_All29RPCsAndPerBindingOverrides 验证 auth.proto 全部 29 个 RPC 契约、6 路由扇入逐绑定覆写及 resource.proto GetFile 可选鉴权。
+// TestAuthContractLoad_All29RPCsAndPerBindingOverrides 验证 auth.proto 全部 29 个 RPC 契约、6 路由扇入逐绑定覆写及已下线可选鉴权移除。
 func TestAuthContractLoad_All29RPCsAndPerBindingOverrides(t *testing.T) {
 	reg, err := contract.Load(authv1.File_api_proto_auth_v1_auth_proto, resourcev1.File_api_proto_resource_v1_resource_proto)
 	require.NoError(t, err)
@@ -106,9 +106,9 @@ func TestAuthContractLoad_All29RPCsAndPerBindingOverrides(t *testing.T) {
 	require.False(t, unlockMethod.HasHTTP)
 	require.Equal(t, contract.RpcIdentityUser, unlockMethod.RPC.Identity)
 
-	// ResourceService.GetFile 必须注册到 OptionalAuthPaths。
+	// 已下线的 /blade-resource/attach/content 不得再出现在 OptionalAuthPaths。
 	optPaths := reg.OptionalAuthPaths()
-	require.Contains(t, optPaths, "/blade-resource/attach/content")
+	require.NotContains(t, optPaths, "/blade-resource/attach/content")
 }
 
 // TestAuthContractAuthInterceptor 验证未知方法 Fail-Closed、健康检查放行、USER 缺失拦截、GATEWAY_DELEGATED 载荷注入与 EITHER 双模行为。

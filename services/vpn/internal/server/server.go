@@ -72,6 +72,8 @@ type Server struct {
 	accountLocks         map[string]*accountLockEntry
 	accountSummaryOnce   sync.Once
 	accountSummaryStore  *accountSummaryCache
+	revokeLinkLimitOnce  sync.Once
+	revokeLinkLimiter    *selfLinkMemoryLimiter
 }
 
 // ServerOption 自定义 VPN 服务的装配选项。

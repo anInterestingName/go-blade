@@ -38,8 +38,8 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 59 {
-		t.Fatalf("CommerceService RPC 数量异常: got %d want 59", methods.Len())
+	if methods.Len() != 57 {
+		t.Fatalf("CommerceService RPC 数量异常: got %d want 57", methods.Len())
 	}
 
 	seenHTTP := make(map[string]string, methods.Len())
@@ -59,22 +59,7 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 		if !strings.HasPrefix(httpOpts.GetPath(), "/blade-commerce/") || (httpOpts.GetMethod() != "GET" && httpOpts.GetMethod() != "POST") {
 			t.Fatalf("非法路由设计: %s -> %s", m.Name(), key)
 		}
-		if string(m.Name()) == "GetShopCover" {
-			wantPerms := []string{
-				commercev1.PermissionShopView,
-				commercev1.PermissionCatalogView,
-				commercev1.PermissionCatalogEdit,
-				commercev1.PermissionOrderView,
-				commercev1.PermissionMyOrders,
-				commercev1.PermissionSettingsView,
-			}
-			if authOpts.GetAccess() != bladev1.AccessLevel_PERMISSION ||
-				authOpts.GetPermissionMode() != bladev1.PermissionMode_ANY ||
-				authOpts.GetExactPermission() ||
-				!slices.Equal(authOpts.GetPermissions(), wantPerms) {
-				t.Fatalf("RPC %s 多权限 ANY 授权策略不符合预期: %+v", m.Name(), authOpts)
-			}
-		} else if string(m.Name()) == "CancelMyVPNOrder" {
+		if string(m.Name()) == "CancelMyVPNOrder" {
 			wantPerms := []string{
 				commercev1.PermissionMyOrders,
 				commercev1.PermissionShopRedeem,
@@ -92,7 +77,7 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 			if !strings.HasPrefix(perm, "commerce:") {
 				t.Fatalf("RPC %s 权限码缺少 commerce: 前缀: %s", m.Name(), perm)
 			}
-			if string(m.Name()) != "GetShopCover" && commercev1.IsSettingsPermission(perm) && !authOpts.GetExactPermission() {
+			if commercev1.IsSettingsPermission(perm) && !authOpts.GetExactPermission() {
 				t.Fatalf("商城设置 RPC %s 必须启用 exact_permission", m.Name())
 			}
 		}
@@ -120,7 +105,6 @@ func TestHTTPContractCoversRPCs(t *testing.T) {
 		{"PreviewCardsRequest", "contents"},
 		{"ImportCardsRequest", "contents"},
 		{"LookupCardByContentRequest", "card_content"},
-		{"UploadProductCoverRequest", "content"},
 	} {
 		msg := commercev1.File_api_proto_commerce_v1_commerce_proto.Messages().ByName(protoreflect.Name(tc.msg))
 		if msg == nil {
@@ -323,7 +307,7 @@ func TestWriteRequestsExcludeServerOwnedIdentity(t *testing.T) {
 	for _, rpc := range []string{
 		"PreviewShopPurchase", "Redeem", "AdjustPoints", "ReverseEntry", "ImportCards",
 		"SaveCategory", "SaveProduct", "SaveSKU", "BindFile",
-		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "SaveShopStockDisplayPolicy", "SaveShopShelfDisplayPolicy", "UploadProductCover", "GetShopCover",
+		"SaveProductOneStop", "DuplicateProduct", "SaveShopPolicy", "SaveShopStockDisplayPolicy", "SaveShopShelfDisplayPolicy",
 		"BatchSetProductStatus", "BatchMoveProductCategory", "BatchDeleteProducts",
 		"LookupCardByContent", "BatchSetCardStatus", "BatchDeleteCards", "BatchOperateCardsByScope", "TransferCards",
 	} {

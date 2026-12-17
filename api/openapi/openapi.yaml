@@ -246,6 +246,34 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        reason:
+          type: string
+    AccountLifecycleSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        hasActiveSubscription:
+          type: boolean
+        activeSubscriptionCount:
+          type: integer
+          format: int32
+        pendingRenewalCount:
+          type: integer
+          format: int32
+        hasScheduledDowngrade:
+          type: boolean
+        localServiceExpiresAt:
+          type: string
+          format: int64
+        currentCycleExpiresAt:
+          type: string
+          format: int64
+        expiryDrifted:
+          type: boolean
+        hasInFlightBlock:
+          type: boolean
+        inFlightBlockCode:
+          type: string
     AccountList:
       type: object
       additionalProperties: false
@@ -448,6 +476,12 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         subscription:
           $ref: '#/components/schemas/SubscriptionView'
+        frozen:
+          type: boolean
+        freezeReason:
+          type: string
+        lifecycle:
+          $ref: '#/components/schemas/AccountLifecycleSummary'
     AccountViewVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -2160,6 +2194,49 @@ components:
           allOf:
             - $ref: '#/components/schemas/CustomRechargePolicy'
           nullable: true
+    DeleteAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [accountId]
+      properties:
+        accountId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        force:
+          type: boolean
+    DeleteAccountResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        accountId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        deleted:
+          type: boolean
+        remoteStatus:
+          type: string
+        ghostCleaned:
+          type: boolean
+        terminatedSubscriptions:
+          type: integer
+          format: int32
+    DeleteAccountResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DeleteAccountResponse'
+          nullable: true
     DeleteAttachesRequest:
       type: object
       additionalProperties: false
@@ -3740,32 +3817,6 @@ components:
           allOf:
             - $ref: '#/components/schemas/GetErrorLogResponse'
           nullable: true
-    GetFileResponse:
-      type: object
-      additionalProperties: false
-      properties:
-        content:
-          type: string
-          format: byte
-        content_type:
-          type: string
-        original_name:
-          type: string
-    GetFileResponseResponse:
-      type: object
-      required: [code, success, msg, data]
-      additionalProperties: false
-      properties:
-        code:
-          type: integer
-        success:
-          type: boolean
-        msg:
-          type: string
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GetFileResponse'
-          nullable: true
     GetLoginChallengeResponse:
       type: object
       additionalProperties: false
@@ -4701,8 +4752,6 @@ components:
         max_file_size:
           type: string
           format: int64
-        proxy_url:
-          type: string
     InitDirectUploadResponseResponse:
       type: object
       required: [code, success, msg, data]
@@ -7803,29 +7852,6 @@ components:
           type: boolean
         card_format:
           $ref: '#/components/schemas/CardFormat'
-    ProductCover:
-      type: object
-      additionalProperties: false
-      properties:
-        attach_id:
-          type: string
-        cover_url:
-          type: string
-    ProductCoverResponse:
-      type: object
-      required: [code, success, msg, data]
-      additionalProperties: false
-      properties:
-        code:
-          type: integer
-        success:
-          type: boolean
-        msg:
-          type: string
-        data:
-          allOf:
-            - $ref: '#/components/schemas/ProductCover'
-          nullable: true
     ProductDetail:
       type: object
       additionalProperties: false
@@ -8703,44 +8729,6 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         changeNote:
           type: string
-    PutFileRequest:
-      type: object
-      properties:
-        original_filename:
-          type: string
-        content:
-          type: string
-          format: byte
-        size:
-          type: string
-          format: int64
-        content_type:
-          type: string
-        oss_code:
-          type: string
-        remark:
-          type: string
-    PutFileResponse:
-      type: object
-      additionalProperties: false
-      properties:
-        attach:
-          $ref: '#/components/schemas/AttachInfo'
-    PutFileResponseResponse:
-      type: object
-      required: [code, success, msg, data]
-      additionalProperties: false
-      properties:
-        code:
-          type: integer
-        success:
-          type: boolean
-        msg:
-          type: string
-        data:
-          allOf:
-            - $ref: '#/components/schemas/PutFileResponse'
-          nullable: true
     RechargeCheckout:
       type: object
       additionalProperties: false
@@ -9734,6 +9722,15 @@ components:
         expires_at:
           type: string
           format: int64
+    ResetAccountUsageRequest:
+      type: object
+      additionalProperties: false
+      required: [accountId]
+      properties:
+        accountId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
     ResetMailTemplateRequest:
       type: object
       additionalProperties: false
@@ -9861,6 +9858,18 @@ components:
           type: string
         request_id:
           type: string
+    RevokeAccountSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [accountId]
+      properties:
+        accountId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    RevokeMySubscriptionLinkRequest:
+      type: object
+      additionalProperties: false
     RevokePromoBatchReply:
       type: object
       additionalProperties: false
@@ -11548,30 +11557,6 @@ components:
           $ref: '#/components/schemas/SettingsV1_LegalDocumentItem'
         privacy:
           $ref: '#/components/schemas/SettingsV1_LegalDocumentItem'
-    ShopCover:
-      type: object
-      additionalProperties: false
-      properties:
-        content_type:
-          type: string
-        content:
-          type: string
-          format: byte
-    ShopCoverResponse:
-      type: object
-      required: [code, success, msg, data]
-      additionalProperties: false
-      properties:
-        code:
-          type: integer
-        success:
-          type: boolean
-        msg:
-          type: string
-        data:
-          allOf:
-            - $ref: '#/components/schemas/ShopCover'
-          nullable: true
     ShopPolicy:
       type: object
       additionalProperties: false
@@ -11803,6 +11788,10 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        freezeReason:
+          type: string
+        cancelReason:
+          type: string
     SubscriptionViewVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -12368,15 +12357,6 @@ components:
         quote_expires_at:
           type: string
           format: int64
-    UploadProductCoverRequest:
-      type: object
-      properties:
-        filename:
-          type: string
-        content:
-          type: string
-          format: byte
-          writeOnly: true
     UserImportResult:
       type: object
       nullable: true
@@ -17055,49 +17035,6 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
-  /blade-commerce/product/cover/upload:
-    post:
-      operationId: CommerceService_UploadProductCover
-      tags: [CommerceService]
-      summary: CommerceService.UploadProductCover
-      x-rpc: /commerce.v1.CommerceService/UploadProductCover
-      x-access: permission
-      x-permissions: ['commerce:catalog:edit']
-      x-custom-handler: true
-      security:
-        - BladeAuth: []
-      parameters:
-        - $ref: '#/components/parameters/TenantHeader'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UploadProductCoverRequest'
-      responses:
-        "200":
-          description: 自定义或流式响应
-          headers:
-            Cache-Control:
-              schema:
-                type: string
-                enum: [no-store]
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductCoverResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "401":
-          description: 未认证或令牌失效
-        "403":
-          description: 权限或租户校验失败
-        "413":
-          description: 请求体超出允许的最大字节数
-        "503":
-          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/product/detail:
     get:
       operationId: CommerceService_GetProduct
@@ -18625,44 +18562,6 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
-  /blade-commerce/shop/cover:
-    get:
-      operationId: CommerceService_GetShopCover
-      tags: [CommerceService]
-      summary: CommerceService.GetShopCover
-      x-rpc: /commerce.v1.CommerceService/GetShopCover
-      x-access: permission
-      x-permissions: ['commerce:shop:view', 'commerce:catalog:view', 'commerce:catalog:edit', 'commerce:order:view', 'commerce:me:orders', 'commerce:settings:view']
-      x-permission-mode: any
-      x-custom-handler: true
-      security:
-        - BladeAuth: []
-      parameters:
-        - $ref: '#/components/parameters/TenantHeader'
-      responses:
-        "200":
-          description: 自定义或流式响应
-          headers:
-            Cache-Control:
-              schema:
-                type: string
-                enum: [no-store]
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ShopCoverResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "401":
-          description: 未认证或令牌失效
-        "403":
-          description: 权限或租户校验失败
-        "413":
-          description: 请求体超出允许的最大字节数
-        "503":
-          description: 上游业务服务或授权服务暂不可用
   /blade-commerce/shop/direct-pay/checkout:
     post:
       operationId: CommercePaymentService_CheckoutDirectPurchase
@@ -19543,36 +19442,6 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
-  /blade-resource/attach/content:
-    get:
-      operationId: ResourceService_GetFile
-      tags: [ResourceService]
-      summary: ResourceService.GetFile
-      x-rpc: /resource.v1.ResourceService/GetFile
-      x-access: public
-      x-optional-auth: true
-      x-custom-handler: true
-      security: []
-      responses:
-        "200":
-          description: 自定义或流式响应
-          headers:
-            Cache-Control:
-              schema:
-                type: string
-                enum: [no-store]
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GetFileResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "413":
-          description: 请求体超出允许的最大字节数
-        "503":
-          description: 上游业务服务或授权服务暂不可用
   /blade-resource/attach/detail:
     get:
       operationId: ResourceService_GetAttachDetail
@@ -19958,43 +19827,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GetPresignedURLResponseResponse'
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "401":
-          description: 未认证或令牌失效
-        "403":
-          description: 权限或租户校验失败
-        "413":
-          description: 请求体超出允许的最大字节数
-        "503":
-          description: 上游业务服务或授权服务暂不可用
-  /blade-resource/oss/endpoint/put-file:
-    post:
-      operationId: ResourceService_PutFile
-      tags: [ResourceService]
-      summary: ResourceService.PutFile
-      x-rpc: /resource.v1.ResourceService/PutFile
-      x-access: authenticated
-      x-custom-handler: true
-      security:
-        - BladeAuth: []
-      parameters:
-        - $ref: '#/components/parameters/TenantHeader'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PutFileRequest'
-      responses:
-        "200":
-          description: 自定义或流式响应
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PutFileResponseResponse'
             application/octet-stream:
               schema:
                 type: string
@@ -23979,6 +23811,45 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/accounts/manage/delete:
+    post:
+      operationId: VPNService_DeleteAccount
+      tags: [VPNService]
+      summary: VPNService.DeleteAccount
+      x-rpc: /vpn.v1.VPNService/DeleteAccount
+      x-access: permission
+      x-permissions: ['vpn:account:delete']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteAccountRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteAccountResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-vpn/accounts/manage/expiry:
     post:
       operationId: VPNService_SubmitAccountChange_POST
@@ -24059,6 +23930,86 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/accounts/manage/reset-usage:
+    post:
+      operationId: VPNService_ResetAccountUsage
+      tags: [VPNService]
+      summary: VPNService.ResetAccountUsage
+      x-rpc: /vpn.v1.VPNService/ResetAccountUsage
+      x-access: permission
+      x-permissions: ['vpn:account:quota']
+      x-exact-permission: true
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetAccountUsageRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountViewVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/accounts/manage/revoke:
+    post:
+      operationId: VPNService_RevokeAccountSubscription
+      tags: [VPNService]
+      summary: VPNService.RevokeAccountSubscription
+      x-rpc: /vpn.v1.VPNService/RevokeAccountSubscription
+      x-access: permission
+      x-permissions: ['vpn:account:state']
+      x-exact-permission: true
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeAccountSubscriptionRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountViewVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-vpn/accounts/manage/state:
     post:
       operationId: VPNService_SubmitAccountChange_b1
@@ -24067,6 +24018,47 @@ paths:
       x-rpc: /vpn.v1.VPNService/SubmitAccountChange
       x-access: permission
       x-permissions: ['vpn:account:state']
+      x-exact-permission: true
+      x-vo-adapter: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountChangeRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountOperationVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/accounts/manage/update:
+    post:
+      operationId: VPNService_SubmitAccountChange_b4
+      tags: [VPNService]
+      summary: VPNService.SubmitAccountChange
+      x-rpc: /vpn.v1.VPNService/SubmitAccountChange
+      x-access: permission
+      x-permissions: ['vpn:account:state', 'vpn:account:quota', 'vpn:account:expiry']
+      x-permission-mode: any
       x-exact-permission: true
       x-vo-adapter: true
       security:
@@ -25424,6 +25416,46 @@ paths:
             type: string
             pattern: ^(0|[1-9][0-9]{0,18})$
             description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionLinkResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/subscriptions/mine/revoke-link:
+    post:
+      operationId: VPNService_RevokeMySubscriptionLink
+      tags: [VPNService]
+      summary: VPNService.RevokeMySubscriptionLink
+      x-rpc: /vpn.v1.VPNService/RevokeMySubscriptionLink
+      x-access: permission
+      x-permissions: ['vpn:subscription:self', 'vpn:subscription:link']
+      x-permission-mode: all
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeMySubscriptionLinkRequest'
       responses:
         "200":
           description: 统一响应

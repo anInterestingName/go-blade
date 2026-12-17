@@ -486,4 +486,74 @@ func TestPostgreSQLCommerceVPNLifecycle(t *testing.T) {
 
 		assertReconciledClean(t, base, startTime)
 	})
+
+	t.Run("场景4_管理员强删VPN账户后CancelMyVPNOrder返回48247且不退积分", func(t *testing.T) {
+		startTime := domain.Now().UTC()
+		base, s, _, _, state, providers, _, basicSKU, _ := setupPGCommerceVPNLifecycle(t)
+		buyer := actor(883)
+		fund(t, s, 883, "500", "pg_s4_fund_00001")
+
+		// 1. 先完成首单基础版交付，再购买一笔续期单并交付（后续被强删终止）。
+		basicRedeem, err := s.Redeem(buyer, redeemRequest(t, s, basicSKU, "pg_s4_redeem_basic"))
+		require.NoError(t, err)
+		basicOrderID := basicRedeem.GetOrder().GetId()
+		worker := servicefulfillment.Worker{DB: base.db, Tenant: "shop", Providers: providers}
+		require.NoError(t, base.db.Exec("UPDATE blade_commerce_fulfillment_task SET next_attempt = ? WHERE tenant_id = ? AND id = ?",
+			time.Now().UTC().Add(-time.Minute), "shop", basicRedeem.GetFulfillment().GetId()).Error)
+		found, err := worker.DispatchOne(t.Context())
+		require.NoError(t, err)
+		require.True(t, found)
+
+		renewRedeem, err := s.Redeem(buyer, redeemRequest(t, s, basicSKU, "pg_s4_redeem_renew"))
+		require.NoError(t, err)
+		renewOrderID := renewRedeem.GetOrder().GetId()
+		require.NoError(t, base.db.Exec("UPDATE blade_commerce_fulfillment_task SET next_attempt = ? WHERE tenant_id = ? AND id = ?",
+			time.Now().UTC().Add(-time.Minute), "shop", renewRedeem.GetFulfillment().GetId()).Error)
+		found, err = worker.DispatchOne(t.Context())
+		require.NoError(t, err)
+		require.True(t, found)
+
+		balBeforeCancel, err := s.GetMyAsset(buyer, &cv1.Empty{})
+		require.NoError(t, err)
+		require.Equal(t, "300", balBeforeCancel.GetAvailable())
+
+		// 2. 模拟关联 VPN 账户已被管理员强删清退（CancelFulfillment 返回 Rejected + account_deleted）。
+		state.mu.Lock()
+		state.cancel = func(req *fv1.CancelFulfillmentRequest) (*fv1.CancelFulfillmentResult, error) {
+			return &fv1.CancelFulfillmentResult{
+				FulfillmentId: req.GetFulfillmentId(),
+				Status:        fv1.CancelStatus_REJECTED,
+				FailureCode:   "account_deleted",
+				CancelAction:  "cancel_renewal",
+			}, nil
+		}
+		state.mu.Unlock()
+
+		_, err = s.CancelMyVPNOrder(buyer, &cv1.CancelMyVPNOrderRequest{
+			OrderId:   renewOrderID,
+			RequestId: "pg_s4_cancel_after_admin_delete",
+		})
+		wantCode(t, err, xerr.CommerceVPNAccountDeleted)
+
+		// 校验余额与原订单履约状态均未被退款修改。
+		balAfterCancel, err := s.GetMyAsset(buyer, &cv1.Empty{})
+		require.NoError(t, err)
+		require.Equal(t, "300", balAfterCancel.GetAvailable())
+
+		bOrderNum, err := snowflake.ParseStrictID(basicOrderID)
+		require.NoError(t, err)
+		rOrderNum, err := snowflake.ParseStrictID(renewOrderID)
+		require.NoError(t, err)
+		shopDB := base.db.WithContext(tenant.WithTenant(t.Context(), "shop"))
+		var taskState int32
+		require.NoError(t, shopDB.Table("blade_commerce_fulfillment_task").
+			Select("state").
+			Where("tenant_id = 'shop' AND order_id IN (?, ?)", bOrderNum, rOrderNum).
+			Order("order_id DESC").
+			Limit(1).
+			Scan(&taskState).Error)
+		require.Equal(t, int32(fulfillment.Delivered), taskState)
+
+		assertReconciledClean(t, base, startTime)
+	})
 }

@@ -76,8 +76,6 @@ const (
 	CommerceService_SaveShopStockDisplayPolicy_FullMethodName = "/commerce.v1.CommerceService/SaveShopStockDisplayPolicy"
 	CommerceService_SaveShopShelfDisplayPolicy_FullMethodName = "/commerce.v1.CommerceService/SaveShopShelfDisplayPolicy"
 	CommerceService_GetBuyerShopPolicy_FullMethodName         = "/commerce.v1.CommerceService/GetBuyerShopPolicy"
-	CommerceService_UploadProductCover_FullMethodName         = "/commerce.v1.CommerceService/UploadProductCover"
-	CommerceService_GetShopCover_FullMethodName               = "/commerce.v1.CommerceService/GetShopCover"
 	CommerceService_BatchSetProductStatus_FullMethodName      = "/commerce.v1.CommerceService/BatchSetProductStatus"
 	CommerceService_BatchMoveProductCategory_FullMethodName   = "/commerce.v1.CommerceService/BatchMoveProductCategory"
 	CommerceService_BatchDeleteProducts_FullMethodName        = "/commerce.v1.CommerceService/BatchDeleteProducts"
@@ -197,10 +195,6 @@ type CommerceServiceClient interface {
 	SaveShopShelfDisplayPolicy(ctx context.Context, in *SaveShopShelfDisplayPolicyRequest, opts ...grpc.CallOption) (*ShopPolicy, error)
 	// GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
 	GetBuyerShopPolicy(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ShopPolicy, error)
-	// UploadProductCover 上传并冻结封面用途。
-	UploadProductCover(ctx context.Context, in *UploadProductCoverRequest, opts ...grpc.CallOption) (*ProductCover, error)
-	// GetShopCover 读取当前租户的冻结封面。
-	GetShopCover(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*ShopCover, error)
 	// BatchSetProductStatus 对应POST /blade-commerce/product/batch-status，commerce:catalog:publish。
 	BatchSetProductStatus(ctx context.Context, in *BatchSetProductStatusRequest, opts ...grpc.CallOption) (*BatchProductMutationResult, error)
 	// BatchMoveProductCategory 对应POST /blade-commerce/product/batch-category，commerce:catalog:edit。
@@ -757,26 +751,6 @@ func (c *commerceServiceClient) GetBuyerShopPolicy(ctx context.Context, in *Empt
 	return out, nil
 }
 
-func (c *commerceServiceClient) UploadProductCover(ctx context.Context, in *UploadProductCoverRequest, opts ...grpc.CallOption) (*ProductCover, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ProductCover)
-	err := c.cc.Invoke(ctx, CommerceService_UploadProductCover_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *commerceServiceClient) GetShopCover(ctx context.Context, in *IDRequest, opts ...grpc.CallOption) (*ShopCover, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ShopCover)
-	err := c.cc.Invoke(ctx, CommerceService_GetShopCover_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *commerceServiceClient) BatchSetProductStatus(ctx context.Context, in *BatchSetProductStatusRequest, opts ...grpc.CallOption) (*BatchProductMutationResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BatchProductMutationResult)
@@ -921,10 +895,6 @@ type CommerceServiceServer interface {
 	SaveShopShelfDisplayPolicy(context.Context, *SaveShopShelfDisplayPolicyRequest) (*ShopPolicy, error)
 	// GetBuyerShopPolicy 读取买家可见的生效默认须知与库存展示策略。
 	GetBuyerShopPolicy(context.Context, *Empty) (*ShopPolicy, error)
-	// UploadProductCover 上传并冻结封面用途。
-	UploadProductCover(context.Context, *UploadProductCoverRequest) (*ProductCover, error)
-	// GetShopCover 读取当前租户的冻结封面。
-	GetShopCover(context.Context, *IDRequest) (*ShopCover, error)
 	// BatchSetProductStatus 对应POST /blade-commerce/product/batch-status，commerce:catalog:publish。
 	BatchSetProductStatus(context.Context, *BatchSetProductStatusRequest) (*BatchProductMutationResult, error)
 	// BatchMoveProductCategory 对应POST /blade-commerce/product/batch-category，commerce:catalog:edit。
@@ -1102,12 +1072,6 @@ func (UnimplementedCommerceServiceServer) SaveShopShelfDisplayPolicy(context.Con
 }
 func (UnimplementedCommerceServiceServer) GetBuyerShopPolicy(context.Context, *Empty) (*ShopPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBuyerShopPolicy not implemented")
-}
-func (UnimplementedCommerceServiceServer) UploadProductCover(context.Context, *UploadProductCoverRequest) (*ProductCover, error) {
-	return nil, status.Error(codes.Unimplemented, "method UploadProductCover not implemented")
-}
-func (UnimplementedCommerceServiceServer) GetShopCover(context.Context, *IDRequest) (*ShopCover, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetShopCover not implemented")
 }
 func (UnimplementedCommerceServiceServer) BatchSetProductStatus(context.Context, *BatchSetProductStatusRequest) (*BatchProductMutationResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method BatchSetProductStatus not implemented")
@@ -2111,42 +2075,6 @@ func _CommerceService_GetBuyerShopPolicy_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
-func _CommerceService_UploadProductCover_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(UploadProductCoverRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CommerceServiceServer).UploadProductCover(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: CommerceService_UploadProductCover_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CommerceServiceServer).UploadProductCover(ctx, req.(*UploadProductCoverRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _CommerceService_GetShopCover_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(IDRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CommerceServiceServer).GetShopCover(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: CommerceService_GetShopCover_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CommerceServiceServer).GetShopCover(ctx, req.(*IDRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _CommerceService_BatchSetProductStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BatchSetProductStatusRequest)
 	if err := dec(in); err != nil {
@@ -2423,14 +2351,6 @@ var CommerceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBuyerShopPolicy",
 			Handler:    _CommerceService_GetBuyerShopPolicy_Handler,
-		},
-		{
-			MethodName: "UploadProductCover",
-			Handler:    _CommerceService_UploadProductCover_Handler,
-		},
-		{
-			MethodName: "GetShopCover",
-			Handler:    _CommerceService_GetShopCover_Handler,
 		},
 		{
 			MethodName: "BatchSetProductStatus",

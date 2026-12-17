@@ -563,6 +563,8 @@ func TestVPNTrafficPeriodChangeAccountFailureRedacted(t *testing.T) {
 					cols: []string{"id", "tenant_id"},
 					data: [][]driver.Value{{int64(9101), "shop"}},
 				}, nil
+			case strings.Contains(query, "blade_vpn_account_operation"):
+				return &vpnStubRows{cols: []string{"count"}, data: [][]driver.Value{{int64(0)}}}, nil
 			case strings.Contains(query, "blade_vpn_account"):
 				return &vpnStubRows{
 					cols: []string{"id", "panel_key", "username", "remote_created_at", "owner_user_id", "tenant_id", "status"},

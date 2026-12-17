@@ -1,4 +1,4 @@
-// Package server 实现 S3/MinIO 预签名直传会话闭环与 Local 代理降级分流。
+// Package server 实现 S3/MinIO 预签名直传会话闭环。
 package server
 
 import (
@@ -34,7 +34,6 @@ const (
 	uploadSessionStatusExpired   = 4
 
 	defaultDirectUploadSessionExpires = 15 * time.Minute
-	directUploadProxyURL              = "/blade-resource/oss/endpoint/put-file"
 	directUploadHeadReadBytes         = 512
 	maxAttachFilenameRunes            = 255
 	maxAttachExtensionLen             = 32
@@ -42,7 +41,7 @@ const (
 	maxDeclaredContentTypeLen         = 128
 )
 
-// InitDirectUpload 初始化预签名直传会话；对 local/memory 驱动返回 proxy 降级指引，对 S3/MinIO 签发绑定 Content-Length 的直传 PUT URL。
+// InitDirectUpload 初始化 S3/MinIO 预签名直传会话并签发绑定 Content-Length 的直传 PUT URL。
 func (s *ResourceServer) InitDirectUpload(ctx context.Context, req *resourcev1.InitDirectUploadRequest) (*resourcev1.InitDirectUploadResponse, error) {
 	claims, err := jwt.RequireTenantClaims(ctx)
 	if err != nil {
@@ -79,14 +78,7 @@ func (s *ResourceServer) InitDirectUpload(ctx context.Context, req *resourcev1.I
 
 	presigner, isDirect := provider.(oss.DirectPresigner)
 	if !isDirect {
-		if size > oss.DefaultMaxFileSize {
-			return nil, xerr.ToGrpcError(xerr.NewCode(xerr.ResourceUploadSizeMismatch))
-		}
-		return &resourcev1.InitDirectUploadResponse{
-			Mode:        "proxy",
-			MaxFileSize: oss.DefaultMaxFileSize,
-			ProxyUrl:    directUploadProxyURL,
-		}, nil
+		return nil, status.Error(codes.FailedPrecondition, "当前租户尚未启用支持预签名直传的 S3/MinIO 对象存储，请先在「对象存储」配置并启用")
 	}
 
 	if s.svcCtx.DB == nil {
@@ -102,7 +94,7 @@ func (s *ResourceServer) InitDirectUpload(ctx context.Context, req *resourcev1.I
 		ctx,
 		cleanName,
 		defaultDirectUploadSessionExpires,
-		oss.PresignPutOptions{ContentLength: size},
+		oss.PresignPutOptions{ContentLength: size, CreateOnly: true},
 	)
 	if err != nil {
 		return nil, xerr.ToGrpcError(err)
@@ -288,7 +280,7 @@ func (s *ResourceServer) CompleteDirectUpload(ctx context.Context, req *resource
 			if storageFingerprint(modelStorageConfig(cfgRow, s.svcCtx.Config.OSS)) != session.StorageFingerprint {
 				return xerr.ToGrpcError(xerr.NewCode(xerr.ResourceStorageChanged))
 			}
-		} else if storageFingerprint(s.svcCtx.Config.OSS) != session.StorageFingerprint {
+		} else if s.svcCtx.DefaultProvider == nil || storageFingerprint(s.svcCtx.Config.OSS) != session.StorageFingerprint {
 			return xerr.ToGrpcError(xerr.NewCode(xerr.ResourceStorageChanged))
 		}
 
@@ -657,7 +649,7 @@ func isOSSNotFoundError(err error) bool {
 func buildDirectAttachLinkAndDomain(cfg oss.Config, objectKey string) (link string, domain string) {
 	endpoint := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
 	if endpoint == "" {
-		return fileContentLink(objectKey), ""
+		return "", ""
 	}
 	bucket := strings.TrimSpace(cfg.BucketName)
 	if bucket == "" {

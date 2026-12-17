@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -179,4 +180,112 @@ func TestVPNAccountRoutes(t *testing.T) {
 	out = call(http.MethodPost, "/bind", selected, "000000", 6)
 	require.Contains(t, out.Body.String(), "已有归属")
 	require.EqualValues(t, 9223372036854775804, vpn.bind.GetPanelId())
+}
+
+// TestVPNAccountRoutes_FreezeFieldsAndStatusFilter 验证 status=frozen 筛选及 AccountView 中 frozen/freezeReason/subscription.freezeReason 透传。
+func TestVPNAccountRoutes_FreezeFieldsAndStatusFilter(t *testing.T) {
+	s := svc.NewServiceContext(config.Config{Auth: config.AuthConfig{AccessSecret: "fixture-vpn-acc-freeze-secret-32c"}})
+	t.Cleanup(s.Close)
+	s.SystemClient = vpnAccountSystemMock{}
+	vpn := &vpnInventoryFreezeMock{}
+	s.VPNClient = vpn
+	web := rest.MustNewServer(rest.RestConf{Host: "127.0.0.1", Port: 0})
+	t.Cleanup(web.Stop)
+	RegisterHandlers(web, s)
+
+	call := func(suffix, tid string, uid int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, vpnAccountsPath+suffix, nil)
+		token, err := s.JWTHandler.GenerateToken(jwt.TokenPayload{TenantID: tid, UserID: uid})
+		require.NoError(t, err)
+		req.Header.Set("Blade-Auth", "bearer "+token.AccessToken)
+		req.Header.Set("Blade-Tenant-Id", tid)
+		res := httptest.NewRecorder()
+		web.ServeHTTP(res, req)
+		return res
+	}
+
+	out := call("/list?current=1&size=10&status=frozen", "100001", 2)
+	require.Equal(t, http.StatusOK, out.Code)
+	require.NotNil(t, vpn.lastList)
+	require.Equal(t, "frozen", vpn.lastList.GetStatus())
+
+	var listEnv gatewayJSONEnvelope
+	require.NoError(t, json.Unmarshal(out.Body.Bytes(), &listEnv))
+	require.True(t, listEnv.Success)
+	var page struct {
+		Records []map[string]any `json:"records"`
+	}
+	require.NoError(t, json.Unmarshal(listEnv.Data, &page))
+	require.Len(t, page.Records, 1)
+	require.Equal(t, true, page.Records[0]["frozen"])
+	require.Equal(t, "违规共享节点", page.Records[0]["freezeReason"])
+	sub, ok := page.Records[0]["subscription"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "disabled", sub["state"])
+	require.Equal(t, "违规共享节点", sub["freezeReason"])
+
+	detailOut := call("/detail?id=9223372036854775805", "100001", 2)
+	require.Equal(t, http.StatusOK, detailOut.Code)
+	var detailEnv gatewayJSONEnvelope
+	require.NoError(t, json.Unmarshal(detailOut.Body.Bytes(), &detailEnv))
+	require.True(t, detailEnv.Success)
+	var acc map[string]any
+	require.NoError(t, json.Unmarshal(detailEnv.Data, &acc))
+	require.Equal(t, false, acc["frozen"])
+	_, hasReason := acc["freezeReason"]
+	require.False(t, hasReason)
+	lc, ok := acc["lifecycle"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, lc["hasActiveSubscription"])
+	require.Equal(t, float64(1), lc["activeSubscriptionCount"])
+	require.Equal(t, float64(2), lc["pendingRenewalCount"])
+	require.Equal(t, true, lc["hasScheduledDowngrade"])
+	require.Equal(t, float64(1705000000), lc["localServiceExpiresAt"])
+	require.Equal(t, float64(1702500000), lc["currentCycleExpiresAt"])
+	require.Equal(t, true, lc["expiryDrifted"])
+}
+
+type vpnInventoryFreezeMock struct {
+	v1.VPNServiceClient
+	lastList *v1.ListAccountsRequest
+}
+
+func (m *vpnInventoryFreezeMock) ListAccounts(_ context.Context, req *v1.ListAccountsRequest, _ ...grpc.CallOption) (*v1.ListAccountsResponse, error) {
+	m.lastList = req
+	return &v1.ListAccountsResponse{
+		Current: req.GetCurrent(),
+		Size:    req.GetSize(),
+		Total:   1,
+		Records: []*v1.AccountView{{
+			Id:           9223372036854775805,
+			OwnerUserId:  9223372036854775806,
+			Username:     "frozen-user",
+			RemoteState:  "available",
+			Frozen:       true,
+			FreezeReason: "违规共享节点",
+			Snapshot:     &v1.AccountSnapshot{Status: "disabled", UsedBytes: 1024},
+			Subscription: &v1.SubscriptionView{
+				Id: 9001, VersionId: 11, State: "disabled", QuotaBytes: 10240, FreezeReason: "违规共享节点",
+			},
+		}},
+	}, nil
+}
+
+func (m *vpnInventoryFreezeMock) GetAccount(_ context.Context, req *v1.AccountIDRequest, _ ...grpc.CallOption) (*v1.AccountView, error) {
+	return &v1.AccountView{
+		Id:          req.GetId(),
+		OwnerUserId: 9223372036854775806,
+		Username:    "normal-user",
+		RemoteState: "available",
+		Frozen:      false,
+		Lifecycle: &v1.AccountLifecycleSummary{
+			HasActiveSubscription:   true,
+			ActiveSubscriptionCount: 1,
+			PendingRenewalCount:     2,
+			HasScheduledDowngrade:   true,
+			LocalServiceExpiresAt:   1705000000,
+			CurrentCycleExpiresAt:   1702500000,
+			ExpiryDrifted:           true,
+		},
+	}, nil
 }

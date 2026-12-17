@@ -7,9 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
-	"mime/multipart"
+	"io"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -242,47 +241,36 @@ func TestE2EContractTier3_CrossFeatureCombinations(t *testing.T) {
 		require.Empty(t, s.svcCtx.AuditRecorder.Entries(), "支付回调不得放大写入审计日志")
 	})
 
-	// P08: Escape Hatch (/blade-resource/attach/content) 双重认证（JWT OR Signed URL）
-	t.Run("P08_EscapeHatch_AttachContent_DualAuth_SignedVsJWT", func(t *testing.T) {
+	// P08: 预签名直传与预签名直链读取闭环（且旧代理端点已下线返回 404）
+	t.Run("P08_ResourceDirectUploadAndPresignedGet", func(t *testing.T) {
 		s := e2eContractNewStack(t)
 		adminTok := s.mintToken(t, "000000", 1001, "10", "administrator", "admin")
 
-		// 上传一个附件。
-		var buf bytes.Buffer
-		mw := multipart.NewWriter(&buf)
-		fw, err := mw.CreateFormFile("file", "contract-guide.txt")
-		require.NoError(t, err)
-		_, err = fw.Write([]byte("hello-contract-content"))
-		require.NoError(t, err)
-		require.NoError(t, mw.Close())
+		// 已下线旧代理端点返回 404
+		require.Equal(t, http.StatusNotFound, s.doHTTP(t, http.MethodPost, "/blade-resource/oss/endpoint/put-file", adminTok, "000000", "", "").Code)
+		require.Equal(t, http.StatusNotFound, s.doHTTP(t, http.MethodGet, "/blade-resource/attach/content?key=000000/demo.txt", adminTok, "000000", "", "").Code)
 
-		wUp := s.doHTTP(t, http.MethodPost, "/blade-resource/oss/endpoint/put-file", adminTok, "000000", mw.FormDataContentType(), buf.String())
-		upEnv := s.decodeEnvelope(t, wUp)
-		require.Equal(t, true, upEnv["success"], wUp.Body.String())
-		attach := upEnv["data"].(map[string]any)
-		objName := attach["name"].(string)
+		// 1. 经网关预签名直传上传附件。
+		payload := []byte("hello-contract-content")
+		uploaded := directUploadAttachViaGateway(t, s.server, "000000", adminTok, "contract-guide.txt", payload, "text/plain")
 
-		// 1. 携带 JWT 读取附件内容成功，且强制附带安全响应头。
-		wAuthRead := s.doHTTP(t, http.MethodGet, "/blade-resource/attach/content?key="+url.QueryEscape(objName), adminTok, "000000", "", "")
-		require.Equal(t, http.StatusOK, wAuthRead.Code)
-		require.Equal(t, "hello-contract-content", wAuthRead.Body.String())
-		require.Equal(t, "nosniff", wAuthRead.Header().Get("X-Content-Type-Options"))
-		require.Contains(t, wAuthRead.Header().Get("Content-Security-Policy"), "sandbox")
-
-		// 2. 通过 ResourceService 生成签名参数后，无 JWT 匿名持签名访问成功。
+		// 2. 通过 ResourceService 生成 S3 预签名直链后，浏览器直接匿名持直链读取成功。
 		conn, err := pkgrpc.Dial(s.grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		require.NoError(t, err)
 		defer func() { _ = conn.Close() }()
 		resClient := resourcev1.NewResourceServiceClient(conn)
 		ownerCtx := jwt.WithClaims(tenant.WithTenant(ctx, "000000"), &jwt.BladeClaims{TenantID: "000000", UserID: 1001, RoleID: "10", RoleName: "administrator"})
-		signed, err := resClient.GetPresignedURL(ownerCtx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: objName})
+		signed, err := resClient.GetPresignedURL(ownerCtx, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: uploaded.Name})
 		require.NoError(t, err)
-		parsed, err := url.Parse(signed.GetUrl())
-		require.NoError(t, err)
+		require.True(t, signed.GetDirect())
 
-		wSig := s.doHTTP(t, http.MethodGet, "/blade-resource/attach/content?"+parsed.RawQuery, "", "000000", "", "")
-		require.Equal(t, http.StatusOK, wSig.Code)
-		require.Equal(t, "hello-contract-content", wSig.Body.String())
+		dlResp, err := http.Get(signed.GetUrl())
+		require.NoError(t, err)
+		dlBytes, err := io.ReadAll(dlResp.Body)
+		_ = dlResp.Body.Close()
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, dlResp.StatusCode)
+		require.Equal(t, string(payload), string(dlBytes))
 	})
 
 	// P09: Escape Hatch (/blade-system/user/export & import) + Audit Masking

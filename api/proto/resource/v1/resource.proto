@@ -50,7 +50,7 @@ message OssConfigInfo {
   int64 id = 1 [(blade.v1.field).id_string = true];
   // 所属租户编号
   string tenant_id = 2;
-  // 存储分类驱动 (1: minio, 2: s3, 3: local, 4: memory 或驱动标识字符串)
+  // 存储分类驱动 (1: minio, 2: s3 或驱动标识字符串)
   string category = 3;
   // 资源配置编码（如 "minio-default"）
   string oss_code = 4;
@@ -64,7 +64,7 @@ message OssConfigInfo {
   string bucket_name = 8;
   // 存储区域 (Region)
   string region = 9;
-  // 本地存储根目录（category="local" 时可选）
+  // 历史废弃字段（原本地存储目录，S3/MinIO 单轨化后留空忽略）
   string base_dir = 10;
   // 备注说明
   string remark = 11;
@@ -78,28 +78,6 @@ message OssConfigInfo {
   int32 use_path_style = 15;
   // 租户级直传单文件上限字节数（0 表示使用服务默认上限）
   int64 max_file_size = 16;
-}
-
-// PutFileRequest 上传文件并持久化 blade_attach 元数据请求。
-message PutFileRequest {
-  // 原始文件名
-  string original_filename = 1;
-  // 文件二进制内容
-  bytes content = 2;
-  // 文件字节大小
-  int64 size = 3;
-  // 文件 MIME Content-Type
-  string content_type = 4;
-  // 可选指定 OSS 配置编码（为空时使用当前租户已启用的配置或系统默认 Provider）
-  string oss_code = 5;
-  // 可选附件备注说明
-  string remark = 6;
-}
-
-// PutFileResponse 上传文件并持久化 blade_attach 元数据响应。
-message PutFileResponse {
-  // 落盘生成的附件记录详情
-  AttachInfo attach = 1;
 }
 
 // GetPresignedURLRequest 获取对象预签名上传或下载 URL 请求。
@@ -128,9 +106,9 @@ message GetPresignedURLResponse {
   string method = 3;
   // 有效期秒数
   int64 expires = 4;
-  // 是否为对象存储直连预签名 URL（true 为 S3/MinIO 直链，false 为站内/Local 代理）
+  // 是否为对象存储直连预签名 URL（S3/MinIO 单轨化后固定为 true）
   bool direct = 5;
-  // 实际使用的存储驱动标识（如 "minio", "s3", "local", "memory"）
+  // 实际使用的存储驱动标识（如 "minio", "s3"）
   string storage_driver = 6;
 }
 
@@ -212,7 +190,7 @@ message ListOssConfigsResponse {
 message SaveOssConfigRequest {
   // 主键 ID（大于 0 为修改，小于等于 0 为新增）
   int64 id = 1 [(blade.v1.field).id_string = true];
-  // 存储驱动类型 ("minio", "s3", "local", "memory")
+  // 存储驱动类型 ("minio", "s3")
   string category = 2 [(blade.v1.field).required = true];
   // 资源配置编码
   string oss_code = 3 [(blade.v1.field).required = true];
@@ -226,7 +204,7 @@ message SaveOssConfigRequest {
   string bucket_name = 7;
   // 区域名称
   string region = 8;
-  // 本地存储目录（可选）
+  // 历史废弃字段（原本地存储目录，S3/MinIO 单轨化后忽略）
   string base_dir = 9;
   // 备注
   string remark = 10;
@@ -270,22 +248,6 @@ message EnableOssConfigResponse {
   bool success = 1;
 }
 
-// GetFileRequest 读取当前租户的文件，或使用短期对象签名读取本地资源。
-message GetFileRequest {
-  string object_key = 1;
-  int64 expires = 2;
-  string signature = 3;
-  // 响应内容处置方式（如 "attachment" 或 "inline"，支持 Local download=1 验签）
-  string disposition = 4;
-}
-
-// GetFileResponse 返回文件内容和可信元数据。
-message GetFileResponse {
-  bytes content = 1;
-  string content_type = 2;
-  string original_name = 3;
-}
-
 // BindAttachmentStorageRequest 由管理员核对后一次性补齐存量附件的原存储归属。
 message BindAttachmentStorageRequest {
   int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
@@ -296,17 +258,6 @@ message BindAttachmentStorageRequest {
 // BindAttachmentStorageResponse 返回已完成归属核对的附件。
 message BindAttachmentStorageResponse {
   AttachInfo attach = 1;
-}
-
-// ResourceService 资源与附件管理微服务 gRPC 契约。
-message PutCommerceCoverRequest {
-  string filename = 1;
-  bytes content = 2;
-}
-
-message GetCommerceCoverResponse {
-  string content_type = 1;
-  bytes content = 2;
 }
 
 // InitDirectUploadRequest 初始化预签名直传会话请求。
@@ -325,7 +276,7 @@ message InitDirectUploadRequest {
 
 // InitDirectUploadResponse 初始化预签名直传会话响应。
 message InitDirectUploadResponse {
-  // 上传模式："presigned_put" 或 "proxy"
+  // 上传模式："presigned_put"
   string mode = 1;
   // 上传会话主键 ID
   int64 upload_id = 2 [(blade.v1.field).id_string = true];
@@ -341,8 +292,6 @@ message InitDirectUploadResponse {
   int64 expires = 7;
   // 当前通道生效的单文件最大字节上限
   int64 max_file_size = 8;
-  // proxy 模式回落代理上传路径
-  string proxy_url = 9;
 }
 
 // CompleteDirectUploadRequest 确认直传完成并校验落库请求。
@@ -416,9 +365,9 @@ message GetUploadChannelRequest {}
 
 // GetUploadChannelResponse 返回当前租户有效上传通道能力（不含任何密钥、内网端点或桶名）。
 message GetUploadChannelResponse {
-  // 上传模式："presigned_put" 或 "proxy"
+  // 上传模式："presigned_put"
   string mode = 1;
-  // 当前生效存储驱动标识（如 "minio", "s3", "local", "memory"）
+  // 当前生效存储驱动标识（如 "minio", "s3"）
   string storage_driver = 2;
   // 当前生效 OSS 配置编码（使用默认部署存储时为空）
   string oss_code = 3;
@@ -497,33 +446,6 @@ service ResourceService {
       }
     };
   }
-  // PutCommerceCover 直接以 public_cover 用途保存合规光栅图片。
-  rpc PutCommerceCover(PutCommerceCoverRequest) returns (RegisterCommerceAssetResponse) {
-    option (blade.v1.method) = {
-      auth: {
-        access: AUTHENTICATED
-      }
-      rpc: {
-        callers: ["commerce"]
-        identity: USER
-        scope: "blade.rpc.resource.commerce-assets"
-        retryable: false
-      }
-    };
-  }
-  // GetCommerceCover 仅按租户和冻结用途返回图片。
-  rpc GetCommerceCover(RegisterCommerceAssetRequest) returns (GetCommerceCoverResponse) {
-    option (blade.v1.method) = {
-      auth: {
-        access: AUTHENTICATED
-      }
-      rpc: {
-        callers: ["commerce"]
-        identity: USER
-        scope: "blade.rpc.resource.commerce-assets"
-      }
-    };
-  }
   // BindAttachmentStorage 校验原对象存在和大小后，一次性绑定管理员指定的原配置。
   rpc BindAttachmentStorage(BindAttachmentStorageRequest) returns (BindAttachmentStorageResponse) {
     option (blade.v1.method) = {
@@ -541,48 +463,6 @@ service ResourceService {
       }
       rpc: {
         retryable: false
-      }
-    };
-  }
-  // PutFile 上传文件并持久化写入 blade_attach 附件元数据表。
-  rpc PutFile(PutFileRequest) returns (PutFileResponse) {
-    option (blade.v1.method) = {
-      http: {
-        method: "POST"
-        path: "/blade-resource/oss/endpoint/put-file"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
-        max_body_bytes: 21037056
-        omit_audit_payload: true
-      }
-      auth: {
-        access: AUTHENTICATED
-      }
-      rpc: {
-        retryable: false
-      }
-    };
-  }
-
-  // GetFile 读取受租户身份或短期对象签名保护的文件内容。
-  rpc GetFile(GetFileRequest) returns (GetFileResponse) {
-    option (blade.v1.method) = {
-      http: {
-        method: "GET"
-        path: "/blade-resource/attach/content"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
-        no_store: true
-      }
-      auth: {
-        access: PUBLIC
-        tenant_mode: OPTIONAL
-        optional_auth: true
-      }
-      rpc: {
-        identity: EITHER
       }
     };
   }
@@ -718,7 +598,7 @@ service ResourceService {
     };
   }
 
-  // InitDirectUpload 初始化预签名直传会话或返回本地代理上传指引。
+  // InitDirectUpload 初始化预签名直传会话。
   rpc InitDirectUpload(InitDirectUploadRequest) returns (InitDirectUploadResponse) {
     option (blade.v1.method) = {
       http: {

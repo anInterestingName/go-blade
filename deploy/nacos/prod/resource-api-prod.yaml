@@ -17,16 +17,14 @@ RpcServer:
 
 # 非 dev 环境必填：用于加密存储第三方 OSS 凭据的主密钥（建议 32+ 字节独立随机串）
 # CryptoMasterKey: "<32+字节独立随机主密钥>"
-# 可选：用于商城私有数字资料下载签名的 32 字节标准 Base64 密钥（留空时仅禁用私有下载托管）
-# CommerceDownloadKey: "<32字节随机值标准Base64>"
 
+# 对象存储已统一为 S3/MinIO 单轨（历史本地/内存驱动与独立本地下载签名密钥均已下线）。
+# 生产推荐保持 OSS.Driver / OSS.Endpoint 留空，在后台「系统设置 -> 对象存储（/resource/oss）」配置并启用 S3/MinIO
+# （例如 MinIO：Driver=minio, Endpoint=https://oss.example.com, UsePathStyle=1, BucketName=blade）；
+# 商城私有数字资料（commerce_private）自动复用已启用的 S3/MinIO 配置签发 60 秒预签名直链，无需额外下载签名密钥。
 OSS:
-  Driver: local
-  BaseDir: ./data/oss
   BucketName: blade
   MaxFileSize: 20971520
-  # 可选：本地存储预签名固定密钥，建议配置以避免容器重启后既有 15 分钟预览签名链接提前失效
-  # SecretKey: "<独立随机签名密钥>"
 
 MQ:
   ServiceName: service-resource

@@ -2,12 +2,10 @@
 package test
 
 import (
-	"bytes"
 	"fmt"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"net/textproto"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -69,32 +67,11 @@ func TestGateway_Batch4A_Ticket40_SelfProfileAndAvatar(t *testing.T) {
 		return w
 	}
 
-	// 1. 普通用户上传头像至当前租户 Resource
-	var uploadBody bytes.Buffer
-	writer := multipart.NewWriter(&uploadBody)
-	hdr := make(textproto.MIMEHeader)
-	hdr.Set("Content-Disposition", `form-data; name="file"; filename="avatar.png"`)
-	hdr.Set("Content-Type", "image/png")
-	part, err := writer.CreatePart(hdr)
-	require.NoError(t, err)
+	// 1. 普通用户通过预签名直传上传头像至当前租户 Resource
 	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
-	_, err = part.Write(pngBytes)
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-
-	upReq := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", &uploadBody)
-	upReq.Header.Set("Blade-Auth", "bearer "+tokens.AccessToken)
-	upReq.Header.Set("Blade-Tenant-Id", "100001")
-	upReq.Header.Set("Content-Type", writer.FormDataContentType())
-	upRec := httptest.NewRecorder()
-	g.server.ServeHTTP(upRec, upReq)
-	var upResp response.Response[struct {
-		Link string `json:"link"`
-		Name string `json:"name"`
-	}]
-	decodeRegressionResponse(t, upRec, &upResp)
-	require.True(t, upResp.Success)
-	require.NotEmpty(t, upResp.Data.Name)
+	uploadedAvatar := directUploadAttachViaGateway(t, g.server, "100001", tokens.AccessToken, "avatar.png", pngBytes, "image/png")
+	require.NotEmpty(t, uploadedAvatar.Name)
+	avatarLogicalRef := "/blade-resource/attach/content?key=" + url.QueryEscape(uploadedAvatar.Name)
 
 	// 2. 尝试通过 update-info 越权修改 role_id / dept_id / status，必须被 403 拒绝
 	for _, forbiddenPayload := range []string{
@@ -116,9 +93,9 @@ func TestGateway_Batch4A_Ticket40_SelfProfileAndAvatar(t *testing.T) {
 	decodeRegressionResponse(t, crossW, &crossResp)
 	require.False(t, crossResp.Success)
 
-	// 4. 正常保存个人白名单资料与当前租户头像
+	// 4. 正常保存个人白名单资料与当前租户头像（纯逻辑引用）
 	okW := doAuthReq(http.MethodPost, "/blade-system/user/update-info", "application/json",
-		fmt.Sprintf(`{"name":"新昵称","real_name":"新姓名","email":"new@example.com","phone":"13912345678","avatar":"%s"}`, upResp.Data.Link))
+		fmt.Sprintf(`{"name":"新昵称","real_name":"新姓名","email":"new@example.com","phone":"13912345678","avatar":"%s"}`, avatarLogicalRef))
 	var okResp response.Response[struct {
 		ID       string `json:"id"`
 		Name     string `json:"name"`

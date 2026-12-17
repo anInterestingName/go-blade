@@ -91,7 +91,7 @@ func SelfServiceMenuPermission(path string) string {
 func SelfServicePermission(fullMethod string) string {
 	switch fullMethod {
 	case CommerceService_ListShopCategories_FullMethodName, CommerceService_ListShopProducts_FullMethodName, CommerceService_GetShopProduct_FullMethodName,
-		CommerceService_GetBuyerShopPolicy_FullMethodName, CommerceService_GetShopCover_FullMethodName:
+		CommerceService_GetBuyerShopPolicy_FullMethodName:
 		return PermissionShopView
 	case CommerceService_Redeem_FullMethodName, CommerceService_PreviewShopPurchase_FullMethodName:
 		return PermissionShopRedeem

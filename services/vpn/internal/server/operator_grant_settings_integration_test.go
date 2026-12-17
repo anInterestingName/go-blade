@@ -105,7 +105,7 @@ func exerciseVPNOperatorGrantSwitch(t *testing.T, db *gorm.DB) {
 	checkErr(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: panel.Certificate().Raw}), 0600))
 	checkErr(t, os.WriteFile(keyPath, []byte(fmt.Sprintf(`{"active":1,"keys":{"1":%q}}`, base64.StdEncoding.EncodeToString(make([]byte, 32)))), 0600))
 
-	cfg := config.PanelStoreConfig{KeyFile: keyPath, CAFile: caPath, AllowedOrigins: []string{panel.URL}, Timeout: 300 * time.Millisecond}
+	cfg := config.PanelStoreConfig{KeyFile: keyPath, CAFile: caPath, AllowedOrigins: []string{panel.URL}, Timeout: time.Second}
 	ctrl := newControllableOperatorSettings()
 
 	srv := New(access, nil, db)

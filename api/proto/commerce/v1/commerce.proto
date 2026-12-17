@@ -374,24 +374,6 @@ message SaveShopShelfDisplayPolicyRequest {
   string lock_version = 2 [(blade.v1.field).id_string = true];
 }
 
-// UploadProductCoverRequest 接收有界的光栅图片内容。
-message UploadProductCoverRequest {
-  string filename = 1;
-  bytes content = 2 [(blade.v1.field).write_only = true];
-}
-
-// ProductCover 返回已冻结的封面 ID 和网关读取路径。
-message ProductCover {
-  string attach_id = 1;
-  string cover_url = 2;
-}
-
-// ShopCover 返回验证后的光栅图片内容。
-message ShopCover {
-  string content_type = 1;
-  bytes content = 2;
-}
-
 // SetProductStatusRequest 明确上下架并检查版本。
 message SetProductStatusRequest {
   // 商品ID
@@ -2395,48 +2377,6 @@ service CommerceService {
       auth: {
         access: PERMISSION
         permissions: ["commerce:shop:view"]
-      }
-    };
-  }
-  // UploadProductCover 上传并冻结封面用途。
-  rpc UploadProductCover(UploadProductCoverRequest) returns (ProductCover) {
-    option (blade.v1.method) = {
-      http: {
-        method: "POST"
-        path: "/blade-commerce/product/cover/upload"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
-        max_body_bytes: 2113536
-      }
-      auth: {
-        access: PERMISSION
-        permissions: ["commerce:catalog:edit"]
-      }
-    };
-  }
-  // GetShopCover 读取当前租户的冻结封面。
-  rpc GetShopCover(IDRequest) returns (ShopCover) {
-    option (blade.v1.method) = {
-      http: {
-        method: "GET"
-        path: "/blade-commerce/shop/cover"
-        request_mode: REQUEST_MODE_CUSTOM
-        response_mode: RESPONSE_MODE_CUSTOM
-        custom_handler: true
-        audit_object_field: "id"
-      }
-      auth: {
-        access: PERMISSION
-        permissions: [
-          "commerce:shop:view",
-          "commerce:catalog:view",
-          "commerce:catalog:edit",
-          "commerce:order:view",
-          "commerce:me:orders",
-          "commerce:settings:view"
-        ]
-        permission_mode: ANY
       }
     };
   }

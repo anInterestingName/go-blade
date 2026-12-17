@@ -42,7 +42,13 @@ type accountBinding struct {
 	UpdateUser      snowflake.ID
 	UpdateTime      time.Time
 	Status          int16
+	Frozen          int16
+	FreezeReason    string
 	IsDeleted       int16
+}
+
+func (a accountBinding) isFrozen() bool {
+	return a.Frozen == 1
 }
 
 // TableName 返回 VPN 账户绑定表名。
@@ -185,7 +191,7 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 	}
 	filterStatus := strings.TrimSpace(req.GetStatus())
 	switch filterStatus {
-	case "", "all", "active", "warn", "abnormal":
+	case "", "all", "active", "warn", "abnormal", "frozen":
 	default:
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "账户状态筛选无效", "Invalid account status filter"))
 	}
@@ -211,7 +217,7 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 		}
 		targetKey = panel.PanelKey
 	}
-	includeSummary := req.GetIncludeSummary() || (filterStatus != "" && filterStatus != "all")
+	includeSummary := req.GetIncludeSummary() || (filterStatus != "" && filterStatus != "all" && filterStatus != "frozen")
 	out := &v1.ListAccountsResponse{Current: current, Size: size}
 	if includeSummary {
 		out.StatusCounts = &v1.AccountStatusCounts{}
@@ -226,8 +232,11 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 		keyword:        keyword,
 	}
 
-	if filterStatus == "" || filterStatus == "all" {
+	if filterStatus == "" || filterStatus == "all" || filterStatus == "frozen" {
+		querySpec := filterSpec
+		querySpec.frozenOnly = filterStatus == "frozen"
 		var pageRows []accountBinding
+		var unfilteredTotal int64
 		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			baseQ := scopedAccounts(ctx, tx)
 			if req.GetIncludeSummary() && req.PanelId == nil {
@@ -241,9 +250,16 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 				}
 				out.PanelKeys = panelKeys
 			}
-			query := filterSpec.apply(baseQ.Session(&gorm.Session{}))
+			query := querySpec.apply(baseQ.Session(&gorm.Session{}))
 			if err := query.Count(&out.Total).Error; err != nil {
 				return err
+			}
+			if querySpec.frozenOnly && req.GetIncludeSummary() {
+				if err := filterSpec.apply(baseQ.Session(&gorm.Session{})).Count(&unfilteredTotal).Error; err != nil {
+					return err
+				}
+			} else {
+				unfilteredTotal = out.Total
 			}
 			return query.Order("id DESC").Limit(int(size)).Offset(int((current - 1) * size)).Find(&pageRows).Error
 		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -257,10 +273,10 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 			}
 			out.Records = views
 		}
-		if !req.GetIncludeSummary() || out.Total == 0 {
+		if !req.GetIncludeSummary() || unfilteredTotal == 0 {
 			return out, nil
 		}
-		if int64(len(out.Records)) == out.Total {
+		if !querySpec.frozenOnly && int64(len(out.Records)) == out.Total {
 			out.StatusCounts = tallyAccountStatusCounts(out.Records)
 			return out, nil
 		}
@@ -268,7 +284,7 @@ func (s *Server) ListAccounts(ctx context.Context, req *v1.ListAccountsRequest) 
 		for _, view := range out.Records {
 			pageViewsByID[snowflake.ID(view.GetId())] = view
 		}
-		out.StatusCounts = s.resolveAccountSummaryCounts(ctx, policy, filterSpec, out.Total, pageViewsByID)
+		out.StatusCounts = s.resolveAccountSummaryCounts(ctx, policy, filterSpec, unfilteredTotal, pageViewsByID)
 		return out, nil
 	}
 
@@ -335,9 +351,13 @@ type accountListFilterSpec struct {
 	targetKey      string
 	panelKeyFilter string
 	keyword        string
+	frozenOnly     bool
 }
 
 func (f accountListFilterSpec) apply(query *gorm.DB) *gorm.DB {
+	if f.frozenOnly {
+		query = query.Where("frozen = ?", 1)
+	}
 	if f.targetKey != "" {
 		query = query.Where("panel_key = ?", f.targetKey)
 	} else if f.panelKeyFilter != "" {
@@ -772,7 +792,7 @@ func isAccountHighUsage(snapshot *v1.AccountSnapshot) bool {
 
 func classifyAccountBucket(view *v1.AccountView) string {
 	snap := view.GetSnapshot()
-	if view.GetRemoteState() != "available" || snap == nil ||
+	if view.GetFrozen() || view.GetRemoteState() != "available" || snap == nil ||
 		snap.GetStatus() == "disabled" || snap.GetStatus() == "expired" {
 		return "abnormal"
 	}
@@ -809,9 +829,19 @@ func (s *Server) GetAccount(ctx context.Context, req *v1.AccountIDRequest) (*v1.
 	if err != nil {
 		state = "unavailable"
 	}
+	now := time.Now()
 	view := accountView(row, snapshot, state)
 	view.PanelId = panelID
-	subscriptions[row.ID].attachToAccount(view, time.Now(), snapshot.UsedBytes)
+	subscriptions[row.ID].attachToAccount(view, now, snapshot.UsedBytes)
+	var snapPtr *marzban.AccountSnapshot
+	if state == "available" {
+		snapPtr = &snapshot
+	}
+	summary, sumErr := s.buildAccountLifecycleSummary(ctx, s.db, row, snapPtr, state, now)
+	if sumErr != nil {
+		return nil, status.Error(codes.Unavailable, "账户生命周期状态暂不可查询")
+	}
+	view.Lifecycle = summary
 	return view, nil
 }
 
@@ -940,6 +970,7 @@ func accountSnapshot(snapshot marzban.AccountSnapshot) *v1.AccountSnapshot {
 func accountView(row accountBinding, snapshot marzban.AccountSnapshot, state string) *v1.AccountView {
 	out := &v1.AccountView{
 		Id: row.ID.Int64(), Username: row.Username, OwnerUserId: row.OwnerUserID.Int64(), RemoteState: state, PanelKey: row.PanelKey,
+		Frozen: row.isFrozen(), FreezeReason: row.FreezeReason,
 	}
 	if state == "available" {
 		out.Snapshot = accountSnapshot(snapshot)

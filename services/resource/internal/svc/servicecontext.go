@@ -57,13 +57,14 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		}
 	}
 
+	var defaultProvider oss.Provider
 	ossCfg := c.OSS
-	if ossCfg.Driver == "" && ossCfg.BaseDir == "" {
-		ossCfg.Driver = oss.DriverMemory
-	}
-	defaultProvider, err := oss.NewProvider(ossCfg)
-	if err != nil {
-		panic("init default resource storage failed; refusing to replace the configured storage with memory")
+	if strings.TrimSpace(ossCfg.Driver) != "" || strings.TrimSpace(ossCfg.Endpoint) != "" {
+		var err error
+		defaultProvider, err = oss.NewProvider(ossCfg)
+		if err != nil {
+			panic(fmt.Sprintf("init default resource storage failed: %v", err))
+		}
 	}
 
 	mqCfg := c.MQ

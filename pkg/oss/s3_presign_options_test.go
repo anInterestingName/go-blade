@@ -95,6 +95,9 @@ func verifyPresignedSigV4(t *testing.T, r *http.Request, accessKey, secretKey, r
 }
 
 func TestConfig_NormalizeAndPublicEndpointValidation(t *testing.T) {
+	// 空 Driver 不再隐式回落为 local 或 memory
+	require.Empty(t, (Config{}).normalize().Driver)
+
 	// 默认 UsePathStyle=true, DirectMaxFileSize=100MiB, PublicEndpoint 回落至 Endpoint
 	cfg := (Config{
 		Driver:   DriverS3,
@@ -136,7 +139,7 @@ func TestConfig_NormalizeAndPublicEndpointValidation(t *testing.T) {
 		"https://cdn.example.com\nX-Inject: 1",
 	}
 	for _, bad := range invalidPublics {
-		for _, driver := range []string{DriverS3, DriverLocal} {
+		for _, driver := range []string{DriverS3, DriverMinIO} {
 			_, err := NewProvider(Config{
 				Driver:               driver,
 				Endpoint:             "http://127.0.0.1:9000",
@@ -165,6 +168,7 @@ func TestS3Provider_PublicEndpointIsolationAndPresignOptions(t *testing.T) {
 		case http.MethodHead:
 			w.Header().Set("Content-Type", "application/pdf")
 			w.Header().Set("Content-Length", "1024")
+			w.Header().Set("ETag", `"deadbeef0123456789abcdef01234567"`)
 			w.WriteHeader(http.StatusOK)
 		default:
 			w.WriteHeader(http.StatusNoContent)
@@ -189,8 +193,9 @@ func TestS3Provider_PublicEndpointIsolationAndPresignOptions(t *testing.T) {
 	up, err := p.PutObject(ctx, "report.pdf", strings.NewReader("%PDF-1.7\n"), 9, "application/pdf")
 	require.NoError(t, err)
 	require.Equal(t, mockInternal.URL, up.Domain)
-	_, err = p.StatObject(ctx, up.Name)
+	info, err := p.StatObject(ctx, up.Name)
 	require.NoError(t, err)
+	require.Equal(t, "deadbeef0123456789abcdef01234567", info.ETag)
 	require.NoError(t, p.DeleteObject(ctx, up.Name))
 	require.Equal(t, int32(3), internalCalls.Load())
 

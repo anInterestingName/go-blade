@@ -222,6 +222,109 @@ func (s *registrationInbox) Send(_ context.Context, _ string, code string) error
 	return nil
 }
 
+type gatewayUploadedAttach struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Link         string `json:"link"`
+	OriginalName string `json:"original_name"`
+	Extension    string `json:"extension"`
+}
+
+func directUploadAttachViaRPC(t *testing.T, ctx context.Context, client resourcev1.ResourceServiceClient, filename string, data []byte, contentType string) *resourcev1.AttachInfo {
+	t.Helper()
+	initResp, err := client.InitDirectUpload(ctx, &resourcev1.InitDirectUploadRequest{
+		OriginalFilename: filename,
+		Size:             int64(len(data)),
+		ContentType:      contentType,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "presigned_put", initResp.GetMode())
+	require.NotEmpty(t, initResp.GetUploadUrl())
+
+	putReq, err := http.NewRequest(http.MethodPut, initResp.GetUploadUrl(), bytes.NewReader(data))
+	require.NoError(t, err)
+	putReq.ContentLength = int64(len(data))
+	for k, v := range initResp.GetRequiredHeaders() {
+		if strings.EqualFold(k, "content-length") {
+			continue
+		}
+		putReq.Header.Set(k, v)
+	}
+	putResp, err := http.DefaultClient.Do(putReq)
+	require.NoError(t, err)
+	_ = putResp.Body.Close()
+	require.Equal(t, http.StatusOK, putResp.StatusCode)
+
+	compResp, err := client.CompleteDirectUpload(ctx, &resourcev1.CompleteDirectUploadRequest{
+		UploadId: initResp.GetUploadId(),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, compResp.GetAttach())
+	return compResp.GetAttach()
+}
+
+func directUploadAttachViaGateway(t *testing.T, server *rest.Server, tenantID, accessToken, filename string, data []byte, contentType string) gatewayUploadedAttach {
+	t.Helper()
+	initBody, err := json.Marshal(map[string]any{
+		"original_filename": filename,
+		"size":              len(data),
+		"content_type":      contentType,
+	})
+	require.NoError(t, err)
+	initReq := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/direct-upload/init", bytes.NewReader(initBody))
+	initReq.Header.Set("Content-Type", "application/json")
+	initReq.Header.Set("Blade-Tenant-Id", tenantID)
+	initReq.Header.Set("Blade-Auth", "bearer "+accessToken)
+	initRec := httptest.NewRecorder()
+	server.ServeHTTP(initRec, initReq)
+	var initEnv response.Response[struct {
+		Mode            string            `json:"mode"`
+		UploadID        string            `json:"upload_id"`
+		ObjectKey       string            `json:"object_key"`
+		UploadURL       string            `json:"upload_url"`
+		RequiredHeaders map[string]string `json:"required_headers"`
+	}]
+	decodeRegressionResponse(t, initRec, &initEnv)
+	require.True(t, initEnv.Success, "direct-upload init failed: %s", initRec.Body.String())
+	require.Equal(t, "presigned_put", initEnv.Data.Mode)
+	require.NotEmpty(t, initEnv.Data.UploadURL)
+
+	putReq, err := http.NewRequest(http.MethodPut, initEnv.Data.UploadURL, bytes.NewReader(data))
+	require.NoError(t, err)
+	putReq.ContentLength = int64(len(data))
+	for k, v := range initEnv.Data.RequiredHeaders {
+		if strings.EqualFold(k, "content-length") {
+			continue
+		}
+		putReq.Header.Set(k, v)
+	}
+	putResp, err := http.DefaultClient.Do(putReq)
+	require.NoError(t, err)
+	_ = putResp.Body.Close()
+	require.Equal(t, http.StatusOK, putResp.StatusCode)
+
+	compReq := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/direct-upload/complete",
+		strings.NewReader(fmt.Sprintf(`{"upload_id":%q}`, initEnv.Data.UploadID)))
+	compReq.Header.Set("Content-Type", "application/json")
+	compReq.Header.Set("Blade-Tenant-Id", tenantID)
+	compReq.Header.Set("Blade-Auth", "bearer "+accessToken)
+	compRec := httptest.NewRecorder()
+	server.ServeHTTP(compRec, compReq)
+	var compEnv response.Response[gatewayUploadedAttach]
+	decodeRegressionResponse(t, compRec, &compEnv)
+	require.True(t, compEnv.Success, "direct-upload complete failed: %s", compRec.Body.String())
+	return compEnv.Data
+}
+
+func (g *regressionGateway) directUpload(t *testing.T, tenantID, filename string, data []byte, contentType string) gatewayUploadedAttach {
+	t.Helper()
+	ctx := regressionTenant(t, g, tenantID)
+	claims := jwt.FromClaims(ctx)
+	token, err := g.jwt.GenerateToken(jwt.TokenPayload{TenantID: tenantID, UserID: claims.UserID, RoleName: "administrator", Account: "admin"})
+	require.NoError(t, err)
+	return directUploadAttachViaGateway(t, g.server, tenantID, token.AccessToken, filename, data, contentType)
+}
+
 func (g *regressionGateway) request(t *testing.T, tenantID, method, path, contentType, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := regressionTenant(t, g, tenantID)
@@ -343,22 +446,21 @@ func TestGateway_CrossTenantWritesCannotChangeOwnerData(t *testing.T) {
 	t.Run("attaches", func(t *testing.T) {
 		g := newRegressionGateway(t)
 		owner := regressionTenant(t, g, "100001")
-		created, err := g.resource.PutFile(owner, &resourcev1.PutFileRequest{OriginalFilename: "owner.pdf", Content: []byte("owner content")})
-		require.NoError(t, err)
+		createdAttach := directUploadAttachViaRPC(t, owner, g.resource, "owner.pdf", []byte("%PDF-1.7\nowner content"), "application/pdf")
 		var result response.Response[struct {
 			Affected int64 `json:"affected"`
 			Results  []struct {
 				State string `json:"state"`
 			} `json:"results"`
 		}]
-		decodeRegressionResponse(t, g.request(t, "100002", http.MethodPost, "/blade-resource/attach/remove", "application/json", fmt.Sprintf(`{"ids":["%d"]}`, created.Attach.Id)), &result)
+		decodeRegressionResponse(t, g.request(t, "100002", http.MethodPost, "/blade-resource/attach/remove", "application/json", fmt.Sprintf(`{"ids":["%d"]}`, createdAttach.Id)), &result)
 		require.Zero(t, result.Data.Affected)
-		_, err = g.resource.GetPresignedURL(regressionTenant(t, g, "100002"), &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: created.Attach.Name})
+		_, err := g.resource.GetPresignedURL(regressionTenant(t, g, "100002"), &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: createdAttach.Name})
 		require.Error(t, err, "其他租户不得取得对象下载链接")
 		attaches, err := g.resource.ListAttaches(owner, &resourcev1.ListAttachesRequest{Size: 10})
 		require.NoError(t, err)
 		require.Len(t, attaches.Records, 1)
-		_, err = g.resource.GetPresignedURL(owner, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: created.Attach.Name})
+		_, err = g.resource.GetPresignedURL(owner, &resourcev1.GetPresignedURLRequest{Method: "GET", ObjectKey: createdAttach.Name})
 		require.NoError(t, err)
 	})
 }

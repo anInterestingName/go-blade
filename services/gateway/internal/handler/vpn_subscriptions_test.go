@@ -349,4 +349,13 @@ func TestVPNSubscriptionRoutes_ErrorMappingAndStrictValidation(t *testing.T) {
 	require.Equal(t, http.StatusOK, httpCode)
 	require.False(t, env.Success)
 	require.Equal(t, 400, env.Code)
+
+	got := vpnSubscriptionViewFromProto(&v1.SubscriptionView{
+		Id:           9007199254740993,
+		VersionId:    11,
+		State:        "cancelled",
+		CancelState:  "cancelled",
+		CancelReason: "admin_account_deleted",
+	})
+	require.Equal(t, "admin_account_deleted", got.CancelReason)
 }

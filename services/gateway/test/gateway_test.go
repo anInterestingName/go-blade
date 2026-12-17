@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
-	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -784,24 +783,23 @@ func TestGateway_E2E_Workflow(t *testing.T) {
 		assert.Equal(t, "9007199254740993", firstNotice["create_user"])
 		assert.Equal(t, "9007199254740995", firstNotice["create_dept"])
 
-		// 9.4 未配置 Resource 上游时明确失败，不能用无元数据的本地上传冒充资源服务成功。
-		var buf bytes.Buffer
-		mw := multipart.NewWriter(&buf)
-		fw, err := mw.CreateFormFile("file", "avatar.png")
-		require.NoError(t, err)
-		_, _ = fw.Write([]byte("fake-png-content"))
-		_ = mw.Close()
-
-		reqUpload := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", &buf)
-		reqUpload.Header.Set("Content-Type", mw.FormDataContentType())
+		// 9.4 未配置 Resource 上游时明确失败，且已下线的旧代理上传端点返回 404。
+		reqUpload := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/direct-upload/init", bytes.NewBufferString(`{"original_filename":"avatar.png","size":16,"content_type":"image/png"}`))
+		reqUpload.Header.Set("Content-Type", "application/json")
 		reqUpload.Header.Set("Blade-Auth", tokenRes.AccessToken)
 		wUpload := httptest.NewRecorder()
 		server.ServeHTTP(wUpload, reqUpload)
-		assert.Equal(t, http.StatusOK, wUpload.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, wUpload.Code)
 		var respUpload map[string]any
 		require.NoError(t, json.Unmarshal(wUpload.Body.Bytes(), &respUpload))
 		assert.Equal(t, float64(503), respUpload["code"])
 		assert.Nil(t, respUpload["data"])
+
+		reqLegacyPut := httptest.NewRequest(http.MethodPost, "/blade-resource/oss/endpoint/put-file", nil)
+		reqLegacyPut.Header.Set("Blade-Auth", tokenRes.AccessToken)
+		wLegacyPut := httptest.NewRecorder()
+		server.ServeHTTP(wLegacyPut, reqLegacyPut)
+		assert.Equal(t, http.StatusNotFound, wLegacyPut.Code)
 
 		// 9.5 Prometheus /metrics 与健康检查探针 (/healthz/live, /healthz/ready) 端点暴露验证
 		reqLive := httptest.NewRequest(http.MethodGet, "/healthz/live", nil)

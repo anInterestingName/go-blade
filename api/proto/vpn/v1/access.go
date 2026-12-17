@@ -28,6 +28,8 @@ const (
 	PermissionAccountQuota = "vpn:account:quota"
 	// PermissionAccountExpiry 允许调整账户到期时间。
 	PermissionAccountExpiry = "vpn:account:expiry"
+	// PermissionAccountDelete 允许在满足前置守卫条件后删除账户及清理幽灵记录。
+	PermissionAccountDelete = "vpn:account:delete"
 	// PermissionAccountOperations 允许查看和核实自己的操作记录。
 	PermissionAccountOperations = "vpn:account:operations"
 	// PermissionPlanView 允许读取租户共享的 VPN 套餐目录。

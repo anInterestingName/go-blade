@@ -225,5 +225,7 @@ docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml u
    - 在服务器准备 `/opt/staratlas/secrets/commerce/payment-keyring.yaml` 并只读挂载至 `service-commerce`；
    - 在 Nacos `commerce-api-prod.yaml` 开启 `PaymentKeyringFile: /app/keyring/payment-keyring.yaml` 并重启 `service-commerce`；
    - 按 [积分充值发布与验收](../../../docs/commerce-payment-recharge-rollout.md) 在后台完成回调地址、商户凭据与四段诊断后再开启总开关。
-3. **商城私有数字资料下载托管**：
-   - 如售卖站内私有下载资料，在 Nacos `resource-api-prod.yaml` 配置 32 字节 Base64 `CommerceDownloadKey` 后重启 `service-resource`。
+3. **对象存储与商城私有数字资料下载托管**：
+   - 生产对象存储已统一为 S3/MinIO 单轨（历史本地存储与独立本地下载签名密钥均已下线）；
+   - 在 Saber「系统设置 → 对象存储（`/resource/oss`）」配置并启用 `minio` 或 `s3` 存储后，普通附件、商品封面与商城私有数字资料（`commerce_private`）即可全链路直传并自动签发 60 秒 S3/MinIO 预签名下载直链。
+   - 确认对象存储支持条件 `PUT`，并允许站点的 CORS 预检携带 `If-None-Match`。切换前暂停旧版上传签发并等候现有的 15 分钟直传链接到期。新版直传链接携带已签名的 `If-None-Match: *`，同一对象键已存在时重传应返回 `412`。

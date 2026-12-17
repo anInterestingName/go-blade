@@ -133,8 +133,6 @@
   {
     "target": "resource",
     "methods": [
-      "/resource.v1.ResourceService/GetCommerceCover",
-      "/resource.v1.ResourceService/PutCommerceCover",
       "/resource.v1.ResourceService/RegisterCommerceAsset",
       "/resource.v1.ResourceService/SignCommerceAsset",
       "/resource.v1.ResourceService/ValidateCommerceCover"
@@ -144,17 +142,6 @@
       "commerce"
     ],
     "identity": "user"
-  },
-  {
-    "target": "resource",
-    "methods": [
-      "/resource.v1.ResourceService/GetFile"
-    ],
-    "scope": "blade.rpc.resource.access",
-    "callers": [
-      "gateway"
-    ],
-    "identity": "either"
   },
   {
     "target": "resource",

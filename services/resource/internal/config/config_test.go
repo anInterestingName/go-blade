@@ -3,10 +3,12 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/crypto"
+	"github.com/go-blade/pkg/oss"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,7 +38,9 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "resource-api", cfg.Name)
 			require.Equal(t, "0.0.0.0:9004", cfg.RpcServer.ListenOn)
-			require.NotEmpty(t, cfg.OSS.Driver)
+			driver := strings.ToLower(strings.TrimSpace(cfg.OSS.Driver))
+			require.True(t, driver == "" || driver == oss.DriverS3 || driver == oss.DriverMinIO, "active YAML must not use removed local/memory driver, got %q", cfg.OSS.Driver)
+			require.Empty(t, strings.TrimSpace(cfg.CommerceDownloadKey))
 			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
 		})
 	}

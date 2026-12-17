@@ -70,8 +70,8 @@ type OssConfig struct {
 	ID snowflake.ID `gorm:"primaryKey;column:id" json:"id"`
 	// TenantID 所属租户编号
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null;default:'000000';index" json:"tenant_id"`
-	// Category 存储驱动类型 ("minio", "s3", "local", "memory")
-	Category string `gorm:"column:category;type:varchar(32);not null;default:'local'" json:"category"`
+	// Category 存储驱动类型 ("minio", "s3")
+	Category string `gorm:"column:category;type:varchar(32);not null;default:'minio'" json:"category"`
 	// OssCode 资源配置编码
 	OssCode string `gorm:"column:oss_code;type:varchar(64);not null;default:'';index" json:"oss_code"`
 	// Endpoint 对象存储访问端点
@@ -90,7 +90,7 @@ type OssConfig struct {
 	BucketName string `gorm:"column:bucket_name;type:varchar(128);not null;default:'blade'" json:"bucket_name"`
 	// Region 存储区域
 	Region string `gorm:"column:region;type:varchar(64);not null;default:'us-east-1'" json:"region"`
-	// BaseDir 本地存储根目录（category="local" 时可选）
+	// BaseDir 历史本地存储根目录字段（已弃用，留空保留列兼容）
 	BaseDir string `gorm:"column:base_dir;type:varchar(255);default:''" json:"base_dir"`
 	// Remark 备注说明
 	Remark string `gorm:"column:remark;type:varchar(255);default:''" json:"remark"`

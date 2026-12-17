@@ -22,7 +22,6 @@ import (
 	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/logger"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
-	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -33,7 +32,11 @@ import (
 	"google.golang.org/grpc"
 )
 
-const errSystemUnavailable = "下游 System 系统服务不可用"
+const (
+	errSystemUnavailable = "下游 System 系统服务不可用"
+	// userImportMaxFileSize 限制网关系统用户 CSV 批量导入请求的最大字节数（20 MiB）。
+	userImportMaxFileSize int64 = 20 * 1024 * 1024
+)
 
 // getTenantBeforeInvoke 兜底当前租户并校验跨租户读取权限。
 func getTenantBeforeInvoke(ctx context.Context, _ *http.Request, req *systemv1.GetTenantRequest) error {
@@ -705,7 +708,7 @@ func handleImportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.ServerCommonError, errSystemUnavailable))
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, oss.DefaultMaxFileSize)
+		r.Body = http.MaxBytesReader(w, r.Body, userImportMaxFileSize)
 
 		var reader io.Reader
 		ct := strings.ToLower(r.Header.Get("Content-Type"))
@@ -753,7 +756,7 @@ func handleImportUsers(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			reader = r.Body
 		}
 
-		validRows, validationErrors, err := parseUserImportCSV(ctx, reader, oss.DefaultMaxFileSize)
+		validRows, validationErrors, err := parseUserImportCSV(ctx, reader, userImportMaxFileSize)
 		if err != nil {
 			response.ResultResponse(ctx, w, nil, err)
 			return

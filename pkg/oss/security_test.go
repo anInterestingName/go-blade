@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -83,73 +80,43 @@ func TestS3Provider_SSRFAndRedirectBlocked(t *testing.T) {
 	require.Contains(t, err.Error(), "重定向")
 }
 
-func TestLocalProvider_RootSandboxAndPresignBounds(t *testing.T) {
-	root := t.TempDir()
-	outside := t.TempDir()
+func TestS3Provider_PutObjectSizeAndContentTypeGuards(t *testing.T) {
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockSrv.Close()
 
-	// 未配置 AllowedLocalRoot 但 RequireLocalRoot=true 时拒绝
-	_, err := NewLocalProvider(Config{
-		Driver:           DriverLocal,
-		BaseDir:          filepath.Join(root, "sub"),
-		SecretKey:        "secret",
-		RequireLocalRoot: true,
-	})
-	require.Error(t, err)
-
-	// 根目录自身或外部路径或 .. 穿越均拒绝
-	for _, badDir := range []string{
-		root,
-		outside,
-		filepath.Join(root, "..", filepath.Base(outside)),
-	} {
-		_, err = NewLocalProvider(Config{
-			Driver:           DriverLocal,
-			BaseDir:          badDir,
-			AllowedLocalRoot: root,
-			RequireLocalRoot: true,
-			SecretKey:        "secret",
-		})
-		require.Error(t, err, "expected sandbox rejection for %s", badDir)
-	}
-
-	// 符号链接逃逸拒绝
-	symlinkPath := filepath.Join(root, "escape-link")
-	if symErr := os.Symlink(outside, symlinkPath); symErr == nil {
-		_, err = NewLocalProvider(Config{
-			Driver:           DriverLocal,
-			BaseDir:          filepath.Join(symlinkPath, "nested"),
-			AllowedLocalRoot: root,
-			RequireLocalRoot: true,
-			SecretKey:        "secret",
-		})
-		require.Error(t, err, "symlink escape must be rejected")
-	}
-
-	// 合法子目录允许并校验预签名有效期上下界
-	validSub := filepath.Join(root, "tenant-a")
-	p, err := NewLocalProvider(Config{
-		Driver:           DriverLocal,
-		BaseDir:          validSub,
-		AllowedLocalRoot: root,
-		RequireLocalRoot: true,
-		SecretKey:        "secret",
+	p, err := NewS3Provider(Config{
+		Driver:               DriverMinIO,
+		Endpoint:             mockSrv.URL,
+		AccessKey:            "ak",
+		SecretKey:            "sk",
+		BucketName:           "bucket",
+		MaxFileSize:          1024,
+		AllowPrivateEndpoint: true,
 	})
 	require.NoError(t, err)
 
 	ctx := tenant.WithTenant(t.Context(), "100001")
-	_, _, err = p.PresignedPutURL(ctx, "a.txt", -time.Second)
+
+	// 声明超限与伪造小 size 实际流超限均被拦截
+	oversize := bytes.Repeat([]byte("a"), 2048)
+	_, err = p.PutObject(ctx, "big.txt", bytes.NewReader(oversize), int64(len(oversize)), "text/plain")
 	require.Error(t, err)
 	ce, ok := err.(*xerr.CodeError)
 	require.True(t, ok)
 	require.Equal(t, xerr.RequestParamError, ce.Code)
 
-	_, _, err = p.PresignedPutURL(ctx, "a.txt", MaxPresignExpires+time.Second)
+	_, err = p.PutObject(ctx, "spoof.txt", bytes.NewReader(oversize), 10, "text/plain")
 	require.Error(t, err)
-	_, _, err = p.PresignedPutURL(ctx, "a.txt", MaxPresignExpires)
-	require.NoError(t, err)
 
+	// 路径穿越被安全清理且按真实魔数覆盖伪造客户端 MIME
 	pdf := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")
 	f, err := p.PutObject(ctx, "doc.pdf", bytes.NewReader(pdf), int64(len(pdf)), "text/html")
 	require.NoError(t, err)
 	require.Equal(t, "application/pdf", f.ContentType)
+
+	// GetObject 路径穿越拦截
+	_, err = p.GetObject(ctx, "../../etc/passwd")
+	require.Error(t, err)
 }

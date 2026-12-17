@@ -28,7 +28,6 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
-	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/ratelimit"
 	"github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
@@ -60,7 +59,7 @@ func cloneStringSlice(s []string) []string {
 	return out
 }
 
-// ServiceContext 维护网关运行时所需的 gRPC Client、JWT 校验器、限流器、MQ Broker 及 OSS 客户端。
+// ServiceContext 维护网关运行时所需的 gRPC Client、JWT 校验器、限流器与 MQ Broker。
 type ServiceContext struct {
 	// VPNClient 是可选的 VPN 面板及账户服务客户端。
 	VPNClient vpnv1.VPNServiceClient
@@ -94,8 +93,6 @@ type ServiceContext struct {
 	PermCache *cache.Cache[[]string]
 	// UserIdentityCache 用户身份快照缓存（纯 L2 Redis 共享缓存）；MQ 关闭时为 nil，每次请求直接查询 System。
 	UserIdentityCache *cache.Cache[UserIdentitySnapshot]
-	// OSSProvider 对象存储驱动实例
-	OSSProvider oss.Provider
 	// MQBroker 可选消息队列 Broker，MQ 关闭时为 nil。
 	MQBroker mq.Broker
 	// SSEHub 网关多租户实时推送中心，MQ 关闭时为 nil。
@@ -170,19 +167,6 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		tokenValidator,
 		gwmiddleware.BuildGatewayWhitelistWithDisabled(c.Auth.Whitelist, c.DisabledBuiltinEndpoints()...),
 	)
-
-	ossCfg := c.OSS
-	if ossCfg.Driver == "" && ossCfg.BaseDir == "" {
-		ossCfg.Driver = oss.DriverMemory
-	}
-	ossProvider, err := oss.NewProvider(ossCfg)
-	if err != nil {
-		logger.Component("gateway.svc").Warn(context.Background(), "init oss provider failed, falling back to memory provider",
-			logger.Event("gateway.oss.fallback"),
-			logger.Err(err),
-		)
-		ossProvider, _ = oss.NewProvider(oss.Config{Driver: oss.DriverMemory})
-	}
 
 	mqCfg := c.MQ
 	if mqCfg.ServiceName == "" {
@@ -263,7 +247,6 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		RateLimiter:       limiter,
 		PermCache:         permCache,
 		UserIdentityCache: userIdentityCache,
-		OSSProvider:       ossProvider,
 		MQBroker:          broker,
 		SSEHub:            sseHub,
 		HealthChecker:     healthChecker,

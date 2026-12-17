@@ -2,11 +2,9 @@
 package handler
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"mime/multipart"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -194,21 +192,11 @@ func TestCommerceAllRoutes(t *testing.T) {
 				body = `{"order_id":"9007199254740993","request_id":"matrix_request_0001"}`
 			}
 			send := func(token string) *httptest.ResponseRecorder {
-				if route.RPC == "UploadProductCover" {
-					return commerceUploadRequest(t, server, token, coverHTTPFixture)
-				}
 				return commerceDo(server, route.Method, path, body, token, "")
 			}
 			assertSuccess := func(w *httptest.ResponseRecorder) {
 				t.Helper()
-				if route.RPC == "GetShopCover" {
-					require.Equal(t, 200, w.Code)
-					require.Equal(t, coverHTTPFixture, w.Body.Bytes())
-					require.Equal(t, "image/png", w.Header().Get("Content-Type"))
-					require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
-				} else {
-					require.Contains(t, w.Body.String(), `"success":true`)
-				}
+				require.Contains(t, w.Body.String(), `"success":true`)
 				require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 			}
 			w := send("")
@@ -251,28 +239,7 @@ func TestCommerceAllRoutes(t *testing.T) {
 	}
 }
 
-var coverHTTPFixture = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
-
-func commerceUploadRequest(t *testing.T, server *rest.Server, token string, image []byte) *httptest.ResponseRecorder {
-	t.Helper()
-	var content bytes.Buffer
-	writer := multipart.NewWriter(&content)
-	file, err := writer.CreateFormFile("file", "cover.png")
-	require.NoError(t, err)
-	_, err = file.Write(image)
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	r := httptest.NewRequest("POST", "/blade-commerce/product/cover/upload", &content)
-	r.Header.Set("Content-Type", writer.FormDataContentType())
-	if token != "" {
-		r.Header.Set("Blade-Auth", token)
-	}
-	w := httptest.NewRecorder()
-	server.ServeHTTP(w, r)
-	return w
-}
-
-// TestCommerceShopUXContracts 验证上货不记录卡密明文，封面限制在网关生效。
+// TestCommerceShopUXContracts 验证上货不记录卡密明文，且已下线旧封面代理端点返回 404。
 func TestCommerceShopUXContracts(t *testing.T) {
 	server, s, mock, identity := commerceHTTP(t)
 	identity.action = cv1.PermissionCatalogEdit
@@ -288,38 +255,13 @@ func TestCommerceShopUXContracts(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, s.AuditRecorder.Entries())
 	require.NotContains(t, string(audit), "secret-card-synthetic")
-	before := mock.calls
-	w = commerceUploadRequest(t, server, "staff", make([]byte, 2*1024*1024+1))
-	require.Contains(t, w.Body.String(), `"success":false`)
-	require.Equal(t, before, mock.calls)
-	w = commerceUploadRequest(t, server, "staff", coverHTTPFixture)
-	require.Contains(t, w.Body.String(), `"attach_id":"9007199254740993"`)
-}
 
-// TestGetShopCoverMultiPermission 验证网关 GET /blade-commerce/shop/cover 支持货架、目录、订单与设置查看 6 项权限并拦截无关权限。
-func TestGetShopCoverMultiPermission(t *testing.T) {
-	server, _, mock, identity := commerceHTTP(t)
-	for _, perm := range []string{
-		cv1.PermissionShopView,
-		cv1.PermissionCatalogView,
-		cv1.PermissionCatalogEdit,
-		cv1.PermissionOrderView,
-		cv1.PermissionMyOrders,
-		cv1.PermissionSettingsView,
-	} {
-		identity.action = perm
-		w := commerceDo(server, "GET", "/blade-commerce/shop/cover?id=9007199254740993", "", "staff", "")
-		require.Equal(t, 200, w.Code, perm)
-		require.Equal(t, coverHTTPFixture, w.Body.Bytes(), perm)
-		require.Equal(t, "image/png", w.Header().Get("Content-Type"))
-	}
 	before := mock.calls
-	for _, denied := range []string{cv1.PermissionAssetView, cv1.PermissionInventoryView, cv1.PermissionSettingsEdit} {
-		identity.action = denied
-		w := commerceDo(server, "GET", "/blade-commerce/shop/cover?id=9007199254740993", "", "staff", "")
-		require.Equal(t, 403, w.Code, denied)
-		require.Equal(t, before, mock.calls, denied)
-	}
+	w = commerceDo(server, "POST", "/blade-commerce/product/cover/upload", "", "staff", "")
+	require.Equal(t, 404, w.Code)
+	w = commerceDo(server, "GET", "/blade-commerce/shop/cover?id=9007199254740993", "", "staff", "")
+	require.Equal(t, 404, w.Code)
+	require.Equal(t, before, mock.calls)
 }
 
 // TestCommercePurchasePreviewBridge 验证 VPN 预览的确认标识、积分精度及严格的买家字段。
@@ -695,6 +637,7 @@ func TestCommerceSafeErrorBounds(t *testing.T) {
 		xerr.CommerceVPNLIFORequired,
 		xerr.CommerceVPNCancelDowngradeFirst,
 		xerr.CommerceVPNCancelTooLate,
+		xerr.CommerceVPNAccountFrozen,
 	} {
 		err := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(code, "internal details")))
 		ce, ok := err.(*xerr.CodeError)
@@ -703,7 +646,7 @@ func TestCommerceSafeErrorBounds(t *testing.T) {
 		require.Equal(t, xerr.MapErrMsg(code), ce.GetMsg())
 	}
 
-	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceVPNCancelTooLate+1, "internal details")))
+	outOfRange := commerceSafeError(xerr.ToGrpcError(xerr.NewCodeError(xerr.CommerceVPNAccountFrozen+1, "internal details")))
 	ce, ok := outOfRange.(*xerr.CodeError)
 	require.True(t, ok)
 	require.Equal(t, xerr.CommerceUnavailable, ce.GetCode())
@@ -1909,15 +1852,11 @@ func TestCommerceSKUCoverAndShelfDisplayBridge(t *testing.T) {
 	require.Equal(t, []string{"commerce:settings:edit"}, shelfOp.Permissions)
 	require.False(t, shelfOp.CustomHandler)
 
-	coverOp := doc.Paths["/blade-commerce/shop/cover"]["get"]
-	require.Equal(t, []string{
-		"commerce:shop:view",
-		"commerce:catalog:view",
-		"commerce:catalog:edit",
-		"commerce:order:view",
-		"commerce:me:orders",
-		"commerce:settings:view",
-	}, coverOp.Permissions)
+	// 已下线的旧封面代理端点与旧附件代理端点不得再出现在 OpenAPI 契约中。
+	require.NotContains(t, doc.Paths, "/blade-commerce/shop/cover")
+	require.NotContains(t, doc.Paths, "/blade-commerce/product/cover/upload")
+	require.NotContains(t, doc.Paths, "/blade-resource/oss/endpoint/put-file")
+	require.NotContains(t, doc.Paths, "/blade-resource/attach/content")
 
 	require.Contains(t, doc.Components.Schemas["ShopPolicy"].Properties, "shelf_display_mode")
 	saveShelfSchema := doc.Components.Schemas["SaveShopShelfDisplayPolicyRequest"]

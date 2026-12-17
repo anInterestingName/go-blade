@@ -268,6 +268,8 @@ func checkVPNConfirmation(session *domain.Session, checked *catalog.VerifiedPurc
 		return domain.Fail(xerr.CommerceVPNPendingRenewalsRequired)
 	case "downgrade_pending":
 		return domain.Fail(xerr.CommerceVPNDowngradePending)
+	case "account_frozen":
+		return domain.Fail(xerr.CommerceVPNAccountFrozen)
 	case "plan_conflict", "plan_change_scheduled", "product_conflict":
 		return domain.Fail(xerr.CommerceVPNPlanConflict)
 	case "commerce_fulfillment_disabled", "version_not_found", "version_unavailable", "account_unavailable",

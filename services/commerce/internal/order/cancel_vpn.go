@@ -224,6 +224,8 @@ func mapVPNCancelRejection(code string) error {
 		return domain.Fail(xerr.CommerceVPNPendingRenewalsRequired)
 	case "upgrade_credit_locked", "upgrade_credit_refund_blocked":
 		return domain.Fail(xerr.CommerceUpgradeCreditRefundBlocked)
+	case "account_deleted", "admin_account_deleted":
+		return domain.Fail(xerr.CommerceVPNAccountDeleted)
 	case "account_pending":
 		return domain.Fail(xerr.CommerceConflict)
 	default:

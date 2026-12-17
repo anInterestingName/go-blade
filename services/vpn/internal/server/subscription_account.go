@@ -36,10 +36,18 @@ func (s *Server) dispatchSubscriptionToAccount(ctx context.Context, row subscrip
 	if err != nil {
 		return
 	}
+	if account.isFrozen() {
+		s.rejectSubscription(ctx, row, "account_frozen")
+		return
+	}
 	snapshot, err := panel.Account(ctx, account.Username)
 	if errors.Is(err, marzban.ErrNotFound) || (err == nil &&
 		(snapshot.CreatedAt != account.RemoteCreatedAt || snapshot.Status == "on_hold")) {
 		s.rejectSubscription(ctx, row, "account_unavailable")
+		return
+	}
+	if err == nil && snapshot.Status == "disabled" && !isRemoteExpiredOrLimited(snapshot, now.Unix()) {
+		s.rejectSubscription(ctx, row, "account_frozen")
 		return
 	}
 	if err != nil {
@@ -59,6 +67,16 @@ func (s *Server) dispatchSubscriptionToAccount(ctx context.Context, row subscrip
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockAccountOwner(ctx, tx, row.OwnerUserID); err != nil {
 			return err
+		}
+		var freshAcct accountBinding
+		if err := ownerAccounts(ctx, tx, row.OwnerUserID).Where("id = ?", *row.VPNAccountID).Take(&freshAcct).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return s.transitionSubscription(ctx, tx, row, subscriptionRejected, rejectionFields("account_unavailable")).Error
+			}
+			return err
+		}
+		if freshAcct.isFrozen() {
+			return s.transitionSubscription(ctx, tx, row, subscriptionRejected, rejectionFields("account_frozen")).Error
 		}
 		ready, err := canDispatchSubscriptionToAccount(ctx, tx, row, now)
 		if err != nil || !ready {
@@ -108,6 +126,41 @@ func canDispatchSubscriptionToAccount(ctx context.Context, tx *gorm.DB, row subs
 	return count == 0, err
 }
 
+// verifyFrozenSubscriptionApplied 在账户处于冻结态时处理在途变更：首次发送直接拒单，重试先回读远端核对是否已生效。
+func (s *Server) verifyFrozenSubscriptionApplied(
+	ctx context.Context,
+	row *subscription,
+	panel Panel,
+	account accountBinding,
+	fresh bool,
+	baseChange marzban.AccountChange,
+) bool {
+	if fresh {
+		s.rejectSubscription(ctx, *row, "account_frozen")
+		return false
+	}
+	snapshot, readErr := panel.Account(ctx, account.Username)
+	if readErr != nil {
+		return false
+	}
+	if snapshot.CreatedAt != account.RemoteCreatedAt || !baseChange.Matches(snapshot) {
+		s.rejectSubscription(ctx, *row, "account_frozen")
+		return false
+	}
+	if row.ResetState == resetPending {
+		applied, resetErr := isResetApplied(snapshot, row.ResetPreOffset)
+		if resetErr != nil {
+			return false
+		}
+		if !applied {
+			s.rejectSubscription(ctx, *row, "account_frozen")
+			return false
+		}
+		row.ResetState = resetDone
+	}
+	return true
+}
+
 func (s *Server) applySubscriptionToAccount(ctx context.Context, row subscription, panel Panel, writer AccountWriter, fresh bool, snapOpt *marzban.AccountSnapshot) {
 	account, err := s.subscriptionAccount(ctx, row)
 	if err != nil {
@@ -115,25 +168,43 @@ func (s *Server) applySubscriptionToAccount(ctx context.Context, row subscriptio
 	}
 	quota := row.QuotaBytes
 	// 干净配额与重置状态在发送前已落库。重试先由面板读回核对，已生效的 /reset 或配额变更无需再发。
-	change := marzban.AccountChange{QuotaBytes: &quota, ExpiresAt: &row.ExpiresAt, DisableAutomaticReset: true}
-	if row.ExpiresAt > time.Now().Unix() {
-		if row.ResetState == resetPending {
-			_, err = s.executeResetTraffic(ctx, &row, panel, writer, account, snapOpt)
-		}
-		if err == nil {
-			_, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
-		}
-	} else {
-		snapshot, readErr := panel.Account(ctx, account.Username)
-		if readErr != nil || snapshot.CreatedAt != account.RemoteCreatedAt || !change.Matches(snapshot) {
+	baseChange := marzban.AccountChange{QuotaBytes: &quota, ExpiresAt: &row.ExpiresAt, DisableAutomaticReset: true}
+	if account.isFrozen() {
+		if !s.verifyFrozenSubscriptionApplied(ctx, &row, panel, account, fresh, baseChange) {
 			return
 		}
-		if row.ResetState == resetPending {
-			applied, resetErr := isResetApplied(snapshot, row.ResetPreOffset)
-			if resetErr != nil || !applied {
+	} else {
+		change := baseChange
+		if row.ExpiresAt > time.Now().Unix() {
+			if snapOpt == nil && !fresh {
+				snap, readErr := panel.Account(ctx, account.Username)
+				if readErr != nil {
+					return
+				}
+				snapOpt = &snap
+			}
+			if snapOpt != nil && snapOpt.Status == "disabled" {
+				enable := true
+				change.Enabled = &enable
+			}
+			if row.ResetState == resetPending {
+				snapOpt, err = s.executeResetTraffic(ctx, &row, panel, writer, account, snapOpt)
+			}
+			if err == nil {
+				_, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+			}
+		} else {
+			snapshot, readErr := panel.Account(ctx, account.Username)
+			if readErr != nil || snapshot.CreatedAt != account.RemoteCreatedAt || !baseChange.Matches(snapshot) {
 				return
 			}
-			row.ResetState = resetDone
+			if row.ResetState == resetPending {
+				applied, resetErr := isResetApplied(snapshot, row.ResetPreOffset)
+				if resetErr != nil || !applied {
+					return
+				}
+				row.ResetState = resetDone
+			}
 		}
 	}
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

@@ -32,6 +32,9 @@ const (
 	VPNService_GetAccount_FullMethodName                = "/vpn.v1.VPNService/GetAccount"
 	VPNService_GetAccountUsage_FullMethodName           = "/vpn.v1.VPNService/GetAccountUsage"
 	VPNService_SubmitAccountChange_FullMethodName       = "/vpn.v1.VPNService/SubmitAccountChange"
+	VPNService_RevokeAccountSubscription_FullMethodName = "/vpn.v1.VPNService/RevokeAccountSubscription"
+	VPNService_ResetAccountUsage_FullMethodName         = "/vpn.v1.VPNService/ResetAccountUsage"
+	VPNService_DeleteAccount_FullMethodName             = "/vpn.v1.VPNService/DeleteAccount"
 	VPNService_ListAccountOperations_FullMethodName     = "/vpn.v1.VPNService/ListAccountOperations"
 	VPNService_ReconcileAccountOperation_FullMethodName = "/vpn.v1.VPNService/ReconcileAccountOperation"
 	VPNService_ListPlans_FullMethodName                 = "/vpn.v1.VPNService/ListPlans"
@@ -48,6 +51,7 @@ const (
 	VPNService_GrantSubscription_FullMethodName         = "/vpn.v1.VPNService/GrantSubscription"
 	VPNService_ListMySubscriptions_FullMethodName       = "/vpn.v1.VPNService/ListMySubscriptions"
 	VPNService_GetMySubscriptionLink_FullMethodName     = "/vpn.v1.VPNService/GetMySubscriptionLink"
+	VPNService_RevokeMySubscriptionLink_FullMethodName  = "/vpn.v1.VPNService/RevokeMySubscriptionLink"
 	VPNService_CancelMyPendingDowngrade_FullMethodName  = "/vpn.v1.VPNService/CancelMyPendingDowngrade"
 )
 
@@ -83,6 +87,12 @@ type VPNServiceClient interface {
 	GetAccountUsage(ctx context.Context, in *AccountIDRequest, opts ...grpc.CallOption) (*AccountUsage, error)
 	// SubmitAccountChange 接受经过授权的幂等账户管理请求。
 	SubmitAccountChange(ctx context.Context, in *AccountChangeRequest, opts ...grpc.CallOption) (*AccountOperation, error)
+	// RevokeAccountSubscription 吊销指定账户当前面板订阅链接并失效本地缓存。
+	RevokeAccountSubscription(ctx context.Context, in *RevokeAccountSubscriptionRequest, opts ...grpc.CallOption) (*AccountView, error)
+	// ResetAccountUsage 立即清零指定账户远端已用流量并同步重置活跃订阅周期用量基线。
+	ResetAccountUsage(ctx context.Context, in *ResetAccountUsageRequest, opts ...grpc.CallOption) (*AccountView, error)
+	// DeleteAccount 在满足全部前置守卫条件后软删本地账户并安全清理远端或幽灵记录。
+	DeleteAccount(ctx context.Context, in *DeleteAccountRequest, opts ...grpc.CallOption) (*DeleteAccountResponse, error)
 	// ListAccountOperations 列出操作人当前数据范围内的近期操作。
 	ListAccountOperations(ctx context.Context, in *ListAccountOperationsRequest, opts ...grpc.CallOption) (*ListAccountOperationsResponse, error)
 	// ReconcileAccountOperation 继续未领取的操作，或只读回查已发送的结果。
@@ -115,6 +125,8 @@ type VPNServiceClient interface {
 	ListMySubscriptions(ctx context.Context, in *ListMySubscriptionsRequest, opts ...grpc.CallOption) (*ListMySubscriptionsResponse, error)
 	// GetMySubscriptionLink 单独向订阅所有者返回原生客户端链接。
 	GetMySubscriptionLink(ctx context.Context, in *SubscriptionIDRequest, opts ...grpc.CallOption) (*SubscriptionLink, error)
+	// RevokeMySubscriptionLink 允许当前用户自助重置本人订阅链接（24 小时内最多 3 次）。
+	RevokeMySubscriptionLink(ctx context.Context, in *RevokeMySubscriptionLinkRequest, opts ...grpc.CallOption) (*SubscriptionLink, error)
 	// CancelMyPendingDowngrade 取消当前用户待生效的降级预约订阅。
 	CancelMyPendingDowngrade(ctx context.Context, in *CancelMyDowngradeRequest, opts ...grpc.CallOption) (*SubscriptionView, error)
 }
@@ -251,6 +263,36 @@ func (c *vPNServiceClient) SubmitAccountChange(ctx context.Context, in *AccountC
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AccountOperation)
 	err := c.cc.Invoke(ctx, VPNService_SubmitAccountChange_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) RevokeAccountSubscription(ctx context.Context, in *RevokeAccountSubscriptionRequest, opts ...grpc.CallOption) (*AccountView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AccountView)
+	err := c.cc.Invoke(ctx, VPNService_RevokeAccountSubscription_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) ResetAccountUsage(ctx context.Context, in *ResetAccountUsageRequest, opts ...grpc.CallOption) (*AccountView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AccountView)
+	err := c.cc.Invoke(ctx, VPNService_ResetAccountUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) DeleteAccount(ctx context.Context, in *DeleteAccountRequest, opts ...grpc.CallOption) (*DeleteAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteAccountResponse)
+	err := c.cc.Invoke(ctx, VPNService_DeleteAccount_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -417,6 +459,16 @@ func (c *vPNServiceClient) GetMySubscriptionLink(ctx context.Context, in *Subscr
 	return out, nil
 }
 
+func (c *vPNServiceClient) RevokeMySubscriptionLink(ctx context.Context, in *RevokeMySubscriptionLinkRequest, opts ...grpc.CallOption) (*SubscriptionLink, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SubscriptionLink)
+	err := c.cc.Invoke(ctx, VPNService_RevokeMySubscriptionLink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *vPNServiceClient) CancelMyPendingDowngrade(ctx context.Context, in *CancelMyDowngradeRequest, opts ...grpc.CallOption) (*SubscriptionView, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SubscriptionView)
@@ -459,6 +511,12 @@ type VPNServiceServer interface {
 	GetAccountUsage(context.Context, *AccountIDRequest) (*AccountUsage, error)
 	// SubmitAccountChange 接受经过授权的幂等账户管理请求。
 	SubmitAccountChange(context.Context, *AccountChangeRequest) (*AccountOperation, error)
+	// RevokeAccountSubscription 吊销指定账户当前面板订阅链接并失效本地缓存。
+	RevokeAccountSubscription(context.Context, *RevokeAccountSubscriptionRequest) (*AccountView, error)
+	// ResetAccountUsage 立即清零指定账户远端已用流量并同步重置活跃订阅周期用量基线。
+	ResetAccountUsage(context.Context, *ResetAccountUsageRequest) (*AccountView, error)
+	// DeleteAccount 在满足全部前置守卫条件后软删本地账户并安全清理远端或幽灵记录。
+	DeleteAccount(context.Context, *DeleteAccountRequest) (*DeleteAccountResponse, error)
 	// ListAccountOperations 列出操作人当前数据范围内的近期操作。
 	ListAccountOperations(context.Context, *ListAccountOperationsRequest) (*ListAccountOperationsResponse, error)
 	// ReconcileAccountOperation 继续未领取的操作，或只读回查已发送的结果。
@@ -491,6 +549,8 @@ type VPNServiceServer interface {
 	ListMySubscriptions(context.Context, *ListMySubscriptionsRequest) (*ListMySubscriptionsResponse, error)
 	// GetMySubscriptionLink 单独向订阅所有者返回原生客户端链接。
 	GetMySubscriptionLink(context.Context, *SubscriptionIDRequest) (*SubscriptionLink, error)
+	// RevokeMySubscriptionLink 允许当前用户自助重置本人订阅链接（24 小时内最多 3 次）。
+	RevokeMySubscriptionLink(context.Context, *RevokeMySubscriptionLinkRequest) (*SubscriptionLink, error)
 	// CancelMyPendingDowngrade 取消当前用户待生效的降级预约订阅。
 	CancelMyPendingDowngrade(context.Context, *CancelMyDowngradeRequest) (*SubscriptionView, error)
 	mustEmbedUnimplementedVPNServiceServer()
@@ -542,6 +602,15 @@ func (UnimplementedVPNServiceServer) GetAccountUsage(context.Context, *AccountID
 func (UnimplementedVPNServiceServer) SubmitAccountChange(context.Context, *AccountChangeRequest) (*AccountOperation, error) {
 	return nil, status.Error(codes.Unimplemented, "method SubmitAccountChange not implemented")
 }
+func (UnimplementedVPNServiceServer) RevokeAccountSubscription(context.Context, *RevokeAccountSubscriptionRequest) (*AccountView, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeAccountSubscription not implemented")
+}
+func (UnimplementedVPNServiceServer) ResetAccountUsage(context.Context, *ResetAccountUsageRequest) (*AccountView, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResetAccountUsage not implemented")
+}
+func (UnimplementedVPNServiceServer) DeleteAccount(context.Context, *DeleteAccountRequest) (*DeleteAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteAccount not implemented")
+}
 func (UnimplementedVPNServiceServer) ListAccountOperations(context.Context, *ListAccountOperationsRequest) (*ListAccountOperationsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListAccountOperations not implemented")
 }
@@ -589,6 +658,9 @@ func (UnimplementedVPNServiceServer) ListMySubscriptions(context.Context, *ListM
 }
 func (UnimplementedVPNServiceServer) GetMySubscriptionLink(context.Context, *SubscriptionIDRequest) (*SubscriptionLink, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetMySubscriptionLink not implemented")
+}
+func (UnimplementedVPNServiceServer) RevokeMySubscriptionLink(context.Context, *RevokeMySubscriptionLinkRequest) (*SubscriptionLink, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeMySubscriptionLink not implemented")
 }
 func (UnimplementedVPNServiceServer) CancelMyPendingDowngrade(context.Context, *CancelMyDowngradeRequest) (*SubscriptionView, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelMyPendingDowngrade not implemented")
@@ -844,6 +916,60 @@ func _VPNService_SubmitAccountChange_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(VPNServiceServer).SubmitAccountChange(ctx, req.(*AccountChangeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_RevokeAccountSubscription_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeAccountSubscriptionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).RevokeAccountSubscription(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_RevokeAccountSubscription_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).RevokeAccountSubscription(ctx, req.(*RevokeAccountSubscriptionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_ResetAccountUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResetAccountUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).ResetAccountUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_ResetAccountUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).ResetAccountUsage(ctx, req.(*ResetAccountUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_DeleteAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).DeleteAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_DeleteAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).DeleteAccount(ctx, req.(*DeleteAccountRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1136,6 +1262,24 @@ func _VPNService_GetMySubscriptionLink_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VPNService_RevokeMySubscriptionLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeMySubscriptionLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).RevokeMySubscriptionLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_RevokeMySubscriptionLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).RevokeMySubscriptionLink(ctx, req.(*RevokeMySubscriptionLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _VPNService_CancelMyPendingDowngrade_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CancelMyDowngradeRequest)
 	if err := dec(in); err != nil {
@@ -1214,6 +1358,18 @@ var VPNService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _VPNService_SubmitAccountChange_Handler,
 		},
 		{
+			MethodName: "RevokeAccountSubscription",
+			Handler:    _VPNService_RevokeAccountSubscription_Handler,
+		},
+		{
+			MethodName: "ResetAccountUsage",
+			Handler:    _VPNService_ResetAccountUsage_Handler,
+		},
+		{
+			MethodName: "DeleteAccount",
+			Handler:    _VPNService_DeleteAccount_Handler,
+		},
+		{
 			MethodName: "ListAccountOperations",
 			Handler:    _VPNService_ListAccountOperations_Handler,
 		},
@@ -1276,6 +1432,10 @@ var VPNService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetMySubscriptionLink",
 			Handler:    _VPNService_GetMySubscriptionLink_Handler,
+		},
+		{
+			MethodName: "RevokeMySubscriptionLink",
+			Handler:    _VPNService_RevokeMySubscriptionLink_Handler,
 		},
 		{
 			MethodName: "CancelMyPendingDowngrade",

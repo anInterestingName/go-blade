@@ -1,4 +1,4 @@
-// Package server 授权商城默认须知和封面接口。
+// Package server 授权商城默认须知与展示策略接口。
 package server
 
 import (
@@ -64,33 +64,4 @@ func (s *Server) GetBuyerShopPolicy(ctx context.Context, _ *v1.Empty) (*v1.ShopP
 		LowStockThreshold:       result.GetLowStockThreshold(),
 		ShelfDisplayMode:        result.GetShelfDisplayMode(),
 	}, nil
-}
-
-// UploadProductCover 校验目录编辑权限并上传封面。
-func (s *Server) UploadProductCover(ctx context.Context, r *v1.UploadProductCoverRequest) (*v1.ProductCover, error) {
-	ctx, _, err := s.authorize(ctx, v1.PermissionCatalogEdit, "")
-	if err != nil {
-		return nil, err
-	}
-	result, err := s.files.UploadCover(ctx, r)
-	return result, domain.PublicError(err)
-}
-
-// GetShopCover 校验货架查看、商品目录、订单或设置查看权限并读取租户封面。
-func (s *Server) GetShopCover(ctx context.Context, r *v1.IDRequest) (*v1.ShopCover, error) {
-	ctx, _, err := s.authorizeAny(
-		ctx,
-		"",
-		v1.PermissionShopView,
-		v1.PermissionCatalogView,
-		v1.PermissionCatalogEdit,
-		v1.PermissionOrderView,
-		v1.PermissionMyOrders,
-		v1.PermissionSettingsView,
-	)
-	if err != nil {
-		return nil, err
-	}
-	result, err := s.files.GetCover(ctx, r)
-	return result, domain.PublicError(err)
 }

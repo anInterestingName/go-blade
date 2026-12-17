@@ -1,4 +1,4 @@
-// Package oss 提供多租户隔离的统一对象存储抽象层，支持本地/内存存储驱动与标准 S3/MinIO 协议驱动。
+// Package oss 提供多租户隔离的统一对象存储抽象层，基于标准 S3/MinIO 协议驱动实现。
 package oss
 
 import (
@@ -22,10 +22,6 @@ import (
 )
 
 const (
-	// DriverLocal 本地文件系统存储驱动标识
-	DriverLocal = "local"
-	// DriverMemory 内存存储驱动标识（适用于单元测试或无状态临时存储）
-	DriverMemory = "memory"
 	// DriverS3 标准 AWS S3 协议存储驱动标识
 	DriverS3 = "s3"
 	// DriverMinIO MinIO 对象存储驱动标识（兼容 S3 V4 签名协议）
@@ -58,10 +54,10 @@ var DefaultAllowedExts = []string{
 	".txt", ".zip",
 }
 
-// Config 定义统一对象存储组件的配置项。
+// Config 定义统一对象存储组件的配置项（仅支持标准 S3/MinIO 协议驱动）。
 type Config struct {
-	// Driver 存储驱动类型：可选 "local", "memory", "s3", "minio"
-	Driver string `json:"driver,default=local"`
+	// Driver 存储驱动类型：仅支持 "s3" 或 "minio"
+	Driver string `json:"driver,optional"`
 	// Endpoint 对象存储服务访问端点（如 "http://127.0.0.1:9000"）
 	Endpoint string `json:"endpoint,optional"`
 	// PublicEndpoint 客户端直传与预签名下载对外暴露的根地址（如 "https://oss.example.com"）；为空时自动回落至 Endpoint
@@ -78,16 +74,10 @@ type Config struct {
 	BucketName string `json:"bucketName,default=blade"`
 	// Region 存储桶所在区域
 	Region string `json:"region,default=us-east-1"`
-	// BaseDir 本地存储驱动的根目录路径（Driver="local" 时生效）
-	BaseDir string `json:"baseDir,optional"`
 	// MaxFileSize 允许上传的最大文件字节数（默认 20MB）
 	MaxFileSize int64 `json:"maxFileSize,default=20971520"`
 	// AllowedExts 允许上传的文件扩展名白名单
 	AllowedExts []string `json:"allowedExts,optional"`
-	// AllowedLocalRoot 服务端允许的动态本地存储根目录；设置后强制 BaseDir 位于该根目录的子目录内
-	AllowedLocalRoot string `json:"allowedLocalRoot,optional"`
-	// RequireLocalRoot 强制校验本地存储必须配置并受限于 AllowedLocalRoot（供租户动态配置使用）
-	RequireLocalRoot bool `json:"requireLocalRoot,optional"`
 	// AllowedEndpointHosts 服务端静态允许的内网/回环 S3 端点主机白名单（支持 host 或 host:port），不暴露给租户请求
 	AllowedEndpointHosts []string `json:"allowedEndpointHosts,optional"`
 	// AllowPrivateEndpoint 服务端静态允许连接回环或 RFC1918/ULA 私网 S3 端点（仅用于测试/受控内网，仍硬阻断云元数据与链路本地地址）
@@ -98,9 +88,6 @@ type Config struct {
 func (c Config) normalize() Config {
 	cfg := c
 	cfg.Driver = strings.ToLower(strings.TrimSpace(cfg.Driver))
-	if cfg.Driver == "" {
-		cfg.Driver = DriverLocal
-	}
 	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
 	cfg.PublicEndpoint = strings.TrimRight(strings.TrimSpace(cfg.PublicEndpoint), "/")
 	if cfg.PublicEndpoint == "" {
@@ -146,7 +133,6 @@ func (c Config) normalize() Config {
 		}
 		cfg.AllowedExts = normalized
 	}
-	cfg.AllowedLocalRoot = strings.TrimSpace(cfg.AllowedLocalRoot)
 	if len(cfg.AllowedEndpointHosts) > 0 {
 		hosts := make([]string, 0, len(cfg.AllowedEndpointHosts))
 		for _, host := range cfg.AllowedEndpointHosts {
@@ -229,6 +215,8 @@ type PresignPutOptions struct {
 	ContentLength int64
 	// ContentType 可选的客户端上传 Content-Type 约束
 	ContentType string
+	// CreateOnly 将 If-None-Match: * 纳入签名，防止同一上传地址覆盖已存在的对象。
+	CreateOnly bool
 }
 
 // PresignGetOptions 定义预签名 GET 下载 URL 的可选响应头覆盖参数。
@@ -243,9 +231,10 @@ type PresignGetOptions struct {
 type ObjectInfo struct {
 	Size        int64
 	ContentType string
+	ETag        string
 }
 
-// ObjectStatter 是可选的对象元数据探测接口；S3/MinIO 通过 HTTP HEAD 实现，Local/Memory 通过本地元信息实现。
+// ObjectStatter 是可选的对象元数据探测接口；S3/MinIO 通过 HTTP HEAD 实现。
 type ObjectStatter interface {
 	StatObject(ctx context.Context, objectKey string) (*ObjectInfo, error)
 }
@@ -277,12 +266,10 @@ type Provider interface {
 	PresignedGetURL(ctx context.Context, objectKey string, expires time.Duration) (downloadURL string, err error)
 }
 
-// NewProvider 根据配置初始化对应的对象存储驱动实例。
+// NewProvider 根据配置初始化对应的对象存储驱动实例，仅允许标准 S3/MinIO 驱动。
 func NewProvider(cfg Config) (Provider, error) {
 	normalized := cfg.normalize()
 	switch normalized.Driver {
-	case DriverLocal, DriverMemory:
-		return NewLocalProvider(normalized)
 	case DriverS3, DriverMinIO:
 		return NewS3Provider(normalized)
 	default:
@@ -445,45 +432,6 @@ func validateUploadBounds(ctx context.Context, reader io.Reader, declaredSize, m
 		return 0, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "文件内容不能为空", "The file is empty")
 	}
 	return maxFileSize, nil
-}
-
-// readBounded 流式读取数据并严格校验文件大小上限（防止客户端伪造 size 绕过限制）。
-func readBounded(ctx context.Context, reader io.Reader, declaredSize int64, maxFileSize int64) ([]byte, error) {
-	limit, err := validateUploadBounds(ctx, reader, declaredSize, maxFileSize)
-	if err != nil {
-		return nil, err
-	}
-
-	var buf bytes.Buffer
-	if declaredSize > 0 {
-		initCap := declaredSize
-		if initCap > 1<<20 {
-			initCap = 1 << 20
-		}
-		buf.Grow(int(initCap))
-	}
-
-	chunkPtr := ossCopyBufPool.Get().(*[]byte)
-	defer ossCopyBufPool.Put(chunkPtr)
-	chunk := *chunkPtr
-
-	limited := io.LimitReader(reader, limit+1)
-	for {
-		n, readErr := limited.Read(chunk)
-		if n > 0 {
-			buf.Write(chunk[:n])
-			if int64(buf.Len()) > limit {
-				return nil, xerr.NewCodeError(xerr.RequestParamError, fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), limit))
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return nil, readErr
-		}
-	}
-	return buf.Bytes(), nil
 }
 
 // ResolveSafeContentType 忽略不可信的客户端 MIME 声明，按白名单扩展名与文件魔数推断安全的 Content-Type。

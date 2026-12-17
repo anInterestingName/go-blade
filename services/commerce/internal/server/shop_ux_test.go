@@ -1403,48 +1403,90 @@ func TestShopUXStockDisplayPolicyLifecycleAndMasking(t *testing.T) {
 	require.Equal(t, catalog.StockDisplayExact, ovExactDetail.Skus[0].StockDisplayMode)
 }
 
-// TestProductCoverUploadAndMultiPermissionRead 验证封面上传返回路径以及 GetShopCover 对货架、目录、订单与设置查看权限均放行。
-func TestProductCoverUploadAndMultiPermissionRead(t *testing.T) {
-	s := service(t, sqliteDB(t))
-	admin, caller := actor(7), actor(8)
+// TestProductAndSKUCoverValidationIdempotentAndMultiSKUDedup 验证 SaveProduct / SaveSKU / SaveProductOneStop 对直传封面的幂等冻结、去重校验及逻辑引用输出。
+func TestProductAndSKUCoverValidationIdempotentAndMultiSKUDedup(t *testing.T) {
+	base := service(t, sqliteDB(t))
+	spyRes := &spyCoverResource{
+		testResource: &testResource{version: "resource-v1"},
+		rejectIDs: map[int64]error{
+			88888: status.Error(codes.PermissionDenied, "private asset cannot be public cover"),
+		},
+	}
+	s := NewWithProviders(base.db, "shop", base.inventory.Keys, spyRes, base.policy, nil)
+	admin := actor(7)
 
-	uploaded, err := s.UploadProductCover(admin, &v1.UploadProductCoverRequest{
-		Filename: "cover.png",
-		Content:  []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+	cat, err := s.SaveCategory(admin, &v1.SaveCategoryRequest{Name: "封面直传冻结类目", Status: 1})
+	require.NoError(t, err)
+
+	// 1. SaveProduct 冻结商品封面并返回稳定逻辑引用路径 /blade-commerce/shop/cover?id=<attach_id>（绝不持久化签名 URL）。
+	prod, err := s.SaveProduct(admin, &v1.SaveProductRequest{
+		CategoryId:    cat.Id,
+		Code:          "cover-direct-prod",
+		Name:          "封面直传商品",
+		DeliveryType:  model.DeliveryCard,
+		CoverAttachId: "3001",
 	})
 	require.NoError(t, err)
-	require.Equal(t, "9007199254740993", uploaded.AttachId)
-	require.Equal(t, "/blade-commerce/shop/cover?id=9007199254740993", uploaded.CoverUrl)
+	require.Equal(t, []int64{3001}, spyRes.validatedIDs)
 
-	allCoverPerms := []string{
-		v1.PermissionShopView,
-		v1.PermissionCatalogView,
-		v1.PermissionCatalogEdit,
-		v1.PermissionOrderView,
-		v1.PermissionMyOrders,
-		v1.PermissionSettingsView,
-	}
-	for _, allowed := range allCoverPerms {
-		denied := make(map[string]bool, len(allCoverPerms))
-		for _, p := range allCoverPerms {
-			if p != allowed {
-				denied[p] = true
-			}
-		}
-		s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: denied}
-		got, err := s.GetShopCover(caller, &v1.IDRequest{Id: uploaded.AttachId})
-		require.NoError(t, err, "permission %s should allow GetShopCover", allowed)
-		require.Equal(t, "image/png", got.ContentType)
-		require.NotEmpty(t, got.Content)
-	}
+	prodDetail, err := s.GetProduct(admin, &v1.IDRequest{Id: prod.Id})
+	require.NoError(t, err)
+	require.Equal(t, "3001", prodDetail.Product.GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=3001", prodDetail.Product.GetCoverUrl())
 
-	deniedAll := make(map[string]bool, len(allCoverPerms))
-	for _, p := range allCoverPerms {
-		deniedAll[p] = true
-	}
-	s.policy = selectivePolicy{scope: database.DataScope{Type: database.DataScopeAll}, denied: deniedAll}
-	_, err = s.GetShopCover(caller, &v1.IDRequest{Id: uploaded.AttachId})
-	wantCode(t, err, xerr.Forbidden)
+	// 2. SaveSKU 冻结规格独立封面，且重复保存同一封面保持幂等。
+	spyRes.validatedIDs = nil
+	sku, err := s.SaveSKU(admin, &v1.SaveSKURequest{
+		ProductId:     prod.Id,
+		Code:          "cover-direct-sku",
+		Name:          "独立封面规格",
+		PointsPrice:   "50",
+		Status:        1,
+		CoverAttachId: "3002",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{3002}, spyRes.validatedIDs)
+
+	skuList, err := s.ListSKUs(admin, &v1.IDRequest{Id: prod.Id})
+	require.NoError(t, err)
+	require.Len(t, skuList.Records, 1)
+	require.Equal(t, "3002", skuList.Records[0].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=3002", skuList.Records[0].GetCoverUrl())
+
+	spyRes.validatedIDs = nil
+	_, err = s.SaveSKU(admin, &v1.SaveSKURequest{
+		Id:            sku.Id,
+		ProductId:     prod.Id,
+		Code:          "cover-direct-sku",
+		Name:          "独立封面规格",
+		PointsPrice:   "50",
+		Status:        1,
+		LockVersion:   sku.LockVersion,
+		CoverAttachId: "3002",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{3002}, spyRes.validatedIDs)
+
+	skuListAgain, err := s.ListSKUs(admin, &v1.IDRequest{Id: prod.Id})
+	require.NoError(t, err)
+	require.Len(t, skuListAgain.Records, 1)
+	require.Equal(t, "3002", skuListAgain.Records[0].GetCoverAttachId())
+	require.Equal(t, "/blade-commerce/shop/cover?id=3002", skuListAgain.Records[0].GetCoverUrl())
+
+	// 3. SaveProductOneStop 多 SKU 共用封面去重调用 ValidateCommerceCover，拒绝私有或非法附件 ID。
+	spyRes.validatedIDs = nil
+	_, err = s.SaveProductOneStop(admin, &v1.SaveProductOneStopRequest{
+		CategoryId:    cat.Id,
+		Name:          "非法封面拦截商品",
+		DeliveryType:  model.DeliveryCard,
+		CoverAttachId: "3001",
+		Skus: []*v1.OneStopSKUInput{
+			{Name: "合法档", PointsPrice: "10", Status: 1, Sort: 1, CoverAttachId: "3001"},
+			{Name: "私有附件档", PointsPrice: "20", Status: 1, Sort: 2, CoverAttachId: "88888"},
+		},
+	})
+	wantCode(t, err, xerr.CommerceFileUnavailable)
+	require.Equal(t, []int64{3001, 88888}, spyRes.validatedIDs)
 }
 
 type spyCoverResource struct {

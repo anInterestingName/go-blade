@@ -81,11 +81,5 @@ RateLimit:
   Window: 1s
   KeyPrefix: "blade:ratelimit:"
 
-OSS:
-  Driver: local
-  BaseDir: ./data/oss
-  BucketName: blade
-  MaxFileSize: 20971520
-
 MQ:
   ServiceName: service-gateway

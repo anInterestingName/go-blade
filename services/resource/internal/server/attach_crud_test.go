@@ -1,13 +1,11 @@
-// Package server 验证附件 CRUD、启停状态拦截、预签名增强下载及 OSS 配置扩展校验。
+// Package server 验证附件 CRUD、启停状态拦截、S3/MinIO 预签名直链下载及 OSS 配置扩展校验。
 package server
 
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/oss"
+	"github.com/go-blade/pkg/oss/osstest"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
@@ -29,8 +28,11 @@ import (
 	"gorm.io/gorm"
 )
 
-func attachCrudAuditFixture(t *testing.T) (*ResourceServer, *gorm.DB) {
+func attachCrudAuditFixture(t *testing.T) (*ResourceServer, *gorm.DB, *osstest.MockS3Server) {
 	t.Helper()
+	mockS3 := osstest.NewMockS3Server()
+	t.Cleanup(mockS3.Close)
+
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "attach_crud.db")), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
@@ -39,22 +41,17 @@ func attachCrudAuditFixture(t *testing.T) (*ResourceServer, *gorm.DB) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
 	require.NoError(t, db.Use(database.NewAuditPlugin()))
-	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}))
+	require.NoError(t, db.AutoMigrate(&model.Attach{}, &model.OssConfig{}, &model.AttachUploadSession{}))
 
 	disabled := false
 	c := config.Config{
 		CryptoMasterKey: "test-resource-crypto-master-key",
-		OSS: oss.Config{
-			Driver:               oss.DriverLocal,
-			BaseDir:              t.TempDir(),
-			SecretKey:            "crud-fixture-signing-key",
-			AllowPrivateEndpoint: true,
-		},
+		OSS:             mockS3.Config("blade"),
 	}
 	c.MQ.Enabled = &disabled
 	sc := svc.NewServiceContext(c)
 	sc.DB = db
-	return NewResourceServer(sc), db
+	return NewResourceServer(sc), db, mockS3
 }
 
 func requireGrpcBizCode(t *testing.T, err error, expectedCode int) {
@@ -67,43 +64,36 @@ func requireGrpcBizCode(t *testing.T, err error, expectedCode int) {
 }
 
 func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
-	s, db := attachCrudAuditFixture(t)
+	s, db, mockS3 := attachCrudAuditFixture(t)
 	creatorCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 11, DeptID: 101})
 	editorCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 22, DeptID: 102})
 	otherTenantCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100002"), &jwt.BladeClaims{TenantID: "100002", UserID: 33, DeptID: 201})
 
-	// 创建一条自定义 OSS 配置用于区分 storage_state=config 与 default
+	// 创建一条自定义 MinIO OSS 配置用于区分 storage_state=config 与 default
 	ossResp, err := s.SaveOssConfig(creatorCtx, &resourcev1.SaveOssConfigRequest{
-		Category:  "local",
-		OssCode:   "crud-store",
-		BaseDir:   filepath.Join(s.svcCtx.Config.OSS.BaseDir, "crud-store"),
-		SecretKey: "crud-store-secret",
+		Category:   "minio",
+		OssCode:    "crud-store",
+		Endpoint:   mockS3.URL(),
+		AccessKey:  osstest.DefaultAccessKey,
+		SecretKey:  osstest.DefaultSecretKey,
+		BucketName: "crud-store-bucket",
 	})
 	require.NoError(t, err)
 
-	// 1. 插入 default 上传附件、config 上传附件、unbound 附件与 commerce_private 附件（含 PutFile remark 保留）
-	defaultUp, err := s.PutFile(creatorCtx, &resourcev1.PutFileRequest{
-		OriginalFilename: "alpha.txt",
-		Content:          []byte("alpha-body"),
-		Remark:           "  本地直传备注  ",
-	})
-	require.NoError(t, err)
-	require.Equal(t, "本地直传备注", defaultUp.Attach.Remark)
+	// 1. 插入 default 上传附件、config 上传附件、unbound 附件与 commerce_private 附件（含直传 remark 保留与超长拦截）
+	defaultUp := directUploadTestFile(t, s, creatorCtx, "", "alpha.txt", []byte("alpha-body"), "text/plain", "  直传备注  ")
+	require.Equal(t, "直传备注", defaultUp.Remark)
 
-	_, err = s.PutFile(creatorCtx, &resourcev1.PutFileRequest{
+	_, err = s.InitDirectUpload(creatorCtx, &resourcev1.InitDirectUploadRequest{
 		OriginalFilename: "too-long-remark.txt",
-		Content:          []byte("alpha-body"),
+		Size:             10,
 		Remark:           strings.Repeat("超", 501),
 	})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 
 	_, err = s.EnableOssConfig(creatorCtx, &resourcev1.EnableOssConfigRequest{Id: ossResp.Id})
 	require.NoError(t, err)
-	configUp, err := s.PutFile(creatorCtx, &resourcev1.PutFileRequest{
-		OriginalFilename: "report.pdf",
-		Content:          []byte("%PDF-1.7\nbody"),
-	})
-	require.NoError(t, err)
+	configUp := directUploadTestFile(t, s, creatorCtx, "", "report.pdf", []byte("%PDF-1.7\nbody"), "application/pdf", "")
 
 	unboundRow := model.Attach{
 		ID:           snowflake.NextID(),
@@ -133,27 +123,27 @@ func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
 	require.NoError(t, db.WithContext(creatorCtx).Create(&privateRow).Error)
 
 	// 2. GetAttachDetail 验证：正常查询填充完整字段，跨租户 NotFound，commerce_private 返回 48508
-	detail, err := s.GetAttachDetail(creatorCtx, &resourcev1.GetAttachDetailRequest{Id: configUp.Attach.Id})
+	detail, err := s.GetAttachDetail(creatorCtx, &resourcev1.GetAttachDetailRequest{Id: configUp.Id})
 	require.NoError(t, err)
-	require.Equal(t, configUp.Attach.Id, detail.Attach.Id)
+	require.Equal(t, configUp.Id, detail.Attach.Id)
 	require.Equal(t, "config", detail.Attach.StorageState)
 	require.NotEmpty(t, detail.Attach.UpdateTime)
 
-	_, err = s.GetAttachDetail(otherTenantCtx, &resourcev1.GetAttachDetailRequest{Id: configUp.Attach.Id})
+	_, err = s.GetAttachDetail(otherTenantCtx, &resourcev1.GetAttachDetailRequest{Id: configUp.Id})
 	require.Equal(t, codes.NotFound, status.Code(err))
 
 	_, err = s.GetAttachDetail(creatorCtx, &resourcev1.GetAttachDetailRequest{Id: privateRow.ID.Int64()})
 	requireGrpcBizCode(t, err, xerr.ResourceAttachPurposeImmutable)
 
 	// 3. UpdateAttach 验证：改名重新提取小写扩展名、更新备注与审计字段，严禁改底层 name 与存储归属
-	origKey := configUp.Attach.Name
-	origStorageID := configUp.Attach.StorageConfigId
+	origKey := configUp.Name
+	origStorageID := configUp.StorageConfigId
 	var beforeRow model.Attach
-	require.NoError(t, db.WithContext(creatorCtx).First(&beforeRow, configUp.Attach.Id).Error)
+	require.NoError(t, db.WithContext(creatorCtx).First(&beforeRow, configUp.Id).Error)
 
 	time.Sleep(5 * time.Millisecond)
 	updated, err := s.UpdateAttach(editorCtx, &resourcev1.UpdateAttachRequest{
-		Id:           configUp.Attach.Id,
+		Id:           configUp.Id,
 		OriginalName: "  2026 年度报告.PDF  ",
 		Remark:       "  财务归档关键字  ",
 	})
@@ -166,7 +156,7 @@ func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
 	require.NotEmpty(t, updated.Attach.UpdateTime)
 
 	var afterRow model.Attach
-	require.NoError(t, db.WithContext(editorCtx).First(&afterRow, configUp.Attach.Id).Error)
+	require.NoError(t, db.WithContext(editorCtx).First(&afterRow, configUp.Id).Error)
 	require.Equal(t, beforeRow.StorageFingerprint, afterRow.StorageFingerprint)
 	require.Equal(t, snowflake.ID(22), afterRow.UpdateUser)
 	require.True(t, afterRow.UpdateTime.After(beforeRow.UpdateTime))
@@ -190,13 +180,13 @@ func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
 	}
 	for _, bad := range badNames {
 		_, err = s.UpdateAttach(editorCtx, &resourcev1.UpdateAttachRequest{
-			Id:           configUp.Attach.Id,
+			Id:           configUp.Id,
 			OriginalName: bad,
 		})
 		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject original_name=%q", bad)
 	}
 	_, err = s.UpdateAttach(editorCtx, &resourcev1.UpdateAttachRequest{
-		Id:           configUp.Attach.Id,
+		Id:           configUp.Id,
 		OriginalName: "ok.pdf",
 		Remark:       strings.Repeat("备", 501),
 	})
@@ -209,18 +199,18 @@ func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
 	})
 	requireGrpcBizCode(t, err, xerr.ResourceAttachPurposeImmutable)
 	_, err = s.UpdateAttach(otherTenantCtx, &resourcev1.UpdateAttachRequest{
-		Id:           configUp.Attach.Id,
+		Id:           configUp.Id,
 		OriginalName: "hack.pdf",
 	})
 	require.Equal(t, codes.NotFound, status.Code(err))
 
 	// 4. UpdateAttachStatus 验证：1/2 切换，拒绝非法状态与 commerce_private
-	_, err = s.UpdateAttachStatus(editorCtx, &resourcev1.UpdateAttachStatusRequest{Id: defaultUp.Attach.Id, Status: 3})
+	_, err = s.UpdateAttachStatus(editorCtx, &resourcev1.UpdateAttachStatusRequest{Id: defaultUp.Id, Status: 3})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	_, err = s.UpdateAttachStatus(editorCtx, &resourcev1.UpdateAttachStatusRequest{Id: privateRow.ID.Int64(), Status: 2})
 	requireGrpcBizCode(t, err, xerr.ResourceAttachPurposeImmutable)
 
-	stResp, err := s.UpdateAttachStatus(editorCtx, &resourcev1.UpdateAttachStatusRequest{Id: defaultUp.Attach.Id, Status: 2})
+	stResp, err := s.UpdateAttachStatus(editorCtx, &resourcev1.UpdateAttachStatusRequest{Id: defaultUp.Id, Status: 2})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, stResp.Attach.Status)
 
@@ -235,14 +225,14 @@ func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
 	remarkMatch, err := s.ListAttaches(creatorCtx, &resourcev1.ListAttachesRequest{OriginalName: "财务归档"})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, remarkMatch.Total)
-	require.Equal(t, configUp.Attach.Id, remarkMatch.Records[0].Id)
+	require.Equal(t, configUp.Id, remarkMatch.Records[0].Id)
 	require.Equal(t, "财务归档关键字", remarkMatch.Records[0].Remark)
 	require.NotEmpty(t, remarkMatch.Records[0].UpdateTime)
 
 	disabledList, err := s.ListAttaches(creatorCtx, &resourcev1.ListAttachesRequest{Status: 2})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, disabledList.Total)
-	require.Equal(t, defaultUp.Attach.Id, disabledList.Records[0].Id)
+	require.Equal(t, defaultUp.Id, disabledList.Records[0].Id)
 
 	unboundList, err := s.ListAttaches(creatorCtx, &resourcev1.ListAttachesRequest{StorageState: "unbound"})
 	require.NoError(t, err)
@@ -252,7 +242,7 @@ func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
 	configList, err := s.ListAttaches(creatorCtx, &resourcev1.ListAttachesRequest{StorageState: "config", Extension: ".PDF", Status: 1})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, configList.Total)
-	require.Equal(t, configUp.Attach.Id, configList.Records[0].Id)
+	require.Equal(t, configUp.Id, configList.Records[0].Id)
 
 	_, err = s.ListAttaches(creatorCtx, &resourcev1.ListAttachesRequest{Status: 9})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
@@ -260,106 +250,56 @@ func TestAttachCRUD_ListDetailUpdateStatusAndCommerceIsolation(t *testing.T) {
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
-func TestGetPresignedURL_DisabledUnboundLocalDispositionAndS3PublicEndpoint(t *testing.T) {
-	s, db := attachCrudAuditFixture(t)
+func TestGetPresignedURL_DisabledUnboundAndS3PublicEndpoint(t *testing.T) {
+	s, db, mockS3 := attachCrudAuditFixture(t)
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 55, DeptID: 505})
 
-	// 1. LocalProvider：支持 attach_id 优先检索、disposition=attachment 带 download=1 验签、停用拦截 48507
-	payload := []byte("local-presign-payload")
-	up, err := s.PutFile(ctx, &resourcev1.PutFileRequest{
-		OriginalFilename: "local-doc.txt",
-		Content:          payload,
-	})
-	require.NoError(t, err)
+	// 1. 默认 MinIO 通道：支持 attach_id 优先检索、固定 direct=true、停用拦截 48507 与恢复
+	payload := []byte("%PDF-1.7\ns3-presign-payload")
+	up := directUploadTestFile(t, s, ctx, "", "s3-doc.pdf", payload, "application/pdf", "")
 
-	// inline 签发不带 download=1
 	inlineResp, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
-		AttachId:    up.Attach.Id,
+		AttachId:    up.Id,
 		Disposition: "inline",
 		Expires:     300,
 	})
 	require.NoError(t, err)
-	require.False(t, inlineResp.Direct)
-	require.Equal(t, oss.DriverLocal, inlineResp.StorageDriver)
-	require.Equal(t, up.Attach.Name, inlineResp.ObjectKey)
-	inlineURL, err := url.Parse(inlineResp.Url)
-	require.NoError(t, err)
-	require.Empty(t, inlineURL.Query().Get("download"))
+	require.True(t, inlineResp.Direct)
+	require.Equal(t, oss.DriverMinIO, inlineResp.StorageDriver)
+	require.Equal(t, up.Name, inlineResp.ObjectKey)
 
-	expInline, err := strconv.ParseInt(inlineURL.Query().Get("expires"), 10, 64)
-	require.NoError(t, err)
-	gotInline, err := s.GetFile(t.Context(), &resourcev1.GetFileRequest{
-		ObjectKey: up.Attach.Name,
-		Expires:   expInline,
-		Signature: inlineURL.Query().Get("signature"),
-	})
-	require.NoError(t, err)
-	require.Equal(t, payload, gotInline.Content)
+	resp, gotBody := httpGetTestURL(t, inlineResp.Url)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, payload, gotBody)
+	require.Equal(t, "inline", resp.Header.Get("Content-Disposition"))
+	require.Equal(t, "application/pdf", resp.Header.Get("Content-Type"))
 
-	// 篡改 inline 链接强加 attachment 验签必须失败
-	_, err = s.GetFile(t.Context(), &resourcev1.GetFileRequest{
-		ObjectKey:   up.Attach.Name,
-		Expires:     expInline,
-		Signature:   inlineURL.Query().Get("signature"),
-		Disposition: "attachment",
-	})
-	require.Equal(t, codes.PermissionDenied, status.Code(err))
-
-	// attachment 签发附带 download=1，必须匹配 Disposition="attachment"
 	dlResp, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
-		AttachId:    up.Attach.Id,
+		AttachId:    up.Id,
 		Disposition: "attachment",
 		Expires:     300,
 	})
 	require.NoError(t, err)
-	require.False(t, dlResp.Direct)
-	require.Equal(t, oss.DriverLocal, dlResp.StorageDriver)
-	dlURL, err := url.Parse(dlResp.Url)
-	require.NoError(t, err)
-	require.Equal(t, "1", dlURL.Query().Get("download"))
+	require.True(t, dlResp.Direct)
+	dlHTTPResp, dlBody := httpGetTestURL(t, dlResp.Url)
+	require.Equal(t, http.StatusOK, dlHTTPResp.StatusCode)
+	require.Equal(t, payload, dlBody)
+	require.Contains(t, dlHTTPResp.Header.Get("Content-Disposition"), "attachment;")
 
-	expDL, err := strconv.ParseInt(dlURL.Query().Get("expires"), 10, 64)
+	// 停用附件后 GetPresignedURL 返回 48507
+	_, err = s.UpdateAttachStatus(ctx, &resourcev1.UpdateAttachStatusRequest{Id: up.Id, Status: 2})
 	require.NoError(t, err)
-	gotDL, err := s.GetFile(t.Context(), &resourcev1.GetFileRequest{
-		ObjectKey:   up.Attach.Name,
-		Expires:     expDL,
-		Signature:   dlURL.Query().Get("signature"),
-		Disposition: "attachment",
-	})
-	require.NoError(t, err)
-	require.Equal(t, payload, gotDL.Content)
-
-	// 去掉 download=1（Disposition=""）验签必须失败
-	_, err = s.GetFile(t.Context(), &resourcev1.GetFileRequest{
-		ObjectKey: up.Attach.Name,
-		Expires:   expDL,
-		Signature: dlURL.Query().Get("signature"),
-	})
-	require.Equal(t, codes.PermissionDenied, status.Code(err))
-
-	// 停用附件后 GetPresignedURL 返回 48507，GetFile 一律拒绝读取
-	_, err = s.UpdateAttachStatus(ctx, &resourcev1.UpdateAttachStatusRequest{Id: up.Attach.Id, Status: 2})
-	require.NoError(t, err)
-	_, err = s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{AttachId: up.Attach.Id, Disposition: "attachment"})
+	_, err = s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{AttachId: up.Id, Disposition: "attachment"})
 	requireGrpcBizCode(t, err, xerr.ResourceAttachDisabled)
-	_, err = s.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: up.Attach.Name})
-	require.Equal(t, codes.NotFound, status.Code(err))
-	_, err = s.GetFile(t.Context(), &resourcev1.GetFileRequest{
-		ObjectKey:   up.Attach.Name,
-		Expires:     expDL,
-		Signature:   dlURL.Query().Get("signature"),
-		Disposition: "attachment",
-	})
-	require.Equal(t, codes.NotFound, status.Code(err))
 
 	// 重新启用后恢复
-	_, err = s.UpdateAttachStatus(ctx, &resourcev1.UpdateAttachStatusRequest{Id: up.Attach.Id, Status: 1})
+	_, err = s.UpdateAttachStatus(ctx, &resourcev1.UpdateAttachStatusRequest{Id: up.Id, Status: 1})
 	require.NoError(t, err)
-	_, err = s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{AttachId: up.Attach.Id})
+	_, err = s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{AttachId: up.Id})
 	require.NoError(t, err)
 
 	// 非法 disposition 拒绝
-	_, err = s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{AttachId: up.Attach.Id, Disposition: "form-data"})
+	_, err = s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{AttachId: up.Id, Disposition: "form-data"})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 
 	// unbound 附件禁止签发
@@ -376,51 +316,44 @@ func TestGetPresignedURL_DisabledUnboundLocalDispositionAndS3PublicEndpoint(t *t
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	// 2. S3/MinIO DirectPresigner：使用 PublicEndpoint + RFC 5987 最新展示名，且更新外网端点与上限不破坏存量附件指纹
-	mockMinIO := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodPut:
-			w.WriteHeader(http.StatusOK)
-		case http.MethodGet:
-			w.Header().Set("Content-Type", "application/pdf")
-			_, _ = w.Write([]byte("%PDF-1.7\nhello"))
-		default:
-			w.WriteHeader(http.StatusOK)
-		}
-	}))
-	defer mockMinIO.Close()
-
 	pathStyle := int32(1)
 	savedS3, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
 		Category:       "minio",
 		OssCode:        "minio-direct",
-		Endpoint:       mockMinIO.URL,
+		Endpoint:       mockS3.URL(),
 		PublicEndpoint: "https://cdn-1.example.com/minio",
 		UsePathStyle:   &pathStyle,
 		MaxFileSize:    150 * 1024 * 1024,
-		AccessKey:      "ak-minio",
-		SecretKey:      "sk-minio",
+		AccessKey:      osstest.DefaultAccessKey,
+		SecretKey:      osstest.DefaultSecretKey,
 		BucketName:     "blade-files",
 	})
 	require.NoError(t, err)
 	_, err = s.EnableOssConfig(ctx, &resourcev1.EnableOssConfigRequest{Id: savedS3.Id})
 	require.NoError(t, err)
 
-	s3Up, err := s.PutFile(ctx, &resourcev1.PutFileRequest{
+	// 通过 MockS3 直写入对象并登记，验证带 PublicEndpoint 的附件上传、改名及预签名下载。
+	s3Init, err := s.InitDirectUpload(ctx, &resourcev1.InitDirectUploadRequest{
 		OriginalFilename: "initial.pdf",
-		Content:          []byte("%PDF-1.7\nhello"),
+		Size:             int64(len([]byte("%PDF-1.7\nhello"))),
+		ContentType:      "application/pdf",
 	})
 	require.NoError(t, err)
+	mockS3.PutObjectDirect("blade-files", s3Init.ObjectKey, []byte("%PDF-1.7\nhello"), "application/pdf")
+	s3Done, err := s.CompleteDirectUpload(ctx, &resourcev1.CompleteDirectUploadRequest{UploadId: s3Init.UploadId})
+	require.NoError(t, err)
+	s3Up := s3Done.Attach
 
 	// 改名后预签名下载应使用最新展示名编码 RFC 5987
 	_, err = s.UpdateAttach(ctx, &resourcev1.UpdateAttachRequest{
-		Id:           s3Up.Attach.Id,
+		Id:           s3Up.Id,
 		OriginalName: "产品手册 (正式版).pdf",
 		Remark:       "s3 direct",
 	})
 	require.NoError(t, err)
 
 	s3Presign, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
-		AttachId:    s3Up.Attach.Id,
+		AttachId:    s3Up.Id,
 		Disposition: "attachment",
 		Expires:     600,
 	})
@@ -431,14 +364,14 @@ func TestGetPresignedURL_DisabledUnboundLocalDispositionAndS3PublicEndpoint(t *t
 	require.NoError(t, err)
 	require.Equal(t, "https", parsedS3URL.Scheme)
 	require.Equal(t, "cdn-1.example.com", parsedS3URL.Host)
-	require.True(t, strings.HasPrefix(parsedS3URL.Path, "/minio/blade-files/"+s3Up.Attach.Name))
+	require.True(t, strings.HasPrefix(parsedS3URL.Path, "/minio/blade-files/"+s3Up.Name))
 	dispQuery := parsedS3URL.Query().Get("response-content-disposition")
 	require.Contains(t, dispQuery, "attachment;")
 	require.Contains(t, dispQuery, "filename*=UTF-8''")
 	require.Contains(t, dispQuery, "%E4%BA%A7%E5%93%81%E6%89%8B%E5%86%8C%20%28%E6%AD%A3%E5%BC%8F%E7%89%88%29.pdf")
 
 	s3Inline, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
-		AttachId:    s3Up.Attach.Id,
+		AttachId:    s3Up.Id,
 		Disposition: "inline",
 		Expires:     600,
 	})
@@ -451,7 +384,7 @@ func TestGetPresignedURL_DisabledUnboundLocalDispositionAndS3PublicEndpoint(t *t
 
 	// P0-2 & 纵深防御: S3/MinIO 非安全内联白名单类型（text/html、image/svg+xml、text/plain、空 ContentType）一律收敛为 application/octet-stream 并强制降级 attachment
 	var refRow model.Attach
-	require.NoError(t, db.WithContext(ctx).First(&refRow, s3Up.Attach.Id).Error)
+	require.NoError(t, db.WithContext(ctx).First(&refRow, s3Up.Id).Error)
 	for _, tc := range []struct {
 		name       string
 		ct         string
@@ -499,18 +432,18 @@ func TestGetPresignedURL_DisabledUnboundLocalDispositionAndS3PublicEndpoint(t *t
 		Id:             savedS3.Id,
 		Category:       "minio",
 		OssCode:        "minio-direct",
-		Endpoint:       mockMinIO.URL,
+		Endpoint:       mockS3.URL(),
 		PublicEndpoint: "https://cdn-2.example.com",
 		UsePathStyle:   &pathStyle,
 		MaxFileSize:    300 * 1024 * 1024,
-		AccessKey:      "ak-minio",
+		AccessKey:      osstest.DefaultAccessKey,
 		BucketName:     "blade-files",
 	})
 	require.NoError(t, err)
 
-	// 存量附件仍可正常签发且立即生效新的 PublicEndpoint，同时仍通过内网 Endpoint 正常读取
+	// 存量附件仍可正常签发且立即生效新的 PublicEndpoint
 	s3AfterUpdate, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
-		AttachId:    s3Up.Attach.Id,
+		AttachId:    s3Up.Id,
 		Disposition: "attachment",
 	})
 	require.NoError(t, err)
@@ -518,26 +451,22 @@ func TestGetPresignedURL_DisabledUnboundLocalDispositionAndS3PublicEndpoint(t *t
 	require.NoError(t, err)
 	require.Equal(t, "cdn-2.example.com", parsedAfterUpdate.Host)
 
-	readBack, err := s.GetFile(ctx, &resourcev1.GetFileRequest{ObjectKey: s3Up.Attach.Name})
-	require.NoError(t, err)
-	require.Equal(t, []byte("%PDF-1.7\nhello"), readBack.Content)
-
 	// 切换 use_path_style=0 (Virtual-Hosted-Style) 亦不触发位置已引用拦截，并生成 bucket.host 预签名 URL
 	virtualHosted := int32(0)
 	_, err = s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
 		Id:             savedS3.Id,
 		Category:       "minio",
 		OssCode:        "minio-direct",
-		Endpoint:       mockMinIO.URL,
+		Endpoint:       mockS3.URL(),
 		PublicEndpoint: "https://cdn-2.example.com",
 		UsePathStyle:   &virtualHosted,
 		MaxFileSize:    300 * 1024 * 1024,
-		AccessKey:      "ak-minio",
+		AccessKey:      osstest.DefaultAccessKey,
 		BucketName:     "blade-files",
 	})
 	require.NoError(t, err)
 	s3VirtualResp, err := s.GetPresignedURL(ctx, &resourcev1.GetPresignedURLRequest{
-		AttachId:    s3Up.Attach.Id,
+		AttachId:    s3Up.Id,
 		Disposition: "attachment",
 	})
 	require.NoError(t, err)
@@ -547,8 +476,21 @@ func TestGetPresignedURL_DisabledUnboundLocalDispositionAndS3PublicEndpoint(t *t
 }
 
 func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) {
-	s, _ := attachCrudAuditFixture(t)
+	s, _, mockS3 := attachCrudAuditFixture(t)
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 77})
+
+	// 0. 显式拒绝已移除的 local / memory 驱动与数字枚举 3 / 4
+	for _, badCat := range []string{"local", "memory", "3", "4", "unsupported", ""} {
+		_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
+			Category:   badCat,
+			OssCode:    "bad-driver-" + badCat,
+			Endpoint:   mockS3.URL(),
+			AccessKey:  osstest.DefaultAccessKey,
+			SecretKey:  osstest.DefaultSecretKey,
+			BucketName: "blade",
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject category=%q", badCat)
+	}
 
 	// 1. 非法 public_endpoint 必须返回 48510
 	for _, badPub := range []string{
@@ -559,9 +501,13 @@ func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) 
 		"http://",
 	} {
 		_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-			Category:       "memory",
+			Category:       "minio",
 			OssCode:        "bad-pub",
+			Endpoint:       mockS3.URL(),
 			PublicEndpoint: badPub,
+			AccessKey:      osstest.DefaultAccessKey,
+			SecretKey:      osstest.DefaultSecretKey,
+			BucketName:     "blade",
 		})
 		requireGrpcBizCode(t, err, xerr.ResourcePublicEndpointInvalid)
 	}
@@ -569,8 +515,12 @@ func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) 
 	// 2. 非法 use_path_style 拒绝
 	badStyle := int32(2)
 	_, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Category:     "memory",
+		Category:     "minio",
 		OssCode:      "bad-style",
+		Endpoint:     mockS3.URL(),
+		AccessKey:    osstest.DefaultAccessKey,
+		SecretKey:    osstest.DefaultSecretKey,
+		BucketName:   "blade",
 		UsePathStyle: &badStyle,
 	})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
@@ -578,26 +528,39 @@ func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) 
 	// 3. 非法 max_file_size 拒绝（<0, <1MiB, >500MiB）
 	for _, badSize := range []int64{-1, 512 * 1024, (1 << 20) - 1, oss.MaxDirectMaxFileSize + 1} {
 		_, err = s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-			Category:    "memory",
+			Category:    "minio",
 			OssCode:     fmt.Sprintf("bad-size-%d", badSize),
+			Endpoint:    mockS3.URL(),
+			AccessKey:   osstest.DefaultAccessKey,
+			SecretKey:   osstest.DefaultSecretKey,
+			BucketName:  "blade",
 			MaxFileSize: badSize,
 		})
 		require.Equal(t, codes.InvalidArgument, status.Code(err), "must reject max_file_size=%d", badSize)
 	}
 
-	// 4. 默认 use_path_style=1 及合法边界值透传至 ListOssConfigs (toProtoOssConfig)
+	// 4. 默认 use_path_style=1 及合法边界值透传至 ListOssConfigs，同时忽略已弃用的 BaseDir
 	savedDefault, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Category:       "memory",
+		Category:       "minio",
 		OssCode:        "valid-default-style",
+		Endpoint:       mockS3.URL(),
 		PublicEndpoint: "https://oss-pub.example.com/",
+		AccessKey:      osstest.DefaultAccessKey,
+		SecretKey:      osstest.DefaultSecretKey,
+		BucketName:     "blade",
+		BaseDir:        "/ignored/legacy/dir",
 		MaxFileSize:    1 << 20, // 1 MiB 下限
 	})
 	require.NoError(t, err)
 
 	zeroStyle := int32(0)
 	savedVirtual, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
-		Category:     "memory",
+		Category:     "s3",
 		OssCode:      "valid-virtual-style",
+		Endpoint:     mockS3.URL(),
+		AccessKey:    osstest.DefaultAccessKey,
+		SecretKey:    osstest.DefaultSecretKey,
+		BucketName:   "blade-v",
 		UsePathStyle: &zeroStyle,
 		MaxFileSize:  oss.MaxDirectMaxFileSize, // 500 MiB 上限
 	})
@@ -612,6 +575,7 @@ func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) 
 	require.Equal(t, "https://oss-pub.example.com", byID[savedDefault.Id].PublicEndpoint)
 	require.EqualValues(t, 1, byID[savedDefault.Id].UsePathStyle)
 	require.EqualValues(t, 1<<20, byID[savedDefault.Id].MaxFileSize)
+	require.Empty(t, byID[savedDefault.Id].BaseDir, "已弃用的 base_dir 必须留空忽略")
 
 	require.Equal(t, "", byID[savedVirtual.Id].PublicEndpoint)
 	require.EqualValues(t, 0, byID[savedVirtual.Id].UsePathStyle)
@@ -620,9 +584,12 @@ func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) 
 	// 验证更新路径下 1 <-> 0 切换同样能正确持久化
 	_, err = s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
 		Id:             savedDefault.Id,
-		Category:       "memory",
+		Category:       "minio",
 		OssCode:        "valid-default-style",
+		Endpoint:       mockS3.URL(),
 		PublicEndpoint: "https://oss-pub.example.com",
+		AccessKey:      osstest.DefaultAccessKey,
+		BucketName:     "blade",
 		UsePathStyle:   &zeroStyle,
 		MaxFileSize:    2 << 20,
 	})
@@ -668,9 +635,12 @@ func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) 
 	// 6. P2-2: 编辑已有配置省略 UsePathStyle (nil) 时保留原值（0 保持 0）
 	_, err = s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
 		Id:             savedVirtual.Id,
-		Category:       "memory",
+		Category:       "s3",
 		OssCode:        "valid-virtual-style",
+		Endpoint:       mockS3.URL(),
 		PublicEndpoint: "https://oss-pub-v2.example.com",
+		AccessKey:      osstest.DefaultAccessKey,
+		BucketName:     "blade-v",
 		MaxFileSize:    4 << 20,
 	})
 	require.NoError(t, err)
@@ -685,7 +655,11 @@ func TestSaveOssConfig_NewFieldsValidationAndFingerprintStability(t *testing.T) 
 }
 
 func TestResource_GetUploadChannelAndGetAttachSummary(t *testing.T) {
-	s, db := attachCrudAuditFixture(t)
+	mockS3 := osstest.NewMockS3Server()
+	t.Cleanup(mockS3.Close)
+
+	// 无默认 OSS 时验证 GetUploadChannel 返回 FailedPrecondition，启用 MinIO 后返回 presigned_put
+	s, db := directUploadFixture(t, oss.Config{AllowPrivateEndpoint: true})
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 11, DeptID: 101})
 	otherCtx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100002"), &jwt.BladeClaims{TenantID: "100002", UserID: 22, DeptID: 202})
 
@@ -693,25 +667,17 @@ func TestResource_GetUploadChannelAndGetAttachSummary(t *testing.T) {
 	_, err := s.GetUploadChannel(tenant.WithTenant(t.Context(), "100001"), &resourcev1.GetUploadChannelRequest{})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 
-	// 2. 默认 Local 通道：mode=proxy, storage_driver=local, oss_code="", max_file_size=20MiB
-	chLocal, err := s.GetUploadChannel(ctx, &resourcev1.GetUploadChannelRequest{})
-	require.NoError(t, err)
-	require.Equal(t, "proxy", chLocal.Mode)
-	require.Equal(t, oss.DriverLocal, chLocal.StorageDriver)
-	require.Equal(t, "", chLocal.OssCode)
-	require.Equal(t, oss.DefaultMaxFileSize, chLocal.MaxFileSize)
+	// 2. 无默认存储且未启用租户配置 -> FailedPrecondition（不再降级 proxy）
+	_, err = s.GetUploadChannel(ctx, &resourcev1.GetUploadChannelRequest{})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	// 3. 启用 MinIO 后：mode=presigned_put, storage_driver=minio, oss_code=minio-ch, max_file_size=64MiB
-	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer mockS3.Close()
 	savedMinio, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
 		Category:    "minio",
 		OssCode:     "minio-ch",
-		Endpoint:    mockS3.URL,
-		AccessKey:   "secret-ak",
-		SecretKey:   "secret-sk",
+		Endpoint:    mockS3.URL(),
+		AccessKey:   osstest.DefaultAccessKey,
+		SecretKey:   osstest.DefaultSecretKey,
 		BucketName:  "private-bucket",
 		MaxFileSize: 64 * 1024 * 1024,
 	})
@@ -759,28 +725,23 @@ func TestResource_GetUploadChannelAndGetAttachSummary(t *testing.T) {
 }
 
 func TestGetPresignedURL_DirtyHistoricalContentType_ConvergesToOctetStream(t *testing.T) {
-	s, db := attachCrudAuditFixture(t)
+	s, db, mockS3 := attachCrudAuditFixture(t)
 	ctx := jwt.WithClaims(tenant.WithTenant(t.Context(), "100001"), &jwt.BladeClaims{TenantID: "100001", UserID: 11, DeptID: 101})
-
-	mockMinIO := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer mockMinIO.Close()
 
 	savedS3, err := s.SaveOssConfig(ctx, &resourcev1.SaveOssConfigRequest{
 		Category:       "minio",
 		OssCode:        "minio-dirty-ct",
-		Endpoint:       mockMinIO.URL,
+		Endpoint:       mockS3.URL(),
 		PublicEndpoint: "https://cdn-safe.example.com",
-		AccessKey:      "ak",
-		SecretKey:      "sk",
+		AccessKey:      osstest.DefaultAccessKey,
+		SecretKey:      osstest.DefaultSecretKey,
 		BucketName:     "blade-files",
 	})
 	require.NoError(t, err)
 
 	fp := storageFingerprint(oss.Config{
 		Driver:     oss.DriverMinIO,
-		Endpoint:   mockMinIO.URL,
+		Endpoint:   mockS3.URL(),
 		BucketName: "blade-files",
 		Region:     oss.DefaultRegion,
 	})

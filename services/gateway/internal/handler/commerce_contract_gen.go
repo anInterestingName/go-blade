@@ -58,8 +58,6 @@ type CommerceServiceHooks struct {
 	GetOrderToVO func(*commercev1.OrderDetail) any
 	// GetProductToVO 将 /commerce.v1.CommerceService/GetProduct 的响应适配为兼容 VO。
 	GetProductToVO func(*commercev1.ProductDetail) any
-	// GetShopCover 提供 /commerce.v1.CommerceService/GetShopCover 的 custom_handler 逃生舱处理函数。
-	GetShopCover http.HandlerFunc
 	// GetShopPolicyToVO 将 /commerce.v1.CommerceService/GetShopPolicy 的响应适配为兼容 VO。
 	GetShopPolicyToVO func(*commercev1.ShopPolicy) any
 	// GetShopProductToVO 将 /commerce.v1.CommerceService/GetShopProduct 的响应适配为兼容 VO。
@@ -134,8 +132,6 @@ type CommerceServiceHooks struct {
 	SetProductStatusToVO func(*commercev1.MutationResult) any
 	// TransferCardsToVO 将 /commerce.v1.CommerceService/TransferCards 的响应适配为兼容 VO。
 	TransferCardsToVO func(*commercev1.BatchCardOperationResult) any
-	// UploadProductCover 提供 /commerce.v1.CommerceService/UploadProductCover 的 custom_handler 逃生舱处理函数。
-	UploadProductCover http.HandlerFunc
 }
 
 // registerCommerceServiceContractRoutes 按契约注册 commerce.v1.CommerceService 的全部网关 HTTP 路由。
@@ -216,9 +212,6 @@ func registerCommerceServiceContractRoutes(
 	}
 	if hooks.GetProductToVO == nil {
 		return errors.New("register CommerceService routes: hooks.GetProductToVO is required")
-	}
-	if hooks.GetShopCover == nil {
-		return errors.New("register CommerceService routes: hooks.GetShopCover is required")
 	}
 	if hooks.GetShopPolicyToVO == nil {
 		return errors.New("register CommerceService routes: hooks.GetShopPolicyToVO is required")
@@ -330,9 +323,6 @@ func registerCommerceServiceContractRoutes(
 	}
 	if hooks.TransferCardsToVO == nil {
 		return errors.New("register CommerceService routes: hooks.TransferCardsToVO is required")
-	}
-	if hooks.UploadProductCover == nil {
-		return errors.New("register CommerceService routes: hooks.UploadProductCover is required")
 	}
 
 	reg, err := contract.Load(commercev1.File_api_proto_commerce_v1_commerce_proto)
@@ -919,22 +909,12 @@ func registerCommerceServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route32.HTTPMethod, Path: gateway.RestPath(route32.Path), Handler: customHandler32}}, gateway.RouteOptions(route32)...)
 
-	route33, ok := routeByKey["POST /blade-commerce/product/cover/upload"]
-	if !ok {
-		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/cover/upload")
-	}
-	customHandler33, err := rt.WrapCustomHandler(route33, hooks.UploadProductCover)
-	if err != nil {
-		return err
-	}
-	server.AddRoutes([]rest.Route{{Method: route33.HTTPMethod, Path: gateway.RestPath(route33.Path), Handler: customHandler33}}, gateway.RouteOptions(route33)...)
-
-	route34, ok := routeByKey["GET /blade-commerce/product/detail"]
+	route33, ok := routeByKey["GET /blade-commerce/product/detail"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/product/detail")
 	}
-	ep34 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.ProductDetail]{
-		Route:      route34,
+	ep33 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.ProductDetail]{
+		Route:      route33,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.IDRequest { return &commercev1.IDRequest{} },
@@ -943,18 +923,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.GetProductToVO,
 	}
-	handler34, err := ep34.BuildHandler()
+	handler33, err := ep33.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route34.HTTPMethod, Path: gateway.RestPath(route34.Path), Handler: handler34}}, gateway.RouteOptions(route34)...)
+	server.AddRoutes([]rest.Route{{Method: route33.HTTPMethod, Path: gateway.RestPath(route33.Path), Handler: handler33}}, gateway.RouteOptions(route33)...)
 
-	route35, ok := routeByKey["POST /blade-commerce/product/duplicate"]
+	route34, ok := routeByKey["POST /blade-commerce/product/duplicate"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/duplicate")
 	}
-	ep35 := &gateway.Endpoint[*commercev1.DuplicateProductRequest, *commercev1.MutationResult]{
-		Route:      route35,
+	ep34 := &gateway.Endpoint[*commercev1.DuplicateProductRequest, *commercev1.MutationResult]{
+		Route:      route34,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.DuplicateProductRequest { return &commercev1.DuplicateProductRequest{} },
@@ -963,18 +943,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.DuplicateProductToVO,
 	}
-	handler35, err := ep35.BuildHandler()
+	handler34, err := ep34.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route35.HTTPMethod, Path: gateway.RestPath(route35.Path), Handler: handler35}}, gateway.RouteOptions(route35)...)
+	server.AddRoutes([]rest.Route{{Method: route34.HTTPMethod, Path: gateway.RestPath(route34.Path), Handler: handler34}}, gateway.RouteOptions(route34)...)
 
-	route36, ok := routeByKey["POST /blade-commerce/product/file/bind"]
+	route35, ok := routeByKey["POST /blade-commerce/product/file/bind"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/file/bind")
 	}
-	ep36 := &gateway.Endpoint[*commercev1.BindFileRequest, *commercev1.FileBinding]{
-		Route:      route36,
+	ep35 := &gateway.Endpoint[*commercev1.BindFileRequest, *commercev1.FileBinding]{
+		Route:      route35,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.BindFileRequest { return &commercev1.BindFileRequest{} },
@@ -983,18 +963,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.BindFileToVO,
 	}
-	handler36, err := ep36.BuildHandler()
+	handler35, err := ep35.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route36.HTTPMethod, Path: gateway.RestPath(route36.Path), Handler: handler36}}, gateway.RouteOptions(route36)...)
+	server.AddRoutes([]rest.Route{{Method: route35.HTTPMethod, Path: gateway.RestPath(route35.Path), Handler: handler35}}, gateway.RouteOptions(route35)...)
 
-	route37, ok := routeByKey["GET /blade-commerce/product/fulfillment/providers"]
+	route36, ok := routeByKey["GET /blade-commerce/product/fulfillment/providers"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/product/fulfillment/providers")
 	}
-	ep37 := &gateway.Endpoint[*commercev1.Empty, *commercev1.FulfillmentProviders]{
-		Route:      route37,
+	ep36 := &gateway.Endpoint[*commercev1.Empty, *commercev1.FulfillmentProviders]{
+		Route:      route36,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.Empty { return &commercev1.Empty{} },
@@ -1003,18 +983,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.ListFulfillmentProvidersToVO,
 	}
-	handler37, err := ep37.BuildHandler()
+	handler36, err := ep36.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route37.HTTPMethod, Path: gateway.RestPath(route37.Path), Handler: handler37}}, gateway.RouteOptions(route37)...)
+	server.AddRoutes([]rest.Route{{Method: route36.HTTPMethod, Path: gateway.RestPath(route36.Path), Handler: handler36}}, gateway.RouteOptions(route36)...)
 
-	route38, ok := routeByKey["GET /blade-commerce/product/fulfillment/versions"]
+	route37, ok := routeByKey["GET /blade-commerce/product/fulfillment/versions"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/product/fulfillment/versions")
 	}
-	ep38 := &gateway.Endpoint[*commercev1.FulfillmentVersionsRequest, *fulfillmentv1.ListEntitlementVersionsResponse]{
-		Route:      route38,
+	ep37 := &gateway.Endpoint[*commercev1.FulfillmentVersionsRequest, *fulfillmentv1.ListEntitlementVersionsResponse]{
+		Route:      route37,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.FulfillmentVersionsRequest { return &commercev1.FulfillmentVersionsRequest{} },
@@ -1023,18 +1003,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.ListFulfillmentVersionsToVO,
 	}
-	handler38, err := ep38.BuildHandler()
+	handler37, err := ep37.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route38.HTTPMethod, Path: gateway.RestPath(route38.Path), Handler: handler38}}, gateway.RouteOptions(route38)...)
+	server.AddRoutes([]rest.Route{{Method: route37.HTTPMethod, Path: gateway.RestPath(route37.Path), Handler: handler37}}, gateway.RouteOptions(route37)...)
 
-	route39, ok := routeByKey["GET /blade-commerce/product/list"]
+	route38, ok := routeByKey["GET /blade-commerce/product/list"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/product/list")
 	}
-	ep39 := &gateway.Endpoint[*commercev1.ProductListRequest, *commercev1.ProductList]{
-		Route:      route39,
+	ep38 := &gateway.Endpoint[*commercev1.ProductListRequest, *commercev1.ProductList]{
+		Route:      route38,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.ProductListRequest { return &commercev1.ProductListRequest{} },
@@ -1043,28 +1023,28 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.ListProductsToVO,
 	}
-	handler39, err := ep39.BuildHandler()
+	handler38, err := ep38.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route39.HTTPMethod, Path: gateway.RestPath(route39.Path), Handler: handler39}}, gateway.RouteOptions(route39)...)
+	server.AddRoutes([]rest.Route{{Method: route38.HTTPMethod, Path: gateway.RestPath(route38.Path), Handler: handler38}}, gateway.RouteOptions(route38)...)
 
-	route40, ok := routeByKey["POST /blade-commerce/product/onestop-submit"]
+	route39, ok := routeByKey["POST /blade-commerce/product/onestop-submit"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/onestop-submit")
 	}
-	customHandler40, err := rt.WrapCustomHandler(route40, hooks.SaveProductOneStop)
+	customHandler39, err := rt.WrapCustomHandler(route39, hooks.SaveProductOneStop)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route40.HTTPMethod, Path: gateway.RestPath(route40.Path), Handler: customHandler40}}, gateway.RouteOptions(route40)...)
+	server.AddRoutes([]rest.Route{{Method: route39.HTTPMethod, Path: gateway.RestPath(route39.Path), Handler: customHandler39}}, gateway.RouteOptions(route39)...)
 
-	route41, ok := routeByKey["POST /blade-commerce/product/remove"]
+	route40, ok := routeByKey["POST /blade-commerce/product/remove"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/remove")
 	}
-	ep41 := &gateway.Endpoint[*commercev1.DeleteRequest, *commercev1.MutationResult]{
-		Route:      route41,
+	ep40 := &gateway.Endpoint[*commercev1.DeleteRequest, *commercev1.MutationResult]{
+		Route:      route40,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.DeleteRequest { return &commercev1.DeleteRequest{} },
@@ -1073,18 +1053,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteProductToVO,
 	}
-	handler41, err := ep41.BuildHandler()
+	handler40, err := ep40.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route41.HTTPMethod, Path: gateway.RestPath(route41.Path), Handler: handler41}}, gateway.RouteOptions(route41)...)
+	server.AddRoutes([]rest.Route{{Method: route40.HTTPMethod, Path: gateway.RestPath(route40.Path), Handler: handler40}}, gateway.RouteOptions(route40)...)
 
-	route42, ok := routeByKey["GET /blade-commerce/product/sku/list"]
+	route41, ok := routeByKey["GET /blade-commerce/product/sku/list"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/product/sku/list")
 	}
-	ep42 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.SKUList]{
-		Route:      route42,
+	ep41 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.SKUList]{
+		Route:      route41,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.IDRequest { return &commercev1.IDRequest{} },
@@ -1093,18 +1073,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.ListSKUsToVO,
 	}
-	handler42, err := ep42.BuildHandler()
+	handler41, err := ep41.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route42.HTTPMethod, Path: gateway.RestPath(route42.Path), Handler: handler42}}, gateway.RouteOptions(route42)...)
+	server.AddRoutes([]rest.Route{{Method: route41.HTTPMethod, Path: gateway.RestPath(route41.Path), Handler: handler41}}, gateway.RouteOptions(route41)...)
 
-	route43, ok := routeByKey["POST /blade-commerce/product/sku/remove"]
+	route42, ok := routeByKey["POST /blade-commerce/product/sku/remove"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/sku/remove")
 	}
-	ep43 := &gateway.Endpoint[*commercev1.DeleteRequest, *commercev1.MutationResult]{
-		Route:      route43,
+	ep42 := &gateway.Endpoint[*commercev1.DeleteRequest, *commercev1.MutationResult]{
+		Route:      route42,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.DeleteRequest { return &commercev1.DeleteRequest{} },
@@ -1113,18 +1093,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteSKUToVO,
 	}
-	handler43, err := ep43.BuildHandler()
+	handler42, err := ep42.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route43.HTTPMethod, Path: gateway.RestPath(route43.Path), Handler: handler43}}, gateway.RouteOptions(route43)...)
+	server.AddRoutes([]rest.Route{{Method: route42.HTTPMethod, Path: gateway.RestPath(route42.Path), Handler: handler42}}, gateway.RouteOptions(route42)...)
 
-	route44, ok := routeByKey["POST /blade-commerce/product/sku/submit"]
+	route43, ok := routeByKey["POST /blade-commerce/product/sku/submit"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/sku/submit")
 	}
-	ep44 := &gateway.Endpoint[*commercev1.SaveSKURequest, *commercev1.MutationResult]{
-		Route:      route44,
+	ep43 := &gateway.Endpoint[*commercev1.SaveSKURequest, *commercev1.MutationResult]{
+		Route:      route43,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.SaveSKURequest { return &commercev1.SaveSKURequest{} },
@@ -1133,18 +1113,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.SaveSKUToVO,
 	}
-	handler44, err := ep44.BuildHandler()
+	handler43, err := ep43.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route44.HTTPMethod, Path: gateway.RestPath(route44.Path), Handler: handler44}}, gateway.RouteOptions(route44)...)
+	server.AddRoutes([]rest.Route{{Method: route43.HTTPMethod, Path: gateway.RestPath(route43.Path), Handler: handler43}}, gateway.RouteOptions(route43)...)
 
-	route45, ok := routeByKey["POST /blade-commerce/product/status"]
+	route44, ok := routeByKey["POST /blade-commerce/product/status"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/status")
 	}
-	ep45 := &gateway.Endpoint[*commercev1.SetProductStatusRequest, *commercev1.MutationResult]{
-		Route:      route45,
+	ep44 := &gateway.Endpoint[*commercev1.SetProductStatusRequest, *commercev1.MutationResult]{
+		Route:      route44,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.SetProductStatusRequest { return &commercev1.SetProductStatusRequest{} },
@@ -1153,18 +1133,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.SetProductStatusToVO,
 	}
-	handler45, err := ep45.BuildHandler()
+	handler44, err := ep44.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route45.HTTPMethod, Path: gateway.RestPath(route45.Path), Handler: handler45}}, gateway.RouteOptions(route45)...)
+	server.AddRoutes([]rest.Route{{Method: route44.HTTPMethod, Path: gateway.RestPath(route44.Path), Handler: handler44}}, gateway.RouteOptions(route44)...)
 
-	route46, ok := routeByKey["POST /blade-commerce/product/submit"]
+	route45, ok := routeByKey["POST /blade-commerce/product/submit"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/product/submit")
 	}
-	ep46 := &gateway.Endpoint[*commercev1.SaveProductRequest, *commercev1.MutationResult]{
-		Route:      route46,
+	ep45 := &gateway.Endpoint[*commercev1.SaveProductRequest, *commercev1.MutationResult]{
+		Route:      route45,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.SaveProductRequest { return &commercev1.SaveProductRequest{} },
@@ -1173,18 +1153,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.SaveProductToVO,
 	}
-	handler46, err := ep46.BuildHandler()
+	handler45, err := ep45.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route46.HTTPMethod, Path: gateway.RestPath(route46.Path), Handler: handler46}}, gateway.RouteOptions(route46)...)
+	server.AddRoutes([]rest.Route{{Method: route45.HTTPMethod, Path: gateway.RestPath(route45.Path), Handler: handler45}}, gateway.RouteOptions(route45)...)
 
-	route47, ok := routeByKey["POST /blade-commerce/reconciliation/check"]
+	route46, ok := routeByKey["POST /blade-commerce/reconciliation/check"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/reconciliation/check")
 	}
-	ep47 := &gateway.Endpoint[*commercev1.ReconcileRequest, *commercev1.ReconcileResult]{
-		Route:      route47,
+	ep46 := &gateway.Endpoint[*commercev1.ReconcileRequest, *commercev1.ReconcileResult]{
+		Route:      route46,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.ReconcileRequest { return &commercev1.ReconcileRequest{} },
@@ -1193,18 +1173,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.ReconcileToVO,
 	}
-	handler47, err := ep47.BuildHandler()
+	handler46, err := ep46.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route47.HTTPMethod, Path: gateway.RestPath(route47.Path), Handler: handler47}}, gateway.RouteOptions(route47)...)
+	server.AddRoutes([]rest.Route{{Method: route46.HTTPMethod, Path: gateway.RestPath(route46.Path), Handler: handler46}}, gateway.RouteOptions(route46)...)
 
-	route48, ok := routeByKey["GET /blade-commerce/settings/policy"]
+	route47, ok := routeByKey["GET /blade-commerce/settings/policy"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/settings/policy")
 	}
-	ep48 := &gateway.Endpoint[*commercev1.Empty, *commercev1.ShopPolicy]{
-		Route:      route48,
+	ep47 := &gateway.Endpoint[*commercev1.Empty, *commercev1.ShopPolicy]{
+		Route:      route47,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.Empty { return &commercev1.Empty{} },
@@ -1213,18 +1193,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.GetShopPolicyToVO,
 	}
-	handler48, err := ep48.BuildHandler()
+	handler47, err := ep47.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route48.HTTPMethod, Path: gateway.RestPath(route48.Path), Handler: handler48}}, gateway.RouteOptions(route48)...)
+	server.AddRoutes([]rest.Route{{Method: route47.HTTPMethod, Path: gateway.RestPath(route47.Path), Handler: handler47}}, gateway.RouteOptions(route47)...)
 
-	route49, ok := routeByKey["POST /blade-commerce/settings/policy"]
+	route48, ok := routeByKey["POST /blade-commerce/settings/policy"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/settings/policy")
 	}
-	ep49 := &gateway.Endpoint[*commercev1.SaveShopPolicyRequest, *commercev1.ShopPolicy]{
-		Route:      route49,
+	ep48 := &gateway.Endpoint[*commercev1.SaveShopPolicyRequest, *commercev1.ShopPolicy]{
+		Route:      route48,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.SaveShopPolicyRequest { return &commercev1.SaveShopPolicyRequest{} },
@@ -1233,18 +1213,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.SaveShopPolicyToVO,
 	}
-	handler49, err := ep49.BuildHandler()
+	handler48, err := ep48.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route49.HTTPMethod, Path: gateway.RestPath(route49.Path), Handler: handler49}}, gateway.RouteOptions(route49)...)
+	server.AddRoutes([]rest.Route{{Method: route48.HTTPMethod, Path: gateway.RestPath(route48.Path), Handler: handler48}}, gateway.RouteOptions(route48)...)
 
-	route50, ok := routeByKey["POST /blade-commerce/settings/shelf-display"]
+	route49, ok := routeByKey["POST /blade-commerce/settings/shelf-display"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/settings/shelf-display")
 	}
-	ep50 := &gateway.Endpoint[*commercev1.SaveShopShelfDisplayPolicyRequest, *commercev1.ShopPolicy]{
-		Route:    route50,
+	ep49 := &gateway.Endpoint[*commercev1.SaveShopShelfDisplayPolicyRequest, *commercev1.ShopPolicy]{
+		Route:    route49,
 		Adapters: rt.Adapters(),
 		ClientFn: func() any { return clientFn() },
 		NewRequest: func() *commercev1.SaveShopShelfDisplayPolicyRequest {
@@ -1255,18 +1235,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.SaveShopShelfDisplayPolicyToVO,
 	}
-	handler50, err := ep50.BuildHandler()
+	handler49, err := ep49.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route50.HTTPMethod, Path: gateway.RestPath(route50.Path), Handler: handler50}}, gateway.RouteOptions(route50)...)
+	server.AddRoutes([]rest.Route{{Method: route49.HTTPMethod, Path: gateway.RestPath(route49.Path), Handler: handler49}}, gateway.RouteOptions(route49)...)
 
-	route51, ok := routeByKey["POST /blade-commerce/settings/stock-display"]
+	route50, ok := routeByKey["POST /blade-commerce/settings/stock-display"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/settings/stock-display")
 	}
-	ep51 := &gateway.Endpoint[*commercev1.SaveShopStockDisplayPolicyRequest, *commercev1.ShopPolicy]{
-		Route:    route51,
+	ep50 := &gateway.Endpoint[*commercev1.SaveShopStockDisplayPolicyRequest, *commercev1.ShopPolicy]{
+		Route:    route50,
 		Adapters: rt.Adapters(),
 		ClientFn: func() any { return clientFn() },
 		NewRequest: func() *commercev1.SaveShopStockDisplayPolicyRequest {
@@ -1277,18 +1257,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.SaveShopStockDisplayPolicyToVO,
 	}
-	handler51, err := ep51.BuildHandler()
+	handler50, err := ep50.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route51.HTTPMethod, Path: gateway.RestPath(route51.Path), Handler: handler51}}, gateway.RouteOptions(route51)...)
+	server.AddRoutes([]rest.Route{{Method: route50.HTTPMethod, Path: gateway.RestPath(route50.Path), Handler: handler50}}, gateway.RouteOptions(route50)...)
 
-	route52, ok := routeByKey["GET /blade-commerce/shop/categories"]
+	route51, ok := routeByKey["GET /blade-commerce/shop/categories"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/shop/categories")
 	}
-	ep52 := &gateway.Endpoint[*commercev1.Empty, *commercev1.CategoryList]{
-		Route:      route52,
+	ep51 := &gateway.Endpoint[*commercev1.Empty, *commercev1.CategoryList]{
+		Route:      route51,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.Empty { return &commercev1.Empty{} },
@@ -1297,28 +1277,18 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.ListShopCategoriesToVO,
 	}
-	handler52, err := ep52.BuildHandler()
+	handler51, err := ep51.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route52.HTTPMethod, Path: gateway.RestPath(route52.Path), Handler: handler52}}, gateway.RouteOptions(route52)...)
+	server.AddRoutes([]rest.Route{{Method: route51.HTTPMethod, Path: gateway.RestPath(route51.Path), Handler: handler51}}, gateway.RouteOptions(route51)...)
 
-	route53, ok := routeByKey["GET /blade-commerce/shop/cover"]
-	if !ok {
-		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/shop/cover")
-	}
-	customHandler53, err := rt.WrapCustomHandler(route53, hooks.GetShopCover)
-	if err != nil {
-		return err
-	}
-	server.AddRoutes([]rest.Route{{Method: route53.HTTPMethod, Path: gateway.RestPath(route53.Path), Handler: customHandler53}}, gateway.RouteOptions(route53)...)
-
-	route54, ok := routeByKey["GET /blade-commerce/shop/policy"]
+	route52, ok := routeByKey["GET /blade-commerce/shop/policy"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/shop/policy")
 	}
-	ep54 := &gateway.Endpoint[*commercev1.Empty, *commercev1.ShopPolicy]{
-		Route:      route54,
+	ep52 := &gateway.Endpoint[*commercev1.Empty, *commercev1.ShopPolicy]{
+		Route:      route52,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.Empty { return &commercev1.Empty{} },
@@ -1327,28 +1297,28 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.GetBuyerShopPolicyToVO,
 	}
-	handler54, err := ep54.BuildHandler()
+	handler52, err := ep52.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route54.HTTPMethod, Path: gateway.RestPath(route54.Path), Handler: handler54}}, gateway.RouteOptions(route54)...)
+	server.AddRoutes([]rest.Route{{Method: route52.HTTPMethod, Path: gateway.RestPath(route52.Path), Handler: handler52}}, gateway.RouteOptions(route52)...)
 
-	route55, ok := routeByKey["GET /blade-commerce/shop/preview"]
+	route53, ok := routeByKey["GET /blade-commerce/shop/preview"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/shop/preview")
 	}
-	customHandler55, err := rt.WrapCustomHandler(route55, hooks.PreviewShopPurchase)
+	customHandler53, err := rt.WrapCustomHandler(route53, hooks.PreviewShopPurchase)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route55.HTTPMethod, Path: gateway.RestPath(route55.Path), Handler: customHandler55}}, gateway.RouteOptions(route55)...)
+	server.AddRoutes([]rest.Route{{Method: route53.HTTPMethod, Path: gateway.RestPath(route53.Path), Handler: customHandler53}}, gateway.RouteOptions(route53)...)
 
-	route56, ok := routeByKey["GET /blade-commerce/shop/product"]
+	route54, ok := routeByKey["GET /blade-commerce/shop/product"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/shop/product")
 	}
-	ep56 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.ProductDetail]{
-		Route:      route56,
+	ep54 := &gateway.Endpoint[*commercev1.IDRequest, *commercev1.ProductDetail]{
+		Route:      route54,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *commercev1.IDRequest { return &commercev1.IDRequest{} },
@@ -1357,31 +1327,31 @@ func registerCommerceServiceContractRoutes(
 		},
 		ToVO: hooks.GetShopProductToVO,
 	}
-	handler56, err := ep56.BuildHandler()
+	handler54, err := ep54.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route56.HTTPMethod, Path: gateway.RestPath(route56.Path), Handler: handler56}}, gateway.RouteOptions(route56)...)
+	server.AddRoutes([]rest.Route{{Method: route54.HTTPMethod, Path: gateway.RestPath(route54.Path), Handler: handler54}}, gateway.RouteOptions(route54)...)
 
-	route57, ok := routeByKey["GET /blade-commerce/shop/products"]
+	route55, ok := routeByKey["GET /blade-commerce/shop/products"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route GET /blade-commerce/shop/products")
 	}
-	customHandler57, err := rt.WrapCustomHandler(route57, hooks.ListShopProducts)
+	customHandler55, err := rt.WrapCustomHandler(route55, hooks.ListShopProducts)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route57.HTTPMethod, Path: gateway.RestPath(route57.Path), Handler: customHandler57}}, gateway.RouteOptions(route57)...)
+	server.AddRoutes([]rest.Route{{Method: route55.HTTPMethod, Path: gateway.RestPath(route55.Path), Handler: customHandler55}}, gateway.RouteOptions(route55)...)
 
-	route58, ok := routeByKey["POST /blade-commerce/shop/redeem"]
+	route56, ok := routeByKey["POST /blade-commerce/shop/redeem"]
 	if !ok {
 		return errors.New("register CommerceService routes: missing contract route POST /blade-commerce/shop/redeem")
 	}
-	customHandler58, err := rt.WrapCustomHandler(route58, hooks.Redeem)
+	customHandler56, err := rt.WrapCustomHandler(route56, hooks.Redeem)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route58.HTTPMethod, Path: gateway.RestPath(route58.Path), Handler: customHandler58}}, gateway.RouteOptions(route58)...)
+	server.AddRoutes([]rest.Route{{Method: route56.HTTPMethod, Path: gateway.RestPath(route56.Path), Handler: customHandler56}}, gateway.RouteOptions(route56)...)
 
 	return nil
 }

@@ -449,7 +449,7 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 			return nil
 		}
 		change := marzban.AccountChange{QuotaBytes: &row.QuotaBytes, ExpiresAt: &row.ProvisionalExpiry}
-		snapshot, err := writer.FindCreatedAccount(ctx, row.username(), row.CreationMarker, row.Protocol, change)
+		_, snapshot, err := findSubscriptionCreatedAccount(ctx, writer, row, change)
 		if err == nil {
 			return s.recordSubscriptionCreation(ctx, row, snapshot)
 		}
@@ -533,9 +533,23 @@ func (s *Server) recordSubscriptionCreation(ctx context.Context, row subscriptio
 	return nil
 }
 
+func findSubscriptionCreatedAccount(ctx context.Context, writer AccountWriter, row subscription, change marzban.AccountChange) (string, marzban.AccountSnapshot, error) {
+	username := row.username()
+	snapshot, err := writer.FindCreatedAccount(ctx, username, row.CreationMarker, row.Protocol, change)
+	if err == nil || !errors.Is(err, marzban.ErrNotFound) {
+		return username, snapshot, err
+	}
+	legacy := row.legacyUsername()
+	snapshot, err = writer.FindCreatedAccount(ctx, legacy, row.CreationMarker, row.Protocol, change)
+	if err != nil {
+		return "", marzban.AccountSnapshot{}, err
+	}
+	return legacy, snapshot, nil
+}
+
 func (s *Server) confirmSubscription(ctx context.Context, row subscription, writer AccountWriter) error {
 	quota := marzban.AccountChange{QuotaBytes: &row.QuotaBytes}
-	snapshot, err := writer.FindCreatedAccount(ctx, row.username(), row.CreationMarker, row.Protocol, quota)
+	username, snapshot, err := findSubscriptionCreatedAccount(ctx, writer, row, quota)
 	if err != nil {
 		logVPNSubscriptionError(ctx, row, "confirm_find_created_account", err)
 		return err
@@ -546,7 +560,7 @@ func (s *Server) confirmSubscription(ctx context.Context, row subscription, writ
 	}
 	expiry := marzban.AccountChange{ExpiresAt: &row.ExpiresAt}
 	if !expiry.Matches(snapshot) {
-		if _, err := writer.ChangeAccount(ctx, row.username(), row.RemoteCreatedAt, expiry); err != nil {
+		if _, err := writer.ChangeAccount(ctx, username, row.RemoteCreatedAt, expiry); err != nil {
 			logVPNSubscriptionError(ctx, row, "confirm_change_account", err)
 			return err
 		}
@@ -565,7 +579,7 @@ func (s *Server) confirmSubscription(ctx context.Context, row subscription, writ
 		}
 		now := time.Now().UTC()
 		if err := tx.Create(&accountBinding{
-			ID: row.ID, PanelKey: row.PanelKey, Username: row.username(), RemoteCreatedAt: row.RemoteCreatedAt,
+			ID: row.ID, PanelKey: row.PanelKey, Username: username, RemoteCreatedAt: row.RemoteCreatedAt,
 			TenantID: row.TenantID, OwnerUserID: row.OwnerUserID, OwnerDeptID: row.OwnerDeptID,
 			CreateUser: row.CreateUser, CreateDept: row.CreateDept, CreateTime: now, UpdateTime: now, Status: 1,
 		}).Error; err != nil {

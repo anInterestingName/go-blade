@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"strconv"
 	"time"
 
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
@@ -96,7 +95,9 @@ type subscription struct {
 // TableName 返回 VPN 订阅与持久开通任务的表名。
 func (subscription) TableName() string { return "blade_vpn_subscription" }
 
-func (sub subscription) username() string { return "bladevpn_" + strconv.FormatInt(sub.ID.Int64(), 10) }
+func (sub subscription) username() string { return managedUsername(sub.ID) }
+
+func (sub subscription) legacyUsername() string { return legacyManagedUsername(sub.ID) }
 
 func (sub subscription) serviceExpiry() int64 { return max(sub.ServiceExpiresAt, sub.ExpiresAt) }
 
@@ -156,6 +157,7 @@ func (sub subscription) view(now time.Time) *v1.SubscriptionView {
 		SupersededAt:         sub.SupersededAt,
 		CancelState:          cancelStateName(sub.CancelState),
 		CancelledAt:          sub.CancelledAt,
+		CancelReason:         sub.CancelReason,
 		OrderId:              sub.OrderID.Int64(),
 	}
 }
@@ -419,6 +421,8 @@ func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subs
 		if pending {
 			failure = "account_pending"
 		}
+	} else if account.isFrozen() {
+		failure = "account_frozen"
 	} else if account.Status != 1 {
 		failure = "account_unavailable"
 	}
@@ -448,8 +452,9 @@ func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subs
 }
 
 func releaseExpiredSubscription(ctx context.Context, tx *gorm.DB, owner snowflake.ID, now time.Time) error {
-	return subscriptionRows(ctx, tx).Where("holds_slot = 1 AND is_deleted = 0 AND owner_user_id = ? AND status = ? AND GREATEST(expires_at, service_expires_at) <= ?",
-		owner, subscriptionDelivered, now.Unix()).
+	cutoff := now.Unix()
+	return subscriptionRows(ctx, tx).Where("holds_slot = 1 AND is_deleted = 0 AND owner_user_id = ? AND status = ? AND expires_at <= ? AND service_expires_at <= ?",
+		owner, subscriptionDelivered, cutoff, cutoff).
 		Updates(map[string]any{"holds_slot": subscriptionSlotFree, "update_user": 0, "update_time": now}).Error
 }
 
@@ -499,6 +504,8 @@ func subscriptionGrantError(reason string) error {
 		return status.Error(codes.FailedPrecondition, "套餐版本尚未发布或套餐已停售")
 	case "subscription_exists":
 		return status.Error(codes.FailedPrecondition, "用户已有有效或待开通订阅")
+	case "account_frozen":
+		return xerr.ToGrpcError(xerr.NewCodeError(xerr.VPNAccountFrozen, xerr.MapErrMsg(xerr.VPNAccountFrozen)))
 	case "account_pending":
 		return status.Error(codes.FailedPrecondition, "用户的 VPN 账户有待确认的操作")
 	case "account_unavailable":

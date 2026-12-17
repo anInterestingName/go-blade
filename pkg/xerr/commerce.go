@@ -92,4 +92,8 @@ const (
 	CommerceVPNCancelDowngradeFirst = 48244
 	// CommerceVPNCancelTooLate 表示当前订阅已生效或超出可取消窗口，无法自助取消。
 	CommerceVPNCancelTooLate = 48245
+	// CommerceVPNAccountFrozen 表示当前 VPN 账户已被冻结，禁止购买或续期 VPN 商品 (48246)。
+	CommerceVPNAccountFrozen = 48246
+	// CommerceVPNAccountDeleted 表示原 VPN 账户已被管理员强删清退，禁止用户对关联续费/降档订单发起自助取消退款 (48247)。
+	CommerceVPNAccountDeleted = 48247
 )

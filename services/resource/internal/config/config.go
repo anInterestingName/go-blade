@@ -19,7 +19,7 @@ type Config struct {
 
 	// CryptoMasterKey 是资源服务用于加密存储第三方 OSS 凭据的主密钥（支持环境变量 BLADE_CRYPTO_MASTER_KEY 覆盖）。
 	CryptoMasterKey string `json:"cryptoMasterKey,optional"`
-	// CommerceDownloadKey 是独立持久Base64 32字节下载签名密钥；为空禁用私有托管。
+	// CommerceDownloadKey 已废弃忽略（REQ-2026-058 起私有资料统一改用 S3/MinIO 预签名直链，仅保留字段兼容历史 YAML）。
 	CommerceDownloadKey string     `json:"commerceDownloadKey,optional"`
 	OSS                 oss.Config `json:"oss,optional"`
 }

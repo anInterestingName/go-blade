@@ -32,8 +32,14 @@ DB:
   EnableAudit: true
 
 OSS:
-  Driver: local
-  BaseDir: ./data/oss
+  # 对象存储已统一为 S3/MinIO 单轨（local/memory 驱动已下线）。
+  # 留空 Driver/Endpoint 时允许无默认存储启动，由租户在后台「对象存储（/resource/oss）」配置并启用 S3/MinIO；
+  # 如需本地开发默认 S3/MinIO，可按需配置 Driver/Endpoint/AccessKey/SecretKey：
+  # Driver: minio
+  # Endpoint: http://127.0.0.1:9000
+  # AccessKey: minioadmin
+  # SecretKey: minioadmin
+  AllowPrivateEndpoint: true
   BucketName: blade
   MaxFileSize: 20971520
 

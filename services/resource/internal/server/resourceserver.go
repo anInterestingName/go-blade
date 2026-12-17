@@ -2,13 +2,10 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"mime"
 	"net/http"
-	"path"
 	"strings"
 	"time"
 
@@ -18,15 +15,12 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/oss"
-	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	"github.com/go-blade/services/resource/internal/model"
 	"github.com/go-blade/services/resource/internal/svc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ResourceServer 实现 resourcev1.ResourceServiceServer 接口契约。
@@ -43,148 +37,7 @@ func NewResourceServer(svcCtx *svc.ServiceContext) *ResourceServer {
 	}
 }
 
-// resolveProvider 仅为新上传选择当前配置，读取历史附件须使用 attachmentProvider。
-func (s *ResourceServer) resolveProvider(ctx context.Context, ossCode string) (oss.Provider, error) {
-	p, _, err := s.uploadStorage(ctx, s.svcCtx.DB, ossCode)
-	return p, err
-}
-
-// PutFile 上传文件至多租户对象存储，并将附件元数据持久化至 blade_attach 表。
-func (s *ResourceServer) PutFile(ctx context.Context, req *resourcev1.PutFileRequest) (*resourcev1.PutFileResponse, error) {
-	return s.putFile(ctx, req, "")
-}
-
-func (s *ResourceServer) putFile(ctx context.Context, req *resourcev1.PutFileRequest, purpose string) (*resourcev1.PutFileResponse, error) {
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "请求参数不能为空", "Request parameters are required"))
-	}
-	originalFilename := strings.TrimSpace(req.GetOriginalFilename())
-	if originalFilename == "" {
-		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "文件名不能为空", "File name is required"))
-	}
-	remark, err := validateAttachRemark(ctx, req.GetRemark())
-	if err != nil {
-		return nil, err
-	}
-
-	provider, identity, err := s.uploadStorage(ctx, s.svcCtx.DB, req.GetOssCode())
-	if err != nil {
-		return nil, err
-	}
-
-	size := req.GetSize()
-	if size <= 0 {
-		size = int64(len(req.GetContent()))
-	}
-
-	ossFile, err := provider.PutObject(
-		ctx,
-		originalFilename,
-		bytes.NewReader(req.GetContent()),
-		size,
-		req.GetContentType(),
-	)
-	if err != nil {
-		return nil, xerr.ToGrpcError(err)
-	}
-
-	if _, local := provider.(*oss.LocalProvider); local {
-		ossFile.Link = fileContentLink(ossFile.Name)
-	}
-	ext := strings.TrimPrefix(strings.ToLower(path.Ext(ossFile.OriginalName)), ".")
-	attach := model.Attach{
-		ID:                 snowflake.NextID(),
-		StorageConfigID:    identity.StorageConfigID,
-		StorageFingerprint: identity.StorageFingerprint,
-		TenantID:           tenant.FromTenant(ctx),
-		Link:               ossFile.Link,
-		Domain:             ossFile.Domain,
-		Name:               ossFile.Name,
-		OriginalName:       ossFile.OriginalName,
-		Extension:          ext,
-		AttachSize:         ossFile.Size,
-		ContentType:        ossFile.ContentType,
-		Remark:             remark,
-		Status:             1,
-	}
-	if purpose == publicCover {
-		actor := jwt.FromClaims(ctx)
-		attach.Purpose = purpose
-		attach.ContentType = req.GetContentType()
-		attach.Link, attach.Domain = "", ""
-		attach.CreateUser, attach.UpdateUser = snowflake.ID(actor.UserID), snowflake.ID(actor.UserID)
-		attach.CreateDept = snowflake.ID(actor.DeptID)
-		attach.CreateTime = time.Now().UTC().Truncate(time.Millisecond)
-		attach.UpdateTime = attach.CreateTime
-	}
-
-	if s.svcCtx.DB == nil {
-		attach.CreateTime = time.Now()
-		return &resourcev1.PutFileResponse{Attach: toProtoAttach(attach)}, nil
-	}
-
-	txErr := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if identity.StorageConfigID > 0 {
-			var row model.OssConfig
-			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-				Where("tenant_id = ? AND id = ? AND is_deleted = 0", tenant.FromTenant(ctx), identity.StorageConfigID).
-				First(&row).Error; err != nil {
-				return status.Error(codes.FailedPrecondition, "目标存储配置已变更或不可用，请重试")
-			}
-			if storageFingerprint(modelStorageConfig(row, s.svcCtx.Config.OSS)) != identity.StorageFingerprint {
-				return status.Error(codes.FailedPrecondition, "目标存储位置已变更，请重试")
-			}
-			if trimmedCode := strings.TrimSpace(req.GetOssCode()); trimmedCode != "" {
-				if row.OssCode != trimmedCode {
-					return status.Error(codes.FailedPrecondition, "目标存储配置已变更，请重试")
-				}
-			} else if row.Status != 2 {
-				return status.Error(codes.FailedPrecondition, "默认存储配置已切换，请重试")
-			}
-		} else {
-			if storageFingerprint(s.svcCtx.Config.OSS) != identity.StorageFingerprint {
-				return status.Error(codes.FailedPrecondition, "默认存储配置已变更，请重试")
-			}
-			if strings.TrimSpace(req.GetOssCode()) == "" {
-				var active model.OssConfig
-				err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-					Where("tenant_id = ? AND status = 2 AND is_deleted = 0", tenant.FromTenant(ctx)).
-					First(&active).Error
-				if err == nil {
-					return status.Error(codes.FailedPrecondition, "默认存储配置已切换，请重试")
-				}
-				if !errors.Is(err, gorm.ErrRecordNotFound) {
-					return status.Error(codes.Unavailable, "存储配置校验失败")
-				}
-			}
-		}
-		return tx.WithContext(ctx).Create(&attach).Error
-	})
-	if txErr != nil {
-		logger.Component("resource.server").Error(ctx, "save attach metadata failed",
-			logger.Event("resource.attach.save.failed"),
-			logger.Err(txErr),
-		)
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if cleanupErr := provider.DeleteObject(cleanupCtx, ossFile.Name); cleanupErr != nil {
-			logger.Component("resource.server").Error(ctx, "upload compensation delete object failed",
-				logger.Event("resource.attach.compensation.failed"),
-				logger.String("object_name", ossFile.Name),
-				logger.Err(cleanupErr),
-			)
-			return nil, status.Error(codes.Internal, "附件登记失败且对象清理失败，请联系管理员核对孤立对象")
-		}
-		if st, ok := status.FromError(txErr); ok && st.Code() == codes.FailedPrecondition {
-			return nil, txErr
-		}
-		return nil, status.Error(codes.Internal, "附件登记失败，上传对象已清理，请重试")
-	}
-	return &resourcev1.PutFileResponse{Attach: toProtoAttach(attach)}, nil
-
-}
-
-// GetPresignedURL 生成当前租户隔离对象的预签名上传（PUT）或下载（GET）链接。
+// GetPresignedURL 生成当前租户隔离对象的预签名上传（PUT）或下载（GET）直链。
 func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.GetPresignedURLRequest) (*resourcev1.GetPresignedURLResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "请求参数不能为空", "Request parameters are required"))
@@ -216,19 +69,27 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 		if filename == "" {
 			return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "缺少 filename 参数", "The filename parameter is required"))
 		}
-		provider, err := s.resolveProvider(ctx, "")
+		provider, _, cfg, err := s.uploadStorageWithConfig(ctx, s.svcCtx.DB, "")
 		if err != nil {
 			return nil, err
+		}
+		if _, ok := provider.(oss.DirectPresigner); !ok {
+			return nil, status.Error(codes.FailedPrecondition, i18n.Text(ctx,
+				"当前租户尚未启用支持预签名直传的 S3/MinIO 对象存储，请先在「对象存储」配置并启用",
+				"Current tenant does not have an active S3/MinIO storage supporting presigned uploads",
+			))
 		}
 		objectKey, uploadURL, pErr := provider.PresignedPutURL(ctx, filename, expires)
 		if pErr != nil {
 			return nil, xerr.ToGrpcError(pErr)
 		}
 		return &resourcev1.GetPresignedURLResponse{
-			ObjectKey: objectKey,
-			Url:       uploadURL,
-			Method:    http.MethodPut,
-			Expires:   int64(expires.Seconds()),
+			ObjectKey:     objectKey,
+			Url:           uploadURL,
+			Method:        http.MethodPut,
+			Expires:       int64(expires.Seconds()),
+			Direct:        true,
+			StorageDriver: normalizeDriver(cfg.Driver),
 		}, nil
 
 	case http.MethodGet:
@@ -261,46 +122,27 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 		if aErr != nil {
 			return nil, aErr
 		}
-
-		var (
-			downloadURL   string
-			pErr          error
-			direct        bool
-			storageDriver = cfg.Driver
-		)
-		if dp, ok := provider.(oss.DirectPresigner); ok {
-			safeCT := normalizePresignResponseContentType(attach.ContentType)
-			opts := oss.PresignGetOptions{
-				ResponseContentType: safeCT,
-			}
-			if disposition == "attachment" {
-				opts.ResponseContentDisposition = formatAttachmentContentDisposition(attach.OriginalName)
-			} else if disposition == "inline" {
-				if isSafeInlineContentType(safeCT) {
-					opts.ResponseContentDisposition = "inline"
-				} else {
-					opts.ResponseContentDisposition = formatAttachmentContentDisposition(attach.OriginalName)
-				}
-			}
-			downloadURL, pErr = dp.PresignedGetURLWithOptions(ctx, attach.Name, expires, opts)
-			direct = true
-		} else if local, ok := provider.(*oss.LocalProvider); ok {
-			var opts oss.PresignGetOptions
-			if disposition != "" {
-				opts.ResponseContentDisposition = disposition
-			}
-			rawURL, err := local.PresignedGetURLWithOptions(ctx, attach.Name, expires, opts)
-			if err != nil {
-				pErr = err
-			} else {
-				downloadURL = localSignedLink(attach.Name, rawURL)
-			}
-			direct = false
-			storageDriver = oss.DriverLocal
-		} else {
-			downloadURL, pErr = provider.PresignedGetURL(ctx, attach.Name, expires)
-			direct = false
+		dp, ok := provider.(oss.DirectPresigner)
+		if !ok {
+			return nil, status.Error(codes.FailedPrecondition, i18n.Text(ctx,
+				"当前存储驱动不支持 S3/MinIO 预签名直链",
+				"Current storage driver does not support S3/MinIO presigned URLs",
+			))
 		}
+		safeCT := normalizePresignResponseContentType(attach.ContentType)
+		opts := oss.PresignGetOptions{
+			ResponseContentType: safeCT,
+		}
+		if disposition == "attachment" {
+			opts.ResponseContentDisposition = formatAttachmentContentDisposition(attach.OriginalName)
+		} else if disposition == "inline" {
+			if isSafeInlineContentType(safeCT) {
+				opts.ResponseContentDisposition = "inline"
+			} else {
+				opts.ResponseContentDisposition = formatAttachmentContentDisposition(attach.OriginalName)
+			}
+		}
+		downloadURL, pErr := dp.PresignedGetURLWithOptions(ctx, attach.Name, expires, opts)
 		if pErr != nil {
 			return nil, xerr.ToGrpcError(pErr)
 		}
@@ -309,8 +151,8 @@ func (s *ResourceServer) GetPresignedURL(ctx context.Context, req *resourcev1.Ge
 			Url:           downloadURL,
 			Method:        http.MethodGet,
 			Expires:       int64(expires.Seconds()),
-			Direct:        direct,
-			StorageDriver: storageDriver,
+			Direct:        true,
+			StorageDriver: normalizeDriver(cfg.Driver),
 		}, nil
 
 	default:
@@ -450,7 +292,7 @@ func (s *ResourceServer) ListOssConfigs(ctx context.Context, req *resourcev1.Lis
 	}, nil
 }
 
-// GetUploadChannel 查询当前租户有效上传通道能力与单文件上限（严禁返回任何密钥、内网端点或桶名）。
+// GetUploadChannel 查询当前租户有效 S3/MinIO 直传通道能力与单文件上限（严禁返回任何密钥、内网端点或桶名）。
 func (s *ResourceServer) GetUploadChannel(ctx context.Context, _ *resourcev1.GetUploadChannelRequest) (*resourcev1.GetUploadChannelResponse, error) {
 	if _, err := jwt.RequireTenantClaims(ctx); err != nil {
 		return nil, err
@@ -459,23 +301,17 @@ func (s *ResourceServer) GetUploadChannel(ctx context.Context, _ *resourcev1.Get
 	if err != nil {
 		return nil, err
 	}
-	storageDriver := normalizeDriver(cfg.Driver)
-	if storageDriver == "" {
-		storageDriver = oss.DriverMemory
-	}
-	if _, isDirect := provider.(oss.DirectPresigner); isDirect {
-		return &resourcev1.GetUploadChannelResponse{
-			Mode:          "presigned_put",
-			StorageDriver: storageDriver,
-			OssCode:       ossCode,
-			MaxFileSize:   effectiveDirectMaxFileSize(cfg),
-		}, nil
+	if _, isDirect := provider.(oss.DirectPresigner); !isDirect {
+		return nil, status.Error(codes.FailedPrecondition, i18n.Text(ctx,
+			"当前租户尚未启用支持预签名直传的 S3/MinIO 对象存储，请先在「对象存储」配置并启用",
+			"Current tenant does not have an active S3/MinIO storage supporting presigned uploads",
+		))
 	}
 	return &resourcev1.GetUploadChannelResponse{
-		Mode:          "proxy",
-		StorageDriver: storageDriver,
+		Mode:          "presigned_put",
+		StorageDriver: normalizeDriver(cfg.Driver),
 		OssCode:       ossCode,
-		MaxFileSize:   oss.DefaultMaxFileSize,
+		MaxFileSize:   effectiveDirectMaxFileSize(cfg),
 	}, nil
 }
 

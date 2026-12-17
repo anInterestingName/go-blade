@@ -2,17 +2,14 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"context"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	"github.com/go-blade/pkg/crypto"
-	"github.com/go-blade/pkg/i18n"
 	"github.com/go-blade/pkg/oss"
 	"github.com/go-blade/pkg/response"
 	"github.com/go-blade/pkg/snowflake"
@@ -23,79 +20,6 @@ import (
 )
 
 const errResourceUnavailable = "下游 Resource 资源服务不可用"
-
-// handlePutFile 代理上传文件并落盘附件元数据，资源服务未配置时明确返回可重试失败。
-func handlePutFile(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if svcCtx.ResourceClient == nil {
-			response.ResultResponse(r.Context(), w, nil, xerr.NewCodeError(xerr.ServiceUnavailable, errResourceUnavailable))
-			return
-		}
-		ctx := r.Context()
-		if headerTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderTenantID)); headerTenant != "" && tenant.FromTenant(ctx) == tenant.DefaultTenantID {
-			ctx = tenant.WithTenant(ctx, headerTenant)
-		}
-
-		r.Body = http.MaxBytesReader(w, r.Body, oss.DefaultMaxFileSize+65536)
-		if err := r.ParseMultipartForm(oss.DefaultMaxFileSize); err != nil {
-			response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "解析上传表单失败，请确认使用 multipart/form-data 格式且文件未超限", "Could not read the upload form. Use multipart/form-data and check the file size."))
-			return
-		}
-		if r.MultipartForm != nil {
-			defer func() {
-				_ = r.MultipartForm.RemoveAll()
-			}()
-		}
-
-		file, header, err := r.FormFile("file")
-		if err != nil {
-			response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "未找到上传文件字段 file", "The upload form must include a file field"))
-			return
-		}
-		defer func() {
-			_ = file.Close()
-		}()
-
-		limited := io.LimitReader(file, oss.DefaultMaxFileSize+1)
-		data, err := io.ReadAll(limited)
-		if err != nil {
-			response.ResultResponse(ctx, w, nil, xerr.NewLocalizedCodeError(ctx, xerr.RequestParamError, "读取上传文件内容失败", "Could not read the uploaded file"))
-			return
-		}
-		if int64(len(data)) > oss.DefaultMaxFileSize {
-			message := fmt.Sprintf(i18n.Text(ctx, "文件大小超出限制（最大允许 %d 字节）", "The file exceeds the limit of %d bytes"), oss.DefaultMaxFileSize)
-			response.ResultResponse(ctx, w, nil, xerr.NewCodeError(xerr.RequestParamError, message))
-			return
-		}
-
-		contentType := header.Header.Get("Content-Type")
-		ossCode := strings.TrimSpace(r.URL.Query().Get("code"))
-		if ossCode == "" {
-			ossCode = strings.TrimSpace(r.FormValue("code"))
-		}
-		remark := r.FormValue("remark")
-
-		rpcResp, err := svcCtx.ResourceClient.PutFile(ctx, &resourcev1.PutFileRequest{
-			OriginalFilename: header.Filename,
-			Content:          data,
-			Size:             int64(len(data)),
-			ContentType:      contentType,
-			OssCode:          ossCode,
-			Remark:           remark,
-		})
-		if err != nil {
-			response.ResultResponse(ctx, w, nil, err)
-			return
-		}
-
-		a := rpcResp.GetAttach()
-		if a == nil {
-			response.ResultResponse(ctx, w, nil, nil)
-			return
-		}
-		response.ResultResponse(ctx, w, toAttachInfoVO(a), nil)
-	}
-}
 
 func toAttachInfoVO(a *resourcev1.AttachInfo) *AttachInfoVO {
 	if a == nil {

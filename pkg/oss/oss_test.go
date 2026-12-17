@@ -97,113 +97,56 @@ func TestBuildTenantObjectKey_TenantIsolationAndSecurity(t *testing.T) {
 	}
 }
 
-func TestLocalProvider_MemoryAndFilesystem(t *testing.T) {
-	ctx := tenant.WithTenant(context.Background(), "100001")
-
-	t.Run("MemoryDriver", func(t *testing.T) {
-		provider, err := NewProvider(Config{
-			Driver:      DriverMemory,
-			Endpoint:    "http://127.0.0.1:9000",
-			BucketName:  "blade-mem",
-			MaxFileSize: 1024, // 1KB 限制
+func TestNewProvider_RejectsUnsupportedDrivers(t *testing.T) {
+	unsupported := []string{"", "local", "LOCAL", "memory", "Memory", "ftp", "unknown"}
+	for _, driver := range unsupported {
+		p, err := NewProvider(Config{
+			Driver:               driver,
+			Endpoint:             "http://127.0.0.1:9000",
+			AccessKey:            "test-ak",
+			SecretKey:            "test-sk",
+			BucketName:           "blade",
+			AllowPrivateEndpoint: true,
 		})
-		if err != nil {
-			t.Fatalf("NewProvider failed: %v", err)
+		if p != nil || err == nil {
+			t.Fatalf("NewProvider(%q) expected error and nil provider, got provider=%v err=%v", driver, p, err)
 		}
+		ce, ok := err.(*xerr.CodeError)
+		if !ok || ce.Code != xerr.RequestParamError {
+			t.Fatalf("NewProvider(%q) expected RequestParamError(400), got %v", driver, err)
+		}
+	}
 
-		payload := []byte("hello blade memory oss")
-		ossFile, err := provider.PutObject(ctx, "hello.txt", bytes.NewReader(payload), int64(len(payload)), "text/plain")
-		if err != nil {
-			t.Fatalf("PutObject failed: %v", err)
-		}
-		if !strings.HasPrefix(ossFile.Name, "100001/") || !strings.HasSuffix(ossFile.Name, "_hello.txt") {
-			t.Fatalf("unexpected object key: %s", ossFile.Name)
-		}
-		if ossFile.Size != int64(len(payload)) {
-			t.Fatalf("expected size %d, got %d", len(payload), ossFile.Size)
-		}
-
-		// GetObject
-		rc, err := provider.GetObject(ctx, ossFile.Name)
-		if err != nil {
-			t.Fatalf("GetObject failed: %v", err)
-		}
-		gotBytes, err := io.ReadAll(rc)
-		_ = rc.Close()
-		if err != nil || !bytes.Equal(gotBytes, payload) {
-			t.Fatalf("GetObject content mismatch, got %q, want %q", string(gotBytes), string(payload))
-		}
-
-		// PresignedPutURL & PresignedGetURL
-		putKey, putURL, err := provider.PresignedPutURL(ctx, "photo.jpg", 10*time.Minute)
-		if err != nil {
-			t.Fatalf("PresignedPutURL failed: %v", err)
-		}
-		if !strings.HasPrefix(putKey, "100001/") || !strings.Contains(putURL, "X-Blade-Signature=") {
-			t.Fatalf("unexpected presigned put result: key=%s, url=%s", putKey, putURL)
-		}
-
-		getURL, err := provider.PresignedGetURL(ctx, ossFile.Name, 10*time.Minute)
-		if err != nil || !strings.Contains(getURL, "X-Blade-Signature=") {
-			t.Fatalf("PresignedGetURL failed: url=%s, err=%v", getURL, err)
-		}
-
-		// 超大文件拦截（声明大小超限 & 实际流大小超限）
-		oversize := bytes.Repeat([]byte("a"), 2048)
-		if _, err := provider.PutObject(ctx, "big.txt", bytes.NewReader(oversize), int64(len(oversize)), "text/plain"); err == nil {
-			t.Fatalf("expected error for oversized file, got nil")
-		}
-		// 伪造 size=10 但实际发送 2048 字节
-		if _, err := provider.PutObject(ctx, "spoof.txt", bytes.NewReader(oversize), 10, "text/plain"); err == nil {
-			t.Fatalf("expected error when stream exceeds MaxFileSize despite small declared size")
-		}
-
-		// DeleteObject
-		if err := provider.DeleteObject(ctx, ossFile.Name); err != nil {
-			t.Fatalf("DeleteObject failed: %v", err)
-		}
-		if _, err := provider.GetObject(ctx, ossFile.Name); err == nil {
-			t.Fatalf("expected NotFound error after DeleteObject, got nil")
-		}
-	})
-
-	t.Run("FilesystemDriver", func(t *testing.T) {
-		tempDir := t.TempDir()
-		provider, err := NewProvider(Config{
-			Driver:     DriverLocal,
-			BaseDir:    tempDir,
-			Endpoint:   "http://localhost:8080",
-			BucketName: "blade-local",
+	// NewS3Provider 显式拒绝 local / memory 等非 S3 驱动
+	for _, driver := range []string{"local", "memory", "unknown"} {
+		p, err := NewS3Provider(Config{
+			Driver:               driver,
+			Endpoint:             "http://127.0.0.1:9000",
+			AccessKey:            "test-ak",
+			SecretKey:            "test-sk",
+			BucketName:           "blade",
+			AllowPrivateEndpoint: true,
 		})
-		if err != nil {
-			t.Fatalf("NewProvider local failed: %v", err)
+		if p != nil || err == nil {
+			t.Fatalf("NewS3Provider(%q) expected error and nil provider, got provider=%v err=%v", driver, p, err)
 		}
+		ce, ok := err.(*xerr.CodeError)
+		if !ok || ce.Code != xerr.RequestParamError {
+			t.Fatalf("NewS3Provider(%q) expected RequestParamError(400), got %v", driver, err)
+		}
+	}
 
-		content := []byte("filesystem oss content")
-		ossFile, err := provider.PutObject(ctx, "doc.pdf", bytes.NewReader(content), int64(len(content)), "application/pdf")
-		if err != nil {
-			t.Fatalf("PutObject local failed: %v", err)
-		}
-
-		rc, err := provider.GetObject(ctx, ossFile.Name)
-		if err != nil {
-			t.Fatalf("GetObject local failed: %v", err)
-		}
-		readBack, _ := io.ReadAll(rc)
-		_ = rc.Close()
-		if !bytes.Equal(readBack, content) {
-			t.Fatalf("local file content mismatch")
-		}
-
-		// 校验 GetObject 路径穿越拦截
-		if _, err := provider.GetObject(ctx, "../../etc/passwd"); err == nil {
-			t.Fatalf("expected path traversal rejection in GetObject")
-		}
-
-		if err := provider.DeleteObject(ctx, ossFile.Name); err != nil {
-			t.Fatalf("DeleteObject local failed: %v", err)
-		}
+	// NewS3Provider 允许空 Driver 自动归入 DriverS3
+	p, err := NewS3Provider(Config{
+		Endpoint:             "http://127.0.0.1:9000",
+		AccessKey:            "test-ak",
+		SecretKey:            "test-sk",
+		BucketName:           "blade",
+		AllowPrivateEndpoint: true,
 	})
+	if err != nil || p == nil || p.cfg.Driver != DriverS3 {
+		t.Fatalf("NewS3Provider with empty driver expected DriverS3, got p=%+v err=%v", p, err)
+	}
 }
 
 func TestS3Provider_WithMockS3Server(t *testing.T) {
@@ -510,25 +453,35 @@ func FuzzBuildTenantObjectKey_NoPathTraversal(f *testing.F) {
 	})
 }
 
-func TestProviders_StatObject_S3HeadAndLocal(t *testing.T) {
+func TestS3Provider_StatObject_HeadAndETag(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), "200002")
 
-	// 1. S3Provider.StatObject 必须发起 HTTP HEAD（零 GET 传输），正确映射 200 / 404。
+	// S3Provider.StatObject 必须发起 HTTP HEAD（零 GET 传输），正确映射 200 / 404 与 ETag 规范化。
 	var headCalls, getCalls atomic.Int32
-	storage := map[string][]byte{
-		"/blade-bucket/200002/20261210/1_cover.png": []byte("png-bytes"),
+	type statFixture struct {
+		data []byte
+		etag string
+	}
+	storage := map[string]statFixture{
+		"/blade-bucket/200002/20261210/1_cover.png":  {data: []byte("png-bytes"), etag: `"d41d8cd98f00b204e9800998ecf8427e"`},
+		"/blade-bucket/200002/20261210/2_padded.png": {data: []byte("padded"), etag: `  " abcdef123456-2 "  `},
+		"/blade-bucket/200002/20261210/3_raw.png":    {data: []byte("raw"), etag: `plain-etag`},
+		"/blade-bucket/200002/20261210/4_empty.png":  {data: []byte("empty"), etag: `""`},
 	}
 	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodHead:
 			headCalls.Add(1)
-			data, ok := storage[r.URL.Path]
+			item, ok := storage[r.URL.Path]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(item.data)))
+			if item.etag != "" {
+				w.Header().Set("ETag", item.etag)
+			}
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			getCalls.Add(1)
@@ -550,40 +503,27 @@ func TestProviders_StatObject_S3HeadAndLocal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewS3Provider failed: %v", err)
 	}
+
 	info, err := s3p.StatObject(ctx, "200002/20261210/1_cover.png")
-	if err != nil || info == nil || info.Size != 9 || info.ContentType != "image/png" {
+	if err != nil || info == nil || info.Size != 9 || info.ContentType != "image/png" || info.ETag != "d41d8cd98f00b204e9800998ecf8427e" {
 		t.Fatalf("S3 StatObject unexpected: info=%+v err=%v", info, err)
+	}
+	infoPadded, err := s3p.StatObject(ctx, "200002/20261210/2_padded.png")
+	if err != nil || infoPadded == nil || infoPadded.ETag != "abcdef123456-2" {
+		t.Fatalf("S3 StatObject padded ETag unexpected: info=%+v err=%v", infoPadded, err)
+	}
+	infoRaw, err := s3p.StatObject(ctx, "200002/20261210/3_raw.png")
+	if err != nil || infoRaw == nil || infoRaw.ETag != "plain-etag" {
+		t.Fatalf("S3 StatObject raw ETag unexpected: info=%+v err=%v", infoRaw, err)
+	}
+	infoEmpty, err := s3p.StatObject(ctx, "200002/20261210/4_empty.png")
+	if err != nil || infoEmpty == nil || infoEmpty.ETag != "" {
+		t.Fatalf("S3 StatObject empty ETag unexpected: info=%+v err=%v", infoEmpty, err)
 	}
 	if _, err := s3p.StatObject(ctx, "200002/20261210/missing.png"); err == nil {
 		t.Fatalf("expected 404 error from S3 StatObject")
 	}
-	if headCalls.Load() != 2 || getCalls.Load() != 0 {
-		t.Fatalf("expected 2 HEAD calls and 0 GET calls, got head=%d get=%d", headCalls.Load(), getCalls.Load())
-	}
-
-	// 2. LocalProvider (local & memory) StatObject
-	localP, err := NewLocalProvider(Config{Driver: DriverLocal, BaseDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("NewLocalProvider failed: %v", err)
-	}
-	upLocal, err := localP.PutObject(ctx, "a.png", bytes.NewReader([]byte("hello")), 5, "image/png")
-	if err != nil {
-		t.Fatalf("PutObject failed: %v", err)
-	}
-	localInfo, err := localP.StatObject(ctx, upLocal.Name)
-	if err != nil || localInfo.Size != 5 {
-		t.Fatalf("Local StatObject failed: info=%+v err=%v", localInfo, err)
-	}
-	memP, err := NewLocalProvider(Config{Driver: DriverMemory})
-	if err != nil {
-		t.Fatalf("NewLocalProvider memory failed: %v", err)
-	}
-	upMem, err := memP.PutObject(ctx, "b.png", bytes.NewReader([]byte("abcdef")), 6, "image/png")
-	if err != nil {
-		t.Fatalf("memory PutObject failed: %v", err)
-	}
-	memInfo, err := memP.StatObject(ctx, upMem.Name)
-	if err != nil || memInfo.Size != 6 {
-		t.Fatalf("Memory StatObject failed: info=%+v err=%v", memInfo, err)
+	if headCalls.Load() != 5 || getCalls.Load() != 0 {
+		t.Fatalf("expected 5 HEAD calls and 0 GET calls, got head=%d get=%d", headCalls.Load(), getCalls.Load())
 	}
 }
