@@ -453,11 +453,14 @@ DB:
 MQ:
   Enabled: %t
   Driver: redis
-OSS:
-  Driver: memory
-  BucketName: blade-test
 `, !minimal, postgresDSN("blade_runtime:blade-local-runtime", "postgres:5432"), !minimal)
 }
+
+const resourceStorageConfig = `OSS:
+  AllowedEndpointHosts:
+    - minio:9000
+CryptoMasterKey: integration-resource-crypto-master-key
+`
 
 func nacosServiceConfig(service string) string {
 	config := fmt.Sprintf(`Name: %s-api
@@ -534,13 +537,7 @@ Upstreams:
     NonBlock: true
 `
 	case "resource":
-		config += `OSS:
-  Driver: memory
-  BucketName: blade-test
-  AllowedEndpointHosts:
-    - minio:9000
-CryptoMasterKey: integration-resource-crypto-master-key
-`
+		config += resourceStorageConfig
 	}
 	if service == "auth" {
 		config += `Auth:
@@ -555,9 +552,9 @@ func postgresDSN(credentials, address string) string {
 }
 
 func runtimeConfig(service string, minimal bool) string {
-	config := fmt.Sprintf("Name: test-%s\nHost: 0.0.0.0\nPort: 8080\nMode: test\nTimeout: 10000\nAuth:\n  AccessSecret: integration-secret-for-five-services\n  AccessExpire: 3600\n  RefreshExpire: 86400\n  Issuer: blade\nRedis:\n  Enabled: %t\n  Host: redis:6379\n  Type: node\nDB:\n  Driver: postgres\n  DSN: %s\nMQ:\n  Enabled: %t\n  Driver: redis\n  ServiceName: test-%s\nOSS:\n  Driver: memory\n  BucketName: blade-test\n", service, !minimal, postgresDSN("blade_runtime:blade-local-runtime", "postgres:5432"), !minimal, service)
+	config := fmt.Sprintf("Name: test-%s\nHost: 0.0.0.0\nPort: 8080\nMode: test\nTimeout: 10000\nAuth:\n  AccessSecret: integration-secret-for-five-services\n  AccessExpire: 3600\n  RefreshExpire: 86400\n  Issuer: blade\nRedis:\n  Enabled: %t\n  Host: redis:6379\n  Type: node\nDB:\n  Driver: postgres\n  DSN: %s\nMQ:\n  Enabled: %t\n  Driver: redis\n  ServiceName: test-%s\n", service, !minimal, postgresDSN("blade_runtime:blade-local-runtime", "postgres:5432"), !minimal, service)
 	if service == "resource" {
-		config += "  AllowedEndpointHosts:\n    - minio:9000\nCryptoMasterKey: integration-resource-crypto-master-key\n"
+		config += resourceStorageConfig
 	}
 	if service == "gateway" {
 		config = strings.Replace(config, "Auth:\n", "Auth:\n  Whitelist:\n    - /blade-auth/oauth/captcha\n    - /blade-auth/oauth/token\n    - /blade-auth/oauth/refresh-token\n", 1)

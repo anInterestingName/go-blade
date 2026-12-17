@@ -11,6 +11,9 @@ func TestRuntimeConfig(t *testing.T) {
 	for _, service := range runtimeServices {
 		for _, minimal := range []bool{false, true} {
 			config := runtimeConfig(service, minimal)
+			if strings.Contains(config, "Driver: memory") {
+				t.Fatalf("%s minimal=%t 启用了已移除的内存对象存储驱动", service, minimal)
+			}
 			if service == "ai" && !strings.Contains(config, "Target: system:9000") {
 				t.Fatal("AI 缺少 System 权限 RPC")
 			}
@@ -59,6 +62,9 @@ func TestNacosIntegrationConfigs(t *testing.T) {
 
 	for _, minimal := range []bool{false, true} {
 		common := nacosCommonConfig(minimal)
+		if strings.Contains(common, "OSS:") {
+			t.Fatal("通用配置不应设置 Resource 的对象存储驱动")
+		}
 		if !strings.Contains(common, "RPCSecurityGroup: BLADE_RPC") {
 			t.Fatal("common 配置必须启用 BLADE_RPC 机器鉴权分组")
 		}
@@ -84,6 +90,9 @@ func TestNacosIntegrationConfigs(t *testing.T) {
 	}
 
 	resCfg := nacosServiceConfig("resource")
+	if strings.Contains(resCfg, "Driver: memory") {
+		t.Fatal("resource 配置不能启用已移除的内存对象存储驱动")
+	}
 	if !strings.Contains(resCfg, "minio:9000") || !strings.Contains(resCfg, "CryptoMasterKey:") {
 		t.Fatal("resource 配置缺少 MinIO 允许主机或 CryptoMasterKey")
 	}
