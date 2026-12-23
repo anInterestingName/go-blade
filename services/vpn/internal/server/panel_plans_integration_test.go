@@ -66,7 +66,7 @@ func bindingTestPlan(t *testing.T, ctx context.Context, s *Server, code, pool st
 		Code: code, Terms: &v1.PlanTerms{Name: code, DurationDays: 30, QuotaBytes: 1000, PoolKey: pool},
 	})
 	checkErr(t, err)
-	published, err := s.PublishPlan(ctx, &v1.PlanRevisionRequest{Id: draft.Id, Revision: draft.Revision})
+	published, err := publishLegacyPlanFixture(s, ctx, &v1.PlanRevisionRequest{Id: draft.Id, Revision: draft.Revision})
 	checkErr(t, err)
 	return published
 }

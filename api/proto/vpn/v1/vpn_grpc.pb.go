@@ -25,6 +25,11 @@ const (
 	VPNService_SavePanel_FullMethodName                 = "/vpn.v1.VPNService/SavePanel"
 	VPNService_DeletePanel_FullMethodName               = "/vpn.v1.VPNService/DeletePanel"
 	VPNService_ProbePanel_FullMethodName                = "/vpn.v1.VPNService/ProbePanel"
+	VPNService_GetPanelInbounds_FullMethodName          = "/vpn.v1.VPNService/GetPanelInbounds"
+	VPNService_RefreshPanelInbounds_FullMethodName      = "/vpn.v1.VPNService/RefreshPanelInbounds"
+	VPNService_ListInboundReview_FullMethodName         = "/vpn.v1.VPNService/ListInboundReview"
+	VPNService_ApplyInboundReview_FullMethodName        = "/vpn.v1.VPNService/ApplyInboundReview"
+	VPNService_SetInboundRollout_FullMethodName         = "/vpn.v1.VPNService/SetInboundRollout"
 	VPNService_ListClaimableAccounts_FullMethodName     = "/vpn.v1.VPNService/ListClaimableAccounts"
 	VPNService_PreviewAccount_FullMethodName            = "/vpn.v1.VPNService/PreviewAccount"
 	VPNService_BindAccount_FullMethodName               = "/vpn.v1.VPNService/BindAccount"
@@ -44,6 +49,7 @@ const (
 	VPNService_SavePlanDraft_FullMethodName             = "/vpn.v1.VPNService/SavePlanDraft"
 	VPNService_PublishPlan_FullMethodName               = "/vpn.v1.VPNService/PublishPlan"
 	VPNService_RetirePlan_FullMethodName                = "/vpn.v1.VPNService/RetirePlan"
+	VPNService_ListPlanInboundOptions_FullMethodName    = "/vpn.v1.VPNService/ListPlanInboundOptions"
 	VPNService_ListPanelPlanBindings_FullMethodName     = "/vpn.v1.VPNService/ListPanelPlanBindings"
 	VPNService_ListPanelBindablePlans_FullMethodName    = "/vpn.v1.VPNService/ListPanelBindablePlans"
 	VPNService_SetPanelPlanBinding_FullMethodName       = "/vpn.v1.VPNService/SetPanelPlanBinding"
@@ -73,6 +79,16 @@ type VPNServiceClient interface {
 	DeletePanel(ctx context.Context, in *PanelRevisionRequest, opts ...grpc.CallOption) (*PanelView, error)
 	// ProbePanel 使用新令牌测试面板并保存采样。
 	ProbePanel(ctx context.Context, in *PanelIDRequest, opts ...grpc.CallOption) (*PanelView, error)
+	// GetPanelInbounds 查询已保存的面板入站目录。
+	GetPanelInbounds(ctx context.Context, in *PanelIDRequest, opts ...grpc.CallOption) (*PanelInboundCatalog, error)
+	// RefreshPanelInbounds 使用受管凭据采样并保存面板入站目录。
+	RefreshPanelInbounds(ctx context.Context, in *PanelIDRequest, opts ...grpc.CallOption) (*PanelInboundCatalog, error)
+	// ListInboundReview 分页预览面板账户、权益影响及历史核对结果。
+	ListInboundReview(ctx context.Context, in *InboundReviewListRequest, opts ...grpc.CallOption) (*InboundReviewPage, error)
+	// ApplyInboundReview 记录或重试指定账户的节点核对，账号写入后独立回读。
+	ApplyInboundReview(ctx context.Context, in *InboundReviewRequest, opts ...grpc.CallOption) (*InboundReviewResult, error)
+	// SetInboundRollout 确认入口隔离，或在授权核对与连通性验证后完成上架。
+	SetInboundRollout(ctx context.Context, in *InboundRolloutRequest, opts ...grpc.CallOption) (*PanelInboundCatalog, error)
 	// ListClaimableAccounts 查询指定面板尚未纳管的远端用户名。
 	ListClaimableAccounts(ctx context.Context, in *ListClaimableAccountsRequest, opts ...grpc.CallOption) (*ListClaimableAccountsResponse, error)
 	// PreviewAccount 预览固定面板的现有账户及拟绑定归属。
@@ -111,6 +127,8 @@ type VPNServiceClient interface {
 	PublishPlan(ctx context.Context, in *PlanRevisionRequest, opts ...grpc.CallOption) (*PlanView, error)
 	// RetirePlan 停售套餐并保留其历史。
 	RetirePlan(ctx context.Context, in *PlanRevisionRequest, opts ...grpc.CallOption) (*PlanView, error)
+	// ListPlanInboundOptions 查询当前套餐已绑定面板的可选入站。
+	ListPlanInboundOptions(ctx context.Context, in *PlanIDRequest, opts ...grpc.CallOption) (*PlanInboundOptions, error)
 	// ListPanelPlanBindings 查询面板在目标租户的套餐绑定。
 	ListPanelPlanBindings(ctx context.Context, in *PanelTenantPageRequest, opts ...grpc.CallOption) (*ListPanelPlanBindingsResponse, error)
 	// ListPanelBindablePlans 查询目标租户可配置绑定的套餐。
@@ -193,6 +211,56 @@ func (c *vPNServiceClient) ProbePanel(ctx context.Context, in *PanelIDRequest, o
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PanelView)
 	err := c.cc.Invoke(ctx, VPNService_ProbePanel_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) GetPanelInbounds(ctx context.Context, in *PanelIDRequest, opts ...grpc.CallOption) (*PanelInboundCatalog, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PanelInboundCatalog)
+	err := c.cc.Invoke(ctx, VPNService_GetPanelInbounds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) RefreshPanelInbounds(ctx context.Context, in *PanelIDRequest, opts ...grpc.CallOption) (*PanelInboundCatalog, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PanelInboundCatalog)
+	err := c.cc.Invoke(ctx, VPNService_RefreshPanelInbounds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) ListInboundReview(ctx context.Context, in *InboundReviewListRequest, opts ...grpc.CallOption) (*InboundReviewPage, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InboundReviewPage)
+	err := c.cc.Invoke(ctx, VPNService_ListInboundReview_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) ApplyInboundReview(ctx context.Context, in *InboundReviewRequest, opts ...grpc.CallOption) (*InboundReviewResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InboundReviewResult)
+	err := c.cc.Invoke(ctx, VPNService_ApplyInboundReview_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vPNServiceClient) SetInboundRollout(ctx context.Context, in *InboundRolloutRequest, opts ...grpc.CallOption) (*PanelInboundCatalog, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PanelInboundCatalog)
+	err := c.cc.Invoke(ctx, VPNService_SetInboundRollout_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -389,6 +457,16 @@ func (c *vPNServiceClient) RetirePlan(ctx context.Context, in *PlanRevisionReque
 	return out, nil
 }
 
+func (c *vPNServiceClient) ListPlanInboundOptions(ctx context.Context, in *PlanIDRequest, opts ...grpc.CallOption) (*PlanInboundOptions, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PlanInboundOptions)
+	err := c.cc.Invoke(ctx, VPNService_ListPlanInboundOptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *vPNServiceClient) ListPanelPlanBindings(ctx context.Context, in *PanelTenantPageRequest, opts ...grpc.CallOption) (*ListPanelPlanBindingsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListPanelPlanBindingsResponse)
@@ -497,6 +575,16 @@ type VPNServiceServer interface {
 	DeletePanel(context.Context, *PanelRevisionRequest) (*PanelView, error)
 	// ProbePanel 使用新令牌测试面板并保存采样。
 	ProbePanel(context.Context, *PanelIDRequest) (*PanelView, error)
+	// GetPanelInbounds 查询已保存的面板入站目录。
+	GetPanelInbounds(context.Context, *PanelIDRequest) (*PanelInboundCatalog, error)
+	// RefreshPanelInbounds 使用受管凭据采样并保存面板入站目录。
+	RefreshPanelInbounds(context.Context, *PanelIDRequest) (*PanelInboundCatalog, error)
+	// ListInboundReview 分页预览面板账户、权益影响及历史核对结果。
+	ListInboundReview(context.Context, *InboundReviewListRequest) (*InboundReviewPage, error)
+	// ApplyInboundReview 记录或重试指定账户的节点核对，账号写入后独立回读。
+	ApplyInboundReview(context.Context, *InboundReviewRequest) (*InboundReviewResult, error)
+	// SetInboundRollout 确认入口隔离，或在授权核对与连通性验证后完成上架。
+	SetInboundRollout(context.Context, *InboundRolloutRequest) (*PanelInboundCatalog, error)
 	// ListClaimableAccounts 查询指定面板尚未纳管的远端用户名。
 	ListClaimableAccounts(context.Context, *ListClaimableAccountsRequest) (*ListClaimableAccountsResponse, error)
 	// PreviewAccount 预览固定面板的现有账户及拟绑定归属。
@@ -535,6 +623,8 @@ type VPNServiceServer interface {
 	PublishPlan(context.Context, *PlanRevisionRequest) (*PlanView, error)
 	// RetirePlan 停售套餐并保留其历史。
 	RetirePlan(context.Context, *PlanRevisionRequest) (*PlanView, error)
+	// ListPlanInboundOptions 查询当前套餐已绑定面板的可选入站。
+	ListPlanInboundOptions(context.Context, *PlanIDRequest) (*PlanInboundOptions, error)
 	// ListPanelPlanBindings 查询面板在目标租户的套餐绑定。
 	ListPanelPlanBindings(context.Context, *PanelTenantPageRequest) (*ListPanelPlanBindingsResponse, error)
 	// ListPanelBindablePlans 查询目标租户可配置绑定的套餐。
@@ -580,6 +670,21 @@ func (UnimplementedVPNServiceServer) DeletePanel(context.Context, *PanelRevision
 }
 func (UnimplementedVPNServiceServer) ProbePanel(context.Context, *PanelIDRequest) (*PanelView, error) {
 	return nil, status.Error(codes.Unimplemented, "method ProbePanel not implemented")
+}
+func (UnimplementedVPNServiceServer) GetPanelInbounds(context.Context, *PanelIDRequest) (*PanelInboundCatalog, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPanelInbounds not implemented")
+}
+func (UnimplementedVPNServiceServer) RefreshPanelInbounds(context.Context, *PanelIDRequest) (*PanelInboundCatalog, error) {
+	return nil, status.Error(codes.Unimplemented, "method RefreshPanelInbounds not implemented")
+}
+func (UnimplementedVPNServiceServer) ListInboundReview(context.Context, *InboundReviewListRequest) (*InboundReviewPage, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListInboundReview not implemented")
+}
+func (UnimplementedVPNServiceServer) ApplyInboundReview(context.Context, *InboundReviewRequest) (*InboundReviewResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyInboundReview not implemented")
+}
+func (UnimplementedVPNServiceServer) SetInboundRollout(context.Context, *InboundRolloutRequest) (*PanelInboundCatalog, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetInboundRollout not implemented")
 }
 func (UnimplementedVPNServiceServer) ListClaimableAccounts(context.Context, *ListClaimableAccountsRequest) (*ListClaimableAccountsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListClaimableAccounts not implemented")
@@ -637,6 +742,9 @@ func (UnimplementedVPNServiceServer) PublishPlan(context.Context, *PlanRevisionR
 }
 func (UnimplementedVPNServiceServer) RetirePlan(context.Context, *PlanRevisionRequest) (*PlanView, error) {
 	return nil, status.Error(codes.Unimplemented, "method RetirePlan not implemented")
+}
+func (UnimplementedVPNServiceServer) ListPlanInboundOptions(context.Context, *PlanIDRequest) (*PlanInboundOptions, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPlanInboundOptions not implemented")
 }
 func (UnimplementedVPNServiceServer) ListPanelPlanBindings(context.Context, *PanelTenantPageRequest) (*ListPanelPlanBindingsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListPanelPlanBindings not implemented")
@@ -790,6 +898,96 @@ func _VPNService_ProbePanel_Handler(srv interface{}, ctx context.Context, dec fu
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(VPNServiceServer).ProbePanel(ctx, req.(*PanelIDRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_GetPanelInbounds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PanelIDRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).GetPanelInbounds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_GetPanelInbounds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).GetPanelInbounds(ctx, req.(*PanelIDRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_RefreshPanelInbounds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PanelIDRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).RefreshPanelInbounds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_RefreshPanelInbounds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).RefreshPanelInbounds(ctx, req.(*PanelIDRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_ListInboundReview_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InboundReviewListRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).ListInboundReview(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_ListInboundReview_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).ListInboundReview(ctx, req.(*InboundReviewListRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_ApplyInboundReview_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InboundReviewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).ApplyInboundReview(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_ApplyInboundReview_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).ApplyInboundReview(ctx, req.(*InboundReviewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VPNService_SetInboundRollout_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InboundRolloutRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).SetInboundRollout(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_SetInboundRollout_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).SetInboundRollout(ctx, req.(*InboundRolloutRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1136,6 +1334,24 @@ func _VPNService_RetirePlan_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VPNService_ListPlanInboundOptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PlanIDRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VPNServiceServer).ListPlanInboundOptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VPNService_ListPlanInboundOptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VPNServiceServer).ListPlanInboundOptions(ctx, req.(*PlanIDRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _VPNService_ListPanelPlanBindings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PanelTenantPageRequest)
 	if err := dec(in); err != nil {
@@ -1330,6 +1546,26 @@ var VPNService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _VPNService_ProbePanel_Handler,
 		},
 		{
+			MethodName: "GetPanelInbounds",
+			Handler:    _VPNService_GetPanelInbounds_Handler,
+		},
+		{
+			MethodName: "RefreshPanelInbounds",
+			Handler:    _VPNService_RefreshPanelInbounds_Handler,
+		},
+		{
+			MethodName: "ListInboundReview",
+			Handler:    _VPNService_ListInboundReview_Handler,
+		},
+		{
+			MethodName: "ApplyInboundReview",
+			Handler:    _VPNService_ApplyInboundReview_Handler,
+		},
+		{
+			MethodName: "SetInboundRollout",
+			Handler:    _VPNService_SetInboundRollout_Handler,
+		},
+		{
 			MethodName: "ListClaimableAccounts",
 			Handler:    _VPNService_ListClaimableAccounts_Handler,
 		},
@@ -1404,6 +1640,10 @@ var VPNService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RetirePlan",
 			Handler:    _VPNService_RetirePlan_Handler,
+		},
+		{
+			MethodName: "ListPlanInboundOptions",
+			Handler:    _VPNService_ListPlanInboundOptions_Handler,
 		},
 		{
 			MethodName: "ListPanelPlanBindings",

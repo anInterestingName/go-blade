@@ -173,6 +173,10 @@ func mySubscriptionSummaryWithAccount(
 		nextStartsQ := subscriptionRows(ctx, tx).Select("COALESCE(MIN(starts_at), 0)").
 			Where("renewal_subscription_id = ? AND status = ? AND cancel_state = 0 AND traffic_state IN ?",
 				active.ID, subscriptionDelivered, []int16{trafficPending, trafficPrepared})
+		failureQ := subscriptionRows(ctx, tx).Select("failure_code").
+			Where("renewal_subscription_id = ? AND vpn_account_id = ? AND owner_user_id = ? AND status = ? AND cancel_state = 0 AND traffic_state IN ? AND starts_at <= ? AND expires_at > ? AND failure_code <> ''",
+				active.ID, active.VPNAccountID, owner, subscriptionDelivered, []int16{trafficPending, trafficPrepared}, nowUnix, nowUnix).
+			Order("starts_at DESC, id DESC").Limit(1)
 		var renewalAgg struct {
 			PendingRenewalCount int64        `gorm:"column:pending_renewal_count"`
 			NextStartsAt        int64        `gorm:"column:next_starts_at"`
@@ -183,21 +187,27 @@ func mySubscriptionSummaryWithAccount(
 			VersionNo           int32        `gorm:"column:version_no"`
 			PlanName            string       `gorm:"column:plan_name"`
 			DurationDays        int32        `gorm:"column:duration_days"`
+			CycleStartsAt       int64        `gorm:"column:cycle_starts_at"`
 			CycleExpiresAt      int64        `gorm:"column:cycle_expires_at"`
+			Protocol            string
+			InboundTags         []string `gorm:"serializer:json"`
+			NodeFailureCode     string
 		}
 		if active.ServiceExpiresAt != 0 {
 			cycleQ := subscriptionRows(ctx, tx).
-				Select("id, quota_bytes, usage_baseline, version_id, version_no, plan_name, duration_days, expires_at").
+				Select("id, quota_bytes, usage_baseline, version_id, version_no, plan_name, duration_days, starts_at, expires_at, protocol, inbound_tags").
 				Where("renewal_subscription_id = ? AND vpn_account_id = ? AND owner_user_id = ? AND status = ? AND cancel_state = 0 AND traffic_state = ?",
 					active.ID, active.VPNAccountID, active.OwnerUserID, subscriptionDelivered, trafficApplied).
 				Order("starts_at DESC, id DESC").Limit(1)
 			err = tx.Raw(
 				"SELECT (?) AS pending_renewal_count, (?) AS next_starts_at, "+
+					"COALESCE((?), '') AS node_failure_code, "+
 					"COALESCE(c.id, 0) AS cycle_id, COALESCE(c.quota_bytes, 0) AS quota_bytes, COALESCE(c.usage_baseline, 0) AS usage_baseline, "+
 					"COALESCE(c.version_id, 0) AS version_id, COALESCE(c.version_no, 0) AS version_no, COALESCE(c.plan_name, '') AS plan_name, "+
-					"COALESCE(c.duration_days, 0) AS duration_days, COALESCE(c.expires_at, 0) AS cycle_expires_at "+
+					"COALESCE(c.duration_days, 0) AS duration_days, COALESCE(c.starts_at, 0) AS cycle_starts_at, COALESCE(c.expires_at, 0) AS cycle_expires_at, "+
+					"COALESCE(c.protocol, '') AS protocol, c.inbound_tags "+
 					"FROM (SELECT 1) AS anchor LEFT JOIN (?) AS c ON 1 = 1",
-				pendingRenewalQ, nextStartsQ, cycleQ,
+				pendingRenewalQ, nextStartsQ, failureQ, cycleQ,
 			).Scan(&renewalAgg).Error
 		} else {
 			err = tx.Raw(
@@ -217,11 +227,16 @@ func mySubscriptionSummaryWithAccount(
 				VersionNo:     renewalAgg.VersionNo,
 				PlanName:      renewalAgg.PlanName,
 				DurationDays:  renewalAgg.DurationDays,
+				StartsAt:      renewalAgg.CycleStartsAt,
 				ExpiresAt:     renewalAgg.CycleExpiresAt,
+				Protocol:      renewalAgg.Protocol,
+				InboundTags:   renewalAgg.InboundTags,
 			}
 			active.useTrafficCycle(cycle)
+			active.StartsAt, active.ExpiresAt = cycle.StartsAt, cycle.ExpiresAt
 			out.CurrentPeriodEndsAt = cycle.ExpiresAt
 		}
+		out.NodeChangeFailureCode = renewalAgg.NodeFailureCode
 		out.PendingRenewalCount = int32(renewalAgg.PendingRenewalCount)
 		if renewalAgg.NextStartsAt != 0 && (agg.NextPeriodStart == 0 || renewalAgg.NextStartsAt < agg.NextPeriodStart) {
 			agg.NextPeriodStart = renewalAgg.NextStartsAt
@@ -272,6 +287,7 @@ func currentRenewalTraffic(ctx context.Context, db *gorm.DB, root subscription) 
 func (sub *subscription) useTrafficCycle(cycle subscription) {
 	sub.QuotaBytes, sub.UsageBaseline = cycle.QuotaBytes, cycle.UsageBaseline
 	sub.VersionID, sub.VersionNo, sub.PlanName, sub.DurationDays = cycle.VersionID, cycle.VersionNo, cycle.PlanName, cycle.DurationDays
+	sub.Protocol, sub.InboundTags = cycle.Protocol, cycle.InboundTags
 }
 
 func (s *Server) subscriptionUsageView(ctx context.Context, row subscription, now time.Time) *v1.SubscriptionView {
@@ -393,16 +409,23 @@ func (s *Server) subscriptionUsageViewsWithAccount(ctx context.Context, rows []s
 		if account.isFrozen() {
 			view.State = "disabled"
 			view.FreezeReason = account.FreezeReason
+			view.NodeState = "inactive"
 		}
 		batch := batches[account.PanelKey]
 		if batch == nil || batch.panelErr != nil {
 			continue
 		}
-		if batch.failed[account.Username] != nil {
+		if remoteErr := batch.failed[account.Username]; remoteErr != nil {
+			if rows[i].InboundTags != nil && view.NodeState != "inactive" && errors.Is(remoteErr, marzban.ErrNotFound) {
+				view.NodeState = "unavailable"
+			}
 			continue
 		}
 		snapshot, found := batch.snapshots[account.Username]
 		if !found || snapshot.CreatedAt != account.RemoteCreatedAt {
+			if found && rows[i].InboundTags != nil && view.NodeState != "inactive" {
+				view.NodeState = "unavailable"
+			}
 			continue
 		}
 		view.UsedBytes = rows[i].periodUsage(snapshot.UsedBytes)
@@ -415,6 +438,16 @@ func (s *Server) subscriptionUsageViewsWithAccount(ctx context.Context, rows []s
 		if account.isFrozen() {
 			view.State = "disabled"
 			view.FreezeReason = account.FreezeReason
+		}
+		if view.State == "disabled" || snapshot.Status == "expired" || snapshot.Status == "on_hold" {
+			view.NodeState = "inactive"
+		} else if target := rows[i].inboundTarget(); target != nil {
+			change := marzban.AccountChange{Inbounds: target}
+			view.NodeState = "unavailable"
+			if subscriptionAccountMatches(rows[i], account, snapshot) && change.Matches(snapshot) {
+				view.NodeState = "confirmed"
+				view.NodeNames = rows[i].InboundTags
+			}
 		}
 	}
 	return views

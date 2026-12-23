@@ -253,11 +253,7 @@ func (s *Server) ListProvisioningPanels(ctx context.Context, req *v1.Provisionin
 	if req.GetPlanId() <= 0 || req.GetVersionId() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "套餐或版本 ID 无效")
 	}
-	var rows []struct {
-		ID       snowflake.ID
-		PanelKey string
-		Name     string
-	}
+	var rows []panelRow
 	tid := tenant.FromTenant(ctx)
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var plan catalogPlan
@@ -265,7 +261,7 @@ func (s *Server) ListProvisioningPanels(ctx context.Context, req *v1.Provisionin
 			return err
 		}
 		var version catalogVersion
-		if err := tx.Model(&catalogVersion{}).Select("id", "published_at").
+		if err := tx.Model(&catalogVersion{}).Select("id", "published_at", "inbound_scope").
 			Where("tenant_id = ? AND plan_id = ? AND id = ?", tid, plan.ID, req.GetVersionId()).Take(&version).Error; err != nil {
 			return err
 		}
@@ -278,7 +274,17 @@ func (s *Server) ListProvisioningPanels(ctx context.Context, req *v1.Provisionin
 		if s.subscriptionsEnabled {
 			query = provisionableBindings(tx, tid)
 		}
-		return query.Where("b.plan_id = ?", plan.ID).Select("h.id,h.panel_key,h.name").Order("h.panel_key ASC").Scan(&rows).Error
+		query = query.Where("b.plan_id = ?", plan.ID)
+		if version.InboundScope != nil {
+			query = query.Where("b.panel_id = ?", version.InboundScope.PanelID)
+		}
+		if err := query.Select("h.id,h.panel_key,h.name,h.create_protocol,h.inbound_sync_ok").Order("h.panel_key ASC").Scan(&rows).Error; err != nil {
+			return err
+		}
+		if version.InboundScope != nil && len(rows) == 1 {
+			return validateInboundScope(ctx, tx, rows[0], version.InboundScope)
+		}
+		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, planDBError(err)

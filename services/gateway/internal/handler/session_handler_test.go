@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-blade/api/events"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/services/gateway/internal/config"
 	"github.com/go-blade/services/gateway/internal/svc"
 	"github.com/stretchr/testify/require"
@@ -24,6 +27,7 @@ type browserClient struct {
 	remembered bool
 	calls      int
 	credential string
+	onLogout   func(context.Context, *authv1.BrowserSessionCredentialRequest)
 }
 
 func (c *browserClient) LoginBrowserSession(ctx context.Context, r *authv1.BrowserSessionLoginRequest, _ ...grpc.CallOption) (*authv1.BrowserSessionResponse, error) {
@@ -39,6 +43,9 @@ func (c *browserClient) RefreshBrowserSession(ctx context.Context, r *authv1.Bro
 func (c *browserClient) LogoutBrowserSession(ctx context.Context, r *authv1.BrowserSessionCredentialRequest, _ ...grpc.CallOption) (*authv1.BrowserSessionLogoutResponse, error) {
 	c.calls++
 	c.credential = r.Credential
+	if c.onLogout != nil {
+		c.onLogout(ctx, r)
+	}
 	return &authv1.BrowserSessionLogoutResponse{Revoked: true}, nil
 }
 func (c *browserClient) result() *authv1.BrowserSessionResponse {
@@ -153,5 +160,68 @@ func TestBrowserSessionCSRFInitializationAndLogout(t *testing.T) {
 		require.Equal(t, -1, c.MaxAge)
 		require.True(t, c.Secure)
 		require.True(t, c.HttpOnly)
+	}
+}
+
+func TestBrowserSessionLogout_PublishesSessionRevoked(t *testing.T) {
+	p := gatewayBrowserPolicy()
+	jwtHandler, err := jwt.NewJWTHandler("gateway-session-logout-secret", 30*time.Minute, 24*time.Hour, "blade")
+	require.NoError(t, err)
+	client := &browserClient{
+		onLogout: func(ctx context.Context, r *authv1.BrowserSessionCredentialRequest) {
+			// 模拟真实 service-auth 在 LogoutBrowserSession 返回前直接将访问令牌写入吊销黑名单。
+			if r.AccessToken != "" {
+				_ = jwt.RevokeToken(ctx, r.AccessToken, time.Hour)
+			}
+		},
+	}
+	accessTok, err := jwtHandler.GenerateSessionAccessCtx(t.Context(), jwt.TokenPayload{
+		TenantID: "100001",
+		UserID:   4001,
+		Account:  "sess_user",
+	}, jwt.SessionAccessOptions{
+		SessionID:         "sess-xyz-4001",
+		Now:               time.Now(),
+		AbsoluteExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+
+	broker := mq.NewMemoryBroker(mq.Config{Driver: mq.DriverMemory, ServiceName: "gw-sess-logout-test"})
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+	evCh := make(chan events.SessionRevokedEvent, 2)
+	require.NoError(t, broker.Subscribe(events.TopicSessionRevoked, func(_ context.Context, msg mq.Message) error {
+		var ev events.SessionRevokedEvent
+		if dErr := msg.DecodeJSON(&ev); dErr == nil {
+			require.Equal(t, ev.TenantID, msg.TenantID)
+			evCh <- ev
+		}
+		return nil
+	}, mq.WithBroadcast()))
+
+	s := &svc.ServiceContext{
+		Config:         p.config,
+		AuthClient:     client,
+		JWTHandler:     jwtHandler,
+		TokenValidator: jwtHandler,
+		MQBroker:       broker,
+	}
+	r := csrfRequest(p, "/blade-auth/session/logout")
+	r.AddCookie(p.cookie(p.cookieName(), "existing", 0))
+	r.Header.Set("X-CSRF-Token", p.csrf(r, strings.Repeat("a", 64)))
+	r.Header.Set("Blade-Auth", "Bearer "+accessTok.AccessToken)
+	w := httptest.NewRecorder()
+	p.protect(handleBrowserSessionCredential(s, p, true), true)(w, r)
+	require.Contains(t, w.Body.String(), `"revoked":true`)
+	require.True(t, jwt.IsTokenRevoked(t.Context(), accessTok.AccessToken), "mock auth logout should have revoked the token")
+
+	select {
+	case ev := <-evCh:
+		require.Equal(t, "100001", ev.TenantID)
+		require.Equal(t, events.ID(4001), ev.UserID)
+		require.Equal(t, "sess-xyz-4001", ev.SessionID)
+		require.Equal(t, sessionTokenDigest(accessTok.AccessToken), ev.TokenDigest)
+		require.Equal(t, "logout", ev.Reason)
+	case <-time.After(time.Second):
+		t.Fatal("expected TopicSessionRevoked on browser session logout")
 	}
 }

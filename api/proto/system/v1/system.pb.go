@@ -11092,6 +11092,205 @@ func (x *ResolveNotificationRecipientsResponse) GetUserIds() []int64 {
 	return nil
 }
 
+// ResolveNotificationTargetsRequest 按用户/角色/权限/部门/全租户维度解析统一通知受众请求。
+type ResolveNotificationTargetsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	UserIds       []int64                `protobuf:"varint,2,rep,packed,name=user_ids,json=userIds,proto3" json:"user_ids,omitempty"`
+	RoleIds       []int64                `protobuf:"varint,3,rep,packed,name=role_ids,json=roleIds,proto3" json:"role_ids,omitempty"`
+	Permission    string                 `protobuf:"bytes,4,opt,name=permission,proto3" json:"permission,omitempty"`
+	DeptIds       []int64                `protobuf:"varint,5,rep,packed,name=dept_ids,json=deptIds,proto3" json:"dept_ids,omitempty"`
+	Limit         int32                  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
+	TenantAll     bool                   `protobuf:"varint,7,opt,name=tenant_all,json=tenantAll,proto3" json:"tenant_all,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveNotificationTargetsRequest) Reset() {
+	*x = ResolveNotificationTargetsRequest{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[166]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveNotificationTargetsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveNotificationTargetsRequest) ProtoMessage() {}
+
+func (x *ResolveNotificationTargetsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[166]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveNotificationTargetsRequest.ProtoReflect.Descriptor instead.
+func (*ResolveNotificationTargetsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{166}
+}
+
+func (x *ResolveNotificationTargetsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ResolveNotificationTargetsRequest) GetUserIds() []int64 {
+	if x != nil {
+		return x.UserIds
+	}
+	return nil
+}
+
+func (x *ResolveNotificationTargetsRequest) GetRoleIds() []int64 {
+	if x != nil {
+		return x.RoleIds
+	}
+	return nil
+}
+
+func (x *ResolveNotificationTargetsRequest) GetPermission() string {
+	if x != nil {
+		return x.Permission
+	}
+	return ""
+}
+
+func (x *ResolveNotificationTargetsRequest) GetDeptIds() []int64 {
+	if x != nil {
+		return x.DeptIds
+	}
+	return nil
+}
+
+func (x *ResolveNotificationTargetsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ResolveNotificationTargetsRequest) GetTenantAll() bool {
+	if x != nil {
+		return x.TenantAll
+	}
+	return false
+}
+
+// NotificationTarget 描述单个活跃通知接收人的脱敏投递目标元数据。
+type NotificationTarget struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	UserId          int64                  `protobuf:"varint,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Email           string                 `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
+	PreferredLocale string                 `protobuf:"bytes,3,opt,name=preferred_locale,json=preferredLocale,proto3" json:"preferred_locale,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *NotificationTarget) Reset() {
+	*x = NotificationTarget{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[167]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NotificationTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NotificationTarget) ProtoMessage() {}
+
+func (x *NotificationTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[167]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NotificationTarget.ProtoReflect.Descriptor instead.
+func (*NotificationTarget) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{167}
+}
+
+func (x *NotificationTarget) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *NotificationTarget) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *NotificationTarget) GetPreferredLocale() string {
+	if x != nil {
+		return x.PreferredLocale
+	}
+	return ""
+}
+
+// ResolveNotificationTargetsResponse 返回去重且受限的活跃通知接收人集合。
+type ResolveNotificationTargetsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Targets       []*NotificationTarget  `protobuf:"bytes,1,rep,name=targets,proto3" json:"targets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveNotificationTargetsResponse) Reset() {
+	*x = ResolveNotificationTargetsResponse{}
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[168]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveNotificationTargetsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveNotificationTargetsResponse) ProtoMessage() {}
+
+func (x *ResolveNotificationTargetsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_system_v1_system_proto_msgTypes[168]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveNotificationTargetsResponse.ProtoReflect.Descriptor instead.
+func (*ResolveNotificationTargetsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_system_v1_system_proto_rawDescGZIP(), []int{168}
+}
+
+func (x *ResolveNotificationTargetsResponse) GetTargets() []*NotificationTarget {
+	if x != nil {
+		return x.Targets
+	}
+	return nil
+}
+
 var File_api_proto_system_v1_system_proto protoreflect.FileDescriptor
 
 const file_api_proto_system_v1_system_proto_rawDesc = "" +
@@ -11962,10 +12161,27 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x0etarget_dept_id\x18\x03 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\ftargetDeptId\x12,\n" +
 	"\x0etarget_user_id\x18\x04 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\ftargetUserId\"J\n" +
 	"%ResolveNotificationRecipientsResponse\x12!\n" +
-	"\buser_ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\auserIds*r\n" +
+	"\buser_ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\auserIds\"\xfe\x01\n" +
+	"!ResolveNotificationTargetsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
+	"\buser_ids\x18\x02 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\auserIds\x12!\n" +
+	"\brole_ids\x18\x03 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\aroleIds\x12\x1e\n" +
+	"\n" +
+	"permission\x18\x04 \x01(\tR\n" +
+	"permission\x12!\n" +
+	"\bdept_ids\x18\x05 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\adeptIds\x12\x14\n" +
+	"\x05limit\x18\x06 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"tenant_all\x18\a \x01(\bR\ttenantAll\"v\n" +
+	"\x12NotificationTarget\x12\x1f\n" +
+	"\auser_id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x06userId\x12\x14\n" +
+	"\x05email\x18\x02 \x01(\tR\x05email\x12)\n" +
+	"\x10preferred_locale\x18\x03 \x01(\tR\x0fpreferredLocale\"]\n" +
+	"\"ResolveNotificationTargetsResponse\x127\n" +
+	"\atargets\x18\x01 \x03(\v2\x1d.system.v1.NotificationTargetR\atargets*r\n" +
 	"\x15ReferencedUserPurpose\x12'\n" +
 	"#REFERENCED_USER_PURPOSE_UNSPECIFIED\x10\x00\x120\n" +
-	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\x9d]\n" +
+	",REFERENCED_USER_PURPOSE_COMMERCE_ORDER_BUYER\x10\x012\xc9^\n" +
 	"\rSystemService\x12\xae\x01\n" +
 	"\x15ResolveBusinessAccess\x12'.system.v1.ResolveBusinessAccessRequest\x1a(.system.v1.ResolveBusinessAccessResponse\"B\x92\xb5\x18>\x1a<\b\x02\x12\bcommerce\x12\x03vpn\x12\agateway\x1a blade.rpc.system.business-access\x12\x9f\x04\n" +
 	"\x0eListVPNOptions\x12 .system.v1.ListVPNOptionsRequest\x1a!.system.v1.ListVPNOptionsResponse\"\xc7\x03\x92\xb5\x18\xc2\x03\n" +
@@ -12153,7 +12369,8 @@ const file_api_proto_system_v1_system_proto_rawDesc = "" +
 	"\x03GET\x12\x1b/blade-system/menu/top-menu \x03(\x02\x12\x02\b\x02\x12\x94\x01\n" +
 	"\x11ListCommerceUsers\x12#.system.v1.ListCommerceUsersRequest\x1a$.system.v1.ListCommerceUsersResponse\"4\x92\xb5\x180\x1a.\b\x04\x12\bcommerce\x1a blade.rpc.system.commerce-roster\x12\xc1\x01\n" +
 	"\x1bResolveReferencedUserLabels\x12-.system.v1.ResolveReferencedUserLabelsRequest\x1a..system.v1.ResolveReferencedUserLabelsResponse\"C\x92\xb5\x18?\x1a=\b\x02\x12\bcommerce\x12\x03vpn\x12\agateway\x1a!blade.rpc.system.reference-labels\x12\xc6\x01\n" +
-	"\x1dResolveNotificationRecipients\x12/.system.v1.ResolveNotificationRecipientsRequest\x1a0.system.v1.ResolveNotificationRecipientsResponse\"B\x92\xb5\x18>\x1a<\b\x03\x12\bcommerce\x12\x04desk\x1a(blade.rpc.system.notification-recipients\x12\xb2\x01\n" +
+	"\x1dResolveNotificationRecipients\x12/.system.v1.ResolveNotificationRecipientsRequest\x1a0.system.v1.ResolveNotificationRecipientsResponse\"B\x92\xb5\x18>\x1a<\b\x03\x12\bcommerce\x12\x04desk\x1a(blade.rpc.system.notification-recipients\x12\xa9\x01\n" +
+	"\x1aResolveNotificationTargets\x12,.system.v1.ResolveNotificationTargetsRequest\x1a-.system.v1.ResolveNotificationTargetsResponse\".\x92\xb5\x18*\x1a(\b\x03\x12\x04desk\x1a\x1eblade.rpc.system.notif-targets\x12\xb2\x01\n" +
 	"\x11ListTagCategories\x12#.system.v1.ListTagCategoriesRequest\x1a$.system.v1.ListTagCategoriesResponse\"R\x92\xb5\x18N\n" +
 	".\n" +
 	"\x03GET\x12\x1f/blade-system/tag-category/list \x05(\x030\x018\x02\x12\x1c\b\x03\x12\x18system:tag-category:view\x12\xbb\x01\n" +
@@ -12212,7 +12429,7 @@ func file_api_proto_system_v1_system_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_system_v1_system_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_proto_system_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 167)
+var file_api_proto_system_v1_system_proto_msgTypes = make([]protoimpl.MessageInfo, 170)
 var file_api_proto_system_v1_system_proto_goTypes = []any{
 	(ReferencedUserPurpose)(0),                    // 0: system.v1.ReferencedUserPurpose
 	(*TenantInfo)(nil),                            // 1: system.v1.TenantInfo
@@ -12381,10 +12598,13 @@ var file_api_proto_system_v1_system_proto_goTypes = []any{
 	(*ResolveReferencedUserLabelsResponse)(nil),   // 164: system.v1.ResolveReferencedUserLabelsResponse
 	(*ResolveNotificationRecipientsRequest)(nil),  // 165: system.v1.ResolveNotificationRecipientsRequest
 	(*ResolveNotificationRecipientsResponse)(nil), // 166: system.v1.ResolveNotificationRecipientsResponse
-	nil, // 167: system.v1.UserInfo.TranslationsEntry
+	(*ResolveNotificationTargetsRequest)(nil),     // 167: system.v1.ResolveNotificationTargetsRequest
+	(*NotificationTarget)(nil),                    // 168: system.v1.NotificationTarget
+	(*ResolveNotificationTargetsResponse)(nil),    // 169: system.v1.ResolveNotificationTargetsResponse
+	nil, // 170: system.v1.UserInfo.TranslationsEntry
 }
 var file_api_proto_system_v1_system_proto_depIdxs = []int32{
-	167, // 0: system.v1.UserInfo.translations:type_name -> system.v1.UserInfo.TranslationsEntry
+	170, // 0: system.v1.UserInfo.translations:type_name -> system.v1.UserInfo.TranslationsEntry
 	3,   // 1: system.v1.TranslationField.items:type_name -> system.v1.TranslationItem
 	6,   // 2: system.v1.DeptInfo.children:type_name -> system.v1.DeptInfo
 	1,   // 3: system.v1.GetTenantResponse.tenant:type_name -> system.v1.TenantInfo
@@ -12427,160 +12647,163 @@ var file_api_proto_system_v1_system_proto_depIdxs = []int32{
 	160, // 40: system.v1.ListCommerceUsersResponse.users:type_name -> system.v1.CommerceUser
 	0,   // 41: system.v1.ResolveReferencedUserLabelsRequest.purpose:type_name -> system.v1.ReferencedUserPurpose
 	163, // 42: system.v1.ResolveReferencedUserLabelsResponse.users:type_name -> system.v1.ReferencedUserLabel
-	4,   // 43: system.v1.UserInfo.TranslationsEntry.value:type_name -> system.v1.TranslationField
-	154, // 44: system.v1.SystemService.ResolveBusinessAccess:input_type -> system.v1.ResolveBusinessAccessRequest
-	150, // 45: system.v1.SystemService.ListVPNOptions:input_type -> system.v1.ListVPNOptionsRequest
-	156, // 46: system.v1.SystemService.GetDepartmentMonthlyReport:input_type -> system.v1.DepartmentMonthlyReportRequest
-	9,   // 47: system.v1.SystemService.GetTenant:input_type -> system.v1.GetTenantRequest
-	11,  // 48: system.v1.SystemService.ListTenants:input_type -> system.v1.ListTenantsRequest
-	13,  // 49: system.v1.SystemService.SaveTenant:input_type -> system.v1.SaveTenantRequest
-	15,  // 50: system.v1.SystemService.DeleteTenants:input_type -> system.v1.DeleteTenantsRequest
-	17,  // 51: system.v1.SystemService.GetUser:input_type -> system.v1.GetUserRequest
-	19,  // 52: system.v1.SystemService.GetUserDetail:input_type -> system.v1.GetUserDetailRequest
-	21,  // 53: system.v1.SystemService.GetUserRoutes:input_type -> system.v1.GetUserRoutesRequest
-	23,  // 54: system.v1.SystemService.ListUsers:input_type -> system.v1.ListUsersRequest
-	25,  // 55: system.v1.SystemService.SaveUser:input_type -> system.v1.SaveUserRequest
-	27,  // 56: system.v1.SystemService.DeleteUsers:input_type -> system.v1.DeleteUsersRequest
-	29,  // 57: system.v1.SystemService.GetDeptTree:input_type -> system.v1.GetDeptTreeRequest
-	31,  // 58: system.v1.SystemService.SaveDept:input_type -> system.v1.SaveDeptRequest
-	33,  // 59: system.v1.SystemService.DeleteDepts:input_type -> system.v1.DeleteDeptsRequest
-	35,  // 60: system.v1.SystemService.ListRoles:input_type -> system.v1.ListRolesRequest
-	37,  // 61: system.v1.SystemService.SaveRole:input_type -> system.v1.SaveRoleRequest
-	41,  // 62: system.v1.SystemService.DeleteRoles:input_type -> system.v1.DeleteRolesRequest
-	43,  // 63: system.v1.SystemService.GrantRoleMenus:input_type -> system.v1.GrantRoleMenusRequest
-	45,  // 64: system.v1.SystemService.GetRoleMenuIds:input_type -> system.v1.GetRoleMenuIdsRequest
-	38,  // 65: system.v1.SystemService.GrantRoleDataScope:input_type -> system.v1.GrantRoleDataScopeRequest
-	47,  // 66: system.v1.SystemService.GetMenuTree:input_type -> system.v1.GetMenuTreeRequest
-	49,  // 67: system.v1.SystemService.SaveMenu:input_type -> system.v1.SaveMenuRequest
-	51,  // 68: system.v1.SystemService.DeleteMenus:input_type -> system.v1.DeleteMenusRequest
-	53,  // 69: system.v1.SystemService.ListDicts:input_type -> system.v1.ListDictsRequest
-	55,  // 70: system.v1.SystemService.SaveDict:input_type -> system.v1.SaveDictRequest
-	57,  // 71: system.v1.SystemService.DeleteDicts:input_type -> system.v1.DeleteDictsRequest
-	60,  // 72: system.v1.SystemService.ListAuditLogs:input_type -> system.v1.ListAuditLogsRequest
-	62,  // 73: system.v1.SystemService.GetAuditLog:input_type -> system.v1.GetAuditLogRequest
-	65,  // 74: system.v1.SystemService.ListParams:input_type -> system.v1.ListParamsRequest
-	67,  // 75: system.v1.SystemService.SaveParam:input_type -> system.v1.SaveParamRequest
-	69,  // 76: system.v1.SystemService.DeleteParams:input_type -> system.v1.DeleteParamsRequest
-	71,  // 77: system.v1.SystemService.UpdatePassword:input_type -> system.v1.UpdatePasswordRequest
-	73,  // 78: system.v1.SystemService.ResetPassword:input_type -> system.v1.ResetPasswordRequest
-	76,  // 79: system.v1.SystemService.ListErrorLogs:input_type -> system.v1.ListErrorLogsRequest
-	78,  // 80: system.v1.SystemService.GetErrorLog:input_type -> system.v1.GetErrorLogRequest
-	81,  // 81: system.v1.SystemService.ListPosts:input_type -> system.v1.ListPostsRequest
-	83,  // 82: system.v1.SystemService.SavePost:input_type -> system.v1.SavePostRequest
-	85,  // 83: system.v1.SystemService.DeletePosts:input_type -> system.v1.DeletePostsRequest
-	88,  // 84: system.v1.SystemService.GetRegionTree:input_type -> system.v1.GetRegionTreeRequest
-	90,  // 85: system.v1.SystemService.ListRegions:input_type -> system.v1.ListRegionsRequest
-	92,  // 86: system.v1.SystemService.SaveRegion:input_type -> system.v1.SaveRegionRequest
-	94,  // 87: system.v1.SystemService.DeleteRegions:input_type -> system.v1.DeleteRegionsRequest
-	96,  // 88: system.v1.SystemService.UpdateUserInfo:input_type -> system.v1.UpdateUserInfoRequest
-	98,  // 89: system.v1.SystemService.ResolveUnlockUsers:input_type -> system.v1.ResolveUnlockUsersRequest
-	101, // 90: system.v1.SystemService.ListUsualLogs:input_type -> system.v1.ListUsualLogsRequest
-	103, // 91: system.v1.SystemService.GetUsualLog:input_type -> system.v1.GetUsualLogRequest
-	106, // 92: system.v1.SystemService.ReportUsualLogs:input_type -> system.v1.ReportUsualLogsRequest
-	109, // 93: system.v1.SystemService.ListTopMenus:input_type -> system.v1.ListTopMenusRequest
-	111, // 94: system.v1.SystemService.GetTopMenuDetail:input_type -> system.v1.GetTopMenuDetailRequest
-	113, // 95: system.v1.SystemService.SaveTopMenu:input_type -> system.v1.SaveTopMenuRequest
-	115, // 96: system.v1.SystemService.DeleteTopMenus:input_type -> system.v1.DeleteTopMenusRequest
-	117, // 97: system.v1.SystemService.GetTopMenuGrantTree:input_type -> system.v1.GetTopMenuGrantTreeRequest
-	119, // 98: system.v1.SystemService.GetTopMenuMenuIds:input_type -> system.v1.GetTopMenuMenuIdsRequest
-	121, // 99: system.v1.SystemService.GrantTopMenus:input_type -> system.v1.GrantTopMenusRequest
-	123, // 100: system.v1.SystemService.GetUserTopMenus:input_type -> system.v1.GetUserTopMenusRequest
-	159, // 101: system.v1.SystemService.ListCommerceUsers:input_type -> system.v1.ListCommerceUsersRequest
-	162, // 102: system.v1.SystemService.ResolveReferencedUserLabels:input_type -> system.v1.ResolveReferencedUserLabelsRequest
-	165, // 103: system.v1.SystemService.ResolveNotificationRecipients:input_type -> system.v1.ResolveNotificationRecipientsRequest
-	126, // 104: system.v1.SystemService.ListTagCategories:input_type -> system.v1.ListTagCategoriesRequest
-	128, // 105: system.v1.SystemService.GetTagCategoryDetail:input_type -> system.v1.GetTagCategoryDetailRequest
-	130, // 106: system.v1.SystemService.CreateTagCategory:input_type -> system.v1.CreateTagCategoryRequest
-	131, // 107: system.v1.SystemService.UpdateTagCategory:input_type -> system.v1.UpdateTagCategoryRequest
-	132, // 108: system.v1.SystemService.ChangeTagCategoryStatus:input_type -> system.v1.ChangeTagCategoryStatusRequest
-	133, // 109: system.v1.SystemService.RemoveTagCategory:input_type -> system.v1.RemoveTagCategoryRequest
-	138, // 110: system.v1.SystemService.ListTags:input_type -> system.v1.ListTagsRequest
-	140, // 111: system.v1.SystemService.GetTagDetail:input_type -> system.v1.GetTagDetailRequest
-	142, // 112: system.v1.SystemService.GetTagTree:input_type -> system.v1.GetTagTreeRequest
-	144, // 113: system.v1.SystemService.GetTagOptions:input_type -> system.v1.GetTagOptionsRequest
-	146, // 114: system.v1.SystemService.CreateTag:input_type -> system.v1.CreateTagRequest
-	147, // 115: system.v1.SystemService.UpdateTag:input_type -> system.v1.UpdateTagRequest
-	148, // 116: system.v1.SystemService.ChangeTagStatus:input_type -> system.v1.ChangeTagStatusRequest
-	149, // 117: system.v1.SystemService.RemoveTag:input_type -> system.v1.RemoveTagRequest
-	155, // 118: system.v1.SystemService.ResolveBusinessAccess:output_type -> system.v1.ResolveBusinessAccessResponse
-	153, // 119: system.v1.SystemService.ListVPNOptions:output_type -> system.v1.ListVPNOptionsResponse
-	158, // 120: system.v1.SystemService.GetDepartmentMonthlyReport:output_type -> system.v1.DepartmentMonthlyReportResponse
-	10,  // 121: system.v1.SystemService.GetTenant:output_type -> system.v1.GetTenantResponse
-	12,  // 122: system.v1.SystemService.ListTenants:output_type -> system.v1.ListTenantsResponse
-	14,  // 123: system.v1.SystemService.SaveTenant:output_type -> system.v1.SaveTenantResponse
-	16,  // 124: system.v1.SystemService.DeleteTenants:output_type -> system.v1.DeleteTenantsResponse
-	18,  // 125: system.v1.SystemService.GetUser:output_type -> system.v1.GetUserResponse
-	20,  // 126: system.v1.SystemService.GetUserDetail:output_type -> system.v1.GetUserDetailResponse
-	22,  // 127: system.v1.SystemService.GetUserRoutes:output_type -> system.v1.GetUserRoutesResponse
-	24,  // 128: system.v1.SystemService.ListUsers:output_type -> system.v1.ListUsersResponse
-	26,  // 129: system.v1.SystemService.SaveUser:output_type -> system.v1.SaveUserResponse
-	28,  // 130: system.v1.SystemService.DeleteUsers:output_type -> system.v1.DeleteUsersResponse
-	30,  // 131: system.v1.SystemService.GetDeptTree:output_type -> system.v1.GetDeptTreeResponse
-	32,  // 132: system.v1.SystemService.SaveDept:output_type -> system.v1.SaveDeptResponse
-	34,  // 133: system.v1.SystemService.DeleteDepts:output_type -> system.v1.DeleteDeptsResponse
-	36,  // 134: system.v1.SystemService.ListRoles:output_type -> system.v1.ListRolesResponse
-	40,  // 135: system.v1.SystemService.SaveRole:output_type -> system.v1.SaveRoleResponse
-	42,  // 136: system.v1.SystemService.DeleteRoles:output_type -> system.v1.DeleteRolesResponse
-	44,  // 137: system.v1.SystemService.GrantRoleMenus:output_type -> system.v1.GrantRoleMenusResponse
-	46,  // 138: system.v1.SystemService.GetRoleMenuIds:output_type -> system.v1.GetRoleMenuIdsResponse
-	39,  // 139: system.v1.SystemService.GrantRoleDataScope:output_type -> system.v1.GrantRoleDataScopeResponse
-	48,  // 140: system.v1.SystemService.GetMenuTree:output_type -> system.v1.GetMenuTreeResponse
-	50,  // 141: system.v1.SystemService.SaveMenu:output_type -> system.v1.SaveMenuResponse
-	52,  // 142: system.v1.SystemService.DeleteMenus:output_type -> system.v1.DeleteMenusResponse
-	54,  // 143: system.v1.SystemService.ListDicts:output_type -> system.v1.ListDictsResponse
-	56,  // 144: system.v1.SystemService.SaveDict:output_type -> system.v1.SaveDictResponse
-	58,  // 145: system.v1.SystemService.DeleteDicts:output_type -> system.v1.DeleteDictsResponse
-	61,  // 146: system.v1.SystemService.ListAuditLogs:output_type -> system.v1.ListAuditLogsResponse
-	63,  // 147: system.v1.SystemService.GetAuditLog:output_type -> system.v1.GetAuditLogResponse
-	66,  // 148: system.v1.SystemService.ListParams:output_type -> system.v1.ListParamsResponse
-	68,  // 149: system.v1.SystemService.SaveParam:output_type -> system.v1.SaveParamResponse
-	70,  // 150: system.v1.SystemService.DeleteParams:output_type -> system.v1.DeleteParamsResponse
-	72,  // 151: system.v1.SystemService.UpdatePassword:output_type -> system.v1.UpdatePasswordResponse
-	74,  // 152: system.v1.SystemService.ResetPassword:output_type -> system.v1.ResetPasswordResponse
-	77,  // 153: system.v1.SystemService.ListErrorLogs:output_type -> system.v1.ListErrorLogsResponse
-	79,  // 154: system.v1.SystemService.GetErrorLog:output_type -> system.v1.GetErrorLogResponse
-	82,  // 155: system.v1.SystemService.ListPosts:output_type -> system.v1.ListPostsResponse
-	84,  // 156: system.v1.SystemService.SavePost:output_type -> system.v1.SavePostResponse
-	86,  // 157: system.v1.SystemService.DeletePosts:output_type -> system.v1.DeletePostsResponse
-	89,  // 158: system.v1.SystemService.GetRegionTree:output_type -> system.v1.GetRegionTreeResponse
-	91,  // 159: system.v1.SystemService.ListRegions:output_type -> system.v1.ListRegionsResponse
-	93,  // 160: system.v1.SystemService.SaveRegion:output_type -> system.v1.SaveRegionResponse
-	95,  // 161: system.v1.SystemService.DeleteRegions:output_type -> system.v1.DeleteRegionsResponse
-	97,  // 162: system.v1.SystemService.UpdateUserInfo:output_type -> system.v1.UpdateUserInfoResponse
-	99,  // 163: system.v1.SystemService.ResolveUnlockUsers:output_type -> system.v1.ResolveUnlockUsersResponse
-	102, // 164: system.v1.SystemService.ListUsualLogs:output_type -> system.v1.ListUsualLogsResponse
-	104, // 165: system.v1.SystemService.GetUsualLog:output_type -> system.v1.GetUsualLogResponse
-	107, // 166: system.v1.SystemService.ReportUsualLogs:output_type -> system.v1.ReportUsualLogsResponse
-	110, // 167: system.v1.SystemService.ListTopMenus:output_type -> system.v1.ListTopMenusResponse
-	112, // 168: system.v1.SystemService.GetTopMenuDetail:output_type -> system.v1.GetTopMenuDetailResponse
-	114, // 169: system.v1.SystemService.SaveTopMenu:output_type -> system.v1.SaveTopMenuResponse
-	116, // 170: system.v1.SystemService.DeleteTopMenus:output_type -> system.v1.DeleteTopMenusResponse
-	118, // 171: system.v1.SystemService.GetTopMenuGrantTree:output_type -> system.v1.GetTopMenuGrantTreeResponse
-	120, // 172: system.v1.SystemService.GetTopMenuMenuIds:output_type -> system.v1.GetTopMenuMenuIdsResponse
-	122, // 173: system.v1.SystemService.GrantTopMenus:output_type -> system.v1.GrantTopMenusResponse
-	124, // 174: system.v1.SystemService.GetUserTopMenus:output_type -> system.v1.GetUserTopMenusResponse
-	161, // 175: system.v1.SystemService.ListCommerceUsers:output_type -> system.v1.ListCommerceUsersResponse
-	164, // 176: system.v1.SystemService.ResolveReferencedUserLabels:output_type -> system.v1.ResolveReferencedUserLabelsResponse
-	166, // 177: system.v1.SystemService.ResolveNotificationRecipients:output_type -> system.v1.ResolveNotificationRecipientsResponse
-	127, // 178: system.v1.SystemService.ListTagCategories:output_type -> system.v1.ListTagCategoriesResponse
-	129, // 179: system.v1.SystemService.GetTagCategoryDetail:output_type -> system.v1.GetTagCategoryDetailResponse
-	134, // 180: system.v1.SystemService.CreateTagCategory:output_type -> system.v1.TagMutationResponse
-	134, // 181: system.v1.SystemService.UpdateTagCategory:output_type -> system.v1.TagMutationResponse
-	134, // 182: system.v1.SystemService.ChangeTagCategoryStatus:output_type -> system.v1.TagMutationResponse
-	135, // 183: system.v1.SystemService.RemoveTagCategory:output_type -> system.v1.RemoveTagResultResponse
-	139, // 184: system.v1.SystemService.ListTags:output_type -> system.v1.ListTagsResponse
-	141, // 185: system.v1.SystemService.GetTagDetail:output_type -> system.v1.GetTagDetailResponse
-	143, // 186: system.v1.SystemService.GetTagTree:output_type -> system.v1.GetTagTreeResponse
-	145, // 187: system.v1.SystemService.GetTagOptions:output_type -> system.v1.GetTagOptionsResponse
-	134, // 188: system.v1.SystemService.CreateTag:output_type -> system.v1.TagMutationResponse
-	134, // 189: system.v1.SystemService.UpdateTag:output_type -> system.v1.TagMutationResponse
-	134, // 190: system.v1.SystemService.ChangeTagStatus:output_type -> system.v1.TagMutationResponse
-	135, // 191: system.v1.SystemService.RemoveTag:output_type -> system.v1.RemoveTagResultResponse
-	118, // [118:192] is the sub-list for method output_type
-	44,  // [44:118] is the sub-list for method input_type
-	44,  // [44:44] is the sub-list for extension type_name
-	44,  // [44:44] is the sub-list for extension extendee
-	0,   // [0:44] is the sub-list for field type_name
+	168, // 43: system.v1.ResolveNotificationTargetsResponse.targets:type_name -> system.v1.NotificationTarget
+	4,   // 44: system.v1.UserInfo.TranslationsEntry.value:type_name -> system.v1.TranslationField
+	154, // 45: system.v1.SystemService.ResolveBusinessAccess:input_type -> system.v1.ResolveBusinessAccessRequest
+	150, // 46: system.v1.SystemService.ListVPNOptions:input_type -> system.v1.ListVPNOptionsRequest
+	156, // 47: system.v1.SystemService.GetDepartmentMonthlyReport:input_type -> system.v1.DepartmentMonthlyReportRequest
+	9,   // 48: system.v1.SystemService.GetTenant:input_type -> system.v1.GetTenantRequest
+	11,  // 49: system.v1.SystemService.ListTenants:input_type -> system.v1.ListTenantsRequest
+	13,  // 50: system.v1.SystemService.SaveTenant:input_type -> system.v1.SaveTenantRequest
+	15,  // 51: system.v1.SystemService.DeleteTenants:input_type -> system.v1.DeleteTenantsRequest
+	17,  // 52: system.v1.SystemService.GetUser:input_type -> system.v1.GetUserRequest
+	19,  // 53: system.v1.SystemService.GetUserDetail:input_type -> system.v1.GetUserDetailRequest
+	21,  // 54: system.v1.SystemService.GetUserRoutes:input_type -> system.v1.GetUserRoutesRequest
+	23,  // 55: system.v1.SystemService.ListUsers:input_type -> system.v1.ListUsersRequest
+	25,  // 56: system.v1.SystemService.SaveUser:input_type -> system.v1.SaveUserRequest
+	27,  // 57: system.v1.SystemService.DeleteUsers:input_type -> system.v1.DeleteUsersRequest
+	29,  // 58: system.v1.SystemService.GetDeptTree:input_type -> system.v1.GetDeptTreeRequest
+	31,  // 59: system.v1.SystemService.SaveDept:input_type -> system.v1.SaveDeptRequest
+	33,  // 60: system.v1.SystemService.DeleteDepts:input_type -> system.v1.DeleteDeptsRequest
+	35,  // 61: system.v1.SystemService.ListRoles:input_type -> system.v1.ListRolesRequest
+	37,  // 62: system.v1.SystemService.SaveRole:input_type -> system.v1.SaveRoleRequest
+	41,  // 63: system.v1.SystemService.DeleteRoles:input_type -> system.v1.DeleteRolesRequest
+	43,  // 64: system.v1.SystemService.GrantRoleMenus:input_type -> system.v1.GrantRoleMenusRequest
+	45,  // 65: system.v1.SystemService.GetRoleMenuIds:input_type -> system.v1.GetRoleMenuIdsRequest
+	38,  // 66: system.v1.SystemService.GrantRoleDataScope:input_type -> system.v1.GrantRoleDataScopeRequest
+	47,  // 67: system.v1.SystemService.GetMenuTree:input_type -> system.v1.GetMenuTreeRequest
+	49,  // 68: system.v1.SystemService.SaveMenu:input_type -> system.v1.SaveMenuRequest
+	51,  // 69: system.v1.SystemService.DeleteMenus:input_type -> system.v1.DeleteMenusRequest
+	53,  // 70: system.v1.SystemService.ListDicts:input_type -> system.v1.ListDictsRequest
+	55,  // 71: system.v1.SystemService.SaveDict:input_type -> system.v1.SaveDictRequest
+	57,  // 72: system.v1.SystemService.DeleteDicts:input_type -> system.v1.DeleteDictsRequest
+	60,  // 73: system.v1.SystemService.ListAuditLogs:input_type -> system.v1.ListAuditLogsRequest
+	62,  // 74: system.v1.SystemService.GetAuditLog:input_type -> system.v1.GetAuditLogRequest
+	65,  // 75: system.v1.SystemService.ListParams:input_type -> system.v1.ListParamsRequest
+	67,  // 76: system.v1.SystemService.SaveParam:input_type -> system.v1.SaveParamRequest
+	69,  // 77: system.v1.SystemService.DeleteParams:input_type -> system.v1.DeleteParamsRequest
+	71,  // 78: system.v1.SystemService.UpdatePassword:input_type -> system.v1.UpdatePasswordRequest
+	73,  // 79: system.v1.SystemService.ResetPassword:input_type -> system.v1.ResetPasswordRequest
+	76,  // 80: system.v1.SystemService.ListErrorLogs:input_type -> system.v1.ListErrorLogsRequest
+	78,  // 81: system.v1.SystemService.GetErrorLog:input_type -> system.v1.GetErrorLogRequest
+	81,  // 82: system.v1.SystemService.ListPosts:input_type -> system.v1.ListPostsRequest
+	83,  // 83: system.v1.SystemService.SavePost:input_type -> system.v1.SavePostRequest
+	85,  // 84: system.v1.SystemService.DeletePosts:input_type -> system.v1.DeletePostsRequest
+	88,  // 85: system.v1.SystemService.GetRegionTree:input_type -> system.v1.GetRegionTreeRequest
+	90,  // 86: system.v1.SystemService.ListRegions:input_type -> system.v1.ListRegionsRequest
+	92,  // 87: system.v1.SystemService.SaveRegion:input_type -> system.v1.SaveRegionRequest
+	94,  // 88: system.v1.SystemService.DeleteRegions:input_type -> system.v1.DeleteRegionsRequest
+	96,  // 89: system.v1.SystemService.UpdateUserInfo:input_type -> system.v1.UpdateUserInfoRequest
+	98,  // 90: system.v1.SystemService.ResolveUnlockUsers:input_type -> system.v1.ResolveUnlockUsersRequest
+	101, // 91: system.v1.SystemService.ListUsualLogs:input_type -> system.v1.ListUsualLogsRequest
+	103, // 92: system.v1.SystemService.GetUsualLog:input_type -> system.v1.GetUsualLogRequest
+	106, // 93: system.v1.SystemService.ReportUsualLogs:input_type -> system.v1.ReportUsualLogsRequest
+	109, // 94: system.v1.SystemService.ListTopMenus:input_type -> system.v1.ListTopMenusRequest
+	111, // 95: system.v1.SystemService.GetTopMenuDetail:input_type -> system.v1.GetTopMenuDetailRequest
+	113, // 96: system.v1.SystemService.SaveTopMenu:input_type -> system.v1.SaveTopMenuRequest
+	115, // 97: system.v1.SystemService.DeleteTopMenus:input_type -> system.v1.DeleteTopMenusRequest
+	117, // 98: system.v1.SystemService.GetTopMenuGrantTree:input_type -> system.v1.GetTopMenuGrantTreeRequest
+	119, // 99: system.v1.SystemService.GetTopMenuMenuIds:input_type -> system.v1.GetTopMenuMenuIdsRequest
+	121, // 100: system.v1.SystemService.GrantTopMenus:input_type -> system.v1.GrantTopMenusRequest
+	123, // 101: system.v1.SystemService.GetUserTopMenus:input_type -> system.v1.GetUserTopMenusRequest
+	159, // 102: system.v1.SystemService.ListCommerceUsers:input_type -> system.v1.ListCommerceUsersRequest
+	162, // 103: system.v1.SystemService.ResolveReferencedUserLabels:input_type -> system.v1.ResolveReferencedUserLabelsRequest
+	165, // 104: system.v1.SystemService.ResolveNotificationRecipients:input_type -> system.v1.ResolveNotificationRecipientsRequest
+	167, // 105: system.v1.SystemService.ResolveNotificationTargets:input_type -> system.v1.ResolveNotificationTargetsRequest
+	126, // 106: system.v1.SystemService.ListTagCategories:input_type -> system.v1.ListTagCategoriesRequest
+	128, // 107: system.v1.SystemService.GetTagCategoryDetail:input_type -> system.v1.GetTagCategoryDetailRequest
+	130, // 108: system.v1.SystemService.CreateTagCategory:input_type -> system.v1.CreateTagCategoryRequest
+	131, // 109: system.v1.SystemService.UpdateTagCategory:input_type -> system.v1.UpdateTagCategoryRequest
+	132, // 110: system.v1.SystemService.ChangeTagCategoryStatus:input_type -> system.v1.ChangeTagCategoryStatusRequest
+	133, // 111: system.v1.SystemService.RemoveTagCategory:input_type -> system.v1.RemoveTagCategoryRequest
+	138, // 112: system.v1.SystemService.ListTags:input_type -> system.v1.ListTagsRequest
+	140, // 113: system.v1.SystemService.GetTagDetail:input_type -> system.v1.GetTagDetailRequest
+	142, // 114: system.v1.SystemService.GetTagTree:input_type -> system.v1.GetTagTreeRequest
+	144, // 115: system.v1.SystemService.GetTagOptions:input_type -> system.v1.GetTagOptionsRequest
+	146, // 116: system.v1.SystemService.CreateTag:input_type -> system.v1.CreateTagRequest
+	147, // 117: system.v1.SystemService.UpdateTag:input_type -> system.v1.UpdateTagRequest
+	148, // 118: system.v1.SystemService.ChangeTagStatus:input_type -> system.v1.ChangeTagStatusRequest
+	149, // 119: system.v1.SystemService.RemoveTag:input_type -> system.v1.RemoveTagRequest
+	155, // 120: system.v1.SystemService.ResolveBusinessAccess:output_type -> system.v1.ResolveBusinessAccessResponse
+	153, // 121: system.v1.SystemService.ListVPNOptions:output_type -> system.v1.ListVPNOptionsResponse
+	158, // 122: system.v1.SystemService.GetDepartmentMonthlyReport:output_type -> system.v1.DepartmentMonthlyReportResponse
+	10,  // 123: system.v1.SystemService.GetTenant:output_type -> system.v1.GetTenantResponse
+	12,  // 124: system.v1.SystemService.ListTenants:output_type -> system.v1.ListTenantsResponse
+	14,  // 125: system.v1.SystemService.SaveTenant:output_type -> system.v1.SaveTenantResponse
+	16,  // 126: system.v1.SystemService.DeleteTenants:output_type -> system.v1.DeleteTenantsResponse
+	18,  // 127: system.v1.SystemService.GetUser:output_type -> system.v1.GetUserResponse
+	20,  // 128: system.v1.SystemService.GetUserDetail:output_type -> system.v1.GetUserDetailResponse
+	22,  // 129: system.v1.SystemService.GetUserRoutes:output_type -> system.v1.GetUserRoutesResponse
+	24,  // 130: system.v1.SystemService.ListUsers:output_type -> system.v1.ListUsersResponse
+	26,  // 131: system.v1.SystemService.SaveUser:output_type -> system.v1.SaveUserResponse
+	28,  // 132: system.v1.SystemService.DeleteUsers:output_type -> system.v1.DeleteUsersResponse
+	30,  // 133: system.v1.SystemService.GetDeptTree:output_type -> system.v1.GetDeptTreeResponse
+	32,  // 134: system.v1.SystemService.SaveDept:output_type -> system.v1.SaveDeptResponse
+	34,  // 135: system.v1.SystemService.DeleteDepts:output_type -> system.v1.DeleteDeptsResponse
+	36,  // 136: system.v1.SystemService.ListRoles:output_type -> system.v1.ListRolesResponse
+	40,  // 137: system.v1.SystemService.SaveRole:output_type -> system.v1.SaveRoleResponse
+	42,  // 138: system.v1.SystemService.DeleteRoles:output_type -> system.v1.DeleteRolesResponse
+	44,  // 139: system.v1.SystemService.GrantRoleMenus:output_type -> system.v1.GrantRoleMenusResponse
+	46,  // 140: system.v1.SystemService.GetRoleMenuIds:output_type -> system.v1.GetRoleMenuIdsResponse
+	39,  // 141: system.v1.SystemService.GrantRoleDataScope:output_type -> system.v1.GrantRoleDataScopeResponse
+	48,  // 142: system.v1.SystemService.GetMenuTree:output_type -> system.v1.GetMenuTreeResponse
+	50,  // 143: system.v1.SystemService.SaveMenu:output_type -> system.v1.SaveMenuResponse
+	52,  // 144: system.v1.SystemService.DeleteMenus:output_type -> system.v1.DeleteMenusResponse
+	54,  // 145: system.v1.SystemService.ListDicts:output_type -> system.v1.ListDictsResponse
+	56,  // 146: system.v1.SystemService.SaveDict:output_type -> system.v1.SaveDictResponse
+	58,  // 147: system.v1.SystemService.DeleteDicts:output_type -> system.v1.DeleteDictsResponse
+	61,  // 148: system.v1.SystemService.ListAuditLogs:output_type -> system.v1.ListAuditLogsResponse
+	63,  // 149: system.v1.SystemService.GetAuditLog:output_type -> system.v1.GetAuditLogResponse
+	66,  // 150: system.v1.SystemService.ListParams:output_type -> system.v1.ListParamsResponse
+	68,  // 151: system.v1.SystemService.SaveParam:output_type -> system.v1.SaveParamResponse
+	70,  // 152: system.v1.SystemService.DeleteParams:output_type -> system.v1.DeleteParamsResponse
+	72,  // 153: system.v1.SystemService.UpdatePassword:output_type -> system.v1.UpdatePasswordResponse
+	74,  // 154: system.v1.SystemService.ResetPassword:output_type -> system.v1.ResetPasswordResponse
+	77,  // 155: system.v1.SystemService.ListErrorLogs:output_type -> system.v1.ListErrorLogsResponse
+	79,  // 156: system.v1.SystemService.GetErrorLog:output_type -> system.v1.GetErrorLogResponse
+	82,  // 157: system.v1.SystemService.ListPosts:output_type -> system.v1.ListPostsResponse
+	84,  // 158: system.v1.SystemService.SavePost:output_type -> system.v1.SavePostResponse
+	86,  // 159: system.v1.SystemService.DeletePosts:output_type -> system.v1.DeletePostsResponse
+	89,  // 160: system.v1.SystemService.GetRegionTree:output_type -> system.v1.GetRegionTreeResponse
+	91,  // 161: system.v1.SystemService.ListRegions:output_type -> system.v1.ListRegionsResponse
+	93,  // 162: system.v1.SystemService.SaveRegion:output_type -> system.v1.SaveRegionResponse
+	95,  // 163: system.v1.SystemService.DeleteRegions:output_type -> system.v1.DeleteRegionsResponse
+	97,  // 164: system.v1.SystemService.UpdateUserInfo:output_type -> system.v1.UpdateUserInfoResponse
+	99,  // 165: system.v1.SystemService.ResolveUnlockUsers:output_type -> system.v1.ResolveUnlockUsersResponse
+	102, // 166: system.v1.SystemService.ListUsualLogs:output_type -> system.v1.ListUsualLogsResponse
+	104, // 167: system.v1.SystemService.GetUsualLog:output_type -> system.v1.GetUsualLogResponse
+	107, // 168: system.v1.SystemService.ReportUsualLogs:output_type -> system.v1.ReportUsualLogsResponse
+	110, // 169: system.v1.SystemService.ListTopMenus:output_type -> system.v1.ListTopMenusResponse
+	112, // 170: system.v1.SystemService.GetTopMenuDetail:output_type -> system.v1.GetTopMenuDetailResponse
+	114, // 171: system.v1.SystemService.SaveTopMenu:output_type -> system.v1.SaveTopMenuResponse
+	116, // 172: system.v1.SystemService.DeleteTopMenus:output_type -> system.v1.DeleteTopMenusResponse
+	118, // 173: system.v1.SystemService.GetTopMenuGrantTree:output_type -> system.v1.GetTopMenuGrantTreeResponse
+	120, // 174: system.v1.SystemService.GetTopMenuMenuIds:output_type -> system.v1.GetTopMenuMenuIdsResponse
+	122, // 175: system.v1.SystemService.GrantTopMenus:output_type -> system.v1.GrantTopMenusResponse
+	124, // 176: system.v1.SystemService.GetUserTopMenus:output_type -> system.v1.GetUserTopMenusResponse
+	161, // 177: system.v1.SystemService.ListCommerceUsers:output_type -> system.v1.ListCommerceUsersResponse
+	164, // 178: system.v1.SystemService.ResolveReferencedUserLabels:output_type -> system.v1.ResolveReferencedUserLabelsResponse
+	166, // 179: system.v1.SystemService.ResolveNotificationRecipients:output_type -> system.v1.ResolveNotificationRecipientsResponse
+	169, // 180: system.v1.SystemService.ResolveNotificationTargets:output_type -> system.v1.ResolveNotificationTargetsResponse
+	127, // 181: system.v1.SystemService.ListTagCategories:output_type -> system.v1.ListTagCategoriesResponse
+	129, // 182: system.v1.SystemService.GetTagCategoryDetail:output_type -> system.v1.GetTagCategoryDetailResponse
+	134, // 183: system.v1.SystemService.CreateTagCategory:output_type -> system.v1.TagMutationResponse
+	134, // 184: system.v1.SystemService.UpdateTagCategory:output_type -> system.v1.TagMutationResponse
+	134, // 185: system.v1.SystemService.ChangeTagCategoryStatus:output_type -> system.v1.TagMutationResponse
+	135, // 186: system.v1.SystemService.RemoveTagCategory:output_type -> system.v1.RemoveTagResultResponse
+	139, // 187: system.v1.SystemService.ListTags:output_type -> system.v1.ListTagsResponse
+	141, // 188: system.v1.SystemService.GetTagDetail:output_type -> system.v1.GetTagDetailResponse
+	143, // 189: system.v1.SystemService.GetTagTree:output_type -> system.v1.GetTagTreeResponse
+	145, // 190: system.v1.SystemService.GetTagOptions:output_type -> system.v1.GetTagOptionsResponse
+	134, // 191: system.v1.SystemService.CreateTag:output_type -> system.v1.TagMutationResponse
+	134, // 192: system.v1.SystemService.UpdateTag:output_type -> system.v1.TagMutationResponse
+	134, // 193: system.v1.SystemService.ChangeTagStatus:output_type -> system.v1.TagMutationResponse
+	135, // 194: system.v1.SystemService.RemoveTag:output_type -> system.v1.RemoveTagResultResponse
+	120, // [120:195] is the sub-list for method output_type
+	45,  // [45:120] is the sub-list for method input_type
+	45,  // [45:45] is the sub-list for extension type_name
+	45,  // [45:45] is the sub-list for extension extendee
+	0,   // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_system_v1_system_proto_init() }
@@ -12595,7 +12818,7 @@ func file_api_proto_system_v1_system_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_system_v1_system_proto_rawDesc), len(file_api_proto_system_v1_system_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   167,
+			NumMessages:   170,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

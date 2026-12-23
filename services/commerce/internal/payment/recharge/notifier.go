@@ -600,6 +600,10 @@ func (s Service) compensatePendingRefundNotifications(ctx context.Context, sessi
 				if batchNotifier.notifyRefundPendingTo(ctx, recipients, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view) {
 					cache.mark("PENDING_REVIEW", pair.RefundID, pair.RefundCreateTime, now)
 				}
+			} else if checked, ok := s.RefundNotifier.(checkedRefundNotifier); ok {
+				if checked.notifyRefundPendingChecked(ctx, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view) {
+					cache.mark("PENDING_REVIEW", pair.RefundID, pair.RefundCreateTime, now)
+				}
 			} else {
 				s.RefundNotifier.NotifyRefundPending(ctx, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view)
 				cache.mark("PENDING_REVIEW", pair.RefundID, pair.RefundCreateTime, now)
@@ -652,6 +656,10 @@ func (s Service) compensatePendingRefundNotifications(ctx context.Context, sessi
 					continue
 				}
 				if batchNotifier.notifyManualConfirmTo(ctx, recipients, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view) {
+					cache.mark("MANUAL_CONFIRM", pair.RefundID, pair.RefundUpdateTime, now)
+				}
+			} else if checked, ok := s.RefundNotifier.(checkedRefundNotifier); ok {
+				if checked.notifyManualConfirmRequiredChecked(ctx, ref.ID, ord.adminView([]*v1.RechargeRefund{view}), view) {
 					cache.mark("MANUAL_CONFIRM", pair.RefundID, pair.RefundUpdateTime, now)
 				}
 			} else {

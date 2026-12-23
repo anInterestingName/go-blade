@@ -7,10 +7,14 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/go-blade/api/events"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/logger"
 	pkgmiddleware "github.com/go-blade/pkg/middleware"
+	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/response"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/tenant"
@@ -19,6 +23,57 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 )
+
+func disconnectLocalSSESession(svcCtx *svc.ServiceContext, tenantID string, userID int64, sessionID, tokenDigest, reason string) {
+	if svcCtx == nil || svcCtx.SSEHub == nil || tenantID == "" || userID <= 0 {
+		return
+	}
+	if sessionID == "" && tokenDigest == "" {
+		svcCtx.SSEHub.DisconnectUser(tenantID, userID, reason)
+		return
+	}
+	if sessionID != "" {
+		svcCtx.SSEHub.DisconnectSession(tenantID, userID, sessionID, reason)
+	}
+	if tokenDigest != "" {
+		svcCtx.SSEHub.DisconnectSession(tenantID, userID, tokenDigest, reason)
+	}
+}
+
+func publishSessionRevoked(ctx context.Context, svcCtx *svc.ServiceContext, claims *jwt.BladeClaims, rawAccessToken, reason string) {
+	if svcCtx == nil || claims == nil {
+		return
+	}
+	tenantID := strings.TrimSpace(claims.TenantID)
+	if tenantID == "" || claims.UserID <= 0 {
+		return
+	}
+	sessionID := strings.TrimSpace(claims.SessionID)
+	tokenDigest := sessionTokenDigest(rawAccessToken)
+	if svcCtx.MQBroker == nil {
+		disconnectLocalSSESession(svcCtx, tenantID, claims.UserID, sessionID, tokenDigest, reason)
+		return
+	}
+	ev := events.SessionRevokedEvent{
+		TenantID:    tenantID,
+		UserID:      events.ID(claims.UserID),
+		SessionID:   sessionID,
+		TokenDigest: tokenDigest,
+		Reason:      reason,
+		RevokedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	pubCtx := tenant.WithTenant(ctx, tenantID)
+	if err := svcCtx.MQBroker.Publish(pubCtx, events.TopicSessionRevoked, ev, mq.WithKey(ev.UserID.String())); err != nil {
+		logger.Component("gateway.auth").Warn(ctx, "publish session revoked event failed, falling back to local SSE disconnect",
+			logger.Event("gateway.session_revoked.publish_failed"),
+			logger.String(logger.FieldTenantID, tenantID),
+			logger.Int64("user_id", claims.UserID),
+			logger.String("reason", reason),
+			logger.Err(err),
+		)
+		disconnectLocalSSESession(svcCtx, tenantID, claims.UserID, sessionID, tokenDigest, reason)
+	}
+}
 
 const errAuthUnavailable = "下游 Auth 认证服务不可用"
 
@@ -289,6 +344,7 @@ func handleAcceptLogoutChallenge(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			if err == nil {
 				if rErr := jwt.RevokeTokenWithClaims(ctx, accessToken, claims); rErr == nil {
 					revoked = true
+					publishSessionRevoked(ctx, svcCtx, claims, accessToken, "logout")
 				}
 			} else if errors.Is(err, jwt.ErrTokenRevoked) {
 				revoked = true

@@ -157,6 +157,70 @@ service VPNService {
       }
     };
   }
+  // GetPanelInbounds 查询已保存的面板入站目录。
+  rpc GetPanelInbounds(PanelIDRequest) returns (PanelInboundCatalog) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/panel/inbounds"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        error_profile: VPN_PANEL
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:view"]
+        exact_permission: true
+        tenant_mode: PLATFORM_ONLY
+      }
+      rpc: { timeout_ms: 15000 }
+    };
+  }
+  // RefreshPanelInbounds 使用受管凭据采样并保存面板入站目录。
+  rpc RefreshPanelInbounds(PanelIDRequest) returns (PanelInboundCatalog) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-vpn/panel/inbounds/refresh"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        error_profile: VPN_PANEL
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:panel:probe"]
+        exact_permission: true
+        tenant_mode: PLATFORM_ONLY
+      }
+      rpc: { retryable: false, timeout_ms: 15000 }
+    };
+  }
+  // ListInboundReview 分页预览面板账户、权益影响及历史核对结果。
+  rpc ListInboundReview(InboundReviewListRequest) returns (InboundReviewPage) {
+    option (blade.v1.method) = {
+      http: { method: "GET", path: "/blade-vpn/panel/inbounds/review", request_mode: QUERY, response_mode: PROTO_JSON, error_profile: VPN_PANEL }
+      auth: { access: PERMISSION, permissions: ["vpn:panel:edit"], exact_permission: true, tenant_mode: PLATFORM_ONLY }
+      rpc: { timeout_ms: 15000 }
+    };
+  }
+  // ApplyInboundReview 记录或重试指定账户的节点核对，账号写入后独立回读。
+  rpc ApplyInboundReview(InboundReviewRequest) returns (InboundReviewResult) {
+    option (blade.v1.method) = {
+      http: { method: "POST", path: "/blade-vpn/panel/inbounds/review", request_mode: JSON_STRICT, response_mode: PROTO_JSON, error_profile: VPN_PANEL, audit_object_field: "account_id" }
+      auth: { access: PERMISSION, permissions: ["vpn:panel:edit"], exact_permission: true, tenant_mode: PLATFORM_ONLY }
+      rpc: { retryable: false, timeout_ms: 45000 }
+    };
+  }
+  // SetInboundRollout 确认入口隔离，或在授权核对与连通性验证后完成上架。
+  rpc SetInboundRollout(InboundRolloutRequest) returns (PanelInboundCatalog) {
+    option (blade.v1.method) = {
+      http: { method: "POST", path: "/blade-vpn/panel/inbounds/rollout", request_mode: JSON_STRICT, response_mode: PROTO_JSON, error_profile: VPN_PANEL, audit_object_field: "inbound_id" }
+      auth: { access: PERMISSION, permissions: ["vpn:panel:edit"], exact_permission: true, tenant_mode: PLATFORM_ONLY }
+      rpc: { retryable: false, timeout_ms: 15000 }
+    };
+  }
   // ListClaimableAccounts 查询指定面板尚未纳管的远端用户名。
   rpc ListClaimableAccounts(ListClaimableAccountsRequest) returns (ListClaimableAccountsResponse) {
     option (blade.v1.method) = {
@@ -589,6 +653,25 @@ service VPNService {
       }
     };
   }
+  // ListPlanInboundOptions 查询当前套餐已绑定面板的可选入站。
+  rpc ListPlanInboundOptions(PlanIDRequest) returns (PlanInboundOptions) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-vpn/plans/inbound-options"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        error_profile: VPN_PLAN
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["vpn:plan:edit"]
+        exact_permission: true
+      }
+      rpc: { timeout_ms: 15000 }
+    };
+  }
   // ListPanelPlanBindings 查询面板在目标租户的套餐绑定。
   rpc ListPanelPlanBindings(PanelTenantPageRequest) returns (ListPanelPlanBindingsResponse) {
     option (blade.v1.method) = {
@@ -813,6 +896,8 @@ message SubscriptionSummary {
   SubscriptionView pending_downgrade = 7;
   int32 pending_renewal_count = 8;
   bool has_pending_change = 9;
+  // 已到期切换任务的最近一次核对结果。
+  string node_change_failure_code = 10;
 }
 
 // SubscriptionView 保留原套餐快照及脱敏的实时用量。
@@ -844,6 +929,10 @@ message SubscriptionView {
   string freeze_reason = 23;
   // 管理员强删等场景写入的取消原因（如 "admin_account_deleted"）。
   string cancel_reason = 24;
+  // 仅在当前周期的远端授权与已确认目标一致时返回节点名称。
+  repeated string node_names = 25;
+  // confirmed、pending、unavailable、unmapped 或 inactive。
+  string node_state = 26;
 }
 
 // RevokeMySubscriptionLinkRequest 指定当前用户自助重置本人订阅链接。
@@ -944,6 +1033,99 @@ message PanelView {
   bool enabled = 8;
   GetPanelStatusResponse probe = 9;
   string create_protocol = 10;
+}
+
+// PanelInboundView 提供一个面板入站的目录标识和展示元数据。
+message PanelInboundView {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tag = 2;
+  string protocol = 3;
+  string transport = 4;
+  string security = 5;
+  bool missing = 6;
+  bool published = 7;
+  bool reappeared = 8;
+  bool isolated = 9;
+}
+
+// PanelInboundCatalog 返回保存的入站目录和采样状态。
+message PanelInboundCatalog {
+  // SyncState 区分未采样、已同步和需要重新采样的目录。
+  enum SyncState {
+    NEVER_SYNCED = 0;
+    SYNCED = 1;
+    STALE = 2;
+  }
+  SyncState sync_state = 1;
+  string synced_at = 2;
+  string attempted_at = 3;
+  string create_protocol = 4;
+  repeated PanelInboundView records = 5;
+  int64 revision = 6 [(blade.v1.field).id_string = true];
+}
+
+// InboundReviewListRequest 使用游标分页读取 accounts、versions、orders 或 history。
+message InboundReviewListRequest {
+  int64 panel_id = 1 [(blade.v1.field).id_string = true];
+  int64 after_id = 2 [(blade.v1.field).id_string = true];
+  string view = 3;
+}
+
+// InboundReviewRequest 以请求标识固定单项操作，存量接入显式指定源周期、历史版本和节点。
+message InboundReviewRequest {
+  int64 panel_id = 1 [(blade.v1.field).id_string = true];
+  int64 revision = 2 [(blade.v1.field).id_string = true];
+  int64 account_id = 3 [(blade.v1.field).id_string = true];
+  string request_id = 4;
+  int64 cycle_id = 5 [(blade.v1.field).id_string = true];
+  int64 version_id = 6 [(blade.v1.field).id_string = true];
+  repeated string target_tags = 7;
+  // observed_tags 防止提交过期的存量预览。
+  repeated string observed_tags = 8;
+}
+
+// InboundReviewResult 返回当前权益、实际节点、核对结果与可追溯的来源标识。
+message InboundReviewResult {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 account_id = 2 [(blade.v1.field).id_string = true];
+  int64 cycle_id = 3 [(blade.v1.field).id_string = true];
+  int64 version_id = 4 [(blade.v1.field).id_string = true];
+  int64 order_id = 5 [(blade.v1.field).id_string = true];
+  string tenant_id = 6;
+  string username = 7;
+  string state = 8;
+  string reason = 9;
+  repeated string observed_tags = 10;
+  repeated string target_tags = 11;
+  string remote_status = 12;
+  bool frozen = 13;
+  string request_id = 14;
+  string updated_at = 15;
+  string name = 16;
+  int64 quota_bytes = 17;
+  int64 expires_at = 18;
+  int64 actor_id = 19 [(blade.v1.field).id_string = true];
+  int64 revision = 20 [(blade.v1.field).id_string = true];
+  bool adoption = 21;
+  bool legacy_order_mapping_allowed = 22;
+}
+
+// InboundReviewPage 返回至多一页结果及后续游标。
+message InboundReviewPage {
+  repeated InboundReviewResult records = 1;
+  int64 next_after_id = 2 [(blade.v1.field).id_string = true];
+}
+
+// InboundRolloutRequest 记录运营对面板外部事实的确认。
+message InboundRolloutRequest {
+  int64 panel_id = 1 [(blade.v1.field).id_string = true];
+  int64 inbound_id = 2 [(blade.v1.field).id_string = true];
+  int64 revision = 3 [(blade.v1.field).id_string = true];
+  string action = 4;
+  bool ingress_isolated = 5;
+  bool subscription_host_hidden = 6;
+  bool external_accounts_checked = 7;
+  bool connectivity_checked = 8;
 }
 
 // ListClaimableAccountsRequest 支持按关键词及远端偏移量查询，未指定面板时使用 HK。
@@ -1173,6 +1355,37 @@ message PlanTerms {
   int32 tier = 5;
 }
 
+// PlanInboundSelection 指定草稿的单面板入站选择。
+message PlanInboundSelection {
+  int64 panel_id = 1 [(blade.v1.field).id_string = true];
+  repeated int64 inbound_ids = 2 [(blade.v1.field).id_string = true];
+}
+
+// PlanInboundNode 保存可展示的入站标识和原始标签。
+message PlanInboundNode {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string tag = 2;
+}
+
+// PlanInboundScope 保存套餐版本的面板、开户协议和节点范围。
+message PlanInboundScope {
+  int64 panel_id = 1 [(blade.v1.field).id_string = true];
+  string protocol = 2;
+  repeated PlanInboundNode nodes = 3;
+}
+
+// PlanInboundPanel 提供套餐可选择的绑定面板及其入站目录状态。
+message PlanInboundPanel {
+  string name = 1;
+  bool synced = 2;
+  PlanInboundScope scope = 3;
+}
+
+// PlanInboundOptions 列出当前套餐可选的绑定面板。
+message PlanInboundOptions {
+  repeated PlanInboundPanel panels = 1;
+}
+
 // CreatePlanRequest 指定租户内永久保留的编码及首个草稿。
 message CreatePlanRequest {
   string code = 1 [(blade.v1.field).required = true];
@@ -1189,6 +1402,7 @@ message PlanRevisionRequest {
 message SavePlanDraftRequest {
   PlanRevisionRequest plan = 1;
   PlanTerms terms = 2;
+  PlanInboundSelection inbound_selection = 3;
 }
 
 // PlanView 表示租户内的套餐及两个当前版本指针。
@@ -1208,6 +1422,7 @@ message PlanVersion {
   int32 number = 2;
   PlanTerms terms = 3;
   string published_at = 4;
+  PlanInboundScope inbound_scope = 5;
 }
 
 // PanelTenantPageRequest 指定面板管理所需的目标租户和分页窗口。

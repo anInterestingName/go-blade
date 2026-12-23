@@ -79,6 +79,7 @@ const (
 	SystemService_ListCommerceUsers_FullMethodName             = "/system.v1.SystemService/ListCommerceUsers"
 	SystemService_ResolveReferencedUserLabels_FullMethodName   = "/system.v1.SystemService/ResolveReferencedUserLabels"
 	SystemService_ResolveNotificationRecipients_FullMethodName = "/system.v1.SystemService/ResolveNotificationRecipients"
+	SystemService_ResolveNotificationTargets_FullMethodName    = "/system.v1.SystemService/ResolveNotificationTargets"
 	SystemService_ListTagCategories_FullMethodName             = "/system.v1.SystemService/ListTagCategories"
 	SystemService_GetTagCategoryDetail_FullMethodName          = "/system.v1.SystemService/GetTagCategoryDetail"
 	SystemService_CreateTagCategory_FullMethodName             = "/system.v1.SystemService/CreateTagCategory"
@@ -221,6 +222,8 @@ type SystemServiceClient interface {
 	ResolveReferencedUserLabels(ctx context.Context, in *ResolveReferencedUserLabelsRequest, opts ...grpc.CallOption) (*ResolveReferencedUserLabelsResponse, error)
 	// ResolveNotificationRecipients 按租户与精确动作权限解析活跃通知接收人用户 ID 列表。
 	ResolveNotificationRecipients(ctx context.Context, in *ResolveNotificationRecipientsRequest, opts ...grpc.CallOption) (*ResolveNotificationRecipientsResponse, error)
+	// ResolveNotificationTargets 内部机器接口：按多种受众维度解析活跃用户及其邮箱与偏好语言。
+	ResolveNotificationTargets(ctx context.Context, in *ResolveNotificationTargetsRequest, opts ...grpc.CallOption) (*ResolveNotificationTargetsResponse, error)
 	// ListTagCategories 分页查询当前租户标签分类列表。
 	ListTagCategories(ctx context.Context, in *ListTagCategoriesRequest, opts ...grpc.CallOption) (*ListTagCategoriesResponse, error)
 	// GetTagCategoryDetail 查询当前租户标签分类详情。
@@ -859,6 +862,16 @@ func (c *systemServiceClient) ResolveNotificationRecipients(ctx context.Context,
 	return out, nil
 }
 
+func (c *systemServiceClient) ResolveNotificationTargets(ctx context.Context, in *ResolveNotificationTargetsRequest, opts ...grpc.CallOption) (*ResolveNotificationTargetsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveNotificationTargetsResponse)
+	err := c.cc.Invoke(ctx, SystemService_ResolveNotificationTargets_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *systemServiceClient) ListTagCategories(ctx context.Context, in *ListTagCategoriesRequest, opts ...grpc.CallOption) (*ListTagCategoriesResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListTagCategoriesResponse)
@@ -1125,6 +1138,8 @@ type SystemServiceServer interface {
 	ResolveReferencedUserLabels(context.Context, *ResolveReferencedUserLabelsRequest) (*ResolveReferencedUserLabelsResponse, error)
 	// ResolveNotificationRecipients 按租户与精确动作权限解析活跃通知接收人用户 ID 列表。
 	ResolveNotificationRecipients(context.Context, *ResolveNotificationRecipientsRequest) (*ResolveNotificationRecipientsResponse, error)
+	// ResolveNotificationTargets 内部机器接口：按多种受众维度解析活跃用户及其邮箱与偏好语言。
+	ResolveNotificationTargets(context.Context, *ResolveNotificationTargetsRequest) (*ResolveNotificationTargetsResponse, error)
 	// ListTagCategories 分页查询当前租户标签分类列表。
 	ListTagCategories(context.Context, *ListTagCategoriesRequest) (*ListTagCategoriesResponse, error)
 	// GetTagCategoryDetail 查询当前租户标签分类详情。
@@ -1342,6 +1357,9 @@ func (UnimplementedSystemServiceServer) ResolveReferencedUserLabels(context.Cont
 }
 func (UnimplementedSystemServiceServer) ResolveNotificationRecipients(context.Context, *ResolveNotificationRecipientsRequest) (*ResolveNotificationRecipientsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveNotificationRecipients not implemented")
+}
+func (UnimplementedSystemServiceServer) ResolveNotificationTargets(context.Context, *ResolveNotificationTargetsRequest) (*ResolveNotificationTargetsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveNotificationTargets not implemented")
 }
 func (UnimplementedSystemServiceServer) ListTagCategories(context.Context, *ListTagCategoriesRequest) (*ListTagCategoriesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListTagCategories not implemented")
@@ -2486,6 +2504,24 @@ func _SystemService_ResolveNotificationRecipients_Handler(srv interface{}, ctx c
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SystemService_ResolveNotificationTargets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveNotificationTargetsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SystemServiceServer).ResolveNotificationTargets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SystemService_ResolveNotificationTargets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SystemServiceServer).ResolveNotificationTargets(ctx, req.(*ResolveNotificationTargetsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SystemService_ListTagCategories_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListTagCategoriesRequest)
 	if err := dec(in); err != nil {
@@ -2984,6 +3020,10 @@ var SystemService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveNotificationRecipients",
 			Handler:    _SystemService_ResolveNotificationRecipients_Handler,
+		},
+		{
+			MethodName: "ResolveNotificationTargets",
+			Handler:    _SystemService_ResolveNotificationTargets_Handler,
 		},
 		{
 			MethodName: "ListTagCategories",

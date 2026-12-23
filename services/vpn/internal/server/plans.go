@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -63,6 +64,7 @@ type catalogVersion struct {
 	QuotaBytes   int64
 	PoolKey      string
 	Tier         int32
+	InboundScope *planInboundScope `gorm:"type:jsonb;serializer:json"`
 	PublishedAt  *time.Time
 	TenantID     string
 	CreateUser   snowflake.ID
@@ -107,11 +109,16 @@ func (s *Server) planAccess(ctx context.Context, permission string) (*gorm.DB, *
 }
 
 func planRows(db *gorm.DB, tid string) *gorm.DB {
-	return db.Model(&catalogPlan{}).Where("tenant_id = ? AND is_deleted = 0", tid)
+	return exactVPNTenant(db.Model(&catalogPlan{}), "tenant_id", tid).Where("is_deleted = 0")
 }
 
 func planWithVersions(db *gorm.DB, tid string) *gorm.DB {
-	return planRows(db, tid).Preload("Published", "tenant_id = ?", tid).Preload("Draft", "tenant_id = ?", tid)
+	return preloadPlanVersions(planRows(db, tid), tid)
+}
+
+func preloadPlanVersions(db *gorm.DB, tid string) *gorm.DB {
+	scope := func(tx *gorm.DB) *gorm.DB { return exactVPNTenant(tx, "tenant_id", tid) }
+	return db.Preload("Published", scope).Preload("Draft", scope)
 }
 
 func catalogPage(current, size int32) (int, int, error) {
@@ -187,7 +194,7 @@ func (s *Server) ListPlans(ctx context.Context, req *v1.ListPlansRequest) (*v1.L
 		if err := listQ.Count(&out.Total).Error; err != nil {
 			return err
 		}
-		return listQ.Preload("Published", "tenant_id = ?", tid).Preload("Draft", "tenant_id = ?", tid).
+		return preloadPlanVersions(listQ, tid).
 			Order("id DESC").Limit(size).Offset((current - 1) * size).Find(&plans).Error
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -239,7 +246,7 @@ func (s *Server) ListPlanVersions(ctx context.Context, req *v1.ListPlanVersionsR
 		if err := planRows(tx, tid).Select("id").Where("id = ?", req.GetId()).Take(&plan).Error; err != nil {
 			return err
 		}
-		history := tx.Model(&catalogVersion{}).Where("tenant_id = ? AND plan_id = ? AND published_at IS NOT NULL", tid, plan.ID)
+		history := exactVPNTenant(tx.Model(&catalogVersion{}), "tenant_id", tid).Where("plan_id = ? AND published_at IS NOT NULL", plan.ID)
 		if err := history.Count(&out.Total).Error; err != nil {
 			return err
 		}
@@ -299,6 +306,11 @@ func (s *Server) SavePlanDraft(ctx context.Context, req *v1.SavePlanDraftRequest
 		return nil, err
 	}
 	return s.mutatePlan(ctx, v1.PermissionPlanEdit, req.GetPlan(), func(tx *gorm.DB, plan *catalogPlan, actor *systemv1.ResolveBusinessAccessResponse, now time.Time) error {
+		var err error
+		terms.InboundScope, err = plan.draftInboundScope(tx, req.GetInboundSelection())
+		if err != nil {
+			return err
+		}
 		return plan.saveDraft(tx, terms, actor, now)
 	})
 }
@@ -309,14 +321,29 @@ func (s *Server) PublishPlan(ctx context.Context, req *v1.PlanRevisionRequest) (
 		if plan.Draft == nil {
 			return status.Error(codes.FailedPrecondition, "没有可发布的草稿")
 		}
-		if err := plan.updateDraft(tx, map[string]any{"published_at": now, "update_user": actor.GetUserId(), "update_time": now}); err != nil {
+		scope := plan.Draft.InboundScope
+		if scope == nil || len(scope.Nodes) == 0 {
+			return status.Error(codes.FailedPrecondition, "发布前请选择至少一个已上架入站")
+		}
+		panel, err := plan.lockInboundPanel(tx, scope.PanelID)
+		if err != nil {
 			return err
 		}
-		plan.Draft.PublishedAt = &now
-		plan.Status, plan.Tier, plan.PublishedVersionID, plan.Published = planPublished, plan.Draft.Tier, plan.DraftVersionID, plan.Draft
-		plan.DraftVersionID, plan.Draft = nil, nil
-		return nil
+		if err := validateInboundScope(ctx, tx, panel, scope); err != nil {
+			return err
+		}
+		return plan.publishDraft(tx, actor.GetUserId(), now)
 	})
+}
+
+func (plan *catalogPlan) publishDraft(tx *gorm.DB, actor int64, now time.Time) error {
+	if err := plan.updateDraft(tx, map[string]any{"published_at": now, "update_user": actor, "update_time": now}); err != nil {
+		return err
+	}
+	plan.Draft.PublishedAt = &now
+	plan.Status, plan.Tier, plan.PublishedVersionID, plan.Published = planPublished, plan.Draft.Tier, plan.DraftVersionID, plan.Draft
+	plan.DraftVersionID, plan.Draft = nil, nil
+	return nil
 }
 
 // RetirePlan 停售已发布套餐并保留所有版本。
@@ -379,14 +406,23 @@ func validatePlanTerms(in *v1.PlanTerms) (catalogVersion, error) {
 
 func (plan *catalogPlan) saveDraft(tx *gorm.DB, terms catalogVersion, actor *systemv1.ResolveBusinessAccessResponse, now time.Time) error {
 	if plan.Draft != nil {
+		var scopeJSON any
+		if terms.InboundScope != nil {
+			raw, err := json.Marshal(terms.InboundScope)
+			if err != nil {
+				return err
+			}
+			scopeJSON = string(raw)
+		}
 		if err := plan.updateDraft(tx, map[string]any{
 			"name": terms.Name, "duration_days": terms.DurationDays, "quota_bytes": terms.QuotaBytes,
-			"pool_key": terms.PoolKey, "tier": terms.Tier, "update_user": actor.GetUserId(), "update_time": now,
+			"pool_key": terms.PoolKey, "tier": terms.Tier, "inbound_scope": scopeJSON, "update_user": actor.GetUserId(), "update_time": now,
 		}); err != nil {
 			return err
 		}
 		plan.Draft.Name, plan.Draft.DurationDays, plan.Draft.QuotaBytes, plan.Draft.PoolKey, plan.Draft.Tier =
 			terms.Name, terms.DurationDays, terms.QuotaBytes, terms.PoolKey, terms.Tier
+		plan.Draft.InboundScope = terms.InboundScope
 		return nil
 	}
 	terms.ID, terms.PlanID, terms.TenantID = snowflake.NextID(), plan.ID, plan.TenantID
@@ -429,7 +465,7 @@ func (version *catalogVersion) view() *v1.PlanVersion {
 	if version == nil {
 		return nil
 	}
-	out := &v1.PlanVersion{Id: version.ID.Int64(), Number: version.VersionNo, Terms: &v1.PlanTerms{
+	out := &v1.PlanVersion{Id: version.ID.Int64(), Number: version.VersionNo, InboundScope: version.InboundScope.view(), Terms: &v1.PlanTerms{
 		Name: version.Name, DurationDays: version.DurationDays, QuotaBytes: version.QuotaBytes, PoolKey: version.PoolKey, Tier: version.Tier,
 	}}
 	if version.PublishedAt != nil {

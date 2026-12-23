@@ -245,12 +245,35 @@ func (c *InboxCleaner) RunOnce(ctx context.Context) (TableCleanupResult, error) 
 			break
 		}
 
+		type tenantMaxSeq struct {
+			TenantID string `gorm:"column:tenant_id"`
+			MaxSeq   int64  `gorm:"column:max_seq"`
+		}
+		var tenantSeqs []tenantMaxSeq
+		if c.db.WithContext(crossCtx).Migrator().HasColumn(&model.InboxItem{}, "sync_seq") {
+			if err := c.db.WithContext(crossCtx).
+				Table(table).
+				Select("tenant_id, COALESCE(MAX(sync_seq), 0) AS max_seq").
+				Where("id IN ? AND "+cond, ids, cutoff).
+				Group("tenant_id").
+				Scan(&tenantSeqs).Error; err != nil {
+				return result, fmt.Errorf("查询待清理收件箱按租户最大 sync_seq 失败: %w", err)
+			}
+		}
+
 		delTx := c.db.WithContext(crossCtx).
 			Table(table).
 			Where("id IN ? AND "+cond, ids, cutoff).
 			Delete(&struct{}{})
 		if delTx.Error != nil {
 			return result, fmt.Errorf("删除过期已读收件箱批次失败: %w", delTx.Error)
+		}
+		if delTx.RowsAffected > 0 {
+			for _, ts := range tenantSeqs {
+				if ts.TenantID != "" && ts.MaxSeq > 0 {
+					model.RecordInboxCleanupWatermark(ctx, ts.TenantID, ts.MaxSeq)
+				}
+			}
 		}
 		result.Deleted += delTx.RowsAffected
 		result.Batches++

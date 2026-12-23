@@ -410,7 +410,19 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 	if row.CancelState != cancelNone {
 		return nil
 	}
+	if row.InboundTags != nil && panelID != row.PanelID.Int64() {
+		if row.Status == subscriptionQueued {
+			s.rejectSubscription(ctx, row, "inbound_target_mismatch")
+			return nil
+		}
+		return s.transitionSubscription(ctx, s.db, row, row.Status, map[string]any{"failure_code": "inbound_target_mismatch"}).Error
+	}
 	if row.RenewalSubscriptionID != nil {
+		if row.Status == subscriptionQueued && row.InboundTags != nil {
+			if allowed, err := s.checkQueuedSubscriptionInbounds(ctx, panel, row); !allowed || err != nil {
+				return err
+			}
+		}
 		s.processDirectRenewal(ctx, row, panelID, panel, writer)
 		return nil
 	}
@@ -438,6 +450,9 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 			s.rejectSubscription(ctx, row, "unsupported_panel_version")
 			return nil
 		}
+		if allowed, err := s.checkQueuedSubscriptionInbounds(ctx, panel, row); !allowed || err != nil {
+			return err
+		}
 		if row.VPNAccountID != nil {
 			s.dispatchSubscriptionToAccount(ctx, row, panel, writer)
 			return nil
@@ -448,10 +463,13 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 			s.applySubscriptionToAccount(ctx, row, panel, writer, false, nil)
 			return nil
 		}
-		change := marzban.AccountChange{QuotaBytes: &row.QuotaBytes, ExpiresAt: &row.ProvisionalExpiry}
+		change := marzban.AccountChange{QuotaBytes: &row.QuotaBytes, ExpiresAt: &row.ProvisionalExpiry, Inbounds: row.inboundTarget()}
 		_, snapshot, err := findSubscriptionCreatedAccount(ctx, writer, row, change)
 		if err == nil {
 			return s.recordSubscriptionCreation(ctx, row, snapshot)
+		}
+		if errors.Is(err, marzban.ErrInboundMismatch) {
+			return s.recordInboundMismatch(ctx, row, subscriptionUncertain)
 		}
 		logVPNSubscriptionError(ctx, row, "panel_find_created_account", err)
 		if row.Status == subscriptionSending {
@@ -466,6 +484,86 @@ func (s *Server) processClaimedSubscription(ctx context.Context, row subscriptio
 	return nil
 }
 
+func (s *Server) checkQueuedSubscriptionInbounds(ctx context.Context, panel Panel, row subscription) (bool, error) {
+	if row.InboundTags == nil {
+		return true, nil
+	}
+	if err := s.checkPublishedSubscriptionInbounds(ctx, row); err != nil {
+		if errors.Is(err, marzban.ErrInboundMismatch) {
+			s.rejectSubscription(ctx, row, "inbound_unavailable")
+			return false, nil
+		}
+		return false, err
+	}
+	err := checkRemoteInboundTarget(ctx, panel, row)
+	if errors.Is(err, marzban.ErrInboundMismatch) {
+		s.rejectSubscription(ctx, row, "inbound_unavailable")
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Server) checkPublishedSubscriptionInbounds(ctx context.Context, row subscription) error {
+	if row.InboundTags == nil || s.panels == nil {
+		return nil
+	}
+	panel, err := loadPanel(ctx, s.db, row.PanelID.Int64(), "", false)
+	if err != nil {
+		return err
+	}
+	if !panel.InboundSyncOK {
+		return marzban.ErrUnavailable
+	}
+	if panel.CreateProtocol != row.Protocol {
+		return marzban.ErrInboundMismatch
+	}
+	err = checkInboundReviewTags(ctx, s.db, panel, row.InboundTags, row.InboundAdopted, false)
+	if status.Code(err) == codes.FailedPrecondition {
+		return marzban.ErrInboundMismatch
+	}
+	return err
+}
+
+func readRemoteInbounds(ctx context.Context, panel Panel) ([]marzban.Inbound, error) {
+	reader, ok := panel.(interface {
+		ListInbounds(context.Context) ([]marzban.Inbound, error)
+	})
+	if !ok {
+		return nil, marzban.ErrUnavailable
+	}
+	return reader.ListInbounds(ctx)
+}
+
+func checkRemoteInboundTarget(ctx context.Context, panel Panel, row subscription) error {
+	items, err := readRemoteInbounds(ctx, panel)
+	if err != nil {
+		return err
+	}
+	return validateRemoteInbounds(row, items)
+}
+
+func validateRemoteInbounds(row subscription, items []marzban.Inbound) error {
+	if len(row.InboundTags) == 0 || row.Protocol == "" {
+		return marzban.ErrInboundMismatch
+	}
+	available := make(map[string]bool, len(items))
+	for _, item := range items {
+		if item.Protocol == row.Protocol {
+			available[item.Tag] = true
+		}
+	}
+	for _, tag := range row.InboundTags {
+		if !available[tag] {
+			return marzban.ErrInboundMismatch
+		}
+	}
+	return nil
+}
+
+func (s *Server) recordInboundMismatch(ctx context.Context, row subscription, state int16) error {
+	return s.transitionSubscription(ctx, s.db, row, state, map[string]any{"failure_code": "inbound_readback_mismatch"}).Error
+}
+
 func (s *Server) dispatchSubscription(ctx context.Context, row subscription, writer AccountWriter) error {
 	expiry := time.Now().UTC().Unix() + int64(row.DurationDays)*86400
 	var started bool
@@ -476,6 +574,12 @@ func (s *Server) dispatchSubscription(ctx context.Context, row subscription, wri
 		}
 		if panel.ID != row.PanelID || panel.Status != 1 {
 			return s.transitionSubscription(ctx, tx, row, subscriptionRejected, rejectionFields("panel_unavailable")).Error
+		}
+		if row.InboundTags == nil && panel.InboundSalesManaged {
+			// 历史订单的隐式授权不能安全用于新建账户，保留原任务供运营核实。
+			return s.transitionSubscription(ctx, tx, row, subscriptionQueued, map[string]any{
+				"failure_code": "legacy_inbounds_review_required", "lease_token": 0, "next_attempt": time.Now().UTC().Add(5 * time.Minute),
+			}).Error
 		}
 		result := s.transitionSubscription(ctx, tx, row, subscriptionSending, map[string]any{"provisional_expiry": expiry})
 		started = result.RowsAffected == 1
@@ -490,12 +594,14 @@ func (s *Server) dispatchSubscription(ctx context.Context, row subscription, wri
 	}
 	row.Status, row.ProvisionalExpiry = subscriptionSending, expiry
 	snapshot, err := writer.CreateAccount(ctx, row.username(), row.CreationMarker, row.Protocol,
-		marzban.AccountChange{QuotaBytes: &row.QuotaBytes, ExpiresAt: &row.ProvisionalExpiry})
+		marzban.AccountChange{QuotaBytes: &row.QuotaBytes, ExpiresAt: &row.ProvisionalExpiry, Inbounds: row.inboundTarget()})
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
 	switch {
 	case err == nil:
 		return s.recordSubscriptionCreation(save, row, snapshot)
+	case errors.Is(err, marzban.ErrInboundMismatch):
+		return s.recordInboundMismatch(save, row, subscriptionUncertain)
 	case errors.Is(err, marzban.ErrWriteNotSent):
 		logVPNSubscriptionError(save, row, "panel_create_account", err)
 		if tErr := s.transitionSubscription(save, s.db, row, subscriptionQueued, nil).Error; tErr != nil {
@@ -524,8 +630,9 @@ func (s *Server) recordSubscriptionCreation(ctx context.Context, row subscriptio
 	startsAt := created.Unix()
 	if err := s.transitionSubscription(ctx, s.db, row, subscriptionConfirming, map[string]any{
 		"remote_created_at": snapshot.CreatedAt, "starts_at": startsAt,
-		"expires_at":  startsAt + int64(row.DurationDays)*86400,
-		"lease_token": 0, "next_attempt": time.Now().UTC(),
+		"failure_code": "",
+		"expires_at":   startsAt + int64(row.DurationDays)*86400,
+		"lease_token":  0, "next_attempt": time.Now().UTC(),
 	}).Error; err != nil {
 		logVPNSubscriptionError(ctx, row, "record_subscription_creation", err)
 		return err
@@ -548,9 +655,12 @@ func findSubscriptionCreatedAccount(ctx context.Context, writer AccountWriter, r
 }
 
 func (s *Server) confirmSubscription(ctx context.Context, row subscription, writer AccountWriter) error {
-	quota := marzban.AccountChange{QuotaBytes: &row.QuotaBytes}
+	quota := marzban.AccountChange{QuotaBytes: &row.QuotaBytes, Inbounds: row.inboundTarget()}
 	username, snapshot, err := findSubscriptionCreatedAccount(ctx, writer, row, quota)
 	if err != nil {
+		if errors.Is(err, marzban.ErrInboundMismatch) {
+			return s.recordInboundMismatch(ctx, row, subscriptionConfirming)
+		}
 		logVPNSubscriptionError(ctx, row, "confirm_find_created_account", err)
 		return err
 	}
@@ -563,6 +673,19 @@ func (s *Server) confirmSubscription(ctx context.Context, row subscription, writ
 		if _, err := writer.ChangeAccount(ctx, username, row.RemoteCreatedAt, expiry); err != nil {
 			logVPNSubscriptionError(ctx, row, "confirm_change_account", err)
 			return err
+		}
+		if row.InboundTags != nil {
+			quota.ExpiresAt = &row.ExpiresAt
+			checked, err := writer.FindCreatedAccount(ctx, username, row.CreationMarker, row.Protocol, quota)
+			if errors.Is(err, marzban.ErrInboundMismatch) {
+				return s.recordInboundMismatch(ctx, row, subscriptionConfirming)
+			}
+			if err != nil {
+				return err
+			}
+			if checked.CreatedAt != row.RemoteCreatedAt {
+				return marzban.ErrResponse
+			}
 		}
 	}
 	// 账户归属和履约终态一起提交。未确认的账户不会出现在面板账户页。
@@ -586,7 +709,7 @@ func (s *Server) confirmSubscription(ctx context.Context, row subscription, writ
 			return err
 		}
 		result := s.transitionSubscription(ctx, tx, row, subscriptionDelivered, map[string]any{
-			"vpn_account_id": row.ID, "next_attempt": nil, "lease_token": 0,
+			"vpn_account_id": row.ID, "next_attempt": nil, "lease_token": 0, "failure_code": "",
 		})
 		if result.Error == nil && result.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound

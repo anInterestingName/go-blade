@@ -36,15 +36,16 @@ func TestStartDeskBackgroundJobs_DefaultDisabledAndEnabledSQLiteFallback(t *test
 	require.NoError(t, err)
 	require.Nil(t, jobsDef.River)
 	require.NotNil(t, jobsDef.Fallback)
-	require.Equal(t, []string{ReportSessionCleanupTaskName, InboxCleanupTaskName}, jobsDef.Registered)
+	require.Equal(t, []string{ReportSessionCleanupTaskName, InboxCleanupTaskName, NotifRetentionCleanupTaskName}, jobsDef.Registered)
 	require.NoError(t, lcDef.Shutdown(context.Background()))
 
 	// 2. 全部显式关闭：不启动任何调度器。
 	disabled := false
 	offCfg := config.Config{
-		OutboxCleanup:        config.OutboxCleanupConfig{Enabled: &disabled},
-		ReportSessionCleanup: config.ReportSessionCleanupConfig{Enabled: &disabled},
-		InboxCleanup:         config.InboxCleanupConfig{Enabled: &disabled},
+		OutboxCleanup:         config.OutboxCleanupConfig{Enabled: &disabled},
+		ReportSessionCleanup:  config.ReportSessionCleanupConfig{Enabled: &disabled},
+		InboxCleanup:          config.InboxCleanupConfig{Enabled: &disabled},
+		NotifRetentionCleanup: config.NotifRetentionCleanupConfig{Enabled: &disabled},
 	}
 	require.False(t, HasEnabledDeskBackgroundJobs(offCfg))
 	lcOff := lifecycle.NewManager()
@@ -55,15 +56,16 @@ func TestStartDeskBackgroundJobs_DefaultDisabledAndEnabledSQLiteFallback(t *test
 	require.Empty(t, jobsOff.Registered)
 	require.NoError(t, lcOff.Shutdown(context.Background()))
 
-	// 3. 显式开启 OutboxCleanup（同时关闭其他两项）：在 SQLite / nil 池路径下安全回退到轻量 Scheduler 并支持优雅停机。
+	// 3. 显式开启 OutboxCleanup（同时关闭其他项）：在 SQLite / nil 池路径下安全回退到轻量 Scheduler 并支持优雅停机。
 	enabled := true
 	onCfg := config.Config{
 		OutboxCleanup: config.OutboxCleanupConfig{
 			Enabled:         &enabled,
 			IntervalSeconds: 3600,
 		},
-		ReportSessionCleanup: config.ReportSessionCleanupConfig{Enabled: &disabled},
-		InboxCleanup:         config.InboxCleanupConfig{Enabled: &disabled},
+		ReportSessionCleanup:  config.ReportSessionCleanupConfig{Enabled: &disabled},
+		InboxCleanup:          config.InboxCleanupConfig{Enabled: &disabled},
+		NotifRetentionCleanup: config.NotifRetentionCleanupConfig{Enabled: &disabled},
 	}
 	require.True(t, HasEnabledDeskBackgroundJobs(onCfg))
 	lcOn := lifecycle.NewManager()

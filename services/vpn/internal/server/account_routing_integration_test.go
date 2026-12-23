@@ -35,6 +35,7 @@ type routingPanelMock struct {
 	loseChange   atomic.Bool
 	failChange   atomic.Bool
 	loseReset    atomic.Bool
+	hideVPNNodes atomic.Bool
 	rejectCreate atomic.Bool
 	rejectReset  atomic.Bool
 	creates      atomic.Int32
@@ -79,6 +80,26 @@ func newRoutingPanel(t *testing.T, identity, protocol string) *routingPanelMock 
 		}
 		if r.URL.Path == "/api/system" {
 			fmt.Fprint(w, `{"version":"0.8.4"}`)
+			return
+		}
+		if r.URL.Path == "/api/inbounds" {
+			nodes := []map[string]string{{"tag": "Hong Kong", "protocol": protocol, "network": "tcp", "tls": "none"}}
+			if !mock.hideVPNNodes.Load() {
+				nodes = append(nodes, map[string]string{"tag": "United States", "protocol": protocol, "network": "tcp", "tls": "none"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string][]map[string]string{protocol: nodes})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/users" {
+			mock.mu.Lock()
+			defer mock.mu.Unlock()
+			users := make([]map[string]any, 0)
+			for _, name := range r.URL.Query()["username"] {
+				if user := mock.users[name]; user != nil {
+					users = append(users, user)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"users": users, "total": len(users)})
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/user" {

@@ -31,6 +31,8 @@ tags:
     description: commerce.v1.CommercePromoService（逻辑服务：commerce）
   - name: DeskService
     description: desk.v1.DeskService（逻辑服务：desk）
+  - name: NotificationService
+    description: notification.v1.NotificationService（逻辑服务：desk）
   - name: ReportService
     description: report.v1.ReportService（逻辑服务：desk）
   - name: ResourceService
@@ -2798,6 +2800,104 @@ components:
           allOf:
             - $ref: '#/components/schemas/DeleteUsersResponse'
           nullable: true
+    DeleteWebhookChannelRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        lock_version:
+          type: string
+          format: int64
+    DeleteWebhookChannelResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        deleted:
+          type: boolean
+    DeleteWebhookChannelResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DeleteWebhookChannelResponse'
+          nullable: true
+    DeliveryLog:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        event_record_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        event_code:
+          type: string
+        channel:
+          type: string
+        target_type:
+          type: string
+        target_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        target_masked:
+          type: string
+        delivery_status:
+          type: string
+        suppress_reason:
+          type: string
+        retry_count:
+          type: integer
+          format: int32
+        error_code:
+          type: string
+        error_message:
+          type: string
+        provider_receipt:
+          type: string
+        latency_ms:
+          type: integer
+          format: int32
+        trace_id:
+          type: string
+        last_attempt_at:
+          type: string
+        create_time:
+          type: string
+    DeliveryLogResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/DeliveryLog'
+          nullable: true
     DeliveryUnit:
       type: object
       additionalProperties: false
@@ -3366,6 +3466,10 @@ components:
         tier:
           type: integer
           format: int32
+        node_names:
+          type: array
+          items:
+            type: string
     Entry:
       type: object
       additionalProperties: false
@@ -3937,6 +4041,28 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/GetNoticeResponse'
+          nullable: true
+    GetNoticeUnreadSummaryResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        unread_count:
+          type: string
+          format: int64
+    GetNoticeUnreadSummaryResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/GetNoticeUnreadSummaryResponse'
           nullable: true
     GetNotificationPreferencesResponse:
       type: object
@@ -4666,6 +4792,176 @@ components:
           type: string
         message:
           type: string
+    InboundReviewPage:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundReviewResult'
+        nextAfterId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    InboundReviewPageResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/InboundReviewPage'
+          nullable: true
+    InboundReviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        panelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        accountId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        requestId:
+          type: string
+        cycleId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        versionId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        targetTags:
+          type: array
+          items:
+            type: string
+        observedTags:
+          type: array
+          items:
+            type: string
+    InboundReviewResult:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        accountId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        cycleId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        versionId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        orderId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        tenantId:
+          type: string
+        username:
+          type: string
+        state:
+          type: string
+        reason:
+          type: string
+        observedTags:
+          type: array
+          items:
+            type: string
+        targetTags:
+          type: array
+          items:
+            type: string
+        remoteStatus:
+          type: string
+        frozen:
+          type: boolean
+        requestId:
+          type: string
+        updatedAt:
+          type: string
+        name:
+          type: string
+        quotaBytes:
+          type: string
+          format: int64
+        expiresAt:
+          type: string
+          format: int64
+        actorId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        adoption:
+          type: boolean
+        legacyOrderMappingAllowed:
+          type: boolean
+    InboundReviewResultResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/InboundReviewResult'
+          nullable: true
+    InboundRolloutRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        panelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        inboundId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        action:
+          type: string
+        ingressIsolated:
+          type: boolean
+        subscriptionHostHidden:
+          type: boolean
+        externalAccountsChecked:
+          type: boolean
+        connectivityChecked:
+          type: boolean
     InboxItem:
       type: object
       additionalProperties: false
@@ -4710,6 +5006,9 @@ components:
           type: string
         create_time:
           type: string
+        sync_seq:
+          type: string
+          format: int64
     InitDirectUploadRequest:
       type: object
       additionalProperties: false
@@ -5076,6 +5375,38 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/ListClientsResponse'
+          nullable: true
+    ListDeliveryLogsResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeliveryLog'
+        total:
+          type: string
+          format: int64
+        current:
+          type: string
+          format: int64
+        size:
+          type: string
+          format: int64
+    ListDeliveryLogsResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListDeliveryLogsResponse'
           nullable: true
     ListDictsResponse:
       type: object
@@ -5856,6 +6187,29 @@ components:
           allOf:
             - $ref: '#/components/schemas/ListTagsResponse'
           nullable: true
+    ListTemplatesResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationTemplate'
+    ListTemplatesResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListTemplatesResponse'
+          nullable: true
     ListTenantsResponse:
       type: object
       additionalProperties: false
@@ -6014,6 +6368,29 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/ListVPNOptionsResponse'
+          nullable: true
+    ListWebhookChannelsResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookChannel'
+    ListWebhookChannelsResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ListWebhookChannelsResponse'
           nullable: true
     LoginRequest:
       type: object
@@ -6462,6 +6839,33 @@ components:
           type: string
         securityNotice:
           type: string
+    MarkAllNoticesReadRequest:
+      type: object
+      additionalProperties: false
+    MarkAllNoticesReadResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        unread_count:
+          type: string
+          format: int64
+        watermark:
+          type: string
+    MarkAllNoticesReadResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MarkAllNoticesReadResponse'
+          nullable: true
     MarkDeliveryUsedRequest:
       type: object
       additionalProperties: false
@@ -6512,6 +6916,37 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/MarkInboxReadResponse'
+          nullable: true
+    MarkNoticeReadRequest:
+      type: object
+      additionalProperties: false
+      required: [notice_id]
+      properties:
+        notice_id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    MarkNoticeReadResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        unread_count:
+          type: string
+          format: int64
+    MarkNoticeReadResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/MarkNoticeReadResponse'
           nullable: true
     MenuInfo:
       type: object
@@ -6644,6 +7079,8 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         create_time:
           type: string
+        is_read:
+          type: boolean
     NotificationPreference:
       type: object
       additionalProperties: false
@@ -6654,6 +7091,74 @@ components:
           type: boolean
         email_enabled:
           type: boolean
+        email_digest_mode:
+          type: string
+        mandatory:
+          type: boolean
+    NotificationTemplate:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        event_code:
+          type: string
+        event_name:
+          type: string
+        channel:
+          type: string
+        locale:
+          type: string
+        title_tpl:
+          type: string
+        body_tpl:
+          type: string
+        action_url_tpl:
+          type: string
+        format:
+          type: string
+        is_customized:
+          type: boolean
+        mandatory:
+          type: boolean
+        lock_version:
+          type: string
+          format: int64
+        update_time:
+          type: string
+        variables:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationTemplateVariable'
+    NotificationTemplateResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/NotificationTemplate'
+          nullable: true
+    NotificationTemplateVariable:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        label:
+          type: string
+        required:
+          type: boolean
+        example:
+          type: string
     OneStopSKUInput:
       type: object
       additionalProperties: false
@@ -7064,6 +7569,66 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    PanelInboundCatalog:
+      type: object
+      additionalProperties: false
+      properties:
+        syncState:
+          type: string
+          enum: [NEVER_SYNCED, SYNCED, STALE]
+        syncedAt:
+          type: string
+        attemptedAt:
+          type: string
+        createProtocol:
+          type: string
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/PanelInboundView'
+        revision:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    PanelInboundCatalogResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PanelInboundCatalog'
+          nullable: true
+    PanelInboundView:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        tag:
+          type: string
+        protocol:
+          type: string
+        transport:
+          type: string
+        security:
+          type: string
+        missing:
+          type: boolean
+        published:
+          type: boolean
+        reappeared:
+          type: boolean
+        isolated:
+          type: boolean
     PanelPlanBinding:
       type: object
       additionalProperties: false
@@ -7483,6 +8048,79 @@ components:
           allOf:
             - $ref: '#/components/schemas/PaymentSettings'
           nullable: true
+    PlanInboundNode:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        tag:
+          type: string
+    PlanInboundOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        panels:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlanInboundPanel'
+    PlanInboundOptionsResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PlanInboundOptions'
+          nullable: true
+    PlanInboundPanel:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        synced:
+          type: boolean
+        scope:
+          $ref: '#/components/schemas/PlanInboundScope'
+    PlanInboundScope:
+      type: object
+      additionalProperties: false
+      properties:
+        panelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        protocol:
+          type: string
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlanInboundNode'
+    PlanInboundSelection:
+      type: object
+      additionalProperties: false
+      properties:
+        panelId:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+          nullable: true
+        inboundIds:
+          type: array
+          items:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+          nullable: true
     PlanRevisionRequest:
       type: object
       additionalProperties: false
@@ -7544,6 +8182,8 @@ components:
           $ref: '#/components/schemas/PlanTerms'
         publishedAt:
           type: string
+        inboundScope:
+          $ref: '#/components/schemas/PlanInboundScope'
     PlanView:
       type: object
       additionalProperties: false
@@ -7770,6 +8410,64 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/PreviewReportResponse'
+          nullable: true
+    PreviewTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [event_code, channel, locale, title_tpl, body_tpl, format]
+      properties:
+        event_code:
+          type: string
+        channel:
+          type: string
+        locale:
+          type: string
+        title_tpl:
+          type: string
+        body_tpl:
+          type: string
+        action_url_tpl:
+          type: string
+        format:
+          type: string
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+    PreviewTemplateResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        action_url:
+          type: string
+        format:
+          type: string
+        missing_required_variables:
+          type: array
+          items:
+            type: string
+        unknown_variables:
+          type: array
+          items:
+            type: string
+    PreviewTemplateResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/PreviewTemplateResponse'
           nullable: true
     Product:
       type: object
@@ -8729,6 +9427,35 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         changeNote:
           type: string
+    QuietHoursConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        quiet_hours_enabled:
+          type: boolean
+        quiet_start_min:
+          type: integer
+          format: int32
+        quiet_end_min:
+          type: integer
+          format: int32
+        timezone:
+          type: string
+    QuietHoursConfigResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/QuietHoursConfig'
+          nullable: true
     RechargeCheckout:
       type: object
       additionalProperties: false
@@ -9640,6 +10367,60 @@ components:
           additionalProperties:
             type: string
           writeOnly: true
+    ReplayDeliveriesRequest:
+      type: object
+      additionalProperties: false
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    ReplayDeliveriesResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        succeeded:
+          type: integer
+          format: int32
+        failed:
+          type: integer
+          format: int32
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayDeliveryItem'
+    ReplayDeliveriesResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ReplayDeliveriesResponse'
+          nullable: true
+    ReplayDeliveryItem:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        ok:
+          type: boolean
+        status:
+          type: string
+        error_message:
+          type: string
     ReportInfo:
       type: object
       additionalProperties: false
@@ -9775,6 +10556,20 @@ components:
           allOf:
             - $ref: '#/components/schemas/ResetPasswordResponse'
           nullable: true
+    ResetTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [event_code, channel, locale]
+      properties:
+        event_code:
+          type: string
+        channel:
+          type: string
+        locale:
+          type: string
+        lock_version:
+          type: string
+          format: int64
     ResolveManualRefundRequest:
       type: object
       additionalProperties: false
@@ -10410,6 +11205,8 @@ components:
           type: boolean
         email_enabled:
           type: boolean
+        email_digest_mode:
+          type: string
     SaveNotificationPreferenceResponse:
       type: object
       additionalProperties: false
@@ -10652,6 +11449,8 @@ components:
           $ref: '#/components/schemas/PlanRevisionRequest'
         terms:
           $ref: '#/components/schemas/VpnV1_PlanTerms'
+        inboundSelection:
+          $ref: '#/components/schemas/PlanInboundSelection'
     SavePostRequest:
       type: object
       additionalProperties: false
@@ -10888,6 +11687,21 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    SaveQuietHoursRequest:
+      type: object
+      additionalProperties: false
+      required: [timezone]
+      properties:
+        quiet_hours_enabled:
+          type: boolean
+        quiet_start_min:
+          type: integer
+          format: int32
+        quiet_end_min:
+          type: integer
+          format: int32
+        timezone:
+          type: string
     SaveRechargePackageRequest:
       type: object
       additionalProperties: false
@@ -11133,6 +11947,28 @@ components:
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    SaveTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [event_code, channel, locale, title_tpl, body_tpl, format]
+      properties:
+        event_code:
+          type: string
+        channel:
+          type: string
+        locale:
+          type: string
+        title_tpl:
+          type: string
+        body_tpl:
+          type: string
+        action_url_tpl:
+          type: string
+        format:
+          type: string
+        lock_version:
+          type: string
+          format: int64
     SaveTenantRequest:
       type: object
       additionalProperties: false
@@ -11278,6 +12114,38 @@ components:
           allOf:
             - $ref: '#/components/schemas/SaveUserResponse'
           nullable: true
+    SaveWebhookChannelRequest:
+      type: object
+      additionalProperties: false
+      required: [name, driver]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        name:
+          type: string
+        driver:
+          type: string
+        endpoint_url:
+          type: string
+          writeOnly: true
+        signing_secret:
+          type: string
+          writeOnly: true
+        custom_headers:
+          type: string
+          writeOnly: true
+        event_codes:
+          type: array
+          items:
+            type: string
+        status:
+          type: integer
+          format: int32
+        lock_version:
+          type: string
+          format: int64
     SendEmailCodeRequest:
       type: object
       required: [captchaKey, captchaCode]
@@ -11718,6 +12586,8 @@ components:
           format: int32
         hasPendingChange:
           type: boolean
+        nodeChangeFailureCode:
+          type: string
     SubscriptionView:
       type: object
       additionalProperties: false
@@ -11792,6 +12662,12 @@ components:
           type: string
         cancelReason:
           type: string
+        nodeNames:
+          type: array
+          items:
+            type: string
+        nodeState:
+          type: string
     SubscriptionViewVOResponse:
       type: object
       required: [code, success, msg, data]
@@ -11807,6 +12683,42 @@ components:
         data:
           allOf:
             - $ref: '#/components/schemas/SubscriptionView'
+          nullable: true
+    SyncMyInboxResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboxItem'
+        next_seq:
+          type: string
+          format: int64
+        has_more:
+          type: boolean
+        full_resync_required:
+          type: boolean
+        unread_count:
+          type: string
+          format: int64
+        open_action_count:
+          type: string
+          format: int64
+    SyncMyInboxResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/SyncMyInboxResponse'
           nullable: true
     TagCategoryInfo:
       type: object
@@ -11970,6 +12882,43 @@ components:
           description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
         address:
           type: string
+    TestWebhookChannelRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+    TestWebhookChannelResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        ok:
+          type: boolean
+        latency_ms:
+          type: integer
+          format: int32
+        summary:
+          type: string
+        tested_at:
+          type: string
+    TestWebhookChannelResponseResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/TestWebhookChannelResponse'
+          nullable: true
     TokenResult:
       type: object
       additionalProperties: false
@@ -12565,6 +13514,57 @@ components:
         tier:
           type: integer
           format: int32
+          nullable: true
+    WebhookChannel:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        name:
+          type: string
+        driver:
+          type: string
+        endpoint_host_masked:
+          type: string
+        secret_configured:
+          type: boolean
+        custom_headers_configured:
+          type: boolean
+        event_codes:
+          type: array
+          items:
+            type: string
+        status:
+          type: integer
+          format: int32
+        last_tested_at:
+          type: string
+        last_test_ok:
+          type: boolean
+        last_test_summary:
+          type: string
+        lock_version:
+          type: string
+          format: int64
+        update_time:
+          type: string
+    WebhookChannelResponse:
+      type: object
+      required: [code, success, msg, data]
+      additionalProperties: false
+      properties:
+        code:
+          type: integer
+        success:
+          type: boolean
+        msg:
+          type: string
+        data:
+          allOf:
+            - $ref: '#/components/schemas/WebhookChannel'
           nullable: true
   securitySchemes:
     BladeAuth:
@@ -18982,6 +19982,42 @@ paths:
           description: 权限或租户校验失败
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-desk/inbox/sync:
+    get:
+      operationId: DeskService_SyncMyInbox
+      tags: [DeskService]
+      summary: DeskService.SyncMyInbox
+      x-rpc: /desk.v1.DeskService/SyncMyInbox
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncMyInboxResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-desk/notice/detail:
     get:
       operationId: DeskService_GetNotice
@@ -19056,6 +20092,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ListNoticesResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-desk/notice/read:
+    post:
+      operationId: DeskService_MarkNoticeRead
+      tags: [DeskService]
+      summary: DeskService.MarkNoticeRead
+      x-rpc: /desk.v1.DeskService/MarkNoticeRead
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkNoticeReadRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarkNoticeReadResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-desk/notice/read-all:
+    post:
+      operationId: DeskService_MarkAllNoticesRead
+      tags: [DeskService]
+      summary: DeskService.MarkAllNoticesRead
+      x-rpc: /desk.v1.DeskService/MarkAllNoticesRead
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkAllNoticesReadRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarkAllNoticesReadResponseResponse'
         "401":
           description: 未认证或令牌失效
         "403":
@@ -19155,6 +20251,546 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SaveNoticeResponseVOResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-desk/notice/unread-summary:
+    get:
+      operationId: DeskService_GetNoticeUnreadSummary
+      tags: [DeskService]
+      summary: DeskService.GetNoticeUnreadSummary
+      x-rpc: /desk.v1.DeskService/GetNoticeUnreadSummary
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetNoticeUnreadSummaryResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/delivery/detail:
+    get:
+      operationId: NotificationService_GetDeliveryLog
+      tags: [NotificationService]
+      summary: NotificationService.GetDeliveryLog
+      x-rpc: /notification.v1.NotificationService/GetDeliveryLog
+      x-access: permission
+      x-permissions: ['notif:delivery:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryLogResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/delivery/list:
+    get:
+      operationId: NotificationService_ListDeliveryLogs
+      tags: [NotificationService]
+      summary: NotificationService.ListDeliveryLogs
+      x-rpc: /notification.v1.NotificationService/ListDeliveryLogs
+      x-access: permission
+      x-permissions: ['notif:delivery:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: current
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: string
+            format: int64
+        - name: event_code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: channel
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: delivery_status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: end_time
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListDeliveryLogsResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/delivery/replay:
+    post:
+      operationId: NotificationService_ReplayDeliveries
+      tags: [NotificationService]
+      summary: NotificationService.ReplayDeliveries
+      x-rpc: /notification.v1.NotificationService/ReplayDeliveries
+      x-access: permission
+      x-permissions: ['notif:delivery:replay']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayDeliveriesRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayDeliveriesResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/preferences/quiet-hours:
+    get:
+      operationId: NotificationService_GetQuietHours
+      tags: [NotificationService]
+      summary: NotificationService.GetQuietHours
+      x-rpc: /notification.v1.NotificationService/GetQuietHours
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuietHoursConfigResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+    post:
+      operationId: NotificationService_SaveQuietHours
+      tags: [NotificationService]
+      summary: NotificationService.SaveQuietHours
+      x-rpc: /notification.v1.NotificationService/SaveQuietHours
+      x-access: authenticated
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveQuietHoursRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuietHoursConfigResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/template/list:
+    get:
+      operationId: NotificationService_ListTemplates
+      tags: [NotificationService]
+      summary: NotificationService.ListTemplates
+      x-rpc: /notification.v1.NotificationService/ListTemplates
+      x-access: permission
+      x-permissions: ['notif:template:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: event_code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: channel
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: locale
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListTemplatesResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/template/preview:
+    post:
+      operationId: NotificationService_PreviewTemplate
+      tags: [NotificationService]
+      summary: NotificationService.PreviewTemplate
+      x-rpc: /notification.v1.NotificationService/PreviewTemplate
+      x-access: permission
+      x-permissions: ['notif:template:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewTemplateRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewTemplateResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/template/reset:
+    post:
+      operationId: NotificationService_ResetTemplate
+      tags: [NotificationService]
+      summary: NotificationService.ResetTemplate
+      x-rpc: /notification.v1.NotificationService/ResetTemplate
+      x-access: permission
+      x-permissions: ['notif:template:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetTemplateRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationTemplateResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/template/save:
+    post:
+      operationId: NotificationService_SaveTemplate
+      tags: [NotificationService]
+      summary: NotificationService.SaveTemplate
+      x-rpc: /notification.v1.NotificationService/SaveTemplate
+      x-access: permission
+      x-permissions: ['notif:template:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveTemplateRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationTemplateResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/webhook/delete:
+    post:
+      operationId: NotificationService_DeleteWebhookChannel
+      tags: [NotificationService]
+      summary: NotificationService.DeleteWebhookChannel
+      x-rpc: /notification.v1.NotificationService/DeleteWebhookChannel
+      x-access: permission
+      x-permissions: ['notif:webhook:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteWebhookChannelRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteWebhookChannelResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/webhook/list:
+    get:
+      operationId: NotificationService_ListWebhookChannels
+      tags: [NotificationService]
+      summary: NotificationService.ListWebhookChannels
+      x-rpc: /notification.v1.NotificationService/ListWebhookChannels
+      x-access: permission
+      x-permissions: ['notif:webhook:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: driver
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListWebhookChannelsResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/webhook/save:
+    post:
+      operationId: NotificationService_SaveWebhookChannel
+      tags: [NotificationService]
+      summary: NotificationService.SaveWebhookChannel
+      x-rpc: /notification.v1.NotificationService/SaveWebhookChannel
+      x-access: permission
+      x-permissions: ['notif:webhook:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveWebhookChannelRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookChannelResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-notif/webhook/test:
+    post:
+      operationId: NotificationService_TestWebhookChannel
+      tags: [NotificationService]
+      summary: NotificationService.TestWebhookChannel
+      x-rpc: /notification.v1.NotificationService/TestWebhookChannel
+      x-access: permission
+      x-permissions: ['notif:webhook:test']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestWebhookChannelRequest'
+      responses:
+        "200":
+          description: 统一响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestWebhookChannelResponseResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-realtime/stream:
+    get:
+      operationId: DeskService_ListNotices_b2
+      tags: [DeskService]
+      summary: DeskService.ListNotices
+      x-rpc: /desk.v1.DeskService/ListNotices
+      x-access: authenticated
+      x-custom-handler: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        "200":
+          description: 自定义或流式响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListNoticesResponseResponse'
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
         "401":
           description: 未认证或令牌失效
         "403":
@@ -24327,6 +25963,214 @@ paths:
           description: 请求体超出允许的最大字节数
         "503":
           description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/panel/inbounds:
+    get:
+      operationId: VPNService_GetPanelInbounds
+      tags: [VPNService]
+      summary: VPNService.GetPanelInbounds
+      x-rpc: /vpn.v1.VPNService/GetPanelInbounds
+      x-access: permission
+      x-permissions: ['vpn:panel:view']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PanelInboundCatalogResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/panel/inbounds/refresh:
+    post:
+      operationId: VPNService_RefreshPanelInbounds
+      tags: [VPNService]
+      summary: VPNService.RefreshPanelInbounds
+      x-rpc: /vpn.v1.VPNService/RefreshPanelInbounds
+      x-access: permission
+      x-permissions: ['vpn:panel:probe']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PanelIDRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PanelInboundCatalogResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/panel/inbounds/review:
+    get:
+      operationId: VPNService_ListInboundReview
+      tags: [VPNService]
+      summary: VPNService.ListInboundReview
+      x-rpc: /vpn.v1.VPNService/ListInboundReview
+      x-access: permission
+      x-permissions: ['vpn:panel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: panelId
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: afterId
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+        - name: view
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundReviewPageResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+    post:
+      operationId: VPNService_ApplyInboundReview
+      tags: [VPNService]
+      summary: VPNService.ApplyInboundReview
+      x-rpc: /vpn.v1.VPNService/ApplyInboundReview
+      x-access: permission
+      x-permissions: ['vpn:panel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboundReviewRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundReviewResultResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/panel/inbounds/rollout:
+    post:
+      operationId: VPNService_SetInboundRollout
+      tags: [VPNService]
+      summary: VPNService.SetInboundRollout
+      x-rpc: /vpn.v1.VPNService/SetInboundRollout
+      x-access: permission
+      x-permissions: ['vpn:panel:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboundRolloutRequest'
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PanelInboundCatalogResponse'
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
   /blade-vpn/panel/list:
     get:
       operationId: VPNService_ListPanels
@@ -24820,6 +26664,46 @@ paths:
               schema:
                 type: string
                 format: binary
+        "401":
+          description: 未认证或令牌失效
+        "403":
+          description: 权限或租户校验失败
+        "413":
+          description: 请求体超出允许的最大字节数
+        "503":
+          description: 上游业务服务或授权服务暂不可用
+  /blade-vpn/plans/inbound-options:
+    get:
+      operationId: VPNService_ListPlanInboundOptions
+      tags: [VPNService]
+      summary: VPNService.ListPlanInboundOptions
+      x-rpc: /vpn.v1.VPNService/ListPlanInboundOptions
+      x-access: permission
+      x-permissions: ['vpn:plan:edit']
+      x-exact-permission: true
+      security:
+        - BladeAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: 十进制整数字符串（64位雪花ID），避免 JavaScript 64 位整数精度丢失。
+      responses:
+        "200":
+          description: 统一响应
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanInboundOptionsResponse'
         "401":
           description: 未认证或令牌失效
         "403":

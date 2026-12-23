@@ -16,11 +16,17 @@ import (
 const vpnPlansPath = "/blade-vpn/plans"
 
 type vpnPlanTerms struct {
-	Name         string `json:"name" validate:"required" label_en:"Name"`
-	DurationDays int32  `json:"durationDays" validate:"min=1,max=3650" label_en:"Duration days"`
-	QuotaBytes   string `json:"quotaBytes" validate:"required,max=19" label_en:"Quota in bytes"`
-	PoolKey      string `json:"poolKey" validate:"oneof=hk" label_en:"Pool key"`
-	Tier         int32  `json:"tier,omitempty" validate:"min=0,max=1000000" label_en:"Tier"`
+	Name             string                   `json:"name" validate:"required" label_en:"Name"`
+	DurationDays     int32                    `json:"durationDays" validate:"min=1,max=3650" label_en:"Duration days"`
+	QuotaBytes       string                   `json:"quotaBytes" validate:"required,max=19" label_en:"Quota in bytes"`
+	PoolKey          string                   `json:"poolKey" validate:"oneof=hk" label_en:"Pool key"`
+	Tier             int32                    `json:"tier,omitempty" validate:"min=0,max=1000000" label_en:"Tier"`
+	InboundSelection *vpnPlanInboundSelection `json:"inboundSelection,omitempty"`
+}
+
+type vpnPlanInboundSelection struct {
+	PanelID    string   `json:"panelId"`
+	InboundIDs []string `json:"inboundIds"`
 }
 
 func (in vpnPlanTerms) rpcTerms() (*v1.PlanTerms, error) {
@@ -32,6 +38,25 @@ func (in vpnPlanTerms) rpcTerms() (*v1.PlanTerms, error) {
 		return nil, xerr.NewCodeError(xerr.RequestParamError, "流量必须为正整数字节数")
 	}
 	return &v1.PlanTerms{Name: in.Name, DurationDays: in.DurationDays, QuotaBytes: quota.Int64(), PoolKey: in.PoolKey, Tier: in.Tier}, nil
+}
+
+func (in *vpnPlanInboundSelection) rpcSelection() (*v1.PlanInboundSelection, error) {
+	if in == nil {
+		return nil, nil
+	}
+	panelID, err := snowflake.ParseStrictID(in.PanelID)
+	if err != nil {
+		return nil, xerr.NewCodeError(xerr.RequestParamError, "面板 ID 无效")
+	}
+	selection := &v1.PlanInboundSelection{PanelId: panelID.Int64()}
+	for _, raw := range in.InboundIDs {
+		id, err := snowflake.ParseStrictID(raw)
+		if err != nil {
+			return nil, xerr.NewCodeError(xerr.RequestParamError, "入站 ID 无效")
+		}
+		selection.InboundIds = append(selection.InboundIds, id.Int64())
+	}
+	return selection, nil
 }
 
 type vpnCreatePlan struct {
@@ -65,9 +90,21 @@ func (*vpnSaveDraft) strictJSON() {}
 
 type vpnPlanVersionView struct {
 	vpnPlanTerms
-	ID          snowflake.ID `json:"id"`
-	Number      int32        `json:"number"`
-	PublishedAt string       `json:"publishedAt,omitempty"`
+	ID           snowflake.ID         `json:"id"`
+	Number       int32                `json:"number"`
+	PublishedAt  string               `json:"publishedAt,omitempty"`
+	InboundScope *vpnPlanInboundScope `json:"inboundScope,omitempty"`
+}
+
+type vpnPlanInboundNode struct {
+	ID  snowflake.ID `json:"id"`
+	Tag string       `json:"tag"`
+}
+
+type vpnPlanInboundScope struct {
+	PanelID  snowflake.ID         `json:"panelId"`
+	Protocol string               `json:"protocol"`
+	Nodes    []vpnPlanInboundNode `json:"nodes"`
 }
 
 type vpnPlanStatusCountsVO struct {
@@ -130,6 +167,9 @@ func handleCreatePlan(s *svc.ServiceContext) http.HandlerFunc {
 	return requireVPNPermission(s, "", false, "无 VPN 套餐操作权限",
 		HandleJSONToGRPC(nil, "",
 			func(_ context.Context, in *vpnCreatePlan) (*v1.CreatePlanRequest, error) {
+				if in.InboundSelection != nil {
+					return nil, xerr.NewCodeError(xerr.RequestParamError, "创建草稿并启用面板绑定后可选择入站")
+				}
 				terms, err := in.rpcTerms()
 				return &v1.CreatePlanRequest{Code: in.Code, Terms: terms}, err
 			}, callVPNRPC(s, true, vpnPlanRPCErrOpts, v1.VPNServiceClient.CreatePlan), vpnPlanViewFromProto))
@@ -144,7 +184,11 @@ func handleSavePlanDraft(s *svc.ServiceContext) http.HandlerFunc {
 					return nil, err
 				}
 				terms, err := in.rpcTerms()
-				return &v1.SavePlanDraftRequest{Plan: plan, Terms: terms}, err
+				if err != nil {
+					return nil, err
+				}
+				selection, err := in.InboundSelection.rpcSelection()
+				return &v1.SavePlanDraftRequest{Plan: plan, Terms: terms, InboundSelection: selection}, err
 			}, callVPNRPC(s, true, vpnPlanRPCErrOpts, v1.VPNServiceClient.SavePlanDraft), vpnPlanViewFromProto))
 }
 
@@ -184,8 +228,15 @@ func vpnPlanVersionVO(in *v1.PlanVersion) *vpnPlanVersionView {
 		return nil
 	}
 	terms := in.GetTerms()
+	var inboundScope *vpnPlanInboundScope
+	if scope := in.GetInboundScope(); scope != nil {
+		inboundScope = &vpnPlanInboundScope{PanelID: snowflake.ID(scope.GetPanelId()), Protocol: scope.GetProtocol()}
+		for _, node := range scope.GetNodes() {
+			inboundScope.Nodes = append(inboundScope.Nodes, vpnPlanInboundNode{ID: snowflake.ID(node.GetId()), Tag: node.GetTag()})
+		}
+	}
 	return &vpnPlanVersionView{
-		ID: snowflake.ID(in.GetId()), Number: in.GetNumber(), PublishedAt: in.GetPublishedAt(),
+		ID: snowflake.ID(in.GetId()), Number: in.GetNumber(), PublishedAt: in.GetPublishedAt(), InboundScope: inboundScope,
 		vpnPlanTerms: vpnPlanTerms{Name: terms.GetName(), DurationDays: terms.GetDurationDays(), QuotaBytes: strconv.FormatInt(terms.GetQuotaBytes(), 10), PoolKey: terms.GetPoolKey(), Tier: terms.GetTier()},
 	}
 }

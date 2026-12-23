@@ -65,6 +65,8 @@ type Service struct {
 	DirectPurchaseNotifier DirectPurchaseNotifier
 	// DirectFulfillPool 为可选的有界直付异步成交工作池；未注入时使用进程内有界默认池。
 	DirectFulfillPool *DirectFulfillDispatcher
+	// EventPublisher 为可选的支付与直购状态变更实时事件发布器；未注入或 MQ 关闭时安全跳过。
+	EventPublisher *PaymentEventPublisher
 	// BuyerClient 提供已授权收款记录关联的买家显示名称与账号摘要。
 	BuyerClient BuyerLabelClient
 }

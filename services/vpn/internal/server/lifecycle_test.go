@@ -169,6 +169,80 @@ func TestVPNIdempotentResetTraffic(t *testing.T) {
 	})
 }
 
+type scopedWorkerPanel struct {
+	stubWorkerPanel
+	inbounds []marzban.Inbound
+}
+
+// ListInbounds 返回隔离测试面板的节点目录。
+func (p scopedWorkerPanel) ListInbounds(context.Context) ([]marzban.Inbound, error) {
+	return p.inbounds, nil
+}
+
+// TestVPNScopedPeriodReadback 验证整组授权回读、原账户身份及重试幂等。
+func TestVPNScopedPeriodReadback(t *testing.T) {
+	const created = "2026-12-01T00:00:00Z"
+	used, lifetime, quota := int64(5), int64(10), int64(200)
+	remote := marzban.AccountSnapshot{
+		Username: "period-test", CreatedAt: created, Status: "active", ResetStrategy: "no_reset",
+		UsedBytes: &used, LifetimeUsedBytes: &lifetime, QuotaBytes: &quota,
+		Inbounds: map[string][]string{"vless": {"Hong Kong", "United States"}},
+	}
+	panel := scopedWorkerPanel{
+		stubWorkerPanel: stubWorkerPanel{accountFn: func(context.Context, string) (marzban.AccountSnapshot, error) {
+			return remote, nil
+		}},
+		inbounds: []marzban.Inbound{{Protocol: "vless", Tag: "Hong Kong"}, {Protocol: "vless", Tag: "United States"}},
+	}
+	ctx := tenant.WithTenant(t.Context(), "shop")
+	var resetCalls, changeCalls int
+	writer := stubWorkerWriter{
+		resetFn: func(context.Context, string, string) (marzban.AccountSnapshot, error) {
+			resetCalls++
+			used = 0
+			return remote, nil
+		},
+		changeFn: func(_ context.Context, _ string, _ string, change marzban.AccountChange) (marzban.AccountSnapshot, error) {
+			changeCalls++
+			require.Equal(t, map[string][]string{"vless": {"Hong Kong"}}, change.Inbounds)
+			response := remote
+			response.Inbounds = change.Inbounds
+			if changeCalls > 1 {
+				remote = response
+			}
+			return response, nil
+		},
+	}
+	db := openVPNStubDB(t, &vpnStubSQLHandler{
+		onExec: func(string, []driver.NamedValue) (driver.Result, error) { return driver.RowsAffected(1), nil },
+	})
+	s := New(nil, panel, db)
+	row := subscription{ID: 1, TenantID: "shop", RemoteCreatedAt: created, Protocol: "vless", InboundTags: []string{"Hong Kong"},
+		ResetState: resetPending, ResetPreOffset: 5}
+	account := accountBinding{ID: 2, Username: remote.Username, RemoteCreatedAt: created}
+	change := marzban.AccountChange{QuotaBytes: &quota, DisableAutomaticReset: true, Inbounds: row.inboundTarget()}
+	missing := panel
+	missing.inbounds = nil
+	require.ErrorIs(t, s.applyScopedPeriod(ctx, &row, missing, writer, account, change, nil), errSubscriptionInboundMissing)
+	require.Zero(t, resetCalls)
+	require.Zero(t, changeCalls)
+
+	require.ErrorIs(t, s.applyScopedPeriod(ctx, &row, panel, writer, account, change, nil), marzban.ErrInboundMismatch)
+	require.Equal(t, resetDone, row.ResetState)
+	require.Equal(t, 1, resetCalls)
+	require.Equal(t, 1, changeCalls)
+	// 重启后的 Worker 重新读取持久化的 resetDone，再按原目标执行。
+	restarted := New(nil, panel, db)
+	require.NoError(t, restarted.applyScopedPeriod(ctx, &row, panel, writer, account, change, nil))
+	require.NoError(t, restarted.applyScopedPeriod(ctx, &row, panel, writer, account, change, nil))
+	require.Equal(t, 1, resetCalls)
+	require.Equal(t, 2, changeCalls)
+
+	remote.CreatedAt = "2026-12-02T00:00:00Z"
+	require.ErrorIs(t, restarted.applyScopedPeriod(ctx, &row, panel, writer, account, change, nil), errSubscriptionAccountChanged)
+	require.Equal(t, 2, changeCalls)
+}
+
 // TestVPNUpgradeDowngradePolicyAndWorker 验证升降档条款复核、视图状态、履约回报及升档事务切换。
 func TestVPNUpgradeDowngradePolicyAndWorker(t *testing.T) {
 	t.Run("samePurchaseTerms忽略已用流量与预览时间变化", func(t *testing.T) {

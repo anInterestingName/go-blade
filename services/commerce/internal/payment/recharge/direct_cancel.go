@@ -3,7 +3,9 @@ package recharge
 import (
 	"context"
 	"errors"
+	"time"
 
+	"github.com/go-blade/api/events"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
@@ -79,8 +81,12 @@ func (s Service) CancelMyDirectPurchase(ctx context.Context, rawID string) (*v1.
 		}
 	}
 
-	var updated model.DirectPurchase
+	var (
+		updated model.DirectPurchase
+		pending []paymentUpdatedDispatch
+	)
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
+		pending = nil
 		// 严格遵循全局锁序：recharge_order -> direct_purchase -> payment_order。
 		var rec struct {
 			ID          snowflake.ID `gorm:"column:id"`
@@ -138,6 +144,16 @@ func (s Service) CancelMyDirectPurchase(ctx context.Context, rawID string) (*v1.
 		})).Error; err != nil {
 			return err
 		}
+		if dispatch, ok := publishPaymentUpdatedInTx(ctx, s.EventPublisher, tx, events.PaymentUpdatedEvent{
+			TenantID:  tx.Tenant,
+			BuyerID:   events.ID(lockedDP.BuyerID),
+			BizType:   PaymentEventBizTypeDirectPurchase,
+			BizID:     events.ID(lockedDP.ID),
+			State:     model.DirectPurchaseStateClosed,
+			UpdatedAt: now.UTC().Format(time.RFC3339Nano),
+		}); ok {
+			pending = append(pending, dispatch)
+		}
 		if err := tx.Live("direct_purchase").Where("id = ?", lockedDP.ID).Take(&updated).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -145,6 +161,9 @@ func (s Service) CancelMyDirectPurchase(ctx context.Context, rawID string) (*v1.
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(pending) > 0 {
+		s.EventPublisher.flushAfterCommit(ctx, pending...)
 	}
 	return directPurchaseVO(updated, row.ExpiresAt), nil
 }

@@ -177,19 +177,20 @@ func TestInboxCleaner_DeletesOnlyOldReadNonOpenAndPreservesUnreadAndOpen(t *test
 	assert.Equal(t, []int64{10, 11, 12, 20, 21, 30, 31, 40}, remainingIDs)
 }
 
-func TestStartDeskBackgroundJobs_AllThreeJobsRegisteredInFallback(t *testing.T) {
+func TestStartDeskBackgroundJobs_AllFourJobsRegisteredInFallback(t *testing.T) {
 	db := openDeskCleanupTestDB(t)
 	enabled := true
 	cfg := config.Config{
-		OutboxCleanup:        config.OutboxCleanupConfig{Enabled: &enabled, IntervalSeconds: 3600},
-		ReportSessionCleanup: config.ReportSessionCleanupConfig{Enabled: &enabled, IntervalSeconds: 3600},
-		InboxCleanup:         config.InboxCleanupConfig{Enabled: &enabled, IntervalSeconds: 3600},
+		OutboxCleanup:         config.OutboxCleanupConfig{Enabled: &enabled, IntervalSeconds: 3600},
+		ReportSessionCleanup:  config.ReportSessionCleanupConfig{Enabled: &enabled, IntervalSeconds: 3600},
+		InboxCleanup:          config.InboxCleanupConfig{Enabled: &enabled, IntervalSeconds: 3600},
+		NotifRetentionCleanup: config.NotifRetentionCleanupConfig{Enabled: &enabled, IntervalSeconds: 3600},
 	}
 	lc := lifecycle.NewManager()
 	jobs, err := StartDeskBackgroundJobs(context.Background(), &svc.ServiceContext{Config: cfg, DB: db}, nil, lc)
 	require.NoError(t, err)
 	require.NotNil(t, jobs.Fallback)
-	require.Equal(t, []string{OutboxCleanupTaskName, ReportSessionCleanupTaskName, InboxCleanupTaskName}, jobs.Registered)
+	require.Equal(t, []string{OutboxCleanupTaskName, ReportSessionCleanupTaskName, InboxCleanupTaskName, NotifRetentionCleanupTaskName}, jobs.Registered)
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

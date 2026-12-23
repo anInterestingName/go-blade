@@ -8,6 +8,7 @@ import (
 	"time"
 
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
+	notificationv1 "github.com/go-blade/api/proto/notification/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/database"
@@ -66,6 +67,8 @@ type ServiceContext struct {
 	Payment configuration.Service
 	// Desk 提供工作台定向通知与待办消红点契约（未配置 Desk 上游时为 nil）。
 	Desk deskv1.DeskServiceClient
+	// Notification 提供统一通知中台 DispatchEvent 机器契约（复用 Desk 上游连接；未配置时为 nil）。
+	Notification notificationv1.NotificationServiceClient
 	// RefundNotifier 是接入 System/Desk 的跨服务退款审核通知器。
 	RefundNotifier recharge.RefundNotifier
 	// DirectFulfiller 是直付实收后的同库原子成交与 FALLBACK_CREDITED 编排器。
@@ -197,8 +200,16 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 			return nil, errors.New("commerce Desk connection failed")
 		}
 		s.Desk = deskv1.NewDeskServiceClient(s.deskConn)
-		s.RefundNotifier = recharge.NewDeskRefundNotifier(c.OperatingTenantID, system, s.Desk)
-		s.DirectPurchaseNotifier = recharge.NewDeskDirectPurchaseNotifier(c.OperatingTenantID, s.Desk)
+		s.Notification = notificationv1.NewNotificationServiceClient(s.deskConn)
+		legacyRefund := recharge.NewDeskRefundNotifier(c.OperatingTenantID, system, s.Desk)
+		legacyDirect := recharge.NewDeskDirectPurchaseNotifier(c.OperatingTenantID, s.Desk)
+		if c.IsUseUnifiedNotification() {
+			s.RefundNotifier = recharge.NewUnifiedRefundNotifier(c.OperatingTenantID, s.Notification, s.Desk, legacyRefund)
+			s.DirectPurchaseNotifier = recharge.NewUnifiedDirectPurchaseNotifier(c.OperatingTenantID, s.Notification, legacyDirect)
+		} else {
+			s.RefundNotifier = legacyRefund
+			s.DirectPurchaseNotifier = legacyDirect
+		}
 	}
 	if c.Resource != nil {
 		s.resourceConn, err = rpc.DialUpstream(*c.Resource)

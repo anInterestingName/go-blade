@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/desk/internal/model"
+	"github.com/go-blade/services/desk/internal/notification"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
@@ -31,7 +33,42 @@ const (
 	maxInboxActionURLLen    = 256
 	maxInboxHandledNameLen  = 100
 	maxInboxHandleResultLen = 32
+	defaultInboxSyncLimit   = 50
+	maxInboxSyncLimit       = 100
 )
+
+var localInboxSyncSeq atomic.Int64
+
+func (s *DeskServer) allocateInboxSyncSeqs(tx *gorm.DB, count int) ([]int64, error) {
+	if count <= 0 {
+		return nil, nil
+	}
+	if s != nil && s.syncSeqFn != nil {
+		return s.syncSeqFn(tx, count)
+	}
+	if tx != nil && tx.Dialector != nil && tx.Dialector.Name() == database.DriverPostgres {
+		seqs := make([]int64, 0, count)
+		if err := tx.Raw("SELECT nextval('blade_desk_inbox_sync_seq') FROM generate_series(1, ?)", count).Scan(&seqs).Error; err != nil {
+			return nil, err
+		}
+		if len(seqs) != count {
+			return nil, fmt.Errorf("allocated %d inbox sync seqs, want %d", len(seqs), count)
+		}
+		return seqs, nil
+	}
+	seqs := make([]int64, count)
+	for i := range seqs {
+		seqs[i] = localInboxSyncSeq.Add(1)
+	}
+	return seqs, nil
+}
+
+func (s *DeskServer) getInboxCleanupWatermark(ctx context.Context, tenantID string) int64 {
+	if s != nil && s.cleanupWatermarkFn != nil {
+		return s.cleanupWatermarkFn(tenantID)
+	}
+	return model.GetInboxCleanupWatermark(ctx, tenantID)
+}
 
 // SendTargetedNotification 内部机器接口：剔除显式关闭站内订阅的接收人，幂等写入个人定向收件箱并写 Outbox 发布事件。
 func (s *DeskServer) SendTargetedNotification(
@@ -140,6 +177,14 @@ func (s *DeskServer) SendTargetedNotification(
 	}
 
 	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
+		seqs, seqErr := s.allocateInboxSyncSeqs(tx, len(items))
+		if seqErr != nil {
+			return seqErr
+		}
+		for i := range items {
+			items[i].SyncSeq = seqs[i]
+		}
+
 		if tx.Dialector != nil && tx.Dialector.Name() == database.DriverPostgres {
 			insertedRows, batchErr := insertInboxItemsBatchPostgres(tx, items)
 			if batchErr != nil {
@@ -149,6 +194,7 @@ func (s *DeskServer) SendTargetedNotification(
 				deliveredRecipients = append(deliveredRecipients, events.InboxPushedRecipient{
 					ID:              events.ID(row.ID),
 					RecipientUserID: events.ID(row.RecipientUserID),
+					SyncSeq:         row.SyncSeq,
 				})
 				deliveredUserIDs = append(deliveredUserIDs, row.RecipientUserID)
 			}
@@ -172,6 +218,7 @@ func (s *DeskServer) SendTargetedNotification(
 					deliveredRecipients = append(deliveredRecipients, events.InboxPushedRecipient{
 						ID:              events.ID(item.ID),
 						RecipientUserID: events.ID(item.RecipientUserID),
+						SyncSeq:         item.SyncSeq,
 					})
 					deliveredUserIDs = append(deliveredUserIDs, item.RecipientUserID.Int64())
 				}
@@ -259,7 +306,7 @@ func (s *DeskServer) ResolveInboxByBiz(
 	var affectedUserIDs []int64
 	var resolvedEvent events.InboxResolvedEvent
 
-	const resolveSQL = `
+	const resolveSQLPG = `
 UPDATE blade_desk_inbox
 SET action_status = ?,
     handled_by = ?,
@@ -268,6 +315,7 @@ SET action_status = ?,
     handle_result = ?,
     is_read = ?,
     read_time = COALESCE(read_time, ?),
+    sync_seq = nextval('blade_desk_inbox_sync_seq'),
     update_user = ?,
     update_time = ?
 WHERE tenant_id = ?
@@ -275,34 +323,86 @@ WHERE tenant_id = ?
   AND biz_id = ?
   AND action_status = ?
   AND is_deleted = 0
-RETURNING recipient_user_id`
+RETURNING recipient_user_id, sync_seq`
+
+	type resolvedRow struct {
+		ID              int64 `gorm:"column:id"`
+		RecipientUserID int64 `gorm:"column:recipient_user_id"`
+		SyncSeq         int64 `gorm:"column:sync_seq"`
+	}
 
 	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
-		var rawIDs []int64
-		if err := tx.Raw(
-			resolveSQL,
-			model.InboxActionStatusHandled,
-			handledBy,
-			handledByName,
-			now,
-			handleResult,
-			true,
-			now,
-			updateUser,
-			now,
-			tenantID,
-			bizType,
-			req.BizId,
-			model.InboxActionStatusOpen,
-		).Scan(&rawIDs).Error; err != nil {
-			return err
+		var rows []resolvedRow
+		if tx.Dialector != nil && tx.Dialector.Name() == database.DriverPostgres && s.syncSeqFn == nil {
+			if err := tx.Raw(
+				resolveSQLPG,
+				model.InboxActionStatusHandled,
+				handledBy,
+				handledByName,
+				now,
+				handleResult,
+				true,
+				now,
+				updateUser,
+				now,
+				tenantID,
+				bizType,
+				req.BizId,
+				model.InboxActionStatusOpen,
+			).Scan(&rows).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Model(&model.InboxItem{}).
+				Select("id, recipient_user_id").
+				Where("tenant_id = ? AND biz_type = ? AND biz_id = ? AND action_status = ? AND is_deleted = 0",
+					tenantID, bizType, req.BizId, model.InboxActionStatusOpen).
+				Order("id ASC").
+				Find(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) > 0 {
+				seqs, seqErr := s.allocateInboxSyncSeqs(tx, len(rows))
+				if seqErr != nil {
+					return seqErr
+				}
+				for i := range rows {
+					rows[i].SyncSeq = seqs[i]
+					res := tx.Model(&model.InboxItem{}).
+						Where("id = ? AND tenant_id = ? AND action_status = ? AND is_deleted = 0",
+							rows[i].ID, tenantID, model.InboxActionStatusOpen).
+						Updates(map[string]any{
+							"action_status":   model.InboxActionStatusHandled,
+							"handled_by":      handledBy,
+							"handled_by_name": handledByName,
+							"handled_at":      now,
+							"handle_result":   handleResult,
+							"is_read":         true,
+							"read_time":       gorm.Expr("COALESCE(read_time, ?)", now),
+							"sync_seq":        rows[i].SyncSeq,
+							"update_user":     updateUser,
+							"update_time":     now,
+						})
+					if res.Error != nil {
+						return res.Error
+					}
+				}
+			}
 		}
 
-		if len(rawIDs) == 0 {
+		if len(rows) == 0 {
 			return nil
 		}
 
-		resolvedCount = int32(len(rawIDs))
+		rawIDs := make([]int64, 0, len(rows))
+		syncSeqs := make(map[int64]int64, len(rows))
+		for _, r := range rows {
+			rawIDs = append(rawIDs, r.RecipientUserID)
+			if r.SyncSeq > syncSeqs[r.RecipientUserID] {
+				syncSeqs[r.RecipientUserID] = r.SyncSeq
+			}
+		}
+		resolvedCount = int32(len(rows))
 		affectedUserIDs = deduplicateRawIDs(rawIDs)
 		eventIDs := make([]events.ID, 0, len(affectedUserIDs))
 		for _, uid := range affectedUserIDs {
@@ -318,6 +418,7 @@ RETURNING recipient_user_id`
 			HandledAt:       now.Format(time.RFC3339Nano),
 			HandleResult:    handleResult,
 			AffectedUserIDs: eventIDs,
+			SyncSeqs:        syncSeqs,
 		}
 		if hasOutbox {
 			return mq.PublishInTx(dbCtx, tx, events.TopicInboxResolved, resolvedEvent, mq.WithKey(tenantID))
@@ -476,22 +577,62 @@ func (s *DeskServer) MarkInboxRead(
 	var openActionCount int64
 
 	err = s.svcCtx.DB.WithContext(dbCtx).Transaction(func(tx *gorm.DB) error {
-		updates := map[string]any{
-			"is_read":     true,
-			"read_time":   now,
-			"update_user": snowflake.ID(claims.UserID),
-			"update_time": now,
-		}
 		if req.MarkAll {
-			res := tx.Model(&model.InboxItem{}).
-				Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = ?",
-					tenantID, claims.UserID, false).
-				Updates(updates)
-			if res.Error != nil {
-				return res.Error
+			if tx.Dialector != nil && tx.Dialector.Name() == database.DriverPostgres && s.syncSeqFn == nil {
+				res := tx.Exec(
+					`UPDATE blade_desk_inbox
+SET is_read = true, read_time = ?, sync_seq = nextval('blade_desk_inbox_sync_seq'), update_user = ?, update_time = ?
+WHERE tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = false`,
+					now, claims.UserID, now, tenantID, claims.UserID,
+				)
+				if res.Error != nil {
+					return res.Error
+				}
+				updatedCount = res.RowsAffected
+			} else {
+				var unreadIDs []int64
+				if err := tx.Model(&model.InboxItem{}).
+					Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = ?",
+						tenantID, claims.UserID, false).
+					Order("id ASC").
+					Pluck("id", &unreadIDs).Error; err != nil {
+					return err
+				}
+				if len(unreadIDs) > 0 {
+					seqs, seqErr := s.allocateInboxSyncSeqs(tx, len(unreadIDs))
+					if seqErr != nil {
+						return seqErr
+					}
+					for i, id := range unreadIDs {
+						res := tx.Model(&model.InboxItem{}).
+							Where("id = ? AND tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = ?",
+								id, tenantID, claims.UserID, false).
+							Updates(map[string]any{
+								"is_read":     true,
+								"read_time":   now,
+								"sync_seq":    seqs[i],
+								"update_user": snowflake.ID(claims.UserID),
+								"update_time": now,
+							})
+						if res.Error != nil {
+							return res.Error
+						}
+						updatedCount += res.RowsAffected
+					}
+				}
 			}
-			updatedCount = res.RowsAffected
 		} else {
+			seqs, seqErr := s.allocateInboxSyncSeqs(tx, 1)
+			if seqErr != nil {
+				return seqErr
+			}
+			updates := map[string]any{
+				"is_read":     true,
+				"read_time":   now,
+				"sync_seq":    seqs[0],
+				"update_user": snowflake.ID(claims.UserID),
+				"update_time": now,
+			}
 			res := tx.Model(&model.InboxItem{}).
 				Where("id = ? AND tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND is_read = ?",
 					req.Id, tenantID, claims.UserID, false).
@@ -536,6 +677,109 @@ func (s *DeskServer) MarkInboxRead(
 	}, nil
 }
 
+// SyncMyInbox 基于单调游标 sync_seq 增量同步当前登录用户的个人定向收件箱。
+// 当 after_seq == 0 或游标早于清理窗口边界时返回 full_resync_required = true，引导客户端平滑回退全量刷新。
+func (s *DeskServer) SyncMyInbox(
+	ctx context.Context,
+	req *deskv1.SyncMyInboxRequest,
+) (*deskv1.SyncMyInboxResponse, error) {
+	if s == nil || s.svcCtx == nil || s.svcCtx.DB == nil {
+		return nil, status.Error(codes.Internal, "desk database not initialized")
+	}
+	tenantID, claims, err := requireInboxUserIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dbCtx := tenant.WithTenant(ctx, tenantID)
+
+	var afterSeq, limit int64
+	if req != nil {
+		afterSeq = req.AfterSeq
+		limit = req.Limit
+	}
+	if afterSeq < 0 {
+		return nil, status.Error(codes.InvalidArgument, "after_seq must not be negative")
+	}
+	if limit <= 0 {
+		limit = defaultInboxSyncLimit
+	}
+	if limit > maxInboxSyncLimit {
+		limit = maxInboxSyncLimit
+	}
+
+	unreadCount, openActionCount, err := queryInboxSummary(dbCtx, s.svcCtx.DB, tenantID, claims.UserID)
+	if err != nil {
+		logger.Component("desk.inbox").Error(dbCtx, "sync inbox summary failed",
+			logger.Event("desk.inbox.sync.summary.failed"),
+			logger.Err(err),
+		)
+		return nil, status.Error(codes.Internal, "query inbox summary failed")
+	}
+
+	var maxSeq int64
+	if err := s.svcCtx.DB.WithContext(dbCtx).
+		Model(&model.InboxItem{}).
+		Select("COALESCE(MAX(sync_seq), 0)").
+		Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0", tenantID, claims.UserID).
+		Scan(&maxSeq).Error; err != nil {
+		logger.Component("desk.inbox").Error(dbCtx, "sync inbox max seq query failed",
+			logger.Event("desk.inbox.sync.max_seq.failed"),
+			logger.Err(err),
+		)
+		return nil, status.Error(codes.Internal, "query inbox sync cursor failed")
+	}
+
+	cleanupWatermark := s.getInboxCleanupWatermark(dbCtx, tenantID)
+	if afterSeq == 0 || (cleanupWatermark > 0 && afterSeq < cleanupWatermark) {
+		return &deskv1.SyncMyInboxResponse{
+			NextSeq:            maxSeq,
+			HasMore:            false,
+			FullResyncRequired: true,
+			UnreadCount:        unreadCount,
+			OpenActionCount:    openActionCount,
+		}, nil
+	}
+
+	var rows []model.InboxItem
+	if err := s.svcCtx.DB.WithContext(dbCtx).
+		Where("tenant_id = ? AND recipient_user_id = ? AND is_deleted = 0 AND sync_seq > ?", tenantID, claims.UserID, afterSeq).
+		Order("sync_seq asc, id asc").
+		Limit(int(limit + 1)).
+		Find(&rows).Error; err != nil {
+		logger.Component("desk.inbox").Error(dbCtx, "sync inbox query failed",
+			logger.Event("desk.inbox.sync.query.failed"),
+			logger.Err(err),
+		)
+		return nil, status.Error(codes.Internal, "sync inbox failed")
+	}
+
+	hasMore := int64(len(rows)) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+
+	items := make([]*deskv1.InboxItem, 0, len(rows))
+	nextSeq := afterSeq
+	if maxSeq > nextSeq {
+		nextSeq = maxSeq
+	}
+	if len(rows) > 0 {
+		nextSeq = rows[len(rows)-1].SyncSeq
+		for _, item := range rows {
+			items = append(items, toProtoInboxItem(item))
+		}
+	}
+
+	return &deskv1.SyncMyInboxResponse{
+		Items:              items,
+		NextSeq:            nextSeq,
+		HasMore:            hasMore,
+		FullResyncRequired: false,
+		UnreadCount:        unreadCount,
+		OpenActionCount:    openActionCount,
+	}, nil
+}
+
 // GetNotificationPreferences 读取当前登录用户的通知订阅偏好，缺省事件默认开启站内通知且关闭邮件通知。
 func (s *DeskServer) GetNotificationPreferences(
 	ctx context.Context,
@@ -569,18 +813,31 @@ func (s *DeskServer) GetNotificationPreferences(
 	known := model.KnownInboxEventTypes()
 	records := make([]*deskv1.NotificationPreference, 0, len(known))
 	for _, eventType := range known {
+		mandatory := notification.IsMandatoryLegacyEventType(eventType)
 		if pref, ok := byEvent[eventType]; ok {
+			digestMode := notification.NormalizeDigestMode(pref.EmailDigestMode)
+			if !notification.IsValidDigestMode(digestMode) {
+				digestMode = model.NotifEmailDigestImmediate
+			}
+			inboxEnabled := pref.InboxEnabled
+			if mandatory {
+				inboxEnabled = true
+			}
 			records = append(records, &deskv1.NotificationPreference{
-				EventType:    eventType,
-				InboxEnabled: pref.InboxEnabled,
-				EmailEnabled: pref.EmailEnabled,
+				EventType:       eventType,
+				InboxEnabled:    inboxEnabled,
+				EmailEnabled:    pref.EmailEnabled,
+				EmailDigestMode: digestMode,
+				Mandatory:       mandatory,
 			})
 			continue
 		}
 		records = append(records, &deskv1.NotificationPreference{
-			EventType:    eventType,
-			InboxEnabled: true,
-			EmailEnabled: false,
+			EventType:       eventType,
+			InboxEnabled:    true,
+			EmailEnabled:    false,
+			EmailDigestMode: model.NotifEmailDigestImmediate,
+			Mandatory:       mandatory,
 		})
 	}
 
@@ -590,6 +847,7 @@ func (s *DeskServer) GetNotificationPreferences(
 }
 
 // SaveNotificationPreference 保存当前登录用户的单类事件订阅偏好。
+// 强触达（mandatory）事件禁止关闭站内信；email_digest_mode 仅支持 IMMEDIATE | DIGEST_5M | DIGEST_1H。
 func (s *DeskServer) SaveNotificationPreference(
 	ctx context.Context,
 	req *deskv1.SaveNotificationPreferenceRequest,
@@ -608,23 +866,32 @@ func (s *DeskServer) SaveNotificationPreference(
 	if !model.IsValidInboxEventType(eventType) {
 		return nil, status.Error(codes.InvalidArgument, "unsupported inbox event_type")
 	}
+	mandatory := notification.IsMandatoryLegacyEventType(eventType)
+	if mandatory && !req.InboxEnabled {
+		return nil, status.Error(codes.InvalidArgument, i18n.Text(ctx, "强触达通知不支持关闭站内提醒", "Mandatory notifications cannot disable inbox alerts"))
+	}
+	digestMode := notification.NormalizeDigestMode(req.EmailDigestMode)
+	if !notification.IsValidDigestMode(digestMode) {
+		return nil, status.Error(codes.InvalidArgument, "unsupported email_digest_mode")
+	}
 	dbCtx := tenant.WithTenant(ctx, tenantID)
 
 	now := time.Now().UTC()
 	pref := model.NotificationPreference{
-		ID:           snowflake.NextID(),
-		UserID:       snowflake.ID(claims.UserID),
-		EventType:    eventType,
-		InboxEnabled: req.InboxEnabled,
-		EmailEnabled: req.EmailEnabled,
-		TenantID:     tenantID,
-		CreateUser:   snowflake.ID(claims.UserID),
-		CreateDept:   snowflake.ID(claims.DeptID),
-		CreateTime:   now,
-		UpdateUser:   snowflake.ID(claims.UserID),
-		UpdateTime:   now,
-		Status:       1,
-		IsDeleted:    0,
+		ID:              snowflake.NextID(),
+		UserID:          snowflake.ID(claims.UserID),
+		EventType:       eventType,
+		InboxEnabled:    req.InboxEnabled,
+		EmailEnabled:    req.EmailEnabled,
+		EmailDigestMode: digestMode,
+		TenantID:        tenantID,
+		CreateUser:      snowflake.ID(claims.UserID),
+		CreateDept:      snowflake.ID(claims.DeptID),
+		CreateTime:      now,
+		UpdateUser:      snowflake.ID(claims.UserID),
+		UpdateTime:      now,
+		Status:          1,
+		IsDeleted:       0,
 	}
 
 	if err := s.svcCtx.DB.WithContext(dbCtx).
@@ -635,10 +902,11 @@ func (s *DeskServer) SaveNotificationPreference(
 				{Name: "event_type"},
 			},
 			DoUpdates: clause.Assignments(map[string]any{
-				"inbox_enabled": req.InboxEnabled,
-				"email_enabled": req.EmailEnabled,
-				"update_user":   snowflake.ID(claims.UserID),
-				"update_time":   now,
+				"inbox_enabled":     req.InboxEnabled,
+				"email_enabled":     req.EmailEnabled,
+				"email_digest_mode": digestMode,
+				"update_user":       snowflake.ID(claims.UserID),
+				"update_time":       now,
 			}),
 		}).
 		Create(&pref).Error; err != nil {
@@ -651,9 +919,11 @@ func (s *DeskServer) SaveNotificationPreference(
 
 	return &deskv1.SaveNotificationPreferenceResponse{
 		Preference: &deskv1.NotificationPreference{
-			EventType:    eventType,
-			InboxEnabled: req.InboxEnabled,
-			EmailEnabled: req.EmailEnabled,
+			EventType:       eventType,
+			InboxEnabled:    req.InboxEnabled,
+			EmailEnabled:    req.EmailEnabled,
+			EmailDigestMode: digestMode,
+			Mandatory:       mandatory,
 		},
 	}, nil
 }
@@ -724,6 +994,7 @@ func toProtoInboxItem(item model.InboxItem) *deskv1.InboxItem {
 		HandleResult:    item.HandleResult,
 		IsRead:          item.IsRead,
 		CreateTime:      item.CreateTime.UTC().Format(time.RFC3339Nano),
+		SyncSeq:         item.SyncSeq,
 	}
 	if item.HandledBy != nil {
 		out.HandledBy = item.HandledBy.Int64()
@@ -805,17 +1076,18 @@ const inboxInsertBatchSize = 500
 type inboxInsertedRow struct {
 	ID              int64 `gorm:"column:id"`
 	RecipientUserID int64 `gorm:"column:recipient_user_id"`
+	SyncSeq         int64 `gorm:"column:sync_seq"`
 }
 
 // buildInboxBatchInsertPostgresSQL 构造 PostgreSQL 批量幂等写入 blade_desk_inbox 的 INSERT ... ON CONFLICT DO NOTHING RETURNING 语句。
-// 每次调用最多接收一批行（21 个绑定参数/行），确保不触及 PostgreSQL 65535 参数上限并精确返回实际插入的 id 与 recipient_user_id。
+// 每次调用最多接收一批行（22 个绑定参数/行），确保不触及 PostgreSQL 65535 参数上限并精确返回实际插入的 id、recipient_user_id 与 sync_seq。
 func buildInboxBatchInsertPostgresSQL(items []model.InboxItem) (string, []any) {
 	if len(items) == 0 {
 		return "", nil
 	}
-	const rowPlaceholders = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	const rowPlaceholders = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 	placeholders := make([]string, len(items))
-	args := make([]any, 0, len(items)*21)
+	args := make([]any, 0, len(items)*22)
 	for i, item := range items {
 		placeholders[i] = rowPlaceholders
 		args = append(args,
@@ -832,6 +1104,7 @@ func buildInboxBatchInsertPostgresSQL(items []model.InboxItem) (string, []any) {
 			item.HandleResult,
 			item.IsRead,
 			item.ChannelMask,
+			item.SyncSeq,
 			item.TenantID,
 			item.CreateUser.Int64(),
 			item.CreateDept.Int64(),
@@ -843,7 +1116,7 @@ func buildInboxBatchInsertPostgresSQL(items []model.InboxItem) (string, []any) {
 		)
 	}
 	sqlStmt := fmt.Sprintf(
-		"INSERT INTO %s (id, recipient_user_id, event_type, biz_type, biz_id, title, summary, action_url, action_status, handled_by_name, handle_result, is_read, channel_mask, tenant_id, create_user, create_dept, create_time, update_user, update_time, status, is_deleted) VALUES %s ON CONFLICT (tenant_id, recipient_user_id, event_type, biz_type, biz_id) DO NOTHING RETURNING id, recipient_user_id",
+		"INSERT INTO %s (id, recipient_user_id, event_type, biz_type, biz_id, title, summary, action_url, action_status, handled_by_name, handle_result, is_read, channel_mask, sync_seq, tenant_id, create_user, create_dept, create_time, update_user, update_time, status, is_deleted) VALUES %s ON CONFLICT (tenant_id, recipient_user_id, event_type, biz_type, biz_id) DO NOTHING RETURNING id, recipient_user_id, sync_seq",
 		(model.InboxItem{}).TableName(),
 		strings.Join(placeholders, ", "),
 	)

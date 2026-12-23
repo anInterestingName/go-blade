@@ -55,6 +55,9 @@ type subscription struct {
 	PanelID               snowflake.ID
 	PanelKey              string
 	Protocol              string
+	InboundTags           []string `gorm:"type:jsonb;serializer:json"`
+	InboundAdopted        bool
+	InboundOrderMapping   *inboundOrderMapping `gorm:"type:jsonb;serializer:json"`
 	CreationMarker        string
 	RemoteCreatedAt       string
 	ProvisionalExpiry     int64
@@ -100,6 +103,13 @@ func (sub subscription) username() string { return managedUsername(sub.ID) }
 func (sub subscription) legacyUsername() string { return legacyManagedUsername(sub.ID) }
 
 func (sub subscription) serviceExpiry() int64 { return max(sub.ServiceExpiresAt, sub.ExpiresAt) }
+
+func (sub subscription) inboundTarget() map[string][]string {
+	if sub.InboundTags == nil {
+		return nil
+	}
+	return map[string][]string{sub.Protocol: sub.InboundTags}
+}
 
 func optionalSnowflakeInt64(id *snowflake.ID) int64 {
 	if id == nil {
@@ -147,6 +157,18 @@ func (sub subscription) view(now time.Time) *v1.SubscriptionView {
 			changeType = "activate"
 		}
 	}
+	nodeState := "inactive"
+	switch state {
+	case "processing", "scheduled", "uncertain", "active":
+		nodeState = "pending"
+		if sub.InboundTags == nil {
+			nodeState = "unmapped"
+		}
+	case "not_delivered":
+		if sub.FailureCode == "inbound_unavailable" || sub.FailureCode == "inbound_target_mismatch" || sub.FailureCode == "account_identity_changed" {
+			nodeState = "unavailable"
+		}
+	}
 	return &v1.SubscriptionView{
 		Id: sub.ID.Int64(), PlanId: sub.PlanID.Int64(), VersionId: sub.VersionID.Int64(), VersionNo: sub.VersionNo,
 		PlanName: sub.PlanName, DurationDays: sub.DurationDays, QuotaBytes: sub.QuotaBytes,
@@ -159,6 +181,7 @@ func (sub subscription) view(now time.Time) *v1.SubscriptionView {
 		CancelledAt:          sub.CancelledAt,
 		CancelReason:         sub.CancelReason,
 		OrderId:              sub.OrderID.Int64(),
+		NodeState:            nodeState,
 	}
 }
 
@@ -315,7 +338,7 @@ func (s *Server) insertSubscription(ctx context.Context, row subscription, failu
 			return err
 		}
 		if failure == "" {
-			version, rejected, err := s.prepareSubscription(ctx, tx, &row, true)
+			version, rejected, err := s.prepareSubscription(ctx, tx, &row, true, row.Source == subscriptionOperator)
 			if err != nil {
 				return err
 			}
@@ -406,7 +429,7 @@ func (s *Server) insertSubscription(ctx context.Context, row subscription, failu
 	return row, err
 }
 
-func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subscription, lock bool) (catalogVersion, string, error) {
+func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subscription, lock, newPurchase bool) (catalogVersion, string, error) {
 	var account accountBinding
 	err := ownerAccounts(ctx, tx, row.OwnerUserID).Take(&account).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -432,6 +455,9 @@ func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subs
 	}
 	if failure == "" {
 		failure = rejected
+		if newPurchase && version.InboundScope == nil && panel.InboundSalesManaged {
+			failure = "inbound_unavailable"
+		}
 	}
 	if account.ID != 0 && (failure == "" || failure == "account_panel_mismatch") {
 		row.VPNAccountID = &account.ID
@@ -446,9 +472,19 @@ func (s *Server) prepareSubscription(ctx context.Context, tx *gorm.DB, row *subs
 		}
 	}
 	if failure == "" {
-		row.PanelID, row.PanelKey, row.Protocol = panel.ID, panel.PanelKey, panel.CreateProtocol
+		row.setProvisioningTarget(version, panel)
 	}
 	return version, failure, nil
+}
+
+func (sub *subscription) setProvisioningTarget(version catalogVersion, panel panelRow) {
+	sub.PanelID, sub.PanelKey, sub.Protocol = panel.ID, panel.PanelKey, panel.CreateProtocol
+	if scope := version.InboundScope; scope != nil {
+		sub.InboundTags = make([]string, 0, len(scope.Nodes))
+		for _, node := range scope.Nodes {
+			sub.InboundTags = append(sub.InboundTags, node.Tag)
+		}
+	}
 }
 
 func releaseExpiredSubscription(ctx context.Context, tx *gorm.DB, owner snowflake.ID, now time.Time) error {
@@ -512,6 +548,10 @@ func subscriptionGrantError(reason string) error {
 		return status.Error(codes.FailedPrecondition, "用户的 VPN 账户当前不可用")
 	case "account_panel_mismatch":
 		return status.Error(codes.FailedPrecondition, "用户的现有 VPN 面板不支持所选套餐或面板")
+	case "inbound_target_mismatch":
+		return status.Error(codes.FailedPrecondition, "套餐版本的入站与所选面板不匹配")
+	case "inbound_unavailable":
+		return status.Error(codes.FailedPrecondition, "套餐版本的入站缺失、已下架或目录需要刷新")
 	case "schedule_limit":
 		return status.Error(codes.FailedPrecondition, "续期超过支持的到期时间")
 	default:
@@ -567,30 +607,61 @@ func provisioningRoute(ctx context.Context, tx *gorm.DB, versionID, panelID snow
 		query = enabledPanelBindings(tx, tid).Where("h.panel_key = ?", accountPanel)
 	}
 	query = query.Where("b.plan_id = ?", plan.ID)
+	if scope := version.InboundScope; scope != nil {
+		if panelID != 0 && panelID != scope.PanelID {
+			return version, panelRow{}, "inbound_target_mismatch", nil
+		}
+		query = query.Where("b.panel_id = ?", scope.PanelID)
+	}
 	if panelID != 0 {
 		query = query.Where("b.panel_id = ?", panelID)
 	}
 	if lock {
 		query = query.Clauses(clause.Locking{Strength: "SHARE"})
 	}
-	err = query.Select("h.id,h.panel_key,h.create_protocol").Find(&candidates).Error
+	err = query.Select("h.id,h.panel_key,h.create_protocol,h.inbound_sync_ok,h.inbound_sales_managed").Find(&candidates).Error
 	if err != nil {
 		return version, panelRow{}, "", err
 	}
-	if len(candidates) == 1 {
-		return version, candidates[0], "", nil
+	panel, reason := selectProvisioningPanel(plan, version.InboundScope, candidates, accountPanel)
+	if reason == "" && version.InboundScope != nil {
+		reason, err = inboundDeliveryFailure(ctx, tx, panel, version.InboundScope)
+	}
+	return version, panel, reason, err
+}
+
+func inboundDeliveryFailure(ctx context.Context, tx *gorm.DB, panel panelRow, scope *planInboundScope) (string, error) {
+	err := validateInboundScope(ctx, tx, panel, scope)
+	if status.Code(err) == codes.FailedPrecondition {
+		return "inbound_unavailable", nil
+	}
+	return "", err
+}
+
+func selectProvisioningPanel(plan catalogPlan, scope *planInboundScope, candidates []panelRow, accountPanel string) (panelRow, string) {
+	if scope != nil {
+		for _, panel := range candidates {
+			if panel.ID == scope.PanelID {
+				return panel, ""
+			}
+		}
+	} else if len(candidates) == 1 {
+		return candidates[0], ""
 	}
 	if accountPanel != "" {
-		return version, panelRow{}, "account_panel_mismatch", nil
+		return panelRow{}, "account_panel_mismatch"
+	}
+	if scope != nil {
+		return panelRow{}, "panel_unavailable"
 	}
 	for _, panel := range candidates {
 		if plan.DefaultPanelID != nil && panel.ID == *plan.DefaultPanelID {
-			return version, panel, "", nil
+			return panel, ""
 		}
 	}
 	reason := "panel_unavailable"
 	if len(candidates) > 1 {
 		reason = "default_panel_required"
 	}
-	return version, panelRow{}, reason, nil
+	return panelRow{}, reason
 }

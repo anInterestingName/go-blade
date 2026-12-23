@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-blade/api/events"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
@@ -358,6 +359,15 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 				})).Error; err != nil {
 				return err
 			}
+			domain.InvokeDirectPurchaseEventHook(ctx, tx, events.PaymentUpdatedEvent{
+				TenantID:    tx.Tenant,
+				BuyerID:     events.ID(dp.BuyerID),
+				BizType:     "DIRECT_PURCHASE",
+				BizID:       events.ID(dp.ID),
+				State:       model.DirectPurchaseStateFallbackCredited,
+				CreditState: "CREDITED",
+				UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+			})
 			outcome = DirectFulfillOutcome{
 				Handled:        true,
 				Transitioned:   true,
@@ -500,6 +510,16 @@ func (o Service) FulfillDirectPurchase(ctx context.Context, session *domain.Sess
 			})).Error; err != nil {
 			return err
 		}
+		domain.InvokeDirectPurchaseEventHook(ctx, tx, events.PaymentUpdatedEvent{
+			TenantID:    tx.Tenant,
+			BuyerID:     events.ID(dp.BuyerID),
+			BizType:     "DIRECT_PURCHASE",
+			BizID:       events.ID(dp.ID),
+			State:       model.DirectPurchaseStateCompleted,
+			CreditState: "CREDITED",
+			OrderID:     events.ID(orderID),
+			UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+		})
 		outcome = DirectFulfillOutcome{
 			Handled:       true,
 			Transitioned:  true,

@@ -2,11 +2,11 @@
 package v1
 
 const (
-	// PermissionPanelView 允许平台运营查询配置的面板状态。
+	// PermissionPanelView 允许平台运营查询面板状态和入站目录。
 	PermissionPanelView = "vpn:panel:view"
 	// PermissionPanelEdit 允许新增、编辑和删除平台面板。
 	PermissionPanelEdit = "vpn:panel:edit"
-	// PermissionPanelProbe 允许独立测试面板连通性。
+	// PermissionPanelProbe 允许独立测试面板连通性和刷新入站目录。
 	PermissionPanelProbe = "vpn:panel:probe"
 	// PermissionPanelPlanView 允许平台运营查看目标租户套餐和面板绑定。
 	PermissionPanelPlanView = "vpn:panel:plan-view"

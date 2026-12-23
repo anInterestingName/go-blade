@@ -46,8 +46,8 @@ func TestVPNServiceContractAnnotations(t *testing.T) {
 	}
 
 	methods := svcDesc.Methods()
-	if methods.Len() != 34 {
-		t.Fatalf("VPNService RPC 数量异常: got %d want 34", methods.Len())
+	if methods.Len() != 40 {
+		t.Fatalf("VPNService RPC 数量异常: got %d want 40", methods.Len())
 	}
 
 	seenHTTP := make(map[string]string, methods.Len())
@@ -66,6 +66,31 @@ func TestVPNServiceContractAnnotations(t *testing.T) {
 		seenHTTP[key] = name
 		if !strings.HasPrefix(httpOpts.GetPath(), "/blade-vpn/") {
 			t.Fatalf("VPN 路由前缀异常: %s -> %s", name, key)
+		}
+	}
+	for _, inbound := range []struct {
+		name       protoreflect.Name
+		method     string
+		path       string
+		request    bladev1.RequestMode
+		permission string
+	}{
+		{"GetPanelInbounds", "GET", "/blade-vpn/panel/inbounds", bladev1.RequestMode_QUERY, vpnv1.PermissionPanelView},
+		{"RefreshPanelInbounds", "POST", "/blade-vpn/panel/inbounds/refresh", bladev1.RequestMode_JSON_STRICT, vpnv1.PermissionPanelProbe},
+		{"ListInboundReview", "GET", "/blade-vpn/panel/inbounds/review", bladev1.RequestMode_QUERY, vpnv1.PermissionPanelEdit},
+		{"ApplyInboundReview", "POST", "/blade-vpn/panel/inbounds/review", bladev1.RequestMode_JSON_STRICT, vpnv1.PermissionPanelEdit},
+		{"SetInboundRollout", "POST", "/blade-vpn/panel/inbounds/rollout", bladev1.RequestMode_JSON_STRICT, vpnv1.PermissionPanelEdit},
+	} {
+		method := methods.ByName(inbound.name)
+		if method == nil {
+			t.Fatalf("缺少 RPC %s", inbound.name)
+		}
+		opts := proto.GetExtension(method.Options(), bladev1.E_Method).(*bladev1.MethodOptions)
+		if opts.GetHttp().GetMethod() != inbound.method || opts.GetHttp().GetPath() != inbound.path ||
+			opts.GetHttp().GetRequestMode() != inbound.request || opts.GetHttp().GetResponseMode() != bladev1.ResponseMode_PROTO_JSON ||
+			opts.GetAuth().GetAccess() != bladev1.AccessLevel_PERMISSION || opts.GetAuth().GetTenantMode() != bladev1.TenantMode_PLATFORM_ONLY ||
+			!opts.GetAuth().GetExactPermission() || !slices.Equal(opts.GetAuth().GetPermissions(), []string{inbound.permission}) {
+			t.Fatalf("%s 入站目录契约注解不符合预期: %+v", inbound.name, opts)
 		}
 	}
 

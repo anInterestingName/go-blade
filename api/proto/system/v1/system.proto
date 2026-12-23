@@ -2337,6 +2337,17 @@ service SystemService {
     };
   }
 
+  // ResolveNotificationTargets 内部机器接口：按多种受众维度解析活跃用户及其邮箱与偏好语言。
+  rpc ResolveNotificationTargets(ResolveNotificationTargetsRequest) returns (ResolveNotificationTargetsResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["desk"]
+        scope: "blade.rpc.system.notif-targets"
+      }
+    };
+  }
+
   // ListTagCategories 分页查询当前租户标签分类列表。
   rpc ListTagCategories(ListTagCategoriesRequest) returns (ListTagCategoriesResponse) {
     option (blade.v1.method) = {
@@ -2671,4 +2682,27 @@ message ResolveNotificationRecipientsRequest {
 // ResolveNotificationRecipientsResponse 返回去重且有序的活跃接收人用户 ID 列表。
 message ResolveNotificationRecipientsResponse {
   repeated int64 user_ids = 1 [(blade.v1.field).id_string = true];
+}
+
+// ResolveNotificationTargetsRequest 按用户/角色/权限/部门/全租户维度解析统一通知受众请求。
+message ResolveNotificationTargetsRequest {
+  string tenant_id = 1;
+  repeated int64 user_ids = 2 [(blade.v1.field).id_string = true];
+  repeated int64 role_ids = 3 [(blade.v1.field).id_string = true];
+  string permission = 4;
+  repeated int64 dept_ids = 5 [(blade.v1.field).id_string = true];
+  int32 limit = 6;
+  bool tenant_all = 7;
+}
+
+// NotificationTarget 描述单个活跃通知接收人的脱敏投递目标元数据。
+message NotificationTarget {
+  int64 user_id = 1 [(blade.v1.field).id_string = true];
+  string email = 2;
+  string preferred_locale = 3;
+}
+
+// ResolveNotificationTargetsResponse 返回去重且受限的活跃通知接收人集合。
+message ResolveNotificationTargetsResponse {
+  repeated NotificationTarget targets = 1;
 }

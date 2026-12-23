@@ -70,9 +70,13 @@ func (s *Server) executeResetTraffic(
 	}
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
-	if err := subscriptionRows(save, s.db).Where("id = ? AND reset_state = ?", row.ID, resetPending).
-		Updates(map[string]any{"reset_state": resetDone, "update_user": 0, "update_time": time.Now().UTC()}).Error; err != nil {
-		return nil, err
+	res := subscriptionRows(save, s.db).Where("id = ? AND lease_token = ? AND reset_state = ?", row.ID, row.LeaseToken, resetPending).
+		Updates(map[string]any{"reset_state": resetDone, "update_user": 0, "update_time": time.Now().UTC()})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected != 1 {
+		return nil, marzban.ErrUnavailable
 	}
 	row.ResetState = resetDone
 	s.invalidateSubLinksForAccount(save, row.TenantID, account.PanelKey, account.ID)

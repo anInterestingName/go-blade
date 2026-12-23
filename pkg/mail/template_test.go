@@ -11,9 +11,9 @@ import (
 
 func TestDefaultsAndStructuredMasterRendering(t *testing.T) {
 	scenes := Scenes()
-	require.Len(t, scenes, 5)
+	require.Len(t, scenes, 7)
 	templates := DefaultTemplates()
-	require.Len(t, templates, 10)
+	require.Len(t, templates, 14)
 
 	brand := BrandProfile{
 		BrandName:       "Acme Cloud",
@@ -193,6 +193,11 @@ func TestSafeSubjectPreview_NeverLeaksVerificationCode(t *testing.T) {
 
 	testPreview := SafeSubjectPreview(SceneSystemTestMail, LocaleZHCN, "【Blade】邮件通道连通性测试", false)
 	require.Equal(t, "【Blade】邮件通道连通性测试", testPreview)
+
+	alertPreview := SafeSubjectPreview(SceneNotificationAlert, LocaleZHCN, "【Blade】退款待审核", false)
+	require.Equal(t, "【Blade】退款待审核", alertPreview)
+	digestPreview := SafeSubjectPreview(SceneNotificationDigest, LocaleENUS, "[Blade] Digest (3)", false)
+	require.Equal(t, "[Blade] Digest (3)", digestPreview)
 }
 
 func TestValidateBrandProfile_Errors(t *testing.T) {
@@ -212,4 +217,38 @@ func TestValidateBrandProfile_Errors(t *testing.T) {
 	var ce *xerr.CodeError
 	require.True(t, errors.As(ValidateBrandProfile(badHeader), &ce))
 	require.Equal(t, xerr.MailHeaderInjection, ce.GetCode())
+}
+
+func TestRenderTemplate_NotificationAlertSanitizedHTMLNotDoubleEscaped(t *testing.T) {
+	brand := DefaultBrandProfile()
+	tpl, err := DefaultTemplate(SceneNotificationAlert, LocaleZHCN)
+	require.NoError(t, err)
+
+	vars := map[string]string{
+		"title":      `<script>x</script>退款审批`,
+		"summary":    `订单 <b>重要</b> <script>alert(1)</script><img/onerror=alert(2)> 已提交`,
+		"actionUrl":  `https://app.example.com/orders?a=1&b=<b>2</b>`,
+		"occurredAt": `2026-12-23 10:00:00 UTC`,
+	}
+
+	rendered, err := RenderTemplate(tpl, brand, vars)
+	require.NoError(t, err)
+	require.Contains(t, rendered.HTMLBody, "<b>重要</b>")
+	require.NotContains(t, rendered.HTMLBody, "&lt;b&gt;重要&lt;/b&gt;")
+	require.NotContains(t, strings.ToLower(rendered.HTMLBody), "<script")
+	require.NotContains(t, strings.ToLower(rendered.HTMLBody), "onerror=")
+	// title 与 actionUrl 仍须严格 HTML 转义
+	require.Contains(t, rendered.HTMLBody, "&lt;script&gt;x&lt;/script&gt;退款审批")
+	require.Contains(t, rendered.HTMLBody, "&lt;b&gt;2&lt;/b&gt;")
+
+	// CUSTOM_HTML 模式下 summary 同样不二次转义且清洗危险标签
+	customTpl := tpl
+	customTpl.EditMode = EditModeCustomHTML
+	customTpl.CustomHTML = `<div><h2>{{title}}</h2><p>{{summary}}</p><a href="{{actionUrl}}">查看</a></div>`
+	renderedCustom, err := RenderTemplate(customTpl, brand, vars)
+	require.NoError(t, err)
+	require.Contains(t, renderedCustom.HTMLBody, "<b>重要</b>")
+	require.NotContains(t, renderedCustom.HTMLBody, "&lt;b&gt;重要&lt;/b&gt;")
+	require.NotContains(t, strings.ToLower(renderedCustom.HTMLBody), "<script")
+	require.NotContains(t, strings.ToLower(renderedCustom.HTMLBody), "onerror=")
 }

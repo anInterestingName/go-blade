@@ -102,16 +102,16 @@ func setupMailServerTest(t *testing.T) (*MailServer, *rpctest.TestMachineIssuer,
 	require.NoError(t, err)
 
 	testRules := rpctest.TestMachineRulesFromContract(rules)
-	// 追加一条放宽策略以便测试 MailServer handler 自身的纵深防御（拒绝非 auth 调用方与携带用户身份）。
+	// 追加放宽策略以便测试 MailServer handler 自身的纵深防御（放行 auth/desk 调用 SendMail、仅放行 auth 调用 GetRuntimeStatus、拒绝其他调用方与携带用户身份）。
 	testRules = append(testRules, rpctest.TestMachineRule{
 		Target:   "system",
 		Methods:  []string{mailv1.MailService_SendMail_FullMethodName, mailv1.MailService_GetRuntimeStatus_FullMethodName},
 		Scope:    "blade.rpc.system.mail-dispatch",
-		Callers:  []string{"gateway"},
+		Callers:  []string{"gateway", "desk"},
 		Identity: "either",
 	})
 
-	issuer := rpctest.NewTestMachineIssuer(t, "auth", "gateway", "system")
+	issuer := rpctest.NewTestMachineIssuer(t, "auth", "desk", "gateway", "system")
 	srvInt := issuer.ServerInterceptor(t, "system", testRules)
 	return srv, issuer, srvInt
 }
@@ -191,7 +191,7 @@ func TestMailServer_AllManagementAndMachineRPCs(t *testing.T) {
 	// 4. Templates List / Save / Preview / Reset
 	tplList, err := srv.ListMailTemplates(adminCtx, &mailv1.ListMailTemplatesRequest{})
 	require.NoError(t, err)
-	require.Len(t, tplList.GetRecords(), 10)
+	require.Len(t, tplList.GetRecords(), 14)
 
 	tplSaved, err := srv.SaveMailTemplate(adminCtx, &mailv1.SaveMailTemplateRequest{
 		SceneCode:  pkgmail.SceneAuthLoginCode,
@@ -258,7 +258,27 @@ func TestMailServer_AllManagementAndMachineRPCs(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, rawSend.(*mailv1.SendMailResponse).GetAccepted())
 
-	// 非 auth 调用方被 handler 纵深拦截 (PermissionDenied)
+	// desk 机器调用允许 SendMail（统一通知中台），但仍禁止探测 GetRuntimeStatus
+	deskSend, err := invokeMachine("desk", "000000", false, mailv1.MailService_SendMail_FullMethodName, func(authCtx context.Context) (any, error) {
+		return srv.SendMail(authCtx, &mailv1.SendMailRequest{
+			TenantId:  "000000",
+			SceneCode: pkgmail.SceneNotificationAlert,
+			To:        "ops@example.com",
+			Variables: map[string]string{
+				"title":   "待审核退款提醒",
+				"summary": "有一条新的退款申请",
+			},
+		})
+	})
+	require.NoError(t, err)
+	require.True(t, deskSend.(*mailv1.SendMailResponse).GetAccepted())
+
+	_, err = invokeMachine("desk", "000000", false, mailv1.MailService_GetRuntimeStatus_FullMethodName, func(authCtx context.Context) (any, error) {
+		return srv.GetRuntimeStatus(authCtx, &mailv1.GetRuntimeStatusRequest{TenantId: "000000"})
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 非 auth/desk 调用方被 handler 纵深拦截 (PermissionDenied)
 	_, err = invokeMachine("gateway", "000000", false, mailv1.MailService_SendMail_FullMethodName, func(authCtx context.Context) (any, error) {
 		return srv.SendMail(authCtx, &mailv1.SendMailRequest{
 			TenantId:  "000000",
@@ -289,7 +309,7 @@ func TestMailServer_AllManagementAndMachineRPCs(t *testing.T) {
 	// 6. ListMailDeliveryLogs 查询诊断试发 + 内部 SendMail 产出的脱敏记录（且零验证码明文）
 	logsResp, err := srv.ListMailDeliveryLogs(adminCtx, &mailv1.ListMailDeliveryLogsRequest{Current: 1, Size: 10})
 	require.NoError(t, err)
-	require.Equal(t, int64(2), logsResp.GetTotal())
+	require.Equal(t, int64(3), logsResp.GetTotal())
 	for _, item := range logsResp.GetRecords() {
 		require.NotContains(t, item.GetSubjectPreview(), "778899")
 	}

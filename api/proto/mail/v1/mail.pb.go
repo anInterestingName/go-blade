@@ -3504,7 +3504,7 @@ const file_api_proto_mail_v1_mail_proto_rawDesc = "" +
 	"\tavailable\x18\x01 \x01(\bR\tavailable\x12!\n" +
 	"\fchannel_mode\x18\x02 \x01(\tR\vchannelMode\x12)\n" +
 	"\x10effective_source\x18\x03 \x01(\tR\x0feffectiveSource\x12\x1a\n" +
-	"\bprovider\x18\x04 \x01(\tR\bprovider2\xf7\x16\n" +
+	"\bprovider\x18\x04 \x01(\tR\bprovider2\xfd\x16\n" +
 	"\vMailService\x12\x8f\x01\n" +
 	"\x0fGetMailOverview\x12\x1f.mail.v1.GetMailOverviewRequest\x1a\x15.mail.v1.MailOverview\"D\x92\xb5\x18@\n" +
 	"&\n" +
@@ -3554,8 +3554,8 @@ const file_api_proto_mail_v1_mail_proto_rawDesc = "" +
 	"scene_code\x12\x1f\b\x03\x12\x19system:mail:template:edit \x01\x12\xae\x01\n" +
 	"\x14ListMailDeliveryLogs\x12$.mail.v1.ListMailDeliveryLogsRequest\x1a%.mail.v1.ListMailDeliveryLogsResponse\"I\x92\xb5\x18E\n" +
 	"'\n" +
-	"\x03GET\x12\x1c/blade-system/mail/logs/list \x03(\x01\x12\x1a\b\x03\x12\x14system:mail:log:view \x01\x12o\n" +
-	"\bSendMail\x12\x18.mail.v1.SendMailRequest\x1a\x19.mail.v1.SendMailResponse\".\x92\xb5\x18*\x1a(\b\x03\x12\x04auth\x1a\x1eblade.rpc.system.mail-dispatch\x12\x89\x01\n" +
+	"\x03GET\x12\x1c/blade-system/mail/logs/list \x03(\x01\x12\x1a\b\x03\x12\x14system:mail:log:view \x01\x12u\n" +
+	"\bSendMail\x12\x18.mail.v1.SendMailRequest\x1a\x19.mail.v1.SendMailResponse\"4\x92\xb5\x180\x1a.\b\x03\x12\x04auth\x12\x04desk\x1a\x1eblade.rpc.system.mail-dispatch\x12\x89\x01\n" +
 	"\x10GetRuntimeStatus\x12 .mail.v1.GetRuntimeStatusRequest\x1a!.mail.v1.GetRuntimeStatusResponse\"0\x92\xb5\x18,\x1a*\b\x03\x12\x04auth\x1a\x1eblade.rpc.system.mail-dispatch \x01\x1a?\x8a\xb5\x18;\n" +
 	"\x06system\x12\x1bblade.rpc.system.mail-admin\x18\x02 \x01(\x022\x0e\b\x02\x10\x01\x18\x01 \x80\x80@(\x010\x01B.Z,github.com/go-blade/api/proto/mail/v1;mailv1b\x06proto3"
 

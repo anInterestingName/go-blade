@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,10 +13,13 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/go-blade/api/events"
 	authv1 "github.com/go-blade/api/proto/auth/v1"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/mq"
 	pkgredis "github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/response"
+	"github.com/go-blade/pkg/sse"
 	"github.com/go-blade/services/gateway/internal/svc"
 	golangjwt "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
@@ -55,11 +59,24 @@ func TestHandleAcceptLogoutChallenge_AntiFloodAndTTLPreserved(t *testing.T) {
 	jwksVal := jwt.NewJWKSAccessValidator("", "https://issuer.example/", "blade-api", time.Hour)
 	jwksVal.SetRSAPublicKey("gw-rsa-1", &rsaPriv.PublicKey)
 
+	broker := mq.NewMemoryBroker(mq.Config{Driver: mq.DriverMemory, ServiceName: "gw-logout-test"})
+	defer func() { _ = broker.Close(context.Background()) }()
+	revokedCh := make(chan events.SessionRevokedEvent, 4)
+	require.NoError(t, broker.Subscribe(events.TopicSessionRevoked, func(_ context.Context, msg mq.Message) error {
+		var ev events.SessionRevokedEvent
+		if dErr := msg.DecodeJSON(&ev); dErr == nil {
+			require.Equal(t, ev.TenantID, msg.TenantID)
+			revokedCh <- ev
+		}
+		return nil
+	}, mq.WithBroadcast()))
+
 	rpcStub := &logoutAuthRPCStub{}
 	sc := &svc.ServiceContext{
 		AuthClient:     rpcStub,
 		JWTHandler:     jwtHandler,
 		TokenValidator: jwt.NewCompositeValidator(jwksVal, jwtHandler),
+		MQBroker:       broker,
 	}
 	h := handleAcceptLogoutChallenge(sc)
 
@@ -162,5 +179,67 @@ func TestHandleAcceptLogoutChallenge_AntiFloodAndTTLPreserved(t *testing.T) {
 			}
 		}
 		require.True(t, stillHas24h, "idempotent logout must not overwrite existing blacklist TTL")
+
+		select {
+		case ev := <-revokedCh:
+			require.Equal(t, "000000", ev.TenantID)
+			require.Equal(t, events.ID(3001), ev.UserID)
+			require.Equal(t, sessionTokenDigest(rsaRaw), ev.TokenDigest)
+			require.Equal(t, "logout", ev.Reason)
+			require.NotEmpty(t, ev.RevokedAt)
+			require.NotEqual(t, rsaRaw, ev.TokenDigest)
+		case <-time.After(time.Second):
+			t.Fatal("expected TopicSessionRevoked event to be published on logout")
+		}
+	})
+}
+
+type failingPublishBroker struct {
+	mq.Broker
+	err error
+}
+
+func (f failingPublishBroker) Publish(context.Context, string, any, ...mq.PublishOption) error {
+	return f.err
+}
+
+func TestPublishSessionRevoked_LocalSSEFallback(t *testing.T) {
+	claims := &jwt.BladeClaims{
+		TenantID:  "000000",
+		UserID:    888,
+		SessionID: "sess-fallback",
+	}
+
+	t.Run("nil_broker_disconnects_local_sse", func(t *testing.T) {
+		hub := sse.NewHub()
+		client, unreg := hub.RegisterWithSession("000000", 888, "sess-fallback")
+		defer unreg()
+
+		sc := &svc.ServiceContext{SSEHub: hub}
+		publishSessionRevoked(t.Context(), sc, claims, "", "logout")
+		require.Equal(t, 0, hub.ClientCount())
+		select {
+		case <-client.Done:
+		default:
+			t.Fatal("expected local SSE connection to be disconnected when MQBroker is nil")
+		}
+	})
+
+	t.Run("publish_error_disconnects_local_sse", func(t *testing.T) {
+		hub := sse.NewHub()
+		client, unreg := hub.RegisterWithSession("000000", 888, "sess-fallback")
+		defer unreg()
+
+		sc := &svc.ServiceContext{
+			SSEHub:   hub,
+			MQBroker: failingPublishBroker{err: errors.New("redis down")},
+		}
+		publishSessionRevoked(t.Context(), sc, claims, "", "logout")
+		require.Equal(t, 0, hub.ClientCount())
+		select {
+		case <-client.Done:
+		default:
+			t.Fatal("expected local SSE connection to be disconnected when MQBroker.Publish fails")
+		}
 	})
 }

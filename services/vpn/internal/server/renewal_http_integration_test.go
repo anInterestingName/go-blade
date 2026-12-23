@@ -27,10 +27,12 @@ import (
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/rpc/rpctest"
 	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	ct "github.com/go-blade/services/commerce/testkit"
 	gt "github.com/go-blade/services/gateway/testkit"
 	"github.com/go-blade/services/vpn/internal/config"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 )
 
@@ -116,6 +118,28 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 		})
 		checkErr(t, err)
 	}
+	catalog, err := vpn.RefreshPanelInbounds(platform, &v1.PanelIDRequest{Id: boundPanel.Id})
+	checkErr(t, err)
+	nodeID := make(map[string]int64)
+	for _, node := range catalog.GetRecords() {
+		nodeID[node.Tag] = node.Id
+	}
+	checkErr(t, panelInbounds(platform, db, snowflake.ID(boundPanel.Id)).Update("status", inboundPublished).Error)
+	publishNodes := func(plan *v1.PlanView, terms *v1.PlanTerms, ids ...int64) *v1.PlanView {
+		t.Helper()
+		draft, err := vpn.SavePlanDraft(operator, &v1.SavePlanDraftRequest{
+			Plan: &v1.PlanRevisionRequest{Id: plan.Id, Revision: plan.Revision}, Terms: terms,
+			InboundSelection: &v1.PlanInboundSelection{PanelId: boundPanel.Id, InboundIds: ids},
+		})
+		checkErr(t, err)
+		published, err := vpn.PublishPlan(operator, &v1.PlanRevisionRequest{Id: plan.Id, Revision: draft.Revision})
+		checkErr(t, err)
+		return published
+	}
+	plan = publishNodes(plan, &v1.PlanTerms{Name: "基础版", DurationDays: 30, QuotaBytes: 1000}, nodeID["Hong Kong"])
+	versions, err := (&fulfillmentBackend{vpn: vpn}).ListEntitlementVersions(operator, &fv1.ListEntitlementVersionsRequest{Current: 1, Size: 10})
+	checkErr(t, err)
+	require.Equal(t, []string{"Hong Kong"}, versions.GetRecords()[0].GetNodeNames())
 	fulfillmentRules := []rpctest.TestMachineRule{{
 		Target:   "vpn",
 		Methods:  []string{"/fulfillment.v1.FulfillmentService/*"},
@@ -238,6 +262,17 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 		settled[0].ProductID != initial.ProductID.String() {
 		t.Fatalf("商城导出的原始成交凭据不匹配 %v", settled)
 	}
+	assertNodes := func(summary map[string]any, want ...any) {
+		t.Helper()
+		period := summary["currentPeriod"].(map[string]any)
+		require.Equal(t, "confirmed", period["nodeState"])
+		require.ElementsMatch(t, want, period["nodeNames"])
+	}
+	shopProduct := func() map[string]any {
+		return data(call(buyer, http.MethodGet, "/blade-commerce/shop/product?id="+settled[0].ProductID, nil))
+	}
+	shopSKU := shopProduct()["skus"].([]any)[0].(map[string]any)
+	require.Equal(t, []any{"Hong Kong"}, shopSKU["entitlement_version"].(map[string]any)["node_names"])
 	link := func() any {
 		return data(call(buyer, http.MethodGet, "/blade-vpn/subscriptions/mine/link?id="+initial.ID.String(), nil))["url"]
 	}
@@ -317,6 +352,7 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 	}
 	mine := data(call(buyer, http.MethodGet, "/blade-vpn/subscriptions/mine?size=1", nil))
 	summary := mine["summary"].(map[string]any)
+	assertNodes(summary, "Hong Kong")
 	if summary["serviceExpiresAt"] != renew["renewed_expires_at"] || summary["nextTrafficResetAt"] != renew["previous_expires_at"] ||
 		mine["total"] != float64(1) || summary["currentPeriod"].(map[string]any)["id"] != initial.ID.String() ||
 		summary["currentPeriod"].(map[string]any)["usedBytes"] != fmt.Sprint(initial.QuotaBytes) {
@@ -328,23 +364,54 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 		}
 	}
 
-	newDraft, err := vpn.SavePlanDraft(operator, &v1.SavePlanDraftRequest{
-		Plan:  &v1.PlanRevisionRequest{Id: plan.Id, Revision: plan.Revision},
-		Terms: &v1.PlanTerms{Name: "新版", DurationDays: 10, QuotaBytes: 1700},
-	})
-	checkErr(t, err)
-	newPlan, err := vpn.PublishPlan(operator, &v1.PlanRevisionRequest{Id: plan.Id, Revision: newDraft.Revision})
-	checkErr(t, err)
-	newSKU := adminPost("product/sku/submit", map[string]any{
+	newPlan := publishNodes(plan, &v1.PlanTerms{Name: "新版", DurationDays: 10, QuotaBytes: 1700}, nodeID["Hong Kong"], nodeID["United States"])
+	newSKUResult := adminPost("product/sku/submit", map[string]any{
 		"product_id": settled[0].ProductID, "code": "vpn-renewal-v2", "name": "新版 10 天", "points_price": "10",
 		"status": 1, "provider_code": "vpn", "entitlement_version_id": fmt.Sprint(newPlan.GetPublished().GetId()),
-	})["id"].(string)
+	})
+	newSKU := newSKUResult["id"].(string)
 	secondQuote := quote(newSKU)
+	panel.hideVPNNodes.Store(true)
+	blocked := quote(newSKU)
+	require.Equal(t, "inbound_unavailable", blocked["reason"])
+	require.Equal(t, false, buy(newSKU, "renewal_http_missing_nodes", secondQuote)["success"])
+	require.Equal(t, "30", balance())
+	panel.hideVPNNodes.Store(false)
+	otherBuyer := token("shop", 29)
+	adminPost("asset/adjust", map[string]any{
+		"owner_id": "29", "asset_type": "POINTS", "delta": "20", "reason": "isolated missing inbounds",
+		"request_id": "renewal_http_other_fund",
+	})
+	otherPrevious := data(call(otherBuyer, http.MethodGet, "/blade-commerce/shop/preview?sku_id="+newSKU, nil))
+	otherPaid := data(call(otherBuyer, http.MethodPost, "/blade-commerce/shop/redeem", map[string]any{
+		"sku_id": newSKU, "quantity": 1, "settlement_method": "POINTS", "request_id": "renewal_http_lost_inbounds",
+		"sale_revision": otherPrevious["sale_revision"], "confirmation": otherPrevious["confirmation"],
+	}))["order"].(map[string]any)
+	panel.hideVPNNodes.Store(true)
+	advanceCommerce()
+	_, err = vpn.processDueSubscriptions(t.Context())
+	checkErr(t, err)
+	checkErr(t, db.Table("blade_commerce_fulfillment_task").Where("tenant_id = ? AND order_id = ?", "shop", otherPaid["id"]).
+		Update("next_attempt", time.Now().UTC().Add(-time.Second)).Error)
+	advanceCommerce()
+	otherFinal := data(call(otherBuyer, http.MethodGet, "/blade-commerce/me/order?id="+otherPaid["id"].(string), nil))["order"].(map[string]any)
+	require.Equal(t, "REFUNDED", otherFinal["settlement_status"])
+	require.Equal(t, "NOT_DELIVERED", otherFinal["fulfillment_status"])
+	require.Equal(t, "20", data(call(otherBuyer, http.MethodGet, "/blade-commerce/me/assets", nil))["available"])
+	require.EqualValues(t, 1, panel.creates.Load())
+	panel.hideVPNNodes.Store(false)
 	if secondQuote["previous_expires_at"] != renew["renewed_expires_at"] ||
 		secondQuote["renewed_expires_at"] != renew["renewed_expires_at"].(float64)+10*86400 || secondQuote["quota_bytes"] != "1700" {
 		t.Fatalf("同商品换 SKU 或发布版本未按本次成交权益续期 %v", secondQuote)
 	}
 	extended := data(buy(newSKU, "renewal_http_same_product_v2", secondQuote))["order"].(map[string]any)
+	// 新成交采用更新的 SKU 绑定，已成交任务继续携带原版本。
+	third := publishNodes(newPlan, &v1.PlanTerms{Name: "第三版", DurationDays: 15, QuotaBytes: 1800}, nodeID["United States"])
+	adminPost("product/sku/submit", map[string]any{
+		"id": newSKU, "product_id": settled[0].ProductID, "code": "vpn-renewal-v2", "name": "第三版 15 天", "points_price": "10",
+		"lock_version": newSKUResult["lock_version"],
+		"status":       1, "provider_code": "vpn", "entitlement_version_id": fmt.Sprint(third.GetPublished().GetId()),
+	})
 	advanceCommerce()
 	vpn.processDueSubscriptions(t.Context())
 	checkErr(t, db.Table("blade_commerce_fulfillment_task").Where("tenant_id = ? AND order_id = ?", "shop", extended["id"]).
@@ -354,6 +421,7 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 		panel.changes.Load() != panelWrites+2 || balance() != "20" {
 		t.Fatalf("第二期续期结果错误 %v", extended)
 	}
+	assertNodes(data(call(buyer, http.MethodGet, "/blade-vpn/subscriptions/mine?size=1", nil))["summary"].(map[string]any), "Hong Kong")
 
 	sales.on.Store(false)
 	if renewed := order(firstID); renewed["renewal_status"] != "RENEWED" {
@@ -376,6 +444,7 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 		t.Fatalf("停售后原履约未核对到生效 %v", result)
 	}
 	switched := data(call(buyer, http.MethodGet, "/blade-vpn/subscriptions/mine?size=1", nil))["summary"].(map[string]any)
+	assertNodes(switched, "Hong Kong")
 	if switched["currentPeriod"].(map[string]any)["usedBytes"] != "0" || switched["serviceExpiresAt"] != secondQuote["renewed_expires_at"] ||
 		switched["nextTrafficResetAt"] != secondQuote["previous_expires_at"] {
 		t.Fatalf("新周期没有独立流量额度 %v", switched)
@@ -389,9 +458,17 @@ func TestPostgreSQLVPNRenewalHTTP(t *testing.T) {
 	}
 	checkErr(t, subscriptionRows(operator, db).Where("renewal_subscription_id = ? AND status = ? AND version_id = ?", initial.ID, subscriptionDelivered, newPlan.GetPublished().GetId()).
 		Updates(map[string]any{"starts_at": now - 1, "traffic_next_attempt": time.Unix(now-1, 0).UTC()}).Error)
+	panel.loseChange.Store(true)
 	vpn.processDueSubscriptions(t.Context())
+	awaiting := data(call(buyer, http.MethodGet, "/blade-vpn/subscriptions/mine?size=1", nil))["summary"].(map[string]any)
+	require.Equal(t, "inbound_check_unavailable", awaiting["nodeChangeFailureCode"])
+	require.Equal(t, "unavailable", awaiting["currentPeriod"].(map[string]any)["nodeState"])
+	checkErr(t, subscriptionRows(operator, db).Where("renewal_subscription_id = ? AND traffic_state = ?", initial.ID, trafficPrepared).
+		Update("traffic_next_attempt", time.Now().UTC().Add(-time.Second)).Error)
 	vpn.processDueSubscriptions(t.Context())
 	current := data(call(buyer, http.MethodGet, "/blade-vpn/subscriptions/mine?size=1", nil))["summary"].(map[string]any)
+	assertNodes(current, "Hong Kong", "United States")
+	require.EqualValues(t, 1, panel.resets.Load())
 	if current["currentPeriod"].(map[string]any)["quotaBytes"] != "1700" || current["serviceExpiresAt"] != secondQuote["renewed_expires_at"] ||
 		panel.changes.Load() != panelWrites+4 {
 		t.Fatalf("第二期流量刷新影响了已确认有效期或重复发放 %v", current)

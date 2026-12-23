@@ -22,6 +22,8 @@ message EntitlementVersion {
   // 每次履约可提交的最大数量，取值 1 至 100。
   int32 max_quantity = 4;
   int32 tier = 5;
+  // 节点展示名称，随权益版本冻结。
+  repeated string node_names = 6;
 }
 
 // ListEntitlementVersionsRequest 请求当前租户可选版本的稳定分页。

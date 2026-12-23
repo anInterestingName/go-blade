@@ -272,3 +272,56 @@ func TestVPNLifecycleAndCommerceFrozenGRPCMapping(t *testing.T) {
 		}
 	}
 }
+
+// TestNotificationGRPCMapping 验证通知中台业务码 48701..48714 无冲突、具备中英文默认文案且准确映射 gRPC 状态码。
+func TestNotificationGRPCMapping(t *testing.T) {
+	cases := []struct {
+		code     int
+		wantNum  int
+		wantGRPC codes.Code
+	}{
+		{NotifEventUnsupported, 48701, codes.InvalidArgument},
+		{NotifIdempotencyConflict, 48702, codes.Aborted},
+		{NotifAudienceEmpty, 48703, codes.InvalidArgument},
+		{NotifTemplateNotFound, 48704, codes.NotFound},
+		{NotifTemplateInvalid, 48705, codes.InvalidArgument},
+		{NotifTemplateConflict, 48706, codes.Aborted},
+		{NotifWebhookNotFound, 48707, codes.NotFound},
+		{NotifWebhookConflict, 48708, codes.Aborted},
+		{NotifWebhookSSRFBlocked, 48709, codes.InvalidArgument},
+		{NotifWebhookKeyringUnavailable, 48710, codes.Unavailable},
+		{NotifWebhookTestFailed, 48711, codes.Unavailable},
+		{NotifDeliveryNotFound, 48712, codes.NotFound},
+		{NotifDeliveryReplayInvalid, 48713, codes.FailedPrecondition},
+		{NotifQuietHoursInvalid, 48714, codes.InvalidArgument},
+	}
+
+	seen := make(map[int]struct{}, len(cases))
+	for _, tc := range cases {
+		if tc.code != tc.wantNum {
+			t.Fatalf("通知错误码数值不匹配: got %d want %d", tc.code, tc.wantNum)
+		}
+		if _, dup := seen[tc.code]; dup {
+			t.Fatalf("重复通知错误码: %d", tc.code)
+		}
+		seen[tc.code] = struct{}{}
+
+		zh := MapErrMsg(tc.code)
+		if zh == "" || zh == MapErrMsg(-1) {
+			t.Fatalf("通知业务码 %d 缺少中文默认文案", tc.code)
+		}
+		en := MapErrMsgLocale("en", tc.code)
+		if en == "" || en == MapErrMsgLocale("en", -1) || en == zh {
+			t.Fatalf("通知业务码 %d 缺少英文默认文案", tc.code)
+		}
+
+		grpcErr := ToGrpcError(NewCodeError(tc.code, zh))
+		if got := status.Code(grpcErr); got != tc.wantGRPC {
+			t.Fatalf("通知业务码 %d gRPC 状态码不匹配: got %v want %v", tc.code, got, tc.wantGRPC)
+		}
+		gotCode, gotMsg, ok := ParseGrpcBizError(status.Convert(grpcErr).Message())
+		if !ok || gotCode != tc.code || gotMsg != zh {
+			t.Fatalf("通知业务码 %d gRPC 编解码还原失败: ok=%v code=%d msg=%q", tc.code, ok, gotCode, gotMsg)
+		}
+	}
+}

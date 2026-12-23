@@ -93,11 +93,26 @@
 | --- | --- | --- |
 | `blade_vpn_panel` | VPN，全局面板和连接配置 | `panel_key` 唯一、状态检查、未删除分页，保留加密凭据。 |
 | `blade_vpn_plan` | VPN，租户套餐 | 租户套餐码和租户复合 ID 唯一，按租户、删除状态查询。 |
-| `blade_vpn_plan_version` | VPN，租户发布版本快照 | 租户、套餐、版本号唯一，套餐复合外键与发布字段。 |
+| `blade_vpn_plan_version` | VPN，租户发布版本快照 | 租户、套餐、版本号唯一。`000041` 添加可空节点范围快照 `inbound_scope`。 |
 | `blade_vpn_panel_plan` | VPN，租户套餐与全局面板的关系 | `(panel_id, tenant_id, plan_id)` 主键，面板和租户套餐外键，候选索引按租户、套餐、状态。 |
+| `blade_vpn_panel_inbound` | VPN，平台面板入站目录 | `000040` 新增，雪花主键和 `(panel_id, protocol, tag)` 唯一索引。标签使用 `C` 排序规则，缺失记录保留原身份。 |
 | `blade_vpn_account` | VPN，租户账号绑定 | `(panel_key, username)` 全局唯一，面板键区分大小写、用户名不区分，租户与面板、用户及部门索引。 |
 | `blade_vpn_account_operation` | VPN，租户远端操作状态 | 租户、操作者和请求 ID 唯一；生成列 `active_account_id` 占用唯一；面板及活跃操作查询。 |
-| `blade_vpn_subscription` | VPN，租户订阅与持久开通任务 | 租户、来源、创建人、请求 ID 唯一；`holds_slot = 1 AND is_deleted = 0` 时按租户和拥有者唯一；过期、重试及面板状态索引。 |
+| `blade_vpn_subscription` | VPN，租户订阅与持久开通任务 | 租户、来源、创建人、请求 ID 唯一。`holds_slot = 1 AND is_deleted = 0` 时按租户和拥有者唯一。`000041` 添加可空受理标签快照 `inbound_tags`。 |
+
+### VPN 入站核对与存量迁移
+
+- `000042` 为面板增加 `inbound_revision BIGINT NOT NULL DEFAULT 0` 和 `inbound_sales_managed BOOLEAN NOT NULL DEFAULT FALSE`。目录增加 `isolated_revision BIGINT NOT NULL DEFAULT 0` 和 `reappeared BOOLEAN NOT NULL DEFAULT FALSE`。目录状态分别为 `1` 待上架、`2` 已上架、`3` 发生过标签重现或配置变化且待复核。标签缺失另由 `missing` 表示。
+- 账户操作增加可空 `inbound_review JSONB`，记录目录修订、原周期、版本、订单、实际标签和确认目标。沿用现有账户操作唯一及互斥索引，另为面板核对历史和已核对账户增加部分索引。订阅增加 `inbound_adopted BOOLEAN NOT NULL DEFAULT FALSE` 与可空 `inbound_order_mapping JSONB`，分别记录已生效周期接入和未下发旧订单的显式映射。
+- 升级不自动推断存量节点。部署前保持新入口和订阅 Host 隔离，按顺序应用 `000040` 至 `000042`，再部署 VPN、Gateway 和 Saber。刷新目录后预览受影响版本、账户和 VPN 已受理订单。商城尚未送达 VPN 的成交单需要在商城履约队列同步核对。
+- 核对失败时继续隔离入口与 Host。保留 `000042` 及持久核对结果，按相同请求标识重试待回读账户。若要回滚应用，先暂停该面板相关新成交与无节点快照的开户，确认旧版本无法重新发放隐式面板权限，再回滚服务。已成交订单、版本和账本仍按原契约处理。
+
+### VPN 入站核对与存量迁移
+
+- `000042` 为面板增加 `inbound_revision BIGINT NOT NULL DEFAULT 0` 和 `inbound_sales_managed BOOLEAN NOT NULL DEFAULT FALSE`。目录增加 `isolated_revision BIGINT NOT NULL DEFAULT 0` 和 `reappeared BOOLEAN NOT NULL DEFAULT FALSE`。目录状态分别为 `1` 待上架、`2` 已上架、`3` 发生过标签重现或配置变化且待复核。标签缺失另由 `missing` 表示。
+- 账户操作增加可空 `inbound_review JSONB`，记录目录修订、原周期、版本、订单、实际标签和确认目标。沿用现有账户操作唯一及互斥索引，另为面板核对历史和已核对账户增加部分索引。订阅增加 `inbound_adopted BOOLEAN NOT NULL DEFAULT FALSE` 与可空 `inbound_order_mapping JSONB`，分别记录已生效周期接入和未下发旧订单的显式映射。
+- 升级不自动推断存量节点。部署前保持新入口和订阅 Host 隔离，按顺序应用 `000040` 至 `000042`，再部署 VPN、Gateway 和 Saber。刷新目录后预览受影响版本、账户和 VPN 已受理订单。商城尚未送达 VPN 的成交单需要在商城履约队列同步核对。
+- 核对失败时继续隔离入口与 Host。保留 `000042` 及持久核对结果，按相同请求标识重试待回读账户。若要回滚应用，先暂停该面板相关新成交与无节点快照的开户，确认旧版本无法重新发放隐式面板权限，再回滚服务。已成交订单、版本和账本仍按原契约处理。
 
 写入和租户谓词见 [VPN 服务](../../services/vpn/internal/server) · [订阅迁移](../../deploy/sql/migrations/000034_vpn_subscriptions.up.sql)。
 
@@ -137,6 +152,11 @@
 | `000034` | 结构和种子。VPN 订阅表、关联版本字段和运营权限。 |
 | `000035` | 结构。受管配置键和变更审计；上线前单独核对历史前缀及归一化冲突。 |
 | `000036`–`000039` | 种子。VPN、Commerce 设置入口，商城图标及 VPN 分组导航。 |
+| `000040`–`000042` | VPN 面板入站目录、版本和订阅节点快照、受控上架、账户核对及存量订单映射。 |
+| `000043` | 统一消息 Wave 1：`blade_desk_inbox_sync_seq` 序列、`blade_desk_inbox.sync_seq` 与部分索引 `ix_desk_inbox_sync`、用户通知水位线表 `blade_notif_user_state`、公告读扩散已读明细表 `blade_notice_read`（0 外键/CHECK/触发器/生成列）。 |
+| `000044` | 统一消息 Wave 2：扩展 `blade_desk_inbox`（`event_code`/`priority`/`group_key`/`metadata_json`）与 `blade_desk_notification_preference`（`email_digest_mode`）；新建 `blade_notif_event_record`、`blade_notif_template`、`blade_notif_delivery` 及部分唯一/清理索引（0 外键/CHECK/触发器/生成列）。 |
+| `000045` | 统一消息 Wave 3：新建 `blade_notif_webhook_channel`（AES-256-GCM 密文存储 + `uq_notif_webhook_name` 部分唯一索引）与消息中心菜单/按钮种子（ID `1123598815738681540`–`1123598815738681547`，仅授予默认管理员角色；0 外键/CHECK/触发器/生成列）。 |
+| `000046` | 统一消息 Wave 3：新建 `blade_notif_digest_bucket`（邮件与 Webhook 摘要聚合桶，`uq_notif_digest_collecting` 部分唯一索引与 `ix_notif_digest_due` 扫描索引；0 外键/CHECK/触发器/生成列）。 |
 
 ## 环境与迁移路线
 

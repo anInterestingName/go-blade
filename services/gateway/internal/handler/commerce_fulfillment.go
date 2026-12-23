@@ -12,6 +12,7 @@ type commerceEntitlementVO struct {
 	Title        string            `json:"title"`
 	DisplayItems []commerceDisplay `json:"display_items"`
 	MaxQuantity  int32             `json:"max_quantity"`
+	NodeNames    []string          `json:"node_names,omitempty"`
 }
 
 type commerceDisplay struct {
@@ -24,7 +25,7 @@ func commerceEntitlementView(version *fv1.EntitlementVersion) commerceEntitlemen
 	for _, item := range version.GetDisplayItems() {
 		items = append(items, commerceDisplay{Label: item.GetLabel(), Value: item.GetValue()})
 	}
-	return commerceEntitlementVO{VersionID: version.GetVersionId(), Title: version.GetTitle(), DisplayItems: items, MaxQuantity: version.GetMaxQuantity()}
+	return commerceEntitlementVO{VersionID: version.GetVersionId(), Title: version.GetTitle(), DisplayItems: items, MaxQuantity: version.GetMaxQuantity(), NodeNames: version.GetNodeNames()}
 }
 
 type commerceProviderVO struct {

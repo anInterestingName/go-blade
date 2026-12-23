@@ -389,9 +389,9 @@ func (s *MailServer) ListMailDeliveryLogs(ctx context.Context, req *mailv1.ListM
 	return resp, nil
 }
 
-// SendMail 内部机器直发事务性邮件（仅允许已认证的 auth 服务以 MACHINE 身份调用）。
+// SendMail 内部机器直发事务性邮件（仅允许已认证的 auth 与 desk 服务以 MACHINE 身份调用）。
 func (s *MailServer) SendMail(ctx context.Context, req *mailv1.SendMailRequest) (*mailv1.SendMailResponse, error) {
-	if err := validateMailMachineCaller(ctx); err != nil {
+	if err := validateMailSendCaller(ctx); err != nil {
 		return nil, err
 	}
 	if req == nil {
@@ -455,6 +455,14 @@ func (s *SystemServer) MailServiceServer() mailv1.MailServiceServer {
 }
 
 func validateMailMachineCaller(ctx context.Context) error {
+	return validateMailMachineCallers(ctx, "auth")
+}
+
+func validateMailSendCaller(ctx context.Context) error {
+	return validateMailMachineCallers(ctx, "auth", "desk")
+}
+
+func validateMailMachineCallers(ctx context.Context, allowed ...string) error {
 	md, hasMD := metadata.FromIncomingContext(ctx)
 	if jwt.FromClaims(ctx) != nil || (hasMD && pkgrpc.HasUserIdentityMetadata(md)) {
 		return status.Error(codes.PermissionDenied, "机器身份邮件接口禁止携带用户上下文")
@@ -463,10 +471,12 @@ func validateMailMachineCaller(ctx context.Context) error {
 	if caller == "" {
 		return status.Error(codes.Unauthenticated, "缺少已授权的机器身份")
 	}
-	if caller != "auth" {
-		return status.Error(codes.PermissionDenied, "调用方无内部邮件发信权限")
+	for _, a := range allowed {
+		if caller == a {
+			return nil
+		}
 	}
-	return nil
+	return status.Error(codes.PermissionDenied, "调用方无内部邮件发信权限")
 }
 
 func validateMailMachineTenant(ctx context.Context, rawTenantID string) (string, error) {

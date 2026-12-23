@@ -13,6 +13,7 @@ import (
 	"time"
 
 	authv1 "github.com/go-blade/api/proto/auth/v1"
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/response"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/xerr"
@@ -198,9 +199,23 @@ func handleBrowserSessionCredential(s *svc.ServiceContext, p browserSessionPolic
 			func(ctx context.Context, in *authv1.BrowserSessionCredentialRequest, opts ...grpc.CallOption) (*authv1.BrowserSessionResponse, error) {
 				opts = append(opts, pkgrpc.WithoutRetry())
 				if logout {
+					// 必须在下游 Auth 写入 Redis 吊销黑名单前预先解析 claims，
+					// 否则返回后再调用 ValidateToken 会得到 (nil, ErrTokenRevoked) 导致无法发布踢线事件。
+					var claims *jwt.BladeClaims
+					if in.AccessToken != "" {
+						if s.TokenValidator != nil {
+							claims, _ = s.TokenValidator.ValidateToken(ctx, in.AccessToken)
+						} else if s.JWTHandler != nil {
+							claims, _ = s.JWTHandler.ParseTokenCtx(ctx, in.AccessToken)
+						}
+					}
+					if claims == nil {
+						claims = jwt.FromClaims(ctx)
+					}
 					if _, err := s.AuthClient.LogoutBrowserSession(ctx, in, opts...); err != nil {
 						return nil, err
 					}
+					publishSessionRevoked(ctx, s, claims, in.AccessToken, "logout")
 					http.SetCookie(w, p.cookie(p.cookieName(), "", -1))
 					http.SetCookie(w, p.cookie(p.cookieName()+"-csrf", "", -1))
 					return &authv1.BrowserSessionResponse{}, nil

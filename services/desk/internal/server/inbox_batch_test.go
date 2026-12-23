@@ -76,14 +76,14 @@ func TestBuildInboxBatchInsertPostgresSQL_ShapeAndArgs(t *testing.T) {
 
 	sqlStmt, args := buildInboxBatchInsertPostgresSQL(items)
 	assert.True(t, strings.HasPrefix(sqlStmt, "INSERT INTO blade_desk_inbox ("))
-	assert.Contains(t, sqlStmt, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+	assert.Contains(t, sqlStmt, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 	assert.Contains(t, sqlStmt, "ON CONFLICT (tenant_id, recipient_user_id, event_type, biz_type, biz_id) DO NOTHING")
-	assert.True(t, strings.HasSuffix(sqlStmt, "RETURNING id, recipient_user_id"))
-	require.Len(t, args, 42)
+	assert.True(t, strings.HasSuffix(sqlStmt, "RETURNING id, recipient_user_id, sync_seq"))
+	require.Len(t, args, 44)
 	assert.Equal(t, int64(1001), args[0])
 	assert.Equal(t, int64(2001), args[1])
-	assert.Equal(t, int64(1002), args[21])
-	assert.Equal(t, int64(2002), args[22])
+	assert.Equal(t, int64(1002), args[22])
+	assert.Equal(t, int64(2002), args[23])
 }
 
 func TestSendTargetedNotification_PostgresBatchReturningAndSQLiteFallback(t *testing.T) {
@@ -114,6 +114,15 @@ func TestSendTargetedNotification_PostgresBatchReturningAndSQLiteFallback(t *tes
 			svcCtx.DB = db
 			svcCtx.StopOutboxRelay()
 			srv := NewDeskServer(svcCtx)
+			if tc.usePGAlias {
+				srv.syncSeqFn = func(_ *gorm.DB, count int) ([]int64, error) {
+					seqs := make([]int64, count)
+					for i := range seqs {
+						seqs[i] = localInboxSyncSeq.Add(1)
+					}
+					return seqs, nil
+				}
+			}
 
 			pushedCh := make(chan events.InboxPushedEvent, 8)
 			require.NoError(t, svcCtx.MQBroker.Subscribe(events.TopicInboxPushed, func(_ context.Context, msg mq.Message) error {

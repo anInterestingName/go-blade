@@ -1,0 +1,537 @@
+// Package notification.v1 定义统一通知触达中台的接入、偏好免打扰、模板、Webhook 与投递审计契约。
+syntax = "proto3";
+
+package notification.v1;
+
+import "api/proto/blade/v1/contract.proto";
+
+option go_package = "github.com/go-blade/api/proto/notification/v1;notificationv1";
+
+// NotificationAudience 定义统一通知事件的目标受众集合（支持组合并去重）。
+message NotificationAudience {
+  repeated int64 user_ids = 1 [(blade.v1.field).id_string = true];
+  repeated int64 role_ids = 2 [(blade.v1.field).id_string = true];
+  string permission = 3;
+  repeated int64 dept_ids = 4 [(blade.v1.field).id_string = true];
+  bool tenant_all = 5;
+}
+
+// DispatchEventRequest 业务微服务统一接入通知事件请求（强幂等）。
+message DispatchEventRequest {
+  string tenant_id = 1 [(blade.v1.field).required = true];
+  string idempotency_key = 2 [(blade.v1.field).required = true];
+  string event_code = 3 [(blade.v1.field).required = true];
+  string source_service = 4;
+  string biz_type = 5;
+  int64 biz_id = 6 [(blade.v1.field).id_string = true];
+  string priority = 7;
+  NotificationAudience audience = 8;
+  map<string, string> vars = 9;
+  string locale_hint = 10;
+  string action_url = 11;
+  string action_status = 12;
+  string group_key = 13;
+}
+
+// DispatchEventResponse 返回接入记录 ID 与幂等命中标记。
+message DispatchEventResponse {
+  int64 event_record_id = 1 [(blade.v1.field).id_string = true];
+  bool duplicate = 2;
+  string dispatch_state = 3;
+}
+
+// GetQuietHoursRequest 查询当前登录用户免打扰时段请求。
+message GetQuietHoursRequest {}
+
+// QuietHoursConfig 当前登录用户的免打扰时段与时区配置。
+message QuietHoursConfig {
+  bool quiet_hours_enabled = 1;
+  int32 quiet_start_min = 2;
+  int32 quiet_end_min = 3;
+  string timezone = 4;
+}
+
+// SaveQuietHoursRequest 保存当前登录用户免打扰时段请求。
+message SaveQuietHoursRequest {
+  bool quiet_hours_enabled = 1;
+  int32 quiet_start_min = 2;
+  int32 quiet_end_min = 3;
+  string timezone = 4 [(blade.v1.field).required = true];
+}
+
+// NotificationTemplateVariable 描述单个事件允许使用的模板变量元信息。
+message NotificationTemplateVariable {
+  string name = 1;
+  string label = 2;
+  bool required = 3;
+  string example = 4;
+}
+
+// NotificationTemplate 描述「事件 × 渠道 × 语言」生效模板视图。
+message NotificationTemplate {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string event_code = 2;
+  string event_name = 3;
+  string channel = 4;
+  string locale = 5;
+  string title_tpl = 6;
+  string body_tpl = 7;
+  string action_url_tpl = 8;
+  string format = 9;
+  bool is_customized = 10;
+  bool mandatory = 11;
+  int64 lock_version = 12;
+  string update_time = 13;
+  repeated NotificationTemplateVariable variables = 14;
+}
+
+// ListTemplatesRequest 查询当前租户通知模板列表请求。
+message ListTemplatesRequest {
+  string event_code = 1;
+  string channel = 2;
+  string locale = 3;
+}
+
+// ListTemplatesResponse 返回生效通知模板集合。
+message ListTemplatesResponse {
+  repeated NotificationTemplate records = 1;
+}
+
+// SaveTemplateRequest 新增或覆写租户通知模板请求。
+message SaveTemplateRequest {
+  string event_code = 1 [(blade.v1.field).required = true];
+  string channel = 2 [(blade.v1.field).required = true];
+  string locale = 3 [(blade.v1.field).required = true];
+  string title_tpl = 4 [(blade.v1.field).required = true];
+  string body_tpl = 5 [(blade.v1.field).required = true];
+  string action_url_tpl = 6;
+  string format = 7 [(blade.v1.field).required = true];
+  int64 lock_version = 8;
+}
+
+// PreviewTemplateRequest 沙箱预览通知模板草稿请求。
+message PreviewTemplateRequest {
+  string event_code = 1 [(blade.v1.field).required = true];
+  string channel = 2 [(blade.v1.field).required = true];
+  string locale = 3 [(blade.v1.field).required = true];
+  string title_tpl = 4 [(blade.v1.field).required = true];
+  string body_tpl = 5 [(blade.v1.field).required = true];
+  string action_url_tpl = 6;
+  string format = 7 [(blade.v1.field).required = true];
+  map<string, string> variables = 8;
+}
+
+// PreviewTemplateResponse 返回渲染与清洗后的安全预览结果。
+message PreviewTemplateResponse {
+  string title = 1;
+  string body = 2;
+  string action_url = 3;
+  string format = 4;
+  repeated string missing_required_variables = 5;
+  repeated string unknown_variables = 6;
+}
+
+// ResetTemplateRequest 恢复指定模板为内置默认请求。
+message ResetTemplateRequest {
+  string event_code = 1 [(blade.v1.field).required = true];
+  string channel = 2 [(blade.v1.field).required = true];
+  string locale = 3 [(blade.v1.field).required = true];
+  int64 lock_version = 4;
+}
+
+// WebhookChannel 脱敏后的租户级 Webhook / IM 机器人通道视图。
+message WebhookChannel {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string name = 2;
+  string driver = 3;
+  string endpoint_host_masked = 4;
+  bool secret_configured = 5;
+  bool custom_headers_configured = 6;
+  repeated string event_codes = 7;
+  int32 status = 8;
+  string last_tested_at = 9;
+  optional bool last_test_ok = 10;
+  string last_test_summary = 11;
+  int64 lock_version = 12;
+  string update_time = 13;
+}
+
+// ListWebhookChannelsRequest 查询租户 Webhook 通道列表请求。
+message ListWebhookChannelsRequest {
+  string driver = 1;
+  int32 status = 2;
+}
+
+// ListWebhookChannelsResponse 返回脱敏 Webhook 通道集合。
+message ListWebhookChannelsResponse {
+  repeated WebhookChannel records = 1;
+}
+
+// SaveWebhookChannelRequest 新增或编辑 Webhook 通道请求（敏感字段只写不回显）。
+message SaveWebhookChannelRequest {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  string name = 2 [(blade.v1.field).required = true];
+  string driver = 3 [(blade.v1.field).required = true];
+  string endpoint_url = 4 [(blade.v1.field).write_only = true];
+  string signing_secret = 5 [(blade.v1.field).write_only = true];
+  string custom_headers = 6 [(blade.v1.field).write_only = true];
+  repeated string event_codes = 7;
+  int32 status = 8;
+  int64 lock_version = 9;
+}
+
+// DeleteWebhookChannelRequest 逻辑删除 Webhook 通道请求。
+message DeleteWebhookChannelRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+  int64 lock_version = 2;
+}
+
+// DeleteWebhookChannelResponse 返回删除结果。
+message DeleteWebhookChannelResponse {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  bool deleted = 2;
+}
+
+// TestWebhookChannelRequest 在线测试 Webhook 通道连通性请求。
+message TestWebhookChannelRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// TestWebhookChannelResponse 返回脱敏连通性诊断结果。
+message TestWebhookChannelResponse {
+  bool ok = 1;
+  int32 latency_ms = 2;
+  string summary = 3;
+  string tested_at = 4;
+}
+
+// DeliveryLog 脱敏后的全渠道通知投递审计记录。
+message DeliveryLog {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  int64 event_record_id = 2 [(blade.v1.field).id_string = true];
+  string event_code = 3;
+  string channel = 4;
+  string target_type = 5;
+  int64 target_id = 6 [(blade.v1.field).id_string = true];
+  string target_masked = 7;
+  string delivery_status = 8;
+  string suppress_reason = 9;
+  int32 retry_count = 10;
+  string error_code = 11;
+  string error_message = 12;
+  string provider_receipt = 13;
+  int32 latency_ms = 14;
+  string trace_id = 15;
+  string last_attempt_at = 16;
+  string create_time = 17;
+}
+
+// ListDeliveryLogsRequest 分页查询全渠道投递审计日志请求。
+message ListDeliveryLogsRequest {
+  int64 current = 1;
+  int64 size = 2;
+  string event_code = 3;
+  string channel = 4;
+  string delivery_status = 5;
+  string start_time = 6;
+  string end_time = 7;
+}
+
+// ListDeliveryLogsResponse 分页返回脱敏投递审计日志。
+message ListDeliveryLogsResponse {
+  repeated DeliveryLog records = 1;
+  int64 total = 2;
+  int64 current = 3;
+  int64 size = 4;
+}
+
+// GetDeliveryLogRequest 查询单条投递审计详情请求。
+message GetDeliveryLogRequest {
+  int64 id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ReplayDeliveriesRequest 单条或批量重放失败/死信投递记录请求。
+message ReplayDeliveriesRequest {
+  repeated int64 ids = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// ReplayDeliveryItem 描述单条记录的重放结果。
+message ReplayDeliveryItem {
+  int64 id = 1 [(blade.v1.field).id_string = true];
+  bool ok = 2;
+  string status = 3;
+  string error_message = 4;
+}
+
+// ReplayDeliveriesResponse 返回批量重放逐条结果明细。
+message ReplayDeliveriesResponse {
+  int32 succeeded = 1;
+  int32 failed = 2;
+  repeated ReplayDeliveryItem results = 3;
+}
+
+// NotificationService 统一通知触达中台 gRPC 服务契约（归属 desk 逻辑服务）。
+service NotificationService {
+  option (blade.v1.service) = {
+    logical_service: "desk"
+    default_rpc_scope: "blade.rpc.desk.access"
+    default_rpc_identity: USER
+    gateway_exposed: true
+    backend_auth_mode: GATEWAY_DELEGATED
+    default_http_profile: {
+      json_naming: SNAKE_CASE
+      no_store: false
+      omit_audit_payload: false
+      max_body_bytes: 1048576
+      tenant_mode: REQUIRED
+      error_profile: STANDARD
+    }
+  };
+
+  // DispatchEvent 内部机器接口：业务方统一接入通知事件（强幂等）。
+  rpc DispatchEvent(DispatchEventRequest) returns (DispatchEventResponse) {
+    option (blade.v1.method) = {
+      rpc: {
+        identity: MACHINE
+        callers: ["commerce", "vpn", "system", "resource", "ai"]
+        scope: "blade.rpc.desk.notif-dispatch"
+      }
+    };
+  }
+
+  // GetQuietHours 查询当前登录用户免打扰时段与时区配置。
+  rpc GetQuietHours(GetQuietHoursRequest) returns (QuietHoursConfig) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-notif/preferences/quiet-hours"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // SaveQuietHours 保存当前登录用户免打扰时段与时区配置。
+  rpc SaveQuietHours(SaveQuietHoursRequest) returns (QuietHoursConfig) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/preferences/quiet-hours"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // ListTemplates 查询当前租户通知模板列表（合并内置默认与租户覆写）。
+  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-notif/template/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:template:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // SaveTemplate 新增或覆写租户通知模板。
+  rpc SaveTemplate(SaveTemplateRequest) returns (NotificationTemplate) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/template/save"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_target_field: "event_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:template:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // PreviewTemplate 沙箱渲染并清洗通知模板草稿。
+  rpc PreviewTemplate(PreviewTemplateRequest) returns (PreviewTemplateResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/template/preview"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        idempotent_mode: BYPASS_REPLAY
+        audit_target_field: "event_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:template:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ResetTemplate 清除租户覆写并恢复为内置默认模板。
+  rpc ResetTemplate(ResetTemplateRequest) returns (NotificationTemplate) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/template/reset"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_target_field: "event_code"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:template:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ListWebhookChannels 查询租户 Webhook / IM 机器人通道列表（脱敏）。
+  rpc ListWebhookChannels(ListWebhookChannelsRequest) returns (ListWebhookChannelsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-notif/webhook/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        no_store: true
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:webhook:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // SaveWebhookChannel 新增或更新 Webhook 通道（敏感字段只写不回显且省略审计载荷）。
+  rpc SaveWebhookChannel(SaveWebhookChannelRequest) returns (WebhookChannel) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/webhook/save"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        no_store: true
+        omit_audit_payload: true
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:webhook:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // DeleteWebhookChannel 逻辑删除指定 Webhook 通道。
+  rpc DeleteWebhookChannel(DeleteWebhookChannelRequest) returns (DeleteWebhookChannelResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/webhook/delete"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:webhook:edit"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // TestWebhookChannel 执行 Webhook 通道连通性在线诊断。
+  rpc TestWebhookChannel(TestWebhookChannelRequest) returns (TestWebhookChannelResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/webhook/test"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        idempotent_mode: BYPASS_REPLAY
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:webhook:test"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 15000
+      }
+    };
+  }
+
+  // ListDeliveryLogs 分页查询全渠道脱敏投递审计记录。
+  rpc ListDeliveryLogs(ListDeliveryLogsRequest) returns (ListDeliveryLogsResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-notif/delivery/list"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:delivery:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // GetDeliveryLog 查询单条脱敏投递审计详情。
+  rpc GetDeliveryLog(GetDeliveryLogRequest) returns (DeliveryLog) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-notif/delivery/detail"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+        audit_object_field: "id"
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:delivery:view"]
+        exact_permission: true
+      }
+    };
+  }
+
+  // ReplayDeliveries 单条或批量幂等重放失败/死信投递记录。
+  rpc ReplayDeliveries(ReplayDeliveriesRequest) returns (ReplayDeliveriesResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-notif/delivery/replay"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        idempotent_mode: BYPASS_REPLAY
+      }
+      auth: {
+        access: PERMISSION
+        permissions: ["notif:delivery:replay"]
+        exact_permission: true
+      }
+      rpc: {
+        timeout_ms: 30000
+      }
+    };
+  }
+}

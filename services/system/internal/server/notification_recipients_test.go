@@ -254,3 +254,141 @@ func TestResolveNotificationRecipients_ResolutionAndIsolation(t *testing.T) {
 		require.Equal(t, codes.PermissionDenied, status.Code(callErr), "tenant %s should be rejected", badTenant)
 	}
 }
+
+func TestResolveNotificationTargets_AuthDimensionsAndIsolation(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "notification_targets.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.Use(tenant.NewTenantPlugin()))
+	require.NoError(t, db.Use(database.NewDataScopePlugin()))
+	require.NoError(t, db.AutoMigrate(&model.Tenant{}, &model.User{}, &model.Role{}, &model.Menu{}, &model.RoleMenu{}))
+
+	s := NewSystemServer(&svc.ServiceContext{DB: db})
+
+	reg, err := contract.Load(v1.File_api_proto_system_v1_system_proto)
+	require.NoError(t, err)
+	rules, err := reg.CompileRPCPolicies(nil)
+	require.NoError(t, err)
+
+	testRules := rpctest.TestMachineRulesFromContract(rules)
+	testRules = append(testRules, rpctest.TestMachineRule{
+		Target:   "system",
+		Methods:  []string{v1.SystemService_ResolveNotificationTargets_FullMethodName},
+		Scope:    "blade.rpc.system.notif-targets",
+		Callers:  []string{"commerce"},
+		Identity: "either",
+	})
+	issuer := rpctest.NewTestMachineIssuer(t, "desk", "commerce", "system")
+	srvInt := issuer.ServerInterceptor(t, "system", testRules)
+
+	call := func(service, scopeTenant string, withUser bool, req *v1.ResolveNotificationTargetsRequest) (*v1.ResolveNotificationTargetsResponse, error) {
+		tok := issuer.SignToken(t, service, "service-system", jwt.RPCMachineScope, "blade.rpc.system.notif-targets", jwt.RPCTenantScope(scopeTenant))
+		md := metadata.Pairs("authorization", "Bearer "+tok, rpc.MetadataTenantID, scopeTenant)
+		inCtx := tenant.WithTenant(t.Context(), scopeTenant)
+		if withUser {
+			md.Set(rpc.MetadataUserID, "1001")
+			inCtx = jwt.WithClaims(inCtx, &jwt.BladeClaims{TenantID: scopeTenant, UserID: 1001})
+		}
+		inCtx = metadata.NewIncomingContext(inCtx, md)
+		resp, callErr := srvInt(inCtx, req, &grpc.UnaryServerInfo{FullMethod: v1.SystemService_ResolveNotificationTargets_FullMethodName}, func(authCtx context.Context, r any) (any, error) {
+			return s.ResolveNotificationTargets(authCtx, r.(*v1.ResolveNotificationTargetsRequest))
+		})
+		if callErr != nil {
+			return nil, callErr
+		}
+		return resp.(*v1.ResolveNotificationTargetsResponse), nil
+	}
+
+	require.NoError(t, db.Create(&[]model.Tenant{
+		{ID: 1, TenantID: "100001", TenantName: "租户1", Status: 1},
+		{ID: 2, TenantID: "100002", TenantName: "租户2", Status: 1},
+	}).Error)
+	t1Ctx := tenant.WithTenant(t.Context(), "100001")
+	t2Ctx := tenant.WithTenant(t.Context(), "100002")
+
+	require.NoError(t, db.Create(&[]model.Menu{
+		{ID: 1, Code: "perm_refund", Category: 2, Action: commercev1.PermissionRechargeRefund, Status: 1},
+	}).Error)
+	require.NoError(t, db.WithContext(t1Ctx).Create(&[]model.Role{
+		{ID: 10, RoleName: "财务", RoleAlias: "finance", Status: 1},
+		{ID: 11, RoleName: "退款", RoleAlias: "refund", Status: 1},
+		{ID: 12, RoleName: "停用角色", RoleAlias: "off", Status: 2},
+	}).Error)
+	require.NoError(t, db.Create(&model.RoleMenu{ID: 1, RoleID: 11, MenuID: 1}).Error)
+	require.NoError(t, db.WithContext(t1Ctx).Create(&[]model.User{
+		{ID: 101, Account: "u101", Email: "u101@example.com", RoleID: "10", DeptID: 50, Status: 1},
+		{ID: 102, Account: "u102", Email: "u102@example.com", RoleID: "11", DeptID: 51, Status: 1},
+		{ID: 103, Account: "u103", Email: "u103@example.com", RoleID: "", DeptID: 52, Status: 1},
+		{ID: 104, Account: "u104", Email: " u104@example.com ", RoleID: "", DeptID: 53, Status: 1},
+		{ID: 105, Account: "u105_off", Email: "u105@example.com", RoleID: "10", DeptID: 52, Status: 2},
+		{ID: 106, Account: "u106_del", Email: "u106@example.com", RoleID: "10", DeptID: 52, Status: 1, IsDeleted: 1},
+		{ID: 107, Account: "u107_off_role", Email: "u107@example.com", RoleID: "12", DeptID: 59, Status: 1},
+	}).Error)
+	require.NoError(t, db.WithContext(t2Ctx).Create(&[]model.User{
+		{ID: 201, Account: "t2_u", Email: "t2@example.com", RoleID: "10", DeptID: 52, Status: 1},
+	}).Error)
+
+	// 1. 鉴权拦截：仅允许纯机器态 desk
+	_, err = call("commerce", "100001", false, &v1.ResolveNotificationTargetsRequest{TenantId: "100001", UserIds: []int64{104}})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = call("desk", "100001", true, &v1.ResolveNotificationTargetsRequest{TenantId: "100001", UserIds: []int64{104}})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = call("desk", "100001", false, &v1.ResolveNotificationTargetsRequest{TenantId: "100002", UserIds: []int64{201}})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = call("desk", "100001", false, &v1.ResolveNotificationTargetsRequest{TenantId: "100001"})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// 2. 多维度联合解析（user_ids + role_ids + permission + dept_ids），去重、过滤停用/删除与跨租户
+	resp, err := call("desk", "100001", false, &v1.ResolveNotificationTargetsRequest{
+		TenantId:   "100001",
+		UserIds:    []int64{104, 105, 201},
+		RoleIds:    []int64{10, 12},
+		Permission: commercev1.PermissionRechargeRefund,
+		DeptIds:    []int64{52},
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.GetTargets(), 4)
+	require.Equal(t, int64(101), resp.Targets[0].UserId)
+	require.Equal(t, "u101@example.com", resp.Targets[0].Email)
+	require.Equal(t, int64(102), resp.Targets[1].UserId)
+	require.Equal(t, int64(103), resp.Targets[2].UserId)
+	require.Equal(t, int64(104), resp.Targets[3].UserId)
+	require.Equal(t, "u104@example.com", resp.Targets[3].Email)
+
+	// 3. limit 截断生效
+	limited, err := call("desk", "100001", false, &v1.ResolveNotificationTargetsRequest{
+		TenantId: "100001",
+		UserIds:  []int64{101, 102, 103, 104},
+		Limit:    2,
+	})
+	require.NoError(t, err)
+	require.Len(t, limited.GetTargets(), 2)
+	require.Equal(t, int64(101), limited.Targets[0].UserId)
+	require.Equal(t, int64(102), limited.Targets[1].UserId)
+
+	// 4. tenant_all=true 返回本租户全部活跃未删除用户（按 ID 升序、有界 limit、隔离跨租户）
+	allResp, err := call("desk", "100001", false, &v1.ResolveNotificationTargetsRequest{
+		TenantId:  "100001",
+		TenantAll: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, allResp.GetTargets(), 5)
+	require.Equal(t, []int64{101, 102, 103, 104, 107}, []int64{
+		allResp.Targets[0].UserId,
+		allResp.Targets[1].UserId,
+		allResp.Targets[2].UserId,
+		allResp.Targets[3].UserId,
+		allResp.Targets[4].UserId,
+	})
+	allLimited, err := call("desk", "100001", false, &v1.ResolveNotificationTargetsRequest{
+		TenantId:  "100001",
+		TenantAll: true,
+		Limit:     2,
+	})
+	require.NoError(t, err)
+	require.Len(t, allLimited.GetTargets(), 2)
+	require.Equal(t, int64(101), allLimited.Targets[0].UserId)
+	require.Equal(t, int64(102), allLimited.Targets[1].UserId)
+}

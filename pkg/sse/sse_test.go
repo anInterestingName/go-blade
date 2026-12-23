@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -304,7 +305,7 @@ func TestHub_SecondaryIndexesAndPreEncodedFrame(t *testing.T) {
 	require.Equal(t, 0, nZero)
 	require.Equal(t, int32(1), marshalCalls.Load())
 
-	// 注销清理二级索引不留空洞
+	// 注销清理二级与三级索引不留空洞
 	unreg1()
 	unreg2()
 	unreg3()
@@ -313,5 +314,266 @@ func TestHub_SecondaryIndexesAndPreEncodedFrame(t *testing.T) {
 	hub.mu.RLock()
 	require.Empty(t, hub.byTenant)
 	require.Empty(t, hub.byUser)
+	require.Empty(t, hub.bySession)
 	hub.mu.RUnlock()
+}
+
+func TestHub_DefaultsAndHeartbeatInterval(t *testing.T) {
+	hub := NewHub()
+	require.Equal(t, 25*time.Second, DefaultHeartbeatInterval)
+	require.Equal(t, 8, DefaultMaxConnsPerUser)
+	require.Equal(t, 25*time.Second, hub.getHeartbeatInterval())
+	require.Equal(t, 8, hub.maxConnsPerUser)
+
+	fastHub := NewHub(WithHeartbeatInterval(20 * time.Millisecond))
+	require.Equal(t, 20*time.Millisecond, fastHub.getHeartbeatInterval())
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := tenant.WithTenant(r.Context(), "100001")
+		fastHub.StreamHandler()(w, r.WithContext(ctx))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/stream", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	var collected strings.Builder
+	for i := 0; i < 10; i++ {
+		line, rErr := reader.ReadString('\n')
+		if rErr != nil {
+			break
+		}
+		collected.WriteString(line)
+		if strings.Contains(collected.String(), ": heartbeat") {
+			break
+		}
+	}
+	assert.Contains(t, collected.String(), ": heartbeat")
+}
+
+func TestHub_MaxConnsPerUserEvictsOldestWithResync(t *testing.T) {
+	hub := NewHub(WithMaxConnsPerUser(3), WithResyncPayload("too many connections"))
+
+	var clients []*Client
+	for i := 0; i < 4; i++ {
+		c, unreg := hub.RegisterWithSession("t1", 42, "sess-"+string(rune('a'+i)))
+		defer unreg()
+		clients = append(clients, c)
+	}
+	// 同租户其他用户与跨租户同用户 ID 不受影响
+	otherUser, unregOtherUser := hub.RegisterWithSession("t1", 43, "sess-other")
+	defer unregOtherUser()
+	otherTenant, unregOtherTenant := hub.RegisterWithSession("t2", 42, "sess-t2")
+	defer unregOtherTenant()
+
+	require.Equal(t, 5, hub.ClientCount())
+
+	// 第 1 条（最老）应被淘汰并收到 resync 事件帧且 Done 关闭
+	select {
+	case <-clients[0].Done:
+	default:
+		t.Fatal("oldest connection must be closed on maxConnsPerUser eviction")
+	}
+	ev, ok := <-clients[0].Events
+	require.True(t, ok)
+	assert.Equal(t, "resync", ev.Event)
+	assert.Equal(t, "too many connections", ev.Data)
+
+	// 其余 3 条连接与无关用户/租户保持在线
+	for _, c := range []*Client{clients[1], clients[2], clients[3], otherUser, otherTenant} {
+		select {
+		case <-c.Done:
+			t.Fatalf("client %s should remain connected", c.ID)
+		default:
+		}
+	}
+
+	// 验证默认上限 8
+	defaultHub := NewHub()
+	var defClients []*Client
+	for i := 0; i < 9; i++ {
+		c, unreg := defaultHub.Register("t1", 7)
+		defer unreg()
+		defClients = append(defClients, c)
+	}
+	require.Equal(t, 8, defaultHub.ClientCount())
+	select {
+	case <-defClients[0].Done:
+	default:
+		t.Fatal("9th connection must evict the 1st connection under default maxConnsPerUser=8")
+	}
+}
+
+func TestHub_DisconnectSessionAndUser_HTTPStreamOnce(t *testing.T) {
+	hub := NewHub()
+
+	c1, unreg1 := hub.RegisterWithSession("t1", 10, "sess-A")
+	defer unreg1()
+	c2, unreg2 := hub.RegisterWithSession("t1", 10, "sess-B")
+	defer unreg2()
+	cOtherTenant, unregOtherTenant := hub.RegisterWithSession("t2", 10, "sess-A")
+	defer unregOtherTenant()
+
+	// 1. 仅踢断 sess-A
+	n := hub.DisconnectSession("t1", 10, "sess-A", "logout")
+	assert.Equal(t, 1, n)
+
+	select {
+	case <-c1.Done:
+	default:
+		t.Fatal("sess-A must be disconnected")
+	}
+	ev := <-c1.Events
+	assert.Equal(t, "session.revoked", ev.Event)
+	assert.Contains(t, string(ev.Format()), `"reason":"logout"`)
+
+	select {
+	case <-c2.Done:
+		t.Fatal("sess-B must remain connected")
+	default:
+	}
+	select {
+	case <-cOtherTenant.Done:
+		t.Fatal("other tenant sess-A must remain connected")
+	default:
+	}
+
+	// 2. 整用户踢断（sess-A 已在步骤 1 被立即摘除索引，因此仅剩 sess-B 共 1 条活跃连接）
+	n = hub.DisconnectUser("t1", 10, "user_disabled")
+	assert.Equal(t, 1, n)
+	select {
+	case <-c2.Done:
+	default:
+		t.Fatal("sess-B must be disconnected on DisconnectUser")
+	}
+	ev2 := <-c2.Events
+	assert.Equal(t, "session.revoked", ev2.Event)
+	assert.Contains(t, string(ev2.Format()), `"reason":"user_disabled"`)
+
+	// 跨租户不受影响
+	select {
+	case <-cOtherTenant.Done:
+		t.Fatal("other tenant must remain connected")
+	default:
+	}
+}
+
+func TestHub_StreamHandler_SessionRevokedFrameDeliveredOnce(t *testing.T) {
+	hub := NewHub(WithHeartbeatInterval(50 * time.Millisecond))
+
+	// 直接验证带 claims 与 SessionKey 的 StreamHandler
+	claimsCtx := WithSessionKey(tenant.WithTenant(context.Background(), "t9"), "tok-digest-99")
+	claimsCtx = jwt.WithClaims(claimsCtx, &jwt.BladeClaims{TenantID: "t9", UserID: 99})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hub.StreamHandler()(w, r.WithContext(claimsCtx))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/stream", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	require.Eventually(t, func() bool {
+		return hub.ClientCount() == 1
+	}, time.Second, 5*time.Millisecond)
+
+	assert.Equal(t, 1, hub.DisconnectSession("t9", 99, "tok-digest-99", "logout"))
+
+	var body strings.Builder
+	buf := make([]byte, 1024)
+	for {
+		n, rErr := resp.Body.Read(buf)
+		if n > 0 {
+			body.Write(buf[:n])
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	content := body.String()
+	assert.Equal(t, 1, strings.Count(content, "event: session.revoked"), "session.revoked must be delivered exactly once: %s", content)
+	assert.Contains(t, content, `"reason":"logout"`)
+}
+
+func TestHub_ConcurrentRaceStress(t *testing.T) {
+	hub := NewHub(WithMaxConnsPerUser(4))
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				sess := "s-" + string(rune('a'+(i%5)))
+				_, unreg := hub.RegisterWithSession("t-race", int64(id%3+1), sess)
+				hub.BroadcastToTenant("t-race", Event{Event: "notice.published", Data: i})
+				hub.SendToUser("t-race", int64(id%3+1), Event{Event: "payment.updated", Data: i})
+				if i%7 == 0 {
+					hub.DisconnectSession("t-race", int64(id%3+1), sess, "logout")
+				}
+				if i%11 == 0 {
+					hub.DisconnectUser("t-race", int64(id%3+1), "user_disabled")
+				}
+				unreg()
+			}
+		}(g)
+	}
+	wg.Wait()
+	require.Equal(t, 0, hub.ClientCount())
+	hub.mu.RLock()
+	require.Empty(t, hub.byTenant)
+	require.Empty(t, hub.byUser)
+	require.Empty(t, hub.bySession)
+	hub.mu.RUnlock()
+}
+
+func TestHub_DisconnectOverridesSlowConsumerAndRemovesImmediately(t *testing.T) {
+	hub := NewHub()
+	client, unregister := hub.RegisterWithSession("t1", 99, "sess-slow")
+	defer unregister()
+
+	// 先模拟慢消费者触发 Done（closeEvent 仍为 nil）。
+	hub.mu.RLock()
+	client.triggerClose(nil)
+	hub.mu.RUnlock()
+
+	select {
+	case <-client.Done:
+	default:
+		t.Fatal("expected Done to be closed after slow-consumer triggerClose(nil)")
+	}
+
+	// 在 StreamHandler 调用 unregister 前立即下发 DisconnectSession：
+	// 1) session.revoked 仍须覆盖 closeEvent（不被 resync 静默覆盖）；
+	// 2) 索引与活跃计数必须立即归零，不等 unregister()。
+	n := hub.DisconnectSession("t1", 99, "sess-slow", "logout")
+	require.Equal(t, 1, n)
+	require.Equal(t, 0, hub.ClientCount())
+	hub.mu.RLock()
+	require.Empty(t, hub.byTenant)
+	require.Empty(t, hub.byUser)
+	require.Empty(t, hub.bySession)
+	hub.mu.RUnlock()
+
+	ev := client.closeEvent.Load()
+	require.NotNil(t, ev)
+	assert.Equal(t, "session.revoked", ev.Event)
+	assert.Contains(t, string(ev.Format()), `"reason":"logout"`)
+
+	// 若 StreamHandler 已完成 closeWriteDone，DisconnectUser 不应重复计数 delivered，但仍应立即摘除索引。
+	client2, unreg2 := hub.RegisterWithSession("t1", 100, "sess-done")
+	defer unreg2()
+	client2.closeWriteDone.Store(true)
+	n2 := hub.DisconnectUser("t1", 100, "user_disabled")
+	require.Equal(t, 0, n2)
+	require.Equal(t, 0, hub.ClientCount())
 }

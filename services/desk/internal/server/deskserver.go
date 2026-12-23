@@ -4,20 +4,25 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-blade/api/events"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
+	notificationv1 "github.com/go-blade/api/proto/notification/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/i18n"
+	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/desk/internal/model"
+	"github.com/go-blade/services/desk/internal/notification"
 	"github.com/go-blade/services/desk/internal/svc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -27,7 +32,10 @@ import (
 // DeskServer 实现 deskv1.DeskServiceServer 接口契约。
 type DeskServer struct {
 	deskv1.UnimplementedDeskServiceServer
-	svcCtx *svc.ServiceContext
+	svcCtx             *svc.ServiceContext
+	notifServer        *notification.NotificationServer
+	syncSeqFn          func(tx *gorm.DB, count int) ([]int64, error)
+	cleanupWatermarkFn func(tenantID string) int64
 }
 
 // NewDeskServer 构造 DeskServer 实例。
@@ -35,6 +43,14 @@ func NewDeskServer(svcCtx *svc.ServiceContext) *DeskServer {
 	return &DeskServer{
 		svcCtx: svcCtx,
 	}
+}
+
+// SetNotificationServer 挂载统一通知中台实例，供有效公告发布后异步派发 desk.notice.published。
+func (s *DeskServer) SetNotificationServer(srv *notification.NotificationServer) {
+	if s == nil {
+		return
+	}
+	s.notifServer = srv
 }
 
 // ListNotices 分页查询通知公告列表，支持按标题模糊搜索与按分类精确过滤。
@@ -80,9 +96,31 @@ func (s *DeskServer) ListNotices(ctx context.Context, req *deskv1.ListNoticesReq
 		}
 	}
 
+	var watermark *time.Time
+	var readIDs map[int64]struct{}
+	if len(notices) > 0 {
+		if claims := jwt.FromClaims(ctx); claims != nil && claims.UserID > 0 {
+			noticeIDs := make([]int64, 0, len(notices))
+			for _, n := range notices {
+				noticeIDs = append(noticeIDs, n.ID.Int64())
+			}
+			var rErr error
+			watermark, readIDs, rErr = loadNoticeReadState(ctx, s.svcCtx.DB, tenant.FromTenant(ctx), claims.UserID, noticeIDs)
+			if rErr != nil {
+				logger.Component("desk.notice").Error(ctx, "load notice read state failed",
+					logger.Event("desk.notice.read_state.failed"),
+					logger.Err(rErr),
+				)
+				return nil, status.Error(codes.Internal, "query notice read state failed")
+			}
+		}
+	}
+
 	records := make([]*deskv1.NoticeInfo, 0, len(notices))
 	for _, n := range notices {
-		records = append(records, toProtoNotice(n))
+		info := toProtoNotice(n)
+		info.IsRead = computeNoticeIsRead(n, watermark, readIDs)
+		records = append(records, info)
 	}
 
 	return &deskv1.ListNoticesResponse{
@@ -114,8 +152,21 @@ func (s *DeskServer) GetNotice(ctx context.Context, req *deskv1.GetNoticeRequest
 		return nil, status.Error(codes.Internal, "get notice failed")
 	}
 
+	info := toProtoNotice(n)
+	if claims := jwt.FromClaims(ctx); claims != nil && claims.UserID > 0 {
+		watermark, readIDs, rErr := loadNoticeReadState(ctx, s.svcCtx.DB, tenant.FromTenant(ctx), claims.UserID, []int64{n.ID.Int64()})
+		if rErr != nil {
+			logger.Component("desk.notice").Error(ctx, "load notice detail read state failed",
+				logger.Event("desk.notice.read_state.failed"),
+				logger.Err(rErr),
+			)
+			return nil, status.Error(codes.Internal, "query notice read state failed")
+		}
+		info.IsRead = computeNoticeIsRead(n, watermark, readIDs)
+	}
+
 	return &deskv1.GetNoticeResponse{
-		Notice: toProtoNotice(n),
+		Notice: info,
 	}, nil
 }
 
@@ -164,6 +215,9 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 			)
 			return nil, status.Error(codes.Internal, "create notice failed")
 		}
+		if noticeStatus == 1 {
+			s.dispatchNoticePublishedAsync(ctx, notice.ID, title, category)
+		}
 		return &deskv1.SaveNoticeResponse{
 			Id: notice.ID.Int64(),
 		}, nil
@@ -197,6 +251,9 @@ func (s *DeskServer) SaveNotice(ctx context.Context, req *deskv1.SaveNoticeReque
 			logger.Err(err),
 		)
 		return nil, status.Error(codes.Internal, "update notice failed")
+	}
+	if noticeStatus == 1 {
+		s.dispatchNoticePublishedAsync(ctx, existing.ID, title, category)
 	}
 
 	return &deskv1.SaveNoticeResponse{
@@ -285,6 +342,53 @@ func (s *DeskServer) saveNoticeWithOutbox(
 	return nil
 }
 
+func (s *DeskServer) dispatchNoticePublishedAsync(ctx context.Context, noticeID snowflake.ID, title string, category int) {
+	if s == nil || s.notifServer == nil || noticeID <= 0 {
+		return
+	}
+	tenantID := tenant.FromTenant(ctx)
+	now := time.Now().UTC()
+	idempKey := fmt.Sprintf("notice_published:%d:%d", noticeID.Int64(), now.UnixMilli())
+	req := &notificationv1.DispatchEventRequest{
+		TenantId:       tenantID,
+		IdempotencyKey: idempKey,
+		EventCode:      notification.EventDeskNoticePublished,
+		SourceService:  "desk",
+		BizType:        "NOTICE",
+		BizId:          noticeID.Int64(),
+		ActionUrl:      "/desk/notice",
+		ActionStatus:   model.InboxActionStatusInfo,
+		Audience: &notificationv1.NotificationAudience{
+			TenantAll: true,
+		},
+		Vars: map[string]string{
+			"notice_id": noticeID.String(),
+			"title":     title,
+			"category":  strconv.Itoa(category),
+		},
+	}
+	baseCtx := tenant.WithTenant(context.WithoutCancel(ctx), tenantID)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Component("desk.notice").Warn(baseCtx, "dispatch desk.notice.published panicked",
+					logger.Event("desk.notice.notif_dispatch.panic"),
+					logger.String("panic", fmt.Sprint(r)),
+				)
+			}
+		}()
+		dispatchCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		defer cancel()
+		if _, err := s.notifServer.DispatchEvent(dispatchCtx, req); err != nil {
+			logger.Component("desk.notice").Warn(dispatchCtx, "dispatch desk.notice.published failed",
+				logger.Event("desk.notice.notif_dispatch.failed"),
+				logger.Int64("notice_id", noticeID.Int64()),
+				logger.Err(err),
+			)
+		}
+	}()
+}
+
 func (s *DeskServer) flushOutboxOnce(ctx context.Context) {
 	if s == nil || s.svcCtx == nil {
 		return
@@ -311,20 +415,60 @@ func (s *DeskServer) DeleteNotices(ctx context.Context, req *deskv1.DeleteNotice
 		return nil, status.Error(codes.InvalidArgument, "no valid notice ids provided")
 	}
 
-	tx := s.svcCtx.DB.WithContext(ctx).
-		Model(&model.Notice{}).
-		Where("id IN ? AND is_deleted = 0", validIDs).
-		Update("is_deleted", 1)
-	if tx.Error != nil {
+	tenantID := tenant.FromTenant(ctx)
+	hasOutbox := s.svcCtx.MQBroker != nil && deskHasTable(s.svcCtx.DB, &mq.OutboxRecord{}, "blade_mq_outbox")
+	now := time.Now().UTC()
+	var deletedIDs []int64
+	var affected int64
+	var deletedEvent events.NoticeDeletedEvent
+
+	err := s.svcCtx.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Notice{}).
+			Where("tenant_id = ? AND id IN ? AND is_deleted = 0", tenantID, validIDs).
+			Pluck("id", &deletedIDs).Error; err != nil {
+			return err
+		}
+		if len(deletedIDs) == 0 {
+			return nil
+		}
+		res := tx.Model(&model.Notice{}).
+			Where("tenant_id = ? AND id IN ? AND is_deleted = 0", tenantID, deletedIDs).
+			Update("is_deleted", 1)
+		if res.Error != nil {
+			return res.Error
+		}
+		affected = res.RowsAffected
+		if affected == 0 {
+			return nil
+		}
+
+		evIDs := make([]events.ID, 0, len(deletedIDs))
+		for _, id := range deletedIDs {
+			evIDs = append(evIDs, events.ID(id))
+		}
+		deletedEvent = events.NoticeDeletedEvent{
+			TenantID:  tenantID,
+			NoticeIDs: evIDs,
+			DeletedAt: now.Format(time.RFC3339Nano),
+		}
+		if hasOutbox {
+			return mq.PublishInTx(ctx, tx, events.TopicNoticeDeleted, deletedEvent, mq.WithKey(tenantID))
+		}
+		return nil
+	})
+	if err != nil {
 		logger.Component("desk.notice").Error(ctx, "delete notices failed",
 			logger.Event("desk.notice.delete.failed"),
-			logger.Err(tx.Error),
+			logger.Err(err),
 		)
 		return nil, status.Error(codes.Internal, "delete notices failed")
 	}
+	if affected > 0 {
+		s.dispatchOutboxOrDirect(ctx, hasOutbox, events.TopicNoticeDeleted, deletedEvent, tenantID)
+	}
 
 	return &deskv1.DeleteNoticesResponse{
-		Affected: tx.RowsAffected,
+		Affected: affected,
 	}, nil
 }
 

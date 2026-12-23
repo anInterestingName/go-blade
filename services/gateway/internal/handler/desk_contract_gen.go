@@ -165,12 +165,31 @@ func registerDeskServiceContractRoutes(
 	}
 	server.AddRoutes([]rest.Route{{Method: route4.HTTPMethod, Path: gateway.RestPath(route4.Path), Handler: handler4}}, gateway.RouteOptions(route4)...)
 
-	route5, ok := routeByKey["GET /blade-desk/notice/detail"]
+	route5, ok := routeByKey["GET /blade-desk/inbox/sync"]
+	if !ok {
+		return errors.New("register DeskService routes: missing contract route GET /blade-desk/inbox/sync")
+	}
+	ep5 := &gateway.Endpoint[*deskv1.SyncMyInboxRequest, *deskv1.SyncMyInboxResponse]{
+		Route:      route5,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *deskv1.SyncMyInboxRequest { return &deskv1.SyncMyInboxRequest{} },
+		Call: func(ctx context.Context, req *deskv1.SyncMyInboxRequest, opts ...grpc.CallOption) (*deskv1.SyncMyInboxResponse, error) {
+			return clientFn().SyncMyInbox(ctx, req, opts...)
+		},
+	}
+	handler5, err := ep5.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route5.HTTPMethod, Path: gateway.RestPath(route5.Path), Handler: handler5}}, gateway.RouteOptions(route5)...)
+
+	route6, ok := routeByKey["GET /blade-desk/notice/detail"]
 	if !ok {
 		return errors.New("register DeskService routes: missing contract route GET /blade-desk/notice/detail")
 	}
-	ep5 := &gateway.Endpoint[*deskv1.GetNoticeRequest, *deskv1.GetNoticeResponse]{
-		Route:      route5,
+	ep6 := &gateway.Endpoint[*deskv1.GetNoticeRequest, *deskv1.GetNoticeResponse]{
+		Route:      route6,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *deskv1.GetNoticeRequest { return &deskv1.GetNoticeRequest{} },
@@ -179,18 +198,18 @@ func registerDeskServiceContractRoutes(
 		},
 		ToVO: hooks.GetNoticeToVO,
 	}
-	handler5, err := ep5.BuildHandler()
+	handler6, err := ep6.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route5.HTTPMethod, Path: gateway.RestPath(route5.Path), Handler: handler5}}, gateway.RouteOptions(route5)...)
+	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
 
-	route6, ok := routeByKey["GET /blade-desk/notice/list"]
+	route7, ok := routeByKey["GET /blade-desk/notice/list"]
 	if !ok {
 		return errors.New("register DeskService routes: missing contract route GET /blade-desk/notice/list")
 	}
-	ep6 := &gateway.Endpoint[*deskv1.ListNoticesRequest, *deskv1.ListNoticesResponse]{
-		Route:      route6,
+	ep7 := &gateway.Endpoint[*deskv1.ListNoticesRequest, *deskv1.ListNoticesResponse]{
+		Route:      route7,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *deskv1.ListNoticesRequest { return &deskv1.ListNoticesRequest{} },
@@ -199,18 +218,56 @@ func registerDeskServiceContractRoutes(
 		},
 		ToVO: hooks.ListNoticesToVO,
 	}
-	handler6, err := ep6.BuildHandler()
+	handler7, err := ep7.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route6.HTTPMethod, Path: gateway.RestPath(route6.Path), Handler: handler6}}, gateway.RouteOptions(route6)...)
+	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
 
-	route7, ok := routeByKey["POST /blade-desk/notice/remove"]
+	route8, ok := routeByKey["POST /blade-desk/notice/read"]
+	if !ok {
+		return errors.New("register DeskService routes: missing contract route POST /blade-desk/notice/read")
+	}
+	ep8 := &gateway.Endpoint[*deskv1.MarkNoticeReadRequest, *deskv1.MarkNoticeReadResponse]{
+		Route:      route8,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *deskv1.MarkNoticeReadRequest { return &deskv1.MarkNoticeReadRequest{} },
+		Call: func(ctx context.Context, req *deskv1.MarkNoticeReadRequest, opts ...grpc.CallOption) (*deskv1.MarkNoticeReadResponse, error) {
+			return clientFn().MarkNoticeRead(ctx, req, opts...)
+		},
+	}
+	handler8, err := ep8.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: handler8}}, gateway.RouteOptions(route8)...)
+
+	route9, ok := routeByKey["POST /blade-desk/notice/read-all"]
+	if !ok {
+		return errors.New("register DeskService routes: missing contract route POST /blade-desk/notice/read-all")
+	}
+	ep9 := &gateway.Endpoint[*deskv1.MarkAllNoticesReadRequest, *deskv1.MarkAllNoticesReadResponse]{
+		Route:      route9,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *deskv1.MarkAllNoticesReadRequest { return &deskv1.MarkAllNoticesReadRequest{} },
+		Call: func(ctx context.Context, req *deskv1.MarkAllNoticesReadRequest, opts ...grpc.CallOption) (*deskv1.MarkAllNoticesReadResponse, error) {
+			return clientFn().MarkAllNoticesRead(ctx, req, opts...)
+		},
+	}
+	handler9, err := ep9.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
+
+	route10, ok := routeByKey["POST /blade-desk/notice/remove"]
 	if !ok {
 		return errors.New("register DeskService routes: missing contract route POST /blade-desk/notice/remove")
 	}
-	ep7 := &gateway.Endpoint[*deskv1.DeleteNoticesRequest, *deskv1.DeleteNoticesResponse]{
-		Route:      route7,
+	ep10 := &gateway.Endpoint[*deskv1.DeleteNoticesRequest, *deskv1.DeleteNoticesResponse]{
+		Route:      route10,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *deskv1.DeleteNoticesRequest { return &deskv1.DeleteNoticesRequest{} },
@@ -219,28 +276,28 @@ func registerDeskServiceContractRoutes(
 		},
 		ToVO: hooks.DeleteNoticesToVO,
 	}
-	handler7, err := ep7.BuildHandler()
+	handler10, err := ep10.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route7.HTTPMethod, Path: gateway.RestPath(route7.Path), Handler: handler7}}, gateway.RouteOptions(route7)...)
+	server.AddRoutes([]rest.Route{{Method: route10.HTTPMethod, Path: gateway.RestPath(route10.Path), Handler: handler10}}, gateway.RouteOptions(route10)...)
 
-	route8, ok := routeByKey["GET /blade-desk/notice/stream"]
+	route11, ok := routeByKey["GET /blade-desk/notice/stream"]
 	if !ok {
 		return errors.New("register DeskService routes: missing contract route GET /blade-desk/notice/stream")
 	}
-	customHandler8, err := rt.WrapCustomHandler(route8, hooks.ListNotices)
+	customHandler11, err := rt.WrapCustomHandler(route11, hooks.ListNotices)
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route8.HTTPMethod, Path: gateway.RestPath(route8.Path), Handler: customHandler8}}, gateway.RouteOptions(route8)...)
+	server.AddRoutes([]rest.Route{{Method: route11.HTTPMethod, Path: gateway.RestPath(route11.Path), Handler: customHandler11}}, gateway.RouteOptions(route11)...)
 
-	route9, ok := routeByKey["POST /blade-desk/notice/submit"]
+	route12, ok := routeByKey["POST /blade-desk/notice/submit"]
 	if !ok {
 		return errors.New("register DeskService routes: missing contract route POST /blade-desk/notice/submit")
 	}
-	ep9 := &gateway.Endpoint[*deskv1.SaveNoticeRequest, *deskv1.SaveNoticeResponse]{
-		Route:      route9,
+	ep12 := &gateway.Endpoint[*deskv1.SaveNoticeRequest, *deskv1.SaveNoticeResponse]{
+		Route:      route12,
 		Adapters:   rt.Adapters(),
 		ClientFn:   func() any { return clientFn() },
 		NewRequest: func() *deskv1.SaveNoticeRequest { return &deskv1.SaveNoticeRequest{} },
@@ -249,11 +306,40 @@ func registerDeskServiceContractRoutes(
 		},
 		ToVO: hooks.SaveNoticeToVO,
 	}
-	handler9, err := ep9.BuildHandler()
+	handler12, err := ep12.BuildHandler()
 	if err != nil {
 		return err
 	}
-	server.AddRoutes([]rest.Route{{Method: route9.HTTPMethod, Path: gateway.RestPath(route9.Path), Handler: handler9}}, gateway.RouteOptions(route9)...)
+	server.AddRoutes([]rest.Route{{Method: route12.HTTPMethod, Path: gateway.RestPath(route12.Path), Handler: handler12}}, gateway.RouteOptions(route12)...)
+
+	route13, ok := routeByKey["GET /blade-desk/notice/unread-summary"]
+	if !ok {
+		return errors.New("register DeskService routes: missing contract route GET /blade-desk/notice/unread-summary")
+	}
+	ep13 := &gateway.Endpoint[*deskv1.GetNoticeUnreadSummaryRequest, *deskv1.GetNoticeUnreadSummaryResponse]{
+		Route:      route13,
+		Adapters:   rt.Adapters(),
+		ClientFn:   func() any { return clientFn() },
+		NewRequest: func() *deskv1.GetNoticeUnreadSummaryRequest { return &deskv1.GetNoticeUnreadSummaryRequest{} },
+		Call: func(ctx context.Context, req *deskv1.GetNoticeUnreadSummaryRequest, opts ...grpc.CallOption) (*deskv1.GetNoticeUnreadSummaryResponse, error) {
+			return clientFn().GetNoticeUnreadSummary(ctx, req, opts...)
+		},
+	}
+	handler13, err := ep13.BuildHandler()
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route13.HTTPMethod, Path: gateway.RestPath(route13.Path), Handler: handler13}}, gateway.RouteOptions(route13)...)
+
+	route14, ok := routeByKey["GET /blade-realtime/stream"]
+	if !ok {
+		return errors.New("register DeskService routes: missing contract route GET /blade-realtime/stream")
+	}
+	customHandler14, err := rt.WrapCustomHandler(route14, hooks.ListNotices)
+	if err != nil {
+		return err
+	}
+	server.AddRoutes([]rest.Route{{Method: route14.HTTPMethod, Path: gateway.RestPath(route14.Path), Handler: customHandler14}}, gateway.RouteOptions(route14)...)
 
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/api/events"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
@@ -250,9 +251,26 @@ func (s Service) fulfillDirectPurchase(ctx context.Context, session *domain.Sess
 	if s.DirectFulfiller == nil {
 		return errors.New("direct purchase fulfiller unavailable")
 	}
-	outcome, err := s.DirectFulfiller.FulfillDirectPurchase(ctx, session, rechargeID)
+	var (
+		pendingMu sync.Mutex
+		pending   []paymentUpdatedDispatch
+	)
+	callCtx := ctx
+	if s.EventPublisher != nil && s.EventPublisher.MQEnabled {
+		callCtx = domain.WithDirectPurchaseEventHook(ctx, func(hookCtx context.Context, tx *domain.Session, ev events.PaymentUpdatedEvent) {
+			if dispatch, ok := publishPaymentUpdatedInTx(hookCtx, s.EventPublisher, tx, ev); ok {
+				pendingMu.Lock()
+				pending = append(pending, dispatch)
+				pendingMu.Unlock()
+			}
+		})
+	}
+	outcome, err := s.DirectFulfiller.FulfillDirectPurchase(callCtx, session, rechargeID)
 	if err != nil {
 		return err
+	}
+	if len(pending) > 0 {
+		s.EventPublisher.flushAfterCommit(ctx, pending...)
 	}
 	if !outcome.Handled || !outcome.Transitioned {
 		return nil

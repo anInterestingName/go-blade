@@ -202,11 +202,19 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 				if err := s.checkPanelReferences(ctx, tx, existing.PanelKey); err != nil {
 					return err
 				}
+				if existing.InboundSyncedAt != nil {
+					if err := markPanelInboundsMissing(ctx, tx, existing.ID, actor, now); err != nil {
+						return err
+					}
+				}
 			}
 			row = existing
 			row.Revision++
 		}
 		resetProbe = row.Origin != origin || req.GetUsername() != "" || req.GetPassword() != ""
+		if resetProbe || row.CreateProtocol != req.GetCreateProtocol() || (row.Status == 1) != req.GetEnabled() {
+			row.InboundSyncOK, row.InboundRevision = false, 0
+		}
 		row.Name, row.Origin, row.CreateProtocol = name, origin, req.GetCreateProtocol()
 		row.UpdateUser, row.UpdateTime, row.Status = actor, now, 2
 		if req.GetEnabled() {
@@ -228,6 +236,7 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 		}
 		if resetProbe {
 			row.ProbeStatus, row.ProbeVersion, row.SampledAt = 0, "", nil
+			row.InboundSyncOK = false
 		}
 		if create {
 			if err := tx.Create(&row).Error; err != nil {
@@ -242,6 +251,7 @@ func (s *Server) SavePanel(ctx context.Context, req *v1.SavePanelRequest) (*v1.P
 			"name": row.Name, "origin": row.Origin, "admin_username": row.AdminUsername, "admin_password": row.AdminPassword,
 			"create_protocol": row.CreateProtocol, "revision": row.Revision, "status": row.Status, "update_user": actor, "update_time": now,
 			"probe_status": row.ProbeStatus, "probe_version": row.ProbeVersion, "sampled_at": row.SampledAt,
+			"inbound_sync_ok": row.InboundSyncOK, "inbound_revision": row.InboundRevision,
 		}).Error
 	})
 	if err != nil {

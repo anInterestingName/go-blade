@@ -87,6 +87,100 @@ var testMailVariables = []VariableSpec{
 	},
 }
 
+var notificationAlertVariables = []VariableSpec{
+	{
+		Name:      "title",
+		LabelZH:   "通知标题",
+		LabelEN:   "Notification title",
+		Required:  true,
+		ExampleZH: "新的充值退款申请待审核",
+		ExampleEN: "New refund request pending review",
+	},
+	{
+		Name:      "summary",
+		LabelZH:   "通知摘要",
+		LabelEN:   "Notification summary",
+		Required:  true,
+		ExampleZH: "您有一条待处理的业务通知，请及时登录系统查看。",
+		ExampleEN: "You have a business notification awaiting your attention.",
+	},
+	{
+		Name:      "actionUrl",
+		LabelZH:   "跳转链接",
+		LabelEN:   "Action URL",
+		Required:  false,
+		ExampleZH: "https://app.example.com/commerce/orders",
+		ExampleEN: "https://app.example.com/commerce/orders",
+	},
+	{
+		Name:      "occurredAt",
+		LabelZH:   "发生时间",
+		LabelEN:   "Occurred at",
+		Required:  false,
+		ExampleZH: "2026-12-23 10:00:00 UTC",
+		ExampleEN: "2026-12-23 10:00:00 UTC",
+	},
+	{
+		Name:      "brandName",
+		LabelZH:   "品牌名称",
+		LabelEN:   "Brand name",
+		Required:  false,
+		ExampleZH: "Blade",
+		ExampleEN: "Blade",
+	},
+}
+
+var notificationDigestVariables = []VariableSpec{
+	{
+		Name:      "title",
+		LabelZH:   "摘要标题",
+		LabelEN:   "Digest title",
+		Required:  true,
+		ExampleZH: "通知消息汇总",
+		ExampleEN: "Notification digest",
+	},
+	{
+		Name:      "summary",
+		LabelZH:   "摘要内容",
+		LabelEN:   "Digest summary",
+		Required:  true,
+		ExampleZH: "过去一段时间共收到 5 条通知，请登录站内通知中心查看明细。",
+		ExampleEN: "You received 5 notifications in the recent window. Sign in to view details.",
+	},
+	{
+		Name:      "itemCount",
+		LabelZH:   "汇总条数",
+		LabelEN:   "Item count",
+		Required:  false,
+		ExampleZH: "5",
+		ExampleEN: "5",
+	},
+	{
+		Name:      "windowLabel",
+		LabelZH:   "时间窗口",
+		LabelEN:   "Time window",
+		Required:  false,
+		ExampleZH: "最近 5 分钟",
+		ExampleEN: "Last 5 minutes",
+	},
+	{
+		Name:      "actionUrl",
+		LabelZH:   "查看链接",
+		LabelEN:   "View URL",
+		Required:  false,
+		ExampleZH: "https://app.example.com/desk/notice",
+		ExampleEN: "https://app.example.com/desk/notice",
+	},
+	{
+		Name:      "brandName",
+		LabelZH:   "品牌名称",
+		LabelEN:   "Brand name",
+		Required:  false,
+		ExampleZH: "Blade",
+		ExampleEN: "Blade",
+	},
+}
+
 var builtinScenes = []SceneSpec{
 	{
 		Code:          SceneAuthLoginCode,
@@ -132,6 +226,24 @@ var builtinScenes = []SceneSpec{
 		SafeSubjectZH: "系统邮件通道测试",
 		SafeSubjectEN: "System mail channel test",
 		Variables:     testMailVariables,
+	},
+	{
+		Code:          SceneNotificationAlert,
+		NameZH:        "业务通知提醒",
+		NameEN:        "Notification Alert",
+		Ephemeral:     false,
+		SafeSubjectZH: "业务通知提醒",
+		SafeSubjectEN: "Notification alert",
+		Variables:     notificationAlertVariables,
+	},
+	{
+		Code:          SceneNotificationDigest,
+		NameZH:        "通知摘要汇总",
+		NameEN:        "Notification Digest",
+		Ephemeral:     false,
+		SafeSubjectZH: "通知消息摘要",
+		SafeSubjectEN: "Notification digest",
+		Variables:     notificationDigestVariables,
 	},
 }
 
@@ -286,6 +398,66 @@ var builtinDefaultTemplates = map[string]map[string]TemplateSpec{
 			},
 		},
 	},
+	SceneNotificationAlert: {
+		LocaleZHCN: {
+			SceneCode: SceneNotificationAlert,
+			Locale:    LocaleZHCN,
+			Format:    FormatHTML,
+			EditMode:  EditModeStructured,
+			Subject:   "【{{brandName}}】{{title}}",
+			Structured: StructuredTemplate{
+				Heading:        "{{title}}",
+				Intro:          "您收到一条来自 {{brandName}} 的业务通知：",
+				HighlightLabel: "通知摘要",
+				BodyNote:       "{{summary}} · 发生时间：{{occurredAt}} · 处理入口：{{actionUrl}}",
+				SecurityNotice: "如您不想再接收此类非关键通知邮件，可在站内通知中心调整订阅偏好或免打扰时段。",
+			},
+		},
+		LocaleENUS: {
+			SceneCode: SceneNotificationAlert,
+			Locale:    LocaleENUS,
+			Format:    FormatHTML,
+			EditMode:  EditModeStructured,
+			Subject:   "[{{brandName}}] {{title}}",
+			Structured: StructuredTemplate{
+				Heading:        "{{title}}",
+				Intro:          "You received a business notification from {{brandName}}:",
+				HighlightLabel: "Summary",
+				BodyNote:       "{{summary}} · Occurred at: {{occurredAt}} · Link: {{actionUrl}}",
+				SecurityNotice: "You can manage non-mandatory email preferences or quiet hours in the notification center.",
+			},
+		},
+	},
+	SceneNotificationDigest: {
+		LocaleZHCN: {
+			SceneCode: SceneNotificationDigest,
+			Locale:    LocaleZHCN,
+			Format:    FormatHTML,
+			EditMode:  EditModeStructured,
+			Subject:   "【{{brandName}}】{{title}}（{{itemCount}} 条）",
+			Structured: StructuredTemplate{
+				Heading:        "{{title}}",
+				Intro:          "以下为 {{brandName}} 在 {{windowLabel}} 内为您聚合的通知摘要（共 {{itemCount}} 条）：",
+				HighlightLabel: "摘要详情",
+				BodyNote:       "{{summary}} · 查看全部：{{actionUrl}}",
+				SecurityNotice: "您可以在站内通知中心随时将邮件接收策略切换为实时或摘要模式。",
+			},
+		},
+		LocaleENUS: {
+			SceneCode: SceneNotificationDigest,
+			Locale:    LocaleENUS,
+			Format:    FormatHTML,
+			EditMode:  EditModeStructured,
+			Subject:   "[{{brandName}}] {{title}} ({{itemCount}})",
+			Structured: StructuredTemplate{
+				Heading:        "{{title}}",
+				Intro:          "Here is your {{brandName}} notification digest for {{windowLabel}} ({{itemCount}} items):",
+				HighlightLabel: "Digest details",
+				BodyNote:       "{{summary}} · View all: {{actionUrl}}",
+				SecurityNotice: "You can switch between immediate and digest email delivery in the notification center.",
+			},
+		},
+	},
 }
 
 // Scenes 返回全部 Phase 1 内置邮件场景契约的深拷贝。
@@ -323,7 +495,7 @@ func DefaultTemplate(sceneCode, locale string) (TemplateSpec, error) {
 	return tpl, nil
 }
 
-// DefaultTemplates 返回全部 5 个内置场景 × 双语（zh-CN / en-US）的有序默认模板集合。
+// DefaultTemplates 返回全部内置场景 × 双语（zh-CN / en-US）的有序默认模板集合。
 func DefaultTemplates() []TemplateSpec {
 	locales := []string{LocaleZHCN, LocaleENUS}
 	out := make([]TemplateSpec, 0, len(builtinScenes)*len(locales))

@@ -17,6 +17,7 @@ import (
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	fulfillmentv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	notificationv1 "github.com/go-blade/api/proto/notification/v1"
 	reportv1 "github.com/go-blade/api/proto/report/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
@@ -566,6 +567,11 @@ func registerHandlers(server *rest.Server, svcCtx *svc.ServiceContext) *Contract
 		ListNoticesToVO: func(r *deskv1.ListNoticesResponse) any { return toListNoticesVO(r) },
 		SaveNoticeToVO:  func(r *deskv1.SaveNoticeResponse) any { return map[string]any{"id": snowflake.ID(r.GetId())} },
 	}); err != nil {
+		panic(err)
+	}
+
+	// 4b. NotificationService 统一通知触达中台代理路由 (/blade-notif/**)
+	if err := registerNotificationServiceContractRoutes(server, contractRuntime, func() notificationv1.NotificationServiceClient { return svcCtx.NotificationClient }, NotificationServiceHooks{}); err != nil {
 		panic(err)
 	}
 

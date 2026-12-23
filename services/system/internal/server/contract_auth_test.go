@@ -49,7 +49,7 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 
 	sysSvc, ok := reg.Service(systemv1.SystemService_ServiceDesc.ServiceName)
 	require.True(t, ok)
-	require.Len(t, sysSvc.Methods, 74)
+	require.Len(t, sysSvc.Methods, 75)
 	require.Equal(t, "system", sysSvc.LogicalService)
 	require.Equal(t, "blade.rpc.system.access", sysSvc.DefaultRPCScope)
 	require.Equal(t, contract.RpcIdentityUser, sysSvc.DefaultRPCIdentity)
@@ -183,12 +183,23 @@ func TestSystemAndSettingsContractLoadAndPolicyCompile(t *testing.T) {
 	require.Equal(t, "blade.rpc.system.manage-settings", managedSettingRule.Scope)
 	require.Equal(t, []string{"commerce", "gateway"}, managedSettingRule.Callers)
 
-	mailDispatchRule, ok := findExactRule(mailv1.MailService_SendMail_FullMethodName)
+	mailSendRule, ok := findExactRule(mailv1.MailService_SendMail_FullMethodName)
 	require.True(t, ok)
-	require.True(t, slices.Contains(mailDispatchRule.Methods, mailv1.MailService_GetRuntimeStatus_FullMethodName))
-	require.Equal(t, "machine", mailDispatchRule.Identity)
-	require.Equal(t, "blade.rpc.system.mail-dispatch", mailDispatchRule.Scope)
-	require.Equal(t, []string{"auth"}, mailDispatchRule.Callers)
+	require.Equal(t, "machine", mailSendRule.Identity)
+	require.Equal(t, "blade.rpc.system.mail-dispatch", mailSendRule.Scope)
+	require.Equal(t, []string{"auth", "desk"}, mailSendRule.Callers)
+
+	mailStatusRule, ok := findExactRule(mailv1.MailService_GetRuntimeStatus_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, "machine", mailStatusRule.Identity)
+	require.Equal(t, "blade.rpc.system.mail-dispatch", mailStatusRule.Scope)
+	require.Equal(t, []string{"auth"}, mailStatusRule.Callers)
+
+	notifTargetsRule, ok := findExactRule(systemv1.SystemService_ResolveNotificationTargets_FullMethodName)
+	require.True(t, ok)
+	require.Equal(t, "machine", notifTargetsRule.Identity)
+	require.Equal(t, "blade.rpc.system.notif-targets", notifTargetsRule.Scope)
+	require.Equal(t, []string{"desk"}, notifTargetsRule.Callers)
 
 	mailAdminWildcard, ok := findExactRule("/" + mailv1.MailService_ServiceDesc.ServiceName + "/*")
 	require.True(t, ok)

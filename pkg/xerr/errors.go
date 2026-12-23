@@ -143,6 +143,17 @@ func mapBizCodeToGrpc(code int) codes.Code {
 	case ResourceUploadSessionExpired, ResourceUploadSessionStateInvalid,
 		ResourceAttachDisabled, ResourceAttachPurposeImmutable, ResourceStorageChanged:
 		return codes.FailedPrecondition
+	case NotifEventUnsupported, NotifAudienceEmpty, NotifTemplateInvalid,
+		NotifWebhookSSRFBlocked, NotifQuietHoursInvalid:
+		return codes.InvalidArgument
+	case NotifTemplateNotFound, NotifWebhookNotFound, NotifDeliveryNotFound:
+		return codes.NotFound
+	case NotifIdempotencyConflict, NotifTemplateConflict, NotifWebhookConflict:
+		return codes.Aborted
+	case NotifDeliveryReplayInvalid:
+		return codes.FailedPrecondition
+	case NotifWebhookKeyringUnavailable, NotifWebhookTestFailed:
+		return codes.Unavailable
 	case OK:
 		return codes.OK
 	case RequestParamError, CaptchaError,
@@ -438,6 +449,21 @@ var codeMsgMap = map[int]string{
 	ResourceAttachPurposeImmutable:    "受保护用途附件不允许通过普通管理接口操作",
 	ResourceStorageChanged:            "存储配置已变更或停用，请重新发起上传",
 	ResourcePublicEndpointInvalid:     "公开访问端点必须是合法的 HTTP(S) 地址且不能包含凭据、查询参数或锚点",
+
+	NotifEventUnsupported:          "不支持的通知事件编码",
+	NotifIdempotencyConflict:       "相同幂等键对应的事件载荷摘要不一致",
+	NotifAudienceEmpty:             "通知受众参数不合法或为空",
+	NotifTemplateNotFound:          "通知模板不存在",
+	NotifTemplateInvalid:           "通知模板格式、变量白名单或安全校验未通过",
+	NotifTemplateConflict:          "通知模板已被其他操作并发修改，请加载最新内容后重试",
+	NotifWebhookNotFound:           "Webhook 通道不存在或无权访问",
+	NotifWebhookConflict:           "Webhook 通道名称重复或已被并发修改",
+	NotifWebhookSSRFBlocked:        "Webhook 地址被安全策略拦截",
+	NotifWebhookKeyringUnavailable: "Webhook 凭据加密密钥环不可用",
+	NotifWebhookTestFailed:         "Webhook 连通性测试失败",
+	NotifDeliveryNotFound:          "投递审计记录不存在或无权访问",
+	NotifDeliveryReplayInvalid:     "仅失败或死信状态的投递记录允许重放",
+	NotifQuietHoursInvalid:         "免打扰时段或时区参数不合法",
 }
 
 // MapErrMsg 根据错误码获取标准错误提示。

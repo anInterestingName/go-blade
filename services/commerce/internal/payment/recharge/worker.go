@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/api/events"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/job"
 	"github.com/go-blade/pkg/logger"
@@ -141,7 +142,7 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 		if ctx.Err() != nil {
 			return worked, ctx.Err()
 		}
-		id, claimed, isDirect, lease, err := claimOrCreditNextPG(ctx, session)
+		id, claimed, isDirect, lease, err := claimOrCreditNextPGWithPub(ctx, session, s.EventPublisher)
 		if !claimed {
 			if err != nil && ctx.Err() == nil {
 				if firstErr == nil {
@@ -201,17 +202,23 @@ LIMIT 1`, poll.Tenant, now).Scan(&probe).Error; err != nil {
 // claimOrCreditNextPG 在 PostgreSQL 单事务内通过 FOR UPDATE SKIP LOCKED 认领下一条到期单据：
 // 普通 RECHARGE 直接同事务入账；DIRECT_PURCHASE 仅写短租约并立即释放锁，由调用方在事务外执行服务预检后进入 DAG 原子成交事务。
 func claimOrCreditNextPG(ctx context.Context, session *domain.Session) (snowflake.ID, bool, bool, time.Time, error) {
+	return claimOrCreditNextPGWithPub(ctx, session, nil)
+}
+
+func claimOrCreditNextPGWithPub(ctx context.Context, session *domain.Session, pub *PaymentEventPublisher) (snowflake.ID, bool, bool, time.Time, error) {
 	var (
 		claimedID snowflake.ID
 		claimed   bool
 		isDirect  bool
 		lease     time.Time
+		pending   []paymentUpdatedDispatch
 	)
 	err := session.Transaction(ctx, func(tx *domain.Session) error {
 		claimedID = 0
 		claimed = false
 		isDirect = false
 		lease = time.Time{}
+		pending = nil
 		now := domain.Now()
 		var rows []struct {
 			ID          snowflake.ID `gorm:"column:id"`
@@ -250,10 +257,27 @@ LIMIT 1`, tx.Tenant, now).Scan(&rows).Error; err != nil {
 		if err != nil {
 			return err
 		}
-		return tx.Live("recharge_order").Where("id = ?", row.ID).Updates(tx.Updates(map[string]any{
+		if err := tx.Live("recharge_order").Where("id = ?", row.ID).Updates(tx.Updates(map[string]any{
 			"credit_state": "CREDITED", "credit_entry_id": entry.ID, "next_credit_at": nil, "credit_failure_code": "",
-		})).Error
+		})).Error; err != nil {
+			return err
+		}
+		if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+			TenantID:    tx.Tenant,
+			BuyerID:     events.ID(row.BuyerID),
+			BizType:     PaymentEventBizTypeRecharge,
+			BizID:       events.ID(row.ID),
+			State:       "PAID",
+			CreditState: "CREDITED",
+			UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+		}); ok {
+			pending = append(pending, dispatch)
+		}
+		return nil
 	})
+	if err == nil && len(pending) > 0 {
+		pub.flushAfterCommit(ctx, pending...)
+	}
 	return claimedID, claimed, isDirect, lease, err
 }
 
@@ -289,10 +313,10 @@ func (s Service) runCreditBatchCAS(ctx context.Context, session *domain.Session)
 			} else if scene.OrderScene == model.OrderSceneDirectPurchase {
 				execErr = s.fulfillDirectPurchase(ctx, session, id)
 			} else {
-				execErr = postCredit(ctx, session, id)
+				execErr = postCreditWithPub(ctx, session, id, s.EventPublisher)
 			}
 		} else {
-			execErr = postCredit(ctx, session, id)
+			execErr = postCreditWithPub(ctx, session, id, s.EventPublisher)
 		}
 		if execErr != nil && ctx.Err() == nil {
 			if firstErr == nil {
@@ -416,7 +440,13 @@ func (s Service) runPaymentBatchCAS(ctx context.Context, session *domain.Session
 }
 
 func postCredit(ctx context.Context, session *domain.Session, id snowflake.ID) error {
-	return session.Transaction(ctx, func(tx *domain.Session) error {
+	return postCreditWithPub(ctx, session, id, nil)
+}
+
+func postCreditWithPub(ctx context.Context, session *domain.Session, id snowflake.ID, pub *PaymentEventPublisher) error {
+	var pending []paymentUpdatedDispatch
+	err := session.Transaction(ctx, func(tx *domain.Session) error {
+		pending = nil
 		now := domain.Now()
 		var row orderRow
 		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", id)).
@@ -430,10 +460,28 @@ func postCredit(ctx context.Context, session *domain.Session, id snowflake.ID) e
 		if err != nil {
 			return err
 		}
-		return tx.Live("recharge_order").Where("id = ?", id).Updates(tx.Updates(map[string]any{
+		if err := tx.Live("recharge_order").Where("id = ?", id).Updates(tx.Updates(map[string]any{
 			"credit_state": "CREDITED", "credit_entry_id": entry.ID, "next_credit_at": nil, "credit_failure_code": "",
-		})).Error
+		})).Error; err != nil {
+			return err
+		}
+		if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+			TenantID:    tx.Tenant,
+			BuyerID:     events.ID(row.BuyerID),
+			BizType:     PaymentEventBizTypeRecharge,
+			BizID:       events.ID(row.ID),
+			State:       "PAID",
+			CreditState: "CREDITED",
+			UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+		}); ok {
+			pending = append(pending, dispatch)
+		}
+		return nil
 	})
+	if err == nil && len(pending) > 0 {
+		pub.flushAfterCommit(ctx, pending...)
+	}
+	return err
 }
 
 func creditRetryBackoff(elapsed time.Duration) time.Duration {
@@ -655,7 +703,7 @@ func (s Service) checkClaimedPayment(ctx context.Context, session *domain.Sessio
 	}
 	switch {
 	case state == channel.PaymentClosed || (expired && state == channel.PaymentNotFound):
-		return closePaymentAndReleasePromo(ctx, session, row.ID, id, lease)
+		return closePaymentAndReleasePromoWithPub(ctx, session, row.ID, id, lease, s.EventPublisher)
 	case state == channel.PaymentPending:
 		// 易支付 V1 无关单接口或 V2 关单降级仍为 PENDING：创建超过 30 分钟仍未实收时，在局部事务内按固定锁序释放优惠码预占，支付单仍按既定计划低频补查。
 		if channel.IsEpay(row.Channel) && row.PromoUsageID != nil && domain.Now().Sub(row.CreatedAt) >= epayPromoReleaseTimeout {
@@ -671,15 +719,22 @@ func (s Service) checkClaimedPayment(ctx context.Context, session *domain.Sessio
 }
 
 func closePaymentAndReleasePromo(ctx context.Context, session *domain.Session, rechargeID, paymentID snowflake.ID, lease time.Time) error {
-	return session.Transaction(ctx, func(tx *domain.Session) error {
+	return closePaymentAndReleasePromoWithPub(ctx, session, rechargeID, paymentID, lease, nil)
+}
+
+func closePaymentAndReleasePromoWithPub(ctx context.Context, session *domain.Session, rechargeID, paymentID snowflake.ID, lease time.Time, pub *PaymentEventPublisher) error {
+	var pending []paymentUpdatedDispatch
+	err := session.Transaction(ctx, func(tx *domain.Session) error {
+		pending = nil
 		// 严格遵循全局锁序：recharge_order -> direct_purchase -> payment_order。
 		var order struct {
 			ID           snowflake.ID
+			BuyerID      snowflake.ID
 			CreditState  string
 			PromoUsageID *snowflake.ID
 		}
 		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", rechargeID)).
-			Select("id, credit_state, promo_usage_id").Take(&order).Error; err != nil {
+			Select("id, buyer_id, credit_state, promo_usage_id").Take(&order).Error; err != nil {
 			return err
 		}
 		var dp struct {
@@ -718,27 +773,59 @@ func closePaymentAndReleasePromo(ctx context.Context, session *domain.Session, r
 		}).Error; err != nil {
 			return err
 		}
+		creditCancelled := false
 		if order.CreditState == "UNPAID" {
 			if err := tx.Live("recharge_order").Where("id = ?", order.ID).Updates(tx.Updates(map[string]any{
 				"credit_state": "CANCELLED",
 			})).Error; err != nil {
 				return err
 			}
+			creditCancelled = true
 		}
+		dpClosed := false
 		if hasDirectPurchase && dp.IntentState == model.DirectPurchaseStateUnpaid {
 			if err := tx.Live("direct_purchase").Where("id = ?", dp.ID).Updates(tx.Updates(map[string]any{
 				"intent_state": model.DirectPurchaseStateClosed,
 			})).Error; err != nil {
 				return err
 			}
+			dpClosed = true
 		}
 		if order.PromoUsageID != nil {
 			if _, err := promo.ReleaseUsage(tx, *order.PromoUsageID, promo.ReleaseReasonPaymentClosed, now); err != nil {
 				return err
 			}
 		}
+		if hasDirectPurchase && dpClosed {
+			if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+				TenantID:  tx.Tenant,
+				BuyerID:   events.ID(order.BuyerID),
+				BizType:   PaymentEventBizTypeDirectPurchase,
+				BizID:     events.ID(dp.ID),
+				State:     model.DirectPurchaseStateClosed,
+				UpdatedAt: now.UTC().Format(time.RFC3339Nano),
+			}); ok {
+				pending = append(pending, dispatch)
+			}
+		} else if !hasDirectPurchase && creditCancelled {
+			if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+				TenantID:    tx.Tenant,
+				BuyerID:     events.ID(order.BuyerID),
+				BizType:     PaymentEventBizTypeRecharge,
+				BizID:       events.ID(order.ID),
+				State:       "CLOSED",
+				CreditState: "CANCELLED",
+				UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+			}); ok {
+				pending = append(pending, dispatch)
+			}
+		}
 		return nil
 	})
+	if err == nil && len(pending) > 0 {
+		pub.flushAfterCommit(ctx, pending...)
+	}
+	return err
 }
 
 func releasePromoOnTimeout(ctx context.Context, session *domain.Session, rechargeID, paymentID, usageID snowflake.ID, reason string) error {

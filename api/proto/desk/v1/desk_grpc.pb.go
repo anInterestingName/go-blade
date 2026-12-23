@@ -30,6 +30,10 @@ const (
 	DeskService_MarkInboxRead_FullMethodName              = "/desk.v1.DeskService/MarkInboxRead"
 	DeskService_GetNotificationPreferences_FullMethodName = "/desk.v1.DeskService/GetNotificationPreferences"
 	DeskService_SaveNotificationPreference_FullMethodName = "/desk.v1.DeskService/SaveNotificationPreference"
+	DeskService_SyncMyInbox_FullMethodName                = "/desk.v1.DeskService/SyncMyInbox"
+	DeskService_MarkNoticeRead_FullMethodName             = "/desk.v1.DeskService/MarkNoticeRead"
+	DeskService_MarkAllNoticesRead_FullMethodName         = "/desk.v1.DeskService/MarkAllNoticesRead"
+	DeskService_GetNoticeUnreadSummary_FullMethodName     = "/desk.v1.DeskService/GetNoticeUnreadSummary"
 )
 
 // DeskServiceClient is the client API for DeskService service.
@@ -38,7 +42,7 @@ const (
 //
 // DeskService 协同工作台 gRPC 服务契约。
 type DeskServiceClient interface {
-	// ListNotices 分页查询通知公告列表（额外绑定公告 SSE 实时推送流）。
+	// ListNotices 分页查询通知公告列表（额外绑定公告与统一 SSE 实时推送流）。
 	ListNotices(ctx context.Context, in *ListNoticesRequest, opts ...grpc.CallOption) (*ListNoticesResponse, error)
 	// GetNotice 查询单条通知公告详情。
 	GetNotice(ctx context.Context, in *GetNoticeRequest, opts ...grpc.CallOption) (*GetNoticeResponse, error)
@@ -60,6 +64,14 @@ type DeskServiceClient interface {
 	GetNotificationPreferences(ctx context.Context, in *GetNotificationPreferencesRequest, opts ...grpc.CallOption) (*GetNotificationPreferencesResponse, error)
 	// SaveNotificationPreference 保存当前登录用户的单类事件订阅偏好。
 	SaveNotificationPreference(ctx context.Context, in *SaveNotificationPreferenceRequest, opts ...grpc.CallOption) (*SaveNotificationPreferenceResponse, error)
+	// SyncMyInbox 基于单调游标 sync_seq 增量同步当前登录用户的个人定向收件箱。
+	SyncMyInbox(ctx context.Context, in *SyncMyInboxRequest, opts ...grpc.CallOption) (*SyncMyInboxResponse, error)
+	// MarkNoticeRead 幂等标记单条通知公告为当前用户已读。
+	MarkNoticeRead(ctx context.Context, in *MarkNoticeReadRequest, opts ...grpc.CallOption) (*MarkNoticeReadResponse, error)
+	// MarkAllNoticesRead 通过 O(1) 水位线将当前用户全部有效公告标为已读。
+	MarkAllNoticesRead(ctx context.Context, in *MarkAllNoticesReadRequest, opts ...grpc.CallOption) (*MarkAllNoticesReadResponse, error)
+	// GetNoticeUnreadSummary 查询当前登录用户的公告未读数汇总。
+	GetNoticeUnreadSummary(ctx context.Context, in *GetNoticeUnreadSummaryRequest, opts ...grpc.CallOption) (*GetNoticeUnreadSummaryResponse, error)
 }
 
 type deskServiceClient struct {
@@ -180,13 +192,53 @@ func (c *deskServiceClient) SaveNotificationPreference(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *deskServiceClient) SyncMyInbox(ctx context.Context, in *SyncMyInboxRequest, opts ...grpc.CallOption) (*SyncMyInboxResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SyncMyInboxResponse)
+	err := c.cc.Invoke(ctx, DeskService_SyncMyInbox_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) MarkNoticeRead(ctx context.Context, in *MarkNoticeReadRequest, opts ...grpc.CallOption) (*MarkNoticeReadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MarkNoticeReadResponse)
+	err := c.cc.Invoke(ctx, DeskService_MarkNoticeRead_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) MarkAllNoticesRead(ctx context.Context, in *MarkAllNoticesReadRequest, opts ...grpc.CallOption) (*MarkAllNoticesReadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MarkAllNoticesReadResponse)
+	err := c.cc.Invoke(ctx, DeskService_MarkAllNoticesRead_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deskServiceClient) GetNoticeUnreadSummary(ctx context.Context, in *GetNoticeUnreadSummaryRequest, opts ...grpc.CallOption) (*GetNoticeUnreadSummaryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetNoticeUnreadSummaryResponse)
+	err := c.cc.Invoke(ctx, DeskService_GetNoticeUnreadSummary_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DeskServiceServer is the server API for DeskService service.
 // All implementations must embed UnimplementedDeskServiceServer
 // for forward compatibility.
 //
 // DeskService 协同工作台 gRPC 服务契约。
 type DeskServiceServer interface {
-	// ListNotices 分页查询通知公告列表（额外绑定公告 SSE 实时推送流）。
+	// ListNotices 分页查询通知公告列表（额外绑定公告与统一 SSE 实时推送流）。
 	ListNotices(context.Context, *ListNoticesRequest) (*ListNoticesResponse, error)
 	// GetNotice 查询单条通知公告详情。
 	GetNotice(context.Context, *GetNoticeRequest) (*GetNoticeResponse, error)
@@ -208,6 +260,14 @@ type DeskServiceServer interface {
 	GetNotificationPreferences(context.Context, *GetNotificationPreferencesRequest) (*GetNotificationPreferencesResponse, error)
 	// SaveNotificationPreference 保存当前登录用户的单类事件订阅偏好。
 	SaveNotificationPreference(context.Context, *SaveNotificationPreferenceRequest) (*SaveNotificationPreferenceResponse, error)
+	// SyncMyInbox 基于单调游标 sync_seq 增量同步当前登录用户的个人定向收件箱。
+	SyncMyInbox(context.Context, *SyncMyInboxRequest) (*SyncMyInboxResponse, error)
+	// MarkNoticeRead 幂等标记单条通知公告为当前用户已读。
+	MarkNoticeRead(context.Context, *MarkNoticeReadRequest) (*MarkNoticeReadResponse, error)
+	// MarkAllNoticesRead 通过 O(1) 水位线将当前用户全部有效公告标为已读。
+	MarkAllNoticesRead(context.Context, *MarkAllNoticesReadRequest) (*MarkAllNoticesReadResponse, error)
+	// GetNoticeUnreadSummary 查询当前登录用户的公告未读数汇总。
+	GetNoticeUnreadSummary(context.Context, *GetNoticeUnreadSummaryRequest) (*GetNoticeUnreadSummaryResponse, error)
 	mustEmbedUnimplementedDeskServiceServer()
 }
 
@@ -250,6 +310,18 @@ func (UnimplementedDeskServiceServer) GetNotificationPreferences(context.Context
 }
 func (UnimplementedDeskServiceServer) SaveNotificationPreference(context.Context, *SaveNotificationPreferenceRequest) (*SaveNotificationPreferenceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SaveNotificationPreference not implemented")
+}
+func (UnimplementedDeskServiceServer) SyncMyInbox(context.Context, *SyncMyInboxRequest) (*SyncMyInboxResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncMyInbox not implemented")
+}
+func (UnimplementedDeskServiceServer) MarkNoticeRead(context.Context, *MarkNoticeReadRequest) (*MarkNoticeReadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MarkNoticeRead not implemented")
+}
+func (UnimplementedDeskServiceServer) MarkAllNoticesRead(context.Context, *MarkAllNoticesReadRequest) (*MarkAllNoticesReadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MarkAllNoticesRead not implemented")
+}
+func (UnimplementedDeskServiceServer) GetNoticeUnreadSummary(context.Context, *GetNoticeUnreadSummaryRequest) (*GetNoticeUnreadSummaryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetNoticeUnreadSummary not implemented")
 }
 func (UnimplementedDeskServiceServer) mustEmbedUnimplementedDeskServiceServer() {}
 func (UnimplementedDeskServiceServer) testEmbeddedByValue()                     {}
@@ -470,6 +542,78 @@ func _DeskService_SaveNotificationPreference_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DeskService_SyncMyInbox_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SyncMyInboxRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).SyncMyInbox(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_SyncMyInbox_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).SyncMyInbox(ctx, req.(*SyncMyInboxRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_MarkNoticeRead_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MarkNoticeReadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).MarkNoticeRead(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_MarkNoticeRead_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).MarkNoticeRead(ctx, req.(*MarkNoticeReadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_MarkAllNoticesRead_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MarkAllNoticesReadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).MarkAllNoticesRead(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_MarkAllNoticesRead_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).MarkAllNoticesRead(ctx, req.(*MarkAllNoticesReadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeskService_GetNoticeUnreadSummary_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetNoticeUnreadSummaryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeskServiceServer).GetNoticeUnreadSummary(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeskService_GetNoticeUnreadSummary_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeskServiceServer).GetNoticeUnreadSummary(ctx, req.(*GetNoticeUnreadSummaryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DeskService_ServiceDesc is the grpc.ServiceDesc for DeskService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -520,6 +664,22 @@ var DeskService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SaveNotificationPreference",
 			Handler:    _DeskService_SaveNotificationPreference_Handler,
+		},
+		{
+			MethodName: "SyncMyInbox",
+			Handler:    _DeskService_SyncMyInbox_Handler,
+		},
+		{
+			MethodName: "MarkNoticeRead",
+			Handler:    _DeskService_MarkNoticeRead_Handler,
+		},
+		{
+			MethodName: "MarkAllNoticesRead",
+			Handler:    _DeskService_MarkAllNoticesRead_Handler,
+		},
+		{
+			MethodName: "GetNoticeUnreadSummary",
+			Handler:    _DeskService_GetNoticeUnreadSummary_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

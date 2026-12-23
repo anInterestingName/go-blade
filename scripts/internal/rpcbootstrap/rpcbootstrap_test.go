@@ -396,12 +396,19 @@ func TestDeriveServicesFromPolicies_RealPoliciesAndPureBoundaries(t *testing.T) 
 		t.Fatalf("gateway scopes missing expected items: %v", gw.Scopes)
 	}
 
+	// MSG-BE-04 后 resource 可通过 DispatchEvent 调用 service-desk，不再是纯接收方。
 	res := byName["resource"]
-	if res.IsCaller || !res.ServesRPC || res.ClientID != "" {
+	if !res.IsCaller || !res.ServesRPC || res.ClientID != "blade-rpc-resource" {
 		t.Fatalf("unexpected resource spec: %+v", res)
 	}
-	if _, exists := clients["resource"]; exists {
-		t.Fatalf("pure receiver resource must not appear in Clients map")
+	if !slices.Equal(res.Audiences, []string{"service-desk"}) {
+		t.Fatalf("resource audiences = %v, want [service-desk]", res.Audiences)
+	}
+	if !slices.Contains(res.Scopes, "blade.rpc.desk.notif-dispatch") {
+		t.Fatalf("resource scopes missing blade.rpc.desk.notif-dispatch: %v", res.Scopes)
+	}
+	if _, exists := clients["resource"]; !exists {
+		t.Fatalf("caller resource must appear in Clients map")
 	}
 
 	comm := byName["commerce"]
@@ -471,11 +478,11 @@ func TestRunBootstrap_DevIdempotentAndIncrementalUpdateWithoutSecretRotation(t *
 	if err := runBootstrap(context.Background(), opts, &out1); err != nil {
 		t.Fatalf("first runBootstrap failed: %v", err)
 	}
-	if hydra.createCalls != 7 {
-		t.Fatalf("expected 7 caller clients created (all except pure receiver resource), got %d", hydra.createCalls)
+	if hydra.createCalls != 8 {
+		t.Fatalf("expected 8 caller clients created, got %d", hydra.createCalls)
 	}
-	if _, exists := hydra.clients["blade-rpc-resource"]; exists {
-		t.Fatalf("pure receiver resource must not be created in Hydra")
+	if _, exists := hydra.clients["blade-rpc-resource"]; !exists {
+		t.Fatalf("caller resource must be created in Hydra")
 	}
 	if nacos.publishCalls != 9 {
 		t.Fatalf("expected 9 Nacos configs published (1 shared + 8 services), got %d", nacos.publishCalls)
@@ -498,7 +505,7 @@ func TestRunBootstrap_DevIdempotentAndIncrementalUpdateWithoutSecretRotation(t *
 	if err := json.Unmarshal([]byte(resRaw), &resCred); err != nil {
 		t.Fatalf("unmarshal resource credential: %v", err)
 	}
-	if resCred.ClientSecret != "" || resCred.Certificate != "" || resCred.PrivateKey != "" {
+	if resCred.ClientSecret == "" || resCred.Certificate != "" || resCred.PrivateKey != "" {
 		t.Fatalf("unexpected resource dev credential: %+v", resCred)
 	}
 
@@ -755,7 +762,7 @@ func TestRunBootstrap_ProdAndTestRequireCompletePKI_FailFastBeforeMutation(t *te
 			if err := json.Unmarshal([]byte(nacos.configs[profile+"|BLADE_RPC|resource-rpc-credential.json"]), &resCred); err != nil {
 				t.Fatalf("unmarshal resource cred: %v", err)
 			}
-			if resCred.Certificate == "" || resCred.PrivateKey == "" || resCred.ClientSecret != "" {
+			if resCred.Certificate == "" || resCred.PrivateKey == "" || resCred.ClientSecret == "" {
 				t.Fatalf("unexpected resource prod credential: cert=%t key=%t secret=%t",
 					resCred.Certificate != "", resCred.PrivateKey != "", resCred.ClientSecret != "")
 			}
@@ -792,7 +799,7 @@ func TestRunBootstrap_PartialFailureRecovery_NacosNonZeroErrorCode_AndNoProxyByp
 		if err := runBootstrap(context.Background(), opts, &bytes.Buffer{}); err == nil {
 			t.Fatalf("expected injected mid-way Nacos publish failure")
 		}
-		if len(hydra.clients) != 7 {
+		if len(hydra.clients) != 8 {
 			t.Fatalf("expected Hydra clients created before Nacos failure, got %d", len(hydra.clients))
 		}
 		if _, ok := nacos.configs["dev|BLADE_RPC|desk-rpc-credential.json"]; ok {
@@ -804,7 +811,7 @@ func TestRunBootstrap_PartialFailureRecovery_NacosNonZeroErrorCode_AndNoProxyByp
 		}
 		for svc, clientID := range map[string]string{
 			"ai": "blade-rpc-ai", "auth": "blade-rpc-auth", "commerce": "blade-rpc-commerce",
-			"desk": "blade-rpc-desk", "gateway": "blade-rpc-gateway", "system": "blade-rpc-system", "vpn": "blade-rpc-vpn",
+			"desk": "blade-rpc-desk", "gateway": "blade-rpc-gateway", "resource": "blade-rpc-resource", "system": "blade-rpc-system", "vpn": "blade-rpc-vpn",
 		} {
 			raw, ok := nacos.configs["dev|BLADE_RPC|"+svc+"-rpc-credential.json"]
 			if !ok {

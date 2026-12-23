@@ -122,6 +122,32 @@
   {
     "target": "desk",
     "methods": [
+      "/notification.v1.NotificationService/DispatchEvent"
+    ],
+    "scope": "blade.rpc.desk.notif-dispatch",
+    "callers": [
+      "ai",
+      "commerce",
+      "resource",
+      "system",
+      "vpn"
+    ],
+    "identity": "machine"
+  },
+  {
+    "target": "desk",
+    "methods": [
+      "/notification.v1.NotificationService/*"
+    ],
+    "scope": "blade.rpc.desk.access",
+    "callers": [
+      "gateway"
+    ],
+    "identity": "user"
+  },
+  {
+    "target": "desk",
+    "methods": [
       "/report.v1.ReportService/*"
     ],
     "scope": "blade.rpc.desk.reports",
@@ -157,12 +183,23 @@
   {
     "target": "system",
     "methods": [
-      "/mail.v1.MailService/GetRuntimeStatus",
-      "/mail.v1.MailService/SendMail"
+      "/mail.v1.MailService/GetRuntimeStatus"
     ],
     "scope": "blade.rpc.system.mail-dispatch",
     "callers": [
       "auth"
+    ],
+    "identity": "machine"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/mail.v1.MailService/SendMail"
+    ],
+    "scope": "blade.rpc.system.mail-dispatch",
+    "callers": [
+      "auth",
+      "desk"
     ],
     "identity": "machine"
   },
@@ -307,6 +344,17 @@
     "scope": "blade.rpc.system.notification-recipients",
     "callers": [
       "commerce",
+      "desk"
+    ],
+    "identity": "machine"
+  },
+  {
+    "target": "system",
+    "methods": [
+      "/system.v1.SystemService/ResolveNotificationTargets"
+    ],
+    "scope": "blade.rpc.system.notif-targets",
+    "callers": [
       "desk"
     ],
     "identity": "machine"

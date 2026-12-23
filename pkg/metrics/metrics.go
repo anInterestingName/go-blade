@@ -176,6 +176,18 @@ type Collector struct {
 	CacheInvalidationsTotal *prometheus.CounterVec
 	// CacheOperationDurationSeconds 缓存操作耗时直方图（标签：namespace, operation）。
 	CacheOperationDurationSeconds *prometheus.HistogramVec
+	// SSEConnectionsActive 当前活跃 SSE 长连接数（标签：service）。
+	SSEConnectionsActive *prometheus.GaugeVec
+	// SSEEventsTotal SSE 推送事件总数计数器（标签：service, event, result）。
+	SSEEventsTotal *prometheus.CounterVec
+	// SSEDisconnectsTotal SSE 断开连接总数计数器（标签：service, reason）。
+	SSEDisconnectsTotal *prometheus.CounterVec
+	// NotifEventsTotal 统一通知事件接入总数计数器（标签：event_code, result）。
+	NotifEventsTotal *prometheus.CounterVec
+	// NotifDeliveriesTotal 统一通知各渠道投递结果总数计数器（标签：channel, status）。
+	NotifDeliveriesTotal *prometheus.CounterVec
+	// NotifDeliveryDurationSeconds 统一通知各渠道投递耗时直方图（标签：channel）。
+	NotifDeliveryDurationSeconds *prometheus.HistogramVec
 }
 
 var (
@@ -395,6 +407,12 @@ func NewCollector() *Collector {
 		CacheLoadsTotal:                cacheLoadsTotal,
 		CacheInvalidationsTotal:        cacheInvalidationsTotal,
 		CacheOperationDurationSeconds:  cacheOperationDuration,
+		SSEConnectionsActive:           newSSEConnectionsActiveGauge(),
+		SSEEventsTotal:                 newSSEEventsTotalCounter(),
+		SSEDisconnectsTotal:            newSSEDisconnectsTotalCounter(),
+		NotifEventsTotal:               newNotifEventsTotalCounter(),
+		NotifDeliveriesTotal:           newNotifDeliveriesTotalCounter(),
+		NotifDeliveryDurationSeconds:   newNotifDeliveryDurationHistogram(),
 	}
 	reg.MustRegister(c.collectors()...)
 	return c
@@ -404,7 +422,7 @@ func (c *Collector) collectors() []prometheus.Collector {
 	if c == nil {
 		return nil
 	}
-	all := make([]prometheus.Collector, 0, 22)
+	all := make([]prometheus.Collector, 0, 28)
 	appendIfNonNil := func(col prometheus.Collector, nonNil bool) {
 		if nonNil {
 			all = append(all, col)
@@ -432,10 +450,16 @@ func (c *Collector) collectors() []prometheus.Collector {
 	appendIfNonNil(c.CacheLoadsTotal, c.CacheLoadsTotal != nil)
 	appendIfNonNil(c.CacheInvalidationsTotal, c.CacheInvalidationsTotal != nil)
 	appendIfNonNil(c.CacheOperationDurationSeconds, c.CacheOperationDurationSeconds != nil)
+	appendIfNonNil(c.SSEConnectionsActive, c.SSEConnectionsActive != nil)
+	appendIfNonNil(c.SSEEventsTotal, c.SSEEventsTotal != nil)
+	appendIfNonNil(c.SSEDisconnectsTotal, c.SSEDisconnectsTotal != nil)
+	appendIfNonNil(c.NotifEventsTotal, c.NotifEventsTotal != nil)
+	appendIfNonNil(c.NotifDeliveriesTotal, c.NotifDeliveriesTotal != nil)
+	appendIfNonNil(c.NotifDeliveryDurationSeconds, c.NotifDeliveryDurationSeconds != nil)
 	return all
 }
 
-// RegisterTo 将当前 Collector 持有的全部 22 项 blade_* 指标集注册到目标 Prometheus Registerer。
+// RegisterTo 将当前 Collector 持有的全部 28 项 blade_* 指标集注册到目标 Prometheus Registerer。
 // 若目标中已存在同名指标（prometheus.AlreadyRegisteredError）则视为幂等已注册并忽略。
 func (c *Collector) RegisterTo(reg prometheus.Registerer) error {
 	if c == nil {

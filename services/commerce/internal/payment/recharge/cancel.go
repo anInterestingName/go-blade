@@ -2,7 +2,9 @@ package recharge
 
 import (
 	"context"
+	"time"
 
+	"github.com/go-blade/api/events"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/xerr"
@@ -86,7 +88,9 @@ func (s Service) CancelMine(ctx context.Context, rawID string) (*v1.RechargeOrde
 
 // closeAndReleaseLocally 按固定锁序（recharge_order → payment_order → promo_usage → promo_campaign → promo_code）关闭支付单并释放优惠码预占。
 func (s Service) closeAndReleaseLocally(ctx context.Context, session *domain.Session, rechargeID snowflake.ID, buyerID int64) error {
-	return session.Transaction(ctx, func(tx *domain.Session) error {
+	var pending []paymentUpdatedDispatch
+	err := session.Transaction(ctx, func(tx *domain.Session) error {
+		pending = nil
 		var order struct {
 			ID           snowflake.ID
 			BuyerID      int64
@@ -110,6 +114,7 @@ func (s Service) closeAndReleaseLocally(ctx context.Context, session *domain.Ses
 		}
 
 		now := domain.Now()
+		transitioned := false
 		if payment.State != "CLOSED" {
 			if err := tx.Table("payment_order").Where("id = ?", payment.ID).Updates(map[string]any{
 				"state":          "CLOSED",
@@ -120,6 +125,7 @@ func (s Service) closeAndReleaseLocally(ctx context.Context, session *domain.Ses
 			}).Error; err != nil {
 				return err
 			}
+			transitioned = true
 		}
 		if order.CreditState == "UNPAID" {
 			if err := tx.Live("recharge_order").Where("id = ?", order.ID).Updates(tx.Updates(map[string]any{
@@ -127,12 +133,30 @@ func (s Service) closeAndReleaseLocally(ctx context.Context, session *domain.Ses
 			})).Error; err != nil {
 				return err
 			}
+			transitioned = true
 		}
 		if order.PromoUsageID != nil {
 			if _, err := promo.ReleaseUsage(tx, *order.PromoUsageID, promo.ReleaseReasonBuyerCancelled, now); err != nil {
 				return err
 			}
 		}
+		if transitioned {
+			if dispatch, ok := publishPaymentUpdatedInTx(ctx, s.EventPublisher, tx, events.PaymentUpdatedEvent{
+				TenantID:    tx.Tenant,
+				BuyerID:     events.ID(order.BuyerID),
+				BizType:     PaymentEventBizTypeRecharge,
+				BizID:       events.ID(order.ID),
+				State:       "CLOSED",
+				CreditState: "CANCELLED",
+				UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+			}); ok {
+				pending = append(pending, dispatch)
+			}
+		}
 		return nil
 	})
+	if err == nil && len(pending) > 0 {
+		s.EventPublisher.flushAfterCommit(ctx, pending...)
+	}
+	return err
 }

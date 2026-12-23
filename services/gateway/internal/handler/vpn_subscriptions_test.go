@@ -84,8 +84,12 @@ func (m *subscriptionVPNMock) ListMySubscriptions(context.Context, *v1.ListMySub
 	return &v1.ListMySubscriptionsResponse{Current: 1, Size: 10, Total: 1,
 		Records: []*v1.SubscriptionView{{Id: 9007199254740993, VersionId: 11, State: "active"}},
 		Summary: &v1.SubscriptionSummary{
-			CurrentPeriod:       &v1.SubscriptionView{Id: 9007199254740993, VersionId: 11, State: "active", QuotaBytes: 9007199254740993},
+			CurrentPeriod: &v1.SubscriptionView{
+				Id: 9007199254740993, VersionId: 11, State: "active", QuotaBytes: 9007199254740993,
+				NodeState: "confirmed", NodeNames: []string{"Hong Kong"},
+			},
 			CurrentPeriodEndsAt: 100, PurchasedUntil: 200, NextTrafficResetAt: 100,
+			NodeChangeFailureCode: "inbound_unavailable",
 		}}, nil
 }
 
@@ -160,6 +164,8 @@ func TestVPNSubscriptionRoutes(t *testing.T) {
 	require.Contains(t, out.Body.String(), `"summary":{"currentPeriod":{"id":"9007199254740993"`)
 	require.Contains(t, out.Body.String(), `"quotaBytes":"9007199254740993"`)
 	require.Contains(t, out.Body.String(), `"currentPeriodEndsAt":100,"purchasedUntil":200,"nextTrafficResetAt":100`)
+	require.Contains(t, out.Body.String(), `"nodeNames":["Hong Kong"],"nodeState":"confirmed"`)
+	require.Contains(t, out.Body.String(), `"nodeChangeFailureCode":"inbound_unavailable"`)
 	require.NotContains(t, out.Body.String(), fixtureSubscriptionLink)
 	require.Equal(t, http.StatusForbidden, call(http.MethodGet, "/mine/link?id=33", "", 8).Code)
 	require.Zero(t, client.links)

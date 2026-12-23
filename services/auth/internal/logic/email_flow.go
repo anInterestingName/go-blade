@@ -539,6 +539,9 @@ func (s *EmailLogic) consumeFlow(ctx context.Context, req *authv1.VerifyEmailCod
 	}
 	if boundEmail && user != nil && s.svcCtx != nil {
 		s.svcCtx.InvalidateUserAuthCaches(ctx, user.TenantID, user.ID.Int64())
+		if s.svcCtx.Config.Auth.UsesEmailAccount() {
+			s.svcCtx.PublishSessionRevoked(ctx, user.TenantID, user.ID.Int64(), "", "email_changed")
+		}
 	}
 	if releaseRateKey != "" {
 		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

@@ -454,6 +454,11 @@ func validVersion(v *v1.EntitlementVersion) bool {
 			return false
 		}
 	}
+	for _, name := range v.GetNodeNames() {
+		if !displayText(name, 255) {
+			return false
+		}
+	}
 	return true
 }
 

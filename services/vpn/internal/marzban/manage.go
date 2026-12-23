@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 )
 
 var (
@@ -21,6 +23,8 @@ var (
 	ErrWriteConflict = errors.New("同名面板账户已存在")
 	// ErrRemoteIdentityMismatch 表示远端面板账户创建时间与本地登记不一致，禁止执行破坏性操作。
 	ErrRemoteIdentityMismatch = errors.New("面板账户远端身份标识不一致")
+	// ErrInboundMismatch 表示回读到的完整入站集合与目标不一致。
+	ErrInboundMismatch = errors.New("面板账户入站授权与目标不一致")
 )
 
 // AccountChange 保存用户要求改变的字段，nil 表示保留现值。
@@ -32,6 +36,8 @@ type AccountChange struct {
 	PreviousExpiry *int64
 	// DisableAutomaticReset 由 VPN 套餐周期接管流量计数时关闭面板自动重置。
 	DisableAutomaticReset bool
+	// Inbounds 指定每个协议的完整入站集合。nil 沿用原授权。
+	Inbounds map[string][]string
 }
 
 // Matches 判断所请求字段是否已经配置，兼容上游将 0 存为 null。
@@ -40,7 +46,19 @@ func (change AccountChange) Matches(snapshot AccountSnapshot) bool {
 		(!*change.Enabled && snapshot.Status == "disabled")) &&
 		matchesLimit(change.QuotaBytes, snapshot.QuotaBytes) &&
 		matchesLimit(change.ExpiresAt, snapshot.ExpiresAt) &&
+		change.inboundsMatch(snapshot) &&
 		(!change.DisableAutomaticReset || snapshot.ResetStrategy == "no_reset")
+}
+
+func (change AccountChange) inboundsMatch(snapshot AccountSnapshot) bool {
+	return change.Inbounds == nil || maps.EqualFunc(change.Inbounds, snapshot.Inbounds, sameInboundTags)
+}
+
+func sameInboundTags(expected, actual []string) bool {
+	if len(expected) != len(actual) {
+		return false
+	}
+	return slices.Equal(slices.Sorted(slices.Values(expected)), slices.Sorted(slices.Values(actual)))
 }
 
 func matchesLimit(desired, actual *int64) bool {
@@ -79,15 +97,19 @@ func (c *Client) CreateAccount(ctx context.Context, username, marker, protocol s
 	if !ValidUsername(username) || marker == "" || protocol == "" {
 		return AccountSnapshot{}, ErrWriteRejected
 	}
+	if change.Inbounds != nil && (len(change.Inbounds) != 1 || len(change.Inbounds[protocol]) == 0) {
+		return AccountSnapshot{}, ErrWriteRejected
+	}
 	body := struct {
 		Username   string                       `json:"username"`
 		Note       string                       `json:"note"`
 		Proxies    map[string]map[string]string `json:"proxies"`
 		QuotaBytes *int64                       `json:"data_limit"`
 		ExpiresAt  *int64                       `json:"expire"`
+		Inbounds   map[string][]string          `json:"inbounds,omitempty"`
 	}{
 		Username: username, Note: marker, Proxies: map[string]map[string]string{protocol: {}},
-		QuotaBytes: change.QuotaBytes, ExpiresAt: change.ExpiresAt,
+		QuotaBytes: change.QuotaBytes, ExpiresAt: change.ExpiresAt, Inbounds: change.Inbounds,
 	}
 	result, err := c.writeAccount(ctx, http.MethodPost, "/api/user", "/api/user", body)
 	if err != nil {
@@ -109,7 +131,13 @@ func verifyCreated(result writableAccount, username, marker, protocol string, ch
 	if result.Username != username || marker == "" || result.Note != marker {
 		return AccountSnapshot{}, ErrWriteConflict
 	}
-	if len(result.Protocols) != 1 || len(result.Protocols[protocol]) == 0 || !change.Matches(result.AccountSnapshot) {
+	if len(result.Protocols) != 1 || len(result.Protocols[protocol]) == 0 {
+		return AccountSnapshot{}, ErrResponse
+	}
+	if !change.inboundsMatch(result.AccountSnapshot) {
+		return AccountSnapshot{}, ErrInboundMismatch
+	}
+	if !change.Matches(result.AccountSnapshot) {
 		return AccountSnapshot{}, ErrResponse
 	}
 	return result.AccountSnapshot, nil
@@ -126,12 +154,23 @@ func (c *Client) ChangeAccount(ctx context.Context, username, createdAt string, 
 	if snapshot.CreatedAt != createdAt || !bytes.Equal(bytes.TrimSpace(snapshot.NextPlan), []byte("null")) {
 		return AccountSnapshot{}, ErrUnsafeChange
 	}
+	if change.Inbounds != nil {
+		if len(change.Inbounds) != 1 || len(snapshot.Protocols) != 1 {
+			return AccountSnapshot{}, ErrUnsafeChange
+		}
+		for protocol, tags := range change.Inbounds {
+			if len(tags) == 0 || len(snapshot.Protocols[protocol]) == 0 {
+				return AccountSnapshot{}, ErrUnsafeChange
+			}
+		}
+	}
 	body := struct {
-		Status        string `json:"status,omitempty"`
-		QuotaBytes    *int64 `json:"data_limit,omitempty"`
-		ExpiresAt     *int64 `json:"expire,omitempty"`
-		ResetStrategy string `json:"data_limit_reset_strategy,omitempty"`
-	}{QuotaBytes: change.QuotaBytes, ExpiresAt: change.ExpiresAt}
+		Status        string              `json:"status,omitempty"`
+		QuotaBytes    *int64              `json:"data_limit,omitempty"`
+		ExpiresAt     *int64              `json:"expire,omitempty"`
+		ResetStrategy string              `json:"data_limit_reset_strategy,omitempty"`
+		Inbounds      map[string][]string `json:"inbounds,omitempty"`
+	}{QuotaBytes: change.QuotaBytes, ExpiresAt: change.ExpiresAt, Inbounds: change.Inbounds}
 	if change.DisableAutomaticReset {
 		if snapshot.Status == "on_hold" {
 			return AccountSnapshot{}, ErrUnsafeChange
@@ -174,7 +213,13 @@ func (c *Client) ChangeAccount(ctx context.Context, username, createdAt string, 
 	if err != nil {
 		return AccountSnapshot{}, err
 	}
-	if result.Username != username || result.CreatedAt != createdAt || !change.Matches(result.AccountSnapshot) {
+	if result.Username != username || result.CreatedAt != createdAt {
+		return AccountSnapshot{}, ErrResponse
+	}
+	if !change.inboundsMatch(result.AccountSnapshot) {
+		return AccountSnapshot{}, ErrInboundMismatch
+	}
+	if !change.Matches(result.AccountSnapshot) {
 		return AccountSnapshot{}, ErrResponse
 	}
 	return result.AccountSnapshot, nil

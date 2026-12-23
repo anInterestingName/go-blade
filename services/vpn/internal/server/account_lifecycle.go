@@ -40,7 +40,7 @@ func lifecycleOperationRows(ctx context.Context, db *gorm.DB, account accountBin
 	allCtx := database.WithDataScope(ctx, database.DataScope{Type: database.DataScopeAll})
 	return exactVPNTenant(db.WithContext(allCtx).Model(&accountOperation{}), "tenant_id", account.TenantID).
 		Where("account_id = ? AND owner_user_id = ? AND is_deleted = 0", account.ID, account.OwnerUserID).
-		Where("action IN ? AND status IN ?", []string{lifecycleDeleteAction, lifecycleResetUsageAction}, []int16{operationDispatching, operationUnverified})
+		Where("action IN ? AND status IN ?", []string{lifecycleDeleteAction, lifecycleResetUsageAction, inboundReviewAction}, []int16{operationDispatching, operationUnverified})
 }
 
 func hasLifecycleOperation(ctx context.Context, db *gorm.DB, account accountBinding) (bool, error) {

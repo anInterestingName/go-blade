@@ -28,24 +28,29 @@ import (
 var panelKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 
 type panelRow struct {
-	ID             snowflake.ID `gorm:"primaryKey;autoIncrement:false"`
-	PanelKey       string
-	Name           string
-	Origin         string
-	AdminUsername  []byte
-	AdminPassword  []byte
-	CreateProtocol string
-	Revision       int64
-	ProbeStatus    int32
-	ProbeVersion   string
-	SampledAt      *time.Time
-	CreateUser     snowflake.ID
-	CreateDept     snowflake.ID
-	CreateTime     time.Time
-	UpdateUser     snowflake.ID
-	UpdateTime     time.Time
-	Status         int16
-	IsDeleted      int16
+	ID                  snowflake.ID `gorm:"primaryKey;autoIncrement:false"`
+	PanelKey            string
+	Name                string
+	Origin              string
+	AdminUsername       []byte
+	AdminPassword       []byte
+	CreateProtocol      string
+	Revision            int64
+	ProbeStatus         int32
+	ProbeVersion        string
+	SampledAt           *time.Time
+	InboundSyncedAt     *time.Time
+	InboundAttemptedAt  *time.Time
+	InboundSyncOK       bool `gorm:"column:inbound_sync_ok"`
+	InboundRevision     snowflake.ID
+	InboundSalesManaged bool
+	CreateUser          snowflake.ID
+	CreateDept          snowflake.ID
+	CreateTime          time.Time
+	UpdateUser          snowflake.ID
+	UpdateTime          time.Time
+	Status              int16
+	IsDeleted           int16
 }
 
 // TableName 返回平台面板配置表。

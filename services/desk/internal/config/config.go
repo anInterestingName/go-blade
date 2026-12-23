@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -28,6 +29,12 @@ const (
 	DefaultOutboxAlertPendingAgeSeconds = 600
 	// DefaultInboxRetentionDays 定义已读且非 OPEN 站内收件箱记录的默认保留天数（30 天）。
 	DefaultInboxRetentionDays = 30
+	// DefaultNotifSentRetentionDays 定义已发送/已抑制投递审计记录的默认保留天数（30 天）。
+	DefaultNotifSentRetentionDays = 30
+	// DefaultNotifDeadLetterRetentionDays 定义失败/死信投递审计记录的默认保留天数（90 天）。
+	DefaultNotifDeadLetterRetentionDays = 90
+	// DefaultNotifEventRetentionDays 定义已终态通知事件接入记录的默认保留天数（30 天）。
+	DefaultNotifEventRetentionDays = 30
 )
 
 const maxOutboxCleanupBatchSize = 5000
@@ -265,6 +272,92 @@ func (c InboxCleanupConfig) EffectiveMaxBatches() int {
 	return c.MaxBatchesPerRun
 }
 
+// NotifRetentionCleanupConfig 定义统一通知投递审计与终态事件记录的定时清理参数（MSG-BE-07）。
+type NotifRetentionCleanupConfig struct {
+	Enabled                 *bool `json:",optional"`
+	IntervalSeconds         int64 `json:",optional"`
+	SentRetentionDays       int   `json:",optional"`
+	DeadLetterRetentionDays int   `json:",optional"`
+	EventRetentionDays      int   `json:",optional"`
+	BatchSize               int   `json:",optional"`
+	MaxBatchesPerRun        int   `json:",optional"`
+}
+
+func (c NotifRetentionCleanupConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+func (c NotifRetentionCleanupConfig) Interval() time.Duration {
+	if c.IntervalSeconds <= 0 {
+		return time.Duration(DefaultOutboxCleanupIntervalSeconds) * time.Second
+	}
+	return time.Duration(c.IntervalSeconds) * time.Second
+}
+
+func (c NotifRetentionCleanupConfig) SentRetention() time.Duration {
+	days := c.SentRetentionDays
+	if days <= 0 {
+		days = DefaultNotifSentRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+func (c NotifRetentionCleanupConfig) DeadLetterRetention() time.Duration {
+	days := c.DeadLetterRetentionDays
+	if days <= 0 {
+		days = DefaultNotifDeadLetterRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+func (c NotifRetentionCleanupConfig) EventRetention() time.Duration {
+	days := c.EventRetentionDays
+	if days <= 0 {
+		days = DefaultNotifEventRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+func (c NotifRetentionCleanupConfig) EffectiveBatchSize() int {
+	if c.BatchSize <= 0 {
+		return DefaultOutboxCleanupBatchSize
+	}
+	if c.BatchSize > maxOutboxCleanupBatchSize {
+		return maxOutboxCleanupBatchSize
+	}
+	return c.BatchSize
+}
+
+func (c NotifRetentionCleanupConfig) EffectiveMaxBatches() int {
+	if c.MaxBatchesPerRun <= 0 {
+		return DefaultOutboxCleanupMaxBatches
+	}
+	return c.MaxBatchesPerRun
+}
+
+// WebhookKeyringConfig 定义通知 Webhook 通道凭据 AES-256-GCM 密钥环配置。
+type WebhookKeyringConfig struct {
+	// KeyringFile 指定包含 active 与 Base64 32 字节 keys 的 YAML/JSON 文件路径；缺省回退环境变量 BLADE_NOTIF_KEYRING_FILE / BLADE_MAIL_KEYRING_FILE。
+	KeyringFile string `json:",optional"`
+	// Active 指定当前主加密密钥 ID（内联模式）。
+	Active string `json:",optional"`
+	// Keys 指定 Base64 编码的 32 字节密钥映射（内联模式）。
+	Keys map[string]string `json:",optional"`
+	// AllowPrivateEndpoint 仅限隔离测试显式开启，默认 false 严格拦截内网与回环地址。
+	AllowPrivateEndpoint bool `json:",optional"`
+}
+
+// EffectiveKeyringFile 返回生效的密钥环文件路径。
+func (c WebhookKeyringConfig) EffectiveKeyringFile() string {
+	if f := strings.TrimSpace(c.KeyringFile); f != "" {
+		return f
+	}
+	if f := strings.TrimSpace(os.Getenv("BLADE_NOTIF_KEYRING_FILE")); f != "" {
+		return f
+	}
+	return strings.TrimSpace(os.Getenv("BLADE_MAIL_KEYRING_FILE"))
+}
+
 // Config 包含 desk 微服务运行所需的全部配置。
 type Config struct {
 	pkgconfig.BaseServiceConfig
@@ -273,12 +366,16 @@ type Config struct {
 	Report report.Config `json:"report,optional"`
 	// River 定义协同工作台按需启用 River 周期任务时使用的独立 Schema 与 PGX 连接池配置。
 	River RiverConfig `json:",optional"`
+	// Webhook 定义租户 Webhook / IM 机器人凭据密钥环与安全策略配置。
+	Webhook WebhookKeyringConfig `json:",optional"`
 	// OutboxCleanup 定义按需开关的发件箱清理与死信巡检参数（缺省关闭，独立库部署时可显式开启）。
 	OutboxCleanup OutboxCleanupConfig `json:",optional"`
 	// ReportSessionCleanup 定义过期报表设计会话（blade_report_design_session）定时清理参数（缺省启用）。
 	ReportSessionCleanup ReportSessionCleanupConfig `json:",optional"`
 	// InboxCleanup 定义已读闭环收件箱（blade_desk_inbox）定时清理参数（缺省启用，严格保留未读与 OPEN 待办）。
 	InboxCleanup InboxCleanupConfig `json:",optional"`
+	// NotifRetentionCleanup 定义通知投递审计与终态事件记录留存清理参数（缺省启用）。
+	NotifRetentionCleanup NotifRetentionCleanupConfig `json:",optional"`
 	// Upstreams 定义System实时身份、权限和受控数据集服务。
 	Upstreams struct {
 		System pkgrpc.ClientConfig `json:"system,optional"`

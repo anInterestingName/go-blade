@@ -176,7 +176,12 @@ func RenderTemplate(spec TemplateSpec, brand BrandProfile, vars map[string]strin
 
 	// FormatHTML
 	if spec.EditMode == EditModeCustomHTML {
-		escapedHTML := substitutePlaceholders(spec.CustomHTML, mergedVars, true)
+		var escapedHTML string
+		if spec.SceneCode == SceneNotificationAlert {
+			escapedHTML = substitutePlaceholdersWithSanitizedVar(spec.CustomHTML, mergedVars, "summary", false)
+		} else {
+			escapedHTML = substitutePlaceholders(spec.CustomHTML, mergedVars, true)
+		}
 		sanitizedHTML := SanitizeHTML(escapedHTML)
 		var textBody string
 		if strings.TrimSpace(spec.CustomText) != "" {
@@ -193,7 +198,7 @@ func RenderTemplate(spec TemplateSpec, brand BrandProfile, vars map[string]strin
 	}
 
 	// FormatHTML + EditModeStructured
-	htmlBody, err := renderStructuredMasterHTML(NormalizeLocale(spec.Locale), spec.Structured, safeBrand, mergedVars)
+	htmlBody, err := renderStructuredMasterHTML(spec.SceneCode, NormalizeLocale(spec.Locale), spec.Structured, safeBrand, mergedVars)
 	if err != nil {
 		return RenderedMail{}, err
 	}
@@ -276,6 +281,37 @@ func substitutePlaceholders(tmpl string, vars map[string]string, escapeHTML bool
 	})
 }
 
+// substitutePlaceholdersWithSanitizedVar 将指定变量（如通知摘要 summary）经 HTML5 AST 白名单清洗后原样保留安全标签，
+// 其余变量严格执行 HTML 转义；当 escapeLiteral 为 true 时同时转义模板字面文本，确保安全写入 htmltemplate.HTML。
+func substitutePlaceholdersWithSanitizedVar(tmpl string, vars map[string]string, htmlVar string, escapeLiteral bool) string {
+	var out strings.Builder
+	last := 0
+	for _, loc := range placeholderTokenPattern.FindAllStringIndex(tmpl, -1) {
+		lit := tmpl[last:loc[0]]
+		if escapeLiteral {
+			out.WriteString(htmltemplate.HTMLEscapeString(lit))
+		} else {
+			out.WriteString(lit)
+		}
+		key := tmpl[loc[0]+2 : loc[1]-2]
+		if val, ok := vars[key]; ok {
+			if key == htmlVar {
+				out.WriteString(SanitizeHTML(val))
+			} else {
+				out.WriteString(htmltemplate.HTMLEscapeString(val))
+			}
+		}
+		last = loc[1]
+	}
+	tail := tmpl[last:]
+	if escapeLiteral {
+		out.WriteString(htmltemplate.HTMLEscapeString(tail))
+	} else {
+		out.WriteString(tail)
+	}
+	return out.String()
+}
+
 func renderStructuredPlainText(st StructuredTemplate, brand BrandProfile, vars map[string]string) string {
 	var lines []string
 	if heading := strings.TrimSpace(substitutePlaceholders(st.Heading, vars, false)); heading != "" {
@@ -326,6 +362,7 @@ type masterTemplateData struct {
 	HighlightLabel string
 	HighlightCode  string
 	BodyNote       string
+	BodyNoteHTML   htmltemplate.HTML
 	SecurityNotice string
 	FooterText     string
 	SupportEmail   string
@@ -368,7 +405,7 @@ var masterHTMLTemplate = htmltemplate.Must(htmltemplate.New("mail-master").Parse
 {{else if .HighlightLabel}}
 <div style="margin:0 0 10px 0;font-size:13px;font-weight:600;color:{{.PrimaryColor}};">{{.HighlightLabel}}</div>
 {{end}}
-{{if .BodyNote}}<p style="margin:0 0 16px 0;font-size:14px;line-height:1.6;color:#374151;">{{.BodyNote}}</p>{{end}}
+{{if .BodyNoteHTML}}<p style="margin:0 0 16px 0;font-size:14px;line-height:1.6;color:#374151;">{{.BodyNoteHTML}}</p>{{else if .BodyNote}}<p style="margin:0 0 16px 0;font-size:14px;line-height:1.6;color:#374151;">{{.BodyNote}}</p>{{end}}
 {{if .SecurityNotice}}<p style="margin:0;padding:12px 14px;background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;font-size:13px;line-height:1.55;color:#92400E;">{{.SecurityNotice}}</p>{{end}}
 </td>
 </tr>
@@ -391,7 +428,7 @@ var masterHTMLTemplate = htmltemplate.Must(htmltemplate.New("mail-master").Parse
 </body>
 </html>`))
 
-func renderStructuredMasterHTML(locale string, st StructuredTemplate, brand BrandProfile, vars map[string]string) (string, error) {
+func renderStructuredMasterHTML(sceneCode, locale string, st StructuredTemplate, brand BrandProfile, vars map[string]string) (string, error) {
 	data := masterTemplateData{
 		Locale:         locale,
 		BrandName:      brand.BrandName,
@@ -401,11 +438,15 @@ func renderStructuredMasterHTML(locale string, st StructuredTemplate, brand Bran
 		Intro:          strings.TrimSpace(substitutePlaceholders(st.Intro, vars, false)),
 		HighlightLabel: strings.TrimSpace(substitutePlaceholders(st.HighlightLabel, vars, false)),
 		HighlightCode:  strings.TrimSpace(vars["code"]),
-		BodyNote:       strings.TrimSpace(substitutePlaceholders(st.BodyNote, vars, false)),
 		SecurityNotice: strings.TrimSpace(substitutePlaceholders(st.SecurityNotice, vars, false)),
 		FooterText:     brand.FooterText,
 		SupportEmail:   brand.SupportEmail,
 		SupportURL:     brand.SupportURL,
+	}
+	if sceneCode == SceneNotificationAlert {
+		data.BodyNoteHTML = htmltemplate.HTML(strings.TrimSpace(substitutePlaceholdersWithSanitizedVar(st.BodyNote, vars, "summary", true)))
+	} else {
+		data.BodyNote = strings.TrimSpace(substitutePlaceholders(st.BodyNote, vars, false))
 	}
 	var buf bytes.Buffer
 	if err := masterHTMLTemplate.Execute(&buf, data); err != nil {

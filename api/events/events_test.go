@@ -33,7 +33,7 @@ func TestInboxEvents_TopicsAndSerialization(t *testing.T) {
 		ActionStatus: "OPEN",
 		CreateTime:   "2026-12-05T01:00:00Z",
 		Recipients: []InboxPushedRecipient{
-			{ID: ID(800000000000000001), RecipientUserID: ID(700000000000000001)},
+			{ID: ID(800000000000000001), RecipientUserID: ID(700000000000000001), SyncSeq: 42},
 		},
 	}
 
@@ -46,6 +46,9 @@ func TestInboxEvents_TopicsAndSerialization(t *testing.T) {
 	}
 	if !strings.Contains(string(rawPushed), `"recipient_user_id":"700000000000000001"`) {
 		t.Fatalf("expected string recipient_user_id, got %s", string(rawPushed))
+	}
+	if !strings.Contains(string(rawPushed), `"sync_seq":42`) {
+		t.Fatalf("expected sync_seq 42, got %s", string(rawPushed))
 	}
 
 	var decodedPushed InboxPushedEvent
@@ -65,6 +68,10 @@ func TestInboxEvents_TopicsAndSerialization(t *testing.T) {
 		HandledAt:       "2026-12-05T01:05:00Z",
 		HandleResult:    "APPROVED",
 		AffectedUserIDs: []ID{ID(700000000000000001), ID(700000000000000002)},
+		SyncSeqs: map[int64]int64{
+			700000000000000001: 43,
+			700000000000000002: 44,
+		},
 	}
 
 	rawResolved, err := json.Marshal(resolved)
@@ -73,6 +80,9 @@ func TestInboxEvents_TopicsAndSerialization(t *testing.T) {
 	}
 	if !strings.Contains(string(rawResolved), `"affected_user_ids":["700000000000000001","700000000000000002"]`) {
 		t.Fatalf("expected string affected_user_ids, got %s", string(rawResolved))
+	}
+	if !strings.Contains(string(rawResolved), `"700000000000000001":43`) {
+		t.Fatalf("expected sync_seqs map entry, got %s", string(rawResolved))
 	}
 
 	var decodedResolved InboxResolvedEvent
@@ -144,5 +154,87 @@ func TestRBACAndNoticeEvents_SerializationAndIDEdgeCases(t *testing.T) {
 
 	if err := json.Unmarshal([]byte(`{"id":true}`), &emptyNotice); err == nil {
 		t.Fatal("expected error when unmarshaling boolean into ID")
+	}
+}
+
+func TestWave1Events_TopicsAndSerialization(t *testing.T) {
+	if TopicSessionRevoked != "blade.auth.session.revoked" {
+		t.Fatalf("unexpected TopicSessionRevoked: %q", TopicSessionRevoked)
+	}
+	if TopicNoticeDeleted != "blade.desk.notice.deleted" {
+		t.Fatalf("unexpected TopicNoticeDeleted: %q", TopicNoticeDeleted)
+	}
+	if TopicPaymentUpdated != "blade.commerce.payment.updated" {
+		t.Fatalf("unexpected TopicPaymentUpdated: %q", TopicPaymentUpdated)
+	}
+
+	revoked := SessionRevokedEvent{
+		TenantID:    "100001",
+		UserID:      ID(900000000000000010),
+		SessionID:   "sess-abc",
+		TokenDigest: "0123456789abcdef0123456789abcdef",
+		Reason:      "logout",
+		RevokedAt:   "2026-12-23T03:00:00.123456789Z",
+	}
+	rawRevoked, err := json.Marshal(revoked)
+	if err != nil {
+		t.Fatalf("marshal SessionRevokedEvent failed: %v", err)
+	}
+	if !strings.Contains(string(rawRevoked), `"user_id":"900000000000000010"`) {
+		t.Fatalf("expected string user_id, got %s", string(rawRevoked))
+	}
+	var decodedRevoked SessionRevokedEvent
+	if err := json.Unmarshal(rawRevoked, &decodedRevoked); err != nil {
+		t.Fatalf("unmarshal SessionRevokedEvent failed: %v", err)
+	}
+	if !reflect.DeepEqual(revoked, decodedRevoked) {
+		t.Fatalf("decoded SessionRevokedEvent mismatch: got %+v want %+v", decodedRevoked, revoked)
+	}
+
+	deleted := NoticeDeletedEvent{
+		TenantID:  "100001",
+		NoticeIDs: []ID{ID(9007199254740993), ID(9007199254740994)},
+		DeletedAt: "2026-12-23T03:01:00Z",
+	}
+	rawDeleted, err := json.Marshal(deleted)
+	if err != nil {
+		t.Fatalf("marshal NoticeDeletedEvent failed: %v", err)
+	}
+	if !strings.Contains(string(rawDeleted), `"notice_ids":["9007199254740993","9007199254740994"]`) {
+		t.Fatalf("expected string notice_ids, got %s", string(rawDeleted))
+	}
+	var decodedDeleted NoticeDeletedEvent
+	if err := json.Unmarshal(rawDeleted, &decodedDeleted); err != nil {
+		t.Fatalf("unmarshal NoticeDeletedEvent failed: %v", err)
+	}
+	if !reflect.DeepEqual(deleted, decodedDeleted) {
+		t.Fatalf("decoded NoticeDeletedEvent mismatch: got %+v want %+v", decodedDeleted, deleted)
+	}
+
+	payment := PaymentUpdatedEvent{
+		TenantID:    "100001",
+		BuyerID:     ID(700000000000000099),
+		BizType:     "DIRECT_PURCHASE",
+		BizID:       ID(800000000000000088),
+		State:       "COMPLETED",
+		CreditState: "",
+		OrderID:     ID(800000000000000077),
+		UpdatedAt:   "2026-12-23T03:02:00.000000001Z",
+	}
+	rawPayment, err := json.Marshal(payment)
+	if err != nil {
+		t.Fatalf("marshal PaymentUpdatedEvent failed: %v", err)
+	}
+	if !strings.Contains(string(rawPayment), `"buyer_id":"700000000000000099"`) ||
+		!strings.Contains(string(rawPayment), `"biz_id":"800000000000000088"`) ||
+		!strings.Contains(string(rawPayment), `"order_id":"800000000000000077"`) {
+		t.Fatalf("expected string snowflake IDs, got %s", string(rawPayment))
+	}
+	var decodedPayment PaymentUpdatedEvent
+	if err := json.Unmarshal(rawPayment, &decodedPayment); err != nil {
+		t.Fatalf("unmarshal PaymentUpdatedEvent failed: %v", err)
+	}
+	if !reflect.DeepEqual(payment, decodedPayment) {
+		t.Fatalf("decoded PaymentUpdatedEvent mismatch: got %+v want %+v", decodedPayment, payment)
 	}
 }

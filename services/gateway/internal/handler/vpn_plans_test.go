@@ -46,6 +46,15 @@ type vpnPlanMock struct {
 	getPlanErr      error
 	listVersionsErr error
 	lastList        *v1.ListPlansRequest
+	lastInbounds    *v1.PlanIDRequest
+}
+
+func (m *vpnPlanMock) ListPlanInboundOptions(_ context.Context, in *v1.PlanIDRequest, _ ...grpc.CallOption) (*v1.PlanInboundOptions, error) {
+	m.lastInbounds = in
+	return &v1.PlanInboundOptions{Panels: []*v1.PlanInboundPanel{{
+		Name: "HK", Synced: true, Scope: &v1.PlanInboundScope{PanelId: 9223372036854775806, Protocol: "vless",
+			Nodes: []*v1.PlanInboundNode{{Id: 9223372036854775805, Tag: "香港"}}},
+	}}}, nil
 }
 
 func (m *vpnPlanMock) ListPlans(_ context.Context, in *v1.ListPlansRequest, _ ...grpc.CallOption) (*v1.ListPlansResponse, error) {
@@ -159,8 +168,17 @@ func TestVPNPlanRoutes(t *testing.T) {
 	out = call(http.MethodPost, "/create", strings.Replace(create, `,"poolKey":"hk"`, "", 1), 7)
 	require.Contains(t, out.Body.String(), `"success":true`)
 	require.Empty(t, mock.create.GetTerms().GetPoolKey())
-	out = call(http.MethodPost, "/draft", "{"+revision+","+form+"}", 7)
+	const selection = `"inboundSelection":{"panelId":"9223372036854775806","inboundIds":["9223372036854775805"]}`
+	require.Equal(t, http.StatusForbidden, call(http.MethodGet, "/inbound-options?id=9223372036854775807", "", 8).Code)
+	require.Nil(t, mock.lastInbounds)
+	out = call(http.MethodGet, "/inbound-options?id=9223372036854775807", "", 7)
+	require.EqualValues(t, 9223372036854775807, mock.lastInbounds.GetId())
+	require.Contains(t, out.Body.String(), `"panelId":"9223372036854775806"`)
+	require.Contains(t, out.Body.String(), `"id":"9223372036854775805"`)
+	out = call(http.MethodPost, "/draft", "{"+revision+","+form+","+selection+"}", 7)
 	require.NotNil(t, mock.edit, out.Body.String())
+	require.EqualValues(t, 9223372036854775806, mock.edit.GetInboundSelection().GetPanelId())
+	require.Equal(t, []int64{9223372036854775805}, mock.edit.GetInboundSelection().GetInboundIds())
 	require.Contains(t, out.Body.String(), "套餐已变化，请刷新后重试")
 	out = call(http.MethodPost, "/publish", "{"+revision+"}", 7)
 	require.NotNil(t, mock.publish, out.Body.String())

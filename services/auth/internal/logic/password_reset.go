@@ -270,6 +270,7 @@ func (s *EmailLogic) ConfirmPasswordReset(ctx context.Context, req *authv1.Confi
 	}
 
 	var resetAccount string
+	var resetUserID int64
 	err = db.Transaction(func(tx *gorm.DB) error {
 		user, owner, err := lockSessionOwner(ctx, tx, tenantID, pending.UserID.Int64())
 		if err != nil {
@@ -307,6 +308,7 @@ func (s *EmailLogic) ConfirmPasswordReset(ctx context.Context, req *authv1.Confi
 			return err
 		}
 		resetAccount = user.Account
+		resetUserID = user.ID.Int64()
 		return nil
 	})
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -318,6 +320,7 @@ func (s *EmailLogic) ConfirmPasswordReset(ctx context.Context, req *authv1.Confi
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	NewTokenLogic(cleanup, s.svcCtx).GetLoginProtector().ClearFailures(cleanup, tenantID, resetAccount)
+	s.svcCtx.PublishSessionRevoked(cleanup, tenantID, resetUserID, "", "password_reset")
 	return &authv1.ConfirmPasswordResetResponse{Reset_: true}, nil
 }
 

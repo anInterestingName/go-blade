@@ -11,13 +11,17 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-blade/api/events"
 	vpnv1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/health"
 	"github.com/go-blade/pkg/mq"
 	pkgredis "github.com/go-blade/pkg/redis"
 	pkgrpc "github.com/go-blade/pkg/rpc"
+	"github.com/go-blade/pkg/sse"
+	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/services/gateway/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 type countingBroker struct {
@@ -286,4 +290,252 @@ func TestServiceContext_PermAndUserIdentityCacheConfigAndEpochInvalidation(t *te
 		_, hitID, _ := s.UserIdentityCache.GetInScope(ctx, "000000", "1")
 		return !hitPerm && !hitID
 	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestServiceContext_RealtimeSubscribersIsolationAndKick(t *testing.T) {
+	broker := mq.NewMemoryBroker(mq.Config{Driver: mq.DriverMemory, ServiceName: "svc-realtime-test"})
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+
+	cfg := config.Config{Auth: config.AuthConfig{AccessSecret: "gateway-svc-realtime-secret-key"}}
+	s := NewServiceContext(cfg, broker)
+	t.Cleanup(s.Close)
+	require.NotNil(t, s.SSEHub)
+
+	t1Ctx := tenant.WithTenant(context.Background(), "100001")
+	t2Ctx := tenant.WithTenant(context.Background(), "200002")
+
+	// 1. payment.updated 严格单播给 BuyerID，且校验 ev.TenantID == msg.TenantID
+	buyer, unregBuyer := s.SSEHub.RegisterWithSession("100001", 10, "s-buyer")
+	defer unregBuyer()
+	peer, unregPeer := s.SSEHub.RegisterWithSession("100001", 11, "s-peer")
+	defer unregPeer()
+	otherTenant, unregOther := s.SSEHub.RegisterWithSession("200002", 10, "s-other")
+	defer unregOther()
+
+	// 租户不一致的消息必须被丢弃
+	require.NoError(t, broker.Publish(t2Ctx, events.TopicPaymentUpdated, events.PaymentUpdatedEvent{
+		TenantID: "100001",
+		BuyerID:  10,
+		BizType:  "RECHARGE",
+		BizID:    501,
+		State:    "PAID",
+	}))
+	time.Sleep(30 * time.Millisecond)
+	assert.Empty(t, buyer.Events)
+
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicPaymentUpdated, events.PaymentUpdatedEvent{
+		TenantID:    "100001",
+		BuyerID:     10,
+		BizType:     "RECHARGE",
+		BizID:       501,
+		State:       "CREDITED",
+		CreditState: "CREDITED",
+		UpdatedAt:   "2026-12-23T03:00:00Z",
+	}))
+	select {
+	case ev := <-buyer.Events:
+		assert.Equal(t, "payment.updated", ev.Event)
+		assert.Contains(t, string(ev.Format()), `"biz_id":"501"`)
+	case <-time.After(time.Second):
+		t.Fatal("buyer should receive payment.updated")
+	}
+	assert.Empty(t, peer.Events)
+	assert.Empty(t, otherTenant.Events)
+
+	// 2. notice.deleted 按租户广播且防跨租户伪造
+	require.NoError(t, broker.Publish(t2Ctx, events.TopicNoticeDeleted, events.NoticeDeletedEvent{
+		TenantID:  "100001",
+		NoticeIDs: []events.ID{901},
+	}))
+	time.Sleep(30 * time.Millisecond)
+	assert.Empty(t, buyer.Events)
+
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicNoticeDeleted, events.NoticeDeletedEvent{
+		TenantID:  "100001",
+		NoticeIDs: []events.ID{901, 902},
+		DeletedAt: "2026-12-23T03:01:00Z",
+	}))
+	for _, c := range []*struct{ ch <-chan sse.Event }{{buyer.Events}, {peer.Events}} {
+		select {
+		case ev := <-c.ch:
+			assert.Equal(t, "notice.deleted", ev.Event)
+			assert.Contains(t, string(ev.Format()), `"901"`)
+		case <-time.After(time.Second):
+			t.Fatal("tenant client should receive notice.deleted")
+		}
+	}
+	assert.Empty(t, otherTenant.Events)
+
+	// 3. inbox.message 与 inbox.resolved 携带各接收人 sync_seq
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicInboxPushed, events.InboxPushedEvent{
+		TenantID: "100001",
+		Title:    "新待办",
+		Recipients: []events.InboxPushedRecipient{
+			{ID: 700, RecipientUserID: 10, SyncSeq: 12},
+		},
+	}))
+	select {
+	case ev := <-buyer.Events:
+		assert.Equal(t, "inbox.message", ev.Event)
+		assert.Contains(t, string(ev.Format()), `"sync_seq":12`)
+	case <-time.After(time.Second):
+		t.Fatal("buyer should receive inbox.message with sync_seq")
+	}
+	assert.Empty(t, peer.Events)
+
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicInboxResolved, events.InboxResolvedEvent{
+		TenantID:        "100001",
+		BizType:         "PAYMENT_REFUND",
+		BizID:           800,
+		AffectedUserIDs: []events.ID{10, 11},
+		SyncSeqs:        map[int64]int64{10: 13, 11: 14},
+	}))
+	select {
+	case ev := <-buyer.Events:
+		assert.Equal(t, "inbox.resolved", ev.Event)
+		assert.Contains(t, string(ev.Format()), `"sync_seq":13`)
+	case <-time.After(time.Second):
+		t.Fatal("buyer should receive inbox.resolved with sync_seq=13")
+	}
+	select {
+	case ev := <-peer.Events:
+		assert.Equal(t, "inbox.resolved", ev.Event)
+		assert.Contains(t, string(ev.Format()), `"sync_seq":14`)
+	case <-time.After(time.Second):
+		t.Fatal("peer should receive inbox.resolved with sync_seq=14")
+	}
+
+	// 4. TopicSessionRevoked 精准踢线
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicSessionRevoked, events.SessionRevokedEvent{
+		TenantID:  "100001",
+		UserID:    10,
+		SessionID: "s-buyer",
+		Reason:    "logout",
+	}))
+	require.Eventually(t, func() bool {
+		select {
+		case <-buyer.Done:
+			return true
+		default:
+			return false
+		}
+	}, time.Second, 5*time.Millisecond)
+	select {
+	case <-peer.Done:
+		t.Fatal("peer must remain connected when buyer session is revoked")
+	default:
+	}
+
+	// 5. TopicRBACChanged 独立踢线订阅者：save_user 不踢线，delete_users / reset_password / user_disabled 踢线
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicRBACChanged, events.RBACChangedEvent{
+		TenantID: "100001",
+		Action:   "save_user",
+		UserIDs:  []int64{11},
+	}))
+	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-peer.Done:
+		t.Fatal("ordinary save_user must not kick SSE connection")
+	default:
+	}
+
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicRBACChanged, events.RBACChangedEvent{
+		TenantID: "100001",
+		Action:   "user_disabled",
+		UserIDs:  []int64{11},
+	}))
+	require.Eventually(t, func() bool {
+		select {
+		case <-peer.Done:
+			return true
+		default:
+			return false
+		}
+	}, time.Second, 5*time.Millisecond)
+
+	// 跨租户不受影响
+	select {
+	case <-otherTenant.Done:
+		t.Fatal("otherTenant must remain connected")
+	default:
+	}
+
+	// 6. password_changed 踢线与 user_disabled/password_changed 单用户精准缓存失效验证
+	peerReconn, unregPeerReconn := s.SSEHub.RegisterWithSession("100001", 11, "s-peer-2")
+	defer unregPeerReconn()
+	require.NoError(t, broker.Publish(t1Ctx, events.TopicRBACChanged, events.RBACChangedEvent{
+		TenantID: "100001",
+		Action:   "password_changed",
+		UserIDs:  []int64{11},
+	}))
+	require.Eventually(t, func() bool {
+		select {
+		case <-peerReconn.Done:
+			return true
+		default:
+			return false
+		}
+	}, time.Second, 5*time.Millisecond)
+	select {
+	case ev := <-peerReconn.Events:
+		assert.Equal(t, "session.revoked", ev.Event)
+		assert.Contains(t, string(ev.Format()), `"reason":"password_changed"`)
+	default:
+		t.Fatal("expected session.revoked frame on password_changed")
+	}
+}
+
+func TestInvalidateUserIdentityByEvent_TargetedForDisabledAndPasswordChanged(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+	rds := zeroredis.MustNewRedis(zeroredis.RedisConf{Host: mr.Addr(), Type: zeroredis.NodeType})
+	pkgredis.SetRedis(rds)
+	defer pkgredis.SetRedis(nil)
+
+	idCache := cache.NewCache[UserIdentitySnapshot](cache.Options{
+		Service:            "gateway",
+		Domain:             "user_id_test",
+		Namespace:          "gateway:user_id_test",
+		EnableGlobalEpoch:  true,
+		DefaultTTL:         time.Minute,
+		NegativeTTL:        -1,
+		MaxValueBytes:      4 * 1024,
+		LocalL1TTL:         0,
+		DisableLocalMemory: true,
+		Remote:             rds,
+	})
+	sc := &ServiceContext{UserIdentityCache: idCache}
+	ctx := t.Context()
+
+	_, err = idCache.GetOrLoadInScopeWithGeneration(ctx, "t1", "101", time.Minute, func(context.Context) (UserIdentitySnapshot, error) {
+		return UserIdentitySnapshot{ID: 101, TenantID: "t1", Status: 1}, nil
+	})
+	require.NoError(t, err)
+	_, err = idCache.GetOrLoadInScopeWithGeneration(ctx, "t1", "102", time.Minute, func(context.Context) (UserIdentitySnapshot, error) {
+		return UserIdentitySnapshot{ID: 102, TenantID: "t1", Status: 1}, nil
+	})
+	require.NoError(t, err)
+
+	// user_disabled 与 password_changed 应仅失效目标用户 101，保留无关用户 102 缓存。
+	for _, action := range []string{"user_disabled", "password_changed"} {
+		require.NoError(t, sc.invalidateUserIdentityByEvent(ctx, "t1", events.RBACChangedEvent{
+			TenantID: "t1",
+			Action:   action,
+			UserIDs:  []int64{101},
+		}))
+		var reloaded101, reloaded102 bool
+		_, err = idCache.GetOrLoadInScopeWithGeneration(ctx, "t1", "101", time.Minute, func(context.Context) (UserIdentitySnapshot, error) {
+			reloaded101 = true
+			return UserIdentitySnapshot{ID: 101, TenantID: "t1", Status: 1}, nil
+		})
+		require.NoError(t, err)
+		_, err = idCache.GetOrLoadInScopeWithGeneration(ctx, "t1", "102", time.Minute, func(context.Context) (UserIdentitySnapshot, error) {
+			reloaded102 = true
+			return UserIdentitySnapshot{ID: 102, TenantID: "t1", Status: 1}, nil
+		})
+		require.NoError(t, err)
+		assert.True(t, reloaded101, "action %s must invalidate target user 101", action)
+		assert.False(t, reloaded102, "action %s must NOT invalidate unrelated user 102", action)
+	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/go-blade/pkg/jwt"
 	"github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/rpc/rpctest"
+	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/go-blade/pkg/xerr"
 	ct "github.com/go-blade/services/commerce/testkit"
@@ -150,29 +151,40 @@ func newVPNLifecycleHarness(t *testing.T) *vpnLifecycleHarness {
 		Password:       "lifecycle-panel-secret",
 	})
 	require.NoError(t, err)
+	catalog, err := vpn.RefreshPanelInbounds(platform, &v1.PanelIDRequest{Id: boundPanel.Id})
+	require.NoError(t, err)
+	nodeID := make(map[string]int64)
+	for _, node := range catalog.GetRecords() {
+		nodeID[node.Tag] = node.Id
+	}
+	require.NoError(t, panelInbounds(platform, db, snowflake.ID(boundPanel.Id)).Update("status", inboundPublished).Error)
 
 	createPublishedPlan := func(code, name string, tier, days int32, quotaBytes int64) *v1.PlanView {
+		terms := &v1.PlanTerms{Name: name, DurationDays: days, QuotaBytes: quotaBytes, Tier: tier}
 		created, cErr := vpn.CreatePlan(operator, &v1.CreatePlanRequest{
-			Code: code,
-			Terms: &v1.PlanTerms{
-				Name:         name,
-				DurationDays: days,
-				QuotaBytes:   quotaBytes,
-				Tier:         tier,
-			},
+			Code: code, Terms: terms,
 		})
 		require.NoError(t, cErr)
-		pub, pErr := vpn.PublishPlan(operator, &v1.PlanRevisionRequest{Id: created.Id, Revision: created.Revision})
-		require.NoError(t, pErr)
 		defaultForNew := true
 		_, bErr := vpn.SetPanelPlanBinding(platform, &v1.SetPanelPlanBindingRequest{
 			PanelId:       boundPanel.Id,
-			PlanId:        pub.Id,
+			PlanId:        created.Id,
 			TenantId:      "shop",
 			Enabled:       true,
 			DefaultForNew: &defaultForNew,
 		})
 		require.NoError(t, bErr)
+		nodes := []int64{nodeID["Hong Kong"]}
+		if tier > 1 {
+			nodes = append(nodes, nodeID["United States"])
+		}
+		draft, err := vpn.SavePlanDraft(operator, &v1.SavePlanDraftRequest{
+			Plan: &v1.PlanRevisionRequest{Id: created.Id, Revision: created.Revision}, Terms: terms,
+			InboundSelection: &v1.PlanInboundSelection{PanelId: boundPanel.Id, InboundIds: nodes},
+		})
+		require.NoError(t, err)
+		pub, err := vpn.PublishPlan(operator, &v1.PlanRevisionRequest{Id: draft.Id, Revision: draft.Revision})
+		require.NoError(t, err)
 		return pub
 	}
 
@@ -608,6 +620,10 @@ func TestPostgreSQLVPNLifecycleScenarios(t *testing.T) {
 		require.Equal(t, "upgrade", newSub.ChangeType)
 		require.EqualValues(t, 2, newSub.PlanTier)
 		require.Equal(t, newSub.ExpiresAt, expire)
+		require.Equal(t, root.VPNAccountID, newSub.VPNAccountID)
+		cur := h.mine(tok)["summary"].(map[string]any)["currentPeriod"].(map[string]any)
+		require.Equal(t, "confirmed", cur["nodeState"])
+		require.Equal(t, []any{"Hong Kong", "United States"}, cur["nodeNames"])
 	})
 
 	t.Run("场景4_先退未生效续期再升档与LIFO回退", func(t *testing.T) {
@@ -712,6 +728,8 @@ func TestPostgreSQLVPNLifecycleScenarios(t *testing.T) {
 		require.EqualValues(t, 50000, quota)
 		require.EqualValues(t, root.ExpiresAt, expire)
 		require.EqualValues(t, 0, h.panel.resets.Load())
+		before := h.mine(tok)["summary"].(map[string]any)["currentPeriod"].(map[string]any)
+		require.Equal(t, []any{"Hong Kong", "United States"}, before["nodeNames"])
 
 		// 2. 降档排期期间叠加续费 / 升档 / 再降档均被拦截（downgrade_pending）
 		for _, sku := range []string{h.highSKU, h.ultraSKU, h.lowSKU} {
@@ -765,6 +783,9 @@ func TestPostgreSQLVPNLifecycleScenarios(t *testing.T) {
 		require.EqualValues(t, 1, cur["planTier"])
 		require.Equal(t, "10000", cur["quotaBytes"])
 		require.Equal(t, "0", cur["usedBytes"])
+		require.Equal(t, "confirmed", cur["nodeState"])
+		require.Equal(t, []any{"Hong Kong"}, cur["nodeNames"])
+		require.EqualValues(t, 1, h.panel.creates.Load())
 	})
 
 	t.Run("场景6_异步续期取消与双Worker退款闭环", func(t *testing.T) {

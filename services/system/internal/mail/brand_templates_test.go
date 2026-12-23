@@ -128,7 +128,7 @@ func TestTemplates_ListSaveSanitizePreviewResetAndOptimisticLock(t *testing.T) {
 	// 1. ListTemplates 默认返回全部 5 场景 × 双语 = 10 条内置模板与变量契约。
 	listResp, err := env.svc.ListTemplates(ctx, "000000", "", "")
 	require.NoError(t, err)
-	require.Len(t, listResp.GetRecords(), 10)
+	require.Len(t, listResp.GetRecords(), 14)
 	for _, rec := range listResp.GetRecords() {
 		require.False(t, rec.GetIsCustomized())
 		require.Zero(t, rec.GetId())

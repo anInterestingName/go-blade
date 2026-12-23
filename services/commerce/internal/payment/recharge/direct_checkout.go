@@ -657,7 +657,7 @@ func checkDirectVPNConfirmation(checked *DirectPurchaseVerification, raw string)
 	case "plan_conflict", "plan_change_scheduled", "product_conflict":
 		return domain.Fail(xerr.CommerceVPNPlanConflict)
 	case "commerce_fulfillment_disabled", "version_not_found", "version_unavailable", "account_unavailable",
-		"account_panel_mismatch", "panel_unavailable", "default_panel_required", "schedule_limit":
+		"account_panel_mismatch", "panel_unavailable", "default_panel_required", "schedule_limit", "inbound_unavailable":
 		return domain.Fail(xerr.CommerceNotSaleable)
 	default:
 		return domain.Fail(xerr.CommerceUnavailable)

@@ -513,7 +513,7 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 		require.False(t, worked)
 		require.Empty(t, logs.Entries())
 
-		// 仅有流量周期任务到期（订阅队列为空），且已过有效期直接更新为 trafficElapsed。
+		// 停机错过已准备周期时，先结束过期任务，后续周期才能接管账户。
 		expiredAt := now.Add(-time.Hour).Unix()
 		trafficDB := openVPNStubDB(t, &vpnStubSQLHandler{
 			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
@@ -525,8 +525,8 @@ func TestVPNWorkerPanelAndConfirmFailuresLogSanitized(t *testing.T) {
 					}, nil
 				case strings.Contains(query, "lease_token"):
 					return &vpnStubRows{
-						cols: []string{"id", "tenant_id", "panel_key", "traffic_state", "expires_at", "lease_token"},
-						data: [][]driver.Value{{int64(9001), "shop", panelKey, int64(trafficPending), expiredAt, int64(1)}},
+						cols: []string{"id", "tenant_id", "panel_key", "traffic_state", "reset_state", "expires_at", "lease_token"},
+						data: [][]driver.Value{{int64(9001), "shop", panelKey, int64(trafficPrepared), int64(resetPending), expiredAt, int64(1)}},
 					}, nil
 				default:
 					return &vpnStubRows{cols: []string{"id", "tenant_id", "status"}}, nil

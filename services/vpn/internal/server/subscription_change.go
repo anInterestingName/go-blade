@@ -26,6 +26,9 @@ func (s *Server) processUpgradeSubscription(ctx context.Context, row subscriptio
 			s.rejectSubscription(ctx, row, "unsupported_panel_version")
 			return nil
 		}
+		if allowed, err := s.checkQueuedSubscriptionInbounds(ctx, panel, row); !allowed || err != nil {
+			return err
+		}
 		s.dispatchUpgradeSubscription(ctx, row, panel, writer)
 		return nil
 	case subscriptionSending, subscriptionUncertain:
@@ -70,6 +73,10 @@ func (s *Server) dispatchUpgradeSubscription(ctx context.Context, row subscripti
 		return
 	}
 	if err != nil {
+		return
+	}
+	if row.InboundTags != nil && !subscriptionAccountMatches(row, account, snapshot) {
+		s.rejectSubscription(ctx, row, "account_identity_changed")
 		return
 	}
 	resetState, resetPreOffset, ok := prepareResetFields(snapshot)
@@ -164,23 +171,33 @@ func (s *Server) applyUpgradeSubscription(ctx context.Context, row subscription,
 	}
 	account, err := s.subscriptionAccount(ctx, row)
 	if err != nil {
+		if row.InboundTags != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			s.markScopedSubscriptionUncertain(ctx, row, errSubscriptionAccountChanged)
+		}
 		return
 	}
 	quota := row.QuotaBytes
-	change := marzban.AccountChange{QuotaBytes: &quota, ExpiresAt: &row.ExpiresAt, DisableAutomaticReset: true}
+	change := marzban.AccountChange{QuotaBytes: &quota, ExpiresAt: &row.ExpiresAt, DisableAutomaticReset: true, Inbounds: row.inboundTarget()}
 	if account.isFrozen() {
 		if !s.verifyFrozenSubscriptionApplied(ctx, &row, panel, account, fresh, change) {
 			return
 		}
 	} else if row.ExpiresAt > time.Now().Unix() {
-		if row.ResetState == resetPending {
-			snapOpt, err = s.executeResetTraffic(ctx, &row, panel, writer, account, snapOpt)
-		}
-		if err == nil && (snapOpt == nil || !change.Matches(*snapOpt)) {
-			_, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+		if row.InboundTags != nil {
+			err = s.applyScopedPeriod(ctx, &row, panel, writer, account, change, snapOpt)
+		} else {
+			if row.ResetState == resetPending {
+				snapOpt, err = s.executeResetTraffic(ctx, &row, panel, writer, account, snapOpt)
+			}
+			if err == nil && (snapOpt == nil || !change.Matches(*snapOpt)) {
+				_, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
+			}
 		}
 	} else {
 		snapshot, readErr := panel.Account(ctx, account.Username)
+		if row.InboundTags != nil && !s.verifyElapsedScopedPeriod(ctx, row, account, change, snapshot, readErr) {
+			return
+		}
 		if readErr != nil || snapshot.CreatedAt != account.RemoteCreatedAt || !change.Matches(snapshot) {
 			return
 		}
@@ -196,6 +213,10 @@ func (s *Server) applyUpgradeSubscription(ctx context.Context, row subscription,
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
 	if err != nil {
+		if row.InboundTags != nil {
+			s.handleScopedPeriodWriteError(save, row, fresh, err)
+			return
+		}
 		if fresh && !errors.Is(err, marzban.ErrWriteNotSent) && (errors.Is(err, marzban.ErrWriteRejected) ||
 			err == marzban.ErrUnsafeChange || errors.Is(err, marzban.ErrNotFound)) {
 			s.rejectSubscription(save, row, "panel_rejected")
@@ -235,6 +256,7 @@ func (s *Server) applyUpgradeSubscription(ctx context.Context, row subscription,
 			"service_expires_at": row.ExpiresAt,
 			"remote_created_at":  account.RemoteCreatedAt,
 			"reset_state":        row.ResetState,
+			"failure_code":       "",
 			"next_attempt":       nil,
 			"lease_token":        0,
 		})

@@ -32,6 +32,8 @@ type Config struct {
 	Resource *rpc.ClientConfig `json:"resource,optional"`
 	// Desk 是可选工作台通知服务，Nacos 模式下默认按逻辑服务名 desk 发现。
 	Desk *rpc.ClientConfig `json:"desk,optional"`
+	// UseUnifiedNotification 控制是否切换至统一通知中台 DispatchEvent 路径（缺省为 true；置为 false 可灰度回退旧 SendTargetedNotification）。
+	UseUnifiedNotification *bool `json:"useUnifiedNotification,optional"`
 	// Settings 配置商城调用 System 运行时设置所需的凭证。
 	Settings *RuntimeSettingsConfig `json:"settings,optional"`
 	// AccountRoster 配置读取经营租户用户目录和自动开户的服务凭证。
@@ -206,9 +208,19 @@ func (c BackgroundJobsConfig) ReconciliationInterval() time.Duration {
 	return time.Duration(c.ReconciliationIntervalSeconds) * time.Second
 }
 
+// IsUseUnifiedNotification 返回是否启用统一通知中台 DispatchEvent 路径（缺省为 true）。
+func (c Config) IsUseUnifiedNotification() bool {
+	return c.UseUnifiedNotification == nil || *c.UseUnifiedNotification
+}
+
 // IsRefundNotifyCompensateEnabled 返回是否允许运行退款待审核通知 24 小时补偿任务（缺省为 true）。
 func (c BackgroundJobsConfig) IsRefundNotifyCompensateEnabled() bool {
 	return c.RefundNotifyCompensateEnabled == nil || *c.RefundNotifyCompensateEnabled
+}
+
+// IsRefundNotifyCompensateExplicitlyEnabled 返回是否显式配置了开启退款待审核通知 24 小时补偿任务。
+func (c BackgroundJobsConfig) IsRefundNotifyCompensateExplicitlyEnabled() bool {
+	return c.RefundNotifyCompensateEnabled != nil && *c.RefundNotifyCompensateEnabled
 }
 
 // RefundNotifyCompensateInterval 返回生效的退款待审核通知补偿周期（默认 120 秒 / 2 分钟）。

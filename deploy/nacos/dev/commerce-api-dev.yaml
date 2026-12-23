@@ -38,7 +38,9 @@ DB:
   Driver: postgres
   LogLevel: error
 MQ:
-  Enabled: false
+  Enabled: true
+  Driver: redis
+  ServiceName: service-commerce
 
 # 商城后台周期任务（经独立 river_commerce Schema 选主调度，Schema 由部署期 scripts/cmd/migrate 迁移）。
 BackgroundJobs:

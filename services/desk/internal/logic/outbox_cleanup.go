@@ -12,6 +12,7 @@ import (
 	"github.com/go-blade/pkg/metrics"
 	"github.com/go-blade/pkg/mq"
 	"github.com/go-blade/services/desk/internal/config"
+	"github.com/go-blade/services/desk/internal/notification"
 	"github.com/go-blade/services/desk/internal/svc"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -38,7 +39,8 @@ func (OutboxCleanupArgs) Kind() string {
 func HasEnabledDeskBackgroundJobs(cfg config.Config) bool {
 	return cfg.OutboxCleanup.IsEnabled() ||
 		cfg.ReportSessionCleanup.IsEnabled() ||
-		cfg.InboxCleanup.IsEnabled()
+		cfg.InboxCleanup.IsEnabled() ||
+		cfg.NotifRetentionCleanup.IsEnabled()
 }
 
 // RegisterOutboxCleanupWorker 将公共无状态 mq.OutboxCleaner 注册为 RiverRuntime（river_desk）周期 Worker。
@@ -177,6 +179,20 @@ func WithDeskCleanerClock(fn func() time.Time) DeskBackgroundOption {
 	}
 }
 
+// DeskRiverQueues 返回 river_desk 的 4 条优先级隔离队列配置（notif_realtime=8、notif_email=4、notif_webhook=4、default=配置并发或2）。
+func DeskRiverQueues(cfg config.RiverConfig) map[string]river.QueueConfig {
+	defaultWorkers := cfg.MaxWorkers
+	if defaultWorkers <= 0 {
+		defaultWorkers = 2
+	}
+	return map[string]river.QueueConfig{
+		notification.RiverQueueRealtime: {MaxWorkers: 8},
+		notification.RiverQueueEmail:    {MaxWorkers: 4},
+		notification.RiverQueueWebhook:  {MaxWorkers: 4},
+		river.QueueDefault:              {MaxWorkers: defaultWorkers},
+	}
+}
+
 // StartDeskBackgroundJobs 按需启动 desk 服务的后台周期任务运行时并接入优雅停机生命周期。
 // 默认 OutboxCleanup.Enabled=false 时直接返回空句柄且不启动任何协程；
 // 显式开启后在 PostgreSQL + PGX 池路径下使用 RiverRuntime（river_desk），非 PostgreSQL / nil 池路径下回退至轻量 Scheduler。
@@ -213,7 +229,7 @@ func StartDeskBackgroundJobs(
 	rt, err := job.NewRiverRuntime(pool, job.RiverRuntimeConfig{
 		Schema:            svcCtx.Config.River.EffectiveSchema(),
 		ServiceName:       "desk",
-		Queues:            map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: svcCtx.Config.River.EffectiveMaxWorkers()}},
+		Queues:            DeskRiverQueues(svcCtx.Config.River),
 		FetchCooldown:     resolved.fetchCooldown,
 		FetchPollInterval: resolved.fetchPollInterval,
 		Metrics:           resolved.metricsCollector,
@@ -237,7 +253,7 @@ func StartDeskBackgroundJobs(
 		clockOpts = append(clockOpts, resolved.clock)
 	}
 
-	registrars := make([]DeskRiverRegistrar, 0, 3+len(resolved.extraRegistrars))
+	registrars := make([]DeskRiverRegistrar, 0, 4+len(resolved.extraRegistrars))
 	registrars = append(registrars,
 		func(r *job.RiverRuntime, s *svc.ServiceContext) (string, bool, error) {
 			ok, regErr := RegisterOutboxCleanupWorker(r, s.DB, s.Config.OutboxCleanup, outboxOpts...)
@@ -250,6 +266,10 @@ func StartDeskBackgroundJobs(
 		func(r *job.RiverRuntime, s *svc.ServiceContext) (string, bool, error) {
 			ok, regErr := RegisterInboxCleanupWorker(r, s, clockOpts...)
 			return InboxCleanupRiverKind, ok, regErr
+		},
+		func(r *job.RiverRuntime, s *svc.ServiceContext) (string, bool, error) {
+			ok, regErr := RegisterNotifRetentionCleanupWorker(r, s, clockOpts...)
+			return NotifRetentionCleanupRiverKind, ok, regErr
 		},
 	)
 	registrars = append(registrars, resolved.extraRegistrars...)
@@ -291,7 +311,8 @@ func startDeskFallbackScheduler(
 	outboxEnabled := svcCtx.Config.OutboxCleanup.IsEnabled()
 	reportSessionEnabled := svcCtx.Config.ReportSessionCleanup.IsEnabled()
 	inboxEnabled := svcCtx.Config.InboxCleanup.IsEnabled()
-	if !outboxEnabled && !reportSessionEnabled && !inboxEnabled {
+	notifRetentionEnabled := svcCtx.Config.NotifRetentionCleanup.IsEnabled()
+	if !outboxEnabled && !reportSessionEnabled && !inboxEnabled && !notifRetentionEnabled {
 		return nil, nil, nil
 	}
 
@@ -302,7 +323,7 @@ func startDeskFallbackScheduler(
 
 	scheduler := job.NewScheduler()
 	scheduler.SetServiceName("desk")
-	registered := make([]string, 0, 3)
+	registered := make([]string, 0, 4)
 
 	if outboxEnabled {
 		var outboxOpts []mq.OutboxCleanerOption
@@ -377,6 +398,29 @@ func startDeskFallbackScheduler(
 			return nil, nil, err
 		}
 		registered = append(registered, InboxCleanupTaskName)
+	}
+
+	if notifRetentionEnabled {
+		cleaner := NewNotifRetentionCleaner(svcCtx.DB, svcCtx.Config.NotifRetentionCleanup, clockOpts...)
+		interval := svcCtx.Config.NotifRetentionCleanup.Interval()
+		timeout, _ := deskPeriodicTimings(interval)
+		lockTTL := interval
+		if lockTTL > 10*time.Minute {
+			lockTTL = 10 * time.Minute
+		}
+		if err := scheduler.RegisterInterval(
+			NotifRetentionCleanupTaskName,
+			interval,
+			func(taskCtx context.Context) error {
+				_, err := cleaner.RunOnce(taskCtx)
+				return err
+			},
+			job.WithDistributedLock(true, lockTTL),
+			job.WithTimeout(timeout),
+		); err != nil {
+			return nil, nil, err
+		}
+		registered = append(registered, NotifRetentionCleanupTaskName)
 	}
 
 	scheduler.Start(ctx)

@@ -44,7 +44,9 @@ type NoticeInfo struct {
 	// 创建部门主键 ID
 	CreateDept int64 `protobuf:"varint,9,opt,name=create_dept,json=createDept,proto3" json:"create_dept,omitempty"`
 	// 创建时间
-	CreateTime    string `protobuf:"bytes,10,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	CreateTime string `protobuf:"bytes,10,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 当前登录用户是否已读（按水位线与 blade_notice_read 读扩散计算）
+	IsRead        bool `protobuf:"varint,11,opt,name=is_read,json=isRead,proto3" json:"is_read,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -147,6 +149,13 @@ func (x *NoticeInfo) GetCreateTime() string {
 		return x.CreateTime
 	}
 	return ""
+}
+
+func (x *NoticeInfo) GetIsRead() bool {
+	if x != nil {
+		return x.IsRead
+	}
+	return false
 }
 
 // ListNoticesRequest 分页查询通知公告请求。
@@ -635,8 +644,10 @@ type InboxItem struct {
 	IsRead          bool                   `protobuf:"varint,14,opt,name=is_read,json=isRead,proto3" json:"is_read,omitempty"`
 	ReadTime        string                 `protobuf:"bytes,15,opt,name=read_time,json=readTime,proto3" json:"read_time,omitempty"`
 	CreateTime      string                 `protobuf:"bytes,16,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// 单调递增增量同步游标
+	SyncSeq       int64 `protobuf:"varint,17,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InboxItem) Reset() {
@@ -779,6 +790,13 @@ func (x *InboxItem) GetCreateTime() string {
 		return x.CreateTime
 	}
 	return ""
+}
+
+func (x *InboxItem) GetSyncSeq() int64 {
+	if x != nil {
+		return x.SyncSeq
+	}
+	return 0
 }
 
 // SendTargetedNotificationRequest 内部服务定向投递工作台个人通知请求。
@@ -1441,10 +1459,14 @@ func (x *MarkInboxReadResponse) GetOpenActionCount() int64 {
 
 // NotificationPreference 个人定向通知订阅偏好配置。
 type NotificationPreference struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EventType     string                 `protobuf:"bytes,1,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`
-	InboxEnabled  bool                   `protobuf:"varint,2,opt,name=inbox_enabled,json=inboxEnabled,proto3" json:"inbox_enabled,omitempty"`
-	EmailEnabled  bool                   `protobuf:"varint,3,opt,name=email_enabled,json=emailEnabled,proto3" json:"email_enabled,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	EventType    string                 `protobuf:"bytes,1,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`
+	InboxEnabled bool                   `protobuf:"varint,2,opt,name=inbox_enabled,json=inboxEnabled,proto3" json:"inbox_enabled,omitempty"`
+	EmailEnabled bool                   `protobuf:"varint,3,opt,name=email_enabled,json=emailEnabled,proto3" json:"email_enabled,omitempty"`
+	// 邮件聚合模式（IMMEDIATE | DIGEST_5M | DIGEST_1H）
+	EmailDigestMode string `protobuf:"bytes,4,opt,name=email_digest_mode,json=emailDigestMode,proto3" json:"email_digest_mode,omitempty"`
+	// 是否为强触达事件（为 true 时禁止关闭站内信）
+	Mandatory     bool `protobuf:"varint,5,opt,name=mandatory,proto3" json:"mandatory,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1496,6 +1518,20 @@ func (x *NotificationPreference) GetInboxEnabled() bool {
 func (x *NotificationPreference) GetEmailEnabled() bool {
 	if x != nil {
 		return x.EmailEnabled
+	}
+	return false
+}
+
+func (x *NotificationPreference) GetEmailDigestMode() string {
+	if x != nil {
+		return x.EmailDigestMode
+	}
+	return ""
+}
+
+func (x *NotificationPreference) GetMandatory() bool {
+	if x != nil {
+		return x.Mandatory
 	}
 	return false
 }
@@ -1584,12 +1620,14 @@ func (x *GetNotificationPreferencesResponse) GetRecords() []*NotificationPrefere
 
 // SaveNotificationPreferenceRequest 保存当前登录用户单项事件订阅偏好请求。
 type SaveNotificationPreferenceRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EventType     string                 `protobuf:"bytes,1,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`
-	InboxEnabled  bool                   `protobuf:"varint,2,opt,name=inbox_enabled,json=inboxEnabled,proto3" json:"inbox_enabled,omitempty"`
-	EmailEnabled  bool                   `protobuf:"varint,3,opt,name=email_enabled,json=emailEnabled,proto3" json:"email_enabled,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	EventType    string                 `protobuf:"bytes,1,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`
+	InboxEnabled bool                   `protobuf:"varint,2,opt,name=inbox_enabled,json=inboxEnabled,proto3" json:"inbox_enabled,omitempty"`
+	EmailEnabled bool                   `protobuf:"varint,3,opt,name=email_enabled,json=emailEnabled,proto3" json:"email_enabled,omitempty"`
+	// 邮件聚合模式（IMMEDIATE | DIGEST_5M | DIGEST_1H，留空保持默认 IMMEDIATE）
+	EmailDigestMode string `protobuf:"bytes,4,opt,name=email_digest_mode,json=emailDigestMode,proto3" json:"email_digest_mode,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SaveNotificationPreferenceRequest) Reset() {
@@ -1643,6 +1681,13 @@ func (x *SaveNotificationPreferenceRequest) GetEmailEnabled() bool {
 	return false
 }
 
+func (x *SaveNotificationPreferenceRequest) GetEmailDigestMode() string {
+	if x != nil {
+		return x.EmailDigestMode
+	}
+	return ""
+}
+
 // SaveNotificationPreferenceResponse 返回更新后的个人事件订阅偏好。
 type SaveNotificationPreferenceResponse struct {
 	state         protoimpl.MessageState  `protogen:"open.v1"`
@@ -1688,11 +1733,413 @@ func (x *SaveNotificationPreferenceResponse) GetPreference() *NotificationPrefer
 	return nil
 }
 
+// SyncMyInboxRequest 增量同步当前登录用户个人定向收件箱请求。
+type SyncMyInboxRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 上次已同步到的游标（0 或早于清理边界将触发 full_resync_required）
+	AfterSeq int64 `protobuf:"varint,1,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
+	// 单页拉取上限（默认 50，最大 100）
+	Limit         int64 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SyncMyInboxRequest) Reset() {
+	*x = SyncMyInboxRequest{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncMyInboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncMyInboxRequest) ProtoMessage() {}
+
+func (x *SyncMyInboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncMyInboxRequest.ProtoReflect.Descriptor instead.
+func (*SyncMyInboxRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *SyncMyInboxRequest) GetAfterSeq() int64 {
+	if x != nil {
+		return x.AfterSeq
+	}
+	return 0
+}
+
+func (x *SyncMyInboxRequest) GetLimit() int64 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+// SyncMyInboxResponse 返回收件箱增量变更条目、下一游标与最新未读/待办计数。
+type SyncMyInboxResponse struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Items              []*InboxItem           `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextSeq            int64                  `protobuf:"varint,2,opt,name=next_seq,json=nextSeq,proto3" json:"next_seq,omitempty"`
+	HasMore            bool                   `protobuf:"varint,3,opt,name=has_more,json=hasMore,proto3" json:"has_more,omitempty"`
+	FullResyncRequired bool                   `protobuf:"varint,4,opt,name=full_resync_required,json=fullResyncRequired,proto3" json:"full_resync_required,omitempty"`
+	UnreadCount        int64                  `protobuf:"varint,5,opt,name=unread_count,json=unreadCount,proto3" json:"unread_count,omitempty"`
+	OpenActionCount    int64                  `protobuf:"varint,6,opt,name=open_action_count,json=openActionCount,proto3" json:"open_action_count,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *SyncMyInboxResponse) Reset() {
+	*x = SyncMyInboxResponse{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncMyInboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncMyInboxResponse) ProtoMessage() {}
+
+func (x *SyncMyInboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncMyInboxResponse.ProtoReflect.Descriptor instead.
+func (*SyncMyInboxResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *SyncMyInboxResponse) GetItems() []*InboxItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *SyncMyInboxResponse) GetNextSeq() int64 {
+	if x != nil {
+		return x.NextSeq
+	}
+	return 0
+}
+
+func (x *SyncMyInboxResponse) GetHasMore() bool {
+	if x != nil {
+		return x.HasMore
+	}
+	return false
+}
+
+func (x *SyncMyInboxResponse) GetFullResyncRequired() bool {
+	if x != nil {
+		return x.FullResyncRequired
+	}
+	return false
+}
+
+func (x *SyncMyInboxResponse) GetUnreadCount() int64 {
+	if x != nil {
+		return x.UnreadCount
+	}
+	return 0
+}
+
+func (x *SyncMyInboxResponse) GetOpenActionCount() int64 {
+	if x != nil {
+		return x.OpenActionCount
+	}
+	return 0
+}
+
+// MarkNoticeReadRequest 标记单条公告为已读请求。
+type MarkNoticeReadRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NoticeId      int64                  `protobuf:"varint,1,opt,name=notice_id,json=noticeId,proto3" json:"notice_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MarkNoticeReadRequest) Reset() {
+	*x = MarkNoticeReadRequest{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MarkNoticeReadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MarkNoticeReadRequest) ProtoMessage() {}
+
+func (x *MarkNoticeReadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MarkNoticeReadRequest.ProtoReflect.Descriptor instead.
+func (*MarkNoticeReadRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *MarkNoticeReadRequest) GetNoticeId() int64 {
+	if x != nil {
+		return x.NoticeId
+	}
+	return 0
+}
+
+// MarkNoticeReadResponse 返回标记公告已读后的最新公告未读数。
+type MarkNoticeReadResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UnreadCount   int64                  `protobuf:"varint,1,opt,name=unread_count,json=unreadCount,proto3" json:"unread_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MarkNoticeReadResponse) Reset() {
+	*x = MarkNoticeReadResponse{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MarkNoticeReadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MarkNoticeReadResponse) ProtoMessage() {}
+
+func (x *MarkNoticeReadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MarkNoticeReadResponse.ProtoReflect.Descriptor instead.
+func (*MarkNoticeReadResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *MarkNoticeReadResponse) GetUnreadCount() int64 {
+	if x != nil {
+		return x.UnreadCount
+	}
+	return 0
+}
+
+// MarkAllNoticesReadRequest 将当前登录用户全部有效公告标为已读请求。
+type MarkAllNoticesReadRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MarkAllNoticesReadRequest) Reset() {
+	*x = MarkAllNoticesReadRequest{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MarkAllNoticesReadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MarkAllNoticesReadRequest) ProtoMessage() {}
+
+func (x *MarkAllNoticesReadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MarkAllNoticesReadRequest.ProtoReflect.Descriptor instead.
+func (*MarkAllNoticesReadRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{29}
+}
+
+// MarkAllNoticesReadResponse 返回全部已读后的公告未读数与水位线时间。
+type MarkAllNoticesReadResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UnreadCount   int64                  `protobuf:"varint,1,opt,name=unread_count,json=unreadCount,proto3" json:"unread_count,omitempty"`
+	Watermark     string                 `protobuf:"bytes,2,opt,name=watermark,proto3" json:"watermark,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MarkAllNoticesReadResponse) Reset() {
+	*x = MarkAllNoticesReadResponse{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MarkAllNoticesReadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MarkAllNoticesReadResponse) ProtoMessage() {}
+
+func (x *MarkAllNoticesReadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MarkAllNoticesReadResponse.ProtoReflect.Descriptor instead.
+func (*MarkAllNoticesReadResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *MarkAllNoticesReadResponse) GetUnreadCount() int64 {
+	if x != nil {
+		return x.UnreadCount
+	}
+	return 0
+}
+
+func (x *MarkAllNoticesReadResponse) GetWatermark() string {
+	if x != nil {
+		return x.Watermark
+	}
+	return ""
+}
+
+// GetNoticeUnreadSummaryRequest 查询当前登录用户公告未读数量请求。
+type GetNoticeUnreadSummaryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetNoticeUnreadSummaryRequest) Reset() {
+	*x = GetNoticeUnreadSummaryRequest{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetNoticeUnreadSummaryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetNoticeUnreadSummaryRequest) ProtoMessage() {}
+
+func (x *GetNoticeUnreadSummaryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetNoticeUnreadSummaryRequest.ProtoReflect.Descriptor instead.
+func (*GetNoticeUnreadSummaryRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{31}
+}
+
+// GetNoticeUnreadSummaryResponse 返回当前登录用户公告未读数量。
+type GetNoticeUnreadSummaryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UnreadCount   int64                  `protobuf:"varint,1,opt,name=unread_count,json=unreadCount,proto3" json:"unread_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetNoticeUnreadSummaryResponse) Reset() {
+	*x = GetNoticeUnreadSummaryResponse{}
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetNoticeUnreadSummaryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetNoticeUnreadSummaryResponse) ProtoMessage() {}
+
+func (x *GetNoticeUnreadSummaryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_desk_v1_desk_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetNoticeUnreadSummaryResponse.ProtoReflect.Descriptor instead.
+func (*GetNoticeUnreadSummaryResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_desk_v1_desk_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *GetNoticeUnreadSummaryResponse) GetUnreadCount() int64 {
+	if x != nil {
+		return x.UnreadCount
+	}
+	return 0
+}
+
 var File_api_proto_desk_v1_desk_proto protoreflect.FileDescriptor
 
 const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"\n" +
-	"\x1capi/proto/desk/v1/desk.proto\x12\adesk.v1\x1a!api/proto/blade/v1/contract.proto\"\xbb\x02\n" +
+	"\x1capi/proto/desk/v1/desk.proto\x12\adesk.v1\x1a!api/proto/blade/v1/contract.proto\"\xd4\x02\n" +
 	"\n" +
 	"NoticeInfo\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x12\x1b\n" +
@@ -1708,7 +2155,8 @@ const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"createDept\x12\x1f\n" +
 	"\vcreate_time\x18\n" +
 	" \x01(\tR\n" +
-	"createTime\"t\n" +
+	"createTime\x12\x17\n" +
+	"\ais_read\x18\v \x01(\bR\x06isRead\"t\n" +
 	"\x12ListNoticesRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x03R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x03R\x04size\x12\x14\n" +
@@ -1735,7 +2183,7 @@ const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"\x14DeleteNoticesRequest\x12\x18\n" +
 	"\x03ids\x18\x01 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\x03ids\"3\n" +
 	"\x15DeleteNoticesResponse\x12\x1a\n" +
-	"\baffected\x18\x01 \x01(\x03R\baffected\"\x8e\x04\n" +
+	"\baffected\x18\x01 \x01(\x03R\baffected\"\xa9\x04\n" +
 	"\tInboxItem\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x02id\x122\n" +
 	"\x11recipient_user_id\x18\x02 \x01(\x03B\x06\x9a\xb5\x18\x02(\x01R\x0frecipientUserId\x12\x1d\n" +
@@ -1758,7 +2206,8 @@ const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"\ais_read\x18\x0e \x01(\bR\x06isRead\x12\x1b\n" +
 	"\tread_time\x18\x0f \x01(\tR\breadTime\x12\x1f\n" +
 	"\vcreate_time\x18\x10 \x01(\tR\n" +
-	"createTime\"\xc1\x02\n" +
+	"createTime\x12\x19\n" +
+	"\bsync_seq\x18\x11 \x01(\x03R\asyncSeq\"\xc1\x02\n" +
 	"\x1fSendTargetedNotificationRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x124\n" +
 	"\x12recipient_user_ids\x18\x02 \x03(\x03B\x06\x9a\xb5\x18\x02(\x01R\x10recipientUserIds\x12\x1d\n" +
@@ -1808,29 +2257,54 @@ const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"\x15MarkInboxReadResponse\x12#\n" +
 	"\rupdated_count\x18\x01 \x01(\x03R\fupdatedCount\x12!\n" +
 	"\funread_count\x18\x02 \x01(\x03R\vunreadCount\x12*\n" +
-	"\x11open_action_count\x18\x03 \x01(\x03R\x0fopenActionCount\"\x81\x01\n" +
+	"\x11open_action_count\x18\x03 \x01(\x03R\x0fopenActionCount\"\xcb\x01\n" +
 	"\x16NotificationPreference\x12\x1d\n" +
 	"\n" +
 	"event_type\x18\x01 \x01(\tR\teventType\x12#\n" +
 	"\rinbox_enabled\x18\x02 \x01(\bR\finboxEnabled\x12#\n" +
-	"\remail_enabled\x18\x03 \x01(\bR\femailEnabled\"#\n" +
+	"\remail_enabled\x18\x03 \x01(\bR\femailEnabled\x12*\n" +
+	"\x11email_digest_mode\x18\x04 \x01(\tR\x0femailDigestMode\x12\x1c\n" +
+	"\tmandatory\x18\x05 \x01(\bR\tmandatory\"#\n" +
 	"!GetNotificationPreferencesRequest\"_\n" +
 	"\"GetNotificationPreferencesResponse\x129\n" +
-	"\arecords\x18\x01 \x03(\v2\x1f.desk.v1.NotificationPreferenceR\arecords\"\x94\x01\n" +
+	"\arecords\x18\x01 \x03(\v2\x1f.desk.v1.NotificationPreferenceR\arecords\"\xc0\x01\n" +
 	"!SaveNotificationPreferenceRequest\x12%\n" +
 	"\n" +
 	"event_type\x18\x01 \x01(\tB\x06\x9a\xb5\x18\x02\b\x01R\teventType\x12#\n" +
 	"\rinbox_enabled\x18\x02 \x01(\bR\finboxEnabled\x12#\n" +
-	"\remail_enabled\x18\x03 \x01(\bR\femailEnabled\"e\n" +
+	"\remail_enabled\x18\x03 \x01(\bR\femailEnabled\x12*\n" +
+	"\x11email_digest_mode\x18\x04 \x01(\tR\x0femailDigestMode\"e\n" +
 	"\"SaveNotificationPreferenceResponse\x12?\n" +
 	"\n" +
 	"preference\x18\x01 \x01(\v2\x1f.desk.v1.NotificationPreferenceR\n" +
-	"preference2\x98\r\n" +
-	"\vDeskService\x12\xa4\x01\n" +
-	"\vListNotices\x12\x1b.desk.v1.ListNoticesRequest\x1a\x1c.desk.v1.ListNoticesResponse\"Z\x92\xb5\x18V\n" +
-	"J\n" +
+	"preference\"G\n" +
+	"\x12SyncMyInboxRequest\x12\x1b\n" +
+	"\tafter_seq\x18\x01 \x01(\x03R\bafterSeq\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x03R\x05limit\"\xf6\x01\n" +
+	"\x13SyncMyInboxResponse\x12(\n" +
+	"\x05items\x18\x01 \x03(\v2\x12.desk.v1.InboxItemR\x05items\x12\x19\n" +
+	"\bnext_seq\x18\x02 \x01(\x03R\anextSeq\x12\x19\n" +
+	"\bhas_more\x18\x03 \x01(\bR\ahasMore\x120\n" +
+	"\x14full_resync_required\x18\x04 \x01(\bR\x12fullResyncRequired\x12!\n" +
+	"\funread_count\x18\x05 \x01(\x03R\vunreadCount\x12*\n" +
+	"\x11open_action_count\x18\x06 \x01(\x03R\x0fopenActionCount\">\n" +
+	"\x15MarkNoticeReadRequest\x12%\n" +
+	"\tnotice_id\x18\x01 \x01(\x03B\b\x9a\xb5\x18\x04\b\x01(\x01R\bnoticeId\";\n" +
+	"\x16MarkNoticeReadResponse\x12!\n" +
+	"\funread_count\x18\x01 \x01(\x03R\vunreadCount\"\x1b\n" +
+	"\x19MarkAllNoticesReadRequest\"]\n" +
+	"\x1aMarkAllNoticesReadResponse\x12!\n" +
+	"\funread_count\x18\x01 \x01(\x03R\vunreadCount\x12\x1c\n" +
+	"\twatermark\x18\x02 \x01(\tR\twatermark\"\x1f\n" +
+	"\x1dGetNoticeUnreadSummaryRequest\"C\n" +
+	"\x1eGetNoticeUnreadSummaryResponse\x12!\n" +
+	"\funread_count\x18\x01 \x01(\x03R\vunreadCount2\xf3\x11\n" +
+	"\vDeskService\x12\xc3\x01\n" +
+	"\vListNotices\x12\x1b.desk.v1.ListNoticesRequest\x1a\x1c.desk.v1.ListNoticesResponse\"y\x92\xb5\x18u\n" +
+	"o\n" +
 	"\x03GET\x12\x17/blade-desk/notice/list\x1a&\n" +
-	"\x03GET\x12\x19/blade-desk/notice/stream \x05(\x030\x01 \x03(\x02\x12\x02\b\x02\x1a\x04(\xb8\xd5\x15\x12v\n" +
+	"\x03GET\x12\x19/blade-desk/notice/stream \x05(\x030\x01\x1a#\n" +
+	"\x03GET\x12\x16/blade-realtime/stream \x05(\x030\x01 \x03(\x02\x12\x02\b\x02\x12v\n" +
 	"\tGetNotice\x12\x19.desk.v1.GetNoticeRequest\x1a\x1a.desk.v1.GetNoticeResponse\"2\x92\xb5\x18.\n" +
 	"(\n" +
 	"\x03GET\x12\x19/blade-desk/notice/detail \x03(\x02b\x02id\x12\x02\b\x02\x12\x86\x01\n" +
@@ -1859,7 +2333,19 @@ const file_api_proto_desk_v1_desk_proto_rawDesc = "" +
 	"\x1aSaveNotificationPreference\x12*.desk.v1.SaveNotificationPreferenceRequest\x1a+.desk.v1.SaveNotificationPreferenceResponse\"?\x92\xb5\x18;\n" +
 	"5\n" +
 	"\x04POST\x12\x1d/blade-desk/inbox/preferences \x01(\x01j\n" +
-	"event_type\x12\x02\b\x02\x1a/\x8a\xb5\x18+\n" +
+	"event_type\x12\x02\b\x02\x12u\n" +
+	"\vSyncMyInbox\x12\x1b.desk.v1.SyncMyInboxRequest\x1a\x1c.desk.v1.SyncMyInboxResponse\"+\x92\xb5\x18'\n" +
+	"!\n" +
+	"\x03GET\x12\x16/blade-desk/inbox/sync \x03(\x01\x12\x02\b\x02\x12\x8b\x01\n" +
+	"\x0eMarkNoticeRead\x12\x1e.desk.v1.MarkNoticeReadRequest\x1a\x1f.desk.v1.MarkNoticeReadResponse\"8\x92\xb5\x184\n" +
+	".\n" +
+	"\x04POST\x12\x17/blade-desk/notice/read \x01(\x01b\tnotice_id\x12\x02\b\x02\x12\x90\x01\n" +
+	"\x12MarkAllNoticesRead\x12\".desk.v1.MarkAllNoticesReadRequest\x1a#.desk.v1.MarkAllNoticesReadResponse\"1\x92\xb5\x18-\n" +
+	"'\n" +
+	"\x04POST\x12\x1b/blade-desk/notice/read-all \x01(\x01\x12\x02\b\x02\x12\xa1\x01\n" +
+	"\x16GetNoticeUnreadSummary\x12&.desk.v1.GetNoticeUnreadSummaryRequest\x1a'.desk.v1.GetNoticeUnreadSummaryResponse\"6\x92\xb5\x182\n" +
+	",\n" +
+	"\x03GET\x12!/blade-desk/notice/unread-summary \x03(\x01\x12\x02\b\x02\x1a/\x8a\xb5\x18+\n" +
 	"\x04desk\x12\x15blade.rpc.desk.access\x18\x02 \x01(\x022\x06\b\x01(\x010\x01B.Z,github.com/go-blade/api/proto/desk/v1;deskv1b\x06proto3"
 
 var (
@@ -1874,7 +2360,7 @@ func file_api_proto_desk_v1_desk_proto_rawDescGZIP() []byte {
 	return file_api_proto_desk_v1_desk_proto_rawDescData
 }
 
-var file_api_proto_desk_v1_desk_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_api_proto_desk_v1_desk_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_api_proto_desk_v1_desk_proto_goTypes = []any{
 	(*NoticeInfo)(nil),                         // 0: desk.v1.NoticeInfo
 	(*ListNoticesRequest)(nil),                 // 1: desk.v1.ListNoticesRequest
@@ -1901,6 +2387,14 @@ var file_api_proto_desk_v1_desk_proto_goTypes = []any{
 	(*GetNotificationPreferencesResponse)(nil), // 22: desk.v1.GetNotificationPreferencesResponse
 	(*SaveNotificationPreferenceRequest)(nil),  // 23: desk.v1.SaveNotificationPreferenceRequest
 	(*SaveNotificationPreferenceResponse)(nil), // 24: desk.v1.SaveNotificationPreferenceResponse
+	(*SyncMyInboxRequest)(nil),                 // 25: desk.v1.SyncMyInboxRequest
+	(*SyncMyInboxResponse)(nil),                // 26: desk.v1.SyncMyInboxResponse
+	(*MarkNoticeReadRequest)(nil),              // 27: desk.v1.MarkNoticeReadRequest
+	(*MarkNoticeReadResponse)(nil),             // 28: desk.v1.MarkNoticeReadResponse
+	(*MarkAllNoticesReadRequest)(nil),          // 29: desk.v1.MarkAllNoticesReadRequest
+	(*MarkAllNoticesReadResponse)(nil),         // 30: desk.v1.MarkAllNoticesReadResponse
+	(*GetNoticeUnreadSummaryRequest)(nil),      // 31: desk.v1.GetNoticeUnreadSummaryRequest
+	(*GetNoticeUnreadSummaryResponse)(nil),     // 32: desk.v1.GetNoticeUnreadSummaryResponse
 }
 var file_api_proto_desk_v1_desk_proto_depIdxs = []int32{
 	0,  // 0: desk.v1.ListNoticesResponse.records:type_name -> desk.v1.NoticeInfo
@@ -1908,33 +2402,42 @@ var file_api_proto_desk_v1_desk_proto_depIdxs = []int32{
 	9,  // 2: desk.v1.ListMyInboxResponse.records:type_name -> desk.v1.InboxItem
 	20, // 3: desk.v1.GetNotificationPreferencesResponse.records:type_name -> desk.v1.NotificationPreference
 	20, // 4: desk.v1.SaveNotificationPreferenceResponse.preference:type_name -> desk.v1.NotificationPreference
-	1,  // 5: desk.v1.DeskService.ListNotices:input_type -> desk.v1.ListNoticesRequest
-	3,  // 6: desk.v1.DeskService.GetNotice:input_type -> desk.v1.GetNoticeRequest
-	5,  // 7: desk.v1.DeskService.SaveNotice:input_type -> desk.v1.SaveNoticeRequest
-	7,  // 8: desk.v1.DeskService.DeleteNotices:input_type -> desk.v1.DeleteNoticesRequest
-	10, // 9: desk.v1.DeskService.SendTargetedNotification:input_type -> desk.v1.SendTargetedNotificationRequest
-	12, // 10: desk.v1.DeskService.ResolveInboxByBiz:input_type -> desk.v1.ResolveInboxByBizRequest
-	14, // 11: desk.v1.DeskService.ListMyInbox:input_type -> desk.v1.ListMyInboxRequest
-	16, // 12: desk.v1.DeskService.GetMyInboxSummary:input_type -> desk.v1.GetMyInboxSummaryRequest
-	18, // 13: desk.v1.DeskService.MarkInboxRead:input_type -> desk.v1.MarkInboxReadRequest
-	21, // 14: desk.v1.DeskService.GetNotificationPreferences:input_type -> desk.v1.GetNotificationPreferencesRequest
-	23, // 15: desk.v1.DeskService.SaveNotificationPreference:input_type -> desk.v1.SaveNotificationPreferenceRequest
-	2,  // 16: desk.v1.DeskService.ListNotices:output_type -> desk.v1.ListNoticesResponse
-	4,  // 17: desk.v1.DeskService.GetNotice:output_type -> desk.v1.GetNoticeResponse
-	6,  // 18: desk.v1.DeskService.SaveNotice:output_type -> desk.v1.SaveNoticeResponse
-	8,  // 19: desk.v1.DeskService.DeleteNotices:output_type -> desk.v1.DeleteNoticesResponse
-	11, // 20: desk.v1.DeskService.SendTargetedNotification:output_type -> desk.v1.SendTargetedNotificationResponse
-	13, // 21: desk.v1.DeskService.ResolveInboxByBiz:output_type -> desk.v1.ResolveInboxByBizResponse
-	15, // 22: desk.v1.DeskService.ListMyInbox:output_type -> desk.v1.ListMyInboxResponse
-	17, // 23: desk.v1.DeskService.GetMyInboxSummary:output_type -> desk.v1.GetMyInboxSummaryResponse
-	19, // 24: desk.v1.DeskService.MarkInboxRead:output_type -> desk.v1.MarkInboxReadResponse
-	22, // 25: desk.v1.DeskService.GetNotificationPreferences:output_type -> desk.v1.GetNotificationPreferencesResponse
-	24, // 26: desk.v1.DeskService.SaveNotificationPreference:output_type -> desk.v1.SaveNotificationPreferenceResponse
-	16, // [16:27] is the sub-list for method output_type
-	5,  // [5:16] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	9,  // 5: desk.v1.SyncMyInboxResponse.items:type_name -> desk.v1.InboxItem
+	1,  // 6: desk.v1.DeskService.ListNotices:input_type -> desk.v1.ListNoticesRequest
+	3,  // 7: desk.v1.DeskService.GetNotice:input_type -> desk.v1.GetNoticeRequest
+	5,  // 8: desk.v1.DeskService.SaveNotice:input_type -> desk.v1.SaveNoticeRequest
+	7,  // 9: desk.v1.DeskService.DeleteNotices:input_type -> desk.v1.DeleteNoticesRequest
+	10, // 10: desk.v1.DeskService.SendTargetedNotification:input_type -> desk.v1.SendTargetedNotificationRequest
+	12, // 11: desk.v1.DeskService.ResolveInboxByBiz:input_type -> desk.v1.ResolveInboxByBizRequest
+	14, // 12: desk.v1.DeskService.ListMyInbox:input_type -> desk.v1.ListMyInboxRequest
+	16, // 13: desk.v1.DeskService.GetMyInboxSummary:input_type -> desk.v1.GetMyInboxSummaryRequest
+	18, // 14: desk.v1.DeskService.MarkInboxRead:input_type -> desk.v1.MarkInboxReadRequest
+	21, // 15: desk.v1.DeskService.GetNotificationPreferences:input_type -> desk.v1.GetNotificationPreferencesRequest
+	23, // 16: desk.v1.DeskService.SaveNotificationPreference:input_type -> desk.v1.SaveNotificationPreferenceRequest
+	25, // 17: desk.v1.DeskService.SyncMyInbox:input_type -> desk.v1.SyncMyInboxRequest
+	27, // 18: desk.v1.DeskService.MarkNoticeRead:input_type -> desk.v1.MarkNoticeReadRequest
+	29, // 19: desk.v1.DeskService.MarkAllNoticesRead:input_type -> desk.v1.MarkAllNoticesReadRequest
+	31, // 20: desk.v1.DeskService.GetNoticeUnreadSummary:input_type -> desk.v1.GetNoticeUnreadSummaryRequest
+	2,  // 21: desk.v1.DeskService.ListNotices:output_type -> desk.v1.ListNoticesResponse
+	4,  // 22: desk.v1.DeskService.GetNotice:output_type -> desk.v1.GetNoticeResponse
+	6,  // 23: desk.v1.DeskService.SaveNotice:output_type -> desk.v1.SaveNoticeResponse
+	8,  // 24: desk.v1.DeskService.DeleteNotices:output_type -> desk.v1.DeleteNoticesResponse
+	11, // 25: desk.v1.DeskService.SendTargetedNotification:output_type -> desk.v1.SendTargetedNotificationResponse
+	13, // 26: desk.v1.DeskService.ResolveInboxByBiz:output_type -> desk.v1.ResolveInboxByBizResponse
+	15, // 27: desk.v1.DeskService.ListMyInbox:output_type -> desk.v1.ListMyInboxResponse
+	17, // 28: desk.v1.DeskService.GetMyInboxSummary:output_type -> desk.v1.GetMyInboxSummaryResponse
+	19, // 29: desk.v1.DeskService.MarkInboxRead:output_type -> desk.v1.MarkInboxReadResponse
+	22, // 30: desk.v1.DeskService.GetNotificationPreferences:output_type -> desk.v1.GetNotificationPreferencesResponse
+	24, // 31: desk.v1.DeskService.SaveNotificationPreference:output_type -> desk.v1.SaveNotificationPreferenceResponse
+	26, // 32: desk.v1.DeskService.SyncMyInbox:output_type -> desk.v1.SyncMyInboxResponse
+	28, // 33: desk.v1.DeskService.MarkNoticeRead:output_type -> desk.v1.MarkNoticeReadResponse
+	30, // 34: desk.v1.DeskService.MarkAllNoticesRead:output_type -> desk.v1.MarkAllNoticesReadResponse
+	32, // 35: desk.v1.DeskService.GetNoticeUnreadSummary:output_type -> desk.v1.GetNoticeUnreadSummaryResponse
+	21, // [21:36] is the sub-list for method output_type
+	6,  // [6:21] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_desk_v1_desk_proto_init() }
@@ -1948,7 +2451,7 @@ func file_api_proto_desk_v1_desk_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_desk_v1_desk_proto_rawDesc), len(file_api_proto_desk_v1_desk_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   25,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

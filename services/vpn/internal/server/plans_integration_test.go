@@ -5,14 +5,24 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	v1 "github.com/go-blade/api/proto/vpn/v1"
+	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/jwt"
+	"github.com/go-blade/pkg/snowflake"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+// publishLegacyPlanFixture 模拟 000041 前已发布的版本，供存量履约测试读取。
+func publishLegacyPlanFixture(s *Server, ctx context.Context, req *v1.PlanRevisionRequest) (*v1.PlanView, error) {
+	return s.mutatePlan(ctx, v1.PermissionPlanPublish, req, func(tx *gorm.DB, plan *catalogPlan, actor *systemv1.ResolveBusinessAccessResponse, now time.Time) error {
+		return plan.publishDraft(tx, actor.GetUserId(), now)
+	})
+}
 
 func runVPNCatalog(t *testing.T, db *gorm.DB) {
 	t.Helper()
@@ -24,11 +34,12 @@ func runVPNCatalog(t *testing.T, db *gorm.DB) {
 		return &systemv1.ResolveBusinessAccessResponse{Allowed: true, AllData: true, UserId: actor.UserID, DeptId: 88}, nil
 	})
 	first, second := New(access, nil, db), New(access, nil, db)
-	const tid = "100001"
+	const tid = "catalog-qa"
 	writer := fixtureIdentity(t, tid, 7)
 	editor := fixtureIdentity(t, tid, 8)
 	reader := fixtureIdentity(t, tid, 9)
 	otherTenant := fixtureIdentity(t, "100002", 7)
+	caseVariantTenant := fixtureIdentity(t, "CATALOG-QA", 7)
 	unauthenticated := t.Context()
 	create := &v1.CreatePlanRequest{Code: "fixture-hk", Terms: &v1.PlanTerms{Name: "原始套餐", DurationDays: 30, QuotaBytes: 9223372036854775807, PoolKey: "hk"}}
 	_, err := first.CreatePlan(unauthenticated, create)
@@ -59,6 +70,57 @@ func runVPNCatalog(t *testing.T, db *gorm.DB) {
 	expectStatus(t, err, codes.PermissionDenied)
 	_, err = first.PublishPlan(otherTenant, revision)
 	expectStatus(t, err, codes.NotFound)
+	_, err = first.PublishPlan(editor, revision)
+	expectStatus(t, err, codes.FailedPrecondition)
+	now := time.Now().UTC()
+	panelID, nodeID := snowflake.NextID(), snowflake.NextID()
+	checkErr(t, db.WithContext(writer).Create(&panelRow{
+		ID: panelID, PanelKey: "fixture-inbounds", Name: "fixture-inbounds", Origin: "https://fixture.example", Revision: 1,
+		AdminUsername: []byte("fixture"), AdminPassword: []byte("fixture"), CreateProtocol: "vless", InboundSyncOK: true,
+		CreateTime: now, UpdateTime: now, Status: 1,
+	}).Error)
+	checkErr(t, db.WithContext(writer).Create(&panelPlanBinding{
+		PanelID: panelID, PlanID: snowflake.ID(a.Id), TenantID: tid, CreateTime: now, UpdateTime: now, Status: bindingEnabled,
+	}).Error)
+	checkErr(t, db.WithContext(writer).Create(&panelInbound{
+		PanelID: panelID, Tag: "测试节点", Protocol: "vless", Transport: "tcp", Security: "none",
+		BaseEntity: database.BaseEntity{ID: nodeID, CreateTime: now, UpdateTime: now, Status: inboundPublished},
+	}).Error)
+	_, err = first.ListPlanInboundOptions(otherTenant, id)
+	expectStatus(t, err, codes.NotFound)
+	_, err = first.ListPlanInboundOptions(caseVariantTenant, id)
+	expectStatus(t, err, codes.NotFound)
+	_, err = first.SavePlanDraft(caseVariantTenant, &v1.SavePlanDraftRequest{Plan: revision, Terms: create.Terms})
+	expectStatus(t, err, codes.NotFound)
+	options, err := first.ListPlanInboundOptions(editor, id)
+	checkErr(t, err)
+	if len(options.Panels) != 1 || len(options.Panels[0].Scope.Nodes) != 1 || options.Panels[0].Scope.Nodes[0].Id != nodeID.Int64() {
+		t.Fatalf("选项没有返回已上架入站 %v", options)
+	}
+	selection := &v1.PlanInboundSelection{PanelId: panelID.Int64(), InboundIds: []int64{nodeID.Int64()}}
+	for _, pick := range []*v1.PlanInboundSelection{
+		{PanelId: panelID.Int64()},
+		{PanelId: panelID.Int64(), InboundIds: []int64{nodeID.Int64(), nodeID.Int64()}},
+	} {
+		_, err := first.SavePlanDraft(writer, &v1.SavePlanDraftRequest{Plan: revision, Terms: create.Terms, InboundSelection: pick})
+		expectStatus(t, err, codes.InvalidArgument)
+	}
+	for _, changes := range []map[string]any{{"protocol": "vmess"}, {"missing": true}, {"status": inboundDiscovered}} {
+		checkErr(t, panelInbounds(writer, db, panelID).Where("id = ?", nodeID).Updates(changes).Error)
+		_, err := first.SavePlanDraft(writer, &v1.SavePlanDraftRequest{Plan: revision, Terms: create.Terms, InboundSelection: selection})
+		expectStatus(t, err, codes.FailedPrecondition)
+		checkErr(t, panelInbounds(writer, db, panelID).Where("id = ?", nodeID).Updates(map[string]any{
+			"protocol": "vless", "missing": false, "status": inboundPublished,
+		}).Error)
+	}
+	_, err = first.SavePlanDraft(writer, &v1.SavePlanDraftRequest{
+		Plan: revision, Terms: create.Terms,
+		InboundSelection: &v1.PlanInboundSelection{PanelId: snowflake.NextID().Int64(), InboundIds: selection.InboundIds},
+	})
+	expectStatus(t, err, codes.FailedPrecondition)
+	selected, err := first.SavePlanDraft(writer, &v1.SavePlanDraftRequest{Plan: revision, Terms: create.Terms, InboundSelection: selection})
+	checkErr(t, err)
+	revision.Revision = selected.Revision
 
 	type publication struct {
 		plan *v1.PlanView

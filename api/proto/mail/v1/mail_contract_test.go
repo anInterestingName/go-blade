@@ -92,9 +92,13 @@ func TestMailServiceContractAnnotations(t *testing.T) {
 				t.Fatalf("内部机器 RPC %s 不得声明 HTTP 路由", name)
 			}
 			rpcOpts := mOpts.GetRpc()
+			wantCallers := []string{"auth"}
+			if name == "SendMail" {
+				wantCallers = []string{"auth", "desk"}
+			}
 			if rpcOpts == nil ||
 				rpcOpts.GetIdentity() != bladev1.RpcIdentity_MACHINE ||
-				!slices.Equal(rpcOpts.GetCallers(), []string{"auth"}) ||
+				!slices.Equal(rpcOpts.GetCallers(), wantCallers) ||
 				rpcOpts.GetScope() != "blade.rpc.system.mail-dispatch" {
 				t.Fatalf("内部机器 RPC %s 策略不符合预期: %+v", name, rpcOpts)
 			}

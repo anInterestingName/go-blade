@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/go-blade/api/events"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	fv1 "github.com/go-blade/api/proto/fulfillment/v1"
 	pkgfulfillment "github.com/go-blade/pkg/fulfillment"
@@ -752,10 +753,13 @@ func (s Service) ResolveManualRefund(ctx context.Context, req *v1.ResolveManualR
 		return nil, err
 	}
 
-	var order orderRow
-	var refund refundRow
+	var (
+		order   orderRow
+		refund  refundRow
+		pending []paymentUpdatedDispatch
+	)
 	err = session.Transaction(ctx, func(tx *domain.Session) error {
-		order, refund = orderRow{}, refundRow{}
+		order, refund, pending = orderRow{}, refundRow{}, nil
 		// 严格遵循全局防死锁加锁顺序：recharge_order -> asset_account -> payment_refund。
 		if err := lockRecharge(ctx, tx, rechargeID, true); err != nil {
 			return err
@@ -798,6 +802,17 @@ func (s Service) ResolveManualRefund(ctx context.Context, req *v1.ResolveManualR
 				}
 				if res.RowsAffected != 1 {
 					return domain.Fail(xerr.CommerceConflict)
+				}
+				if dispatch, ok := publishPaymentUpdatedInTx(ctx, s.EventPublisher, tx, events.PaymentUpdatedEvent{
+					TenantID:    tx.Tenant,
+					BuyerID:     events.ID(order.BuyerID),
+					BizType:     PaymentEventBizTypeRecharge,
+					BizID:       events.ID(order.ID),
+					State:       order.PaymentState,
+					CreditState: "CANCELLED",
+					UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+				}); ok {
+					pending = append(pending, dispatch)
 				}
 			default:
 				return domain.Fail(xerr.CommerceConflict)
@@ -898,6 +913,9 @@ func (s Service) ResolveManualRefund(ctx context.Context, req *v1.ResolveManualR
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(pending) > 0 {
+		s.EventPublisher.flushAfterCommit(ctx, pending...)
 	}
 
 	if s.RefundNotifier != nil {

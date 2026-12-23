@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-blade/api/events"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/database"
 	"github.com/go-blade/pkg/snowflake"
@@ -166,7 +167,7 @@ func matchesMerchantIdentity(row orderRow, route configuration.Route, fact chann
 }
 
 func (s Service) confirmPaidAndTrigger(ctx context.Context, session *domain.Session, row orderRow, route configuration.Route, fact channel.Payment) error {
-	isDirect, err := confirmPaidInternal(ctx, session, row, route, fact)
+	isDirect, err := confirmPaidInternalWithPub(ctx, session, row, route, fact, s.EventPublisher)
 	if err != nil {
 		return err
 	}
@@ -177,22 +178,30 @@ func (s Service) confirmPaidAndTrigger(ctx context.Context, session *domain.Sess
 }
 
 func confirmPaid(ctx context.Context, session *domain.Session, row orderRow, route configuration.Route, fact channel.Payment) error {
-	_, err := confirmPaidInternal(ctx, session, row, route, fact)
+	_, err := confirmPaidInternalWithPub(ctx, session, row, route, fact, nil)
 	return err
 }
 
 func confirmPaidInternal(ctx context.Context, session *domain.Session, row orderRow, route configuration.Route, fact channel.Payment) (bool, error) {
+	return confirmPaidInternalWithPub(ctx, session, row, route, fact, nil)
+}
+
+func confirmPaidInternalWithPub(ctx context.Context, session *domain.Session, row orderRow, route configuration.Route, fact channel.Payment, pub *PaymentEventPublisher) (bool, error) {
 	if fact.State != channel.PaymentPaid || !matchesMerchantIdentity(row, route, fact) ||
 		fact.AmountFen != row.AmountFen || fact.Currency != row.Currency || fact.PaidAt.IsZero() ||
 		fact.TradeNo == "" || len(fact.TradeNo) > 128 || !utf8.ValidString(fact.TradeNo) ||
 		strings.TrimSpace(fact.TradeNo) != fact.TradeNo || strings.ContainsRune(fact.TradeNo, 0) {
 		return false, channel.ErrMismatch
 	}
-	var isDirect bool
+	var (
+		isDirect bool
+		pending  []paymentUpdatedDispatch
+	)
 	err := session.Transaction(ctx, func(tx *domain.Session) error {
+		pending = nil
 		// 严格遵循全局锁序：recharge_order -> direct_purchase -> payment_order -> promo_*。
 		var credit orderRow
-		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "credit_state", "promo_usage_id").Take(&credit).Error; err != nil {
+		if err := domain.Lock(tx.Live("recharge_order").Where("id = ?", row.ID)).Select("id", "buyer_id", "credit_state", "promo_usage_id").Take(&credit).Error; err != nil {
 			return err
 		}
 		var dp struct {
@@ -220,6 +229,7 @@ func confirmPaidInternal(ctx context.Context, session *domain.Session, row order
 			return channel.ErrMismatch
 		}
 		now := domain.Now()
+		paymentTransitioned := false
 		if existing.PaymentState != "PAID" {
 			if err := tx.Table("payment_order").Where("id = ?", row.PaymentID).Updates(map[string]any{
 				"state": "PAID", "channel_trade_no": fact.TradeNo, "paid_at": fact.PaidAt.UTC().Truncate(time.Millisecond),
@@ -227,6 +237,7 @@ func confirmPaidInternal(ctx context.Context, session *domain.Session, row order
 			}).Error; err != nil {
 				return err
 			}
+			paymentTransitioned = true
 		}
 		// 严格固定锁序 3→4→5：promo_usage → promo_campaign → promo_code。
 		// 若原预占已被释放，无条件推进为 LATE_COMMITTED，绝不阻断实收资金与积分入账。
@@ -236,14 +247,17 @@ func confirmPaidInternal(ctx context.Context, session *domain.Session, row order
 			}
 		}
 		values := map[string]any{}
+		nextCreditState := credit.CreditState
 		if fact.HasRefund && (credit.CreditState == "PENDING" || credit.CreditState == "UNPAID" || credit.CreditState == "CANCELLED") {
-			values = map[string]any{"credit_state": "REFUND_HELD", "next_credit_at": nil, "credit_failure_code": "CHANNEL_REFUND"}
+			nextCreditState = "REFUND_HELD"
+			values = map[string]any{"credit_state": nextCreditState, "next_credit_at": nil, "credit_failure_code": "CHANNEL_REFUND"}
 			// 渠道已退款的事实留给对账处理。暂停未记账积分。
 			if err := recordDiscrepancy(tx, row.Channel, row.MerchantID, row.PaymentID, "REFUND_MISMATCH", fact.TradeNo); err != nil {
 				return err
 			}
 		} else if credit.CreditState == "UNPAID" || credit.CreditState == "CANCELLED" {
-			values = map[string]any{"credit_state": "PENDING", "next_credit_at": now, "credit_failure_code": ""}
+			nextCreditState = "PENDING"
+			values = map[string]any{"credit_state": nextCreditState, "next_credit_at": now, "credit_failure_code": ""}
 		}
 		if len(values) > 0 {
 			if err := tx.Live("recharge_order").Where("id = ?", row.ID).Updates(tx.Updates(values)).Error; err != nil {
@@ -258,6 +272,17 @@ func confirmPaidInternal(ctx context.Context, session *domain.Session, row order
 					})).Error; err != nil {
 						return err
 					}
+					if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+						TenantID:    tx.Tenant,
+						BuyerID:     events.ID(credit.BuyerID),
+						BizType:     PaymentEventBizTypeDirectPurchase,
+						BizID:       events.ID(dp.ID),
+						State:       model.DirectPurchaseStateClosed,
+						CreditState: nextCreditState,
+						UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+					}); ok {
+						pending = append(pending, dispatch)
+					}
 				}
 			} else if dp.IntentState == model.DirectPurchaseStateUnpaid || dp.IntentState == model.DirectPurchaseStateClosed {
 				if err := tx.Live("direct_purchase").Where("id = ?", dp.ID).Updates(tx.Updates(map[string]any{
@@ -265,12 +290,38 @@ func confirmPaidInternal(ctx context.Context, session *domain.Session, row order
 				})).Error; err != nil {
 					return err
 				}
+				if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+					TenantID:    tx.Tenant,
+					BuyerID:     events.ID(credit.BuyerID),
+					BizType:     PaymentEventBizTypeDirectPurchase,
+					BizID:       events.ID(dp.ID),
+					State:       model.DirectPurchaseStatePaidPendingFulfill,
+					CreditState: nextCreditState,
+					UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+				}); ok {
+					pending = append(pending, dispatch)
+				}
+			}
+		} else if paymentTransitioned || len(values) > 0 {
+			if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+				TenantID:    tx.Tenant,
+				BuyerID:     events.ID(credit.BuyerID),
+				BizType:     PaymentEventBizTypeRecharge,
+				BizID:       events.ID(row.ID),
+				State:       "PAID",
+				CreditState: nextCreditState,
+				UpdatedAt:   now.UTC().Format(time.RFC3339Nano),
+			}); ok {
+				pending = append(pending, dispatch)
 			}
 		}
 		return nil
 	})
 	if domain.Duplicate(err) {
 		return false, channel.ErrMismatch
+	}
+	if err == nil && len(pending) > 0 {
+		pub.flushAfterCommit(ctx, pending...)
 	}
 	return isDirect, err
 }

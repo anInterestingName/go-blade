@@ -30,8 +30,9 @@ type AccountSnapshot struct {
 	QuotaBytes        *int64 `json:"data_limit"`
 	ExpiresAt         *int64 `json:"expire"`
 	// ResetStrategy 是面板当前流量计数器的自动重置策略。
-	ResetStrategy string `json:"data_limit_reset_strategy"`
-	CreatedAt     string `json:"created_at"`
+	ResetStrategy string              `json:"data_limit_reset_strategy"`
+	CreatedAt     string              `json:"created_at"`
+	Inbounds      map[string][]string `json:"inbounds"`
 }
 
 func (a *AccountSnapshot) normalize() bool {

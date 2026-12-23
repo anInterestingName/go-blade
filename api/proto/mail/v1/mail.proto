@@ -854,12 +854,12 @@ service MailService {
     };
   }
 
-  // SendMail 内部机器直发事务性邮件接口（不暴露网关，仅允许 auth 等白名单服务调用）。
+  // SendMail 内部机器直发事务性邮件接口（不暴露网关，仅允许 auth 与 desk 白名单服务调用）。
   rpc SendMail(SendMailRequest) returns (SendMailResponse) {
     option (blade.v1.method) = {
       rpc: {
         identity: MACHINE
-        callers: ["auth"]
+        callers: ["auth", "desk"]
         scope: "blade.rpc.system.mail-dispatch"
       }
     };

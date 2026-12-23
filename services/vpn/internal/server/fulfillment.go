@@ -18,6 +18,7 @@ import (
 	"github.com/go-blade/pkg/settings"
 	"github.com/go-blade/pkg/snowflake"
 	"github.com/go-blade/pkg/tenant"
+	"github.com/go-blade/services/vpn/internal/marzban"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -73,20 +74,46 @@ func versionDescription(row catalogVersion) *v1.EntitlementVersion {
 	if row.QuotaBytes > 0 {
 		quota = fmt.Sprintf("%d 字节", row.QuotaBytes)
 	}
-	return &v1.EntitlementVersion{
+	out := &v1.EntitlementVersion{
 		VersionId: strconv.FormatInt(row.ID.Int64(), 10), Title: row.Name, MaxQuantity: 1, Tier: row.Tier,
 		DisplayItems: []*v1.DisplayItem{{Label: "期限", Value: fmt.Sprintf("%d 天", row.DurationDays)}, {Label: "流量", Value: quota}},
 	}
+	if row.InboundScope != nil {
+		for _, node := range row.InboundScope.Nodes {
+			out.NodeNames = append(out.NodeNames, node.Tag)
+		}
+	}
+	return out
 }
 
 func commerceVersionRows(db *gorm.DB, tid string) *gorm.DB {
 	rows := db.Table("blade_vpn_plan_version AS v").
-		Joins("JOIN blade_vpn_plan AS p ON p.id = v.plan_id AND p.tenant_id = v.tenant_id AND p.is_deleted = 0")
-	return exactVPNTenant(rows, "v.tenant_id", tid).
+		Joins("JOIN blade_vpn_plan AS p ON p.id = v.plan_id AND p.is_deleted = 0")
+	legacy := provisionableBindings(db, tid).Where("b.plan_id = p.id").Select("1").Group("b.plan_id").
+		Having("(COUNT(*) = 1 AND SUM(CASE WHEN h.inbound_sales_managed = FALSE THEN 1 ELSE 0 END) = 1) OR SUM(CASE WHEN h.id = p.default_panel_id AND h.inbound_sales_managed = FALSE THEN 1 ELSE 0 END) > 0")
+	return exactVPNTenant(exactVPNTenant(rows, "v.tenant_id", tid), "p.tenant_id", tid).
 		Where("v.published_at IS NOT NULL AND p.status = ?", planPublished).
-		Where("p.id IN (?)", provisionableBindings(db, tid).Where("b.plan_id = p.id").
-			Select("b.plan_id").Group("b.plan_id").
-			Having("COUNT(*) = 1 OR SUM(CASE WHEN h.id = p.default_panel_id THEN 1 ELSE 0 END) > 0"))
+		Where("((v.inbound_scope IS NULL AND EXISTS (?)) OR (v.inbound_scope IS NOT NULL AND EXISTS (?)))",
+			legacy, commerceScopedVersionRoute(db, tid))
+}
+
+// commerceScopedVersionRoute 按冻结面板和完整目录核验可绑定版本，在分页前排除失效记录。
+func commerceScopedVersionRoute(db *gorm.DB, tid string) *gorm.DB {
+	panelID, protocol := "v.inbound_scope ->> 'panelId'", "v.inbound_scope ->> 'protocol'"
+	count, nodes := "jsonb_array_length(v.inbound_scope -> 'nodes')", "jsonb_array_elements(v.inbound_scope -> 'nodes') AS n(value)"
+	nodeID, tag := "n.value ->> 'id'", "n.value ->> 'tag'"
+	if db.Dialector.Name() == "sqlite" {
+		panelID, protocol = "json_extract(v.inbound_scope, '$.panelId')", "json_extract(v.inbound_scope, '$.protocol')"
+		count, nodes = "json_array_length(v.inbound_scope, '$.nodes')", "json_each(v.inbound_scope, '$.nodes') AS n"
+		nodeID, tag = "json_extract(n.value, '$.id')", "json_extract(n.value, '$.tag')"
+	}
+	available := db.Table("blade_vpn_panel_inbound AS i").Select("1").
+		Where("i.panel_id = h.id AND i.protocol = h.create_protocol AND i.is_deleted = 0 AND i.status = ? AND i.missing = ?", inboundPublished, false).
+		Where("CAST(i.id AS TEXT) = CAST((" + nodeID + ") AS TEXT) AND i.tag = (" + tag + ")")
+	missing := db.Table(nodes).Select("1").Where("NOT EXISTS (?)", available)
+	return provisionableBindings(db, tid).Select("1").Where("b.plan_id = p.id AND h.inbound_sync_ok = ?", true).
+		Where("CAST(h.id AS TEXT) = CAST(("+panelID+") AS TEXT) AND h.create_protocol = ("+protocol+")").
+		Where(count+" > 0 AND NOT EXISTS (?)", missing)
 }
 
 // ListEntitlementVersions 分页列出当前租户可由商城自动路由的套餐版本。
@@ -127,20 +154,20 @@ func (f *fulfillmentBackend) GetEntitlementVersion(ctx context.Context, req *v1.
 			return nil, status.Error(codes.FailedPrecondition, "当前租户已暂停接收新的商城履约")
 		}
 	}
-	tid, id := tenant.FromTenant(ctx), fulfillment.ParseID(req.GetVersionId())
+	id := snowflake.ID(fulfillment.ParseID(req.GetVersionId()))
 	var row catalogVersion
 	err := f.vpn.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		err := exactVPNTenant(tx, "tenant_id", tid).Where("id = ? AND published_at IS NOT NULL", id).Take(&row).Error
+		version, panel, failure, err := provisioningRoute(ctx, tx, id, 0, "", false)
 		if err != nil {
 			return err
 		}
-		var count int64
-		if err := commerceVersionRows(tx, tid).Where("v.id = ?", id).Count(&count).Error; err != nil {
-			return err
+		if version.PublishedAt == nil {
+			return gorm.ErrRecordNotFound
 		}
-		if count != 1 {
+		if failure != "" || (version.InboundScope == nil && panel.InboundSalesManaged) {
 			return status.Error(codes.FailedPrecondition, "权益版本当前无法自动开通")
 		}
+		row = version
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -176,7 +203,7 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 	var sourceCycle subscription
 	err = f.vpn.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row = subscription{OwnerUserID: buyer, VersionID: version, ProductID: snowflake.ID(fulfillment.ParseID(req.GetProductId()))}
-		versionRow, failure, err := f.vpn.prepareSubscription(ctx, tx, &row, false)
+		versionRow, failure, err := f.vpn.prepareSubscription(ctx, tx, &row, false, true)
 		if err != nil {
 			return err
 		}
@@ -190,12 +217,19 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 	if err != nil {
 		return nil, planDBError(err)
 	}
+	if out.GetReason() == "" && row.InboundTags != nil {
+		remoteCtx, cancel := accountSnapshotContext(ctx)
+		defer cancel()
+		if err := f.vpn.livePurchaseInbounds(remoteCtx, row, make(map[string]inboundCatalogResult)); err != nil {
+			return unavailablePurchasePreview(out, purchaseInboundFailure(err)), nil
+		}
+	}
 	if up := out.GetTerms().GetUpgrade(); up != nil {
 		remoteCtx, cancel := accountSnapshotContext(ctx)
 		defer cancel()
 		usedBytes, ok := f.vpn.livePeriodUsage(remoteCtx, row, sourceCycle)
 		if !ok {
-			return upgradeUsageUnavailablePreview(out), nil
+			return unavailablePurchasePreview(out, "usage_unavailable"), nil
 		}
 		up.SourceUsedBytes = usedBytes
 		up.PreviewedAt = time.Now().Unix()
@@ -203,9 +237,9 @@ func (f *fulfillmentBackend) PreviewPurchase(ctx context.Context, req *v1.Previe
 	return out, nil
 }
 
-func upgradeUsageUnavailablePreview(out *v1.PurchasePreview) *v1.PurchasePreview {
+func unavailablePurchasePreview(out *v1.PurchasePreview, reason string) *v1.PurchasePreview {
 	return &v1.PurchasePreview{
-		Reason:          "usage_unavailable",
+		Reason:          reason,
 		CommittedUntil:  out.CommittedUntil,
 		Version:         out.Version,
 		DurationDays:    out.DurationDays,
@@ -216,6 +250,37 @@ func upgradeUsageUnavailablePreview(out *v1.PurchasePreview) *v1.PurchasePreview
 	}
 }
 
+type inboundCatalogResult struct {
+	items []marzban.Inbound
+	err   error
+}
+
+func (s *Server) livePurchaseInbounds(ctx context.Context, row subscription, catalogs map[string]inboundCatalogResult) error {
+	catalog, checked := catalogs[row.PanelKey]
+	if !checked {
+		id, panel, err := s.resolvePanel(ctx, row.PanelKey)
+		if err == nil && id != row.PanelID.Int64() {
+			err = marzban.ErrInboundMismatch
+		}
+		if err == nil {
+			catalog.items, err = readRemoteInbounds(ctx, panel)
+		}
+		catalog.err = err
+		catalogs[row.PanelKey] = catalog
+	}
+	if catalog.err != nil {
+		return catalog.err
+	}
+	return validateRemoteInbounds(row, catalog.items)
+}
+
+func purchaseInboundFailure(err error) string {
+	if errors.Is(err, marzban.ErrInboundMismatch) {
+		return "inbound_unavailable"
+	}
+	return "inbound_check_unavailable"
+}
+
 type batchParsedItem struct {
 	productID snowflake.ID
 	versionID snowflake.ID
@@ -223,10 +288,12 @@ type batchParsedItem struct {
 }
 
 type batchRoutePlanPanel struct {
-	PlanID         snowflake.ID `gorm:"column:plan_id"`
-	ID             snowflake.ID `gorm:"column:id"`
-	PanelKey       string       `gorm:"column:panel_key"`
-	CreateProtocol string       `gorm:"column:create_protocol"`
+	PlanID              snowflake.ID `gorm:"column:plan_id"`
+	ID                  snowflake.ID `gorm:"column:id"`
+	PanelKey            string       `gorm:"column:panel_key"`
+	CreateProtocol      string       `gorm:"column:create_protocol"`
+	InboundSyncOK       bool         `gorm:"column:inbound_sync_ok"`
+	InboundSalesManaged bool
 }
 
 // PreviewPurchaseBatch 在只读快照中批量核验指定买家的购买资格。
@@ -366,15 +433,17 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 			}
 			var candidates []batchRoutePlanPanel
 			if err := query.Where("b.plan_id IN ?", publishedPlanIDs).
-				Select("b.plan_id, h.id, h.panel_key, h.create_protocol").
+				Select("b.plan_id, h.id, h.panel_key, h.create_protocol, h.inbound_sync_ok, h.inbound_sales_managed").
 				Find(&candidates).Error; err != nil {
 				return err
 			}
 			for _, cand := range candidates {
 				candidatesByPlanID[cand.PlanID] = append(candidatesByPlanID[cand.PlanID], panelRow{
-					ID:             cand.ID,
-					PanelKey:       cand.PanelKey,
-					CreateProtocol: cand.CreateProtocol,
+					ID:                  cand.ID,
+					PanelKey:            cand.PanelKey,
+					CreateProtocol:      cand.CreateProtocol,
+					InboundSyncOK:       cand.InboundSyncOK,
+					InboundSalesManaged: cand.InboundSalesManaged,
 				})
 			}
 		}
@@ -391,6 +460,7 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 			}
 		}
 
+		checkedScopes := make(map[snowflake.ID]string)
 		for i, item := range parsed {
 			row := subscription{
 				OwnerUserID: buyer,
@@ -407,26 +477,18 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 				if !hasPlan || plan.Status != planPublished || versionRow.PublishedAt == nil {
 					rejected = "version_unavailable"
 				} else {
-					candidates := candidatesByPlanID[plan.ID]
-					switch {
-					case len(candidates) == 1:
-						panel = candidates[0]
-					case account.PanelKey != "":
-						rejected = "account_panel_mismatch"
-					default:
-						matched := false
-						for _, cand := range candidates {
-							if plan.DefaultPanelID != nil && cand.ID == *plan.DefaultPanelID {
-								panel = cand
-								matched = true
-								break
+					panel, rejected = selectProvisioningPanel(plan, versionRow.InboundScope, candidatesByPlanID[plan.ID], account.PanelKey)
+					if rejected == "" && versionRow.InboundScope == nil && panel.InboundSalesManaged {
+						rejected = "inbound_unavailable"
+					}
+					if versionRow.InboundScope != nil && rejected == "" {
+						var checked bool
+						if rejected, checked = checkedScopes[versionRow.ID]; !checked {
+							rejected, err = inboundDeliveryFailure(ctx, tx, panel, versionRow.InboundScope)
+							if err != nil {
+								return err
 							}
-						}
-						if !matched {
-							rejected = "panel_unavailable"
-							if len(candidates) > 1 {
-								rejected = "default_panel_required"
-							}
+							checkedScopes[versionRow.ID] = rejected
 						}
 					}
 				}
@@ -444,7 +506,7 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 				}
 			}
 			if failure == "" {
-				row.PanelID, row.PanelKey, row.Protocol = panel.ID, panel.PanelKey, panel.CreateProtocol
+				row.setProvisioningTarget(versionRow, panel)
 			}
 			row.PlanID, row.PlanTier, row.DurationDays = versionRow.PlanID, versionRow.Tier, versionRow.DurationDays
 
@@ -470,6 +532,7 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 		ok   bool
 	}
 	var usageCache map[snowflake.ID]liveUsageResult
+	inboundCache := make(map[string]inboundCatalogResult)
 	var remoteCtx context.Context
 	var cancel context.CancelFunc
 	defer func() {
@@ -481,9 +544,19 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 	results := make([]*v1.PreviewPurchaseBatchResult, 0, len(evaluated))
 	for _, entry := range evaluated {
 		out := entry.preview
+		if out.GetReason() == "" && entry.row.InboundTags != nil {
+			if remoteCtx == nil {
+				remoteCtx, cancel = accountSnapshotContext(ctx)
+			}
+			if err := f.vpn.livePurchaseInbounds(remoteCtx, entry.row, inboundCache); err != nil {
+				out = unavailablePurchasePreview(out, purchaseInboundFailure(err))
+			}
+		}
 		if up := out.GetTerms().GetUpgrade(); up != nil {
 			if usageCache == nil {
 				usageCache = make(map[snowflake.ID]liveUsageResult, 1)
+			}
+			if remoteCtx == nil {
 				remoteCtx, cancel = accountSnapshotContext(ctx)
 			}
 			cached, seen := usageCache[entry.sourceCycle.ID]
@@ -493,7 +566,7 @@ func (f *fulfillmentBackend) PreviewPurchaseBatch(ctx context.Context, req *v1.P
 				usageCache[entry.sourceCycle.ID] = cached
 			}
 			if !cached.ok {
-				out = upgradeUsageUnavailablePreview(out)
+				out = unavailablePurchasePreview(out, "usage_unavailable")
 			} else {
 				up.SourceUsedBytes = cached.used
 				up.PreviewedAt = time.Now().Unix()

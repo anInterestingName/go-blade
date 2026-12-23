@@ -73,6 +73,14 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	return svcCtx
 }
 
+// SystemConn 返回已装配的 System 微服务 gRPC 连接（未配置时为 nil），供报表与通知中台复用。
+func (s *ServiceContext) SystemConn() *grpc.ClientConn {
+	if s == nil {
+		return nil
+	}
+	return s.systemConn
+}
+
 // CloseReportDependencies 关闭报表依赖的System连接。
 func (s *ServiceContext) CloseReportDependencies() {
 	if s.systemConn != nil {

@@ -76,7 +76,7 @@ type MailServiceClient interface {
 	ResetMailTemplate(ctx context.Context, in *ResetMailTemplateRequest, opts ...grpc.CallOption) (*MailTemplate, error)
 	// ListMailDeliveryLogs 分页查询当前租户脱敏邮件发送记录。
 	ListMailDeliveryLogs(ctx context.Context, in *ListMailDeliveryLogsRequest, opts ...grpc.CallOption) (*ListMailDeliveryLogsResponse, error)
-	// SendMail 内部机器直发事务性邮件接口（不暴露网关，仅允许 auth 等白名单服务调用）。
+	// SendMail 内部机器直发事务性邮件接口（不暴露网关，仅允许 auth 与 desk 白名单服务调用）。
 	SendMail(ctx context.Context, in *SendMailRequest, opts ...grpc.CallOption) (*SendMailResponse, error)
 	// GetRuntimeStatus 内部机器探测租户邮件发信就绪态接口（不暴露网关，仅允许 auth 调用）。
 	GetRuntimeStatus(ctx context.Context, in *GetRuntimeStatusRequest, opts ...grpc.CallOption) (*GetRuntimeStatusResponse, error)
@@ -296,7 +296,7 @@ type MailServiceServer interface {
 	ResetMailTemplate(context.Context, *ResetMailTemplateRequest) (*MailTemplate, error)
 	// ListMailDeliveryLogs 分页查询当前租户脱敏邮件发送记录。
 	ListMailDeliveryLogs(context.Context, *ListMailDeliveryLogsRequest) (*ListMailDeliveryLogsResponse, error)
-	// SendMail 内部机器直发事务性邮件接口（不暴露网关，仅允许 auth 等白名单服务调用）。
+	// SendMail 内部机器直发事务性邮件接口（不暴露网关，仅允许 auth 与 desk 白名单服务调用）。
 	SendMail(context.Context, *SendMailRequest) (*SendMailResponse, error)
 	// GetRuntimeStatus 内部机器探测租户邮件发信就绪态接口（不暴露网关，仅允许 auth 调用）。
 	GetRuntimeStatus(context.Context, *GetRuntimeStatusRequest) (*GetRuntimeStatusResponse, error)

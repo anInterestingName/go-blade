@@ -107,6 +107,10 @@ const (
 	SceneAuthResetPasswordCode = "auth.reset_password_code"
 	// SceneSystemTestMail 表示系统诊断测试邮件场景。
 	SceneSystemTestMail = "system.test_mail"
+	// SceneNotificationAlert 表示统一通知中台单条业务提醒邮件场景。
+	SceneNotificationAlert = "notification.alert"
+	// SceneNotificationDigest 表示统一通知中台批量摘要聚合邮件场景。
+	SceneNotificationDigest = "notification.digest"
 
 	// CredentialMaskPlaceholder 表示编辑通道时保留已有密文的占位掩码。
 	CredentialMaskPlaceholder = "******"

@@ -217,3 +217,39 @@ func TestStartCommerceBackgroundJobs_OptInOutboxCleanupOnly(t *testing.T) {
 	defer cancel()
 	require.NoError(t, lc.Shutdown(shutdownCtx))
 }
+
+type unifiedNoopRefundNotifier struct{ noopRefundNotifier }
+
+func (unifiedNoopRefundNotifier) UsesUnifiedNotification() bool { return true }
+
+// TestRefundNotifyCompensateConvergesWithUnifiedNotification 验证 DispatchEvent 仍为直调 RPC（无本地 Outbox）时，
+// 无论是否启用统一通知中台均默认保持 24h 补偿开启；仅在显式配置 RefundNotifyCompensateEnabled: false 时关闭。
+func TestRefundNotifyCompensateConvergesWithUnifiedNotification(t *testing.T) {
+	disabled := false
+
+	// 1. 统一通知启用且未显式配置 RefundNotifyCompensateEnabled -> 默认保持开启（防 desk 重启丢单）。
+	s1, services1 := testCommerceBackgroundFixture(t, config.BackgroundJobsConfig{
+		ReconciliationEnabled:  &disabled,
+		UserAccountSyncEnabled: &disabled,
+	})
+	services1.Payments.RefundNotifier = unifiedNoopRefundNotifier{}
+	require.True(t, shouldRunRefundNotifyCompensate(s1, services1))
+	require.True(t, HasEnabledCommerceBackgroundJobs(s1, services1))
+
+	// 2. 统一通知启用且显式配置 RefundNotifyCompensateEnabled: false -> 允许关闭。
+	s2, services2 := testCommerceBackgroundFixture(t, config.BackgroundJobsConfig{
+		ReconciliationEnabled:         &disabled,
+		UserAccountSyncEnabled:        &disabled,
+		RefundNotifyCompensateEnabled: &disabled,
+	})
+	services2.Payments.RefundNotifier = unifiedNoopRefundNotifier{}
+	require.False(t, shouldRunRefundNotifyCompensate(s2, services2))
+	require.False(t, HasEnabledCommerceBackgroundJobs(s2, services2))
+
+	// 3. 回退旧路径且未显式配置 -> 保持默认开启兼容。
+	s3, services3 := testCommerceBackgroundFixture(t, config.BackgroundJobsConfig{
+		ReconciliationEnabled:  &disabled,
+		UserAccountSyncEnabled: &disabled,
+	})
+	require.True(t, shouldRunRefundNotifyCompensate(s3, services3))
+}

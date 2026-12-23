@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-blade/api/events"
 	v1 "github.com/go-blade/api/proto/commerce/v1"
 	"github.com/go-blade/pkg/logger"
 	"github.com/go-blade/pkg/snowflake"
@@ -213,7 +214,7 @@ func (s Service) processClaimedRefund(ctx context.Context, session *domain.Sessi
 	}
 	switch fact.State {
 	case channel.RefundSucceeded:
-		return completeRefund(ctx, session, order, refund, lease, fact)
+		return completeRefundWithPub(ctx, session, order, refund, lease, fact, s.EventPublisher)
 	case channel.RefundFailed:
 		return declineRefund(ctx, session, order, refund, lease)
 	case channel.RefundPending:
@@ -257,7 +258,7 @@ func (s Service) processRefundWithoutQuery(
 		if err == nil && validRefundFact(req, fact) {
 			switch fact.State {
 			case channel.RefundSucceeded:
-				return completeRefund(ctx, session, order, refund, lease, fact)
+				return completeRefundWithPub(ctx, session, order, refund, lease, fact, s.EventPublisher)
 			case channel.RefundFailed:
 				return declineRefund(ctx, session, order, refund, lease)
 			}
@@ -299,7 +300,7 @@ func (s Service) processRefundWithoutQuery(
 			State:      channel.RefundSucceeded,
 			RefundedAt: refundedAt,
 		}
-		return completeRefund(ctx, session, order, refund, lease, fact)
+		return completeRefundWithPub(ctx, session, order, refund, lease, fact, s.EventPublisher)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -360,7 +361,13 @@ func validRefundFact(req channel.RefundRequest, fact channel.Refund) bool {
 }
 
 func completeRefund(ctx context.Context, session *domain.Session, order orderRow, refund refundRow, lease time.Time, fact channel.Refund) error {
-	return session.Transaction(ctx, func(tx *domain.Session) error {
+	return completeRefundWithPub(ctx, session, order, refund, lease, fact, nil)
+}
+
+func completeRefundWithPub(ctx context.Context, session *domain.Session, order orderRow, refund refundRow, lease time.Time, fact channel.Refund, pub *PaymentEventPublisher) error {
+	var pending []paymentUpdatedDispatch
+	err := session.Transaction(ctx, func(tx *domain.Session) error {
+		pending = nil
 		if err := lockRecharge(ctx, tx, order.ID, false); err != nil {
 			return err
 		}
@@ -382,8 +389,26 @@ func completeRefund(ctx context.Context, session *domain.Session, order orderRow
 		if credit.Error == nil && credit.RowsAffected != 1 {
 			return errors.New("充值退款待到账状态已变化")
 		}
-		return credit.Error
+		if credit.Error != nil {
+			return credit.Error
+		}
+		if dispatch, ok := publishPaymentUpdatedInTx(ctx, pub, tx, events.PaymentUpdatedEvent{
+			TenantID:    tx.Tenant,
+			BuyerID:     events.ID(order.BuyerID),
+			BizType:     PaymentEventBizTypeRecharge,
+			BizID:       events.ID(order.ID),
+			State:       order.PaymentState,
+			CreditState: "CANCELLED",
+			UpdatedAt:   domain.Now().UTC().Format(time.RFC3339Nano),
+		}); ok {
+			pending = append(pending, dispatch)
+		}
+		return nil
 	})
+	if err == nil && len(pending) > 0 {
+		pub.flushAfterCommit(ctx, pending...)
+	}
+	return err
 }
 
 func restoreRefund(ctx context.Context, session *domain.Session, order orderRow, refund refundRow, lease time.Time) error {

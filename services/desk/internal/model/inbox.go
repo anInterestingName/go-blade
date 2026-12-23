@@ -2,10 +2,113 @@
 package model
 
 import (
+	"context"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/go-blade/pkg/redis"
 	"github.com/go-blade/pkg/snowflake"
 )
+
+const (
+	inboxCleanupWatermarkKeyPrefix = "blade:desk:inbox:cleanup_wm:"
+	inboxCleanupWatermarkLuaScript = `
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+local nextVal = tonumber(ARGV[1])
+if nextVal > cur then
+  redis.call('SET', KEYS[1], tostring(nextVal))
+  return nextVal
+end
+return cur
+`
+)
+
+var (
+	inboxCleanupWatermarkMu sync.RWMutex
+	inboxCleanupWatermarks  = make(map[string]int64)
+)
+
+func inboxCleanupWatermarkKey(tenantID string) string {
+	return inboxCleanupWatermarkKeyPrefix + strings.TrimSpace(tenantID)
+}
+
+func recordLocalInboxCleanupWatermark(tenantID string, seq int64) {
+	if tenantID == "" || seq <= 0 {
+		return
+	}
+	inboxCleanupWatermarkMu.Lock()
+	if seq > inboxCleanupWatermarks[tenantID] {
+		inboxCleanupWatermarks[tenantID] = seq
+	}
+	inboxCleanupWatermarkMu.Unlock()
+}
+
+func getLocalInboxCleanupWatermark(tenantID string) int64 {
+	if tenantID == "" {
+		return 0
+	}
+	inboxCleanupWatermarkMu.RLock()
+	val := inboxCleanupWatermarks[tenantID]
+	inboxCleanupWatermarkMu.RUnlock()
+	return val
+}
+
+// RecordInboxCleanupWatermark 按租户单调推进已清理收件箱记录的最大 sync_seq 水位线。
+// 优先持久化至 Redis 共享键 blade:desk:inbox:cleanup_wm:{tenant_id}（多副本一致），
+// 无 Redis 环境（如离线单测）回退至按租户隔离的进程内映射。
+func RecordInboxCleanupWatermark(ctx context.Context, tenantID string, seq int64) {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" || seq <= 0 {
+		return
+	}
+	recordLocalInboxCleanupWatermark(tid, seq)
+
+	client, err := redis.GetRedis()
+	if err != nil || client == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if res, evalErr := client.EvalCtx(ctx, inboxCleanupWatermarkLuaScript, []string{inboxCleanupWatermarkKey(tid)}, strconv.FormatInt(seq, 10)); evalErr == nil {
+		if parsed, ok := res.(int64); ok && parsed > 0 {
+			recordLocalInboxCleanupWatermark(tid, parsed)
+		}
+	}
+}
+
+// GetInboxCleanupWatermark 返回指定租户记录的收件箱清理边界最大 sync_seq。
+// 优先读取 Redis 共享水位线并与进程内缓存取较大值，杜绝多副本脑裂与跨租户污染。
+func GetInboxCleanupWatermark(ctx context.Context, tenantID string) int64 {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return 0
+	}
+	localVal := getLocalInboxCleanupWatermark(tid)
+
+	client, err := redis.GetRedis()
+	if err != nil || client == nil {
+		return localVal
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw, getErr := client.GetCtx(ctx, inboxCleanupWatermarkKey(tid))
+	if getErr != nil || strings.TrimSpace(raw) == "" {
+		return localVal
+	}
+	remoteVal, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if parseErr != nil || remoteVal <= 0 {
+		return localVal
+	}
+	if remoteVal > localVal {
+		recordLocalInboxCleanupWatermark(tid, remoteVal)
+		return remoteVal
+	}
+	return localVal
+}
 
 const (
 	// InboxEventPaymentRefundPending 表示等待运营审核的充值退款待办通知事件类型。
@@ -90,6 +193,16 @@ type InboxItem struct {
 	ReadTime *time.Time `gorm:"column:read_time" json:"read_time,omitempty"`
 	// ChannelMask 已触发通道位掩码（1=INBOX，预留 2=EMAIL）
 	ChannelMask int16 `gorm:"column:channel_mask;type:smallint;not null;default:1" json:"channel_mask"`
+	// SyncSeq 单调递增增量同步游标
+	SyncSeq int64 `gorm:"column:sync_seq;not null;default:0" json:"sync_seq"`
+	// EventCode 统一通知事件编码（如 commerce.refund.pending）
+	EventCode string `gorm:"column:event_code;type:varchar(64);not null;default:''" json:"event_code"`
+	// Priority 通知优先级（P0 / P1 / P2）
+	Priority string `gorm:"column:priority;type:varchar(8);not null;default:'P1'" json:"priority"`
+	// GroupKey 通知分组聚合键
+	GroupKey string `gorm:"column:group_key;type:varchar(128);not null;default:''" json:"group_key"`
+	// MetadataJSON 脱敏结构化摘要 JSON（严禁敏感凭据）
+	MetadataJSON string `gorm:"column:metadata_json;type:text;not null;default:'{}'" json:"metadata_json"`
 	// TenantID 所属租户编号
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null;uniqueIndex:uq_desk_inbox_idempotent" json:"tenant_id"`
 	// CreateUser 创建人主键 ID（系统投递写 0）
@@ -123,8 +236,10 @@ type NotificationPreference struct {
 	EventType string `gorm:"column:event_type;type:varchar(48);not null;uniqueIndex:uq_desk_notif_pref_user_event" json:"event_type"`
 	// InboxEnabled 是否开启工作台站内通知（刻意不设 GORM default:true，防止写入 false 时被零值跳过）
 	InboxEnabled bool `gorm:"column:inbox_enabled;not null" json:"inbox_enabled"`
-	// EmailEnabled 预留邮件通知开关
+	// EmailEnabled 邮件通知开关
 	EmailEnabled bool `gorm:"column:email_enabled;not null;default:false" json:"email_enabled"`
+	// EmailDigestMode 邮件摘要聚合模式（IMMEDIATE | DIGEST_5M | DIGEST_1H）
+	EmailDigestMode string `gorm:"column:email_digest_mode;type:varchar(16);not null;default:'IMMEDIATE'" json:"email_digest_mode"`
 	// TenantID 所属租户编号
 	TenantID string `gorm:"column:tenant_id;type:varchar(12);not null;uniqueIndex:uq_desk_notif_pref_user_event" json:"tenant_id"`
 	// CreateUser 创建人主键 ID

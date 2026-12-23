@@ -189,7 +189,7 @@ func HasEnabledCommerceBackgroundJobs(s *svc.ServiceContext, services CommercePe
 	if bg.IsReconciliationEnabled() && services.Payments.ReconcileReady() {
 		return true
 	}
-	if bg.IsRefundNotifyCompensateEnabled() && services.Payments.RefundNotifyCompensateReady() {
+	if shouldRunRefundNotifyCompensate(s, services) {
 		return true
 	}
 	if bg.IsUserAccountSyncEnabled() && services.Accounts.UserAccountSyncReady() {
@@ -308,8 +308,17 @@ func registerCommercePaymentReconcile(rt *job.RiverRuntime, s *svc.ServiceContex
 	return recharge.PaymentReconcileRiverKind, ok, err
 }
 
+func shouldRunRefundNotifyCompensate(s *svc.ServiceContext, services CommercePeriodicServices) bool {
+	if s == nil || !services.Payments.RefundNotifyCompensateReady() {
+		return false
+	}
+	// DispatchEvent 当前为直调 RPC（尚无本地 Outbox），无论是否启用统一通知中台，
+	// 均默认保持 24h 安全补偿开启；仅当配置显式设置 RefundNotifyCompensateEnabled: false 时关闭。
+	return s.Config.BackgroundJobs.IsRefundNotifyCompensateEnabled()
+}
+
 func registerCommerceRefundNotifyCompensate(rt *job.RiverRuntime, s *svc.ServiceContext, services CommercePeriodicServices) (string, bool, error) {
-	if !s.Config.BackgroundJobs.IsRefundNotifyCompensateEnabled() {
+	if !shouldRunRefundNotifyCompensate(s, services) {
 		return "", false, nil
 	}
 	ok, err := services.Payments.RegisterRefundNotifyCompensateWorker(rt, s.Config.BackgroundJobs.RefundNotifyCompensateInterval())
@@ -346,7 +355,7 @@ func startCommerceFallbackScheduler(
 	}
 	bg := s.Config.BackgroundJobs
 	reconcileEnabled := bg.IsReconciliationEnabled() && services.Payments.ReconcileReady()
-	notifyEnabled := bg.IsRefundNotifyCompensateEnabled() && services.Payments.RefundNotifyCompensateReady()
+	notifyEnabled := shouldRunRefundNotifyCompensate(s, services)
 	syncEnabled := bg.IsUserAccountSyncEnabled() && services.Accounts.UserAccountSyncReady()
 	outboxEnabled := s.Config.OutboxCleanup.IsEnabled()
 	if !reconcileEnabled && !notifyEnabled && !syncEnabled && !outboxEnabled {

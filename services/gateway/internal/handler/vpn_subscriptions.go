@@ -39,18 +39,21 @@ type vpnSubscriptionView struct {
 	OrderID              snowflake.ID `json:"orderId,omitempty"`
 	FreezeReason         string       `json:"freezeReason,omitempty"`
 	CancelReason         string       `json:"cancelReason,omitempty"`
+	NodeNames            []string     `json:"nodeNames,omitempty"`
+	NodeState            string       `json:"nodeState,omitempty"`
 }
 
 type vpnSubscriptionSummary struct {
-	CurrentPeriod       *vpnSubscriptionView `json:"currentPeriod,omitempty"`
-	CurrentPeriodEndsAt int64                `json:"currentPeriodEndsAt,omitempty"`
-	PurchasedUntil      int64                `json:"purchasedUntil,omitempty"`
-	ServiceExpiresAt    int64                `json:"serviceExpiresAt,omitempty"`
-	NextTrafficResetAt  int64                `json:"nextTrafficResetAt,omitempty"`
-	TrafficResetPending bool                 `json:"trafficResetPending,omitempty"`
-	PendingDowngrade    *vpnSubscriptionView `json:"pendingDowngrade,omitempty"`
-	PendingRenewalCount int32                `json:"pendingRenewalCount,omitempty"`
-	HasPendingChange    bool                 `json:"hasPendingChange,omitempty"`
+	CurrentPeriod         *vpnSubscriptionView `json:"currentPeriod,omitempty"`
+	CurrentPeriodEndsAt   int64                `json:"currentPeriodEndsAt,omitempty"`
+	PurchasedUntil        int64                `json:"purchasedUntil,omitempty"`
+	ServiceExpiresAt      int64                `json:"serviceExpiresAt,omitempty"`
+	NextTrafficResetAt    int64                `json:"nextTrafficResetAt,omitempty"`
+	TrafficResetPending   bool                 `json:"trafficResetPending,omitempty"`
+	PendingDowngrade      *vpnSubscriptionView `json:"pendingDowngrade,omitempty"`
+	PendingRenewalCount   int32                `json:"pendingRenewalCount,omitempty"`
+	HasPendingChange      bool                 `json:"hasPendingChange,omitempty"`
+	NodeChangeFailureCode string               `json:"nodeChangeFailureCode,omitempty"`
 }
 
 type vpnSubscriptionPage struct {
@@ -108,13 +111,14 @@ func vpnSubscriptionPageVO(out *v1.ListMySubscriptionsResponse) any {
 	page := vpnSubscriptionPage{IPage: response.NewIPage(rows, out.GetTotal(), int64(out.GetCurrent()), int64(out.GetSize()))}
 	if summary := out.GetSummary(); summary != nil {
 		page.Summary = &vpnSubscriptionSummary{
-			CurrentPeriodEndsAt: summary.GetCurrentPeriodEndsAt(),
-			PurchasedUntil:      summary.GetPurchasedUntil(),
-			ServiceExpiresAt:    summary.GetServiceExpiresAt(),
-			NextTrafficResetAt:  summary.GetNextTrafficResetAt(),
-			TrafficResetPending: summary.GetTrafficResetPending(),
-			PendingRenewalCount: summary.GetPendingRenewalCount(),
-			HasPendingChange:    summary.GetHasPendingChange(),
+			CurrentPeriodEndsAt:   summary.GetCurrentPeriodEndsAt(),
+			PurchasedUntil:        summary.GetPurchasedUntil(),
+			ServiceExpiresAt:      summary.GetServiceExpiresAt(),
+			NextTrafficResetAt:    summary.GetNextTrafficResetAt(),
+			TrafficResetPending:   summary.GetTrafficResetPending(),
+			PendingRenewalCount:   summary.GetPendingRenewalCount(),
+			HasPendingChange:      summary.GetHasPendingChange(),
+			NodeChangeFailureCode: summary.GetNodeChangeFailureCode(),
 		}
 		if current := summary.GetCurrentPeriod(); current != nil {
 			view := vpnSubscriptionViewFromProto(current)
@@ -144,6 +148,8 @@ func vpnSubscriptionViewFromProto(row *v1.SubscriptionView) vpnSubscriptionView 
 		OrderID:              snowflake.ID(row.GetOrderId()),
 		FreezeReason:         row.GetFreezeReason(),
 		CancelReason:         row.GetCancelReason(),
+		NodeNames:            row.GetNodeNames(),
+		NodeState:            row.GetNodeState(),
 	}
 }
 

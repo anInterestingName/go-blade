@@ -56,3 +56,18 @@ InboxCleanup:
   RetentionDays: 30
   BatchSize: 500
   MaxBatchesPerRun: 20
+
+# 统一通知投递审计、终态事件记录与过期摘要桶留存清理。
+NotifRetentionCleanup:
+  Enabled: true
+  IntervalSeconds: 3600
+  SentRetentionDays: 30
+  DeadLetterRetentionDays: 90
+  EventRetentionDays: 30
+  BatchSize: 500
+  MaxBatchesPerRun: 20
+
+# 租户级 Webhook / IM 机器人凭据加密密钥环与 SSRF 防护配置。
+Webhook:
+  KeyringFile: ""
+  AllowPrivateEndpoint: false

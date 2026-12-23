@@ -15,6 +15,7 @@ import (
 	commercev1 "github.com/go-blade/api/proto/commerce/v1"
 	deskv1 "github.com/go-blade/api/proto/desk/v1"
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
+	notificationv1 "github.com/go-blade/api/proto/notification/v1"
 	reportv1 "github.com/go-blade/api/proto/report/v1"
 	resourcev1 "github.com/go-blade/api/proto/resource/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
@@ -119,6 +120,8 @@ type ServiceContext struct {
 	systemConn *grpc.ClientConn
 	// DeskClient 下游 Desk 协同工作台微服务 gRPC 客户端
 	DeskClient deskv1.DeskServiceClient
+	// NotificationClient 统一通知触达中台 gRPC 客户端（复用 Desk 连接）
+	NotificationClient notificationv1.NotificationServiceClient
 	// ReportClient 首期通过Desk连接调用独立的报表域契约。
 	ReportClient reportv1.ReportServiceClient
 	deskConn     *grpc.ClientConn
@@ -258,8 +261,11 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 	}
 
 	svcCtx.RegisterRBACCacheInvalidationSubscriber()
+	svcCtx.RegisterRBACSessionKickSubscriber()
+	svcCtx.RegisterSessionRevokedSubscriber()
 	svcCtx.RegisterNoticeRealtimePushSubscriber()
 	svcCtx.RegisterInboxRealtimePushSubscriber()
+	svcCtx.RegisterPaymentRealtimePushSubscriber()
 
 	// 初始化 Auth 微服务的 gRPC 客户端连接
 	if c.Upstreams.Auth.Target != "" {
@@ -293,6 +299,7 @@ func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceConte
 		}
 		svcCtx.deskConn = conn
 		svcCtx.DeskClient = deskv1.NewDeskServiceClient(conn)
+		svcCtx.NotificationClient = notificationv1.NewNotificationServiceClient(conn)
 		svcCtx.ReportClient = reportv1.NewReportServiceClient(conn)
 	}
 
@@ -410,8 +417,8 @@ func (s *ServiceContext) invalidateUserIdentityByEvent(ctx context.Context, tena
 		return nil
 	}
 	switch ev.Action {
-	// service-auth 当前不装配 MQBroker（改绑邮箱由其直接精准失效共享 Redis），此处保留 "bind_email" 分支作前向事件契约兼容。
-	case "save_user", "delete_users", "reset_password", "update_user_info", "bind_email":
+	// service-auth 当前优先直接精准失效共享 Redis 缓存，此处保留 "bind_email" 分支作前向事件契约兼容。
+	case "save_user", "delete_users", "reset_password", "password_changed", "user_disabled", "disable_user", "disable_users", "update_user_info", "bind_email":
 		if len(ev.UserIDs) > 0 && len(ev.UserIDs) <= 20 {
 			var firstErr error
 			invalidated := 0
@@ -432,8 +439,88 @@ func (s *ServiceContext) invalidateUserIdentityByEvent(ctx context.Context, tena
 	return s.UserIdentityCache.InvalidateScope(ctx, tenantID)
 }
 
-// RegisterNoticeRealtimePushSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅 `"blade.desk.notice.published"` 主题，
-// 收到 Desk 服务发布的公告事件后立即通过网关 SSEHub 定向实时推送给对应租户的在线客户端。
+// RegisterRBACSessionKickSubscriber 以全实例广播模式 (mq.WithBroadcast) 独立订阅 `"blade.system.rbac.changed"`，
+// 在删除用户、重置密码或禁用用户时主动断开对应用户的在线 SSE 连接（下发 session.revoked 帧）。
+func (s *ServiceContext) RegisterRBACSessionKickSubscriber() {
+	if s == nil || s.MQBroker == nil || s.SSEHub == nil {
+		return
+	}
+	_ = s.MQBroker.Subscribe(events.TopicRBACChanged, func(_ context.Context, msg mq.Message) error {
+		var ev events.RBACChangedEvent
+		if err := msg.DecodeJSON(&ev); err != nil {
+			return nil
+		}
+		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
+			return nil
+		}
+		var reason string
+		switch ev.Action {
+		case "delete_users":
+			reason = "user_deleted"
+		case "reset_password":
+			reason = "password_reset"
+		case "password_changed":
+			reason = "password_changed"
+		case "user_disabled", "disable_user", "disable_users":
+			reason = "user_disabled"
+		default:
+			return nil
+		}
+		seenUsers := make(map[int64]struct{}, len(ev.UserIDs))
+		for _, uid := range ev.UserIDs {
+			if uid <= 0 {
+				continue
+			}
+			if _, dup := seenUsers[uid]; dup {
+				continue
+			}
+			seenUsers[uid] = struct{}{}
+			s.SSEHub.DisconnectUser(ev.TenantID, uid, reason)
+		}
+		return nil
+	}, mq.WithGroup("service-gateway-rbac-kick"), mq.WithBroadcast())
+}
+
+// RegisterSessionRevokedSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅 `"blade.auth.session.revoked"`，
+// 强校验租户一致后按 SessionID / TokenDigest 精准踢线或断开该用户全部在线 SSE 连接。
+func (s *ServiceContext) RegisterSessionRevokedSubscriber() {
+	if s == nil || s.MQBroker == nil || s.SSEHub == nil {
+		return
+	}
+	_ = s.MQBroker.Subscribe(events.TopicSessionRevoked, func(_ context.Context, msg mq.Message) error {
+		var ev events.SessionRevokedEvent
+		if err := msg.DecodeJSON(&ev); err != nil {
+			return nil
+		}
+		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
+			return nil
+		}
+		uid := ev.UserID.Int64()
+		if uid <= 0 {
+			return nil
+		}
+		reason := strings.TrimSpace(ev.Reason)
+		if reason == "" {
+			reason = "logout"
+		}
+		sessionID := strings.TrimSpace(ev.SessionID)
+		tokenDigest := strings.TrimSpace(ev.TokenDigest)
+		if sessionID == "" && tokenDigest == "" {
+			s.SSEHub.DisconnectUser(ev.TenantID, uid, reason)
+			return nil
+		}
+		if sessionID != "" {
+			s.SSEHub.DisconnectSession(ev.TenantID, uid, sessionID, reason)
+		}
+		if tokenDigest != "" {
+			s.SSEHub.DisconnectSession(ev.TenantID, uid, tokenDigest, reason)
+		}
+		return nil
+	}, mq.WithGroup("service-gateway-session-revoked"), mq.WithBroadcast())
+}
+
+// RegisterNoticeRealtimePushSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅 `"blade.desk.notice.published"` 与 `"blade.desk.notice.deleted"` 主题，
+// 收到 Desk 服务发布的公告变更事件后立即通过网关 SSEHub 定向实时推送给对应租户的在线客户端。
 func (s *ServiceContext) RegisterNoticeRealtimePushSubscriber() {
 	if s == nil || s.MQBroker == nil || s.SSEHub == nil {
 		return
@@ -453,6 +540,22 @@ func (s *ServiceContext) RegisterNoticeRealtimePushSubscriber() {
 		})
 		return nil
 	}, mq.WithGroup("service-gateway-notice"), mq.WithBroadcast())
+
+	_ = s.MQBroker.Subscribe(events.TopicNoticeDeleted, func(_ context.Context, msg mq.Message) error {
+		var ev events.NoticeDeletedEvent
+		if err := msg.DecodeJSON(&ev); err != nil {
+			return nil
+		}
+		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
+			return nil
+		}
+		s.SSEHub.BroadcastToTenant(ev.TenantID, sse.Event{
+			ID:    msg.ID,
+			Event: "notice.deleted",
+			Data:  ev,
+		})
+		return nil
+	}, mq.WithGroup("service-gateway-notice-deleted"), mq.WithBroadcast())
 }
 
 type inboxMessageSSEPayload struct {
@@ -468,6 +571,7 @@ type inboxMessageSSEPayload struct {
 	ActionStatus    string       `json:"action_status"`
 	IsRead          bool         `json:"is_read"`
 	CreateTime      string       `json:"create_time"`
+	SyncSeq         int64        `json:"sync_seq,omitempty"`
 }
 
 type inboxResolvedSSEPayload struct {
@@ -478,6 +582,7 @@ type inboxResolvedSSEPayload struct {
 	HandledByName string       `json:"handled_by_name"`
 	HandledAt     string       `json:"handled_at"`
 	HandleResult  string       `json:"handle_result"`
+	SyncSeq       int64        `json:"sync_seq,omitempty"`
 }
 
 // RegisterInboxRealtimePushSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅个人定向收件箱推送与归档消红点事件，
@@ -524,6 +629,7 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 					ActionStatus:    ev.ActionStatus,
 					IsRead:          false,
 					CreateTime:      ev.CreateTime,
+					SyncSeq:         rec.SyncSeq,
 				},
 			})
 		}
@@ -538,15 +644,6 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
 			return nil
 		}
-		payload := inboxResolvedSSEPayload{
-			TenantID:      ev.TenantID,
-			BizType:       ev.BizType,
-			BizID:         snowflake.ID(ev.BizID),
-			HandledBy:     snowflake.ID(ev.HandledBy),
-			HandledByName: ev.HandledByName,
-			HandledAt:     ev.HandledAt,
-			HandleResult:  ev.HandleResult,
-		}
 		seenUsers := make(map[int64]struct{}, len(ev.AffectedUserIDs))
 		for _, rawUID := range ev.AffectedUserIDs {
 			uid := rawUID.Int64()
@@ -557,6 +654,16 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 				continue
 			}
 			seenUsers[uid] = struct{}{}
+			payload := inboxResolvedSSEPayload{
+				TenantID:      ev.TenantID,
+				BizType:       ev.BizType,
+				BizID:         snowflake.ID(ev.BizID),
+				HandledBy:     snowflake.ID(ev.HandledBy),
+				HandledByName: ev.HandledByName,
+				HandledAt:     ev.HandledAt,
+				HandleResult:  ev.HandleResult,
+				SyncSeq:       ev.SyncSeqs[uid],
+			}
 			s.SSEHub.SendToUser(ev.TenantID, uid, sse.Event{
 				ID:    msg.ID,
 				Event: "inbox.resolved",
@@ -565,6 +672,33 @@ func (s *ServiceContext) RegisterInboxRealtimePushSubscriber() {
 		}
 		return nil
 	}, mq.WithGroup("service-gateway-inbox-resolved"), mq.WithBroadcast())
+}
+
+// RegisterPaymentRealtimePushSubscriber 以全实例广播模式 (mq.WithBroadcast) 订阅 `"blade.commerce.payment.updated"`，
+// 强校验租户一致性后严格通过 SSEHub.SendToUser 单播给买家，绝不向全租户或其他用户广播。
+func (s *ServiceContext) RegisterPaymentRealtimePushSubscriber() {
+	if s == nil || s.MQBroker == nil || s.SSEHub == nil {
+		return
+	}
+	_ = s.MQBroker.Subscribe(events.TopicPaymentUpdated, func(_ context.Context, msg mq.Message) error {
+		var ev events.PaymentUpdatedEvent
+		if err := msg.DecodeJSON(&ev); err != nil {
+			return nil
+		}
+		if ev.TenantID == "" || ev.TenantID != msg.TenantID {
+			return nil
+		}
+		buyerID := ev.BuyerID.Int64()
+		if buyerID <= 0 {
+			return nil
+		}
+		s.SSEHub.SendToUser(ev.TenantID, buyerID, sse.Event{
+			ID:    msg.ID,
+			Event: "payment.updated",
+			Data:  ev,
+		})
+		return nil
+	}, mq.WithGroup("service-gateway-payment-updated"), mq.WithBroadcast())
 }
 
 // ApplyDynamicConfig 在运行时无重启地将新配置热更新至网关的鉴权白名单与双模限流器。

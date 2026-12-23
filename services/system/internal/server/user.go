@@ -780,7 +780,11 @@ func (s *SystemServer) SaveUser(ctx context.Context, req *systemv1.SaveUserReque
 		updates["security_revision"] = gorm.Expr("security_revision + 1")
 	}
 
-	if err := s.executeWithRBACOutbox(ctx, "save_user", nil, []int64{req.Id}, func(tx *gorm.DB) error {
+	rbacAction := "save_user"
+	if existing.Status == 1 && req.Status > 0 && int(req.Status) != 1 {
+		rbacAction = "user_disabled"
+	}
+	if err := s.executeWithRBACOutbox(ctx, rbacAction, nil, []int64{req.Id}, func(tx *gorm.DB) error {
 		result := tx.WithContext(scopedCtx).Model(&model.User{}).Where("id = ? AND is_deleted = 0 AND email_revision = ?", req.Id, existing.EmailRevision).Updates(updates)
 		if result.Error != nil {
 			return userUniqueWriteError(result.Error)
@@ -969,6 +973,7 @@ func (s *SystemServer) UpdatePassword(ctx context.Context, req *systemv1.UpdateP
 	}
 
 	s.invalidateRBACActorUsers(ctx, tenant.FromTenant(ctx), userID)
+	s.publishRBACChanged(ctx, "password_changed", nil, []int64{userID})
 	return &systemv1.UpdatePasswordResponse{Success: true}, nil
 }
 

@@ -280,7 +280,7 @@ func exerciseVPNSubscriptions(t *testing.T, db *gorm.DB, plan *v1.PlanView) {
 		Terms: &v1.PlanTerms{Name: "另一版本", DurationDays: 60, QuotaBytes: 9000},
 	})
 	checkErr(t, err)
-	plan, err = first.PublishPlan(operator, &v1.PlanRevisionRequest{Id: draft.Id, Revision: draft.Revision})
+	plan, err = publishLegacyPlanFixture(first, operator, &v1.PlanRevisionRequest{Id: draft.Id, Revision: draft.Revision})
 	checkErr(t, err)
 	sg.loseCreate.Store(true)
 	restarted.processDueSubscriptions(t.Context())
@@ -723,7 +723,7 @@ func exerciseVPNFulfillmentContract(t *testing.T, db *gorm.DB) {
 		Terms: &v1.PlanTerms{Name: "第二个权益版本", DurationDays: 60, QuotaBytes: 9000},
 	})
 	checkErr(t, err)
-	plan, err = admin.PublishPlan(operator, &v1.PlanRevisionRequest{Id: draft.Id, Revision: draft.Revision})
+	plan, err = publishLegacyPlanFixture(admin, operator, &v1.PlanRevisionRequest{Id: draft.Id, Revision: draft.Revision})
 	checkErr(t, err)
 	version := strconv.FormatInt(plan.GetPublished().GetId(), 10)
 	savePanel := func(key, origin, username, protocol string) int64 {

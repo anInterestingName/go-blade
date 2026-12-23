@@ -9,13 +9,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-blade/api/events"
 	mailv1 "github.com/go-blade/api/proto/mail/v1"
 	settingsv1 "github.com/go-blade/api/proto/settings/v1"
 	systemv1 "github.com/go-blade/api/proto/system/v1"
 	"github.com/go-blade/pkg/cache"
 	"github.com/go-blade/pkg/logger"
+	"github.com/go-blade/pkg/mq"
 	pkgrpc "github.com/go-blade/pkg/rpc"
 	"github.com/go-blade/pkg/settings"
+	"github.com/go-blade/pkg/tenant"
 	"google.golang.org/grpc"
 
 	"github.com/go-blade/pkg/database"
@@ -55,12 +58,14 @@ type ServiceContext struct {
 	// MailSender 只在接入 MailService 或显式启用本地邮箱功能时配置，测试可注入隔离收件箱。
 	MailSender mail.Sender
 	// MailQueue 有界后台投递器，避免公开接口通过SMTP耗时泄露绑定状态。
-	MailQueue  *mail.Dispatcher
+	MailQueue *mail.Dispatcher
+	// MQBroker 可选消息队列，用于跨副本广播 blade.auth.session.revoked 踢线事件（绝不携带 Token 明文）。
+	MQBroker   mq.Broker
 	systemConn *grpc.ClientConn
 }
 
-// NewServiceContext 根据配置初始化 ServiceContext 实例。
-func NewServiceContext(c config.Config) *ServiceContext {
+// NewServiceContext 根据配置初始化 ServiceContext 实例（支持可选注入自定义 mq.Broker）。
+func NewServiceContext(c config.Config, customBroker ...mq.Broker) *ServiceContext {
 	accessExpire := time.Duration(c.Auth.AccessExpire) * time.Second
 	if accessExpire <= 0 {
 		accessExpire = 24 * time.Hour
@@ -105,6 +110,22 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	validators = append(validators, jwtHandler)
 	tokenValidator := jwt.NewCompositeValidator(validators...)
 
+	var broker mq.Broker
+	if len(customBroker) > 0 || c.MQ.Driver != "" || c.Redis.IsEnabled() {
+		mqCfg := c.MQ
+		if mqCfg.ServiceName == "" {
+			mqCfg.ServiceName = "service-auth"
+		}
+		if b, mqErr := mq.NewOptionalBroker(mqCfg, customBroker...); mqErr != nil {
+			logger.Component("auth.svc").Warn(context.Background(), "init auth mq broker failed",
+				logger.Event("auth.mq.init_failed"),
+				logger.Err(mqErr),
+			)
+		} else {
+			broker = b
+		}
+	}
+
 	result := &ServiceContext{
 		Config:           c,
 		JWTHandler:       jwtHandler,
@@ -114,6 +135,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		HydraClient:      hydraClient,
 		LoginFailures:    NewLoginFailureStore(),
 		EmailConfigCache: NewEmailConfigCache(rds),
+		MQBroker:         broker,
 	}
 	if c.Auth.HydraAdminURL != "" {
 		result.ClientAdmin = hydra.NewHTTPAdminClient(c.Auth.HydraAdminURL)
@@ -296,11 +318,49 @@ func (s *ServiceContext) LoginFailureStore() *LoginFailureStore {
 	return fallbackLoginFailureStore
 }
 
-// Close 排空异步邮件投递队列并释放认证服务的系统权限连接。
+// PublishSessionRevoked 通过 MQBroker 跨副本广播脱敏的会话撤销事件（严禁携带 Token 明文）。
+// 若 MQBroker 未装配则安全跳过；发送失败仅记告警日志，不阻断主退出/改密流程。
+func (s *ServiceContext) PublishSessionRevoked(ctx context.Context, tenantID string, userID int64, sessionID, reason string) {
+	if s == nil || s.MQBroker == nil || userID <= 0 {
+		return
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pubCtx, cancel := context.WithTimeout(tenant.WithTenant(context.WithoutCancel(ctx), tid), 2*time.Second)
+	defer cancel()
+	ev := events.SessionRevokedEvent{
+		TenantID:  tid,
+		UserID:    events.ID(userID),
+		SessionID: strings.TrimSpace(sessionID),
+		Reason:    strings.TrimSpace(reason),
+		RevokedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if err := s.MQBroker.Publish(pubCtx, events.TopicSessionRevoked, ev, mq.WithKey(ev.UserID.String())); err != nil {
+		logger.Component("auth.svc").Warn(pubCtx, "publish session revoked event failed",
+			logger.Event("auth.session_revoked.publish_failed"),
+			logger.String(logger.FieldTenantID, tid),
+			logger.Int64("user_id", userID),
+			logger.String("reason", ev.Reason),
+			logger.Err(err),
+		)
+	}
+}
+
+// Close 排空异步邮件投递队列并释放认证服务的系统权限连接与可选消息队列。
 func (s *ServiceContext) Close() {
 	if s.MailQueue != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = s.MailQueue.Close(ctx)
+		cancel()
+	}
+	if s.MQBroker != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.MQBroker.Close(ctx)
 		cancel()
 	}
 	if s.systemConn != nil {

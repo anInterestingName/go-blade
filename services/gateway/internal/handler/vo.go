@@ -248,6 +248,8 @@ type NoticeInfoVO struct {
 	CreateDept snowflake.ID `json:"create_dept"`
 	// CreateTime 创建时间
 	CreateTime string `json:"create_time"`
+	// IsRead 当前用户是否已读（读扩散计算结果）
+	IsRead bool `json:"is_read"`
 }
 
 // AuditLogInfoVO 定义网关输出的 API 操作审计日志视图对象（雪花 ID 序列化为字符串）。

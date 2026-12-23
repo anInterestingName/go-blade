@@ -82,6 +82,8 @@ func (s *Server) processDirectRenewal(ctx context.Context, row subscription, pan
 	if err != nil {
 		if fresh && errors.Is(err, gorm.ErrRecordNotFound) {
 			s.rejectDirectRenewal(ctx, row, "account_unavailable")
+		} else if row.InboundTags != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			s.markScopedSubscriptionUncertain(ctx, row, errSubscriptionAccountChanged)
 		}
 		return
 	}
@@ -92,6 +94,8 @@ func (s *Server) processDirectRenewal(ctx context.Context, row subscription, pan
 	if row.RemoteCreatedAt == "" || row.RemoteCreatedAt != account.RemoteCreatedAt {
 		if fresh {
 			s.rejectDirectRenewal(ctx, row, "account_unavailable")
+		} else if row.InboundTags != nil {
+			s.markScopedSubscriptionUncertain(ctx, row, errSubscriptionAccountChanged)
 		}
 		return
 	}
@@ -100,6 +104,8 @@ func (s *Server) processDirectRenewal(ctx context.Context, row subscription, pan
 		snapshot.Status == "on_hold" || snapshot.ExpiresAt == nil {
 		if fresh && (err == nil || errors.Is(err, marzban.ErrNotFound)) {
 			s.rejectDirectRenewal(ctx, row, "account_unavailable")
+		} else if row.InboundTags != nil && !fresh && (err == nil || errors.Is(err, marzban.ErrNotFound)) {
+			s.markScopedSubscriptionUncertain(ctx, row, errSubscriptionAccountChanged)
 		}
 		return
 	}
@@ -111,6 +117,10 @@ func (s *Server) processDirectRenewal(ctx context.Context, row subscription, pan
 		return
 	}
 	if account.isFrozen() || snapshot.Status == "disabled" {
+		if row.InboundTags != nil && !fresh {
+			s.markScopedSubscriptionUncertain(ctx, row, marzban.ErrUnavailable)
+			return
+		}
 		s.rejectDirectRenewal(ctx, row, "account_frozen")
 		return
 	}
@@ -221,7 +231,7 @@ func (s *Server) confirmDirectRenewal(ctx context.Context, row subscription) {
 			return gorm.ErrRecordNotFound
 		}
 		res := s.transitionSubscription(ctx, tx, row, subscriptionDelivered, map[string]any{
-			"next_attempt": nil, "lease_token": 0, "traffic_next_attempt": time.Unix(row.StartsAt, 0).UTC(),
+			"next_attempt": nil, "lease_token": 0, "traffic_next_attempt": time.Unix(row.StartsAt, 0).UTC(), "failure_code": "",
 		})
 		if res.Error != nil {
 			return res.Error

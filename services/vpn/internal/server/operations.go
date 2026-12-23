@@ -89,6 +89,7 @@ type accountOperation struct {
 	IsDeleted        int16
 	PrevFrozen       *int16
 	PrevFreezeReason string
+	InboundReview    *inboundReview `gorm:"type:jsonb;serializer:json"`
 }
 
 // TableName 返回 VPN 管理操作记录表。
@@ -245,6 +246,9 @@ func (s *Server) SubmitAccountChange(ctx context.Context, req *v1.AccountChangeR
 			return err
 		}
 		if op.Action == "create" {
+			if target.InboundSalesManaged {
+				return status.Error(codes.FailedPrecondition, "此面板须通过已发布的节点套餐开通账户")
+			}
 			op.Protocol = target.CreateProtocol
 			if op.Protocol == "" {
 				return status.Error(codes.FailedPrecondition, "面板尚未配置创建协议")

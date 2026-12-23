@@ -193,7 +193,7 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 	if row.CancelState != cancelNone {
 		return nil
 	}
-	if row.TrafficState == trafficPending && row.ExpiresAt <= now.Unix() {
+	if row.ExpiresAt <= now.Unix() {
 		if err := updateTrafficState(ctx, s.db, row, trafficElapsed); err != nil {
 			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
 			return err
@@ -206,17 +206,26 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		return err
 	}
 	defer releaseSlots()
-	panel, writer, err := s.operationPanel(ctx, row.PanelKey)
+	panelID, panel, writer, err := s.operationPanelWithID(ctx, row.PanelKey)
 	if err != nil {
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_operation_panel", vpnWorkerErrorCategory(err))
+		if row.InboundTags != nil {
+			return errors.Join(err, recordTrafficVerification(ctx, s.db, row, periodVerificationFailure(err)))
+		}
 		return err
 	}
 	if writer == nil {
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_operation_panel", "writer_unavailable")
 		return marzban.ErrUnavailable
 	}
+	if row.InboundTags != nil && panelID != row.PanelID.Int64() {
+		return recordTrafficVerification(ctx, s.db, row, "inbound_target_mismatch")
+	}
 	account, err := s.subscriptionAccount(ctx, row)
 	if err != nil {
+		if row.InboundTags != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			return recordTrafficVerification(ctx, s.db, row, "account_identity_changed")
+		}
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_load_account", vpnWorkerErrorCategory(err))
 		return err
 	}
@@ -232,15 +241,27 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		return failTrafficState(ctx, s.db, row, trafficElapsed, "account_frozen")
 	}
 	if row.RemoteCreatedAt == "" || row.RemoteCreatedAt != account.RemoteCreatedAt {
+		if row.InboundTags != nil {
+			return recordTrafficVerification(ctx, s.db, row, "account_identity_changed")
+		}
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_load_account", "remote_created_at_mismatch")
 		return marzban.ErrResponse
 	}
 	snapshot, err := panel.Account(ctx, account.Username)
 	if err != nil {
+		if row.InboundTags != nil && errors.Is(err, marzban.ErrNotFound) {
+			return recordTrafficVerification(ctx, s.db, row, "account_identity_changed")
+		}
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_panel_account", vpnWorkerErrorCategory(err))
+		if row.InboundTags != nil {
+			return errors.Join(err, recordTrafficVerification(ctx, s.db, row, periodVerificationFailure(err)))
+		}
 		return err
 	}
 	if snapshot.Username != account.Username || snapshot.CreatedAt != account.RemoteCreatedAt {
+		if row.InboundTags != nil {
+			return recordTrafficVerification(ctx, s.db, row, "account_identity_changed")
+		}
 		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_panel_account", "account_snapshot_mismatch")
 		return marzban.ErrResponse
 	}
@@ -268,41 +289,54 @@ func (s *Server) processClaimedTrafficPeriod(ctx context.Context, id, token snow
 		}
 		return nil
 	}
+	quota := row.QuotaBytes
+	change := marzban.AccountChange{QuotaBytes: &quota, DisableAutomaticReset: true, Inbounds: row.inboundTarget()}
+	if row.InboundTags != nil {
+		err = s.applyScopedPeriod(ctx, &row, panel, writer, account, change, &snapshot)
+	} else {
+		err = s.applyLegacyTrafficPeriod(ctx, &row, panel, writer, account, change, snapshot)
+	}
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer stop()
+	if err != nil {
+		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_change_account", vpnWorkerErrorCategory(err))
+		if row.InboundTags != nil {
+			return errors.Join(err, recordTrafficVerification(save, s.db, row, periodVerificationFailure(err)))
+		}
+		return err
+	}
+	if err := updateTrafficState(save, s.db, row, trafficApplied); err != nil {
+		logVPNWorkerError(save, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
+		return err
+	}
+	subID := row.ID
+	if row.RenewalSubscriptionID != nil {
+		subID = *row.RenewalSubscriptionID
+	}
+	s.invalidateSubLink(save, row.TenantID, row.PanelKey, account.ID, subID)
+	return nil
+}
+
+func (s *Server) applyLegacyTrafficPeriod(ctx context.Context, row *subscription, panel Panel, writer AccountWriter,
+	account accountBinding, change marzban.AccountChange, snapshot marzban.AccountSnapshot) error {
 	if row.ResetState == resetPending {
-		resetSnap, resetErr := s.executeResetTraffic(ctx, &row, panel, writer, account, &snapshot)
+		resetSnap, resetErr := s.executeResetTraffic(ctx, row, panel, writer, account, &snapshot)
 		if resetErr != nil {
-			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_reset_account", vpnWorkerErrorCategory(resetErr))
 			return resetErr
 		}
 		if resetSnap != nil {
 			snapshot = *resetSnap
 		}
 	}
-	quota := row.QuotaBytes
-	change := marzban.AccountChange{QuotaBytes: &quota, DisableAutomaticReset: true}
 	if !change.Matches(snapshot) {
+		var err error
 		snapshot, err = writer.ChangeAccount(ctx, account.Username, account.RemoteCreatedAt, change)
 		if err != nil {
-			logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_change_account", vpnWorkerErrorCategory(err))
 			return err
 		}
 	}
 	if !change.Matches(snapshot) || snapshot.Username != account.Username || snapshot.CreatedAt != account.RemoteCreatedAt {
-		logVPNWorkerError(ctx, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_change_account", "account_snapshot_mismatch")
 		return marzban.ErrResponse
-	}
-	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer stop()
-	if err := updateTrafficState(save, s.db, row, trafficApplied); err != nil {
-		logVPNWorkerError(save, "VPN 流量周期任务处理异常", row.ID, row.TenantID, row.PanelKey, "traffic_update_state", vpnWorkerErrorCategory(err))
-		return err
-	}
-	if row.VPNAccountID != nil {
-		subID := row.ID
-		if row.RenewalSubscriptionID != nil {
-			subID = *row.RenewalSubscriptionID
-		}
-		s.invalidateSubLink(save, row.TenantID, row.PanelKey, *row.VPNAccountID, subID)
 	}
 	return nil
 }
@@ -371,17 +405,25 @@ func (s *Server) prepareTrafficPeriod(ctx context.Context, row *subscription, sn
 }
 
 func updateTrafficState(ctx context.Context, db *gorm.DB, row subscription, state int16) error {
-	return subscriptionRows(ctx, db).Where("id = ? AND lease_token = ? AND status = ? AND traffic_state = ?",
-		row.ID, row.LeaseToken, subscriptionDelivered, row.TrafficState).Updates(map[string]any{
-		"traffic_state": state, "traffic_next_attempt": nil, "lease_token": 0, "update_time": time.Now().UTC(), "update_user": 0,
-	}).Error
+	return failTrafficState(ctx, db, row, state, "")
+}
+
+func recordTrafficVerification(ctx context.Context, db *gorm.DB, row subscription, code string) error {
+	return subscriptionRows(ctx, db).Where("id = ? AND lease_token = ? AND status = ? AND traffic_state = ? AND cancel_state = ?",
+		row.ID, row.LeaseToken, subscriptionDelivered, row.TrafficState, cancelNone).
+		Updates(map[string]any{"failure_code": code, "update_time": time.Now().UTC(), "update_user": 0}).Error
 }
 
 func failTrafficState(ctx context.Context, db *gorm.DB, row subscription, state int16, failureCode string) error {
+	resetState := row.ResetState
+	if state == trafficElapsed && resetState == resetPending {
+		resetState = resetNone
+	}
 	return subscriptionRows(ctx, db).Where("id = ? AND lease_token = ? AND status = ? AND traffic_state = ?",
 		row.ID, row.LeaseToken, subscriptionDelivered, row.TrafficState).Updates(map[string]any{
 		"traffic_state":        state,
 		"failure_code":         failureCode,
+		"reset_state":          resetState,
 		"traffic_next_attempt": nil,
 		"lease_token":          0,
 		"update_time":          time.Now().UTC(),

@@ -313,7 +313,7 @@ func TestPostgreSQLVPNAccountUnifiedEditAndForceDelete(t *testing.T) {
 		Terms: &v1.PlanTerms{Name: "PG Plan", DurationDays: 30, QuotaBytes: 10 << 30, PoolKey: "", Tier: 1},
 	})
 	require.NoError(t, err)
-	pubPlan, err := srv.PublishPlan(ctx, &v1.PlanRevisionRequest{Id: planResp.GetId(), Revision: planResp.GetRevision()})
+	pubPlan, err := publishLegacyPlanFixture(srv, ctx, &v1.PlanRevisionRequest{Id: planResp.GetId(), Revision: planResp.GetRevision()})
 	require.NoError(t, err)
 	versionID := pubPlan.GetPublished().GetId()
 	_, err = srv.SetPanelPlanBinding(adminCtx, &v1.SetPanelPlanBindingRequest{

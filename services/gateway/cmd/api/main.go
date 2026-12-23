@@ -99,9 +99,8 @@ func run(ctx context.Context) error {
 		}
 	}
 
-	// 3. 初始化网关 HTTP Server
-	// go-zero原生日志会在慢请求/错误时复制正文，详细模式还会复制响应；仅保留本工程安全审计和指标。
-	c.Middlewares.Log = false
+	// 3. 初始化网关 HTTP Server（关闭重复且破坏 ResponseController 的 go-zero 原生包装中间件，并规范化 SSE 路由 Accept 头）
+	handler.ConfigureGatewayRestConf(&c.RestConf)
 	if !c.ShouldExposeMetrics() && c.Prometheus.Port > 0 {
 		if err := metrics.RegisterToDefaultPrometheus(); err != nil {
 			logger.Component("gateway.metrics").Warn(ctx, "register blade metrics to default prometheus registerer failed",
@@ -110,7 +109,7 @@ func run(ctx context.Context) error {
 			)
 		}
 	}
-	server := serviceboot.MustNewRESTServer(c.RestConf)
+	server := serviceboot.MustNewRESTServer(c.RestConf, handler.WithGatewaySSERouter())
 
 	// 4. 注册统一路由
 	handler.RegisterHandlers(server, svcCtx)

@@ -269,24 +269,25 @@ func mapSessionError(err error) error {
 
 // Refresh 原子轮换当前凭据，并支持可配置的旧凭据单次宽限窗口；超限或二次重放已消费凭据时提交族撤销，未知 verifier 仅拒绝请求。
 func (s *BrowserSessionLogic) Refresh(ctx context.Context, req *authv1.BrowserSessionCredentialRequest) (*authv1.BrowserSessionResponse, error) {
-	return s.useCredential(ctx, req, false)
+	out, _, _, _, err := s.useCredentialWithOwner(ctx, req, false)
+	return out, err
 }
 
-func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.BrowserSessionCredentialRequest, logout bool) (*authv1.BrowserSessionResponse, error) {
+func (s *BrowserSessionLogic) useCredentialWithOwner(ctx context.Context, req *authv1.BrowserSessionCredentialRequest, logout bool) (*authv1.BrowserSessionResponse, string, int64, string, error) {
 	if err := s.ready(); err != nil {
-		return nil, err
+		return nil, "", 0, "", err
 	}
 	if req == nil {
-		return nil, sessionInvalid()
+		return nil, "", 0, "", sessionInvalid()
 	}
 	id, digest, ok := parseSessionCredential(req.Credential)
 	if !ok {
-		return nil, sessionInvalid()
+		return nil, "", 0, "", sessionInvalid()
 	}
 	// 选择器只用于定位锁顺序；身份和摘要必须在事务内重新读取。
 	var snapshot model.BrowserSession
 	if err := s.svcCtx.DB.WithContext(ctx).Where("id = ?", id).First(&snapshot).Error; err != nil {
-		return nil, mapSessionError(err)
+		return nil, "", 0, "", mapSessionError(err)
 	}
 	ctx = tenant.WithTenant(ctx, snapshot.OwnerTenant)
 	ownerLocked := false
@@ -297,19 +298,19 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 		// 与事务内 L320-358 保持一致的判定顺序与错误码：
 		// 当前凭据绝对过期直接返回 sessionExpired；已吊销或未命中已消费重放表的不匹配凭据无写副作用，跳过 blade_user 与 IsLocked。
 		if current && snapshot.AbsoluteExpiresAt <= now {
-			return nil, sessionExpired()
+			return nil, "", 0, "", sessionExpired()
 		}
 		if snapshot.RevokedAt != 0 {
-			return nil, sessionInvalid()
+			return nil, "", 0, "", sessionInvalid()
 		}
 		if !current && !inGrace {
 			var count int64
 			if err := s.svcCtx.DB.WithContext(ctx).Model(&model.ConsumedSessionCredential{}).
 				Where("session_id = ? AND digest = ?", id, digest).Count(&count).Error; err != nil {
-				return nil, mapSessionError(err)
+				return nil, "", 0, "", mapSessionError(err)
 			}
 			if count == 0 {
-				return nil, sessionInvalid()
+				return nil, "", 0, "", sessionInvalid()
 			}
 		} else {
 			var preUser model.User
@@ -319,7 +320,7 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 			if err == nil && preUser.Account != "" {
 				ownerLocked = NewTokenLogic(ctx, s.svcCtx).GetLoginProtector().IsLocked(ctx, snapshot.OwnerTenant, preUser.Account)
 			} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, mapSessionError(err)
+				return nil, "", 0, "", mapSessionError(err)
 			}
 		}
 	}
@@ -428,17 +429,17 @@ func (s *BrowserSessionLogic) useCredential(ctx context.Context, req *authv1.Bro
 		return nil
 	})
 	if err != nil {
-		return nil, mapSessionError(err)
+		return nil, "", 0, "", mapSessionError(err)
 	}
 	if !accepted {
-		return nil, denial
+		return nil, "", 0, "", denial
 	}
-	return out, nil
+	return out, snapshot.OwnerTenant, snapshot.UserID.Int64(), id, nil
 }
 
-// Logout 凭当前或已消费凭据撤销会话，访问令牌过期不影响退出。
+// Logout 凭当前或已消费凭据撤销会话，访问令牌过期不影响退出，并跨副本广播脱敏踢线事件。
 func (s *BrowserSessionLogic) Logout(ctx context.Context, req *authv1.BrowserSessionCredentialRequest) (*authv1.BrowserSessionLogoutResponse, error) {
-	_, err := s.useCredential(ctx, req, true)
+	_, ownerTenant, ownerUserID, sessionID, err := s.useCredentialWithOwner(ctx, req, true)
 	if status.Code(err) == codes.Unauthenticated {
 		return &authv1.BrowserSessionLogoutResponse{Revoked: true}, nil
 	}
@@ -447,12 +448,12 @@ func (s *BrowserSessionLogic) Logout(ctx context.Context, req *authv1.BrowserSes
 	}
 	if req.AccessToken != "" {
 		claims, err := s.svcCtx.JWTHandler.ParseTokenCtx(ctx, req.AccessToken)
-		id, _, _ := parseSessionCredential(req.Credential)
-		if err == nil && claims.SessionID == id {
+		if err == nil && claims.SessionID == sessionID {
 			if err := jwt.RevokeTokenWithClaims(ctx, req.AccessToken, claims); err != nil {
 				return nil, sessionUnavailable()
 			}
 		}
 	}
+	s.svcCtx.PublishSessionRevoked(ctx, ownerTenant, ownerUserID, sessionID, "logout")
 	return &authv1.BrowserSessionLogoutResponse{Revoked: true}, nil
 }

@@ -249,8 +249,10 @@ type EntitlementVersion struct {
 	Title        string         `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
 	DisplayItems []*DisplayItem `protobuf:"bytes,3,rep,name=display_items,json=displayItems,proto3" json:"display_items,omitempty"`
 	// 每次履约可提交的最大数量，取值 1 至 100。
-	MaxQuantity   int32 `protobuf:"varint,4,opt,name=max_quantity,json=maxQuantity,proto3" json:"max_quantity,omitempty"`
-	Tier          int32 `protobuf:"varint,5,opt,name=tier,proto3" json:"tier,omitempty"`
+	MaxQuantity int32 `protobuf:"varint,4,opt,name=max_quantity,json=maxQuantity,proto3" json:"max_quantity,omitempty"`
+	Tier        int32 `protobuf:"varint,5,opt,name=tier,proto3" json:"tier,omitempty"`
+	// 节点展示名称，随权益版本冻结。
+	NodeNames     []string `protobuf:"bytes,6,rep,name=node_names,json=nodeNames,proto3" json:"node_names,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -318,6 +320,13 @@ func (x *EntitlementVersion) GetTier() int32 {
 		return x.Tier
 	}
 	return 0
+}
+
+func (x *EntitlementVersion) GetNodeNames() []string {
+	if x != nil {
+		return x.NodeNames
+	}
+	return nil
 }
 
 // ListEntitlementVersionsRequest 请求当前租户可选版本的稳定分页。
@@ -1938,14 +1947,16 @@ const file_api_proto_fulfillment_v1_fulfillment_proto_rawDesc = "" +
 	"*api/proto/fulfillment/v1/fulfillment.proto\x12\x0efulfillment.v1\x1a!api/proto/blade/v1/contract.proto\"9\n" +
 	"\vDisplayItem\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"\xc2\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xe1\x01\n" +
 	"\x12EntitlementVersion\x12\x1d\n" +
 	"\n" +
 	"version_id\x18\x01 \x01(\tR\tversionId\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12@\n" +
 	"\rdisplay_items\x18\x03 \x03(\v2\x1b.fulfillment.v1.DisplayItemR\fdisplayItems\x12!\n" +
 	"\fmax_quantity\x18\x04 \x01(\x05R\vmaxQuantity\x12\x12\n" +
-	"\x04tier\x18\x05 \x01(\x05R\x04tier\"N\n" +
+	"\x04tier\x18\x05 \x01(\x05R\x04tier\x12\x1d\n" +
+	"\n" +
+	"node_names\x18\x06 \x03(\tR\tnodeNames\"N\n" +
 	"\x1eListEntitlementVersionsRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\x05R\acurrent\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\"\xa3\x01\n" +

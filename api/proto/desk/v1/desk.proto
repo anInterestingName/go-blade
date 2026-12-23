@@ -28,6 +28,8 @@ message NoticeInfo {
   int64 create_dept = 9 [(blade.v1.field).id_string = true];
   // 创建时间
   string create_time = 10;
+  // 当前登录用户是否已读（按水位线与 blade_notice_read 读扩散计算）
+  bool is_read = 11;
 }
 
 // ListNoticesRequest 分页查询通知公告请求。
@@ -118,6 +120,8 @@ message InboxItem {
   bool is_read = 14;
   string read_time = 15;
   string create_time = 16;
+  // 单调递增增量同步游标
+  int64 sync_seq = 17;
 }
 
 // SendTargetedNotificationRequest 内部服务定向投递工作台个人通知请求。
@@ -200,6 +204,10 @@ message NotificationPreference {
   string event_type = 1;
   bool inbox_enabled = 2;
   bool email_enabled = 3;
+  // 邮件聚合模式（IMMEDIATE | DIGEST_5M | DIGEST_1H）
+  string email_digest_mode = 4;
+  // 是否为强触达事件（为 true 时禁止关闭站内信）
+  bool mandatory = 5;
 }
 
 // GetNotificationPreferencesRequest 查询当前登录用户个人订阅偏好请求。
@@ -215,11 +223,58 @@ message SaveNotificationPreferenceRequest {
   string event_type = 1 [(blade.v1.field).required = true];
   bool inbox_enabled = 2;
   bool email_enabled = 3;
+  // 邮件聚合模式（IMMEDIATE | DIGEST_5M | DIGEST_1H，留空保持默认 IMMEDIATE）
+  string email_digest_mode = 4;
 }
 
 // SaveNotificationPreferenceResponse 返回更新后的个人事件订阅偏好。
 message SaveNotificationPreferenceResponse {
   NotificationPreference preference = 1;
+}
+
+// SyncMyInboxRequest 增量同步当前登录用户个人定向收件箱请求。
+message SyncMyInboxRequest {
+  // 上次已同步到的游标（0 或早于清理边界将触发 full_resync_required）
+  int64 after_seq = 1;
+  // 单页拉取上限（默认 50，最大 100）
+  int64 limit = 2;
+}
+
+// SyncMyInboxResponse 返回收件箱增量变更条目、下一游标与最新未读/待办计数。
+message SyncMyInboxResponse {
+  repeated InboxItem items = 1;
+  int64 next_seq = 2;
+  bool has_more = 3;
+  bool full_resync_required = 4;
+  int64 unread_count = 5;
+  int64 open_action_count = 6;
+}
+
+// MarkNoticeReadRequest 标记单条公告为已读请求。
+message MarkNoticeReadRequest {
+  int64 notice_id = 1 [(blade.v1.field) = {required: true, id_string: true}];
+}
+
+// MarkNoticeReadResponse 返回标记公告已读后的最新公告未读数。
+message MarkNoticeReadResponse {
+  int64 unread_count = 1;
+}
+
+// MarkAllNoticesReadRequest 将当前登录用户全部有效公告标为已读请求。
+message MarkAllNoticesReadRequest {}
+
+// MarkAllNoticesReadResponse 返回全部已读后的公告未读数与水位线时间。
+message MarkAllNoticesReadResponse {
+  int64 unread_count = 1;
+  string watermark = 2;
+}
+
+// GetNoticeUnreadSummaryRequest 查询当前登录用户公告未读数量请求。
+message GetNoticeUnreadSummaryRequest {}
+
+// GetNoticeUnreadSummaryResponse 返回当前登录用户公告未读数量。
+message GetNoticeUnreadSummaryResponse {
+  int64 unread_count = 1;
 }
 
 // DeskService 协同工作台 gRPC 服务契约。
@@ -240,7 +295,7 @@ service DeskService {
     }
   };
 
-  // ListNotices 分页查询通知公告列表（额外绑定公告 SSE 实时推送流）。
+  // ListNotices 分页查询通知公告列表（额外绑定公告与统一 SSE 实时推送流）。
   rpc ListNotices(ListNoticesRequest) returns (ListNoticesResponse) {
     option (blade.v1.method) = {
       http: {
@@ -255,12 +310,16 @@ service DeskService {
           response_mode: RESPONSE_MODE_CUSTOM
           custom_handler: true
         }
+        additional_bindings: {
+          method: "GET"
+          path: "/blade-realtime/stream"
+          request_mode: REQUEST_MODE_CUSTOM
+          response_mode: RESPONSE_MODE_CUSTOM
+          custom_handler: true
+        }
       }
       auth: {
         access: AUTHENTICATED
-      }
-      rpc: {
-        timeout_ms: 355000
       }
     };
   }
@@ -406,6 +465,67 @@ service DeskService {
         request_mode: JSON_STRICT
         response_mode: PROTO_JSON
         audit_target_field: "event_type"
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // SyncMyInbox 基于单调游标 sync_seq 增量同步当前登录用户的个人定向收件箱。
+  rpc SyncMyInbox(SyncMyInboxRequest) returns (SyncMyInboxResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-desk/inbox/sync"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // MarkNoticeRead 幂等标记单条通知公告为当前用户已读。
+  rpc MarkNoticeRead(MarkNoticeReadRequest) returns (MarkNoticeReadResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-desk/notice/read"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+        audit_object_field: "notice_id"
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // MarkAllNoticesRead 通过 O(1) 水位线将当前用户全部有效公告标为已读。
+  rpc MarkAllNoticesRead(MarkAllNoticesReadRequest) returns (MarkAllNoticesReadResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "POST"
+        path: "/blade-desk/notice/read-all"
+        request_mode: JSON_STRICT
+        response_mode: PROTO_JSON
+      }
+      auth: {
+        access: AUTHENTICATED
+      }
+    };
+  }
+
+  // GetNoticeUnreadSummary 查询当前登录用户的公告未读数汇总。
+  rpc GetNoticeUnreadSummary(GetNoticeUnreadSummaryRequest) returns (GetNoticeUnreadSummaryResponse) {
+    option (blade.v1.method) = {
+      http: {
+        method: "GET"
+        path: "/blade-desk/notice/unread-summary"
+        request_mode: QUERY
+        response_mode: PROTO_JSON
       }
       auth: {
         access: AUTHENTICATED

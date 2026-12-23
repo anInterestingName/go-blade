@@ -27,6 +27,29 @@ func panelUser(w http.ResponseWriter, username, state, note string, quota any, n
 	_ = json.NewEncoder(w).Encode(user)
 }
 
+// TestAccountChangeMatchesInboundSet 验证确认交付需要精确匹配完整入站集合。
+func TestAccountChangeMatchesInboundSet(t *testing.T) {
+	change := AccountChange{Inbounds: map[string][]string{"vless": {"香港", "美国"}}}
+	for _, tc := range []struct {
+		name string
+		got  map[string][]string
+		want bool
+	}{
+		{name: "顺序可变", got: map[string][]string{"vless": {"美国", "香港"}}, want: true},
+		{name: "漏掉标签", got: map[string][]string{"vless": {"香港"}}},
+		{name: "额外标签", got: map[string][]string{"vless": {"美国", "香港", "美国 AI"}}},
+		{name: "额外协议", got: map[string][]string{"vless": {"美国", "香港"}, "vmess": {"香港"}}},
+		{name: "重复标签", got: map[string][]string{"vless": {"香港", "香港"}}},
+		{name: "面板省略字段"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if change.Matches(AccountSnapshot{Inbounds: tc.got}) != tc.want {
+				t.Fatalf("入站匹配结果应为 %t", tc.want)
+			}
+		})
+	}
+}
+
 // TestVPNManagedChanges 验证限定 PUT 字段、拒绝有计划及不明确数据，并正确识别上游状态变化。
 func TestVPNManagedChanges(t *testing.T) {
 	const version = testRemoteVersion

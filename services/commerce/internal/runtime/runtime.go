@@ -89,12 +89,14 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 		WithDirectPayChecker(server.NewDirectPayChecker(s.Payment))
 	commercev1.RegisterCommerceServiceServer(grpcServer, commerce)
 	directFulfillPool := recharge.NewDirectFulfillDispatcher(0, 0)
+	paymentEvents := recharge.NewPaymentEventPublisher(s.DB, s.Broker, s.FlushOutboxOnce)
 	payments := recharge.Service{
 		Configuration:          s.Payment,
 		RefundNotifier:         s.RefundNotifier,
 		DirectFulfiller:        s.DirectFulfiller,
 		DirectPurchaseNotifier: s.DirectPurchaseNotifier,
 		DirectFulfillPool:      directFulfillPool,
+		EventPublisher:         paymentEvents,
 		BuyerClient:            s.BuyerDirectory.Client,
 	}
 	commercev1.RegisterCommercePaymentServiceServer(grpcServer, server.NewPaymentServer(commerce, payments))
@@ -198,6 +200,9 @@ func serve(ctx context.Context, s *svc.ServiceContext, registry discovery.Regist
 	}()
 	lc.Register("direct-fulfill-pool", lifecycle.PhaseBackgroundWorker, func(drainCtx context.Context) error {
 		return directFulfillPool.Drain(drainCtx)
+	})
+	lc.Register("payment-events-flush", lifecycle.PhaseBackgroundWorker, func(drainCtx context.Context) error {
+		return paymentEvents.WaitFlush(drainCtx)
 	})
 	lc.Register("workers", lifecycle.PhaseBackgroundWorker, func(ctx context.Context) error {
 		stopWorker()
