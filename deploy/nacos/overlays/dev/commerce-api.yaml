@@ -1,0 +1,9 @@
+# 本机 dev 环境积分商城差异覆盖（DataID: commerce-api-dev.yaml）
+# 相对路径以 services/commerce 为工作目录，指向本地受保护卡密密钥环。
+CardKeyringFile: ../../dist/service-secrets/commerce-card-keyring.yaml
+
+DB:
+  LogLevel: error
+
+MQ:
+  Driver: redis

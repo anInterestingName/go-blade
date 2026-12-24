@@ -1,0 +1,10 @@
+# 生产环境公共差异覆盖（DataID: blade-common-prod.yaml）
+# 所有业务密码与密钥一律通过环境变量（app.env / K8s Secret）注入，Nacos DEFAULT_GROUP 保持零密钥。
+# 按实际生产拓扑按需开启 Redis 与 Redis Streams MQ 开关（默认保持最小关闭态）。
+Mode: pro
+
+Redis:
+  Enabled: false
+
+MQ:
+  Enabled: false

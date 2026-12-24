@@ -1,0 +1,44 @@
+# 网关微服务跨环境基线配置（DataID: gateway-api-{profile}.yaml）
+Name: gateway-api
+# 允许 20MB 文件及 multipart 元数据；业务处理器仍严格限制文件内容大小。
+MaxBytes: 22020096
+Port: 8080
+
+BrowserSession:
+  Enabled: true
+  # 由环境变量 BLADE_CSRF_SECRET（>=32 字节）注入。
+
+# 唯一保留独立指标端口的微服务；后端 7 服务指标统一由各自探针口 :8888–:8894 输出。
+Prometheus:
+  Port: 9091
+
+Auth:
+  # 仅保留必要的认证公开白名单；/healthz/*、/ping、/metrics、/openapi.yaml 由网关内置策略按环境接管。
+  Whitelist:
+    - /blade-auth/oauth/token
+    - /blade-auth/oauth/captcha
+    - /blade-auth/oauth/refresh-token
+
+CommerceTenantID: "000000"
+
+Upstreams:
+  Auth:
+    MaxRetries: 2
+  System:
+    MaxRetries: 2
+  Desk:
+    Enabled: true
+    MaxRetries: 2
+  Resource:
+    Enabled: true
+    MaxRetries: 2
+  AI:
+    Enabled: true
+    MaxRetries: 2
+  Commerce:
+    Enabled: true
+  VPN:
+    Enabled: true
+
+RateLimit:
+  Rate: 200

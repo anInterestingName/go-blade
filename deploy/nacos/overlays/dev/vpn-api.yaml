@@ -1,0 +1,5 @@
+# 本机 dev 环境 VPN 服务差异覆盖（DataID: vpn-api-dev.yaml）
+Host: 127.0.0.1
+Enabled: false
+InventoryEnabled: false
+AccountWritesEnabled: false

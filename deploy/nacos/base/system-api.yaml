@@ -1,0 +1,18 @@
+# 系统管理微服务跨环境基线配置（DataID: system-api-{profile}.yaml）
+Name: system-api
+Port: 8889
+
+RpcServer:
+  ListenOn: 0.0.0.0:9002
+
+# 服务间调用身份统一由 Hydra 机器 JWT 承载，仅声明获准的设置命名空间与租户白名单。
+RuntimeSettings:
+  Callers:
+    - Caller: service-commerce
+      Namespaces: [commerce, commerce-roster]
+      TenantIDs: ["000000"]
+    - Caller: service-vpn
+      Namespaces: [vpn]
+      TenantIDs: ["000000"]
+    - Caller: service-auth
+      Namespaces: [auth]

@@ -1,0 +1,22 @@
+# 积分商城微服务跨环境基线配置（DataID: commerce-api-{profile}.yaml）
+Name: commerce-api
+Port: 8893
+OperatingTenantID: "000000"
+
+RpcServer:
+  ListenOn: 0.0.0.0:9006
+
+System:
+  Timeout: 3000
+
+# 卡密密钥环统一由受保护只读文件卷挂载至容器标准路径（生产与本地 Compose 路径一致）。
+CardKeyringFile: /app/keyring/card-keyring.yaml
+
+AccountRoster: {}
+Settings: {}
+FulfillmentProviders:
+  vpn:
+    Name: VPN
+    RPC:
+      Timeout: 2500
+    TenantIDs: ["000000"]

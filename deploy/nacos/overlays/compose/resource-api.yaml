@@ -1,0 +1,3 @@
+# Docker Compose minimal.yml 资源服务差异覆盖（DataID: resource-api-dev.yaml）
+OSS:
+  AllowPrivateEndpoint: true

@@ -1,0 +1,9 @@
+# 生产环境网关差异覆盖（DataID: gateway-api-prod.yaml）
+# 替换为实际单域名同源入口的精确 HTTPS 来源（禁止通配符或尾部斜杠）。
+CORSAllowedOrigins: [https://admin.example.com]
+# 仅采信紧邻网关一跳的 ingress 容器网段（与 BLADE_NETWORK_SUBNET 一致）。
+TrustedProxyCIDRs:
+  - 172.30.0.0/24
+BrowserSession:
+  Development: false
+  # 生产 CSRF 密钥由 BLADE_CSRF_SECRET（>=32 字节）环境变量注入。

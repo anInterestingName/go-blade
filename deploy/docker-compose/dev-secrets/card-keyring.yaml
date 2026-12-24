@@ -1,0 +1,5 @@
+# 仅限本地 Docker Compose minimal.yml 开发测试使用，严禁用于生产环境。
+CardActiveKeyVersion: v1
+CardKeys:
+  v1: Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=
+CardHashKey: aGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGg=

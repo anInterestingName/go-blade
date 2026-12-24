@@ -1,0 +1,6 @@
+# 协同工作台微服务跨环境基线配置（DataID: desk-api-{profile}.yaml）
+Name: desk-api
+Port: 8890
+
+RpcServer:
+  ListenOn: 0.0.0.0:9003

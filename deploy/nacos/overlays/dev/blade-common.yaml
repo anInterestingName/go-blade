@@ -1,0 +1,16 @@
+# 本机 dev 环境公共差异覆盖（DataID: blade-common-dev.yaml）
+Mode: dev
+
+Telemetry:
+  Endpoint: http://127.0.0.1:4318/v1/traces
+  Sampler: 1.0
+  Batcher: otlphttp
+
+Redis:
+  Enabled: true
+
+DB:
+  LogLevel: info
+
+MQ:
+  Enabled: true

@@ -1,0 +1,3 @@
+# 本机 dev 环境认证中心差异覆盖（DataID: auth-api-dev.yaml）
+Email:
+  Enabled: true

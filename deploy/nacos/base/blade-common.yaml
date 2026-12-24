@@ -1,0 +1,11 @@
+# go-blade 全环境共享基础公共配置（Nacos Group: DEFAULT_GROUP, DataID: blade-common.yaml）
+# 严格零密钥红线：密码、含密 DSN、签名与加密密钥一律经环境变量注入，严禁写入本模板。
+RPCSecurityGroup: BLADE_RPC
+
+Auth:
+  AccessExpire: 86400
+  RefreshExpire: 604800
+  Issuer: blade
+
+DB:
+  Driver: postgres

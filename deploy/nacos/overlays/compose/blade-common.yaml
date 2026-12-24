@@ -1,0 +1,8 @@
+# Docker Compose minimal.yml 环境公共差异覆盖（DataID: blade-common-dev.yaml）
+Mode: dev
+
+Redis:
+  Enabled: false
+
+MQ:
+  Enabled: false

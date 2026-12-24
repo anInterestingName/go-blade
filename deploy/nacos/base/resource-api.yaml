@@ -1,0 +1,6 @@
+# 资源与附件管理微服务跨环境基线配置（DataID: resource-api-{profile}.yaml）
+Name: resource-api
+Port: 8891
+
+RpcServer:
+  ListenOn: 0.0.0.0:9004

@@ -1,0 +1,4 @@
+# 生产环境认证中心差异覆盖（DataID: auth-api-prod.yaml）
+# 客户端凭据派生密钥与邮箱验证码摘要密钥分别由 AUTH_CLIENT_SECRET_KEY / EMAIL_HMAC_SECRET 环境变量注入。
+Auth:
+  HydraAdminURL: http://hydra:4445

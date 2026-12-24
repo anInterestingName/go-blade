@@ -1,0 +1,21 @@
+# VPN 与履约微服务跨环境基线配置（DataID: vpn-api-{profile}.yaml）
+Name: vpn-api
+Port: 8894
+Enabled: true
+InventoryEnabled: true
+AccountWritesEnabled: true
+
+RpcServer:
+  ListenOn: 0.0.0.0:9007
+
+Upstreams:
+  System:
+    Timeout: 2500
+
+# 面板加密密钥环统一由受保护只读文件卷挂载至容器标准路径（生产与本地 Compose 路径一致）。
+PanelStore:
+  KeyFile: /app/secrets/panel-keyring.json
+
+Settings: {}
+CommerceFulfillment:
+  TenantIDs: ["000000"]

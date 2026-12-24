@@ -84,3 +84,4 @@ LogRetentionCleanup:
   APILogRetentionDays: 30
   MailDeliveryLogRetentionDays: 30
   ErrorLogRetentionDays: 90
+  UsualLogRetentionDays: 30

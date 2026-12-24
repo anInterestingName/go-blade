@@ -1,0 +1,4 @@
+# Docker Compose minimal.yml 网关差异覆盖（DataID: gateway-api-dev.yaml）
+CORSAllowedOrigins: [http://localhost:2888, http://127.0.0.1:2888, http://localhost:8080, http://127.0.0.1:8080]
+BrowserSession:
+  Development: true

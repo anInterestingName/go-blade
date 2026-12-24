@@ -1,0 +1,6 @@
+# AI 提示词管理与渲染微服务跨环境基线配置（DataID: ai-api-{profile}.yaml）
+Name: ai-api
+Port: 8892
+
+RpcServer:
+  ListenOn: 0.0.0.0:9005
