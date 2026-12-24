@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	pkgconfig "github.com/go-blade/pkg/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -46,6 +47,7 @@ const (
 	ruleDepDirection         = "dep-direction"
 	ruleNoRuntimeAutoMigrate = "no-runtime-automigrate"
 	ruleServiceRegistrySync  = "service-registry-sync"
+	ruleNacosZeroSecret      = "nacos-zero-secret"
 	ruleSQLMigrationRedline  = "sql-migration-redline"
 	ruleProdComposeRedline   = "prod-compose-redline"
 
@@ -54,23 +56,25 @@ const (
 )
 
 var (
-	optionAForbiddenEnvVars = map[string]struct{}{
-		"BLADE_DB_DSN":            {},
-		"BLADE_DB_PASSWORD":       {},
-		"JWT_ACCESS_SECRET":       {},
-		"REDIS_ENABLED":           {},
-		"REDIS_HOST":              {},
-		"REDIS_PASS":              {},
-		"BLADE_CSRF_SECRET":       {},
-		"AUTH_CLIENT_SECRET_KEY":  {},
-		"BLADE_CRYPTO_MASTER_KEY": {},
-		"EMAIL_HMAC_SECRET":       {},
+	// nonSecretTopologyForbiddenEnvVars 仅保留非敏感 Nacos 拓扑开关，防止在 Compose 双写。
+	nonSecretTopologyForbiddenEnvVars = map[string]struct{}{
+		"REDIS_ENABLED": {},
+		"REDIS_HOST":    {},
 	}
 
 	sensitiveEnvVars = map[string]struct{}{
 		"POSTGRES_PASSWORD":        {},
 		"PGPASSWORD":               {},
+		"BLADE_DB_DSN":             {},
 		"BLADE_DB_PASSWORD":        {},
+		"JWT_ACCESS_SECRET":        {},
+		"REDIS_PASS":               {},
+		"BLADE_CSRF_SECRET":        {},
+		"AUTH_CLIENT_SECRET_KEY":   {},
+		"BLADE_CRYPTO_MASTER_KEY":  {},
+		"EMAIL_HMAC_SECRET":        {},
+		"SMTP_PASSWORD":            {},
+		"REPORT_PASSWORD":          {},
 		"NACOS_PASSWORD":           {},
 		"SECRETS_SYSTEM":           {},
 		"BLADE_MIGRATION_DSN":      {},
@@ -130,7 +134,7 @@ func Run(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// Scan 扫描指定仓库根目录并执行全部 5 项架构与部署静态规则检查。
+// Scan 扫描指定仓库根目录并执行全部 6 项架构与部署静态规则检查。
 func Scan(root string) (Report, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -348,7 +352,7 @@ func checkServiceRegistrySync(root string, report *Report) error {
 	if err := checkCIWorkflowSync(root, services, report); err != nil {
 		return err
 	}
-	checkNacosProdTemplates(root, services, report)
+	checkNacosTemplateStructure(root, services, report)
 	return nil
 }
 
@@ -508,20 +512,128 @@ func checkCIWorkflowSync(root string, services []string, report *Report) error {
 	return nil
 }
 
-func checkNacosProdTemplates(root string, services []string, report *Report) {
-	for _, svc := range services {
-		rel := fmt.Sprintf("deploy/nacos/prod/%s-api-prod.yaml", svc)
-		full := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Stat(full)
-		if err != nil || info.IsDir() {
+func checkNacosTemplateStructure(root string, services []string, report *Report) {
+	nacosRoot := filepath.Join(root, "deploy", "nacos")
+
+	// 1. 禁止旧平行环境目录回流。
+	for _, legacyEnv := range []string{"dev", "compose", "prod"} {
+		rel := "deploy/nacos/" + legacyEnv
+		if _, err := os.Stat(filepath.Join(nacosRoot, legacyEnv)); err == nil {
 			report.Violations = append(report.Violations, Violation{
 				Rule:    ruleServiceRegistrySync,
 				File:    rel,
-				Message: fmt.Sprintf("微服务 %s 缺少生产环境 Nacos 配置模板 %s", svc, rel),
+				Message: fmt.Sprintf("禁止旧 Nacos 平行环境目录 %s 回流（必须统一收敛至 base/ + overlays/ 结构）", rel),
+			})
+		}
+	}
+
+	// 2. 基线模板齐全校验：base/blade-common.yaml 与每个 go.work 服务对应的 base/<svc>-api.yaml。
+	baseCommonRel := "deploy/nacos/base/blade-common.yaml"
+	if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(baseCommonRel))); err != nil || info.IsDir() {
+		report.Violations = append(report.Violations, Violation{
+			Rule:    ruleServiceRegistrySync,
+			File:    baseCommonRel,
+			Message: "缺少必需的 Nacos 基线公共配置模板 " + baseCommonRel,
+		})
+	}
+	for _, svc := range services {
+		rel := fmt.Sprintf("deploy/nacos/base/%s-api.yaml", svc)
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if info, err := os.Stat(full); err != nil || info.IsDir() {
+			report.Violations = append(report.Violations, Violation{
+				Rule:    ruleServiceRegistrySync,
+				File:    rel,
+				Message: fmt.Sprintf("微服务 %s 缺少 Nacos 基线配置模板 %s", svc, rel),
+			})
+		}
+	}
+
+	// 3. 扫描 base/ 与 overlays/ 全部源 YAML（累计 ScannedFiles 并执行零密钥检查）。
+	for _, sub := range []string{"base", "overlays"} {
+		subDir := filepath.Join(nacosRoot, sub)
+		if _, err := os.Stat(subDir); err != nil {
+			continue
+		}
+		_ = filepath.WalkDir(subDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return nil
+			}
+			ext := strings.ToLower(filepath.Ext(d.Name()))
+			if ext != ".yaml" && ext != ".yml" {
+				return nil
+			}
+			relPath, err := filepath.Rel(root, path)
+			if err != nil {
+				return nil
+			}
+			slashRel := filepath.ToSlash(relPath)
+			report.ScannedFiles++
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				report.Violations = append(report.Violations, Violation{
+					Rule:    ruleNacosZeroSecret,
+					File:    slashRel,
+					Message: "读取 Nacos 配置模板失败，无法执行零密钥检查",
+				})
+				return nil
+			}
+			secretKeys, err := pkgconfig.FindForbiddenNacosSecretKeys(string(raw))
+			if err != nil {
+				report.Violations = append(report.Violations, Violation{
+					Rule:    ruleNacosZeroSecret,
+					File:    slashRel,
+					Message: fmt.Sprintf("Nacos 模板零密钥检查解析失败: %v", err),
+				})
+				return nil
+			}
+			if len(secretKeys) > 0 {
+				report.Violations = append(report.Violations, Violation{
+					Rule:    ruleNacosZeroSecret,
+					File:    slashRel,
+					Message: fmt.Sprintf("Nacos 源模板命中零密钥红线，禁止包含非空敏感键: %s", strings.Join(secretKeys, ", ")),
+				})
+			}
+			return nil
+		})
+	}
+
+	// 4. 三环境合成校验并对全部合成结果执行零密钥检查。
+	for _, target := range []struct {
+		env     string
+		profile string
+	}{
+		{env: "dev", profile: "dev"},
+		{env: "compose", profile: "dev"},
+		{env: "prod", profile: "prod"},
+	} {
+		rendered, err := pkgconfig.RenderNacosTemplates(nacosRoot, target.env, target.profile)
+		if err != nil {
+			report.Violations = append(report.Violations, Violation{
+				Rule:    ruleServiceRegistrySync,
+				File:    "deploy/nacos/overlays/" + target.env,
+				Message: fmt.Sprintf("Nacos %s/%s 模板合成校验失败: %v", target.env, target.profile, err),
 			})
 			continue
 		}
-		report.ScannedFiles++
+		for _, item := range rendered {
+			secretKeys, scanErr := pkgconfig.FindForbiddenNacosSecretKeys(item.Content)
+			renderedRel := fmt.Sprintf("deploy/nacos/rendered/%s/%s", target.env, item.DataID)
+			if scanErr != nil {
+				report.Violations = append(report.Violations, Violation{
+					Rule:    ruleNacosZeroSecret,
+					File:    renderedRel,
+					Message: fmt.Sprintf("合成配置 DataID %s 零密钥检查解析失败: %v", item.DataID, scanErr),
+				})
+				continue
+			}
+			if len(secretKeys) > 0 {
+				report.Violations = append(report.Violations, Violation{
+					Rule:    ruleNacosZeroSecret,
+					File:    renderedRel,
+					Message: fmt.Sprintf("合成配置 DataID %s 命中零密钥红线，禁止包含非空敏感键: %s", item.DataID, strings.Join(secretKeys, ", ")),
+				})
+			}
+		}
 	}
 }
 
@@ -813,12 +925,12 @@ func checkComposeService(rel string, isApp bool, svcName string, svcNode *yaml.N
 	if envNode := findMappingValue(svcNode, "environment"); envNode != nil {
 		for _, kv := range extractEnvEntries(envNode) {
 			if isApp && strings.HasPrefix(svcName, "service-") {
-				if _, forbidden := optionAForbiddenEnvVars[kv.key]; forbidden {
+				if _, forbidden := nonSecretTopologyForbiddenEnvVars[kv.key]; forbidden {
 					report.Violations = append(report.Violations, Violation{
 						Rule:    ruleProdComposeRedline,
 						File:    rel,
 						Line:    kv.line,
-						Message: fmt.Sprintf("服务 %s 违反选项 A 唯一事实来源原则：禁止注入受管 Nacos 配置环境变量 %s", svcName, kv.key),
+						Message: fmt.Sprintf("服务 %s 禁止注入非敏感 Nacos 拓扑开关环境变量 %s（应统一由 Nacos 托管）", svcName, kv.key),
 					})
 				}
 			}
@@ -828,7 +940,7 @@ func checkComposeService(rel string, isApp bool, svcName string, svcNode *yaml.N
 						Rule:    ruleProdComposeRedline,
 						File:    rel,
 						Line:    kv.line,
-						Message: fmt.Sprintf("服务 %s 敏感环境变量 %s 禁止写死明文字面量，必须使用 ${VAR:?...} 环境变量注入", svcName, kv.key),
+						Message: fmt.Sprintf("服务 %s 敏感环境变量 %s 禁止写死明文字面量，必须使用 ${VAR:?...} / ${VAR:-...} 环境变量注入", svcName, kv.key),
 					})
 				}
 			}

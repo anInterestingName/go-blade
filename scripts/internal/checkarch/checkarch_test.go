@@ -92,6 +92,86 @@ func TestServiceRegistrySyncRule(t *testing.T) {
 		v := countRule(report, ruleServiceRegistrySync)
 		require.GreaterOrEqual(t, len(v), 7)
 	})
+
+	t.Run("禁止旧deploy/nacos平行目录回流", func(t *testing.T) {
+		root := createMinimalCompliantRepo(t)
+		writeFixtureFile(t, root, "deploy/nacos/prod/alpha-api-prod.yaml", "Name: alpha-api\n")
+
+		report, err := Scan(root)
+		require.NoError(t, err)
+		v := countRule(report, ruleServiceRegistrySync)
+		require.NotEmpty(t, v)
+		require.Contains(t, v[0].File, "deploy/nacos/prod")
+	})
+
+	t.Run("拦截孤儿overlay模板", func(t *testing.T) {
+		root := createMinimalCompliantRepo(t)
+		writeFixtureFile(t, root, "deploy/nacos/overlays/prod/unknown-api.yaml", "Name: unknown-api\n")
+
+		report, err := Scan(root)
+		require.NoError(t, err)
+		v := countRule(report, ruleServiceRegistrySync)
+		require.NotEmpty(t, v)
+		var found bool
+		for _, item := range v {
+			if strings.Contains(item.Message, "孤儿配置") {
+				found = true
+				break
+			}
+		}
+		require.True(t, found, "应报告孤儿 overlay 违规: %v", v)
+	})
+
+	t.Run("拦截缺失base服务模板", func(t *testing.T) {
+		root := createMinimalCompliantRepo(t)
+		require.NoError(t, os.Remove(filepath.Join(root, "deploy", "nacos", "base", "beta-api.yaml")))
+
+		report, err := Scan(root)
+		require.NoError(t, err)
+		v := countRule(report, ruleServiceRegistrySync)
+		require.NotEmpty(t, v)
+		var found bool
+		for _, item := range v {
+			if item.File == "deploy/nacos/base/beta-api.yaml" {
+				found = true
+				break
+			}
+		}
+		require.True(t, found, "应报告缺失 base/beta-api.yaml: %v", v)
+	})
+}
+
+func TestNacosZeroSecretRule(t *testing.T) {
+	t.Run("拦截base与overlays中的非空敏感键且不泄露密钥值", func(t *testing.T) {
+		root := createMinimalCompliantRepo(t)
+		const (
+			secretDSN     = "postgres://admin:super-secret-dsn-999@db:5432/blade"
+			secretJWT     = "super-secret-jwt-value-888"
+			secretCard    = "super-secret-card-key-777"
+			secretKeyring = `{"active":"v1","keys":{"v1":"super-secret-panel-666"}}`
+		)
+		writeFixtureFile(t, root, "deploy/nacos/base/alpha-api.yaml", "Name: alpha-api\nDB:\n  DSN: "+secretDSN+"\nCardKeys:\n  v1: "+secretCard+"\n")
+		writeFixtureFile(t, root, "deploy/nacos/overlays/prod/beta-api.yaml", "Auth:\n  AccessSecret: "+secretJWT+"\nPanelStore:\n  KeyringJSON: '"+secretKeyring+"'\n")
+
+		report, err := Scan(root)
+		require.NoError(t, err)
+		v := countRule(report, ruleNacosZeroSecret)
+		require.NotEmpty(t, v)
+
+		var joined strings.Builder
+		for _, item := range v {
+			joined.WriteString(item.String())
+			joined.WriteByte('\n')
+		}
+		output := joined.String()
+		require.Contains(t, output, "DB.DSN")
+		require.Contains(t, output, "CardKeys")
+		require.Contains(t, output, "Auth.AccessSecret")
+		require.Contains(t, output, "PanelStore.KeyringJSON")
+		for _, leaked := range []string{secretDSN, secretJWT, secretCard, "super-secret-panel-666"} {
+			require.NotContains(t, output, leaked, "零密钥门禁报错绝不能泄露敏感值")
+		}
+	})
 }
 
 func TestSQLMigrationRedlineRule(t *testing.T) {
@@ -162,8 +242,51 @@ CREATE TABLE IF NOT EXISTS public.blade_demo (
 }
 
 func TestProdComposeRedlineRule(t *testing.T) {
-	t.Run("拦截latest镜像、非回环端口、锚点合并中的选项A违规及硬编码密码", func(t *testing.T) {
+	t.Run("放行环境变量注入的业务密钥并支持YAML锚点合并", func(t *testing.T) {
 		root := createMinimalCompliantRepo(t)
+		writeFixtureFile(t, root, "deploy/docker-compose/prod/docker-compose.app.yml", `
+x-backend-env: &backend-env
+  APP_ENV: prod
+  NACOS_PASSWORD: ${NACOS_PASSWORD:?required}
+  REDIS_PASS: ${REDIS_PASS:-}
+
+x-db-env: &db-env
+  BLADE_DB_DSN: ${BLADE_DB_DSN:?required}
+
+services:
+  service-alpha:
+    image: ghcr.io/org/alpha:1.0.0
+    environment:
+      <<: [*backend-env, *db-env]
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?required}
+      BLADE_CSRF_SECRET: ${BLADE_CSRF_SECRET:?required}
+      AUTH_CLIENT_SECRET_KEY: ${AUTH_CLIENT_SECRET_KEY:?required}
+      BLADE_CRYPTO_MASTER_KEY: ${BLADE_CRYPTO_MASTER_KEY:?required}
+      EMAIL_HMAC_SECRET: ${EMAIL_HMAC_SECRET:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      REPORT_PASSWORD: ${REPORT_PASSWORD:-}
+  ingress:
+    image: caddy:2.9.1-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+`)
+
+		report, err := Scan(root)
+		require.NoError(t, err)
+		require.Empty(t, countRule(report, ruleProdComposeRedline))
+	})
+
+	t.Run("拦截latest镜像、非回环端口、拓扑开关双写及锚点合并中的硬编码密钥且不泄露值", func(t *testing.T) {
+		root := createMinimalCompliantRepo(t)
+		const (
+			plainPG     = "plain-password-123"
+			plainDSN    = "postgres://u:secret-dsn-pass@postgres:5432/db"
+			plainJWT    = "plain-jwt-secret-xyz"
+			plainNacos  = "hardcoded-nacos-pw"
+			plainSMTP   = "hardcoded-smtp-pw"
+			plainReport = "hardcoded-report-pw"
+		)
 		writeFixtureFile(t, root, "deploy/docker-compose/prod/docker-compose.infra.yml", `
 services:
   postgres:
@@ -171,24 +294,45 @@ services:
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_PASSWORD: plain-password-123
+      POSTGRES_PASSWORD: `+plainPG+`
 `)
 		writeFixtureFile(t, root, "deploy/docker-compose/prod/docker-compose.app.yml", `
-x-bad-env: &bad-env
-  BLADE_DB_DSN: "postgres://u:p@postgres:5432/db"
+x-backend-env: &backend-env
+  JWT_ACCESS_SECRET: `+plainJWT+`
+  REDIS_ENABLED: "true"
+
+x-db-env: &db-env
+  BLADE_DB_DSN: "`+plainDSN+`"
 
 services:
   service-alpha:
     image: ghcr.io/org/alpha
     environment:
-      <<: *bad-env
-      NACOS_PASSWORD: hardcoded
+      <<: [*backend-env, *db-env]
+      NACOS_PASSWORD: `+plainNacos+`
+      SMTP_PASSWORD: `+plainSMTP+`
+      REPORT_PASSWORD: `+plainReport+`
 `)
 
 		report, err := Scan(root)
 		require.NoError(t, err)
 		v := countRule(report, ruleProdComposeRedline)
-		require.Len(t, v, 6)
+		// postgres: latest + port + POSTGRES_PASSWORD (3)
+		// service-alpha: image + JWT_ACCESS_SECRET + REDIS_ENABLED + BLADE_DB_DSN + NACOS_PASSWORD + SMTP_PASSWORD + REPORT_PASSWORD (7)
+		require.Len(t, v, 10, "violations: %v", v)
+
+		var joined strings.Builder
+		for _, item := range v {
+			joined.WriteString(item.String())
+			joined.WriteByte('\n')
+		}
+		output := joined.String()
+		for _, leaked := range []string{plainPG, plainDSN, plainJWT, plainNacos, plainSMTP, plainReport} {
+			require.NotContains(t, output, leaked, "Compose 门禁报错绝不能泄露敏感值")
+		}
+		require.Contains(t, output, "REDIS_ENABLED")
+		require.Contains(t, output, "BLADE_DB_DSN")
+		require.Contains(t, output, "JWT_ACCESS_SECRET")
 	})
 }
 
@@ -196,10 +340,14 @@ func createMinimalCompliantRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 
+	writeFixtureFile(t, root, "deploy/nacos/base/blade-common.yaml", "RPCSecurityGroup: BLADE_RPC\n")
+	writeFixtureFile(t, root, "deploy/nacos/overlays/dev/blade-common.yaml", "Mode: dev\n")
+	writeFixtureFile(t, root, "deploy/nacos/overlays/compose/blade-common.yaml", "Mode: dev\n")
+	writeFixtureFile(t, root, "deploy/nacos/overlays/prod/blade-common.yaml", "Mode: pro\n")
 	for _, svc := range []string{"alpha", "beta"} {
 		writeFixtureFile(t, root, "services/"+svc+"/go.mod", "module github.com/go-blade/services/"+svc+"\ngo 1.26.0\n")
 		writeFixtureFile(t, root, "services/"+svc+"/cmd/api/main.go", "package main\nfunc main() {}\n")
-		writeFixtureFile(t, root, "deploy/nacos/prod/"+svc+"-api-prod.yaml", "Name: "+svc+"-api\n")
+		writeFixtureFile(t, root, "deploy/nacos/base/"+svc+"-api.yaml", "Name: "+svc+"-api\n")
 	}
 	writeFixtureFile(t, root, "pkg/demo/demo.go", "package demo\n")
 	writeFixtureFile(t, root, "api/demo/demo.go", "package demo\n")

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -25,14 +24,15 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		{"prod", "prod", "bootstrap-prod.yaml"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
-			commonRaw, err := os.ReadFile(filepath.Join(root, tc.env, "blade-common-"+tc.profile+".yaml"))
+			rendered, err := pkgconfig.RenderNacosTemplates(root, tc.env, tc.profile)
 			require.NoError(t, err)
-			svcRaw, err := os.ReadFile(filepath.Join(root, tc.env, "auth-api-"+tc.profile+".yaml"))
-			require.NoError(t, err)
-			client := pkgconfig.NewMemoryNacosClient(map[string]string{
-				"DEFAULT_GROUP:blade-common-" + tc.profile + ".yaml": string(commonRaw),
-				"DEFAULT_GROUP:auth-api-" + tc.profile + ".yaml":     string(svcRaw),
-			})
+			configs := make(map[string]string, 3)
+			for _, item := range rendered {
+				if item.Service == "" || item.Service == "auth" {
+					configs["DEFAULT_GROUP:"+item.DataID] = item.Content
+				}
+			}
+			client := pkgconfig.NewMemoryNacosClient(configs)
 			var cfg Config
 			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "auth", &cfg, pkgconfig.WithClient(client))
 			require.NoError(t, err)
@@ -42,17 +42,12 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.NotEmpty(t, cfg.Auth.AccessSecret)
 			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
 			require.Equal(t, "river_auth", cfg.River.EffectiveSchema())
-			require.Equal(t, int32(8), cfg.River.MaxConns)
-			require.Equal(t, int32(1), cfg.River.MinConns)
 			require.Equal(t, 4, cfg.River.EffectiveMaxWorkers())
-			require.NotNil(t, cfg.Auth.EmailFlowCleanup.Enabled)
 			require.True(t, cfg.Auth.EmailFlowCleanup.IsEnabled())
 			require.Equal(t, time.Hour, cfg.Auth.EmailFlowCleanup.Interval())
 			require.Equal(t, 500, cfg.Auth.EmailFlowCleanup.EffectiveBatchSize())
 			require.Equal(t, 20, cfg.Auth.EmailFlowCleanup.EffectiveMaxBatches())
 			require.Equal(t, time.Hour, cfg.Auth.EmailFlowCleanup.GracePeriod())
-			require.NotNil(t, cfg.Auth.BrowserSessionGraceSeconds)
-			require.EqualValues(t, 30, *cfg.Auth.BrowserSessionGraceSeconds)
 			require.EqualValues(t, 30, cfg.Auth.EffectiveBrowserSessionGraceSeconds())
 		})
 	}

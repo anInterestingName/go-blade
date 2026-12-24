@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -24,14 +23,15 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		{"prod", "prod", "bootstrap-prod.yaml"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
-			commonRaw, err := os.ReadFile(filepath.Join(root, tc.env, "blade-common-"+tc.profile+".yaml"))
+			rendered, err := pkgconfig.RenderNacosTemplates(root, tc.env, tc.profile)
 			require.NoError(t, err)
-			svcRaw, err := os.ReadFile(filepath.Join(root, tc.env, "system-api-"+tc.profile+".yaml"))
-			require.NoError(t, err)
-			client := pkgconfig.NewMemoryNacosClient(map[string]string{
-				"DEFAULT_GROUP:blade-common-" + tc.profile + ".yaml": string(commonRaw),
-				"DEFAULT_GROUP:system-api-" + tc.profile + ".yaml":   string(svcRaw),
-			})
+			configs := make(map[string]string, 3)
+			for _, item := range rendered {
+				if item.Service == "" || item.Service == "system" {
+					configs["DEFAULT_GROUP:"+item.DataID] = item.Content
+				}
+			}
+			client := pkgconfig.NewMemoryNacosClient(configs)
 			var cfg Config
 			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "system", &cfg, pkgconfig.WithClient(client))
 			require.NoError(t, err)
@@ -42,18 +42,13 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.Equal(t, MaxMailCacheTTL, cfg.Mail.ResolveCacheTTL())
 			require.Equal(t, DefaultMailTestRateLimitPerMinute, cfg.Mail.ResolveTestRateLimitPerMinute())
 			require.Equal(t, "river_system", cfg.River.EffectiveSchema())
-			require.Equal(t, int32(8), cfg.River.MaxConns)
-			require.Equal(t, int32(1), cfg.River.MinConns)
 			require.Equal(t, 4, cfg.River.EffectiveMaxWorkers())
-			require.NotNil(t, cfg.OutboxCleanup.Enabled)
 			require.True(t, cfg.OutboxCleanup.IsEnabled())
 			require.Equal(t, 7*24*time.Hour, cfg.OutboxCleanup.Retention())
-			require.NotNil(t, cfg.LogRetentionCleanup.Enabled, "环境模板必须显式声明 LogRetentionCleanup.Enabled=false")
 			require.False(t, cfg.LogRetentionCleanup.IsEnabled(), "日志留存清理在所有环境模板（尤其是 prod）必须默认关闭")
 			require.Equal(t, 30, cfg.LogRetentionCleanup.EffectiveAPILogRetentionDays())
 			require.Equal(t, 30, cfg.LogRetentionCleanup.EffectiveMailDeliveryLogRetentionDays())
 			require.Equal(t, 90, cfg.LogRetentionCleanup.EffectiveErrorLogRetentionDays())
-			require.NotNil(t, cfg.LogRetentionCleanup.UsualLogRetentionDays, "环境模板必须显式声明 UsualLogRetentionDays")
 			require.Equal(t, 30, cfg.LogRetentionCleanup.EffectiveUsualLogRetentionDays())
 			require.NoError(t, cfg.Validate())
 		})

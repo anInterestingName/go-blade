@@ -2,7 +2,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -171,14 +170,15 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		{"prod", "prod", "bootstrap-prod.yaml"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
-			commonRaw, err := os.ReadFile(filepath.Join(root, tc.env, "blade-common-"+tc.profile+".yaml"))
+			rendered, err := pkgconfig.RenderNacosTemplates(root, tc.env, tc.profile)
 			require.NoError(t, err)
-			svcRaw, err := os.ReadFile(filepath.Join(root, tc.env, "vpn-api-"+tc.profile+".yaml"))
-			require.NoError(t, err)
-			client := pkgconfig.NewMemoryNacosClient(map[string]string{
-				"DEFAULT_GROUP:blade-common-" + tc.profile + ".yaml": string(commonRaw),
-				"DEFAULT_GROUP:vpn-api-" + tc.profile + ".yaml":      string(svcRaw),
-			})
+			configs := make(map[string]string, 3)
+			for _, item := range rendered {
+				if item.Service == "" || item.Service == "vpn" {
+					configs["DEFAULT_GROUP:"+item.DataID] = item.Content
+				}
+			}
+			client := pkgconfig.NewMemoryNacosClient(configs)
 			var cfg Config
 			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "vpn", &cfg, pkgconfig.WithClient(client))
 			require.NoError(t, err)
@@ -186,6 +186,8 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.Contains(t, []string{"0.0.0.0:9007", "127.0.0.1:9007"}, cfg.RpcServer.ListenOn)
 			require.Equal(t, "nacos:///service-system", cfg.Upstreams.System.Target)
 			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
+			require.NotNil(t, cfg.PanelStore)
+			require.Equal(t, "/app/secrets/panel-keyring.json", cfg.PanelStore.KeyFile)
 			require.Equal(t, tc.env == "dev", cfg.Redis.IsEnabled())
 		})
 	}

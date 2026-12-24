@@ -13,6 +13,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"github.com/go-blade/api/openapi"
+	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/tenant"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -234,9 +235,9 @@ func TestFrontendBatch1_LocalAndMinimalUpstreams(t *testing.T) {
 			Development bool `yaml:"Development"`
 		} `yaml:"BrowserSession"`
 	}
-	data, err := os.ReadFile("../../../deploy/nacos/compose/gateway-api-dev.yaml")
+	rendered, err := pkgconfig.RenderServiceNacosConfig("../../../deploy/nacos", "compose", "dev", "gateway")
 	require.NoError(t, err)
-	require.NoError(t, yaml.Unmarshal(data, &remote))
+	require.NoError(t, yaml.Unmarshal([]byte(rendered.Content), &remote))
 	for _, service := range []string{"Desk", "Resource", "AI", "Commerce", "VPN"} {
 		require.True(t, remote.Upstreams[service].Enabled, service)
 		require.Empty(t, remote.Upstreams[service].Target, service)

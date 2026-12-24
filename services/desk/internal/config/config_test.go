@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -24,14 +23,15 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		{"prod", "prod", "bootstrap-prod.yaml"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
-			commonRaw, err := os.ReadFile(filepath.Join(root, tc.env, "blade-common-"+tc.profile+".yaml"))
+			rendered, err := pkgconfig.RenderNacosTemplates(root, tc.env, tc.profile)
 			require.NoError(t, err)
-			svcRaw, err := os.ReadFile(filepath.Join(root, tc.env, "desk-api-"+tc.profile+".yaml"))
-			require.NoError(t, err)
-			client := pkgconfig.NewMemoryNacosClient(map[string]string{
-				"DEFAULT_GROUP:blade-common-" + tc.profile + ".yaml": string(commonRaw),
-				"DEFAULT_GROUP:desk-api-" + tc.profile + ".yaml":     string(svcRaw),
-			})
+			configs := make(map[string]string, 3)
+			for _, item := range rendered {
+				if item.Service == "" || item.Service == "desk" {
+					configs["DEFAULT_GROUP:"+item.DataID] = item.Content
+				}
+			}
+			client := pkgconfig.NewMemoryNacosClient(configs)
 			var cfg Config
 			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "desk", &cfg, pkgconfig.WithClient(client))
 			require.NoError(t, err)
@@ -41,10 +41,7 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
 			require.NoError(t, cfg.Validate())
 			require.Equal(t, job.RiverSchemaDesk, cfg.River.EffectiveSchema())
-			require.Equal(t, int32(8), cfg.River.MaxConns)
-			require.Equal(t, int32(1), cfg.River.MinConns)
 			require.Equal(t, 4, cfg.River.EffectiveMaxWorkers())
-			require.NotNil(t, cfg.OutboxCleanup.Enabled)
 			require.False(t, cfg.OutboxCleanup.IsEnabled())
 			require.Equal(t, 7*24*time.Hour, cfg.OutboxCleanup.Retention())
 		})

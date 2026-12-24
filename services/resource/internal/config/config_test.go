@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,14 +24,15 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		{"prod", "prod", "bootstrap-prod.yaml"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
-			commonRaw, err := os.ReadFile(filepath.Join(root, tc.env, "blade-common-"+tc.profile+".yaml"))
+			rendered, err := pkgconfig.RenderNacosTemplates(root, tc.env, tc.profile)
 			require.NoError(t, err)
-			svcRaw, err := os.ReadFile(filepath.Join(root, tc.env, "resource-api-"+tc.profile+".yaml"))
-			require.NoError(t, err)
-			client := pkgconfig.NewMemoryNacosClient(map[string]string{
-				"DEFAULT_GROUP:blade-common-" + tc.profile + ".yaml": string(commonRaw),
-				"DEFAULT_GROUP:resource-api-" + tc.profile + ".yaml": string(svcRaw),
-			})
+			configs := make(map[string]string, 3)
+			for _, item := range rendered {
+				if item.Service == "" || item.Service == "resource" {
+					configs["DEFAULT_GROUP:"+item.DataID] = item.Content
+				}
+			}
+			client := pkgconfig.NewMemoryNacosClient(configs)
 			var cfg Config
 			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "resource", &cfg, pkgconfig.WithClient(client))
 			require.NoError(t, err)
