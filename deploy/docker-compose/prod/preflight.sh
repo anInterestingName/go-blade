@@ -376,6 +376,7 @@ check_app_stack() {
     require_nonempty_var "app.env" "BLADE_COMMERCE_KEYRING_DIR" 1
     require_nonempty_var "app.env" "BLADE_DB_PASSWORD" 12
     warn_db_password_url_chars "app.env" "BLADE_MIGRATION_DSN"
+    warn_db_password_url_chars "app.env" "BLADE_DB_DSN"
     require_nonempty_var "app.env" "BLADE_RPC_BOOTSTRAP_SEED" 32
     require_nonempty_var "app.env" "JWT_ACCESS_SECRET" 32
     require_nonempty_var "app.env" "BLADE_CSRF_SECRET" 32
@@ -403,13 +404,16 @@ check_app_stack() {
         fi
     done
 
-    local forbidden
+    local forbidden forbidden_found=0
     for forbidden in REDIS_ENABLED REDIS_HOST BLADE_ADMIN_EMAIL BLADE_ADMIN_PASSWORD; do
         if [[ -n "${ENV_MAP[$forbidden]:-}" ]]; then
             log_fail "app.env 违反非敏感拓扑开关与一次性凭据边界原则：检测到禁止持久化变量 $forbidden"
+            forbidden_found=1
         fi
     done
-    log_pass "app.env 已通过非敏感开关与一次性凭据清洁边界检查"
+    if [[ "$forbidden_found" -eq 0 ]]; then
+        log_pass "app.env 已通过非敏感开关与一次性凭据清洁边界检查"
+    fi
 
     if [[ -n "$INFRA_NETWORK_NAME" && -n "$APP_NETWORK_NAME" ]]; then
         if [[ "$INFRA_NETWORK_NAME" == "$APP_NETWORK_NAME" ]]; then

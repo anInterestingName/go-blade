@@ -10,13 +10,14 @@ x-nacos-auth: &nacos-auth
   NACOS_USERNAME: ${NACOS_USERNAME:-nacos}
   NACOS_PASSWORD: ${NACOS_PASSWORD:-blade-compose-nacos-pass}
 
+x-db-env: &db-env
+  <<: *nacos-auth
+  BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
+
 x-app: &app
   entrypoint: ["/bin/sh", "-ec", 'export NACOS_INSTANCE_IP="$(hostname -i)"; exec /app/server "$$@"', "--"]
   command: ["-f", "/app/bootstrap/nacos.yaml"]
-  environment: &app-env
-    <<: *nacos-auth
-    BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://blade_runtime:blade-local-runtime@postgres/blade?sslmode=disable&TimeZone=UTC}
-    JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-compose-local-blade-signing-key-change-for-other-environments}
+  environment: *nacos-auth
   volumes:
     - *bootstrap
   depends_on: &app-dependencies
@@ -119,6 +120,7 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: system}
+    environment: *db-env
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8889/healthz/ready"]
@@ -129,7 +131,7 @@ services:
       context: ../..
       args: {SERVICE_NAME: resource}
     environment:
-      <<: *app-env
+      <<: *db-env
       BLADE_CRYPTO_MASTER_KEY: ${BLADE_CRYPTO_MASTER_KEY:-compose-local-resource-crypto-master-key-32b!}
     volumes:
       - *bootstrap
@@ -144,7 +146,8 @@ services:
       context: ../..
       args: {SERVICE_NAME: auth}
     environment:
-      <<: *app-env
+      <<: *db-env
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-compose-local-blade-signing-key-change-for-other-environments}
       BLADE_HYDRA_ADMIN_URL: http://hydra:4445
       AUTH_CLIENT_SECRET_KEY: ${AUTH_CLIENT_SECRET_KEY:-compose-local-auth-client-secret-key-32bytes!}
     depends_on:
@@ -159,6 +162,7 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: desk}
+    environment: *db-env
     depends_on:
       <<: *app-dependencies
       system: {condition: service_healthy}
@@ -171,6 +175,7 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: ai}
+    environment: *db-env
     depends_on:
       <<: *app-dependencies
       system: {condition: service_healthy}
@@ -183,6 +188,7 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: commerce}
+    environment: *db-env
     volumes:
       - *bootstrap
       - ./dev-secrets/card-keyring.yaml:/app/keyring/card-keyring.yaml:ro
@@ -199,6 +205,7 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: vpn}
+    environment: *db-env
     volumes:
       - *bootstrap
       - ./dev-secrets/panel-keyring.json:/app/secrets/panel-keyring.json:ro
@@ -215,7 +222,8 @@ services:
       context: ../..
       args: {SERVICE_NAME: gateway}
     environment:
-      <<: *app-env
+      <<: *nacos-auth
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-compose-local-blade-signing-key-change-for-other-environments}
       BLADE_CSRF_SECRET: ${BLADE_CSRF_SECRET:-compose-dev-browser-session-csrf-secret-32bytes!}
     # 本地开发调试仅绑定回环地址；生产部署严禁直曝网关端口，须经单域名入口（deploy/ingress/ 或 K8s Ingress）转发。
     ports: ["127.0.0.1:${BLADE_GATEWAY_PORT:-8080}:8080"]

@@ -35,7 +35,7 @@ echo "<GITHUB_READ_PACKAGES_PAT>" | docker login ghcr.io -u <github-username> --
 │   └── current -> <tag>    # 当前生效版本软链接（releases/current/deploy/docker-compose/prod）
 ├── env/
 │   ├── infra.env           # 基础设施栈凭据（权限 600）
-│   └── app.env             # 应用栈发布配置与一次性 ops 参数（权限 600）
+│   └── app.env             # 应用栈发布配置、生产业务运行时密钥与一次性 ops 参数（权限 600）
 ├── secrets/                # 按节点职责隔离的凭据目录（权限 700）
 │   ├── ingress/            # 公网边缘入口 TLS 证书（仅边缘 ingress 节点需要）
 │   ├── pki/                # 内网 RPC PKI CA 与签名证书
