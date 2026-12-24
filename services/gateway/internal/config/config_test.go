@@ -81,19 +81,6 @@ func TestValidateBrowserSession_ProdRequires32ByteCSRFSecret(t *testing.T) {
 	}
 }
 
-func gatewayMemoryClient(t *testing.T, root, env, profile string) *pkgconfig.MemoryNacosClient {
-	t.Helper()
-	rendered, err := pkgconfig.RenderNacosTemplates(root, env, profile)
-	require.NoError(t, err)
-	configs := make(map[string]string, 3)
-	for _, item := range rendered {
-		if item.Service == "" || item.Service == "gateway" {
-			configs["DEFAULT_GROUP:"+item.DataID] = item.Content
-		}
-	}
-	return pkgconfig.NewMemoryNacosClient(configs)
-}
-
 // TestConfig_LoadAllEnvironmentYAMLs 验证嵌入式 BaseServiceConfig 能无损反序列化网关全套环境 YAML 并执行自动校验。
 func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 	t.Setenv(pkgconfig.EnvJWTAccessSecret, "test-jwt-access-secret-at-least-32bytes")
@@ -107,12 +94,15 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		{"prod", "prod", "bootstrap-prod.yaml"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
-			client := gatewayMemoryClient(t, root, tc.env, tc.profile)
+			client, _, err := pkgconfig.RenderServiceNacosMemoryClient(root, tc.env, tc.profile, "gateway")
+			require.NoError(t, err)
 			var cfg Config
-			err := pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
+			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
 			require.NoError(t, err)
 			require.Equal(t, "gateway-api", cfg.Name)
 			require.Equal(t, 8080, cfg.Port)
+			require.Equal(t, "0.0.0.0", cfg.Prometheus.Host)
+			require.Equal(t, 9091, cfg.Prometheus.Port)
 			require.Equal(t, "nacos:///service-auth", cfg.Upstreams.Auth.Target)
 			require.Equal(t, "nacos:///service-system", cfg.Upstreams.System.Target)
 			require.NotEmpty(t, cfg.GetNacos().ServerConfigs)
@@ -139,9 +129,10 @@ func TestConfig_LoggingValidationAndEnvOverrides(t *testing.T) {
 	t.Setenv(pkgconfig.EnvLogFormat, "text")
 
 	root := filepath.Join("..", "..", "..", "..", "deploy", "nacos")
-	client := gatewayMemoryClient(t, root, "dev", "dev")
+	client, _, err := pkgconfig.RenderServiceNacosMemoryClient(root, "dev", "dev", "gateway")
+	require.NoError(t, err)
 	var cfg Config
-	err := pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, "bootstrap-dev.yaml"), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
+	err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, "bootstrap-dev.yaml"), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
 	require.NoError(t, err)
 	require.Equal(t, "debug", cfg.Logging.Level)
 	require.Equal(t, "text", cfg.Logging.Format)
@@ -375,10 +366,11 @@ func TestConfig_StrictNacosPublicEndpointsAndForeignSecretEnvIsolation(t *testin
 	t.Setenv(pkgconfig.EnvGatewayExposePing, "true")
 
 	root := filepath.Join("..", "..", "..", "..", "deploy", "nacos")
-	client := gatewayMemoryClient(t, root, "prod", "prod")
+	client, _, err := pkgconfig.RenderServiceNacosMemoryClient(root, "prod", "prod", "gateway")
+	require.NoError(t, err)
 
 	var cfg Config
-	err := pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, "bootstrap-prod.yaml"), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
+	err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, "bootstrap-prod.yaml"), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
 	require.NoError(t, err)
 	require.True(t, cfg.IsProdEnvironment())
 	require.True(t, cfg.ShouldExposeMetrics())

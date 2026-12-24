@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	pkgconfig "github.com/go-blade/pkg/config"
 	"github.com/go-blade/pkg/lifecycle"
@@ -101,7 +102,7 @@ func run(ctx context.Context) error {
 
 	// 3. 初始化网关 HTTP Server（关闭重复且破坏 ResponseController 的 go-zero 原生包装中间件，并规范化 SSE 路由 Accept 头）
 	handler.ConfigureGatewayRestConf(&c.RestConf)
-	if !c.ShouldExposeMetrics() && c.Prometheus.Port > 0 {
+	if !c.ShouldExposeMetrics() && strings.TrimSpace(c.Prometheus.Host) != "" && c.Prometheus.Port > 0 {
 		if err := metrics.RegisterToDefaultPrometheus(); err != nil {
 			logger.Component("gateway.metrics").Warn(ctx, "register blade metrics to default prometheus registerer failed",
 				logger.Event("gateway.metrics.bridge.failed"),

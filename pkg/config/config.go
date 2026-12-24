@@ -500,15 +500,8 @@ func backfillNacosConfig(target any, bootstrap NacosConfig) {
 // 仅当对应的系统环境变量存在且非空时才覆盖对应字段（通过大小写无关的路径反射设置），
 // 对不包含某子结构体的服务配置（如网关没有 DB 字段）自动安全跳过，实现零侵入向后兼容。
 func ApplyEnvOverrides(target any) {
-	if target == nil {
-		return
-	}
-	val := reflect.ValueOf(target)
-	if val.Kind() != reflect.Ptr || val.IsNil() {
-		return
-	}
-	root := val.Elem()
-	if root.Kind() != reflect.Struct {
+	root, ok := resolveConfigStructRoot(target)
+	if !ok {
 		return
 	}
 
@@ -597,9 +590,7 @@ func ApplyEnvOverrides(target any) {
 	setBoolEnvByPath(root, "Email.Enabled", "EMAIL_LOGIN_ENABLED")
 	setBoolEnvByPath(root, "Auth.PasswordEmailRequired", "AUTH_PASSWORD_EMAIL_REQUIRED")
 	setBoolEnvByPath(root, "Report.Enabled", "REPORT_ENABLED")
-	setBoolEnvByPath(root, "PublicEndpoints.ExposeMetrics", EnvGatewayExposeMetrics)
-	setBoolEnvByPath(root, "PublicEndpoints.ExposeOpenAPI", EnvGatewayExposeOpenAPI)
-	setBoolEnvByPath(root, "PublicEndpoints.ExposePing", EnvGatewayExposePing)
+	applyGatewayPublicEndpointEnvOverridesRoot(root)
 	if value, err := strconv.Atoi(os.Getenv("SMTP_PORT")); err == nil && value > 0 {
 		setIntByPath(root, "Email.Port", int64(value))
 	}
@@ -632,6 +623,21 @@ func ApplyEnvOverrides(target any) {
 	}
 }
 
+func resolveConfigStructRoot(target any) (reflect.Value, bool) {
+	if target == nil {
+		return reflect.Value{}, false
+	}
+	val := reflect.ValueOf(target)
+	if val.Kind() != reflect.Ptr || val.IsNil() {
+		return reflect.Value{}, false
+	}
+	root := val.Elem()
+	if root.Kind() != reflect.Struct {
+		return reflect.Value{}, false
+	}
+	return root, true
+}
+
 func applyLoggingEnvOverrides(root reflect.Value) {
 	if v := strings.TrimSpace(os.Getenv(EnvLogLevel)); v != "" {
 		setStringByPath(root, "Logging.Level", v)
@@ -642,35 +648,21 @@ func applyLoggingEnvOverrides(root reflect.Value) {
 }
 
 func applyLoggingEnvOverridesTarget(target any) {
-	if target == nil {
-		return
+	if root, ok := resolveConfigStructRoot(target); ok {
+		applyLoggingEnvOverrides(root)
 	}
-	val := reflect.ValueOf(target)
-	if val.Kind() != reflect.Ptr || val.IsNil() {
-		return
-	}
-	root := val.Elem()
-	if root.Kind() != reflect.Struct {
-		return
-	}
-	applyLoggingEnvOverrides(root)
 }
 
-func applyGatewayPublicEndpointEnvOverrides(target any) {
-	if target == nil {
-		return
-	}
-	val := reflect.ValueOf(target)
-	if val.Kind() != reflect.Ptr || val.IsNil() {
-		return
-	}
-	root := val.Elem()
-	if root.Kind() != reflect.Struct {
-		return
-	}
+func applyGatewayPublicEndpointEnvOverridesRoot(root reflect.Value) {
 	setBoolEnvByPath(root, "PublicEndpoints.ExposeMetrics", EnvGatewayExposeMetrics)
 	setBoolEnvByPath(root, "PublicEndpoints.ExposeOpenAPI", EnvGatewayExposeOpenAPI)
 	setBoolEnvByPath(root, "PublicEndpoints.ExposePing", EnvGatewayExposePing)
+}
+
+func applyGatewayPublicEndpointEnvOverrides(target any) {
+	if root, ok := resolveConfigStructRoot(target); ok {
+		applyGatewayPublicEndpointEnvOverridesRoot(root)
+	}
 }
 
 func hasStructFieldPath(target any, dotPath string) bool {

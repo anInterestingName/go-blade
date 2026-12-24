@@ -15,8 +15,10 @@ import (
 
 const (
 	serviceTemplateSuffix = "-api.yaml"
-	maxYAMLAliasDepth     = 16
+	maxYAMLScanDepth      = 16
 )
+
+var errYAMLScanDepthExceeded = errors.New("YAML 嵌套或别名深度超过安全上限，拒绝跳过零密钥检查")
 
 // forbiddenNacosSecretKeySet 定义禁止在 Nacos DEFAULT_GROUP 模板中出现非空值的敏感键（小写形式）。
 var forbiddenNacosSecretKeySet = map[string]struct{}{
@@ -24,12 +26,15 @@ var forbiddenNacosSecretKeySet = map[string]struct{}{
 	"pass":            {},
 	"password":        {},
 	"accesssecret":    {},
+	"accesskey":       {},
 	"clientsecretkey": {},
 	"csrfsecret":      {},
 	"cryptomasterkey": {},
 	"hmacsecret":      {},
 	"cardkeys":        {},
 	"cardhashkey":     {},
+	"keyring":         {},
+	"keys":            {},
 	"keyringjson":     {},
 	"paymentkeyring":  {},
 	"secretkey":       {},
@@ -235,9 +240,40 @@ func RenderServiceNacosConfig(nacosRoot, env, profile, serviceName string) (Rend
 	return RenderedNacosConfig{}, fmt.Errorf("环境 %q 中未找到服务 %q 的 Nacos 配置模板", env, svc)
 }
 
+// RenderServiceNacosMemoryClient 合成指定环境与逻辑服务的 Nacos 分层配置，
+// 返回仅包含公共配置集（blade-common.yaml、blade-common-{profile}.yaml）与该服务专属配置集的 MemoryNacosClient。
+func RenderServiceNacosMemoryClient(nacosRoot, env, profile, serviceName string) (*MemoryNacosClient, RenderedNacosConfig, error) {
+	svc := strings.TrimSpace(serviceName)
+	if !IsValidServiceName(svc) {
+		return nil, RenderedNacosConfig{}, fmt.Errorf("无效的逻辑服务名 %q", serviceName)
+	}
+	items, err := RenderNacosTemplates(nacosRoot, env, profile)
+	if err != nil {
+		return nil, RenderedNacosConfig{}, err
+	}
+	configs := make(map[string]string, 3)
+	var serviceCfg RenderedNacosConfig
+	var found bool
+	for _, item := range items {
+		if item.Service == "" {
+			configs[DefaultGroup+":"+item.DataID] = item.Content
+			continue
+		}
+		if item.Service == svc {
+			configs[DefaultGroup+":"+item.DataID] = item.Content
+			serviceCfg = item
+			found = true
+		}
+	}
+	if !found {
+		return nil, RenderedNacosConfig{}, fmt.Errorf("环境 %q 中未找到服务 %q 的 Nacos 配置模板", env, svc)
+	}
+	return NewMemoryNacosClient(configs), serviceCfg, nil
+}
+
 // FindForbiddenNacosSecretKeys 递归扫描 YAML 文档（大小写无关匹配键名），
 // 返回所有包含非空值（非空标量、非空 map 或非空序列）的禁止敏感键点分路径（字典序）。
-// 返回结果与错误消息均不包含任何敏感值内容。
+// 返回结果与错误消息均不包含任何敏感值内容；嵌套或别名深度超过上限时 Fail-Closed 返回错误。
 func FindForbiddenNacosSecretKeys(yamlContent string) ([]string, error) {
 	if strings.TrimSpace(yamlContent) == "" {
 		return nil, nil
@@ -256,7 +292,9 @@ func FindForbiddenNacosSecretKeys(yamlContent string) ([]string, error) {
 	}
 
 	foundSet := make(map[string]struct{})
-	scanForbiddenSecretNode(doc.Content[0], "", 0, foundSet)
+	if err := scanForbiddenSecretNode(doc.Content[0], "", 0, foundSet); err != nil {
+		return nil, err
+	}
 	if len(foundSet) == 0 {
 		return nil, nil
 	}
@@ -268,13 +306,15 @@ func FindForbiddenNacosSecretKeys(yamlContent string) ([]string, error) {
 	return paths, nil
 }
 
-func scanForbiddenSecretNode(node *yaml.Node, prefix string, depth int, found map[string]struct{}) {
-	if node == nil || depth > maxYAMLAliasDepth {
-		return
+func scanForbiddenSecretNode(node *yaml.Node, prefix string, depth int, found map[string]struct{}) error {
+	if node == nil {
+		return nil
+	}
+	if depth > maxYAMLScanDepth {
+		return errYAMLScanDepthExceeded
 	}
 	if node.Kind == yaml.AliasNode {
-		scanForbiddenSecretNode(node.Alias, prefix, depth+1, found)
-		return
+		return scanForbiddenSecretNode(node.Alias, prefix, depth+1, found)
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
@@ -287,24 +327,36 @@ func scanForbiddenSecretNode(node *yaml.Node, prefix string, depth int, found ma
 				path = prefix + "." + key
 			}
 			if _, forbidden := forbiddenNacosSecretKeySet[strings.ToLower(strings.TrimSpace(key))]; forbidden {
-				if isNonEmptyYAMLValue(valNode, depth+1) {
+				nonEmpty, err := isNonEmptyYAMLValue(valNode, depth+1)
+				if err != nil {
+					return err
+				}
+				if nonEmpty {
 					found[path] = struct{}{}
 				}
 				continue
 			}
-			scanForbiddenSecretNode(valNode, path, depth+1, found)
+			if err := scanForbiddenSecretNode(valNode, path, depth+1, found); err != nil {
+				return err
+			}
 		}
 	case yaml.SequenceNode:
 		for i, item := range node.Content {
 			itemPrefix := fmt.Sprintf("%s[%d]", prefix, i)
-			scanForbiddenSecretNode(item, itemPrefix, depth+1, found)
+			if err := scanForbiddenSecretNode(item, itemPrefix, depth+1, found); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func isNonEmptyYAMLValue(node *yaml.Node, depth int) bool {
-	if node == nil || depth > maxYAMLAliasDepth {
-		return false
+func isNonEmptyYAMLValue(node *yaml.Node, depth int) (bool, error) {
+	if node == nil {
+		return false, nil
+	}
+	if depth > maxYAMLScanDepth {
+		return false, errYAMLScanDepthExceeded
 	}
 	if node.Kind == yaml.AliasNode {
 		return isNonEmptyYAMLValue(node.Alias, depth+1)
@@ -312,15 +364,15 @@ func isNonEmptyYAMLValue(node *yaml.Node, depth int) bool {
 	switch node.Kind {
 	case yaml.ScalarNode:
 		if node.Tag == "!!null" {
-			return false
+			return false, nil
 		}
-		return strings.TrimSpace(node.Value) != ""
+		return strings.TrimSpace(node.Value) != "", nil
 	case yaml.MappingNode:
-		return len(node.Content) > 0
+		return len(node.Content) > 0, nil
 	case yaml.SequenceNode:
-		return len(node.Content) > 0
+		return len(node.Content) > 0, nil
 	default:
-		return false
+		return false, nil
 	}
 }
 

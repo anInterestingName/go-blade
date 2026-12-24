@@ -1,12 +1,14 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	"gopkg.in/yaml.v3"
 )
 
@@ -274,10 +276,45 @@ func TestRenderNacosTemplates_FailClosed(t *testing.T) {
 	})
 }
 
+func TestRenderServiceNacosMemoryClient(t *testing.T) {
+	root := buildFixtureNacosRoot(t)
+
+	client, item, err := RenderServiceNacosMemoryClient(root, "prod", "prod", "auth")
+	if err != nil {
+		t.Fatalf("构建 auth 内存客户端失败: %v", err)
+	}
+	if item.DataID != "auth-api-prod.yaml" || item.Service != "auth" || !item.HasOverlay {
+		t.Fatalf("返回的服务配置元数据异常: %+v", item)
+	}
+	wantShared := []string{"blade-common.yaml", "blade-common-prod.yaml"}
+	if !reflect.DeepEqual(item.SharedConfigs, wantShared) {
+		t.Fatalf("SharedConfigs = %v, 期望 %v", item.SharedConfigs, wantShared)
+	}
+	for _, id := range []string{"blade-common.yaml", "blade-common-prod.yaml", "auth-api-prod.yaml"} {
+		content, getErr := client.GetConfig(vo.ConfigParam{Group: DefaultGroup, DataId: id})
+		if getErr != nil || strings.TrimSpace(content) == "" {
+			t.Fatalf("期望内存客户端包含 %s:%s，实际 err=%v content=%q", DefaultGroup, id, getErr, content)
+		}
+	}
+	if _, getErr := client.GetConfig(vo.ConfigParam{Group: DefaultGroup, DataId: "ai-api-prod.yaml"}); getErr == nil {
+		t.Fatal("内存客户端不应包含其他服务的配置 ai-api-prod.yaml")
+	}
+
+	if _, _, err := RenderServiceNacosMemoryClient(root, "prod", "prod", "auth-api"); err == nil {
+		t.Fatal("非法服务名 auth-api 应被拒绝")
+	}
+	if _, _, err := RenderServiceNacosMemoryClient(root, "prod", "prod", "vpn"); err == nil {
+		t.Fatal("不存在的服务名 vpn 应返回错误")
+	}
+	if _, _, err := RenderServiceNacosMemoryClient(root, "prod", "dev", "auth"); err == nil {
+		t.Fatal("env 与 profile 不匹配应返回错误")
+	}
+}
+
 func TestFindForbiddenNacosSecretKeys(t *testing.T) {
 	const sentinel = "ULTRA_SECRET_VALUE_SHOULD_NEVER_APPEAR_98765"
 
-	// 1. 全部 13 个敏感键（覆盖不同大小写、嵌套与非空 map/sequence/标量）
+	// 1. 全部 16 个敏感键（覆盖不同大小写、嵌套与非空 map/sequence/标量）
 	allSecrets := []struct {
 		name string
 		yaml string
@@ -287,12 +324,15 @@ func TestFindForbiddenNacosSecretKeys(t *testing.T) {
 		{"pass lowercase", "redis:\n  pass: " + sentinel + "\n", []string{"redis.pass"}},
 		{"PASSWORD uppercase", "Email:\n  PASSWORD: " + sentinel + "\n", []string{"Email.PASSWORD"}},
 		{"AccessSecret", "Auth:\n  AccessSecret: " + sentinel + "\n", []string{"Auth.AccessSecret"}},
+		{"AccessKey", "OSS:\n  AccessKey: " + sentinel + "\n", []string{"OSS.AccessKey"}},
 		{"ClientSecretKey", "Auth:\n  ClientSecretKey: " + sentinel + "\n", []string{"Auth.ClientSecretKey"}},
 		{"CSRFSecret", "BrowserSession:\n  CSRFSecret: " + sentinel + "\n", []string{"BrowserSession.CSRFSecret"}},
 		{"CryptoMasterKey", "Security:\n  CryptoMasterKey: " + sentinel + "\n", []string{"Security.CryptoMasterKey"}},
 		{"HMACSecret", "Email:\n  HMACSecret: " + sentinel + "\n", []string{"Email.HMACSecret"}},
 		{"CardKeys non-empty map", "CardKeys:\n  v1: " + sentinel + "\n", []string{"CardKeys"}},
 		{"CardHashKey", "Card:\n  cardHashKey: " + sentinel + "\n", []string{"Card.cardHashKey"}},
+		{"Mail.Keyring non-empty map", "Mail:\n  Keyring:\n    active: v1\n    keys:\n      v1: " + sentinel + "\n", []string{"Mail.Keyring"}},
+		{"Webhook.Keys non-empty map", "Webhook:\n  Keys:\n    k1: " + sentinel + "\n", []string{"Webhook.Keys"}},
 		{"KeyringJSON", "PanelStore:\n  KeyringJSON: " + sentinel + "\n", []string{"PanelStore.KeyringJSON"}},
 		{"PaymentKeyring non-empty map", "PaymentKeyring:\n  active: v1\n", []string{"PaymentKeyring"}},
 		{"SecretKey", "OSS:\n  secretKey: " + sentinel + "\n", []string{"OSS.secretKey"}},
@@ -325,7 +365,14 @@ func TestFindForbiddenNacosSecretKeys(t *testing.T) {
 Mode: dev
 RPCSecurityGroup: BLADE_RPC
 CardKeyringFile: /app/keyring/card-keyring.yaml
+KeyringFile: /app/keyring/mail-keyring.yaml
 PaymentKeyringFile: /app/keyring/payment-keyring.yaml
+Mail:
+  Keyring: {}
+Webhook:
+  Keys: []
+OSS:
+  AccessKey: ""
 PanelStore:
   KeyFile: /app/secrets/panel-keyring.json
   KeyringJSON: ""
@@ -362,4 +409,58 @@ PaymentKeyring: []
 			t.Fatalf("错误消息泄露敏感值: %v", err)
 		}
 	}
+
+	// 5. 超深嵌套（>16 层）与深层 alias 链必须 Fail-Closed 报错且不泄露敏感值
+	var deepNest strings.Builder
+	for i := 0; i <= maxYAMLScanDepth+2; i++ {
+		deepNest.WriteString(strings.Repeat("  ", i))
+		deepNest.WriteString("L:\n")
+	}
+	deepNest.WriteString(strings.Repeat("  ", maxYAMLScanDepth+3))
+	deepNest.WriteString("Password: " + sentinel + "\n")
+
+	// yaml.v3 不允许对纯标量别名再打锚点形成直接 alias->alias 链，但嵌套映射别名链会在 AST 中逐跳展开。
+	var deepAliasDAG strings.Builder
+	deepAliasDAG.WriteString("r0: &r0\n  v: " + sentinel + "\n")
+	for i := 1; i <= maxYAMLScanDepth+2; i++ {
+		fmt.Fprintf(&deepAliasDAG, "r%d: &r%d\n  n: *r%d\n", i, i, i-1)
+	}
+	deepAliasDAG.WriteString(fmt.Sprintf("Root:\n  Ref: *r%d\n", maxYAMLScanDepth+2))
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{"deep nested mapping", deepNest.String()},
+		{"deep alias mapping chain", deepAliasDAG.String()},
+		{"cyclic alias", "self: &self\n  child: *self\n"},
+	} {
+		t.Run("depth_fail_closed/"+tc.name, func(t *testing.T) {
+			_, err := FindForbiddenNacosSecretKeys(tc.yaml)
+			if err == nil {
+				t.Fatalf("超深结构必须 Fail-Closed 报错")
+			}
+			if !strings.Contains(err.Error(), "深度超过安全上限") {
+				t.Fatalf("错误消息不符合预期: %v", err)
+			}
+			if strings.Contains(err.Error(), sentinel) {
+				t.Fatalf("错误消息泄露敏感值: %v", err)
+			}
+		})
+	}
+
+	t.Run("depth_fail_closed/isNonEmptyYAMLValue_alias_chain", func(t *testing.T) {
+		leaf := &yaml.Node{Kind: yaml.ScalarNode, Value: sentinel}
+		cur := leaf
+		for i := 0; i <= maxYAMLScanDepth+1; i++ {
+			cur = &yaml.Node{Kind: yaml.AliasNode, Alias: cur}
+		}
+		nonEmpty, err := isNonEmptyYAMLValue(cur, 0)
+		if nonEmpty || err == nil || !strings.Contains(err.Error(), "深度超过安全上限") {
+			t.Fatalf("isNonEmptyYAMLValue 超深别名链应 Fail-Closed 报错，实际 nonEmpty=%v err=%v", nonEmpty, err)
+		}
+		if strings.Contains(err.Error(), sentinel) {
+			t.Fatalf("错误消息泄露敏感值: %v", err)
+		}
+	})
 }

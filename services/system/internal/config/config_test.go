@@ -23,15 +23,8 @@ func TestConfig_LoadAllEnvironmentYAMLs(t *testing.T) {
 		{"prod", "prod", "bootstrap-prod.yaml"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
-			rendered, err := pkgconfig.RenderNacosTemplates(root, tc.env, tc.profile)
+			client, _, err := pkgconfig.RenderServiceNacosMemoryClient(root, tc.env, tc.profile, "system")
 			require.NoError(t, err)
-			configs := make(map[string]string, 3)
-			for _, item := range rendered {
-				if item.Service == "" || item.Service == "system" {
-					configs["DEFAULT_GROUP:"+item.DataID] = item.Content
-				}
-			}
-			client := pkgconfig.NewMemoryNacosClient(configs)
 			var cfg Config
 			err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, tc.bootstrap), "nacos", "system", &cfg, pkgconfig.WithClient(client))
 			require.NoError(t, err)

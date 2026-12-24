@@ -10,6 +10,7 @@ BrowserSession:
 
 # 唯一保留独立指标端口的微服务；后端 7 服务指标统一由各自探针口 :8888–:8894 输出。
 Prometheus:
+  Host: 0.0.0.0
   Port: 9091
 
 Auth:
