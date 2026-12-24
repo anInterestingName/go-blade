@@ -559,3 +559,78 @@ func TestBatchPublishPreserveExistingBackfillsCommonLayer(t *testing.T) {
 		t.Fatal("-preserve-existing 必须完整保留线上已有配置")
 	}
 }
+
+func TestSinglePublishBlocksForbiddenSecretsWithoutLeaking(t *testing.T) {
+	const secretVal = "TOP_SECRET_SINGLE_SOURCE_123456"
+	const nacosPass = "NACOS_ADMIN_PASS_SINGLE_789012"
+	t.Setenv(pkgconfig.EnvNacosPassword, nacosPass)
+
+	bootstrap := createTestBootstrap(t, "prod", "prod")
+	sourcePath := filepath.Join(t.TempDir(), "auth-api-prod.yaml")
+	writeTestFile(t, sourcePath,
+		"Name: auth-api\nPort: 8888\nAuth:\n  AccessSecret: "+secretVal+"\nDB:\n  DSN: postgres://u:"+secretVal+"@db/x\n")
+
+	for _, checkOnly := range []bool{true, false} {
+		name := "publish"
+		if checkOnly {
+			name = "check"
+		}
+		t.Run(name, func(t *testing.T) {
+			factoryCalled := false
+			err := runPublisherWithOptions(t.Context(), publishOptions{
+				bootstrapPath: bootstrap,
+				sourcePath:    sourcePath,
+				checkOnly:     checkOnly,
+			}, func(pkgconfig.NacosConfig) (closableConfigPublisher, error) {
+				factoryCalled = true
+				return &memoryConfigPublisher{configs: map[string]string{}}, nil
+			})
+			if err == nil {
+				t.Fatal("-source 模式包含敏感密钥的配置必须被阻断")
+			}
+			if factoryCalled {
+				t.Fatal("-source 零密钥检查失败后不应连接 Nacos")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "auth-api-prod.yaml") ||
+				!strings.Contains(msg, pkgconfig.DefaultGroup) ||
+				!strings.Contains(msg, "Auth.AccessSecret") ||
+				!strings.Contains(msg, "DB.DSN") {
+				t.Fatalf("报错应包含 DataID、Group 与敏感键路径，实际: %s", msg)
+			}
+			if strings.Contains(msg, secretVal) || strings.Contains(msg, nacosPass) {
+				t.Fatalf("报错严禁泄露密钥值或 NACOS_PASSWORD: %s", msg)
+			}
+		})
+	}
+}
+
+func TestSinglePublishAllowsCleanConfigInCheckMode(t *testing.T) {
+	bootstrap := createTestBootstrap(t, "dev", "dev-go")
+	sourcePath := filepath.Join(t.TempDir(), "ai-api-dev.yaml")
+	const content = "Name: ai-api\nPort: 8892\n"
+	writeTestFile(t, sourcePath, content)
+
+	client := &memoryConfigPublisher{configs: map[string]string{
+		"blade-common-dev.yaml": "Mode: dev\n",
+		"ai-api-dev.yaml":       content,
+	}}
+	factoryCalls := 0
+	err := runPublisherWithOptions(t.Context(), publishOptions{
+		bootstrapPath: bootstrap,
+		sourcePath:    sourcePath,
+		checkOnly:     true,
+	}, func(pkgconfig.NacosConfig) (closableConfigPublisher, error) {
+		factoryCalls++
+		return client, nil
+	})
+	if err != nil {
+		t.Fatalf("-source 非敏感配置校验不应失败: %v", err)
+	}
+	if factoryCalls != 1 || client.closeCount != 1 {
+		t.Fatalf("应创建并关闭 1 次客户端: factory=%d close=%d", factoryCalls, client.closeCount)
+	}
+	if len(client.published) != 0 {
+		t.Fatal("-check 模式不应写入配置")
+	}
+}

@@ -148,6 +148,9 @@ func runSinglePublisher(ctx context.Context, opts publishOptions, factory client
 	if err := validateConfigYAML(string(content)); err != nil {
 		return err
 	}
+	if err := validateZeroSecrets(nc.DataID, nc.Group, string(content)); err != nil {
+		return err
+	}
 	if !opts.checkOnly {
 		if err := ensureTargetNamespace(ctx, nc); err != nil {
 			return err
@@ -225,20 +228,28 @@ func prepareBatchPublish(opts publishOptions) (pkgconfig.NacosConfig, []pkgconfi
 		}
 		items = filtered
 	}
-	// 发布前统一执行零密钥检查，仅输出 DataID 与键路径，不回显任何配置值。
+	// 发布前统一执行零密钥检查，仅输出 DataID、Group 与键路径，不回显任何配置值。
 	for _, item := range items {
-		forbidden, err := pkgconfig.FindForbiddenNacosSecretKeys(item.Content)
-		if err != nil {
-			return pkgconfig.NacosConfig{}, nil, fmt.Errorf("配置 %s 零密钥检查失败: %w", item.DataID, err)
-		}
-		if len(forbidden) > 0 {
-			return pkgconfig.NacosConfig{}, nil, fmt.Errorf(
-				"配置 %s 包含禁止写入 Nacos %s 的非空敏感键: %s",
-				item.DataID, nc.Group, strings.Join(forbidden, ", "),
-			)
+		if err := validateZeroSecrets(item.DataID, nc.Group, item.Content); err != nil {
+			return pkgconfig.NacosConfig{}, nil, err
 		}
 	}
 	return nc, items, nil
+}
+
+// validateZeroSecrets 统一执行 Nacos 零密钥门禁，仅输出 DataID、Group 与敏感键路径，严禁回显配置值。
+func validateZeroSecrets(dataID, group, content string) error {
+	forbidden, err := pkgconfig.FindForbiddenNacosSecretKeys(content)
+	if err != nil {
+		return fmt.Errorf("配置 %s 零密钥检查失败: %w", dataID, err)
+	}
+	if len(forbidden) > 0 {
+		return fmt.Errorf(
+			"配置 %s 包含禁止写入 Nacos %s 的非空敏感键: %s",
+			dataID, group, strings.Join(forbidden, ", "),
+		)
+	}
+	return nil
 }
 
 func publishRenderedConfigs(ctx context.Context, client configPublisher, nc pkgconfig.NacosConfig, items []pkgconfig.RenderedNacosConfig, checkOnly, preserve bool) error {

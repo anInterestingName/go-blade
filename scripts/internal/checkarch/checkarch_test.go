@@ -2,6 +2,8 @@ package checkarch
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,6 +174,76 @@ func TestNacosZeroSecretRule(t *testing.T) {
 			require.NotContains(t, output, leaked, "零密钥门禁报错绝不能泄露敏感值")
 		}
 	})
+
+	t.Run("目录stat与WalkDir及文件读取异常时必须上报违规而非静默跳过", func(t *testing.T) {
+		root := createMinimalCompliantRepo(t)
+		baseDir := filepath.Join(root, "deploy", "nacos", "base")
+
+		// 1. os.Stat 返回非 IsNotExist 错误（如权限不足）
+		var statReport Report
+		scanNacosTemplateDir(root, "base", baseDir, &statReport,
+			func(string) (os.FileInfo, error) { return nil, os.ErrPermission },
+			filepath.WalkDir,
+			os.ReadFile,
+		)
+		statViolations := countRule(statReport, ruleNacosZeroSecret)
+		require.Len(t, statViolations, 1)
+		require.Equal(t, "deploy/nacos/base", statViolations[0].File)
+		require.Contains(t, statViolations[0].Message, "无法访问")
+
+		// 2. WalkDir 回调收到 walkErr 且 d 为 nil 时记录违规并继续扫描后续敏感文件
+		var walkErrReport Report
+		badPath := filepath.Join(baseDir, "unreadable-dir")
+		secretFile := filepath.Join(baseDir, "alpha-api.yaml")
+		writeFixtureFile(t, root, "deploy/nacos/base/alpha-api.yaml", "DB:\n  DSN: postgres://u:super-secret@db/x\n")
+		scanNacosTemplateDir(root, "base", baseDir, &walkErrReport,
+			os.Stat,
+			func(dir string, fn fs.WalkDirFunc) error {
+				if err := fn(badPath, nil, os.ErrPermission); err != nil {
+					return err
+				}
+				return filepath.WalkDir(dir, func(p string, d fs.DirEntry, e error) error {
+					if p != secretFile {
+						return nil
+					}
+					return fn(p, d, e)
+				})
+			},
+			os.ReadFile,
+		)
+		walkViolations := countRule(walkErrReport, ruleNacosZeroSecret)
+		require.Len(t, walkViolations, 2, "violations: %v", walkViolations)
+		require.Equal(t, "deploy/nacos/base/unreadable-dir", walkViolations[0].File)
+		require.Equal(t, "deploy/nacos/base/alpha-api.yaml", walkViolations[1].File)
+		require.NotContains(t, walkViolations[1].String(), "super-secret")
+
+		// 3. WalkDir 返回整体错误时必须上报违规
+		var walkRetReport Report
+		scanNacosTemplateDir(root, "overlays", filepath.Join(root, "deploy", "nacos", "overlays"), &walkRetReport,
+			os.Stat,
+			func(string, fs.WalkDirFunc) error { return errors.New("walk boom") },
+			os.ReadFile,
+		)
+		walkRetViolations := countRule(walkRetReport, ruleNacosZeroSecret)
+		require.Len(t, walkRetViolations, 1)
+		require.Equal(t, "deploy/nacos/overlays", walkRetViolations[0].File)
+		require.Contains(t, walkRetViolations[0].Message, "异常终止")
+
+		// 4. ReadFile 失败时上报违规，且 filepath.Rel 失败时回退为路径而非跳过
+		var readErrReport Report
+		scanNacosTemplateDir(root, "base", baseDir, &readErrReport,
+			os.Stat,
+			filepath.WalkDir,
+			func(string) ([]byte, error) { return nil, os.ErrPermission },
+		)
+		readViolations := countRule(readErrReport, ruleNacosZeroSecret)
+		require.NotEmpty(t, readViolations)
+		for _, v := range readViolations {
+			require.Contains(t, v.Message, "读取 Nacos 配置模板失败")
+		}
+		absOther := filepath.Join(t.TempDir(), "alpha-api.yaml")
+		require.Equal(t, filepath.ToSlash(absOther), nacosDisplayPath("relative/root", absOther))
+	})
 }
 
 func TestSQLMigrationRedlineRule(t *testing.T) {
@@ -333,6 +405,72 @@ services:
 		require.Contains(t, output, "REDIS_ENABLED")
 		require.Contains(t, output, "BLADE_DB_DSN")
 		require.Contains(t, output, "JWT_ACCESS_SECRET")
+	})
+
+	t.Run("禁止业务服务注入一次性超管凭据且seed-prod禁止硬编码超管密码", func(t *testing.T) {
+		root := createMinimalCompliantRepo(t)
+		const plainAdminPass = "plain-admin-pass-secret-999"
+
+		// 正向：seed-prod 使用环境变量注入合法放行
+		writeFixtureFile(t, root, "deploy/docker-compose/prod/docker-compose.app.yml", `
+x-base-env: &base-env
+  APP_ENV: prod
+  NACOS_PASSWORD: ${NACOS_PASSWORD:?required}
+
+services:
+  seed-prod:
+    image: ghcr.io/org/migrate:1.0.0
+    profiles: ["ops"]
+    environment:
+      BLADE_ADMIN_EMAIL: ${BLADE_ADMIN_EMAIL:?required}
+      BLADE_ADMIN_PASSWORD: ${BLADE_ADMIN_PASSWORD:?required}
+  service-system:
+    image: ghcr.io/org/system:1.0.0
+    environment:
+      <<: *base-env
+`)
+		report, err := Scan(root)
+		require.NoError(t, err)
+		require.Empty(t, countRule(report, ruleProdComposeRedline))
+
+		// 负向：service-system 注入超管凭据被拦截，且 seed-prod 硬编码明文密码被拦截不泄露值
+		writeFixtureFile(t, root, "deploy/docker-compose/prod/docker-compose.app.yml", `
+x-base-env: &base-env
+  APP_ENV: prod
+  NACOS_PASSWORD: ${NACOS_PASSWORD:?required}
+
+services:
+  seed-prod:
+    image: ghcr.io/org/migrate:1.0.0
+    profiles: ["ops"]
+    environment:
+      BLADE_ADMIN_EMAIL: admin@example.com
+      BLADE_ADMIN_PASSWORD: `+plainAdminPass+`
+  service-system:
+    image: ghcr.io/org/system:1.0.0
+    environment:
+      <<: *base-env
+      BLADE_ADMIN_EMAIL: ${BLADE_ADMIN_EMAIL:?required}
+      BLADE_ADMIN_PASSWORD: ${BLADE_ADMIN_PASSWORD:?required}
+`)
+		report, err = Scan(root)
+		require.NoError(t, err)
+		v := countRule(report, ruleProdComposeRedline)
+		// seed-prod: BLADE_ADMIN_PASSWORD 明文 (1)
+		// service-system: BLADE_ADMIN_EMAIL + BLADE_ADMIN_PASSWORD 禁止注入 (2)
+		require.Len(t, v, 3, "violations: %v", v)
+
+		var joined strings.Builder
+		for _, item := range v {
+			joined.WriteString(item.String())
+			joined.WriteByte('\n')
+		}
+		output := joined.String()
+		require.Contains(t, output, "BLADE_ADMIN_EMAIL")
+		require.Contains(t, output, "BLADE_ADMIN_PASSWORD")
+		require.Contains(t, output, "seed-prod")
+		require.Contains(t, output, "service-system")
+		require.NotContains(t, output, plainAdminPass, "Compose 门禁报错绝不能泄露超管密码")
 	})
 }
 

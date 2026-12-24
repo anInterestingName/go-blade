@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,6 +63,12 @@ var (
 		"REDIS_HOST":    {},
 	}
 
+	// oneTimeBootstrapForbiddenEnvVars 定义仅允许一次性 ops 容器使用的超管初始化凭据，禁止注入常驻业务服务。
+	oneTimeBootstrapForbiddenEnvVars = map[string]struct{}{
+		"BLADE_ADMIN_EMAIL":    {},
+		"BLADE_ADMIN_PASSWORD": {},
+	}
+
 	sensitiveEnvVars = map[string]struct{}{
 		"POSTGRES_PASSWORD":        {},
 		"PGPASSWORD":               {},
@@ -79,6 +86,7 @@ var (
 		"SECRETS_SYSTEM":           {},
 		"BLADE_MIGRATION_DSN":      {},
 		"BLADE_RPC_BOOTSTRAP_SEED": {},
+		"BLADE_ADMIN_PASSWORD":     {},
 		"REDISCLI_AUTH":            {},
 		"DSN":                      {},
 	}
@@ -551,50 +559,7 @@ func checkNacosTemplateStructure(root string, services []string, report *Report)
 	// 3. 扫描 base/ 与 overlays/ 全部源 YAML（累计 ScannedFiles 并执行零密钥检查）。
 	for _, sub := range []string{"base", "overlays"} {
 		subDir := filepath.Join(nacosRoot, sub)
-		if _, err := os.Stat(subDir); err != nil {
-			continue
-		}
-		_ = filepath.WalkDir(subDir, func(path string, d os.DirEntry, walkErr error) error {
-			if walkErr != nil || d.IsDir() {
-				return nil
-			}
-			ext := strings.ToLower(filepath.Ext(d.Name()))
-			if ext != ".yaml" && ext != ".yml" {
-				return nil
-			}
-			relPath, err := filepath.Rel(root, path)
-			if err != nil {
-				return nil
-			}
-			slashRel := filepath.ToSlash(relPath)
-			report.ScannedFiles++
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				report.Violations = append(report.Violations, Violation{
-					Rule:    ruleNacosZeroSecret,
-					File:    slashRel,
-					Message: "读取 Nacos 配置模板失败，无法执行零密钥检查",
-				})
-				return nil
-			}
-			secretKeys, err := pkgconfig.FindForbiddenNacosSecretKeys(string(raw))
-			if err != nil {
-				report.Violations = append(report.Violations, Violation{
-					Rule:    ruleNacosZeroSecret,
-					File:    slashRel,
-					Message: fmt.Sprintf("Nacos 模板零密钥检查解析失败: %v", err),
-				})
-				return nil
-			}
-			if len(secretKeys) > 0 {
-				report.Violations = append(report.Violations, Violation{
-					Rule:    ruleNacosZeroSecret,
-					File:    slashRel,
-					Message: fmt.Sprintf("Nacos 源模板命中零密钥红线，禁止包含非空敏感键: %s", strings.Join(secretKeys, ", ")),
-				})
-			}
-			return nil
-		})
+		scanNacosTemplateDir(root, sub, subDir, report, os.Stat, filepath.WalkDir, os.ReadFile)
 	}
 
 	// 4. 三环境合成校验并对全部合成结果执行零密钥检查。
@@ -634,6 +599,85 @@ func checkNacosTemplateStructure(root string, services []string, report *Report)
 				})
 			}
 		}
+	}
+}
+
+func nacosDisplayPath(root, path string) string {
+	if relPath, err := filepath.Rel(root, path); err == nil {
+		return filepath.ToSlash(relPath)
+	}
+	return filepath.ToSlash(path)
+}
+
+func scanNacosTemplateDir(
+	root, sub, subDir string,
+	report *Report,
+	statFn func(string) (os.FileInfo, error),
+	walkFn func(string, fs.WalkDirFunc) error,
+	readFileFn func(string) ([]byte, error),
+) {
+	subRel := "deploy/nacos/" + sub
+	if _, err := statFn(subDir); err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		report.Violations = append(report.Violations, Violation{
+			Rule:    ruleNacosZeroSecret,
+			File:    subRel,
+			Message: fmt.Sprintf("无法访问 Nacos 配置模板目录 %s，无法执行零密钥检查: %v", subRel, err),
+		})
+		return
+	}
+	if err := walkFn(subDir, func(path string, d os.DirEntry, walkErr error) error {
+		slashRel := nacosDisplayPath(root, path)
+		if walkErr != nil {
+			report.Violations = append(report.Violations, Violation{
+				Rule:    ruleNacosZeroSecret,
+				File:    slashRel,
+				Message: fmt.Sprintf("遍历 Nacos 配置模板路径失败，无法执行零密钥检查: %v", walkErr),
+			})
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if ext != ".yaml" && ext != ".yml" {
+			return nil
+		}
+		report.ScannedFiles++
+		raw, err := readFileFn(path)
+		if err != nil {
+			report.Violations = append(report.Violations, Violation{
+				Rule:    ruleNacosZeroSecret,
+				File:    slashRel,
+				Message: "读取 Nacos 配置模板失败，无法执行零密钥检查",
+			})
+			return nil
+		}
+		secretKeys, err := pkgconfig.FindForbiddenNacosSecretKeys(string(raw))
+		if err != nil {
+			report.Violations = append(report.Violations, Violation{
+				Rule:    ruleNacosZeroSecret,
+				File:    slashRel,
+				Message: fmt.Sprintf("Nacos 模板零密钥检查解析失败: %v", err),
+			})
+			return nil
+		}
+		if len(secretKeys) > 0 {
+			report.Violations = append(report.Violations, Violation{
+				Rule:    ruleNacosZeroSecret,
+				File:    slashRel,
+				Message: fmt.Sprintf("Nacos 源模板命中零密钥红线，禁止包含非空敏感键: %s", strings.Join(secretKeys, ", ")),
+			})
+		}
+		return nil
+	}); err != nil {
+		report.Violations = append(report.Violations, Violation{
+			Rule:    ruleNacosZeroSecret,
+			File:    subRel,
+			Message: fmt.Sprintf("遍历 Nacos 配置模板目录 %s 异常终止，无法完成零密钥检查: %v", subRel, err),
+		})
 	}
 }
 
@@ -931,6 +975,14 @@ func checkComposeService(rel string, isApp bool, svcName string, svcNode *yaml.N
 						File:    rel,
 						Line:    kv.line,
 						Message: fmt.Sprintf("服务 %s 禁止注入非敏感 Nacos 拓扑开关环境变量 %s（应统一由 Nacos 托管）", svcName, kv.key),
+					})
+				}
+				if _, forbidden := oneTimeBootstrapForbiddenEnvVars[kv.key]; forbidden {
+					report.Violations = append(report.Violations, Violation{
+						Rule:    ruleProdComposeRedline,
+						File:    rel,
+						Line:    kv.line,
+						Message: fmt.Sprintf("业务服务 %s 禁止注入一次性超管初始化凭据 %s（仅允许一次性 ops 容器 seed-prod 通过环境变量注入）", svcName, kv.key),
 					})
 				}
 			}
