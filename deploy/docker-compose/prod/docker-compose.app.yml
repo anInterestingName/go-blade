@@ -1,7 +1,7 @@
 # =============================================================================
 # go-blade + Saber 生产业务应用编排栈（纯拉取 GHCR 镜像，与中间件解耦）
 # 架构约束：
-# - 方案 A：全部 8 个后端微服务以 Nacos 为唯一事实来源（运行开关、DB/Redis 连接与凭据、JWT/CSRF/Crypto 密钥统一在 Nacos prod 维护）；
+# - 全环境统一零密钥 Nacos 原则：Nacos prod 仅存放非敏感运行配置与拓扑开关，业务运行时密钥由 app.env 按最小暴露原则注入；
 # - 全部后端服务以 APP_ENV=prod 运行，经 https://nacos-tls:8848 从 BLADE_RPC 组内存加载全链路 TLS 与机器 OAuth2 凭据；
 # - 仅 ingress 暴露公网 80/443，service-gateway、saber 与 7 个业务微服务严禁直曝宿主机端口；
 # - 发版运维任务（migrate / seed-prod / nacos-publish / rpc-bootstrap）归入 ops profile。
@@ -30,6 +30,11 @@ x-backend-env: &backend-env
   TZ: Asia/Shanghai
   NACOS_USERNAME: ${NACOS_USERNAME:?请在 .env.app 设置 NACOS_USERNAME}
   NACOS_PASSWORD: ${NACOS_PASSWORD:?请在 .env.app 设置 NACOS_PASSWORD}
+  REDIS_PASS: ${REDIS_PASS:-}
+
+x-db-env: &db-env
+  <<: *backend-env
+  BLADE_DB_DSN: ${BLADE_DB_DSN:-postgres://${BLADE_DB_USER:-postgres}:${BLADE_DB_PASSWORD:?请在 app.env 设置 BLADE_DB_PASSWORD}@${BLADE_DB_HOST:-postgres}:${BLADE_DB_PORT:-5432}/${BLADE_DB_NAME:-blade}?sslmode=disable&TimeZone=UTC}
 
 x-backend-app: &backend-app
   <<: *app-hardening
@@ -87,22 +92,11 @@ services:
     command:
       - |
         wget -qO- --post-data="password=$$NACOS_PASSWORD" "http://$${NACOS_HOST}:$${NACOS_PORT}/nacos/v3/auth/user/admin" >/dev/null 2>&1 || true
-        for config in \
-          /configs/prod/blade-common-prod.yaml \
-          /configs/prod/system-api-prod.yaml \
-          /configs/prod/resource-api-prod.yaml \
-          /configs/prod/auth-api-prod.yaml \
-          /configs/prod/desk-api-prod.yaml \
-          /configs/prod/ai-api-prod.yaml \
-          /configs/prod/commerce-api-prod.yaml \
-          /configs/prod/vpn-api-prod.yaml \
-          /configs/prod/gateway-api-prod.yaml; do
-          /app/server -f /app/bootstrap/nacos.yaml -source "$$config" -preserve-existing
-        done
+        /app/server -f /app/bootstrap/nacos.yaml -dir /configs -env prod -preserve-existing
     volumes:
       - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
       - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
-      - ../../nacos/prod:/configs/prod:ro
+      - ../../nacos:/configs:ro
     networks:
       - blade-net
 
@@ -137,7 +131,9 @@ services:
     <<: *backend-app
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-system:${BLADE_IMAGE_TAG:?}
     environment:
-      <<: *backend-env
+      <<: *db-env
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8889/healthz/ready"]
@@ -146,7 +142,8 @@ services:
     <<: *backend-app
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-resource:${BLADE_IMAGE_TAG:?}
     environment:
-      <<: *backend-env
+      <<: *db-env
+      BLADE_CRYPTO_MASTER_KEY: ${BLADE_CRYPTO_MASTER_KEY:?请在 app.env 设置 >=32 字节 BLADE_CRYPTO_MASTER_KEY}
     volumes:
       - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
       - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
@@ -159,7 +156,10 @@ services:
     <<: *backend-app
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-auth:${BLADE_IMAGE_TAG:?}
     environment:
-      <<: *backend-env
+      <<: *db-env
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?请在 app.env 设置 >=32 字节 JWT_ACCESS_SECRET}
+      AUTH_CLIENT_SECRET_KEY: ${AUTH_CLIENT_SECRET_KEY:?请在 app.env 设置 >=32 字节 AUTH_CLIENT_SECRET_KEY}
+      EMAIL_HMAC_SECRET: ${EMAIL_HMAC_SECRET:-}
     depends_on:
       service-system:
         condition: service_healthy
@@ -171,7 +171,9 @@ services:
     <<: *backend-app
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-desk:${BLADE_IMAGE_TAG:?}
     environment:
-      <<: *backend-env
+      <<: *db-env
+      REPORT_USERNAME: ${REPORT_USERNAME:-}
+      REPORT_PASSWORD: ${REPORT_PASSWORD:-}
     depends_on:
       service-system:
         condition: service_healthy
@@ -183,7 +185,7 @@ services:
     <<: *backend-app
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-ai:${BLADE_IMAGE_TAG:?}
     environment:
-      <<: *backend-env
+      <<: *db-env
     depends_on:
       service-system:
         condition: service_healthy
@@ -195,7 +197,7 @@ services:
     <<: *backend-app
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-commerce:${BLADE_IMAGE_TAG:?}
     environment:
-      <<: *backend-env
+      <<: *db-env
     volumes:
       - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
       - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
@@ -215,7 +217,7 @@ services:
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-vpn:${BLADE_IMAGE_TAG:?}
     profiles: ["vpn"]
     environment:
-      <<: *backend-env
+      <<: *db-env
     volumes:
       - ${BLADE_NACOS_BOOTSTRAP:-../../nacos/bootstrap-compose-prod.yaml}:/app/bootstrap/nacos.yaml:ro
       - ${BLADE_RPC_PKI_DIR:?}/ca.pem:/run/ca/ca.pem:ro
@@ -232,6 +234,8 @@ services:
     image: ${BLADE_IMAGE_REGISTRY:-ghcr.io/aninterestingname/go-blade}/service-gateway:${BLADE_IMAGE_TAG:?}
     environment:
       <<: *backend-env
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?请在 app.env 设置 >=32 字节 JWT_ACCESS_SECRET}
+      BLADE_CSRF_SECRET: ${BLADE_CSRF_SECRET:?请在 app.env 设置 >=32 字节 BLADE_CSRF_SECRET}
     # 网关就绪仅依赖基础认证鉴权服务（auth/system），不强绑定业务资源服务
     depends_on:
       service-system:

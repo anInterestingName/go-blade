@@ -56,22 +56,11 @@ services:
     command:
       - |
         wget -qO- --post-data="password=$$NACOS_PASSWORD" "http://nacos:8848/nacos/v3/auth/user/admin" >/dev/null 2>&1 || true
-        for config in \
-          /configs/prod/blade-common-prod.yaml \
-          /configs/prod/system-api-prod.yaml \
-          /configs/prod/resource-api-prod.yaml \
-          /configs/prod/auth-api-prod.yaml \
-          /configs/prod/desk-api-prod.yaml \
-          /configs/prod/ai-api-prod.yaml \
-          /configs/prod/commerce-api-prod.yaml \
-          /configs/prod/vpn-api-prod.yaml \
-          /configs/prod/gateway-api-prod.yaml; do
-          /app/server -f /app/bootstrap/nacos.yaml -source "$$config" -preserve-existing
-        done
+        /app/server -f /app/bootstrap/nacos.yaml -dir /configs -env prod -preserve-existing
     volumes: !override
       - *prod-bootstrap
       - *prod-ca
-      - ../nacos/prod:/configs/prod:ro
+      - ../nacos:/configs:ro
     depends_on:
       nacos: {condition: service_healthy}
       nacos-tls: {condition: service_healthy}

@@ -287,6 +287,7 @@ check_host_prereqs() {
 INFRA_NETWORK_NAME=""
 INFRA_DB_USER=""
 INFRA_DB_PASSWORD=""
+INFRA_REDIS_PASSWORD=""
 APP_NETWORK_NAME=""
 APP_DB_USER=""
 APP_DB_PASSWORD=""
@@ -318,6 +319,7 @@ check_infra_stack() {
     INFRA_NETWORK_NAME="${ENV_MAP[BLADE_NETWORK_NAME]:-}"
     INFRA_DB_USER="${ENV_MAP[BLADE_DB_USER]:-postgres}"
     INFRA_DB_PASSWORD="${ENV_MAP[BLADE_DB_PASSWORD]:-}"
+    INFRA_REDIS_PASSWORD="${ENV_MAP[BLADE_REDIS_PASSWORD]:-}"
 
     require_nonempty_var "infra.env" "BLADE_NETWORK_NAME" 1
     require_nonempty_var "infra.env" "BLADE_NETWORK_SUBNET" 7
@@ -348,7 +350,7 @@ check_infra_stack() {
 }
 
 check_app_stack() {
-    printf '\n=== 3. 应用栈（app.env、选项 A 边界、服务 PKI 与密钥环）检查 ===\n'
+    printf '\n=== 3. 应用栈（app.env、业务密钥、非敏感开关边界、服务 PKI 与密钥环）检查 ===\n'
 
     if [[ ! -r "$APP_ENV" ]]; then
         log_fail "应用环境文件不存在或不可读：$APP_ENV"
@@ -375,6 +377,24 @@ check_app_stack() {
     require_nonempty_var "app.env" "BLADE_DB_PASSWORD" 12
     warn_db_password_url_chars "app.env" "BLADE_MIGRATION_DSN"
     require_nonempty_var "app.env" "BLADE_RPC_BOOTSTRAP_SEED" 32
+    require_nonempty_var "app.env" "JWT_ACCESS_SECRET" 32
+    require_nonempty_var "app.env" "BLADE_CSRF_SECRET" 32
+    require_nonempty_var "app.env" "AUTH_CLIENT_SECRET_KEY" 32
+    require_nonempty_var "app.env" "BLADE_CRYPTO_MASTER_KEY" 32
+
+    local app_redis_pass="${ENV_MAP[REDIS_PASS]:-}"
+    if [[ -n "$app_redis_pass" && -n "$INFRA_REDIS_PASSWORD" ]]; then
+        if [[ "$app_redis_pass" == "$INFRA_REDIS_PASSWORD" ]]; then
+            log_pass "infra.env 的 BLADE_REDIS_PASSWORD 与 app.env 的 REDIS_PASS 一致"
+        else
+            log_fail "infra.env 的 BLADE_REDIS_PASSWORD 与 app.env 的 REDIS_PASS 不一致（请确认两端使用同一 Redis 口令）"
+        fi
+    fi
+
+    local email_hmac_secret="${ENV_MAP[EMAIL_HMAC_SECRET]:-}"
+    if [[ -n "$email_hmac_secret" ]]; then
+        require_nonempty_var "app.env" "EMAIL_HMAC_SECRET" 32
+    fi
 
     local tag
     for tag in BLADE_IMAGE_TAG SABER_IMAGE_TAG; do
@@ -384,12 +404,12 @@ check_app_stack() {
     done
 
     local forbidden
-    for forbidden in BLADE_DB_DSN JWT_ACCESS_SECRET REDIS_ENABLED REDIS_HOST REDIS_PASS BLADE_CSRF_SECRET AUTH_CLIENT_SECRET_KEY BLADE_CRYPTO_MASTER_KEY EMAIL_HMAC_SECRET BLADE_ADMIN_EMAIL BLADE_ADMIN_PASSWORD; do
+    for forbidden in REDIS_ENABLED REDIS_HOST BLADE_ADMIN_EMAIL BLADE_ADMIN_PASSWORD; do
         if [[ -n "${ENV_MAP[$forbidden]:-}" ]]; then
-            log_fail "app.env 违反选项 A 唯一事实来源原则：检测到禁止持久化变量 $forbidden"
+            log_fail "app.env 违反非敏感拓扑开关与一次性凭据边界原则：检测到禁止持久化变量 $forbidden"
         fi
     done
-    log_pass "app.env 已通过选项 A 环境变量清洁边界检查"
+    log_pass "app.env 已通过非敏感开关与一次性凭据清洁边界检查"
 
     if [[ -n "$INFRA_NETWORK_NAME" && -n "$APP_NETWORK_NAME" ]]; then
         if [[ "$INFRA_NETWORK_NAME" == "$APP_NETWORK_NAME" ]]; then

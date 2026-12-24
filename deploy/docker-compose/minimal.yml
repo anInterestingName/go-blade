@@ -88,21 +88,10 @@ services:
     command:
       - |
         wget -qO- --post-data="password=$$NACOS_PASSWORD" "http://nacos:8848/nacos/v3/auth/user/admin" >/dev/null 2>&1 || true
-        for config in \
-          /configs/compose/blade-common-dev.yaml \
-          /configs/compose/system-api-dev.yaml \
-          /configs/compose/resource-api-dev.yaml \
-          /configs/compose/auth-api-dev.yaml \
-          /configs/compose/desk-api-dev.yaml \
-          /configs/compose/ai-api-dev.yaml \
-          /configs/compose/commerce-api-dev.yaml \
-          /configs/compose/vpn-api-dev.yaml \
-          /configs/compose/gateway-api-dev.yaml; do
-          /app/server -f /app/bootstrap/nacos.yaml -source "$$config" -preserve-existing
-        done
+        /app/server -f /app/bootstrap/nacos.yaml -dir /configs -env compose -preserve-existing
     volumes:
       - *bootstrap
-      - ../nacos/compose:/configs/compose:ro
+      - ../nacos:/configs:ro
     depends_on:
       nacos: {condition: service_healthy}
 
@@ -194,6 +183,9 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: commerce}
+    volumes:
+      - *bootstrap
+      - ./dev-secrets/card-keyring.yaml:/app/keyring/card-keyring.yaml:ro
     depends_on:
       <<: *app-dependencies
       system: {condition: service_healthy}
@@ -207,6 +199,9 @@ services:
     build:
       context: ../..
       args: {SERVICE_NAME: vpn}
+    volumes:
+      - *bootstrap
+      - ./dev-secrets/panel-keyring.json:/app/secrets/panel-keyring.json:ro
     depends_on:
       <<: *app-dependencies
       system: {condition: service_healthy}
