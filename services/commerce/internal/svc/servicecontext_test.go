@@ -285,3 +285,53 @@ func TestOutboxRelayRunnerUsesCommerceLockKeyAndGatedByMQEnabled(t *testing.T) {
 		t.Fatal("expected Relay to be nil after StopOutboxRelay")
 	}
 }
+
+// TestMQDefaultServiceNameFallback 验证 MQ 启用时拷贝配置副本并对空 MQ.ServiceName 回退为 "service-commerce"。
+func TestMQDefaultServiceNameFallback(t *testing.T) {
+	enabled := true
+	for _, tc := range []struct {
+		name     string
+		input    string
+		wantName string
+	}{
+		{"empty_defaults_to_service_commerce", "", "service-commerce"},
+		{"custom_name_preserved", "custom-commerce-mq", "custom-commerce-mq"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.AutoMigrate(&mq.OutboxRecord{}); err != nil {
+				t.Fatal(err)
+			}
+			var captured mq.Config
+			c := runtimeConfig(t)
+			c.Redis.Enabled = &enabled
+			c.Redis.Host = "127.0.0.1:6379"
+			c.MQ.Enabled = &enabled
+			c.MQ.Driver = mq.DriverRedis
+			c.MQ.ServiceName = tc.input
+			d := dependencies{
+				openDB:    func(database.Config) (*gorm.DB, error) { return db, nil },
+				initRedis: func(redis.Config) error { return nil },
+				pingRedis: func(context.Context) error { return nil },
+				newBroker: func(cfg mq.Config) (mq.Broker, error) {
+					captured = cfg
+					return &recordingBroker{}, nil
+				},
+			}
+			s, err := newServiceContext(context.Background(), c, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close(context.Background())
+			if captured.ServiceName != tc.wantName {
+				t.Fatalf("expected newBroker ServiceName=%q, got %q", tc.wantName, captured.ServiceName)
+			}
+			if s.Config.MQ.ServiceName != tc.input {
+				t.Fatalf("expected original config MQ.ServiceName=%q preserved, got %q", tc.input, s.Config.MQ.ServiceName)
+			}
+		})
+	}
+}

@@ -303,7 +303,10 @@ func explicitDataID(id string) bool {
 	return id == strings.TrimSpace(id) && (strings.HasSuffix(id, ".yaml") && len(id) > 5 || strings.HasSuffix(id, ".yml") && len(id) > 4)
 }
 
-func applySecretEnv(target map[string]any) {
+// applySecretEnvForTarget 将部署环境变量中的密钥注入合成配置 Map。
+// 仅当 target 结构体确实声明对应字段路径（含匿名内嵌）且环境变量值非空（非纯空白）时才自动建节并写入，
+// 避免向不含该字段的服务配置（如 gateway 的 DB、ai 的 Email）写入未知 YAML 字段或用空串覆盖既有值。
+func applySecretEnvForTarget(merged map[string]any, target any) {
 	paths := map[string]string{
 		EnvDatabaseDSN: "DB.DSN", EnvRedisPass: "Redis.Pass",
 		EnvJWTAccessSecret: "Auth.AccessSecret", "AUTH_CLIENT_SECRET_KEY": "Auth.ClientSecretKey",
@@ -313,24 +316,42 @@ func applySecretEnv(target map[string]any) {
 		"REPORT_USERNAME": "Report.Username", "REPORT_PASSWORD": "Report.Password",
 	}
 	setSecretField := func(path, secret string) {
-		section, field, _ := strings.Cut(path, ".")
-		sectionKey, _ := findCaseInsensitiveKey(target, section)
-		if group, ok := toStringAnyMap(target[sectionKey]); ok {
-			if fieldKey, found := findCaseInsensitiveKey(group, field); found {
-				field = fieldKey
-			}
-			group[field] = secret
+		if !hasStructFieldPath(target, path) {
+			return
 		}
+		section, field, ok := strings.Cut(path, ".")
+		if !ok {
+			return
+		}
+		sectionKey, exists := findCaseInsensitiveKey(merged, section)
+		if !exists {
+			sectionKey = section
+		}
+		var group map[string]any
+		if exists && merged[sectionKey] != nil {
+			var isMap bool
+			group, isMap = toStringAnyMap(merged[sectionKey])
+			if !isMap {
+				return
+			}
+		} else {
+			group = make(map[string]any)
+			merged[sectionKey] = group
+		}
+		if fieldKey, found := findCaseInsensitiveKey(group, field); found {
+			field = fieldKey
+		}
+		group[field] = secret
 	}
 	for name, path := range paths {
 		secret, supplied := os.LookupEnv(name)
-		if !supplied || (name == EnvDatabaseDSN && strings.TrimSpace(secret) == "") {
+		if !supplied || strings.TrimSpace(secret) == "" {
 			continue
 		}
 		setSecretField(path, secret)
 	}
-	if _, canonicalSupplied := os.LookupEnv(EnvHydraAdminURL); !canonicalSupplied {
-		if legacySecret, legacySupplied := os.LookupEnv(EnvLegacyHydraAdminURL); legacySupplied {
+	if canonicalSecret, canonicalSupplied := os.LookupEnv(EnvHydraAdminURL); !canonicalSupplied || strings.TrimSpace(canonicalSecret) == "" {
+		if legacySecret, legacySupplied := os.LookupEnv(EnvLegacyHydraAdminURL); legacySupplied && strings.TrimSpace(legacySecret) != "" && hasStructFieldPath(target, "Auth.HydraAdminURL") {
 			logger.Component("config").Warn(context.Background(), "deprecated environment variable used",
 				logger.Event("config.env.deprecated"),
 				logger.String("deprecated_env", EnvLegacyHydraAdminURL),

@@ -238,7 +238,11 @@ func newServiceContext(ctx context.Context, c config.Config, d dependencies) (_ 
 		return nil
 	})
 	if c.MQ.Enabled != nil && *c.MQ.Enabled {
-		s.Broker, err = d.newBroker(c.MQ)
+		mqCfg := c.MQ
+		if mqCfg.ServiceName == "" {
+			mqCfg.ServiceName = "service-commerce"
+		}
+		s.Broker, err = d.newBroker(mqCfg)
 		if err != nil || s.Broker == nil {
 			return nil, errors.New("commerce MQ initialization failed")
 		}

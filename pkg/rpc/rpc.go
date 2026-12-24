@@ -70,13 +70,15 @@ const (
 	MetadataAuthorization = "authorization"
 	// DefaultRoundRobinServiceConfig 默认轮询负载均衡 ServiceConfig JSON 字符串
 	DefaultRoundRobinServiceConfig = `{"loadBalancingConfig": [{"round_robin":{}}]}`
+	// DefaultClientTimeoutMs 客户端默认单次调用超时时间（毫秒）。
+	DefaultClientTimeoutMs int64 = 5000
 )
 
 // ServerConfig gRPC 服务端配置结构体
 type ServerConfig struct {
 	// ListenOn 监听地址，形如 0.0.0.0:9001
 	ListenOn string `json:"listenOn,optional"`
-	// Timeout 超时时间 (毫秒)，默认 5000ms
+	// Timeout 历史兼容保留，当前运行期不生效。
 	Timeout int64 `json:"timeout,optional"`
 }
 
@@ -86,9 +88,9 @@ type ClientConfig struct {
 	Target string `json:"target,optional"`
 	// Enabled 声明在 Nacos 模式下是否启用可选服务。
 	Enabled *bool `json:"enabled,optional"`
-	// Timeout 超时时间 (毫秒)，默认 5000ms
+	// Timeout 单次调用超时时间（毫秒）：0 使用默认 5000ms，正数使用配置值，负数禁用拦截器默认超时。
 	Timeout int64 `json:"timeout,optional"`
-	// NonBlock 是否非阻塞建立连接
+	// NonBlock 历史兼容保留，当前运行期不生效。
 	NonBlock bool `json:"nonBlock,optional"`
 	// MaxRetries 瞬态网络故障 (codes.Unavailable) 最大重试次数，默认 0（不重试）
 	MaxRetries int `json:"maxRetries,optional"`
@@ -381,7 +383,16 @@ func WithoutRetry() grpc.CallOption {
 // ClientResilienceInterceptor 返回客户端高可用弹性一元拦截器，集成熔断、超时及可通过 WithoutRetry 关闭的瞬态重试。
 func ClientResilienceInterceptor(cfg ClientConfig) grpc.UnaryClientInterceptor {
 	breaker := cfg.Breaker
-	timeout := time.Duration(cfg.Timeout) * time.Millisecond
+	var timeout time.Duration
+	switch {
+	case cfg.Timeout == 0:
+		timeout = time.Duration(DefaultClientTimeoutMs) * time.Millisecond
+	case cfg.Timeout > 0:
+		timeout = time.Duration(cfg.Timeout) * time.Millisecond
+	default:
+		// 负数显式禁用拦截器默认超时，供特殊长调用或测试逃生。
+		timeout = 0
+	}
 	maxRetries := cfg.MaxRetries
 	if maxRetries < 0 {
 		maxRetries = 0

@@ -360,3 +360,41 @@ func TestConfig_PublicEndpointsEnvOverrides(t *testing.T) {
 	require.True(t, cfg.ShouldExposePing())
 	require.Equal(t, []string{"/openapi.yaml"}, cfg.DisabledBuiltinEndpoints())
 }
+
+// TestConfig_StrictNacosPublicEndpointsAndForeignSecretEnvIsolation 验证 Nacos 严格模式下网关端点覆写生效，
+// 且同进程其他服务密钥变量与空串 REDIS_PASS 不会污染或报错。
+func TestConfig_StrictNacosPublicEndpointsAndForeignSecretEnvIsolation(t *testing.T) {
+	t.Setenv(pkgconfig.EnvAppEnv, "")
+	t.Setenv(pkgconfig.EnvJWTAccessSecret, "test-jwt-access-secret-at-least-32bytes")
+	t.Setenv("BLADE_CSRF_SECRET", "test-csrf-secret-at-least-32-bytes-ok")
+	t.Setenv(pkgconfig.EnvDatabaseDSN, "postgres://foreign-service:pass@db/blade")
+	t.Setenv("EMAIL_HMAC_SECRET", "foreign-email-hmac-secret-32-bytes")
+	t.Setenv("REPORT_PASSWORD", "foreign-report-password")
+	t.Setenv("AUTH_CLIENT_SECRET_KEY", "foreign-auth-client-secret-32-bytes")
+	t.Setenv(pkgconfig.EnvHydraAdminURL, "http://foreign-hydra:4445")
+	t.Setenv(pkgconfig.EnvRedisPass, "")
+	t.Setenv(pkgconfig.EnvGatewayExposeMetrics, "true")
+	t.Setenv(pkgconfig.EnvGatewayExposeOpenAPI, "false")
+	t.Setenv(pkgconfig.EnvGatewayExposePing, "true")
+
+	root := filepath.Join("..", "..", "..", "..", "deploy", "nacos")
+	commonRaw, err := os.ReadFile(filepath.Join(root, "prod", "blade-common-prod.yaml"))
+	require.NoError(t, err)
+	svcRaw, err := os.ReadFile(filepath.Join(root, "prod", "gateway-api-prod.yaml"))
+	require.NoError(t, err)
+	client := pkgconfig.NewMemoryNacosClient(map[string]string{
+		"DEFAULT_GROUP:blade-common-prod.yaml": string(commonRaw),
+		"DEFAULT_GROUP:gateway-api-prod.yaml":  string(svcRaw),
+	})
+
+	var cfg Config
+	err = pkgconfig.LoadServiceFromFile(t.Context(), filepath.Join(root, "bootstrap-prod.yaml"), "nacos", "gateway", &cfg, pkgconfig.WithClient(client))
+	require.NoError(t, err)
+	require.True(t, cfg.IsProdEnvironment())
+	require.True(t, cfg.ShouldExposeMetrics())
+	require.False(t, cfg.ShouldExposeOpenAPI())
+	require.True(t, cfg.ShouldExposePing())
+	require.Equal(t, []string{"/openapi.yaml"}, cfg.DisabledBuiltinEndpoints())
+	require.Equal(t, "test-jwt-access-secret-at-least-32bytes", cfg.Auth.AccessSecret)
+	require.Equal(t, "test-csrf-secret-at-least-32-bytes-ok", cfg.BrowserSession.CSRFSecret)
+}

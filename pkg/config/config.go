@@ -496,6 +496,7 @@ func backfillNacosConfig(target any, bootstrap NacosConfig) {
 }
 
 // ApplyEnvOverrides 基于云原生标准环境变量对已加载的目标配置结构体指针执行覆盖。
+// 仅适用于 -config-mode local 或非严格加载路径；Nacos 严格模式仅生效白名单密钥变量、LOG_LEVEL/LOG_FORMAT 与网关端点暴露变量。
 // 仅当对应的系统环境变量存在且非空时才覆盖对应字段（通过大小写无关的路径反射设置），
 // 对不包含某子结构体的服务配置（如网关没有 DB 字段）自动安全跳过，实现零侵入向后兼容。
 func ApplyEnvOverrides(target any) {
@@ -653,6 +654,76 @@ func applyLoggingEnvOverridesTarget(target any) {
 		return
 	}
 	applyLoggingEnvOverrides(root)
+}
+
+func applyGatewayPublicEndpointEnvOverrides(target any) {
+	if target == nil {
+		return
+	}
+	val := reflect.ValueOf(target)
+	if val.Kind() != reflect.Ptr || val.IsNil() {
+		return
+	}
+	root := val.Elem()
+	if root.Kind() != reflect.Struct {
+		return
+	}
+	setBoolEnvByPath(root, "PublicEndpoints.ExposeMetrics", EnvGatewayExposeMetrics)
+	setBoolEnvByPath(root, "PublicEndpoints.ExposeOpenAPI", EnvGatewayExposeOpenAPI)
+	setBoolEnvByPath(root, "PublicEndpoints.ExposePing", EnvGatewayExposePing)
+}
+
+func hasStructFieldPath(target any, dotPath string) bool {
+	if target == nil {
+		return false
+	}
+	typ := reflect.TypeOf(target)
+	for typ.Kind() == reflect.Ptr {
+		typ = typ.Elem()
+	}
+	if typ.Kind() != reflect.Struct {
+		return false
+	}
+	for _, seg := range strings.Split(dotPath, ".") {
+		next, ok := findStructFieldTypeCaseInsensitive(typ, seg)
+		if !ok {
+			return false
+		}
+		for next.Kind() == reflect.Ptr {
+			next = next.Elem()
+		}
+		typ = next
+	}
+	return true
+}
+
+func findStructFieldTypeCaseInsensitive(typ reflect.Type, name string) (reflect.Type, bool) {
+	if typ.Kind() != reflect.Struct {
+		return nil, false
+	}
+	for i := 0; i < typ.NumField(); i++ {
+		sf := typ.Field(i)
+		if sf.PkgPath != "" && !sf.Anonymous {
+			continue
+		}
+		if strings.EqualFold(sf.Name, name) {
+			return sf.Type, true
+		}
+	}
+	for i := 0; i < typ.NumField(); i++ {
+		sf := typ.Field(i)
+		if !sf.Anonymous {
+			continue
+		}
+		ft := sf.Type
+		for ft.Kind() == reflect.Ptr {
+			ft = ft.Elem()
+		}
+		if found, ok := findStructFieldTypeCaseInsensitive(ft, name); ok {
+			return found, true
+		}
+	}
+	return nil, false
 }
 
 func findStructFieldCaseInsensitive(structVal reflect.Value, name string) (reflect.Value, bool) {
@@ -948,7 +1019,7 @@ func (l *Loader) LoadFromNacos(ctx context.Context, nc NacosConfig, target any) 
 			nc.rpcSecurityGroup = group
 			delete(merged, key)
 		}
-		applySecretEnv(merged)
+		applySecretEnvForTarget(merged, target)
 		encoded, encodeErr := yaml.Marshal(merged)
 		if encodeErr != nil {
 			return fmt.Errorf("无法合成 Nacos 配置 (dataId: %s, group: %s)", nc.DataID, nc.Group)
@@ -980,6 +1051,7 @@ func (l *Loader) LoadFromNacos(ctx context.Context, nc NacosConfig, target any) 
 		ApplyEnvOverrides(target)
 	} else {
 		applyLoggingEnvOverridesTarget(target)
+		applyGatewayPublicEndpointEnvOverrides(target)
 	}
 	return nil
 }

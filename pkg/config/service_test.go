@@ -468,3 +468,165 @@ func TestLoggingConfig_YAMLAndEnvOverrides(t *testing.T) {
 		}
 	})
 }
+
+// TestApplySecretEnvForTarget_AutoCreateSectionsAndSkipBlank 验证严格模式下安全自动建节、跳过空/空白变量且不污染无关服务结构体。
+func TestApplySecretEnvForTarget_AutoCreateSectionsAndSkipBlank(t *testing.T) {
+	t.Run("auto_creates_missing_sections_for_target_fields", func(t *testing.T) {
+		type EmbeddedDB struct {
+			DB struct {
+				DSN string `json:"dsn,optional"`
+			} `json:"db,optional"`
+		}
+		type fullSecretCfg struct {
+			TestAppConfig
+			EmbeddedDB
+			Redis struct {
+				Pass string `json:"pass,optional"`
+			} `json:"redis,optional"`
+			Auth struct {
+				AccessSecret    string `json:"accessSecret"`
+				ClientSecretKey string `json:"clientSecretKey,optional"`
+				HydraAdminURL   string `json:"hydraAdminUrl,optional"`
+			} `json:"auth"`
+			BrowserSession struct {
+				CSRFSecret string `json:"csrfSecret,optional"`
+			} `json:"browserSession,optional"`
+			Email struct {
+				HMACSecret string `json:"hmacSecret,optional"`
+				Username   string `json:"username,optional"`
+				Password   string `json:"password,optional"`
+			} `json:"email,optional"`
+			Report struct {
+				Username string `json:"username,optional"`
+				Password string `json:"password,optional"`
+			} `json:"report,optional"`
+		}
+
+		t.Setenv(EnvDatabaseDSN, "postgres://user:pw@db/blade")
+		t.Setenv(EnvRedisPass, "redis-secret")
+		t.Setenv(EnvJWTAccessSecret, "jwt-secret-32-bytes-minimum-value")
+		t.Setenv("AUTH_CLIENT_SECRET_KEY", "client-secret-key-32-bytes-value")
+		t.Setenv(EnvHydraAdminURL, "http://hydra:4445")
+		t.Setenv("BLADE_CSRF_SECRET", "csrf-secret-32-bytes-minimum-val")
+		t.Setenv("EMAIL_HMAC_SECRET", "email-hmac-secret-32-bytes-value")
+		t.Setenv("SMTP_USERNAME", "smtp-user")
+		t.Setenv("SMTP_PASSWORD", "smtp-pass")
+		t.Setenv("REPORT_USERNAME", "report-user")
+		t.Setenv("REPORT_PASSWORD", "report-pass")
+
+		remote := newMockNacosClient()
+		// 故意省略全部 DB/Redis/Auth/BrowserSession/Email/Report 顶层节，仅保留空 YAML 与基础字段
+		remote.configs[DefaultGroup+":blade-common-prod.yaml"] = "Logging:\n  Level: info\n"
+		remote.configs[DefaultGroup+":full-api-prod.yaml"] = "Name: full-api\nPort: 8080\n"
+		bootstrap := writeServiceConfig(t, sharedBootstrap)
+
+		var cfg fullSecretCfg
+		if err := loadService(t.Context(), bootstrap, "nacos", "full", &cfg, WithClient(remote)); err != nil {
+			t.Fatalf("省略空节后通过非空环境变量注入应成功加载: %v", err)
+		}
+		if cfg.DB.DSN != "postgres://user:pw@db/blade" ||
+			cfg.Redis.Pass != "redis-secret" ||
+			cfg.Auth.AccessSecret != "jwt-secret-32-bytes-minimum-value" ||
+			cfg.Auth.ClientSecretKey != "client-secret-key-32-bytes-value" ||
+			cfg.Auth.HydraAdminURL != "http://hydra:4445" ||
+			cfg.BrowserSession.CSRFSecret != "csrf-secret-32-bytes-minimum-val" ||
+			cfg.Email.HMACSecret != "email-hmac-secret-32-bytes-value" ||
+			cfg.Email.Username != "smtp-user" ||
+			cfg.Email.Password != "smtp-pass" ||
+			cfg.Report.Username != "report-user" ||
+			cfg.Report.Password != "report-pass" {
+			t.Fatalf("环境变量未完整注入缺失节: %+v", cfg)
+		}
+	})
+
+	t.Run("skips_empty_or_whitespace_env_vars_without_creating_or_overwriting", func(t *testing.T) {
+		type targetCfg struct {
+			Redis struct {
+				Pass string `json:"pass,optional"`
+			} `json:"redis,optional"`
+			Email struct {
+				HMACSecret string `json:"hmacSecret,optional"`
+			} `json:"email,optional"`
+			Report struct {
+				Password string `json:"password,optional"`
+			} `json:"report,optional"`
+		}
+		t.Setenv(EnvRedisPass, "")
+		t.Setenv("EMAIL_HMAC_SECRET", "   ")
+		t.Setenv("REPORT_PASSWORD", "\t\n")
+
+		merged := map[string]any{
+			"Redis": map[string]any{"Pass": "keep-existing-redis-pass"},
+		}
+		applySecretEnvForTarget(merged, &targetCfg{})
+		if got := merged["Redis"].(map[string]any)["Pass"]; got != "keep-existing-redis-pass" {
+			t.Fatalf("空串环境变量不得覆盖既有 Redis.Pass，得到 %v", got)
+		}
+		if _, exists := merged["Email"]; exists {
+			t.Fatalf("纯空白环境变量不得创建 Email 空节: %+v", merged)
+		}
+		if _, exists := merged["Report"]; exists {
+			t.Fatalf("纯空白环境变量不得创建 Report 空节: %+v", merged)
+		}
+	})
+
+	t.Run("does_not_pollute_unrelated_gateway_struct_with_unknown_fields", func(t *testing.T) {
+		type gatewayLikeCfg struct {
+			TestAppConfig
+			Auth struct {
+				AccessSecret string `json:"accessSecret"`
+			} `json:"auth"`
+		}
+		t.Setenv(EnvDatabaseDSN, "postgres://should-not-enter-gateway/db")
+		t.Setenv("EMAIL_HMAC_SECRET", "should-not-enter-gateway")
+		t.Setenv("REPORT_PASSWORD", "should-not-enter-gateway")
+		t.Setenv("AUTH_CLIENT_SECRET_KEY", "should-not-enter-gateway")
+		t.Setenv(EnvLegacyHydraAdminURL, "http://should-not-enter-gateway:4445")
+		t.Setenv(EnvJWTAccessSecret, "gateway-jwt-secret-32-bytes-ok!!")
+
+		remote := newMockNacosClient()
+		remote.configs[DefaultGroup+":blade-common-prod.yaml"] = "Port: 8080\n"
+		remote.configs[DefaultGroup+":gateway-api-prod.yaml"] = "Name: gateway-api\nPort: 8080\n"
+		bootstrap := writeServiceConfig(t, sharedBootstrap)
+
+		var cfg gatewayLikeCfg
+		if err := loadService(t.Context(), bootstrap, "nacos", "gateway", &cfg, WithClient(remote)); err != nil {
+			t.Fatalf("无关密钥环境变量不应污染 gateway 配置导致严格反序列化失败: %v", err)
+		}
+		if cfg.Auth.AccessSecret != "gateway-jwt-secret-32-bytes-ok!!" {
+			t.Fatalf("unexpected Auth.AccessSecret: %q", cfg.Auth.AccessSecret)
+		}
+
+		// 同时直接验证 merged Map 中未出现任何未知键
+		merged := map[string]any{"Name": "gateway-api"}
+		applySecretEnvForTarget(merged, &cfg)
+		for _, forbidden := range []string{"DB", "Email", "Report", "BrowserSession", "Redis"} {
+			if _, exists := merged[forbidden]; exists {
+				t.Fatalf("不应向 gateway 合成 Map 写入未知节 %s: %+v", forbidden, merged)
+			}
+		}
+		authMap := merged["Auth"].(map[string]any)
+		for _, forbidden := range []string{"ClientSecretKey", "HydraAdminURL"} {
+			if _, exists := authMap[forbidden]; exists {
+				t.Fatalf("不应向 gateway Auth 写入未知字段 %s: %+v", forbidden, authMap)
+			}
+		}
+	})
+
+	t.Run("nil_yaml_section_and_empty_canonical_hydra_fallback", func(t *testing.T) {
+		type hydraCfg struct {
+			TestAppConfig
+			Auth struct {
+				HydraAdminURL string `json:"hydraAdminUrl,optional"`
+			} `json:"auth,optional"`
+		}
+		t.Setenv(EnvHydraAdminURL, "  ")
+		t.Setenv(EnvLegacyHydraAdminURL, "http://legacy-hydra:4445")
+		merged := map[string]any{"Auth": nil}
+		applySecretEnvForTarget(merged, &hydraCfg{})
+		authMap, ok := merged["Auth"].(map[string]any)
+		if !ok || authMap["HydraAdminURL"] != "http://legacy-hydra:4445" {
+			t.Fatalf("YAML 空值节 (Auth: nil) 应安全建 Map 并允许空主变量回退到旧变量: %+v", merged)
+		}
+	})
+}

@@ -773,3 +773,73 @@ func TestClientResilienceInterceptor_HalfOpenPanicReleasesSlot(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StateClosed, breaker.State())
 }
+
+// TestClientResilienceInterceptor_TimeoutDefaultsAndOverride 验证客户端默认 5s 超时、负值禁用与保留上游 deadline。
+func TestClientResilienceInterceptor_TimeoutDefaultsAndOverride(t *testing.T) {
+	require.Equal(t, int64(5000), DefaultClientTimeoutMs)
+
+	t.Run("zero_timeout_applies_default_5s", func(t *testing.T) {
+		interceptor := ClientResilienceInterceptor(ClientConfig{Timeout: 0, DisableBreaker: true})
+		start := time.Now()
+		err := interceptor(context.Background(), "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+			deadline, hasDeadline := ctx.Deadline()
+			require.True(t, hasDeadline, "Timeout == 0 must apply default 5s deadline")
+			remaining := deadline.Sub(start)
+			require.GreaterOrEqual(t, remaining, 4500*time.Millisecond)
+			require.LessOrEqual(t, remaining, 5200*time.Millisecond)
+			return nil
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("negative_timeout_disables_default_deadline", func(t *testing.T) {
+		interceptor := ClientResilienceInterceptor(ClientConfig{Timeout: -1, DisableBreaker: true})
+		err := interceptor(context.Background(), "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+			_, hasDeadline := ctx.Deadline()
+			require.False(t, hasDeadline, "Timeout < 0 must disable interceptor default deadline")
+			return nil
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("positive_timeout_uses_configured_value", func(t *testing.T) {
+		interceptor := ClientResilienceInterceptor(ClientConfig{Timeout: 250, DisableBreaker: true})
+		start := time.Now()
+		err := interceptor(context.Background(), "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+			deadline, hasDeadline := ctx.Deadline()
+			require.True(t, hasDeadline)
+			remaining := deadline.Sub(start)
+			require.GreaterOrEqual(t, remaining, 150*time.Millisecond)
+			require.LessOrEqual(t, remaining, 350*time.Millisecond)
+			return nil
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("preserves_caller_deadline_shorter_or_longer", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			clientTimeout  int64
+			callerDuration time.Duration
+		}{
+			{"default_with_shorter_caller", 0, 120 * time.Millisecond},
+			{"default_with_longer_caller", 0, 12 * time.Second},
+			{"configured_with_longer_caller", 200, 10 * time.Second},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				interceptor := ClientResilienceInterceptor(ClientConfig{Timeout: tc.clientTimeout, DisableBreaker: true})
+				callerCtx, cancel := context.WithTimeout(context.Background(), tc.callerDuration)
+				defer cancel()
+				wantDeadline, _ := callerCtx.Deadline()
+
+				err := interceptor(callerCtx, "/test.Service/Call", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+					gotDeadline, hasDeadline := ctx.Deadline()
+					require.True(t, hasDeadline)
+					require.Equal(t, wantDeadline, gotDeadline, "must preserve caller deadline without overriding")
+					return nil
+				})
+				require.NoError(t, err)
+			})
+		}
+	})
+}

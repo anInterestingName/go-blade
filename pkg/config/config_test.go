@@ -446,3 +446,60 @@ func TestApplyEnvOverrides_PublicEndpoints(t *testing.T) {
 		t.Fatalf("expected ExposePing=false, got %v", gw.PublicEndpoints.ExposePing)
 	}
 }
+
+func TestLoadFromNacos_StrictModePublicEndpointsEnvOverrides(t *testing.T) {
+	type gatewayStrictConfig struct {
+		Name            string      `json:"name"`
+		Port            int         `json:"port"`
+		Nacos           NacosConfig `json:"nacos,optional"`
+		PublicEndpoints struct {
+			ExposeMetrics *bool `json:"exposeMetrics,optional"`
+			ExposeOpenAPI *bool `json:"exposeOpenAPI,optional"`
+			ExposePing    *bool `json:"exposePing,optional"`
+		} `json:"publicEndpoints,optional"`
+	}
+
+	remote := newMockNacosClient()
+	remote.configs[DefaultGroup+":blade-common-prod.yaml"] = "Port: 8080\n"
+	remote.configs[DefaultGroup+":gateway-api-prod.yaml"] = "Name: gateway-api\nPort: 8080\n"
+	remote.configs[DefaultGroup+":other-api-prod.yaml"] = "Name: other-api\nPort: 8081\n"
+
+	bootstrap := writeServiceConfig(t, sharedBootstrap)
+	t.Setenv(EnvAppEnv, "")
+	t.Setenv(EnvGatewayExposeMetrics, "true")
+	t.Setenv(EnvGatewayExposeOpenAPI, "false")
+	t.Setenv(EnvGatewayExposePing, "true")
+
+	var gw gatewayStrictConfig
+	if err := loadService(t.Context(), bootstrap, "nacos", "gateway", &gw, WithClient(remote)); err != nil {
+		t.Fatalf("loadService gateway strict failed: %v", err)
+	}
+	if gw.PublicEndpoints.ExposeMetrics == nil || !*gw.PublicEndpoints.ExposeMetrics {
+		t.Fatalf("expected strict mode ExposeMetrics=true, got %v", gw.PublicEndpoints.ExposeMetrics)
+	}
+	if gw.PublicEndpoints.ExposeOpenAPI == nil || *gw.PublicEndpoints.ExposeOpenAPI {
+		t.Fatalf("expected strict mode ExposeOpenAPI=false, got %v", gw.PublicEndpoints.ExposeOpenAPI)
+	}
+	if gw.PublicEndpoints.ExposePing == nil || !*gw.PublicEndpoints.ExposePing {
+		t.Fatalf("expected strict mode ExposePing=true, got %v", gw.PublicEndpoints.ExposePing)
+	}
+
+	// 空/无效布尔值不应覆盖或报错；不含 PublicEndpoints 的服务应安全跳过。
+	t.Setenv(EnvGatewayExposeMetrics, "  ")
+	t.Setenv(EnvGatewayExposeOpenAPI, "not-a-bool")
+	gw = gatewayStrictConfig{}
+	if err := loadService(t.Context(), bootstrap, "nacos", "gateway", &gw, WithClient(remote)); err != nil {
+		t.Fatalf("loadService gateway strict blank/invalid env failed: %v", err)
+	}
+	if gw.PublicEndpoints.ExposeMetrics != nil || gw.PublicEndpoints.ExposeOpenAPI != nil {
+		t.Fatalf("expected blank/invalid bool env vars ignored, got %+v", gw.PublicEndpoints)
+	}
+	if gw.PublicEndpoints.ExposePing == nil || !*gw.PublicEndpoints.ExposePing {
+		t.Fatalf("expected ExposePing=true preserved, got %v", gw.PublicEndpoints.ExposePing)
+	}
+
+	var other TestAppConfig
+	if err := loadService(t.Context(), bootstrap, "nacos", "other", &other, WithClient(remote)); err != nil {
+		t.Fatalf("loadService non-gateway strict failed: %v", err)
+	}
+}
