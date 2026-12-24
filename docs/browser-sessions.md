@@ -2,7 +2,7 @@
 
 2026-12-08 更新（WO-BS-02 / WO-BS-03）：为浏览器会话凭据轮换引入**30 秒单次旧凭据宽限窗口**（`Auth.BrowserSessionGraceSeconds`，默认 `30`、`<=0` 禁用、上限 `60`），配合 `000032_browser_session_grace_window.up.sql` 新增的 `prev_credential_digest` 与 `grace_until` 字段，在网络丢包或刷新响应未落盘时允许同一旧凭据在宽限期内恢复轮换一次而不误杀会话族；同时严格保持多步单次消费与重放撤销不变式。
 
-2026-12-04 更新：各环境标准配置模板（`deploy/nacos/{dev,compose,prod}/auth-api-{profile}.yaml` 与 `gateway-api-{profile}.yaml`）已统一收敛为默认启用 `BrowserSession`（`dev` 启用 `Development: true` 回环调试，`prod` 强制 `Development: false` 与 `__Host-blade-session` 同源安全 Cookie），网关在生产模式缺少或不足 32 字节 `BLADE_CSRF_SECRET` 时启动阶段 Fail-Fast 报错拒绝降级；`services/auth` 已内置基于 `pkg/job` 与 `pkg/lock` 的分布式过期会话定时小批量清理任务。
+2026-12-04 更新：各环境标准配置模板（已收口至 `deploy/nacos/base/{auth,gateway}-api.yaml` 与 `deploy/nacos/overlays/{dev,compose,prod}/`）已统一收敛为默认启用 `BrowserSession`（`dev` 启用 `Development: true` 回环调试，`prod` 强制 `Development: false` 与 `__Host-blade-session` 同源安全 Cookie），网关在生产模式缺少或不足 32 字节 `BLADE_CSRF_SECRET` 时启动阶段 Fail-Fast 报错拒绝降级；`services/auth` 已内置基于 `pkg/job` 与 `pkg/lock` 的分布式过期会话定时小批量清理任务。
 
 2026-11-17：本地 JWT 首轮实现，普通24小时、保持30天、短Token最长15分钟，刷新不顺延。OIDC继续原public SPA + PKCE策略，不提供本期长期选项。
 
@@ -58,4 +58,4 @@ UPDATE blade_auth_browser_session SET revoked_at = UNIX_TIMESTAMP() WHERE revoke
 
 真实MySQL/Redis使用本轮新建的专用临时容器，结束已移除，未变更业务库（历史验证记录，完整过程日志留存于本地归档目录）。完整目标验收见Saber `doc/test/TEST-REQ-2026-022-browser-sessions.md`，包括HTTPS重启、多标签、Chrome/Edge/Firefox原生密码库、真实邮件/Hydra与两个独立Gateway进程。原生浏览器保存/更新/填充尚未执行，不能由DOM/Node测试代替。
 
-2026-11-17本机启用记录：用户已明确确认启用当前开发环境，dev-go Nacos与默认租户注册参数已更新，000016已在本机开发库应用，Auth/Gateway由用户手动启动。只读公开接口确认两项enabled均true。`deploy/nacos/dev/` 模板体现本机开关及回环来源，实际随机CSRF密钥仅由部署环境变量/Nacos安全注入，仓库模板不保存真实密钥。
+2026-11-17本机启用记录：用户已明确确认启用当前开发环境，dev-go Nacos与默认租户注册参数已更新，000016已在本机开发库应用，Auth/Gateway由用户手动启动。只读公开接口确认两项enabled均true。当前仓库对应零密钥模板（`deploy/nacos/base/` 与 `deploy/nacos/overlays/dev/`）体现本机开关及回环来源，实际随机CSRF密钥一律由部署环境变量安全注入，Nacos模板不保存任何真实密钥。

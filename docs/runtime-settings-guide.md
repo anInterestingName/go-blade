@@ -100,7 +100,7 @@ if !res.Value {
 - 管理前端通过 `GET /blade-commerce/settings/list` 与 `GET /blade-vpn/settings/list` 获取有序数组。缺省读共享缓存。使用 `mode=authoritative` 查询 MySQL 权威值。共享缓存上限为 30 秒，更新提交后使缓存失效。失效重试耗尽时更新成功，缓存值至 TTL 到期收敛，业务判定继续使用权威值。
 - 使用 `POST /blade-commerce/settings/item` 或 `POST /blade-vpn/settings/item` 提交 `{key, enabled, expectedVersion}`。首次显式写入使用缺省记录的版本 0。遇到 48302 后重新加载权威版本并确认，保持逐项保存。网关在鉴权前设置 `Cache-Control: no-store`。
 - 运行时用户读取使用 `GetBool`，要求获准的用户委托及一致租户。VPN 履约通过 `GetServiceBool` 读取允许机器主体访问的配置。调用方必须提交显式租户并使用包含该租户授权的机器 JWT。机器路径拒绝携带用户 Metadata。
-- 受保护部署在 System 的 `RuntimeSettings.Callers` 中为 `service-commerce` 授权 `commerce`、`commerce-roster`，为 `service-vpn` 授权 `vpn`，为 `service-auth` 授权 `auth`。Commerce、VPN 与 Auth 均复用 `Upstreams.System` 连接与公共 OAuth2 机器令牌源访问 `SettingsService`。方法 scope 由 `.proto` 编译至 [RPC 权限清单](../deploy/rpc/policies.json)，内置机器客户端的获准租户由 `rpc-bootstrap` 按环境 `-tenants` / `BLADE_RPC_TENANTS` 直接同步至 Hydra 与 Nacos `BLADE_RPC`（不写入业务客户端目录 `blade_auth_client`）。按需用 `TenantIDs` 进一步限制接收方的租户范围。 [部署配置](../deploy/nacos/compose/system-api-dev.yaml) · [内网 RPC](rpc-oauth2.md)
+- 受保护部署在 System 的 `RuntimeSettings.Callers` 中为 `service-commerce` 授权 `commerce`、`commerce-roster`，为 `service-vpn` 授权 `vpn`，为 `service-auth` 授权 `auth`。Commerce、VPN 与 Auth 均复用 `Upstreams.System` 连接与公共 OAuth2 机器令牌源访问 `SettingsService`。方法 scope 由 `.proto` 编译至 [RPC 权限清单](../deploy/rpc/policies.json)，内置机器客户端的获准租户由 `rpc-bootstrap` 按环境 `-tenants` / `BLADE_RPC_TENANTS` 直接同步至 Hydra 与 Nacos `BLADE_RPC`（不写入业务客户端目录 `blade_auth_client`）。按需用 `TenantIDs` 进一步限制接收方的租户范围。 [部署配置](../deploy/nacos/base/system-api.yaml) · [内网 RPC](rpc-oauth2.md)
 
 ## 5. 统一系统设置中心：认证开关与结构化设置文档（`REQ-2026-055`）
 
@@ -129,4 +129,4 @@ if !res.Value {
 - **管理端与公开接口**：管理端经 `GET/POST /blade-settings/doc/{group}` 读写（错误码 `48307 SettingDocNotFound` / `48308 SettingDocInvalid` / `48309 SettingDocConflict`，写提交强制 `rpc.WithoutRetry()` 并在提交后立即经 Lua 栅栏失效 ≤30s Redis 缓存）；访客端经匿名白名单接口 `GET /blade-system/public/site-config` 仅读取 `general` + `legal` + `docVersions`，绝不泄露 `auth_security` 或审计字段。
 - **部署红线保留项**：JWT/HMAC/Keyring 密钥、Hydra 凭据、`LegacyUserIdentity`、`PasswordEmailRequired`、`BrowserSessionEnabled`、`CORSAllowedOrigins`、`TrustedProxyCIDRs`、`VPN.AllowedOrigins`、River 调度与日志留存清理配置仍保留在 Nacos/环境变量中，不开放至管理端 UI。
 
-[System 配置示例](../deploy/nacos/dev/system-api-dev.yaml) · [Auth 配置示例](../deploy/nacos/dev/auth-api-dev.yaml) · [OpenAPI](../api/openapi/openapi.yaml)
+[System 配置示例](../deploy/nacos/base/system-api.yaml) · [Auth 配置示例](../deploy/nacos/base/auth-api.yaml) · [Auth dev 覆盖](../deploy/nacos/overlays/dev/auth-api.yaml) · [OpenAPI](../api/openapi/openapi.yaml)

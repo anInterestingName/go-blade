@@ -19,7 +19,7 @@
 
 ## 2. 启动配置与发现
 
-- 服务入口向 `pkg/config.LoadService` 声明逻辑服务名。引导文件声明 `Profile`（`dev` / `test` / `prod`，优先级为 `APP_ENV` > 文件 `Profile` > 缺省 `prod` Fail-Closed），`NamespaceID` 显式配置优先（未配置时默认取 `Profile`），`Group` 缺省为 `DEFAULT_GROUP`。远端按 `[可选 blade-common.yaml]` → `blade-common-{profile}.yaml`（必选） → `<服务名>-api-{profile}.yaml`（必选）顺序深度合并，最后注入部署凭据（服务 YAML 内 `Name` 保持 `<服务名>-api` 不变）。离线开发和测试可显式使用 `-config-mode local -f <文件>`。
+- 服务入口向 `pkg/config.LoadService` 声明逻辑服务名。引导文件声明 `Profile`（`dev` / `test` / `prod`，优先级为 `APP_ENV` > 文件 `Profile` > 缺省 `prod` Fail-Closed），`NamespaceID` 显式配置优先（未配置时默认取 `Profile`），`Group` 缺省为 `DEFAULT_GROUP`。仓库模板按零密钥 `deploy/nacos/base/` + `deploy/nacos/overlays/{dev,compose,prod}/` 维护，通过 `publish-nacos -dir deploy/nacos -env <dev|compose|prod>` 合成发布；远端按 `blade-common.yaml`（第 1 层，已正式启用）→ `blade-common-{profile}.yaml`（必选）→ `<服务名>-api-{profile}.yaml`（必选）顺序深度合并，最后按严格模式白名单注入部署凭据（服务 YAML 内 `Name` 保持 `<服务名>-api` 不变）。离线开发和测试可显式使用 `-config-mode local -f <文件>`。
 - 在启动时校验监听地址、上游配置、必需依赖和启用的功能。Nacos 模式下用逻辑服务名推导 `service-<name>` 和 `nacos:///service-<name>`。按可选功能开关决定是否连接上游。离线配置可使用静态地址。Gateway 监听公共和服务专属配置集，热更新鉴权白名单和限流阈值。
 - 注册使用实际监听端口和实例所在服务网络的地址。最小 Compose 从容器网络读取本实例 IP。Kubernetes 通过 Downward API 将 Pod IP 注入 `NACOS_INSTANCE_IP`。单机开发中，Nacos 节点均为回环地址时，通配监听注册到本机回环地址。其他环境使用通配监听时，由部署环境提供 `NACOS_INSTANCE_IP`。
 - 凭据通过部署 Secret 或受保护文件注入。配置模板使用示例值或引用。日志、Trace、测试证据、启动错误和返回体按敏感字段脱敏。

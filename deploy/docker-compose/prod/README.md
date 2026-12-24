@@ -3,7 +3,7 @@
 本目录面向首期 Linux 单机/小规模生产部署，采用**中间件（`docker-compose.infra.yml`）与业务应用（`docker-compose.app.yml`）双栈拆分**架构，镜像统一从 GHCR 拉取不可变版本标签。
 
 > **架构约定（唯一事实来源）**
-> - **方案 A**：业务微服务的数据库/Redis 账号密码、开关及 JWT/CSRF/Crypto 等运行密钥**统一由 Nacos `prod` 命名空间维护**，`.env.app` 不重复传递业务运行时凭据，彻底避免配置双写或空覆盖。
+> - **全环境统一零密钥 Nacos + `app.env` 最小暴露注入**：Nacos `prod`（`DEFAULT_GROUP`）仅存放非敏感运行配置与拓扑开关，严禁存放任何密码、含密 DSN、签名密钥或加密主密钥；全部生产业务运行时密钥统一由 `/opt/staratlas/env/app.env`（`chmod 600`）托管，并按最小暴露原则经 `docker-compose.app.yml` 分服务注入（如 `service-gateway` 不接收 `BLADE_DB_DSN`，`service-ai`/`commerce`/`vpn`/`desk`/`system`/`resource` 不接收 `JWT_ACCESS_SECRET` 与 `BLADE_CSRF_SECRET`）。
 > - **网关探针边界**：`service-gateway` 的 `/healthz/ready` 仅依赖自身必需组件与基础认证鉴权（`service-auth`、`service-system`），不强绑定业务资源服务（`desk`、`resource`、`ai`、`commerce`、`vpn`）。
 
 ---
@@ -72,7 +72,7 @@ sudo ln -sfn /opt/staratlas/releases/<tag> /opt/staratlas/releases/current
 
 ## 3. 上线前一键预检（`preflight.sh`）
 
-在执行中间件启动或应用发布前，强烈建议运行内置只读预检脚本校验宿主机依赖、目录权限、`infra.env` / `app.env` 关键参数、选项 A 边界、PKI 证书链与 SAN、密钥环以及 Compose 渲染合法性：
+在执行中间件启动或应用发布前，强烈建议运行内置只读预检脚本校验宿主机依赖、目录权限、`infra.env` / `app.env` 关键参数、零密钥边界与必填业务密钥长度、PKI 证书链与 SAN、密钥环以及 Compose 渲染合法性：
 
 ```bash
 cd /opt/staratlas/releases/current/deploy/docker-compose/prod
@@ -121,9 +121,14 @@ docker compose --env-file /opt/staratlas/env/infra.env -f docker-compose.infra.y
 cd /opt/staratlas/releases/current/deploy/docker-compose/prod
 cp .env.app.example /opt/staratlas/env/app.env
 chmod 600 /opt/staratlas/env/app.env
-# 编辑 /opt/staratlas/env/app.env 填写 BLADE_IMAGE_TAG、SABER_IMAGE_TAG、BLADE_DB_PASSWORD（与 infra.env 一致）、NACOS_PASSWORD、BLADE_RPC_BOOTSTRAP_SEED
+# 编辑 /opt/staratlas/env/app.env 填写：
+# - 镜像标签：BLADE_IMAGE_TAG、SABER_IMAGE_TAG
+# - 运维与数据库：BLADE_DB_PASSWORD（与 infra.env 一致）、NACOS_PASSWORD、BLADE_RPC_BOOTSTRAP_SEED
+# - 必填业务密钥（均须 >=32 字节独立随机值，建议 openssl rand -base64 32）：
+#   JWT_ACCESS_SECRET、BLADE_CSRF_SECRET、AUTH_CLIENT_SECRET_KEY、BLADE_CRYPTO_MASTER_KEY
+# - 按需可选密钥：REDIS_PASS（开启 Redis 时须与 infra.env 一致）、EMAIL_HMAC_SECRET（Phase 2）、SMTP_*、REPORT_*
 
-# 先预检应用栈、PKI 证书与 Nacos 连通性
+# 先预检应用栈、业务密钥强度、PKI 证书与 Nacos 连通性
 bash ./preflight.sh --role app
 
 # 1. 拉取发版镜像
@@ -137,23 +142,21 @@ BLADE_ADMIN_EMAIL="admin@your-domain.com" \
 BLADE_ADMIN_PASSWORD="<12~72字节强密码>" \
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm seed-prod
 
-# 4. 自动创建 prod 命名空间并补发缺失配置模板（-preserve-existing 不覆盖线上已改配置）
+# 4. 自动创建 prod 命名空间，将 deploy/nacos 的 base + overlays/prod 合成后补发至 Nacos（-dir /configs -env prod -preserve-existing，不覆盖线上已改非敏感配置）
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm nacos-publish
 
 # 5. 同步 Hydra 机器 OAuth2 客户端与 Nacos BLADE_RPC 全链路 TLS 凭据
 docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml --profile ops run --rm rpc-bootstrap
 ```
 
-### 5.1 首次在 Nacos 控制台补齐运行配置（唯一事实来源）
+### 5.1 Nacos 控制台安全加固与非敏感运行配置核对
 
-通过 SSH 隧道在本地浏览器打开 `http://127.0.0.1:18880/`（命令：`ssh -L 18880:127.0.0.1:18880 user@server`），**先修改默认 `nacos` 管理员密码**，再切换到 `prod` 命名空间填写以下配置：
+全部生产业务密钥均已在 `/opt/staratlas/env/app.env` 一次配齐并经 `preflight.sh` 校验，**无需在 Nacos 控制台手填任何密码或密钥**。通过 SSH 隧道在本地浏览器打开 `http://127.0.0.1:18880/`（命令：`ssh -L 18880:127.0.0.1:18880 user@server`），**先修改默认 `nacos` 管理员密码**，再按需在 `prod` 命名空间调整以下非敏感运行配置：
 
-| DataID | 必须填写 / 核对项 |
+| DataID | 按需调整的非敏感项 |
 | --- | --- |
-| `blade-common-prod.yaml` | 1. `DB.DSN`：填入 `postgres://postgres:<BLADE_DB_PASSWORD>@postgres:5432/blade?sslmode=disable&TimeZone=UTC`<br>2. `Auth.AccessSecret`：填入 `>=32` 字节独立随机密钥（Auth 与 Gateway 共享）<br>3. `Redis`：建议设为 `Enabled: true`、`Host: redis:6379`、`Type: node`、`Pass: "<BLADE_REDIS_PASSWORD>"`<br>4. `MQ`：建议设为 `Enabled: true`、`Driver: redis`（启用跨副本审计日志入库、权限缓存失效与 SSE 实时公告） |
-| `gateway-api-prod.yaml` | 1. `CORSAllowedOrigins`：改为真实公网 HTTPS 源（如 `[https://admin.example.com]`）<br>2. `TrustedProxyCIDRs`：默认 `[172.30.0.0/24]`（须与 `infra.env` `BLADE_NETWORK_SUBNET` 一致；若有外层 CDN/SLB 请在 `ingress` Nginx 层还原 `real_ip`）<br>3. `BrowserSession.CSRFSecret`：填入 `>=32` 字节独立随机密钥<br>4. `PublicEndpoints`：保持 `ExposeMetrics`/`ExposeOpenAPI`/`ExposePing` 均为 `false`（生产指标仅通过内网 `:9091/metrics` 采集）<br>5. `Upstreams.VPN.Enabled`：未启 `--profile vpn` 时可设为 `false` |
-| `auth-api-prod.yaml` | `Auth.ClientSecretKey`：填入 `>=32` 字节独立随机密钥 |
-| `resource-api-prod.yaml` | 1. `CryptoMasterKey`：**非 dev 必填**，填入 `>=32` 字节独立随机主密钥<br>2. `OSS.SecretKey`（建议填写）：固定本地预签名密钥，避免重启后 15 分钟预览链接失效 |
+| `blade-common-prod.yaml` | `Redis.Enabled`（默认 `false`；开启时建议设为 `true`、`Host: redis:6379`、`Type: node`，密码统一由 `app.env` 的 `REDIS_PASS` 注入）与 `MQ.Enabled`（开启跨副本审计日志入库、权限缓存失效与 SSE 实时公告时设为 `true`、`Driver: redis`） |
+| `gateway-api-prod.yaml` | 1. `CORSAllowedOrigins`：改为真实公网 HTTPS 源（如 `[https://admin.example.com]`，禁止通配符或尾部斜杠）<br>2. `TrustedProxyCIDRs`：默认 `[172.30.0.0/24]`（须与 `infra.env` `BLADE_NETWORK_SUBNET` 一致；若有外层 CDN/SLB 请在 `ingress` Nginx 层还原 `real_ip`）<br>3. `PublicEndpoints`：保持 `ExposeMetrics`/`ExposeOpenAPI`/`ExposePing` 均为 `false`（生产指标仅通过内网 `:9091/metrics` 采集）<br>4. `Upstreams.VPN.Enabled`：未启 `--profile vpn` 时可设为 `false` |
 | `vpn-api-prod.yaml`（仅启用 VPN 时） | `PanelStore.AllowedOrigins` 为可选项（内置 SSRF 与防 DNS 重绑定校验，留空默认允许公网 HTTPS 面板；仅需收紧出站白名单或接入内网面板时配置） |
 
 ---
@@ -219,7 +222,7 @@ docker compose --env-file /opt/staratlas/env/app.env -f docker-compose.app.yml u
 
 1. **邮件配置中心与邮箱登录/找回密码**：
    - 在服务器准备 `/opt/staratlas/secrets/system/mail-keyring.yaml`（`active` + 32 字节 Base64 `keys`），只读挂载至 `service-system` 并设置 `Mail.KeyringFile`；
-   - 在 Nacos `auth-api-prod.yaml` 取消注释并填入 `>=32` 字节 `Email.HMACSecret`，重启 `service-system` 与 `service-auth`；
+   - 在 `/opt/staratlas/env/app.env` 取消注释并填入 `>=32` 字节 `EMAIL_HMAC_SECRET`（严禁写入 Nacos），执行 `bash ./preflight.sh --role app` 校验后重启 `service-system` 与 `service-auth`；
    - 在 Saber「系统管理 → 邮件设置」配置 SMTP/Resend 通道并试发通过后再开放自助注册或邮箱找回。
 2. **商城在线支付与充值/直付**：
    - 在服务器准备 `/opt/staratlas/secrets/commerce/payment-keyring.yaml` 并只读挂载至 `service-commerce`；

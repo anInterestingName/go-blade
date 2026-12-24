@@ -42,7 +42,7 @@ docker compose -p blade-prod-tls \
 ## 3. Kubernetes 生产部署流程
 
 1. 准备命名空间 `go-blade` 及运维 Secret：`blade-migration`、`blade-nacos-auth`（`NACOS_USERNAME`/`NACOS_PASSWORD`）、`blade-hydra-runtime`、`blade-rpc-bootstrap-secret`（`BLADE_RPC_BOOTSTRAP_SEED` >= 32 字节）、`blade-rpc-pki`、各服务 `service-<name>-runtime`（网关需含 `BLADE_CSRF_SECRET`）及商城/VPN 密钥环 Secret。
-2. 向生产 Nacos `prod` 命名空间发布 [deploy/nacos/prod/](../deploy/nacos/prod) 下的 `blade-common-prod.yaml` 与 8 份 `<service>-api-prod.yaml`。
+2. 通过 `publish-nacos -dir deploy/nacos -env prod` 将 [base/](../deploy/nacos/base) 与 [overlays/prod/](../deploy/nacos/overlays/prod) 合成发布至生产 Nacos `prod` 命名空间（产出零密钥 `blade-common.yaml`、`blade-common-prod.yaml` 与 8 份 `<service>-api-prod.yaml`）。
 3. 执行 [deploy/k8s/apply.ps1](../deploy/k8s/apply.ps1)：依次完成数据库迁移 Job → `blade-bootstrap` ConfigMap（`Profile: prod`）→ `hydra` / `hydra-rpc` → 一次性 `blade-rpc-bootstrap` Job（[04-hydra-and-rpc-bootstrap.yaml](../deploy/k8s/04-hydra-and-rpc-bootstrap.yaml)）→ 业务 Deployment 滚动就绪 → 可选单域名 HTTPS Ingress（[05-ingress.yaml](../deploy/k8s/05-ingress.yaml)）。
 
 ## 4. Nacos `BLADE_RPC` 数据契约与 `rpc-bootstrap` / `sync-rpc-policies`
